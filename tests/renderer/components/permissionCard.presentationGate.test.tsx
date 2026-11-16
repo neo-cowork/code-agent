@@ -157,6 +157,7 @@ async function askThroughExecutor(tool: string, params: Record<string, unknown>,
 const EXECUTOR_OVERRIDES: Array<{ tool: string; params: Record<string, unknown>; origin: string }> = [
   { tool: 'Browser', params: { action: 'navigate', url: 'https://example.com' }, origin: 'executor:Browser navigate' },
   { tool: 'Browser', params: { action: 'click_text', text: 'Finish' }, origin: 'executor:Browser click_text' },
+  { tool: 'Browser', params: { action: 'type', text: 'Zhang San', selector: '#name' }, origin: 'executor:Browser type' },
   { tool: 'Browser', params: { action: 'handle_dialog', dialogAction: 'accept', dialogPromptText: 'Transfer 300 to Alice' }, origin: 'executor:Browser handle_dialog' },
   { tool: 'Browser', params: { action: 'execute_goal', task: 'Book the 9am meeting room for Friday' }, origin: 'executor:Browser execute_goal' },
   { tool: 'Bash', params: { command: 'ls -la' }, origin: 'executor:Bash' },
@@ -513,7 +514,7 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     }
   });
 
-  it('browser navigation and page actions use web wording (grant-free shape) and keep the dedicated card with a grant', () => {
+  it('browser navigation and page actions use web wording (grant-free shape)', () => {
     const navigate = captured.find((c) => c.origin === 'executor:Browser navigate')!;
     const click = captured.find((c) => c.origin === 'executor:Browser click_text')!;
     const grantFree = [withoutBrowserGrant(navigate.request), withoutBrowserGrant(click.request)];
@@ -521,8 +522,47 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     expect(renderCard(grantFree[0], 'en').text).toContain('Open web page');
     expect(renderCard(grantFree[0], 'en').text).toContain('Will visit https://example.com.');
     expect(renderCard(grantFree[1], 'en').text).toContain('Operate on a web page');
-    // With the host session-grant marker the dedicated browser card keeps precedence and is still not a shell card.
     for (const c of [navigate, click]) expect(renderCard(c.request, 'zh').html).not.toContain('lucide-terminal');
+  });
+
+  it('marker-kept click_text / type requests (site never resolvable) use the generic web-action card with text + target, no "could not be confirmed"', () => {
+    const cases = [
+      { origin: 'executor:Browser click_text', needle: 'Finish' },
+      { origin: 'executor:Browser type', needle: 'Zhang San', target: '#name' },
+    ];
+    const lines: string[] = [];
+    for (const { origin, needle, target } of cases) {
+      const c = captured.find((x) => x.origin === origin)!;
+      const grant = (c.request.details as Record<string, unknown>).browserSessionGrant;
+      lines.push(`${origin} details.browserSessionGrant=${JSON.stringify(grant)}`);
+      expect(grant, `${origin}: production request carries the null-site marker`).toMatchObject({ target: null });
+      for (const language of LANGUAGES) {
+        const { text, html } = renderCard(c.request, language);
+        lines.push(`${origin} ${language}: ${text}`);
+        expect(text, `${origin} ${language}: title`).toContain(language === 'zh' ? '操作网页' : 'Operate on a web page');
+        expect(text, `${origin} ${language}: text`).toContain(needle);
+        if (target) expect(text, `${origin} ${language}: target`).toContain(target);
+        expect(text, `${origin} ${language}: labels`).toContain(language === 'zh' ? '内容' : 'Text');
+        expect(text, `${origin} ${language}: no unresolved-site line`).not.toMatch(/无法确认当前网站|could not be confirmed/iu);
+        expect(html, `${origin} ${language}: no dedicated browser card`).not.toContain('browser-session-reason');
+        expect(html, `${origin} ${language}: no session tier`).not.toMatch(/本次会话|for this session/iu);
+        const remainder = text.split(needle).join('').split(target ?? '\u0000').join('');
+        expect(remainder, `${origin} ${language}: no snake_case`).not.toMatch(/\b[a-z]+(?:_[a-z]+)+\b/u);
+        expect(text, `${origin} ${language}: no raw param keys`).not.toMatch(/\btext:|selector:|action:/u);
+      }
+    }
+    process.stdout.write(`rendered marker-kept Browser click/type cards:\n${lines.join('\n')}\n`);
+  });
+
+  it('a resolved-site open request still renders the dedicated browser card', () => {
+    const navigate = captured.find((c) => c.origin === 'executor:Browser navigate')!;
+    const request = {
+      ...navigate.request,
+      details: { ...navigate.request.details, action: 'open', browserSessionGrant: { target: 'open@https://example.com', previousOrigins: [] } },
+    } as unknown as PermissionRequest;
+    expect(renderCard(request, 'en').html).toContain('data-testid="browser-session-reason"');
+    const unresolvedOpen = renderCard(navigate.request, 'en');
+    expect(unresolvedOpen.html).not.toContain('browser-session-reason');
   });
 
   it('production Browser navigate request (grant marker kept) says only that it opens/visits the URL, identically when repeated', () => {

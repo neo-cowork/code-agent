@@ -66,6 +66,8 @@ const FILE_TITLE_KEY = {
 const CALENDAR_READ_ACTIONS = new Set(['list_events', 'list_calendars']);
 
 const WEB_OPEN_ACTIONS = new Set(['open', 'navigate', 'new_tab', 'newTab']);
+// 宿主能为其解析站点的动作（browserSessionGrant.ts 的 ACTIONS）；其余页面动作（click/type…）站点永远解析不出。
+const SITE_RESOLVABLE_ACTIONS = new Set(['open', 'handle_dialog', 'read_clipboard', 'write_clipboard', 'wait_for_download']);
 
 function isShellRequest(request: PermissionRequest): boolean {
   if (request.type === 'dangerous_command') return true;
@@ -227,7 +229,11 @@ export function describeApproval(
   const grant = request.details.browserSessionGrant;
   // 站点已解析的授权卡（按站点问句）保持专属文案；站点未解析的网页导航只说「访问这个网址」，
   // 不再借专属卡的「无法确认当前网站」。
-  const dedicatedBrowserCard = Boolean(grant) && !(described.kind === 'web_open' && !grant?.target);
+  // 站点永远解析不出的页面动作（点击/输入等）同理：专属卡只会说「无法确认当前网站」，要改走通用网页操作卡，
+  // 把要输入的文字和目标元素摆给用户。
+  const unresolvablePageAction = described.kind === 'web_action' && !grant?.target
+    && !SITE_RESOLVABLE_ACTIONS.has(String(request.details.action ?? ''));
+  const dedicatedBrowserCard = Boolean(grant) && !(described.kind === 'web_open' && !grant?.target) && !unresolvablePageAction;
   return dedicatedBrowserCard
     ? { ...described, question: permissionSummary(request, t, language), dedicatedBrowserCard }
     : { ...described, dedicatedBrowserCard };
