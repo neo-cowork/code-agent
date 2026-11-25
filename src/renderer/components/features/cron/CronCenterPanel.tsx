@@ -470,6 +470,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
                   hasRunBudget={selectedExecution ? (allJobs.find((job) => job.id === selectedExecution.jobId)?.maxRunBudget ?? 0) > 0 : false}
                   awaitingRun={selectedExecution ? awaitingByJobId.get(selectedExecution.jobId) ?? null : null}
                   onReviewAwaiting={() => setActiveTab('runs')}
+                  onDeniedReplayed={handleApprovalResolved}
                 />
               </div>
             </div>

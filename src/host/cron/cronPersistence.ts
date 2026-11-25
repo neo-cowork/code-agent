@@ -314,6 +314,38 @@ export function loadCloudManualExecutionId(jobId: string, runId: string): string
   }
 }
 
+/** 按执行 id 读取单条执行记录（DB 权威源，供批准重跑单步后回写结果用）。 */
+export function loadCronExecutionById(executionId: string): CronJobExecution | null {
+  try {
+    const db = getDatabase().getDb();
+    if (!db) return null;
+    const row = db.prepare(`
+      SELECT cron_executions.*, cron_jobs.runs_on AS runs_on
+      FROM cron_executions
+      LEFT JOIN cron_jobs ON cron_jobs.id = cron_executions.job_id
+      WHERE cron_executions.id = ?
+    `).get(executionId);
+    return row ? mapCronExecutionRows([row])[0] ?? null : null;
+  } catch (error) {
+    console.error('[CronService] Failed to load execution by id from database:', error);
+    return null;
+  }
+}
+
+/** 更新单条执行记录的 result JSON 列（仅改 result，不动状态/耗时/成本）。 */
+export function updateCronExecutionResult(executionId: string, result: unknown): boolean {
+  try {
+    const db = getDatabase().getDb();
+    if (!db) return false;
+    const info = db.prepare('UPDATE cron_executions SET result = ? WHERE id = ?')
+      .run(result === undefined ? null : JSON.stringify(result), executionId);
+    return info.changes === 1;
+  } catch (error) {
+    console.error('[CronService] Failed to update execution result in database:', error);
+    return false;
+  }
+}
+
 export function loadCronExecutionStatus(
   executionId: string,
 ): CronJobExecution['status'] | undefined {

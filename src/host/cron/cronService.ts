@@ -693,6 +693,8 @@ export class CronService implements Disposable {
     return merged;
   }
 
+  syncCachedExecution(execution: CronJobExecution): void { upsertCronExecutionInMemory(this.executions, execution); }
+
   /**
    * Get the last execution for a job
    */
