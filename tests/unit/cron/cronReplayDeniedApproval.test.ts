@@ -1,7 +1,7 @@
 // N-CRON-UNATTENDED-BASH-PARK-STUCK-REST2 ③ & ④:
 // Real production entry: OrchestratorPermissionIsland degrade path + real SQLite
 // PendingApprovalRepository + real CronService.triggerJob → replayDeniedApproval.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -225,13 +225,16 @@ async function runRealTimeoutDenial(options?: {
   };
 }
 
+type ReplayPorts = NonNullable<Parameters<typeof replayDeniedApproval>[0]['ports']>;
+type ExecuteToolFn = ReplayPorts['executeTool'];
+
 function makePorts(overrides?: {
-  executeTool?: ReturnType<typeof vi.fn>;
+  executeTool?: Mock<ExecuteToolFn>;
   loadMessages?: (sessionId: string) => Message[] | null;
   resolveWorkingDirectory?: (sessionId: string) => string | null;
   syncPendingReview?: (executionId: string, replay: DeniedApprovalReplayResult, now: number) => void;
 }) {
-  const executeTool = overrides?.executeTool ?? vi.fn(async () => ({
+  const executeTool = overrides?.executeTool ?? vi.fn<ExecuteToolFn>(async () => ({
     success: true,
     output: '[cwd: /tmp/cron-replay-cwd]\nnotes-2026-11-25.md\nquarterly-summary.md',
   }));
@@ -331,7 +334,7 @@ describe('replayDeniedApproval — unattended timeout denial → approve and re-
     const seeded = await runRealTimeoutDenial();
     let releaseFirst!: () => void;
     const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
-    const executeTool = vi.fn(async () => {
+    const executeTool = vi.fn<ExecuteToolFn>(async () => {
       await gate;
       return { success: true, output: 'file-a.txt' };
     });
