@@ -268,7 +268,7 @@ export async function replayDeniedApproval(input: {
   }
 
   const payload = parseParkedApprovalPayload(row.payloadJson);
-  if (!payload) {
+  if (!payload?.tool) {
     return { status: 'unavailable', reason: 'args_unavailable' };
   }
 
