@@ -233,7 +233,7 @@ function makePorts(overrides?: {
 }) {
   const executeTool = overrides?.executeTool ?? vi.fn(async () => ({
     success: true,
-    output: 'notes-2026-11-25.md\nquarterly-summary.md',
+    output: '[cwd: /tmp/cron-replay-cwd]\nnotes-2026-11-25.md\nquarterly-summary.md',
   }));
   return {
     executeTool,

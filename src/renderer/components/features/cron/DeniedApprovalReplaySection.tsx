@@ -11,6 +11,11 @@ import { Button } from '../../primitives/Button';
 
 const STEP_SUMMARY_MAX_CHARS = 80;
 
+function cleanReplayOutput(output: string | undefined): string {
+  if (!output) return '';
+  return output.replace(/^\[cwd:\s*[^\]]*\]\r?\n?/, '').trim();
+}
+
 function humanStepSummary(tool: string, language: 'zh' | 'en'): string {
   const label = toolUserLabel(tool, language).trim();
   if (label.length <= STEP_SUMMARY_MAX_CHARS) return label;
@@ -187,7 +192,7 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                       className="mt-1.5 whitespace-pre-wrap break-words text-xs text-zinc-200"
                       data-testid="denied-approval-replay-output"
                     >
-                      {replay.output?.trim() ? replay.output : copy.replayEmptyOutput}
+                      {cleanReplayOutput(replay.output) || copy.replayEmptyOutput}
                     </p>
                   ) : (
                     <p

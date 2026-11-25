@@ -75,12 +75,18 @@ function truncateText(text: string, maxChars: number): string {
   return `${trimmed.slice(0, maxChars)}…`;
 }
 
+function stripInternalOutputPrefix(text: string): string {
+  return text.replace(/^\[cwd:\s*[^\]]*\]\r?\n?/, '').trim();
+}
+
 function extractReplayOutputText(result: ToolExecutionResult): string | undefined {
-  if (typeof result.output === 'string' && result.output.trim()) {
-    return truncateText(result.output, REPLAY_TEXT_MAX_CHARS);
+  if (typeof result.output === 'string') {
+    const cleaned = stripInternalOutputPrefix(result.output);
+    if (cleaned) return truncateText(cleaned, REPLAY_TEXT_MAX_CHARS);
   }
-  if (typeof result.userMessage === 'string' && result.userMessage.trim()) {
-    return truncateText(result.userMessage, REPLAY_TEXT_MAX_CHARS);
+  if (typeof result.userMessage === 'string') {
+    const cleaned = stripInternalOutputPrefix(result.userMessage);
+    if (cleaned) return truncateText(cleaned, REPLAY_TEXT_MAX_CHARS);
   }
   if (result.output !== undefined && result.output !== null) {
     try {

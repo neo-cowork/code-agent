@@ -182,7 +182,7 @@ describe('CronExecutionDetail — denied approval replay', () => {
           tool: 'Bash',
           status: 'succeeded',
           executedAt: NOW + 60_000,
-          output: 'report-q4.pdf\nbudget.xlsx',
+          output: '[cwd: /Users/example/workspace]\nreport-q4.pdf\nbudget.xlsx',
         },
       });
 
@@ -191,6 +191,7 @@ describe('CronExecutionDetail — denied approval replay', () => {
       });
       expect(screen.getByTestId('denied-approval-replay-status').textContent).toBe(doneLabel);
       expect(screen.getByTestId('denied-approval-replay-output').textContent).toContain('report-q4.pdf');
+      expect(screen.getByTestId('denied-approval-replay-output').textContent).not.toContain('[cwd:');
       expect(screen.queryByTestId('denied-approval-replay-action')).toBeNull();
     },
   );
