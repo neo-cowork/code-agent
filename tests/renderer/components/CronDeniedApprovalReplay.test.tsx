@@ -135,11 +135,11 @@ describe('CronExecutionDetail — denied approval replay', () => {
   it.each([
     [
       'zh',
-      '有 1 项批准未通过，批准后可单独重跑这一步',
-      '批准并重跑这一步',
-      '正在重跑…',
-      '重跑完成',
-      '补充重跑结果',
+      '有 1 条审批没批，批准后可补跑',
+      '批准后补跑这一步',
+      '正在补跑…',
+      '补跑完成',
+      '补跑结果',
     ],
     [
       'en',
@@ -197,7 +197,7 @@ describe('CronExecutionDetail — denied approval replay', () => {
   );
 
   it.each([
-    ['zh', '这一步已无法单独重跑，你可以重新运行整个任务'],
+    ['zh', '这一步已无法单独补跑，你可以重新运行整个任务'],
     ['en', 'This step can no longer be re-run; you can run the whole task again'],
   ] as const)('shows plain unavailable sentence instead of a dead button when host returns unavailable (%s)', async (language, sentence) => {
     useAppStore.setState({ language });
@@ -213,6 +213,49 @@ describe('CronExecutionDetail — denied approval replay', () => {
       expect(screen.getByTestId('denied-approval-replay-unavailable').textContent).toBe(sentence);
     });
     expect(screen.queryByTestId('denied-approval-replay-action')).toBeNull();
+  });
+
+  it.each([
+    ['zh', '等你批准的一步：查看文件夹「outside-folder」里的文件', '文件夹里有 2 项：', '查看技术详情'],
+    ['en', 'Step waiting for your approval: List the files in folder “outside-folder”', 'The folder has 2 items:', 'Technical details'],
+  ] as const)('names the step and shows a plain result with raw listing folded (%s)', async (language, stepSentence, listingHeader, technicalLabel) => {
+    useAppStore.setState({ language });
+    replayDeniedApprovalMock.mockResolvedValue({
+      status: 'executed',
+      replay: {
+        approvalId: 'perm-unattended-1',
+        tool: 'Bash',
+        status: 'succeeded',
+        executedAt: NOW + 60_000,
+        output: [
+          'total 16',
+          'drwxr-xr-x   4 someone  staff  128 Nov 25 13:24 .',
+          'drwxr-xr-x  14 someone  staff  448 Nov 25 13:59 ..',
+          '-rw-r--r--   1 someone  staff  108 Nov 25 13:24 client-followups.md',
+          '-rw-r--r--   1 someone  staff   97 Nov 25 13:24 q4-budget-highlights.md',
+        ].join('\n'),
+      },
+    });
+
+    render(<CronExecutionDetail execution={makeExecution()} jobName="晨间目录汇总" />);
+
+    expect(screen.getByTestId('denied-approval-replay-step').textContent).toBe(stepSentence);
+    fireEvent.click(screen.getByTestId('denied-approval-replay-action'));
+
+    const output = await screen.findByTestId('denied-approval-replay-output');
+    const text = output.textContent ?? '';
+    expect(text).toContain(listingHeader);
+    expect(text).toContain('client-followups.md');
+    expect(text).toContain('q4-budget-highlights.md');
+    expect(text).not.toMatch(/[-d][-rwx]{9}/);
+    expect(text).not.toMatch(/total \d+/);
+    expect(text).not.toContain('someone');
+    expect(text).not.toContain('staff');
+    const technical = screen.getByTestId('denied-approval-replay-technical');
+    expect(technical.tagName).toBe('DETAILS');
+    expect(technical.hasAttribute('open')).toBe(false);
+    expect(technical.querySelector('summary')?.textContent).toBe(technicalLabel);
+    expect(technical.textContent).toContain('drwxr-xr-x');
   });
 
   it('shows no replay button for mail_send denials', () => {
@@ -249,7 +292,7 @@ describe('AutomationReviewInbox — denied approval replay', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('denied-approval-replay-banner').textContent)
-        .toBe('有 1 项批准未通过，批准后可单独重跑这一步');
+        .toBe('有 1 条审批没批，批准后可补跑');
     });
     expect(screen.getByTestId('denied-approval-replay-step').textContent).not.toContain('Bash');
     expect(screen.getByTestId('denied-approval-replay-step').textContent).not.toContain('ls -la');

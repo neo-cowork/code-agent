@@ -4,23 +4,15 @@ import type {
   UnattendedApprovalDenial,
 } from '@shared/contract/cron';
 import { isReplayableUnattendedDenial } from '@shared/cronDeniedApprovalReplay';
-import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import { useI18n } from '../../../hooks/useI18n';
 import { cronClient } from '../../../services/cronClient';
 import { Button } from '../../primitives/Button';
-
-const STEP_SUMMARY_MAX_CHARS = 80;
-
-function cleanReplayOutput(output: string | undefined): string {
-  if (!output) return '';
-  return output.replace(/^\[cwd:\s*[^\]]*\]\r?\n?/, '').trim();
-}
-
-function humanStepSummary(tool: string, language: 'zh' | 'en'): string {
-  const label = toolUserLabel(tool, language).trim();
-  if (label.length <= STEP_SUMMARY_MAX_CHARS) return label;
-  return `${label.slice(0, STEP_SUMMARY_MAX_CHARS - 1)}…`;
-}
+import {
+  cleanReplayOutput,
+  deniedStepKind,
+  describeDeniedStep,
+  presentReplayOutput,
+} from './deniedReplayPresentation';
 
 interface DeniedApprovalReplaySectionProps {
   executionId?: string;
@@ -59,6 +51,7 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
   for (const item of replays) replaysById.set(item.approvalId, item);
   for (const [id, item] of Object.entries(localReplays)) replaysById.set(id, item);
 
+  const denialsById = new Map(replayableDenials.map((denial) => [denial.approvalId, denial]));
   const pendingDenials = replayableDenials.filter((denial) => !replaysById.has(denial.approvalId));
   const resolvedReplays = Array.from(replaysById.values());
 
@@ -112,7 +105,7 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
               const isRunning = Boolean(runningById[denial.approvalId]);
               const isUnavailable = Boolean(unavailableById[denial.approvalId]);
               const hasFailedRequest = Boolean(failedRequestById[denial.approvalId]);
-              const stepText = copy.stepSentence.replace('{step}', humanStepSummary(denial.tool, lang));
+              const stepText = copy.stepSentence.replace('{step}', describeDeniedStep(denial, copy, lang));
 
               return (
                 <div
@@ -166,6 +159,9 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
           <div className="mt-2 space-y-2">
             {resolvedReplays.map((replay) => {
               const succeeded = replay.status === 'succeeded';
+              const denial = denialsById.get(replay.approvalId);
+              const view = presentReplayOutput(replay.output, deniedStepKind(denial));
+              const technical = succeeded ? cleanReplayOutput(replay.output) : replay.error?.trim();
               return (
                 <div
                   key={replay.approvalId}
@@ -174,7 +170,7 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs text-zinc-200">
-                      {humanStepSummary(replay.tool, lang)}
+                      {describeDeniedStep(denial ?? replay, copy, lang)}
                     </span>
                     <span
                       className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] ${
@@ -188,12 +184,30 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                     </span>
                   </div>
                   {succeeded ? (
-                    <p
-                      className="mt-1.5 whitespace-pre-wrap break-words text-xs text-zinc-200"
-                      data-testid="denied-approval-replay-output"
-                    >
-                      {cleanReplayOutput(replay.output) || copy.replayEmptyOutput}
-                    </p>
+                    <div className="mt-1.5 text-xs text-zinc-200" data-testid="denied-approval-replay-output">
+                      {view.kind === 'listing' && (
+                        view.names.length === 0 ? (
+                          <p>{copy.resultListingEmpty}</p>
+                        ) : (
+                          <>
+                            <p>
+                              {view.names.length + view.hidden === 1
+                                ? copy.resultListingOne
+                                : copy.resultListingOther.replace('{count}', String(view.names.length + view.hidden))}
+                            </p>
+                            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                              {view.names.map((name) => <li key={name} className="break-all">{name}</li>)}
+                            </ul>
+                            {view.hidden > 0 && (
+                              <p className="mt-1 text-zinc-400">{copy.resultListingMore.replace('{count}', String(view.hidden))}</p>
+                            )}
+                          </>
+                        )
+                      )}
+                      {view.kind === 'text' && <p className="whitespace-pre-wrap break-words">{view.text}</p>}
+                      {view.kind === 'summary' && <p>{copy.resultDoneSummary}</p>}
+                      {view.kind === 'empty' && <p>{copy.replayEmptyOutput}</p>}
+                    </div>
                   ) : (
                     <p
                       className="mt-1.5 whitespace-pre-wrap break-words text-xs text-badge-danger"
@@ -201,6 +215,14 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                     >
                       {copy.replayFailedGeneric}
                     </p>
+                  )}
+                  {technical && (
+                    <details className="mt-2" data-testid="denied-approval-replay-technical">
+                      <summary className="cursor-pointer text-xs text-zinc-400">{copy.technicalDetails}</summary>
+                      <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words text-[11px] text-zinc-400">
+                        {technical}
+                      </pre>
+                    </details>
                   )}
                 </div>
               );
