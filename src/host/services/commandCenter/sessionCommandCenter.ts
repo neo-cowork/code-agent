@@ -11,7 +11,7 @@ import { BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from
 import { getMaxIterations } from '../cloud/featureFlagService';
 import { resolveStoppedTaskOutcome } from './sessionTaskStopConclusion';
 import type { AgentEvent, Message, MessageAttachment, TaskProgressData, ToolProgressData } from '../../../shared/contract';
-import type { TaskOutcome, TaskProgress } from '../../../shared/contract/backgroundTask';
+import type { TaskFailure, TaskOutcome, TaskProgress } from '../../../shared/contract/backgroundTask';
 import type { ToolCall, ToolResult } from '../../../shared/contract/tool';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import type { WorkspaceScope } from '../../../shared/contract/project';
@@ -79,7 +79,7 @@ export interface SessionCommandTask {
   createdAt: number;
   updatedAt: number;
   detail?: string;
-  outcome?: TaskOutcome; rawDetail?: string; // 助手自报结局；原始说明只进展开详情
+  outcome?: TaskOutcome; rawDetail?: string; verdict?: TaskFailure['verdict']; // 助手自报结局；原始说明只进展开详情；宿主判决码
   leftoverPaths?: string[];
   summary?: string;
   /** 模型侧结果文本：detail 规范化后按 SESSION_COMMAND_TASK_RESULT_MODEL_MAX_CHARS 封顶（超限带截断标记）；UI/账本仍读 240 字 summary。 */
@@ -988,7 +988,7 @@ export class SessionCommandCenter {
         progress: task.progress,
         ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths } : {}),
         ...(task.status === 'failed' && task.detail
-          ? { failure: { message: task.detail, reason: task.leftoverPaths ? BACKGROUND_TASK_DELETE_INCOMPLETE : 'session_command_task_failed', ...(task.outcome ? { outcome: task.outcome } : {}) } }
+          ? { failure: { message: task.detail, reason: task.leftoverPaths ? BACKGROUND_TASK_DELETE_INCOMPLETE : 'session_command_task_failed', ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
           : {}),
         metadata: {
           shortName: task.shortName,

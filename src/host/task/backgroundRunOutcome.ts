@@ -11,6 +11,8 @@ import {
   formatSessionTaskDeliveryFailure,
   formatSessionTaskOutcomeNotDone,
   formatSessionTaskUserDenied,
+  sessionTaskDeliveryFailureCode,
+  type SessionTaskDeliveryFailure,
   type SessionTaskResultStatusWordLocale,
 } from '../../shared/constants/sessionCommandCenter';
 import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
@@ -57,12 +59,13 @@ function extractTaskOutcome(text: string | undefined): { text: string; outcome?:
 
 type BackgroundRunTerminal =
   | { type: 'task_cancelled'; data: { detail: string } }
-  | { type: 'task_error'; data: { error: string; rawDetail?: string; outcome?: TaskOutcome } }
+  | { type: 'task_error'; data: { error: string; rawDetail?: string; outcome?: TaskOutcome; verdict?: SessionTaskDeliveryFailure } }
   | { type: 'task_completed'; data: { conclusion?: string; outcome?: TaskOutcome } };
 
 /**
  * 后台助手跑完后的终态事件。error / conclusion 是折叠面的那一句；命令行、报错原文、助手自己的说明
- * 放 rawDetail，只在展开详情里出现。
+ * 放 rawDetail，只在展开详情里出现。宿主已有更具体的判决（等不到批准 / 工具连续出错）时，那句是折叠句，
+ * 判决码随 verdict 一起下发：各界面据它取同一句，不被助手自报的通用句盖掉。
  */
 export function resolveBackgroundRunTerminal(input: {
   messages: readonly Message[];
@@ -79,22 +82,25 @@ export function resolveBackgroundRunTerminal(input: {
   if (!deliveryFailure && !reportedNotDone) {
     return { type: 'task_completed', data: { conclusion: text || undefined, ...(outcome ? { outcome } : {}) } };
   }
+  const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
+  const verdictSentence = verdict ? formatSessionTaskDeliveryFailure(verdict, locale) : undefined;
   if (deliveryFailure === 'command_failed' || reportedNotDone) {
     const command = describeFailedCommand(messages, input.workingDirectory, locale, reportedNotDone !== undefined);
     const rawDetail = [command, outcome?.reason, text].filter(Boolean).join('\n\n');
     return {
       type: 'task_error',
       data: {
-        // 已有更具体的白话判决（等不到批准 / 工具连续出错）时沿用它；助手自报 done 的 reason 绝不放进「没做完」句。
-        error: formatSessionTaskDeliveryFailure(deliveryFailure, locale)
+        // 宿主有更具体的白话判决时沿用它；助手自报 done 的 reason 绝不放进「没做完」句。
+        error: verdictSentence
           ?? formatSessionTaskOutcomeNotDone(locale, reportedNotDone ?? 'failed', reportedNotDone ? outcome?.reason : undefined),
         ...(rawDetail ? { rawDetail } : {}),
         ...(outcome ? { outcome } : {}),
+        ...(verdict ? { verdict } : {}),
       },
     };
   }
   return {
     type: 'task_error',
-    data: { error: formatSessionTaskDeliveryFailure(deliveryFailure, locale) || text || 'Task delivery failed.' },
+    data: { error: verdictSentence || text || 'Task delivery failed.', ...(verdict ? { verdict } : {}) },
   };
 }

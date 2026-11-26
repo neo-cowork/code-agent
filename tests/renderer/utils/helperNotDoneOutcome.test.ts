@@ -6,9 +6,10 @@ import type { AgentTreeNode } from '../../../src/shared/contract/agentTree';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import { deriveDelegationPresentation } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
 import { en } from '../../../src/renderer/i18n/en';
+import { languages } from '../../../src/renderer/i18n';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
-import { backgroundTaskFailureCopy } from '../../../src/renderer/utils/agentFailureCopy';
+import { backgroundTaskFailureCopy, notDoneOutcome } from '../../../src/renderer/utils/agentFailureCopy';
 import { buildAgentRows } from '../../../src/renderer/utils/agentRows';
 
 afterEach(() => useAppStore.setState({ language: 'zh' }));
@@ -78,6 +79,52 @@ describe('helper reported not done', () => {
     const task = helperTask({ failure: { message: 'x', outcome: { status: 'partial' } } });
     expect(backgroundTaskFailureCopy(task, zh)).toBe(zh.backgroundPanel.helperNotDone.partial);
     expect(backgroundTaskFailureCopy(task, en)).toBe(en.backgroundPanel.helperNotDone.partial);
+  });
+
+  // 宿主已有更具体的判决（等不到批准 / 工具连续出错）时助手也自报了 failed：折叠句由宿主判决决定，
+  // 不被「补上缺少的内容后再试」那句通用话盖掉——用户要做的是去批准，不是补内容。
+  it.each([
+    ['approval_timeout', 'zh', '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。'],
+    ['approval_timeout', 'en', 'The background task could not finish: an action that needed your approval was never approved, so it stopped.'],
+    ['repair_exhausted', 'zh', '后台任务没能完成：它调用的工具连续出错，已停止。'],
+    ['repair_exhausted', 'en', 'The background task could not finish: a tool it used kept failing, so it stopped.'],
+  ] as const)('a host verdict (%s) keeps its own sentence on card, rail and panel row in %s', (verdict, language, sentence) => {
+    useAppStore.setState({ language });
+    const t = languages[language];
+    const task = helperTask({
+      failure: { message: sentence, reason: 'session_command_task_failed', outcome: { status: 'failed', reason: '没批准' }, verdict },
+    });
+    const card = deriveDelegationPresentation(delegateCall, [task], [], t);
+    expect(card?.state).toBe('failed');
+    expect(card?.failure).toBe(sentence);
+    const [row] = buildAgentRows({ members: [], nodes: [], tasks: [task] });
+    expect(row.status).toBe('failed');
+    expect(row.failureReason).toBe(sentence);
+    expect(backgroundTaskFailureCopy(task, t)).toBe(sentence);
+    for (const collapsed of [card?.failure, row.failureReason]) {
+      expect(collapsed).not.toMatch(/补上缺少的内容|Add what is missing/);
+      // the helper wrote its reason in Chinese; none of it may reach the English UI
+      if (language === 'en') expect(collapsed).not.toMatch(/[一-鿿]/);
+    }
+  });
+
+  it('with a host verdict the helper-owned shell row is still not done: the helper did report failed', () => {
+    const task = helperTask({
+      failure: { message: 'x', outcome: { status: 'failed', reason: '没批准' }, verdict: 'approval_timeout' },
+    });
+    const shell: Task = {
+      id: 'shell:7', sessionId: 'session-1', source: 'shell', title: 'cp', status: 'completed', toolCallId: 'call-cp',
+      createdAt: 1, updatedAt: 2, events: [], outputRefs: [], metadata: { exitCode: 0 },
+    };
+    const rows = buildAgentRows({ members: [], nodes: [], tasks: [task, shell] });
+    expect(rows.find((row) => row.key === 'task-1')?.failureReason).toBe('后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。');
+    expect(rows.find((row) => row.key === 'shell:7')?.status).toBe('failed');
+  });
+
+  it('a verdict alone (no helper report) is not read as a helper-reported not-done', () => {
+    const task = helperTask({ failure: { message: 'x', verdict: 'approval_timeout' } });
+    expect(notDoneOutcome(task)).toBeUndefined();
+    expect(backgroundTaskFailureCopy(task, en)).toBe('The background task could not finish: an action that needed your approval was never approved, so it stopped.');
   });
 
   it('member rail: a linked agent node that says completed is overridden to failed', () => {

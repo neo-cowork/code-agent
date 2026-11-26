@@ -79,6 +79,7 @@ type EventData = {
   artifacts?: Array<{ artifactId?: string; path?: string }>;
   rawDetail?: string;
   outcome?: { status: string; reason?: string };
+  verdict?: string;
 };
 
 function artifact(artifactId: string, path: string, role = 'deliverable') {
@@ -92,7 +93,7 @@ function artifact(artifactId: string, path: string, role = 'deliverable') {
 }
 
 function messages(input: {
-  calls: Array<{ id: string; name: string; success: boolean; hostCode?: string; command?: string; failedOutput?: string; workspace?: string; artifact?: ReturnType<typeof artifact> }>;
+  calls: Array<{ id: string; name: string; success: boolean; hostCode?: string; repairExhausted?: boolean; command?: string; failedOutput?: string; workspace?: string; artifact?: ReturnType<typeof artifact> }>;
   conclusion: string;
 }): Message[] {
   return [
@@ -118,6 +119,7 @@ function messages(input: {
         ...(call.success ? { output: 'ok' } : { error: 'save failed' }),
         ...(call.artifact ? { metadata: { artifact: call.artifact } } : {}),
         ...(call.hostCode ? { metadata: { hostReason: { code: call.hostCode } } } : {}),
+        ...(call.repairExhausted ? { metadata: { repairExhausted: true } } : {}),
         ...(call.failedOutput !== undefined ? { metadata: { code: 'COMMAND_FAILED', output: call.failedOutput, ...(call.workspace ? { writeIsolation: { kind: 'workspace', targetPath: call.workspace } } : {}) } } : {}),
       })),
     },
@@ -608,6 +610,78 @@ describe('TaskManager background delivery verdict', () => {
       }));
       expect(timeout.type).toBe('task_error');
       expect((timeout.data as EventData).error).toContain('一直没有等到批准');
+    });
+
+    it.each([
+      ['approval_timeout', { hostCode: HostReasonCode.PermissionDeniedTimeout }, '没批准',
+        '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。'],
+      ['repair_exhausted', { repairExhausted: true }, '工具一直出错',
+        '后台任务没能完成：它调用的工具连续出错，已停止。'],
+    ] as const)('a host verdict (%s) outranks the helper report: the event keeps its own sentence and names the verdict', async (verdict, failure, reason, sentence) => {
+      const event = await runBackgroundTask(messages({
+        calls: [{ id: 'bash-2', name: 'Bash', success: false, ...failure }],
+        conclusion: `${MARKER}${JSON.stringify({ status: 'failed', reason })}\nstopped`,
+      }));
+      expect(event.type).toBe('task_error');
+      const data = event.data as EventData;
+      // The host's sentence stays the collapsed one; the helper's own words only reach the expanded details.
+      expect(data.error).toBe(sentence);
+      expect(data.outcome).toEqual({ status: 'failed', reason });
+      expect(data.verdict).toBe(verdict);
+      expect(data.rawDetail).toBe(`${reason}\n\nstopped`);
+    });
+
+    it('names the verdict when the helper wrote no marker either; nothing else is added to the event', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [{ id: 'bash-2', name: 'Bash', success: false, hostCode: HostReasonCode.PermissionDeniedTimeout }],
+        conclusion: 'Timed out.',
+      }));
+      expect(event.data).toEqual({
+        taskId: 'task-1',
+        error: '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。',
+        verdict: 'approval_timeout',
+      });
+    });
+
+    it('settles an approval timeout + helper-reported failed with the specific sentence on every collapsed surface and the verdict in the ledger', async () => {
+      configState.language = 'zh';
+      resetSessionTaskConcurrencyPoolForTest();
+      resetBackgroundTaskLedgerForTest();
+      orchestratorState.messageRuns.push(messages({
+        calls: [{ id: 'bash-2', name: 'Bash', success: false, hostCode: HostReasonCode.PermissionDeniedTimeout }],
+        conclusion: `${MARKER}{"status":"failed","reason":"没批准"}\nstopped`,
+      }));
+      const manager = new TaskManager({ maxConcurrentTasks: 1 });
+      manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
+      const projectTerminalResult = vi.fn();
+      const center = new SessionCommandCenter(manager, {
+        projectTerminalResult, persistMemberInput: vi.fn(), wakeForegroundBrain: vi.fn(),
+      });
+      const spawned = await center.spawn({
+        sessionId: 'session-1', title: 'Archive', shortName: 'archive', laneKey: 'archive',
+        submissionKey: 'archive-approval-timeout', prompt: 'copy the report',
+        workspaceScope: createWorkspaceScope('project-1', [{
+          sourceId: 'primary', path: '/work', role: 'primary', access: 'read_write',
+        }]),
+      });
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      await vi.waitFor(() => expect(projectTerminalResult).toHaveBeenCalled());
+      const [task, projectedStatus] = projectTerminalResult.mock.calls[0];
+      expect(projectedStatus).toBe('failed');
+
+      const specific = '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。';
+      const ledgerTask = getBackgroundTaskLedger().listTasks({ sessionId: 'session-1' })[0];
+      expect(ledgerTask.status).toBe('failed');
+      // Two structured facts travel together: what the helper reported (outcome) and the host verdict that outranks it.
+      expect(ledgerTask.failure).toEqual({
+        message: specific, reason: 'session_command_task_failed',
+        outcome: { status: 'failed', reason: '没批准' }, verdict: 'approval_timeout',
+      });
+      expect(ledgerTask.summary).toBe(specific);
+      expect(task.stopped?.content).toBe(specific);
+      expect(String(ledgerTask.metadata?.resultMarkdown)).toContain('没批准');
+      expect(JSON.stringify(ledgerTask)).not.toContain(MARKER);
+      center.dispose();
     });
 
     it('turns partial into task_error with the partial sentence, in English too', async () => {

@@ -542,4 +542,27 @@ describe('buildLedgerTaskRecords — 失败原因语义化清洗（FB-746）', (
     expect(record.resumeHint).toBe('目标网站拒绝了这次登录，需要重新授权后再试');
     expect(record.resumeHintCategory).toBeUndefined();
   });
+
+  // 助手自报 failed、宿主又已有更具体的判决（等不到批准）：右侧概览提示保留宿主那一句，
+  // 不被「补上缺少的内容后再试」的通用句盖掉（用户要做的是去批准）。
+  it.each([
+    ['zh', '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。'],
+    ['en', 'The background task could not finish: an action that needed your approval was never approved, so it stopped.'],
+  ] as const)('助手自报失败但宿主已有更具体的判决：%s 概览提示保留宿主那一句', (language, sentence) => {
+    const task = makeLedgerTask({
+      id: 'task-1', source: 'session_command_center', sessionId: 'session-1', status: 'failed',
+      title: '把报告复制到归档文件夹',
+      failure: {
+        message: sentence, reason: 'session_command_task_failed',
+        outcome: { status: 'failed', reason: '没批准' }, verdict: 'approval_timeout',
+      },
+    });
+    const [record] = buildLedgerTaskRecords([task], 'session-1', language);
+    expect(record.status).toBe('blocked');
+    expect(record.resumeHint).toBe(sentence);
+    expect(record.resumeHintCategory).toBeUndefined();
+    expect(record.resumeHint).not.toMatch(/补上缺少的内容|Add what is missing/);
+    // 助手的 reason 是中文，en 界面的提示里一个字都不能带出来
+    if (language === 'en') expect(record.resumeHint).not.toMatch(/[一-鿿]/);
+  });
 });

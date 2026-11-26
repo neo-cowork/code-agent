@@ -2,6 +2,7 @@
 // Background Task Types - shared contract for main-side task ledgers
 // ============================================================================
 
+import type { SessionTaskDeliveryFailure } from '../constants/sessionCommandCenter';
 import type { SwarmAgentContextSnapshot } from './swarm';
 
 export type TaskStatus =
@@ -82,6 +83,8 @@ export interface TaskFailure {
   category?: string;
   /** 助手自报 failed / partial 时的结构化结局；各界面据它判「没做完」，不看文字。 */
   outcome?: TaskOutcome;
+  /** 宿主的终态判决（等不到批准 / 工具连续出错）：折叠那一句由它决定，排在助手自报的通用句前面。 */
+  verdict?: SessionTaskDeliveryFailure;
 }
 
 export interface LastToolStep {

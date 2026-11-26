@@ -285,12 +285,17 @@ export function isSessionTaskCommandFailedDetail(detail: string | undefined): bo
     && (detail.startsWith(SESSION_TASK_COMMAND_FAILED_LEAD.zh) || detail.startsWith(SESSION_TASK_COMMAND_FAILED_LEAD.en));
 }
 
+/** 终态交付判决的判决码（等不到批准 / 工具连续出错）；不是这两个码一律当没有。宿主发、渲染端读，同一判据。 */
+export function sessionTaskDeliveryFailureCode(reason: unknown): SessionTaskDeliveryFailure | undefined {
+  return reason === 'approval_timeout' || reason === 'repair_exhausted' ? reason : undefined;
+}
+
 export function formatSessionTaskDeliveryFailure(
   reason: unknown,
   locale: SessionTaskResultStatusWordLocale,
 ): string | undefined {
-  if (reason !== 'approval_timeout' && reason !== 'repair_exhausted') return undefined;
-  return SESSION_TASK_DELIVERY_FAILURE_MESSAGES[locale][reason];
+  const code = sessionTaskDeliveryFailureCode(reason);
+  return code ? SESSION_TASK_DELIVERY_FAILURE_MESSAGES[locale][code] : undefined;
 }
 
 export function formatSessionTaskResultStatusWord(
