@@ -13,6 +13,8 @@ import type { SessionStatusFilter } from '../stores/sessionUIStore';
 import type { SessionState as TaskSessionState } from '../stores/taskStore';
 import { languages, type Language } from '../i18n';
 import { getSessionTitlePlaceholder } from './sessionTitlePlaceholder';
+import { formatEditRoleUserPrompt } from './formatEditRoleUserPrompt';
+import { useRoleLabelsStore } from '../stores/roleLabelsStore';
 
 export type SessionStatusKind = 'background' | 'live' | 'approval' | 'paused' | 'error' | 'done' | 'incomplete' | 'idle';
 
@@ -78,7 +80,14 @@ export function matchesSessionStatusFilter(
 }
 
 export function getDisplaySessionTitle(title?: string | null, language: Language = 'zh'): string {
-  const cleanTitle = humanizeInternalText(stripPastedContentTitle(title ?? ''), language, { omitIds: true }).text;
+  // 种子标题 `/edit-role <roleId>` 先投影成人话，再走 humanize（后者会把 id 抹掉）
+  const projectedTitle = formatEditRoleUserPrompt(
+    stripPastedContentTitle(title ?? ''),
+    languages[language].roleEditReceipt.userPrompt,
+    useRoleLabelsStore.getState().labels[language],
+    language,
+  );
+  const cleanTitle = humanizeInternalText(projectedTitle, language, { omitIds: true }).text;
   // Expert threads are titled with the roleId; show the localized nickname. Display only: never write this back.
   const roleTitle = cleanTitle.trim();
   return localizeDisplaySessionTitle(localizeBuiltinRole(roleTitle, { name: roleTitle }, language).name, language);

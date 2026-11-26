@@ -3,6 +3,7 @@ import { buildSessionSearchText, getSessionStatusPresentation, getDisplaySession
 import { buildOverviewRunHeaderModel } from '../../../src/renderer/utils/overviewRunHeader';
 import { stripCronPromptDecoration } from '../../../src/shared/cronRunMessage';
 import { buildSessionTitle, resolveSessionTitle, sessionTitleSource } from '../../../src/shared/sessionTitlePlaceholder';
+import { useRoleLabelsStore } from '../../../src/renderer/stores/roleLabelsStore';
 import type { SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
 
 describe('sessionPresentation', () => {
@@ -261,5 +262,16 @@ describe('automatic-session run titles', () => {
 
   it('strips host decoration from the user instruction used as a run title', () => {
     expect(stripCronPromptDecoration(decorated).trim()).toBe('读取 notes.txt');
+  });
+
+  it('projects a raw /edit-role seed title to the expert display name', () => {
+    const before = useRoleLabelsStore.getState().labels;
+    useRoleLabelsStore.setState({ labels: { zh: { 'morning-briefing-helper': '晨间简报官' }, en: { 'morning-briefing-helper': 'Morning Briefer' } } });
+    try {
+      expect(getDisplaySessionTitle('/edit-role morning-briefing-helper', 'zh')).toBe('修改专家：晨间简报官');
+      expect(getDisplaySessionTitle('/edit-role morning-briefing-helper', 'en')).toBe('Edit expert: Morning Briefer');
+    } finally {
+      useRoleLabelsStore.setState({ labels: before });
+    }
   });
 });
