@@ -80,13 +80,14 @@ export function matchesSessionStatusFilter(
 }
 
 export function getDisplaySessionTitle(title?: string | null, language: Language = 'zh'): string {
-  // 种子标题 `/edit-role <roleId>` 先投影成人话，再走 humanize（后者会把 id 抹掉）
-  const projectedTitle = formatEditRoleUserPrompt(
-    stripPastedContentTitle(title ?? ''),
-    languages[language].roleEditReceipt.userPrompt,
-    useRoleLabelsStore.getState().labels[language],
-    language,
-  );
+  // 种子标题 `/edit-role <roleId>` 先投影成人话，再走 humanize（后者会把 id 抹掉）。
+  // 旧版本自动标题会把种子截成 `/edit-role <id 前缀>...`：前缀在已加载专家里唯一命中时还原成完整 id。
+  const labels = useRoleLabelsStore.getState().labels[language];
+  const rawTitle = stripPastedContentTitle(title ?? '');
+  const truncated = /^\/edit-role\s+(\S+?)(?:\.{3}|…)$/.exec(rawTitle.trim());
+  const prefixMatches = truncated ? Object.keys(labels).filter((id) => id.startsWith(truncated[1])) : [];
+  const seedTitle = prefixMatches.length === 1 ? `/edit-role ${prefixMatches[0]}` : rawTitle;
+  const projectedTitle = formatEditRoleUserPrompt(seedTitle, languages[language].roleEditReceipt.userPrompt, labels, language);
   const cleanTitle = humanizeInternalText(projectedTitle, language, { omitIds: true }).text;
   // Expert threads are titled with the roleId; show the localized nickname. Display only: never write this back.
   const roleTitle = cleanTitle.trim();

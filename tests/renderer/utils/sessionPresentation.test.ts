@@ -270,6 +270,8 @@ describe('automatic-session run titles', () => {
     try {
       expect(getDisplaySessionTitle('/edit-role morning-briefing-helper', 'zh')).toBe('修改专家：晨间简报官');
       expect(getDisplaySessionTitle('/edit-role morning-briefing-helper', 'en')).toBe('Edit expert: Morning Briefer');
+      // 旧版自动标题截断出来的种子（前缀唯一命中）
+      expect(getDisplaySessionTitle('/edit-role morning-briefing-he...', 'zh')).toBe('修改专家：晨间简报官');
     } finally {
       useRoleLabelsStore.setState({ labels: before });
     }
