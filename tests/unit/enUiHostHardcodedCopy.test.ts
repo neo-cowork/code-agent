@@ -53,6 +53,22 @@ describe('built-in expert copy in English UI', () => {
     expect(localizeBuiltinRoleCopy(role.id, { ...copy, description: '我改过的描述' }, 'en').description).toBe('我改过的描述');
     expect(localizeBuiltinRoleCopy('我的专家', copy, 'en')).toBe(copy);
   });
+
+  it('keeps tags and quick prompts the user edited and translates only the factory items', () => {
+    const role = BUILTIN_ROLES.find((candidate) => candidate.id === '牧之')!;
+    const edited = { tags: ['我加的标签', 'constructor'], quickPrompts: ['帮我把这季度的路线图排一下'] };
+    expect(localizeBuiltinRoleCopy(role.id, edited, 'en')).toEqual(edited);
+
+    const [firstTag, , lastTag] = role.visual.tags;
+    const [, secondPrompt, thirdPrompt] = role.visual.quickPrompts;
+    expect(localizeBuiltinRoleCopy(role.id, {
+      tags: [firstTag, '我加的标签', lastTag],
+      quickPrompts: ['帮我把这季度的路线图排一下', secondPrompt, thirdPrompt],
+    }, 'en')).toEqual({
+      tags: ['Requirements', '我加的标签', 'Review prep'],
+      quickPrompts: ['帮我把这季度的路线图排一下', 'Turn these requirements into a PRD engineering can start from', 'Next week is the review. Help me prepare a one-pager and likely questions'],
+    });
+  });
 });
 
 describe('role wake titles', () => {
