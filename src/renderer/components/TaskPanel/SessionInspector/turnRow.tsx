@@ -30,19 +30,24 @@ import { humanizeToolError, humanizeToolFailureReason, localizeToolUserMessage }
 import type { Translations } from '../../../i18n';
 import { AgentFailureCode, inferAgentFailureCode } from '@shared/contract';
 import { stampSurfaceVerdict } from '@shared/contract/planning';
+import { isParkedApprovalClosureSentence } from '@shared/parkedApprovalClosure';
 
 function humanizeDispatchTool(
   toolName: string,
   toolAction: string | null | undefined,
   success: boolean,
+  error: string | null,
   t: Translations,
 ): string {
+  const notRun = !success && isParkedApprovalClosureSentence(error);
   const label = humanizeToolStep(
     toolName,
     toolAction ? { action: toolAction } : undefined,
     t,
     undefined,
     success ? 'completed' : 'failed',
+    undefined,
+    notRun ? { notRun: true } : undefined,
   );
   return label.includes(toolName) ? t.rendererHumanPipe.sessionInspector.genericTool : label;
 }
@@ -238,7 +243,7 @@ function TurnActivitySummary({ segment }: { segment: TurnSegment }) {
               <div key={index} className="flex items-baseline gap-2 whitespace-nowrap" data-testid="inspector-activity-detail-row">
                 <span className={`h-1.5 w-1.5 shrink-0 translate-y-[-1px] rounded-full ${row.success ? 'bg-badge-success' : 'bg-badge-danger'}`} />
                 <span className="shrink-0 text-zinc-500">{detail.bucketLabel[row.bucket]}</span>
-                <span className="shrink-0 text-[10px] text-zinc-400">{humanizeDispatchTool(row.toolName, row.toolAction, row.success, t)}</span>
+                <span className="shrink-0 text-[10px] text-zinc-400">{humanizeDispatchTool(row.toolName, row.toolAction, row.success, row.error, t)}</span>
                 {!row.success && (
                   <span className="shrink-0 text-badge-danger">
                     {row.userMessage !== undefined ? localizeToolUserMessage(row.userMessage, t) : (approvalOutcome

@@ -5,16 +5,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TraceLedgerEvent, TraceSessionRead } from '../../../src/renderer/services/traceLedgerClient';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '../../../src/shared/parkedApprovalClosure';
 
 const traceApi = vi.hoisted(() => ({
   read: null as TraceSessionRead | null,
   tails: [] as TraceSessionRead[],
   tailCalls: 0,
+  language: 'zh' as 'zh' | 'en',
 }));
 
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ language: 'zh', t: zh }) };
+  const { en } = await import('../../../src/renderer/i18n/en');
+  return {
+    useI18n: () => (traceApi.language === 'en' ? { language: 'en', t: en } : { language: 'zh', t: zh }),
+  };
 });
 
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
@@ -69,6 +74,7 @@ beforeEach(() => {
   traceApi.read = null;
   traceApi.tails = [];
   traceApi.tailCalls = 0;
+  traceApi.language = 'zh';
 });
 
 describe('层1 终态用词：空闲回收 vs 用户停止', () => {
@@ -315,6 +321,59 @@ describe('A · 层1 工具汇总句（可展开逐条明细）', () => {
     const summary = await screen.findByTestId('inspector-turn-activity');
     expect(summary.textContent).toContain('查阅 1 次');
     expect(screen.queryByTestId('inspector-activity-detail-toggle')).toBeNull();
+  });
+
+  it.each([
+    {
+      language: 'zh',
+      voidedTitle: '未执行 · 请求运行命令',
+      failedTitle: '运行命令未成功',
+      successTitle: '读取了一个文件',
+    },
+    {
+      language: 'en',
+      voidedTitle: 'Not run · Request to run a command',
+      failedTitle: 'Could not run a command',
+      successTitle: 'Completed a step',
+    },
+  ] as const)('distinguishes voided, failed, and successful dispatch titles in $language', async ({
+    language, voidedTitle, failedTitle, successTitle,
+  }) => {
+    traceApi.language = language;
+    traceApi.read = readWith([
+      event('tool_dispatch', {
+        toolName: 'Bash',
+        stage: 'executor',
+        execution: 'not_executed',
+        success: false,
+        durationMs: 86_400_000,
+        error: PARKED_APPROVAL_CLOSURE_SENTENCES.expiredAfterRestart24h,
+        fromCache: false,
+      }, 1, 1100),
+      event('tool_dispatch', {
+        toolName: 'Bash',
+        success: false,
+        durationMs: 42,
+        error: 'Command failed with exit code 1',
+        fromCache: false,
+      }, 1, 1200),
+      event('tool_dispatch', {
+        toolName: 'Read',
+        success: true,
+        durationMs: 12,
+        error: null,
+        fromCache: false,
+      }, 1, 1300),
+      outcome('n_a', 'failed', 2000),
+    ]);
+    render(<SessionInspector />);
+    fireEvent.click(await screen.findByTestId('inspector-activity-detail-toggle'));
+    const rows = screen.getAllByTestId('inspector-activity-detail-row');
+    expect(rows).toHaveLength(3);
+    expect(within(rows[0]).getByText(voidedTitle).textContent).toBe(voidedTitle);
+    expect(within(rows[0]).queryByText(failedTitle)).toBeNull();
+    expect(within(rows[1]).getByText(failedTitle).textContent).toBe(failedTitle);
+    expect(within(rows[2]).getByText(successTitle).textContent).toBe(successTitle);
   });
 });
 
