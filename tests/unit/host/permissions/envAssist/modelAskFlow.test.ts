@@ -319,9 +319,10 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
     registerEnvAssistHandlers({
       available: () => false,
       open: vi.fn(async () => false),
-      findNotice: async (id) => (mockSessionMessages.get(sessionId) ?? [])
-        .find((m) => m.id === `env-assist:${id}`)?.metadata && ((mockSessionMessages.get(sessionId) ?? [])
-        .find((m) => m.id === `env-assist:${id}`)?.metadata as { envAssist?: EnvAssistNotice }).envAssist,
+      findNotice: async (id) => {
+        const row = (mockSessionMessages.get(sessionId) ?? []).find((m) => m.id === `env-assist:${id}`);
+        return (row?.metadata as { envAssist?: EnvAssistNotice } | undefined)?.envAssist;
+      },
     });
     const call = (action: string, payload?: unknown) => envAssistHandler!({} as never, { action, payload });
 
