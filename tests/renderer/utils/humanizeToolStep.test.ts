@@ -9,6 +9,19 @@ import { humanizeInterruptedToolAction } from '../../../src/renderer/utils/strea
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 
+describe('project-memory draft step', () => {
+  it.each([
+    ['pending-approval', '请求保存项目记忆草稿', 'Request to save a project-memory draft'],
+    ['running', '正在保存项目记忆草稿', 'Saving a project-memory draft'],
+    ['completed', '保存了项目记忆草稿', 'Saved a project-memory draft'],
+    ['failed', '保存项目记忆草稿未成功', 'Could not save a project-memory draft'],
+  ] as const)('names the draft in both languages when %s', (status, expectedZh, expectedEn) => {
+    const args = { topic: 'purpose', content: 'Summarizes daily rainfall readings.' };
+    expect(humanizeToolStep('ProposeProjectMemory', args, zh, undefined, status)).toBe(expectedZh);
+    expect(humanizeToolStep('ProposeProjectMemory', args, en, undefined, status)).toBe(expectedEn);
+  });
+});
+
 describe('event reply step', () => {
   it.each([
     ['pending-approval', '请求回复消息', 'Request to reply to a message'],

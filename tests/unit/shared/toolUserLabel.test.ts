@@ -17,6 +17,13 @@ describe('toolUserLabel', () => {
     }
     expect(toolUserLabel(tool, 'en')).not.toMatch(/[\u3400-\u9fff]/);
   });
+  it('names the draft in both labels and approval notifications', () => {
+    const tool = 'ProposeProjectMemory';
+    expect(toolUserLabel(tool, 'zh')).toBe('保存记忆草稿');
+    expect(toolUserLabel(tool, 'en')).toBe('Save memory draft');
+    expect(permissionNotice(tool, 'zh').body).toBe('等你确认：保存记忆草稿');
+    expect(permissionNotice(tool, 'en').body).toBe('Needs your approval: Save memory draft');
+  });
   it('unknown and missing tools use a complete localized approval sentence', () => {
     expect(permissionNotice(undefined, 'en')).toEqual({ title: 'Approval needed', body: 'An action is waiting for your approval' });
     expect(permissionNotice('internal_tool', 'en').body).toBe('An action is waiting for your approval');
