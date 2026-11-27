@@ -64,8 +64,10 @@ function draftRequest(language: 'zh' | 'en', topic: string): PermissionRequest {
     tool: 'ProposeProjectMemory',
     type: 'file_write',
     timestamp: 1,
-    rawArgs,
-    details: { preview: { type: 'generic', ...buildMemoryDraftPreview(rawArgs, rawArgs.content, language) } },
+    details: {
+      ...rawArgs,
+      preview: { type: 'generic', ...buildMemoryDraftPreview(rawArgs, rawArgs.content, language) },
+    },
   };
 }
 
