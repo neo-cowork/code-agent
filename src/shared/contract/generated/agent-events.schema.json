@@ -2882,6 +2882,7 @@
                 "request_grant",
                 "reauthorize",
                 "open_app_settings",
+                "confirm_model_switch",
                 "restart_and_continue",
                 "recheck",
                 "skip_step"
@@ -2939,6 +2940,24 @@
                   },
                   "required": [
                     "route"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "model": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "provider",
+                    "model"
                   ],
                   "additionalProperties": false
                 }

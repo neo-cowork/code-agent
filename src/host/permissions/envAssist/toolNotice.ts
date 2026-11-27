@@ -124,24 +124,43 @@ export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (
   });
 }
 
-/** Once a probe reads granted: the card's persisted copy becomes "done" (survives reload) and open windows update live. */
-export async function resolveEnvAssistNotice(notice: EnvAssistNotice, now = Date.now()): Promise<void> {
-  await queueNoticeWrite(notice, () => writeResolved(notice, now));
+/** Once a probe reads granted (or a model switch is confirmed): persist "done" and broadcast live. */
+export async function resolveEnvAssistNotice(
+  notice: EnvAssistNotice,
+  now = Date.now(),
+  options?: { doneKey?: string; sentenceParams?: Record<string, string | number> },
+): Promise<EnvAssistNotice | undefined> {
+  let resolvedCopy: EnvAssistNotice | undefined;
+  await queueNoticeWrite(notice, async () => {
+    resolvedCopy = await writeResolved(notice, now, options);
+  });
+  return resolvedCopy;
 }
 
-async function writeResolved(notice: EnvAssistNotice, now: number): Promise<void> {
+async function writeResolved(
+  notice: EnvAssistNotice,
+  now: number,
+  options?: { doneKey?: string; sentenceParams?: Record<string, string | number> },
+): Promise<EnvAssistNotice | undefined> {
   const manager = getSessionManager();
   const messageId = `env-assist:${notice.id}`;
   const persisted = (await manager.getMessages(notice.sessionId)).find((m) => m.id === messageId);
-  if (!persisted) return;
+  if (!persisted) return undefined;
   const current = persisted.metadata?.envAssist;
   if (!current || (current.class === 'offline' ? current.phase !== 'fixing' : current.phase !== 'needs_user' && current.phase !== 'unconfirmed')) return;
   const { action: _action, ...rest } = current;
   const doneKey = current.class === 'offline' ? 'env.offline.resolved'
     : current.class === 'login_expired' ? 'env.done.loginExpired' : `env.done.${current.target?.id ?? ''}`;
-  const resolved: EnvAssistNotice = { ...rest, phase: 'resolved', doneKey, updatedAt: now };
+  const resolved: EnvAssistNotice = {
+    ...rest,
+    phase: 'resolved',
+    doneKey: options?.doneKey ?? doneKey,
+    ...(options?.sentenceParams ? { sentenceParams: { ...current.sentenceParams, ...options.sentenceParams } } : {}),
+    updatedAt: now,
+  };
   await manager.addMessageToSession(notice.sessionId, { ...persisted, metadata: { ...persisted.metadata, envAssist: resolved } });
   emitExternalAgentEvent(notice.sessionId, { type: 'env_assist_notice', data: resolved });
+  return resolved;
 }
 
 /** Sign-in was cancelled or timed out: persist honest unconfirmed copy with Retry + secondary skip. */

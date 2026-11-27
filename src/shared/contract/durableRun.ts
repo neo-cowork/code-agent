@@ -1,4 +1,4 @@
-import { isEnvBlockerClass, type EnvBlockerClass } from './envAssist';
+import { isEnvBlockerClass, isModelEnvBlockerClass, type EnvBlockerClass } from './envAssist';
 import type { AgentEngineKind } from './agentEngine';
 
 export const DURABLE_RUN_SCHEMA_VERSION = 1 as const;
@@ -167,7 +167,8 @@ export interface RunEnvelope {
   /** Wall-clock time a quota_wait park may continue. Cleared with the cause. */
   quotaWaitDueAt?: number;
   envBlocked?:
-    | { class: Exclude<EnvBlockerClass, 'offline'>; target: string; toolCallId: string }
+    | { class: Exclude<EnvBlockerClass, 'offline' | 'quota_exhausted' | 'model_capability'>; target: string; toolCallId: string }
+    | { class: 'quota_exhausted' | 'model_capability'; target: string; toolCallId?: never }
     | { class: 'offline'; target: 'network'; toolCallId?: never; endpoint: string; provider: string; deadlineAt: number };
   terminal?: RunTerminal;
   createdAt: number;
@@ -368,6 +369,21 @@ export function assertRunEnvelope(envelope: RunEnvelope): void {
   assertChildRunProjection(envelope.runId, envelope.childRuns ?? []);
 }
 
+/** Runtime validation shared by assertRunParkMetadata and crash-recovery pendingEnvResume. */
+export function isValidEnvBlockedMetadata(block: unknown): block is NonNullable<RunEnvelope['envBlocked']> {
+  if (!block || typeof block !== 'object') return false;
+  const candidate = block as Partial<NonNullable<RunEnvelope['envBlocked']>>;
+  if (!isEnvBlockerClass(candidate.class)) return false;
+  if (typeof candidate.target !== 'string' || !candidate.target.trim()) return false;
+  if (candidate.class === 'offline') {
+    return candidate.target === 'network' && candidate.toolCallId === undefined && Number.isFinite(candidate.deadlineAt)
+      && typeof candidate.endpoint === 'string' && Boolean(candidate.endpoint)
+      && typeof candidate.provider === 'string' && Boolean(candidate.provider);
+  }
+  if (isModelEnvBlockerClass(candidate.class)) return candidate.toolCallId === undefined;
+  return typeof candidate.toolCallId === 'string' && Boolean(candidate.toolCallId.trim());
+}
+
 /** 停靠元数据（interruptCause / envBlocked）校验；非终态 run 写库前必须通过。 */
 export function assertRunParkMetadata(envelope: RunEnvelope): void {
   if (envelope.interruptCause !== undefined && !isRunInterruptCause(envelope.interruptCause)) {
@@ -382,13 +398,7 @@ export function assertRunParkMetadata(envelope: RunEnvelope): void {
     throw new Error('interruptCause and interrupt_cause must agree');
   }
   if (envelope.envBlocked !== undefined) {
-    const block = envelope.envBlocked;
-    if (getRunInterruptCause(envelope) !== 'env_blocked' || !block || !isEnvBlockerClass(block.class)
-      || typeof block.target !== 'string' || !block.target.trim()
-      || (block.class === 'offline'
-        ? block.target !== 'network' || block.toolCallId !== undefined || !Number.isFinite(block.deadlineAt)
-          || typeof block.endpoint !== 'string' || !block.endpoint || typeof block.provider !== 'string' || !block.provider
-        : typeof block.toolCallId !== 'string' || !block.toolCallId.trim())) {
+    if (getRunInterruptCause(envelope) !== 'env_blocked' || !isValidEnvBlockedMetadata(envelope.envBlocked)) {
       throw new Error('Invalid envBlocked metadata');
     }
   }
