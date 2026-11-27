@@ -141,7 +141,7 @@ export const enSettingsCore = {
       telegram: 'Telegram',
       httpApi: 'HTTP API',
       externalImport: 'Import from other AI apps',
-      lightMemory: 'Light Memory',
+      lightMemory: 'Memory files',
       sessionStats: 'Session stats',
       modelUsage: 'Model usage',
       automaticScreenMemory: 'Automatic screen memory',
