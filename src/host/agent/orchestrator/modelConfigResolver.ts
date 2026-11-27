@@ -171,7 +171,7 @@ export function clearExhaustedProvidersForRun(runId: string | undefined): void {
   exhaustedProvidersByRun.delete(runId);
 }
 
-export interface AvailableModelCandidate {
+interface AvailableModelCandidate {
   provider: ModelProvider;
   model: string;
   displayName: string;
