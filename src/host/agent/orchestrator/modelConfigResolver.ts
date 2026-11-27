@@ -17,7 +17,6 @@ import { createLogger } from '../../services/infra/logger';
 import { resolveConfiguredDefaultProvider } from '../../../shared/modelDefaults';
 
 import { resolveConfiguredProvider } from '../../model/configuredProvider';
-import { aiSdkSupportsProvider } from '../../model/adapters/aiSdkAdapter';
 import { getFallbackChainForRequest } from '../../model/modelRouterPolicy';
 import { getProviderHealthMonitor } from '../../model/providerHealthMonitor';
 import type { ModelMessage } from '../loopTypes';
@@ -207,7 +206,6 @@ export function pickAvailableModel(input: {
     const provider = candidate.provider as ModelProvider;
     if (provider === input.currentProvider) continue;
     if (exhausted?.has(provider)) continue;
-    if (!aiSdkSupportsProvider(candidate.provider, candidate.model)) continue;
     if (healthMonitor.getHealth(candidate.provider)?.status === 'unavailable') continue;
     if (!input.configService.getApiKey(provider)) continue;
 
