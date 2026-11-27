@@ -226,6 +226,18 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
     );
     expect(mockInferenceViaAiSdk).toHaveBeenCalledTimes(2);
     expect(transientRes.actualProvider).toBe('deepseek');
+
+    mockInferenceViaAiSdk.mockClear();
+    mockInferenceViaAiSdk
+      .mockRejectedValueOnce(new Error('reasoning loop detected: repetitive reasoning'))
+      .mockResolvedValueOnce({ type: 'text', content: 'ok', usage: { inputTokens: 1, outputTokens: 1 } });
+    const loopRes = await runAiSdkInferenceWithProviderFallback(
+      [{ role: 'user', content: 'Summarize notes.txt' }],
+      [],
+      makeConfig({ adaptive: true }),
+    );
+    expect(mockInferenceViaAiSdk).toHaveBeenCalledTimes(2);
+    expect(loopRes.actualProvider).toBe('deepseek');
   });
 
   it('parks on 402 without calling fallback, stays parked until user clicks confirm, then switches override and continues same run', async () => {

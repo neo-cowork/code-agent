@@ -263,7 +263,6 @@ export async function runAiSdkInferenceWithProviderFallback(
     // even in adaptive mode. Transient categories (5xx, timeouts, network, bare rate_limit) keep today's fallback.
     if (
       fallbackCategory === 'quota'
-      || fallbackCategory === 'model'
       || classifyModelEnvBlockerClass(primaryErr) !== null
     ) {
       throw primaryErr;

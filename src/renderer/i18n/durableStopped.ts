@@ -32,7 +32,7 @@ export const durableStoppedEn: typeof durableStoppedZh = {
     loginTargetFallback: 'the account',
     envPreparing: 'Preparing {target} · it continues by itself once ready',
     envPreparingStep: 'Preparing {target}',
-    envWaitingModel: 'Waiting for you to confirm switching models',
+    envWaitingModel: 'Paused until you decide whether to switch models',
     envTargetFallback: 'the needed access',
   },
 };
