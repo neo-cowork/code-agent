@@ -284,7 +284,7 @@ export const cronCenterZh = {
       retryDelayHint: '留空会自动逐步增加等待时间（30 秒到 15 分钟）。',
       durationInvalid: '请输入有效的非负时长。',
       durationUnits: { seconds: '秒', minutes: '分钟', hours: '小时' },
-      agentTypeLabel: 'Agent 类型',
+      agentTypeLabel: '执行方式',
       taskInstructionsLabel: '任务指令',
       extraParametersDisclosure: '高级：附加参数（可选）',
       extraParametersHint: '填写 JSON 对象，为任务传入额外参数。没有附加参数时保持空白或 {} 即可。',
@@ -312,7 +312,7 @@ export const cronCenterZh = {
     webhook: {
       gateUnconfigured: '使用 Webhook 触发前，需要先填写云端计划任务服务的地址和令牌。已填的内容会保留，设置好回来继续。',
       gotoSettings: '去设置',
-      budgetRequired: 'Webhook 任务只能在本机以 Agent 方式运行，并且必须设置单次预算上限。',
+      budgetRequired: 'Webhook 任务只能在本机由 Neo 自动执行，并且必须设置单次预算上限。',
       cardTitle: 'Webhook 链接',
       cardUrlLabel: '把这个链接粘贴到 Sentry / Linear 等系统的 Webhook 设置里',
       copy: '复制链接',
@@ -356,7 +356,7 @@ export const cronCenterZh = {
     eventChatManualLabel: '会话 / 群 ID（可选）',
     eventChatManualPlaceholder: '粘贴会话或群的 ID，留空 = 任意会话',
     eventChatManualHint: '该通道不能自动列出会话。请打开对应会话详情复制 ID；留空 = 任意会话。',
-    eventConstraintsHint: '事件触发任务只能在本机运行，动作固定为 Agent 任务；必须设置「单次预算上限 (USD)」。',
+    eventConstraintsHint: '事件触发任务只能在本机运行，动作固定为「Neo 自动执行任务」；必须设置「单次预算上限 (USD)」。',
     eventBudgetLabel: '单次预算上限 (USD)',
     eventBudgetHint: '事件触发任务必填：本次运行花费超过该金额即停车并自动停用。',
     flatFeeBudgetNoteSettings: '{model} 是包月模型，不按美元计费，美元上限对它不生效。要让上限起作用，请换成按量计费的模型。',
@@ -368,7 +368,7 @@ export const cronCenterZh = {
     eventValidation: {
       'invalid-schedule': '先选一个触发账号：通道消息触发需要绑定一个已连接的消息通道账号。',
       'requires-local': '事件触发任务只能在本机运行，执行位置请保持「本地」。',
-      'agent-only': '事件触发任务只支持 Agent 动作，请把动作类型换成 Agent 任务。',
+      'agent-only': '事件触发任务只能由 Neo 自动执行，请把动作类型换成「Neo 自动执行任务」。',
       'requires-budget': '事件触发任务必须设置单次预算上限：请在「单次预算上限 (USD)」里填一个大于 0 的数，单次运行花费超过它就会停车并自动停用。',
     } satisfies Record<EventScheduleValidationReason, string>,
     // /schedule 确认卡的 event 草案行（N-CRON-EVENT-CREATE-CHAT）：群行/预算行的标签与兜底。
@@ -802,7 +802,7 @@ export const cronCenterEn: typeof cronCenterZh = {
       retryDelayHint: 'Leave blank for automatic increasing waits (30 seconds to 15 minutes).',
       durationInvalid: 'Enter a valid non-negative duration.',
       durationUnits: { seconds: 'seconds', minutes: 'minutes', hours: 'hours' },
-      agentTypeLabel: 'Agent type',
+      agentTypeLabel: 'Task type',
       taskInstructionsLabel: 'Task instructions',
       extraParametersDisclosure: 'Advanced: extra parameters (optional)',
       extraParametersHint: 'Enter a JSON object to pass extra parameters to the task. Leave it blank or use {} when none are needed.',
@@ -829,7 +829,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     webhook: {
       gateUnconfigured: 'Webhook triggers need the cloud scheduler address and token first. What you have filled in is kept; finish setup and come back.',
       gotoSettings: 'Go to settings',
-      budgetRequired: 'Webhook jobs run locally as an agent task and must have a per-run budget cap.',
+      budgetRequired: 'Webhook jobs run on this machine, are carried out by Neo, and must have a per-run budget cap.',
       cardTitle: 'Webhook link',
       cardUrlLabel: 'Paste this link into the webhook settings of Sentry, Linear or any other system',
       copy: 'Copy link',
@@ -873,7 +873,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     eventChatManualLabel: 'Chat / group ID (optional)',
     eventChatManualPlaceholder: 'Paste the chat or group ID; empty = any chat',
     eventChatManualHint: 'This channel cannot list conversations automatically. Open the chat details and copy its ID; leave empty for any chat.',
-    eventConstraintsHint: 'Event-triggered jobs run on this machine only, use an Agent action, and require a "Per-run budget cap (USD)".',
+    eventConstraintsHint: 'Event-triggered jobs run on this machine only, are carried out by Neo, and require a "Per-run budget cap (USD)".',
     eventBudgetLabel: 'Per-run budget cap (USD)',
     eventBudgetHint: 'Required for event jobs: the run stops and the job is disabled once spending exceeds this cap.',
     flatFeeBudgetNoteSettings: '{model} is a flat-fee model and is not billed in USD, so the USD cap does not apply to it. Switch to a pay-per-use model for the cap to take effect.',
@@ -885,7 +885,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     eventValidation: {
       'invalid-schedule': 'Pick a trigger account first: a channel-message trigger needs a connected messaging account.',
       'requires-local': 'Event-triggered jobs run on this machine only — keep the execution location on Local.',
-      'agent-only': 'Event-triggered jobs only support agent actions — switch the action type to Agent.',
+      'agent-only': 'Event-triggered jobs can only be carried out by Neo. Switch the action type to "Neo runs the task".',
       'requires-budget': 'Event-triggered jobs need a per-run budget cap: enter a number greater than 0 in "Per-run budget cap (USD)"; a run stops and the job is disabled once spending exceeds it.',
     } satisfies Record<EventScheduleValidationReason, string>,
     // /schedule confirm-card rows for event drafts (N-CRON-EVENT-CREATE-CHAT).
