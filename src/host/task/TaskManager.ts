@@ -277,6 +277,11 @@ export class TaskManager extends EventEmitter {
     await this.semaphore.acquire(); this.updateSessionState(sessionId, { status: 'running', startTime: Date.now() });
     this.emitEvent('task_started', sessionId, { runId, resumed: true });
     const wrapper = this.getOrCreateOrchestrator(sessionId);
+    const checkpointState = this.runRegistry.getDurableCheckpointState(runId) as { workspace?: { cwd?: unknown } } | undefined;
+    const resumeCwd = (typeof checkpointState?.workspace?.cwd === 'string' && checkpointState.workspace.cwd.trim())
+      ? checkpointState.workspace.cwd
+      : (getDatabase().isReady ? getDatabase().getSession(sessionId)?.workingDirectory : undefined);
+    if (resumeCwd) wrapper.orchestrator.setWorkingDirectory(resumeCwd, { syncWorkspaceServices: false });
     wrapper.orchestrator.setMessages(inferenceMessages);
     try {
       const { recoveredWorkingDirectory, onRecoveredRunStart, ...runOptions } = options ?? {};
