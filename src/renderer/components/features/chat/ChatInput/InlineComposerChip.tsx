@@ -11,7 +11,7 @@
 //
 // 渲染方式：React portal 进 contenteditable=false 的 DOM 挂载点（见 composerRichTextModel）。
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { BookOpen, FileOutput, History, Sparkles, Target, X } from 'lucide-react';
 import type { AttachmentCategory } from '../../../../../shared/contract';
 import { useI18n } from '../../../../hooks/useI18n';
@@ -99,6 +99,7 @@ export function InlineComposerChip({
   onRemove: (chip: InlineChipView) => void;
 }) {
   const { t } = useI18n();
+  const descriptionId = useId();
   const [failedThumb, setFailedThumb] = useState<string | null>(null);
   const showThumb = chip.kind === 'file' && chip.category === 'image' && !!chip.thumbnail && failedThumb !== chip.thumbnail;
 
@@ -125,17 +126,22 @@ export function InlineComposerChip({
 
   const CommandIcon = chip.kind === 'command' ? (COMMAND_ICONS[chip.id] ?? Target) : null;
   const fileLabelParts = chip.kind === 'file' ? splitFileChipLabel(chip.label) : null;
-  // 带页数等次要说明的文件芯片（如 PDF）保留 220px 上限，避免在 9.5rem 窄宽下压扁文件名和页数
-  const widthCap = chip.kind === 'file' && !chip.description
+  // 所有文件芯片在 sm 以下收窄到 9.5rem（390px 下每行 2 个，含 10 个 PDF 也不超 200px 上限）；
+  // 次要说明（如 PDF 页数）在 sm 以下移入 title 与 aria-describedby，sm+ 原位完整显示。
+  const widthCap = chip.kind === 'file'
     ? 'max-w-[9.5rem] sm:max-w-[220px]'
     : 'max-w-[220px]';
+  const chipTitle = chip.description
+    ? `${chip.title ?? chip.label} · ${chip.description}`
+    : chip.title;
 
   return (
     <span
       role="group"
       tabIndex={0}
       aria-label={chip.label}
-      title={chip.title}
+      aria-describedby={chip.description ? descriptionId : undefined}
+      title={chipTitle}
       data-inline-chip={chip.kind}
       onKeyDown={(event) => {
         if (event.key !== 'Delete' && event.key !== 'Backspace') return;
@@ -175,7 +181,13 @@ export function InlineComposerChip({
         <span className="min-w-0 truncate">{chip.label}</span>
       )}
       {chip.description ? (
-        <span className="shrink-0 whitespace-nowrap text-zinc-500">{chip.description}</span>
+        <span
+          id={descriptionId}
+          data-chip-description=""
+          className="hidden shrink-0 whitespace-nowrap text-zinc-500 sm:inline"
+        >
+          {chip.description}
+        </span>
       ) : null}
       <button /* ds-allow:button: chip 删除是图标级小按钮，Button primitive 无此紧凑图标变体 */
         type="button"
