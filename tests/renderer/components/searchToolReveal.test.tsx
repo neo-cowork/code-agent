@@ -62,7 +62,7 @@ function makeProjection(options?: { includeSecondTool?: boolean; includeSecondHi
         id: 'call-read-1',
         name: 'Read',
         args: { file_path: 'vendor_notes.txt' },
-        status: 'success',
+        success: true,
         result: TEN_LINE_VENDOR_NOTES,
       },
     },
@@ -78,7 +78,7 @@ function makeProjection(options?: { includeSecondTool?: boolean; includeSecondHi
         id: 'call-grep-2',
         name: 'Grep',
         args: { pattern: 'deadline' },
-        status: 'success',
+        success: true,
         result: 'vendor_notes.txt:9:Delivery deadline: 2026-12-15',
       },
     });
