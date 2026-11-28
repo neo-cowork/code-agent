@@ -91,12 +91,20 @@ function getSessionProjectId(session: SidebarGroupKeySource): string | undefined
   return projectId;
 }
 
-export function getSidebarGroupKeyForSession(session: SidebarGroupKeySource): string {
+/**
+ * `spaceProjectIds`: the collaboration spaces the caller knows about (the sidebar's space
+ * catalog). A chat whose project is one of them stays in that space even when its folder is a
+ * Neo task folder and it was never pinned (a task-folder project the user promoted to a space).
+ */
+export function getSidebarGroupKeyForSession(
+  session: SidebarGroupKeySource,
+  spaceProjectIds?: ReadonlySet<string>,
+): string {
   const projectId = getSessionProjectId(session);
   const path = session.workingDirectory?.trim();
-  // An explicitly chosen project (e.g. a chat created inside a space) keeps its group even
-  // when Neo planned a task folder for the chat.
-  if (projectId && session.metadata?.[SESSION_PROJECT_PINNED_METADATA_KEY] === true) {
+  // An explicitly chosen project (e.g. a chat created inside a space) or a space keeps its
+  // group even when Neo planned a task folder for the chat.
+  if (projectId && (session.metadata?.[SESSION_PROJECT_PINNED_METADATA_KEY] === true || spaceProjectIds?.has(projectId))) {
     return projectGroupKey(projectId);
   }
   if (path && isTaskFolderPath(path)) {
@@ -146,7 +154,8 @@ function getGroupPaths(sessions: SessionWithMeta[]): string[] {
  *
  * - Project groups are keyed by persisted projectId.
  * - Sessions without project metadata fall back to full workingDirectory path.
- * - Unpinned chats in a Neo-made task folder join the uncategorized bucket.
+ * - Unpinned chats in a Neo-made task folder join the uncategorized bucket, unless their
+ *   project is one of `spaceProjectIds` (see getSidebarGroupKeyForSession).
  * - The uncategorized bucket (if non-empty) is always appended at the end; its
  *   display name comes from the caller (i18n), not hardcoded here.
  * - `projectFallbackName` covers the rare group with no listed path at all, e.g. a
@@ -157,11 +166,12 @@ export function groupByWorkspace(
   sessions: SessionWithMeta[],
   uncategorizedName: string,
   projectFallbackName: string,
+  spaceProjectIds?: ReadonlySet<string>,
 ): WorkspaceGroup[] {
   const buckets = new Map<string, SessionBucket>();
 
   for (const session of sessions) {
-    const key = getSidebarGroupKeyForSession(session);
+    const key = getSidebarGroupKeyForSession(session, spaceProjectIds);
     const projectId = getSessionProjectId(session);
     const bucket = buckets.get(key);
     if (bucket) {
