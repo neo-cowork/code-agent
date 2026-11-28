@@ -101,6 +101,16 @@ describe('PermissionCard background delete card hides shortcut badges and keyboa
     expect(foldedText).not.toMatch(/y[：:]\s*(允许|allow)/i);
   });
 
+  it('omits the secondary options section when the delete requires one-time approval', () => {
+    const request = { ...makeBackgroundDeleteRequest(), forceConfirm: true };
+    render(<PermissionCard requestOverride={request} sessionIdOverride="session-bg-delete" />);
+
+    const card = screen.getByTestId('permission-card');
+    expect(card.firstElementChild?.getAttribute('data-view-mode')).toBe('expanded');
+    expect(card.textContent).toContain(request.details.command);
+    expect(screen.queryByTestId('permission-secondary-choices')).toBeNull();
+  });
+
   it('keeps y/n/s keyboard shortcuts working after removing visual kbd badges and hint copy', async () => {
     const first = render(<PermissionCard requestOverride={makeBackgroundDeleteRequest('perm-bg-rm-y')} sessionIdOverride="session-bg-delete" />);
     fireEvent.keyDown(window, { key: 'y' });
