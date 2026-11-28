@@ -2,12 +2,15 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
+import { deriveSessionWorkbenchSnapshot } from '../../../src/shared/contract/sessionWorkspace';
 import { SidebarProjectDrawer } from '../../../src/renderer/components/features/sidebar/SidebarProjectDrawer';
 import { SidebarProjectGroup } from '../../../src/renderer/components/features/sidebar/SidebarProjectGroup';
 import type { SidebarSessionItemSharedProps } from '../../../src/renderer/components/features/sidebar/SidebarSessionItem';
+import { SidebarSessionList } from '../../../src/renderer/components/features/sidebar/SidebarSessionList';
 import { languages, type Language } from '../../../src/renderer/i18n';
 import { interpolatePlural } from '../../../src/renderer/i18n/interpolate';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useSessionListLoadStore } from '../../../src/renderer/stores/sessionListPagination';
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({
   open: vi.fn(),
@@ -164,6 +167,87 @@ describe('SidebarProjectDrawer chat subtitle fallback', () => {
 
     expect(subtitle?.textContent).toBe('Key takeaways ready');
   });
+
+  it.each(['zh', 'en'] as const)(
+    'treats a default workspace-only snapshot in SidebarSessionList as having no summary (%s)',
+    (language) => {
+      useAppStore.setState({ language });
+      useSessionListLoadStore.setState({ settled: true, loading: false, error: false, errorCode: null });
+      const workingDirectory = '/Users/alice/work/foo';
+      const group = {
+        key: workingDirectory,
+        name: 'foo',
+        path: workingDirectory,
+        paths: [workingDirectory],
+        isUncategorized: false,
+        latestActivityAt: 1700000000000,
+        sessions: [
+          {
+            id: 'session-ws-1',
+            title: 'Q3 revenue summary',
+            createdAt: 1700000000000,
+            updatedAt: 1700000000000,
+            workingDirectory,
+            messageCount: 4,
+            turnCount: 2,
+            status: 'idle' as const,
+            workbenchSnapshot: deriveSessionWorkbenchSnapshot([], { workingDirectory }),
+          },
+        ],
+      };
+      const baseGroupProps = {
+        projectMetaById: {},
+        setProjectMetaById: vi.fn(),
+        hasSearchFilters: false,
+        expandedWorkspaces: {},
+        collapsingWorkspaces: {},
+        expandedProjectDetails: {},
+        projectDrawerKey: workingDirectory,
+        isCreatingSession: false,
+        creatingWorkspaceKey: null,
+        setProjectDrawerKey: vi.fn(),
+        setExpandedProjectDetails: vi.fn(),
+        handleToggleWorkspaceGroup: vi.fn(),
+        handleOpenWorkspaceAssets: vi.fn(),
+        handleNewWorkspaceChat: vi.fn(),
+        handleOpenProjectArtifactSession: vi.fn(),
+        handleStartProjectGoal: vi.fn(),
+        handleSelectSession: vi.fn(),
+        handleRenameSidebarProject: vi.fn(),
+        handleSetSidebarProjectStatus: vi.fn(),
+        handleSetSidebarProjectDescription: vi.fn(),
+        createWorkspaceChat: vi.fn(),
+        openWorkspacePreview: vi.fn(),
+        sessionItemProps: sharedSessionProps(),
+      };
+      const { getByRole } = render(
+        <SidebarSessionList
+          {...baseGroupProps}
+          groups={[group]}
+          isLoading={false}
+          hasAnySessions
+          filteredSessionsEmpty={false}
+          messageSearchLoading={false}
+          messageSearchFailed={false}
+          searchQuery=""
+          sessionStatusFilter="all"
+          activeStatusFilterLabel=""
+          handleNewChat={vi.fn()}
+          handleNewIndependentSpace={vi.fn()}
+        />,
+      );
+
+      const t = languages[language];
+      const expectedSubtitle = interpolatePlural(t.sidebarProject.messageCount, 4);
+      const cardLabel = t.sidebarProject.openProjectSession.replace('{title}', 'Q3 revenue summary');
+      const card = getByRole('button', { name: cardLabel });
+      const subtitle = card.querySelector('div.mt-0\\.5 > span');
+
+      expect(subtitle?.textContent).toBe(expectedSubtitle);
+      expect(card.textContent).not.toContain('/');
+      expect(card.textContent).not.toContain('~');
+    },
+  );
 });
 
 describe('SidebarProjectGroup header hover title', () => {
