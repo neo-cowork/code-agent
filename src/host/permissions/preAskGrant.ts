@@ -52,10 +52,12 @@ export function resolvePreAskGrant(input: {
   if (input.browserSessionTarget === null) return null;
   const identity = connectorToolGrantIdentity(input.toolName, input.browserSessionTarget ?? input.standingGrantTarget);
   if (!identity) return null;
-  const scopeKey = resolveRunGrantScopeForLookup(input);
+  const scopeKey = input.browserSessionTarget ? undefined : resolveRunGrantScopeForLookup(input);
   const toolGrantTier = input.commandGrantTarget
     ? matchToolGrant(input.sessionId, identity.tool, identity.target, undefined, input.commandGrantTarget, scopeKey)
-    : matchToolGrant(input.sessionId, identity.tool, identity.target, undefined, undefined, scopeKey);
+    : scopeKey !== undefined
+      ? matchToolGrant(input.sessionId, identity.tool, identity.target, undefined, undefined, scopeKey)
+      : matchToolGrant(input.sessionId, identity.tool, identity.target);
   if (toolGrantTier) {
     return {
       ledgerReason: `tool_grant:${toolGrantTier}`,
