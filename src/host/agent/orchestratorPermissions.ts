@@ -32,6 +32,7 @@ import { connectorApprovalDetails } from '../permissions/connectorApprovalDetail
 import { withUserRequestQuote } from '../permissions/approvalUserRequest';
 import { commandGrantKey } from '../permissions/commandGrantTarget';
 import { connectorToolGrantIdentity } from '../permissions/connectorToolAccess';
+import { resolveRunGrantScopeForRequest } from '../permissions/runGrantScope';
 import { matchToolGrant } from '../permissions/toolGrantStore';
 import { getPermissionLevel } from './orchestrator/modelConfigResolver';
 import { createLogger } from '../services/infra/logger';
@@ -233,9 +234,10 @@ export class OrchestratorPermissionIsland {
       const identity = connectorToolGrantIdentity(req.tool, req.details?.standingGrantTarget ?? null);
       if (!identity) continue;
       const commandTarget = commandGrantKey(req.tool, req.details?.commandGrantTarget, sessionId, req.details);
+      const scopeKey = resolveRunGrantScopeForRequest(req);
       const tier = commandTarget
-        ? matchToolGrant(sessionId, identity.tool, identity.target, undefined, commandTarget)
-        : matchToolGrant(sessionId, identity.tool, identity.target);
+        ? matchToolGrant(sessionId, identity.tool, identity.target, undefined, commandTarget, scopeKey)
+        : matchToolGrant(sessionId, identity.tool, identity.target, undefined, undefined, scopeKey);
       if (!tier) continue;
       // 与 preAsk 同判据：本会话刚被拒过的同目标动作不因授权顺带放行。
       if (getDenialRegistry().refuseIfGoalDenied(req, { log: false })) continue;

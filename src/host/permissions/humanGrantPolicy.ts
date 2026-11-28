@@ -15,6 +15,7 @@ import { mintAppGrantSession, mintAppGrantStanding } from './appGrantStore';
 import { recordBrowserSessionGrant } from './browserSessionGrant';
 import { commandGrantKey, usesCommand24hGrant } from './commandGrantTarget';
 import { connectorToolGrantIdentity } from './connectorToolAccess';
+import { resolveOrBindRunGrantScopeForRequest } from './runGrantScope';
 import { mintTool24hGrant, mintToolRunGrant } from './toolGrantStore';
 
 const logger = createLogger('HumanGrantPolicy');
@@ -88,7 +89,7 @@ export function recordHumanGrant(
         requestId: request.id,
       });
     } else {
-      mintToolRunGrant(request.sessionId, identity.tool, identity.target);
+      mintToolRunGrant(request.sessionId, identity.tool, identity.target, undefined, resolveOrBindRunGrantScopeForRequest(request));
     }
   } else if (response === 'allow_24h' && !app?.name) {
     const scoped = usesCommand24hGrant(request.tool);

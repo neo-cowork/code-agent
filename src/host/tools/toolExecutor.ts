@@ -1354,8 +1354,15 @@ export class ToolExecutor {
         // 的请求带上它，哪个 lane 都受害：main 的前台 upload_file 从当场确认被改判停车、
         // cron 自己的停车行标了 backgroundLane 躲过放弃清理成死卡。
         const request = sessionId === rawRequest.sessionId
+          && (rawRequest.runId || !effectiveRunId)
+          && (rawRequest.turnOrigin || !options.turnOrigin)
           ? rawRequest
-          : { ...rawRequest, sessionId };
+          : {
+            ...rawRequest,
+            sessionId,
+            ...(effectiveRunId && !rawRequest.runId ? { runId: effectiveRunId } : {}),
+            ...(options.turnOrigin && !rawRequest.turnOrigin ? { turnOrigin: options.turnOrigin } : {}),
+          };
         if (browserApprovedAction && browserApprovedAction === request.tool && request.details?.action === params.action && request.forceConfirm !== true) return true;
         // 工具体内的开头授权（shadowAdapter 标 grantEligible）先消费已记住的工具级授权：
         // 此前这条路直接弹卡，点了「本次任务内允许」下一次照问（11-17 真机：读日程连弹三张）。
@@ -2447,6 +2454,9 @@ export class ToolExecutor {
         permissionRequest.details.triggeredByAgentMessage = {
           senderAgentId: turnPeerOrigin?.senderAgentId,
         };
+      }
+      if (effectiveRunId && !permissionRequest.runId) {
+        permissionRequest.runId = effectiveRunId;
       }
       if (options.turnOrigin) {
         permissionRequest.turnOrigin = options.turnOrigin;
