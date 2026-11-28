@@ -1,6 +1,39 @@
 // 「由运行记录还原的用户消息」的共享口径：宿主写入标记、模型上下文补回免责声明、
 // 界面剥掉历史行里已拼进正文的旧前缀，三处共用同一段文本。
 import type { Message } from './contract';
+import { extractUserRequest, TURN_SCAFFOLD_BLOCK_TAGS } from './utils/turnScaffold';
+
+const REGISTERED_SCAFFOLD_BLOCK_PATTERNS = TURN_SCAFFOLD_BLOCK_TAGS.map((openTag) => {
+  const tagName = openTag.slice(1, -1);
+  return {
+    prefix: `<${tagName}`,
+    regex: new RegExp(`\\s*<${tagName}(?:\\s[^>]*)?>[\\s\\S]*?<\\/${tagName}>\\s*`, 'g'),
+  };
+});
+
+const TRAILING_APPENDED_USER_REQUEST_RE =
+  /((?:^|\n))<user_request>\r?\n?([\s\S]*?)\r?\n?<\/user_request>(?=\s*\S)/;
+
+function stripRemainingTurnScaffoldBlocks(content: string): string {
+  if (!content.includes('<') || content.trimEnd().endsWith('</user_request>')) return content;
+  let next = content;
+  let changed = false;
+  for (const { prefix, regex } of REGISTERED_SCAFFOLD_BLOCK_PATTERNS) {
+    if (!next.includes(prefix)) continue;
+    regex.lastIndex = 0;
+    const replaced = next.replace(regex, '\n\n');
+    if (replaced !== next) {
+      next = replaced;
+      changed = true;
+    }
+  }
+  if (TRAILING_APPENDED_USER_REQUEST_RE.test(next)) {
+    next = next.replace(TRAILING_APPENDED_USER_REQUEST_RE, '$1$2\n');
+    changed = true;
+  }
+  if (!changed) return content;
+  return next.replace(/\n{3,}/g, '\n\n').trim();
+}
 
 /** 旧版提示全文：只用于识别/剥掉已落库的历史行，不再发给模型。 */
 const LEGACY_TELEMETRY_RECOVERY_NOTICE =
@@ -31,11 +64,15 @@ export function isTelemetryRecoveryNoticeResidue(text: string): boolean {
 }
 
 /**
- * 派生类出口（标题 / 规则摘要 / 技能复盘草稿）共用的用户文本入口：
- * 先剥完整旧前缀留下用户原话；剥完仍以提示开头说明是截断残留，整条丢弃（空串 = 该消息视为没有正文）。
+ * 派生类出口（标题 / 规则摘要 / 技能复盘草稿 / 蒸馏信号 / 目标检查点）共用的用户文本入口：
+ * 先剥外层旧恢复前缀，再拆掉模型面 turn 脚手架（<user_request> 包装及已登记的系统规则块），
+ * 最后兜底剥内层旧恢复前缀；只剩恢复提示截断残留的消息整条丢弃（空串 = 该消息视为没有正文）。
  */
 export function stripTelemetryRecoveryNoticeOrResidue(content: string): string {
-  const stripped = stripTelemetryRecoveryNotice(content);
+  const withoutOuterNotice = stripTelemetryRecoveryNotice(content);
+  if (isTelemetryRecoveryNoticeResidue(withoutOuterNotice)) return '';
+  const extracted = stripRemainingTurnScaffoldBlocks(extractUserRequest(withoutOuterNotice));
+  const stripped = stripTelemetryRecoveryNotice(extracted);
   return isTelemetryRecoveryNoticeResidue(stripped) ? '' : stripped;
 }
 
