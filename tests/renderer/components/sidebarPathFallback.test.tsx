@@ -2,6 +2,7 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
+import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../../src/shared/constants';
 import { deriveSessionWorkbenchSnapshot } from '../../../src/shared/contract/sessionWorkspace';
 import { SidebarProjectDrawer } from '../../../src/renderer/components/features/sidebar/SidebarProjectDrawer';
 import { SidebarProjectGroup } from '../../../src/renderer/components/features/sidebar/SidebarProjectGroup';
@@ -185,6 +186,7 @@ describe('SidebarProjectDrawer chat subtitle fallback', () => {
           {
             id: 'session-ws-1',
             title: 'Q3 revenue summary',
+            modelConfig: { provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL },
             createdAt: 1700000000000,
             updatedAt: 1700000000000,
             workingDirectory,
