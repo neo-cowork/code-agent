@@ -1,0 +1,8 @@
+{
+  "contractSha256": "277ca7fdab309ee47373994c1cabf1b2bacdebd84a6b8eee1583b1bf5275894c",
+  "baselineSha256": {
+    "tests/e2e/visual-shotbase.spec.ts-snapshots/dangerous-command-approval-light-chromium-linux.png": "f84996ac659358d8139c71c586a96941da8f87db9aaea16ba90181c6e19885a8",
+    "tests/e2e/visual-shotbase.spec.ts-snapshots/dangerous-command-approval-dark-chromium-linux.png": "43a845ea85bd5caaa4848cdb92895d503c187c615c52ec46eb05f4a2cc67c0e0"
+  },
+  "ciRunUrl": "https://github.com/neo-cowork/code-agent/actions/runs/46178123839"
+}
