@@ -23,8 +23,8 @@
 | F08 | 「放后台去做，做完告诉我」 | web | tests/e2e/task-panel-session-tasks.spec.ts | real-runtime（本单真跑） |
 | F09 | 跑到一半点停止 | web | tests/e2e/run-lifecycle-stability.spec.ts | hermetic-protocol |
 | F10 | 丢一个 xlsx / PDF / 图片让它分析 | web | none | real-runtime（本单真跑） |
-| F11 | 「打开这个网页告诉我讲了什么」 | shell | none | 真机批 |
-| F12 | 网站要登录，我接手登录后让它继续 | shell | none | 真机批 |
+| F11 | 「打开这个网页告诉我讲了什么」 | web | scripts/e2e-core/browserFlow.ts | real-runtime（核心路径跑批真跑） |
+| F12 | 网站要登录，我接手登录后让它继续 | web | scripts/e2e-core/browserFlow.ts | real-runtime（核心路径跑批真跑） |
 | F13 | 开会时录音，会后看纪要 | shell | none | 真机批 |
 | F14 | 「记住我的周报格式」→ 新会话里用上 | web | none | real-runtime（本单真跑，确认由脚本代答） |
 | F15 | 「每周一早上 9 点帮我整理周报」 | web | tests/e2e/cronEditorFooterVisible.spec.ts（只验编辑器布局） | hermetic-protocol |
@@ -125,22 +125,22 @@
 - **Proof**: 本单真跑：`realrun2/db-4.json` 最终回复含「华东区 3 月卖得最好，150,000 元」，合计 405,000 / 663,000 与表一致。
 
 ### F11 — 浏览器读网页
-- **Preconditions**: surface shell；托管浏览器可用。
-- **Steps**: 1. 说「打开 https://example.com 告诉我讲了什么」。2. 看工作台里的浏览器窗口。
-- **Selectors**: `testid:browser-agent-window-stage` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-address-input` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-surface-content` @ `src/renderer/components/features/browser/BrowserSurfaceContent.tsx`。
-- **Expected UI**: 浏览器窗口显示该页，地址栏地址一致；回复概括页面内容。
-- **Observable**: `tool_execution_events.tool_name` 为 `browser_navigate` 或 `browser_action`，complete success。
-- **Failure looks like**: 用户说「打开网页」被当成 shell `open` 命令；窗口空白；回复编造内容。
-- **Proof**: 真机批（托管浏览器是壳能力）。
+- **Preconditions**: surface web；托管浏览器可用；`prepare` 在 `127.0.0.1` 空闲端口起本机测试网页（关键事实由页面脚本在加载后渲染，纯文本抓取看不到）。
+- **Steps**: 1. 让 Neo 用浏览器打开本机测试网页并说明页面内容。2. 工作台里的浏览器窗口显示该页面，回复给出脚本渲染出的关键信息。
+- **Selectors**: `testid:browser-agent-window-stage` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-frame` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-terminal-frame` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-address-input` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-surface-content` @ `src/renderer/components/features/browser/BrowserSurfaceContent.tsx`。
+- **Expected UI**: 浏览器窗口显示该测试页，地址栏指向该本机地址；回复给出脚本渲染的开放地点与入场核验码。
+- **Observable**: `tool_execution_events.tool_name` 为 `browser_navigate` 或 `browser_action`，`phase='complete'` 且 `status='success'`；无 `Bash` / `web_fetch` 等非浏览器读页工具。
+- **Failure looks like**: 用户说「打开网页」被当成 shell 命令或普通 HTTP 抓取；窗口空白；回复编造或漏掉脚本渲染内容。
+- **Proof**: 核心路径跑批（`npm run test:e2e:core -- --only F11`，`scripts/e2e-core/browserFlow.ts`）。
 
 ### F12 — 浏览器人工接管（登录）
-- **Preconditions**: surface shell；目标站点需要登录。
-- **Steps**: 1. 让 Neo 访问需登录站点。2. 出现接管提示条，用户在窗口里登录。3. 点「继续」。
-- **Selectors**: `testid:browser-human-takeover-bar` @ `src/renderer/components/workbench/BrowserHumanTakeoverBar.tsx`；`testid:browser-human-takeover-continue` @ `src/renderer/components/workbench/BrowserHumanTakeoverBar.tsx`；`testid:browser-takeover-park-continue` @ `src/renderer/components/features/surfaceExecution/BrowserTakeoverParkCard.tsx`。
-- **Expected UI**: 提示条出现并说明要用户做什么；点继续后任务接着往下跑，不重新登录。
-- **Observable**: 接管前后 `tool_execution_events` 属同一回合；继续后出现新的 `browser_action` success。
-- **Failure looks like**: 提示条不出现，任务卡死；点继续后丢失登录态；把密码让用户贴进聊天。
-- **Proof**: 真机批。
+- **Preconditions**: surface web；托管浏览器可用；`prepare` 在 `127.0.0.1` 空闲端口起需登录测试站点（受保护页未登录时跳转到登录页，点测试账号登录控件写 Cookie 后跳回受保护页并显示专属口令）。
+- **Steps**: 1. 让 Neo 打开需登录的本机测试页，说明由自己登录，登好后再读页面口令。2. 出现接管提示条，用户在浏览器画面里点测试账号登录控件。3. 点「好了」，等待回复给出受保护页上的专属口令。
+- **Selectors**: `testid:browser-agent-window-stage` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-frame` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-human-takeover-bar` @ `src/renderer/components/workbench/BrowserHumanTakeoverBar.tsx`；`testid:browser-human-takeover-continue` @ `src/renderer/components/workbench/BrowserHumanTakeoverBar.tsx`（Neo 请求人工接管时按钮文案为「好了」，见 `src/renderer/i18n/workbenchTabs.ts` 的 `takeoverDone`）；`testid:browser-takeover-park-continue` @ `src/renderer/components/features/surfaceExecution/BrowserTakeoverParkCard.tsx`。
+- **Expected UI**: 提示条出现并说明需用户操作，按钮显示「好了」；用户在浏览器画面里点登录控件完成登录后点「好了」，任务接着往下跑并读出受保护页专属口令，聊天里不输入密码。
+- **Observable**: 同一会话 `tool_execution_events` 先有 `browser_action`（`wait_for_user`）成功，点「好了」后继续出现新的 `browser_action` complete success。
+- **Failure looks like**: 提示条不出现，任务卡死；画面点击未透传导致未登录；点「好了」后丢失登录态；把密码让用户贴进聊天。
+- **Proof**: 核心路径跑批（`npm run test:e2e:core -- --only F12`，`scripts/e2e-core/browserFlow.ts`）。
 
 ### F13 — 会议记录
 - **Preconditions**: surface shell；麦克风 / 系统音频授权。
