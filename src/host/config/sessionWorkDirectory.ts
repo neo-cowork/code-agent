@@ -393,7 +393,9 @@ function attachmentFolderTitle(attachments: SessionWorkDirectoryOptions['attachm
   const first = attachments?.find((attachment) => attachment.name.trim());
   if (!first) return undefined;
   const basename = first.name.trim().split('/').pop() ?? '';
-  return sanitizeFolderTitle(first.category === 'folder' ? basename : path.parse(basename).name);
+  const stem = first.category === 'folder' ? basename : path.parse(basename).name;
+  // Attachment-only names retain their existing first-dot boundary.
+  return sanitizeFolderTitle(stem.trimStart().replace(/^\.+/, '').split('.')[0] ?? '');
 }
 
 async function existsOnDisk(target: string): Promise<boolean> {
