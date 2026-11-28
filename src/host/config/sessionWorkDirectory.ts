@@ -4,6 +4,8 @@
 // 没绑定项目文件夹的会话（快速对话等）此前所有产物共用同一个扁平默认目录
 // （getDefaultWorkDirectory()，通常 ~/Neo），全堆在一层。本模块在新会话首轮为它
 // 在该目录下规划一个自己的可见子目录：任务_MMDD_<标题>（英文 UI Task_MMDD_<标题>）。
+// 命名规则：前缀跟随界面语言，规则标题保留用户自己的用词和语言。词间保留单个空格，
+// 首尾无空格。标题用完整短语，不留移除 URL 或路径造成的空洞，末尾不带文件扩展名。
 //
 // 懒开（N-DELIVERABLE-WORKDIR-LAZY）：首轮只规划不落盘（planSessionWorkDirectory），
 // 纯问答会话不产生任何目录；首个非只读工具派发前才补 mkdir
@@ -37,7 +39,9 @@ import type { Message, MessageAttachment } from '../../shared/contract/message';
 import { needsArtifactTaskBrief } from '../prompts/artifactGeneration';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getConfigService } from '../services/core/configService';
-import { deriveRuleSummaryTitle, isPlaceholderSessionTitle, isProvisionalAutoTitle } from '../../shared/sessionTitlePlaceholder';
+import {
+  deriveRuleSummaryTitle, isPlaceholderSessionTitle, isProvisionalAutoTitle, stripTitleRequestBoilerplate,
+} from '../../shared/sessionTitlePlaceholder';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../shared/telemetryRecovery';
 import { SESSION_WORK_DIRECTORY_TIMEOUTS } from '../../shared/constants/timeouts';
 import { buildHostSessionTitlePrompt } from '../session/sessionTitleHostPrompt';
@@ -96,8 +100,12 @@ const TITLE_MAX_CHARS = 40;
 /** 撞名后缀封顶：-2 … -100 全撞说明目录名生成已病态，抛错走调用方兜底 */
 const COLLISION_SUFFIX_LIMIT = 100;
 
-/** 分句符：目录名到第一个句读/换行即止，不把句子拦腰截断（。！？.!?；;，,与换行） */
-const CLAUSE_DELIMITERS = /[。！？.!?；;，,\n]/;
+/** 点号后接空白或句末才分句，保留域名和文件名中的点号。 */
+const CLAUSE_DELIMITERS = /[。！？!?；;，,\n]|\.(?=\s|$)/;
+const CLAUSE_BOUNDARIES = new RegExp(CLAUSE_DELIMITERS, 'g');
+const RULE_SEGMENT_DELIMITERS = new RegExp(String.raw`[（）()［］[\]【】{}｛｝：:、]|${CLAUSE_DELIMITERS.source}`);
+const CJK_TITLE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const TRAILING_FILE_EXTENSIONS = /(?:\.(?:md|txt|html?|csv|json|xml|pdf|docx?|xlsx?|pptx?|key|pages|numbers|rtfd?|png|jpe?g|gif|svg|mp3|mp4|mov|zip|app)[\s.]*)+$/i;
 
 /** 本模块规划出的目录名形状（任务_MMDD_ / Task_MMDD_）。重规划只认这个形状。 */
 const PLANNED_FOLDER_NAME_PATTERN = /^(任务|Task)_\d{4}_/;
@@ -127,7 +135,7 @@ function firstClause(text: string): string {
 }
 
 /**
- * 40 字上限停在窗口内最后一个分句符，没有分句符则停在最后一个空白（完整词）；
+ * 40 字上限优先停在分句符或拉丁文功能词前，再退到最后一个空格（完整词）；
  * 都没有才硬切。截断可能留下尾空白/尾点（Windows 目录名不允许），一并收掉。
  */
 function capFolderTitle(text: string): string {
@@ -136,18 +144,25 @@ function capFolderTitle(text: string): string {
     ? text
     : chars.slice(0, TITLE_MAX_CHARS).join('');
   if (chars.length > TITLE_MAX_CHARS) {
-    let lastClause = -1;
-    const windowChars = Array.from(window);
-    for (let i = 0; i < windowChars.length; i++) {
-      const ch = windowChars[i];
-      if (ch !== undefined && CLAUSE_DELIMITERS.test(ch)) lastClause = i;
-    }
-    if (lastClause > 0) {
-      const cut = windowChars.slice(0, lastClause).join('').replace(/[\s.]+$/, '');
+    const lookahead = window + chars[TITLE_MAX_CHARS];
+    const lastClause = Array.from(lookahead.matchAll(CLAUSE_BOUNDARIES))
+      .findLast(({ index }) => index < window.length);
+    if (lastClause?.index) {
+      const cut = window.slice(0, lastClause.index).replace(/[\s.]+$/, '');
       if (cut) return cut;
     }
     const lastSpace = window.lastIndexOf(' ');
     if (lastSpace > 0) {
+      if (!CJK_TITLE.test(text)) {
+        // The token at the edge only counts if the window contains the whole word.
+        const wholeWords = chars[TITLE_MAX_CHARS] === ' ' ? window : window.slice(0, lastSpace);
+        const lastFunctionWord = Array.from(wholeWords.matchAll(/ \S+/g))
+          .findLast(([word]) => EN_FUNCTION_WORDS.has(word.slice(1).toLowerCase()));
+        if (lastFunctionWord) {
+          const phrase = wholeWords.slice(0, lastFunctionWord.index);
+          if (countContentWords(phrase) >= 2) return phrase.replace(/[\s.]+$/, '');
+        }
+      }
       const cut = window.slice(0, lastSpace).replace(/[\s.]+$/, '');
       if (cut) return cut;
     }
@@ -157,13 +172,13 @@ function capFolderTitle(text: string): string {
 
 /** 洗目录名：去前导点后再取第一个分句，再去非法字符与控制符、折叠空白、按边界截 40 字符。洗完为空返回 undefined。 */
 function sanitizeFolderTitle(raw: string): string | undefined {
-  // 前导点先剥掉，避免 `..foo` 被 `.` 分句符切成空串；句中 `.` 仍按分句切。
+  // 先剥前导点，避免生成隐藏目录。
   const prepared = raw.trim().replace(/^\.+/, '');
   const clause = firstClause(prepared);
   const stripped = clause.replace(ILLEGAL_FOLDER_CHARS, '');
   const collapsed = stripped.replace(/\s+/g, ' ').trim();
   if (!collapsed) return undefined;
-  const capped = capFolderTitle(collapsed);
+  const capped = capFolderTitle(collapsed).replace(TRAILING_FILE_EXTENSIONS, '').replace(/[\s.]+$/, '');
   return capped || undefined;
 }
 
@@ -223,13 +238,24 @@ function hasDanglingHole(text: string): boolean {
 
 /** 有空格却不足两个实词（`the contracts`）仍是碎片。 */
 function isFolderTitleFragment(name: string): boolean {
-  if (!name.includes(' ')) return false;
-  return name.split(' ').filter((word) => word && !EN_FUNCTION_WORDS.has(word.toLowerCase())).length < 2;
+  return name.includes(' ') && countContentWords(name) < 2;
 }
 
-/** 候选分句按会话标题同款规则摘要（带 avoidFragment），再做质量检查；不合格返回 undefined。 */
+function countContentWords(text: string): number {
+  return text.replace(REMOVED_TOKEN_RUN, ' ').split(' ')
+    .filter((word) => word && !EN_FUNCTION_WORDS.has(word.toLowerCase())).length;
+}
+
+/** 规则候选取用户的任务短语，再做质量检查；不合格返回 undefined。 */
 function acceptableRuleFolderTitle(segment: string, language?: 'zh' | 'en'): string | undefined {
-  const derived = deriveRuleSummaryTitle(segment, language, { avoidFragment: true });
+  const isCjk = CJK_TITLE.test(segment);
+  const clause = isCjk
+    ? deriveRuleSummaryTitle(segment, language, { avoidFragment: true })
+    : stripTitleRequestBoilerplate(segment) || segment;
+  const coordinated = isCjk ? null : / (?:and|then) /i.exec(clause);
+  const derived = coordinated && countContentWords(clause.slice(0, coordinated.index)) >= 2
+    ? clause.slice(0, coordinated.index)
+    : clause;
   if (hasDanglingHole(derived)) return undefined;
   const truncated = !segment.endsWith(derived);
   // 完整问句（结论合理吗）只收掉句末语气词，不当半句；了仍按悬空拒，未截断的完整实词收尾不误杀。
@@ -253,11 +279,14 @@ function cleanRuleFolderTitle(message: string, language?: 'zh' | 'en'): string |
     .trim();
   // 开头的【紧急】/（续）是标签不是任务：先剥掉再分句；整条只剩标签时取第一个非空段，不让首段空串吞掉全部兜底。
   const untagged = prose.replace(/^[（(［[【{｛][^）)］\]】}｝]*[）)］\]】}｝]\s*/, '');
-  const segments = (untagged || prose).split(/[（）()［］[\]【】{}｛｝：:、]|[。！？.!?；;，,\n]/)
+  const segments = (untagged || prose).split(RULE_SEGMENT_DELIMITERS)
     .map((segment) => segment.replace(/\s+/g, ' ').trim())
     .filter((segment) => segment.replace(REMOVED_TOKEN_RUN, '').trim());
-  // 规则摘要不再是分句前缀 = 开头的请求套话被剥掉了：这是用户真正下的指令。
-  const requests = segments.slice(1).filter((segment) => !segment.startsWith(deriveRuleSummaryTitle(segment, language)));
+  // 以请求套话开头的后续分句也可能是用户真正下的指令。
+  const requests = segments.slice(1).filter((segment) => {
+    const instruction = stripTitleRequestBoilerplate(segment);
+    return instruction && instruction !== segment;
+  });
   for (const candidate of [...segments.slice(0, 1), ...requests]) {
     const title = acceptableRuleFolderTitle(candidate, language);
     if (title) return title;
