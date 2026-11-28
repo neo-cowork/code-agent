@@ -80,8 +80,10 @@ export const SESSION_JUDGE = {
  * 提炼"这一类任务怎么做"的 class-level skill 草稿（仍进 skill-drafts 队列，由用户确认入库）。
  */
 export const SKILL_REVIEW = {
-  /** quick model max_tokens：需返回含 skill 正文的 JSON，给足余量 */
-  MAX_TOKENS: 1024,
+  /** quick model max_tokens：需返回含 skill 正文的 JSON，并给仍吐 reasoning_content 的模型留足余量 */
+  MAX_TOKENS: 3072,
+  /** 首轮因截断或空回复重试时的更大 max_tokens 预算 */
+  RETRY_MAX_TOKENS: 6144,
   /** LLM 复盘调用超时（ms）。收尾异步执行，不阻塞会话；Mimo 等 reasoning 模型关闭思考后仍可能需要 20s+ 输出 skill 正文 */
   TIMEOUT_MS: 45000,
   /** 参与复盘的最近用户轮数 */
