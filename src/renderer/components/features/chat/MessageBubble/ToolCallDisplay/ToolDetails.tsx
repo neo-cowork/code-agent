@@ -43,6 +43,7 @@ import { useI18n } from '../../../../../hooks/useI18n';
 import type { Translations } from '../../../../../i18n';
 import { useMessageActionStore } from '../../../../../stores/messageActionStore';
 import { copyPathToClipboard } from '../../../../../utils/platform';
+import { renderSearchHighlightedText, useSearchToolReveal } from '../../searchToolReveal';
 import { formatSessionTaskOutput } from '../../../../../utils/sessionTaskPresentation';
 import {
   ImageResultDisplay,
@@ -125,25 +126,21 @@ function isShellTool(name: string): boolean {
 }
 
 function CappedResultBody({
-  text,
-  lineCap,
-  className,
-  copy,
+  toolCallId, text, lineCap, className, copy,
 }: {
-  text: string;
-  lineCap: number;
-  className: string;
-  copy: ToolDetailsCopy;
+  toolCallId: string; text: string; lineCap: number; className: string; copy: ToolDetailsCopy;
 }) {
   const [showAll, setShowAll] = useState(false);
+  const searchReveal = useSearchToolReveal();
+  const isSearchRevealed = searchReveal?.toolCallId === toolCallId;
   const allLines = text.split('\n');
   const overflow = allLines.length - lineCap;
-  const display = overflow > 0 && !showAll ? allLines.slice(0, lineCap).join('\n') : text;
+  const display = overflow > 0 && !showAll && !isSearchRevealed ? allLines.slice(0, lineCap).join('\n') : text;
 
   return (
     <>
-      <pre className={className}>{display}</pre>
-      {overflow > 0 && (
+      <pre className={className}>{isSearchRevealed && searchReveal.text ? renderSearchHighlightedText(display, searchReveal.text) : display}</pre>
+      {overflow > 0 && !isSearchRevealed && (
         <button
           type="button"
           onClick={() => setShowAll((v) => !v)}
@@ -417,6 +414,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                 <JsonHighlight code={JSON.stringify(result.output, null, 2)} error={!result.success} />
               ) : (
                 <CappedResultBody
+                  toolCallId={toolCall.id}
                   text={
                     userMessage !== undefined || (!safeBrowserComputerResult && displayError)
                       ? stripAnsiCodes(displayError ?? '')

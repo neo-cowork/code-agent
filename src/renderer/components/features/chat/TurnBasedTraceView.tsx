@@ -15,6 +15,7 @@ import { getActiveConversationTurnIndex, getLastConversationTurnIndex } from '..
 import { TurnRail } from './TurnRail';
 import { useTurnRailJump } from './useTurnRailJump';
 import { startSearchMatchSettlement } from './searchMatchSettlement';
+import { findSearchToolRevealElement, resolveSearchToolReveal, SearchToolRevealProvider } from './searchToolReveal';
 import { isScrollerNearBottom, revealTurnEnd, scheduleAfterLayout, startBottomSettlement, isContentHiddenBelow, useListResizeFollow, useScrollGeometryChange, useSessionEntryScroll, useToastReserveBottomKeep } from './useSessionEntryScroll';
 export { isScrollerNearBottom } from './useSessionEntryScroll';
 import { useAppStore } from '../../../stores/appStore';
@@ -721,6 +722,8 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       cancelSlotRef: activeDisplayScrollCancelRef,
       findTurnElement: (scroller, turnId) =>
         scroller.querySelector<HTMLElement>(getTraceTurnSelector(turnId)),
+      findRevealElement: (scroller) =>
+        findSearchToolRevealElement(scroller, resolveSearchToolReveal(projectionTurnsRef.current, activeMatch)?.toolCallId),
     });
   }, [activeMatchIndex, searchMatches]);
 
@@ -1124,6 +1127,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
 
   return (
     <I18nKeyCacheProvider enabled={projection.turns.length >= 40}><SessionModelsContext.Provider value={sessionModels}>
+    <SearchToolRevealProvider turns={projection.turns} activeMatch={searchMatches[activeMatchIndex]}>
     <ConversationTurnTailSlotHost />
     <div className="relative h-full min-h-0 @container" data-virtuoso-first-item-index={firstItemIndex}>
       <Virtuoso
@@ -1183,6 +1187,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       )}
       <TurnRail items={railItems} activeTurnId={railActiveTurnId} onJump={handleRailJump} onJumpToNode={handleRailNodeJump} />
     </div>
+    </SearchToolRevealProvider>
     </SessionModelsContext.Provider></I18nKeyCacheProvider>
   );
 };

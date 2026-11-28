@@ -21,6 +21,8 @@ export interface SearchMatchSettlementArgs {
   cancelSlotRef: RefObject<(() => void) | null>;
   /** 由调用方传入的 turn DOM 定位器（避免与 TurnBasedTraceView 循环 import）。 */
   findTurnElement: (scroller: HTMLElement, turnId: string) => HTMLElement | null;
+  /** 命中在工具卡片内时，定位揭示元素（优先 mark[data-search-hit]，否则卡片本身）。 */
+  findRevealElement?: (scroller: HTMLElement) => HTMLElement | null;
 }
 
 function turnsSignature(turns: TraceTurn[]): string {
@@ -51,12 +53,7 @@ export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () 
     if (args.cancelSlotRef.current === cancel) args.cancelSlotRef.current = null;
   };
 
-  const targetCentered = () => {
-    const turnId = turns[activeMatch.turnIndex]?.turnId;
-    const scroller = scrollerElementRef.current;
-    if (!turnId || !scroller) return false;
-    const el = args.findTurnElement(scroller, turnId);
-    if (!el) return false;
+  const elementCentered = (el: HTMLElement, scroller: HTMLElement) => {
     const rect = el.getBoundingClientRect();
     const view = scroller.getBoundingClientRect();
     if (rect.top <= view.top && rect.bottom >= view.bottom) return true;
@@ -73,17 +70,24 @@ export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () 
     const scroller = scrollerElementRef.current;
     const scrollStable = scroller !== null && Math.abs(scroller.scrollTop - lastScrollTop) < 1;
     if (scroller !== null) lastScrollTop = scroller.scrollTop;
-    if (scrollStable && targetCentered()) {
+    const revealEl = scroller ? args.findRevealElement?.(scroller) ?? null : null;
+    const turnId = turns[activeMatch.turnIndex]?.turnId;
+    const targetEl = revealEl ?? (scroller && turnId ? args.findTurnElement(scroller, turnId) : null);
+    if (scrollStable && scroller && targetEl && elementCentered(targetEl, scroller)) {
       cancel();
       return;
     }
-    // Search is exact navigation. Long virtualized jumps can be dropped or
-    // left unfinished when animated across hundreds of unmounted items.
-    virtuosoRef.current?.scrollToIndex({
-      index: activeMatch.turnIndex,
-      align: 'center',
-      behavior: 'auto',
-    });
+    if (revealEl) {
+      revealEl.scrollIntoView?.({ block: 'center', behavior: 'auto' });
+    } else {
+      // Search is exact navigation. Long virtualized jumps can be dropped or
+      // left unfinished when animated across hundreds of unmounted items.
+      virtuosoRef.current?.scrollToIndex({
+        index: activeMatch.turnIndex,
+        align: 'center',
+        behavior: 'auto',
+      });
+    }
     remainingFrames -= 1;
     if (remainingFrames <= 0) {
       cancel();

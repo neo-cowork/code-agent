@@ -25,6 +25,8 @@ export interface SearchMatch {
   nodeIndex: number;
   /** character offset within node content */
   offset: number;
+  /** matched substring length within node content */
+  length?: number;
 }
 
 type SearchTab = 'current' | 'cross';
@@ -115,7 +117,7 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
         while (offset < content.length) {
           const idx = content.indexOf(lowerQuery, offset);
           if (idx === -1) break;
-          newMatches.push({ turnIndex, nodeIndex, offset: idx });
+          newMatches.push({ turnIndex, nodeIndex, offset: idx, length: lowerQuery.length });
           offset = idx + lowerQuery.length;
         }
       });

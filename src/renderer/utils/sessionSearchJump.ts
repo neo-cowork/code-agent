@@ -45,7 +45,7 @@ function findQueryInTurn(
     const node = turn.nodes[nodeIndex];
     const offset = getTraceNodeSearchText(node).toLowerCase().indexOf(query);
     if (offset >= 0) {
-      return { turnIndex, nodeIndex, offset };
+      return { turnIndex, nodeIndex, offset, length: query.length };
     }
   }
 
@@ -93,6 +93,7 @@ export function findSearchMatchForPendingJump(
           turnIndex,
           nodeIndex,
           offset: Math.max(0, offset),
+          ...(queryOffset >= 0 ? { length: query.length } : {}),
         };
       }
     }
