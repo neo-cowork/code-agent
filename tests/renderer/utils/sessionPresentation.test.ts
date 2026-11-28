@@ -172,6 +172,25 @@ describe('automation titles stay localized at display time', () => {
     expect(getLocalizedSessionTitle('家庭账本项目 · 初始化项目记忆', 'zh')).toBe('家庭账本项目 · 初始化项目记忆');
     expect(getLocalizedSessionTitle('Family Ledger · Set up project memory', 'en')).toBe('Family Ledger · Set up project memory');
   });
+
+  it('heals stored pasted_content tags in getLocalizedSessionTitle without leaking markup', () => {
+    const closedWithGoal = '<pasted_content id="ab4a">\nQ4 Sync Notes\n- Item 1\n</pasted_content id="ab4a">\nSummarize the notes above into 3 bullet points';
+    expect(getLocalizedSessionTitle(closedWithGoal, 'zh')).toBe('Summarize the notes above into 3 bullet points');
+    expect(getLocalizedSessionTitle(closedWithGoal, 'en')).toBe('Summarize the notes above into 3 bullet points');
+
+    const closedBlockOnly = '<pasted_content id="ab4a">\n\n  Q4 Sync Notes  \n- Item 1\n</pasted_content id="ab4a">';
+    expect(getLocalizedSessionTitle(closedBlockOnly, 'zh')).toBe('Q4 Sync Notes');
+
+    const storedUnclosedRow = '<pasted_content id="ab4a"> Q4 Sync Notes - Onboarding completion rose from 61% to 68%';
+    expect(getLocalizedSessionTitle(storedUnclosedRow, 'zh')).toBe('Q4 Sync Notes - Onboarding completion rose from 61% to 68%');
+    expect(getLocalizedSessionTitle(storedUnclosedRow, 'en')).toBe('Q4 Sync Notes - Onboarding completion rose from 61% to 68%');
+
+    const prefixPlusUnclosed = 'Read and summarize:\n<pasted_content id="ab4a"> Q4 Sync Notes without closing tag';
+    expect(getLocalizedSessionTitle(prefixPlusUnclosed, 'en')).toBe('Read and summarize:');
+
+    expect(getLocalizedSessionTitle('<pasted_content id="ab4', 'zh')).toBe('新对话');
+    expect(getLocalizedSessionTitle('<pasted_content id="ab4a">   </pasted_content id="ab4a">', 'en')).toBe('New conversation');
+  });
 });
 
 describe('automatic-session run titles', () => {
