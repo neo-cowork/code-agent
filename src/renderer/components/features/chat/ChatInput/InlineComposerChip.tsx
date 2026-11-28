@@ -19,7 +19,9 @@ import { AttachmentIcon } from './AttachmentBar';
 import { COMMAND_ICONS } from './PendingCommandChip';
 import type { InlineChipKind } from './composerRichTextModel';
 
-const FILE_CHIP_TAIL_CHARS = 8;
+// 尾段按半宽视觉单位封顶（ASCII=1、宽字符=2），避免中文文件名尾段过宽（如 4 个汉字+.pdf 达 12 单位）挤占头段甚至被裁切
+const FILE_CHIP_TAIL_MAX_UNITS = 8;
+const FILE_CHIP_HEAD_MIN_UNITS = 4;
 // 12 个半宽视觉单位（如 "contract.pdf"）在 9.5rem 宽度内不截断，无需拆成 head + tail
 const FILE_CHIP_SPLIT_MIN_UNITS = 12;
 
@@ -36,20 +38,37 @@ function isWideCodePoint(cp: number): boolean {
   );
 }
 
+function charVisualUnits(ch: string): number {
+  return isWideCodePoint(ch.codePointAt(0) ?? 0) ? 2 : 1;
+}
+
 function visualWidthUnits(chars: string[]): number {
   let units = 0;
   for (const ch of chars) {
-    units += isWideCodePoint(ch.codePointAt(0) ?? 0) ? 2 : 1;
+    units += charVisualUnits(ch);
   }
   return units;
 }
 
 function splitFileChipLabel(label: string): { head: string; tail: string } {
   const chars = Array.from(label);
-  if (chars.length <= FILE_CHIP_TAIL_CHARS || visualWidthUnits(chars) <= FILE_CHIP_SPLIT_MIN_UNITS) {
+  const totalUnits = visualWidthUnits(chars);
+  if (totalUnits <= FILE_CHIP_SPLIT_MIN_UNITS) {
     return { head: label, tail: '' };
   }
-  const splitAt = chars.length - FILE_CHIP_TAIL_CHARS;
+  let tailUnits = 0;
+  let splitAt = chars.length;
+  while (splitAt > 0) {
+    const nextUnits = charVisualUnits(chars[splitAt - 1]);
+    if (tailUnits > 0 && tailUnits + nextUnits > FILE_CHIP_TAIL_MAX_UNITS) {
+      break;
+    }
+    tailUnits += nextUnits;
+    splitAt -= 1;
+  }
+  if (splitAt <= 0 || totalUnits - tailUnits < FILE_CHIP_HEAD_MIN_UNITS) {
+    return { head: label, tail: '' };
+  }
   return {
     head: chars.slice(0, splitAt).join(''),
     tail: chars.slice(splitAt).join(''),
@@ -106,7 +125,10 @@ export function InlineComposerChip({
 
   const CommandIcon = chip.kind === 'command' ? (COMMAND_ICONS[chip.id] ?? Target) : null;
   const fileLabelParts = chip.kind === 'file' ? splitFileChipLabel(chip.label) : null;
-  const widthCap = chip.kind === 'file' ? 'max-w-[9.5rem] sm:max-w-[220px]' : 'max-w-[220px]';
+  // 带页数等次要说明的文件芯片（如 PDF）保留 220px 上限，避免在 9.5rem 窄宽下压扁文件名和页数
+  const widthCap = chip.kind === 'file' && !chip.description
+    ? 'max-w-[9.5rem] sm:max-w-[220px]'
+    : 'max-w-[220px]';
 
   return (
     <span
@@ -153,7 +175,7 @@ export function InlineComposerChip({
         <span className="min-w-0 truncate">{chip.label}</span>
       )}
       {chip.description ? (
-        <span className="min-w-0 truncate whitespace-nowrap text-zinc-500 sm:shrink-0">{chip.description}</span>
+        <span className="shrink-0 whitespace-nowrap text-zinc-500">{chip.description}</span>
       ) : null}
       <button /* ds-allow:button: chip 删除是图标级小按钮，Button primitive 无此紧凑图标变体 */
         type="button"

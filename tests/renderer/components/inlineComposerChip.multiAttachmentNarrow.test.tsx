@@ -115,43 +115,87 @@ describe('InlineComposerChip multi-attachment narrow layout', () => {
     expect(chipEl?.querySelector('[data-chip-label-tail]')).toBeNull();
   });
 
-  it('guards PDF chip with description against narrow-width overflow and keeps non-file chip width unchanged', () => {
-    lang.current = 'en';
-    const { container } = render(
-      <div>
-        <InlineComposerChip
-          chip={{
-            key: 'file:pdf-1',
-            kind: 'file',
-            id: 'pdf-1',
-            label: 'quarterly-report-01.pdf',
-            category: 'pdf',
-            description: 'PDF · 12 pages',
-          }}
-          onRemove={vi.fn()}
-        />
-        <InlineComposerChip
-          chip={{
-            key: 'skill:weekly-summary',
-            kind: 'skill',
-            id: 'weekly-summary',
-            label: 'weekly-summary',
-          }}
-          onRemove={vi.fn()}
-        />
-      </div>,
-    );
+  it.each([
+    {
+      language: 'zh' as const,
+      description: 'PDF · 3 页',
+      cases: [
+        { id: 'pdf-cn-1', label: '第三季度销售报告.pdf', expectedHead: '第三季度销售', expectedTail: '报告.pdf' },
+        { id: 'pdf-en-1', label: 'quarterly-sales-review.pdf', expectedHead: 'quarterly-sales-re', expectedTail: 'view.pdf' },
+        { id: 'pdf-cn-2', label: '2026年第47周部门周报汇总-终版.pdf', expectedHead: '2026年第47周部门周报汇总-', expectedTail: '终版.pdf' },
+      ],
+    },
+    {
+      language: 'en' as const,
+      description: 'PDF · 3 pages',
+      cases: [
+        { id: 'pdf-cn-1', label: '第三季度销售报告.pdf', expectedHead: '第三季度销售', expectedTail: '报告.pdf' },
+        { id: 'pdf-en-1', label: 'quarterly-sales-review.pdf', expectedHead: 'quarterly-sales-re', expectedTail: 'view.pdf' },
+        { id: 'pdf-cn-2', label: '2026年第47周部门周报汇总-终版.pdf', expectedHead: '2026年第47周部门周报汇总-', expectedTail: '终版.pdf' },
+      ],
+    },
+  ])(
+    'keeps PDF chips with page-count description readable at narrow width without collapsing head or description ($language)',
+    ({ language, description, cases }) => {
+      lang.current = language;
+      const { container } = render(
+        <div>
+          {cases.map((item) => (
+            <InlineComposerChip
+              key={`file:${item.id}`}
+              chip={{
+                key: `file:${item.id}`,
+                kind: 'file',
+                id: item.id,
+                label: item.label,
+                category: 'pdf',
+                description,
+              }}
+              onRemove={vi.fn()}
+            />
+          ))}
+          <InlineComposerChip
+            chip={{
+              key: 'skill:weekly-summary',
+              kind: 'skill',
+              id: 'weekly-summary',
+              label: 'weekly-summary',
+            }}
+            onRemove={vi.fn()}
+          />
+        </div>,
+      );
 
-    const pdfChip = container.querySelector('[data-inline-chip="file"]');
-    expect(pdfChip?.className).toContain('overflow-hidden');
-    expect(pdfChip?.className).toContain('max-w-[9.5rem]');
-    const descEl = screen.getByText('PDF · 12 pages');
-    expect(descEl.className).toContain('min-w-0');
-    expect(descEl.className).toContain('truncate');
-    expect(descEl.className).toContain('sm:shrink-0');
+      const pdfChips = Array.from(container.querySelectorAll('[data-inline-chip="file"]'));
+      expect(pdfChips).toHaveLength(cases.length);
 
-    const skillChip = container.querySelector('[data-inline-chip="skill"]');
-    expect(skillChip?.className).toContain('max-w-[220px]');
-    expect(skillChip?.className).not.toContain('max-w-[9.5rem]');
-  });
+      for (const [idx, pdfChip] of pdfChips.entries()) {
+        const expected = cases[idx];
+        // Chips carrying a description keep the 220px cap instead of shrinking to 9.5rem
+        expect(pdfChip.className).toContain('overflow-hidden');
+        expect(pdfChip.className).toContain('max-w-[220px]');
+        expect(pdfChip.className).not.toContain('max-w-[9.5rem]');
+        expect(pdfChip.getAttribute('aria-label')).toBe(expected.label);
+
+        const head = pdfChip.querySelector('[data-chip-label-head]');
+        const tail = pdfChip.querySelector('[data-chip-label-tail]');
+        expect(head?.textContent).toBe(expected.expectedHead);
+        expect(tail?.textContent).toBe(expected.expectedTail);
+        expect(head?.className).toContain('truncate');
+        expect(tail?.className).toContain('shrink-0');
+
+        const descEl = Array.from(pdfChip.querySelectorAll('span')).find(
+          (el) => el.textContent === description,
+        );
+        expect(descEl).toBeTruthy();
+        expect(descEl?.className).toContain('shrink-0');
+        expect(descEl?.className).toContain('whitespace-nowrap');
+        expect(descEl?.className).not.toContain('truncate');
+      }
+
+      const skillChip = container.querySelector('[data-inline-chip="skill"]');
+      expect(skillChip?.className).toContain('max-w-[220px]');
+      expect(skillChip?.className).not.toContain('max-w-[9.5rem]');
+    },
+  );
 });
