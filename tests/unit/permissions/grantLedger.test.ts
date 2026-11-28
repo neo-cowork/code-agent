@@ -47,6 +47,9 @@ import {
   mintAppGrantStanding,
 } from '../../../src/host/permissions/appGrantStore';
 import { listGrants, revokeGrant } from '../../../src/host/permissions/grantLedger';
+import { recordHumanGrant } from '../../../src/host/permissions/humanGrantPolicy';
+import { resolvePreAskGrant } from '../../../src/host/permissions/preAskGrant';
+import { bindToolGrantDatabase } from '../../../src/host/permissions/toolGrantStore';
 import { SessionAutomationService } from '../../../src/host/services/sessionAutomation/sessionAutomationService';
 import { getConfirmationGate, resetConfirmationGate } from '../../../src/host/agent/confirmationGate';
 
@@ -108,6 +111,7 @@ describe('统一授权台账', () => {
     state.sessions.clear();
     state.sessions.set(RUN_SESSION, { origin: { id: SOURCE_REF } });
     bindAppGrantDatabase(db, true);
+    bindToolGrantDatabase(null, true);
     resetConfirmationGate();
     svc = new SessionAutomationService();
   });
@@ -229,5 +233,57 @@ describe('统一授权台账', () => {
     const forbidden = ['listPermissionGrants', 'revokePermissionGrant', 'listGrants', 'revokeGrant', 'listAppGrants', 'revokeAppGrant'];
     expect(schemas.filter((schema) => forbidden.includes(schema.name))).toEqual([]);
     expect(schemas.filter((schema) => forbidden.some((name) => JSON.stringify(schema).includes(name))).map((schema) => schema.name)).toEqual([]);
+  });
+
+  it('ADR-092 ④：同会话多作用域的同类 run 档合并为一行且 id 不变，撤销一次清除全部作用域', () => {
+    recordHumanGrant('allow_run', {
+      id: 'req-s1-r1',
+      sessionId: 'conv-multi',
+      runId: 'run-scope-1',
+      tool: 'Bash',
+      type: 'command',
+      timestamp: T0,
+      details: { command: 'curl https://example.com' },
+    });
+    recordHumanGrant('allow_run', {
+      id: 'req-s1-r2',
+      sessionId: 'conv-multi',
+      runId: 'run-scope-2',
+      tool: 'Bash',
+      type: 'command',
+      timestamp: T0 + 10,
+      details: { command: 'curl https://example.org' },
+    });
+
+    const runRows = listGrants(T0 + 100).filter((entry) => entry.source === 'run');
+    expect(runRows).toHaveLength(1);
+    expect(runRows[0]).toMatchObject({
+      id: `tool-run:${encodeURIComponent('conv-multi')}:${encodeURIComponent('Bash')}`,
+      kind: 'tool-timed',
+      label: 'Bash',
+      source: 'run',
+      expiresAt: null,
+    });
+
+    expect(revokeGrant(runRows[0].id)).toBe(true);
+    expect(listGrants(T0 + 200).filter((entry) => entry.source === 'run')).toEqual([]);
+    expect(resolvePreAskGrant({
+      toolName: 'Bash',
+      command: 'curl https://example.com',
+      sessionId: 'conv-multi',
+      runId: 'run-scope-1',
+      standingGrantTarget: null,
+      computerApp: null,
+      blocked: false,
+    })).toBeNull();
+    expect(resolvePreAskGrant({
+      toolName: 'Bash',
+      command: 'curl https://example.org',
+      sessionId: 'conv-multi',
+      runId: 'run-scope-2',
+      standingGrantTarget: null,
+      computerApp: null,
+      blocked: false,
+    })).toBeNull();
   });
 });
