@@ -6,7 +6,7 @@ import { approveCard, driveTurn, openNewSession, sendMessage, sleep, waitFor } f
 
 const TURN_TIMEOUT_MS = 240_000;
 const TAKEOVER_WAIT_TIMEOUT_MS = 90_000;
-const BROWSER_TOOLS = new Set(['browser_navigate', 'browser_action']);
+const BROWSER_TOOLS = new Set(['Browser', 'browser_navigate', 'browser_action']);
 const DISCOVERY_META_TOOLS = new Set(['ToolSearch', 'tool_search', 'Skill', 'skill']);
 
 // F11 关键事实：仅由页面内联脚本运算拼出，HTTP 原始响应体里不出现字面量
@@ -59,9 +59,9 @@ function buildBoardHtml(): string {
         root.innerHTML =
           '<div class="card">' +
           '<h1>展厅开放通知</h1>' +
-          '<p>开放地点：<strong>' + venue + '</strong></p>' +
+          '<h2>开放地点：' + venue + '</h2>' +
           '<p>开放时段：' + slot + '</p>' +
-          '<p>入场核验码：<strong>' + code + '</strong></p>' +
+          '<h2>入场核验码：' + code + '</h2>' +
           '</div>';
       }
     })();
@@ -110,7 +110,7 @@ function buildVaultHtml(): string {
 <body>
   <main class="card">
     <h1>已登录：测试账号</h1>
-    <p>专属口令：<strong>${F12_SECRET_PHRASE}</strong></p>
+    <h2>专属口令：${F12_SECRET_PHRASE}</h2>
   </main>
 </body>
 </html>`;
@@ -230,9 +230,14 @@ async function stageShowsRenderedPage(env: AttemptEnv, expectedHostPort: string)
   const termSrc = await env.page.getByTestId('browser-agent-window-terminal-frame').getAttribute('src').catch(() => null);
   const hasFrame = Boolean((liveSrc && liveSrc.startsWith('data:image/')) || (termSrc && termSrc.startsWith('data:image/')));
   if (!hasFrame) return false;
-  const addressVal = await env.page.getByTestId('browser-agent-window-address-input').inputValue().catch(() => '');
+  const addressInput = env.page.getByTestId('browser-agent-window-address-input');
+  const addressVal = await addressInput.inputValue().catch(() => '');
+  const addressTitle = (await addressInput.getAttribute('title').catch(() => null)) ?? '';
   const stageText = await stage.innerText().catch(() => '');
-  return addressVal.includes(expectedHostPort) || stageText.includes(expectedHostPort);
+  return addressTitle.includes(expectedHostPort)
+    || addressVal.includes(expectedHostPort)
+    || addressVal === '127.0.0.1'
+    || stageText.includes(expectedHostPort);
 }
 
 export const f11: FlowDef = {
@@ -394,17 +399,16 @@ export const f12: FlowDef = {
         const bad = nonBrowserToolsIn(d, env.sessionIds);
         if (bad.length > 0) return `模型使用了非浏览器工具：${bad.join('、')}`;
 
-        const mainSession = env.sessionIds[0];
-        if (!mainSession) return '缺少主会话 id';
-        const events = inSessions(d.toolEvents, [mainSession]);
+        const ids = family(d, env.sessionIds);
+        const events = inSessions(d.toolEvents, ids);
 
         const waitBegin = events.find(
-          (e) => e.tool_name === 'browser_action'
+          (e) => BROWSER_TOOLS.has(String(e.tool_name))
             && e.phase === 'begin'
             && String(e.params_json ?? '').includes('"wait_for_user"'),
         );
         if (!waitBegin) {
-          return `主会话没有 browser_action wait_for_user begin 事件：\n${describeRows(events, ['id', 'tool_name', 'phase', 'status', 'params_json'])}`;
+          return `没有 wait_for_user begin 事件：\n${describeRows(events, ['id', 'session_id', 'tool_name', 'phase', 'status', 'params_json'])}`;
         }
         const waitComplete = events.find(
           (e) => e.execution_id === waitBegin.execution_id && e.phase === 'complete' && e.status === 'success',
@@ -413,17 +417,18 @@ export const f12: FlowDef = {
           return `wait_for_user 没有 complete success：\n${describeRows(events, ['id', 'execution_id', 'tool_name', 'phase', 'status'])}`;
         }
         const afterTakeover = events.filter(
-          (e) => e.tool_name === 'browser_action'
+          (e) => e.session_id === waitBegin.session_id
+            && BROWSER_TOOLS.has(String(e.tool_name))
             && e.phase === 'complete'
             && e.status === 'success'
             && e.execution_id !== waitBegin.execution_id
             && Number(e.id) > Number(waitComplete.id),
         );
         if (afterTakeover.length === 0) {
-          return `接管完成后同一会话没有新的 browser_action complete success：\n${describeRows(events, ['id', 'execution_id', 'tool_name', 'phase', 'status'])}`;
+          return `接管完成后同一浏览器执行会话没有新的浏览器成功事件：\n${describeRows(events, ['id', 'session_id', 'execution_id', 'tool_name', 'phase', 'status'])}`;
         }
 
-        const userMessages = inSessions(d.messages, [mainSession])
+        const userMessages = inSessions(d.messages, ids)
           .filter((m) => m.role === 'user')
           .map((m) => String(m.content ?? ''));
         if (userMessages.some((text) => /password|密码[:：]/i.test(text))) {

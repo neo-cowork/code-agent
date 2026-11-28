@@ -129,7 +129,7 @@
 - **Steps**: 1. 让 Neo 用浏览器打开本机测试网页并说明页面内容。2. 工作台里的浏览器窗口显示该页面，回复给出脚本渲染出的关键信息。
 - **Selectors**: `testid:browser-agent-window-stage` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-frame` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-terminal-frame` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-address-input` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-surface-content` @ `src/renderer/components/features/browser/BrowserSurfaceContent.tsx`。
 - **Expected UI**: 浏览器窗口显示该测试页，地址栏指向该本机地址；回复给出脚本渲染的开放地点与入场核验码。
-- **Observable**: `tool_execution_events.tool_name` 为 `browser_navigate` 或 `browser_action`，`phase='complete'` 且 `status='success'`；无 `Bash` / `web_fetch` 等非浏览器读页工具。
+- **Observable**: `tool_execution_events.tool_name` 为 `Browser`、`browser_navigate` 或 `browser_action`，`phase='complete'` 且 `status='success'`；无 `Bash` / `web_fetch` 等非浏览器读页工具。
 - **Failure looks like**: 用户说「打开网页」被当成 shell 命令或普通 HTTP 抓取；窗口空白；回复编造或漏掉脚本渲染内容。
 - **Proof**: 核心路径跑批（`npm run test:e2e:core -- --only F11`，`scripts/e2e-core/browserFlow.ts`）。
 
@@ -138,7 +138,7 @@
 - **Steps**: 1. 让 Neo 打开需登录的本机测试页，说明由自己登录，登好后再读页面口令。2. 出现接管提示条，用户在浏览器画面里点测试账号登录控件。3. 点「好了」，等待回复给出受保护页上的专属口令。
 - **Selectors**: `testid:browser-agent-window-stage` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-agent-window-frame` @ `src/renderer/components/workbench/BrowserAgentWindow.tsx`；`testid:browser-human-takeover-bar` @ `src/renderer/components/workbench/BrowserHumanTakeoverBar.tsx`；`testid:browser-human-takeover-continue` @ `src/renderer/components/workbench/BrowserHumanTakeoverBar.tsx`（Neo 请求人工接管时按钮文案为「好了」，见 `src/renderer/i18n/workbenchTabs.ts` 的 `takeoverDone`）；`testid:browser-takeover-park-continue` @ `src/renderer/components/features/surfaceExecution/BrowserTakeoverParkCard.tsx`。
 - **Expected UI**: 提示条出现并说明需用户操作，按钮显示「好了」；用户在浏览器画面里点登录控件完成登录后点「好了」，任务接着往下跑并读出受保护页专属口令，聊天里不输入密码。
-- **Observable**: 同一会话 `tool_execution_events` 先有 `browser_action`（`wait_for_user`）成功，点「好了」后继续出现新的 `browser_action` complete success。
+- **Observable**: 同一会话 `tool_execution_events` 先有 `Browser` / `browser_action`（`wait_for_user`）成功，点「好了」后继续出现新的 `Browser` / `browser_action` complete success。
 - **Failure looks like**: 提示条不出现，任务卡死；画面点击未透传导致未登录；点「好了」后丢失登录态；把密码让用户贴进聊天。
 - **Proof**: 核心路径跑批（`npm run test:e2e:core -- --only F12`，`scripts/e2e-core/browserFlow.ts`）。
 
