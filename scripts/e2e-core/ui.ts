@@ -39,9 +39,10 @@ export async function openNewSession(page: Page): Promise<string> {
 }
 
 export async function activeSessionId(page: Page): Promise<string> {
-  const loc = page.locator('[data-session-id][aria-current="true"]').first();
+  // 空白新会话没有侧栏行（侧栏只列有内容的会话），当前会话 id 从聊天视图读。
+  const loc = page.locator('[data-current-session-id]').first();
   const ok = await loc.waitFor({ state: 'attached', timeout: 15_000 }).then(() => true, () => false);
-  return ok ? (await loc.getAttribute('data-session-id')) ?? '' : '';
+  return ok ? (await loc.getAttribute('data-current-session-id')) ?? '' : '';
 }
 
 export async function sendMessage(page: Page, text: string): Promise<void> {
