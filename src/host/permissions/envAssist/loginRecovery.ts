@@ -1,8 +1,6 @@
 import { findConnectorIdForToolName } from '../../../shared/contract/workbenchTools';
 import { isCliConnectorId, updateCliConnectorConnectionStatusCache } from '../../connectors/cli/cliConnectorStatusCache';
 import { readDevCliConnectorStatusShim } from '../../connectors/cli/devCliConnectorStatusShim';
-import { createLarkCliDriver } from '../../connectors/feishu/larkCli';
-import { createTmeetCliDriver } from '../../connectors/tmeet/tmeetCli';
 import type { MCPClient } from '../../mcp/mcpClient';
 import {
   MCP_AUTHORIZATION_REQUIRED_METADATA_KEY,
@@ -17,16 +15,20 @@ export interface LoginExpiredTarget {
   target: string;
 }
 
-type CliDriver = ReturnType<typeof createLarkCliDriver>;
+type CliDriver = ReturnType<typeof import('../../connectors/feishu/larkCli').createLarkCliDriver>;
 
-const cliDrivers = new Map<string, CliDriver>();
+const cliDrivers = new Map<string, Promise<CliDriver>>();
 const skippedLoginToolCalls = new Set<string>();
 
-function getCliDriver(connectorId: string): CliDriver | undefined {
+function getCliDriver(connectorId: string): Promise<CliDriver> | undefined {
   let driver = cliDrivers.get(connectorId);
   if (driver) return driver;
-  if (connectorId === 'feishu') driver = createLarkCliDriver();
-  else if (connectorId === 'tmeet') driver = createTmeetCliDriver();
+  // Classifying a tool failure is independent of the native PTY used by CLI sign-in.
+  if (connectorId === 'feishu') {
+    driver = import('../../connectors/feishu/larkCli').then(({ createLarkCliDriver }) => createLarkCliDriver());
+  } else if (connectorId === 'tmeet') {
+    driver = import('../../connectors/tmeet/tmeetCli').then(({ createTmeetCliDriver }) => createTmeetCliDriver());
+  }
   if (driver) cliDrivers.set(connectorId, driver);
   return driver;
 }
@@ -110,13 +112,12 @@ export async function trySilentLoginRecovery(
     return { recovered: false, reason };
   }
 
-  const driver = deps?.cliDriver ?? getCliDriver(input.target);
-  if (!driver) {
-    logger.warn('Login silent recovery skipped', { kind: 'cli', connectorId: input.target, reason: 'driver_unavailable' });
-    return { recovered: false, reason: 'driver_unavailable' };
-  }
-
   try {
+    const driver = deps?.cliDriver ?? await getCliDriver(input.target);
+    if (!driver) {
+      logger.warn('Login silent recovery skipped', { kind: 'cli', connectorId: input.target, reason: 'driver_unavailable' });
+      return { recovered: false, reason: 'driver_unavailable' };
+    }
     const status = await driver.status(true);
     if (!status.stale) {
       updateCliConnectorConnectionStatusCache({
@@ -157,12 +158,12 @@ export async function probeLoginStatus(
       });
       return shimmed.connected ? 'green' : 'red';
     }
-    const driver = deps?.cliDriver ?? getCliDriver(target);
-    if (!driver) {
-      logger.warn('Env resume probe unavailable', { reason: 'cli_driver_unavailable', class: 'login_expired', target });
-      return 'unavailable';
-    }
     try {
+      const driver = deps?.cliDriver ?? await getCliDriver(target);
+      if (!driver) {
+        logger.warn('Env resume probe unavailable', { reason: 'cli_driver_unavailable', class: 'login_expired', target });
+        return 'unavailable';
+      }
       const status = await driver.status(false);
       if (!status.stale) {
         updateCliConnectorConnectionStatusCache({
@@ -205,9 +206,9 @@ export async function reauthorizeLoginTarget(
       updateCliConnectorConnectionStatusCache({ id: target, connected: true });
       return { success: true };
     }
-    const driver = deps?.cliDriver ?? getCliDriver(target);
-    if (!driver) return { success: false, error: `CLI connector "${target}" is unavailable` };
     try {
+      const driver = deps?.cliDriver ?? await getCliDriver(target);
+      if (!driver) return { success: false, error: `CLI connector "${target}" is unavailable` };
       const openExternal = deps?.openExternal ?? (await import('../../platform/nativeShell')).openExternal;
       await driver.connect(openExternal);
       const status = await driver.status(true);
