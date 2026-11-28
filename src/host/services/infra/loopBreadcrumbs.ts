@@ -14,7 +14,7 @@ interface SkillWatcherOpRecord {
 }
 
 const skillWatcherOps: SkillWatcherOpRecord[] = [];
-let lspInitializingWorkspace: string | null = null;
+const lspInitializations = new Map<symbol, { workspace: string; startedAt: number }>();
 let lspPendingRequests = 0;
 
 /** 记录一次 SkillWatcher 生命周期操作（含同步段）；返回结束回调。 */
@@ -25,8 +25,10 @@ export function beginSkillWatcherOp(op: string): () => void {
   return () => { record.endedAt = Date.now(); };
 }
 
-export function setLspInitializingWorkspace(workspace: string | null): void {
-  lspInitializingWorkspace = workspace;
+export function beginLspInitialization(workspace: string): () => void {
+  const id = Symbol();
+  lspInitializations.set(id, { workspace, startedAt: Date.now() });
+  return () => { lspInitializations.delete(id); };
 }
 
 export function adjustLspPendingRequests(delta: number): void {
@@ -44,6 +46,9 @@ function describeOp(record: SkillWatcherOpRecord, now: number): Record<string, u
 /** 供 watchdog 使用：最近一次操作 + 窗口内最慢的一次操作 + LSP 状态。 */
 export function snapshotLoopBreadcrumbs(sinceMs: number): Record<string, unknown> {
   const now = Date.now();
+  let latestWorkspace: string | null = null;
+  for (const { workspace } of lspInitializations.values()) latestWorkspace = workspace;
+  const oldestInitialization = lspInitializations.values().next().value;
   const last = skillWatcherOps[skillWatcherOps.length - 1];
   const slowest = skillWatcherOps
     .filter((r) => (r.endedAt ?? now) >= now - sinceMs)
@@ -54,7 +59,9 @@ export function snapshotLoopBreadcrumbs(sinceMs: number): Record<string, unknown
   return {
     skill_watcher_last_op: last ? describeOp(last, now) : null,
     skill_watcher_slowest_op: slowest ? describeOp(slowest, now) : null,
-    lsp_initializing_workspace: lspInitializingWorkspace,
+    lsp_initializing_workspace: latestWorkspace,
+    lsp_initializing_count: lspInitializations.size,
+    lsp_initializing_oldest_age_ms: oldestInitialization ? now - oldestInitialization.startedAt : null,
     lsp_pending_requests: lspPendingRequests,
   };
 }
