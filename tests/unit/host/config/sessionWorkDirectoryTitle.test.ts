@@ -151,6 +151,7 @@ describe('first-turn task folder title through planSessionWorkDirectory', () => 
     ['Keynote', 'Draft the board update in board.key', 'Draft the board update in board'],
     ['stacked extensions', 'Review the draft deck.APP.KEY', 'Review the draft deck'],
     ['then', 'Please review the draft then send it to the team', 'review the draft'],
+    ['consecutive function words', 'Summarize the history of the Roman Empire in great detail', 'Summarize the history'],
   ])('keeps a complete deferred folder name for fixture %s', async (_fixture, userMessage, expected) => {
     const folder = await planSessionWorkDirectory({ userMessage, now, env, language: 'zh', deferModelTitle: true });
     const name = path.basename(folder);

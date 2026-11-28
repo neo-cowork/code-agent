@@ -154,12 +154,18 @@ function capFolderTitle(text: string): string {
     const lastSpace = window.lastIndexOf(' ');
     if (lastSpace > 0) {
       if (!CJK_TITLE.test(text)) {
-        // The token at the edge only counts if the window contains the whole word.
+        // 只有整个词都落在窗口内才纳入判断；连续虚词（如 of the / in the）一并回退到整段之前。
         const wholeWords = chars[TITLE_MAX_CHARS] === ' ' ? window : window.slice(0, lastSpace);
-        const lastFunctionWord = Array.from(wholeWords.matchAll(/ \S+/g))
-          .findLast(([word]) => EN_FUNCTION_WORDS.has(word.slice(1).toLowerCase()));
-        if (lastFunctionWord) {
-          const phrase = wholeWords.slice(0, lastFunctionWord.index);
+        const words = wholeWords.split(' ');
+        let cutIndex = words.length - 1;
+        while (cutIndex > 0 && !EN_FUNCTION_WORDS.has(words[cutIndex].toLowerCase())) {
+          cutIndex -= 1;
+        }
+        if (cutIndex > 0) {
+          while (cutIndex > 0 && EN_FUNCTION_WORDS.has(words[cutIndex - 1].toLowerCase())) {
+            cutIndex -= 1;
+          }
+          const phrase = words.slice(0, cutIndex).join(' ');
           if (countContentWords(phrase) >= 2) return phrase.replace(/[\s.]+$/, '');
         }
       }
@@ -394,7 +400,7 @@ function attachmentFolderTitle(attachments: SessionWorkDirectoryOptions['attachm
   if (!first) return undefined;
   const basename = first.name.trim().split('/').pop() ?? '';
   const stem = first.category === 'folder' ? basename : path.parse(basename).name;
-  // Attachment-only names retain their existing first-dot boundary.
+  // 纯附件目录名沿用原先的首个点号截断边界。
   return sanitizeFolderTitle(stem.trimStart().replace(/^\.+/, '').split('.')[0] ?? '');
 }
 
