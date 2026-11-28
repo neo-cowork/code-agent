@@ -700,7 +700,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   useEffect(() => {
     if (searchMatches.length === 0) {
       prevActiveMatchRef.current = '';
-      // 清空/关闭搜索时取消仍在途的命中滚动，否则用户移开视会被拉回命中轮（90 帧窗口内）。
+      // 清空/关闭搜索时取消仍在途的命中滚动，否则用户移开视线会被拉回命中轮（90 帧窗口内）。
       // 滚动槽已换主人（跳底/rail/跟随输出）时不动它。
       if (activeDisplayScrollCancelRef.current === searchSettlementCancelRef.current) {
         activeDisplayScrollCancelRef.current?.();
