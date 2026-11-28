@@ -84,8 +84,8 @@ export const SKILL_REVIEW = {
   MAX_TOKENS: 3072,
   /** 首轮因截断或空回复重试时的更大 max_tokens 预算 */
   RETRY_MAX_TOKENS: 6144,
-  /** LLM 复盘调用超时（ms）。收尾异步执行，不阻塞会话；Mimo 等 reasoning 模型关闭思考后仍可能需要 20s+ 输出 skill 正文 */
-  TIMEOUT_MS: 45000,
+  /** LLM 复盘调用超时（ms）。收尾异步执行，不阻塞会话；预算提至 3072/6144 后实测 mimo-v2.6-flash 单轮非流式生成可超 45s，放宽至 90s */
+  TIMEOUT_MS: 90000,
   /** 参与复盘的最近用户轮数 */
   RECENT_USER_TURNS: 10,
   /** 助手最后回复纳入复盘时的截断字符数 */
