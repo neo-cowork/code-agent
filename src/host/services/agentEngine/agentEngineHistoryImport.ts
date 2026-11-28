@@ -459,7 +459,7 @@ export class AgentEngineHistoryImportService {
       engineKind: 'claude_code',
       externalSessionId: parsed.metadata.sessionId || path.basename(source.sourcePath, '.jsonl'),
       sourcePath: source.sourcePath,
-      title: makeTitle(parsed.messages.find((m) => m.role === 'user' && typeof m.content === 'string')?.content ?? parsed.metadata.firstPrompt, firstClaudeMessageText(parsed)),
+      title: makeTitle(parsed.messages.find((m): m is ClaudeMessage & { content: string } => m.role === 'user' && typeof m.content === 'string')?.content ?? parsed.metadata.firstPrompt, firstClaudeMessageText(parsed)),
       messageCount,
       updatedAt,
       ...(cwd ? { cwd } : {}),
