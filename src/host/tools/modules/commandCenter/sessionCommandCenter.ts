@@ -47,7 +47,9 @@ function stringArg(args: Record<string, unknown>, key: string): string {
   return typeof args[key] === 'string' ? args[key].trim() : '';
 }
 
-/** Keep the UI/reference key compact even when a provider emits an English phrase. */
+const MAX_LATIN_SHORT_NAME_LENGTH = 24;
+
+/** Keep the UI/reference key compact and readable (2-4 CJK chars, or 1-2 Latin words up to 24 chars). */
 export function normalizeSessionTaskShortName(value: string, title: string): string {
   const compact = value.replace(/\s+/g, '').trim();
   let chars = Array.from(compact);
@@ -62,12 +64,13 @@ export function normalizeSessionTaskShortName(value: string, title: string): str
       if (cjkChars.length >= 2) return cjkChars.slice(0, 4).join('');
       chars = cjkChars;
     } else {
-      const words = compact.match(/[A-Z][a-z0-9]*|[a-z0-9]+/g);
-      if (words && words.length >= 2) {
-        const initials = words.map((word) => Array.from(word)[0]).join('').toUpperCase();
-        if (Array.from(initials).length >= 2 && Array.from(initials).length <= 4) return initials;
+      const words = value.match(/[\p{L}\p{N}]+/gu);
+      if (words && words.length > 0) {
+        const joined = words.slice(0, 2).join(' ');
+        if (Array.from(joined).length <= MAX_LATIN_SHORT_NAME_LENGTH) return joined;
+        return Array.from(words[0]).slice(0, MAX_LATIN_SHORT_NAME_LENGTH).join('');
       }
-      return chars.slice(0, 4).join('');
+      chars = [];
     }
   }
 
