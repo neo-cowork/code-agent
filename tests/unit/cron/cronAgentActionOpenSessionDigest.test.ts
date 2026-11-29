@@ -33,7 +33,7 @@ const state = vi.hoisted(() => {
     deleteSession: async () => undefined,
   };
   // 模型步闸门：inference 挂起，等 loadSession 插进来之后再放行。
-  let release = () => undefined;
+  let release: () => void = () => undefined;
   const gate = {
     promise: new Promise<void>((resolve) => { release = resolve; }),
     release: () => release(),
