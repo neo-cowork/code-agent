@@ -302,7 +302,11 @@ export const ExpertPanel: React.FC = () => {
   };
 
   const discoverEntries = entries.filter((e) => e.source === 'builtin');
-  const shown = tab === 'mine' ? entries : discoverEntries;
+  // Display copy (en swaps factory description/tags/quick prompts) is applied before search so search matches what the card shows.
+  const shown = (tab === 'mine' ? entries : discoverEntries).map((entry) => ({
+    ...localizeBuiltinRoleCopy(entry.roleId, entry, language),
+    ...(entry.lastWork ? { lastWork: localizeRoleWakeTitle(entry.lastWork, language) } : {}),
+  }));
   // 分类 chips 推导口径：category 是角色数据的现成字段（SkillCategory 子集），
   // 直接复用 groupRolesByCategory（顺序跟 SKILL_CATEGORIES，无 category 归「其他」），
   // 不另起 tag 聚类——tags 是自由文本，聚出来不可控。
@@ -709,10 +713,7 @@ export const ExpertPanel: React.FC = () => {
                 {filteredShown.map((entry) => (
                   <ExpertCard
                     key={entry.roleId}
-                    entry={{
-                      ...localizeBuiltinRoleCopy(entry.roleId, entry, language),
-                      ...(entry.lastWork ? { lastWork: localizeRoleWakeTitle(entry.lastWork, language) } : {}),
-                    }}
+                    entry={entry}
                     tab={tab}
                     text={text}
                     sourceText={t.settings.roles.card.source}
