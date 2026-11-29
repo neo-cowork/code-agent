@@ -24,13 +24,12 @@ export function userFacingMessage(message: Message): Message {
 }
 
 const CJK_RE = /[\u3400-\u9fff]/;
+const COMPLETE_LINE_OR_SENTENCE_RE = /[\n。！？；]|[.!?;](?=\s|$)/;
 const ENGLISH_PROBE = 'This is a plain English sentence used to probe the language the user asked for.';
 
 /**
- * 流式侧闸门，判据与落库侧整段判定一致：整段文本（含已扣下的）没有任何 CJK 且被检测器判为
- * 英文旁白时才扣；一旦出现 CJK（说明整段不会被抑制）或检测器不认，已扣下的片段按原序放出，
- * 之后的片段直通——所以中文最终答复、带英文代码行的中文答复不会被卡住。
- * 整轮流结束（settle）时仍在扣的，带工具调用则丢弃，否则（最终答复）原样放出。
+ * 中文请求先缓冲流式正文。累计文本出现中文、代码围栏，或到达句尾或行尾且未命中旁白检测时，
+ * 按原序放出缓冲并转为直通。收尾时对仍在缓冲的文本执行整段检测，仅丢弃带工具调用的英文旁白。
  * 用户是英文 / 要求英文时（探针句不被判英文旁白）整个闸门不启用。
  */
 export function createNarrationHold(userPrompt: string, emit: (text: string) => void): {
@@ -46,8 +45,12 @@ export function createNarrationHold(userPrompt: string, emit: (text: string) => 
       if (passing) { emit(text); return; }
       held.push(text);
       all += text;
-      if (!all.trim()) return;
-      if (CJK_RE.test(all)) { passing = true; release(); }
+      if (CJK_RE.test(all) || all.includes('```') || (
+        COMPLETE_LINE_OR_SENTENCE_RE.test(all) && all.trim() && !isEnglishNarrationForZh(all, userPrompt, true)
+      )) {
+        passing = true;
+        release();
+      }
     },
     settle(hasToolCalls) {
       if (!(hasToolCalls && isEnglishNarrationForZh(all, userPrompt, true))) release();
