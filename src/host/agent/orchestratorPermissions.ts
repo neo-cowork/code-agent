@@ -32,7 +32,7 @@ import { connectorApprovalDetails } from '../permissions/connectorApprovalDetail
 import { withUserRequestQuote } from '../permissions/approvalUserRequest';
 import { commandGrantKey } from '../permissions/commandGrantTarget';
 import { connectorToolGrantIdentity } from '../permissions/connectorToolAccess';
-import { resolveRunGrantScopeForRequest } from '../permissions/runGrantScope';
+import { noteRunScopedApproval, resolveRunGrantScopeForRequest } from '../permissions/runGrantScope';
 import { matchToolGrant } from '../permissions/toolGrantStore';
 import { getPermissionLevel } from './orchestrator/modelConfigResolver';
 import { createLogger } from '../services/infra/logger';
@@ -249,6 +249,7 @@ export class OrchestratorPermissionIsland {
         logger.warn('Sibling approval notification retract failed', err);
       }
       this.onEvent({ type: 'permission_request', data: { ...req, resolved: true } });
+      if (tier === 'run') noteRunScopedApproval(req);
       sibling.resolve('allow');
     }
   }

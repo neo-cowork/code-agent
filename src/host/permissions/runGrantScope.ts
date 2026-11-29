@@ -22,9 +22,12 @@ interface SessionScopeState {
 }
 
 const sessionScopes = new Map<string, SessionScopeState>();
+/** Pending `allow_run` answers keyed by (sessionId, toolCallId, command) so ToolExecutor skips persistent exec-policy learning. */
+const runScopedApprovalSuppression = new Map<string, number>();
 
 registerToolGrantResetListener(() => {
   sessionScopes.clear();
+  runScopedApprovalSuppression.clear();
 });
 
 function normalizeId(value: string | undefined | null): string | undefined {
@@ -214,4 +217,34 @@ export function finalizeRunGrantScope(sessionId: string | undefined, runId: stri
     return;
   }
   releaseRunGrantScope(sid, rid);
+}
+
+function suppressionKey(sessionId: string | undefined, command: string | undefined, toolCallId?: string): string | null {
+  if (!command) return null;
+  return JSON.stringify([normalizeId(sessionId) ?? '', normalizeId(toolCallId) ?? '', command]);
+}
+
+/** Record that a Bash approval was answered with `allow_run` (or settled via a run-tier sibling grant) so exec-policy does not persist it. */
+export function noteRunScopedApproval(
+  request: Pick<PermissionRequest, 'sessionId' | 'parentToolUseId' | 'details'>,
+): void {
+  const command = typeof request.details?.command === 'string' ? request.details.command : undefined;
+  const key = suppressionKey(request.sessionId, command, request.parentToolUseId);
+  if (!key) return;
+  runScopedApprovalSuppression.set(key, (runScopedApprovalSuppression.get(key) ?? 0) + 1);
+}
+
+/** Consume the pending `allow_run` exec-policy suppression marker for a Bash tool call. */
+export function consumeRunScopedApproval(
+  sessionId: string | undefined,
+  command: string | undefined,
+  toolCallId?: string,
+): boolean {
+  const key = suppressionKey(sessionId, command, toolCallId);
+  if (!key) return false;
+  const count = runScopedApprovalSuppression.get(key);
+  if (!count) return false;
+  if (count <= 1) runScopedApprovalSuppression.delete(key);
+  else runScopedApprovalSuppression.set(key, count - 1);
+  return true;
 }

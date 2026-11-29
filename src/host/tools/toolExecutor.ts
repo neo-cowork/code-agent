@@ -37,6 +37,7 @@ import {
 import { resolveBrowserSessionGrant, stripBrowserGrantFields } from '../permissions/browserSessionGrant';
 import { commandGrantKey, commandGrantTarget } from '../permissions/commandGrantTarget';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
+import { consumeRunScopedApproval } from '../permissions/runGrantScope';
 import { publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite } from './fileWriteClassification';
 import { classifyToolPath } from './utils/toolPathKind';
@@ -2609,15 +2610,20 @@ export class ToolExecutor {
       // 沙箱临时路径（open/mv/cp/xxd/tesseract + /var/folders/.../code-agent-eval-*）。
       // 机器批准必须显式自报（见 PermissionApprovalSource），缺省一律不学；
       // 评测账本来源无论自报什么都不学——评测跑动不许改用户的常驻放行策略。
+      const wasRunScopedApproval = isBashToolName(policyToolName) && typeof params.command === 'string'
+        ? consumeRunScopedApproval(effectiveSessionId, params.command, options.currentToolCallId)
+        : false;
       if (
         approved
         && ask.approvalSource === 'user'
+        && !wasRunScopedApproval
         && this.ledgerOrigin !== 'eval'
         && isBashToolName(policyToolName)
         && params.command
       ) {
         try {
           // 'user-ui'（N-PERM-POLICYVERSION）：真人审批卡放行，学到的 allow 立即生效。
+          // ADR-092：allow_run（「本次任务内允许」）不写入持久化 exec-policy 规则，避免跨句/跨会话放行。
           getExecPolicyStore().learnFromApproval(params.command as string, 'user-ui');
         } catch {
           // exec policy not initialized, skip
