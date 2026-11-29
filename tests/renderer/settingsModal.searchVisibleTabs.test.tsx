@@ -6,52 +6,54 @@
 // visibleTabs 来自渲染中的 buildSettingsTabGroups 输出本身，不另抄一份平台判定。
 // mock 面与 settingsModal.advancedGroup.test.tsx 同款，另加 platform 开关与
 // ScreenMemorySettings / KeybindingsSettings 桩（SettingsSearch 保持真身）。
+// 放 tests/renderer/ 根级（不随 components/ 目录）让串行自查门按文件粒度跑它——
+// components/ 目录整跑在共享机上超 30 分钟硬顶（mq-gate vitest_roots 规则）。
 // ============================================================================
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const platform = vi.hoisted(() => ({ tauri: false, web: false }));
-vi.mock('../../../src/renderer/utils/platform', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../src/renderer/utils/platform')>()),
+vi.mock('../../src/renderer/utils/platform', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/renderer/utils/platform')>()),
   isWebMode: () => platform.web,
   isDesktopShellMode: () => !platform.web,
   isTauriMode: () => platform.tauri,
 }));
 
-vi.mock('../../../src/renderer/services/ipcService', () => ({
+vi.mock('../../src/renderer/services/ipcService', () => ({
   default: {
     invokeDomain: vi.fn().mockResolvedValue(null),
   },
 }));
 
-vi.mock('../../../src/renderer/slots/productSlotHosts', () => ({
+vi.mock('../../src/renderer/slots/productSlotHosts', () => ({
   SettingsSectionSlotHost: () => null,
 }));
 
-vi.mock('../../../src/renderer/components/UpdateNotification', () => ({
+vi.mock('../../src/renderer/components/UpdateNotification', () => ({
   UpdateNotification: () => null,
 }));
 
-vi.mock('../../../src/renderer/components/composites/ConfirmDialog', () => ({
+vi.mock('../../src/renderer/components/composites/ConfirmDialog', () => ({
   ConfirmDialog: () => null,
 }));
 
-vi.mock('../../../src/renderer/components/features/settings/tabs/ModelSettings', () => ({
+vi.mock('../../src/renderer/components/features/settings/tabs/ModelSettings', () => ({
   ModelSettings: () => <div data-testid="stub-model-settings" />,
 }));
 
-vi.mock('../../../src/renderer/components/features/settings/tabs/ScreenMemorySettings', () => ({
+vi.mock('../../src/renderer/components/features/settings/tabs/ScreenMemorySettings', () => ({
   ScreenMemorySettings: () => <div data-testid="stub-screen-memory-settings" />,
 }));
 
-vi.mock('../../../src/renderer/components/features/settings/tabs/KeybindingsSettings', () => ({
+vi.mock('../../src/renderer/components/features/settings/tabs/KeybindingsSettings', () => ({
   KeybindingsSettings: () => <div data-testid="stub-keybindings-settings" />,
 }));
 
-import { zh } from '../../../src/renderer/i18n/zh';
-import { SettingsModal } from '../../../src/renderer/components/features/settings/SettingsModal';
-import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { zh } from '../../src/renderer/i18n/zh';
+import { SettingsModal } from '../../src/renderer/components/features/settings/SettingsModal';
+import { useAppStore } from '../../src/renderer/stores/appStore';
 
 const SCREEN_MEMORY_TAB_LABEL = zh.settings.tabs.openchronicle; // 「屏幕记忆」
 const SCREEN_MEMORY_ENTRY_LABEL = zh.settings.searchIndex.automaticScreenMemory; // 「自动屏幕记忆」
