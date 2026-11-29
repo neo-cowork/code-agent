@@ -4,6 +4,7 @@ import { inabilityGatePrompt } from './backgroundWakeMessage';
 import type { Message, ToolCall } from '../../../shared/contract';
 import type { ModelResponse } from '../loopTypes';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
+import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
 import { resolveAgent } from '../agentRegistry';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
 import { buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
@@ -117,7 +118,9 @@ function verbatimUserRequest(ctx: RuntimeContext): string {
     message.role === 'user' && !message.isMeta && message.visibility !== 'rewound'
   ));
   const raw = ctx.turn?.runUserPrompt || latest?.content || '';
-  return extractUserRequest(raw).trim();
+  // 交接标题与委派 prompt 是原文出口：还原消息先剥恢复提示/残留，否则后台任务的
+  // 名字和 <original_user_request> 会以免责声明当用户请求。
+  return stripTelemetryRecoveryNoticeOrResidue(extractUserRequest(raw)).trim();
 }
 
 function latestUserMessageId(ctx: RuntimeContext): string | undefined {
@@ -142,11 +145,29 @@ function delegationWorkspace(ctx: RuntimeContext): Pick<ToolContext, 'workspace'
   return { workspace: workspaceScope.primaryRoot, workspaceScope };
 }
 
-async function handOffInThisTurn(ctx: RuntimeContext): Promise<boolean> {
+/** 任务名最长 24 个码点。 */
+const HANDOFF_TITLE_MAX_CODE_POINTS = 24;
+const SENTENCE_ENDINGS = new Set(['。', '！', '？', '!', '?']);
+
+/**
+ * 任务名取用户原话的第一句，折叠空白；第一句长过 24 个码点才按 24 截。
+ * 「明天上午 9 点提醒我交报告。请用 Bash 工具…」按 24 截是「…请用 Bash 工」：半截词，
+ * 还把用户点名的工具带进了任务名。
+ */
+function handoffTitle(userText: string): string {
+  const chars = Array.from(userText.replace(/\s+/g, ' ').trim());
+  const firstSentenceEnd = chars.findIndex((char) => SENTENCE_ENDINGS.has(char));
+  const cut = firstSentenceEnd > 0 && firstSentenceEnd < HANDOFF_TITLE_MAX_CODE_POINTS
+    ? firstSentenceEnd
+    : HANDOFF_TITLE_MAX_CODE_POINTS;
+  return chars.slice(0, cut).join('').trimEnd() || 'Background task';
+}
+
+/** Returns the task's toolCallId (the key its background row carries) when the handoff succeeded. */
+async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefined> {
   const userText = verbatimUserRequest(ctx);
   const turnId = turnKey(ctx);
-  // 折叠空白为单个空格再截 24 个码点，保证英文请求的任务名可读（不再粘成 Runoneshell…）。
-  const title = Array.from(userText.replace(/\s+/g, ' ').trim()).slice(0, 24).join('').trimEnd() || 'Background task';
+  const title = handoffTitle(userText);
   const stableKey = `fg-handoff:${ctx.sessionId}:${turnId}`;
   const args: Record<string, unknown> = {
     title,
@@ -154,6 +175,9 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<boolean> {
     lane_key: stableKey,
     submission_key: stableKey,
     prompt: buildDelegatedTaskPrompt(userText, userText),
+    // 槽位已满时排队。主机交接后面没有模型轮次去转述「排队 / 替换 / 暂不创建」，
+    // 那条提问没人答时不建任务，却照样以 ok 收尾。
+    queue_when_full: true,
   };
   const delegatedWorkspace = delegationWorkspace(ctx);
   const toolContext: ToolContext = {
@@ -177,15 +201,19 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<boolean> {
   try {
     // Dynamic: TaskManager imports AgentOrchestrator, which must not cycle back while this module loads.
     const { executeDelegateTask } = await import('../../tools/modules/commandCenter/sessionCommandCenter');
+    const { getSessionCommandCenter } = await import('../../services/commandCenter/sessionCommandCenter');
     const result = await executeDelegateTask(args, toolContext, allowTool);
-    if (!result.ok) {
+    // ok 只说明 delegate_task 处理过了：它的「尚未创建」回执也是 ok。只有本会话台账里
+    // 真有这次交接的任务、而且还在跑或还在排队，才能对用户说「交给后台任务了」。
+    const handedOff = getSessionCommandCenter().list(ctx.sessionId)
+      .some((task) => task.submissionKey === stableKey && (task.status === 'running' || task.status === 'queued'));
+    if (!result.ok || !handedOff) {
       logger.warn('Foreground denial handoff failed', {
         sessionId: ctx.sessionId,
         turnId,
-        code: result.code,
-        error: result.error,
+        ...(result.ok ? { code: 'TASK_NOT_CREATED' } : { code: result.code, error: result.error }),
       });
-      return false;
+      return undefined;
     }
     const ledger = createToolExecutionLedger({
       toolName: 'delegate_task',
@@ -201,14 +229,14 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<boolean> {
     ledger.begin();
     ledger.complete('success');
     logger.info('Foreground denial handed off in the same turn', { sessionId: ctx.sessionId, turnId });
-    return true;
+    return toolContext.currentToolCallId;
   } catch (error) {
     logger.warn('Foreground denial handoff failed', {
       sessionId: ctx.sessionId,
       turnId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return false;
+    return undefined;
   }
 }
 
@@ -247,13 +275,14 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   const eligible = deniedToolCalls.filter((call) => isHandoffEligible(ctx, call, planModeActive));
   if (eligible.length > 0 && !alreadyAttempted(ctx)) {
     markAttempted(ctx);
-    if (await handOffInThisTurn(ctx)) {
+    const handoffToolCallId = await handOffInThisTurn(ctx);
+    if (handoffToolCallId) {
       // The whole request went to the background task: the handed-off calls and their same-batch
       // siblings (skipped, not themselves denied) are both "handed off". Other denials keep their code.
       const handedOffIds = new Set(toolCalls
         .filter((call) => !deniedIds.has(call.id) || eligible.includes(call))
         .map((call) => call.id));
-      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds);
+      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoffToolCallId);
       await emitAssistantClose(ctx, contextAssembly, response, backgroundHandoffUserSentence(ctx));
       return 'break';
     }

@@ -47,7 +47,7 @@ export const zhSettingsExternalImport = {
       // 注：旧的整文件「逐条确认」钮与「已确认并写入」文案随 K1A-FU1 规则拆条下线，
       // 现行文案在 instructionRules 组里（导入这一条 / 已导入）。
       instructionRules: {
-        rulesFound: '找到 {count} 条规则',
+        rulesFound: { one: '找到 {count} 条规则', other: '找到 {count} 条规则' },
         expand: '展开',
         collapse: '收起',
         capHint: '新会话每次最多携带 {max} 条规则（约 {chars} 字），优先导入最重要的。',
@@ -121,9 +121,14 @@ export const zhSettingsExternalImport = {
           chats: '聊天',
           skills: '技能',
           instructions: '说明',
+          mcp: 'MCP 服务器',
         },
         undo: '撤销这次导入',
         undoConfirm: '将移除 {chats} 个聊天、{skills} 个技能和 {instructions} 条说明。已继续聊过的聊天以及改过的技能或说明会保留。撤销后的内容不会被同步带回。',
+        undoConfirmMcp: {
+          one: '将移除 {count} 个 MCP 服务器。在 Neo 中改过的设置会保留。撤销后的服务器不会被同步带回。',
+          other: '将移除 {count} 个 MCP 服务器。在 Neo 中改过的设置会保留。撤销后的服务器不会被同步带回。',
+        },
         undoConfirmAction: '确认撤销',
         undoCancel: '取消',
         undoFailed: '撤销失败，请稍后再试',
@@ -152,7 +157,7 @@ export const zhSettingsExternalImport = {
         statusPaused: '已暂停，已复制的技能保留',
         pause: '暂停同步',
         resume: '恢复同步',
-        keptNeoLine: '{count} 个技能已有同名技能，保留 Neo 版本',
+        keptNeoLine: { one: '{count} 个技能已有同名技能，保留 Neo 版本', other: '{count} 个技能已有同名技能，保留 Neo 版本' },
         failed: '更新同步设置失败',
       },
       instructionsSync: {
@@ -161,12 +166,12 @@ export const zhSettingsExternalImport = {
         toggleLabel: '保持说明同步',
         statusUnavailable: '请先手动导入一条 Codex 说明',
         statusOff: '未开启',
-        statusNew: '来源中有 {count} 条新说明',
+        statusNew: { one: '来源中有 {count} 条新说明', other: '来源中有 {count} 条新说明' },
         statusOnEmpty: '已开启，没有新说明',
         statusPaused: '已暂停，已导入的说明保留',
         pause: '暂停同步',
         resume: '恢复同步',
-        keptNeoLine: '{count} 条说明保留了 Neo 中的版本',
+        keptNeoLine: { one: '{count} 条说明保留了 Neo 中的版本', other: '{count} 条说明保留了 Neo 中的版本' },
         importThis: '导入这一条',
         confirming: '等待确认…',
         imported: '已导入',

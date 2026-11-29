@@ -147,6 +147,7 @@ interface AuthState {
 
   // UI state
   showAuthModal: boolean;
+  signInSkipped: boolean;
   showPasswordResetModal: boolean;
   passwordResetTokens: { accessToken: string; refreshToken: string } | null;
 
@@ -157,6 +158,7 @@ interface AuthState {
   setAuthStatusMeta: (status: Pick<AuthStatus, 'sessionTrustState' | 'authBackendAvailable' | 'hasCachedAdminClaim'>) => void;
   setSyncStatus: (status: SyncStatus) => void;
   setShowAuthModal: (show: boolean) => void;
+  setSignInSkipped: (skipped: boolean) => void;
   setShowPasswordResetModal: (show: boolean) => void;
   setPasswordResetTokens: (tokens: { accessToken: string; refreshToken: string } | null) => void;
 
@@ -201,18 +203,20 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     pendingChanges: 0,
   },
   showAuthModal: false,
+  signInSkipped: false,
   showPasswordResetModal: false,
   passwordResetTokens: null,
 
   // Setters
   setUser: (user) =>
-    set({
+    set((state) => ({
       user,
       isAuthenticated: !!user,
+      signInSkipped: !user && state.signInSkipped,
       statusLoadFailed: false,
       statusLoadFailureCount: 0,
       error: null,
-    }),
+    })),
   setLoading: (isLoading) => set({ isLoading }),
   setError: (error) => set({ error }),
   setAuthStatusMeta: (status) => set({
@@ -222,6 +226,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   }),
   setSyncStatus: (syncStatus) => set({ syncStatus }),
   setShowAuthModal: (showAuthModal) => set({ showAuthModal }),
+  setSignInSkipped: (signInSkipped) => set({ signInSkipped }),
   setShowPasswordResetModal: (showPasswordResetModal) => set({ showPasswordResetModal }),
   setPasswordResetTokens: (passwordResetTokens) => set({ passwordResetTokens }),
 
@@ -234,6 +239,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         set({
           user: result.user,
           isAuthenticated: true,
+          signInSkipped: false,
           isLoading: false,
           showAuthModal: false,
           sessionTrustState: 'verified',
@@ -259,6 +265,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         set({
           user: result.user,
           isAuthenticated: true,
+          signInSkipped: false,
           isLoading: false,
           showAuthModal: false,
           sessionTrustState: 'verified',
@@ -294,6 +301,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         set({
           user: result.user,
           isAuthenticated: true,
+          signInSkipped: false,
           isLoading: false,
           showAuthModal: false,
           sessionTrustState: 'verified',
@@ -455,12 +463,15 @@ export async function initializeAuthStore(): Promise<void> {
   try {
     const status = await invokeDomain<AuthStatus>(IPC_DOMAINS.AUTH, 'getStatus');
     if (status) {
+      const wasResolved = useAuthStore.getState().hasResolvedStatus;
       const prevUserId = useAuthStore.getState().user?.id ?? null;
       store.setUser(status.user);
       store.setAuthStatusMeta(status);
       if (status.user) {
         if (status.analyticsDistinctId) identifyRenderer(status.analyticsDistinctId);
-        void reloadSessionsForAuthenticatedUser({ principalChanged: prevUserId !== status.user.id });
+        void reloadSessionsForAuthenticatedUser({
+          principalChanged: wasResolved ? prevUserId !== status.user.id : false,
+        });
       } else {
         resetRendererIdentity();
       }

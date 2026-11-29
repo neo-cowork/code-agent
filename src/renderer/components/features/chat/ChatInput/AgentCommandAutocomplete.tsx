@@ -1,10 +1,13 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { UserPlus } from 'lucide-react';
 import { RoleInitialAvatar } from '../../expert/RoleInitialAvatar';
 import { startCreateRoleChat } from '../../../../utils/startCreateRoleChat';
 import { useI18n } from '../../../../hooks/useI18n';
 import { useLocalizeRole } from '../../../../hooks/useLocalizeRole';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import type { AgentCommandOption } from './agentCommand';
+import { interpolatePlural } from '../../../../i18n/interpolate';
+import { useComposerPopoverMaxHeight } from './useComposerPopoverMaxHeight';
 
 /** /agent autocomplete list. Extracted from ChatInput so the god file does not grow. */
 export function AgentCommandAutocomplete({
@@ -20,19 +23,26 @@ export function AgentCommandAutocomplete({
   onSelect: (index: number) => void;
   onDraftCleared: () => void;
 }): React.ReactElement {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const localizeRole = useLocalizeRole();
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const popoverMaxHeight = useComposerPopoverMaxHeight(popoverRef, 240);
   const shown = (option: AgentCommandOption) =>
     localizeRole(option.id ?? '', { name: option.name, profession: option.profession });
   return (
-    <div className="absolute bottom-full left-0 right-0 z-20 mb-1 max-h-[240px] overflow-y-auto rounded-lg elevation-l2 popover-enter">
+    <div
+      ref={popoverRef}
+      data-agent-command-autocomplete
+      style={{ maxHeight: popoverMaxHeight }}
+      className="absolute bottom-full left-0 right-0 z-20 mb-1 overflow-y-auto rounded-lg elevation-l2 popover-enter"
+    >
       <div className="border-b border-zinc-800 px-3 py-1.5 text-[10px] uppercase tracking-wide text-zinc-500">
         /agent
       </div>
       {/* 任务 15：query echo —— 输入过滤词可见，空 query 给搜索提示 */}
       <div className="border-b border-zinc-800 px-3 py-1.5 text-[11px] text-zinc-500">
         {query?.trim()
-          ? t.mentionPanel.searchEcho.replace('{query}', query).replace('{count}', String(options.length))
+          ? interpolatePlural(t.mentionPanel.searchEcho, options.length, { query })
           : t.mentionPanel.emptyHintAgent}
       </div>
       {options.map((option, index) => (
@@ -66,7 +76,7 @@ export function AgentCommandAutocomplete({
                   </span>
                 </div>
                 <div className="mt-0.5 line-clamp-2 text-[11px] text-zinc-500">
-                  {option.description}
+                  {localizeBuiltinRoleCopy(option.id ?? '', { description: option.description }, language).description}
                 </div>
               </div>
             </div>
