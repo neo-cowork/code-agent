@@ -54,9 +54,18 @@ function isSpentOneShot(definition: CronJobDefinition, now: number): boolean {
   return !Number.isFinite(ts) || ts <= now;
 }
 
+interface PendingManualRun {
+  localExecutionId: string;
+  runId: string;
+}
+
+const MAX_SETTLED_MANUAL_RUN_IDS = 500;
+
 export class CronCloudRuntime {
   private readonly client: CronApiClient;
   private reconcileTimer?: ReturnType<typeof setInterval>;
+  private readonly pendingManualRuns = new Map<string, PendingManualRun>();
+  private readonly settledManualRunIds = new Map<string, string>();
 
   constructor(
     getConfig: () => CronApiConfig | undefined,
@@ -220,12 +229,61 @@ export class CronCloudRuntime {
     await this.deps.onFailureRecorded?.(definition, execution);
   }
 
+  /**
+   * 登记手动触发的云端运行回执：后续同 remoteJobId 的 started（无 runId）或同 runId 的
+   * 终态帧都覆盖这条本地 execution id，避免拆出第二条记录。
+   */
+  trackManualRun(localJobId: string, localExecutionId: string, receipt: unknown): void {
+    const remoteJobId = [...this.deps.getJobs()]
+      .find((job) => job.definition.id === localJobId)?.cloudJobId;
+    const runId = receipt && typeof receipt === 'object' && 'runId' in receipt
+      && typeof (receipt as { runId?: unknown }).runId === 'string'
+      ? (receipt as { runId: string }).runId.trim()
+      : '';
+    if (!remoteJobId || !runId) {
+      console.warn(
+        `[CronService] Cloud manual run receipt for ${localJobId} missing runId; falling back to default run projection.`,
+      );
+      return;
+    }
+    this.pendingManualRuns.set(remoteJobId, { localExecutionId, runId });
+  }
+
+  private rememberSettledManualRun(runId: string, localExecutionId: string): void {
+    this.settledManualRunIds.set(runId, localExecutionId);
+    if (this.settledManualRunIds.size > MAX_SETTLED_MANUAL_RUN_IDS) {
+      const oldestKey = this.settledManualRunIds.keys().next().value;
+      if (oldestKey !== undefined) this.settledManualRunIds.delete(oldestKey);
+    }
+  }
+
   private async projectRun(run: CronApiRun): Promise<void> {
     const active = [...this.deps.getJobs()].find((job) => job.cloudJobId === run.jobId);
     if (!active) return;
-    const execution = cloudRunToExecution(run, active.definition.id);
-    const status = this.deps.loadExecutionStatus(execution.id);
-    if (status && status !== 'running' && status !== 'pending') return;
+
+    const pending = this.pendingManualRuns.get(run.jobId);
+    const matchesPending = pending != null && (
+      (run.runId != null && run.runId === pending.runId)
+      || (run.action === 'started' && !run.runId)
+    );
+    const executionIdOverride = matchesPending
+      ? pending.localExecutionId
+      : (run.runId ? this.settledManualRunIds.get(run.runId) : undefined);
+    const targetId = executionIdOverride ?? `cloud:${run.runId ?? `${run.jobId}:${run.runAtMs ?? run.ts}`}`;
+    const status = this.deps.loadExecutionStatus(targetId);
+    if (status && status !== 'running' && status !== 'pending') {
+      if (matchesPending && run.action === 'finished') {
+        this.pendingManualRuns.delete(run.jobId);
+        if (run.runId) this.rememberSettledManualRun(run.runId, pending.localExecutionId);
+      }
+      return;
+    }
+
+    const execution = cloudRunToExecution(run, active.definition.id, executionIdOverride);
+    if (matchesPending && run.action === 'finished') {
+      this.pendingManualRuns.delete(run.jobId);
+      if (run.runId) this.rememberSettledManualRun(run.runId, pending.localExecutionId);
+    }
     await this.deps.persistExecution(execution);
     if (run.action === 'finished') {
       await this.deps.onCompleted(active.definition, execution, run.summary);

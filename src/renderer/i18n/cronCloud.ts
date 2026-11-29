@@ -19,6 +19,7 @@ export const cronCloudZh = {
     tokenRequired: '请先填写访问令牌。',
     note: '令牌只保存在本机的安全存储里，不会写进设置文件。',
   },
+  cloudRunCancelledByOperator: '任务在运行中被关闭，这次没有跑完。',
 };
 
 export const cronCloudEn: typeof cronCloudZh = {
@@ -41,4 +42,5 @@ export const cronCloudEn: typeof cronCloudZh = {
     tokenRequired: 'Enter the access token first.',
     note: 'The token is kept in this device\'s secure storage and is never written to the settings file.',
   },
+  cloudRunCancelledByOperator: 'The task was turned off while running, so this run did not finish.',
 };

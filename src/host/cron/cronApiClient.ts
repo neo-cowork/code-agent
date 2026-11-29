@@ -1,4 +1,5 @@
 import type { CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
+import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '../../shared/constants/cronErrors';
 import { ROLE_PROACTIVITY } from '../../shared/constants/memory';
 import { isExternalSideEffectTool } from '../tools/externalSideEffect';
 import { validateRoleWakeCloudPayload } from './roleWakeCloudPayload';
@@ -285,18 +286,43 @@ function readHookSecret(result: unknown): CronApiHookSecret {
   throw new Error('Cloud cron hook registration returned an invalid response.');
 }
 
+const OPENCLAW_OPERATOR_CANCEL_REASONS = new Set([
+  'Cron job disabled by operator.',
+  'Cron job ownership transferred.',
+  'Template agent removal.',
+]);
+
+function isOperatorCancelledCloudRun(run: CronApiRun): boolean {
+  return run.action === 'finished'
+    && run.status === 'error'
+    && typeof run.error === 'string'
+    && OPENCLAW_OPERATOR_CANCEL_REASONS.has(run.error);
+}
+
 function toExecutionStatus(run: CronApiRun): CronJobExecution['status'] {
   if (run.action === 'started') return 'running';
+  if (isOperatorCancelledCloudRun(run)) return 'cancelled';
   return run.status === 'error' ? 'failed' : 'completed';
 }
 
-export function cloudRunToExecution(run: CronApiRun, localJobId: string): CronJobExecution {
+export function cloudRunToExecution(
+  run: CronApiRun,
+  localJobId: string,
+  executionIdOverride?: string,
+): CronJobExecution {
   const startedAt = run.runAtMs ?? run.ts;
   const completedAt = run.action === 'finished'
     ? startedAt + (run.durationMs ?? 0)
     : undefined;
+  const operatorCancelled = isOperatorCancelledCloudRun(run);
+  if (operatorCancelled) {
+    console.warn(
+      `[CronService] Cloud run cancelled by operator for ${localJobId} (runId=${run.runId ?? 'none'}):`,
+      run.error,
+    );
+  }
   return {
-    id: `cloud:${run.runId ?? `${run.jobId}:${startedAt}`}`,
+    id: executionIdOverride ?? `cloud:${run.runId ?? `${run.jobId}:${startedAt}`}`,
     jobId: localJobId,
     runsOn: 'cloud',
     // 🚫 不带 sessionId：云端 run 的 session 活在服务端，本地 sessions 表里没有这一行，
@@ -309,7 +335,7 @@ export function cloudRunToExecution(run: CronApiRun, localJobId: string): CronJo
     completedAt,
     duration: run.durationMs,
     result: run.summary == null ? undefined : { summary: run.summary },
-    error: run.error,
+    error: operatorCancelled ? CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR : run.error,
     retryAttempt: 0,
   };
 }
