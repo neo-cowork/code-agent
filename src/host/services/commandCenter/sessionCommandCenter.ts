@@ -122,7 +122,6 @@ export interface SpawnSessionTaskInput {
   options?: AgentRunOptions;
   parentRunId?: string;
   parentTurnId?: string;
-  sourceMessageId?: string;
   toolCallId?: string;
 }
 
@@ -287,7 +286,7 @@ export class SessionCommandCenter {
     };
     this.tasks(input.sessionId).set(id, task);
     backgroundChildAdmitted(task);
-    registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId, input.sourceMessageId);
+    registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId);
     this.projectTask(task);
     if (admission.outcome === 'started') this.launch(task);
     return { outcome: admission.outcome, task: { ...task } };

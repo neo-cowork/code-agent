@@ -9,7 +9,7 @@
 // only itself; the scope's run-tier grants clear once zero member runs remain.
 
 import type { Message } from '../../shared/contract';
-import type { PermissionRequest, PermissionResponse } from '../../shared/contract/permission';
+import type { PermissionRequest } from '../../shared/contract/permission';
 import type { AgentRunOptions } from '../research/types';
 import { createLogger } from '../services/infra/logger';
 import { clearToolRunGrants, registerToolGrantResetListener } from './toolGrantStore';
@@ -88,7 +88,7 @@ export function registerRunGrantScopeForTurn(input: {
   const parentRunId = normalizeId(input.parentRunId);
   if (parentRunId) {
     const parentScope = sessionScopes.get(sessionId)?.runToScope.get(parentRunId)
-      ?? bindRunToScope(sessionId, parentRunId, `run:${parentRunId}`);
+      ?? `run:${runId}`;
     return bindRunToScope(sessionId, runId, parentScope);
   }
   const isNonUserOrigin = Boolean(
@@ -116,7 +116,6 @@ export function registerBackgroundRunGrantScope(
   sessionId: string,
   runId: string,
   parentRunId?: string,
-  sourceMessageId?: string,
 ): string | undefined {
   const sid = normalizeId(sessionId);
   const rid = normalizeId(runId);
@@ -124,13 +123,8 @@ export function registerBackgroundRunGrantScope(
   const existing = sessionScopes.get(sid)?.runToScope.get(rid);
   if (existing) return existing;
   const pid = normalizeId(parentRunId);
-  const msgId = normalizeId(sourceMessageId);
-  if (pid) {
-    const parentScope = sessionScopes.get(sid)?.runToScope.get(pid)
-      ?? bindRunToScope(sid, pid, msgId ? `message:${msgId}` : `run:${pid}`);
-    return bindRunToScope(sid, rid, parentScope);
-  }
-  return bindRunToScope(sid, rid, msgId ? `message:${msgId}` : `run:${rid}`);
+  const parentScope = pid ? sessionScopes.get(sid)?.runToScope.get(pid) : undefined;
+  return bindRunToScope(sid, rid, parentScope ?? `run:${rid}`);
 }
 
 /** Resolve (and bind if not yet registered) the scope key for minting an allow_run grant. */
@@ -250,27 +244,25 @@ export function consumeRunScopedApproval(
 }
 
 interface SiblingSettleHost {
-  settlePendingSiblingsCoveredByGrant?(answered: Pick<PermissionRequest, 'id' | 'sessionId'>): string[];
+  settlePendingSiblingsCoveredByGrant(answered: PermissionRequest): string[];
 }
 
 /** Notify peer orchestrators in the same session when a grant-minting response lands, settling covered sibling cards. */
 export function settleCrossRunSiblingApprovals(input: {
   sessionId: string;
-  answeredRequestId: string;
-  response: PermissionResponse;
+  answered: PermissionRequest;
   source: SiblingSettleHost;
   primary?: SiblingSettleHost;
   backgrounds: Iterable<{ sessionId: string; orchestrator: SiblingSettleHost }>;
   backgroundPermissionOwners: Map<string, string>;
 }): void {
-  if (input.response !== 'allow_run' && input.response !== 'allow_24h' && input.response !== 'allow_session') return;
-  const answered = { id: input.answeredRequestId, sessionId: input.sessionId };
+  const { answered } = input;
   if (input.primary && input.primary !== input.source) {
-    input.primary.settlePendingSiblingsCoveredByGrant?.(answered);
+    input.primary.settlePendingSiblingsCoveredByGrant(answered);
   }
   for (const bg of input.backgrounds) {
     if (bg.sessionId !== input.sessionId || bg.orchestrator === input.source) continue;
-    for (const settledId of bg.orchestrator.settlePendingSiblingsCoveredByGrant?.(answered) ?? []) {
+    for (const settledId of bg.orchestrator.settlePendingSiblingsCoveredByGrant(answered) ?? []) {
       input.backgroundPermissionOwners.delete(settledId);
     }
   }

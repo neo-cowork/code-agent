@@ -85,13 +85,14 @@ export function recordHumanGrant(
   } else if (response === 'allow_run' && !app?.name) {
     // run 档没有会话就无处归属（重启恢复/无会话应答）：不落任何记忆，warn 留痕，
     // 下一次同类调用照常询问——fail-safe 而非静默放大成全局。
-    if (!request.sessionId) {
-      logger.warn('allow_run response without sessionId: run-tier grant not minted, next call will ask again', {
+    const scope = resolveOrBindRunGrantScopeForRequest(request);
+    if (!request.sessionId || !scope) {
+      logger.warn('allow_run response without a run scope: next call will ask again', {
         tool: request.tool,
         requestId: request.id,
       });
     } else {
-      mintToolRunGrant(request.sessionId, identity.tool, identity.target, undefined, resolveOrBindRunGrantScopeForRequest(request));
+      mintToolRunGrant(request.sessionId, identity.tool, identity.target, undefined, scope);
     }
   } else if (response === 'allow_24h' && !app?.name) {
     const scoped = usesCommand24hGrant(request.tool);

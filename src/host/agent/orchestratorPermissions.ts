@@ -214,7 +214,7 @@ export class OrchestratorPermissionIsland {
     }
     pending.resolve(response, undefined, updatedArgs);
     if (response === 'allow_run' || response === 'allow_24h' || response === 'allow_session') {
-      this.settleSiblingsCoveredByGrant(pending.request);
+      this.settleSiblingsCoveredByGrant(pending.request, response === 'allow_run');
     }
     return 'delivered';
   }
@@ -225,23 +225,27 @@ export class OrchestratorPermissionIsland {
    * 只放行 host 标过 grantEligible（询问时无任何强制确认）且现在确能命中授权的同会话请求，
    * 按一次性 allow 结、不再铸权，并告诉界面这张已在别处裁决。
    */
-  settleSiblingsCoveredByGrant(answered: Pick<PermissionRequest, 'id' | 'sessionId'>): string[] {
+  settleSiblingsCoveredByGrant(answered: PermissionRequest, runOnly: boolean): string[] {
     const sessionId = answered.sessionId;
     if (!sessionId) return [];
+    const answeredScope = resolveRunGrantScopeForRequest(answered);
+    if (runOnly && !answeredScope) return [];
     const settledIds: string[] = [];
     for (const [id, sibling] of [...this.pendingPermissions]) {
       const req = sibling.request;
-      const blockedReason = req?.reasonCode === PermissionRequestReason.SensitiveStepHandback
-        || req?.reasonCode === PermissionRequestReason.UncertainWriteTargetWithPathDeny;
+      // ShellHighRisk labels every Bash request. Only a grant-eligible command can reuse this run grant.
+      const blockedReason = req?.reasonCode
+        && !(runOnly && req.reasonCode === PermissionRequestReason.ShellHighRisk && req.type === 'command');
       if (sibling.parked || req?.sessionId !== sessionId || req.details?.grantEligible !== true || req.forceConfirm || blockedReason) continue;
       const identity = connectorToolGrantIdentity(req.tool, req.details?.standingGrantTarget ?? null);
       if (!identity) continue;
       const commandTarget = commandGrantKey(req.tool, req.details?.commandGrantTarget, sessionId, req.details);
       const scopeKey = resolveRunGrantScopeForRequest(req);
+      if (runOnly && scopeKey !== answeredScope) continue;
       const tier = commandTarget
         ? matchToolGrant(sessionId, identity.tool, identity.target, undefined, commandTarget, scopeKey)
         : matchToolGrant(sessionId, identity.tool, identity.target, undefined, undefined, scopeKey);
-      if (!tier) continue;
+      if (!tier || (runOnly && tier !== 'run')) continue;
       // 与 preAsk 同判据：本会话刚被拒过的同目标动作不因授权顺带放行。
       if (getDenialRegistry().refuseIfGoalDenied(req, { log: false })) continue;
       logger.info('Pending approval settled by a grant answered on a sibling card', { requestId: id, tool: req.tool, via: answered.id });

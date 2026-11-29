@@ -61,6 +61,7 @@ vi.mock('../../../src/host/mcp/cuaTrajectoryBudget', () => ({ resetCuaBudget: vi
 
 import { RunFinalizer } from '../../../src/host/agent/runtime/runFinalizer';
 import { recordHumanGrant } from '../../../src/host/permissions/humanGrantPolicy';
+import { registerRunGrantScopeForTurn } from '../../../src/host/permissions/runGrantScope';
 import { resolvePreAskGrant } from '../../../src/host/permissions/preAskGrant';
 import { bindToolGrantDatabase, listToolGrants } from '../../../src/host/permissions/toolGrantStore';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
@@ -177,6 +178,7 @@ describe('ADR-093 run 档工具授权指令作用域（验收 ②）', () => {
     sourceMessageId?: string,
     queueWhenFull = false,
   ) {
+    registerRunGrantScopeForTurn({ sessionId, runId: parentRunId, messages: sourceMessageId ? [{ id: sourceMessageId, role: 'user' }] : [] });
     const result = await center.spawn({
       sessionId,
       title: `后台任务 ${submissionKey}`,
@@ -186,7 +188,6 @@ describe('ADR-093 run 档工具授权指令作用域（验收 ②）', () => {
       prompt: `运行 ${submissionKey}`,
       workspaceScope: makeWorkspace(sessionId),
       parentRunId,
-      sourceMessageId,
       queueWhenFull,
     });
     if (result.outcome === 'requires_choice') throw new Error(`unexpected requires_choice for ${submissionKey}`);

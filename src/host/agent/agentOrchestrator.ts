@@ -493,8 +493,8 @@ export class AgentOrchestrator {
   }
 
   /** Settle pending sibling cards in this orchestrator covered by a grant minted in another run of the same session. */
-  settlePendingSiblingsCoveredByGrant(answered: Pick<PermissionRequest, 'id' | 'sessionId'>): string[] {
-    return this.permissions.settleSiblingsCoveredByGrant(answered);
+  settlePendingSiblingsCoveredByGrant(answered: PermissionRequest): string[] {
+    return this.permissions.settleSiblingsCoveredByGrant(answered, true);
   }
 
   /** 当前仍由本 orchestrator 持有 resolver 的审批请求。供 renderer 重建快照使用。 */

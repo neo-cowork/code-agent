@@ -64,6 +64,7 @@ vi.mock('../../../../src/host/mcp/cuaTrajectoryBudget', () => ({ resetCuaBudget:
 
 import { RunFinalizer } from '../../../../src/host/agent/runtime/runFinalizer';
 import { recordHumanGrant } from '../../../../src/host/permissions/humanGrantPolicy';
+import { registerRunGrantScopeForTurn } from '../../../../src/host/permissions/runGrantScope';
 import { resolvePreAskGrant } from '../../../../src/host/permissions/preAskGrant';
 import {
   bindToolGrantDatabase,
@@ -144,6 +145,7 @@ describe('RunFinalizer 按指令作用域释放 run 档工具授权（ADR-093）
       sourceId: 'src-1', path: '/tmp/run-finalizer-scope', role: 'primary', access: 'read_write',
     }]);
 
+    registerRunGrantScopeForTurn({ sessionId: 'session-run-end', runId: 'fg-run-1', messages: [{ id: 'user-msg-1', role: 'user' }] });
     const spawned = await center.spawn({
       sessionId: 'session-run-end',
       title: '后台下载',
@@ -153,7 +155,6 @@ describe('RunFinalizer 按指令作用域释放 run 档工具授权（ADR-093）
       prompt: '抓取页面',
       workspaceScope: scope,
       parentRunId: 'fg-run-1',
-      sourceMessageId: 'user-msg-1',
     });
     if (spawned.outcome === 'requires_choice') throw new Error('unexpected requires_choice');
     const bgRunId = spawned.task.id;

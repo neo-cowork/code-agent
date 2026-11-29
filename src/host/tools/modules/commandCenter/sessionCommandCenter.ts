@@ -209,7 +209,6 @@ export async function executeDelegateTask(
     },
     parentRunId: ctx.runId,
     parentTurnId: ctx.turnId,
-    sourceMessageId: ctx.sourceMessageId,
     toolCallId: ctx.currentToolCallId,
   };
   const result = await getSessionCommandCenter().spawn(spawnInput);

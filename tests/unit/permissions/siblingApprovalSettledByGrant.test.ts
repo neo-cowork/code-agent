@@ -13,6 +13,7 @@ vi.mock('../../../src/host/services/infra/notificationService', () => ({
 
 import { EventEmitter } from 'node:events';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
+import { registerRunGrantScopeForTurn } from '../../../src/host/permissions/runGrantScope';
 import { bindToolGrantDatabase } from '../../../src/host/permissions/toolGrantStore';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
@@ -31,7 +32,7 @@ function island(onEvent = vi.fn()) {
   } as never);
 }
 const ask = (i: OrchestratorPermissionIsland, sessionId: string, details: Record<string, unknown>, tool = 'calendar') =>
-  i.requestPermission({ type: 'command', tool, details, sessionId } as never);
+  i.requestPermission({ type: 'command', tool, details, sessionId, runId: 'test-run' } as never);
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => bindToolGrantDatabase(null, true));
@@ -84,13 +85,14 @@ describe('授权覆盖同时弹出的兄弟卡', () => {
     const scope = createWorkspaceScope('s1', [{
       sourceId: 'src-s1', path: '/tmp/sibling-scope', role: 'primary', access: 'read_write',
     }]);
+    registerRunGrantScopeForTurn({ sessionId: 's1', runId: 'fg-sent-1', messages: [{ id: 'msg-1', role: 'user' }] });
     const bg1 = await center.spawn({
       sessionId: 's1', title: '任务1', shortName: '任务1', laneKey: 'l1', submissionKey: 'k1',
-      prompt: 'p1', workspaceScope: scope, parentRunId: 'fg-sent-1', sourceMessageId: 'msg-1',
+      prompt: 'p1', workspaceScope: scope, parentRunId: 'fg-sent-1',
     });
     const bg2 = await center.spawn({
       sessionId: 's1', title: '任务2', shortName: '任务2', laneKey: 'l2', submissionKey: 'k2',
-      prompt: 'p2', workspaceScope: scope, parentRunId: 'fg-sent-1', sourceMessageId: 'msg-1',
+      prompt: 'p2', workspaceScope: scope, parentRunId: 'fg-sent-1',
     });
     if (bg1.outcome === 'requires_choice' || bg2.outcome === 'requires_choice') throw new Error('unexpected choice');
 
