@@ -29,7 +29,6 @@ describe('MessageContent MarkdownCore retry', () => {
       const { useServerConnectionStore } = await import(
         '../../../src/renderer/stores/serverConnectionStore'
       );
-      if (signal === 'server recovery') useServerConnectionStore.getState().setStatus('recovering');
       const { container, rerender } = render(
         <MessageContent content={reply} isUser={false} messageId="assistant" />,
       );
@@ -42,7 +41,10 @@ describe('MessageContent MarkdownCore retry', () => {
       await act(async () => {
         if (signal === 'online') window.dispatchEvent(new Event('online'));
         if (signal === 'event stream reconnect') useServerConnectionStore.getState().markEventStreamConnected();
-        if (signal === 'server recovery') useServerConnectionStore.getState().setStatus('ok');
+        if (signal === 'server recovery') {
+          useServerConnectionStore.getState().setStatus('recovering');
+          useServerConnectionStore.getState().setStatus('ok');
+        }
         if (signal === 'content update') {
           rerender(<MessageContent content={reply + ' All readers are welcome.'} isUser={false} messageId="assistant" />);
         }
@@ -54,6 +56,50 @@ describe('MessageContent MarkdownCore retry', () => {
       expect(info).toHaveBeenCalledExactlyOnceWith(recovery);
     },
   );
+
+  it('renders markdown while the browser reports offline but the host is reachable', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+    const { MessageContent } = await import(
+      '../../../src/renderer/components/features/chat/MessageBubble/MessageContent'
+    );
+    const { container } = render(<MessageContent content={reply} isUser={false} messageId="assistant" />);
+
+    await waitFor(() => expect(container.querySelectorAll('ol strong')).toHaveLength(2));
+    expect(container.textContent).not.toContain('**');
+    expect(warn).not.toHaveBeenCalledWith(warning, expect.anything());
+  });
+
+  it('waits for a host known to be down instead of importing, then upgrades the bubble', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.doMock(corePath, () => Promise.reject(new Error('Markdown host unreachable')));
+    const { MessageContent } = await import(
+      '../../../src/renderer/components/features/chat/MessageBubble/MessageContent'
+    );
+    const { useServerConnectionStore } = await import(
+      '../../../src/renderer/stores/serverConnectionStore'
+    );
+    useServerConnectionStore.getState().setStatus('recovering');
+    const { container } = render(<MessageContent content={reply} isUser={false} messageId="assistant" />);
+    const bubble = container.firstElementChild;
+    // Give a premature import time to reach the rejecting mock before it is removed.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(warn).not.toHaveBeenCalledWith(warning, expect.anything());
+    expect(bubble?.textContent).toContain('**Story Swap Sunday**');
+
+    vi.doUnmock(corePath);
+    await act(async () => {
+      useServerConnectionStore.getState().setStatus('ok');
+    });
+
+    await waitFor(() => expect(bubble?.querySelectorAll('ol strong')).toHaveLength(2));
+    expect(container.firstElementChild).toBe(bubble);
+    expect(warn).not.toHaveBeenCalledWith(warning, expect.anything());
+    expect(info).not.toHaveBeenCalledWith(recovery);
+  });
 });
 
 it('renders every streaming prefix without exposing completed bold markers', async () => {

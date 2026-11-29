@@ -28,8 +28,10 @@ function retryStylesheet(link: HTMLLinkElement): Promise<void> {
 }
 
 function loadMarkdownCore(): Promise<MarkdownCore | null> | undefined {
-  // An offline modulepreload can poison Chromium's module map for this page.
-  if (markdownCore || (typeof window !== 'undefined' && window.navigator.onLine === false)) return;
+  // A failed (module)preload can poison Chromium's module map for this page, so
+  // wait while the host serving the chunks is known down; its recovery retries.
+  // Not navigator.onLine: the desktop host is local and serves without internet.
+  if (markdownCore || getServerConnectionStatus() !== 'ok') return;
   if (pendingLoad) return pendingLoad;
   const ready = failedStylesheet ? retryStylesheet(failedStylesheet) : Promise.resolve();
   pendingLoad = ready.then(() => import('./MarkdownCore')).then(({ default: component }) => {
@@ -97,5 +99,5 @@ export function useMarkdownCore(content: string): MarkdownCore | null {
 }
 
 export function warmMarkdownCore(): void {
-  if (getServerConnectionStatus() === 'ok') void loadMarkdownCore();
+  void loadMarkdownCore();
 }
