@@ -1347,7 +1347,7 @@ export class ToolExecutor {
       requestPermission: async (rawRequest) => {
         // 工具体内直发 requestPermission 的调用方（browserRiskGate 等）不带 sessionId，
         // 补上本次执行的 effectiveSessionId：无人值守停车、用户原话引用、stall 时钟都靠它认会话。
-        // 已带值的不覆盖也不换对象——permissionAskResults 是 WeakMap，shadowAdapter 用同一引用回查。
+        // 转发时可以补字段，permissionAskResults 仍用调用者原对象作键，供 shadowAdapter 回查。
         const sessionId = rawRequest.sessionId || effectiveSessionId;
         // runId 不补：它在审批链上是「后台 lane 身份」（hasBackgroundRunIdentity 凭它停车
         // backgroundExactFile、收线 drain 跳过、停车行标 backgroundLane），只由 lane 边界
@@ -1377,7 +1377,7 @@ export class ToolExecutor {
           });
           if (hit) {
             const ask = { approved: true, approvalSource: 'session-allowlist' as const, denialSource: undefined };
-            context.permissionAskResults?.set(request, ask);
+            context.permissionAskResults?.set(rawRequest, ask);
             if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(request, ask, grantStartedAt, effectiveSessionId, this.ledgerOrigin, 0);
             return true;
           }
@@ -1389,7 +1389,7 @@ export class ToolExecutor {
             sessionId: effectiveSessionId, sourceMessageId: options.sourceMessageId, runId: effectiveRunId, request,
             ask: async () => normalizePermissionAskResult(await this.requestPermission(request)),
           });
-          context.permissionAskResults?.set(request, ask);
+          context.permissionAskResults?.set(rawRequest, ask);
           if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(
             request, ask, askStartedAt, effectiveSessionId, this.ledgerOrigin,
             getApprovalWaitMs(options.currentToolCallId, Date.now()),
