@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TraceProjection } from '../../../src/shared/contract/trace';
 import type { SearchMatch } from '../../../src/renderer/components/features/chat/ChatSearchBar';
@@ -11,11 +11,14 @@ vi.mock('../../../src/renderer/services/ipcService', () => {
 });
 
 const scrollToIndexMock = vi.hoisted(() => vi.fn());
+// 最近一次传给 Virtuoso 的 props：入场 range 回报（rangeChanged）与 followOutput 要从这里取。
+const virtuosoProps = vi.hoisted(() => ({ current: {} as Record<string, any> }));
 vi.mock('react-virtuoso', async () => {
   const ReactModule = await import('react');
   return {
     Virtuoso: ReactModule.forwardRef(function MockVirtuoso(props: Record<string, any>, ref) {
-      ReactModule.useImperativeHandle(ref, () => ({ scrollToIndex: scrollToIndexMock }));
+      virtuosoProps.current = props;
+      ReactModule.useImperativeHandle(ref, () => ({ scrollToIndex: scrollToIndexMock, autoscrollToBottom: vi.fn() }));
       return ReactModule.createElement(
         'div',
         { 'data-testid': 'virtuoso-scroller', ref: props.scrollerRef },
@@ -321,5 +324,151 @@ describe('Search hit inside tool output — TurnBasedTraceView → ToolStepGroup
     await new Promise((resolve) => setTimeout(resolve, 650));
     expect(document.querySelector('[data-testid="tool-call-row-Read"]')?.getAttribute('aria-expanded')).toBe('true');
     expect(document.querySelector('mark[data-search-hit]')?.textContent).toBe(TOKEN);
+  });
+});
+
+// ============================================================================
+// 侧栏命中跳转进会话的落点（真跑：命中卡已展开、mark 已居中，随后入场落底 / Virtuoso
+// 变高自动落底把它推出视口；水合重建投影又把激活命中从被点的那条换成会话第一处）。
+// ============================================================================
+function rect(top: number, bottom: number): DOMRect {
+  return { x: 0, y: top, top, bottom, left: 0, right: 500, width: 500, height: bottom - top, toJSON: () => ({}) } as DOMRect;
+}
+
+describe('Search hit landing on session entry — ChatSearchBar → TurnBasedTraceView', () => {
+  it('keeps the clicked sidebar hit when hydration rebuilds the projection with the same turns', async () => {
+    const proj = makeProjection({ includeSecondHit: true });
+    const seed = findSearchMatchForPendingJump(proj, {
+      sessionId: proj.sessionId,
+      messageId: 'u2',
+      query: TOKEN,
+      createdAt: now + 20,
+    })!;
+    expect(seed).toMatchObject({ turnIndex: 1, nodeIndex: 0 });
+    function Harness({ projection }: { projection: TraceProjection }) {
+      const [matches, setMatches] = React.useState<SearchMatch[]>([seed]);
+      const [activeIdx, setActiveIdx] = React.useState(0);
+      const handleMatches = React.useCallback((next: SearchMatch[], idx: number) => {
+        setMatches(next);
+        setActiveIdx(idx);
+      }, []);
+      return (
+        <>
+          <ChatSearchBar
+            visible
+            seedQuery={TOKEN}
+            seedMatch={seed}
+            projection={projection}
+            onClose={() => {}}
+            onMatchesChange={handleMatches}
+            onActiveMatchChange={setActiveIdx}
+          />
+          <TurnBasedTraceView projection={projection} searchMatches={matches} activeMatchIndex={activeIdx} />
+        </>
+      );
+    }
+    const view = render(<Harness projection={proj} />);
+    await waitFor(() => expect(screen.getByText('2/2')).toBeTruthy());
+
+    // 水合把同一批轮次重建成新引用（真跑里激活下标 1 → 0）
+    view.rerender(<Harness projection={structuredClone(proj)} />);
+    view.rerender(<Harness projection={structuredClone(proj)} />);
+    await waitFor(() => expect(screen.getByText('2/2')).toBeTruthy());
+    expect(screen.queryByText('1/2')).toBeNull();
+    // 激活命中仍是第 2 轮的提示词：第 1 轮的 Read 卡不被揭示
+    expect(document.querySelector('mark[data-search-hit]')).toBeNull();
+  });
+
+  it('does not land at the bottom on session entry while a hit is active, and Virtuoso does not follow output', async () => {
+    const proj = makeProjection({ includeSecondHit: true });
+    const match = findSearchMatchForPendingJump(proj, {
+      sessionId: proj.sessionId,
+      turnNumber: 1,
+      query: TOKEN,
+      createdAt: now + 20,
+    })!;
+    render(<TurnBasedTraceView projection={proj} searchMatches={[match]} activeMatchIndex={0} />);
+    expect(virtuosoProps.current.followOutput).toBe(false);
+
+    // 入场的首个 range 回报（真跑里它晚于命中落定到达）
+    act(() => {
+      virtuosoProps.current.rangeChanged({ startIndex: 1_000_000, endIndex: 1_000_001 });
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)); });
+
+    expect(scrollToIndexMock).not.toHaveBeenCalledWith(expect.objectContaining({ align: 'end' }));
+    expect(document.querySelector('[data-testid="tool-call-row-Read"]')?.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('mark[data-search-hit]')?.textContent).toBe(TOKEN);
+  });
+
+  it('control: the same entry without a hit still lands at the bottom and keeps following output', async () => {
+    const proj = makeProjection({ includeSecondHit: true });
+    render(<TurnBasedTraceView projection={proj} searchMatches={[]} activeMatchIndex={0} />);
+    expect(typeof virtuosoProps.current.followOutput).toBe('function');
+    act(() => {
+      virtuosoProps.current.rangeChanged({ startIndex: 1_000_000, endIndex: 1_000_001 });
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)); });
+    expect(scrollToIndexMock).toHaveBeenCalledWith({ index: 1, align: 'end', behavior: 'auto' });
+  });
+
+  describe('settlement on the revealed mark (stubbed frames)', () => {
+    let animationFrames: Map<number, FrameRequestCallback>;
+    let nextFrameId: number;
+    function runFrames(count: number): void {
+      for (let i = 0; i < count; i += 1) {
+        const callbacks = [...animationFrames.values()];
+        animationFrames.clear();
+        callbacks.forEach((callback) => callback(performance.now()));
+      }
+    }
+    beforeEach(() => {
+      animationFrames = new Map();
+      nextFrameId = 1;
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+        const id = nextFrameId++;
+        animationFrames.set(id, callback);
+        return id;
+      });
+      vi.stubGlobal('cancelAnimationFrame', (id: number) => { animationFrames.delete(id); });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('does not settle on the first centred frame: a late list jump in the mount window is re-centred on the mark', () => {
+      const scrollIntoViewSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollIntoViewSpy;
+      const proj = makeProjection();
+      const match = findSearchMatchForPendingJump(proj, {
+        sessionId: proj.sessionId,
+        turnNumber: 1,
+        query: TOKEN,
+        createdAt: now + 20,
+      })!;
+      render(<TurnBasedTraceView projection={proj} searchMatches={[match]} activeMatchIndex={0} />);
+      const scroller = document.querySelector('[data-testid="virtuoso-scroller"]') as HTMLElement;
+      const mark = document.querySelector('mark[data-search-hit]') as HTMLElement;
+      expect(mark.textContent).toBe(TOKEN);
+      let markTop = 290;
+      scroller.getBoundingClientRect = () => rect(0, 600);
+      mark.getBoundingClientRect = () => rect(markTop, markTop + 14);
+
+      // 居中且静止的几帧：settlement 仍在等（真跑里 Virtuoso 在这之后才把列表滚到底）
+      act(() => runFrames(3));
+      const callsWhileCentred = scrollIntoViewSpy.mock.calls.length;
+      markTop = -400;
+      act(() => runFrames(1));
+      expect(scrollIntoViewSpy.mock.calls.length).toBeGreaterThan(callsWhileCentred);
+      expect(scrollIntoViewSpy.mock.instances.at(-1)).toBe(mark);
+      expect(scrollIntoViewSpy).toHaveBeenLastCalledWith({ block: 'center', behavior: 'auto' });
+
+      // 回到居中后静止足够帧才收工，之后不再滚动
+      markTop = 290;
+      act(() => runFrames(12));
+      const callsAfterSettled = scrollIntoViewSpy.mock.calls.length;
+      act(() => runFrames(12));
+      expect(scrollIntoViewSpy.mock.calls.length).toBe(callsAfterSettled);
+    });
   });
 });

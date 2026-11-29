@@ -29,15 +29,25 @@ function turnsSignature(turns: TraceTurn[]): string {
   return `${turns.length}:${turns[0]?.turnId ?? ''}:${turns[turns.length - 1]?.turnId ?? ''}`;
 }
 
+// 目标居中且「同一元素、位置与 scrollTop 都没动」连续这么多帧才算落定：挂载窗口里
+// Virtuoso 的初始定位在尺寸测出后再等 4 帧才滚（skipFrames(4)），只比一帧会在它之前收工。
+const SETTLED_STILL_FRAMES = 8;
+// 目标轮还没挂上 DOM 时（冷启动懒加载块，headless 实测 1.2s）只等不计入结算帧预算。
+const MOUNT_WAIT_FRAMES = 240;
+
 /**
- * 启动命中滚动 settlement，最多 maxFrames 帧内反复重发 scrollToIndex(center)，
- * 滚动稳定且目标轮居中（或长于视口时整体铺满）才停；turns 首尾签名变化（翻页/
- * 新消息）时作废。返回取消函数。
+ * 启动命中滚动 settlement：目标挂上前反复重发 scrollToIndex(center)，挂上后最多 90 帧内
+ * 居中目标（揭示元素优先，否则目标轮），居中且静止 SETTLED_STILL_FRAMES 帧（目标轮长于
+ * 视口时整体铺满也算居中）才停；turns 首尾签名变化（翻页/新消息）时作废。返回取消函数。
  */
 export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () => void {
   const { activeMatch, turns, readTurns, virtuosoRef, scrollerElementRef } = args;
   const signatureAtStart = turnsSignature(turns);
   let remainingFrames = 90;
+  let mountWaitFrames = MOUNT_WAIT_FRAMES;
+  let stillFrames = 0;
+  let lastTarget: HTMLElement | null = null;
+  let lastTargetTop = Number.NaN;
   let lastScrollTop = -1;
   let frame: number | ReturnType<typeof setTimeout> | null = null;
 
@@ -68,18 +78,27 @@ export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () 
     }
     args.followFlagRef.current = false;
     const scroller = scrollerElementRef.current;
-    const scrollStable = scroller !== null && Math.abs(scroller.scrollTop - lastScrollTop) < 1;
-    if (scroller !== null) lastScrollTop = scroller.scrollTop;
     const revealEl = scroller ? args.findRevealElement?.(scroller) ?? null : null;
     const turnId = turns[activeMatch.turnIndex]?.turnId;
     const targetEl = revealEl ?? (scroller && turnId ? args.findTurnElement(scroller, turnId) : null);
-    if (scrollStable && scroller && targetEl && elementCentered(targetEl, scroller)) {
-      cancel();
-      return;
+    if (scroller && targetEl) {
+      const targetTop = targetEl.getBoundingClientRect().top;
+      const still = targetEl === lastTarget
+        && Math.abs(targetTop - lastTargetTop) < 1
+        && Math.abs(scroller.scrollTop - lastScrollTop) < 1;
+      lastTarget = targetEl;
+      lastTargetTop = targetTop;
+      lastScrollTop = scroller.scrollTop;
+      stillFrames = still && elementCentered(targetEl, scroller) ? stillFrames + 1 : 0;
+      if (stillFrames >= SETTLED_STILL_FRAMES) {
+        cancel();
+        return;
+      }
     }
-    if (revealEl) {
+    // 已居中且静止时只等它再静止几帧，不重发滚动。
+    if (stillFrames === 0 && revealEl) {
       revealEl.scrollIntoView?.({ block: 'center', behavior: 'auto' });
-    } else {
+    } else if (stillFrames === 0) {
       // Search is exact navigation. Long virtualized jumps can be dropped or
       // left unfinished when animated across hundreds of unmounted items.
       virtuosoRef.current?.scrollToIndex({
@@ -88,8 +107,9 @@ export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () 
         behavior: 'auto',
       });
     }
-    remainingFrames -= 1;
-    if (remainingFrames <= 0) {
+    if (targetEl) remainingFrames -= 1;
+    else mountWaitFrames -= 1;
+    if (remainingFrames <= 0 || mountWaitFrames <= 0) {
       cancel();
       return;
     }

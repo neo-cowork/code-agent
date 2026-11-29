@@ -10,7 +10,7 @@ interface SearchToolReveal {
 
 const SearchToolRevealContext = createContext<SearchToolReveal | null>(null);
 
-export function resolveSearchToolReveal(
+function resolveSearchToolReveal(
   turns: TraceTurn[],
   activeMatch: SearchMatch | undefined,
 ): SearchToolReveal | null {
@@ -82,8 +82,10 @@ export function renderSearchHighlightedText(text: string, needle: string): React
 
 export function findSearchToolRevealElement(
   scroller: HTMLElement,
-  toolCallId: string | undefined,
+  turns: TraceTurn[],
+  activeMatch: SearchMatch | undefined,
 ): HTMLElement | null {
+  const toolCallId = resolveSearchToolReveal(turns, activeMatch)?.toolCallId;
   if (!toolCallId) return null;
   const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
     ? CSS.escape(toolCallId)

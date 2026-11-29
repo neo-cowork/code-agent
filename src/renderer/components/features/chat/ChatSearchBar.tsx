@@ -68,6 +68,11 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
   const seedMatchRef = useRef(seedMatch);
   seedMatchRef.current = seedMatch;
   const consumedSeedMatchRef = useRef<SearchMatch | undefined>(undefined);
+  // 同一会话同一查询词的重扫（水合重建投影、新消息追加）保留当前命中：此前一律回到第 1 条，
+  // 侧栏跳转刚落到的命中 6ms 后就被换成会话里第一处（真跑实录：激活下标 1 → 0）。
+  const activeMatchRef = useRef<SearchMatch | undefined>(undefined);
+  activeMatchRef.current = matches[activeIndex];
+  const lastScanKeyRef = useRef('');
 
   // Cross-session search state
   const [crossResults, setCrossResults] = useState<CrossSessionSearchResults | null>(null);
@@ -106,6 +111,9 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
       return;
     }
     lastQueryRef.current = query;
+    const scanKey = `${projection.sessionId}\n${query}`;
+    const isRescan = lastScanKeyRef.current === scanKey;
+    lastScanKeyRef.current = scanKey;
 
     const lowerQuery = query.toLowerCase();
     const newMatches: SearchMatch[] = [];
@@ -125,16 +133,20 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
 
     let initialIndex = 0;
     const seed = seedMatchRef.current;
+    const current = activeMatchRef.current;
     if (seed && consumedSeedMatchRef.current !== seed && newMatches.length > 0) {
       consumedSeedMatchRef.current = seed;
       const seeded = newMatches.findIndex((m) => m.turnIndex === seed.turnIndex && m.nodeIndex === seed.nodeIndex);
       if (seeded >= 0) initialIndex = seeded;
+    } else if (isRescan && current) {
+      const kept = newMatches.findIndex((m) => m.turnIndex === current.turnIndex && m.nodeIndex === current.nodeIndex && m.offset === current.offset);
+      if (kept >= 0) initialIndex = kept;
     }
 
     setMatches(newMatches);
     setActiveIndex(initialIndex);
     onMatchesChange(newMatches, initialIndex);
-  }, [query, projection.turns, onMatchesChange, tab]);
+  }, [query, projection.sessionId, projection.turns, onMatchesChange, tab]);
 
   // Cross-session search (debounced)
   useEffect(() => {

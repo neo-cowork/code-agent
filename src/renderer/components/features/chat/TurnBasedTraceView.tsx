@@ -15,7 +15,7 @@ import { getActiveConversationTurnIndex, getLastConversationTurnIndex } from '..
 import { TurnRail } from './TurnRail';
 import { useTurnRailJump } from './useTurnRailJump';
 import { startSearchMatchSettlement } from './searchMatchSettlement';
-import { findSearchToolRevealElement, resolveSearchToolReveal, SearchToolRevealProvider } from './searchToolReveal';
+import { findSearchToolRevealElement, SearchToolRevealProvider } from './searchToolReveal';
 import { isScrollerNearBottom, revealTurnEnd, scheduleAfterLayout, startBottomSettlement, isContentHiddenBelow, useListResizeFollow, useScrollGeometryChange, useSessionEntryScroll, useToastReserveBottomKeep } from './useSessionEntryScroll';
 export { isScrollerNearBottom } from './useSessionEntryScroll';
 import { useAppStore } from '../../../stores/appStore';
@@ -389,6 +389,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     sessionEntrySettlingRef,
     userScrollLastInteractionAtRef,
     setIsAtBottom,
+    searchLandingActive: searchMatches.length > 0,
   });
   entryHiddenRef.current = entryHidden;
   useScrollGeometryChange(scrollerElement, syncJumpToBottom);
@@ -731,8 +732,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       cancelSlotRef: activeDisplayScrollCancelRef,
       findTurnElement: (scroller, turnId) =>
         scroller.querySelector<HTMLElement>(getTraceTurnSelector(turnId)),
-      findRevealElement: (scroller) =>
-        findSearchToolRevealElement(scroller, resolveSearchToolReveal(projectionTurnsRef.current, activeMatch)?.toolCallId),
+      findRevealElement: (scroller) => findSearchToolRevealElement(scroller, projectionTurnsRef.current, activeMatch),
     });
   }, [activeMatchIndex, searchMatches]);
 
@@ -1151,7 +1151,9 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         data={projection.turns}
         firstItemIndex={firstItemIndex}
         itemContent={itemContent}
-        followOutput={followOutput}
+        // 有激活的搜索命中时不跟随：followOutput 只要不是 false，Virtuoso 就会在列表变高时自行
+        // 落底（不经我们的回调，真跑：命中居中后 100ms 被它拉到底），停在命中上直到搜索清空。
+        followOutput={searchMatches.length > 0 ? false : followOutput}
         atBottomStateChange={(atBottom) => {
           const scroller = scrollerElementRef.current;
           const atBottomOrFits = atBottom || Boolean(
