@@ -41,6 +41,7 @@ import { SidebarProjectDetail } from '../../../src/renderer/components/features/
 import { ProjectConfigRail } from '../../../src/renderer/components/features/projectSpace/ProjectConfigRail';
 import { InputAddMenu } from '../../../src/renderer/components/features/chat/ChatInput/InputAddMenu';
 import { createAgentCandidates } from '../../../src/renderer/components/features/chat/ChatInput/slashPickerModel';
+import { AgentCommandAutocomplete } from '../../../src/renderer/components/features/chat/ChatInput/AgentCommandAutocomplete';
 import { languages } from '../../../src/renderer/i18n';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useAgentRegistryStore } from '../../../src/renderer/stores/agentRegistryStore';
@@ -104,6 +105,14 @@ describe.each(['en', 'zh'] as const)('built-in expert description surfaces in %s
     expect(candidate.searchText).toContain(want.description.toLowerCase());
     expect(candidate.slashText).toBe('/agent 牧之');
     expect(createAgentCandidates([registryEntry(EDITED)], undefined, language)[0].description).toBe(EDITED);
+  });
+
+  it('/agent picker row: description shown, token raw', () => {
+    const option = { id: '牧之', name: '牧之', description: ZH.description, token: '牧之', group: 'role' as const, profession: '资深产品经理' };
+    const view = render(<AgentCommandAutocomplete query="" options={[option]} selectedIndex={0} onSelect={() => {}} onDraftCleared={() => {}} />);
+    expect(view.container.textContent).toContain(want.description);
+    expect(view.container.textContent).toContain('牧之'); // the token chip stays raw
+    if (language === 'en') expect(view.container.textContent).not.toContain(ZH.description);
   });
 
   it('sidebar project role picker', async () => {
