@@ -26,7 +26,8 @@ const RECONCILE_INTERVAL_MS = 60_000;
 interface CronCloudRuntimeDeps {
   getJobs: () => Iterable<CloudJobState>;
   persistJob: (definition: CronJobDefinition, cloudJobId: string) => Promise<void>;
-  persistExecution: (execution: CronJobExecution) => Promise<void>;
+  persistExecution: (execution: CronJobExecution, cloudManualRunId?: string) => Promise<void>;
+  loadManualExecutionId?: (jobId: string, runId: string) => string | undefined;
   loadExecutionStatus: (executionId: string) => CronJobExecution['status'] | undefined;
   onCompleted: (
     definition: CronJobDefinition,
@@ -304,7 +305,9 @@ export class CronCloudRuntime {
     );
     const executionIdOverride = matchesPending
       ? pending.localExecutionId
-      : (run.runId ? this.settledManualRunIds.get(run.runId) : undefined);
+      : (run.runId
+        ? this.settledManualRunIds.get(run.runId) ?? this.deps.loadManualExecutionId?.(active.definition.id, run.runId)
+        : undefined);
     const targetId = executionIdOverride ?? `cloud:${run.runId ?? `${run.jobId}:${run.runAtMs ?? run.ts}`}`;
     const status = this.deps.loadExecutionStatus(targetId);
     if (status && status !== 'running' && status !== 'pending') {
@@ -320,9 +323,10 @@ export class CronCloudRuntime {
       this.pendingManualRuns.delete(run.jobId);
       if (run.runId) this.rememberSettledManualRun(run.runId, pending.localExecutionId);
     }
-    await this.deps.persistExecution(execution);
+    if (executionIdOverride && run.runId) await this.deps.persistExecution(execution, run.runId);
+    else await this.deps.persistExecution(execution);
     if (run.action === 'finished') {
-      await this.deps.onCompleted(active.definition, execution, matchesPending, run.summary);
+      await this.deps.onCompleted(active.definition, execution, executionIdOverride !== undefined, run.summary);
     }
   }
 }

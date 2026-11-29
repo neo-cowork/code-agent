@@ -161,14 +161,15 @@ export async function deleteCronJob(jobId: string): Promise<void> {
   }
 }
 
-export async function saveCronExecution(execution: CronJobExecution): Promise<void> {
+export async function saveCronExecution(execution: CronJobExecution, cloudManualRunId?: string): Promise<void> {
   try {
     const db = getDatabase().getDb();
     if (!db) return;
     db.prepare(`
       INSERT OR REPLACE INTO cron_executions
-      (id, job_id, session_id, status, scheduled_at, started_at, completed_at, duration, result, error, retry_attempt, exit_code, trigger_json, cost_usd, flat_fee, push_note)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, job_id, session_id, status, scheduled_at, started_at, completed_at, duration, result, error, retry_attempt, exit_code, trigger_json, cost_usd, flat_fee, push_note, cloud_manual_run_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        COALESCE(?, (SELECT cloud_manual_run_id FROM cron_executions WHERE id = ?)))
     `).run(
       execution.id, execution.jobId, execution.sessionId || null, execution.status,
       execution.scheduledAt, execution.startedAt || null,
@@ -180,6 +181,7 @@ export async function saveCronExecution(execution: CronJobExecution): Promise<vo
       execution.cost ?? null,
       execution.flatFee ? 1 : null,
       execution.pushNote ?? null,
+      cloudManualRunId ?? null, execution.id,
     );
   } catch (error) {
     console.error('[CronService] Failed to save execution to database:', error);
@@ -286,6 +288,19 @@ export function loadRecentCronExecutions(limit: number): CronJobExecution[] {
   } catch (error) {
     console.error('[CronService] Failed to load recent executions from database:', error);
     return [];
+  }
+}
+
+export function loadCloudManualExecutionId(jobId: string, runId: string): string | undefined {
+  try {
+    const db = getDatabase().getDb();
+    if (!db) return undefined;
+    const row = db.prepare('SELECT id FROM cron_executions WHERE job_id = ? AND cloud_manual_run_id = ?')
+      .get(jobId, runId) as { id: string } | undefined;
+    return row?.id;
+  } catch (error) {
+    console.error('[CronService] Failed to look up cloud manual execution:', error);
+    return undefined;
   }
 }
 

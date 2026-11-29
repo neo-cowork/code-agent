@@ -749,6 +749,9 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   safeAlter(db, 'ALTER TABLE cron_executions ADD COLUMN flat_fee INTEGER CHECK (flat_fee IS NULL OR flat_fee IN (0, 1))', logger);
   // N-FIX-CRON-RESULT-PUSH-SILENT-SKIP：结果推送去向（枚举码；NULL = 未配置推送目标）。
   safeAlter(db, 'ALTER TABLE cron_executions ADD COLUMN push_note TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cron_executions ADD COLUMN cloud_manual_run_id TEXT', logger);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_cron_executions_cloud_manual_run
+    ON cron_executions(job_id, cloud_manual_run_id) WHERE cloud_manual_run_id IS NOT NULL`);
   // N-TRIGGER-OBSERVE-MODE：事件自动化执行档（带一次性迁移戳）+ 逐事件决策台账。
   applyCronEventDecisionsSchema(db, logger);
 

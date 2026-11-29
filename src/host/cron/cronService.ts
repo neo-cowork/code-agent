@@ -61,7 +61,7 @@ import { setChannelListenResolver } from '../channels/channelListenRegistry';
 import { getChannelManager } from '../channels/channelManager';
 import {
   deleteCronJob,
-  loadCronExecutionStatus,
+  loadCronExecutionStatus, loadCloudManualExecutionId,
   loadCronExecutionsByJob,
   loadCronLastRunAt,
   loadRecentCronExecutions,
@@ -150,10 +150,10 @@ export class CronService implements Disposable {
     {
       getJobs: () => this.jobs.values(),
       persistJob: (definition, cloudJobId) => this.persistJob(definition, cloudJobId),
-      persistExecution: async (execution) => {
-        upsertCronExecutionInMemory(this.executions, execution); await saveCronExecution(execution);
+      persistExecution: async (execution, cloudManualRunId) => {
+        upsertCronExecutionInMemory(this.executions, execution); await saveCronExecution(execution, cloudManualRunId);
       },
-      loadExecutionStatus: loadCronExecutionStatus,
+      loadExecutionStatus: loadCronExecutionStatus, loadManualExecutionId: loadCloudManualExecutionId,
       unavailableMessage: () => getConfigService().getSettings().ui?.language === 'en'
         ? CRON_CLOUD_UNAVAILABLE_MESSAGE_EN : CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH,
       onCompleted: async (definition, execution, manualCloudRun, summary) => {

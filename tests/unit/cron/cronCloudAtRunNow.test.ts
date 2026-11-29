@@ -45,7 +45,10 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
           }
           return [];
         },
-        get: (id: string) => {
+        get: (id: string, runId?: string) => {
+          if (sql.includes('WHERE job_id = ? AND cloud_manual_run_id = ?')) {
+            return [...dbState.executions.values()].find((row) => row.job_id === id && row.cloud_manual_run_id === runId);
+          }
           if (sql.includes('SELECT status FROM cron_executions WHERE id = ?')) {
             const row = dbState.executions.get(id);
             return row ? { status: row.status } : undefined;
@@ -69,12 +72,13 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
             else dbState.cronRows.push(row);
           } else if (sql.includes('INSERT OR REPLACE INTO cron_executions')) {
             const [id, jobId, sessionId, status, scheduledAt, startedAt, completedAt, duration, result,
-              error, retryAttempt, exitCode, triggerJson, costUsd, flatFee, pushNote] = args;
+              error, retryAttempt, exitCode, triggerJson, costUsd, flatFee, pushNote, cloudManualRunId] = args;
             dbState.executions.set(String(id), {
               id, job_id: jobId, session_id: sessionId, status, scheduled_at: scheduledAt,
               started_at: startedAt, completed_at: completedAt, duration, result, error,
               retry_attempt: retryAttempt, exit_code: exitCode, trigger_json: triggerJson,
               cost_usd: costUsd, flat_fee: flatFee, push_note: pushNote,
+              cloud_manual_run_id: cloudManualRunId ?? dbState.executions.get(String(id))?.cloud_manual_run_id,
             });
           }
           return { changes: 1 };
@@ -283,8 +287,7 @@ describe('Cloud one-time (at) job manual Run now', () => {
     expect(channelState.sendMessage).toHaveBeenCalledTimes(1);
     expect(wakeState.onJobCompleted).toHaveBeenCalledTimes(1);
 
-    // Replayed finished frame (e.g. SSE reconnect) does not create a second row or re-fire side effects
-    await pushRun({
+    const replayedFrame: CronApiRun = {
       jobId: 'remote-job-1',
       action: 'finished',
       ts: 1795880189907,
@@ -293,11 +296,28 @@ describe('Cloud one-time (at) job manual Run now', () => {
       runId,
       status: 'ok',
       summary: 'Stand-up at 10, design review at 3, ship notes by 6.',
-    });
+    };
+    await pushRun(replayedFrame);
     expect(service.getJobExecutions(job.id)).toHaveLength(1);
     expect(automationState.recordEvent).toHaveBeenCalledTimes(1);
     expect(channelState.sendMessage).toHaveBeenCalledTimes(1);
     expect(wakeState.onJobCompleted).toHaveBeenCalledTimes(1);
+
+    await service.shutdown();
+    const restarted = new CronService();
+    const replay = installCloudClient(restarted);
+    try {
+      await restarted.initialize();
+      await replay.pushRun(replayedFrame);
+      expect(restarted.getJobExecutions(job.id).map(({ id, status }) => ({ id, status })))
+        .toEqual([{ id: triggered?.id, status: 'completed' }]);
+      expect(automationState.recordEvent).toHaveBeenCalledTimes(1);
+      expect(channelState.sendMessage).toHaveBeenCalledTimes(1);
+      expect(wakeState.onJobCompleted).toHaveBeenCalledTimes(1);
+      expect(restarted.getJob(job.id)?.enabled).toBe(true);
+    } finally {
+      await restarted.shutdown();
+    }
   });
 
   it('marks the automation completed when a cloud one-time job runs at its scheduled time', async () => {
