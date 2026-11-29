@@ -29,6 +29,8 @@ import { mailSchema as schema } from './mail.schema';
 import { formatConnectorStatus, formatConnectorUnavailableMessage } from './connectorStatusText';
 import type { NativeConnectorDetailCode } from '../../../../shared/ipc/types';
 import { formatConnectorTime } from './connectorTime';
+import { MailboxOperationError } from '../../../connectors/mailbox/errors';
+import { mailboxAttachmentDir, readDirectMailbox, sameMailbox } from './mailboxRoute';
 
 type MailAction = 'get_status' | 'list_accounts' | 'list_mailboxes' | 'list_messages' | 'read_message';
 
@@ -75,6 +77,132 @@ function buildMailMeta(
   };
 }
 
+function listAccountResult(
+  ctx: ToolContext,
+  action: string,
+  accounts: Array<{ name: string }>,
+): ToolResult<string> {
+  const output = accounts.length > 0
+    ? `邮件账户 (${accounts.length})：\n- ${accounts.map((account) => account.name).join('\n- ')}`
+    : '没有找到可访问的邮件账户。';
+  return {
+    ok: true,
+    output,
+    meta: buildMailMeta(ctx, action, output, { count: accounts.length, accounts }),
+  };
+}
+
+function mailboxFailureResult(error: unknown): ToolResult<string> {
+  const code = error instanceof MailboxOperationError ? error.code : 'CONNECTOR_FAILED';
+  const text = code === 'auth_failed'
+    ? 'The mailbox authorization code was rejected.'
+    : code === 'imap_disabled'
+      ? 'IMAP or SMTP is turned off for this mailbox.'
+      : 'The mailbox server could not be reached.';
+  return { ok: false, error: text, code };
+}
+
+async function executeDirectMailbox(
+  action: 'list_messages' | 'read_message',
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+  address: string,
+): Promise<ToolResult<string>> {
+  const connector = getConnectorRegistry().get('mailbox');
+  if (connector?.id !== 'mailbox') {
+    return { ok: false, error: formatConnectorUnavailableMessage('mail', 'read'), code: 'NOT_INITIALIZED' };
+  }
+  try {
+    if (action === 'list_messages') {
+      const result = await connector.execute('list_messages', {
+        limit: args.limit,
+        uidValidity: args.uid_validity,
+        sinceUid: args.since_uid,
+      });
+      const data = result.data as {
+        uidValidity?: number;
+        uidValidityChanged?: boolean;
+        messages: Array<{
+          uid: number;
+          subject: string;
+          from: string;
+          dateMs: number | null;
+          seen: boolean;
+        }>;
+      };
+      const messages = data.messages.map((item) => ({
+        id: item.uid,
+        account: address,
+        mailbox: 'INBOX',
+        subject: item.subject,
+        sender: item.from,
+        receivedAtMs: item.dateMs,
+        read: item.seen,
+      }));
+      const notice = data.uidValidityChanged
+        ? `邮箱序号已更新（UIDVALIDITY ${data.uidValidity}），下面是重新读取的邮件。\n`
+        : '';
+      const output = messages.length > 0
+        ? `${notice}邮件列表 (${messages.length})：\n${messages.map(formatMessage).join('\n')}`
+        : `${notice}没有找到匹配的邮件。`;
+      return {
+        ok: true,
+        output,
+        meta: buildMailMeta(ctx, action, output, {
+          connector: 'mailbox',
+          account: address,
+          count: messages.length,
+          messages,
+          uidValidity: data.uidValidity,
+          uidValidityChanged: data.uidValidityChanged === true,
+        }),
+      };
+    }
+
+    const uid = args.message_id;
+    if (typeof uid !== 'number' || !Number.isInteger(uid) || uid <= 0) {
+      return { ok: false, error: 'message_id must be a positive number', code: 'INVALID_ARGS' };
+    }
+    const attachmentDir = mailboxAttachmentDir(ctx.workingDir, uid);
+    const result = await connector.execute('read_message', { uid, attachmentDir });
+    const message = result.data as {
+      uid: number;
+      subject: string;
+      from: string;
+      dateMs: number | null;
+      seen: boolean;
+      text: string;
+      attachments: Array<{ name: string; path: string }>;
+    };
+    const received = message.dateMs ? formatConnectorTime(message.dateMs) : '收信时间无法解析';
+    const names = message.attachments.map((item) => item.name);
+    const output = `邮件 #${message.uid}\n主题：${message.subject}\n发件人：${message.from}\n时间：${received}\n状态：${message.seen ? '已读' : '未读'}${names.length > 0 ? `\n附件：${names.length} 个 (${names.join(', ')})` : ''}\n\n内容：\n${message.text}`;
+    return {
+      ok: true,
+      output,
+      meta: buildMailMeta(ctx, action, output, {
+        connector: 'mailbox',
+        id: message.uid,
+        subject: message.subject,
+        sender: message.from,
+        account: address,
+        mailbox: 'INBOX',
+        receivedAtMs: message.dateMs,
+        read: message.seen,
+        attachmentCount: names.length,
+        attachments: names,
+        attachmentDir,
+      }),
+    };
+  } catch (error) {
+    ctx.logger.warn('mailbox read failed', {
+      connector: 'mailbox',
+      code: error instanceof MailboxOperationError ? error.code : 'connector_error',
+    });
+    return mailboxFailureResult(error);
+  }
+}
+
 async function executeMail(
   args: Record<string, unknown>,
   ctx: ToolContext,
@@ -100,8 +228,30 @@ async function executeMail(
 
   onProgress?.({ stage: 'starting', detail: schema.name });
 
+  const direct = await readDirectMailbox();
+  if (
+    direct
+    && (action === 'list_messages' || action === 'read_message')
+    && sameMailbox(direct.address, args.account)
+  ) {
+    return executeDirectMailbox(action, args, ctx, direct.address);
+  }
+
   const connector = getConnectorRegistry().get('mail');
   if (!connector) {
+    if (action === 'list_accounts' && direct) {
+      return listAccountResult(ctx, action, [{ name: direct.address }]);
+    }
+    if (action === 'get_status' && direct) {
+      const output = direct.needsReconnect
+        ? `Direct mailbox ${direct.address} needs a new authorization code.`
+        : `Direct mailbox ${direct.address} is connected. Pass that address as account to list or read messages.`;
+      return {
+        ok: true,
+        output,
+        meta: buildMailMeta(ctx, action, output, { account: direct.address, connector: 'mailbox' }),
+      };
+    }
     if (action === 'get_status') {
       const status = {
         connected: false,
@@ -135,14 +285,10 @@ async function executeMail(
 
     if (action === 'list_accounts') {
       const accounts = result.data as Array<{ name: string }>;
-      const output = accounts.length > 0
-        ? `邮件账户 (${accounts.length})：\n- ${accounts.map((account) => account.name).join('\n- ')}`
-        : '没有找到可访问的邮件账户。';
-      return {
-        ok: true,
-        output,
-        meta: buildMailMeta(ctx, action, output, { count: accounts.length, accounts }),
-      };
+      if (direct && !accounts.some((account) => sameMailbox(direct.address, account.name))) {
+        accounts.push({ name: direct.address });
+      }
+      return listAccountResult(ctx, action, accounts);
     }
 
     if (action === 'list_mailboxes') {
