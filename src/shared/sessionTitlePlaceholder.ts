@@ -223,6 +223,16 @@ function avoidFunctionWordFragment(
   return words.join(' ');
 }
 
+/** Remove leading request boilerplate from a title clause. */
+export function stripTitleRequestBoilerplate(clause: string): string {
+  for (let i = 0; i < 3; i++) {
+    const next = clause.replace(REQUEST_BOILERPLATE, '').trim();
+    if (next === clause) break;
+    clause = next;
+  }
+  return clause;
+}
+
 /** 无模型 / 模型仍回声时的规则摘要：首行首个分句去掉请求套话，最多 20 字，不带 `...`。来源只剩恢复提示时返回空串。 */
 export function deriveRuleSummaryTitle(
   sourceText: string,
@@ -232,12 +242,7 @@ export function deriveRuleSummaryTitle(
   const source = sessionTitleSource(sourceText, language);
   if (!source.trim()) return '';
   const first = firstLineOf(source) || APPSHOT_SESSION_TITLE[language];
-  let clause = (first.split(CLAUSE_SPLIT).find((part) => part.trim()) ?? first).trim();
-  for (let i = 0; i < 3; i++) {
-    const next = clause.replace(REQUEST_BOILERPLATE, '').trim();
-    if (next === clause) break;
-    clause = next;
-  }
+  const clause = stripTitleRequestBoilerplate((first.split(CLAUSE_SPLIT).find((part) => part.trim()) ?? first).trim());
   const chars = Array.from(clause || first);
   if (chars.length <= TITLE_RULE_MAX_CHARS) return chars.join('');
   const cut = chars.slice(0, TITLE_RULE_MAX_CHARS).join('');
