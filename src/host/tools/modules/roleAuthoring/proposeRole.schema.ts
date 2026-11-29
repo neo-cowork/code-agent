@@ -4,10 +4,11 @@ import type { ToolSchema } from '../../../protocol/tools';
 export const proposeRoleSchema: ToolSchema = {
   name: 'propose_role',
   description:
-    'Draft a new persistent role (subagent) from the conversation and queue it for user confirmation. ' +
+    'Draft a new persistent role (subagent) from the conversation. ' +
     'Use ONLY inside a "建角色 / create role" conversation where the user wants to create a new role. ' +
     'You interview the user about what the role does, then call this tool with the assembled definition. ' +
-    'The draft is NOT saved automatically — it surfaces a confirmation card; the user must approve it. ' +
+    'The host independently reads the latest real user message: an explicit direct-create request may be installed immediately; ' +
+    'otherwise the tool surfaces a confirmation card. Never add or infer a direct-create argument. ' +
     'If the tool returns an error (e.g. duplicate name), adjust and call again. ' +
     'Call this again with a refined definition each time the user asks to change something before confirming.',
   outputSchema: { type: 'string' },
@@ -67,6 +68,15 @@ export const proposeRoleSchema: ToolSchema = {
           'It must equal roleId (renaming is not supported yet — keep the same name). ' +
           'When set, confirming overwrites the role definition but NEVER touches the role\'s accumulated memories or history. ' +
           'Omit this field entirely when creating a brand-new role.',
+      },
+      dailyBriefTime: {
+        type: 'string',
+        description:
+          'Daily wake time in 24h HH:mm. Fill it ONLY when the USER\'s own words in this conversation clearly state a fixed daily clock time for this expert to wake ' +
+          '(e.g. user says "每天早上 9 点" -> "09:00"). If the user gave no clock time, you MUST omit this field entirely: ' +
+          'never choose a time yourself, never use a default or the format example as a value, and do not write a fixed daily clock time into the system prompt unless the user stated one. ' +
+          'When you do fill this field, any clock time in the system prompt must equal it. ' +
+          'Ignored when editingRoleId is set.',
       },
     },
     required: ['roleId', 'systemPrompt'],

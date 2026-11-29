@@ -1,8 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { RecentExternalChatImportResult } from '../../shared/contract/agentEngine';
-import type { ExternalSkillsApplyResultItem } from '../../shared/contract/externalImport';
+import type {
+  ExternalMcpConfigSourceId,
+  ExternalSkillsApplyResultItem,
+} from '../../shared/contract/externalImport';
+import type { MemoryEntry } from '../../shared/contract/memory';
 import type {
   ImportHistoryEntry,
   ImportHistoryItem,
@@ -34,12 +38,25 @@ function isEntry(value: unknown): value is ImportHistoryEntry {
   return typeof entry.id === 'string'
     && typeof entry.at === 'number'
     && Number.isFinite(entry.at)
-    && (entry.trigger === 'manual' || entry.trigger === 'auto')
-    && (entry.category === 'chats' || entry.category === 'skills')
+    && (entry.trigger === 'manual' || entry.trigger === 'auto' || entry.trigger === 'confirm')
+    && (entry.category === 'chats' || entry.category === 'skills' || entry.category === 'instructions' || entry.category === 'mcp')
     && typeof entry.source === 'string'
     && typeof entry.count === 'number'
     && Array.isArray(entry.items)
-    && entry.items.every((item) => item && typeof item.label === 'string' && typeof item.outcome === 'string');
+    && entry.items.every((item) => {
+      if (!item || typeof item.label !== 'string' || typeof item.outcome !== 'string') return false;
+      if (entry.category === 'instructions') {
+        return item.outcome === 'imported'
+          && typeof item.memoryFilename === 'string'
+          && typeof item.contentHash === 'string';
+      }
+      if (entry.category === 'mcp') {
+        return item.outcome === 'imported'
+          && typeof item.mcpDedupKeyHash === 'string'
+          && (item.mcpConfigHash === undefined || typeof item.mcpConfigHash === 'string');
+      }
+      return true;
+    });
 }
 
 async function readEntries(): Promise<ImportHistoryEntry[]> {
@@ -133,6 +150,60 @@ export async function recordSkillsImportHistory(
       ...(item.digest ? { digest: item.digest } : {}),
     })),
   })), options);
+}
+
+export async function recordInstructionImportHistory(
+  entry: MemoryEntry,
+  options: RecordOptions & { trigger: 'confirm' },
+): Promise<void> {
+  const sourceHash = entry.source.importProvenance?.sourceHash;
+  const memoryFilename = entry.source.filePath;
+  if (!sourceHash || !memoryFilename) return;
+  await appendEntries([{
+    trigger: 'confirm',
+    category: 'instructions',
+    source: 'codex',
+    count: 1,
+    items: [{
+      label: entry.title,
+      outcome: 'imported',
+      memoryFilename,
+      contentHash: sourceHash,
+    }],
+  }], options);
+}
+
+/** Hash the persisted JSON fields. Object key order is immaterial; array order is significant. */
+export function hashMcpConfig(config: object): string {
+  const serialized = JSON.stringify(config, (_key, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const record = value as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]));
+  });
+  return createHash('sha256').update(serialized).digest('hex');
+}
+
+export async function recordMcpImportHistory(
+  item: {
+    sourceId: ExternalMcpConfigSourceId;
+    name: string;
+    dedupKeyHash: string;
+    configHash: string;
+  },
+  options: RecordOptions & { trigger: 'confirm' },
+): Promise<void> {
+  await appendEntries([{
+    trigger: 'confirm',
+    category: 'mcp',
+    source: item.sourceId,
+    count: 1,
+    items: [{
+      label: item.name,
+      outcome: 'imported',
+      mcpDedupKeyHash: item.dedupKeyHash,
+      mcpConfigHash: item.configHash,
+    }],
+  }], options);
 }
 
 export async function listImportHistory(): Promise<ImportHistoryEntry[]> {

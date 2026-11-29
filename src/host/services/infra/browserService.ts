@@ -21,11 +21,13 @@ import type {
   WorkbenchActionTrace,
 } from '../../../shared/contract/desktop';
 import { IPC_CHANNELS } from '../../../shared/ipc';
+import { BROWSER_TIMEOUTS } from '../../../shared/constants/timeouts';
 import {
   resolveBrowserProvider,
   type BrowserProviderResolution,
 } from './browserProvider';
 import { BrowserLogger } from './browser/logger';
+import { PostResultReloadGuard } from './browser/postResultReloadGuard';
 import { refreshBrowserTabMetadata as refreshBrowserTabMetadataFields } from './browser/tabHistoryMetadata';
 import { browserRelayService } from './browserRelayService';
 import {
@@ -61,6 +63,9 @@ import {
   launchSystemChromeCdpBrowser,
 } from './browser/browserLaunchHelpers';
 import { ManagedBrowserLeaseController } from './browser/managedBrowserLeaseController';
+import { finishManagedBrowserLaunchResume } from './browser/launchResumeHook';
+import { killManagedChromeProcesses } from './browser/browserProcessWatchdog';
+import { withManagedBrowserActivity } from './browser/managedBrowserActivity';
 import {
   findBrowserElementByText,
   findBrowserElements,
@@ -69,6 +74,10 @@ import {
   getBrowserPageHtml,
 } from './browser/pageInspectionHelpers';
 import { BrowserTargetRefRegistry } from './browser/targetRefRegistry';
+import {
+  probeBrowserSubmitClick,
+  type BrowserSubmitClickProbeOutcome,
+} from './browser/browserSubmitClickProbe';
 import {
   dragBrowserTargetRefs,
   captureBrowserDomSnapshot,
@@ -118,8 +127,6 @@ export {
   createManagedBrowserLease,
   createManagedBrowserSessionId,
   isManagedBrowserLeaseExpired,
-  listOrphanManagedBrowserSurfaceProfileDirs,
-  ORPHAN_MANAGED_BROWSER_SURFACE_PROFILE_POLICY,
   redactBrowserWorkbenchTraceParams,
   resolveManagedBrowserProfile,
   resolveManagedBrowserProxyConfig,
@@ -147,6 +154,7 @@ export class BrowserService implements Disposable {
   private browser: Browser | null = null;
   private context: BrowserContext | null = null;
   private browserProcess: ChildProcess | null = null;
+  private closingBrowser = false;
   private tabs: Map<string, BrowserTab> = new Map();
   private activeTabId: string | null = null;
   private disposed = false;
@@ -165,11 +173,15 @@ export class BrowserService implements Disposable {
   private workspaceScope: string;
   private lastAccountState: ManagedBrowserAccountStateSummary | null = null;
   private leaseController: ManagedBrowserLeaseController;
+  private launchResumeSuppressed = false;
+  private resumeOwner: string | null = null;
+  private lastLaunchOptions: ManagedBrowserLaunchOptions = {};
   private proxyConfig: ManagedBrowserProxyConfig;
   private mode: ManagedBrowserMode;
   private viewport = { width: 1280, height: 720 };
   private traces: WorkbenchActionTrace[] = [];
   private targetRefs = new BrowserTargetRefRegistry();
+  private postResultReloadGuard = new PostResultReloadGuard();
   private pendingDialogs = new Map<string, BrowserPendingDialog>();
   private consoleErrors: string[] = [];
   /** 页级导航/会话变化监听（surface adapter 有机跳转回写用） */
@@ -224,6 +236,47 @@ export class BrowserService implements Disposable {
   // --------------------------------------------------------------------------
 
   async launch(options: ManagedBrowserLaunchOptions = {}): Promise<void> {
+    return withManagedBrowserActivity(this, async () => {
+      const launchedFresh = !this.isRunning();
+      await this.launchBrowser(options);
+      await finishManagedBrowserLaunchResume(this, options, launchedFresh);
+    });
+  }
+
+  isLaunchResumeSuppressed(): boolean {
+    return this.launchResumeSuppressed;
+  }
+
+  getResumeOwner(): string | null {
+    return this.resumeOwner;
+  }
+
+  setResumeOwner(conversationId: string): void {
+    this.resumeOwner = conversationId;
+  }
+
+  isLeaseInUse(): boolean {
+    return this.leaseController.isInUse();
+  }
+
+  notifyLaunchResume(): void {
+    this.emitSessionChanged('launch');
+  }
+
+  /** Close already happened. Relaunch the same provider without re-entering resume. */
+  async relaunchIsolatedForResume(): Promise<void> {
+    const options: ManagedBrowserLaunchOptions = { ...this.lastLaunchOptions, profileMode: 'isolated' };
+    delete options.conversationId;
+    this.launchResumeSuppressed = true;
+    try {
+      await this.launchBrowser(options);
+      if (!this.getActiveTab()) await this.newTab();
+    } finally {
+      this.launchResumeSuppressed = false;
+    }
+  }
+
+  private async launchBrowser(options: ManagedBrowserLaunchOptions): Promise<void> {
     if (this.isRunning()) {
       if (options.profileMode && options.profileMode !== this.profileMode) {
         throw new Error(`Managed browser is already running with profileMode=${this.profileMode}; close it before switching to ${options.profileMode}.`);
@@ -243,8 +296,10 @@ export class BrowserService implements Disposable {
       return;
     }
 
+    this.lastLaunchOptions = options;
     this.mode = options.mode || this.getDefaultMode();
     this.configureManagedBrowserSession(options.profileMode || 'persistent');
+    if (this.profileMode === 'isolated') void import('./browser/isolatedProfileSweep').then(({ sweepStaleIsolatedBrowserProfiles }) => sweepStaleIsolatedBrowserProfiles({ currentProfileDir: this.isolatedProfileDir, logger: this.logger, oncePerProcess: true })).catch((error) => this.logger.log('WARN', `Isolated profile sweep failed: ${error}`));
     this.proxyConfig = resolveManagedBrowserProxyConfig({ input: options.proxy, env: process.env });
     const resolution = resolveBrowserProvider({ requestedProvider: options.provider });
     this.updateProviderDiagnostics(resolution, {
@@ -298,8 +353,10 @@ export class BrowserService implements Disposable {
   }
 
   async close(): Promise<void> {
+    this.resumeOwner = null;
     if (this.browser || this.context || this.browserProcess) {
       this.logger.log('INFO', 'Closing browser...');
+      this.closingBrowser = true;
       await this.context?.close().catch(() => undefined);
       await this.browser?.close().catch(() => undefined);
       await this.stopSystemChromeProcess();
@@ -314,7 +371,9 @@ export class BrowserService implements Disposable {
       if (this.profileMode === 'isolated') {
         this.configureManagedBrowserSession('persistent');
       }
+      this.closingBrowser = false;
       this.logger.log('INFO', 'Browser closed, all tabs cleared');
+      if (this.profileMode === 'persistent') void import('./browserSurfaceProfileRetention').then(({ sweepEndedSurfaceProfile }) => sweepEndedSurfaceProfile(this.profileDir)).catch((error) => this.logger.log('WARN', `Surface profile sweep failed: ${error}`));
       this.emitSessionChanged('close');
     } else {
       this.leaseController.release();
@@ -323,12 +382,39 @@ export class BrowserService implements Disposable {
     }
   }
 
+  noteUserActivity(): void {
+    this.leaseController.heartbeat();
+  }
+
   setLeaseInUse(inUse: boolean): void {
     this.leaseController.setInUse(inUse);
   }
 
+  terminateIdleManagedProcess(): 'in-use' | 'no-managed-process' | 'terminated' {
+    if (this.leaseController.isInUse()) return 'in-use';
+    return killManagedChromeProcesses(this.browserProcess ? [this.browserProcess] : []) ? 'terminated' : 'no-managed-process';
+  }
+
   isRunning(): boolean {
     return this.browser !== null || this.context !== null;
+  }
+
+  /**
+   * kept 结果窗活性真源：isRunning() 只看 browser/context 引用，进程被杀或静默退出后
+   * 缓存引用仍为真；这里结合连接、未关页面与子进程 OS 句柄（EPERM 视为存活）判活。
+   */
+  isProcessAlive(): boolean {
+    if (!this.browser?.isConnected() || !Array.from(this.tabs.values()).some(({ page }) => !page.isClosed())) return false;
+    if (!this.browserProcess) return true;
+    const pid = this.browserProcess.pid;
+    if (!pid || pid <= 0) return false;
+    if (this.browserProcess.exitCode !== null || this.browserProcess.signalCode !== null) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -346,6 +432,7 @@ export class BrowserService implements Disposable {
 
     this.logger.log('INFO', `Creating new tab${url ? ` with URL: ${summarizeBrowserUrlForLog(url)}` : ''}`);
     const page = await this.context!.newPage();
+    this.postResultReloadGuard.track(page);
     await page.setViewportSize(this.viewport).catch(() => undefined);
     const tabId = `tab_${randomUUID()}`;
 
@@ -353,14 +440,12 @@ export class BrowserService implements Disposable {
       this.logger.log('DEBUG', `Navigating to: ${summarizeBrowserUrlForLog(url)}`);
       await page.goto(url, { waitUntil: 'domcontentloaded' });
     }
-
     const tab: BrowserTab = {
       id: tabId,
       page,
       url: page.url(),
       title: await page.title(),
     };
-
     this.tabs.set(tabId, tab);
     this.activeTabId = tabId;
 
@@ -502,13 +587,30 @@ export class BrowserService implements Disposable {
   }
 
   async ensureSession(url: string = 'about:blank', options: ManagedBrowserLaunchOptions = {}): Promise<ManagedBrowserSessionState> {
+    return withManagedBrowserActivity(this, () => this.prepareSession(url, options));
+  }
+
+  private async prepareSession(url: string, options: ManagedBrowserLaunchOptions): Promise<ManagedBrowserSessionState> {
+    const launchedFresh = !this.isRunning();
     await this.ensureBrowser(options);
     this.leaseController.renew({
       owner: options.leaseOwner || 'managed-browser',
       ttlMs: options.leaseTtlMs,
     });
-    if (!this.getActiveTab()) {
-      await this.newTab(url === 'about:blank' ? undefined : url);
+    if (!this.getActiveTab()) await this.newTab();
+    await finishManagedBrowserLaunchResume(this, options, launchedFresh);
+    if (url !== 'about:blank') {
+      const active = this.getActiveTab();
+      let current = '';
+      if (active) {
+        try {
+          current = this.getLiveTabUrl(active.id);
+        } catch {
+          current = active.url;
+        }
+      }
+      if (!active) await this.newTab(url);
+      else if (current !== url) await this.navigate(url);
     }
     return this.getSessionState();
   }
@@ -548,6 +650,10 @@ export class BrowserService implements Disposable {
     this.emitSessionChanged('history');
   }
 
+  getPostResultReloadError(tabId?: string): string | null {
+    return this.postResultReloadGuard.getRefusal(this.getTab(tabId), this.logger);
+  }
+
   async reload(tabId?: string): Promise<void> {
     const tab = this.getTab(tabId);
     await tab.page.reload();
@@ -575,7 +681,35 @@ export class BrowserService implements Disposable {
   // Page Interaction
   // --------------------------------------------------------------------------
 
-  async click(selector: string, tabId?: string): Promise<void> { await this.getTab(tabId).page.click(selector); }
+  async click(selector: string, tabId?: string, timeout?: number): Promise<void> { await this.getTab(tabId).page.click(selector, { timeout }); }
+
+  async probeSubmitClick(args: Record<string, unknown>): Promise<BrowserSubmitClickProbeOutcome> {
+    try {
+      const tabId = typeof args.tabId === 'string' ? args.tabId : undefined;
+      if (args.targetRef) {
+        const resolved = await this.targetRefs.resolveBounds(
+          args.targetRef,
+          (id) => this.getTab(id),
+          tabId,
+        );
+        const point = {
+          x: resolved.bounds.x + (resolved.bounds.width / 2),
+          y: resolved.bounds.y + (resolved.bounds.height / 2),
+        };
+        return await probeBrowserSubmitClick(this.getTab(resolved.targetRef.tabId).page, { point });
+      }
+      const page = this.getTab(tabId).page;
+      if (typeof args.selector === 'string' && args.selector) {
+        return await probeBrowserSubmitClick(page, { selector: args.selector });
+      }
+      if (typeof args.text === 'string' && args.text) {
+        return await probeBrowserSubmitClick(page, { text: args.text });
+      }
+      return { status: 'unknown', cause: 'click args have no selector, targetRef, or text' };
+    } catch (error) {
+      return { status: 'unknown', cause: error instanceof Error ? error.message : String(error) };
+    }
+  }
 
   async getElementBoundingBox(selector: string, tabId?: string): Promise<ElementInfo['rect'] | null> {
     return getBrowserElementBoundingBox(this.getTab(tabId), selector);
@@ -594,7 +728,7 @@ export class BrowserService implements Disposable {
   }
 
   async type(selector: string, text: string, tabId?: string): Promise<void> {
-    await this.getTab(tabId).page.fill(selector, text);
+    await this.getTab(tabId).page.fill(selector, text, { timeout: BROWSER_TIMEOUTS.FILL_SELECTOR });
   }
 
   async typeTargetRef(targetRefInput: unknown, text: string, tabId?: string): Promise<BrowserTargetRef> {
@@ -884,7 +1018,7 @@ export class BrowserService implements Disposable {
   async fillForm(formData: Record<string, string>, tabId?: string): Promise<void> {
     const tab = this.getTab(tabId);
     for (const [selector, value] of Object.entries(formData)) {
-      await tab.page.fill(selector, value);
+      await tab.page.fill(selector, value, { timeout: BROWSER_TIMEOUTS.FILL_SELECTOR });
     }
   }
 
@@ -957,6 +1091,7 @@ export class BrowserService implements Disposable {
     const launched = await launchSystemChromeCdpBrowser({
       resolution,
       profileDir: this.profileDir,
+      temporaryProfile: this.isolatedProfileDir !== null,
       mode: this.mode,
       viewport: this.viewport,
       proxy: this.proxyConfig,
@@ -983,6 +1118,7 @@ export class BrowserService implements Disposable {
     resolution: BrowserProviderResolution,
     fallbackReason: string | null = null,
   ): Promise<void> {
+    this.closingBrowser = false;
     const launched = await launchPlaywrightBundledBrowser({
       resolution,
       fallbackReason,
@@ -1006,8 +1142,15 @@ export class BrowserService implements Disposable {
         recommendedAction: launched.recommendedAction,
       },
     );
-    this.context = launched.context;
+    const context = launched.context;
+    this.context = context;
     this.browser = launched.browser;
+    // 浏览器进程消失（被杀/用户关窗）时 context 触发 close；主动 close() 不走这条。
+    context.on('close', () => {
+      if (this.context !== context || this.closingBrowser) return;
+      this.logger.log('WARN', 'Playwright browser context closed unexpectedly; treating session as crashed');
+      this.cleanupCrashedBrowserProcess();
+    });
   }
 
   private async installContextGuards(): Promise<void> {
@@ -1130,7 +1273,7 @@ export class BrowserService implements Disposable {
 
   private async ensureBrowser(options: ManagedBrowserLaunchOptions = {}): Promise<void> {
     if (!this.isRunning()) {
-      await this.launch(options);
+      await withManagedBrowserActivity(this, () => this.launchBrowser(options));
     }
   }
 
@@ -1158,6 +1301,7 @@ export class BrowserService implements Disposable {
     this.pendingDialogs.clear();
     this.activeTabId = null;
     this.leaseController.markExpired();
+    this.resumeOwner = null;
     this.emitSessionChanged('crashed');
   }
 

@@ -1,7 +1,9 @@
+import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 // ============================================================================
 // ChatSearchBar - In-session + Cross-session message search (Cmd/Ctrl+F)
 // ============================================================================
 
+import { useRoleLabels } from '../../../stores/roleLabelsStore';
 import React, { useRef, useEffect, useCallback, useState } from 'react';
 import { Search, X, ChevronUp, ChevronDown, ExternalLink } from 'lucide-react';
 import type { TraceProjection } from '@shared/contract/trace';
@@ -10,10 +12,13 @@ import { IPC_CHANNELS } from '@shared/ipc/legacy-channels';
 import { ipcService } from '../../../services/ipcService';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useSessionUIStore } from '../../../stores/sessionUIStore';
-import { createPendingSearchJumpFromCrossSessionResult } from '../../../utils/sessionSearchJump';
+import { createPendingSearchJumpFromCrossSessionResult, getTraceNodeSearchText } from '../../../utils/sessionSearchJump';
 import { useI18n } from '../../../hooks/useI18n';
 import type { Translations } from '../../../i18n';
 import { formatRelativeTime } from '../../../utils/i18nTime';
+import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPrompt';
+import { formatSkillStatusText, isSkillStatusMessage } from './MessageBubble/SkillStatusMessage';
+import { filterSystemTags } from './MessageBubble/messageContentParts';
 
 export interface SearchMatch {
   turnIndex: number;
@@ -26,6 +31,10 @@ type SearchTab = 'current' | 'cross';
 
 interface ChatSearchBarProps {
   visible: boolean;
+  /** 打开时预填的查询词（侧栏命中跳转的兜底：节点没找到时带着搜索词打开） */
+  seedQuery?: string;
+  /** 带词打开时已定位好的跳转目标：首次扫描的激活下标取它，而不是 0（否则会把跳转滚走） */
+  seedMatch?: SearchMatch;
   projection: TraceProjection;
   onClose: () => void;
   onMatchesChange: (matches: SearchMatch[], activeIndex: number) => void;
@@ -34,6 +43,8 @@ interface ChatSearchBarProps {
 
 export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
   visible,
+  seedQuery,
+  seedMatch,
   projection,
   onClose,
   onMatchesChange,
@@ -52,6 +63,9 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
   // pendingSearchJump 跳转刚种下的高亮在同一秒内抹掉（真跑诊断：MATCH branch 已
   // 执行、amber 始终 0）。关闭搜索栏的清空（visible effect else 分支）不受影响。
   const lastQueryRef = useRef('');
+  const seedMatchRef = useRef(seedMatch);
+  seedMatchRef.current = seedMatch;
+  const consumedSeedMatchRef = useRef<SearchMatch | undefined>(undefined);
 
   // Cross-session search state
   const [crossResults, setCrossResults] = useState<CrossSessionSearchResults | null>(null);
@@ -64,6 +78,7 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
   // Focus input when opened
   useEffect(() => {
     if (visible) {
+      if (seedQuery) setQuery(seedQuery);
       setTimeout(() => inputRef.current?.focus(), 50);
     } else {
       setQuery('');
@@ -74,7 +89,7 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
       setCrossLoading(false);
       onMatchesChange([], 0);
     }
-  }, [visible, onMatchesChange]);
+  }, [visible, seedQuery, onMatchesChange]);
 
   // Current session search
   useEffect(() => {
@@ -95,7 +110,7 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
 
     projection.turns.forEach((turn, turnIndex) => {
       turn.nodes.forEach((node, nodeIndex) => {
-        const content = node.content.toLowerCase();
+        const content = getTraceNodeSearchText(node).toLowerCase();
         let offset = 0;
         while (offset < content.length) {
           const idx = content.indexOf(lowerQuery, offset);
@@ -106,9 +121,17 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
       });
     });
 
+    let initialIndex = 0;
+    const seed = seedMatchRef.current;
+    if (seed && consumedSeedMatchRef.current !== seed && newMatches.length > 0) {
+      consumedSeedMatchRef.current = seed;
+      const seeded = newMatches.findIndex((m) => m.turnIndex === seed.turnIndex && m.nodeIndex === seed.nodeIndex);
+      if (seeded >= 0) initialIndex = seeded;
+    }
+
     setMatches(newMatches);
-    setActiveIndex(0);
-    onMatchesChange(newMatches, 0);
+    setActiveIndex(initialIndex);
+    onMatchesChange(newMatches, initialIndex);
   }, [query, projection.turns, onMatchesChange, tab]);
 
   // Cross-session search (debounced)
@@ -303,6 +326,8 @@ const CrossSessionResultRow: React.FC<{
   onJump: (item: CrossSessionSearchResultItem) => void;
   t: Translations;
 }> = ({ item, onJump, t }) => {
+  const { language } = useI18n();
+  const roleLabels = useRoleLabels();
   const timeStr = formatRelativeTime(t, item.timestamp);
   const roleLabel = item.role === 'user' ? t.chatSearch.roleUser : item.role === 'assistant' ? t.chatSearch.roleAssistant : t.chatSearch.roleSystem;
   const turnLabel = typeof item.turnNumber === 'number' && item.turnNumber > 0
@@ -310,7 +335,12 @@ const CrossSessionResultRow: React.FC<{
     : null;
 
   // Strip markdown bold markers from snippet for display
-  const cleanSnippet = item.snippet.replace(/\*\*/g, '');
+  const strippedSnippet = item.snippet.replace(/\*\*/g, '');
+  const cleanSnippet = item.role === 'user'
+    ? (isSkillStatusMessage({ role: 'user', content: strippedSnippet })
+      ? (formatSkillStatusText(strippedSnippet, t, language) ?? filterSystemTags(strippedSnippet))
+      : filterSystemTags(formatEditRoleUserPrompt(strippedSnippet, t.roleEditReceipt.userPrompt, roleLabels)))
+    : strippedSnippet;
 
   return (
     <button
@@ -319,7 +349,7 @@ const CrossSessionResultRow: React.FC<{
     >
       <div className="flex items-center gap-2 mb-1">
         <span className="text-xs font-medium text-zinc-300 truncate flex-1">
-          {item.sessionTitle || item.sessionId.slice(0, 8)}
+          {item.sessionTitle ? getDisplaySessionTitle(item.sessionTitle, language) : item.sessionId.slice(0, 8)}
         </span>
         <span className={`text-[10px] px-1.5 py-0.5 rounded ${
           item.role === 'user' ? 'bg-blue-900/40 text-badge-info' : 'bg-emerald-900/40 text-badge-success'

@@ -17,10 +17,10 @@ import {
 } from '../hooks/useWorkbenchCapabilities';
 import type { MCPServerStateSummary } from '../hooks/useMcpServerStates';
 
-export type WorkbenchCapabilityHealth = 'healthy' | 'degraded' | 'error' | 'inactive';
-export type WorkbenchCapabilityInstallState = 'installed' | 'missing' | 'not_applicable';
-export type WorkbenchCapabilityMountState = 'mounted' | 'unmounted' | 'not_applicable';
-export type WorkbenchCapabilityConnectionState =
+type WorkbenchCapabilityHealth = 'healthy' | 'degraded' | 'error' | 'inactive';
+type WorkbenchCapabilityInstallState = 'installed' | 'missing' | 'not_applicable';
+type WorkbenchCapabilityMountState = 'mounted' | 'unmounted' | 'not_applicable';
+type WorkbenchCapabilityConnectionState =
   | 'connected'
   | 'connecting'
   | 'disconnected'
@@ -30,7 +30,7 @@ export type WorkbenchCapabilityConnectionState =
 
 export type WorkbenchCapabilityBlockedState = Pick<BlockedCapabilityReason, 'code' | 'detail' | 'hint' | 'severity'>;
 
-export interface WorkbenchCapabilityLifecycle {
+interface WorkbenchCapabilityLifecycle {
   installState: WorkbenchCapabilityInstallState;
   mountState: WorkbenchCapabilityMountState;
   connectionState: WorkbenchCapabilityConnectionState;
@@ -180,7 +180,7 @@ function buildConnectorBlockedReason(connector: WorkbenchConnectorCapability): W
   if (connector.readiness === 'failed') {
     return {
       code: 'connector_auth_failed',
-      detail: `Connector ${connector.label} 授权/可用性检查失败，本轮不会调用。${connector.error ? ` ${connector.error}` : ''}`,
+      detail: `Connector ${connector.label} 授权/可用性检查失败，本轮不会调用。`,
       hint: '打开本地应用确认登录和系统授权后，再点"检查/授权"。',
       severity: 'error',
     };

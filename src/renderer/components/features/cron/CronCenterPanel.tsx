@@ -3,7 +3,7 @@
 // 2026-07-27 批C4（WorkBuddy 式结构改造，产品负责人拍板）：pill 导航「定时任务 | 运行记录」。
 //   * 定时任务 tab：状态条 → 推荐模板（独立成块）→ 任务列表+详情工作台
 //   * 运行记录 tab：待过目收件箱（本质是运行结果的子集）→ 跨任务执行流（点击看详情）
-// 页首三格状态条是全页状态锚点：数据复用 cronStore.stats（运行中=jobsByStatus.running、
+// 页首四格状态条是全页状态锚点：数据复用 cronStore.stats（运行中=jobsByStatus.running、
 // 成功率=successRate）+ 收件箱回传的待过目数（与侧栏角标同一琥珀色视觉语言）。
 // 布局契约（2026-07-27 UX 收尾 1.4）：页级横向 padding 统一 px-6（PageContent 契约），
 // 状态条卡片走统一卡片语言（rounded-lg border-zinc-800 bg-zinc-900/70）；
@@ -11,26 +11,32 @@
 // 滚动契约（2026-07-26 打磨批 D D0）：header 以下整体是页级滚动区（overflow-y-auto）——
 // 顶区全是 shrink-0，工作台 grid 用 flex-[1_0_420px]：高屏 grow 占满剩余空间，
 // 矮屏不低于 420px、整页可滚到达。
+// 详情按内容撑高工作台，不能再以 containment/overflow 裁出第二层滚动区。
 // ============================================================================
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock3, WalletCards } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
-import { useCronStore } from '../../../stores/cronStore';
+import { filterVisibleCronJobs, useCronStore } from '../../../stores/cronStore';
+import { useAppStore } from '../../../stores/appStore';
 import { useI18n } from '../../../hooks/useI18n';
 import ipcService from '../../../services/ipcService';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
+import { usePageReturnPosition } from '../../../hooks/usePageReturn';
 import { createLogger } from '../../../utils/logger';
 import { openBudgetSettings } from '../../../utils/budgetSettingsNavigation';
 import { CronJobList } from './CronJobList';
+import { RoleWakeApprovalRuns } from './RoleWakeApprovalRuns';
 import { AutomationReviewInbox } from './AutomationReviewInbox';
 import { CronFeaturedTemplates } from './CronFeaturedTemplates';
 import { CronJobDetail } from './CronJobDetail';
 import { CronJobEditor } from './CronJobEditor';
 import { CronExecutionList } from './CronExecutionList';
 import { CronExecutionDetail } from './CronExecutionDetail';
+import { FlatFeeBudgetNote } from './FlatFeeBudgetNote';
 import { CronDailyCostSummary } from './CronDailyCostSummary';
+import { getJobDisplayName, isBuiltinMaintenanceJob } from './builtinJobDisplay';
 import { WebModeBanner } from '../settings/WebModeBanner';
 import { FullScreenPage, FullScreenPageHeader } from '../shared/FullScreenPage';
 import { Button } from '../../primitives';
@@ -77,17 +83,21 @@ const StatusTile: React.FC<{ label: string; value: string; attention?: boolean; 
     <div className={`text-2xl font-semibold tabular-nums ${attention ? 'text-badge-warning' : 'text-zinc-100'}`}>
       {value}
     </div>
-    <div className="mt-0.5 text-xs text-zinc-500">{label}</div>
+    <div className="mt-0.5 whitespace-nowrap text-xs text-zinc-500">{label}</div>
   </div>
 );
 
 export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const cc = t.cronCenter;
   const {
     jobs,
+    allJobs,
+    jobNamesLoaded,
     stats,
     selectedJobId,
+    locationFilter,
+    searchQuery,
     isEditorOpen,
     editingJobId,
     copyingJobId,
@@ -98,38 +108,68 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     recentExecutions,
     loadRecentExecutions,
     latestExecutions,
+    syncRunningExecutions,
   } = useCronStore();
   const [activeTab, setActiveTab] = useState<CronCenterTab>(
     () => (readCronSearchParam('cronTab') === 'runs' ? 'runs' : 'jobs'),
   );
+  usePageReturnPosition({ page: 'automation', runs: activeTab === 'runs' });
+  const runsRequested = useAppStore((s) => s.cronCenterRunsRequested);
+  useEffect(() => {
+    if (!runsRequested) return;
+    setActiveTab('runs');
+    useAppStore.getState().clearCronCenterRunsRequest();
+  }, [runsRequested]);
   const [selectedExecutionId, setSelectedExecutionId] = useState<string | null>(
     () => readCronSearchParam('execution'),
   );
   // 待过目数以 IPC countPendingReview（服务侧按**任务**折算）为真源：收件箱的回传只当
   // 「列表变了，该重取了」的触发信号（回传值是按记录数，同一任务跑 3 轮会虚报 3）。
-  // IPC 失败时回落回传值并 warn 留痕，不静默吞。回调必须稳定（收件箱 effect 依赖它）。
-  const [pendingReviewCount, setPendingReviewCount] = useState(0);
-  const refreshPendingReviewCount = useCallback((inboxRecordCount: number) => {
+  // IPC 失败时保留上次值并 warn 留痕（从未成功过为 null，tile 显示破折号），不回落成假 0。
+  // 回调必须稳定（收件箱 effect 依赖它）。
+  const [pendingReviewCount, setPendingReviewCount] = useState<number | null>(null);
+  const refreshPendingReviewCount = useCallback(() => {
     void sessionAutomationClient
       .countPendingReview()
       .then((count) => {
         if (typeof count === 'number') setPendingReviewCount(count);
       })
       .catch((error) => {
-        logger.warn('Failed to load per-task pending review count, falling back to inbox record count', {
+        logger.warn('Failed to load per-task pending review count, keeping last known value', {
           errorMessage: error instanceof Error ? error.message : String(error),
         });
-        setPendingReviewCount(inboxRecordCount);
       });
   }, []);
+  const [parkedPendingCount, setParkedPendingCount] = useState(0);
+  const [draftPendingCount, setDraftPendingCount] = useState(0);
   const [unattendedBudgetStatus, setUnattendedBudgetStatus] = useState<UnattendedBudgetStatus | null>(null);
   // 无人值守停车可见性（N-CRON-UNATTENDED-BASH-PARK-STUCK）：仅在面板挂载且存在 running
   // 执行时每 2s 拉「等批准」运行（批准/拒绝后下一轮即消失，任务行回到运行中）。
   const [awaitingRuns, setAwaitingRuns] = useState<AwaitingApprovalRun[]>([]);
-  // running 信号在两个 tab 来源不同：任务 tab 只有各 job 的最近一次执行
-  // （latestExecutions，refresh 时拉），运行记录 tab 才有跨任务 recentExecutions；
-  // 两个都看，否则默认任务 tab 永远不会开始轮询。
+  const discoverParkedRun = useCallback(() => { void syncRunningExecutions(); }, [syncRunningExecutions]);
+  const awaitingLoadVersion = useRef(0);
+  const [inboxRefreshVersion, setInboxRefreshVersion] = useState(0);
+  const loadAwaitingRuns = useCallback(async () => {
+    const version = ++awaitingLoadVersion.current;
+    try {
+      const runs = await sessionAutomationClient.listAwaitingApprovalRuns();
+      if (version === awaitingLoadVersion.current) setAwaitingRuns(Array.isArray(runs) ? runs : []);
+    } catch (error) {
+      logger.warn('Failed to load awaiting-approval runs', {
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }, []);
+  const handleApprovalResolved = useCallback(async () => {
+    // Refresh all mounted surfaces even when the request was stale or delivery failed.
+    setInboxRefreshVersion((version) => version + 1);
+    refreshPendingReviewCount();
+    await Promise.all([loadAwaitingRuns(), syncRunningExecutions()]);
+  }, [loadAwaitingRuns, refreshPendingReviewCount, syncRunningExecutions]);
+  // A first/event wake may have a parked approval without any cron execution.
+  // The always-mounted inbox discovers those rows and supplies its pending count.
   const hasRunningExecution =
+    parkedPendingCount > 0 ||
     recentExecutions.some((execution) => execution.status === 'running') ||
     Object.values(latestExecutions).some((execution) => execution?.status === 'running');
   useEffect(() => {
@@ -137,29 +177,21 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
       setAwaitingRuns((prev) => (prev.length === 0 ? prev : []));
       return;
     }
-    let active = true;
     const load = () => {
-      void sessionAutomationClient
-        .listAwaitingApprovalRuns()
-        .then((runs) => {
-          if (active) setAwaitingRuns(Array.isArray(runs) ? runs : []);
-        })
-        .catch((error) => {
-          logger.warn('Failed to load awaiting-approval runs', {
-            errorMessage: error instanceof Error ? error.message : String(error),
-          });
-        });
+      // 批准后命令跑完、host 写 completed，渲染端不重拉就永远停在「运行中」。
+      void syncRunningExecutions();
+      void loadAwaitingRuns();
     };
     load();
     const timer = window.setInterval(load, 2000);
     return () => {
-      active = false;
+      awaitingLoadVersion.current += 1;
       window.clearInterval(timer);
     };
-  }, [hasRunningExecution]);
+  }, [hasRunningExecution, loadAwaitingRuns, syncRunningExecutions]);
   const awaitingByJobId = useMemo(() => {
     const map = new Map<string, AwaitingApprovalRun>();
-    for (const run of awaitingRuns) map.set(run.jobId, run);
+    for (const run of awaitingRuns) if (run.jobId) map.set(run.jobId, run);
     return map;
   }, [awaitingRuns]);
   // 等批准集合指纹（Rework r1）：轮询每 2s 换新数组，但内容不变时指纹不变。
@@ -195,16 +227,38 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !isEditorOpen) onClose();
+      if (event.key === 'Escape' && !event.defaultPrevented && !isEditorOpen) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isEditorOpen, onClose]);
 
-  const selectedJob = useMemo(
-    () => jobs.find((job) => job.id === selectedJobId) || null,
-    [jobs, selectedJobId]
+  const visibleJobs = useMemo(
+    () => filterVisibleCronJobs(jobs, searchQuery, locationFilter, language),
+    [jobs, searchQuery, locationFilter, language],
   );
+
+  const selectedJob = useMemo(() => {
+    if (selectedJobId) {
+      const matched = visibleJobs.find((job) => job.id === selectedJobId);
+      if (matched) return matched;
+    }
+    return visibleJobs.find((job) => !isBuiltinMaintenanceJob(job)) ?? null;
+  }, [visibleJobs, selectedJobId]);
+
+  useEffect(() => {
+    // 选中回写只在「可见列表可信」时执行。挂载首轮 render 闭包里的 isLoading 是 false，
+    // 但 refresh effect（声明在前）已同步把 store.isLoading 置 true、jobs 尚未返回——
+    // 此时可见列表不可信，不能把通知点击在面板挂载前 selectJob 预设好的 selectedJobId
+    // 覆写成 null（否则 loadJobs 完成后回落选中第一个任务，PR review r1）。
+    // 读 store 的实时 isLoading：加载期间不动 selectedJobId，交给 loadJobs 的
+    // resolveSelectedCronJobId 按新可见列表收敛；加载完成后本 effect 随依赖重跑再收敛。
+    if (isLoading || useCronStore.getState().isLoading) return;
+    const nextSelectedJobId = selectedJob?.id ?? null;
+    if (nextSelectedJobId !== selectedJobId) {
+      useCronStore.setState({ selectedJobId: nextSelectedJobId });
+    }
+  }, [isLoading, selectedJob, selectedJobId]);
 
   const editingJob = useMemo(
     () => jobs.find((job) => job.id === editingJobId) || null,
@@ -217,8 +271,10 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
   );
 
   const jobNameById = useMemo(
-    () => Object.fromEntries(jobs.map((job) => [job.id, job.name])),
-    [jobs]
+    () => Object.fromEntries(
+      [...allJobs, ...jobs].map((job) => [job.id, getJobDisplayName(job, language)]),
+    ),
+    [allJobs, jobs, language]
   );
 
   const runsOnByJobId = useMemo(
@@ -231,12 +287,20 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     [recentExecutions, selectedExecutionId]
   );
 
-  const runningCount = stats?.jobsByStatus?.running ?? 0;
+  // 「运行中」与「待过目」都从列表/卡片实际渲染的行推出，不再读 job 级 stats 或另一路请求
+  const runningCount = new Set([
+    ...recentExecutions.filter((execution) => execution.status === 'running').map((execution) => execution.id),
+    ...Object.values(latestExecutions).flatMap((execution) => (execution?.status === 'running' ? [execution.id] : [])),
+  ]).size;
+
+  const pendingActionCount = parkedPendingCount + draftPendingCount;
+  const pendingTotal = (pendingReviewCount ?? 0) + pendingActionCount;
 
   const tabs: Array<{ key: CronCenterTab; label: string }> = [
     { key: 'jobs', label: cc.tabJobs },
     { key: 'runs', label: cc.tabRuns },
   ];
+  const hasUsdCap = (unattendedBudgetStatus?.maxBudget ?? 0) > 0 || allJobs.some((job) => (job.maxRunBudget ?? 0) > 0);
   const unattendedBudgetSummary = unattendedBudgetStatus
     ? unattendedBudgetStatus.maxBudget > 0
       ? cc.budgetSummaryLimited
@@ -267,12 +331,12 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
                 }`}
               >
                 {label}
-                {key === 'runs' && pendingReviewCount > 0 && (
+                {key === 'runs' && pendingTotal > 0 && (
                   <span
                     data-testid="cron-center-runs-badge"
                     className="absolute -right-1 -top-1 rounded-full border border-badge-warning/40 bg-amber-500/20 px-1 text-[9px] leading-3 text-badge-warning"
                   >
-                    {pendingReviewCount}
+                    {pendingTotal}
                   </span>
                 )}
               </button>
@@ -282,7 +346,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
       />
 
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" data-testid="cron-center-scroll">
-        <div className="grid shrink-0 grid-cols-3 gap-3 px-6 pt-4" data-testid="cron-status-bar">
+        <div className="grid shrink-0 grid-cols-4 gap-3 px-6 pt-4" data-testid="cron-status-bar">
           <StatusTile
             label={cc.statRunning}
             value={stats ? String(runningCount) : '—'}
@@ -290,9 +354,15 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
           />
           <StatusTile
             label={cc.statPendingReview}
-            value={String(pendingReviewCount)}
-            attention={pendingReviewCount > 0}
+            value={String(pendingActionCount)}
+            attention={pendingActionCount > 0}
             testId="cron-status-pending"
+          />
+          <StatusTile
+            label={cc.statResultsToView}
+            value={pendingReviewCount === null ? '—' : String(pendingReviewCount)}
+            attention={(pendingReviewCount ?? 0) > 0}
+            testId="cron-status-review"
           />
           <StatusTile
             label={cc.statRate}
@@ -316,6 +386,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
               <div className="mt-0.5 truncate text-xs tabular-nums text-zinc-500" data-testid="automation-budget-usage">
                 {unattendedBudgetSummary}
               </div>
+              {hasUsdCap && <FlatFeeBudgetNote variant="center" />}
             </div>
           </div>
           <Button
@@ -341,14 +412,23 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
             归属「运行记录」——它是运行结果里需要人过目的子集。refreshSignal 让
             常驻收件箱在停车集合变化时重拉（Rework r1），「去处理」不再落到旧快照。 */}
         <div className={activeTab === 'runs' ? undefined : 'hidden'}>
-          <AutomationReviewInbox onPendingCountChange={refreshPendingReviewCount} refreshSignal={awaitingRefreshSignal} />
+          <AutomationReviewInbox
+            onPendingCountChange={refreshPendingReviewCount}
+            onParkedResolved={handleApprovalResolved}
+            onParkedChange={discoverParkedRun}
+            onParkedPendingChange={setParkedPendingCount}
+            onDraftPendingChange={setDraftPendingCount}
+            refreshSignal={inboxRefreshVersion ? `${awaitingRefreshSignal}:${inboxRefreshVersion}` : awaitingRefreshSignal}
+          />
         </div>
+
+        <RoleWakeApprovalRuns runs={awaitingRuns} onResolved={handleApprovalResolved} />
 
         {activeTab === 'jobs' ? (
           <>
             {/* 模板区独立成块（拍板）：与任务工作台分离，点一下即建 */}
             <CronFeaturedTemplates />
-            <div className="grid flex-[1_0_420px] grid-cols-[360px_1fr] overflow-hidden">
+            <div className="grid flex-[1_0_420px] grid-cols-[360px_1fr]">
               <CronJobList awaitingByJobId={awaitingByJobId} />
               <div className="min-w-0">
                 {isLoading && jobs.length === 0 ? (
@@ -360,6 +440,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
                     job={selectedJob}
                     awaitingRun={selectedJob ? awaitingByJobId.get(selectedJob.id) ?? null : null}
                     onReviewAwaiting={() => setActiveTab('runs')}
+                    onApprovalResolved={handleApprovalResolved}
                   />
                 )}
               </div>
@@ -376,13 +457,17 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
                 selectedExecutionId={selectedExecutionId}
                 onSelectExecution={setSelectedExecutionId}
                 jobNameById={jobNameById}
+                jobNamesLoaded={jobNamesLoaded}
                 runsOnByJobId={runsOnByJobId}
                 awaitingByJobId={awaitingByJobId}
               />
               <div className="min-w-0">
                 <CronExecutionDetail
                   execution={selectedExecution}
+                  jobName={selectedExecution ? jobNameById[selectedExecution.jobId] : undefined}
+                  jobNamesLoaded={jobNamesLoaded}
                   runsOn={selectedExecution?.runsOn ?? (selectedExecution ? runsOnByJobId[selectedExecution.jobId] : undefined)}
+                  hasRunBudget={selectedExecution ? (allJobs.find((job) => job.id === selectedExecution.jobId)?.maxRunBudget ?? 0) > 0 : false}
                   awaitingRun={selectedExecution ? awaitingByJobId.get(selectedExecution.jobId) ?? null : null}
                   onReviewAwaiting={() => setActiveTab('runs')}
                 />

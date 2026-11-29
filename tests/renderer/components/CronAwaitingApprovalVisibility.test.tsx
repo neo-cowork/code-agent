@@ -1,18 +1,21 @@
 // @vitest-environment jsdom
 // N-CRON-UNATTENDED-BASH-PARK-STUCK-VISIBLE：无人值守任务停在审批时，任务行/详情/运行记录
-// 都要能看到 amber「等你批准」，且「去处理」把用户带到运行记录 tab（审批卡在收件箱顶部）。
+// 都要能看到 amber「等你确认」，且「去处理」把用户带到运行记录 tab（审批卡在收件箱顶部）。
 // 面板级走真子组件（CronJobList/CronJobDetail/CronExecutionList），只打桩编辑器/收件箱/横幅。
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const invokeDomain = vi.hoisted(() => vi.fn());
+const invoke = vi.hoisted(() => vi.fn());
+const toast = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }));
+vi.mock('../../../src/renderer/hooks/useToast', () => ({ toast }));
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   // invoke/on 供 useChannelCatalog 等子树读取频道列表/监听变更，与本文无关，给空实现即可
   default: {
     invokeDomain,
-    invoke: vi.fn().mockResolvedValue([]),
+    invoke,
     on: vi.fn().mockReturnValue(() => undefined),
   },
 }));
@@ -43,9 +46,14 @@ vi.mock('../../../src/renderer/components/features/settings/WebModeBanner', () =
   WebModeBanner: () => null,
 }));
 
+import { CronExecutionList } from '../../../src/renderer/components/features/cron/CronExecutionList';
+import { CronExecutionDetail } from '../../../src/renderer/components/features/cron/CronExecutionDetail';
+import { CronJobApprovalHint } from '../../../src/renderer/components/features/cron/CronJobApprovalHint';
 import { CronCenterPanel } from '../../../src/renderer/components/features/cron/CronCenterPanel';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { cronClient } from '../../../src/renderer/services/cronClient';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 let awaitingRunsMock: unknown[] = [];
 
@@ -53,6 +61,10 @@ beforeEach(() => {
   awaitingRunsMock = [];
   inboxSignals.length = 0;
   invokeDomain.mockReset();
+  invoke.mockReset().mockResolvedValue([]);
+  toast.info.mockReset();
+  toast.error.mockReset();
+  useAppStore.setState({ language: 'zh' });
   invokeDomain.mockImplementation((_domain: string, action: string) => {
     if (action === 'listAwaitingApprovalRuns') return Promise.resolve(awaitingRunsMock);
     return Promise.resolve({
@@ -90,6 +102,112 @@ afterEach(() => {
 });
 
 describe('无人值守等批准可见性（N-CRON-UNATTENDED-BASH-PARK-STUCK-VISIBLE）', () => {
+  it.each(['allow', 'deny'] as const)('history row shares the inline approval state and clears immediately after %s', async (response) => {
+    awaitingRunsMock = [{ jobId: 'job-1', executionId: 'exec-1', requestId: 'req-1', sessionId: 'sess-1', requestedAt: 1 }];
+    const scroll = vi.fn();
+    const originalScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scroll;
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === IPC_CHANNELS.AGENT_PERMISSION_RESPONSE) {
+        awaitingRunsMock = [];
+        return { outcome: 'delivered' };
+      }
+      return [];
+    });
+    try {
+      render(<CronCenterPanel onClose={() => undefined} />);
+      const badge = await screen.findByTestId('cron-exec-awaiting-approval');
+      expect(badge.textContent).toBe('等你确认');
+      fireEvent.click(badge);
+      const entry = screen.getByTestId('cron-detail-awaiting-approval-hint').parentElement;
+      expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+      expect(document.activeElement).toBe(entry);
+      expect(screen.getByTestId('cron-center-tab-jobs').getAttribute('aria-selected')).toBe('true');
+      expect(screen.getAllByTestId('cron-detail-parked-approve')).toHaveLength(1);
+      fireEvent.click(screen.getByTestId(response === 'allow' ? 'cron-detail-parked-approve' : 'cron-detail-parked-reject'));
+      await vi.waitFor(() => {
+        expect(screen.queryByTestId('cron-exec-awaiting-approval')).toBeNull();
+        expect(screen.queryByTestId('cron-detail-awaiting-approval-hint')).toBeNull();
+      }, { timeout: 900 });
+      expect(invoke).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, 'req-1', response, 'sess-1');
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScroll;
+    }
+  });
+
+  it.each(['allow', 'deny'] as const)('Jobs inline %s sends requestId/sessionId and refreshes every surface before the next poll', async (response) => {
+    awaitingRunsMock = [{ jobId: 'job-1', executionId: 'exec-1', requestId: 'req-1', sessionId: 'sess-1', requestedAt: 1 }];
+    let finish!: (result: { outcome: string }) => void;
+    invoke.mockImplementation((channel: string) => channel === IPC_CHANNELS.AGENT_PERMISSION_RESPONSE
+      ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve([]));
+    render(<CronCenterPanel onClose={() => undefined} />);
+    const approve = await screen.findByTestId('cron-detail-parked-approve');
+    const reject = screen.getByTestId('cron-detail-parked-reject');
+    expect(approve.textContent).toBe('批准');
+    expect(reject.textContent).toBe('拒绝');
+    const sync = vi.spyOn(useCronStore.getState(), 'syncRunningExecutions');
+    const loadsBefore = invokeDomain.mock.calls.filter(([, action]) => action === 'listAwaitingApprovalRuns').length;
+    fireEvent.click(response === 'allow' ? approve : reject);
+    expect(invoke).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, 'req-1', response, 'sess-1');
+    expect((approve as HTMLButtonElement).disabled).toBe(true);
+    expect((reject as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(reject);
+    expect(invoke.mock.calls.filter(([channel]) => channel === IPC_CHANNELS.AGENT_PERMISSION_RESPONSE)).toHaveLength(1);
+    awaitingRunsMock = [];
+    finish({ outcome: 'delivered' });
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId('cron-detail-awaiting-approval-hint')).toBeNull();
+      expect(screen.queryByTestId('cron-job-awaiting-approval')).toBeNull();
+      expect(sync).toHaveBeenCalled();
+      expect(inboxSignals.at(-1)).toBe(':1');
+      expect(invokeDomain.mock.calls.filter(([, action]) => action === 'listAwaitingApprovalRuns').length).toBeGreaterThan(loadsBefore);
+    }, { timeout: 900 });
+    expect(screen.getByTestId('cron-center-tab-jobs').getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByTestId('cron-center-tab-runs'));
+    await vi.waitFor(() => expect(screen.queryByTestId('cron-exec-awaiting-approval')).toBeNull());
+    sync.mockRestore();
+  });
+
+  it.each([{ outcome: 'lost_race' }, { orphaned: true }])('Jobs inline stale approval %j shows the inbox toast and refreshes', async (result) => {
+    awaitingRunsMock = [{ jobId: 'job-1', executionId: 'exec-1', requestId: 'req-stale', requestedAt: 1 }];
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel !== IPC_CHANNELS.AGENT_PERMISSION_RESPONSE) return [];
+      awaitingRunsMock = [];
+      return result;
+    });
+    render(<CronCenterPanel onClose={() => undefined} />);
+    fireEvent.click(await screen.findByTestId('cron-detail-parked-approve'));
+    await vi.waitFor(() => {
+      expect(toast.info).toHaveBeenCalledWith(expect.any(String));
+      expect(screen.queryByTestId('cron-detail-awaiting-approval-hint')).toBeNull();
+      expect(inboxSignals.at(-1)).toBe(':1');
+    }, { timeout: 900 });
+    expect(toast.info.mock.calls[0][0]).toBe('该审批已失效（发起它的运行已结束），已标记过期');
+  });
+
+  it('Jobs inline IPC failure shows the inbox error toast, refreshes and re-enables controls', async () => {
+    awaitingRunsMock = [{ jobId: 'job-1', executionId: 'exec-1', requestId: 'req-1', requestedAt: 1 }];
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === IPC_CHANNELS.AGENT_PERMISSION_RESPONSE) throw new Error('delivery failed');
+      return [];
+    });
+    render(<CronCenterPanel onClose={() => undefined} />);
+    fireEvent.click(await screen.findByTestId('cron-detail-parked-reject'));
+    await vi.waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(expect.any(String));
+      expect((screen.getByTestId('cron-detail-parked-approve') as HTMLButtonElement).disabled).toBe(false);
+      expect(inboxSignals.at(-1)).toBe('req-1:1');
+    }, { timeout: 900 });
+  });
+
+  it('Jobs inline controls reuse English approval labels', async () => {
+    useAppStore.setState({ language: 'en' });
+    awaitingRunsMock = [{ jobId: 'job-1', executionId: 'exec-1', requestId: 'req-1', requestedAt: 1 }];
+    render(<CronCenterPanel onClose={() => undefined} />);
+    expect((await screen.findByTestId('cron-detail-parked-approve')).textContent).toBe('Approve');
+    expect(screen.getByTestId('cron-detail-parked-reject').textContent).toBe('Reject');
+  });
+
   it('有 running 执行且该 job 停在审批：任务列表只给命中 job 换 badge，收尾后 badge 消失', async () => {
     render(<CronCenterPanel onClose={() => undefined} />);
 
@@ -103,7 +221,7 @@ describe('无人值守等批准可见性（N-CRON-UNATTENDED-BASH-PARK-STUCK-VIS
       () => {
         const badges = screen.getAllByTestId('cron-job-awaiting-approval');
         expect(badges).toHaveLength(1);
-        expect(badges[0].textContent).toBe('等你批准');
+        expect(badges[0].textContent).toBe('等你确认');
         expect(badges[0].closest('button')!.textContent).toContain('每日晨报');
       },
       { timeout: 3000 },
@@ -156,8 +274,8 @@ describe('无人值守等批准可见性（N-CRON-UNATTENDED-BASH-PARK-STUCK-VIS
     );
 
     // loadJobs 后默认选中 jobs[0]（job-1），任务详情已在右侧
-    expect(screen.getByTestId('cron-detail-awaiting-approval').textContent).toBe('等你批准');
-    expect(screen.getByTestId('cron-detail-awaiting-approval-hint').textContent).toContain('等你批准操作');
+    expect(screen.getByTestId('cron-detail-awaiting-approval').textContent).toBe('等你确认');
+    expect(screen.getByTestId('cron-detail-awaiting-approval-hint').textContent).toContain('等你确认操作');
 
     fireEvent.click(screen.getByTestId('cron-detail-awaiting-approval-action'));
     expect(screen.getByTestId('cron-center-tab-runs').getAttribute('aria-selected')).toBe('true');
@@ -165,9 +283,72 @@ describe('无人值守等批准可见性（N-CRON-UNATTENDED-BASH-PARK-STUCK-VIS
     await vi.waitFor(
       () => {
         const execBadge = screen.getByTestId('cron-exec-awaiting-approval');
-        expect(execBadge.textContent).toBe('等你批准');
+        expect(execBadge.textContent).toBe('等你确认');
       },
       { timeout: 3000 },
     );
+  });
+  it('⑤ 带 commandPreview：详情提示与运行行 chip 显示「等你确认：<预览>」；无预览保持原文案', async () => {
+    render(<CronCenterPanel onClose={() => undefined} />);
+    awaitingRunsMock = [{
+      jobId: 'job-1', executionId: 'exec-1', requestId: 'req-1', requestedAt: 1,
+      tool: 'Bash', commandPreview: 'node scripts/refresh-wechat.js --since yesterday --verbose-long-flag',
+    }];
+
+    await vi.waitFor(
+      () => {
+        expect(screen.getAllByTestId('cron-job-awaiting-approval')).toHaveLength(1);
+      },
+      { timeout: 3000 },
+    );
+    const hint = screen.getByTestId('cron-detail-awaiting-approval-hint').textContent ?? '';
+    expect(hint).toContain('等你确认：运行命令');
+    expect(hint).not.toContain('node scripts/refresh-wechat');
+    expect(hint).not.toContain('--verbose-long-flag');
+
+    fireEvent.click(screen.getByTestId('cron-detail-awaiting-approval-action'));
+    await vi.waitFor(
+      () => {
+        const chip = screen.getByTestId('cron-exec-awaiting-approval');
+        expect(chip.textContent).toContain('等你确认：运行命令');
+        expect(chip.className).toContain('whitespace-nowrap');
+        expect(chip.className).toContain('max-w-[180px]');
+        expect(chip.getAttribute('title')).toBe('等你确认：运行命令');
+      },
+      { timeout: 3000 },
+    );
+  });
+});
+
+
+describe.each(['zh', 'en'] as const)('shared approval labels (%s)', (language) => {
+  describe.each(['list', 'detail', 'hint'] as const)('%s surface', (surface) => {
+    it.each([
+      { tool: 'Write', preview: '/Users/example/Documents/morning-notes/today-plan.md', name: 'today-plan.md' },
+      { tool: 'Edit', preview: '/Users/example/Documents/morning-notes/today-plan.md', name: 'today-plan.md' },
+      { tool: 'Append', preview: '/Users/example/Documents/morning-notes/today-plan.md', name: 'today-plan.md' },
+      { tool: 'Write', preview: 'C:\\Users\\example\\Documents\\reading-list.md', name: 'reading-list.md' },
+      { tool: 'Write', preview: 'weekly-report.md', name: 'weekly-report.md' },
+      { tool: 'Write', preview: '周报.md', name: '周报.md' },
+      { tool: 'Bash', preview: 'ls -la /Users/example/Documents && echo ready', name: null },
+      { tool: 'Bash', preview: '/usr/bin/id', name: null },
+    ])('does not expose raw $tool preview: $preview', (item) => {
+      useAppStore.setState({ language });
+      const run = { jobId: 'job-1', executionId: 'exec-1', requestId: 'request-1', sessionId: 'session-1', requestedAt: 1, tool: item.tool, commandPreview: item.preview };
+      const execution = { id: 'exec-1', jobId: 'job-1', status: 'running' as const, scheduledAt: 1, retryAttempt: 0 };
+      render(surface === 'list'
+        ? <CronExecutionList executions={[execution]} selectedExecutionId={null} onSelectExecution={() => undefined} awaitingByJobId={new Map([['job-1', run]])} />
+        : surface === 'detail'
+          ? <CronExecutionDetail execution={execution} awaitingRun={run} />
+          : <CronJobApprovalHint run={run} />);
+      const name = item.name ?? (language === 'zh' ? '运行命令' : 'Run command');
+      const expected = `${language === 'zh' ? '等你确认：' : 'Needs your approval: '}${name}`;
+      const id = surface === 'list' ? 'cron-exec-awaiting-approval' : surface === 'detail' ? 'cron-exec-detail-awaiting-approval-hint' : 'cron-detail-awaiting-approval-hint';
+      const element = screen.getByTestId(id);
+      expect(element.textContent).toContain(expected);
+      if (item.preview !== item.name) expect(element.textContent).not.toContain(item.preview);
+      expect(element.textContent).not.toMatch(/\/Users\/|C:\\|ls -la|echo ready/);
+      if (surface === 'list') expect(element.getAttribute('title')).toBe(expected);
+    });
   });
 });

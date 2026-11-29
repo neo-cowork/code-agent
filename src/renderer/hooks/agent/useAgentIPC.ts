@@ -1,5 +1,6 @@
 // useAgentIPC owns send/cancel IPC calls and direct-routing metadata.
 import { useCallback, type MutableRefObject } from 'react';
+import { clearFailedSend, recordFailedSend } from '../../stores/failedSendOutbox';
 import { generateMessageId } from '@shared/utils/id';
 import type { Message } from '@shared/contract';
 import type {
@@ -16,8 +17,17 @@ import type { SwarmAgentState } from '@shared/contract/swarm';
 import { createLogger } from '../../utils/logger';
 import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import { usePendingStopStore } from '../../stores/pendingStopStore';
 import { useSwarmStore } from '../../stores/swarmStore';
 import { useTaskStore } from '../../stores/taskStore';
+import {
+  finishOfflineAutoReplayAttempt,
+  getOfflineAutoReplaySurface,
+  isOfflineSendFailureCode,
+  recordOfflineOutboxPendingRevisionIfNeeded,
+  resolveOfflineSendFailureCode,
+  stripStaleOfflineErrorMessages,
+} from '../../utils/offlineSend';
 import { readInstalledVoiceCall } from '../useVoiceLiveRuntime';
 import { useTurnExecutionStore } from '../../stores/turnExecutionStore';
 import ipcService from '../../services/ipcService';
@@ -42,17 +52,20 @@ import {
   isRuntimeBusyStatus,
   isRuntimeCancellingStatus,
   isSessionBusyRunConflict,
-  markLatestUserMessageRunCancelled,
-  requestCancelUntilSettled,
   resolveEffectiveSessionIdForSend,
   waitForDurableRunReady,
-  type CancelSettlementResponse,
 } from './agentRuntimeFollowup';
+import {
+  deliverAgentCancel,
+  invokeAgentCancel,
+  usePendingStopReplay,
+} from './usePendingStopReplay';
 import {
   chatSendInflightKey,
   claimSendInflight,
   type ChatSendDelivery,
 } from '../../utils/chatSendState';
+import { isProjectSourceTrustFailure, isSessionConflictFailure, projectSourceTrustFieldsOf } from '../../utils/httpFailureMessage';
 import {
   buildSendFailureRetryAnchor,
   markOptimisticUserSendFailed,
@@ -61,6 +74,7 @@ import {
 } from '../../utils/optimisticUserSend';
 
 const logger = createLogger('useAgent');
+const SEND_REJECTED_FAILURE_CODE = 'SEND_REJECTED';
 
 type AppStoreState = ReturnType<typeof useAppStore.getState>;
 type SessionStoreState = ReturnType<typeof useSessionStore.getState>;
@@ -98,6 +112,10 @@ export function getRuntimeInputSuccessMessage(mode: RuntimeInputMode): string {
 
 export interface SendMessageOptions {
   silentFailure?: boolean;
+  /** Record an unsuccessful preflight through the failure card without sending to the host. */
+  preflightError?: Error;
+  /** Recheck the original session's send eligibility before retrying a preflight failure. */
+  validateRetry?: (sessionId: string | null) => Promise<Error | undefined>;
 }
 
 export function resolveDirectRouting(
@@ -250,6 +268,7 @@ export function useAgentIPC({
   setSessionProcessing,
 }: UseAgentIPCArgs) {
   const { t } = useI18n();
+  usePendingStopReplay({ currentSessionId, setSessionProcessing });
   // Send a message to the agent
   // Turn-based model: 不再预创建 placeholder，等待后端 turn_start 事件
   // 运行中继续发送时，直接交给前台 brain；短暂拒收由 host 输入投递层缓冲重投。
@@ -300,6 +319,13 @@ export function useAgentIPC({
         async (): Promise<ChatSendDelivery> => {
       const envelope = outboundEnvelope;
       const { content, attachments, context } = envelope;
+      let preflightError = options?.preflightError;
+      if (options?.validateRetry) {
+        preflightError = await options.validateRetry(effectiveSessionId);
+      }
+      if ((preflightError || options?.validateRetry) && useSessionStore.getState().currentSessionId !== effectiveSessionId) {
+        return { outcome: 'failed' };
+      }
       const swarmState = useSwarmStore.getState();
       const sessionSnapshot = swarmState.activeSessionId === effectiveSessionId && swarmState.activeRunId
         ? {
@@ -330,7 +356,7 @@ export function useAgentIPC({
         effectiveSessionId,
       );
 
-      if (directRouting.kind === 'error') {
+      if (!preflightError && directRouting.kind === 'error') {
         const errorContent =
           directRouting.reason === 'attachments-not-supported'
             ? 'Direct 路由暂不支持附件，先去掉附件，或切回 Auto / Parallel。'
@@ -347,7 +373,7 @@ export function useAgentIPC({
         return { outcome: 'failed' as const };
       }
 
-      if (directRouting.kind === 'send') {
+      if (!preflightError && directRouting.kind === 'send') {
         const directRunId = sessionSnapshot!.runId;
         const isDirectScopeActive = () => {
           const sessionState = useSessionStore.getState();
@@ -538,21 +564,39 @@ export function useAgentIPC({
           ) {
             addMessage(optimisticUser);
           }
+          if (effectiveSessionId) clearFailedSend(effectiveSessionId, messageId);
           logger.info('sendMessage - foreground input delivery accepted', { outcome: outcome.outcome });
           return outcome;
         } catch (error) {
           logger.error('Foreground input delivery failed', error);
-          addMessage({
+          // 没送达：用户气泡留在时间线上标失败，错误卡带重试锚点（与主发送失败同一出口）。
+          const failedUser: Message = {
+            id: messageId,
+            role: 'user',
+            content: runtimeEnvelope.content,
+            attachments: runtimeEnvelope.attachments,
+            timestamp: Date.now(),
+            metadata: toMessageMetadata(runtimeContext),
+          };
+          upsertOptimisticUserMessage(failedUser, addMessage);
+          markOptimisticUserSendFailed(messageId);
+          const errorMessage: Message = {
             id: generateMessageId(),
             role: 'assistant',
             content: getAgentSendFailureMessage(error),
             timestamp: Date.now(),
-          });
+            metadata: {
+              ...buildSendFailureRetryAnchor(failedUser, effectiveSessionId),
+              sendFailureCode: isSessionConflictFailure(error) ? 'RUN_SESSION_CONFLICT' : SEND_REJECTED_FAILURE_CODE,
+            },
+          };
+          if (effectiveSessionId) recordFailedSend(effectiveSessionId, failedUser, errorMessage);
+          addMessage(errorMessage);
           return { outcome: 'failed' as const };
         }
       };
 
-      if (isCurrentSessionProcessing) {
+      if (!preflightError && isCurrentSessionProcessing) {
         const voiceCall = await readInstalledVoiceCall();
         // 收成一个「可注入的会话 id」而不是布尔量：后面 payload 直接用它，
         // 类型自然收窄，不必在调用点写非空断言。
@@ -616,6 +660,9 @@ export function useAgentIPC({
       // 2. 工具调用后的新响应会创建新消息，而不是追加到旧消息
 
       // 按会话设置处理状态（允许多会话并发）
+      if (effectiveSessionId) {
+        usePendingStopStore.getState().clear(effectiveSessionId);
+      }
       const previousTaskState = effectiveSessionId
         ? useTaskStore.getState().sessionStates[effectiveSessionId]
         : undefined;
@@ -636,7 +683,9 @@ export function useAgentIPC({
         sessionId: effectiveSessionId,
       };
 
+      const replaySurface = getOfflineAutoReplaySurface(userMessage.id);
       try {
+        if (preflightError) throw preflightError;
         // Send to main process
         // Note: Don't set isProcessing to false here, it will be set by agent_complete event
         logger.debug('Calling invoke agent:send-message');
@@ -645,6 +694,12 @@ export function useAgentIPC({
           logger.debug('Attachments being sent', { attachments: attachments?.map(a => ({ name: a.name, category: a.category, hasData: !!a.data, dataLen: a.data?.length, path: a.path, hasPath: !!a.path })) });
         }
         await ipcService.invoke('agent:send-message', messagePayload);
+        if (effectiveSessionId) clearFailedSend(effectiveSessionId, userMessage.id);
+        if (useSessionStore.getState().currentSessionId === effectiveSessionId) {
+          const live = useSessionStore.getState().messages;
+          const cleaned = stripStaleOfflineErrorMessages(live, userMessage.id);
+          if (cleaned.length !== live.length) useSessionStore.getState().setMessages(cleaned);
+        }
         logger.debug('invoke returned');
       } catch (error) {
         logger.error('Agent error', error);
@@ -668,6 +723,7 @@ export function useAgentIPC({
         if (isDurableRunRolloutUnavailable(sendFailure) && await waitForDurableRunReady()) {
           try {
             await ipcService.invoke('agent:send-message', messagePayload);
+            if (effectiveSessionId) clearFailedSend(effectiveSessionId, userMessage.id);
             return { outcome: 'sent' as const };
           } catch (retryError) {
             logger.error('Agent retry after durable run rollout completed failed', retryError);
@@ -685,30 +741,77 @@ export function useAgentIPC({
           }
           throw sendFailure;
         }
+        // Surface A 自动重放失败：撤回乐观气泡，交回 composer 展示「连接恢复后仍未发出去」提示。
+        if (replaySurface === 'composer') {
+          if (useSessionStore.getState().currentSessionId === effectiveSessionId) {
+            useSessionStore.getState().setMessages(useSessionStore.getState().messages.filter((m) => m.id !== userMessage.id));
+          }
+          if (effectiveSessionId) {
+            setSessionProcessing(effectiveSessionId, false);
+            useTaskStore.getState().updateSessionState(effectiveSessionId, previousTaskState ?? { status: 'idle' });
+          }
+          return { outcome: 'failed' as const };
+        }
         markOptimisticUserSendFailed(userMessage.id);
         const retryAnchor = buildSendFailureRetryAnchor(userMessage, effectiveSessionId);
+        // 所有未进 host 运行期的被拒发送都打稳定标记供轮头/红色恢复条让位；
+        // PROJECT_SOURCE_TRUST 保留专属码供气泡挂「确认并重发」入口。
+        const trustFields = projectSourceTrustFieldsOf(sendFailure);
+        const sendFailureCode = isProjectSourceTrustFailure(sendFailure)
+          ? 'PROJECT_SOURCE_TRUST'
+          : isSessionConflictFailure(sendFailure)
+            ? 'RUN_SESSION_CONFLICT'
+            : resolveOfflineSendFailureCode({
+                error: sendFailure,
+                hasAttachments: Boolean(userMessage.attachments?.length),
+                replaySurface,
+                fallbackCode: SEND_REJECTED_FAILURE_CODE,
+              });
         // 错误时创建一条错误消息
         const errorMessage: Message = {
           id: generateMessageId(),
           role: 'assistant',
-          content: isDurableRunRolloutUnavailable(sendFailure)
-            ? t.common.durableRunStartupTimeout
-            : getAgentSendFailureMessage(sendFailure),
+          content: isOfflineSendFailureCode(sendFailureCode)
+            ? ''
+            : isDurableRunRolloutUnavailable(sendFailure)
+              ? t.common.durableRunStartupTimeout
+              : getAgentSendFailureMessage(sendFailure),
           timestamp: Date.now(),
           // 失败用户气泡留在时间线上；错误卡「重试」仍锚到失败那条并带原
           // clientMessageId。纯附件消息 content 为空，锚点不能按文本判。
-          ...(retryAnchor ? { metadata: retryAnchor } : {}),
+          metadata: {
+            ...retryAnchor,
+            sendFailureCode,
+            ...(trustFields?.kind ? { sendFailureKind: trustFields.kind } : {}),
+            ...(trustFields?.folderName ? { sendFailureFolderName: trustFields.folderName } : {}),
+          },
         };
-        addMessage(errorMessage);
+        if (effectiveSessionId) {
+          recordFailedSend(effectiveSessionId, userMessage, errorMessage);
+          recordOfflineOutboxPendingRevisionIfNeeded(effectiveSessionId, userMessage.id, sendFailureCode);
+        }
+        if (useSessionStore.getState().currentSessionId === effectiveSessionId) {
+          const state = useSessionStore.getState();
+          const cleaned = stripStaleOfflineErrorMessages(state.messages, userMessage.id);
+          if (cleaned.length !== state.messages.length) state.setMessages(cleaned);
+          addMessage(errorMessage);
+        }
         // 按会话清除处理状态
         setSessionProcessing(effectiveSessionId!, false);
         // taskStore 也必须重置，否则会话永远卡在 'running'：
-        // 后续消息全部进入"运行中排队"分支但没有 run 去消费，表现为永远不回复
-        useTaskStore.getState().updateSessionState(effectiveSessionId!, {
-          status: 'error',
-          error: String(sendFailure),
-        });
+        // 后续消息全部进入"运行中排队"分支但没有 run 去消费，表现为永远不回复。
+        // 文件夹已不存在不是运行错误：恢复发送前的状态，侧栏不打出错徽章、不计入未完成。
+        useTaskStore.getState().updateSessionState(
+          effectiveSessionId!,
+          trustFields?.kind === 'source_missing'
+            ? (previousTaskState ?? { status: 'idle' })
+            : { status: 'error', error: String(sendFailure) },
+        );
         return { outcome: 'failed' as const };
+      } finally {
+        if (replaySurface === 'outbox') {
+          finishOfflineAutoReplayAttempt(userMessage.id);
+        }
       }
       return { outcome: 'sent' as const };
         });
@@ -721,33 +824,14 @@ export function useAgentIPC({
     const targetSessionId = currentSessionId;
     try {
       if (targetSessionId) {
-        const currentState = useTaskStore.getState().sessionStates[targetSessionId];
-        useTaskStore.getState().updateSessionState(targetSessionId, {
-          ...currentState,
-          status: 'cancelling',
+        await deliverAgentCancel({
+          sessionId: targetSessionId,
+          setSessionProcessing,
         });
-        markLatestUserMessageRunCancelled(Date.now());
+        return;
       }
-      const confirmed = targetSessionId
-        ? await requestCancelUntilSettled({
-            sessionId: targetSessionId,
-            requestCancel: async (selector) => ipcService.invoke('agent:cancel', selector) as Promise<CancelSettlementResponse | undefined>,
-            isCancellationActive: () => (
-              useTaskStore.getState().sessionStates[targetSessionId]?.status === 'cancelling'
-            ),
-            wait: () => new Promise((resolve) => setTimeout(resolve, 250)),
-          })
-        : (await ipcService.invoke('agent:cancel', undefined), true);
-      // Honest settle: only mark cancelled when the route confirmed terminal.
-      // If SSE settled first, its event handler already owns the final state.
-      if (targetSessionId) {
-        if (confirmed) {
-          useTaskStore.getState().updateSessionState(targetSessionId, { status: 'cancelled' });
-          setSessionProcessing(targetSessionId, false);
-        }
-      } else if (confirmed) {
-        setIsProcessing(false);
-      }
+      await invokeAgentCancel(undefined);
+      setIsProcessing(false);
     } catch (error) {
       logger.error('Cancel error', error);
       if (targetSessionId) {

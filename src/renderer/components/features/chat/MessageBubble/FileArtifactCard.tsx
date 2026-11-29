@@ -1,3 +1,4 @@
+import { formatDisplayPath } from '../../../../utils/displayPath';
 // ============================================================================
 // FileArtifactCard - Render turn-owned files and media artifacts
 // ============================================================================
@@ -19,6 +20,7 @@ import {
   type SessionMediaContext,
 } from '@shared/utils/sessionMediaAssets';
 import { useAppStore } from '../../../../stores/appStore';
+import { useSessionStore } from '../../../../stores/sessionStore';
 import { buildTurnArtifactDeliverableCards } from '../../../../utils/deliverables';
 import { DeliverableCardList } from './DeliverableCardList';
 import { DiffView } from '../../../DiffView';
@@ -28,6 +30,7 @@ import {
   MediaAssetActionBar,
   MediaAssetLightbox,
 } from './MediaAssetControls';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 
 interface Props {
   items: TurnArtifactOwnershipItem[];
@@ -75,8 +78,8 @@ const DeliverableDiffDetail: React.FC<{ change: FileChange }> = ({ change }) => 
         <span>{copy.changes}</span>
         {hasLineChanges && (
           <span className="flex items-center gap-1">
-            {change.added > 0 && <span className="text-badge-success">{(change.isNewFile ? copy.generatedLines : copy.addedLines).replace('{count}', String(change.added))}</span>}
-            {change.removed > 0 && <span className="text-badge-danger">{copy.removedLines.replace('{count}', String(change.removed))}</span>}
+            {change.added > 0 && <span className="text-badge-success">{interpolatePlural((change.isNewFile ? copy.generatedLines : copy.addedLines), change.added)}</span>}
+            {change.removed > 0 && <span className="text-badge-danger">{interpolatePlural(copy.removedLines, change.removed)}</span>}
           </span>
         )}
       </button>
@@ -113,6 +116,10 @@ function pickIcon(ext: string): React.ReactNode {
 export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileChangesByPath }) => {
   const [expandedMedia, setExpandedMedia] = useState<SessionMediaAsset | null>(null);
   const openFilePreview = useAppStore((state) => state.openPreview);
+  // 会话工作目录：只喂给交付卡去重键（相对/绝对同一文件折叠），展示与打开目标不变。
+  const currentSessionWorkingDirectory = useSessionStore(
+    (state) => state.sessions.find((session) => session.id === state.currentSessionId)?.workingDirectory ?? null,
+  );
 
   const { mediaEntries, deliverableCards } = useMemo(() => {
     const nextMediaEntries: Array<{
@@ -137,9 +144,9 @@ export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileCha
 
     return {
       mediaEntries: nextMediaEntries,
-      deliverableCards: buildTurnArtifactDeliverableCards(nonMediaItems),
+      deliverableCards: buildTurnArtifactDeliverableCards(nonMediaItems, currentSessionWorkingDirectory),
     };
-  }, [items, mediaContext]);
+  }, [items, mediaContext, currentSessionWorkingDirectory]);
 
   if (mediaEntries.length === 0 && deliverableCards.length === 0) return null;
 
@@ -154,7 +161,7 @@ export const FileArtifactCard: React.FC<Props> = ({ items, mediaContext, fileCha
                overflow-visible：动作条的 ⋯ 溢出菜单朝卡片外弹，overflow-hidden 会把菜单整个裁掉
                （2026-08-05 真机：「三个点点了没反应」）；圆角由尾行自己的 rounded-b 补。 */
             className="w-fit min-w-64 max-w-full overflow-visible rounded-md border border-border-muted bg-surface-subtle transition-colors hover:border-border-muted hover:bg-surface-subtle"
-            title={mediaAsset.path || mediaAsset.url || item.label}
+            title={formatDisplayPath(mediaAsset.path || mediaAsset.url || item.label)}
           >
             <div className="flex items-center gap-2 px-2.5 py-1.5">
               {pickIcon(ext)}

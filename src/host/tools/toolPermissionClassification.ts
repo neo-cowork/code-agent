@@ -2,11 +2,17 @@
 // 工具权限分类解析（从 toolExecutor.execute 收拢，god-file debt 门：>1000 有效行）
 // ============================================================================
 
-import { classifyPermission, type ClassificationResult } from './permissionClassifier';
+import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
+import { classifyPermission, type ClassificationContext, type ClassificationResult } from './permissionClassifier';
 import { enforceWriteFenceObligation } from '../sandbox/writeFence';
 import { isExternalSideEffectTool, mustAskUnderAcceptEdits } from './externalSideEffect';
 import { createTraceStep } from '../security/decisionTraceBuilder';
-import { getPermissionModeManager, permissionModeAutoApproves, type PermissionMode } from '../permissions/modes';
+import {
+  getPermissionModeManager,
+  permissionModeAutoApproves,
+  type PermissionMode,
+} from '../permissions/modes';
+import { moreRestrictivePermissionMode } from '../permissions/permissionModeOrdering';
 import { resolveEffectiveSessionMode } from '../permissions/runPolicySnapshot';
 import {
   createHostReason,
@@ -18,8 +24,43 @@ import {
   getStrictBrowserComputerActionCatalogForArgs,
   normalizeBrowserComputerCatalogToolName,
 } from '../../shared/utils/browserComputerActionCatalog';
+import type { SkillSource } from '../../shared/contract/agentSkill';
 import { classifyShellDesktopAutomation } from '../permissions/shellDesktopAutomation';
 import { isBashToolName } from './toolNames';
+import type { BrowserService } from '../services/infra/browserService';
+import { createLogger } from '../services/infra/logger';
+import * as os from 'os';
+import * as path from 'path';
+import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
+import { authorizeProbePath } from '../security/readOnlyProbeExecutor';
+
+/** Successful authorized probes return before classification. A fallback must not
+ * turn a cd to a single authorized path into authority to read its whole subtree.
+ * Keep this at the effective tool boundary: the syntax classifier alone has no
+ * session/attachment authority and is also used outside actual tool execution.
+ */
+function probeChangesReadRoot(command: unknown, workingDirectory: string, workspaceRoot?: string): boolean {
+  if (typeof command !== 'string') return false;
+  const plan = compileReadOnlyProbePlan(command, { homeDir: os.homedir(), platform: process.platform });
+  if (!plan) return false;
+  const auth = { workingDirectory, workspaceRoot, homeDir: os.homedir(), userTexts: [], attachmentPaths: [] };
+  let directory = workingDirectory;
+  let outside = false;
+  for (const step of plan.steps) {
+    // `when` 是 `if` 的分支语句：条件本身读一次路径，分支里的命令照样要看
+    for (const cmd of step.cmd.kind === 'when' ? [step.cmd.test, step.cmd.cmd] : [step.cmd]) {
+      if (cmd.kind === 'cd') {
+        directory = path.resolve(directory, cmd.path);
+        // Conditional cd steps may be skipped. Once a branch can leave the roots,
+        // a later syntactic cd cannot prove that every read has returned inside.
+        outside ||= authorizeProbePath(directory, auth) === null;
+      } else if (outside && ['file-read', 'file-loop', 'ls', 'xattr', 'test', 'stat', 'python'].includes(cmd.kind)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 type ToolPermissionLevel = Parameters<typeof permissionModeAutoApproves>[1];
 
@@ -32,15 +73,20 @@ interface PermissionedToolShape {
 /**
  * 会话有效权限档：subagent 走父子收缩后的 override（禁止回读父会话档扩权），
  * 主 agent 走会话档单一真源。
- * override 仍过限流钳制：只收紧不放宽，限流发生在 spawn 之后也生效。
+ * 继承自父级的 override 是权限上限，与 run 有效视图取严：子级不能扩权，父 run
+ * 结束后仍能观察会话收紧。独立 override 保持原语义，只叠加动态限流钳制。
  * N-PERM-POLICYVERSION E1：主 agent 分支改读 run 有效视图——外部来源的档位放宽
  * 对已开始的 run 冻结在起点，收紧与用户 UI 放宽仍立即生效。
  */
 export function resolveSessionPermissionMode(
   override: PermissionMode | undefined,
   sessionId?: string,
+  overrideIsInheritedCeiling = false,
 ): PermissionMode {
   if (override !== undefined) {
+    if (overrideIsInheritedCeiling) {
+      return moreRestrictivePermissionMode(override, resolveEffectiveSessionMode(sessionId));
+    }
     return getPermissionModeManager().clampForRateLimit(override, sessionId);
   }
   return resolveEffectiveSessionMode(sessionId);
@@ -92,12 +138,58 @@ export const CLASSIFIER_ERROR_TRACE_RULE = 'classifier_error';
 export const INJECTED_PERMISSION_HANDLER_TRACE_RULE = 'injected_permission_handler';
 const BROWSER_COMPUTER_CONSEQUENCE_TRACE_RULE = 'browser_computer_consequence';
 const BROWSER_COMPUTER_HIGH_RISK_BLOCKED_CODE = 'BROWSER_COMPUTER_HIGH_RISK_BLOCKED';
+const logger = createLogger('ToolPermissionClassification');
+const SUBMIT_CLICK_TEXT_PATTERN = /\b(?:submit|send|pay|order|checkout|confirm)\b|提交|发送|支付|付款|下单|结账|确认/iu;
+const SUBMIT_SELECTOR_PATTERN = /\[\s*type\s*=\s*["']?(?:submit|image)(?:["']|\s*\])/iu;
+type BrowserSubmitProbe = Pick<BrowserService, 'probeSubmitClick'>;
+type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | Promise<BrowserSubmitProbe>;
 
-function classifyBrowserComputerConsequence(
+function browserConsequenceDecision(
+  entry: { tool: string; action: string },
+  decision: 'approve' | 'ask',
+  reason: string,
+  startedAt: number,
+): ClassificationResult {
+  return {
+    decision,
+    reason,
+    hostReason: createHostReason(
+      decision === 'approve'
+        ? HostReasonCode.PermissionClassifierAllowed
+        : HostReasonCode.PermissionClassifierConfirmationRequired,
+      reason,
+      { toolName: entry.tool },
+    ),
+    confidence: 1,
+    cached: false,
+    traceStep: createTraceStep(
+      'permission_classifier',
+      BROWSER_COMPUTER_CONSEQUENCE_TRACE_RULE,
+      decision === 'approve' ? 'allow' : 'ask',
+      reason,
+      startedAt,
+    ),
+  };
+}
+
+function clickArgsLookLikeSubmit(params: Record<string, unknown>): boolean {
+  const candidates = [params.text, params.selector];
+  if (params.targetRef && typeof params.targetRef === 'object' && !Array.isArray(params.targetRef)) {
+    const targetRef = params.targetRef as Record<string, unknown>;
+    candidates.push(targetRef.name, targetRef.textHint, targetRef.selector);
+  }
+  return candidates.some((value) => typeof value === 'string' && (
+    SUBMIT_CLICK_TEXT_PATTERN.test(value)
+      || (value === params.selector && SUBMIT_SELECTOR_PATTERN.test(value))
+  ));
+}
+
+async function classifyBrowserComputerConsequence(
   toolName: string,
   params: Record<string, unknown>,
   startedAt: number,
-): ClassificationResult | null {
+  browserSubmitProbe?: BrowserSubmitProbeResolver,
+): Promise<ClassificationResult | null> {
   const catalogTool = normalizeBrowserComputerCatalogToolName(toolName);
   if (!catalogTool) return null;
   const entry = getStrictBrowserComputerActionCatalogForArgs({
@@ -147,30 +239,51 @@ function classifyBrowserComputerConsequence(
       ),
     };
   }
+  if (
+    entry.tool === 'browser_action'
+    && (entry.action === 'click' || entry.action === 'click_text')
+  ) {
+    let probe: Awaited<ReturnType<BrowserService['probeSubmitClick']>>;
+    try {
+      const probeService = browserSubmitProbe
+        ? await browserSubmitProbe()
+        : (await import('../services/infra/browserService')).browserService;
+      probe = await probeService.probeSubmitClick(params);
+    } catch (error) {
+      probe = {
+        status: 'unknown',
+        cause: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (probe.status === 'known' && probe.isSubmit) {
+      const method = probe.method || 'GET';
+      const targetHost = probe.targetHost || 'unknown';
+      if (method !== 'GET' || probe.actionCrossOrigin) {
+        const crossOrigin = probe.actionCrossOrigin ? ', cross-origin' : '';
+        const reason = `Browser click submits a form (${method} to ${targetHost}${crossOrigin}) and requires confirmation: ${entry.tool}.${entry.action}`;
+        return browserConsequenceDecision(entry, 'ask', reason, startedAt);
+      }
+      const reason = `Browser click submits a same-origin GET form to ${targetHost}; no confirmation required: ${entry.tool}.${entry.action}`;
+      return browserConsequenceDecision(entry, 'approve', reason, startedAt);
+    }
+    if (probe.status === 'unknown') {
+      const heuristicMatched = clickArgsLookLikeSubmit(params);
+      logger.warn('Browser click submit probe unavailable; applying argument heuristic', {
+        action: entry.action,
+        cause: probe.cause,
+        heuristicMatched,
+      });
+      if (heuristicMatched) {
+        const reason = `Browser click may submit a form (target host unknown; live-target probe unavailable) and requires confirmation: ${entry.tool}.${entry.action}`;
+        return browserConsequenceDecision(entry, 'ask', reason, startedAt);
+      }
+    }
+  }
   const decision = entry.consequence === 'external_side_effect' ? 'ask' : 'approve';
   const reason = decision === 'ask'
     ? `Browser/computer action changes external state and requires confirmation: ${entry.tool}.${entry.action}`
     : `Browser/computer action has no external side effect: ${entry.tool}.${entry.action}`;
-  return {
-    decision,
-    reason,
-    hostReason: createHostReason(
-      decision === 'approve'
-        ? HostReasonCode.PermissionClassifierAllowed
-        : HostReasonCode.PermissionClassifierConfirmationRequired,
-      reason,
-      { toolName: entry.tool },
-    ),
-    confidence: 1,
-    cached: false,
-    traceStep: createTraceStep(
-      'permission_classifier',
-      BROWSER_COMPUTER_CONSEQUENCE_TRACE_RULE,
-      decision === 'approve' ? 'allow' : 'ask',
-      reason,
-      startedAt,
-    ),
-  };
+  return browserConsequenceDecision(entry, decision, reason, startedAt);
 }
 
 /**
@@ -208,9 +321,12 @@ export function permissionDenialError(
       const name = app?.name?.trim();
       const modelText = name
         ? `Permission denied by user: access to ${name} was denied. Do not retry operating ${name} in this task unless the user asks.`
-        : 'Permission denied by user';
-      return createHostReason(HostReasonCode.PermissionDeniedByUser, modelText, metadata);
+        : 'Permission denied by user.';
+      const guidance = userDeniedGoalStickyError(toolName).modelText;
+      return createHostReason(HostReasonCode.PermissionDeniedByUser, `${modelText} ${guidance}`, metadata);
     }
+    case 'goal-sticky-host':
+      return userDeniedGoalStickyError(toolName);
     case 'no-approval-ui':
       return createHostReason(
         HostReasonCode.PermissionDeniedNoApprovalUi,
@@ -323,35 +439,58 @@ export function isStickyUserDenial(
 
 /**
  * ADR-067 D4 sticky 拒绝文案：一句话告诉模型用户已拒绝该动作、下一条用户消息前
- * 不会再被询问，别重试，要在聊天里向用户确认（审批疲劳会把用户逼向 always-allow；
+ * 不会再被询问，别重试，用一句结论结束本轮（审批疲劳会把用户逼向 always-allow；
  * 竞品 Grok v0.75.5 同款语义）。复用 PERMISSION_DENIED_BY_USER，不新造契约码。
  */
 export function userDeniedStickyError(toolName: string, deniedSummary?: string): HostReasonPayload {
   const prior = deniedSummary ? ` (${deniedSummary})` : '';
   const modelText = `${toolName} was not executed: the user already declined this exact action${prior} `
     + 'earlier in this conversation turn. It will not run and will not be asked again until the user '
-    + 'sends another message, so do not retry it or rephrase it. If the user still wants it, ask them in chat.';
+    + 'sends another message, so do not retry it or rephrase it. '
+    + userDeniedGoalStickyError(toolName).modelText;
   return createHostReason(HostReasonCode.PermissionDeniedByUser, modelText, { toolName });
+}
+
+/** Model-facing guidance shared by live denials, parked recovery and the goal guard. */
+export function userDeniedGoalStickyError(toolName: string): HostReasonPayload {
+  return createHostReason(HostReasonCode.PermissionDeniedByUser,
+    'The user just declined this kind of action. Do not request approval for the same goal again '
+      + 'by rewording it or changing the command or arguments. End this turn now with exactly one short final '
+      + 'sentence: state that the declined action was not performed and, if anything was completed earlier '
+      + 'in this turn, mention it in the same sentence. Do not add a second sentence, a list, or an offer to continue. '
+      + 'Do not claim that nothing was changed. Do not ask a question or call a question tool. '
+      + 'For unattended, scheduled or background runs, state in one final sentence that the action '
+      + 'was declined and skipped. '
+      + 'Wait for a new user message before requesting approval for this kind of action again.',
+    { toolName });
 }
 
 /**
  * 权限分类三分支解析 + 档位改写：
- * 1. policy always_confirm / skill 边界违规 → 直接 ask（跳过 classifier）；
- * 2. 其余走 classifier；
- * 3. readOnly 档 / 解析不出的写目标+路径 deny：只把 classifier 的 approve 降级为 ask
+ * 1. policy always_confirm → 直接 ask（跳过 classifier，同形缺口另行立项）；
+ * 2. 走 classifier（shell-desktop-automation → browser/computer consequence → classifyPermission）：
+ *    硬 deny（危险命令 / deny 规则）保持原判——skill 边界不能把 deny 洗成可批卡
+ *    （与 toolExecutor 的「Protected write means "cannot auto-approve", not "skip the
+ *    classifier"」同一不变量）；
+ * 3. 非 deny 且 skill 边界违规 → 边界 ask 在档位改写之前直接返回（例外 ADR-092：
+ *    完全访问档下内置 skill 的边界违规不 ask，落入第 2 步正常分类的其余档位改写），
+ *    档位免确认因此无法把边界 ask 升回 approve；
+ * 4. readOnly 档 / 解析不出的写目标+路径 deny：只把 classifier 的 approve 降级为 ask
  *    （deny 保持原判，危险命令不弱化）；
- * 4. B1 档位免确认（审出 MED：bypass/acceptEdits 曾在主判定链零消费、纯虚标）：
+ * 5. B1 档位免确认（审出 MED：bypass/acceptEdits 曾在主判定链零消费、纯虚标）：
  *    bypassPermissions=写入+执行免确认，acceptEdits=仅文件编辑类写入免确认（出站/进程类仍 ask）——只把 ask 升级为
  *    approve，deny / exec-policy forbidden / policy always_confirm / skill 边界 /
  *    前置 validateCommand 硬毙全部照常生效。
  */
 export async function resolveToolPermissionClassification(input: {
   executionToolName: string;
+  sessionId?: string;
+  toolDefinition?: ClassificationContext['toolDefinition'];
   policyToolName: string;
   params: Parameters<typeof classifyPermission>[1];
   policyForcesConfirmation: boolean;
   unresolvedWriteTargetForcesAsk?: boolean;
-  boundaryViolation: { skillName: string; allowedTools: readonly string[] } | undefined;
+  boundaryViolation: { skillName: string; allowedTools: readonly string[]; source?: SkillSource } | undefined;
   workingDirectory: string;
   workspaceRoot?: string;
   permissionLevel: ToolPermissionLevel;
@@ -370,7 +509,11 @@ export async function resolveToolPermissionClassification(input: {
    * （既有审批记忆 once/session/always 语义保留，不另造豁免）。
    */
   launderRetryForcesAsk?: boolean;
+  /** Resolve the run-owned managed browser lazily only for click target probing. */
+  browserSubmitProbe?: BrowserSubmitProbeResolver;
 }): Promise<ClassificationResult> {
+  const excelRead = input.executionToolName === 'ExcelAutomate' && EXCEL_READ_ACTIONS.has(String(input.params.action ?? ''));
+  const permissionLevel = excelRead ? 'read' : input.permissionLevel;
   // B1: EXTERNAL 风险类打标，与三分支决策正交、不改变审批结果。所有出口都带上，供 B2/B4/审计消费。
   const external = isExternalSideEffectTool(input.executionToolName);
   if (input.policyForcesConfirmation) {
@@ -394,27 +537,13 @@ export async function resolveToolPermissionClassification(input: {
       ),
     };
   }
-  if (input.boundaryViolation) {
-    return {
-      decision: 'ask',
-      reason: `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
-      hostReason: createHostReason(
-        HostReasonCode.PermissionSkillBoundaryConfirmationRequired,
-        `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
-        { toolName: input.executionToolName },
-      ),
-      confidence: 1,
-      cached: false,
-      external,
-      traceStep: createTraceStep(
-        'permission_classifier',
-        'skill.allowed-tools-boundary',
-        'ask',
-        `Outside skill "${input.boundaryViolation.skillName}" tool boundary`,
-        input.permStartTime,
-      ),
-    };
-  }
+  // ADR-092：用户选了完全访问时，内置 skill（随包发布、清单由我们维护）漏列的工具不再弹边界卡，
+  // 落入下方正常分类——deny、完全访问档本就保留的确认（工作区外写入、peer 来源等）照常生效。
+  // 其余来源与缺省来源仍按 GAP-001 ask。
+  const fullAccessBuiltinBoundary = input.sessionPermissionMode === 'bypassPermissions'
+    && input.boundaryViolation?.source === 'builtin';
+  // 先跑 classifier 再看边界：把边界 ask 提前会让 classifier 的硬 deny（危险命令 / deny 规则）
+  // 藏在一张用户可批的卡后面——「不可自动放行」不等于「跳过 classifier」（#1727 同一不变量）。
   const shellDesktopAutomation = isBashToolName(input.policyToolName)
     ? classifyShellDesktopAutomation(input.params.command)
     : null;
@@ -440,18 +569,46 @@ export async function resolveToolPermissionClassification(input: {
       ),
     };
   } else {
-    classification = classifyBrowserComputerConsequence(
+    classification = await classifyBrowserComputerConsequence(
       input.executionToolName,
       input.params,
       input.permStartTime,
+      input.browserSubmitProbe,
     ) ?? await classifyPermission(input.policyToolName, input.params, {
+      sessionId: input.sessionId,
+      permissionMode: input.sessionPermissionMode,
+      toolDefinition: input.toolDefinition,
       workingDirectory: input.workingDirectory,
       workspaceRoot: input.workspaceRoot,
-      permissionLevel: input.permissionLevel,
+      permissionLevel,
       workingDirectoryFromToolCall: true,
     });
   }
-  if (input.readOnlyForcesConfirmation && classification.decision === 'approve') {
+  if (classification.decision !== 'deny' && input.boundaryViolation && !fullAccessBuiltinBoundary) {
+    // 非 deny 且边界违规 → 档位改写之前直接返回边界 ask：permissionModeAutoApproves
+    // （bypass/acceptEdits）不得把它升回 approve。deny 不进此分支，保持原判落下方链路
+    // （后续改写只碰 approve/ask，危险命令不会变成可批卡）。
+    return {
+      decision: 'ask',
+      reason: `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
+      hostReason: createHostReason(
+        HostReasonCode.PermissionSkillBoundaryConfirmationRequired,
+        `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
+        { toolName: input.executionToolName },
+      ),
+      confidence: 1,
+      cached: false,
+      external,
+      traceStep: createTraceStep(
+        'permission_classifier',
+        'skill.allowed-tools-boundary',
+        'ask',
+        `Outside skill "${input.boundaryViolation.skillName}" tool boundary`,
+        input.permStartTime,
+      ),
+    };
+  }
+  if (input.readOnlyForcesConfirmation && !excelRead && classification.decision === 'approve') {
     const opLabel = input.permissionLevel === 'write' ? '写入'
       : input.permissionLevel === 'network' ? '网络变更'
       : '执行';
@@ -470,7 +627,13 @@ export async function resolveToolPermissionClassification(input: {
     };
   }
   if (classification.decision === 'ask'
-    && permissionModeAutoApproves(input.sessionPermissionMode, input.permissionLevel)
+    // Keep this task's outside-file gate scoped to full access; other boundary asks
+    // retain their existing permission-mode behavior (including acceptEdits).
+    && !(input.sessionPermissionMode === 'bypassPermissions'
+      && classification.hostReason?.code === HostReasonCode.PermissionFileOutsideWorkspaceConfirmationRequired)
+    && !(input.executionToolName === 'ExcelAutomate' && classification.trustBoundary)
+    && !classification.scheduleWriteTargets
+    && permissionModeAutoApproves(input.sessionPermissionMode, permissionLevel)
     // acceptEdits 只承诺文件编辑免确认：出站 / 不可逆 / 拉起进程的写档工具不升 approve，
     // 兑现设置文案「命令和外部访问仍保留确认」（N-ACCEPTEDITS-EXTERNAL-ASK）。
     // bypassPermissions 不受此限，deny / policy / 边界照常生效。
@@ -493,7 +656,7 @@ export async function resolveToolPermissionClassification(input: {
   // ADR-067 D3：peer 消息触发的写/执行一律升 ask——放在档位自动放行之后改写，
   // bypassPermissions / acceptEdits / classifier approve 都不得静默放行机器转述的请求。
   // deny 保持原判（不弱化成可批卡），只读工具不进此旗标（调用方只给非只读置位）。
-  if (input.peerOriginForcesConfirmation && classification.decision === 'approve') {
+  if (input.peerOriginForcesConfirmation && !excelRead && classification.decision === 'approve') {
     const reason = '本轮输入来自其他 agent 的消息：写入/执行操作需要人工确认';
     classification = {
       decision: 'ask',
@@ -559,6 +722,17 @@ export async function resolveToolPermissionClassification(input: {
         reason,
         input.permStartTime,
       ),
+    };
+  }
+  // A grammar-only approval cannot overrule the probe's read-authority boundary.
+  // Run after permission-mode conveniences; hard denies retain their precedence.
+  if (classification.decision === 'approve' && isBashToolName(input.policyToolName)
+    && probeChangesReadRoot(input.params.command, input.workingDirectory, input.workspaceRoot)) {
+    const reason = 'Changing directory outside the read workspace requires confirmation';
+    classification = {
+      decision: 'ask', reason, confidence: 1, cached: false, trustBoundary: true,
+      hostReason: createHostReason(HostReasonCode.PermissionClassifierConfirmationRequired, reason, { toolName: input.executionToolName }),
+      traceStep: createTraceStep('permission_classifier', 'probe_read_root_change', 'ask', reason, input.permStartTime),
     };
   }
   return enforceWriteFenceObligation({ ...classification, external });

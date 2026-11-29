@@ -1,3 +1,4 @@
+import { getInferenceCache } from '../../../src/host/model/inferenceCache';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../../src/shared/constants';
@@ -11,6 +12,7 @@ import type { Connector } from '../../../src/host/connectors/base';
 
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, request: IPCRequest) => Promise<IPCResponse>>(),
+  getSession: vi.fn(async (_sessionId: string) => ({} as object | null)),
   logError: vi.fn(),
   logWarn: vi.fn(),
   chat: vi.fn(async (..._a: unknown[]) => ({ content: '{"name":"日报"}' as string | undefined })),
@@ -37,6 +39,7 @@ const h = vi.hoisted(() => ({
 vi.mock('../../../src/host/platform', () => ({
   ipcHost: { handle: (ch: string, fn: (event: unknown, request: IPCRequest) => Promise<IPCResponse>) => h.handlers.set(ch, fn) },
 }));
+vi.mock('../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => ({ getSession: h.getSession }) }));
 vi.mock('../../../src/host/cron/cronService', () => ({ getCronService: () => h.service }));
 vi.mock('../../../src/host/model/modelRouter', () => ({
   ModelRouter: class {
@@ -55,6 +58,8 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: h.logWarn, error: h.logError, debug: vi.fn() }),
 }));
 
+import { CRON_EVENT_TRIGGER } from '../../../src/shared/constants/cronEventTrigger';
+import { clearScheduleDraftRequest, registerScheduleDraftRequest } from '../../../src/host/cron/scheduleDraftRequests';
 import { registerCronHandlers } from '../../../src/host/ipc/cron.ipc';
 
 const call = (action: string, payload?: unknown) =>
@@ -67,6 +72,48 @@ beforeEach(() => {
   h.settings.models.default = '';
   h.settings.models.providers = {};
   registerCronHandlers();
+});
+
+describe('attended schedule drafts through the cron IPC route', () => {
+  const sessionId = 'schedule-draft-session';
+  const input = { name: 'Inventory review' };
+  function register() {
+    const { request, result } = registerScheduleDraftRequest(sessionId, 'Review inventory every two minutes', new AbortController().signal);
+    return { ref: { sessionId, requestId: request.requestId }, result };
+  }
+
+  afterEach(() => clearScheduleDraftRequest(sessionId));
+
+  it('keeps the shown draft out of the job list until explicit confirmation and creates it only once', async () => {
+    const { ref, result } = register();
+    expect(await call('getScheduleDraftRequest', { sessionId })).toMatchObject({ success: true, data: { ...ref, state: 'requested' } });
+    expect(await call('ackScheduleDraft', { ...ref, status: 'prepared', draft: input })).toEqual({ success: true, data: true });
+    expect(await call('ackScheduleDraft', { ...ref, status: 'shown' })).toEqual({ success: true, data: true });
+    expect(await result).toBe('shown');
+    expect(h.service.createJob).not.toHaveBeenCalled();
+
+    const confirmations = await Promise.all([
+      call('createJob', { ...input, scheduleDraftRequest: ref }),
+      call('createJob', { ...input, scheduleDraftRequest: ref }),
+    ]);
+    expect(confirmations.filter(({ success }) => success)).toHaveLength(1);
+    expect(h.service.createJob).toHaveBeenCalledExactlyOnceWith(input);
+    expect(await call('getScheduleDraftRequest', { sessionId })).toEqual({ success: true, data: null });
+  });
+
+  it('rejects a missing or inaccessible session and invalidates a discarded draft', async () => {
+    const { ref, result } = register();
+    h.getSession.mockResolvedValueOnce(null);
+    expect(await call('getScheduleDraftRequest', { sessionId })).toEqual({ success: true, data: null });
+    h.getSession.mockResolvedValueOnce(null);
+    expect(await call('ackScheduleDraft', { ...ref, status: 'prepared', draft: input })).toEqual({ success: true, data: false });
+    expect(await call('ackScheduleDraft', { ...ref, status: 'discarded' })).toEqual({ success: true, data: true });
+    expect(await result).toBe('discarded');
+    expect(await call('createJob', { ...input, scheduleDraftRequest: ref })).toMatchObject({
+      success: false, error: { code: 'SCHEDULE_DRAFT_UNAVAILABLE' },
+    });
+    expect(h.service.createJob).not.toHaveBeenCalled();
+  });
 });
 
 describe('任务管理委派', () => {
@@ -147,6 +194,58 @@ describe('generateFromPrompt', () => {
     expect(req.messages[0].role).toBe('system');
     expect(req.messages[0].content).toContain('【当前时间】');
     expect(req.messages[0].content).toContain('"restatement"');
+  });
+
+  it('language=en/zh 追加 restatement 语言指令；缺省或非法值不追加；提示词带「不写运行时间」规则', async () => {
+    const system = async (payload: Record<string, unknown>) => {
+      h.chat.mockClear();
+      h.chat.mockResolvedValueOnce({ content: '{"name":"x"}' });
+      await call('generateFromPrompt', { prompt: 'x', ...payload });
+      return (h.chat.mock.calls[0][0] as { messages: Array<{ content: string }> }).messages[0].content;
+    };
+    const en = await system({ language: 'en' });
+    expect(en).toContain('write restatement.what and restatement.notifyWhen in English');
+    expect(en).toContain('不得提及任务多久运行一次或何时运行');
+    expect(await system({ language: 'zh' })).toContain('in Chinese');
+    expect(await system({})).not.toContain('Language:');
+    expect(await system({ language: 'fr' })).not.toContain('Language:');
+  });
+
+  it('en 界面：首次回复复述含中文 → 同请求重试一次并返回英文结果；英文首答只调一次；无 language 不重试', async () => {
+    const zhReply = '{"name":"x","restatement":{"what":"\u68c0\u67e5\u65b0\u5e16\u5b50","notifyWhen":"\u6709\u65b0\u5e16\u5b50\u65f6\u901a\u77e5"}}';
+    const enReply = '{"name":"x","restatement":{"what":"Checks for new posts","notifyWhen":"A new post appears"}}';
+
+    h.chat.mockClear();
+    h.chat.mockResolvedValueOnce({ content: zhReply }).mockResolvedValueOnce({ content: enReply });
+    const retried = await call('generateFromPrompt', { prompt: 'x', language: 'en' });
+    expect(h.chat).toHaveBeenCalledTimes(2);
+    // 重试请求必须换 InferenceCache key，否则进程内缓存会回放首次的中文结果
+    const [first, second] = [h.chat.mock.calls[0][0], h.chat.mock.calls[1][0]] as Array<{ messages: never; provider: never; model: never; maxTokens: number }>;
+    const cache = getInferenceCache();
+    const keyOf = (r: typeof first) => cache.computeKey(r.messages, { provider: r.provider, model: r.model, maxTokens: r.maxTokens } as never, [], undefined);
+    expect(keyOf(second)).not.toBe(keyOf(first));
+    expect(retried).toEqual({ success: true, data: JSON.parse(enReply) });
+
+    // 重试仍是中文：原样返回重试结果（不在 host 里改写 notifyWhen）
+    h.chat.mockClear();
+    h.chat.mockResolvedValueOnce({ content: zhReply }).mockResolvedValueOnce({ content: zhReply });
+    expect(await call('generateFromPrompt', { prompt: 'x', language: 'en' })).toEqual({ success: true, data: JSON.parse(zhReply) });
+    expect(h.chat).toHaveBeenCalledTimes(2);
+
+    h.chat.mockClear();
+    h.chat.mockResolvedValueOnce({ content: enReply });
+    await call('generateFromPrompt', { prompt: 'x', language: 'en' });
+    expect(h.chat).toHaveBeenCalledTimes(1);
+
+    h.chat.mockClear();
+    h.chat.mockResolvedValueOnce({ content: zhReply });
+    await call('generateFromPrompt', { prompt: 'x' });
+    expect(h.chat).toHaveBeenCalledTimes(1);
+
+    h.chat.mockClear();
+    h.chat.mockResolvedValueOnce({ content: zhReply });
+    await call('generateFromPrompt', { prompt: 'x', language: 'zh' });
+    expect(h.chat).toHaveBeenCalledTimes(1);
   });
 
   it('未配置默认模型时 generateFromPrompt 仍用出厂 provider/model', async () => {
@@ -376,5 +475,158 @@ describe('listMailSources', () => {
       },
     });
     expect(h.logWarn.mock.calls.some((args) => String(args[0]).includes('listing failed for account _icloud'))).toBe(true);
+  });
+});
+
+describe('generateFromPrompt local wall clock', () => {
+  const nativeResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+  const zones = [
+    { zone: 'Asia/Shanghai', now: '2026-11-07T16:17:00Z', midnightNow: '2026-11-08T15:58:00Z', offset: '+08:00' },
+    { zone: 'America/Los_Angeles', now: '2026-11-08T08:17:00Z', midnightNow: '2026-11-09T07:58:00Z', offset: '-08:00' },
+  ];
+  const times = [
+    { label: 'today am on the hour', prompt: '今天早上9点给我行业简报', wall: '2026-11-08T09:00' },
+    { label: 'tomorrow pm on the hour', prompt: '明天下午3点提醒我发送周报', wall: '2026-11-09T15:00' },
+    { label: 'day after half hour', prompt: '后天晚上8点半提醒我整理会议纪要', wall: '2026-11-10T20:30' },
+    { label: 'today 12am', prompt: '今天凌晨12点半提醒我整理会议纪要', wall: '2026-11-08T00:30' },
+    { label: 'today 12pm', prompt: '今天中午12点提醒我发送周报', wall: '2026-11-08T12:00' },
+    { label: 'near midnight tomorrow', prompt: '明天下午3点提醒我发送周报', wall: '2026-11-09T15:00', midnight: true },
+  ];
+  const rows = zones.flatMap(zone => times.flatMap(time => ['', 'Z', '+08:00'].map(suffix => ({
+    ...zone, ...time, suffix, now: time.midnight ? zone.midnightNow : zone.now,
+    anchorClock: time.midnight ? '23:58' : '00:17',
+  }))));
+
+  function setClock(now: string, zone: string): void {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(now));
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+      return { ...nativeResolvedOptions.call(this), timeZone: zone };
+    });
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.each(rows)('$zone $label suffix="$suffix" → intended local instant and local anchor', async row => {
+    setClock(row.now, row.zone);
+    h.chat.mockResolvedValueOnce({ content: JSON.stringify({ schedule: { type: 'at', datetime: row.wall + row.suffix } }) });
+    expect(await call('generateFromPrompt', { prompt: row.prompt })).toEqual({
+      success: true, data: { schedule: { type: 'at', datetime: Date.parse(row.wall + row.offset) } },
+    });
+    const req = h.chat.mock.calls[0][0] as { messages: Array<{ content: string }> };
+    const system = req.messages[0].content;
+    expect(system).toContain(`【当前时间】2026-11-08 ${row.anchorClock}（本地时间，IANA 时区 ${row.zone}）`);
+    expect(system).toContain('2026-11-08（星期日）');
+    expect(system).not.toContain(row.now);
+    expect(system).not.toContain('（UTC，默认时区');
+    expect(system).toContain('YYYY-MM-DDTHH:mm，不要加 Z 或时区偏移');
+    expect(system).toContain('禁止错峰或改动分钟');
+    expect(system).toContain('错峰只适用于没有指定具体钟点的请求');
+    expect(system).not.toContain('除非用户明确要求整点');
+  });
+
+  it.each([
+    ['spring transition after gap', '2026-03-08T03:30', '2026-03-08T10:30:00Z'],
+    ['fall transition after fold', '2026-11-01T03:30', '2026-11-01T11:30:00Z'],
+    ['fall overlap earlier occurrence', '2026-11-01T01:30', '2026-11-01T08:30:00Z'],
+    ['future summer uses target offset', '2026-07-08T15:00', '2026-07-08T22:00:00Z'],
+  ].flatMap(([label, wall, expected]) => ['', 'Z', '+08:00'].map(suffix => ({ label, wall, expected, suffix }))))(
+    'DST $label suffix="$suffix"', async ({ wall, expected, suffix }) => {
+      setClock('2026-01-01T08:17:00Z', 'America/Los_Angeles');
+      h.chat.mockResolvedValueOnce({ content: JSON.stringify({ schedule: { type: 'at', datetime: wall + suffix } }) });
+      expect(await call('generateFromPrompt', { prompt: '请按指定日期下午提醒我发送周报' })).toEqual({
+        success: true, data: { schedule: { type: 'at', datetime: Date.parse(expected) } },
+      });
+    },
+  );
+
+  it.each(['2026-03-08T02:30', '2026-02-30T15:00', '2026-11-08T24:00', '2026-11-08T09:60', 'not a date', '', null])(
+    'rejects nonexistent or malformed local time %s', async datetime => {
+      setClock('2026-01-01T08:17:00Z', 'America/Los_Angeles');
+      h.chat.mockResolvedValueOnce({ content: JSON.stringify({ schedule: { type: 'at', datetime } }) });
+      expect(await call('generateFromPrompt', { prompt: '提醒我发送周报' })).toMatchObject({
+        success: false, error: { code: 'PARSE_ERROR' },
+      });
+    },
+  );
+
+  it.each([
+    { prompt: '每天早上9点给我简报', schedule: { type: 'cron', expression: '0 9 * * *', timezone: 'Asia/Shanghai' } },
+    { prompt: 'every day 3pm send me a briefing', schedule: { type: 'cron', expression: '0 15 * * *' } },
+    { prompt: '每天9:30给我简报', schedule: { type: 'cron', expression: '30 9 * * *' } },
+    { prompt: '每天早晨给我简报', schedule: { type: 'cron', expression: '17 8 * * *' } },
+    { prompt: '每3小时给我简报', schedule: { type: 'every', interval: 3, unit: 'hours' } },
+    { prompt: '提醒我发送周报', schedule: { type: 'at', datetime: 1_800_000_000_000 } },
+  ])('preserves interval/cron/numeric draft: $prompt', async ({ prompt, schedule }) => {
+    setClock('2026-11-07T16:17:00Z', 'Asia/Shanghai');
+    h.chat.mockResolvedValueOnce({ content: JSON.stringify({ schedule }) });
+    const expectedSchedule = schedule.type === 'cron' ? { timezone: 'Asia/Shanghai', ...schedule } : schedule;
+    expect(await call('generateFromPrompt', { prompt })).toEqual({ success: true, data: { schedule: expectedSchedule } });
+    const req = h.chat.mock.calls[0][0] as { messages: Array<{ content: string }> };
+    expect(req.messages[0].content).toContain('9am → 0 9 * * *');
+    expect(req.messages[0].content).toContain('今晚8点半 → 20:30');
+    expect(req.messages[0].content).toContain('错峰只适用于没有指定具体钟点的请求');
+    expect(req.messages[0].content).toContain('"every" 间隔类型不受影响');
+    expect(req.messages[0].content).not.toContain('除非用户明确要求整点');
+  });
+});
+
+
+describe('generateFromPrompt recurring machine timezone', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  describe.each(['America/Los_Angeles', 'Asia/Shanghai'])('host %s', (hostZone) => {
+    beforeEach(() => vi.stubEnv('TZ', hostZone));
+
+    it.each([undefined, '', '   ', 'Mars/Olympus', 123, null])('repairs invalid or omitted cron timezone %s', async (timezone) => {
+      expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(hostZone);
+      h.chat.mockResolvedValueOnce({ content: JSON.stringify({ schedule: { type: 'cron', expression: '0 9 * * *', timezone } }) });
+      expect(await call('generateFromPrompt', { prompt: 'every day at 9am summarize my unread mail into a short note' })).toEqual({
+        success: true, data: { schedule: { type: 'cron', expression: '0 9 * * *', timezone: hostZone } },
+      });
+    });
+
+    it.each(['Asia/Shanghai', 'America/New_York'])('preserves an explicitly named valid zone %s', async (timezone) => {
+      const schedule = { type: 'cron', expression: '0 21 * * *', timezone };
+      h.chat.mockResolvedValueOnce({ content: JSON.stringify({ schedule }) });
+      expect(await call('generateFromPrompt', { prompt: '每天北京时间晚上9点提醒我备份照片' })).toEqual({ success: true, data: { schedule } });
+    });
+
+    it('the model prompt defaults to the same host anchor, with no Shanghai pin', async () => {
+      await call('generateFromPrompt', { prompt: '每周一早上9点把上周的销售表整理成周报' });
+      const req = h.chat.mock.calls[0][0] as { messages: Array<{ content: string }> };
+      const system = req.messages[0].content;
+      expect(system).toContain(hostZone);
+      expect(system.split('【当前时间】')[0]).not.toContain('Asia/Shanghai');
+      expect(system).toContain('timezone 默认使用当前时间锚点中的 IANA 时区');
+      expect(system).toContain('只有用户明确指定其他时区');
+    });
+
+    it.each([
+      { type: 'every', interval: 1, unit: 'days' },
+      { type: 'event', source: 'channel', eventName: 'message' },
+    ])('leaves $type schedules unchanged', async (schedule) => {
+      h.chat.mockResolvedValueOnce({ content: JSON.stringify({ schedule }) });
+      expect(await call('generateFromPrompt', { prompt: '整理邮件' })).toEqual({ success: true, data: { schedule } });
+    });
+  });
+});
+
+describe('generateFromPrompt event limits in the generation prompt', () => {
+  it('channel and mail bullets teach prefilter + maxRunsPerHour with the constants range', async () => {
+    h.chat.mockResolvedValueOnce({ content: '{"name":"x"}' });
+    await call('generateFromPrompt', { prompt: '盯着发布群，只处理催款的，每小时最多 10 次' });
+    const system = (h.chat.mock.calls.at(-1)?.[0] as { messages: Array<{ content: string }> }).messages[0].content;
+    const channel = system.split('\n').find((line) => line.startsWith('- 事件监听'))!;
+    const mail = system.split('\n').find((line) => line.startsWith('- 邮件监听'))!;
+    for (const line of [channel, mail]) {
+      expect(line).toContain('"prefilter"');
+      expect(line).toContain('"maxRunsPerHour"');
+      expect(line).toContain(`${CRON_EVENT_TRIGGER.MIN_MAX_RUNS_PER_HOUR}-${CRON_EVENT_TRIGGER.MAX_MAX_RUNS_PER_HOUR}`);
+      expect(line).toContain(String(CRON_EVENT_TRIGGER.MAX_PREFILTER_CHARS));
+    }
   });
 });

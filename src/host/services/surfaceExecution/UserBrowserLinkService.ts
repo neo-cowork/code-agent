@@ -9,10 +9,17 @@ import { getApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import type { RunHandle } from '../../runtime/runContext';
 import type { RunRegistry } from '../../runtime/runRegistry';
 import { dispatchUserBrowserInputOnPage } from '../infra/browser/userBrowserInputDispatch';
+import { browserPool } from '../infra/browserPool';
+import type { BrowserService } from '../infra/browserService';
 import {
   getManagedBrowserProviderAdapter,
   type ManagedBrowserProviderAdapter,
 } from './ManagedBrowserProviderAdapter';
+import {
+  getKeptBrowserRegistry,
+  type KeptBrowserRegistry,
+  type KeptResultPageSnapshot,
+} from './keptBrowserRegistry';
 import {
   getSurfaceExecutionRuntime,
   type SurfaceExecutionRuntime,
@@ -21,6 +28,7 @@ import {
 
 
 interface UserBrowserRun {
+  inputTail: Promise<void>;
   handle: RunHandle;
   identity: SurfaceRuntimeIdentityV1;
 }
@@ -60,6 +68,12 @@ export interface UserBrowserLinkResult {
   snapshot: SurfaceConversationSnapshotV1;
 }
 
+/** adopt 入参：认领本会话的 kept 结果页（不导航）。 */
+export interface AdoptKeptResultPageInput {
+  conversationId: string;
+  workspace: string;
+}
+
 type UserBrowserRuntime = Pick<SurfaceExecutionRuntime, 'endRun' | 'snapshotConversation'>;
 type UserBrowserAdapter = Pick<ManagedBrowserProviderAdapter, 'execute'>;
 
@@ -90,6 +104,11 @@ function browserActionForInput(payload: UserBrowserInputPayload): string {
   }
 }
 
+function noteUserActivity(browserService: BrowserService): void {
+  browserService.noteUserActivity();
+  browserPool.touch(browserService);
+}
+
 export class UserBrowserLinkService {
   private readonly runs = new Map<string, UserBrowserRun>();
 
@@ -97,6 +116,7 @@ export class UserBrowserLinkService {
     private readonly registry: RunRegistry = getApplicationRunRegistry(),
     private readonly runtime: UserBrowserRuntime = getSurfaceExecutionRuntime(),
     private readonly adapter: UserBrowserAdapter = getManagedBrowserProviderAdapter(),
+    private readonly keptRegistry: KeptBrowserRegistry = getKeptBrowserRegistry(),
   ) {}
 
   private ensureRun(conversationId: string, workspace: string): UserBrowserRun {
@@ -108,6 +128,7 @@ export class UserBrowserLinkService {
         workspace,
       });
       run = {
+        inputTail: Promise.resolve(),
         handle,
         identity: {
           conversationId,
@@ -140,6 +161,7 @@ export class UserBrowserLinkService {
           const activeTab = browserService.getActiveTab();
           if (activeTab) await browserService.navigate(url, activeTab.id);
           else await browserService.newTab(url);
+          noteUserActivity(browserService);
           return { success: true, output: `Navigated to ${url}` };
         },
       });
@@ -192,6 +214,7 @@ export class UserBrowserLinkService {
         if (action === 'back') await browserService.goBack(activeTab.id);
         else if (action === 'forward') await browserService.goForward(activeTab.id);
         else await browserService.reload(activeTab.id);
+        noteUserActivity(browserService);
         return { success: true, output: `Browser ${action}` };
       },
     });
@@ -200,6 +223,69 @@ export class UserBrowserLinkService {
       throw new Error(result.error || `User browser ${action} failed.`);
     }
     return this.runtime.snapshotConversation(conversationId);
+  }
+
+  /**
+   * N-BROWSER-KEEP-RESULT-PAGE: 用户从聊天里认领（adopt）本会话的 kept 结果页。
+   * 绑定 user run 到 kept 服务但不导航——画面停留在模型留下的那一页（提交状态原样），
+   * 用户接着看/滚动/编辑。服务在 user run 结束后仍保持 kept（直到闲置回收/驱逐/显式关闭）。
+   */
+  async adopt(input: AdoptKeptResultPageInput): Promise<UserBrowserLinkResult> {
+    const conversationId = input.conversationId.trim();
+    const workspace = input.workspace.trim();
+    if (!conversationId || !workspace) {
+      throw new Error('Kept result page adoption requires conversationId and workspace.');
+    }
+    const kept = this.keptRegistry.getAlive(conversationId);
+    if (!kept) {
+      throw new Error('No kept result page is open for this conversation.');
+    }
+
+    const run = this.ensureRun(conversationId, workspace);
+    let result;
+    try {
+      result = await this.adapter.execute({
+        identity: run.identity,
+        operationId: `user-browser-link:adopt:${randomUUID()}`,
+        action: 'list_tabs',
+        params: { action: 'list_tabs' },
+        async executeProvider(_signal, browserService) {
+          const tabs = browserService.listTabs();
+          noteUserActivity(browserService);
+          return {
+            success: true,
+            output: `Attached to kept result page (${tabs.length} tab(s)): ${kept.url}`,
+          };
+        },
+      });
+    } catch (error) {
+      await this.finish(conversationId, run, 'user').catch(() => undefined);
+      throw error;
+    }
+
+    if (!result.success) {
+      const message = result.error || 'Kept result page adoption failed.';
+      await this.finish(conversationId, run, 'user').catch(() => undefined);
+      throw new Error(message);
+    }
+    const surfaceSessionId = typeof result.metadata?.surfaceSessionId === 'string'
+      ? result.metadata.surfaceSessionId
+      : '';
+    if (!surfaceSessionId) {
+      await this.finish(conversationId, run, 'user').catch(() => undefined);
+      throw new Error('Kept result page adoption did not create a Surface session.');
+    }
+    return {
+      conversationId,
+      runId: run.identity.runId,
+      surfaceSessionId,
+      snapshot: this.runtime.snapshotConversation(conversationId),
+    };
+  }
+
+  /** kept 结果页三态。includeSnapshot 才附带 HTML；30 秒轮询不带。 */
+  keptState(conversationId: string, options?: { includeSnapshot?: boolean }): KeptResultPageSnapshot {
+    return this.keptRegistry.snapshot(conversationId.trim(), options);
   }
 
   /**
@@ -257,31 +343,39 @@ export class UserBrowserLinkService {
     const action = browserActionForInput(payload);
     const run = this.ensureRun(conversationId, workspace);
 
-    const result = await this.adapter.execute({
-      identity: run.identity,
-      operationId: `user-browser-link:input:${payload.kind}:${randomUUID()}`,
-      action,
-      // 只传白名单字段摘要给 runtime 记账；真正执行走 dispatch 白名单实现，无 CDP 方法字段。
-      params: { action, kind: payload.kind },
-      async executeProvider(_signal, browserService) {
-        const activeTab = browserService.getActiveTab();
-        if (!activeTab) throw new Error('No active browser tab.');
-        const viewport = browserService.getSessionState().viewport;
-        // 二次校验：用真实视口收紧坐标上界（防渲染层伪造超大坐标）
-        const again = validateUserBrowserInputPayload(payload, {
-          viewportWidth: viewport?.width,
-          viewportHeight: viewport?.height,
-        });
-        if (!again.ok) throw new Error(again.error);
-        await dispatchUserBrowserInputOnPage(activeTab.page, again.payload);
-        return { success: true, output: `User browser ${payload.kind}` };
-      },
-    });
+    // Serialize per-run input so concurrent Surface operations do not supersede keystrokes,
+    // and drop queued input once the run ends or is replaced.
+    const pending = run.inputTail.then(async () => {
+      if (this.runs.get(conversationId) !== run) throw new Error('USER_BROWSER_RUN_ENDED');
+      const result = await this.adapter.execute({
+        identity: run.identity,
+        operationId: `user-browser-link:input:${payload.kind}:${randomUUID()}`,
+        action,
+        // 只传白名单字段摘要给 runtime 记账；真正执行走 dispatch 白名单实现，无 CDP 方法字段。
+        params: { action, kind: payload.kind },
+        async executeProvider(_signal, browserService) {
+          const activeTab = browserService.getActiveTab();
+          if (!activeTab) throw new Error('No active browser tab.');
+          const viewport = browserService.getSessionState().viewport;
+          // 二次校验：用真实视口收紧坐标上界（防渲染层伪造超大坐标）
+          const again = validateUserBrowserInputPayload(payload, {
+            viewportWidth: viewport?.width,
+            viewportHeight: viewport?.height,
+          });
+          if (!again.ok) throw new Error(again.error);
+          await dispatchUserBrowserInputOnPage(activeTab.page, again.payload);
+          noteUserActivity(browserService);
+          return { success: true, output: `User browser ${payload.kind}` };
+        },
+      });
 
-    if (!result.success) {
-      throw new Error(result.error || 'User browser input failed.');
-    }
-    return this.runtime.snapshotConversation(conversationId);
+      if (!result.success) {
+        throw new Error(result.error || 'User browser input failed.');
+      }
+      return this.runtime.snapshotConversation(conversationId);
+    });
+    run.inputTail = pending.then(() => undefined, () => undefined);
+    return pending;
   }
 
   async end(

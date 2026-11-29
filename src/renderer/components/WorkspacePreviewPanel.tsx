@@ -1,3 +1,4 @@
+import { getDisplaySessionTitle } from '../utils/sessionPresentation';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Archive,
@@ -18,7 +19,7 @@ import {
   type WorkbenchPreset,
   type WorkbenchRecipe,
 } from '@shared/contract/workbenchPreset';
-import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
+import { IPC_DOMAINS } from '@shared/ipc';
 import { useWorkspacePreviewModel } from '../hooks/useWorkspacePreviewModel';
 import { useI18n } from '../hooks/useI18n';
 import { useAppStore } from '../stores/appStore';
@@ -37,6 +38,7 @@ import {
 import { useSessionStore } from '../stores/sessionStore';
 import ipcService from '../services/ipcService';
 import { getProjectArtifacts } from '../services/projectClient';
+import { projectArtifactKindLabel } from '../utils/projectArtifactKind';
 import { ConfirmDialog } from './composites/ConfirmDialog';
 import { DeliverableCardList } from './features/chat/MessageBubble/DeliverableCardList';
 import { buildDeliverableCardFromWorkspaceItem } from '../utils/deliverables';
@@ -52,6 +54,7 @@ import {
   RevisionPanel,
   PreviewBody,
 } from './workspacePreview/parts';
+import { interpolatePlural } from '../i18n/interpolate';
 
 type WorkspaceAssetDrawer = 'apps' | 'gallery' | 'feedback';
 
@@ -60,15 +63,6 @@ const KIND_TITLE_ARTIFACTS: ReadonlySet<ProjectArtifactKind> = new Set([
   'mermaid',
   'question_form',
 ]);
-
-function projectArtifactKindLabel(
-  kind: ProjectArtifactKind,
-  labels: ReturnType<typeof useI18n>['t']['sidebarProject']['artifactKind'],
-): string {
-  if (kind === 'process-output') return labels.processOutput;
-  if (kind === 'process-log') return labels.processLog;
-  return labels[kind] ?? kind;
-}
 
 export function projectArtifactDisplayTitle(
   artifact: Pick<ProjectArtifact, 'kind' | 'title'>,
@@ -130,7 +124,7 @@ export interface WorkspacePreviewPanelProps {
 export const WorkspacePreviewPanel: React.FC<WorkspacePreviewPanelProps> = ({
   overviewMode = false,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const wp = t.previewWorkspace.workspacePreview;
   const items = useWorkspacePreviewModel();
   // Legacy standalone panel keeps selection local. Overview no longer routes through this panel.
@@ -260,7 +254,7 @@ export const WorkspacePreviewPanel: React.FC<WorkspacePreviewPanelProps> = ({
         },
       );
       const restoredFileCount = result.restoredFileCount + result.deletedFileCount;
-      setRevisionActionMessage(wp.restoredFiles.replace('{count}', String(restoredFileCount)));
+      setRevisionActionMessage(interpolatePlural(wp.restoredFiles, restoredFileCount));
     } catch (error) {
       setRevisionActionError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -604,7 +598,7 @@ export const WorkspacePreviewPanel: React.FC<WorkspacePreviewPanelProps> = ({
                         </span>
                         <span className="max-w-[120px] shrink-0 truncate text-[10px] text-zinc-600">
                           {projectArtifactKindLabel(artifact.kind, t.sidebarProject.artifactKind)}
-                          {artifact.sessionTitle ? ` · ${artifact.sessionTitle}` : ''}
+                          {artifact.sessionTitle ? ` · ${getDisplaySessionTitle(artifact.sessionTitle, language)}` : ''}
                         </span>
                       </>
                     );
@@ -664,7 +658,7 @@ export const WorkspacePreviewPanel: React.FC<WorkspacePreviewPanelProps> = ({
       {activeDrawer === 'gallery' && (
         <AssetDrawerPanel
           title={wp.galleryTitle}
-          subtitle={wp.visualAssets.replace('{count}', String(galleryItems.length))}
+          subtitle={interpolatePlural(wp.visualAssets, galleryItems.length)}
           onClose={() => setActiveDrawer(null)}
         >
           {galleryItems.length === 0 ? (

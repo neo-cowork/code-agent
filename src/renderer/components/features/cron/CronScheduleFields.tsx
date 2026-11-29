@@ -6,18 +6,26 @@
 // 渲染条件（scheduleType 分支选择）留在编辑器，本组件只管字段本体。
 // ============================================================================
 
-import React from 'react';
+import React, { useState } from 'react';
 import { isHourAlignedCronExpression, suggestCronStaggerMinute } from '@shared/cronStagger';
 import { FormField } from '../../composites/FormField';
 import { Input } from '../../primitives/Input';
+import { DateTimeInput24 } from '../../primitives/DateTimeInput24';
 import { Select } from '../../primitives/Select';
+import { Button } from '../../primitives/Button';
+import { TimeInput24 } from '../../primitives';
+import { formatCronExpressionLabel } from '@shared/cronHumanize';
+import { estimateScheduleRuns } from '@shared/cronScheduleEstimate';
+import { compileSimpleSchedule, decompileSimpleSchedule, type SimpleFrequency } from './CronSimpleCreate';
 import { useI18n } from '../../../hooks/useI18n';
+import { formatScheduleRunCount } from '../../../i18n/cronScheduleEstimate';
 import type { CronJobDraft } from './types';
+import { localCronTimezone } from './localTimezone';
 
 interface CronScheduleFieldsProps {
   draft: Pick<
     CronJobDraft,
-    'scheduleType' | 'atDatetime' | 'everyInterval' | 'everyUnit' | 'everyStartAt' | 'everyEndAt' | 'cronExpression' | 'cronTimezone' | 'runsOn'
+    'scheduleType' | 'atDatetime' | 'everyInterval' | 'everyUnit' | 'everyStartAt' | 'everyEndAt' | 'cronExpression' | 'cronTimezone' | 'runsOn' | 'actionType'
   >;
   setField: <K extends keyof CronJobDraft>(key: K, value: CronJobDraft[K]) => void;
   errors: Partial<Record<'atDatetime' | 'everyInterval' | 'cronExpression', string>>;
@@ -30,13 +38,14 @@ export const CronScheduleFields: React.FC<CronScheduleFieldsProps> = ({ draft, s
   return (
     <>
       {draft.scheduleType === 'at' && (
-        <FormField label="执行时间" required error={errors.atDatetime}>
-          <Input
-            type="text"
+        <FormField label={cc.editorChrome.executionTimeLabel} required error={errors.atDatetime}>
+          <DateTimeInput24
+            testId="cron-editor-at"
             value={draft.atDatetime}
-            onChange={(e) => setField('atDatetime', e.target.value)}
-            placeholder="2026-03-19T09:00"
-            className="font-mono"
+            onChange={(value) => setField('atDatetime', value)}
+            dateLabel={cc.simpleDateLabel}
+            hourLabel={cc.simpleHourLabel}
+            minuteLabel={cc.simpleMinuteLabel}
           />
         </FormField>
       )}
@@ -44,7 +53,7 @@ export const CronScheduleFields: React.FC<CronScheduleFieldsProps> = ({ draft, s
       {draft.scheduleType === 'every' && (
         <>
           <div className="grid gap-3 sm:grid-cols-2">
-            <FormField label="间隔值" required error={errors.everyInterval}>
+            <FormField label={cc.editorChrome.intervalValueLabel} required error={errors.everyInterval}>
               <Input
                 type="number"
                 min={draft.runsOn === 'cloud'
@@ -54,14 +63,14 @@ export const CronScheduleFields: React.FC<CronScheduleFieldsProps> = ({ draft, s
                 onChange={(e) => setField('everyInterval', e.target.value)}
               />
             </FormField>
-            <FormField label="单位">
+            <FormField label={cc.editorChrome.intervalUnitLabel}>
               <Select
                 value={draft.everyUnit}
                 onChange={(e) => setField('everyUnit', e.target.value as CronJobDraft['everyUnit'])}
                 options={[
-                  { value: 'minutes', label: '分钟' },
-                  { value: 'hours', label: '小时' },
-                  { value: 'days', label: '天' },
+                  { value: 'minutes', label: cc.editorChrome.intervalUnitMinutes },
+                  { value: 'hours', label: cc.editorChrome.intervalUnitHours },
+                  { value: 'days', label: cc.editorChrome.intervalUnitDays },
                 ]}
               />
             </FormField>
@@ -71,25 +80,25 @@ export const CronScheduleFields: React.FC<CronScheduleFieldsProps> = ({ draft, s
           </p>
           {(draft.everyUnit === 'hours' || draft.everyUnit === 'days') && (
             <p className="text-xs text-zinc-500" data-testid="cron-auto-stagger-hint">
-              {draft.everyUnit === 'hours' ? '小时' : '天'}级任务会按任务 ID 自动错峰到非整点分钟，避免扎堆触发。
+              {draft.everyUnit === 'hours' ? cc.editorChrome.hourlyStaggerHint : cc.editorChrome.dailyStaggerHint}
             </p>
           )}
           <div className="grid gap-3 sm:grid-cols-2">
-            <FormField label="开始时间">
+            <FormField label={cc.editorChrome.startTimeLabel}>
               <Input
                 type="text"
                 value={draft.everyStartAt}
                 onChange={(e) => setField('everyStartAt', e.target.value)}
-                placeholder="可选"
+                placeholder={cc.editorChrome.optionalPlaceholder}
                 className="font-mono"
               />
             </FormField>
-            <FormField label="结束时间">
+            <FormField label={cc.editorChrome.endTimeLabel}>
               <Input
                 type="text"
                 value={draft.everyEndAt}
                 onChange={(e) => setField('everyEndAt', e.target.value)}
-                placeholder="可选"
+                placeholder={cc.editorChrome.optionalPlaceholder}
                 className="font-mono"
               />
             </FormField>
@@ -98,31 +107,117 @@ export const CronScheduleFields: React.FC<CronScheduleFieldsProps> = ({ draft, s
       )}
 
       {draft.scheduleType === 'cron' && (
-        <div className="space-y-3">
+        <CronBranch draft={draft} setField={setField} errors={errors} />
+      )}
+    </>
+  );
+};
+
+const CronBranch: React.FC<CronScheduleFieldsProps> = ({ draft, setField, errors }) => {
+  const { t, language } = useI18n();
+  const cc = t.cronCenter;
+  const simple = decompileSimpleSchedule(draft.cronExpression);
+  const [customPick, setCustomPick] = useState<boolean | null>(null);
+  const custom = customPick ?? simple === null;
+  const showSimple = !custom && simple !== null;
+  const expression = draft.cronExpression.trim();
+  const estimate = !showSimple && expression
+    ? estimateScheduleRuns({
+        type: 'cron',
+        expression,
+        timezone: draft.cronTimezone.trim() || undefined,
+      }, draft.runsOn, draft.actionType, [])
+    : undefined;
+
+  const update = (next: { freq: SimpleFrequency; time: string; weekday: string }) => {
+    const compiled = compileSimpleSchedule({ ...next, intervalHours: '1', onceAt: '' });
+    setField('cronExpression', compiled.cronExpression ?? draft.cronExpression);
+  };
+
+  const timezoneField = (
+    <FormField label={cc.editorChrome.timezoneLabel}>
+      <Input
+        value={draft.cronTimezone}
+        onChange={(e) => setField('cronTimezone', e.target.value)}
+        placeholder={localCronTimezone()}
+      />
+    </FormField>
+  );
+
+  return (
+    <div className="space-y-3">
+      {showSimple ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <FormField label={cc.simpleFreqLabel}>
+            <Select
+              value={simple.freq}
+              onChange={(e) => update({ ...simple, freq: e.target.value as SimpleFrequency })}
+              options={[
+                { value: 'daily', label: cc.freqDaily },
+                { value: 'weekdays', label: cc.freqWeekdays },
+                { value: 'weekly', label: cc.freqWeekly },
+              ]}
+            />
+          </FormField>
+          <FormField label={cc.simpleTimeLabel}>
+            <TimeInput24
+              testId="cron-editor-time"
+              value={simple.time}
+              onChange={(time) => update({ ...simple, time })}
+              hourLabel={cc.simpleHourLabel}
+              minuteLabel={cc.simpleMinuteLabel}
+            />
+          </FormField>
+          {simple.freq === 'weekly' && (
+            <FormField label={cc.simpleWeekdayLabel}>
+              <Select
+                value={simple.weekday}
+                onChange={(e) => update({ ...simple, weekday: e.target.value })}
+                options={cc.weekdays.map((label: string, i: number) => ({ value: String(i), label }))}
+              />
+            </FormField>
+          )}
+          {timezoneField}
+          <div className="sm:col-span-2">
+            <Button variant="ghost" size="sm" data-testid="cron-use-custom" onClick={() => setCustomPick(true)}>
+              {cc.editorChrome.cronUseCustomLink}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <>
           <div className="grid gap-3 sm:grid-cols-2">
-            <FormField label="Cron 表达式" required error={errors.cronExpression}>
+            <FormField label={cc.editorChrome.cronExpressionLabel} required error={errors.cronExpression}>
               <Input
                 value={draft.cronExpression}
-                onChange={(e) => setField('cronExpression', e.target.value)}
+                onChange={(e) => {
+                  setCustomPick(true);
+                  setField('cronExpression', e.target.value);
+                }}
                 className="font-mono"
               />
             </FormField>
-            <FormField label="时区">
-              <Input
-                value={draft.cronTimezone}
-                onChange={(e) => setField('cronTimezone', e.target.value)}
-                placeholder="Asia/Shanghai"
-              />
-            </FormField>
+            {timezoneField}
           </div>
-          {isHourAlignedCronExpression(draft.cronExpression) && (
-            <p className="text-xs text-badge-warning" data-testid="cron-stagger-hint">
-              整点任务容易和其他任务扎堆触发，建议把分钟位错开到{' '}
-              {suggestCronStaggerMinute(draft.cronExpression)} 分。
+          <p className="text-xs text-zinc-500" data-testid="cron-custom-hint">{cc.editorChrome.cronCustomHint}</p>
+          {expression !== '' && (
+            <p className="text-xs text-zinc-400" data-testid="cron-custom-preview">
+              {cc.editorChrome.cronPreviewLabel}{formatCronExpressionLabel(draft.cronExpression, draft.cronTimezone || undefined, language)}
+              {estimate && <span className="block">{formatScheduleRunCount(t.cronScheduleEstimate, estimate)}</span>}
             </p>
           )}
-        </div>
+          {simple !== null && (
+            <Button variant="ghost" size="sm" data-testid="cron-back-simple" onClick={() => setCustomPick(false)}>
+              {cc.editorChrome.cronBackToSimpleLink}
+            </Button>
+          )}
+        </>
       )}
-    </>
+      {isHourAlignedCronExpression(draft.cronExpression) && (
+        <p className="text-xs text-badge-warning" data-testid="cron-stagger-hint">
+          {cc.editorChrome.cronStaggerHint.replace('{minute}', String(suggestCronStaggerMinute(draft.cronExpression)))}
+        </p>
+      )}
+    </div>
   );
 };

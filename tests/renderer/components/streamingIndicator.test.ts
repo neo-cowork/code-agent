@@ -77,7 +77,7 @@ describe('StreamingIndicator state', () => {
   });
 });
 
-// 产品拍板翻案：思考流式进行中由展开的 ThinkingDigestBanner 独占信号，
+// 产品拍板翻案：思考流式进行中由默认收起的 ThinkingDigestBanner（「正在思考… · Ns」单行）独占信号，
 // StreamingIndicator 只保留非思考阶段的呼吸光标与具名等待。
 describe('StreamingIndicator rendering', () => {
   it('does not own or render a thinking label', () => {
@@ -132,7 +132,9 @@ describe('StreamingIndicator waiting reason (具名等待)', () => {
     const html = renderToStaticMarkup(
       React.createElement(StreamingIndicator, { startTime: 100, waitingReason: 'approval' }),
     );
-    expect(html).toContain('任务在等你确认，请处理审批卡');
+    expect(html).toContain('等你确认，请处理审批卡…');
+    expect(en.chat.waitingApproval).toBe('Needs your approval — please review the approval card…');
+    expect(html).not.toContain('正在发送消息');
     expect(html).not.toContain('等待模型回响');
     expect(html).not.toContain('streaming-caret');
   });

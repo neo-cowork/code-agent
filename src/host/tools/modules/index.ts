@@ -8,6 +8,8 @@
 // ============================================================================
 
 import type { ToolRegistry } from '../registry';
+import { scheduleTaskSchema } from './cron/scheduleTask.schema';
+import { installBrowserJevRouteProbe } from './network/browserJevAvailability';
 
 // ── Eager schema imports (P0-7 方案 A — single source of truth) ───────────
 // .schema.ts 文件只 type-import ToolSchema，无运行时副作用；可安全 eager 导入。
@@ -24,6 +26,7 @@ import { toolResultArchiveSchema } from './file/toolResultArchive.schema';
 import { writeSchema } from './file/write.schema';
 import { appendSchema } from './file/append.schema';
 import { globSchema } from './file/glob.schema';
+import { libraryAddSchema } from './file/libraryAdd.schema';
 import { blobSchema } from './file/blob.schema';
 
 // shell/
@@ -70,6 +73,10 @@ import { calendarDeleteEventSchema } from './connectors/calendarDeleteEvent.sche
 import { tmeetMeetingListSchema } from './connectors/tmeetMeetingList.schema';
 import { tmeetMeetingCreateSchema } from './connectors/tmeetMeetingCreate.schema';
 import { tmeetMeetingSearchSchema } from './connectors/tmeetMeetingSearch.schema';
+import { tmeetRecordListSchema } from './connectors/tmeetRecordList.schema';
+import { tmeetRecordReadSchema } from './connectors/tmeetRecordRead.schema';
+import { feishuMinutesSearchSchema } from './connectors/feishuMinutesSearch.schema';
+import { feishuMinutesReadSchema } from './connectors/feishuMinutesRead.schema';
 
 // document/
 import { docEditSchema } from './document/docEdit.schema';
@@ -141,6 +148,7 @@ import { visualEditSchema } from './vision/visualEdit.schema';
 import { memoryReadSchema } from './lightMemory/memoryRead.schema';
 import { memoryWriteSchema } from './lightMemory/memoryWrite.schema';
 import { episodicRecallSchema } from './lightMemory/episodicRecall.schema';
+import { meetingRecordsSchema } from './lightMemory/meetingRecords.schema';
 import { memorySearchSchema } from './lightMemory/memorySearch.schema';
 import { memoryAmendSchema } from './lightMemory/memoryAmend.schema';
 import { proposeProjectMemorySchema } from './lightMemory/proposeProjectMemory.schema';
@@ -151,6 +159,7 @@ import { proposeRoleSchema } from './roleAuthoring/proposeRole.schema';
 import { proposeTeamRecipeSchema } from './teamAuthoring/proposeTeamRecipe.schema';
 import { listExpertsSchema } from './teamAuthoring/listExperts.schema';
 import { exitRoleFlowSchema } from './roleAuthoring/exitRoleFlow.schema';
+import { setRoleProactivitySchema } from './roleAuthoring/setRoleProactivity.schema';
 
 // planning/
 import { planModeFacadeSchema } from './planning/planModeFacade.schema';
@@ -186,11 +195,20 @@ import {
   taskStatusSchema,
 } from './commandCenter/sessionCommandCenter.schema';
 import { wakeNoopSchema } from './commandCenter/wakeNoop.schema';
+import { replyToEventSchema } from './cronEvent/replyToEvent.schema';
 import { isCrossSessionDelegationEnabled } from '../../services/delegation/crossSessionDelegationFlag';
 import { registerCrossSessionDelegationTools } from './delegation/registration';
 
 export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.Platform = process.platform,
   crossSessionDelegationEnabled: boolean = isCrossSessionDelegationEnabled()): void {
+  installBrowserJevRouteProbe(); // Browser execute_goal 暴露面依赖 Jev 路由（shared 层不能直接 import host）
+  // reply_to_event（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：注册无条件（dispatch 按名解析），
+  // 但不在 CORE_TOOLS / DEFERRED_TOOLS_META——只有绑定事件目的地的事件 run 由
+  // withEventReplyTools 注入工具表，普通会话与 ToolSearch 目录都看不到它。
+  registry.register(
+    replyToEventSchema,
+    async () => (await import('./cronEvent/replyToEvent')).replyToEventModule,
+  );
   registry.register(
     delegateTaskSchema,
     async () => (await import('./commandCenter/sessionCommandCenter')).delegateTaskModule,
@@ -369,6 +387,22 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
   registry.register(
     tmeetMeetingSearchSchema,
     async () => (await import('./connectors/tmeetMeetingSearch')).tmeetMeetingSearchModule,
+  );
+  registry.register(
+    tmeetRecordListSchema,
+    async () => (await import('./connectors/tmeetRecords')).tmeetRecordListModule,
+  );
+  registry.register(
+    tmeetRecordReadSchema,
+    async () => (await import('./connectors/tmeetRecords')).tmeetRecordReadModule,
+  );
+  registry.register(
+    feishuMinutesSearchSchema,
+    async () => (await import('./connectors/feishuMinutes')).feishuMinutesSearchModule,
+  );
+  registry.register(
+    feishuMinutesReadSchema,
+    async () => (await import('./connectors/feishuMinutes')).feishuMinutesReadModule,
   );
 
   // ── batch 6: multiagent/ — 9 工具全部 native（Wave 3 完成，wrappers.ts 已删除）─
@@ -717,6 +751,10 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
     async () => (await import('./file/glob')).globModule,
   );
   registry.register(
+    libraryAddSchema,
+    async () => (await import('./file/libraryAdd')).libraryAddModule,
+  );
+  registry.register(
     blobSchema,
     async () => (await import('./file/blob')).blobModule,
   );
@@ -767,6 +805,10 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
     async () => (await import('./lightMemory/episodicRecall')).episodicRecallModule,
   );
   registry.register(
+    meetingRecordsSchema,
+    async () => (await import('./lightMemory/meetingRecords')).meetingRecordsModule,
+  );
+  registry.register(
     memorySearchSchema,
     async () => (await import('./lightMemory/memorySearch')).memorySearchModule,
   );
@@ -797,7 +839,10 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
     async () => (await import('./lightMemory/history')).historyModule,
   );
 
-  // roleAuthoring (2): propose_role —— 对话式建角色起草 / exit_role_flow —— 退出严格流程
+  registry.register(scheduleTaskSchema, async () => (await import('./cron/scheduleTask')).scheduleTaskModule);
+
+  // roleAuthoring (3): propose_role —— 对话式建角色起草 / exit_role_flow —— 退出严格流程
+  //   / set_role_proactivity —— 对话里改角色主动性（forceConfirm 确认卡复述旧->新）
   registry.register(
     proposeRoleSchema,
     async () => (await import('./roleAuthoring/proposeRole')).proposeRoleModule,
@@ -805,6 +850,10 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
   registry.register(
     exitRoleFlowSchema,
     async () => (await import('./roleAuthoring/exitRoleFlow')).exitRoleFlowModule,
+  );
+  registry.register(
+    setRoleProactivitySchema,
+    async () => (await import('./roleAuthoring/setRoleProactivity')).setRoleProactivityModule,
   );
   registry.register(
     proposeTeamRecipeSchema,

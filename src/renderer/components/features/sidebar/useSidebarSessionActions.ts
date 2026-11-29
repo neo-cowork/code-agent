@@ -1,5 +1,4 @@
 import React, { useCallback, type Dispatch, type SetStateAction } from 'react';
-import { IPC_DOMAINS } from '@shared/ipc';
 import { useAppStore } from '../../../stores/appStore';
 import type { CreateSessionOptions, SessionWithMeta } from '../../../stores/sessionStore';
 import type { PendingSessionSearchJump } from '../../../stores/sessionUIStore';
@@ -21,7 +20,8 @@ import type {
   SidebarProjectGoalMeta,
   SidebarProjectMeta,
 } from '../../../utils/sidebarProjectSummary';
-import ipcService from '../../../services/ipcService';
+import { holdComposerDraftForNextSession, releaseComposerDraftHold } from '../chat/ChatInput/composerDraftStore';
+import { pickWorkingDirectory } from '../../../services/workingDirectoryPicker';
 
 const SIDEBAR_GROUP_COLLAPSE_DELAY_MS = 160;
 
@@ -54,14 +54,14 @@ export interface SidebarSessionActions {
   handleToggleWorkspaceGroup: (workspaceKey: string, view: SidebarGroupExpansionView) => void;
   handleNewChat: () => Promise<void>;
   handleNewIndependentSpace: () => Promise<void>;
-  createWorkspaceChat: (workspaceKey: string, workingDirectory?: string) => Promise<void>;
-  handleNewWorkspaceChat: (e: React.MouseEvent, workspaceKey: string, workingDirectory?: string) => Promise<void>;
+  createWorkspaceChat: (workspaceKey: string, workingDirectory?: string, projectId?: string) => Promise<void>;
+  handleNewWorkspaceChat: (e: React.MouseEvent, workspaceKey: string, workingDirectory?: string, projectId?: string) => Promise<void>;
   handleSelectSession: (sessionId: string) => Promise<void>;
   handleArchiveSession: (id: string, isArchived: boolean, e: React.MouseEvent) => Promise<void>;
   handleOpenWorkspaceAssets: (e: React.MouseEvent) => void;
   handleOpenSessionAssets: (e: React.MouseEvent, session: SessionWithMeta) => Promise<void>;
   handleOpenProjectArtifactSession: (artifact: SidebarProjectArtifactMeta) => Promise<void>;
-  handleStartProjectGoal: (goal: SidebarProjectGoalMeta, workspaceKey: string, workingDirectory?: string) => Promise<void>;
+  handleStartProjectGoal: (goal: SidebarProjectGoalMeta, workspaceKey: string, workingDirectory?: string, projectId?: string) => Promise<void>;
   handleRenameSidebarProject: (projectId: string, name: string) => Promise<void>;
   handleSetSidebarProjectStatus: (projectId: string, status: ProjectStatus) => Promise<void>;
   handleSetSidebarProjectDescription: (projectId: string, description: string | null) => Promise<void>;
@@ -168,17 +168,22 @@ export function useSidebarSessionActions(
   const createWorkspaceChat = useCallback(async (
     workspaceKey: string,
     workingDirectory?: string,
+    projectId?: string,
   ) => {
     const directory = workingDirectory?.trim();
-    if (!directory || isCreatingSession || creatingWorkspaceKey) {
+    const pinnedProjectId = projectId?.trim();
+    if ((!directory && !pinnedProjectId) || isCreatingSession || creatingWorkspaceKey) {
       return;
     }
 
     setCreatingWorkspaceKey(workspaceKey);
     try {
-      const session = await createSession(t.sidebar.newSessionTitle, { workingDirectory: directory });
+      const session = await createSession(t.sidebar.newSessionTitle, {
+        workingDirectory: directory ?? null,
+        ...(pinnedProjectId ? { projectId: pinnedProjectId } : {}),
+      });
       if (session) {
-        setWorkingDirectory(directory);
+        if (directory) setWorkingDirectory(directory);
         setWorkspaceExpanded(workspaceKey, true);
         clearPlanningState();
       }
@@ -201,26 +206,28 @@ export function useSidebarSessionActions(
       return;
     }
     try {
-      const directory = await ipcService.invokeDomain<string | null>(
-        IPC_DOMAINS.WORKSPACE,
-        'selectDirectory',
-      );
+      const directory = await pickWorkingDirectory(t.sidebar.selectDirectoryTitle);
       if (directory) {
+        holdComposerDraftForNextSession();
         await createWorkspaceChat(directory, directory);
       }
     } catch (error) {
       console.error('Failed to create independent space:', error);
+    } finally {
+      // 等会话切换的 effect 先消费 hold；没消费（复用当前空白任务、没切会话）再释放
+      setTimeout(releaseComposerDraftHold, 1000);
     }
-  }, [createWorkspaceChat, creatingWorkspaceKey, isCreatingSession]);
+  }, [createWorkspaceChat, creatingWorkspaceKey, isCreatingSession, t]);
 
   const handleNewWorkspaceChat = async (
     e: React.MouseEvent,
     workspaceKey: string,
     workingDirectory?: string,
+    projectId?: string,
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    await createWorkspaceChat(workspaceKey, workingDirectory);
+    await createWorkspaceChat(workspaceKey, workingDirectory, projectId);
   };
 
   const handleSelectSession = async (sessionId: string) => {
@@ -301,11 +308,16 @@ export function useSidebarSessionActions(
     goal: SidebarProjectGoalMeta,
     workspaceKey: string,
     workingDirectory?: string,
+    projectId?: string,
   ) => {
     const directory = workingDirectory?.trim() || null;
+    const pinnedProjectId = projectId?.trim();
     const goalTitleText = goal.title.length > 42 ? `${goal.title.slice(0, 39)}…` : goal.title;
     const title = t.sidebar.goalSessionTitle.replace('{title}', goalTitleText);
-    const session = await createSession(title, { workingDirectory: directory });
+    const session = await createSession(title, {
+      workingDirectory: directory,
+      ...(pinnedProjectId ? { projectId: pinnedProjectId } : {}),
+    });
     if (!session) {
       return;
     }

@@ -10,6 +10,10 @@ export const browserActionSchema: UntrustedContentToolSchema = {
 Routing: prefer web_fetch/search for plain reads; use browser_action for login/session, multi-page, or visual work. After mutations, refresh DOM/a11y evidence before claiming final state.
 engine (ADR-041): optional auto|managed|relay (default auto). Explicit managed/relay never silent-switches. managed=Neo isolated browser; relay=user-attached Chrome tab.
 Profile login reuse: list_profiles; import_profile_cookies recognizes the legacy userConfirmed signal but also requires a one-time Host approval bound to profile/domain scope; clear_cookies clears managed profile cookies. Never log cookie values.
+User-operated pages: open a new page for the user with browser_action navigate and engine="managed", not a shell command or OS browser opener. If Neo must continue after the user acts (for example, read a price after sign-in), call wait_for_user, then get_dom_snapshot after Done and finish the remaining task; do not poll for login, ask for a chat reply or finish with keep_result_page. If opening the page is the whole task and Neo has no follow-up work, call keep_result_page and finish; do not call wait_for_user.
+Keep-page requests: when the user says things like 把结果页留给我 / 别关窗口 / 我自己看 / leave it open for me, call keep_result_page (managed engine). Never tell the user the managed window is kept or still open unless keep_result_page succeeded; if it was refused or not called, say plainly the window is closed. On the relay engine keep_result_page is unavailable and the tab simply stays open in the user's own Chrome: say that, and do not claim it was closed.
+keep_result_page: call once the active page is the final result the user should take over — it closes every other tab and keeps this window open for the user after the run ends (not for relay/unattended runs or the shared personal profile).
+wait_for_user {reason}: when only the user can do the next step in the page (captcha, sign-in, payment confirmation), call this instead of asking in chat and ending the turn. reason = one plain sentence in the user's language (<=120 chars, no URLs/paths/tool names/button names); it is shown to the user with a Done button. It blocks until they press Done, then call get_dom_snapshot before acting. On WAIT_FOR_USER_TIMEOUT end the turn with one plain sentence; do not retry.
 storageState file path: export_storage_state / import_storage_state for CI/scripts.${browserJevStepDescriptionSuffix()}`; },
   outputSchema: { type: 'string' },
   get inputSchema() { return withBrowserJevStepActionEnum({
@@ -26,6 +30,7 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
           'get_workbench_state', 'get_account_state', 'export_storage_state', 'import_storage_state',
           'list_profiles', 'import_profile_cookies', 'clear_cookies',
           'wait_for_download', 'upload_file', 'wait', 'fill_form', 'get_logs',
+          'keep_result_page', 'wait_for_user',
           'execute_goal',
         ],
         description: 'The browser action to perform',
@@ -39,13 +44,13 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
         description: 'CSS selector for element interactions. Prefer targetRef from get_dom_snapshot when available.',
       },
       targetRef: {
-        type: 'object',
-        description: 'Short-lived target reference returned by get_dom_snapshot interactiveElements[].targetRef',
+        type: ['object', 'string'],
+        description: 'Short-lived target reference returned by get_dom_snapshot: pass the refId shown at the start of each get_dom_snapshot element line (the targetRef object form is also accepted), e.g. {"action":"click","targetRef":"<refId>"}.',
         additionalProperties: true,
       },
       destinationTargetRef: {
-        type: 'object',
-        description: 'Fresh destination targetRef for drag. Both drag endpoints must come from the same current DOM snapshot.',
+        type: ['object', 'string'],
+        description: 'Fresh destination targetRef for drag (pass the refId from a get_dom_snapshot element line). Both drag endpoints must come from the same current DOM snapshot.',
         additionalProperties: true,
       },
       text: {
@@ -81,6 +86,10 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
       tabId: {
         type: 'string',
         description: 'Managed Browser tab reference. Relay never accepts native tab IDs.',
+      },
+      offset: {
+        type: 'number',
+        description: 'get_dom_snapshot only: index of the first interactive element to list (default 0). Use the offset from the "+K more elements" line to page.',
       },
       timeout: {
         type: 'number',
@@ -158,6 +167,10 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
       userConfirmed: {
         type: 'boolean',
         description: 'Legacy compatibility signal for import_profile_cookies. It cannot authorize import without a one-time Host permission bound to the exact profile/domain scope (ADR-041).',
+      },
+      reason: {
+        type: 'string',
+        description: 'wait_for_user only (required): one plain sentence in the user\'s language, at most 120 characters, saying what the user should do in the browser. Shown to the user as-is; no URLs, file paths, tool names or button names (the user already has a Done button; do not tell them to press anything).',
       },
       task: {
         type: 'string',

@@ -10,8 +10,13 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
+import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
+import { stripCalendarReceiptUid } from '../../../../shared/utils/calendarReceiptText';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getConnectorRegistry } from '../../../connectors';
+import { formatConnectorUnavailableMessage } from './connectorStatusText';
 import { createFailedReceiptArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
+import { calendarFailureCode, describeCalendarFailureForUser, describeCalendarWriteFailure } from './appleScriptWriteFailure';
 import { calendarDeleteEventSchema as schema } from './calendarDeleteEvent.schema';
 import { captureCalendarBefore } from './undoMetadata';
 
@@ -28,6 +33,14 @@ async function executeCalendarDeleteEvent(
     return { ok: false, error: 'event_uid must be a non-empty string', code: 'INVALID_ARGS' };
   }
 
+  const connector = getConnectorRegistry().get('calendar');
+  if (!connector) {
+    return { ok: false, error: formatConnectorUnavailableMessage('calendar', 'change'), code: 'NOT_INITIALIZED' };
+  }
+
+  // 删前留快照，删后「撤销」用它重建。批准卡上的标题 / 时间由执行前那唯一一次审批补（calendarApprovalDetails）；
+  // 这里给 canUseTool 的必须是原参数，否则和已批准的那份不一致会再弹一张卡（真机第四轮）。
+  const undoMetadata = await captureCalendarBefore(connector, args);
   const permit = await canUseTool(schema.name, args);
   if (!permit.allow) {
     return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
@@ -38,13 +51,8 @@ async function executeCalendarDeleteEvent(
 
   onProgress?.({ stage: 'starting', detail: schema.name });
 
-  const connector = getConnectorRegistry().get('calendar');
-  if (!connector) {
-    return { ok: false, error: 'Calendar connector is not available.', code: 'NOT_INITIALIZED' };
-  }
-
+  const { separator, calendar: copy } = getHostConnectorCopy(getHostUiLocale());
   try {
-    const undoMetadata = await captureCalendarBefore(connector, args);
     const result = await connector.execute('delete_event', args);
     const event = result.data as {
       uid: string;
@@ -53,7 +61,7 @@ async function executeCalendarDeleteEvent(
       deleted: boolean;
     };
     ctx.logger.debug('calendar_delete_event', { uid: event.uid, calendar: event.calendar });
-    const output = `已删除日历事件：\n- [${event.calendar}] ${event.title}\n- uid: ${event.uid}`;
+    const output = `${copy.deleted}${separator.trimEnd()}\n- [${event.calendar}] ${event.title}\n- uid: ${event.uid}`;
 
     return {
       ok: true,
@@ -71,10 +79,10 @@ async function executeCalendarDeleteEvent(
           kind: 'text',
           role: 'receipt',
           sessionId: ctx.sessionId,
-          name: `已删除日历事件：${event.title}`,
+          name: `${copy.deleted}${separator}${event.title}`,
           mimeType: 'text/markdown',
           contentLength: output.length,
-          preview: output.slice(0, 500),
+          preview: stripCalendarReceiptUid(output).slice(0, 500),
           metadata: {
             connector: 'calendar',
             action: 'delete_event',
@@ -86,10 +94,20 @@ async function executeCalendarDeleteEvent(
       },
     };
   } catch (error) {
-    const failure = `Calendar delete failed: ${error instanceof Error ? error.message : String(error)}`;
+    const failure = describeCalendarWriteFailure(
+      'Calendar delete failed',
+      error,
+      ctx.logger,
+      schema.name,
+    );
+    const title = undoMetadata.undoable && undoMetadata.before.title;
+    const failureName = title ? `${copy.deleteFailed}${separator}${title}` : copy.deleteFailed;
+    const userMessage = describeCalendarFailureForUser(copy, separator, error);
     return {
       ok: false,
       error: failure,
+      userMessage,
+      ...calendarFailureCode(error),
       meta: {
         action: 'delete_event',
         connector: 'calendar',
@@ -100,7 +118,8 @@ async function executeCalendarDeleteEvent(
           sourceTool: schema.name,
           sessionId: ctx.sessionId,
           action: 'delete_event',
-          name: `删除日历事件失败：${String(args.event_uid)}`,
+          name: failureName,
+          preview: `${failureName}${separator}${userMessage}`,
           error: failure,
           metadata: { connector: 'calendar', calendar: args.calendar, uid: args.event_uid },
         }),

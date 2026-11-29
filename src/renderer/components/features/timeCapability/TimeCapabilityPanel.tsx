@@ -1,3 +1,4 @@
+import { formatDateTime as formatFullDateTime } from '../../../utils/formatDateTime';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -20,6 +21,7 @@ import {
 } from '@shared/ipc';
 import { useCronStore } from '../../../stores/cronStore';
 import { useAppStore } from '../../../stores/appStore';
+import { useI18n } from '../../../hooks/useI18n';
 import ipcService from '../../../services/ipcService';
 import { useWorkbenchCapabilityRegistry } from '../../../hooks/useWorkbenchCapabilityRegistry';
 import { useCurrentTurnCapabilityScope } from '../../../hooks/useCurrentTurnCapabilityScope';
@@ -38,8 +40,10 @@ import {
   formatScheduleSummary,
   getLatestExecutionStatus,
 } from '../cron/types';
+import { getJobDisplayName } from '../cron/builtinJobDisplay';
 import { CronJobEditor } from '../cron/CronJobEditor';
 import { FullScreenPage, FullScreenPageHeader } from '../shared/FullScreenPage';
+import { formatCronJobDateTime, formatCronScheduleLabelWithZone } from '../../../utils/formatCronJobTime';
 
 type CalendarActionKey = 'retry' | 'probe' | 'repairPermission' | 'openApp';
 
@@ -66,18 +70,17 @@ function formatDateTime(value?: string | number | null): string {
   if (value == null) return '未返回';
   const date = typeof value === 'number' ? new Date(value) : new Date(value);
   if (Number.isNaN(date.getTime())) return '无效时间';
-  return date.toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatFullDateTime(date);
 }
 
-function formatNextRun(job: CronJobDefinition): string {
+function formatNextRun(job: CronJobDefinition, language: 'zh' | 'en'): string {
   if (!job.enabled) return '未启用';
   if (!job.nextRunAt) return '暂无下次运行';
-  return formatDateTime(job.nextRunAt);
+  return formatCronJobDateTime(
+    job.nextRunAt,
+    job.schedule.type === 'cron' ? job.schedule.timezone : undefined,
+    language,
+  );
 }
 
 function formatCheckedAt(value?: number): string {
@@ -247,6 +250,7 @@ const TimeCapabilityPanel: React.FC = () => {
     closeEditor,
   } = useCronStore();
   const openSettingsTab = useAppStore((state) => state.openSettingsTab);
+  const { t, language } = useI18n();
   const capabilityRegistry = useWorkbenchCapabilityRegistry();
   const currentTurnScope = useCurrentTurnCapabilityScope();
   const {
@@ -321,6 +325,11 @@ const TimeCapabilityPanel: React.FC = () => {
   }), [calendarInventory, calendarStatuses]);
   const calendarStatus = getCalendarStatusLabel(calendarState);
   const calendarCapabilityRows = getCalendarCapabilityRows(calendarState);
+  const calendarDetailCode = calendarState.status?.detailCode;
+  const calendarDetailText = calendarDetailCode
+    ? t.settings.nativeConnectors.grid.detailCode[calendarDetailCode]
+        .replaceAll('{name}', t.settings.nativeConnectors.grid.labels.calendar)
+    : undefined;
   const calendarRepairActions = getCalendarRepairActions(calendarState);
 
   const fixItems = useMemo(
@@ -361,20 +370,24 @@ const TimeCapabilityPanel: React.FC = () => {
 
   const renderCronJobRow = (job: CronJobDefinition, options?: { showError?: boolean }) => {
     const latest = latestExecutions[job.id];
-    const latestMeta = getLatestExecutionStatus(latest);
+    const latestMeta = getLatestExecutionStatus(latest, t.cronCenter, t.cronWakeCadence);
     const isTriggering = triggeringJobId === job.id;
+    const displayName = getJobDisplayName(job, language);
+    const scheduleSummary = job.schedule.type === 'cron'
+      ? formatCronScheduleLabelWithZone(job.schedule.expression, job.schedule.timezone, language)
+      : formatScheduleSummary(job, language);
     return (
       <div key={job.id} className="grid gap-3 border-t border-zinc-800 px-4 py-3 md:grid-cols-[minmax(0,1.2fr)_150px_120px_auto] md:items-center">
         <div className="min-w-0">
-          <div className="truncate text-sm font-medium text-zinc-100">{job.name}</div>
-          <div className="mt-1 truncate text-xs text-zinc-500">{formatScheduleSummary(job)} · {formatActionSummary(job)}</div>
+          <div className="truncate text-sm font-medium text-zinc-100">{displayName}</div>
+          <div className="mt-1 truncate text-xs text-zinc-500">{scheduleSummary} · {formatActionSummary(job, language)}</div>
           {options?.showError && latest?.error && (
             <div className="mt-1 line-clamp-2 text-xs text-badge-danger">{latest.error}</div>
           )}
         </div>
         <div className="text-xs text-zinc-400">
           <span className="text-zinc-500">下次</span>
-          <div className="mt-1 text-zinc-200">{formatNextRun(job)}</div>
+          <div className="mt-1 text-zinc-200">{formatNextRun(job, language)}</div>
         </div>
         <div>
           <span className={`inline-flex rounded-md px-2 py-1 text-[11px] ${latestMeta.className}`}>
@@ -501,7 +514,7 @@ const TimeCapabilityPanel: React.FC = () => {
                     <CapabilityStatusCell
                       label="权限"
                       ready={calendarState.status?.readiness === 'ready'}
-                      detail={calendarState.status?.detail || calendarState.status?.error || formatCheckedAt(calendarState.status?.checkedAt)}
+                      detail={calendarDetailText || formatCheckedAt(calendarState.status?.checkedAt)}
                     />
                     {calendarCapabilityRows.map((row) => (
                       <CapabilityStatusCell

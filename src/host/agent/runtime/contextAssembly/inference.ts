@@ -1,4 +1,4 @@
- 
+import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
 import type { AgentEvent, ToolCall, ToolDefinition } from '../../../../shared/contract';
 import type { ModelResponse } from '../../../agent/loopTypes';
@@ -13,6 +13,7 @@ import {
   getLoadedDeferredToolDefinitions,
   getAllToolDefinitions,
   withDesignCanvasTools,
+  withEventReplyTools,
   withoutGenericMediaToolsInDesign,
 } from '../../../tools/dispatch/toolDefinitions';
 import { filterToolDefinitionsByWorkbenchScope } from '../../../tools/workbenchToolScope';
@@ -21,6 +22,7 @@ import { trackNode } from '../../../observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../../shared/observability/posthog-events';
 import { filterToolsByRunPolicyObserved } from '../toolRunPolicy';
 import {
+  stripImageAnalyzeHintFromLastUserMessage,
   stripImagesFromMessages,
   extractUserRequestText,
 } from '../../../agent/messageHandling/converter';
@@ -49,14 +51,18 @@ import {
 import { preloadDeferredToolsForTurn } from './deferredToolPreload';
 import { runMaxModeInference } from './inferenceMaxMode';
 import { isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy';
+import { settleOfflineInference } from '../envBlockedTurn';
 import { settleQuotaWaitInference } from './quotaWaitTurn';
 import { createDocumentEvidenceStream } from '../documentEvidenceStream';
+import { createNarrationHold } from '../narrationSuppression';
 import { applyEffortControls } from './effortControls';
 import { buildCompactArtifactRepairWriteRetryMessages } from './artifactRepairRetryMessages';
 import {
   contentHasImageParts,
   runVisionPreflightCandidates,
 } from './visionPreflight';
+import { formatVisionToolUnsupportedNotice } from '../../../../shared/i18n/visionPreflight';
+import { readPreviewHealthLocale } from '../browser/previewHealthLocale';
 import {
   writeAgentRecoveryNotice,
   persistStreamedPartialBeforeResend,
@@ -260,6 +266,7 @@ export function resolveMainChatModelDecision(
     });
     ctx.runtime.stats.setTurnModelDecision(emittedDecision);
   }
+  noteFirstModelRequestPhase('provider_dispatch');
   logger.info('[AgentLoop] Model decision resolved', {
     requestedProvider: emittedDecision.requestedProvider,
     requestedModel: emittedDecision.requestedModel,
@@ -268,7 +275,6 @@ export function resolveMainChatModelDecision(
     reason: emittedDecision.reason,
     billingMode: emittedDecision.billingMode,
   });
-
   return adapted;
 }
 
@@ -345,6 +351,9 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       logger.debug(`Tools (design canvas active): ${beforeCanvas} -> ${tools.length} total`);
   }
 
+  // 事件回复工具（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：只有绑定了本批入站事件
+  // 目的地的事件 run 会话注入 reply_to_event；其余会话剥掉（'all' 模式兜底），零污染。
+  tools = withEventReplyTools(tools, ctx.runtime.sessionId);
   tools = filterToolDefinitionsByWorkbenchScope(tools, ctx.runtime.toolScope);
   // opt-in 严格工具集：strict-toolset skill（edit-role/create-role）激活时，把可见工具集
   // 硬收缩到其 allowedTools，防止模型抓 core 的 Edit/Write 绕过 skill 流程。非 strict 不受影响。
@@ -449,12 +458,18 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   try {
     // Capability detection and model fallback
     effectiveConfig = ctx.runtime.modelConfig;
-    const lastUserMessage = modelMessages.filter(m => m.role === 'user').pop();
+    const lastUserIndex = modelMessages.findLastIndex((message) => message.role === 'user');
+    const lastUserMessage = modelMessages[lastUserIndex];
     const currentTurnMessages = lastUserMessage ? [lastUserMessage] : [];
     const requiredCapabilities = ctx.runtime.modelRouter.detectRequiredCapabilities(currentTurnMessages);
     const allowCapabilityFallback = ctx.runtime.modelConfig.adaptive === true;
     let needsVisionFallback = false;
     let visionFallbackSucceeded = false;
+    let visionPreflightSucceeded = false;
+    const mainModelInfo = ctx.runtime.modelRouter.getModelInfo(
+      ctx.runtime.modelConfig.provider,
+      ctx.runtime.modelConfig.model
+    );
     // T7：识图预处理逐候选失败明细，用于全失败时的用户 toast（日志已在 runVisionPreflightCandidates 内落）
     let visionPreflightAttempts: VisionPreflightAttempt[] = [];
     let visionPreflightHadCandidates = false;
@@ -473,14 +488,9 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     }
 
     if (requiredCapabilities.length > 0) {
-      const currentModelInfo = ctx.runtime.modelRouter.getModelInfo(
-        ctx.runtime.modelConfig.provider,
-        ctx.runtime.modelConfig.model
-      );
-
       for (const capability of requiredCapabilities) {
-        const hasCapability = currentModelInfo?.capabilities?.includes(capability) ||
-          (capability === 'vision' && currentModelInfo?.supportsVision);
+        const hasCapability = mainModelInfo?.capabilities?.includes(capability) ||
+          (capability === 'vision' && mainModelInfo?.supportsVision);
 
         if (!hasCapability) {
           if (capability === 'vision') {
@@ -497,11 +507,13 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
             const visionCandidates = ctx.runtime.modelRouter.getVisionPreflightCandidates(ctx.runtime.modelConfig);
             const preflightResult = await runVisionPreflightCandidates(
               ctx, modelMessages, visionCandidates, userRequestText, runEngineInference,
+              builtModelMessages.modelMessageSourceIds?.[lastUserIndex],
             );
             modelMessages = preflightResult.modelMessages;
             visionPreflightHadCandidates = preflightResult.hadCandidates;
             visionPreflightAttempts = preflightResult.attempts;
             if (preflightResult.succeeded) {
+              visionPreflightSucceeded = true;
               visionFallbackSucceeded = true;
               continue;
             }
@@ -580,21 +592,20 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       });
     }
 
-    if (effectiveConfig === ctx.runtime.modelConfig) {
-      const mainModelInfo = ctx.runtime.modelRouter.getModelInfo(
-        ctx.runtime.modelConfig.provider,
-        ctx.runtime.modelConfig.model
-      );
-      if (!mainModelInfo?.supportsVision) {
-        const hasImages = modelMessages.some((msg) => contentHasImageParts(msg.content));
-        if (hasImages) {
-          logger.warn('[AgentLoop] 主模型不支持视觉，但历史消息中包含图片，移除图片避免 API 错误');
-          modelMessages = stripImagesFromMessages(modelMessages);
-        }
-      }
+    const hasUnprocessedImages = effectiveConfig === ctx.runtime.modelConfig
+      && !mainModelInfo?.supportsVision && modelMessages.some((msg) => contentHasImageParts(msg.content));
+    if (hasUnprocessedImages) {
+      logger.warn('[AgentLoop] 主模型不支持视觉，但历史消息中包含图片，移除图片避免 API 错误');
+      modelMessages = stripImagesFromMessages(modelMessages);
     }
 
-    effectiveTools = tools;
+    if (!needsToolForImage && (visionPreflightSucceeded || mainModelInfo?.supportsVision)) {
+      modelMessages = stripImageAnalyzeHintFromLastUserMessage(modelMessages);
+    }
+    // A successful summary covers the latest user message. Older images can still need the tool.
+    effectiveTools = visionPreflightSucceeded && !hasUnprocessedImages
+      ? tools.filter((tool) => tool.name !== 'image_analyze')
+      : tools;
     if (ctx.runtime.control.forceFinalResponseReason) {
       effectiveTools = [];
       logger.warn('[AgentLoop] Force-final-response active; tool list disabled', {
@@ -640,7 +651,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         await writeAgentRecoveryNotice(
           ctx,
           'vision_tool_unsupported',
-          `视觉模型 ${effectiveConfig.model} 不支持工具调用，本次请求将仅使用纯文本回复`,
+          formatVisionToolUnsupportedNotice(readPreviewHealthLocale()),
         );
       }
     }
@@ -686,15 +697,16 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     // 所以 turn 由 pushContent 边收边存（取消/转向走 abort，inference Promise 立刻 reject，
     // finish 根本执行不到，preserveStreamedPartial 只能靠 turn 里那份留底——正是
     // 2026-08-01 真机实测修掉的那个 bug），这里只负责把攒满一整句的正文发给前端。
-    const contentStreamFilter = createDocumentEvidenceStream(ctx.runtime.messages, (text) => emitAssistantMessageDelta(ctx, 'content', text));
+    const narrationHold = createNarrationHold(ctx.runtime.turn?.runUserPrompt ?? '', (text) => emitAssistantMessageDelta(ctx, 'content', text));
+    const contentStreamFilter = createDocumentEvidenceStream(ctx.runtime.messages, narrationHold.emit);
 
-    // 原始 chunk 边来边进 turn（abort 时留住半截），同时喂给按整段判定的证据流。
     const pushContent = (text: string) => { ctx.runtime.turn.appendStreamedContent(text); contentStreamFilter.push(text); };
     // ADR-068 D4：无人值守轮（loop/cron·heartbeat·channel 会话、async_agent、goal）续接取高预算，同 run 连续断流轮数到阈值熔断（预算 0）；前台不传，adapter 用默认预算
     const unattendedRun = ctx.runtime.unattendedTurn === true || ctx.runtime.budgetScope === 'unattended' || Boolean(ctx.runtime.goalMode);
     const streamReconnectMax = unattendedRun ? (ctx.inferenceRecovery.consecutiveStreamBreakRounds >= UNATTENDED_STREAM_BREAK_CIRCUIT ? 0 : UNATTENDED_STREAM_RECONNECT_MAX) : undefined;
     let streamBrokeThisRound = false; let roundSucceeded = false;
     const streamCallback: StreamCallback = async (chunk) => {
+      if (inferenceAbortController.signal.aborted || ctx.runtime.control.isCancelled) return;
       if (typeof chunk === 'string') {
         pushContent(chunk);
       } else if (chunk.type === 'text') {
@@ -706,6 +718,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         const latestUserMessage = [...modelMessages].reverse().find((message) => message.role === 'user');
         commandCenterPreannounce = emitCommandCenterToolStart({
           toolName: chunk.toolCall?.name,
+          locale: getConfigService().getSettings().ui.language,
           commandCenterEnabled: ctx.runtime.allowedToolNames?.includes('delegate_task') === true,
           streamedContent: ctx.runtime.turn.lastStreamedContent,
           existingPreannounce: commandCenterPreannounce,
@@ -830,11 +843,12 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       roundSucceeded = true;
     } finally {
       stopArtifactProgress();
+      if (!roundSucceeded) narrationHold.settle(false);
       // 熔断计数：断流轮 +1；只有「成功且无断流」才清零——熔断轮（预算 0 不发 reconnecting）再断流抛错时计数保持，熔断不被一次失败解除（PR #1839 ai-review Important）
       if (unattendedRun) ctx.inferenceRecovery.consecutiveStreamBreakRounds = streamBrokeThisRound ? ctx.inferenceRecovery.consecutiveStreamBreakRounds + 1 : roundSucceeded ? 0 : ctx.inferenceRecovery.consecutiveStreamBreakRounds;
     }
-    if (!ctx.runtime.control.isCancelled) contentStreamFilter.finish(response.content);
-    response = applyCommandCenterPreannounce(response, commandCenterPreannounce);
+    if (!ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
+    response = applyCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText([...modelMessages].reverse().find((message) => message.role === 'user')));
     if (pendingCapabilityFallback && !response.fallback) {
       response.actualProvider = pendingCapabilityFallback.to.provider;
       response.actualModel = pendingCapabilityFallback.to.model;
@@ -904,8 +918,9 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   } catch (error) {
     ctx.runtime.control.setInferenceAbortController(null);
 
+    const stopped = () => ctx.runtime.turn.needsReinference || ctx.runtime.control.isInterrupted || ctx.runtime.control.isCancelled;
     // steer/interrupt 导致的 abort 不是错误，返回空文本让主循环处理
-    if (ctx.runtime.turn.needsReinference || ctx.runtime.control.isInterrupted || ctx.runtime.control.isCancelled) {
+    if (stopped()) {
       logger.info('[AgentLoop] Inference aborted due to steer/interrupt/cancel');
       // 中断时本轮请求已派发，input tokens 是真实沉没成本——记一次避免异常路径漏记
       // （与 Max Mode 中止记沉没成本对称；output 在中断前无法准确估算，保守只记 input）
@@ -920,6 +935,15 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     }
 
     if (settleQuotaWaitInference(error, { runId: ctx.runtime.runId, markCancelled: () => ctx.runtime.control.markCancelled() })) return { type: 'text', content: '' };
+
+    const parkedOffline = requestConfigForRetry && await settleOfflineInference(error, {
+      config: requestConfigForRetry, runId: ctx.runtime.runId, sessionId: ctx.runtime.sessionId,
+      shouldStop: stopped, markCancelled: () => ctx.runtime.control.markCancelled(), onEvent: ctx.runtime.onEvent,
+    });
+    if (parkedOffline || stopped()) {
+      langfuse.endGeneration(llmCallId, { status: parkedOffline ? 'offline' : 'cancelled' });
+      return { type: 'text', content: '' };
+    }
 
     emitModelFallbackNoticeFromResponse(ctx, getModelFallbackFromError(error)); if (handleImagePayloadExceededError({ ctx, error, llmCallId, langfuse })) return { type: 'text', content: '' };
     logger.error('[AgentLoop] Model inference error:', error);
@@ -1011,7 +1035,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         'artifact_stream_retry',
         '生成文件时模型流中断，正在切换到更稳的非流式方式重试。',
       );
-      ctx.taskProgress.emitTaskProgress('generating', '模型流中断，正在用非流式方式重试 artifact 生成...');
+      ctx.taskProgress.emitTaskProgress('generating', '模型连接中断，正在换一种方式重新生成产物…');
       try {
         const retryResult = await runEngineInference(
           ctx,
@@ -1044,7 +1068,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       await persistStreamedPartialBeforeResend(ctx, STREAM_BREAK_SEGMENT_MARKER, 'artifact 修复 compact 重发');
       logger.warn('[AgentLoop] Artifact repair write-priority timed out; retrying once with compact mutation-only context');
       logCollector.agent('WARN', 'Artifact repair write-priority timed out; retrying compact mutation-only context');
-      ctx.taskProgress.emitTaskProgress('generating', 'artifact 修复写入超时，正在用更小上下文重试...');
+      ctx.taskProgress.emitTaskProgress('generating', '写入修正内容超时，正在精简后重试…');
       try {
         const compactMessages = buildCompactArtifactRepairWriteRetryMessages(ctx, modelMessages, errMsg);
         const compactConfig = {

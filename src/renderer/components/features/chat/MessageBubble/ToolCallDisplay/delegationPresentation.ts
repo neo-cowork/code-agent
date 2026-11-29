@@ -1,9 +1,24 @@
+import { reconcileAgentNodeLifecycle } from '../../../../../utils/agentNodeLifecycle';
+import { agentNodeLabel, backgroundTaskLabel } from '../../../../../utils/agentRoleLabel';
+import { humanizeToolStep, parseDelegateSessionReceipt } from '../../../../../utils/humanizeToolStep';
+import { AgentFailureCode, isAgentFailureCode } from '@shared/contract/agentFailure';
+import { classifyAgentError } from '@shared/utils/agentErrorClassification';
 import type { AgentTreeNode } from '@shared/contract/agentTree';
 import type { LastToolFailure, LastToolStep, Task, TaskOutputRef } from '@shared/contract/backgroundTask';
 import type { ToolCall } from '@shared/contract';
-import { isLastToolFailureVisible } from '../../../../../utils/agentActivity';
+import { resolveAgentNodeOutcomeKey, type OutcomeKey } from '../../../../../i18n/outcomeWords';
+import { languages, type Translations } from '../../../../../i18n';
+import { useAppStore } from '../../../../../stores/appStore';
+import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { agentFailureReason, backgroundTaskFailureCopy, deleteIncompleteFileNames } from '../../../../../utils/agentFailureCopy';
+import { isToolInterruptionPlaceholder } from '../../../../../utils/toolExecutionPresentation';
+import {
+  isLastToolFailureVisible,
+  isTaskTerminalStatus,
+  taskActivityIds,
+} from '../../../../../utils/agentActivity';
 
-type DelegationReceiptState = 'working' | 'completed' | 'failed';
+type DelegationReceiptState = 'working' | 'completed' | 'failed' | 'cancelled';
 
 interface DelegationReceiptOutput {
   id: string;
@@ -14,17 +29,157 @@ interface DelegationReceiptOutput {
 
 export interface DelegationPresentation {
   state: DelegationReceiptState;
+  outcomeKey?: OutcomeKey;
+  leftoverPaths?: readonly string[];
   title: string;
   lastToolStep?: LastToolStep;
+  guiDisclosures?: AgentTreeNode['guiDisclosures'];
   stepCount?: number;
   outputs: DelegationReceiptOutput[];
   failure?: string;
+  /** 子代理在隔离副本里改了文件时，等待合并的分支名（不含路径）。 */
+  branch?: string;
+  failureCode?: AgentFailureCode;
   /** 终态任务的结构化工具失败（N-MEDIA-GEN-MUSIC-FALLBACK-FU1）：回执行人话出路用。 */
   toolFailure?: LastToolFailure;
+  /** 审批关联键（agentRows.applyMemberHolds 同口径）：task.id / runId / childRunId 或节点 id。 */
+  activityIds: readonly string[];
+  /** 任务归属会话；agentTree 节点路径没有，审批作用域由 resolveAgentActivityStepStatus 兜底。 */
+  sessionId?: string;
+  /** delegate_session 回执：委托目标会话 id（来自工具结果 metadata，模型不可见）。 */
+  targetSessionId?: string;
+  /** 失败回执「查看详情」的成员 id（agentTree 节点 id / 后台任务 id），与成员条 chip 打开的是同一个成员视图。 */
+  memberId?: string;
+  /** 失败回执「重试」草稿里的任务标题（来自派发时的任务描述，不是角色名）。 */
+  retryTitle?: string;
+  /** 失败原因的归类键（failureCode，缺省时按失败文本分类）；连续同因失败的任务卡据此折叠。 */
+  failureCause?: string;
+  /** 终态时间戳：判断「其后是否出现过成功回复」。 */
+  endedAt?: number;
 }
 
-const TASK_TERMINAL = new Set(['completed', 'failed', 'cancelled', 'expired', 'orphaned']);
-const AGENT_FAILED = new Set(['failed', 'cancelled', 'killed', 'blocked', 'dead-log-only']);
+const TASK_STATS_MARKER = '\nStats:\n';
+const RESULT_TOOLS = new Set(['Task', 'spawn_agent', 'AgentSpawn', 'wait_agent']);
+
+function reportBody(output: string): string {
+  const text = output.replace(/\r\n/g, '\n');
+  const envelope = /^Agent \[[^\n]+\] completed[^\n]*:\n\n/.exec(text);
+  if (!envelope) return text;
+  const resultMarker = envelope[0].endsWith(' completed task:\n\n')
+    ? text.indexOf('\n\nResult:\n')
+    : -1;
+  const start = resultMarker >= 0 ? resultMarker + '\n\nResult:\n'.length : envelope[0].length;
+  const stats = text.lastIndexOf(TASK_STATS_MARKER);
+  const body = text.slice(start, stats >= start ? stats : undefined).trim();
+  if (stats < start) return body;
+  // Stats are internal bookkeeping, but these two lines are actionable for the user.
+  const notes = text.slice(stats).split('\n').filter((line) => /^- (?:Worktree|Missing tools): /.test(line));
+  return notes.length ? `${body}\n\n${notes.join('\n')}` : body;
+}
+
+// Display-only filenames: preserve public URLs and relative paths, including report content.
+function displayPaths(text: string): string {
+  return text
+    .replace(/(["'`])((?:file:\/\/)?(?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])[^\n]*?)\1/g,
+      (_match, quote: string, path: string) => `${quote}${basename(path)}${quote}`)
+    .replace(/(^|[\s(<（：，「【、])(?:file:\/\/)?((?:\/(?:Users|home|tmp|var|private|workspace|workspaces|Volumes|mnt|opt|srv)\/|[A-Za-z]:[\\/])[^\s"'`<>()[\]（）：，。「」【】、]+)/g,
+      (_match, prefix: string, path: string) => `${prefix}${basename(path)}`);
+}
+
+function displayArgument(value: unknown): unknown {
+  if (typeof value === 'string') return displayPaths(value);
+  if (Array.isArray(value)) return value.map(displayArgument);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, displayArgument(child)]));
+  }
+  return value;
+}
+
+function waitReport(output: string, t: Translations): string {
+  return output.replace(/^Wait results \([^\n]*\):\n*/, '').split('\n').flatMap((line) => {
+    const status = /^\S+ \[[^\]]+\] .* — ([\w-]+) \([^\n]*\)$/.exec(line)?.[1];
+    if (status) {
+      if (status === 'completed') return [];
+      return [status === 'running' || status === 'running-recovered'
+        ? t.chat.delegationReceipt.working
+        : t.chat.delegationReceipt.failed];
+    }
+    if (/^ {3}(?:Stats: \d+ iterations, \d+ tools|Still in progress after \d+ms timeout)/.test(line)) return [];
+    if (/^\[[^\]]+\] NOT FOUND$/.test(line)) return [t.chat.delegationReceipt.failed];
+    return [line.replace(/^ {3}Result: /, '').replace(/^ {3}Error: /, `${t.chat.delegationReceipt.failed}: `)];
+  }).join('\n').trim();
+}
+
+function withoutRepeatedReport(toolCall: ToolCall): ToolCall {
+  const result = toolCall.result;
+  const metadata = result?.metadata;
+  const nested = metadata?.result;
+  if (!result?.success || typeof result.output !== 'string'
+    || metadata?.artifactRole !== 'multiagent-result'
+    || !nested || typeof nested !== 'object' || Array.isArray(nested)) return toolCall;
+  const fields = nested as Record<string, unknown>;
+  if (typeof fields.output !== 'string' || !fields.output.trim()) return toolCall;
+
+  // Compare the report itself, excluding only the producer's known receipt envelope.
+  // A matching prefix/subset is not enough: different findings must remain available.
+  const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
+  const candidate = normalize(fields.output);
+  const report = reportBody(result.output);
+  if (normalize(result.output) !== candidate && normalize(report) !== candidate) return toolCall;
+
+  const displayFields = { ...fields };
+  delete displayFields.output;
+  return {
+    ...toolCall,
+    result: { ...result, metadata: { ...metadata, result: displayFields } },
+  };
+}
+
+/** Keep stored/model-facing receipts intact; project the user's report for every card surface. */
+export function toDelegationDisplayToolCall(
+  storedToolCall: ToolCall,
+  t: Translations,
+  /** 子代理节点/任务的实时状态：交接回执落库后不会改写，终态时用它收口，避免「已完成」旁还写着「工作中」。 */
+  presentation?: Pick<DelegationPresentation, 'state' | 'outcomeKey'> | null,
+): ToolCall {
+  if (!RESULT_TOOLS.has(storedToolCall.name)
+    && storedToolCall.result?.metadata?.artifactRole !== 'multiagent-result') return storedToolCall;
+  const toolCall = withoutRepeatedReport(storedToolCall);
+  const result = toolCall.result;
+  const shortDescription = toolCall.shortDescription;
+  let output = result?.output;
+  let handedOff = false;
+  if (typeof output === 'string') {
+    if (result?.success) {
+      if (/^Agent \[[^\n]+\] (?:exceeded foreground budget and continues in background|spawned in background):/.test(output)
+        || /^已在后台开始处理「/.test(output)) {
+        // 展示副本里英文标记被改写掉了：把「已交给后台」这一事实留在 metadata，状态词才不会退成「已完成」。
+        handedOff = true;
+        // 没有子代理的实时事实（树未载入/节点已不在）时不下断言：既不说「工作中」也不说「已完成」。
+        output = !presentation
+          ? ''
+          : presentation.outcomeKey
+            ? t.outcomeWords[presentation.outcomeKey].badge.label
+            : t.chat.delegationReceipt[presentation.state];
+      } else {
+        output = toolCall.name === 'wait_agent' ? waitReport(output, t) : reportBody(output);
+      }
+    }
+    output = displayPaths(output);
+  }
+  return {
+    ...toolCall,
+    arguments: displayArgument(toolCall.arguments) as ToolCall['arguments'],
+    ...(shortDescription ? {
+      // Model-authored bookkeeping such as "Use spawn_agent" must not override
+      // the existing localized tool-action template (including in English UI).
+      shortDescription: [...RESULT_TOOLS].some((name) => shortDescription.includes(name))
+        ? undefined
+        : displayPaths(shortDescription),
+    } : {}),
+    ...(result ? { result: { ...result, output, ...(handedOff ? { metadata: { ...result.metadata, background: true } } : {}) } } : {}),
+  };
+}
 
 function basename(value: string): string {
   const normalized = value.split(/[?#]/, 1)[0] || value;
@@ -48,27 +203,53 @@ function completedStepCount(step: LastToolStep | undefined, current: number | un
   return count > 0 ? count : undefined;
 }
 
-function fromTask(task: Task): DelegationPresentation {
-  const terminal = TASK_TERMINAL.has(task.status);
+function taskFailureCause(task: Task): string | undefined {
+  const reason = task.failure?.reason;
+  if (isAgentFailureCode(reason)) return `code:${reason}`;
+  const category = classifyAgentError({ message: task.failure?.message || task.summary })?.category;
+  // 'generic' is the classifier's catch-all: unrelated failures land there, so it is not a shared cause.
+  return category && category !== 'generic' ? `category:${category}` : undefined;
+}
+
+function fromTask(task: Task, t: Translations): DelegationPresentation {
+  const incomplete = task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE;
+  const terminal = isTaskTerminalStatus(task.status);
   const state: DelegationReceiptState = !terminal
     ? 'working'
     : task.status === 'completed'
       ? 'completed'
-      : 'failed';
+      : task.status === 'cancelled'
+        ? 'cancelled'
+        : 'failed';
   return {
     state,
-    title: task.title,
+    outcomeKey: incomplete ? 'delete-incomplete' : undefined,
+    leftoverPaths: incomplete ? task.leftoverPaths : undefined,
+    title: (incomplete ? deleteIncompleteFileNames(task.leftoverPaths) : undefined)
+      ?? displayPaths(backgroundTaskLabel(task, t)),
     lastToolStep: task.progress?.lastToolStep,
-    stepCount: terminal
+    guiDisclosures: task.progress?.guiDisclosures,
+    activityIds: taskActivityIds(task),
+    sessionId: task.sessionId,
+    stepCount: terminal && !incomplete
       ? completedStepCount(task.progress?.lastToolStep, task.progress?.current)
       : undefined,
     outputs: task.outputRefs.flatMap((ref) => {
       const output = taskOutput(ref);
       return output ? [output] : [];
     }),
-    failure: state === 'failed' ? task.failure?.message || task.summary : undefined,
-    toolFailure: isLastToolFailureVisible(task.status) ? task.progress?.lastToolFailure : undefined,
+    failure: state === 'failed' ? backgroundTaskFailureCopy(task, t) ?? undefined : undefined,
+    memberId: task.id,
+    failureCause: state === 'failed' ? taskFailureCause(task) : undefined,
+    endedAt: state === 'failed' || state === 'cancelled' ? task.completedAt ?? task.updatedAt : undefined,
+    toolFailure: !incomplete && isLastToolFailureVisible(task.status) ? task.progress?.lastToolFailure : undefined,
   };
+}
+
+export function delegatedBackgroundTaskId(toolCall: ToolCall): string | undefined {
+  const receipt = toolCall.result?.metadata?.sessionTask as { tasks?: Array<{ taskId?: unknown }> } | undefined;
+  return Array.isArray(receipt?.tasks) && receipt.tasks.length === 1 && typeof receipt.tasks[0]?.taskId === 'string'
+    ? receipt.tasks[0].taskId : undefined;
 }
 
 function extractSpawnAgentId(toolCall: ToolCall): string | undefined {
@@ -78,17 +259,21 @@ function extractSpawnAgentId(toolCall: ToolCall): string | undefined {
   return match?.[1];
 }
 
-function fromAgent(node: AgentTreeNode): DelegationPresentation {
-  const state: DelegationReceiptState = node.status === 'completed'
-    ? 'completed'
-    : AGENT_FAILED.has(node.status)
-      ? 'failed'
-      : 'working';
+function fromAgent(node: AgentTreeNode, t: Translations): DelegationPresentation {
+  const outcomeKey = resolveAgentNodeOutcomeKey(node.status, node.failureCode);
+  const state: DelegationReceiptState = outcomeKey === 'working' || outcomeKey === 'waiting-input'
+    ? 'working'
+    : outcomeKey === 'completed'
+      ? 'completed'
+      : outcomeKey === 'cancelled-by-user' ? 'cancelled' : 'failed';
   const terminal = state !== 'working';
   return {
     state,
-    title: node.task?.trim() || node.role,
+    outcomeKey,
+    title: agentNodeLabel(node, t.agentRoleLabels),
     lastToolStep: node.lastToolStep,
+    guiDisclosures: node.guiDisclosures,
+    activityIds: [node.id],
     stepCount: terminal ? completedStepCount(node.lastToolStep, undefined) : undefined,
     outputs: node.evidenceRefs.flatMap((ref) => {
       if (ref.kind !== 'file' && ref.kind !== 'artifact') return [];
@@ -99,25 +284,79 @@ function fromAgent(node: AgentTreeNode): DelegationPresentation {
         kind: ref.ref.startsWith('http://') || ref.ref.startsWith('https://') ? 'url' as const : 'file' as const,
       }];
     }),
-    failure: state === 'failed' ? node.failureReason || node.progress : undefined,
+    failure: state === 'failed' ? agentFailureReason(node, t) : undefined,
+    memberId: node.id,
+    endedAt: state === 'cancelled' ? node.completedAt ?? node.updatedAt : undefined,
+    branch: terminal && node.worktreeState.status === 'preserved' ? node.worktreeState.branch : undefined,
+    failureCode: state === 'failed' ? node.failureCode : undefined,
   };
+}
+
+function retryTitleFrom(toolCall: ToolCall): string | undefined {
+  const args = toolCall.arguments ?? {};
+  const raw = [args.title, args.task, args.description, args.prompt].find((value) => typeof value === 'string' && value.trim());
+  if (typeof raw !== 'string') return undefined;
+  const line = raw.split('\n').map((part) => part.trim()).find((part) => part && !/^\[工作目录[:：]/.test(part));
+  if (!line) return undefined;
+  const title = displayPaths(line);
+  return title.length > 60 ? `${title.slice(0, 60)}…` : title;
 }
 
 export function deriveDelegationPresentation(
   toolCall: ToolCall,
   tasks: Task[],
   agentNodes: AgentTreeNode[],
+  t: Translations = languages[useAppStore.getState().language] ?? languages.zh,
+  members: readonly { agentId: string; status: string }[] = [],
+): DelegationPresentation | null {
+  const memberById = new Map(members.map((member) => [member.agentId, member]));
+  const nodes = agentNodes.map((node) => reconcileAgentNodeLifecycle(node, memberById.get(node.id)));
+  const presentation = derivePresentation(toolCall, tasks, nodes, t);
+  if (presentation?.state !== 'failed' && presentation?.state !== 'cancelled') return presentation;
+  const retryTitle = retryTitleFrom(toolCall) ?? (presentation.state === 'failed' ? presentation.title : undefined);
+  return { ...presentation, retryTitle };
+}
+
+function derivePresentation(
+  toolCall: ToolCall,
+  tasks: Task[],
+  agentNodes: AgentTreeNode[],
+  t: Translations,
 ): DelegationPresentation | null {
   if (!toolCall.result) return null;
+  if (toolCall.name === 'delegate_session') {
+    const delegationReceipt = parseDelegateSessionReceipt(toolCall.result);
+    if (!delegationReceipt || !t) return null;
+    return {
+      state: 'completed',
+      title: humanizeToolStep(toolCall.name, toolCall.arguments, t, undefined, 'completed', undefined, { delegationReceipt }),
+      outputs: [],
+      activityIds: [],
+      ...(typeof toolCall.result.metadata?.targetSessionId === 'string' && toolCall.result.metadata.targetSessionId
+        ? { targetSessionId: toolCall.result.metadata.targetSessionId } : {}),
+    };
+  }
   if (toolCall.name === 'delegate_task') {
-    const task = tasks.find((candidate) => candidate.toolCallId === toolCall.id);
-    return task ? fromTask(task) : null;
+    const taskId = delegatedBackgroundTaskId(toolCall);
+    const task = tasks.find((candidate) => candidate.toolCallId === toolCall.id || candidate.id === taskId);
+    return task ? fromTask(task, t) : null;
   }
   if (toolCall.name === 'spawn_agent') {
     const agentId = extractSpawnAgentId(toolCall);
-    if (!agentId) return null;
-    const node = agentNodes.find((candidate) => candidate.id === agentId);
-    return node ? fromAgent(node) : null;
+    if (agentId) {
+      const node = agentNodes.find((candidate) => candidate.id === agentId || candidate.backgroundAgentId === agentId);
+      return node ? fromAgent(node, t) : null;
+    }
+    // A crash can persist the dispatched call before its result records the child id.
+    // The session-scoped tree may already have the recovered child's stronger fact.
+    // Only an exact, unique task match for an interrupted background spawn is safe.
+    const task = toolCall.arguments?.task;
+    if (toolCall.arguments?.run_in_background !== true || typeof task !== 'string' || !task.trim()
+      || !isToolInterruptionPlaceholder(toolCall.result.error)
+      || !toolCall.result.error?.toLowerCase().includes('process crashed')) return null;
+    const matches = agentNodes.filter((node) => node.background
+      && node.failureCode === AgentFailureCode.ParentGone && node.task === task);
+    return matches.length === 1 ? fromAgent(matches[0], t) : null;
   }
   return null;
 }

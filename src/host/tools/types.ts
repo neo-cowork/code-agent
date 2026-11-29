@@ -7,7 +7,7 @@ import type {
   ToolDefinition,
 } from '../../shared/contract';
 import type { PermissionBoundaryRef } from '../../shared/contract/permissionBoundary';
-import type { PermissionRequestReason } from '../../shared/contract/permission';
+import type { PermissionAskResult, PermissionRequestReason } from '../../shared/contract/permission';
 import type {
   ConversationExecutionIntent,
   WorkbenchToolScope,
@@ -28,6 +28,8 @@ export interface Tool extends ToolDefinition {
 export interface ToolContext {
   /** Native Run identity only; Agent Team identity lives in swarmRunScope. */
   runId?: string;
+  /** Native parent used for child-agent settlement, distinct from a surface owner. */
+  spawnParentRunId?: string;
   /** Conversation turn that owns this tool call and its durable projections. */
   turnId?: string;
   /** Stable user message that originated this native turn. */
@@ -60,6 +62,8 @@ export interface ToolContext {
   workingDirectory: string;
 
   requestPermission: (request: PermissionRequestData) => Promise<boolean>;
+  /** Per-request rich results used only while a child approval is bridged to its parent. */
+  permissionAskResults?: WeakMap<PermissionRequestData, PermissionAskResult>;
   abortSignal?: AbortSignal;
   /** Runtime stop hook used by terminal browser guards. */
   forceFinalResponse?: (reason: string, prompt?: string) => void;
@@ -69,6 +73,8 @@ export interface ToolContext {
   allowedToolNames?: readonly string[];
   /** 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。 */
   foregroundToolFace?: boolean;
+  /** 本次 LLM 请求实际下发的工具名列表（来自 requestManifest）；缺省表示未知。 */
+  requestToolNames?: readonly string[];
   /** Run-scoped discovery source; production callers omit it and use the app singleton. */
   skillDiscoveryService?: SkillDiscoveryService;
   /** Run-scoped telemetry owner propagated to spawned agents. */
@@ -193,6 +199,8 @@ export interface ToolContext {
   approvedToolCall?: {
     toolName: string;
     args: Record<string, unknown>;
+    /** Literal file grants minted by the approval boundary for this exact call. */
+    sandboxWriteFile?: string | readonly string[];
   };
   /** 当前 turn 的显式工具作用域 */
   toolScope?: WorkbenchToolScope;
@@ -243,12 +251,21 @@ export interface PermissionRequestData {
    */
   argsFingerprint?: string;
   ledgerFaithful?: boolean;
+  /**
+   * True when a child ToolExecutor (e.g. subagentToolRuntime) forwards its own
+   * permission ask through the parent's canUseTool / requestPermission and will
+   * record the ledger row itself (with origin='subagent'), preventing a duplicate
+   * parent recordInToolPermissionAsk entry.
+   */
+  ledgerRecordedByChild?: boolean;
 }
 
 export interface ToolExecutionResult {
   success: boolean;
   output?: string;
   error?: string;
+  /** Display text for a failure whose error contains model guidance. */
+  userMessage?: string;
   outputPath?: string; // Explicit path for file-producing tools (consumed by frontend artifact detection)
   result?: unknown; // For caching purposes
   fromCache?: boolean; // Indicates if result was from cache

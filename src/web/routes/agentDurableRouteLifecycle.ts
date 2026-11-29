@@ -1,3 +1,4 @@
+import { getSpawnGuard } from '../../host/agent/spawnGuard';
 import type { Response } from 'express';
 import type { AgentEngineRunResult } from '../../shared/contract/agentEngine';
 import type { ExternalAgentEngineKind } from '../../shared/contract/agentEngine';
@@ -7,6 +8,7 @@ import type { DurableRunReadService } from '../../host/app/durableRunReadService
 import type { DurableRunRolloutPolicy } from '../../host/app/durableRunRollout';
 import type { RunHandle } from '../../host/runtime/runContext';
 import type { RunRegistry } from '../../host/runtime/runRegistry';
+import { DurableStaleHandleError } from '../../host/runtime/durableLeaseGuards';
 import { finalizeOrParkDurableRun } from '../../host/agent/orchestrator/durableRunTerminal';
 import { resolveWorkspacePath } from '../../host/runtime/workspaceScope';
 import {
@@ -63,6 +65,7 @@ class AgentDurableRouteRunLifecycle {
   async markSuccess(input: AgentDurableRouteRunSuccess): Promise<ExternalEngineTerminalStatus> {
     if (this.terminalStatus) return this.terminalStatus;
     if ('result' in input) {
+      if (this.runHandle) getSpawnGuard().settleParentRun(this.deps.sessionId, this.runHandle.context.runId, input.result.status === 'cancelled');
       this.terminalStatus = this.externalLifecycle
         ? await this.externalLifecycle.finish(
           input.result,
@@ -73,6 +76,7 @@ class AgentDurableRouteRunLifecycle {
       return this.terminalStatus;
     }
     const finalStatus = input.finalStatus;
+    if (this.runHandle && finalStatus !== 'interrupted') getSpawnGuard().settleParentRun(this.deps.sessionId, this.runHandle.context.runId);
     const durableStatus: ExternalEngineTerminalStatus = finalStatus === 'completed'
       ? 'completed'
       : finalStatus === 'interrupted' ? 'cancelled' : 'failed';
@@ -88,6 +92,7 @@ class AgentDurableRouteRunLifecycle {
         cancelled: true,
       }, () => this.commitRouteTerminal(finalStatus, durableStatus));
     } else {
+      if (finalStatus === 'interrupted' && this.runHandle) getSpawnGuard().settleParentRun(this.deps.sessionId, this.runHandle.context.runId, true);
       await this.commitRouteTerminal(finalStatus, durableStatus);
     }
     this.terminalStatus = durableStatus;
@@ -100,19 +105,28 @@ class AgentDurableRouteRunLifecycle {
     durableStatus: ExternalEngineTerminalStatus,
   ): Promise<void> {
     if (!(this.deps.durableActivation && this.runHandle)) return;
-    await this.deps.runRegistry.terminalDurable(this.runHandle.context.runId, {
-      now: Date.now(),
-      status: durableStatus,
-      reason: finalStatus,
-      event: {
-        type: `run_${finalStatus}`,
-        payload: { sessionId: this.deps.sessionId },
-        recordedAt: Date.now(),
-      },
-    }, this.runHandle);
+    try {
+      await this.deps.runRegistry.terminalDurable(this.runHandle.context.runId, {
+        now: Date.now(),
+        status: durableStatus,
+        reason: finalStatus,
+        event: {
+          type: `run_${finalStatus}`,
+          payload: { sessionId: this.deps.sessionId },
+          recordedAt: Date.now(),
+        },
+      }, this.runHandle);
+    } catch (error) {
+      // 这条 run 已被新 handle 接管（恢复后续跑）：本轮的结果照常返回，终态归新 handle 写。
+      if (!(error instanceof DurableStaleHandleError)) throw error;
+      this.deps.logger.warn('Durable Run terminal superseded by a newer handle; keeping the route result', { finalStatus, ...error.details });
+    }
   }
 
   async markFailure(input: { disconnected: boolean; message: string }): Promise<void> {
+    if (this.runHandle && !this.terminal) {
+      getSpawnGuard().settleParentRun(this.deps.sessionId, this.runHandle.context.runId, input.disconnected);
+    }
     if (this.externalLifecycle && !this.terminal) {
       try {
         await this.externalLifecycle.finish({
@@ -143,7 +157,11 @@ class AgentDurableRouteRunLifecycle {
         this.terminalStatus = input.disconnected ? 'cancelled' : 'failed';
         this.terminal = true;
       } catch (error) {
-        this.deps.logger.error('Durable Run terminal commit failed:', error);
+        if (error instanceof DurableStaleHandleError) {
+          this.deps.logger.warn('Durable Run failure terminal superseded by a newer handle', error.details);
+        } else {
+          this.deps.logger.error('Durable Run terminal commit failed:', error);
+        }
       }
     }
   }
@@ -260,25 +278,6 @@ export function resolveAgentDurableActivation(
     return null;
   }
   return rollout?.policy.durableActivation ?? true;
-}
-
-export async function cancelDisconnectedAgentRouteRun(input: {
-  runRegistry: RunRegistry;
-  runHandle: RunHandle;
-  sessionId: string;
-  durableActivation: boolean;
-}): Promise<void> {
-  await input.runHandle.cancel('user');
-  if (!input.durableActivation) {
-    input.runRegistry.unregister(input.runHandle.context.runId, input.runHandle);
-    return;
-  }
-  await input.runRegistry.terminalDurable(input.runHandle.context.runId, {
-    now: Date.now(),
-    status: 'cancelled',
-    reason: 'client_disconnected_before_stream',
-    event: { type: 'run_cancelled', payload: { sessionId: input.sessionId }, recordedAt: Date.now() },
-  }, input.runHandle);
 }
 
 export async function isDurableTerminalNativeControl(input: {

@@ -46,6 +46,7 @@ import {
   stripRawHtmlOutsideCode,
 } from './messageContentParts';
 import { CronRunMessageFrame, useIsCronRunSession } from './CronRunMessageFrame';
+import { stripCronPromptDecoration } from '@shared/cronRunMessage';
 
 /**
  * 把"本地 HTML 文件"的 href 解析成可预览的路径；非本地 HTML 返回 null。
@@ -98,7 +99,7 @@ function plainText(value: React.ReactNode): string {
 }
 
 // Main message content component
-export const MessageContent: React.FC<MessageContentProps> = memo(function MessageContent({ content, isUser, isStreaming = false, messageId, mediaContext, streamingTailStart }) {
+export const MessageContent: React.FC<MessageContentProps> = memo(function MessageContent({ content, isUser, isStreaming = false, messageId, mediaContext, streamingTailStart, codeCollapseLines }) {
   const { t } = useI18n();
   const openPreview = useAppStore((state) => state.openPreview);
   const workingDirectory = useAppStore((state) => state.workingDirectory);
@@ -243,12 +244,12 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
           if (language === 'document') {
             return <DocumentBlock spec={codeContent} />;
           }
-          return <CodeBlock language={language} code={codeContent} deferOffscreenLayout={!isStreaming} isStreaming={isStreaming} />;
+          return <CodeBlock language={language} code={codeContent} deferOffscreenLayout={!isStreaming} isStreaming={isStreaming} collapseLines={codeCollapseLines} />;
         }
 
         // Block text retains a trailing newline; inline code normalizes newlines to spaces.
         if (!className && isCodeBlock && (codeContent === '' || codeText.endsWith('\n'))) {
-          return <CodeBlock language="" code={codeContent} deferOffscreenLayout={!isStreaming} isStreaming={isStreaming} />;
+          return <CodeBlock language="" code={codeContent} deferOffscreenLayout={!isStreaming} isStreaming={isStreaming} collapseLines={codeCollapseLines} />;
         }
 
         return (
@@ -563,23 +564,28 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         );
       },
     }),
-    [t, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId]
+    [t, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines]
   );
 
   // For user messages, render as plain text (no markdown processing)
   // 使用 span 而非 div，避免复制时末尾多出换行符
   if (isUser) {
+    // cron/heartbeat 运行记录的首条用户消息存的是「任务 + host 注入的机器尾段」
+    // （模型必须收到完整 prompt，存储不动）；气泡只显示任务本身。老记录同样带尾段，
+    // 在渲染层切割即可新旧同治，fork 出的续聊子会话复制的前缀也一并干净。
+    // /create-role、/create-team 的确定性种子前缀只给 host 触发 skill，气泡只显示用户自己的那句话（存储不动）。
+    const displayContent = stripCronPromptDecoration(content).replace(/^\/create-(?:role|team)\s+(?=\S)/, '');
     // 核心功能触发词（@neo / /goal / /workflow）上色，正文逐字符不变
-    const trigger = parseLeadingTriggerToken(content);
+    const trigger = parseLeadingTriggerToken(displayContent);
     return (
-      <span className="text-sm leading-relaxed whitespace-pre-wrap break-words block">
+      <span className="text-sm leading-relaxed whitespace-pre-wrap break-words block" data-testid="user-message-content">
         {trigger ? (
           <>
             {trigger.prefix}
             <span className={trigger.className} data-testid={`trigger-token-${trigger.kind}`}>{trigger.token}</span>
             {trigger.rest}
           </>
-        ) : content}
+        ) : displayContent}
       </span>
     );
   }

@@ -3,12 +3,19 @@
 // 退避序列 / 错误分类判据 / 失败通知去重+冷却 / 连败计数
 // + notifyWhen 通知门（N-CRON-RESTATE-HUMAN-WHEN）
 // ============================================================================
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const configState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 const notifyState = vi.hoisted(() => ({ notifyTaskComplete: vi.fn() }));
+
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: configState.language } }) }),
+}));
 vi.mock('../../../src/host/services/infra/notificationService', () => ({
   notificationService: { notifyTaskComplete: notifyState.notifyTaskComplete },
 }));
+// buildMaxRunsDisabledSummary / buildBudgetDisabledSummary 都读 ui.language 决定停用文案语言；
+// 单测默认固定中文（configState.language 重置点在下方全局 afterEach），预算用例按 it.each 切 en。
 
 import {
   classifyCronFailure,
@@ -16,13 +23,33 @@ import {
   cronNotifyQuietRound,
   cronRetryBackoffMs,
   CronFailureNoticeGate,
+  cronDisableReasonForFailure,
   notifyCronAgentExecution,
+  notifyCronJobDisabled,
 } from '../../../src/host/cron/cronFailurePolicy';
 import { buildCronAgentActionResult, cronAgentRunHasAlert } from '../../../src/host/cron/cronNormalizers';
 import { CRON_GUARDRAILS } from '../../../src/shared/constants';
 import type { CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
 import { buildCronLoginWallStopCode } from '../../../src/shared/utils/browserLoginWall';
 import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN } from '../../../src/shared/utils/cronCloudUnavailable';
+import { CRON_RUNTIME_NOT_READY_MESSAGE_EN } from '../../../src/shared/utils/cronRuntimeNotReady';
+import { cronCenterEn, cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
+
+const failureCases = [
+  ['auth', '未认证或登录已过期 {"code":"UNAUTHORIZED"}', 'failureAuth'],
+  ['quota', 'usage limit reached. 5-hour window resets at 2026-11-22T12:00:00Z', 'failureQuotaUnknown'],
+  ['rate_limit', '429 Too Many Requests', 'failureRateLimit'],
+  ['network', 'fetch failed: ECONNRESET', 'failureNetwork'],
+  ['timeout', 'Cron job run exceeded its 60s time limit.', 'failureTimeout'],
+  ['runtime_starting', CRON_RUNTIME_NOT_READY_MESSAGE_EN, 'failureRuntimeStarting'],
+  ['other', '', 'failureOther'],
+  ['other', undefined, 'failureOther'],
+] as const;
+
+afterEach(() => {
+  configState.language = 'zh';
+  notifyState.notifyTaskComplete.mockClear();
+});
 
 describe('cronRetryBackoffMs：指数退避序列', () => {
   it('30s → 60s → 120s → 240s（BASE×FACTOR^(n-1)）', () => {
@@ -50,6 +77,12 @@ describe('classifyCronFailure：错误分类判据（集中一处）', () => {
     expect(classifyCronFailure('Request was cancelled while waiting')).toBe('capacity-wait');
     expect(classifyCronFailure('agent call aborted while queued')).toBe('capacity-wait');
     expect(classifyCronFailure('agent call aborted before admission')).toBe('capacity-wait');
+  });
+
+  it('budget permanent failures select the budget notification branch, including legacy messages', () => {
+    expect(cronDisableReasonForFailure(new Error('Cron job run exceeded its $0.01 budget limit (spent $0.0234).'))).toBe('budget');
+    expect(cronDisableReasonForFailure('Cron job run exceeded its $0.01 budget limit.')).toBe('budget');
+    expect(cronDisableReasonForFailure(new Error('unsupported_action'))).toBe('permanent');
   });
 
   it('自有错误码/配置校验/预算/无人值守停车 → permanent（重试无用）', () => {
@@ -107,6 +140,69 @@ describe('classifyCronFailure：错误分类判据（集中一处）', () => {
     // 展示层新增 cloud_unavailable 后，host 策略分类口径不变：英文固定句同样走 transient 退避。
     expect(classifyCronFailure(CRON_CLOUD_UNAVAILABLE_MESSAGE_EN)).toBe('transient');
     expect(classifyCronFailure(new Error('Command failed: exit 1'))).toBe('transient');
+  });
+});
+
+describe('notifyCronJobDisabled：预算 / permanent / max_runs 文案', () => {
+  const definition = {
+    id: 'job-budget',
+    name: '预算任务',
+    scheduleType: 'every' as const,
+    schedule: { type: 'every' as const, interval: 1, unit: 'hours' as const },
+    action: { type: 'shell' as const, command: 'echo ok' },
+    runsOn: 'local' as const,
+    maxRunBudget: 0.01,
+    maxRuns: 2,
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const execution = (error?: string): CronJobExecution => ({
+    id: 'execution-budget',
+    jobId: definition.id,
+    status: 'failed',
+    scheduledAt: 1,
+    retryAttempt: 0,
+    ...(error ? { error } : {}),
+  });
+
+  it.each([
+    ['zh', '本次运行花费 $0.0234，超过了你设的单次预算上限 $0.01，任务已自动停用。可在「自动化中心 → 定时任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。'],
+    ['en', 'This run spent $0.0234, over your per-run budget cap of $0.01, so the task was disabled. Raise "Per-run budget cap (USD)" under Automation Center → Scheduled tasks and re-enable it.'],
+  ] as const)('%s budget copy includes spend, cap, and re-enable path', (language, expected) => {
+    configState.language = language;
+    notifyCronJobDisabled(
+      definition,
+      execution('Cron job run exceeded its $0.01 budget limit (spent $0.0234).'),
+      'budget',
+    );
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ summary: expected }),
+      { force: true },
+    );
+    expect(expected).not.toContain('config/auth');
+    expect(expected).not.toContain('exceeded its $');
+  });
+
+  it('legacy budget copy drops the unparseable spend and the other branches keep their copy', () => {
+    notifyCronJobDisabled(definition, execution('Cron job run exceeded its $0.01 budget limit.'), 'budget');
+    notifyCronJobDisabled(definition, execution('unsupported_action'), 'permanent');
+    notifyCronJobDisabled(definition, execution(), 'max_runs');
+    const summaries = notifyState.notifyTaskComplete.mock.calls.map((call) => String(call[0]?.summary));
+    expect(summaries[0]).toBe('本次运行超过了你设的单次预算上限 $0.01，任务已自动停用。可在「自动化中心 → 定时任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。');
+    expect(summaries[1]).toContain('因配置/鉴权类错误停用');
+    expect(summaries[2]).toContain('已达运行次数上限（2 次）已自动停用');
+  });
+
+  it('real-run shape: cause-chain suffix after the budget message still maps to budget', () => {
+    // 真跑实录（④）：execution.error 是 cronFailureSourceText 拼的 cause 链，
+    // 预算消息后面跟着「成本超限：…」行——解析只认行首前缀，不许被尾巴顶回 permanent。
+    const joined = 'Cron job run exceeded its $0.01 budget limit (spent $0.0141).\n成本超限：单 case 实际成本 $0.014143 超过上限 $0.010000';
+    const reason = cronDisableReasonForFailure(joined);
+    expect(reason).toBe('budget');
+    notifyCronJobDisabled(definition, execution(joined), reason);
+    const summary = String(notifyState.notifyTaskComplete.mock.calls[0][0]?.summary);
+    expect(summary).toBe('本次运行花费 $0.0141，超过了你设的单次预算上限 $0.01，任务已自动停用。可在「自动化中心 → 定时任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。');
   });
 });
 
@@ -275,7 +371,33 @@ describe('notifyCronAgentExecution：notifySuppressed 完成通知门', () => {
     expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(1);
     const payload = notifyState.notifyTaskComplete.mock.calls[0]?.[0] as { succeeded: boolean; summary: string };
     expect(payload.succeeded).toBe(false);
-    expect(payload.summary).toContain('provider 500');
+    expect(payload.summary).toBe('定时任务失败：运行失败');
+  });
+
+  it.each([
+    ['en', failureCases[0][1], 'Scheduled task failed: The model account was not authorized (the key is wrong or expired).', /[\p{Script=Han}{}]/u],
+    ['zh', '401 Unauthorized: invalid api key {"code":"UNAUTHORIZED"}', '定时任务失败：模型账号没通过授权（密钥错误或已过期）', /[a-z{}]/i],
+  ] as const)('localizes the %s auth failure without provider text', (language, error, expected, forbidden) => {
+    configState.language = language;
+    notifyCronAgentExecution(agentDefinition, execution('failed', undefined, error), new CronFailureNoticeGate());
+    const payload = notifyState.notifyTaskComplete.mock.calls[0]?.[0] as { code: string; failureKind: string; summary: string };
+    expect(payload).toMatchObject({ code: 'CRON_FAILURE', failureKind: 'auth' });
+    expect(payload.summary).toBe(expected);
+    expect(payload.summary).not.toMatch(forbidden);
+  });
+
+  describe.each([
+    ['en', 'Scheduled task failed: ', cronCenterEn.cronCenter],
+    ['zh', '定时任务失败：', cronCenterZh.cronCenter],
+  ] as const)('%s host failure copy matches Cron Center', (language, prefix, copy) => {
+    it.each(failureCases)('%s uses %s only to classify the failure', (kind, error, key) => {
+      configState.language = language;
+      notifyCronAgentExecution(agentDefinition, execution('failed', undefined, error), new CronFailureNoticeGate());
+      expect(notifyState.notifyTaskComplete).toHaveBeenCalledWith(expect.objectContaining({
+        failureKind: kind,
+        summary: prefix + copy[key],
+      }), { force: true, urgent: false });
+    });
   });
 
   it('同因失败冷却照旧生效（与安静门正交）', () => {
@@ -283,6 +405,13 @@ describe('notifyCronAgentExecution：notifySuppressed 完成通知门', () => {
     notifyCronAgentExecution(agentDefinition, execution('failed', undefined, 'boom'), gate);
     notifyCronAgentExecution(agentDefinition, execution('failed', undefined, 'boom'), gate);
     expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates by the provider error even when two errors display the same sentence', () => {
+    const gate = new CronFailureNoticeGate();
+    notifyCronAgentExecution(agentDefinition, execution('failed', undefined, 'provider failure alpha'), gate);
+    notifyCronAgentExecution(agentDefinition, execution('failed', undefined, 'provider failure beta'), gate);
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -423,5 +552,81 @@ describe('notifyCronAgentExecution：urgencyCriteria 通知门矩阵（N-CRON-UR
     const loginWallPayload = notifyState.notifyTaskComplete.mock.calls[1]?.[0] as { code?: string };
     expect(failedPayload.succeeded).toBe(false);
     expect(loginWallPayload.code).toBe('CRON_LOGIN_WALL_STOP');
+  });
+});
+
+// ============================================================================
+// notifyCronJobDisabled（N-FIX-NOTIFY-FAILURE-FOREGROUND-BANNER-FU2-FU1）：
+// 三种停用原因（连败/永久配置错/到数）的通知载荷都必须带 jobId——无会话执行
+// （如云端 run）的「查看」点击只有靠它落 Cron Center 选中该任务（重新启用入口
+// 在那里），不带 jobId 时点击只是空操作 dismiss（FB-551/FB-543）。
+// 同时钉死不带 code/failureKind：带上的话 renderer 会把它当云端不可用文案翻译。
+// ============================================================================
+describe('notifyCronJobDisabled：停用通知载荷带 jobId（三种原因）', () => {
+  const disabledDefinition = {
+    id: 'job-x',
+    name: '备份',
+    action: { type: 'shell', command: 'echo ok' },
+  } as unknown as CronJobDefinition;
+
+  function disabledExecution(): CronJobExecution {
+    return {
+      id: 'exec-disabled', jobId: 'job-x', status: 'failed', scheduledAt: 0,
+      startedAt: 0, completedAt: 1, duration: 1, retryAttempt: 0,
+      error: 'provider 500',
+    } as CronJobExecution;
+  }
+
+  it('consecutive / permanent / max_runs 的载荷都带 definition.id，不带 code/failureKind', () => {
+    notifyState.notifyTaskComplete.mockClear();
+    for (const reason of ['consecutive', 'permanent', 'max_runs'] as const) {
+      notifyCronJobDisabled(disabledDefinition, disabledExecution(), reason);
+    }
+    expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(3);
+    const payloads = notifyState.notifyTaskComplete.mock.calls
+      .map((call) => call[0] as { jobId?: string; code?: string; failureKind?: string; succeeded?: boolean });
+    for (const payload of payloads) {
+      expect(payload.jobId).toBe('job-x');
+      expect(payload.code).toBeUndefined();
+      expect(payload.failureKind).toBeUndefined();
+      expect(payload.succeeded).toBe(false);
+    }
+  });
+
+  it('preserves the cloud-unavailable disable notice and its existing truncation', () => {
+    configState.language = 'en';
+    const error = CRON_CLOUD_UNAVAILABLE_MESSAGE_EN + ' ' + 'cause '.repeat(40);
+    notifyCronJobDisabled(disabledDefinition, { ...disabledExecution(), error }, 'consecutive');
+    expect(notifyState.notifyTaskComplete.mock.calls[0]?.[0].summary).toBe(
+      'The task was disabled after 5 consecutive failures. Re-enable it under Automation Center → Scheduled tasks. Last error: '
+        + error.slice(0, 200) + '…',
+    );
+  });
+
+  describe.each([
+    ['en', cronCenterEn.cronCenter],
+    ['zh', cronCenterZh.cronCenter],
+  ] as const)('%s disable copy', (language, copy) => {
+    it.each(failureCases)('uses the localized %s sentence for both disable reasons (%s)', (_kind, error, key) => {
+      configState.language = language;
+      const record = { ...disabledExecution(), error: key === 'failureAuth' && language === 'zh'
+        ? '401 Unauthorized: invalid api key {"code":"UNAUTHORIZED"}'
+        : error };
+      notifyCronJobDisabled(disabledDefinition, record, 'consecutive');
+      notifyCronJobDisabled(disabledDefinition, record, 'permanent');
+      const sentence = copy[key];
+      const count = CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES;
+      const zhSentence = sentence.endsWith('。') ? sentence : sentence + '。';
+      const summaries = notifyState.notifyTaskComplete.mock.calls.map((call) => call[0].summary);
+      expect(summaries).toEqual(language === 'en'
+        ? [
+            `The task was disabled after ${count} consecutive failures. Re-enable it under Automation Center → Scheduled tasks. Last error: ${sentence}`,
+            `The task was disabled because of a configuration or authentication error. Fix the configuration, then re-enable it under Automation Center → Scheduled tasks. Error: ${sentence}`,
+          ]
+        : [
+            `连续失败 ${count} 次已自动停用。最后错误：${zhSentence}可在「自动化中心 → 定时任务」重新启用。`,
+            `因配置/鉴权类错误停用（重试无效）。错误：${zhSentence}修正配置后可在「自动化中心 → 定时任务」重新启用。`,
+          ]);
+    });
   });
 });

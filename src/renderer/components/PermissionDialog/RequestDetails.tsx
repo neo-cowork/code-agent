@@ -5,7 +5,8 @@
 import React, { useState } from 'react';
 import type { PermissionRequest } from './types';
 import { getPermissionBoundary, permissionReasonText, type DecisionTrace, type PermissionBoundary } from '@shared/contract';
-import { formatFilePath } from './utils';
+import { humanizeToolPath } from '@shared/utils/humanizeToolPath';
+import { catalogConnectorParamRows } from '@shared/utils/catalogConnectorToolLabel';
 import { DiffView } from '../DiffView';
 import { WritebackFieldsView } from './WritebackFields';
 import { redactCredentialText } from '@shared/security/secretPatterns';
@@ -14,23 +15,86 @@ import { Button } from '../primitives/Button';
 import { Eye, EyeOff } from 'lucide-react';
 import { useI18n } from '../../hooks/useI18n';
 import { useAppStore } from '../../stores/appStore';
+import { useSessionStore } from '../../stores/sessionStore';
 import { resolveHostReasonCopy } from '../../utils/hostReasonPresentation';
-import { permissionConsequence } from './permissionPresentation';
+import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
+import { isDangerousRequestShape, isSafeDefaultDeny } from './permissionPresentation';
+import { describeApproval } from './describeApproval';
+import { formatFilePath, resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
+import { describeRoleSettingChange } from './roleSettingRows';
 import { ConnectorWriteDisclosure } from './ConnectorWriteDisclosure';
 import { estimateMediaPriceCny } from './mediaPriceEstimate';
 import { formatCny } from '@shared/media/imageCost';
 import { OS_SANDBOX_CODES } from '@shared/constants/sandbox';
+import { interpolatePlural } from '../../i18n/interpolate';
 
 interface RequestDetailsProps {
+  hideConsequence?: boolean;
+  pathContext?: ApprovalPathContext;
   request: PermissionRequest;
+}
+
+/** host 默认的通用预览是「执行工具 <工具名>」+「参数名: 值」逐行；工具名与下划线参数名都是内部标识，不上卡。 */
+function humanizeParamLabels(diff: string): string {
+  return diff.split('\n').map((line) => line.replace(/^([a-z0-9]+(?:_[a-z0-9]+)+)(?=:)/u, (key) => key.replaceAll('_', ' '))).join('\n');
+}
+
+/**
+ * 网页操作卡（web_action）：host 预览是「参数名: 值」逐行（action/text/selector…）。action 已由标题
+ * 「操作网页」表达，其余每一行都上卡（只去掉 action），认识的参数用本地化标签，不认识的用人话化的参数名兜底。
+ * 不用白名单：handle_dialog 要填的文字、execute_goal 要做的任务丢了，用户就是在不知道提交什么时点批准（PR#3355 审查）。
+ */
+type WebActionField = 'text' | 'target' | 'dialogText' | 'dialogAction' | 'task' | 'key' | 'url' | 'destination';
+const WEB_ACTION_FIELDS: Record<string, WebActionField> = {
+  text: 'text', value: 'text',
+  selector: 'target', targetRef: 'target', ref: 'target',
+  dialogPromptText: 'dialogText', dialogAction: 'dialogAction',
+  task: 'task', key: 'key', url: 'url', destinationTargetRef: 'destination',
+};
+function webActionRows(diff: string | undefined): Array<{ field: WebActionField | null; key: string; value: string }> {
+  const rows: Array<{ field: WebActionField | null; key: string; value: string }> = [];
+  const seen = new Set<string>();
+  for (const line of (diff ?? '').split('\n')) {
+    const at = line.indexOf(':');
+    if (at < 0) continue;
+    const key = line.slice(0, at).trim();
+    const value = line.slice(at + 1).trim();
+    if (!value || key === 'action') continue;
+    const field = WEB_ACTION_FIELDS[key] ?? null;
+    const dedupe = `${field ?? key}\u0000${value}`;
+    if (seen.has(dedupe)) continue;   // ref 与 targetRef 同值时只上一行
+    seen.add(dedupe);
+    rows.push({ field, key, value });
+  }
+  return rows;
+}
+
+function webActionLabel(field: WebActionField, labels: Record<`detailWeb${string}`, string>): string {
+  return {
+    text: labels.detailWebText, target: labels.detailWebTarget, dialogText: labels.detailWebDialogText,
+    dialogAction: labels.detailWebDialogAction, task: labels.detailWebTask, key: labels.detailWebKey,
+    url: labels.detailWebUrl, destination: labels.detailWebDestination,
+  }[field];
 }
 
 function sandboxStatusCopy(
   sandbox: NonNullable<PermissionRequest['details']['sandbox']>,
-  labels: { sandboxApplied: string; sandboxDegraded: string; sandboxDegradedUnsandboxable: string; sandboxDegradedUnavailable: string; sandboxDegradedDisabled: string },
+  labels: {
+    sandboxApplied: string;
+    sandboxDegraded: string;
+    sandboxDegradedUnsandboxable: string;
+    sandboxDegradedUnsandboxableNoLabel: string;
+    sandboxDegradedUnavailable: string;
+    sandboxDegradedDisabled: string;
+    sandboxExceptionLabels: Record<string, string>;
+  },
 ): string {
   if (sandbox.code === OS_SANDBOX_CODES.DEGRADED_UNSANDBOXABLE) {
-    return labels.sandboxDegradedUnsandboxable.replace('{exception}', sandbox.exception ?? sandbox.code);
+    // FB-746：host 的异常 id（docker_engine / macos_launch_services）是工程黑话，
+    // 卡上只给映射过的人话；id 缺失或映射不到就整体不带括号注释。
+    const label = labels.sandboxExceptionLabels[sandbox.exception ?? ''];
+    if (label) return labels.sandboxDegradedUnsandboxable.replace('{exception}', label);
+    return labels.sandboxDegradedUnsandboxableNoLabel;
   }
   if (sandbox.code === OS_SANDBOX_CODES.DEGRADED_UNAVAILABLE) return labels.sandboxDegradedUnavailable;
   if (sandbox.code === OS_SANDBOX_CODES.DEGRADED_DISABLED) return labels.sandboxDegradedDisabled;
@@ -39,13 +103,36 @@ function sandboxStatusCopy(
   return labels.sandboxDegraded;
 }
 
-export function RequestDetails({ request }: RequestDetailsProps) {
+export function RequestDetails({ request, hideConsequence = false, pathContext }: RequestDetailsProps) {
   const { language, t } = useI18n();
-  const developerMode = useAppStore().developerMode === true;
+  const appStore = useAppStore();
+  const developerMode = appStore.developerMode === true;
+  const currentSessionId = useSessionStore((state) => state?.currentSessionId);
+  const sessions = useSessionStore((state) => state?.sessions);
+  const resolvedPathContext: ApprovalPathContext = pathContext ?? {
+    workspaceRoot: resolveApprovalWorkspaceRoot({
+      requestSessionId: request.sessionId,
+      currentSessionId,
+      sessions,
+      appWorkingDirectory: appStore.workingDirectory,
+    }),
+    homeDir: appStore.hostHomeDir ?? null,
+  };
   const { type, details } = request;
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
+  const { kind, consequence, dedicatedBrowserCard } = describeApproval(request, t, language, resolvedPathContext);
 
+  const browser = details.browserSessionGrant;
+  if (browser && dedicatedBrowserCard) {
+    const copy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
+    const site = browser.target?.slice(browser.target.indexOf('@') + 1);
+    return <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
+      {!site ? copy.unresolved : browser.previousOrigins.length > 0
+        ? copy.crossSite.replace('{previous}', browser.previousOrigins.join(', ')).replace('{site}', site)
+        : null}
+    </p>;
+  }
   // 兼容旧版 API：path -> filePath
   const filePath = details.filePath || details.path;
 
@@ -84,6 +171,12 @@ export function RequestDetails({ request }: RequestDetailsProps) {
         {pluginOriginNotice}
         {externalScopeNotice}
         <WritebackFieldsView tool={request.tool} args={request.rawArgs} />
+        {request.tool === 'calendar_delete_event' && (
+          <p className="text-xs leading-5 text-zinc-400" data-testid="calendar-delete-note">{labels.writeback.calendarDeleteNote}</p>
+        )}
+        {request.tool === 'reminders_delete' && (
+          <p className="text-xs leading-5 text-zinc-400" data-testid="reminders-delete-note">{labels.writeback.remindersDeleteNote}</p>
+        )}
         {request.boundary?.id === 'connector.external_write' && (
           <BoundaryDisclosure
             boundary={getPermissionBoundary(request.boundary.id, {
@@ -108,9 +201,9 @@ export function RequestDetails({ request }: RequestDetailsProps) {
       {peerOriginNotice}
       {pluginOriginNotice}
       {externalScopeNotice}
-      {permissionConsequence(request, t) && (
+      {!hideConsequence && consequence && (
         <p className={`text-xs leading-5 ${type === 'dangerous_command' || request.dangerLevel === 'danger' ? 'text-badge-danger' : 'text-zinc-400'}`} data-testid="permission-consequence">
-          {permissionConsequence(request, t)}
+          {consequence}
         </p>
       )}
 
@@ -118,7 +211,15 @@ export function RequestDetails({ request }: RequestDetailsProps) {
       <MediaPriceNotice request={request} />
 
       {/* 文件路径 */}
-      {filePath && <DetailItem label={labels.detailFile} value={filePath} isPath />}
+      {filePath && type !== 'directory_access' && (
+        <DetailItem
+          label={labels.detailFile}
+          value={filePath}
+          isPath
+          pathDisplay={details.pathDisplay}
+          pathContext={resolvedPathContext}
+        />
+      )}
 
       {/* 命令 */}
       {details.command && (
@@ -127,7 +228,8 @@ export function RequestDetails({ request }: RequestDetailsProps) {
           label={labels.detailCommand}
           value={details.command}
           isCode
-          isDangerous={type === 'dangerous_command'}
+          isDangerous={isSafeDefaultDeny(request)}
+          collapsible={type === 'command' && !(isDangerousRequestShape(request) || isSafeDefaultDeny(request))}
         />
       )}
 
@@ -161,7 +263,7 @@ export function RequestDetails({ request }: RequestDetailsProps) {
       )}
 
       {/* MCP 工具 */}
-      {details.server && details.toolName && (
+      {!details.connectorAccess && details.server && details.toolName && (
         <DetailItem label={labels.detailMcpTool} value={`${details.server} / ${details.toolName}`} />
       )}
 
@@ -176,12 +278,30 @@ export function RequestDetails({ request }: RequestDetailsProps) {
       )}
 
       {/* 确认门控 非 diff 预览（命令/网络/通用） */}
-      {details.preview && details.preview.type !== 'diff' && (
+      {details.preview && details.preview.type !== 'diff' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
-          <div className="text-xs text-zinc-400 mb-2">{details.preview.summary}</div>
-          {details.preview.diff && (
+          {!(details.connectorAccess && details.preview.type === 'generic')
+            && !(details.preview.type === 'generic' && details.preview.summary.includes(request.tool)) && (
+            <div className="text-xs text-zinc-400 mb-2 whitespace-pre-line">
+              {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || details.preview.summary}
+            </div>
+          )}
+          {kind === 'web_action' && webActionRows(details.preview.diff).map((row, index) => (
+            <DetailItem
+              key={`${index}-${row.key}`}
+              label={row.field ? webActionLabel(row.field, labels) : humanizeParamLabels(`${row.key}:`).slice(0, -1)}
+              value={row.field === 'dialogAction' && (row.value === 'accept' || row.value === 'dismiss')
+                ? (row.value === 'accept' ? labels.detailWebDialogAccept : labels.detailWebDialogDismiss)
+                : row.value}
+            />
+          ))}
+          {details.connectorAccess && details.preview.type === 'generic' && catalogConnectorParamRows(details.preview.diff, language).map((row, index) => (
+            <DetailItem key={`${index}-${row.label ?? ''}`} label={row.label ?? ''} value={row.value} />
+          ))}
+          {details.preview.diff && kind !== 'web_open' && kind !== 'web_action'
+            && !(details.connectorAccess && details.preview.type === 'generic') && (
             <pre className="text-xs p-2 rounded bg-zinc-700 border border-zinc-700 text-zinc-400 overflow-x-auto max-h-32 whitespace-pre-wrap break-all">
-              {details.preview.diff}
+              {details.preview.type === 'generic' ? humanizeParamLabels(details.preview.diff) : details.preview.diff}
             </pre>
           )}
         </div>
@@ -263,7 +383,7 @@ function DecisionTraceView({ trace }: { trace: DecisionTrace }) {
       >
         <span>{expanded ? '\u25BC' : '\u25B6'}</span>
         <span>{t.decisionCard.permission.traceToggle}</span>
-        <span className="text-zinc-600">({t.decisionCard.permission.traceSteps.replace('{count}', String(trace.steps.length))})</span>
+        <span className="text-zinc-600">({interpolatePlural(t.decisionCard.permission.traceSteps, trace.steps.length)})</span>
       </button>
       {expanded && (
         <div className="mt-1.5 space-y-1">
@@ -319,10 +439,7 @@ function MediaPriceNotice({ request }: { request: PermissionRequest }) {
   } else if (estimate.kind === 'music') {
     text = labels.mediaPriceMusic.replace('{price}', formatCny(estimate.totalCny));
   } else if (estimate.count > 1) {
-    text = labels.mediaPriceImageBatch
-      .replace('{count}', String(estimate.count))
-      .replace('{unitPrice}', formatCny(estimate.unitPriceCny))
-      .replace('{total}', formatCny(estimate.totalCny));
+    text = interpolatePlural(labels.mediaPriceImageBatch, estimate.count, { unitPrice: formatCny(estimate.unitPriceCny), total: formatCny(estimate.totalCny) });
   } else {
     text = labels.mediaPriceImage.replace('{price}', formatCny(estimate.unitPriceCny));
   }
@@ -339,10 +456,16 @@ interface DetailItemProps {
   label: string;
   value: string;
   isPath?: boolean;
+  pathDisplay?: NonNullable<PermissionRequest['details']['pathDisplay']>;
+  pathContext?: ApprovalPathContext;
   isCode?: boolean;
   isUrl?: boolean;
   isDangerous?: boolean;
+  collapsible?: boolean;
 }
+
+const COMMAND_FOLD_MAX_LINES = 8;
+const COMMAND_FOLD_MAX_CHARS = 400;
 
 // ----------------------------------------------------------------------------
 // ConfirmationDiffPreview - E2 确认门控 Diff 预览
@@ -382,14 +505,35 @@ function ConfirmationDiffPreview({ before, after, summary, filePath }: Confirmat
   );
 }
 
-function DetailItem({ label, value, isPath, isCode, isUrl, isDangerous }: DetailItemProps) {
-  const { t } = useI18n();
+function DetailItem({ label, value, isPath, pathDisplay, pathContext, isCode, isUrl, isDangerous, collapsible }: DetailItemProps) {
+  const { t, language } = useI18n();
   const [revealed, setRevealed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   // 所有 DetailItem 的值只在这一处统一脱敏；title 始终使用脱敏值，打开原文也不泄到 tooltip。
   const redactedValue = redactCredentialText(value);
   const hasRedaction = redactedValue !== value;
   const visibleValue = revealed && isCode ? value : redactedValue;
-  const displayValue = isPath ? formatFilePath(visibleValue) : visibleValue;
+  const humanPath = isPath ? humanizeToolPath(visibleValue, language === 'en' ? 'en' : 'zh', pathDisplay) : visibleValue;
+  // 审批卡：工作区内 ./相对；宿主真实家目录下 ~/…（未知时不折）；其余完整绝对路径，可见文字与 title 保持同口径。
+  const isPlainPath = isPath && humanPath === visibleValue;
+  const fullPathText = isPlainPath ? formatFilePath(visibleValue, pathContext) : humanPath;
+  const rawDisplayValue = fullPathText;
+
+  const lines = rawDisplayValue.split('\n');
+  const shouldFold = Boolean(
+    collapsible &&
+    !isDangerous &&
+    (lines.length > COMMAND_FOLD_MAX_LINES || rawDisplayValue.length > COMMAND_FOLD_MAX_CHARS)
+  );
+  const foldedByLines = lines.length > COMMAND_FOLD_MAX_LINES
+    ? lines.slice(0, COMMAND_FOLD_MAX_LINES).join('\n')
+    : rawDisplayValue;
+  const foldedValue = foldedByLines.length > COMMAND_FOLD_MAX_CHARS
+    ? foldedByLines.slice(0, COMMAND_FOLD_MAX_CHARS)
+    : foldedByLines;
+  const displayValue = shouldFold && !expanded ? foldedValue : rawDisplayValue;
+  const shownLinesCount = Math.min(lines.length, COMMAND_FOLD_MAX_LINES);
+  const foldHint = interpolatePlural(t.decisionCard.permission.commandFoldLineHint, lines.length, { total: lines.length, shown: String(shownLinesCount) });
 
   return (
     <div>
@@ -397,7 +541,7 @@ function DetailItem({ label, value, isPath, isCode, isUrl, isDangerous }: Detail
       <div
         className={`
           p-2 rounded font-mono text-xs
-          break-all
+          ${isCode ? 'max-h-48 overflow-y-auto whitespace-pre-wrap break-all' : 'break-all'}
           ${
             isCode
               ? isDangerous
@@ -409,10 +553,26 @@ function DetailItem({ label, value, isPath, isCode, isUrl, isDangerous }: Detail
           ${isUrl ? 'bg-zinc-800 text-badge-info' : ''}
           ${!isCode && !isPath && !isUrl ? 'bg-zinc-800 text-zinc-400' : ''}
         `}
-        title={redactedValue}
+        title={isCode ? undefined : (isPath ? fullPathText : redactedValue)}
       >
         {displayValue}
       </div>
+      {shouldFold && (
+        <div className="mt-1.5 flex items-center gap-2 text-[10px] text-zinc-400" data-testid="permission-command-fold">
+          {!expanded && <span>{foldHint}</span>}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6 px-2 text-[10px]"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((current) => !current)}
+          >
+            {expanded
+              ? t.decisionCard.permission.commandCollapse
+              : t.decisionCard.permission.commandShowAll}
+          </Button>
+        </div>
+      )}
       {isCode && hasRedaction && (
         <div className="mt-1.5">
           <div className="flex items-center gap-2">

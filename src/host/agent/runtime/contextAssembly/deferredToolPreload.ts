@@ -1,16 +1,21 @@
+import { resolveAgent } from '../../agentRegistry';
+import { resolveTurnToolFace } from '../turnToolFace';
 import type { RuntimeContext } from '../runtimeContext';
 import { getToolSearchService } from '../../../services/toolSearch';
 import { isCoreToolName, resolveToolAlias } from '../../../services/toolSearch/deferredTools';
 import { createLogger } from '../../../services/infra/logger';
 import { CONNECTOR_TOOL_NAMES } from '../../../../shared/contract/workbenchTools';
 import { needsArtifactTaskBrief } from '../../../prompts/builder';
+import { getNativeConnectorToolNamesForIntent } from '../../../connectors/nativeConnectorIntent';
+import { isScheduleTaskChatIntent } from '../../../app/scheduleTaskChatIntent';
+import { isRoleProactivityChatIntent } from '../../../app/roleProactivityChatIntent';
 
 const logger = createLogger('ContextAssembly');
 
 type RuntimeForDeferredToolPreload = Pick<
   RuntimeContext,
   'enableToolDeferredLoading' | 'executionIntent' | 'messages' | 'goalMode' | 'turn'
-  | 'deniedToolNames' | 'allowedToolNames' | 'toolScope'
+  | 'deniedToolNames' | 'allowedToolNames' | 'toolScope' | 'foregroundToolFace' | 'agentId' | 'unattendedTurn'
 > & { sessionId?: string };
 
 // 意图正则守则（issue #322）：\b 对 . / - 等非单词字符也成立，"notes.md" 能穿过
@@ -38,6 +43,17 @@ const MCP_MANAGEMENT_INTENT_RE =
 
 // 简报/用户直接点名 spawn_agent（组队主理人首轮的固定脚手架就是这样）——不预载会白花一个 ToolSearch 来回。
 const SPAWN_AGENT_INTENT_RE = /\bspawn_agent\b/i;
+// 问过去的会、或会议页「交给 Neo」的首句（带 meeting_records 与会议编号）：meeting_records 是 deferred，
+// 不预加载时模型会拿会议名去 Grep 文件、全部落空（N-MEETING-PAGE 11-15 真机实证）。只在命中时进面，不加每轮固定开销。
+// 不收裸「会议」：「帮我记录当前会议内容」是要操作桌面（computer_use），不是查过去的会。
+const MEETING_RECORDS_INTENT_RE = /\bmeeting_records\b|meeting-(?:tmeet|feishu|\d)|那场会|这场会|上次.{0,6}会|开的会|会上|会议上|会议里|会议记录|纪要|妙记/i;
+
+// 原生连接器（提醒/邮件/日历）写工具的意图判据已抽到 connectors/nativeConnectorIntent.ts
+// （单一真源，N-FG-CONNECTOR-TOOLS）：deferred 预载与文字前台 per-turn allowlist 扩展
+// 共用同一份「意图 × 启用 × 就绪」判据。用户在设置里启用了连接器但这一轮没在输入框里
+// 手选时，toolScope.allowedConnectorIds 是空的，这些 deferred 工具只能靠 tool_search
+// 才拿得到，模型常直接绕 Bash osascript（FB-498）。命中意图才预载，避免每轮多挂
+// 3 个连接器的 schema 打掉前缀缓存。
 
 function getLatestUserText(runtime: RuntimeForDeferredToolPreload): string {
   for (let index = runtime.messages.length - 1; index >= 0; index -= 1) {
@@ -99,10 +115,32 @@ export function getDeferredToolsToPreloadForTurn(
     tools.add('spawn_agent');
   }
 
+  if (MEETING_RECORDS_INTENT_RE.test(userText)) {
+    tools.add('meeting_records');
+  }
+
+  // 用户通常只会说“每天一次”或“少烦我”，不会点名 deferred 工具。执行层仍负责
+  // attended-only 与 force-confirm；这里与前台 allowlist 共用同一判据，只送 schema。
+  if (isRoleProactivityChatIntent(userText)) {
+    tools.add('set_role_proactivity');
+  }
+
+  if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
+
   for (const connectorId of runtime.toolScope?.allowedConnectorIds ?? []) {
     for (const toolName of CONNECTOR_TOOL_NAMES[connectorId] ?? []) {
       if (!isCoreToolName(toolName)) tools.add(toolName);
     }
+  }
+
+  for (const toolName of getNativeConnectorToolNamesForIntent({
+    userText,
+    allowedConnectorIds: runtime.toolScope?.allowedConnectorIds,
+    priorMessages: runtime.foregroundToolFace && !runtime.unattendedTurn
+      ? runtime.messages.slice(0, runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound'))
+      : undefined,
+  })) {
+    tools.add(toolName);
   }
 
   const allowedMcpServerIds = new Set(runtime.toolScope?.allowedMcpServerIds ?? []);
@@ -153,7 +191,12 @@ export function getDeferredToolsToPreloadForTurn(
   }
 
   const denied = new Set((runtime.deniedToolNames ?? []).map((name) => resolveToolAlias(name).toLowerCase()));
-  return Array.from(tools).filter((name) => !denied.has(resolveToolAlias(name).toLowerCase()));
+  return (resolveTurnToolFace({
+    baseToolNames: [...tools], prompt: runtime.turn.runUserPrompt || userText, foreground: runtime.foregroundToolFace,
+    declaredToolNames: runtime.agentId ? resolveAgent(runtime.agentId)?.tools : undefined,
+    turnExtraToolNames: runtime.agentId ? runtime.allowedToolNames : undefined,
+    hardBoundary: (name) => !denied.has(resolveToolAlias(name).toLowerCase()),
+  }) ?? []).filter((name) => name !== '__role_boundary_deny_all__' && !isCoreToolName(name));
 }
 
 export function preloadDeferredToolsForTurn(
@@ -174,10 +217,19 @@ export function preloadDeferredToolsForTurn(
         loaded.add(loadedTool);
       }
     } catch (error) {
-      logger.debug('[ContextAssembly] Deferred tool preload skipped', {
+      const detail = {
         toolName,
+        cause: 'select_tool_failed',
         error: error instanceof Error ? error.message : String(error),
-      });
+      };
+      const explicitlyAllowed = runtime.allowedToolNames?.some((name) => resolveToolAlias(name) === toolName);
+      if (explicitlyAllowed) {
+        if (runtime.turn.claimDeferredPreloadWarning(toolName)) {
+          logger.warn('[ContextAssembly] Allowlisted deferred tool preload failed', detail);
+        }
+      } else {
+        logger.debug('[ContextAssembly] Deferred tool preload skipped', detail);
+      }
     }
   }
 

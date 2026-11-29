@@ -1,3 +1,4 @@
+import { peekEnvBlockedNote } from './envBlockedTurn';
 // ============================================================================
 // RunFinalizer — Session end processing, trace, telemetry, budget, todos
 // Extracted from AgentLoop
@@ -20,17 +21,19 @@ import { judgeConversation } from '../../lightMemory/conversationJudge';
 import { skipRunAutomaticMemory } from '../../memory/automaticMemoryPolicy';
 import { writeDurableFacts } from '../../lightMemory/durableFactWriter';
 import { getLangfuseService, getBudgetService, BudgetAlertLevel } from '../../services';
-import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../shared/constants';
+import { buildMaxStepsErrorData, isCompletedBackgroundReport } from './maxStepsFallback';
 import { logCollector } from '../../mcp/logCollector.js';
 import { createLogger } from '../../services/infra/logger';
+import { buildEmptyFinalError, hasVisibleAssistantTextAfterLastUser } from './emptyFinalError';
 import { trackNode } from '../../observability/posthogNode';
 import { silence } from '../../utils/errorHandling';
 import type { BudgetEventData } from '../../../shared/contract';
 import { getContextHealthService } from '../../context/contextHealthService';
 import { resolveContextWindow } from '../../model/modelLimits';
 import { getModelErrorStatus, summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
+import { getHostUiLocale, getHostUiSurface } from '../../config/hostUiLocale';
 import { formatThrownError } from '../../../shared/utils/providerError';
-import { getModelAuthFailureMarker, getModelQuotaFailureMarker, getModelUnavailableMarker } from '../../model/errorClassifier';
+import { getModelAuthFailureMarker, getModelQuotaFailureMarker, getModelUnavailableMarker, getModelUsageLimitFailureMarker } from '../../model/errorClassifier';
 
 // Import refactored modules
 import type {
@@ -72,6 +75,7 @@ import { captureTurnDiff } from '../../services/checkpoint/turnDiffService';
 import { emitGoalAbort } from './goalAbort';
 import { finalizeWebDeliverablePreviewRepairs } from './webDeliverablePreviewRepair';
 import { clearAskUserQuestionReplay } from '../../tools/modules/planning/askUserQuestionReplay';
+import { finalizeRunGrantScope } from '../../permissions/runGrantScope';
 
 const logger = createLogger('AgentLoop');
 
@@ -123,18 +127,8 @@ function isMarkedBashForTaskAdvance(
 function pushRuntimeDiagnostic(ctx: RuntimeContext, message: string): void {
   const trimmed = message.trim();
   if (!trimmed) return;
-  if (ctx.turn.currentTurnId) {
-    ctx.onEvent({
-      type: 'stream_reasoning',
-      data: {
-        content: `\n[runtime] ${trimmed}\n`,
-        turnId: ctx.turn.currentTurnId,
-        ...(ctx.historyVisibility === 'meta' ? { isMeta: true } : {}),
-      },
-    });
-    return;
-  }
-  ctx.stats.queueDiagnostic(trimmed);
+  // 仅写日志，不进 reasoning 流
+  logger.info(`[RuntimeDiagnostic] checklist: ${trimmed}`);
 }
 
 function hasCheckboxChecklist(content: string | undefined): boolean {
@@ -149,34 +143,7 @@ export type { RunTerminalInfo, RunTerminalStatus };
 function formatTerminalError(error: unknown): string {
   // 先过模型错误分类：鉴权失败/欠费等换成人话 + 建议（内部错误如 runId 原样透出）
   const raw = error === undefined ? 'Unknown runtime error' : formatThrownError(error);
-  return summarizeModelErrorForUser(raw, getModelErrorStatus(error));
-}
-
-/**
- * 「这轮有没有看得见的最终回复」判定：最后一条 user 之后存在正文非空的 assistant。
- * （N-CHAT-EMPTY-FINAL-NO-EXIT：完成必须有非空最终回复，不许用排除法兜底）。
- * 运行中转向（injectSteerMessage）会把 role:'user' 推进同一轮 history，最终回复在转向之后。
- */
-function hasVisibleAssistantTextAfterLastUser(messages: Message[]): boolean {
-  let seenLastUser = false;
-
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message.role === 'user') {
-      seenLastUser = true;
-      break;
-    }
-
-    if (message.role !== 'assistant') {
-      continue;
-    }
-
-    if (typeof message.content === 'string' && message.content.trim().length > 0) {
-      return true;
-    }
-  }
-
-  return !seenLastUser;
+  return summarizeModelErrorForUser(raw, getModelErrorStatus(error), getHostUiLocale(), getHostUiSurface());
 }
 
 function hasTerminalWakeNoopAfterLastUser(messages: Message[]): boolean {
@@ -187,6 +154,25 @@ function hasTerminalWakeNoopAfterLastUser(messages: Message[]): boolean {
       message.role === 'assistant'
       && message.isMeta === true
       && message.toolCalls?.some((toolCall) => toolCall.name === 'wake_noop')
+    ) return true;
+  }
+  return false;
+}
+
+/**
+ * A successful tool can explicitly own the next visible UI (for example the
+ * direct-created role card plus first wake). This is a host-authored result
+ * marker, not a model argument, and is the only other valid silent terminal.
+ */
+function hasToolOwnedTerminalAfterLastUser(messages: Message[]): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'user') return false;
+    if (
+      message.role === 'tool'
+      && message.toolResults?.some((result) => (
+        result.success && result.metadata?.endRunWithoutAssistant === true
+      ))
     ) return true;
   }
   return false;
@@ -218,6 +204,11 @@ export class RunFinalizer {
    * 这里只留一个句柄，产线路径一行都不改：没人 await 就是原来的行为。
    */
   private sessionEndMemoryWork: Promise<void> = Promise.resolve();
+  /**
+   * 终局事件发出之后的后台收尾（学习 / 记忆 / 角色醒来 / 建议 / langfuse）。
+   * 产线不等它，避免堵住 UI 上的终局事件；句柄留给生命周期边界排空。
+   */
+  private postTerminalWork: Promise<void> = Promise.resolve();
 
   constructor(protected ctx: RuntimeContext) {}
 
@@ -237,21 +228,34 @@ export class RunFinalizer {
    */
   protected persistSessionEndMemory(): void {
     if (this.ctx.persistLongTermMemory === false) return;
-    recordSessionEnd(
+    const stats = recordSessionEnd(
       this.ctx.messages.length,
       this.ctx.modelConfig.model,
       this.ctx.sessionId,
       this.ctx.modelConfig.provider,
     ).catch(() => { /* non-critical */ });
 
-    this.sessionEndMemoryWork = this.extractAndSaveConversationSummary().catch((err) => {
+    const summary = this.extractAndSaveConversationSummary().catch((err) => {
       logger.error('[RunFinalizer] Conversation summary extraction failed:', err);
     });
+    this.sessionEndMemoryWork = Promise.all([stats, summary]).then(() => undefined);
+    this.enlistPostTerminal(this.sessionEndMemoryWork);
   }
 
   /** 等本轮会话末尾的记忆落盘跑完（失败也算跑完；产线不调用它）。 */
   whenSessionEndMemoryWorkSettled(): Promise<void> {
     return this.sessionEndMemoryWork;
+  }
+
+  /** 把已经开工的后台收尾接进可等待链。工作本身并行，链只负责等它落完。 */
+  private enlistPostTerminal(work: Promise<unknown>): void {
+    const settled = work.then(() => undefined, () => undefined);
+    this.postTerminalWork = Promise.all([this.postTerminalWork, settled]).then(() => undefined);
+  }
+
+  /** 等本轮终局之后的后台收尾落完。sendMessage 不调用它。 */
+  whenPostTerminalWorkSettled(): Promise<void> {
+    return this.postTerminalWork;
   }
 
   // Convenience: emit event through context
@@ -333,6 +337,10 @@ export class RunFinalizer {
     // runId 缺省时退化为 session 级整清（评测/旧路径无 runId，缓存本就随 run 生灭）。
     clearAskUserQuestionReplay(this.ctx.sessionId, this.ctx.runId?.trim() || undefined);
 
+    // 「到这次做完为止」run 档工具授权按指令作用域释放（ADR-093）：仅摘除本 run，
+    // 同一句话派出的全部运行都结束时才清空；缺失 runId 时 fail-closed 整会话清空并留 warn。
+    finalizeRunGrantScope(this.ctx.sessionId, this.ctx.runId);
+
     let terminalStatus = terminal.status
       ?? (this.ctx.control.isCancelled
         ? 'cancelled'
@@ -374,12 +382,13 @@ export class RunFinalizer {
       terminalStatus === 'completed'
       && !hasVisibleAssistantTextAfterLastUser(this.ctx.messages)
       && !hasTerminalWakeNoopAfterLastUser(this.ctx.messages)
+      && !hasToolOwnedTerminalAfterLastUser(this.ctx.messages)
       && !this.ctx.circuitBreaker.isTripped()
-      && iterations < this.ctx.maxIterations
+      && (iterations < this.ctx.maxIterations || this.ctx.completionReportOnly === true)
       && this.ctx.unattendedTurn !== true
     ) {
       terminalStatus = 'failed';
-      terminalError = new Error('任务已结束，执行记录和产物已保留。这一轮没有生成最终说明，请直接查看上面的工具结果。');
+      terminalError = buildEmptyFinalError(this.ctx.messages);
     }
 
     const runEvent = getRunTerminalPostHogEvent(terminalStatus);
@@ -392,6 +401,7 @@ export class RunFinalizer {
     // Handle loop exit conditions
     if (terminalStatus === 'failed') {
       const errorMessage = formatTerminalError(terminalError);
+      const httpStatus = getModelErrorStatus(terminalError);
       if (this.ctx.goalMode?.isPending()) {
         const reason = `运行失败：${errorMessage}`;
         emitGoalAbort(this.ctx, {
@@ -402,7 +412,7 @@ export class RunFinalizer {
         });
       }
       logger.error('[AgentLoop] Loop exited due to runtime error', terminalError);
-      const marker = getModelAuthFailureMarker(terminalError) ?? getModelUnavailableMarker(terminalError) ?? getModelQuotaFailureMarker(terminalError);
+      const marker = getModelAuthFailureMarker(terminalError) ?? getModelUnavailableMarker(terminalError) ?? getModelUsageLimitFailureMarker(terminalError) ?? getModelQuotaFailureMarker(terminalError);
       // 带上这一轮真正跑的模型：手机据此判断用户是否已经换走，换了就不再挂「换一个可用模型」。
       const modelFailure = marker && { ...marker, provider: marker.provider ?? this.ctx.modelConfig.provider, model: marker.model ?? this.ctx.modelConfig.model };
       logCollector.agent('ERROR', `Agent run failed: ${errorMessage}`);
@@ -418,6 +428,7 @@ export class RunFinalizer {
           details: {
             provider: this.ctx.modelConfig.provider,
             model: this.ctx.modelConfig.model,
+            ...(typeof httpStatus === 'number' ? { httpStatus } : {}),
           },
           goalAbort: this.ctx.goalMode?.getStatus() === 'aborted',
           // 引擎内吞掉的推理失败只从这里出去：不挂鉴权/停用/余额标记，手机/renderer 只能说
@@ -473,7 +484,7 @@ export class RunFinalizer {
 
       langfuse.endTrace(this.ctx.stats.traceId, `Circuit breaker tripped after ${iterations} iterations`, 'ERROR');
       this.ctx.circuitBreaker.reset();
-    } else if (iterations >= this.ctx.maxIterations) {
+    } else if (iterations >= this.ctx.maxIterations && !isCompletedBackgroundReport(this.ctx)) {
       logger.debug('[AgentLoop] Max iterations reached!');
       logCollector.agent('WARN', `Max iterations reached (${this.ctx.maxIterations})`);
       // 稳定 code：CLI 据此把这次 run 映射为「部分完成」退出码（2），
@@ -482,10 +493,7 @@ export class RunFinalizer {
       // 「部分完成」语义不成立，不带 code 按普通失败退出（ai-review R5 Nit #2005）。
       this.ctx.onEvent({
         type: 'error',
-        data: {
-          message: 'Max iterations reached',
-          ...(this.ctx.maxIterations > 1 ? { code: RUN_ERROR_CODE_MAX_ITERATIONS } : {}),
-        },
+        data: buildMaxStepsErrorData(this.ctx),
       });
 
       // Fire-and-forget: emit StopFailure hook
@@ -522,7 +530,12 @@ export class RunFinalizer {
       });
     }
 
-    await recordTurnOutcomeStamp(this.ctx, terminalStatus, completionSummary);
+    await recordTurnOutcomeStamp(
+      this.ctx,
+      terminalStatus,
+      completionSummary,
+      terminalStatus === 'cancelled' ? (this.ctx.control.cancelReason === 'client-disconnect' ? 'client_disconnect' : this.ctx.control.cancelReason === 'idle-reaped' ? 'idle_reaped' : undefined) : undefined,
+    );
 
     await this.emitTurnDiff();
 
@@ -531,7 +544,15 @@ export class RunFinalizer {
     const terminalEventType = getRunTerminalAgentEventType(terminalStatus);
     logger.debug(`[AgentLoop] ========== run() END, emitting ${terminalEventType} ==========`);
     logCollector.agent('INFO', `Agent run ${terminalStatus}, ${iterations} iterations`);
-    this.ctx.onEvent({ type: terminalEventType, data: null });
+    const waitingForNetwork = peekEnvBlockedNote(this.ctx.runId)?.class === 'offline';
+    if (terminalEventType === 'agent_cancelled') {
+      this.ctx.onEvent({
+        type: 'agent_cancelled',
+        data: waitingForNetwork ? { reason: 'offline' } : this.ctx.control.cancelReason === 'client-disconnect' ? { reason: 'client_disconnect' } : this.ctx.control.cancelReason === 'idle-reaped' ? { reason: 'idle_reaped' } : null,
+      });
+    } else {
+      this.ctx.onEvent({ type: terminalEventType, data: null });
+    }
 
     // === Mechanism Stats (observability) ===
     logger.info(`[AgentLoop] === Mechanism Stats ===`);
@@ -540,9 +561,9 @@ export class RunFinalizer {
     // GAP-005: 学习管线只读本会话 telemetry（本地 DB，开销极低），
     // 不再用 genNum>=5 门槛——短会话里重复 3 次的失败模式同样值得沉淀。
     if (this.ctx.persistLongTermMemory !== false && this.ctx.messages.length > 0) {
-      this.learningPipeline.runSessionEndLearning().catch((err) => {
+      this.enlistPostTerminal(this.learningPipeline.runSessionEndLearning().catch((err) => {
         logger.error('[AgentLoop] Session end learning error:', err);
-      });
+      }));
     }
 
     // User-configurable SessionEnd hook
@@ -561,9 +582,9 @@ export class RunFinalizer {
     // （fire-and-forget；门槛/防递归/预算护栏都在 triggerEventWakes 内部，内部文档 §2.2）
     if (terminalStatus === 'completed') {
       const lastAssistant = [...this.ctx.messages].reverse().find((m) => m.role === 'assistant' && m.content);
-      import('../../services/roleAssets/roleProactivity')
+      this.enlistPostTerminal(import('../../services/roleAssets/roleProactivity')
         .then(({ triggerEventWakes }) => triggerEventWakes(this.ctx.sessionId, iterations, lastAssistant?.content))
-        .catch(silence(logger, 'triggerEventWakes', 'warn'));
+        .catch(silence(logger, 'triggerEventWakes', 'warn')));
     }
 
     // Pre-completion Hook: Only check explicit Tasks (persistent), not auto-parsed todos
@@ -594,7 +615,7 @@ export class RunFinalizer {
     // Async: generate context-aware follow-up suggestions (non-blocking)
     this.generateFollowUpSuggestions();
 
-    langfuse.flush().catch((err) => logger.error('[Langfuse] Flush error:', err));
+    this.enlistPostTerminal(langfuse.flush().catch((err) => logger.error('[Langfuse] Flush error:', err)));
   }
 
   tryParseTodosFromResponse(response: { content?: string; thinking?: string }): void {
@@ -739,7 +760,7 @@ export class RunFinalizer {
   emitTaskProgress(
     phase: AgentTaskPhase,
     step?: string,
-    extra?: { progress?: number; tool?: string; toolIndex?: number; toolTotal?: number; target?: string; parallel?: boolean }
+    extra?: { progress?: number; tool?: string; toolIndex?: number; toolTotal?: number; toolCallId?: string; target?: string; action?: string; description?: string; parallel?: boolean }
   ): void {
     this.ctx.onEvent({
       type: 'task_progress',
@@ -888,8 +909,8 @@ export class RunFinalizer {
   // --------------------------------------------------------------------------
 
   private generateFollowUpSuggestions(): void {
-    // Fire-and-forget: don't block agent completion
-    (async () => {
+    // Fire-and-forget: don't block agent completion. The promise stays on postTerminalWork.
+    this.enlistPostTerminal((async () => {
       try {
         const { generateContextSuggestions } = await import('../../services/core/promptSuggestions');
         const suggestions = await generateContextSuggestions(this.ctx.messages);
@@ -899,7 +920,7 @@ export class RunFinalizer {
       } catch (error) {
         logger.debug('[RunFinalizer] Failed to generate follow-up suggestions', { error });
       }
-    })();
+    })());
   }
 
   /**
@@ -917,14 +938,15 @@ export class RunFinalizer {
     if (this.ctx.persistentRoleId) return;
     if (skipRunAutomaticMemory(this.ctx, 'durable_facts')) return;
 
-    const userMessages = this.ctx.messages
+    const userTurns = this.ctx.messages
       .filter((m: { role: string; content?: string; isMeta?: boolean }) =>
         m.role === 'user'
         && !m.isMeta
         && m.content
         && !isLoopAutomationSummaryText(m.content)
       )
-      .map((m: { content?: string }) => m.content || '');
+      .map((m: { content?: string; timestamp?: number }) => ({ text: m.content || '', at: m.timestamp }));
+    const userMessages = userTurns.map((m) => m.text);
 
     if (userMessages.length === 0) return;
 
@@ -939,7 +961,7 @@ export class RunFinalizer {
         && !isLoopAutomationSummaryText(m.content));
     const lastAssistantText = typeof lastAssistant?.content === 'string' ? lastAssistant.content : undefined;
 
-    const judgment = await judgeConversation({ userMessages, lastAssistant: lastAssistantText });
+    const judgment = await judgeConversation({ userMessages, userMessageTimestamps: userTurns.map((m) => m.at), lastAssistant: lastAssistantText });
     // A steer/tool result may arrive while the judge is running.
     if (skipRunAutomaticMemory(this.ctx, 'durable_facts')) return;
 

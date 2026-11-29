@@ -2,9 +2,9 @@
 // App - Main Application Component
 // Linear-style UI refactor: Clean layout with task panel
 // ============================================================================
-
 import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
 import { useAppStore } from './stores/appStore';
+import { listRoles } from './services/rolesClient';
 import { useWorkbenchFocusStore } from './stores/workbenchFocusStore';
 import { useAuthStore, initializeAuthStore } from './stores/authStore';
 import { initializeAgentRegistryStore } from './stores/agentRegistryStore';
@@ -25,7 +25,7 @@ import { isDesktopShellMode, isTauriMode } from './utils/platform';
 import { ProjectCollaborationPage } from './components/features/projectCollaboration';
 import { ProjectSpacePage } from './components/features/projectSpace';
 import { DevServerLauncher } from './components/LivePreview/DevServerLauncher';
-import { ExpertWorkbenchAutoOpen, WorkbenchTabs } from './components/WorkbenchTabs';
+import { WorkbenchTabs } from './components/WorkbenchTabs';
 import { WorkbenchViewContent } from './components/WorkbenchViewContent';
 import { PromptManagerModal } from './components/features/prompts/PromptManagerModal';
 import { FullScreenPage } from './components/features/shared/FullScreenPage';
@@ -41,6 +41,8 @@ import { MemoryLearningProvider } from './components/features/memory';
 import { ToastContainer } from './components/Toast';
 import { ProviderStatusNotice } from './components/ProviderStatusNotice';
 import { SessionExpiredNotice } from './components/SessionExpiredNotice';
+import { SettingsShell } from './components/features/settings/SettingsShell';
+import { ServerConnectionBanner } from './components/ServerConnectionBanner';
 import { BudgetAlertNotice } from './components/BudgetAlertNotice';
 import { CompanionPairRequestCard } from './components/CompanionPairRequestCard';
 import { VoiceBudgetAlertNotice } from './components/VoiceBudgetAlertNotice';
@@ -48,6 +50,7 @@ import { RuntimeNotices } from './components/RuntimeNotices';
 import { FolderTrustDialog } from './components/FolderTrustDialog';
 import { SkillCautionPromptHost } from './components/SkillCautionPromptHost';
 import { useFolderTrustPrompt } from './hooks/useFolderTrustPrompt';
+import { hasSkippedModelOnboarding, skipModelOnboarding } from './components/onboarding/modelOnboardingSkip';
 import { ModelSetupPendingBanner } from './components/onboarding/ModelSetupPendingBanner';
 import { useTheme } from './hooks/useTheme';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
@@ -68,36 +71,36 @@ import { useRendererBundleAutoReload } from './hooks/useRendererBundleAutoReload
 import { IPC_CHANNELS, IPC_DOMAINS, type ConfirmActionRequest } from '@shared/ipc';
 import type { AppSettings, ModelConfig, MCPElicitationRequest, MCPOAuthConsentRequest, UpdateInfo } from '@shared/contract';
 import { isOpenTaskStatus } from '@shared/contract/planning';
-import { UI, DEFAULT_PROVIDER, DEFAULT_MODEL, getProviderEndpointForProtocol } from '@shared/constants';
-import { fallbackModelForProvider } from '@shared/modelRuntime';
-import { resolveConfiguredDefaultProvider } from '@shared/modelDefaults';
+import { UI } from '@shared/constants';
+import { applyModelSettings, loadModelSettings } from './services/modelSettings';
+import { applyRendererPrivacyFlags, readReportedTelemetryEnv, resolvePrivacyFlags } from './observability/privacyFlags';
 import { UNSORTED_PROJECT_ID } from '@shared/contract/project';
 import { createLogger } from './utils/logger';
+import { applyFontSizeBase } from './utils/fontSize';
 import ipcService from './services/ipcService';
 import { useSwarmStore } from './stores/swarmStore';
 import { useWorkflowStore } from './stores/workflowStore';
 import { useBackgroundTaskStore } from './stores/backgroundTaskStore';
 import { tauriCheckForUpdate } from './utils/tauriUpdater';
 import { setSentryRendererContext } from './observability/sentryRenderer';
-import { applyRendererPrivacyFlags, readReportedTelemetryEnv, resolvePrivacyFlags } from './observability/privacyFlags';
 import { signalRendererReady, RENDERER_READY_SETTLE_CAP_MS } from './utils/rendererReady';
 import { whenInitialSessionStateSettled } from './stores/sessionStore';
 import { useAppIpcListeners } from './hooks/useAppIpcListeners';
 import { useInAppValidationBridge } from './hooks/useInAppValidationBridge';
 import { useLedgerDeepLink } from './hooks/useLedgerDeepLink';
+import { useShellLanguage } from './hooks/useShellLanguage';
+import { useDesktopPresence } from './hooks/useDesktopPresence';
 import { useI18n } from './hooks/useI18n';
 import { useCronOsNotification } from './hooks/useCronOsNotification';
 import { isSecondaryPageActive } from './utils/secondaryPageActive';
 import { InternalFeatureWorkspaceRegistration, PluginUiActivationPolicyBootstrap, ShellOverlaySlotHost, WorkspacePageSlotHost } from './slots/productSlotHosts';
+import { ConfirmPromptHost } from './components/ConfirmPromptHost';
 
 const logger = createLogger('App');
 const SIDEBAR_AUTO_COLLAPSE_WIDTH = 1180;
 const WORKBENCH_MIN_VISIBLE_WIDTH = 900;
 const TASK_WORKBENCH_BACKGROUND_STATUSES = new Set(['queued', 'running', 'waiting_input', 'stalled', 'paused']);
 
-const SettingsModal = React.lazy(() => import('./components/SettingsModal').then((module) => ({
-  default: module.SettingsModal,
-})));
 const WorkflowPanel = React.lazy(() => import('./components/features/workflow/WorkflowPanel').then((module) => ({
   default: module.WorkflowPanel,
 })));
@@ -147,13 +150,19 @@ function useWindowWidth(): number {
 }
 
 export const App: React.FC = () => {
+  useEffect(() => {
+    void listRoles().catch((error) => logger.warn('Failed to load expert labels', { error: String(error) }));
+  }, []);
   const { t } = useI18n();
+  const [shellLanguageReady, setShellLanguageReady] = useState(false);
+  useShellLanguage(shellLanguageReady);
   useAppshots(); // 挂载 Appshots 事件监听（热键截图 → composer）
   useSurfaceExecutionPip(); // 当前会话 Browser / Computer 共享的可信实时 PiP
   useAgentHalo(); // CUA 原生驱动时的系统级光晕跟随（单指针共驾聚光灯）
   useConnectorRequiredWatcher(); // 连接卡 pending 时盯连接状态，连上后追加续跑消息
   useInAppValidationBridge(); // browser-control 共用验证链路，不依赖内部评测包
   useLedgerDeepLink(); // ?open=automation|role：冷启动切会话会关掉二级页，钩子里补摊一次
+  useDesktopPresence(); // 桌面在场心跳（N-NOTIFY-PRESENCE-HEARTBEAT）：host 用它压掉普通完成推送的手机震动
   const {
     showSettings,
     showPromptManager,
@@ -220,10 +229,8 @@ export const App: React.FC = () => {
   const [mcpElicitation, setMcpElicitation] = useState<MCPElicitationRequest | null>(null);
   const [mcpOAuthConsent, setMcpOAuthConsent] = useState<MCPOAuthConsentRequest | null>(null);
 
-  // 强制更新状态
   const [forceUpdateInfo, setForceUpdateInfo] = useState<UpdateInfo | null>(null);
 
-  // 新手模型配置引导
   const [showModelOnboarding, setShowModelOnboarding] = useState(false);
   // 首启引导被「跳过」后的降级提示条（N-FIRSTRUN-SKIP）：不再把设置页糊在脸上。
   const [modelSetupPending, setModelSetupPending] = useState(false);
@@ -234,10 +241,8 @@ export const App: React.FC = () => {
     setModelSetupPending(false);
   }, []);
 
-  // 工具创建确认弹窗
   const [toolCreateRequest, setToolCreateRequest] = useState<ToolCreateRequest | null>(null);
 
-  // confirm_action 弹窗确认
   const [confirmActionRequest, setConfirmActionRequest] = useState<ConfirmActionRequest | null>(null);
 
   // Auth store
@@ -385,6 +390,11 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (hasSkippedModelOnboarding()) {
+        modelOnboardingCompletedRef.current = true;
+        setModelSetupPending(true);
+        return;
+      }
       const authState = useAuthStore.getState();
       if (!authState.isAuthenticated) {
         setAuthInitialMode(preferSignup ? 'signup' : 'signin');
@@ -401,29 +411,11 @@ export const App: React.FC = () => {
   // 从最新 settings 读激活模型并推入 store（初始加载与 onboarding 自动解除共用）。
   const loadActiveModelConfig = useCallback(async () => {
     try {
-      const settings = await invokeDomain<AppSettings>(IPC_DOMAINS.SETTINGS, 'get');
-      // renderer 侧遥测通道跟随隐私开关（host 侧对应 privacyGate；boot 一次 + 设置页切换时重放）
-      applyRendererPrivacyFlags(resolvePrivacyFlags(settings, readReportedTelemetryEnv()));
-      if (!settings?.models) return;
-      const defaultProvider = resolveConfiguredDefaultProvider(settings.models, DEFAULT_PROVIDER);
-      const providerConfig = settings.models.providers?.[defaultProvider];
-      if (!providerConfig) return;
-      const model = providerConfig.model || fallbackModelForProvider(defaultProvider, settings) || DEFAULT_MODEL;
-      const modelSettings = providerConfig.models?.[model];
-      setModelConfig({
-        provider: defaultProvider,
-        model,
-        apiKey: providerConfig.apiKey || '',
-        baseUrl: providerConfig.baseUrl || getProviderEndpointForProtocol(defaultProvider, providerConfig.protocol) || '',
-        protocol: providerConfig.protocol,
-        temperature: providerConfig.temperature ?? 0.7,
-        maxTokens: modelSettings?.maxTokens ?? providerConfig.maxTokens ?? 4096,
-        capabilities: modelSettings?.capabilities,
-      });
+      await loadModelSettings();
     } catch (error) {
       logger.error('Failed to load active model config', error);
     }
-  }, [setModelConfig]);
+  }, []);
 
   // onboarding 弹窗期间，若团队共享 provider（中转站）登录后被下发到位，自动关闭弹窗并切到共享模型，
   // 不让没配 key 的同事卡在"配置 key"弹窗上。
@@ -447,7 +439,6 @@ export const App: React.FC = () => {
     };
   }, [showModelOnboarding, loadActiveModelConfig]);
 
-
   // 窄屏自动收起 ↔ 回宽屏自动还原：进窄屏时若侧栏开着就帮忙收起，并记住「是我们收的」；
   // 回宽屏时只有仍处在我们自动收的状态才展开还原。期间用户手动 toggle 过（无论收还是放）
   // 都以用户为准——不还原，否则会把用户的选择覆盖掉。
@@ -469,6 +460,7 @@ export const App: React.FC = () => {
     const loadSettings = async () => {
       try {
         const settings = await invokeDomain<AppSettings>(IPC_DOMAINS.SETTINGS, 'get');
+        applyRendererPrivacyFlags(resolvePrivacyFlags(settings, readReportedTelemetryEnv()));
 
         // 加载语言设置
         if (settings?.ui?.language) {
@@ -483,6 +475,8 @@ export const App: React.FC = () => {
           setTheme(settings.ui.theme);
           logger.info('Loaded theme setting', { theme: settings.ui.theme });
         }
+        applyFontSizeBase(settings?.ui?.fontSize);
+        logger.info('Loaded font size', { fontSize: settings?.ui?.fontSize });
 
         // 加载界面设置（渐进披露级别）
         if (settings?.ui?.disclosureLevel) {
@@ -495,31 +489,11 @@ export const App: React.FC = () => {
           useAppStore.getState().setDeveloperMode(true);
           logger.info('Loaded developer mode', { enabled: true });
         }
-
-
-        // 加载模型配置
-        if (settings?.models) {
-          const defaultProvider = resolveConfiguredDefaultProvider(settings.models, DEFAULT_PROVIDER);
-          const providerConfig = settings.models.providers?.[defaultProvider];
-
-          if (providerConfig) {
-            const model = providerConfig.model || fallbackModelForProvider(defaultProvider, settings) || DEFAULT_MODEL;
-            const modelSettings = providerConfig.models?.[model];
-            setModelConfig({
-              provider: defaultProvider,
-              model,
-              apiKey: providerConfig.apiKey || '',
-              baseUrl: providerConfig.baseUrl || getProviderEndpointForProtocol(defaultProvider, providerConfig.protocol) || '',
-              protocol: providerConfig.protocol,
-              temperature: providerConfig.temperature ?? 0.7,
-              maxTokens: modelSettings?.maxTokens ?? providerConfig.maxTokens ?? 4096,
-              capabilities: modelSettings?.capabilities,
-            });
-            logger.info('Loaded model config for provider', { provider: defaultProvider });
-          }
-        }
+        applyModelSettings(settings);
       } catch (error) {
         logger.error('Failed to load settings', error);
+      } finally {
+        setShellLanguageReady(true);
       }
     };
     loadSettings();
@@ -688,11 +662,15 @@ export const App: React.FC = () => {
   // 以及 2026-07-29 起统一收进 inline 的账号菜单页：提示词库/Lab/时间能力/活动/
   // Neo 协同/桌面状态）在位时，顶栏收敛。
   // 知识记忆整窗页 2026-08-02 退役（内容并入设置 → 记忆）。
-  // 设置页 2026-07-30 起是 overlay 整窗覆盖（X5.5-B1），本就不是 inline 页；仍留在名单里
-  // 只为压住底下的顶栏不随设置开关抖动（覆盖层在位时它反正不可见）。
-  const inlineSecondaryPageActive = isSecondaryPageActive({
+  // Settings overlays the chat. Keep the chat mounted if the Settings module fails to load.
+  // The account pages above Settings in the cascade still take precedence.
+  const settingsActive = showSettings && !(
+    showDesktopPanel || showProjectCollaborationPage || showActivityPanel
+    || showTimeCapabilityCenter || showLab || showPromptManager
+  );
+  const inlineSecondaryPageActive = !settingsActive && isSecondaryPageActive({
     expertDetailRoleId, showLibraryPanel, showCapabilityHub, showCronCenter, showLocalOpsPanel,
-    showInAppValidation, activeInternalFeatureId, showProjectSpacePage, showSettings,
+    showInAppValidation, activeInternalFeatureId, showProjectSpacePage, showSettings: false,
     showPromptManager, showLab, showTimeCapabilityCenter, showActivityPanel,
     showProjectCollaborationPage, showDesktopPanel,
   });
@@ -720,9 +698,11 @@ export const App: React.FC = () => {
       <VoiceBudgetAlertNotice />
       <CompanionPairRequestCard />
       <RuntimeNotices />
-      <ExpertWorkbenchAutoOpen />
       <SessionExpiredNotice />
       <div className="h-screen flex flex-col bg-zinc-950 text-zinc-200">
+        {/* 后台服务死亡期间的顶部「重连中」横幅（N-WEBSERVER-DEATH-SUPERVISE-BANNER）；
+            ok 态整条不渲染，恢复后随一次性 reload 自己消失。 */}
+        <ServerConnectionBanner />
         {/* 左右结构（2026-07-27 拍板「右侧标题栏和下面样式上打通」，参照 Codex）：
             左栏一块面（zinc-950）+ 一条竖分隔线 + 右栏一块面（zinc-900），
             右栏顶栏与右栏内容共用同一底色、同一左右边界 ⇒ 顶栏读作右栏的一部分，
@@ -758,8 +738,10 @@ export const App: React.FC = () => {
               <TitleBar secondaryPageActive />
             )}
 
-            {/* Content Area */}
-            <div className="flex-1 min-h-0 flex overflow-hidden">
+            {/* The content stays mounted under Settings. Only the loaded overlay blocks interaction. */}
+            <SettingsShell active={settingsActive}
+              className="flex-1 min-h-0 flex overflow-hidden"
+            >
               {/* 账号菜单打开的页面统一排进同一条互斥级联（2026-07-29 拍板），
                   排在既有二级页之前 = 沿用 overlay 时代「后开者盖住先开者、关掉后露出」的语义；
                   提示词库排在设置前，于是设置内（SoulSettings）打开提示词库时盖住设置、关闭回到设置。
@@ -790,32 +772,28 @@ export const App: React.FC = () => {
                 </React.Suspense>
               ) : showPromptManager ? (
                 <PromptManagerModal />
-              ) : showSettings ? (
-                <React.Suspense fallback={null}>
-                  <SettingsModal />
-                </React.Suspense>
-              ) : expertDetailRoleId ? (
+              ) : !settingsActive && expertDetailRoleId ? (
                 <RoleDetailPage roleId={expertDetailRoleId} />
-              ) : showLibraryPanel ? (
+              ) : !settingsActive && showLibraryPanel ? (
                 <React.Suspense fallback={null}>
                   <LibraryPanel />
                 </React.Suspense>
-              ) : showCapabilityHub ? (
+              ) : !settingsActive && showCapabilityHub ? (
                 <React.Suspense fallback={null}>
                   <CapabilityHubPage />
                 </React.Suspense>
-              ) : showProjectSpacePage ? (
+              ) : !settingsActive && showProjectSpacePage ? (
                 <ProjectSpacePage onClose={closeProjectSpacePage} />
-              ) : showCronCenter ? (
+              ) : !settingsActive && showCronCenter ? (
                 <React.Suspense fallback={null}>
                   <CronCenterPanel onClose={() => setShowCronCenter(false)} />
                 </React.Suspense>
-              ) : showLocalOpsPanel ? (
+              ) : !settingsActive && showLocalOpsPanel ? (
                 <React.Suspense fallback={null}>
                   <LocalOpsPage />
                 </React.Suspense>
               ) : (
-                <WorkspacePageSlotHost fallback={showInAppValidation
+                <WorkspacePageSlotHost fallback={showInAppValidation && !settingsActive
                   ? <React.Suspense fallback={null}><InAppValidationWorkspace /></React.Suspense>
                   : <PanelGroup orientation="horizontal" className="flex-1 min-h-0" id="main-layout">
                   {/* 专注态（2026-08-01 工单①）：聊天列整列收起，右栏占满窗口宽度；
@@ -827,10 +805,10 @@ export const App: React.FC = () => {
                             通顶、tab 条贴窗口最顶（WorkBuddy）；右栏开关仍在顶栏右端那组，
                             两态同一行同一槽位（2026-07-27 房规：纵向不跳、顶栏单点可达）。 */}
                         <TitleBar />
-                        {modelSetupPending && (
+                        {modelSetupPending && !showSettings && (
                           <ModelSetupPendingBanner
                             settingsOpen={showSettings}
-                            onOpenSettings={() => setShowSettings(true)}
+                            onOpenSettings={() => useAppStore.getState().openSettingsTab('model')}
                             onDismiss={() => setModelSetupPending(false)}
                             onConfigured={onModelConfiguredLater}
                           />
@@ -859,7 +837,7 @@ export const App: React.FC = () => {
                   )}
                   </PanelGroup>} />
               )}
-            </div>
+            </SettingsShell>
           </div>
       </div>
 
@@ -932,10 +910,9 @@ export const App: React.FC = () => {
             setShowSettings(false);
           }}
           onSkip={() => {
-            // 跳过不算完成：不置 completedRef，下次冷启动仍会提示，避免用户忘配后续无入口。
-            // 「跳过」= 用户要先进主界面（爸 09-04 真机连撞三次），不再直接甩到设置页（原 #193 做法）；
-            // "稍后配置"的入口降级成聊天列顶部一条可关闭提示条（VS Code 新版 Workspace Trust 也是
-            // 「进受限模式 + 横幅」而不是先弹窗拦住；Claude Code 文档里没有「跳过后甩到设置页」的先例）。
+            // Remember the skip in this client; the composer and settings retain an entry point.
+            modelOnboardingCompletedRef.current = true;
+            skipModelOnboarding();
             setShowModelOnboarding(false);
             setModelSetupPending(true);
           }}
@@ -988,6 +965,7 @@ export const App: React.FC = () => {
       {/* skill 安装 caution 确认面（拖拽 ZIP / /plugins install 共用）与 shell overlay
           同属全局宿主，同行只为守住 App.tsx 的 max-lines 预算 */}
       <ShellOverlaySlotHost /><SkillCautionPromptHost />
+      <ConfirmPromptHost />
 
       {/* Capture Panel - 知识库采集面板 */}
       {useAppStore((s) => s.showCapturePanel) && (

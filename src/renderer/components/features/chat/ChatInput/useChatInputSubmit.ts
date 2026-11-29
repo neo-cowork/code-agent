@@ -22,9 +22,9 @@ import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useAppshotsStore } from '../../../../stores/appshotsStore';
 import { useLoopStore } from '../../../../stores/loopStore';
+import { CRON_CLOUD_NOT_CONFIGURED } from '@shared/constants/cronErrors';
 import { cronClient } from '../../../../services/cronClient';
-import type { PendingScheduleDraft, ScheduleDraftController } from './useScheduleDraft';
-import { normalizeScheduleDraft } from './scheduleConfirm';
+import { buildPendingScheduleDraft, type ScheduleDraftController } from './useScheduleDraft';
 import { loopClient } from '../../../../services/loopClient';
 import ipcService, { invoke, DomainInvokeError } from '../../../../services/ipcService';
 import { useComposerStore } from '../../../../stores/composerStore';
@@ -63,7 +63,13 @@ import { applyPendingCommandPrefix } from './pendingCommand';
 import { openSideChat as openSideChatLayer } from '../sideChatFloaterState';
 import { parseBtwCommand } from './parseBtwCommand';
 import { shouldClearComposerAfterSend } from './utils';
+import { routeEnvelopeToQuestionCard } from './questionCardAnswer';
 import type { ComposerDraftSendOutcome } from './composerDraftStore';
+import { useComposerRejectedUploadsStore } from '../../../../stores/composerRejectedUploadsStore';
+import { dismissAttachmentLimitToast } from './attachmentMergeToast';
+import { useStepLimitContinue } from '../StepLimitContinue';
+import { consumeLastSendOfflineFailure, isOfflineTransportError } from '../../../../utils/offlineSend';
+import type { OfflineSendFailurePayload } from './useOfflinePendingSend';
 
 type VoiceInputContextValue = {
   anchor: string;
@@ -104,6 +110,12 @@ export interface UseChatInputSubmitParams {
   artifactReferences?: ConversationArtifactReference[];
   currentSessionId: string | null;
   isProcessing?: boolean;
+  /**
+   * 定时任务运行记录会话（readOnly + origin cron/heartbeat）：发送永远走 onSend
+   * （fork 出新对话投递），绝不排进本会话的 queued_inputs——运行记录一行不改。
+   * 运行中在记录会话里发话也一样：排队会把消息写进记录会话。
+   */
+  neverQueueToSession?: boolean;
   disabled?: boolean;
   isUploading: boolean;
   onSend: (envelope: ConversationEnvelope) => boolean | Promise<boolean>;
@@ -112,6 +124,10 @@ export interface UseChatInputSubmitParams {
   onComposerDraftOptimisticClear?: () => void;
   /** Drop the stored draft only after success (onSend true or a queued row persisted). */
   onComposerDraftSendSettled?: (outcome: ComposerDraftSendOutcome) => void;
+  /** Surface A 离线发送回滚后登记挂起自动重放或附件未发送提示。 */
+  onOfflineSendFailed?: (info: OfflineSendFailurePayload) => void;
+  /** 草稿被提交清空的瞬间回调（FB-586：@ 面板借它随手关闭，别盖住后面的确认卡）。 */
+  onDraftCleared?: () => void;
   onQueuedInputChanged?: () => void;
   agentEntries: Parameters<typeof parseAgentSlashCommand>[1];
   buildEnvelope: BuildEnvelope;
@@ -181,7 +197,8 @@ async function settleSendWithinTimeout(
 }
 
 export function useChatInputSubmit(params: UseChatInputSubmitParams) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const stepLimitContinuation = useStepLimitContinue(params.currentSessionId);
   const {
     value,
     attachments,
@@ -193,12 +210,14 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     artifactReferences = [],
     currentSessionId,
     isProcessing,
+    neverQueueToSession,
     disabled,
     isUploading,
     onSend,
     onSteer,
     onComposerDraftOptimisticClear,
     onComposerDraftSendSettled,
+    onDraftCleared,
     onQueuedInputChanged,
     agentEntries,
     buildEnvelope,
@@ -223,10 +242,18 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
   } = params;
   const {
     pendingScheduleDraft = null,
+    clearRequestDraft,
     storePendingScheduleDraft = () => true,
     discardPendingScheduleDraft = () => undefined,
     setCreatingSchedule = () => undefined,
   } = scheduleDraft ?? {};
+
+  // 提交链路统一从这里清草稿：程序化 setValue('') 不经 handleValueChange，@ 面板
+  // 收不到任何信号会留在原地（FB-586），所以清空的同时把 onDraftCleared 叫上。
+  const clearDraft = useCallback(() => {
+    setValue('');
+    onDraftCleared?.();
+  }, [onDraftCleared, setValue]);
 
   // 版本同时绑定能力选择和会话；handoff 保留同一轮版本，切槽或再选择都会失效。
   const captureSuccessfulSendReset = useCallback(() => {
@@ -244,24 +271,13 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     toast.info(cs.scheduleParsingToast);
     let draftInvalid = false;
     try {
-      const draft = await cronClient.generateFromPrompt(description);
-      const normalized = normalizeScheduleDraft(draft);
-      if (!normalized) {
+      const draft = await cronClient.generateFromPrompt(description, language);
+      const pending = buildPendingScheduleDraft(draft, description, currentSessionId, options.handoffPrompt);
+      if (!pending) {
         draftInvalid = true;
         throw new Error(cs.scheduleDraftInvalid);
       }
-      const handoffPrompt = options.handoffPrompt?.trim();
-      const pending: PendingScheduleDraft = {
-        input: normalized.input,
-        restatement: normalized.restatement,
-        description,
-        handoffPrompt: handoffPrompt || undefined,
-        sourceSessionId: currentSessionId,
-        eventGroupName: normalized.eventGroupName || undefined,
-      };
-      const stored = storePendingScheduleDraft(pending);
-      if (!stored) return false;
-      return true;
+      return storePendingScheduleDraft(pending);
     } catch {
       // 草案无效是我们自己抛的可读文案；其余（IPC/模型）错误不透传内部 message，只给可读提示。
       toast.error(cs.scheduleCreateFailedPrefix + (draftInvalid ? cs.scheduleDraftInvalid : cs.scheduleGenerateFailedReason));
@@ -269,12 +285,15 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     } finally {
       setCreatingSchedule(false);
     }
-  }, [currentSessionId, setCreatingSchedule, storePendingScheduleDraft, t]);
+  }, [currentSessionId, language, setCreatingSchedule, storePendingScheduleDraft, t]);
 
   const confirmScheduleCreation = useCallback(async (): Promise<boolean> => {
     const pending = pendingScheduleDraft;
     if (!pending) return false;
     const cs = t.chatInputSubmit;
+    const request = pending.requestId && pending.sourceSessionId
+      ? { requestId: pending.requestId, sessionId: pending.sourceSessionId }
+      : undefined;
     setCreatingSchedule(true);
     try {
       let input = pending.input;
@@ -323,7 +342,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
             },
           }
         : actionBase;
-      const job = await cronClient.createJob({
+      const inputForCreate = {
         ...input,
         action,
         metadata: {
@@ -336,13 +355,21 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
             nextStage: { prompt: handoffPrompt, title: cs.resumeAfterWakeTitle },
           } : {}),
         },
-      });
+      } satisfies Parameters<typeof cronClient.createJob>[0];
+      const job = await (request
+        ? cronClient.createJob(inputForCreate, request)
+        : cronClient.createJob(inputForCreate));
       // 创建通知只由 host 侧 recordCronAutomationCreated 落库并广播（含下次运行时间）；
       // 这里不再乐观插入同 id 通知，否则广播先落、乐观后插会双条（FB-327）。
       toast.success(`${cs.scheduleCreatedToastPrefix}${job.name || cs.unnamedSchedule}${cs.scheduleCreatedToastSuffix}`);
-      discardPendingScheduleDraft();
+      if (request && clearRequestDraft) clearRequestDraft(request);
+      else discardPendingScheduleDraft();
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === CRON_CLOUD_NOT_CONFIGURED) {
+        storePendingScheduleDraft({ ...pending, creationErrorCode: error.code });
+        return false;
+      }
       // host 拒绝时的内部异常 message（如 "Cannot read properties of ..."）不直接上屏：
       // 走可读文案 + 出路；确认卡保留，用户可重试确认或取消后重新发起。
       toast.error(cs.scheduleConfirmCreateFailed);
@@ -350,7 +377,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     } finally {
       setCreatingSchedule(false);
     }
-  }, [currentSessionId, discardPendingScheduleDraft, pendingScheduleDraft, setCreatingSchedule, t]);
+  }, [clearRequestDraft, currentSessionId, discardPendingScheduleDraft, pendingScheduleDraft, setCreatingSchedule, storePendingScheduleDraft, t]);
 
   const startGoalRun = useCallback(async (
     parsed: ParsedGoalCommand,
@@ -383,7 +410,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     useSessionStore.getState().addMessage(buildGoalNoticeMessage({ kind: 'start', goal: parsed.goal }));
     addToInputHistory(historyEntry);
     onComposerDraftOptimisticClear?.();
-    setValue('');
+    clearDraft();
     discardPendingResendClientMessageId(pendingResendClientMessageIdRef);
     setAttachments([]);
     closeGoalConfirm();
@@ -403,16 +430,26 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       if (currentSessionId) useAppStore.getState().clearGoalRun(currentSessionId);
       return false;
     }
-  }, [addToInputHistory, attachments, buildEnvelope, captureSuccessfulSendReset, closeGoalConfirm, currentSessionId, onComposerDraftOptimisticClear, onComposerDraftSendSettled, onSend, pendingResendClientMessageIdRef, setAttachments, setValue]);
+  }, [addToInputHistory, attachments, buildEnvelope, captureSuccessfulSendReset, clearDraft, closeGoalConfirm, currentSessionId, onComposerDraftOptimisticClear, onComposerDraftSendSettled, onSend, pendingResendClientMessageIdRef, setAttachments]);
 
   // 处理提交
   // 运行中允许提交，把新输入排到当前回复结束后发送。
   // toBackground：「转后台继续聊」——草稿发去新前台会话，按空闲发送处理（不排队不改道）。
   // P3-18: ! prefix executes shell command directly
-  const handleSubmit = async (e?: React.FormEvent, opts?: { steer?: boolean; content?: string; toBackground?: boolean }) => {
+  const handleSubmit = async (
+    e?: React.FormEvent,
+    opts?: { steer?: boolean; content?: string; toBackground?: boolean; clientMessageId?: string },
+  ): Promise<boolean | void> => {
     e?.preventDefault();
     discardPendingScheduleDraft();
     const trimmedValue = (opts?.content ?? value).trim();
+    if (!trimmedValue && attachments.length === 0 && !pendingAppshot && !pendingPromptCommand
+      && !pendingAgentSelection && sessionReferences.length === 0 && artifactReferences.length === 0
+      && !useComposerStore.getState().pendingCommand && !disabled && !isProcessing && !isUploading
+      && stepLimitContinuation.available) {
+      await stepLimitContinuation.continueTurn();
+      return;
+    }
     let preferredAgentIdOverride: string | null | undefined;
     let selectedAgentOverride: ComposerAgentSelection | null | undefined;
     // 任务 17：命令 chip（/goal /schedule /loop /workflow）发送时拼回 `/${id} ` 前缀，
@@ -433,7 +470,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         // 成员条上 × 掉的待命成员随启动传给 host，显示口径 = 实际起团口径
         const excludeMemberKeys = useComposerStore.getState().standbyExcludedMemberKeys;
         addToInputHistory(trimmedValue);
-        setValue('');
+        clearDraft();
         discardPendingResend();
         useComposerStore.getState().setSelectedTeamRecipeId(null);
         const result = currentSessionId
@@ -462,7 +499,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       }
       if (!currentSessionId) return;
       addToInputHistory(commandValue);
-      setValue('');
+      clearDraft();
       discardPendingResend();
       clearPendingCommand();
       setVoiceInputContext(null);
@@ -482,7 +519,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     const compactCommand = parseCompactCommand(commandValue);
     if (compactCommand) {
       addToInputHistory(commandValue);
-      setValue('');
+      clearDraft();
       discardPendingResend();
       clearPendingCommand();
       setVoiceInputContext(null);
@@ -504,7 +541,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       const parsed = parseScheduleCommand(commandValue);
       if (!parsed?.description) {
         // 不带描述 → 打开对话式创建卡片（解释怎么运作 + 模板/自定义），而非直接报错
-        setValue('');
+        clearDraft();
         discardPendingResend();
         clearPendingCommand();
         closeGoalConfirm();
@@ -512,7 +549,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         return;
       }
       addToInputHistory(commandValue);
-      setValue('');
+      clearDraft();
       discardPendingResend();
       clearPendingCommand();
       setVoiceInputContext(null);
@@ -534,7 +571,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         return;
       }
       addToInputHistory(commandValue);
-      setValue('');
+      clearDraft();
       discardPendingResend();
       clearPendingCommand();
       setVoiceInputContext(null);
@@ -574,7 +611,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     if (isGoalCommand(commandValue)) {
       const rawParsed = parseGoalCommand(commandValue);
       if (!rawParsed || shouldOpenGoalConfirm(rawParsed)) {
-        setValue('');
+        clearDraft();
         discardPendingResend();
         clearPendingCommand();
         setScheduleComposerOpen(false);
@@ -589,7 +626,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
 
     const seedComposerKind = getBareSeedComposerKind(commandValue);
     if (seedComposerKind) {
-      setValue('');
+      clearDraft();
       discardPendingResend();
       clearPendingCommand();
       setScheduleComposerOpen(false);
@@ -615,7 +652,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       selectedAgentOverride = { id: null, name: 'Default', token: 'default', via: 'agent_command' };
       contentToSend = agentCommand.content;
       if (!contentToSend && attachments.length === 0) {
-        setValue('');
+        clearDraft();
         discardPendingResend();
         setVoiceInputContext(null);
         toast.info(t.agentCommand.restoredAuto);
@@ -640,7 +677,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       };
       contentToSend = agentCommand.content;
       if (!contentToSend && attachments.length === 0) {
-        setValue('');
+        clearDraft();
         discardPendingResend();
         setVoiceInputContext(null);
         toast.info(`${t.agentCommand.switchedToPrefix}${agentCommand.agent.name || agentCommand.agent.id}`);
@@ -663,12 +700,15 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       selectedAgentOverride,
     );
     // XML 在 envelope 构建后注入 content，避开 buildEnvelope 内的 @mention 解析。
-    const nextEnvelope = appshotXml
-      ? {
-          ...baseEnvelope,
-          content: appshotXml + (baseEnvelope.content.trim() ? `\n\n${baseEnvelope.content}` : ''),
-        }
-      : baseEnvelope;
+    const nextEnvelope = {
+      ...(appshotXml
+        ? {
+            ...baseEnvelope,
+            content: appshotXml + (baseEnvelope.content.trim() ? `\n\n${baseEnvelope.content}` : ''),
+          }
+        : baseEnvelope),
+      ...(opts?.clientMessageId ? { clientMessageId: opts.clientMessageId } : {}),
+    };
     const canSubmit = ((nextEnvelope.content.trim().length > 0) || effectiveAttachments.length > 0) && (!disabled || isProcessing) && !isUploading;
     if (canSubmit) {
       const draftSnapshot = {
@@ -706,9 +746,11 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       }
       // Hold the stored draft across this clear. Only a success outcome deletes it.
       onComposerDraftOptimisticClear?.();
-      setValue('');
+      clearDraft();
       setVoiceInputContext(null);
       setAttachments([]);
+      useComposerRejectedUploadsStore.getState().clear();
+      dismissAttachmentLimitToast();
       setPendingPromptCommand(null);
       setPendingAgentSelection(null);
       if (typeof setSessionReferences === 'function') setSessionReferences([]);
@@ -732,7 +774,11 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           generateMessageId,
         );
         const stamped: ConversationEnvelope = { ...envelope, clientMessageId };
-        if (isProcessing && !opts?.steer && !opts?.toBackground) {
+        if (!opts?.steer && !opts?.toBackground) {
+          const routing = routeEnvelopeToQuestionCard(currentSessionId, stamped, t.userQuestion.composerHint);
+          if (routing) return routing;
+        }
+        if (isProcessing && !neverQueueToSession && !opts?.steer && !opts?.toBackground) {
           if (!currentSessionId) return false;
           const queuedEnvelope: ConversationEnvelope = {
             ...stamped,
@@ -832,8 +878,23 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       };
 
       const settleComposerSend = async (envelope: ConversationEnvelope): Promise<boolean> => {
+        const stampedId = consumePendingClientMessageId(
+          envelope.clientMessageId,
+          pendingResendClientMessageIdRef ?? { current: null },
+          generateMessageId,
+        );
+        const stampedEnvelope: ConversationEnvelope = { ...envelope, clientMessageId: stampedId };
+        const notifyIfOffline = (caughtError?: unknown): void => {
+          if (consumeLastSendOfflineFailure(stampedId) || isOfflineTransportError(caughtError)) {
+            params.onOfflineSendFailed?.({
+              text: opts?.content ?? draftSnapshot.value,
+              clientMessageId: stampedId,
+              hasAttachments: effectiveAttachments.length > 0,
+            });
+          }
+        };
         try {
-          const sent = await submitEnvelope(envelope);
+          const sent = await submitEnvelope(stampedEnvelope);
           if (sent === SEND_TIMED_OUT) {
             onComposerDraftSendSettled?.('timeout');
             rollback(true);
@@ -842,13 +903,15 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           if (!shouldClearComposerAfterSend(sent)) {
             onComposerDraftSendSettled?.('failure');
             rollback(false);
+            notifyIfOffline();
             return false;
           }
           onComposerDraftSendSettled?.('success');
           return true;
-        } catch {
+        } catch (err) {
           onComposerDraftSendSettled?.('failure');
           rollback(false);
+          notifyIfOffline(err);
           return false;
         }
       };
@@ -861,6 +924,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           sentOk = await settleComposerSend({
             content: `Execute this shell command and show the output: \`${shellCmd}\``,
             context: nextEnvelope.context,
+            ...(nextEnvelope.clientMessageId ? { clientMessageId: nextEnvelope.clientMessageId } : {}),
           });
         } else {
           // Box already cleared and nothing is in flight to roll back. Drop the hold.
@@ -869,8 +933,9 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       } else {
         sentOk = await settleComposerSend(nextEnvelope);
       }
-      if (!sentOk) return;
+      if (!sentOk) return false;
       resetSentSelection();
+      return true;
     }
   };
 

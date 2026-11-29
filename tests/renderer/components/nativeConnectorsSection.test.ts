@@ -1,11 +1,16 @@
+// @vitest-environment jsdom
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ConnectorStatusSummary,
   NativeConnectorInventoryItem,
 } from '../../../src/shared/ipc';
+import { en } from '../../../src/renderer/i18n/en';
+import { zh } from '../../../src/renderer/i18n/zh';
 import {
+  NativeConnectorsSection,
   NativeConnectorItems,
   RuntimeConnectorItems,
   buildNativeConnectorRows,
@@ -18,6 +23,21 @@ import {
   getRuntimeConnectorReadiness,
 } from '../../../src/renderer/components/features/settings/sections/NativeConnectorsSection';
 
+const { mockInvokeDomain, testLocale } = vi.hoisted(() => ({
+  mockInvokeDomain: vi.fn(),
+  testLocale: { value: 'zh' as 'zh' | 'en' },
+}));
+
+vi.mock('../../../src/renderer/hooks/useI18n', () => ({
+  useI18n: () => testLocale.value === 'zh'
+    ? { t: zh, language: 'zh' }
+    : { t: en, language: 'en' },
+}));
+
+vi.mock('../../../src/renderer/services/ipcService', () => ({
+  default: { invokeDomain: mockInvokeDomain },
+}));
+
 const inventory: NativeConnectorInventoryItem[] = [
   { id: 'calendar', label: 'Calendar', enabled: true },
   { id: 'mail', label: 'Mail', enabled: false },
@@ -29,8 +49,7 @@ const statuses: ConnectorStatusSummary[] = [
     label: 'Calendar',
     connected: false,
     readiness: 'failed',
-    detail: 'Calendar 授权/可用性检查失败',
-    error: 'Automation denied',
+    detailCode: 'automation_not_authorized',
     actions: ['repair_permissions', 'disconnect', 'remove'],
     capabilities: ['list_events'],
     checkedAt: 1_713_456_000_000,
@@ -64,7 +83,7 @@ describe('NativeConnectorsSection helpers', () => {
       enabled: true,
       status: {
         readiness: 'failed',
-        error: 'Automation denied',
+        detailCode: 'automation_not_authorized',
       },
     });
     expect(rows[1]).toMatchObject({
@@ -189,15 +208,15 @@ describe('NativeConnectorItems', () => {
       onLifecycleAction: vi.fn(),
     }));
 
-    expect(html).toContain('Calendar');
+    expect(html).toContain('日历');
     expect(html).toContain('检查失败');
     expect(html).toContain('可用动作: 检查、修复权限、断开、移除');
-    expect(html).toContain('Automation denied');
+    expect(html).toContain(zh.settings.nativeConnectors.grid.detailCode.automation_not_authorized.replaceAll('{name}', '日历').replaceAll('>', '&gt;'));
     expect(html).toContain('检查');
     expect(html).toContain('修复权限');
     expect(html).toContain('断开');
     expect(html).toContain('移除');
-    expect(html).toContain('Mail');
+    expect(html).toContain('邮件');
     expect(html).toContain('已停用');
   });
 
@@ -225,7 +244,7 @@ describe('NativeConnectorItems', () => {
       onLifecycleAction: vi.fn(),
     }));
 
-    expect(html).toContain('Mail');
+    expect(html).toContain('邮件');
     expect(html).toContain('已停用');
     expect(html).not.toContain('<button');
   });
@@ -279,4 +298,95 @@ describe('RuntimeConnectorItems', () => {
     expect(html).toContain('重试中');
     expect(html).toContain('disabled=""');
   });
+});
+
+describe('NativeConnectorsSection diagnostic presentation', () => {
+  const diagnosticInventory: NativeConnectorInventoryItem[] = [
+    { id: 'calendar', label: 'Calendar', enabled: false },
+    { id: 'mail', label: 'Mail', enabled: false },
+  ];
+  const diagnosticStatuses: ConnectorStatusSummary[] = [
+    {
+      id: 'calendar',
+      label: 'Calendar',
+      connected: false,
+      readiness: 'ready',
+      capabilities: [],
+    },
+    {
+      id: 'mail',
+      label: 'Mail',
+      connected: false,
+      readiness: 'ready',
+      capabilities: [],
+    },
+    {
+      id: 'reminders',
+      label: 'Reminders',
+      connected: false,
+      readiness: 'ready',
+      capabilities: [],
+    },
+  ];
+
+  beforeEach(() => {
+    mockInvokeDomain.mockImplementation((_domain: string, action: string) => {
+      if (action === 'listNativeInventory') return Promise.resolve(diagnosticInventory);
+      if (action === 'listStatuses') return Promise.resolve(diagnosticStatuses);
+      return Promise.resolve(undefined);
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    mockInvokeDomain.mockReset();
+  });
+
+  it('uses localized Chinese labels for both diagnostic row types without internal ids', async () => {
+    testLocale.value = 'zh';
+    render(React.createElement(NativeConnectorsSection));
+
+    expect(await screen.findByText('日历')).toBeTruthy();
+    expect(screen.getByText('邮件')).toBeTruthy();
+    expect(screen.getByText('提醒事项')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/id:\s*(calendar|mail|reminders)/i);
+  });
+
+  it('uses English labels for both diagnostic row types without internal ids', async () => {
+    testLocale.value = 'en';
+    render(React.createElement(NativeConnectorsSection));
+
+    expect(await screen.findByText('Calendar')).toBeTruthy();
+    expect(screen.getByText('Mail')).toBeTruthy();
+    expect(screen.getByText('Reminders')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/id:\s*(calendar|mail|reminders)/i);
+  });
+
+  for (const language of ['zh', 'en'] as const) {
+    it(`list checkbox shows a state word and an opposite action aria-label in ${language}`, async () => {
+      testLocale.value = language;
+      mockInvokeDomain.mockImplementation((_domain: string, action: string) => {
+        if (action === 'listNativeInventory') {
+          return Promise.resolve([
+            { id: 'calendar', label: 'Calendar', enabled: true },
+            { id: 'mail', label: 'Mail', enabled: false },
+          ]);
+        }
+        if (action === 'listStatuses') return Promise.resolve(diagnosticStatuses);
+        return Promise.resolve(undefined);
+      });
+      const t = (language === 'zh' ? zh : en).settings.nativeConnectors;
+      render(React.createElement(NativeConnectorsSection));
+
+      await screen.findByText(t.grid.labels.calendar);
+      const boxes = screen.getAllByRole('checkbox');
+      const off = boxes.find((b) => !(b as HTMLInputElement).checked) as HTMLInputElement;
+      const on = boxes.find((b) => (b as HTMLInputElement).checked) as HTMLInputElement;
+      expect(off.closest('label')?.querySelector('span')?.textContent).toBe(t.disabled);
+      expect(on.closest('label')?.querySelector('span')?.textContent).toBe(t.enabled);
+      expect(off.getAttribute('aria-label')).toBe(`${t.enableAction} ${t.grid.labels.mail}`);
+      expect(on.getAttribute('aria-label')).toBe(`${t.disableAction} ${t.grid.labels.calendar}`);
+      expect(t.enabled).not.toBe(t.enableAction);
+    });
+  }
 });

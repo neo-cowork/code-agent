@@ -18,6 +18,13 @@ export const SSE_INACTIVITY_TIMEOUT =
 export const STREAM_RECONNECT_MAX =
   (typeof process !== 'undefined' && Number(process.env?.STREAM_RECONNECT_MAX)) || 2;
 
+/** B2 断流续答去重（ADR-068 as-built 9）：续答开头与已保留文本的公共前缀占已保留文本的比例
+ *  不低于此值，且不少于 STREAM_B2_DEDUP_MIN_CHARS，才判定为"复述开头"并在宿主侧裁掉。 */
+export const STREAM_B2_DEDUP_MIN_RATIO = 0.6;
+
+/** B2 断流续答去重的最少公共前缀字符数：过短的巧合重合不裁，原样展示。 */
+export const STREAM_B2_DEDUP_MIN_CHARS = 10;
+
 /** 无人值守轮（cron/heartbeat/channel 会话、async_agent、goal、loop）的断流续接预算（ADR-068 D4）：
  *  没人盯着手动重试，续跑取高预算；前台轮仍用 STREAM_RECONNECT_MAX。env 可覆盖，形状同上。 */
 export const UNATTENDED_STREAM_RECONNECT_MAX =
@@ -50,6 +57,15 @@ export const MODEL_MAX_TOKENS = {
   COMPACT: 4096,
   /** 视觉模型（GLM-4V-Plus via OKI 代理，上限 2048） */
   VISION: 2048,
+} as const;
+
+/** 上下文压缩摘要输出 token 上限（高于实测自然摘要单次峰值 3387，远低于 16K 默认输出上限） */
+export const COMPACTION_SUMMARY = {
+  MAX_TOKENS: 4096,
+  /** 摘要必须逐字保留的路径上限（最近被 Read/Edit/Write 类工具碰过的文件，新→旧） */
+  MAX_REQUIRED_PATHS: 20,
+  /** 结构化失败行（工具 success=false / 非零退出码）的单行字符上限 */
+  MAX_ERROR_LINE_CHARS: 120,
 } as const;
 
 /**
@@ -178,6 +194,8 @@ export const MODEL_MAX_OUTPUT_TOKENS: Record<string, number> = {
   'sonar-reasoning': 8_192,
   'sonar-deep-research': 8_192,
   // 小米 MiMo（API 实测 max_tokens 上限均为 131072）
+  'neohorse-1.5-flash-preview': 131_072,
+  'mimo-v2.6-flash': 131_072, // 11-06 Token Plan 实测 max_completion_tokens=131072 通过
   'mimo-v2.5-pro': 131_072,
   'mimo-v2.5': 131_072,
   'mimo-v2-pro': 131_072,
@@ -273,6 +291,8 @@ export const CONTEXT_WINDOWS: Record<string, number> = {
   'sonar-reasoning': 128_000,
   'sonar-deep-research': 128_000,
   // 小米 MiMo（mimo.xiaomi.com / OpenRouter 官方文档）
+  'neohorse-1.5-flash-preview': 1_048_576,
+  'mimo-v2.6-flash': 1_048_576, // 1M，官方：文本/图片/视频/音频全模态
   'mimo-v2.5-pro': 1_048_576, // 1M，hybrid attention 架构
   'mimo-v2.5': 1_048_576,
   'mimo-v2-pro': 1_048_576,

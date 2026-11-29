@@ -34,6 +34,7 @@ import { useAuthStore } from '../../../../stores/authStore';
 import { useInternalFeatureStore } from '../../../../internalFeatures/internalFeatureStore';
 import { refreshThirdPartyPluginUi } from '../../../../slots/thirdPartyPluginUiLoader';
 import { useI18n } from '../../../../hooks/useI18n';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 import ipcService from '../../../../services/ipcService';
 import { pickNativeFile } from '../../../../services/tauriPluginFacade';
 import { isTauriMode } from '../../../../utils/platform';
@@ -43,6 +44,7 @@ import { SettingsDetails, SettingsSection } from '../SettingsLayout';
 import { BundledCapabilitiesTab } from '../../capabilityHub/BundledCapabilitiesTab';
 import { HubTabHeader } from '../../capabilityHub/HubTabHeader';
 import { Pill, SummaryTile } from './PluginsSettings.ui';
+import { getPluginPillLabel } from './PluginsSettings.pillLabels';
 import { CapabilityPackageCard } from './CapabilityPackageCard';
 import { SkillCautionDisclosureModal } from './SkillCautionDisclosureModal';
 import { getSkillCautionSourceLabel, useSkillCautionFlow } from './useSkillCautionFlow';
@@ -70,6 +72,7 @@ import {
   normalizeMarketplaceResult,
   toDisplayPath,
 } from './PluginsSettings.helpers';
+import { requestConfirm } from '../../../../services/confirmPrompt';
 
 const PLUGIN_RELOAD_RETRY_DELAYS_MS = [25, 75, 150] as const;
 
@@ -97,7 +100,7 @@ async function invokePluginReloadBatch() {
 }
 
 export const PluginsSettings: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const pluginsText = t.settings.plugins;
   const currentUser = useAuthStore((state) => state.user);
   const canAccessPluginAdmin = canAccessFeature(
@@ -257,8 +260,10 @@ export const PluginsSettings: React.FC = () => {
     });
   }, [pluginsText, runAction]);
 
-  const handleRemoveMarketplace = useCallback((name: string) => {
-    if (!window.confirm(`${pluginsText.toast.removeMarketplaceConfirmPrefix}${name}${pluginsText.toast.removeMarketplaceConfirmSuffix}`)) return;
+  const handleRemoveMarketplace = useCallback(async (name: string) => {
+    if (!await requestConfirm({ title: t.confirmPrompts.removeMarketplace, confirmText: t.confirmPrompts.remove, variant: 'danger',
+      message: `${pluginsText.toast.removeMarketplaceConfirmPrefix}${name}${pluginsText.toast.removeMarketplaceConfirmSuffix}`,
+    })) return;
     void runAction(`marketplace:remove:${name}`, async () => {
       const result = normalizeMarketplaceResult<void>(
         await ipcService.invoke(IPC_CHANNELS.MARKETPLACE_REMOVE, name),
@@ -267,7 +272,7 @@ export const PluginsSettings: React.FC = () => {
       if (!result.success) throw new Error(getResultError(result, pluginsText.errors));
       return `${pluginsText.toast.removeMarketplaceSuccessPrefix}${name}`;
     });
-  }, [pluginsText, runAction]);
+  }, [pluginsText, runAction, t.confirmPrompts]);
 
   // marketplace 插件的 skill caution 确认流：确认 = 携 host 下发的 token 原样重发
   // （options 其余不变）；内容变化导致二次 confirmation-required 时，用新命中/新 token
@@ -368,9 +373,11 @@ export const PluginsSettings: React.FC = () => {
     });
   }, [pluginsText, runAction]);
 
-  const handleUninstall = useCallback((plugin: InstalledPlugin) => {
+  const handleUninstall = useCallback(async (plugin: InstalledPlugin) => {
     const spec = getPluginSpec(plugin);
-    if (!window.confirm(`${pluginsText.toast.uninstallConfirmPrefix}${spec}${pluginsText.toast.uninstallConfirmSuffix}`)) return;
+    if (!await requestConfirm({ title: t.confirmPrompts.uninstallPlugin, confirmText: t.confirmPrompts.uninstall, variant: 'danger',
+      message: `${pluginsText.toast.uninstallConfirmPrefix}${spec}${pluginsText.toast.uninstallConfirmSuffix}`,
+    })) return;
     void runAction(`plugin:uninstall:${spec}`, async () => {
       const result = normalizeMarketplaceResult<void>(
         await ipcService.invoke(
@@ -383,7 +390,7 @@ export const PluginsSettings: React.FC = () => {
       if (!result.success) throw new Error(getResultError(result, pluginsText.errors));
       return `${pluginsText.toast.uninstallSuccessPrefix}${spec}`;
     });
-  }, [pluginsText, runAction]);
+  }, [pluginsText, runAction, t.confirmPrompts]);
 
   const handleSelectCapabilityPackage = useCallback(() => {
     setPackageBusy(true);
@@ -412,14 +419,16 @@ export const PluginsSettings: React.FC = () => {
     })();
   }, [continueStagedPackage, pluginsText.manualImport.action, pluginsText.manualImport.importUnavailable]);
 
-  const handleUninstallCapabilityPackage = useCallback((plugin: InstalledCapabilityPackage) => {
-    if (!window.confirm(`${pluginsText.manualImport.uninstallConfirmPrefix}${plugin.name}${pluginsText.manualImport.uninstallConfirmSuffix}`)) return;
+  const handleUninstallCapabilityPackage = useCallback(async (plugin: InstalledCapabilityPackage) => {
+    if (!await requestConfirm({ title: t.confirmPrompts.uninstallPlugin, confirmText: t.confirmPrompts.uninstall, variant: 'danger',
+      message: `${pluginsText.manualImport.uninstallConfirmPrefix}${plugin.name}${pluginsText.manualImport.uninstallConfirmSuffix}`,
+    })) return;
     void runAction(`capability-package:uninstall:${plugin.id}`, async () => {
       const result = await ipcService.invoke(IPC_CHANNELS.CAPABILITY_PACKAGE_UNINSTALL, plugin.id);
       if (!result.success) throw new Error(result.error);
       return `${pluginsText.manualImport.uninstalledPrefix}${plugin.name}`;
     });
-  }, [pluginsText.manualImport, runAction]);
+  }, [pluginsText.manualImport, runAction, t.confirmPrompts]);
 
   const handleRunCapabilityPackage = useCallback((
     plugin: InstalledCapabilityPackage,
@@ -547,10 +556,10 @@ export const PluginsSettings: React.FC = () => {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h4 className="text-sm font-medium text-zinc-100">{plugin.name}</h4>
-                        <Pill>{plugin.marketplace}</Pill>
-                        <Pill>{plugin.scope}</Pill>
+                        <Pill>{getPluginPillLabel('marketplace', plugin.marketplace, language)}</Pill>
+                        <Pill>{getPluginPillLabel('scope', plugin.scope, language)}</Pill>
                         {(plugin.types ?? []).map((type) => (
-                          <Pill key={type}>{type}</Pill>
+                          <Pill key={type}>{getPluginPillLabel('type', type, language)}</Pill>
                         ))}
                         <Pill tone={plugin.isEnabled ? 'success' : 'warning'}>
                           {plugin.isEnabled ? pluginsText.installed.enabled : pluginsText.installed.disabled}
@@ -560,7 +569,7 @@ export const PluginsSettings: React.FC = () => {
                         </Pill>
                       </div>
                       <div className="mt-2 text-xs leading-5 text-zinc-500">
-                        {pluginsText.installed.installedAtPrefix}{formatDate(plugin.installedAt, pluginsText.date)}
+                        {pluginsText.installed.installedAtPrefix}{formatDate(plugin.installedAt, pluginsText.date, language)}
                         {plugin.projectPath ? `${pluginsText.installed.projectPrefix}${toDisplayPath(plugin.projectPath)}` : ''}
                       </div>
                       {/* 安装目录只在下面「Plugin asset」格里出现一次：卡片名下再渲染一遍是重复外泄 */}
@@ -593,18 +602,24 @@ export const PluginsSettings: React.FC = () => {
                       <span className="text-zinc-300">{pluginsText.installed.runtime}</span>
                       <span className="ml-2">{getPluginRuntimeReason(plugin, pluginsText.runtimeReasons)}</span>
                     </div>
-                    <div className="rounded-md bg-zinc-950/60 p-2 text-xs text-zinc-500">
-                      <span className="text-zinc-300">{pluginsText.installed.skills}</span>
-                      <span className="ml-2">{plugin.skills.length ? plugin.skills.join(' · ') : pluginsText.installed.none}</span>
-                    </div>
-                    <div className="rounded-md bg-zinc-950/60 p-2 text-xs text-zinc-500">
-                      <span className="text-zinc-300">{pluginsText.installed.commands}</span>
-                      <span className="ml-2">{(plugin.commands ?? []).length ? plugin.commands?.join(' · ') : pluginsText.installed.none}</span>
-                    </div>
-                    <div className="rounded-md bg-zinc-950/60 p-2 text-xs text-zinc-500 md:col-span-2">
-                      <span className="text-zinc-300">{pluginsText.installed.pluginAsset}</span>
-                      <span className="ml-2 break-all">{plugin.pluginRoot ? toDisplayPath(plugin.pluginRoot) : pluginsText.installed.none}</span>
-                    </div>
+                    {plugin.skills.length > 0 && (
+                      <div className="rounded-md bg-zinc-950/60 p-2 text-xs text-zinc-500">
+                        <span className="text-zinc-300">{pluginsText.installed.skills}</span>
+                        <span className="ml-2">{plugin.skills.join(' · ')}</span>
+                      </div>
+                    )}
+                    {(plugin.commands ?? []).length > 0 && (
+                      <div className="rounded-md bg-zinc-950/60 p-2 text-xs text-zinc-500">
+                        <span className="text-zinc-300">{pluginsText.installed.commands}</span>
+                        <span className="ml-2">{plugin.commands?.join(' · ')}</span>
+                      </div>
+                    )}
+                    {plugin.pluginRoot && (
+                      <div className="rounded-md bg-zinc-950/60 p-2 text-xs text-zinc-500 md:col-span-2">
+                        <span className="text-zinc-300">{pluginsText.installed.pluginAsset}</span>
+                        <span className="ml-2 break-all">{toDisplayPath(plugin.pluginRoot)}</span>
+                      </div>
+                    )}
                     <div className="rounded-md bg-zinc-950/60 p-2 text-xs leading-5 text-zinc-500">
                       <span className="text-zinc-300">{pluginsText.installed.trust}</span>
                       <span className="ml-2">{getPluginTrustSummary(plugin, pluginsText.trustSummary)}</span>
@@ -680,9 +695,9 @@ export const PluginsSettings: React.FC = () => {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h4 className="text-sm font-medium text-zinc-100">{plugin.name}</h4>
-                        <Pill>{plugin.marketplace}</Pill>
+                        <Pill>{getPluginPillLabel('marketplace', plugin.marketplace, language)}</Pill>
                         {(plugin.types ?? []).slice(0, 3).map((type) => (
-                          <Pill key={type}>{type}</Pill>
+                          <Pill key={type}>{getPluginPillLabel('type', type, language)}</Pill>
                         ))}
                         {plugin.version && <Pill>v{plugin.version}</Pill>}
                         {installedPlugin ? (
@@ -882,18 +897,16 @@ export const PluginsSettings: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <h4 className="text-sm font-medium text-zinc-100">{marketplace.name}</h4>
-                          <Pill>{marketplace.pluginCount} plugins</Pill>
-                          {marketplace.autoUpdate && <Pill tone="success">auto update</Pill>}
+                          <Pill>{interpolatePlural(pluginsText.marketplaceSources.pluginCount, marketplace.pluginCount)}</Pill>
+                          {marketplace.autoUpdate && <Pill tone="success">{pluginsText.marketplaceSources.autoUpdate}</Pill>}
                         </div>
-                        {marketplace.description && (
-                          <p className="mt-1 text-xs text-zinc-500">{marketplace.description}</p>
-                        )}
+                        {marketplace.description && <p className="mt-1 text-xs text-zinc-500">{marketplace.description}</p>}
                         <div className="mt-2 break-all text-xs text-zinc-600">
                           {formatMarketplaceSource(marketplace.source)}
                         </div>
                         <div className="mt-1 break-all text-xs text-zinc-600">
                           {pluginsText.marketplaceSources.cachePrefix}{marketplace.installLocation}
-                          {pluginsText.marketplaceSources.updatePrefix}{formatDate(marketplace.lastUpdated, pluginsText.date)}
+                          {pluginsText.marketplaceSources.updatePrefix}{formatDate(marketplace.lastUpdated, pluginsText.date, language)}
                         </div>
                       </div>
                       <div className="flex shrink-0 gap-2">
@@ -943,7 +956,7 @@ export const PluginsSettings: React.FC = () => {
                   <div key={item.spec} className="rounded-lg border border-badge-success/20 bg-emerald-500/5 p-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium text-zinc-100">{item.spec}</span>
-                      {item.scope && <Pill tone="success">{item.scope}</Pill>}
+                      {item.scope && <Pill tone="success">{getPluginPillLabel('scope', item.scope, language)}</Pill>}
                     </div>
                     <p className="mt-1 text-xs leading-5 text-zinc-500">{item.reason}</p>
                   </div>

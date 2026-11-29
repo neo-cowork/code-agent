@@ -9,6 +9,7 @@ import {
 } from '@shared/utils/agentErrorClassification';
 import { createLogger } from '../../../utils/logger';
 import { useAppStore } from '../../../stores/appStore';
+import { usePendingStopStore } from '../../../stores/pendingStopStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import { useTaskStore, type SessionStatus } from '../../../stores/taskStore';
@@ -91,6 +92,7 @@ function markRuntimeSessionCancelled(sessionId: string): void {
 function markLatestUserTurnCancelled(
   draftMessageId: string | null | undefined,
   cancelledAt: number,
+  reason: 'user_cancelled' | 'idle_reaped' | 'client_disconnect' = 'user_cancelled',
 ): void {
   const store = useSessionStore.getState();
   const messages = store.messages;
@@ -117,7 +119,7 @@ function markLatestUserTurnCancelled(
           runCancellation: {
             status: 'cancelled' as const,
             cancelledAt,
-            reason: 'user_cancelled',
+            reason,
           },
         },
       },
@@ -216,7 +218,8 @@ export const useSessionLifecycleEffects = ({
           break;
 
         case 'agent_complete':
-        case 'agent_cancelled':
+        case 'agent_cancelled': {
+          const waitingForNetwork = event.type === 'agent_cancelled' && event.data?.reason === 'offline';
           lastEventAtRef.current = Date.now();
           logHandledEvent();
           // 终态粘滞：终局一旦应用，这个 run 的尾巴事件/旧响应不得再点亮运行态
@@ -233,14 +236,19 @@ export const useSessionLifecycleEffects = ({
             flushRef.current();
             setActiveToolProgress(null);
             setToolTimeoutWarning(null);
-            if (event.type === 'agent_cancelled') {
-              markLatestUserTurnCancelled(currentTurnMessageIdRef.current, Date.now());
+            if (event.type === 'agent_cancelled' && !waitingForNetwork) {
+              markLatestUserTurnCancelled(
+                currentTurnMessageIdRef.current,
+                Date.now(),
+                event.data?.reason === 'client_disconnect' ? 'client_disconnect' : event.data?.reason === 'idle_reaped' ? 'idle_reaped' : 'user_cancelled',
+              );
               currentTurnMessageIdRef.current = null;
             }
           }
           clearSessionProcessing();
           if (eventSessionId) {
-            if (event.type === 'agent_cancelled') {
+            if (event.type === 'agent_cancelled' && !waitingForNetwork) {
+              usePendingStopStore.getState().clear(eventSessionId);
               markRuntimeSessionCancelled(eventSessionId);
             } else {
               clearRuntimeSessionState(eventSessionId);
@@ -251,6 +259,7 @@ export const useSessionLifecycleEffects = ({
           }
           refreshContextHealth();
           break;
+        }
 
         case 'research_detected':
           lastEventAtRef.current = Date.now();

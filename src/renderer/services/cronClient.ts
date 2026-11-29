@@ -1,5 +1,6 @@
 import { IPC_DOMAINS } from '@shared/ipc';
-import type { CronEventActionMode, CronEventDecision, CronGroupListenCheck, CronMailSourcesResult } from '@shared/contract/cron';
+import type { ScheduleDraftAck, ScheduleDraftRef, ScheduleDraftRequest } from '@shared/ipc/schemas/cron';
+import type { CronEventActionMode, CronEventDecision, CronEventStats, CronGroupListenCheck, CronMailSourcesResult } from '@shared/contract/cron';
 import type {
   CronJobDefinition,
   CronJobExecution,
@@ -18,7 +19,7 @@ export type UpdateCronJobInput = Partial<Omit<CronJobDefinition, 'id' | 'created
 async function invokeCron<T>(action: string, payload?: unknown): Promise<T> {
   const response = await window.domainAPI?.invoke<T>(IPC_DOMAINS.CRON, action, payload);
   if (!response?.success) {
-    throw new Error(response?.error?.message || `cron:${action} failed`);
+    throw new CronHookError(response?.error?.message || `cron:${action} failed`, response?.error?.code);
   }
   return response.data as T;
 }
@@ -29,7 +30,7 @@ export interface CronWebhookHookSecret {
   token: string;
 }
 
-/** hook 注册/轮换失败：code 可区分「云端未配置」，message 为主机原文（不含密钥）。 */
+/** Cron 操作失败：保留主机错误码，供调用方本地化。 */
 export class CronHookError extends Error {
   constructor(message: string, readonly code?: string) {
     super(message);
@@ -70,8 +71,8 @@ export const cronClient = {
     return invokeCron<CronJobDefinition[]>('listJobs', { filter });
   },
 
-  createJob(input: CreateCronJobInput) {
-    return invokeCron<CronJobDefinition>('createJob', input);
+  createJob(input: CreateCronJobInput, scheduleDraftRequest?: ScheduleDraftRef) {
+    return invokeCron<CronJobDefinition>('createJob', scheduleDraftRequest ? { ...input, scheduleDraftRequest } : input);
   },
 
   updateJob(jobId: string, updates: UpdateCronJobInput) {
@@ -86,12 +87,30 @@ export const cronClient = {
     return invokeCron<CronJobDefinition | null>('grantLoginPassThrough', { jobId, siteOrigin });
   },
 
+  /** 写授权（任务详情面板一键同意）：host 解析工作文件夹并写入 metadata.writeGrantRoot。 */
+  grantWriteScope(jobId: string) {
+    return invokeCron<CronJobDefinition | null>('grantWriteScope', { jobId });
+  },
+
+  grantWriteFolderFromParkedApproval(requestId: string) {
+    return invokeCron<{ grant: { status: string }; released: boolean }>('grantWriteFolderFromParkedApproval', { requestId });
+  },
+
+  revokeWriteScope(jobId: string) {
+    return invokeCron<CronJobDefinition | null>('revokeWriteScope', { jobId });
+  },
+
   triggerJob(jobId: string) {
     return invokeCron<CronJobExecution | null>('triggerJob', { jobId });
   },
 
   getExecutions(jobId: string, limit = 20) {
     return invokeCron<CronJobExecution[]>('getExecutions', { jobId, limit });
+  },
+
+  /** 事件自动化累计计数（预筛调用 / 跳过 / 被每小时上限推迟）。 */
+  getEventStats(jobId: string) {
+    return invokeCron<CronEventStats>('getEventStats', { jobId });
   },
 
   /** 事件自动化最近的逐事件决策（新的在前；N-TRIGGER-OBSERVE-MODE）。 */
@@ -125,8 +144,16 @@ export const cronClient = {
     return invokeCron<CronMailSourcesResult>('listMailSources');
   },
 
-  generateFromPrompt(prompt: string) {
-    return invokeCron<Record<string, unknown>>('generateFromPrompt', { prompt });
+  getScheduleDraftRequest(sessionId: string) {
+    return invokeCron<ScheduleDraftRequest | null>('getScheduleDraftRequest', { sessionId });
+  },
+
+  ackScheduleDraft(ack: ScheduleDraftAck) {
+    return invokeCron<boolean>('ackScheduleDraft', ack);
+  },
+
+  generateFromPrompt(prompt: string, language?: 'zh' | 'en') {
+    return invokeCron<Record<string, unknown>>('generateFromPrompt', { prompt, ...(language ? { language } : {}) });
   },
 };
 

@@ -16,7 +16,8 @@
 import React, { useEffect } from 'react';
 import { Loader2, Shrink, X as XIcon } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
-import { interpolate } from '../../../i18n/interpolate';
+import type { Translations } from '../../../i18n';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { useAppStore } from '../../../stores/appStore';
 import { useStatusStore } from '../../../stores/statusStore';
 import { useSessionStore } from '../../../stores/sessionStore';
@@ -27,18 +28,14 @@ import { useContextHealthActions } from '../../../hooks/useContextHealthActions'
 import {
   bucketSharePercent,
   clampUsagePercent,
+  formatContextTokenNumber,
+  formatContextTokens,
   formatContextUsagePercent,
   isContextWindowKnown,
   shouldShowEstimateDeviation,
 } from '../../../utils/contextUsageFormat';
 import type { ContextHealthState } from '@shared/contract/contextHealth';
 import { resolveContextHealthDetailMode } from './contextHealthDetailMode';
-
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-}
 
 function formatUsd(n: number): string {
   if (n === 0) return '$0.0000';
@@ -59,7 +56,7 @@ interface BucketSpec {
  * （bg-zinc-900/95）不随主题翻转，surface token 会翻所以不能走 token——分类色板属
  * viz 语义，按 design-system §5 行内登记豁免。
  */
-function buildBuckets(health: ContextHealthState, ch: Record<string, string>): BucketSpec[] {
+function buildBuckets(health: ContextHealthState, ch: Translations['taskStatusPanels']['contextHealth']): BucketSpec[] {
   const bs = health.breakdown.bySource;
   const sumRecord = (rec?: Record<string, number>) =>
     Object.values(rec ?? {}).reduce((a, b) => a + b, 0);
@@ -75,7 +72,7 @@ function buildBuckets(health: ContextHealthState, ch: Record<string, string>): B
     { key: 'fileReads', name: ch.bkFileReads, tokens: bs?.fileReads ?? 0, color: '#10b981' },
     {
       key: 'summary',
-      name: interpolate(ch.bkSummary, { count: compressionCount }),
+      name: interpolatePlural(ch.bkSummary, compressionCount),
       tokens: bs?.summary ?? 0,
       color: '#fb7185',
     },
@@ -84,10 +81,7 @@ function buildBuckets(health: ContextHealthState, ch: Record<string, string>): B
   // ds-allow:end
 }
 
-function sessionHasSentMessage(): boolean {
-  const getState = useSessionStore.getState;
-  if (typeof getState !== 'function') return false;
-  const messages = getState().messages;
+export function sessionHasSentMessage(messages = useSessionStore.getState?.().messages): boolean {
   // 只认 user 消息：/context 等斜杠命令的本地 assistant 诊断输出不算「已发首条」，
   // 否则空会话执行 /context 后会错误进入等待态（ai-review PR#1705）。
   return Array.isArray(messages) && messages.some((m) => m?.role === 'user');
@@ -95,10 +89,12 @@ function sessionHasSentMessage(): boolean {
 
 interface ContextHealthDetailPopoverProps {
   onClose: () => void;
+  width?: number;
 }
 
 export const ContextHealthDetailPopover: React.FC<ContextHealthDetailPopoverProps> = ({
   onClose,
+  width = 440,
 }) => {
   const { t } = useI18n();
   const ch = t.taskStatusPanels.contextHealth;
@@ -152,13 +148,11 @@ export const ContextHealthDetailPopover: React.FC<ContextHealthDetailPopoverProp
       ? ((contextHealth.estimatedTokens - contextHealth.currentTokens) / contextHealth.currentTokens) * 100
       : null;
   const showEstimateDeviation = shouldShowEstimateDeviation(estimateDeviation);
-  const estimateDeviationLabel = estimateDeviation === null
-    ? ''
-    : `${estimateDeviation > 0 ? '+' : ''}${estimateDeviation.toFixed(1)}`;
 
   return (
     <div
-      className="absolute bottom-full right-0 z-30 mb-2 w-[440px] max-w-[calc(100vw-2rem)] rounded-xl border border-border-hover bg-zinc-900/95 shadow-md dark:shadow-2xl backdrop-blur"
+      className="absolute bottom-full right-0 z-30 mb-2 rounded-xl border border-border-hover bg-zinc-900/95 shadow-md dark:shadow-2xl backdrop-blur wrap-anywhere @container"
+      style={{ width }}
       data-testid="context-health-detail"
       role="dialog"
       aria-label={ch.detailModalTitle}
@@ -179,25 +173,30 @@ export const ContextHealthDetailPopover: React.FC<ContextHealthDetailPopoverProp
         {detailMode === 'ready' && contextHealth ? (
           <div>
             {/* 大数字行 + 分段总条：总量的唯一出口 */}
-            <div className="mb-2 flex items-baseline justify-between tabular-nums">
-              <span className="text-sm font-semibold text-zinc-50">
+            <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2 tabular-nums">
+              <span className="min-w-0 text-sm font-semibold text-zinc-50">
                 {windowKnown
                   ? interpolate(ch.usageSummary, {
                     percent: formatContextUsagePercent(displayPercent),
                     remaining: formatContextUsagePercent(Math.max(0, 100 - displayPercent)),
                   })
-                  : ch.windowUnknownSummary}
+                  : interpolate(ch.windowUnknownSummary, {
+                    used: formatContextTokenNumber(contextHealth.currentTokens),
+                  })}
               </span>
-              <span className="text-[11px] text-zinc-400">
+              <span className="text-right text-[11px] text-zinc-400">
                 <span data-testid="context-health-window-caption">{ch.windowUsageCaption}</span>
                 {' · '}
-                {interpolate(ch.tokensFraction, {
-                  used: formatTokens(contextHealth.currentTokens),
-                  max: formatTokens(contextHealth.maxTokens),
-                })}
-                {!windowKnown && (
-                  <span className="ml-1.5 text-zinc-500" data-testid="context-health-window-unknown">
-                    {ch.windowUnknownBadge}
+                {windowKnown ? (
+                  interpolate(ch.tokensFraction, {
+                    used: formatContextTokenNumber(contextHealth.currentTokens),
+                    max: formatContextTokenNumber(contextHealth.maxTokens),
+                  })
+                ) : (
+                  <span data-testid="context-health-window-unknown">
+                    {interpolate(ch.windowUnknownSubline, {
+                      max: formatContextTokenNumber(contextHealth.maxTokens),
+                    })}
                   </span>
                 )}
                 {isEstimated && (
@@ -207,16 +206,20 @@ export const ContextHealthDetailPopover: React.FC<ContextHealthDetailPopoverProp
                 )}
                 {showEstimateDeviation && (
                   <span
-                    className="ml-1.5 text-zinc-500"
+                    className="mt-1 block text-zinc-500"
                     data-testid="context-health-deviation"
                     title={ch.estimateDeviationTitle}
                   >
-                    {interpolate(ch.estimateDeviation, {
-                      percent: estimateDeviationLabel,
-                    })}
+                    {ch.estimateDeviation}
                   </span>
                 )}
               </span>
+            </div>
+
+            <div className="mb-2 text-[11px] text-zinc-400" data-testid="context-health-what-this-means">
+              {windowKnown
+                ? (canCompact ? ch.whatThisMeansKnownCompactable : ch.whatThisMeansKnown)
+                : (canCompact ? ch.whatThisMeansUnknownCompactable : ch.whatThisMeansUnknown)}
             </div>
 
             {buckets.length > 0 && bucketTotal > 0 && (
@@ -240,7 +243,7 @@ export const ContextHealthDetailPopover: React.FC<ContextHealthDetailPopoverProp
                         style={{ width: `${share}%`, background: bucket.color }}
                         title={interpolate(ch.sourceBucketTitle, {
                           name: bucket.name,
-                          tokens: formatTokens(bucket.tokens),
+                          tokens: formatContextTokens(bucket.tokens, ch.tokenUnit),
                           percent: share.toFixed(1),
                         })}
                       />
@@ -250,9 +253,9 @@ export const ContextHealthDetailPopover: React.FC<ContextHealthDetailPopoverProp
 
                 <div data-testid="context-bucket-list" data-cost-column={showCostColumn ? 'on' : 'off'}>
                   <div className={`grid gap-2 pb-1 text-[10px] text-zinc-500 ${
-                    showCostColumn ? 'grid-cols-[minmax(0,1fr)_90px_112px]' : 'grid-cols-[minmax(0,1fr)_90px]'
+                    showCostColumn ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] @max-[360px]:grid-cols-2' : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)]'
                   }`}>
-                    <span>{ch.bucketColumn}</span>
+                    <span className={showCostColumn ? '@max-[360px]:col-span-full' : undefined}>{ch.bucketColumn}</span>
                     <span className="text-right">{ch.tokenShareColumn}</span>
                     {showCostColumn && <span className="text-right">{ch.costShareColumn}</span>}
                   </div>
@@ -263,21 +266,21 @@ export const ContextHealthDetailPopover: React.FC<ContextHealthDetailPopoverProp
                       <div
                         key={bucket.key}
                         className={`grid items-center gap-2 py-1 text-xs ${
-                          showCostColumn ? 'grid-cols-[minmax(0,1fr)_90px_112px]' : 'grid-cols-[minmax(0,1fr)_90px]'
+                          showCostColumn ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] @max-[360px]:grid-cols-2' : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)]'
                         }`}
                       >
-                        <span className="flex min-w-0 items-center gap-2 text-zinc-300">
+                        <span className={`flex min-w-0 items-start gap-2 text-zinc-300 ${showCostColumn ? '@max-[360px]:col-span-full' : ''}`}>
                           <span
                             className="h-2 w-2 flex-shrink-0 rounded-sm"
                             style={{ background: bucket.color }}
                           />
-                          <span className="truncate">{bucket.name}</span>
+                          <span className="min-w-0">{bucket.name}</span>
                         </span>
-                        <span className="text-right text-[11px] text-zinc-400 tabular-nums">
-                          {formatTokens(bucket.tokens)} · {share.toFixed(1)}%
+                        <span className="min-w-0 text-right text-[11px] text-zinc-400 tabular-nums">
+                          {formatContextTokens(bucket.tokens, ch.tokenUnit)} · {share.toFixed(1)}%
                         </span>
                         {showCostColumn && (
-                          <span className="text-right text-[11px] text-zinc-400 tabular-nums">
+                          <span className="min-w-0 text-right text-[11px] text-zinc-400 tabular-nums">
                             {bucketHasCost
                               ? `${formatUsd(knownBucketCost.costUsd)} · ${knownBucketCost.inputCostPercent.toFixed(1)}%`
                               : ''}
@@ -293,14 +296,9 @@ export const ContextHealthDetailPopover: React.FC<ContextHealthDetailPopoverProp
                     className="mt-2 rounded-md bg-surface-hover px-2.5 py-2 text-[11px] text-zinc-400"
                     data-testid="context-cost-ranking-status"
                   >
-                    {showCostColumn
-                      ? interpolate(ch.bucketRanking, {
-                        tokenBucket: tokenLargestBucket.name,
-                        costBucket: ch.pendingValidation,
-                      })
-                      : interpolate(ch.bucketRankingTokensOnly, {
-                        tokenBucket: tokenLargestBucket.name,
-                      })}
+                    {interpolate(ch.bucketRankingTokensOnly, {
+                      tokenBucket: tokenLargestBucket.name,
+                    })}
                   </div>
                 )}
               </>
@@ -310,21 +308,21 @@ export const ContextHealthDetailPopover: React.FC<ContextHealthDetailPopoverProp
               <div className="mt-3 border-t border-border-muted pt-3" data-testid="context-cache-cost-split">
                 <div className="mb-1 text-[11px] font-medium text-zinc-300">{ch.cacheSplitTitle}</div>
                 <div className="mb-2 text-[10px] text-zinc-500">{ch.cacheSplitHint}</div>
-                <div className="grid grid-cols-[minmax(0,1fr)_90px_112px] gap-2 py-1 text-[11px] text-zinc-400">
-                  <span>{ch.cachedInput}</span>
-                  <span className="text-right tabular-nums">
-                    {formatTokens(cacheCostSplit.cachedTokens)} · {((cacheCostSplit.cachedTokens / cacheSplitTokens) * 100).toFixed(1)}%
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] @max-[360px]:grid-cols-2 gap-2 py-1 text-[11px] text-zinc-400">
+                  <span className="@max-[360px]:col-span-full">{ch.cachedInput}</span>
+                  <span className="min-w-0 text-right tabular-nums">
+                    {formatContextTokens(cacheCostSplit.cachedTokens, ch.tokenUnit)} · {((cacheCostSplit.cachedTokens / cacheSplitTokens) * 100).toFixed(1)}%
                   </span>
-                  <span className="text-right tabular-nums">
+                  <span className="min-w-0 text-right tabular-nums">
                     {formatUsd(cacheCostSplit.cachedCostUsd)} · {cacheCostSplit.cachedCostPercent.toFixed(1)}%
                   </span>
                 </div>
-                <div className="grid grid-cols-[minmax(0,1fr)_90px_112px] gap-2 py-1 text-[11px] text-zinc-400">
-                  <span>{ch.uncachedInput}</span>
-                  <span className="text-right tabular-nums">
-                    {formatTokens(cacheCostSplit.uncachedTokens)} · {((cacheCostSplit.uncachedTokens / cacheSplitTokens) * 100).toFixed(1)}%
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] @max-[360px]:grid-cols-2 gap-2 py-1 text-[11px] text-zinc-400">
+                  <span className="@max-[360px]:col-span-full">{ch.uncachedInput}</span>
+                  <span className="min-w-0 text-right tabular-nums">
+                    {formatContextTokens(cacheCostSplit.uncachedTokens, ch.tokenUnit)} · {((cacheCostSplit.uncachedTokens / cacheSplitTokens) * 100).toFixed(1)}%
                   </span>
-                  <span className="text-right tabular-nums">
+                  <span className="min-w-0 text-right tabular-nums">
                     {formatUsd(cacheCostSplit.uncachedCostUsd)} · {cacheCostSplit.uncachedCostPercent.toFixed(1)}%
                   </span>
                 </div>
@@ -340,8 +338,8 @@ export const ContextHealthDetailPopover: React.FC<ContextHealthDetailPopoverProp
                   {compactResult && (
                     <div className="mt-1 text-badge-success">
                       {compactResult.totalSavedTokens > 0
-                        ? interpolate(ch.freedTokens, { tokens: formatTokens(compactResult.totalSavedTokens) })
-                        : interpolate(ch.compactedCount, { count: compactResult.compressionCount })}
+                        ? interpolate(ch.freedTokens, { tokens: formatContextTokenNumber(compactResult.totalSavedTokens) })
+                        : interpolatePlural(ch.compactedCount, compactResult.compressionCount)}
                     </div>
                   )}
                   {compactError && (

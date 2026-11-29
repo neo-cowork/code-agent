@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /* global AbortController, clearTimeout, fetch, setTimeout, URL */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { launchApp, reclaimLaunchedApp } from './lib/desktop-shell-app-launch.mjs';
 import {
   assertNoSensitiveDesktopShellDiagnostics,
   classifyDesktopShellDiagnostics,
@@ -77,24 +78,6 @@ function defaultAppPath() {
     path.resolve('src-tauri', 'target', 'release', 'bundle', 'macos', 'Agent Neo Dev.app'),
   ];
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? candidates[0];
-}
-
-function findMacosExecutable(appPath) {
-  const macosDir = path.join(appPath, 'Contents', 'MacOS');
-  const entries = fs.readdirSync(macosDir)
-    .map((entry) => path.join(macosDir, entry))
-    .filter((entry) => {
-      try {
-        const stat = fs.statSync(entry);
-        return stat.isFile() && (stat.mode & 0o111) !== 0;
-      } catch {
-        return false;
-      }
-    });
-  if (entries.length === 0) {
-    throw new Error(`No executable found in ${macosDir}`);
-  }
-  return entries[0];
 }
 
 function readBundleIdentifier(appPath) {
@@ -251,7 +234,7 @@ function probeTcp(host, port, timeoutMs = 1500) {
 
 function readListenSample(port) {
   try {
-    const output = execFileSync('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'], {
+    const output = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN'], {
       encoding: 'utf8',
       timeout: 3000,
     });
@@ -259,6 +242,61 @@ function readListenSample(port) {
   } catch {
     return [];
   }
+}
+
+function readProcessCommandLine(pid) {
+  if (!pid || !/^\d+$/.test(String(pid))) return '';
+  try {
+    return execFileSync('/bin/ps', ['-ww', '-o', 'args=', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 2000,
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+async function checkPreflightPortInUse(options) {
+  const ports = [...new Set([options.appPort, options.port].filter((p) => Number.isInteger(p) && p > 0))];
+  for (const port of ports) {
+    const lsofSample = readListenSample(port);
+    const dataLine = lsofSample.slice(1).find((line) => line.trim().length > 0);
+    let occupied = Boolean(dataLine);
+    if (!occupied) {
+      const probed = await probeTcp('127.0.0.1', port, 500);
+      occupied = probed.listening;
+    }
+    if (!occupied) continue;
+    const tokens = dataLine ? dataLine.trim().split(/\s+/) : [];
+    const command = tokens[0] || 'unknown';
+    const pid = tokens[1] && /^\d+$/.test(tokens[1]) ? Number(tokens[1]) : 'unknown';
+    const fullArgs = pid !== 'unknown' ? readProcessCommandLine(pid) : '';
+    const isDevApp = /Agent Neo Dev|code-agent-tauri|\.code-agent-dev/i.test(`${command} ${fullArgs} ${dataLine ?? ''}`);
+    const processLabel = isDevApp ? 'Agent Neo Dev' : 'another process';
+    const processLabelZh = isDevApp ? 'Agent Neo Dev' : '其他进程';
+    const killHint = pid !== 'unknown' ? `kill ${pid}` : `lsof -ti tcp:${port} | xargs kill`;
+    const message = `Port ${port} is already in use by ${processLabel} (pid=${pid}, command=${command}); quit it first (menu Agent Neo Dev > Quit, or \`${killHint}\`), then re-run. / 端口 ${port} 已被 ${processLabelZh}（pid=${pid}，command=${command}）占用；请先退出该进程（菜单 Agent Neo Dev > Quit 或 \`${killHint}\`）后再重新运行。`;
+    return {
+      ok: false,
+      summary: {
+        evidenceReady: false,
+        bootFile: path.join(options.tauriDataDir, 'logs', BOOT_FILE),
+        healthUrl: `http://localhost:${options.port}/api/health`,
+        diagnosticsEndpoint: `http://localhost:${options.port}/api/domain/diagnostics/desktopShell`,
+        port,
+        occupiedByPid: pid,
+        occupiedByCommand: command,
+        classificationStatus: 'failed',
+      },
+      failures: [{
+        code: 'desktop_shell_port_in_use',
+        message,
+        evidence: { port, pid, command, lsofSample },
+      }],
+      warnings: [],
+    };
+  }
+  return null;
 }
 
 function authorizedFetch(baseUrl, token, route, body, timeoutMs) {
@@ -791,39 +829,6 @@ function usage() {
   ].join('\n');
 }
 
-function launchApp(appPath, dataDir, port) {
-  if (process.platform !== 'darwin') {
-    throw new Error('desktop-shell packaged smoke can only launch a .app on macOS');
-  }
-  if (!fs.existsSync(appPath)) {
-    throw new Error(`Packaged app not found: ${appPath}`);
-  }
-  const executable = findMacosExecutable(appPath);
-  const child = spawn(executable, [], {
-    cwd: path.join(appPath, 'Contents', 'Resources'),
-    env: {
-      ...process.env,
-      CODE_AGENT_DATA_DIR: dataDir,
-      CODE_AGENT_WEB_PORT: String(port),
-      WEB_PORT: String(port),
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let output = '';
-  child.stdout.on('data', (chunk) => {
-    output += chunk.toString();
-    output = output.slice(-10_000);
-  });
-  child.stderr.on('data', (chunk) => {
-    output += chunk.toString();
-    output = output.slice(-10_000);
-  });
-  child.on('error', (error) => {
-    output += `\n[spawn error] ${error.message}`;
-  });
-  return { child, executable, getOutput: () => output };
-}
-
 function printHuman(result) {
   process.stdout.write(`[desktop-shell-smoke] ${result.ok ? 'ok' : 'failed'} ${JSON.stringify(result.summary)}\n`);
   for (const failure of result.failures) {
@@ -846,37 +851,37 @@ async function main() {
     fs.mkdirSync(path.join(options.dataDir, 'logs'), { recursive: true });
     fs.mkdirSync(path.join(options.tauriDataDir, 'logs'), { recursive: true });
     const startedAtMs = Date.now();
-    if (!options.skipLaunch) {
-      launched = launchApp(options.appPath, options.dataDir, options.appPort);
-    }
+    let result = !options.skipLaunch ? await checkPreflightPortInUse(options) : null;
+    if (!result) {
+      if (!options.skipLaunch) {
+        launched = launchApp(options.appPath, options.dataDir, options.appPort);
+      }
 
-    const result = await collectEvidence({ ...options, startedAtMs });
-    if (options.companion && !options.healthOnly && result.evidence?.health) {
-      const companionEvidence = await collectCompanionEvidence({
-        appPath: options.appPath,
-        dataDir: options.dataDir,
-        port: options.port,
-        roundtrip: options.companionRoundtrip,
-      });
-      const companion = verifyPackagedCompanionEvidence(companionEvidence);
-      result.companion = companion;
-      result.summary = {
-        ...result.summary,
-        companionOk: companion.ok,
-        companionLanPort: companion.summary.lanPort,
-        companionInviteKind: companion.summary.inviteKind,
-        companionPaired: companion.summary.paired,
-      };
-      for (const failure of companion.failures) result.failures.push(failure);
-      for (const warning of companion.warnings) result.warnings.push(warning);
-      if (!companion.ok) result.ok = false;
-    }
-    if (launched && launched.getOutput() && result.failures.length > 0) {
-      result.launch = {
-        executable: launched.executable,
-        outputSample: launched.getOutput().slice(-4000),
-      };
-      assertNoSensitiveDesktopShellDiagnostics(result);
+      result = await collectEvidence({ ...options, startedAtMs });
+      if (options.companion && !options.healthOnly && result.evidence?.health) {
+        const companionEvidence = await collectCompanionEvidence({
+          appPath: options.appPath,
+          dataDir: options.dataDir,
+          port: options.port,
+          roundtrip: options.companionRoundtrip,
+        });
+        const companion = verifyPackagedCompanionEvidence(companionEvidence);
+        result.companion = companion;
+        result.summary = {
+          ...result.summary,
+          companionOk: companion.ok,
+          companionLanPort: companion.summary.lanPort,
+          companionInviteKind: companion.summary.inviteKind,
+          companionPaired: companion.summary.paired,
+        };
+        for (const failure of companion.failures) result.failures.push(failure);
+        for (const warning of companion.warnings) result.warnings.push(warning);
+        if (!companion.ok) result.ok = false;
+      }
+      if (launched) {
+        result.launch = launched.launch;
+        assertNoSensitiveDesktopShellDiagnostics(result);
+      }
     }
     if (options.outFile) {
       fs.mkdirSync(path.dirname(options.outFile), { recursive: true });
@@ -915,18 +920,7 @@ async function main() {
     process.exitCode = 1;
   } finally {
     if (launched && !options.keepRunning) {
-      try {
-        launched.child.kill('SIGTERM');
-      } catch {
-        // best effort
-      }
-      setTimeout(() => {
-        try {
-          if (!launched.child.killed) launched.child.kill('SIGKILL');
-        } catch {
-          // best effort
-        }
-      }, 1000).unref();
+      await reclaimLaunchedApp(launched);
     }
   }
 }

@@ -12,6 +12,11 @@ import type {
   Logger,
 } from '../../../../../src/host/protocol/tools';
 import { fileReadTracker } from '../../../../../src/host/tools/fileReadTracker';
+import { HostReasonCode } from '../../../../../src/shared/contract/permission';
+import { getUserDataPath } from '../../../../../src/host/platform/appPaths';
+import { CHAT_UPLOAD_SUBDIR_NAME } from '../../../../../src/shared/constants/chatUploads';
+import { PermissionClassifier, readArgumentsRequirePermission } from '../../../../../src/host/tools/permissionClassifier';
+import { evaluateToolSlotDataDirAccess } from '../../../../../src/host/security/slotDataDirGuard';
 
 vi.mock('../../../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({
@@ -23,6 +28,12 @@ vi.mock('../../../../../src/host/services/infra/logger', () => ({
 }));
 
 import { readModule } from '../../../../../src/host/tools/modules/file/read';
+import { imageAnalyzeSchema } from '../../../../../src/host/tools/modules/network/imageAnalyze.schema';
+import { toolSearchSchema } from '../../../../../src/host/tools/modules/search/toolSearch.schema';
+import type { ToolDefinition } from '../../../../../src/shared/contract';
+
+/** Fields of the request ToolDefinition this test needs (names come from the production schemas). */
+type RequestToolShape = Pick<ToolDefinition, 'name' | 'description' | 'inputSchema'>;
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -259,6 +270,7 @@ describe('readModule (native)', () => {
       if (!result.ok) {
         expect(result.code).toBe('ENOENT');
         expect(result.error).toContain('not found');
+        expect(result.meta?.hostReason).toBeUndefined();
       }
     });
 
@@ -271,9 +283,113 @@ describe('readModule (native)', () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.code).toBe('ENOENT');
-        expect(result.error).toContain('not found');
-        expect(result.error).toContain('上传已过期');
-        expect(result.error).toContain('重新上传');
+        expect(result.error).toBe(
+          `File not found: ${uploadPath}（该文件是聊天上传的副本，已失效——请直接告诉用户：附件已失效，请重新拖入）`,
+        );
+        expect(result.meta?.hostReason).toEqual({
+          code: HostReasonCode.UploadExpired,
+          modelText: result.error,
+        });
+      }
+    });
+
+    it('ENOENT on a chat upload path in the realpath form still explains the upload expired', async () => {
+      // macOS os.tmpdir() 返回 /var/...（软链别名），document-evidence/上传回执里的
+      // 路径是 realpath 形态 /private/var/...（realrun20 实录）。词法前缀比对漏配时
+      // 模型只拿到一句 not found，转而告诉用户「临时文件已被系统清理」。
+      const rawBase = await fs.mkdtemp(path.join(os.tmpdir(), 'read-upload-alias-'));
+      // base 自身可能落在 /var 软链层下（macOS）：规范成 realpath 真身，
+      // 「词法根 ≠ 规范根」的形态才与 macOS 生产一致（Linux 无别名时由
+      // lex-tmp 软链兜出同样的形态差异）。
+      const base = await fs.realpath(rawBase);
+      const canonicalTmp = path.join(base, 'real-tmp');
+      const lexicalTmp = path.join(base, 'lex-tmp');
+      await fs.mkdir(path.join(canonicalTmp, 'code-agent-uploads'), { recursive: true });
+      await fs.symlink(canonicalTmp, lexicalTmp);
+      const originalTmpdir = process.env.TMPDIR;
+      process.env.TMPDIR = lexicalTmp;
+      try {
+        expect(os.tmpdir()).toBe(lexicalTmp);
+        expect(await fs.realpath(lexicalTmp)).toBe(canonicalTmp);
+        // 文件与其 uuid 目录都没了（重启清空），路径本身是规范（/private 形）形态。
+        const realpathForm = path.join(canonicalTmp, 'code-agent-uploads', 'uuid-9', 'sales.csv');
+        const handler = await readModule.createHandler();
+        const result = await handler.execute({ file_path: realpathForm }, makeCtx(), allowAll);
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+          expect(result.code).toBe('ENOENT');
+          expect(result.error).toContain('附件已失效，请重新拖入');
+        }
+      } finally {
+        if (originalTmpdir === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = originalTmpdir;
+        await fs.rm(base, { recursive: true, force: true });
+      }
+    });
+
+    it('ENOENT on a non-upload path keeps the bare not-found text', async () => {
+      const handler = await readModule.createHandler();
+      const result = await handler.execute(
+        { file_path: path.join(tmpDir, 'plain-missing.txt') },
+        makeCtx(),
+        allowAll,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe('ENOENT');
+        expect(result.error).toBe(`File not found: ${path.join(tmpDir, 'plain-missing.txt')}`);
+      }
+    });
+
+    it('reads a file under the per-data-dir uploads root without extra permission or slot blocks', async () => {
+      const uploadDir = path.join(getUserDataPath(), CHAT_UPLOAD_SUBDIR_NAME, 'uuid-live');
+      const uploadFile = path.join(uploadDir, 'contract-clause3.md');
+      await fs.mkdir(uploadDir, { recursive: true });
+      await fs.writeFile(uploadFile, 'Clause 3: Net 30 payment terms', 'utf-8');
+      try {
+        expect(evaluateToolSlotDataDirAccess('Read', { file_path: uploadFile }, tmpDir)).toEqual({ allowed: true });
+        expect(readArgumentsRequirePermission('Read', { file_path: uploadFile }, { workingDirectory: tmpDir })).toBe(false);
+        const classifier = new PermissionClassifier({ enableLlm: false });
+        const decision = await classifier.classify('Read', { file_path: uploadFile }, {
+          workingDirectory: tmpDir,
+          permissionLevel: 'read',
+        });
+        expect(decision.decision).toBe('approve');
+
+        const handler = await readModule.createHandler();
+        const result = await handler.execute({ file_path: uploadFile }, makeCtx({ workingDir: tmpDir }), allowAll);
+        expect(result.ok).toBe(true);
+        if (result.ok) {
+          expect(result.output).toContain('Clause 3: Net 30 payment terms');
+        }
+      } finally {
+        await fs.rm(uploadDir, { recursive: true, force: true });
+      }
+    });
+
+    it('ENOENT on the per-data-dir uploads root yields UploadExpired (both text and binary)', async () => {
+      const missingText = path.join(getUserDataPath(), CHAT_UPLOAD_SUBDIR_NAME, 'uuid-gone', 'notes.md');
+      const missingPdf = path.join(getUserDataPath(), CHAT_UPLOAD_SUBDIR_NAME, 'uuid-gone', 'contract.pdf');
+      const handler = await readModule.createHandler();
+
+      for (const target of [missingText, missingPdf]) {
+        const result = await handler.execute({ file_path: target }, makeCtx(), allowAll);
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+          expect(result.code).toBe('ENOENT');
+          expect(result.meta?.hostReason).toMatchObject({ code: HostReasonCode.UploadExpired });
+        }
+      }
+    });
+
+    it('ENOENT on an expired chat-upload image yields UploadExpired, not the image hint', async () => {
+      const missing = path.join(getUserDataPath(), CHAT_UPLOAD_SUBDIR_NAME, 'uuid-gone', 'photo.png');
+      const handler = await readModule.createHandler();
+      const result = await handler.execute({ file_path: missing }, makeCtx(), allowAll);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe('ENOENT');
+        expect(result.meta?.hostReason).toMatchObject({ code: HostReasonCode.UploadExpired });
       }
     });
 
@@ -294,6 +410,135 @@ describe('readModule (native)', () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error).toContain('read_pdf');
+        expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
+      }
+    });
+
+    it('redirects a >=300KB PNG to a short hint instead of returning binary garbage as text', async () => {
+      const file = path.join(tmpDir, 'screenshot.png');
+      const body = Buffer.alloc(320 * 1024);
+      for (let i = 0; i < body.length; i++) body[i] = (i * 131 + 7) & 0xff;
+      await fs.writeFile(file, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), body]));
+      const requestTools: RequestToolShape[] = [
+        { name: readModule.schema.name, description: readModule.schema.description, inputSchema: readModule.schema.inputSchema },
+        { name: imageAnalyzeSchema.name, description: imageAnalyzeSchema.description, inputSchema: imageAnalyzeSchema.inputSchema },
+      ];
+      const requestToolNames = requestTools.map((tool) => tool.name);
+      const handler = await readModule.createHandler();
+      for (const name of ['screenshot.png', 'a.JPG', 'a.jpeg', 'a.gif', 'a.webp', 'a.bmp']) {
+        const target = path.join(tmpDir, name);
+        if (name !== 'screenshot.png') await fs.copyFile(file, target);
+        const ext = path.extname(name).toLowerCase();
+        const result = await handler.execute({ file_path: target }, makeCtx({ requestToolNames }), allowAll);
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+          expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
+          expect(result.error.length).toBeLessThan(1024);
+          expect(result.error).toBe(
+            `Cannot read ${ext} file as text. This is an image, not text. To understand a picture use image_analyze.\nPath: ${target}`,
+          );
+        }
+      }
+    });
+
+    it('includes the browser_action clause without ToolSearch when both image_analyze and browser_action are listed', async () => {
+      const target = path.join(tmpDir, 'webpage-shot.png');
+      await fs.writeFile(target, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 0xfe)]));
+      const handler = await readModule.createHandler();
+      for (const requestToolNames of [
+        ['Read', 'image_analyze', 'browser_action'],
+        ['Read', 'image_analyze', 'browser_action', 'ToolSearch'],
+      ]) {
+        const result = await handler.execute({ file_path: target }, makeCtx({ requestToolNames }), allowAll);
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+          expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
+          expect(result.error).toBe(
+            `Cannot read .png file as text. This is an image, not text. For what is on a web page use browser_action get_content / get_dom_snapshot; to understand a picture use image_analyze.\nPath: ${target}`,
+          );
+          expect(result.error).not.toContain('ToolSearch');
+          expect(result.error).not.toContain('select:image_analyze');
+        }
+      }
+    });
+
+    it('omits ToolSearch and browser_action when image_analyze and ToolSearch are listed without browser_action', async () => {
+      const target = path.join(tmpDir, 'toolsearch-only.png');
+      await fs.writeFile(target, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 0xfe)]));
+      const handler = await readModule.createHandler();
+      const result = await handler.execute(
+        { file_path: target },
+        makeCtx({ requestToolNames: ['Read', 'image_analyze', 'ToolSearch'] }),
+        allowAll,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
+        expect(result.error).toBe(
+          `Cannot read .png file as text. This is an image, not text. To understand a picture use image_analyze.\nPath: ${target}`,
+        );
+        expect(result.error).not.toContain('ToolSearch');
+        expect(result.error).not.toContain('browser_action');
+        expect(result.error).not.toContain('select:image_analyze');
+      }
+    });
+
+    it('keeps the ToolSearch pointer for a not-yet-loaded image_analyze when ToolSearch is in the request list', async () => {
+      const target = path.join(tmpDir, 'local-photo.png');
+      await fs.writeFile(target, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 0xfe)]));
+      const requestTools: RequestToolShape[] = [
+        { name: readModule.schema.name, description: readModule.schema.description, inputSchema: readModule.schema.inputSchema },
+        { name: toolSearchSchema.name, description: toolSearchSchema.description, inputSchema: toolSearchSchema.inputSchema },
+      ];
+      const handler = await readModule.createHandler();
+      const result = await handler.execute(
+        { file_path: target },
+        makeCtx({ requestToolNames: requestTools.map((tool) => tool.name) }),
+        allowAll,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toContain('already in the conversation');
+        expect(result.error).toContain('load image_analyze first with ToolSearch select:image_analyze.');
+        for (const absent of ['browser_action', 'get_content', 'get_dom_snapshot']) {
+          expect(result.error).not.toContain(absent);
+        }
+      }
+    });
+
+    it('omits removed tool names from image refusal when image_analyze is filtered out of requestToolNames or unknown', async () => {
+      const pngBytes = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.alloc(256, 0xfe),
+      ]);
+      const fullTools: RequestToolShape[] = [
+        { name: readModule.schema.name, description: readModule.schema.description, inputSchema: readModule.schema.inputSchema },
+        { name: imageAnalyzeSchema.name, description: imageAnalyzeSchema.description, inputSchema: imageAnalyzeSchema.inputSchema },
+      ];
+      const postPreflightTools = fullTools.filter((tool) => tool.name !== 'image_analyze');
+      const handler = await readModule.createHandler();
+
+      for (const name of ['dialog.png', 'dialog-noext', 'dialog-renamed.txt']) {
+        const target = path.join(tmpDir, name);
+        await fs.writeFile(target, pngBytes);
+        for (const ctxOverrides of [
+          // Post-preflight request list lacks image_analyze even though foreground allowedToolNames still includes it.
+          { allowedToolNames: fullTools.map((t) => t.name), requestToolNames: postPreflightTools.map((t) => t.name) },
+          // Unknown request tool list (omitted).
+          {},
+        ]) {
+          const result = await handler.execute({ file_path: target }, makeCtx(ctxOverrides), allowAll);
+          expect(result.ok).toBe(false);
+          if (!result.ok) {
+            expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
+            expect(result.error).toContain('This is an image, not text.');
+            expect(result.error).toContain('already in the conversation');
+            expect(result.error).toContain(target);
+            for (const forbidden of ['image_analyze', 'ToolSearch', 'select:image_analyze', 'browser_action', 'get_content', 'get_dom_snapshot']) {
+              expect(result.error).not.toContain(forbidden);
+            }
+          }
+        }
       }
     });
 

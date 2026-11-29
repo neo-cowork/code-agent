@@ -1,0 +1,10 @@
+[
+  {
+    "file": "src/renderer/i18n/capabilityHub.ts",
+    "value": "执行本机命令：调用 rec 录音与 osascript 粘贴；全局快捷键为 Cmd/Ctrl+`。"
+  },
+  {
+    "file": "src/renderer/i18n/capabilityHub.ts",
+    "value": "Local commands: runs rec and osascript; the global shortcut is Cmd/Ctrl+`."
+  }
+]

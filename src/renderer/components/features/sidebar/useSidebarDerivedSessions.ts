@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useState, type Dispatch, type SetStateAction } from 'react';
 import { IPC_CHANNELS } from '@shared/ipc';
 import type { AgentTrajectorySessionQualitySummary } from '@shared/contract/agentTrajectory';
 import type { AdminReviewQueueItem } from '@shared/contract/productClosure';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
-import type { CrossSessionSearchResults, SessionReviewItemsRequest } from '@shared/ipc/types';
-import { useSessionStore, type SessionWithMeta } from '../../../stores/sessionStore';
+import type { CrossSessionSearchProjectScope, CrossSessionSearchResults, SessionReviewItemsRequest } from '@shared/ipc/types';
+import { isBlankNewSession, useSessionStore, type SessionWithMeta } from '../../../stores/sessionStore';
 import { useSessionUIStore, type TrajectoryReviewFilter } from '../../../stores/sessionUIStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
@@ -13,8 +13,8 @@ import { useTaskStore } from '../../../stores/taskStore';
 import ipcService from '../../../services/ipcService';
 import { createLogger } from '../../../utils/logger';
 import { groupByWorkspace } from '../../../utils/workspaceGrouping';
-import { DESIGN_WORKSPACE } from '@shared/constants';
-import { type SidebarProjectMeta } from '../../../utils/sidebarProjectSummary';
+import { DEFAULT_MODEL, DEFAULT_PROVIDER, DESIGN_WORKSPACE } from '@shared/constants';
+import { primarySourceFolderMissing, type SidebarProjectMeta } from '../../../utils/sidebarProjectSummary';
 import {
   buildSessionSearchText,
   getSessionStatusPresentation,
@@ -33,6 +33,17 @@ import {
 } from '../../../utils/sidebarMessageSearch';
 import { buildSessionReplayEvidenceMap } from '../../../utils/sessionReplayEvidence';
 import { getProjectArtifacts, getProjectDetail } from '../../../services/projectClient';
+import {
+  hideArchivedCollaborationSpaces,
+  mergeEmptyCollaborationSpaces,
+  overlaySpaceCatalogMeta,
+} from '../../../utils/emptyCollaborationSpaces';
+import { useEmptyCollaborationSpaces } from './useEmptyCollaborationSpaces';
+import {
+  composerDraftStorageKey,
+  readComposerDraft,
+  subscribeComposerDraftChanges,
+} from '../chat/ChatInput/composerDraftStore';
 
 const logger = createLogger('Sidebar');
 
@@ -47,6 +58,24 @@ export function matchesTrajectoryReviewFilter(
   if (!summary) return false;
   const reviewed = summary.collection.source === 'manual_review';
   return filter === 'reviewed' ? reviewed : !reviewed;
+}
+
+/** 用主机返回的元数据合成一个最小会话行（会话不在侧栏已加载的那一页里）。 */
+function synthesizeSearchSession(
+  sessionId: string,
+  title: string,
+  updatedAt: number,
+  messageCount: number,
+): SessionWithMeta {
+  return {
+    id: sessionId,
+    title,
+    modelConfig: { provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL },
+    createdAt: updatedAt,
+    updatedAt,
+    messageCount,
+    turnCount: 0,
+  };
 }
 
 export interface UseSidebarDerivedSessionsParams {
@@ -66,10 +95,13 @@ export interface SidebarDerivedSessions {
   allowedSearchSessionIds: Set<string>;
   messageSearchHitsBySessionId: Record<string, SidebarMessageSearchHitGroup>;
   messageSearchLoading: boolean;
+  /** 最近一次搜索请求失败（与「没搜到」区分）；下一次查询开始时清除 */
+  messageSearchFailed: boolean;
   searchResultSessions: SessionWithMeta[];
   reviewItemsBySessionId: Record<string, AdminReviewQueueItem[]>;
   trajectoryQualityBySessionId: Record<string, AgentTrajectorySessionQualitySummary>;
   mergeTrajectoryQualitySummary: (sessionId: string, summary: AgentTrajectorySessionQualitySummary) => void;
+  hasAnySessions: boolean;
   filteredSessions: SessionWithMeta[];
   workspaceGroupedSessions: ReturnType<typeof groupByWorkspace>;
   visibleProjectIds: string[];
@@ -85,7 +117,7 @@ export interface SidebarDerivedSessions {
  */
 export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParams): SidebarDerivedSessions {
   const { canOpenSessionReplay } = params;
-  const { t } = useI18n();
+  const { t, language } = useI18n();
 
   const sessions = useSessionStore((state) => state.sessions);
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
@@ -110,8 +142,8 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   );
 
   const replayEvidenceBySessionId = useMemo(
-    () => buildSessionReplayEvidenceMap(workflowRuns, durableBackgroundTasks),
-    [durableBackgroundTasks, workflowRuns],
+    () => buildSessionReplayEvidenceMap(workflowRuns, durableBackgroundTasks, t),
+    [durableBackgroundTasks, workflowRuns, t],
   );
 
   const durableWaitingApprovalSessionIds = useMemo(
@@ -156,9 +188,54 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   // 想收窄仍可在弹窗里点「本项目」。
   const [searchScope, setSearchScope] = useState<SidebarSearchScope>('all');
   const effectiveSearchScope = resolveSidebarSearchScope(searchScope, currentProjectSearchSessionIds);
+  const [messageSearchHitsBySessionId, setMessageSearchHitsBySessionId] = useState<
+    Record<string, SidebarMessageSearchHitGroup>
+  >({});
+  const [messageSearchLoading, setMessageSearchLoading] = useState(false);
+  const [reviewItemsBySessionId, setReviewItemsBySessionId] = useState<Record<string, AdminReviewQueueItem[]>>({});
+  const [trajectoryQualityBySessionId, setTrajectoryQualityBySessionId] = useState<
+    Record<string, AgentTrajectorySessionQualitySummary>
+  >({});
+  // 注意：Sidebar 测试按 useState 调用序号强制注入 reviewItems（sidebar.reviewActions.test），新增 state 一律放其后。
+  // 空空间目录的两枚 useState 也在这之后，避免把 reviewItems 的序号从 17 往后挤。
+  const { spaces: collaborationSpaces, revision: collaborationSpaceRevision } = useEmptyCollaborationSpaces();
+  const [messageSearchFailed, setMessageSearchFailed] = useState(false);
+  // 全库搜索命中、但不在侧栏已加载列表里的会话（主机返回的元数据合成，已排除归档）
+  const [remoteSearchSessions, setRemoteSearchSessions] = useState<SessionWithMeta[]>([]);
+  const [draftRevision, refreshDrafts] = useReducer((revision: number) => revision + 1, 0);
+
+  useEffect(() => subscribeComposerDraftChanges(refreshDrafts), []);
+
+  const { sidebarSessions, remoteSidebarSessions, hiddenSessionCountsByProjectId } = useMemo(() => {
+    const shouldShow = (session: SessionWithMeta) => {
+      const taskState = sessionStates[session.id];
+      return !isBlankNewSession(session, language)
+        || sessionRuntimes.has(session.id)
+        || (taskState !== undefined && taskState.status !== 'idle')
+        || readComposerDraft(composerDraftStorageKey(session.id, false)) !== null;
+    };
+    const hiddenSessionCountsByProjectId = new Map<string, number>();
+    const sidebarSessions = sessions.filter((session) => {
+      if (shouldShow(session)) return true;
+      const projectId = session.projectId?.trim();
+      if (projectId) {
+        const count = hiddenSessionCountsByProjectId.get(projectId) ?? 0;
+        hiddenSessionCountsByProjectId.set(projectId, count + 1);
+      }
+      return false;
+    });
+    // A host hit for a loaded row must use the local row's visibility and status.
+    const loadedIds = new Set(sessions.map((session) => session.id));
+    return {
+      sidebarSessions,
+      hiddenSessionCountsByProjectId,
+      remoteSidebarSessions: remoteSearchSessions.filter((session) => !loadedIds.has(session.id) && shouldShow(session)),
+    };
+  }, [draftRevision, language, remoteSearchSessions, sessionRuntimes, sessions, sessionStates]);
+
   const searchableSessions = useMemo(
-    () => sessions.filter((session) => session.status !== 'archived'),
-    [sessions],
+    () => sidebarSessions.filter((session) => session.status !== 'archived'),
+    [sidebarSessions],
   );
   const allowedSearchSessionIds = useMemo(
     () =>
@@ -172,14 +249,6 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     [currentProjectSearchSessionIds, effectiveSearchScope, searchableSessions],
   );
 
-  const [messageSearchHitsBySessionId, setMessageSearchHitsBySessionId] = useState<
-    Record<string, SidebarMessageSearchHitGroup>
-  >({});
-  const [messageSearchLoading, setMessageSearchLoading] = useState(false);
-  const [reviewItemsBySessionId, setReviewItemsBySessionId] = useState<Record<string, AdminReviewQueueItem[]>>({});
-  const [trajectoryQualityBySessionId, setTrajectoryQualityBySessionId] = useState<
-    Record<string, AgentTrajectorySessionQualitySummary>
-  >({});
   const mergeTrajectoryQualitySummary = useCallback(
     (sessionId: string, summary: AgentTrajectorySessionQualitySummary) => {
       setTrajectoryQualityBySessionId((current) => ({
@@ -190,37 +259,74 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     [],
   );
 
+  // 「本项目」范围发项目描述符，由主机在 SQL 层按整库过滤；不再用侧栏已加载（最新 50 条）的会话 id 限定。
+  const currentSession = sessions.find((session) => session.id === currentSessionId);
+  const scopeProjectId = currentSession?.projectId?.trim() || '';
+  const scopeWorkingDirectory = currentSession?.workingDirectory?.trim() || '';
+  const projectScopeKey =
+    effectiveSearchScope === 'current-project'
+      ? JSON.stringify(scopeProjectId ? { projectId: scopeProjectId } : { workingDirectory: scopeWorkingDirectory })
+      : null;
+
+  // 切范围时先丢掉上一个范围的远端行，避免新结果回来前短暂混入另一个项目的会话
+  useEffect(() => {
+    setRemoteSearchSessions([]);
+  }, [projectScopeKey]);
+
   useEffect(() => {
     const query = searchQuery.trim();
+    setMessageSearchFailed(false);
     if (!query) {
       setMessageSearchHitsBySessionId({});
+      setRemoteSearchSessions([]);
       setMessageSearchLoading(false);
       return undefined;
     }
 
-    const allowedSessionIds = allowedSearchSessionIds;
-    const sessionIds = Array.from(allowedSessionIds);
+    const projectScope = projectScopeKey === null ? null : (JSON.parse(projectScopeKey) as CrossSessionSearchProjectScope);
     let cancelled = false;
     const timer = setTimeout(() => {
       setMessageSearchLoading(true);
       void ipcService
         .invoke(IPC_CHANNELS.SESSION_SEARCH, {
           query,
-          options: { limit: 80, sessionIds },
+          options: projectScope ? { limit: 80, projectScope } : { limit: 80 },
         })
         .then((results) => {
           if (cancelled) return;
           const typedResults = results as CrossSessionSearchResults | null | undefined;
-          setMessageSearchHitsBySessionId(
-            buildSidebarMessageSearchHitGroups(typedResults?.results ?? [], allowedSessionIds),
-          );
+          // 传输层（网页版 httpTransport）把失败吞成 undefined 而不是 reject；
+          // 宿主的成功响应一定带 results 数组（没搜到是空数组）——缺了就是失败，不是「没结果」。
+          if (!typedResults || !Array.isArray(typedResults.results)) {
+            throw new Error('SESSION_SEARCH returned no result payload');
+          }
+          const messageHits = typedResults.results.filter((item) => item.sessionArchived !== true);
+          setMessageSearchHitsBySessionId(buildSidebarMessageSearchHitGroups(messageHits));
+          const remote = new Map<string, SessionWithMeta>();
+          for (const item of messageHits) {
+            if (item.sessionTitle === undefined || remote.has(item.sessionId)) continue;
+            remote.set(
+              item.sessionId,
+              synthesizeSearchSession(item.sessionId, item.sessionTitle, item.sessionUpdatedAt ?? item.timestamp, 1),
+            );
+          }
+          for (const match of typedResults.titleMatches ?? []) {
+            if (!match.archived && !remote.has(match.sessionId)) {
+              // Older hosts omit the count; preserve their title-only hits when content is unknown.
+              remote.set(match.sessionId, synthesizeSearchSession(match.sessionId, match.title, match.updatedAt, match.messageCount ?? 1));
+            }
+          }
+          setRemoteSearchSessions(Array.from(remote.values()));
         })
         .catch((error) => {
           if (cancelled) return;
           logger.warn('Sidebar message search failed', {
+            step: 'SESSION_SEARCH',
             errorMessage: error instanceof Error ? error.message : String(error),
           });
           setMessageSearchHitsBySessionId({});
+          setRemoteSearchSessions([]);
+          setMessageSearchFailed(true);
         })
         .finally(() => {
           if (!cancelled) {
@@ -233,7 +339,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [allowedSearchSessionIds, searchQuery]);
+  }, [projectScopeKey, searchQuery]);
 
   const hasActiveTrajectoryFilter =
     trajectoryTierFilter !== 'all' || trajectoryFailureFilter !== 'all' || trajectoryReviewFilter !== 'all';
@@ -241,7 +347,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   // Apply local metadata search, message-content hits, and session-native status filter.
   const baseFilteredSessions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return sessions.filter((session) => {
+    return sidebarSessions.filter((session) => {
       const status = getSessionStatusPresentation({
         backgroundSession: backgroundSessionMap.get(session.id),
         runtime: sessionRuntimes.get(session.id),
@@ -278,6 +384,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
       }
 
       return buildSessionSearchText({
+        language,
         session,
         snapshot: session.workbenchSnapshot,
         status,
@@ -287,6 +394,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     backgroundSessionMap,
     hasNeedsInputForSession,
     allowedSearchSessionIds,
+    language,
     hasActiveTrajectoryFilter,
     messageSearchHitsBySessionId,
     replayEvidenceBySessionId,
@@ -294,7 +402,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     searchQuery,
     sessionRuntimes,
     sessionStatusFilter,
-    sessions,
+    sidebarSessions,
     sessionStates,
   ]);
 
@@ -328,7 +436,8 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
 
   const searchResultSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return searchableSessions
+    const remoteRows = query ? remoteSidebarSessions : [];
+    return [...searchableSessions
       .filter((session) => allowedSearchSessionIds.has(session.id))
       .filter((session) => {
         if (!query || messageSearchHitsBySessionId[session.id]) {
@@ -344,14 +453,17 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
           hasNeedsInput: hasNeedsInputForSession(session.id),
         });
         return buildSessionSearchText({
+          language,
           session,
           snapshot: session.workbenchSnapshot,
           status,
         }).includes(query);
-      })
+      }), ...remoteRows]
       .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0));
   }, [
     allowedSearchSessionIds,
+    language,
+    remoteSidebarSessions,
     backgroundSessionMap,
     hasNeedsInputForSession,
     messageSearchHitsBySessionId,
@@ -409,7 +521,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   // Pure workspace grouping (Codex-style): one bucket per workingDirectory,
   // sorted by latest activity; sessions without a workingDirectory go into a
   // trailing uncategorized bucket. No time sub-groups inside workspaces.
-  const workspaceGroupedSessions = useMemo(
+  const sessionGroupedWorkspaces = useMemo(
     // 设计草稿会话（工作目录在 .code-agent/design 下）不进聊天侧栏——设计模式有自己的历史。
     () =>
       groupByWorkspace(
@@ -446,17 +558,28 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
       })),
     [backgroundSessionMap, filteredSessions, hasNeedsInputForSession, sessionRuntimes, sessionStates, t],
   );
+  const groupedWithEmptySpaces = useMemo(
+    () => mergeEmptyCollaborationSpaces(
+      sessionGroupedWorkspaces,
+      collaborationSpaces,
+      searchQuery.trim() !== '' || sessionStatusFilter !== 'all' || hasActiveTrajectoryFilter,
+      hiddenSessionCountsByProjectId,
+    ),
+    [collaborationSpaces, hasActiveTrajectoryFilter, hiddenSessionCountsByProjectId, searchQuery, sessionGroupedWorkspaces, sessionStatusFilter],
+  );
+  // 归档过滤之前取 id：详情回来把空间标成 archived 后组会从展示列表消失，
+  // 若这里跟着消失，effect 会清掉 meta，组又出现，来回闪。
   const visibleProjectIds = useMemo(
     () =>
       Array.from(
         new Set(
-          workspaceGroupedSessions
+          groupedWithEmptySpaces
             .filter((group) => !group.isUncategorized)
             .map((group) => group.projectId?.trim())
             .filter((projectId): projectId is string => Boolean(projectId)),
         ),
       ).sort(),
-    [workspaceGroupedSessions],
+    [groupedWithEmptySpaces],
   );
   const [projectMetaById, setProjectMetaById] = useState<Record<string, SidebarProjectMeta>>({});
   // visibleProjectIds 已 .sort()，join 成内容稳定 key：活动轮里每条 SSE 事件都会重建
@@ -464,6 +587,14 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   // effect 依赖，会随每个 token 重拉 project detail/artifacts 打爆 socket 池（ERR_INSUFFICIENT_RESOURCES）。
   // 与下方 visibleSessionIdsKey / trajectoryQualityCandidateKey 同款处理。
   const visibleProjectIdsKey = visibleProjectIds.join('\n');
+  const projectMetaForDisplay = useMemo(
+    () => overlaySpaceCatalogMeta(projectMetaById, collaborationSpaces),
+    [collaborationSpaces, projectMetaById],
+  );
+  const workspaceGroupedSessions = useMemo(
+    () => hideArchivedCollaborationSpaces(groupedWithEmptySpaces, projectMetaForDisplay),
+    [groupedWithEmptySpaces, projectMetaForDisplay],
+  );
   const visibleSessionIds = useMemo(
     () => workspaceGroupedSessions.flatMap((group) => group.sessions.map((session) => session.id)),
     [workspaceGroupedSessions],
@@ -493,6 +624,8 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
             projectId,
             {
               name: detail.project.name,
+              primaryPath: detail.sources.find((source) => source.role === 'primary')?.path
+                || detail.project.workspacePath || undefined,
               status: detail.project.status,
               description: detail.project.description,
               spacePromotedAt: detail.project.spacePromotedAt ?? null,
@@ -528,6 +661,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
               })),
               sessionCount: detail.sessionIds.length,
               updatedAt: detail.project.updatedAt,
+              folderMissing: primarySourceFolderMissing(detail.sources),
             },
           ];
         } catch (error) {
@@ -550,7 +684,8 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     };
     // 依赖 visibleProjectIdsKey（内容稳定）而非 visibleProjectIds（每次渲染新引用），
     // 否则活动轮里每个 SSE tick 都会重拉 → 请求风暴。
-  }, [visibleProjectIdsKey]);
+    // collaborationSpaceRevision：改名/归档/删除后 id 集合可能不变，仍要重拉详情。
+  }, [collaborationSpaceRevision, visibleProjectIdsKey]);
 
   useEffect(() => {
     if (!canOpenSessionReplay || visibleSessionIds.length === 0) {
@@ -595,15 +730,17 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     allowedSearchSessionIds,
     messageSearchHitsBySessionId,
     messageSearchLoading,
+    messageSearchFailed,
     searchResultSessions,
     reviewItemsBySessionId,
     trajectoryQualityBySessionId,
     mergeTrajectoryQualitySummary,
+    hasAnySessions: sidebarSessions.length > 0,
     filteredSessions,
     workspaceGroupedSessions,
     visibleProjectIds,
     visibleSessionIds,
-    projectMetaById,
+    projectMetaById: projectMetaForDisplay,
     setProjectMetaById,
   };
 }

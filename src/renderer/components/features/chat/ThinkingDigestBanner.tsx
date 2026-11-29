@@ -1,7 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Brain, ChevronDown, ChevronRight } from 'lucide-react';
 import type { TraceTurn } from '@shared/contract/trace';
+import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { useI18n } from '../../../hooks/useI18n';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
+import { isMostlyEnglish } from '../../../utils/isMostlyEnglish';
 import { sanitizeThinkingForDisplay } from '../../../utils/toolGrouping';
 
 export interface TurnThinkingSegment {
@@ -64,11 +67,36 @@ function prefersReducedMotion(): boolean {
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+/** 无思考文本时的合成收起行：不可展开、无 chevron，永不含思考正文；计时从 sinceMs 起。 */
+export const PendingThinkingLine: React.FC<{ sinceMs: number }> = ({ sinceMs }) => {
+  const { t } = useI18n();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    setNow(Date.now());
+    const interval = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(interval);
+  }, []);
+  const seconds = Math.max(1, Math.ceil(Math.max(0, now - sinceMs) / 1000));
+  const duration = t.chat.thinkingDurationSeconds.replace('{seconds}', String(seconds));
+  return (
+    <div className="py-0.5 text-sm text-zinc-500" data-testid="thinking-digest" data-synthetic="true">
+      <div className="flex min-w-0 items-center gap-2 py-0.5 text-zinc-500">
+        <Brain className="h-4 w-4 shrink-0" />
+        <span className="min-w-0 truncate font-medium streaming-thinking-shimmer">
+          {t.chat.thinkingActiveWithDuration.replace('{duration}', duration)}
+        </span>
+      </div>
+    </div>
+  );
+};
+
 interface ThinkingDigestBannerProps {
   segments: TurnThinkingSegment[];
   activeSegmentId: string | null;
   hasNonThinkingContentAfterThinking: boolean;
   turnEndTime?: number;
+  /** 回合在等模型但没有任何思考文本（重开运行中会话、后台会话无 reasoning 帧）：渲染不可展开的合成收起行，计时从该时刻起。 */
+  pendingSinceMs?: number;
 }
 
 export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
@@ -76,9 +104,10 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
   activeSegmentId,
   hasNonThinkingContentAfterThinking,
   turnEndTime,
+  pendingSinceMs,
 }) => {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState(Boolean(activeSegmentId));
+  const { t, language } = useI18n();
+  const [expanded, setExpanded] = useState(false);
   const [userInteracted, setUserInteracted] = useState(false);
   const [now, setNow] = useState(Date.now);
   const [observedEndedAt, setObservedEndedAt] = useState<Record<string, number>>({});
@@ -99,21 +128,8 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
       setNow(timestamp);
     }
 
-    if (!userInteracted) {
-      if (activeSegmentId && activeSegmentId !== previousActiveSegmentId) {
-        setExpanded(true);
-        shouldFollowBottomRef.current = true;
-      } else if (
-        previousActiveSegmentId
-        && !activeSegmentId
-        && hasNonThinkingContentAfterThinking
-      ) {
-        setExpanded(false);
-      }
-    }
-
     previousActiveSegmentIdRef.current = activeSegmentId;
-  }, [activeSegmentId, hasNonThinkingContentAfterThinking, userInteracted]);
+  }, [activeSegmentId, hasNonThinkingContentAfterThinking]);
 
   useEffect(() => {
     if (!activeSegmentId) return;
@@ -129,7 +145,9 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
     scroller.scrollTop = scroller.scrollHeight;
   }, [expanded, reasoningTextRevision]);
 
-  if (segments.length === 0) return null;
+  if (segments.length === 0) {
+    return pendingSinceMs === undefined ? null : <PendingThinkingLine sinceMs={pendingSinceMs} />;
+  }
 
   const durationMs = segments.reduce((total, segment) => {
     const endedAt = segment.id === activeSegmentId
@@ -141,11 +159,14 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
     '{seconds}',
     String(Math.max(1, Math.ceil(durationMs / 1000))),
   );
+  const showEnglishNote = !activeSegmentId && language === 'zh' && isMostlyEnglish(
+    segments.map((segment) => humanizeInternalText(segment.text, 'zh').text).join('\n'),
+  );
   const digestLabel = activeSegmentId
     ? t.chat.thinkingActiveWithDuration.replace('{duration}', duration)
-    : t.chat.thinkingDigestWithDuration
-      .replace('{duration}', duration)
-      .replace('{count}', String(segments.length));
+    : showEnglishNote
+      ? interpolate(t.chat.thinkingDigestEnglishNote, { duration })
+      : interpolatePlural(t.chat.thinkingDigestWithDuration, segments.length, { duration });
 
   return (
     <div
@@ -191,7 +212,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
             <p key={segment.id} className="whitespace-pre-line font-mono">
               {segments.length > 1 ? `${index + 1}. ` : ''}
               {/* 思考是高速流式日志：连续空行压成单换行，否则 pre-line 保留的段落断让阅读割裂（爸 08-17 点名） */}
-              {segment.text.replace(/\n{2,}/g, '\n')}
+              {humanizeInternalText(segment.text, language === 'en' ? 'en' : 'zh').text.replace(/\n{2,}/g, '\n')}
             </p>
           ))}
         </div>

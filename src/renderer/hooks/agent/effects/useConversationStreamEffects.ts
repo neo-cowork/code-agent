@@ -10,6 +10,7 @@ import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import { userMessageReplacement } from '../../../utils/optimisticUserSend';
 import { useStatusStore } from '../../../stores/statusStore';
+import { useEnvAssistStore } from '../../../stores/envAssistStore';
 import { parseConnectorRequiredPayload, useConnectorRequiredStore } from '../../../stores/connectorRequiredStore';
 import { useTurnExecutionStore } from '../../../stores/turnExecutionStore';
 import { applyRoutingDegradationSignal } from '../../../utils/routingDegradation';
@@ -45,6 +46,7 @@ import ipcService from '../../../services/ipcService';
 import type { AgentEffectsProps } from '../useAgentEffects';
 import { getAgentEventSessionId, isAgentEventForCurrentSession } from '../agentEventSession';
 import type { AgentEvent, ConversationStreamEventActions } from './streamEventTypes';
+import { buildCloseAfterSealedTools, isSealedToolResultsMessage, resolveUndraftedQuestionMessage } from './hostSealedTurnMessage';
 import {
   getBooleanField,
   isRecord,
@@ -60,6 +62,7 @@ import {
   normalizeStreamTextPayload,
   normalizeTurnIdPayload,
   normalizeUserMessagePayload,
+  normalizeStandaloneMessagePayload,
 } from './streamEventNormalizers';
 
 const logger = createLogger('useAgent');
@@ -342,11 +345,18 @@ export function applyConversationStreamEvent(
         const snapshotData = normalizeMessageSnapshotPayload(event.data);
         if (!snapshotData) break;
         if (snapshotData.isMeta) break;
-        const targetMessageId = resolveStreamTargetId(state, snapshotData.turnId || snapshotData.messageId || state.currentTurnMessageId);
         const freshMsgs = getFreshMessages();
-        const targetMessage = targetMessageId
+        // 快照点名的是另一条消息（messageId ≠ turnId）且已在列表里（主机封住工具调用后同轮另起的
+        // 收尾消息）：内容属于它，不写回这一轮的草稿。messageId 等于 turnId 是累加器的缺省值，
+        // 仍按轮次走重定向（断流续接分段后，没有提交就收尾的轮次，终态快照要落到续答段）。
+        const named = snapshotData.turnId && snapshotData.messageId && snapshotData.messageId !== snapshotData.turnId
+          ? freshMsgs.find((message) => message.id === snapshotData.messageId && message.role === 'assistant')
+          : undefined;
+        const targetMessageId = named?.id
+          ?? resolveStreamTargetId(state, snapshotData.turnId || snapshotData.messageId || state.currentTurnMessageId);
+        const targetMessage = named ?? (targetMessageId
           ? freshMsgs.find(m => m.id === targetMessageId)
-          : freshMsgs[freshMsgs.length - 1];
+          : freshMsgs[freshMsgs.length - 1]);
 
         if (targetMessage?.role === 'assistant') {
           actions.updateMessage(targetMessage.id, {
@@ -442,6 +452,19 @@ export function applyConversationStreamEvent(
           provider: decisionData.resolvedProvider,
           model: decisionData.resolvedModel,
         });
+        // 输入框模型名的真源：host 这一轮实际解析出的模型（不是渲染层启动时的设置快照）
+        // 不带 sessionId 的决策不归到当前会话（可能是后台会话的），宁可不记。
+        const decisionSessionId = event.sessionId;
+        if (decisionSessionId) {
+          useStatusStore.getState().setLastModelDecision({
+            sessionId: decisionSessionId,
+            requestedProvider: decisionData.requestedProvider,
+            requestedModel: decisionData.requestedModel,
+            resolvedProvider: decisionData.resolvedProvider,
+            resolvedModel: decisionData.resolvedModel,
+            reason: decisionData.reason,
+          });
+        }
         const targetMessageId = decisionData.turnId || state.currentTurnMessageId;
         const freshMsgs = getFreshMessages();
         const targetMessage = targetMessageId
@@ -531,10 +554,26 @@ export function applyConversationStreamEvent(
               role: 'user',
               content: userMessage.content,
               timestamp: userMessage.timestamp ?? now(),
+              ...(userMessage.source ? { source: userMessage.source } : {}),
               ...(userMessage.attachments ? { attachments: userMessage.attachments } : {}),
               ...(userMessage.metadata ? { metadata: userMessage.metadata } : {}),
             });
           }
+          break;
+        }
+
+        // Host-owned rows and questions without a draft keep their own position and metadata.
+        const standaloneMessage = normalizeStandaloneMessagePayload(event.data)
+          ?? resolveUndraftedQuestionMessage(event.data, getFreshMessages());
+        if (standaloneMessage) {
+          if (!getFreshMessages().some((message) => message.id === standaloneMessage.id)) actions.addMessage(standaloneMessage);
+          break;
+        }
+
+        // 结果由 addMessage 回填到工具调用上；当正文提交会把结果 JSON 写进草稿、盖掉模型前言。
+        const sealedResults = isSealedToolResultsMessage(event.data) ? event.data : undefined;
+        if (sealedResults) {
+          if (!getFreshMessages().some((message) => message.id === sealedResults.id)) actions.addMessage(sealedResults);
           break;
         }
 
@@ -559,6 +598,13 @@ export function applyConversationStreamEvent(
         }
 
         if (targetMessage?.role === 'assistant') {
+          const close = buildCloseAfterSealedTools({ draft: targetMessage, commit: messageData, now: now() });
+          if (close) {
+            actions.addMessage(close);
+            state.committedAssistantMessageIds.add(close.id);
+            state.currentTurnMessageId = close.id;
+            break;
+          }
           state.committedAssistantMessageIds.add(targetMessage.id);
           if (messageData.id) {
             state.committedAssistantMessageIds.add(messageData.id);
@@ -585,6 +631,7 @@ export function applyConversationStreamEvent(
                   stepLabel: fresh.stepLabel ?? existing.stepLabel,
                   targetContext: fresh.targetContext ?? existing.targetContext,
                   expectedOutcome: fresh.expectedOutcome ?? existing.expectedOutcome,
+                  guiTakeoverDisclosure: fresh.guiTakeoverDisclosure ?? existing.guiTakeoverDisclosure,
                   arguments: fresh.arguments ?? existing.arguments,
                 };
               });
@@ -600,10 +647,18 @@ export function applyConversationStreamEvent(
             }
           }
 
+          const recoveryUpdate = stripStreamRecoveryMarker(targetMessage);
+          const draftMetadata = 'metadata' in recoveryUpdate ? recoveryUpdate.metadata : targetMessage.metadata;
           actions.updateMessage(targetMessage.id, {
             // commit 落到 recovery 回填消息上 = 这一轮在宿主侧真实跑完了，重启中断
             // 标记必须随 commit 撤掉（快照重灌留下的标记会让成功工具步报「应用重启时中断」）。
-            ...stripStreamRecoveryMarker(targetMessage),
+            ...recoveryUpdate,
+            ...(messageData.metadata ? {
+              metadata: { ...draftMetadata, ...messageData.metadata },
+            } : {}),
+            // turn_start 建草稿时打的是开轮时间；不随 commit 推进，整轮（含工具）
+            // 都落在同一条草稿上时轮次用时恒为 0s（N-FIX-TURN-DURATION-ZERO-AND-SENDING-OVERLAP）。
+            timestamp: Math.max(targetMessage.timestamp, now()),
             content: mergeCommittedAssistantContent(existingContent, newContent),
             toolCalls: mergedToolCalls,
             ...(messageData.reasoning !== undefined ? { reasoning: messageData.reasoning } : {}),
@@ -951,6 +1006,10 @@ export const useConversationStreamEffects = ({
             if (endedTurnId) segmentRedirectByTurnRef.current.delete(endedTurnId);
           }
           logger.debug('turn_end', { turnId: normalizeTurnIdPayload(event.data).turnId });
+          break;
+
+        case 'env_assist_notice':
+          useEnvAssistStore.getState().report(event.data);
           break;
 
         case 'connector_required':

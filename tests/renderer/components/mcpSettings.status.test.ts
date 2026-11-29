@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkbenchMcpRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
 import { getWorkbenchCapabilityQuickActions } from '../../../src/renderer/utils/workbenchQuickActions';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { en } from '../../../src/renderer/i18n/en';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
 const { mockRunQuickAction, mockUseInChat } = vi.hoisted(() => ({
@@ -41,9 +42,25 @@ const connectedGithubServer: WorkbenchMcpRegistryItem = {
   },
 };
 
+const makeConnectedServer = (
+  id: string,
+  transport: WorkbenchMcpRegistryItem['transport'] = 'stdio',
+): WorkbenchMcpRegistryItem => ({
+  ...connectedGithubServer,
+  key: `mcp:${id}`,
+  id,
+  label: id,
+  transport,
+});
+
 let mcpServers: WorkbenchMcpRegistryItem[] = [
   connectedGithubServer,
 ];
+let mcpStatus: { connectedServers: string[]; toolCount: number; resourceCount: number } | null = {
+  connectedServers: ['github'],
+  toolCount: 12,
+  resourceCount: 3,
+};
 let authIsAdmin = true;
 
 const authErrorTavilyServer: WorkbenchMcpRegistryItem = {
@@ -93,6 +110,26 @@ const disconnectedSlackServer: WorkbenchMcpRegistryItem = {
     mountState: 'not_applicable' as const,
     connectionState: 'disconnected' as const,
   },
+};
+
+const lazySlackServer: WorkbenchMcpRegistryItem = {
+  ...disconnectedSlackServer,
+  status: 'lazy' as const,
+  description: '搜索 Slack 消息和频道',
+  health: 'degraded' as const,
+  lifecycle: {
+    ...disconnectedSlackServer.lifecycle,
+    connectionState: 'lazy' as const,
+  },
+};
+
+const disabledSlackServer: WorkbenchMcpRegistryItem = {
+  ...disconnectedSlackServer,
+  key: 'mcp:disabled-slack',
+  id: 'disabled-slack',
+  label: 'disabled-slack',
+  enabled: false,
+  description: '在需要时搜索团队消息',
 };
 
 const oauthNotionServer: WorkbenchMcpRegistryItem = {
@@ -169,11 +206,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
 
 vi.mock('../../../src/renderer/hooks/useMcpStatus', () => ({
   useMcpStatus: () => ({
-    status: {
-      connectedServers: ['github'],
-      toolCount: 12,
-      resourceCount: 3,
-    },
+    status: mcpStatus,
     serverStates,
     isLoading: false,
     reload: vi.fn(),
@@ -324,9 +357,20 @@ import { MCPSettings, getMcpTrustSummary } from '../../../src/renderer/component
 
 describe('MCPSettings status', () => {
   const mcpText = zh.settings.mcp;
+  const getConnectedCards = () => screen.getAllByTestId(/^mcp-connector-card-/).filter((card) => (
+    within(card).queryByText(mcpText.grid.cardStatus.connected, { exact: true }) !== null
+  ));
+  const expectManagementCount = (expected: string) => {
+    const label = screen.getAllByText(mcpText.management.stats.overview.label)
+      .find((element) => element.tagName === 'DIV');
+    const cell = label?.parentElement;
+    expect(cell).not.toBeNull();
+    expect(within(cell!).getByText(expected)).toBeTruthy();
+  };
 
   beforeEach(() => {
     mcpServers = [connectedGithubServer];
+    mcpStatus = { connectedServers: ['github'], toolCount: 12, resourceCount: 3 };
     authIsAdmin = true;
     mockDomainInvoke.mockResolvedValue({ success: true, data: { success: true } });
     mockRunQuickAction.mockReset();
@@ -354,6 +398,166 @@ describe('MCPSettings status', () => {
     expect(html).toContain(mcpText.trustSummary.approvalNotice);
     expect(html).toContain('查看 github 详情');
     expect(html).not.toContain('Alma');
+  });
+
+  it('keeps connector card status in one badge and removes transport and lazy-load jargon from card DOM', () => {
+    mcpServers = [
+      { ...connectedGithubServer, description: '浏览代码仓库和议题' },
+      lazySlackServer,
+      disabledSlackServer,
+    ];
+
+    render(React.createElement(MCPSettings));
+
+    const expectedStatuses = [
+      ['github', mcpText.grid.cardStatus.connected],
+      ['slack', mcpText.grid.cardStatus.connectsWhenNeeded],
+      ['disabled-slack', mcpText.grid.cardStatus.disabled],
+    ] as const;
+    for (const [serverId, expectedStatus] of expectedStatuses) {
+      const card = screen.getByTestId(`mcp-connector-card-${serverId}`);
+      expect(card.textContent?.split(expectedStatus).length).toBe(2);
+      expect(card.textContent).not.toMatch(/transport:|http-streamable|stdio|懒加载|lazy[- ]?load/i);
+      expect(card.getAttribute('title')).not.toMatch(/transport:|http-streamable|stdio|status:|状态:/i);
+    }
+    expect(screen.getByTestId('mcp-connector-card-slack').textContent).toContain('搜索 Slack 消息和频道');
+    expect(screen.getByText('已连接 1 / 共 3 个')).toBeTruthy();
+  });
+
+  it('counts connected cards instead of host connectedServers and reuses the count in management', () => {
+    mcpStatus = { connectedServers: ['deepwiki'], toolCount: 12, resourceCount: 3 };
+    mcpServers = [
+      makeConnectedServer('deepwiki', 'http-streamable'),
+      makeConnectedServer('memory-kv', 'in-process'),
+      makeConnectedServer('code-index'),
+    ];
+
+    render(React.createElement(MCPSettings));
+
+    const connectedCards = getConnectedCards();
+    expect(connectedCards).toHaveLength(3);
+    expect(screen.getByText(`已连接 ${connectedCards.length} / 共 3 个`)).toBeTruthy();
+    expectManagementCount('3/3');
+  });
+
+  it('uses card lifecycle states when host status reports more connected servers', () => {
+    const memoryKv = makeConnectedServer('memory-kv', 'in-process');
+    const codeIndex = makeConnectedServer('code-index');
+    mcpStatus = { connectedServers: ['deepwiki', 'memory-kv', 'code-index'], toolCount: 12, resourceCount: 3 };
+    mcpServers = [
+      makeConnectedServer('deepwiki', 'http-streamable'),
+      {
+        ...memoryKv,
+        status: 'error',
+        lifecycle: { ...memoryKv.lifecycle, connectionState: 'error' },
+      },
+      {
+        ...codeIndex,
+        status: 'lazy',
+        lifecycle: { ...codeIndex.lifecycle, connectionState: 'lazy' },
+      },
+    ];
+
+    render(React.createElement(MCPSettings));
+
+    expect(getConnectedCards()).toHaveLength(1);
+    expect(screen.getByText('已连接 1 / 共 3 个')).toBeTruthy();
+    expectManagementCount('1/3');
+  });
+
+  it('treats a disabled server with connected lifecycle as not connected: no count, no disconnect button, badge disabled', () => {
+    mcpServers = [
+      makeConnectedServer('deepwiki', 'http-streamable'),
+      { ...makeConnectedServer('memory-kv', 'in-process'), enabled: false },
+    ];
+
+    render(React.createElement(MCPSettings));
+
+    const disabledCard = screen.getByTestId('mcp-connector-card-memory-kv');
+    expect(within(disabledCard).getByText(mcpText.grid.cardStatus.disabled, { exact: true })).toBeTruthy();
+    expect(screen.queryByTestId('mcp-card-action-memory-kv')).toBeNull();
+    expect(screen.queryByTestId('mcp-use-in-chat-memory-kv')).toBeNull();
+    expect(screen.getByTestId('mcp-card-action-deepwiki')).toBeTruthy();
+    expect(getConnectedCards()).toHaveLength(1);
+    expect(screen.getByText('已连接 1 / 共 2 个')).toBeTruthy();
+  });
+
+  it('diagnostics row matches the card: disabled-but-connected shows grey dot, grey badge and no counts', () => {
+    mcpServers = [
+      connectedGithubServer,
+      { ...makeConnectedServer('memory-kv', 'in-process'), enabled: false },
+    ];
+
+    render(React.createElement(MCPSettings));
+
+    // enabled + connected：诊断行绿点、绿色徽章、已加载计数
+    const githubDot = screen.getByTestId('mcp-diagnostic-status-dot-github');
+    const githubCells = githubDot.closest('tr')!.querySelectorAll('td');
+    expect(githubDot.className).toContain('bg-mark-success');
+    expect(githubCells[1].querySelector('span')!.className).toContain('text-badge-success');
+    expect(githubCells[3].textContent).toContain(`12${mcpText.management.countToolSuffix}`);
+    expect(githubCells[3].textContent).toContain(`3${mcpText.management.countResourceSuffix}`);
+
+    // disabled + connected：同一判据下灰点、灰色徽章、计数位为破折号，与卡片徽章（已禁用）同判
+    const disabledDot = screen.getByTestId('mcp-diagnostic-status-dot-memory-kv');
+    const disabledCells = disabledDot.closest('tr')!.querySelectorAll('td');
+    expect(disabledDot.className).not.toContain('bg-mark-success');
+    expect(disabledDot.className).toContain('bg-zinc-600');
+    expect(disabledCells[1].querySelector('span')!.className).not.toContain('text-badge-success');
+    expect(disabledCells[3].textContent).toBe('—');
+    expect(within(screen.getByTestId('mcp-connector-card-memory-kv'))
+      .getByText(mcpText.grid.cardStatus.disabled, { exact: true })).toBeTruthy();
+  });
+
+  it('a card switched to installing (connecting) is neither counted nor shown connected', async () => {
+    mockDomainInvoke.mockImplementation(() => new Promise(() => {}));
+    mcpServers = [
+      makeConnectedServer('deepwiki', 'http-streamable'),
+      { ...makeConnectedServer('memory-kv', 'in-process'), enabled: false },
+    ];
+
+    render(React.createElement(MCPSettings));
+    const card = screen.getByTestId('mcp-connector-card-memory-kv');
+    fireEvent.click(within(card).getByRole('switch'));
+
+    await waitFor(() => {
+      expect(within(screen.getByTestId('mcp-connector-card-memory-kv')).getByText(mcpText.grid.cardStatus.connecting, { exact: true })).toBeTruthy();
+    });
+    expect(screen.queryByTestId('mcp-card-action-memory-kv')).toBeNull();
+    expect(getConnectedCards()).toHaveLength(1);
+    expect(screen.getByText('已连接 1 / 共 2 个')).toBeTruthy();
+  });
+
+  it('counts connected cards when host status is null', () => {
+    mcpStatus = null;
+    mcpServers = [
+      makeConnectedServer('deepwiki', 'http-streamable'),
+      makeConnectedServer('memory-kv', 'in-process'),
+      makeConnectedServer('code-index'),
+    ];
+
+    render(React.createElement(MCPSettings));
+
+    expect(getConnectedCards()).toHaveLength(3);
+    expect(screen.getByText('已连接 3 / 共 3 个')).toBeTruthy();
+    expectManagementCount('3/3');
+  });
+
+  it('uses visible cards for the grid total and all servers for management', () => {
+    mcpStatus = { connectedServers: ['deepwiki'], toolCount: 12, resourceCount: 3 };
+    mcpServers = [
+      makeConnectedServer('deepwiki', 'http-streamable'),
+      makeConnectedServer('memory-kv', 'in-process'),
+      makeConnectedServer('code-index'),
+      makeConnectedServer('lark'),
+    ];
+
+    render(React.createElement(MCPSettings));
+
+    expect(screen.queryByTestId('mcp-connector-card-lark')).toBeNull();
+    expect(getConnectedCards()).toHaveLength(3);
+    expect(screen.getByText('已连接 3 / 共 3 个')).toBeTruthy();
+    expectManagementCount('4/4');
   });
 
   it('summarizes MCP trust boundaries without exposing token values', () => {
@@ -432,6 +636,21 @@ describe('MCPSettings status', () => {
 
     expect(html.split(mcpText.trustSummary.approvalNotice).length - 1).toBe(1);
     expect(html.split(mcpText.trustSummary.authMaskedHint).length - 1).toBe(1);
+    expect(screen.getByTestId('mcp-trust-summary-note').textContent)
+      .not.toMatch(/destructive|openWorld|masked|OAuth|token/i);
+    expect([
+      ...Object.values(zh.settings.mcp.trustSummary),
+      ...Object.values(en.settings.mcp.trustSummary),
+    ].join(' ')).not.toMatch(/destructive|openWorld|masked|OAuth|token/i);
+  });
+
+  it('formats the connected summary without MCP or a device classifier in either language', () => {
+    const zhGrid = zh.settings.mcp.grid;
+    const enGrid = en.settings.mcp.grid;
+    expect(`${zhGrid.connectedSummaryPrefix}1${zhGrid.connectedSummaryMiddle}15${zhGrid.connectedSummarySuffix}`)
+      .toBe('已连接 1 / 共 15 个');
+    expect(`${enGrid.connectedSummaryPrefix}1${enGrid.connectedSummaryMiddle}15${enGrid.connectedSummarySuffix}`)
+      .toBe('Connected 1 of 15');
   });
 
   it('行尾统一为开关 + 详情入口；开关调用 setServerEnabled', async () => {
@@ -641,5 +860,12 @@ describe('MCPSettings status', () => {
     expect(html).not.toContain('LocalBridge');
     expect(html).not.toContain('NativeConnectorsDiagnostics');
     expect(screen.queryByTestId('mcp-trust-summary-note')).toBeNull();
+  });
+
+  it('keeps the Chinese runtime diagnostics subtitle free of the English connector term', () => {
+    render(React.createElement(MCPSettings));
+
+    const description = screen.getByText(mcpText.diagnostics.description);
+    expect(description.textContent).not.toMatch(/connector/i);
   });
 });

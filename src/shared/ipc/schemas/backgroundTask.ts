@@ -29,6 +29,7 @@ const TaskNotificationTypeSchema = z.enum([
   'task_updated',
   'task_completed',
   'task_failed',
+  'task_cancelled',
   'output_added',
   'custom',
 ]);
@@ -54,19 +55,31 @@ export const TaskProgressSchema: z.ZodType<TaskProgress> = z.object({
   total: z.number().optional(),
   percent: z.number().optional(),
   label: z.string().optional(),
+  guiDisclosures: z.array(z.object({ app: z.string(), callId: z.string() })).optional(),
   lastToolStep: z.object({
     tool: z.string(),
     toolIndex: z.number().optional(),
     toolTotal: z.number().optional(),
     target: z.string().optional(),
+    action: z.string().optional(),
+    description: z.string().optional(),
+    callId: z.string().optional(),
+    notRun: z.boolean().optional(),
     at: z.number(),
   }).optional(),
+  bashSteps: z.array(z.object({
+    description: z.string().optional(),
+    command: z.string(),
+    callId: z.string().optional(),
+    notRun: z.boolean().optional(),
+  })).optional(),
   lastToolFailure: z.object({
     tool: z.string(),
     code: z.string(),
     alternatives: z.string().optional(),
     at: z.number(),
   }).optional(),
+  failedToolCalls: z.number().optional(),
 });
 
 export const TaskFailureSchema: z.ZodType<TaskFailure> = z.object({
@@ -177,7 +190,14 @@ const MarkNotificationDeliveredRequestSchema = z.object({
   requestId: z.string().optional(),
 });
 
+const DismissTerminalTasksRequestSchema = z.object({
+  action: z.literal('dismissTerminalTasks'),
+  payload: z.object({ sessionId: z.string().min(1) }).strict(),
+  requestId: z.string().optional(),
+});
+
 const BackgroundTaskRequestSchema = z.discriminatedUnion('action', [
+  DismissTerminalTasksRequestSchema,
   ListTasksRequestSchema,
   GetTaskRequestSchema,
   ReadTaskLogRequestSchema,
@@ -196,7 +216,10 @@ const ReadTaskLogResponseSchema = IPCResponseSchema(TaskLogReadResultSchema);
 const DrainNotificationsResponseSchema = IPCResponseSchema(z.array(TaskNotificationSchema));
 const MarkNotificationDeliveredResponseSchema = IPCResponseSchema(TaskNotificationSchema.nullable());
 
+const DismissTerminalTasksResponseSchema = IPCResponseSchema(z.array(z.string()));
+
 const BackgroundTaskResponseSchema = z.union([
+  DismissTerminalTasksResponseSchema,
   ListTasksResponseSchema,
   GetTaskResponseSchema,
   ReadTaskLogResponseSchema,
@@ -224,6 +247,11 @@ export const BackgroundTaskSchemas = {
     channel: IPC_DOMAINS.BACKGROUND_TASKS,
     payload: ReadTaskLogRequestSchema,
     response: ReadTaskLogResponseSchema,
+  }),
+  DISMISS_TERMINAL_TASKS: channelSchema({
+    channel: IPC_DOMAINS.BACKGROUND_TASKS,
+    payload: DismissTerminalTasksRequestSchema,
+    response: DismissTerminalTasksResponseSchema,
   }),
   DRAIN_NOTIFICATIONS: channelSchema({
     channel: IPC_DOMAINS.BACKGROUND_TASKS,

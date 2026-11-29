@@ -73,6 +73,7 @@ export type SessionCommandService = Pick<
   AgentApplicationService,
   | 'listSessions'
   | 'createSession'
+  | 'loadSession'
   | 'findExpertThreadSession'
   | 'getMessages'
   | 'sessionExists'
@@ -120,7 +121,7 @@ export interface SessionCommandContext {
   // —— 1.2 drift 表逐项拍板后的显式差异面（归属见文件头） ——
   /** web: sm.listSessions + durable replay projection；桌面: appService.listSessions */
   listSessions(options?: SessionListQueryOptions): Promise<Session[]>;
-  /** web: sm.restoreSession + durable replay projection（null 透传不抛）；桌面: appService.loadSession（缺失抛错） */
+  /** Both use lifecycle load + durable replay; web preserves null for missing sessions. */
   loadSession(sessionId: string): Promise<Session | null>;
   /** web: 挂 streamSnapshot + activeRun（runtime-only，不进 DB）；桌面: no-op */
   decorateLoadedSession(session: Session): Promise<void>;
@@ -196,12 +197,20 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
   },
 
   create: async (ctx, payload) => {
-    const p = payload as { title?: string; workingDirectory?: string; expertRoleId?: string; memoryMode?: unknown } | undefined;
+    const p = payload as {
+      title?: string;
+      workingDirectory?: string;
+      expertRoleId?: string;
+      memoryMode?: unknown;
+      projectId?: unknown;
+    } | undefined;
     // memoryMode 是不可信边界上的枚举：只认 'off'|'auto'，其余静默忽略（落回 'auto'）
     const memoryMode = p?.memoryMode === 'off' || p?.memoryMode === 'auto' ? p.memoryMode : undefined;
+    const projectId = typeof p?.projectId === 'string' ? p.projectId.trim() : '';
     return (await ctx.sessions()).createSession({
       title: p?.title || 'New Session',
       workingDirectory: typeof p?.workingDirectory === 'string' ? p.workingDirectory : undefined,
+      ...(projectId ? { projectId } : {}),
       expertRoleId: p?.expertRoleId,
       memoryMode,
     });
@@ -295,6 +304,18 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
     return ctx.modelOverride.getOverride(sessionId);
   },
 
+  // 这条会话下一轮**真正会用**的模型：与运行循环同一个解析函数（会话 override > 全局默认，
+  // 默认里 provider 没写 model 时的回落也在这里），输入框据此显示，不再自己从设置快照另算一份。
+  getEffectiveModel: async (_ctx, payload) => {
+    const sessionId = (payload as { sessionId?: string } | undefined)?.sessionId;
+    if (!sessionId) invalidPayload('sessionId is required');
+    const { getConfigService } = await import('../../services/core/configService');
+    const { resolveRunModelConfig } = await import('../../agent/orchestrator/modelConfigResolver');
+    const configService = getConfigService();
+    const { provider, model, adaptive } = resolveRunModelConfig(configService, configService.getSettings(), sessionId);
+    return { provider, model, adaptive: adaptive === true };
+  },
+
   getRecap: async (ctx, payload) => {
     // A6 回会话追赶：素材只来自产物快照 + 任务账本，不读消息流水。
     await ctx.ensureBackend();
@@ -334,10 +355,20 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
     ),
 
   load: async (ctx, payload) => {
-    const session = await ctx.loadSession(
-      (payload as { sessionId?: string } | undefined)?.sessionId as string,
-    );
-    if (session) await ctx.decorateLoadedSession(session);
+    const sessionId = (payload as { sessionId?: string } | undefined)?.sessionId as string;
+    const session = await ctx.loadSession(sessionId);
+    if (session) {
+      await ctx.decorateLoadedSession(session);
+      // 用户回到会话 = 环境恢复等待的武装时机（ADR-090 §7：重启后不在启动时武装；
+      // 本表是 web context（sessionDomainHandler decorateLoadedSession）与桌面 context
+      // 共同经过的层）。函数自吞错误，这里的失败绝不拖垮会话加载。
+      const [{ armEnvResumeOnSessionReturn }, { getApplicationRunRegistry }] = await Promise.all([
+        import('../../runtime/envResumeWaiter'),
+        import('../../app/applicationRunRegistry'),
+      ]);
+      const messages = 'messages' in session && Array.isArray(session.messages) ? session.messages : undefined;
+      armEnvResumeOnSessionReturn(sessionId, getApplicationRunRegistry(), 'domain:session:load', messages);
+    }
     return session;
   },
 
@@ -446,11 +477,11 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
   },
 
   search: async (ctx, payload) => {
-    const svc = await ctx.sessions();
+    await ctx.sessions(); // backend 门：服务未就绪时仍先落 SERVICE_UNAVAILABLE
     const p = payload as { query: string; options?: CrossSessionSearchOptions };
     // 动态 import 断开与 session.ipc 的静态环（session.ipc 装配本表）
     const { performCrossSessionSearch } = await import('../session.ipc');
-    return performCrossSessionSearch(p.query, p.options, () => svc as unknown as AgentApplicationService);
+    return performCrossSessionSearch(p.query, p.options);
   },
 
   searchSessionForkExports: async (ctx, payload) =>
@@ -493,8 +524,12 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
     return data;
   },
 
-  unarchive: async (ctx, payload) =>
-    (await ctx.sessions()).unarchiveSession((payload as { sessionId?: string } | undefined)?.sessionId as string),
+  unarchive: async (ctx, payload) => {
+    const p = payload as { sessionId?: string; updatedAt?: number } | undefined;
+    // updatedAt：撤销归档时把会话放回归档前的排序位置（缺省 = 现在，与旧行为一致）
+    const restoreAt = typeof p?.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? [p.updatedAt] as const : [] as const;
+    return (await ctx.sessions()).unarchiveSession(p?.sessionId as string, ...restoreAt);
+  },
 
   update: async (ctx, payload) => {
     const p = payload as { sessionId?: string; updates?: Partial<Session> } | undefined;

@@ -8,6 +8,8 @@ export const UI = {
   MAX_HISTORY_ITEMS: 100,
   /** Toast 默认显示时长 (ms) */
   TOAST_DURATION: 5000,
+  /** 归档后「撤销」Toast 的显示时长 (ms) */
+  ARCHIVE_UNDO_TOAST_DURATION: 10_000,
   /** 复制成功反馈时长 (ms) */
   COPY_FEEDBACK_DURATION: 2000,
   /** 侧边栏默认宽度 */
@@ -16,16 +18,16 @@ export const UI = {
   STARTUP_UPDATE_CHECK_DELAY: 2000,
   /** 启动延迟-API Key 检查 (ms) */
   STARTUP_API_KEY_CHECK_DELAY: 1500,
+  /** 冷启动会话切换期间重新摊开返回页的窗口 (ms) */
+  STARTUP_PAGE_REAPPLY_WINDOW: 8_000,
   /** 面板刷新间隔 (ms) */
   PANEL_REFRESH_INTERVAL: 30000,
   /** 云任务刷新间隔 (ms) */
   CLOUD_TASK_REFRESH_INTERVAL: 5000,
   /** 预览文本截断长度 */
   PREVIEW_TEXT_MAX_LENGTH: 500,
-  /** 最大附件数量（文件选择） */
-  MAX_ATTACHMENTS_FILE_SELECT: 5,
-  /** 最大附件数量（拖放） */
-  MAX_ATTACHMENTS_DROP: 10,
+  /** 单条消息最大附件数量 */
+  MAX_ATTACHMENTS: 10,
   /** 文本域最大高度 (px) */
   TEXTAREA_MAX_HEIGHT: 200,
   /** 工具调用分组阈值：N 个以上自动归组 */
@@ -41,23 +43,24 @@ export const UI = {
 } as const;
 
 /**
+ * 未发送输入框草稿的附件总体积预算（字节，UTF-8 JSON）。
+ * 浏览器同源 localStorage 配额通常约 5 MiB，单会话草稿控制在 2 MiB 以内；
+ * 超出的附件不写入存储，仅保留文件名在恢复条中提示用户。
+ */
+export const COMPOSER_DRAFT_ATTACHMENT_BUDGET_BYTES = 2 * 1024 * 1024;
+
+/**
+ * 所有会话草稿合计的体积预算（字节）。单会话预算之外再设总量，避免几个会话各留一张
+ * 截图就占满同源 localStorage 配额，挤掉发送失败记录、界面偏好等其他写入方。
+ */
+export const COMPOSER_DRAFT_TOTAL_BUDGET_BYTES = 3 * 1024 * 1024;
+
+/**
  * 侧栏会话列表分页页大小：首屏与每次「加载更多」各取这么多条。
  * 仓储层按 updated_at DESC 做 limit/offset 分页；不要把本值调成无限大——
  * 侧栏无虚拟化，几千个会话 DOM 节点会拖垮渲染（2026-08-07 工单结论）。
  */
 export const SESSION_LIST_PAGE_SIZE = 50;
-
-/** 窗口配置 */
-export const WINDOW = {
-  /** 默认宽度 */
-  DEFAULT_WIDTH: 1200,
-  /** 默认高度 */
-  DEFAULT_HEIGHT: 800,
-  /** 最小宽度 */
-  MIN_WIDTH: 800,
-  /** 最小高度 */
-  MIN_HEIGHT: 600,
-} as const;
 
 export const TELEMETRY_TRUNCATION = {
   USER_PROMPT: 50000,

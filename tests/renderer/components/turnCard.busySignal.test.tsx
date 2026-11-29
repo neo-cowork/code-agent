@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TraceTurn } from '../../../src/shared/contract/trace';
 
@@ -20,10 +20,14 @@ vi.mock('../../../src/renderer/components/features/chat/ToolStepGroup', () => ({
   ToolStepGroup: () => React.createElement('div', { 'data-testid': 'tool-running' }, 'tool running'),
 }));
 
+import { turnPhaseFallbackLabel } from '../../../src/renderer/utils/turnPhaseFallback';
+import { languages } from '../../../src/renderer/i18n';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 
 afterEach(() => {
   cleanup();
+  useAppStore.setState({ language: 'zh', pendingPermissionRequest: null, pendingPermissionSessionId: null, queuedPermissionRequests: {} });
   vi.useRealTimers();
 });
 
@@ -111,10 +115,11 @@ describe('TurnCard busy signal', () => {
     expect(getStreamingCarets()).toHaveLength(0);
   });
 
-  it('durable 回合已启动且尚无首 token 时，轮头如实显示等待模型', () => {
+  it('durable 回合已启动且尚无首 token 时，由单行「正在思考」独占信号', () => {
     render(<TurnCard turn={makeTurn([])} />);
 
-    expect(screen.getByText('信号传输中，正在等待模型回响…')).toBeTruthy();
+    expect(screen.getByTestId('thinking-digest').textContent).toMatch(/^正在思考… · \d+s$/);
+    expect(screen.queryByText('信号传输中，正在等待模型回响…')).toBeNull();
     expect(screen.queryByTestId('streaming-preparation-indicator')).toBeNull();
     expect(screen.queryByTestId('tool-running')).toBeNull();
     expect(getStreamingCarets()).toHaveLength(0);
@@ -149,4 +154,132 @@ describe('TurnCard busy signal', () => {
     expect(screen.queryByText(/正在思考/)).toBeNull();
     expect(getStreamingCarets()).toHaveLength(0);
   });
+});
+
+// N-FIX-SIGNED-OUT-SEND-500-RAW-HTML-REDESIGN：发送失败的轮（用户气泡 sendFailed）
+// 的轮头阶段不许再标「回复已生成」——失败句旁边挂“已生成”自相矛盾；文案改走
+// t.turnRun（zh/en），不再硬编码中文。
+describe('TurnCard 轮头阶段兜底（发送失败轮）', () => {
+  it('sendFailed 轮不显示「回复已生成」，未失败轮仍显示', () => {
+    const failedTurn: TraceTurn = {
+      turnNumber: 1,
+      turnId: 'turn-failed-send',
+      status: 'error',
+      startTime: baseTime - 1_000,
+      nodes: [
+        {
+          id: 'user-send',
+          type: 'user',
+          content: '帮我把下载文件夹里的照片按日期改名',
+          timestamp: baseTime - 1_000,
+          metadata: { sendFailed: true },
+        },
+        {
+          id: 'fail-sentence',
+          type: 'assistant_text',
+          content: '这个项目文件夹需要你确认后 Neo 才能使用。',
+          timestamp: baseTime,
+        },
+      ],
+    };
+    const { unmount } = render(<TurnCard turn={failedTurn} />);
+    const failedHeader = screen.getByTestId('turn-run-header');
+    expect(failedHeader.textContent).toContain('遇到问题');
+    expect(failedHeader.textContent).not.toContain('回复已生成');
+    expect(failedHeader.textContent).not.toContain('等待输出');
+    unmount();
+
+    const normalTurn: TraceTurn = {
+      ...failedTurn,
+      turnId: 'turn-normal',
+      status: 'completed',
+      nodes: [
+        { id: 'user-ok', type: 'user', content: '处理一下', timestamp: baseTime - 1_000 },
+        { id: 'answer-ok', type: 'assistant_text', content: '已经完成。', timestamp: baseTime },
+      ],
+    };
+    render(<TurnCard turn={normalTurn} />);
+    expect(screen.queryByTestId('turn-run-header')).toBeNull();
+    expect(turnPhaseFallbackLabel(normalTurn, languages.zh)).toBe('回复已生成');
+  });
+
+  it('en 语言下兜底显示 Reply generated，而不是硬编码中文', async () => {
+    const { useAppStore } = await import('../../../src/renderer/stores/appStore');
+    const original = useAppStore.getState().language;
+    useAppStore.setState({ language: 'en' });
+    try {
+      const normalTurn: TraceTurn = {
+        turnNumber: 1,
+        turnId: 'turn-normal-en',
+        status: 'completed',
+        startTime: baseTime - 1_000,
+        nodes: [
+          { id: 'user-ok', type: 'user', content: 'do it', timestamp: baseTime - 1_000 },
+          { id: 'answer-ok', type: 'assistant_text', content: 'Done.', timestamp: baseTime },
+        ],
+      };
+      render(<TurnCard turn={normalTurn} />);
+      expect(screen.queryByTestId('turn-run-header')).toBeNull();
+      expect(turnPhaseFallbackLabel(normalTurn, languages.en)).toBe('Reply generated');
+    } finally {
+      useAppStore.setState({ language: original });
+    }
+  });
+});
+
+describe('TurnCard failed phase fallback', () => {
+  it('suppresses the fallback for sendFailed even when the projected turn is completed', () => {
+    const turn: TraceTurn = { ...makeTurn([]), status: 'completed' };
+    turn.nodes[0].metadata = { sendFailed: true };
+    expect(turnPhaseFallbackLabel(turn, languages.zh)).toBeNull();
+    turn.nodes.push({ id: 'error-copy', type: 'assistant_text', content: 'The message could not be sent.', timestamp: baseTime });
+    expect(turnPhaseFallbackLabel(turn, languages.en)).toBeNull();
+  });
+  it.each(['status', 'timeline'] as const)('omits success wording for %s errors with assistant text', (failure) => {
+    const turn: TraceTurn = {
+      ...makeTurn([{ id: 'partial', type: 'assistant_text', content: 'I started summarizing the meeting.', timestamp: baseTime }]),
+      status: failure === 'status' ? 'error' : 'completed',
+    };
+    if (failure === 'timeline') turn.nodes.push({
+      id: 'failure', type: 'turn_timeline', content: '', timestamp: baseTime,
+      turnTimeline: { id: 'failure', kind: 'capability_scope', timestamp: baseTime, tone: 'error' },
+    });
+    expect(turnPhaseFallbackLabel(turn, languages.zh)).toBeNull();
+    expect(turnPhaseFallbackLabel(turn, languages.en)).toBeNull();
+    render(<TurnCard turn={turn} />);
+    const header = screen.getByTestId('turn-run-header');
+    expect(header.textContent).toContain('遇到问题');
+    expect(header.textContent).not.toMatch(/回复已生成|Reply generated|completed|等待输出/);
+  });
+
+  it('does not display a completed header while waiting for the first token', () => {
+    render(<TurnCard turn={makeTurn([])} />);
+    expect(screen.queryByTestId('turn-run-header')).toBeNull();
+    expect(screen.getByTestId('thinking-digest').textContent).toMatch(/^正在思考… · \d+s$/);
+  });
+});
+
+
+describe('TurnCard live approval status', () => {
+  for (const language of ['zh', 'en'] as const) {
+    it.each([false, true])('shows approval instead of tool/preparation signals when tool completed=%s (' + language + ')', (completed) => {
+      useAppStore.setState({ language, pendingPermissionSessionId: 'session-approval', pendingPermissionRequest: {
+        id: 'perm-1', type: 'file_write', tool: 'Write', details: { path: 'summary.md' }, timestamp: 1,
+      } });
+      const turn = makeTurn([{
+        ...completedTool(), timestamp: baseTime - 60_000,
+        toolCall: { id: 'call-1', name: 'Write', args: {}, ...(completed ? { result: 'Saved', success: true } : {}) },
+      }]);
+      render(<TurnCard turn={turn} sessionId="session-approval" />);
+      expect(screen.getByLabelText(languages[language].chat.waitingApproval).textContent).toBe(languages[language].chat.waitingApproval);
+      expect(screen.queryByTestId('streaming-preparation-indicator')).toBeNull();
+      expect(screen.queryByText(/正在发送消息|Sending message|深空巡航/)).toBeNull();
+      act(() => useAppStore.setState({ pendingPermissionRequest: null, pendingPermissionSessionId: null }));
+      expect(screen.queryByLabelText(languages[language].chat.waitingApproval)).toBeNull();
+      // 审批结束后回合在等模型：已完成工具无可见步骤行时，由单行「正在思考」独占信号，不再叠加「正在整理回复」。
+      expect(screen.queryByTestId('streaming-preparation-indicator')).toBeNull();
+      if (completed) expect(screen.getByTestId('thinking-digest').textContent).toMatch(/^正在思考|^Thinking/);
+      else expect(screen.queryByTestId('thinking-digest')).toBeNull();
+    });
+  }
 });

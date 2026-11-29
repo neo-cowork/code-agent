@@ -14,9 +14,9 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { bashSchema as schema } from './bash.schema';
-import { BASH, OS_SANDBOX_CODES } from '../../../../shared/constants';
+import { BASH, OS_SANDBOX_CODES, SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } from '../../../../shared/constants';
 import { HostReasonCode, createHostReason } from '../../../../shared/contract/permission';
-import { startBackgroundTask } from '../../shell/backgroundTasks';
+import { resolveBackgroundTaskName, startBackgroundTask } from '../../shell/backgroundTasks';
 import { handoverTimedOutCommand } from '../../shell/timeoutHandover';
 import { checkNoWaitCommand, clampToShortTier, exceededShortTierMessage, resolveForegroundTimeoutTier } from '../../shell/foregroundTier';
 import { runForegroundCommand } from './foregroundCommand';
@@ -25,6 +25,7 @@ import { generateBashDescription } from '../../shell/dynamicDescription';
 import {
   diagnoseBashFailure,
   appendFailureDiagnostics,
+  diagnoseCompletedBashTcc,
   sandboxDeniedWriteCreatesDirectory,
   sandboxDeniedWritePath,
 } from '../../shell/sandboxFailureDiagnostics';
@@ -38,7 +39,9 @@ import {
 import { getShellPathDiagnostics } from '../../../services/infra/shellEnvironment';
 import { extractBashFacts, dataFingerprintStore } from '../../dataFingerprint';
 import { createFileArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
+import { findChangedOfficeFiles, snapshotOfficeFiles } from './newOfficeFiles';
 import { createEvalSafeShellEnv } from './evalSafeShellEnv';
+import { parkMissingRuntime } from '../../../agent/runtime/runtimeMissingTurn';
 import { truncateMiddleErrorAware } from '../../../utils/truncate';
 import { spillToolResultArchive, buildSpillNotice } from '../../../utils/toolResultSpill';
 import { checkCommandPolicy } from './commandPolicy';
@@ -55,6 +58,7 @@ import { containWriteFenceWorkspaceRoot, isOsWriteFenceAvailable } from '../../.
 import { resolveCanonicalRunPath } from '../../../runtime/runContext';
 import type { PolicyEnforcer } from '../../../security/policyEnforcer';
 import { isPathWithinRoot } from '../../../runtime/workspaceScope';
+import { taskOutputDirectoryForShell } from '../../../permissions/taskOutputDirectory';
 import { resolveContextWindow } from '../../../model/modelLimits';
 import { resolveToolResultBudget } from '../../../context/layers/toolResultBudget';
 
@@ -379,6 +383,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
     // 三条执行路径统一 applySandbox。不可用时：强制档硬报错，灰度档显式降级，绝不静默裸跑。
     // -------------------------------------------------------------------------
     let sandboxCleanup: (() => void) | undefined;
+    let taskOutputSandboxApplied = false;
     const cleanupSandbox = () => {
       const cleanup = sandboxCleanup;
       sandboxCleanup = undefined;
@@ -387,7 +392,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
     const applySandbox = (
       cmd: string,
       allowNetwork: boolean,
-      extraWriteFile?: string,
+      extraWriteFile?: string | readonly string[],
       extraWriteRoot?: string,
     ): { ok: true; command: string } | { ok: false; error: string } => {
       if (!sandboxDecision.apply) return { ok: true, command: cmd };
@@ -416,6 +421,11 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
         const baseWriteRoots = writeFence && fenceRoot
           ? [fenceRoot]
           : scopeWriteRoots ?? workspaceConfinedRoots;
+        const taskOutputRoot = !runInBackground && !usePty && !writeFence && !ctx.restrictWritesToWorkspace && !process.env.CODE_AGENT_EVAL_REAL_ROOT
+          ? taskOutputDirectoryForShell(ctx.sessionId, permissionMode, cmd, ctx.workspaceScope) : undefined;
+        const extraRoots = [...new Set([extraWriteRoot, taskOutputRoot].filter((root): root is string => Boolean(root)))];
+        taskOutputSandboxApplied = Boolean(taskOutputRoot);
+        if (taskOutputRoot) ctx.logger.info('Task output directory applied to shell sandbox', { sessionId: ctx.sessionId, directory: taskOutputRoot });
         const wrapped = wrapCommandForSandbox(cmd, {
           workingDirectory,
           readOnlyRoots: ctx.workspaceScope?.roots
@@ -423,12 +433,12 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
             .map((root) => resolveCanonicalRunPath(root.path)),
           // 目录子树扩权：基座写根（缺省回退 cwd，与 wrapCommand 的默认一致）之上追加该目录，
           // 绝不整体替换——替换会丢掉工作区写根
-          readWriteRoots: extraWriteRoot
-            ? [...(baseWriteRoots ?? [workingDirectory]), extraWriteRoot]
+          readWriteRoots: extraRoots.length
+            ? [...(baseWriteRoots ?? [workingDirectory]), ...extraRoots]
             : baseWriteRoots,
-          // 一次性文件扩权只放开这一个文件；目录子树扩权（DIR-FORBIDDEN）追加该树但凭据/笼子/钩子/rc 名仍只读
-          readWriteFiles: extraWriteFile ? [extraWriteFile] : undefined,
-          forbiddenWriteUnder: extraWriteRoot ? [extraWriteRoot] : undefined,
+          // 一次性文件扩权只放开卡片覆盖的文件；目录子树扩权（DIR-FORBIDDEN）追加该树但凭据/笼子/钩子/rc 名仍只读
+          readWriteFiles: typeof extraWriteFile === 'string' ? [extraWriteFile] : extraWriteFile ? [...extraWriteFile] : undefined,
+          forbiddenWriteUnder: extraRoots.length ? extraRoots : undefined,
           deniedReadRoots: [
             ...(ctx.deniedReadRoots ?? []),
             ...(process.env.CODE_AGENT_EVAL_REAL_ROOT ? [process.env.CODE_AGENT_EVAL_REAL_ROOT] : []),
@@ -495,6 +505,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
       });
       if (!childEnv.ok) {
         cleanupSandbox();
+        parkMissingRuntime(childEnv, ctx);
         return {
           ok: false,
           error: childEnv.error,
@@ -509,7 +520,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
           cwd: workingDirectory,
           cols,
           rows,
-          maxRuntime: timeout,
+          maxRuntime: !waitForCompletion && !shortTier ? (typeof args.timeout === 'number' && args.timeout > 0 ? args.timeout : BASH.BACKGROUND_MAX_RUNTIME) : timeout,
           sessionId: ctx.sessionId,
           toolCallId: ctx.currentToolCallId,
           env: childEnv.env,
@@ -518,7 +529,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
           // secret vars would leak straight back in (ptyExecutor spreads
           // process.env UNDER the passed env) — so never inherit.
           inheritProcessEnv: false,
-          sandboxed: sandboxDecision.sandboxed,
+          sandboxed: sandboxDecision.sandboxed, displayCommand: normalizedCommand, displayName: resolveBackgroundTaskName(args.description, normalizedCommand),
           ...(sandboxCleanup ? { onExit: cleanupSandbox } : {}),
         });
       } catch (error) {
@@ -526,7 +537,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
         return {
           ok: false,
           error: `Failed to create PTY session: ${error instanceof Error ? error.message : String(error)}`,
-          code: 'FS_ERROR',
+          code: 'COMMAND_FAILED',
         };
       }
 
@@ -535,7 +546,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
         return {
           ok: false,
           error: result.error || 'Failed to create PTY session',
-          code: 'FS_ERROR',
+          code: 'COMMAND_FAILED',
         };
       }
 
@@ -545,7 +556,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
           return {
             ok: false,
             error: 'PTY session started without a session id',
-            code: 'FS_ERROR',
+            code: 'COMMAND_FAILED',
           };
         }
         const output = await getPtySessionOutput(sessionId, true, timeout);
@@ -553,7 +564,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
           return {
             ok: false,
             error: 'PTY session ended unexpectedly',
-            code: 'FS_ERROR',
+            code: 'COMMAND_FAILED',
           };
         }
 
@@ -587,7 +598,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
           ok: false,
           // 把命令输出折进模型可见的 error（meta.output 不会被 messageProcessor 读到）
           error: appendFailureDiagnostics(failureMessage, diagnostics),
-          code: 'FS_ERROR',
+          code: 'COMMAND_FAILED',
           meta: { ...meta, output: outputText },
         };
       }
@@ -631,7 +642,7 @@ Use process_kill to terminate the session.`;
         command: normalizedCommand,
         redline: ctx.executionIntent?.redline === true,
       });
-      const sandboxed = applySandbox(normalizedCommand, allowNetwork);
+      const sandboxed = applySandbox(normalizedCommand, allowNetwork, sandboxDecision.sandboxed ? ctx.approvedSandboxWriteFile : undefined);
       if (!sandboxed.ok) {
         return {
           ok: false,
@@ -646,6 +657,7 @@ Use process_kill to terminate the session.`;
       });
       if (!childEnv.ok) {
         cleanupSandbox();
+        parkMissingRuntime(childEnv, ctx);
         return {
           ok: false,
           error: childEnv.error,
@@ -655,9 +667,9 @@ Use process_kill to terminate the session.`;
       }
       let result: ReturnType<typeof startBackgroundTask>;
       try {
-        result = startBackgroundTask(sandboxed.command, workingDirectory, timeout, {
+        result = startBackgroundTask(sandboxed.command, workingDirectory, shortTier ? timeout : (typeof args.timeout === 'number' && args.timeout > 0 ? args.timeout : BASH.BACKGROUND_MAX_RUNTIME), {
           sessionId: ctx.sessionId,
-          toolCallId: ctx.currentToolCallId,
+          toolCallId: ctx.currentToolCallId, ownerAgentId: ctx.agentId, displayCommand: normalizedCommand, displayName: resolveBackgroundTaskName(args.description, normalizedCommand),
           env: childEnv.env,
           sandboxed: sandboxDecision.sandboxed,
           ...(sandboxCleanup ? { onExit: cleanupSandbox } : {}),
@@ -667,7 +679,7 @@ Use process_kill to terminate the session.`;
         return {
           ok: false,
           error: `Failed to start background task: ${error instanceof Error ? error.message : String(error)}`,
-          code: 'FS_ERROR',
+          code: 'COMMAND_FAILED',
         };
       }
       if (!result.success) {
@@ -680,7 +692,7 @@ Use process_kill to terminate the session.`;
         return {
           ok: false,
           error: appendFailureDiagnostics(message, diagnostics),
-          code: 'FS_ERROR',
+          code: 'COMMAND_FAILED',
         };
       }
 
@@ -770,7 +782,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       command: commandForExecution,
       redline: ctx.executionIntent?.redline === true,
     });
-    const sandboxedFg = applySandbox(commandForExecution, allowNetworkFg);
+    const sandboxedFg = applySandbox(commandForExecution, allowNetworkFg, sandboxDecision.sandboxed ? ctx.approvedSandboxWriteFile : undefined);
     if (!sandboxedFg.ok) {
       return {
         ok: false,
@@ -788,6 +800,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
     });
     if (!childEnvFg.ok) {
       cleanupSandbox();
+      parkMissingRuntime(childEnvFg, ctx);
       return {
         ok: false,
         error: childEnvFg.error,
@@ -816,12 +829,12 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
           // 沙箱决策原样保留（sandboxed 标志随收编传入）。显式 run_in_background=true
           // 在 unattended 仍拒（上方 BACKGROUND_UNAVAILABLE）；只有非短档的 unattended
           // 超时保留 kill（120s 默认档维持 PR #2065 行为）。
-          onTimeout: unattended && !shortTier ? undefined : ({ child, stdout, stderr, startedAt }) => handoverTimedOutCommand({
+          onTimeout: taskOutputSandboxApplied || (unattended && !shortTier) ? undefined : ({ child, stdout, stderr, startedAt }) => handoverTimedOutCommand({
             child,
             command: sandboxedCommand,
             cwd: workingDirectory,
             sessionId: ctx.sessionId,
-            toolCallId: ctx.currentToolCallId,
+            toolCallId: ctx.currentToolCallId, ownerAgentId: ctx.agentId, displayCommand: normalizedCommand, displayName: resolveBackgroundTaskName(args.description, normalizedCommand),
             sandboxed: sandboxDecision.sandboxed,
             onExit: cleanupSandbox,
             stdout,
@@ -925,6 +938,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       // 并行：生成动态描述（不阻塞命令执行）
       const descriptionPromise = generateBashDescription(normalizedCommand).catch(() => null);
 
+      const officeBefore = await snapshotOfficeFiles(workingDirectory).catch(() => null);
       const foregroundResult = await runForegroundAttempt();
 
       if (foregroundResult.handover) {
@@ -954,6 +968,8 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
         sessionId: ctx.sessionId,
         toolCallId: ctx.currentToolCallId,
       });
+      // exit 0 can still hide a macOS privacy refusal (`screencapture …; echo`): name the Settings page.
+      output = appendFailureDiagnostics(output, diagnoseCompletedBashTcc({ command: normalizedCommand, stdout, stderr }));
 
       const dynamicDesc = await descriptionPromise;
 
@@ -964,6 +980,13 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       }
 
       const cwdPrefix = `[cwd: ${workingDirectory}]\n`;
+
+      const changedOffice = officeBefore
+        ? await findChangedOfficeFiles(workingDirectory, officeBefore).catch(() => [])
+        : [];
+      const officeArtifacts = await Promise.all(
+        changedOffice.map((file) => createFileArtifact(file, schema.name, ctx, { role: 'deliverable' })),
+      );
 
       onProgress?.({ stage: 'completing', percent: 100 });
       ctx.logger.debug('Bash done', { command: normalizedCommand.slice(0, 80), hasStderr: !!stderr });
@@ -992,6 +1015,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
             preview: output.slice(0, 500),
             metadata: { cwd: workingDirectory, command: normalizedCommand.slice(0, 200) },
           }),
+          ...(officeArtifacts.length > 0 ? { artifacts: officeArtifacts } : {}),
         },
       };
     } catch (error: unknown) {
@@ -1057,8 +1081,8 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       return {
         ok: false,
         error: withEscalation(withDiagnostics(withOutput(errMsg || 'Command execution failed'))),
-        code: 'FS_ERROR',
-        meta: { ...buildSandboxMeta(sandboxDecision), ...(sandboxEscalationMeta ? { sandboxEscalation: sandboxEscalationMeta } : {}), ...(errorOutput ? { output: errorOutput } : {}), shellPath: shellPathMeta },
+        code: 'COMMAND_FAILED',
+        meta: { ...buildSandboxMeta(sandboxDecision), ...(ctx.approvedSandboxWriteFile && sandboxDecision.sandboxed && sandboxDeniedWritePath([errMsg, String(errObj.stdout || ''), String(errObj.stderr || '')].join('\n')) ? { failureCode: SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } : {}), ...(sandboxEscalationMeta ? { sandboxEscalation: sandboxEscalationMeta } : {}), ...(errorOutput ? { output: errorOutput } : {}), shellPath: shellPathMeta },
       };
     } finally {
       // PTY/后台路径把 cleanup 交给执行器的退出回调；这里只收前台路径。

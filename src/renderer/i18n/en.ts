@@ -1,3 +1,4 @@
+import { toolCreateConfirmEn } from './toolCreateConfirm'; import { authModalEn } from './authModal'; import { modelSetupEn } from './modelSetup'; import { agentRoleLabelsEn } from './agentRoleLabels'; import { authEn } from './auth';
 // ============================================================================
 // English Translations
 // ============================================================================
@@ -5,12 +6,13 @@ import type { Translations } from './zh';
 import { enSettings } from './enSettings';
 import { sessionReplayEn } from './sessionReplay';
 import { chatTranscriptEn } from './chatTranscript';
-import { attachmentPreviewEn } from './attachmentPreview';
+import { attachmentPreviewEn } from './attachmentPreview'; import { chatImageAnnotateEn } from './chatImageAnnotate';
 import { chatInputEn } from './chatInput';
 import { backgroundPanelEn } from './backgroundPanel';
-import { voiceEn } from './voice';
+import { voiceEn } from './voice'; import { cronWorkingFolderEn } from './cronWorkingFolder'; import { cronWakeCadenceEn } from './cronWakeCadence';
 import { sidebarEn } from './sidebar';
 import { cronCenterEn } from './cronCenter';
+import { cronScheduleEstimateEn } from './cronScheduleEstimate';
 import { deliveryExperienceEn } from './deliveryExperience';
 import { previewWorkspaceEn } from './previewWorkspace';
 import { modalPrimitivesEn } from './modalPrimitives';
@@ -19,6 +21,8 @@ import { decisionCardEn } from './decisionCard';
 import { planApprovalEn } from './planApproval';
 import { taskStatusPanelsEn } from './taskStatusPanels';
 import { noticesEn } from './notices';
+import { serverConnectionEn } from './serverConnection';
+import { envAssistEn } from './envAssist'; import { guiTakeoverEn } from './guiTakeover';
 import { agentErrorEn } from './agentError';
 import { labEn } from './lab';
 import { labGpt1En } from './labGpt1';
@@ -43,12 +47,12 @@ import { workbenchTabsEn } from './workbenchTabs';
 import { activityPanelEn, canvasActorEn } from './domains';
 import { imageNarrationEn } from './imageNarration';
 import { mermaidEn } from './mermaid';
-import { voiceAuditEn } from './voiceAudit';
+import { voiceAuditEn } from './voiceAudit'; import { memorySourceEn } from './memorySource';
 import { sessionInspectorEn } from './sessionInspector';
 import { artifactShareEn } from './artifactShare';
 import { receiptPresentationEn } from './receiptPresentation';
 import { renderHumanPipeEn } from './renderHumanPipe';
-import { outcomeWordsEn } from './outcomeWords';
+import { outcomeWordsEn } from './outcomeWords'; import { delegationFailedActionsEn } from './delegationFailedActions';
 import { engineModelPanelEn } from './engineModelPanel';
 import { jevAdvisoryEn } from './jevAdvisory';
 import { workflowStallEn } from './workflowStall';
@@ -56,13 +60,15 @@ import { connectorRequiredEn } from './connectorRequired';
 import { roleFirstWakeEn } from './roleFirstWake';
 import { roleWakeProposalsEn } from './roleWakeProposals';
 import { permissionRuleNlEn } from './permissionRuleNl';
+import { sessionTaskPresentationEn } from './sessionTaskPresentation'; import { toolResultSummaryEn } from './toolResultSummary'; import { codeBlockEn } from './codeBlock';
+import { confirmPromptsEn } from './confirmPrompts';
 // satisfies（而非 `: Translations` 注解）：key 集合必须与 zh 完全一致——zh 多 key /
 // en 缺 key / en 多 key 都在此报红，同时保留 en 自身的推断类型。zh.ts 是形状真源
 //（Translations = typeof zh），与叶子先例 artifactShare.ts 的 satisfies 锁同范式。
 export const en = {
-  ...canvasActorEn, ...activityPanelEn,
+  ...authModalEn, ...toolCreateConfirmEn, ...modelSetupEn, ...agentRoleLabelsEn, ...canvasActorEn, ...activityPanelEn, ...authEn,
   ...imageNarrationEn, ...mermaidEn,
-  ...voiceAuditEn,
+  ...voiceAuditEn, ...memorySourceEn,
   ...capabilityHubEn,
   ...neoTopicsEn,
   ...projectSpaceEn,
@@ -74,13 +80,13 @@ export const en = {
   ...workbenchTabsEn,
   ...receiptPresentationEn,
   ...renderHumanPipeEn,
-  ...outcomeWordsEn, ...engineModelPanelEn,
+  ...outcomeWordsEn, ...delegationFailedActionsEn, ...engineModelPanelEn,
   ...jevAdvisoryEn,
   ...workflowStallEn,
   ...connectorRequiredEn,
   ...roleFirstWakeEn,
   ...roleWakeProposalsEn,
-  ...permissionRuleNlEn,
+  ...permissionRuleNlEn, ...sessionTaskPresentationEn, ...toolResultSummaryEn, ...codeBlockEn, ...confirmPromptsEn,
   // Common
   common: {
     save: 'Save',
@@ -123,7 +129,7 @@ export const en = {
     publishNote: 'Version note (optional)',
     publishNotePlaceholder: 'Example: final copy for the client',
     publish: 'Publish',
-    publishSuccess: 'Published v{version} · The library version list has been updated',
+    publishSuccess: 'Published v{version} · See it in the preview panel’s “Versions” menu',
     publishFailed: 'Publish failed',
     draft: 'Draft',
     publishedVersion: 'Published v{version}',
@@ -147,7 +153,7 @@ export const en = {
     cacheSavedLine: 'Cache saved {saved}',
     turnCostLine: 'Last turn ≈ {cost} · {model}',
     turnCostUnknownLine: 'Last turn cost unknown ({model} has no list price)',
-    unknownTurnsNote: '{count} turn(s) with unknown price not included',
+    unknownTurnsNote: { one: '{count} turn with unknown price not included', other: '{count} turns with unknown price not included' },
     estimateDisclaimer: 'List-price estimate, not your bill',
   },
 
@@ -179,7 +185,7 @@ export const en = {
     slidesAiOutline: 'AI-enhanced outline (topic-specific, higher quality)',
     slidesAiCostHint: 'paid, billed to your BYOK key',
     slidesIllustrate: 'AI illustrations (generate art for content slides, paid)',
-    slidesIllustrateCount: '~{n} images',
+    slidesIllustrateCount: { one: '~{n} image', other: '~{n} images' },
     slidesIllustrateEst: 'est.',
     slidesIllustrateSpent: 'illustration cost',
     slidesAiFellBack: 'No text-model key configured — fell back to the template outline (free). Configure a key in settings and retry.',
@@ -196,6 +202,9 @@ export const en = {
     slidesPreviewHint: 'Render the real layout of the current outline (local, free)',
     slidesPreviewing: 'Rendering preview…',
     slidesPreviewMissing: 'The pixel preview component is being prepared in the background. Retry in a moment; check progress in Settings > Local capabilities.',
+    slidesPreviewOffline: 'Network unavailable: the LibreOffice download source could not be reached, so the pixel preview component was not installed. Check the network, then retry in Settings > Local capabilities.',
+    slidesPreviewInstallFailed: 'The pixel preview component (LibreOffice) did not finish installing. Retry in Settings > Local capabilities; if it keeps failing, open the install log.',
+    slidesPreviewUnsupported: 'Automatic install of the pixel preview component is not supported on this platform; only the text outline is available.',
     slidesKindCover: 'Cover',
     slidesKindContent: 'Content',
     slidesKindEnd: 'End',
@@ -264,7 +273,7 @@ export const en = {
     proposalOpRename: 'label',
     proposalOpDiscard: 'remove',
     proposalOpGenerate: 'generate',
-    proposalEstCost: 'Est. generation cost {amount} ({n} image(s))',
+    proposalEstCost: { one: 'Est. generation cost {amount} ({count} image)', other: 'Est. generation cost {amount} ({count} images)' },
     proposalPaidBadge: 'paid',
     proposalSelectedCount: '{n}/{total} selected',
     proposalNothingSelected: 'Select at least one',
@@ -317,7 +326,7 @@ export const en = {
     importImage: 'Add image',
     importHint: 'Or paste (⌘V) / drag images onto the canvas; select an imported image to repaint',
     addReference: 'Add reference',
-    referenceHint: 'Reference images are sent to the model as visual guidance on generate (Wanx supports 1; the first is used)',
+    referenceHint: 'Reference images are sent to the model as visual guidance on generate (up to 3 images; with several selected they are sent in selection order as image 1/2/3 and generation switches to the multi-image edit model, which costs more per image than a single reference)',
     referenceBadge: 'Ref',
     layerPanelTitle: 'Layers',
     sidePanelExpand: 'Expand canvas panel',
@@ -577,9 +586,9 @@ export const en = {
       engineCountLabel: 'Engine Count',
       engineCountCaption: 'Codex / Claude',
       // Engine rows
-      remoteDefaultLabel: 'Remote default',
+      remoteDefaultLabel: 'Remote default: ',
       localDefaultLabel: 'Local default selection',
-      modelSelectableSummary: '{enabled}/{total} models available',
+      modelSelectableSummary: { one: '{enabled}/{total} model available', other: '{enabled}/{total} models available' },
       loading: 'Loading model catalog...',
       // toast
       defaultUpdated: '{engine} default model updated',
@@ -600,12 +609,7 @@ export const en = {
       simple: {
         name: 'Simple',
         description: 'Clean interface for beginners',
-        features: [
-          'Basic chat interface',
-          'Essential tools only',
-          'Minimal configuration',
-          'Auto-generated prompts',
-        ],
+        features: ['Basic chat interface', 'Essential tools only', 'Minimal configuration', 'Auto-generated prompts'],
       },
       standard: {
         name: 'Standard',
@@ -655,8 +659,8 @@ export const en = {
   about: {
     title: 'About',
     version: 'Version',
-    buildInfo: '{branch} @ {commitShort} ({builtAt})',
-    buildUnknown: 'unknown',
+    buildBranch: 'branch {branch}',
+    buildCommit: 'build {commitShort}',
     description:
       'Agent Neo is an eval-driven, multi-model AI assistant for life and work tasks. It combines local execution, files and desktop control, external agent handoffs, and acceptance checks in one traceable context.',
     capabilities: 'Core Capabilities',
@@ -708,7 +712,7 @@ export const en = {
       unknown: 'Hit an obstacle it could not work around',
     },
     taskDependencySummaryWaiting: '{count} waiting on dependencies',
-    taskDependencySummaryUnlocking: '{count} unlocking follow-ups',
+    taskDependencySummaryUnlocking: { one: '{count} unlocking follow-up', other: '{count} unlocking follow-ups' },
     taskDependencySummarySeparator: ' · ',
     showMore: 'Show {count} more',
     phaseThinking: 'Understanding request',
@@ -722,7 +726,7 @@ export const en = {
     phaseExecute: 'Running commands',
     phaseSearch: 'Searching',
     phaseMcp: 'Tool calls',
-    phaseOps: '{count} ops',
+    phaseOps: { one: '{count} op', other: '{count} ops' },
     taskProgressTool: 'Tool: {tool}',
     taskProgressToolPosition: 'tool {index}/{total}',
     toolActivity: 'Tool activity',
@@ -731,7 +735,7 @@ export const en = {
     toolActivityExecute: 'Command activity',
     toolActivitySearch: 'Search activity',
     toolActivityMcp: 'External tool activity',
-    toolActivityOps: '{count} tool ops',
+    toolActivityOps: { one: '{count} tool op', other: '{count} tool ops' },
     // StatusRail
     runtimeApprovalsBadge: 'Approvals',
     sectionContext: 'Context',
@@ -753,7 +757,7 @@ export const en = {
     patternSequential: 'Sequential',
     patternParallel: 'Parallel',
     patternHierarchical: 'Hierarchical',
-    agentsWorking: '{count} agents collaborating',
+    agentsWorking: { one: '{count} agent collaborating', other: '{count} agents collaborating' },
     // Skills
     unmountSkill: 'Unmount',
     addSkills: 'Add ({count})',
@@ -793,8 +797,8 @@ export const en = {
     saveHint: 'Press Cmd/Ctrl + Enter to save',
     confirmMemoryTitle: 'Confirm Memory',
     confirmMemoryBody: 'AI learned the content above. Save it to memory?',
-    confirmDirectiveTitle: 'Confirm User Directive',
-    confirmDirectiveBody: 'Once saved, this rule takes priority over product defaults in future sessions. You can revoke it in Memory Management, and the write remains auditable.',
+    confirmDirectiveTitle: 'Confirm user rule',
+    confirmDirectiveBody: 'Once saved, this rule takes priority over product defaults in future sessions. You can revoke it in Memory Management, and the change remains auditable.',
     confirmSkip: 'Skip',
     confirmSave: 'Save',
     confirmDirectiveSave: 'Confirm Rule',
@@ -829,7 +833,7 @@ export const en = {
     skip: 'Generate now',
     skipHint: 'Don’t want to fill this in? Skip clarification and let the AI decide.',
     sampleSerif: 'Design system sample',
-    sampleSans: 'Aa Bb Cc 字体样例',
+    sampleSans: 'Aa Bb Cc Font sample',
     continueMessage: 'Design brief locked—generate the deliverable directly from it.',
     skipMessage: 'Skip design clarification—generate the deliverable using your best judgment, and do not emit another question-form.',
   },
@@ -882,7 +886,7 @@ export const en = {
     roleTitle: 'Create role',
     teamPlaceholder: 'Describe in one sentence what the team should solve',
     rolePlaceholder: 'Describe in one sentence what the role should handle',
-    availableExpertsHint: '{count} local experts available',
+    availableExpertsHint: { one: '{count} local expert available', other: '{count} local experts available' },
     cancel: 'Cancel',
     start: 'Start',
   },
@@ -934,15 +938,14 @@ export const en = {
   ...expertEn,
 
   ...teamEn,
-  ...rolePackEn,
-  ...knowledgeMemoryEn,
+  ...rolePackEn, ...knowledgeMemoryEn,
   ...chatTranscriptEn,
-  ...attachmentPreviewEn,
+  ...attachmentPreviewEn, ...chatImageAnnotateEn,
   ...chatInputEn,
   ...backgroundPanelEn,
   ...voiceEn,
   ...sidebarEn,
-  ...cronCenterEn,
+  ...cronScheduleEstimateEn, ...cronCenterEn, ...cronWorkingFolderEn, ...cronWakeCadenceEn,
   ...previewWorkspaceEn,
   ...deliveryExperienceEn,
   ...modalPrimitivesEn,
@@ -951,7 +954,7 @@ export const en = {
   ...planApprovalEn,
   ...taskStatusPanelsEn,
   ...noticesEn,
-  ...agentErrorEn,
+  ...serverConnectionEn, ...agentErrorEn, env: envAssistEn, guiTakeover: guiTakeoverEn,
   ...labEn,
   ...labGpt1En,
   ...labNanogptEn,
@@ -963,7 +966,8 @@ export const en = {
     buttonTitle: 'Current session permission tier',
     menuTitle: 'Session permission tier',
     bypassConfirmText: 'File writes and command executions will be auto-approved. Only for fully trusted workspaces.',
-    enable: 'Enable',
+    enable: 'Enable', retry: 'Retry',
+    enableError: { forbidden: 'Full Access requires an administrator. Your account does not have this permission.', pending: "Couldn't load your account details yet. Please try again shortly.", other: "Couldn't turn on Full Access. Please try again later." },
   },
 
   skillRecommendations: {

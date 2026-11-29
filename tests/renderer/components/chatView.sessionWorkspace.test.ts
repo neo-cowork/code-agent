@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const sendMessageMock = vi.hoisted(() => vi.fn(async () => {}));
 const ipcInvokeMock = vi.hoisted(() => vi.fn(async () => undefined));
+const settingsInvokeMock = vi.hoisted(() => vi.fn<() => Promise<unknown>>(async () => { throw new Error('test boundary'); }));
+const effectiveModelInvokeMock = vi.hoisted(() => vi.fn(async (_payload?: unknown): Promise<unknown> => null));
 
 const sessionState = {
-  currentSessionId: 'session-1',
+  currentSessionId: 'session-1' as string | null,
   hasOlderMessages: false,
   isLoadingOlder: false,
   loadOlderMessages: vi.fn(async () => {}),
@@ -45,6 +47,7 @@ const appState = {
   setTaskPlan: vi.fn(),
   setShowSettings: vi.fn(),
   openSettingsTab: vi.fn(),
+  openModelSettings: vi.fn(),
 };
 
 vi.mock('../../../src/renderer/stores/appStore', () => ({
@@ -52,6 +55,7 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
     (selector?: (state: typeof appState) => unknown) => selector ? selector(appState) : appState,
     {
       getState: () => ({
+        ...appState,
         setWorkingDirectory: vi.fn(),
       }),
     },
@@ -96,7 +100,10 @@ vi.mock('../../../src/renderer/stores/sessionStore', async (importOriginal) => (
 vi.mock('../../../src/renderer/services/ipcService', () => {
   const ipc = {
     invoke: ipcInvokeMock,
-    invokeDomain: vi.fn(async () => { throw new Error('test boundary'); }),
+    // getTree：输入框上方的代理行读的是代理树快照，与本组设置/模型断言无关，给空快照
+    invokeDomain: (_domain: string, action: string, payload?: unknown) => action === 'getEffectiveModel'
+      ? effectiveModelInvokeMock(payload)
+      : action === 'getTree' ? Promise.resolve(null) : settingsInvokeMock(),
     on: vi.fn(() => () => {}),
   };
   return { default: ipc, ipcService: ipc };
@@ -173,12 +180,6 @@ vi.mock('../../../src/renderer/hooks/useAgent', () => ({
   }),
 }));
 
-vi.mock('../../../src/renderer/hooks/useRequireAuth', () => ({
-  useRequireAuth: () => ({
-    requireAuthAsync: async (fn: () => unknown) => fn(),
-  }),
-}));
-
 vi.mock('../../../src/renderer/hooks/useTurnProjection', () => ({
   useTurnProjection: () => ({ turns: [] }),
 }));
@@ -215,7 +216,9 @@ vi.mock('../../../src/renderer/components/features/chat/ChatInput', () => ({
         'data-testid': 'chat-input',
         onSubmit: (event: React.FormEvent) => {
           event.preventDefault();
-          void onSend({ content: value, context: {} });
+          void onSend({ content: value, context: {} }).then((accepted) => {
+            if (accepted) setValue('');
+          });
         },
       },
       React.createElement('input', {
@@ -277,14 +280,31 @@ vi.mock('../../../src/renderer/utils/platform', () => ({
   isWebMode: () => false,
 }));
 
+const locale = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
-  const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh, language: 'zh' }) };
+  const { languages } = await import('../../../src/renderer/i18n');
+  return { useI18n: () => ({ t: languages[locale.language], language: locale.language }) };
 });
 
 import { ChatView, buildDefaultSuggestions } from '../../../src/renderer/components/ChatView';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
+
+import { useAuthStore } from '../../../src/renderer/stores/authStore';
+import { useToastStore } from '../../../src/renderer/hooks/useToast';
+
+beforeEach(() => {
+  useAuthStore.setState({ isAuthenticated: true, showAuthModal: false });
+  sendMessageMock.mockClear();
+  appState.openSettingsTab.mockClear();
+  appState.openModelSettings.mockClear();
+  locale.language = 'zh';
+  useToastStore.setState({ toasts: [] });
+  window.domainAPI = { invoke: vi.fn(async () => ({ success: true, data: null })) } as typeof window.domainAPI;
+  settingsInvokeMock.mockReset().mockRejectedValue(new Error('test boundary'));
+  effectiveModelInvokeMock.mockReset().mockResolvedValue(null);
+});
+afterEach(() => { cleanup(); window.domainAPI = undefined; });
 
 const defaultSuggestions = buildDefaultSuggestions(zh);
 
@@ -447,6 +467,19 @@ describe('ChatView session shell', () => {
     }
   });
 
+  it('null session without a skipped question leaves the default composer placeholder', () => {
+    const originalSessionId = sessionState.currentSessionId;
+    sessionState.currentSessionId = null;
+    try {
+      render(React.createElement(ChatView));
+      const input = screen.getByLabelText('chat-input-field') as HTMLInputElement;
+      expect(input.placeholder).not.toBe(zh.userQuestion.skippedPlaceholder);
+      expect(input.placeholder).toBe('');
+    } finally {
+      sessionState.currentSessionId = originalSessionId;
+    }
+  });
+
   it('跳过提问后只改输入区 placeholder，下一条普通消息发出后恢复', async () => {
     sendMessageMock.mockClear();
     ipcInvokeMock.mockClear();
@@ -487,5 +520,200 @@ describe('ChatView session shell', () => {
       window.domainAPI = undefined;
       sessionState.pendingUserQuestionsBySessionId = new Map();
     }
+  });
+});
+
+
+describe('ChatView send authentication', () => {
+  const prompt = 'Summarize the risks of a four-day working week';
+  const configuredModel = {
+    models: {
+      default: 'xiaomi', defaultProvider: 'xiaomi',
+      providers: { xiaomi: { enabled: true, apiKeyConfigured: true } },
+    },
+  };
+
+  const managedModel = {
+    models: {
+      ...configuredModel.models,
+      default: 'custom-team-relay',
+      providers: {
+        ...configuredModel.models.providers,
+        'custom-team-relay': { enabled: true, managedByCloud: true, apiKeyConfigured: true },
+      },
+    },
+  };
+
+  for (const { name, authenticated, settings } of [
+    { name: 'signed in path unchanged', authenticated: true, settings: configuredModel },
+    { name: 'signed in + cloud-managed default sends unchanged', authenticated: true, settings: managedModel },
+    { name: 'signed out + local model configured sends without auth modal', authenticated: false, settings: configuredModel },
+  ]) {
+    it(name, async () => {
+      useAuthStore.setState({ isAuthenticated: authenticated });
+      settingsInvokeMock.mockResolvedValue(settings);
+      render(React.createElement(ChatView));
+      const input = screen.getByLabelText('chat-input-field') as HTMLInputElement;
+      fireEvent.change(input, { target: { value: prompt } });
+      fireEvent.submit(screen.getByTestId('chat-input'));
+      await waitFor(() => expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: prompt })));
+      await waitFor(() => expect(input.value).toBe(''));
+      expect(useAuthStore.getState().showAuthModal).toBe(false);
+      expect(appState.openSettingsTab).not.toHaveBeenCalled();
+    });
+  }
+
+  for (const { name, settings } of [
+    { name: 'no model', settings: { models: { providers: {} } } },
+    { name: 'cloud-managed default with stored credentials and a local alternative', settings: managedModel },
+    { name: 'cloud-managed default without exposed credentials', settings: {
+      models: { ...managedModel.models, providers: { 'custom-team-relay': { enabled: true, managedByCloud: true } } },
+    } },
+    { name: 'disabled default provider', settings: { models: { ...configuredModel.models, providers: { xiaomi: { enabled: false, apiKeyConfigured: true } } } } },
+    { name: 'default provider without credentials', settings: { models: { ...configuredModel.models, providers: { xiaomi: { enabled: true, apiKeyConfigured: false } } } } },
+  ]) {
+    it(`signed out + ${name} opens modal, does not send, preserves draft`, async () => {
+      useAuthStore.setState({ isAuthenticated: false });
+      settingsInvokeMock.mockResolvedValue(settings);
+      render(React.createElement(ChatView));
+      const input = screen.getByLabelText('chat-input-field') as HTMLInputElement;
+      fireEvent.change(input, { target: { value: prompt } });
+      fireEvent.submit(screen.getByTestId('chat-input'));
+      await waitFor(() => {
+        expect(sendMessageMock).not.toHaveBeenCalled();
+        expect(useAuthStore.getState().showAuthModal).toBe(true);
+      });
+      expect(input.value).toBe(prompt);
+    });
+  }
+
+  it('signed out settings lookup failure retains login gate and draft', async () => {
+    useAuthStore.setState({ isAuthenticated: false });
+    render(React.createElement(ChatView));
+    const input = screen.getByLabelText('chat-input-field') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: prompt } });
+    fireEvent.submit(screen.getByTestId('chat-input'));
+    await waitFor(() => expect(useAuthStore.getState().showAuthModal).toBe(true));
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    expect(input.value).toBe(prompt);
+  });
+});
+
+
+describe('ChatView missing API Key notice', () => {
+  it.each([
+    ['en', 'openai'],
+    ['zh', 'openai'],
+    ['en', 'custom-meeting'],
+    ['zh', 'custom-meeting'],
+  ] as const)('opens the setup page as the only prompt for %s/%s', async (language, provider) => {
+    locale.language = language;
+    settingsInvokeMock.mockResolvedValue({ models: { default: provider, defaultProvider: 'deepseek', providers: {} } });
+    render(React.createElement(ChatView));
+    fireEvent.change(screen.getByLabelText('chat-input-field'), { target: { value: '把 notes.txt 的会议记录整理成三个要点' } });
+    fireEvent.submit(screen.getByTestId('chat-input'));
+    await waitFor(() => expect(appState.openModelSettings).toHaveBeenCalledExactlyOnceWith(provider));
+    expect(appState.openSettingsTab).not.toHaveBeenCalled();
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    expect((screen.getByLabelText('chat-input-field') as HTMLInputElement).value).toContain('notes.txt');
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
+  it('without a session, names the unkeyed default and opens its provider settings', async () => {
+    const originalSessionId = sessionState.currentSessionId;
+    sessionState.currentSessionId = null;
+    try {
+      settingsInvokeMock.mockResolvedValue({ models: { default: 'openai', providers: { deepseek: { enabled: true, apiKeyConfigured: true } } } });
+      render(React.createElement(ChatView));
+      fireEvent.submit(screen.getByTestId('chat-input'));
+      await waitFor(() => expect(useToastStore.getState().toasts.at(-1)?.message).toBe(
+        zh.modelSetup.missingApiKeyWithAlternatives.replace('{provider}', 'OpenAI'),
+      ));
+      expect(appState.openModelSettings).toHaveBeenCalledExactlyOnceWith('openai');
+      expect(appState.openSettingsTab).not.toHaveBeenCalled();
+      expect(effectiveModelInvokeMock).not.toHaveBeenCalled();
+      expect(sendMessageMock).not.toHaveBeenCalled();
+    } finally {
+      sessionState.currentSessionId = originalSessionId;
+    }
+  });
+});
+
+describe('ChatView effective session model gate', () => {
+  const prompt = 'Summarize these three notes into a weekly report';
+
+  function submitPrompt() {
+    render(React.createElement(ChatView));
+    fireEvent.change(screen.getByLabelText('chat-input-field'), { target: { value: prompt } });
+    fireEvent.submit(screen.getByTestId('chat-input'));
+  }
+
+  it('session override keyed + default unkeyed sends without a toast', async () => {
+    settingsInvokeMock.mockResolvedValue({ models: { default: 'openai', providers: {
+      openai: { enabled: true }, xiaomi: { enabled: true, apiKeyConfigured: true },
+    } } });
+    effectiveModelInvokeMock.mockResolvedValue({ provider: 'xiaomi', model: 'mimo-v2.6-flash', adaptive: false });
+    submitPrompt();
+    await waitFor(() => expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: prompt })));
+    expect(effectiveModelInvokeMock).toHaveBeenCalledWith({ sessionId: 'session-1' });
+    expect(useToastStore.getState().toasts).toEqual([]);
+    expect(appState.openModelSettings).not.toHaveBeenCalled();
+  });
+
+  it('default keyed + override unkeyed blocks and names the override provider', async () => {
+    settingsInvokeMock.mockResolvedValue({ models: { default: 'xiaomi', providers: {
+      xiaomi: { enabled: true, apiKeyConfigured: true }, openai: { enabled: true },
+    } } });
+    effectiveModelInvokeMock.mockResolvedValue({ provider: 'openai', model: 'gpt-5.5', adaptive: false });
+    submitPrompt();
+    await waitFor(() => expect(useToastStore.getState().toasts.at(-1)?.message).toBe(
+      zh.modelSetup.missingApiKeyWithAlternatives.replace('{provider}', 'OpenAI'),
+    ));
+    expect(appState.openModelSettings).toHaveBeenCalledExactlyOnceWith('openai');
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('opens one setup destination for the effective provider when no model is configured', async () => {
+    settingsInvokeMock.mockResolvedValue({ models: { default: 'openai', providers: {
+      openai: { enabled: true }, claude: { enabled: true },
+    } } });
+    effectiveModelInvokeMock.mockResolvedValue({ provider: 'claude', model: 'claude-sonnet-4-6', adaptive: false });
+    submitPrompt();
+    await waitFor(() => expect(appState.openModelSettings).toHaveBeenCalledExactlyOnceWith('claude'));
+    expect(useToastStore.getState().toasts).toEqual([]);
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('adaptive override falls back to the keyed default and sends', async () => {
+    settingsInvokeMock.mockResolvedValue({ models: { default: 'xiaomi', providers: {
+      xiaomi: { enabled: true, apiKeyConfigured: true }, openai: { enabled: true },
+    } } });
+    effectiveModelInvokeMock.mockResolvedValue({ provider: 'openai', model: 'gpt-5.5', adaptive: true });
+    submitPrompt();
+    await waitFor(() => expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: prompt })));
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
+  it('effective-model IPC failure falls back to the unkeyed default', async () => {
+    settingsInvokeMock.mockResolvedValue({ models: { default: 'openai', providers: {
+      openai: { enabled: true }, xiaomi: { enabled: true, apiKeyConfigured: true },
+    } } });
+    effectiveModelInvokeMock.mockRejectedValue(new Error('IPC unavailable'));
+    submitPrompt();
+    await waitFor(() => expect(useToastStore.getState().toasts.at(-1)?.message).toContain('OpenAI'));
+    expect(appState.openModelSettings).toHaveBeenCalledExactlyOnceWith('openai');
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('signed out + keyed session model sends without the login wall', async () => {
+    useAuthStore.setState({ isAuthenticated: false });
+    settingsInvokeMock.mockResolvedValue({ models: { default: 'openai', providers: {
+      openai: { enabled: true }, xiaomi: { enabled: true, apiKeyConfigured: true },
+    } } });
+    effectiveModelInvokeMock.mockResolvedValue({ provider: 'xiaomi', model: 'mimo-v2.6-flash', adaptive: false });
+    submitPrompt();
+    await waitFor(() => expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: prompt })));
+    expect(useAuthStore.getState().showAuthModal).toBe(false);
+    expect((screen.getByLabelText('chat-input-field') as HTMLInputElement).value).toBe('');
   });
 });

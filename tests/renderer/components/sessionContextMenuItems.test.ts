@@ -6,6 +6,7 @@ import {
 } from '../../../src/renderer/components/features/sidebar/sessionContextMenuItems';
 import type { SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { getDisplaySessionTitle, splitCronSessionTitleParts } from '../../../src/renderer/utils/sessionPresentation';
 
 vi.mock('../../../src/renderer/services/tauriPluginFacade', () => ({
   pickNativeFile: vi.fn(),
@@ -93,6 +94,20 @@ describe('buildSessionContextMenuItems', () => {
     vi.mocked(pickNativeFile).mockReset();
   });
 
+  it('prefills rename with the localized automatic-session display title (main #3198 round-trip口径)', () => {
+    const deps = makeDeps();
+    const title = '[Schedule] Morning notes summary';
+    const item = buildSessionContextMenuItems(makeSession({ title }), deps)
+      .find((entry) => entry.label === zh.sessionMenu.rename);
+    item?.onClick();
+    // zh 预填本地化显示标题；parseCronSessionTitle 同时识别 zh/en 前缀，保存后仍被识别
+    expect(deps.setRenameValue).toHaveBeenCalledWith('[定时] Morning notes summary');
+    const saved = '[定时] Morning notes summary';
+    expect(splitCronSessionTitleParts(saved)?.name).toBe('Morning notes summary');
+    expect(getDisplaySessionTitle(saved, 'zh')).toBe('[定时] Morning notes summary');
+    expect(getDisplaySessionTitle(saved, 'en')).toBe('[Schedule] Morning notes summary');
+  });
+
   it('始终包含基础项：置顶/重命名/复制ID/归档/删除/导出', () => {
     const items = buildSessionContextMenuItems(makeSession(), makeDeps());
     const labels = items.map((item) => item.label);
@@ -128,9 +143,9 @@ describe('buildSessionContextMenuItems', () => {
 
   it('非管理员时 Replay 项禁用且文案降级', () => {
     const items = buildSessionContextMenuItems(makeSession(), makeDeps({ canOpenSessionReplay: false }));
-    const replay = items.find((item) => item.label === 'Replay 仅管理员可用');
+    const replay = items.find((item) => item.label === '回放过程（仅管理员可用）');
     expect(replay?.disabled).toBe(true);
-    expect(items.some((item) => item.label === '打开 Replay')).toBe(false);
+    expect(items.some((item) => item.label === '回放过程')).toBe(false);
   });
 
   it('管理员时 Replay 项启用且触发 handleOpenSessionReplay', async () => {
@@ -140,7 +155,7 @@ describe('buildSessionContextMenuItems', () => {
       session,
       makeDeps({ canOpenSessionReplay: true, handleOpenSessionReplay }),
     );
-    const replay = items.find((item) => item.label === '打开 Replay');
+    const replay = items.find((item) => item.label === '回放过程');
     expect(replay?.disabled).toBe(false);
     await replay?.onClick();
     expect(handleOpenSessionReplay).toHaveBeenCalledWith(session);

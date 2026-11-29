@@ -160,15 +160,27 @@ describe('prompt gate evidence checker', () => {
     expect(result.output).toContain('prompt input content hash does not match');
   });
 
+  it('prompt inputs hash ignores CRLF vs LF checkout differences', () => {
+    const { root } = createWorkspace();
+    const lf = resolvePromptInputsHash(root, loadPromptChangePaths(root));
+    write(root, 'src/host/prompts/system.ts', "export const prompt = 'initial';\r\n");
+    write(root, 'src/shared/constants/agent.ts', "export const PROMPT_VERSION = 'sys-v1' as const;\r\n");
+    expect(resolvePromptInputsHash(root, loadPromptChangePaths(root))).toBe(lf);
+    write(root, 'src/host/prompts/system.ts', "export const prompt = 'changed';\r\n");
+    expect(resolvePromptInputsHash(root, loadPromptChangePaths(root))).not.toBe(lf);
+  });
+
   it('prompt inputs hash includes CODE_AGENT_BROWSER_JEV_STEP', () => {
     const { root } = createWorkspace();
     const previous = process.env.CODE_AGENT_BROWSER_JEV_STEP;
-    delete process.env.CODE_AGENT_BROWSER_JEV_STEP;
+    process.env.CODE_AGENT_BROWSER_JEV_STEP = '0';
     const off = resolvePromptInputsHash(root, loadPromptChangePaths(root));
-    process.env.CODE_AGENT_BROWSER_JEV_STEP = '1';
+    delete process.env.CODE_AGENT_BROWSER_JEV_STEP;
     try {
-      const on = resolvePromptInputsHash(root, loadPromptChangePaths(root));
-      expect(on).not.toBe(off);
+      const unset = resolvePromptInputsHash(root, loadPromptChangePaths(root));
+      expect(unset).not.toBe(off);
+      process.env.CODE_AGENT_BROWSER_JEV_STEP = '1';
+      expect(resolvePromptInputsHash(root, loadPromptChangePaths(root))).toBe(unset);
     } finally {
       if (previous === undefined) delete process.env.CODE_AGENT_BROWSER_JEV_STEP;
       else process.env.CODE_AGENT_BROWSER_JEV_STEP = previous;

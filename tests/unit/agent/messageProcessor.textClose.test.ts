@@ -22,6 +22,8 @@ const sessionManagerState = vi.hoisted(() => ({
   addMessageToSession: vi.fn(),
 }));
 
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: vi.fn() }));
+
 vi.mock('../../../src/host/services', () => ({
   getSessionManager: () => sessionManagerState,
 }));
@@ -58,8 +60,11 @@ vi.mock('../../../src/host/mcp/logCollector.js', () => ({
   },
 }));
 
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
+import { StreamHandler } from '../../../src/host/agent/runtime/streamHandler';
 import { MessageProcessor } from '../../../src/host/agent/runtime/messageProcessor';
 import { NudgeManager } from '../../../src/host/agent/nudgeManager';
+import { clearTasks, createTask, updateTask } from '../../../src/host/services/planning/taskStore';
 import { GoalTracker } from '../../../src/host/agent/goalTracker';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
@@ -93,7 +98,11 @@ describe('MessageProcessor text-only close with a real NudgeManager', () => {
     return () => rmSync(workDir, { recursive: true, force: true });
   });
 
-  it('persists exactly one assistant message at iteration 7 and does not continue (P2b retired)', async () => {
+  it.each([
+    ['en', ['Understanding the request', 'Writing the response', 'Response complete']],
+    ['zh', ['分析请求中...', '生成回复中...', '回复完成']],
+  ] as const)('emits %s steps and persists one assistant message without continuing at iteration 7', async (locale, labels) => {
+    vi.mocked(getHostUiLocale).mockReturnValue(locale);
     // 真实 NudgeManager：todo/task 存取链无 DB 时自然返回空清单，P1-P5/P7/P0 的
     // 真实判定全部走过——此前 P2b 恰好在这个形状（iterations≥6 + 空清单 + 纯文本
     // 收尾）注入 <task-tracking-hint> 并让调用方 continue。
@@ -123,23 +132,27 @@ describe('MessageProcessor text-only close with a real NudgeManager', () => {
     };
     const addAndPersistMessage = vi.fn();
     const injectSystemMessage = vi.fn();
-    const processor = new MessageProcessor(
-      ctx as DeepPartial<RuntimeContext> as RuntimeContext,
-      {
+    const context = ctx as DeepPartial<RuntimeContext> as RuntimeContext;
+    const contextAssembly = {
         generateId: () => 'assistant-close-1',
         stripInternalFormatMimicry: (content: string) => content,
         addAndPersistMessage,
         injectSystemMessage,
         updateContextHealth: vi.fn(),
         checkAndAutoCompress: vi.fn(),
-      } as unknown as ContextAssembly,
-      {
-        emitTaskProgress: vi.fn(),
-        emitTaskComplete: vi.fn(),
-        tryParseTodosFromResponse: vi.fn(),
-      } as unknown as RunFinalizer,
-      {} as ToolExecutionEngine,
-    );
+    } as unknown as ContextAssembly;
+    const emitTaskProgress = vi.fn();
+    const runFinalizer = {
+      emitTaskProgress,
+      emitTaskStats: vi.fn(),
+      emitTaskComplete: vi.fn(),
+      tryParseTodosFromResponse: vi.fn(),
+    } as unknown as RunFinalizer;
+    const processor = new MessageProcessor(context, contextAssembly, runFinalizer, {} as ToolExecutionEngine);
+    const stream = new StreamHandler(context, contextAssembly, runFinalizer);
+    stream.setupIteration(7, SHEET_CARD_PROMPT, {
+      startSpan: vi.fn(),
+    } as unknown as Parameters<StreamHandler['setupIteration']>[2]);
 
     const action = await processor.handleTextResponse(
       {
@@ -155,6 +168,12 @@ describe('MessageProcessor text-only close with a real NudgeManager', () => {
 
     // 收尾正文恰好落一条 assistant 消息，循环收口，不再有第二轮生成
     expect(action).toBe('break');
+    expect(emitTaskProgress.mock.calls).toEqual([
+      ['thinking', labels[0]], ['generating', labels[1]], ['completed', labels[2]],
+    ]);
+    if (locale === 'en') {
+      for (const [, step] of emitTaskProgress.mock.calls) expect(step).not.toMatch(/\p{Script=Han}|\buid\b/iu);
+    }
     expect(addAndPersistMessage).toHaveBeenCalledTimes(1);
     expect(addAndPersistMessage).toHaveBeenCalledWith(expect.objectContaining({
       id: 'assistant-close-1',
@@ -162,5 +181,105 @@ describe('MessageProcessor text-only close with a real NudgeManager', () => {
     }));
     // 不再注入 task-tracking hint（也不注入任何 nudge）
     expect(injectSystemMessage).not.toHaveBeenCalled();
+  });
+
+  it('closes cleanly without task-completion-check re-entry when a foreground turn leaves delegated tasks pending', async () => {
+    vi.mocked(getHostUiLocale).mockReturnValue('en');
+    const sessionId = 'foreground-delegated-tasks-session';
+    const prompt = 'Rename the 6 photos in this folder by date and write a changelog.md, plan it step by step first, then do it';
+    clearTasks(sessionId);
+    try {
+      const t1 = createTask(sessionId, { subject: 'Rename photos by date', description: 'Delegated to background' });
+      updateTask(sessionId, t1.id, { status: 'in_progress' });
+      createTask(sessionId, { subject: 'Write changelog.md', description: 'After renaming completes' });
+
+      const nudgeManager = new NudgeManager();
+      nudgeManager.reset([], prompt, workDir, []);
+      nudgeManager.recordTaskManagerUse();
+
+      const ctx = {
+        stats: RunStatsState.forTest({ totalToolCallCount: 3 } as never),
+        contextHealth: ContextHealthState.forTest(),
+        artifact: ArtifactState.forTest(),
+        sessionId,
+        foregroundToolFace: true,
+        messages: [{ id: 'user-1', role: 'user' as const, content: prompt, timestamp: 1 }],
+        control: ControlState.forTest({ isCancelled: false } as never),
+        modelConfig: { model: 'mimo-v2.6-flash' },
+        turn: TurnState.forTest({
+          currentTurnId: 'turn-2',
+          toolsUsedInTurn: ['task_create', 'delegate_task'],
+          isSimpleTaskMode: false,
+          researchModeActive: false,
+        } as never),
+        goalTracker: new GoalTracker(),
+        workingDirectory: workDir,
+        onEvent: vi.fn(),
+        telemetryAdapter: { onTurnEnd: vi.fn() },
+        nudgeManager,
+        turnQualityState: {},
+      };
+      const addAndPersistMessage = vi.fn();
+      const injectSystemMessage = vi.fn();
+      const context = ctx as DeepPartial<RuntimeContext> as RuntimeContext;
+      const contextAssembly = {
+        generateId: () => 'assistant-fg-1',
+        stripInternalFormatMimicry: (content: string) => content,
+        addAndPersistMessage,
+        injectSystemMessage,
+        updateContextHealth: vi.fn(),
+        checkAndAutoCompress: vi.fn(),
+      } as unknown as ContextAssembly;
+      const runFinalizer = {
+        emitTaskProgress: vi.fn(),
+        emitTaskStats: vi.fn(),
+        emitTaskComplete: vi.fn(),
+        tryParseTodosFromResponse: vi.fn(),
+      } as unknown as RunFinalizer;
+      const processor = new MessageProcessor(context, contextAssembly, runFinalizer, {} as ToolExecutionEngine);
+
+      const action = await processor.handleTextResponse(
+        {
+          type: 'text',
+          content: 'I created the step-by-step task list and handed the photo renaming and changelog work to a background task.',
+          finishReason: 'stop',
+        } as ModelResponse,
+        false,
+        2,
+        false,
+        { endSpan: vi.fn() },
+      );
+
+      expect(action).toBe('break');
+      expect(injectSystemMessage).not.toHaveBeenCalled();
+      expect(addAndPersistMessage).toHaveBeenCalledTimes(1);
+
+      // Non-foreground (background/CLI) turns with open tasks still trigger task-completion-check
+      const bgNudgeManager = new NudgeManager();
+      bgNudgeManager.reset([], prompt, workDir, []);
+      bgNudgeManager.recordTaskManagerUse();
+      const bgInject = vi.fn();
+      const bgProcessor = new MessageProcessor(
+        { ...ctx, foregroundToolFace: false, nudgeManager: bgNudgeManager } as DeepPartial<RuntimeContext> as RuntimeContext,
+        { ...contextAssembly, injectSystemMessage: bgInject } as unknown as ContextAssembly,
+        runFinalizer,
+        {} as ToolExecutionEngine,
+      );
+      const bgAction = await bgProcessor.handleTextResponse(
+        {
+          type: 'text',
+          content: 'Done.',
+          finishReason: 'stop',
+        } as ModelResponse,
+        false,
+        2,
+        false,
+        { endSpan: vi.fn() },
+      );
+      expect(bgAction).toBe('continue');
+      expect(bgInject).toHaveBeenCalledWith(expect.stringContaining('<task-completion-check>'), 'nudge');
+    } finally {
+      clearTasks(sessionId);
+    }
   });
 });

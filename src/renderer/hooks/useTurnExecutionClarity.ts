@@ -1,5 +1,10 @@
 import { useMemo } from 'react';
+import { useAgentTreeSnapshot } from './useAgentTreeSnapshot';
+import { useI18n } from './useI18n';
+import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
+import { projectBackgroundReceipts } from '../utils/backgroundReceiptProjection';
 import type { TraceProjection } from '@shared/contract/trace';
+import { useSessionStore } from '../stores/sessionStore';
 import { useSwarmStore } from '../stores/swarmStore';
 import { useTurnExecutionStore, type HookActivityEvent, type RoutingEvidenceEvent } from '../stores/turnExecutionStore';
 import { useWorkbenchCapabilities } from './useWorkbenchCapabilities';
@@ -12,6 +17,10 @@ export function useTurnExecutionClarity(
   projection: TraceProjection,
 ): TraceProjection {
   const capabilities = useWorkbenchCapabilities();
+  const { t } = useI18n();
+  const tasks = useBackgroundTaskStore((state) => state.tasks);
+  const hasStopNote = projection.turns.some((turn) => turn.nodes.some((node) => node.metadata?.backgroundTaskStopped));
+  const { snapshot } = useAgentTreeSnapshot(projection.sessionId || null, hasStopNote);
   const launchRequests = useSwarmStore((state) => state.launchRequests);
   const swarmEvents = useSwarmStore((state) => state.eventLog);
   const routingEvents = useTurnExecutionStore((state) =>
@@ -28,17 +37,24 @@ export function useTurnExecutionClarity(
     () => (projection.sessionId ? (hookRunningBySession[projection.sessionId] ?? null) : null),
     [hookRunningBySession, projection.sessionId],
   );
+  // 会话工作目录：只喂给产物去重键（相对/绝对同一文件折叠），不参与展示路径。
+  const workingDirectory = useSessionStore((state) =>
+    projection.sessionId
+      ? (state.sessions.find((session) => session.id === projection.sessionId)?.workingDirectory ?? null)
+      : null,
+  );
 
   return useMemo(
     () => buildTurnExecutionClarityProjection({
-      projection,
+      projection: projectBackgroundReceipts(projection, tasks, snapshot?.nodes ?? [], t),
       capabilities,
       launchRequests,
       swarmEvents,
       routingEvents,
       hookEvents,
       hookRunning,
+      workingDirectory,
     }),
-    [capabilities, hookEvents, hookRunning, launchRequests, projection, routingEvents, swarmEvents],
+    [capabilities, hookEvents, hookRunning, launchRequests, projection, routingEvents, snapshot, swarmEvents, t, tasks, workingDirectory],
   );
 }

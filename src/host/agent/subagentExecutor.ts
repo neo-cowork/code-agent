@@ -3,6 +3,11 @@
 // Enhanced with unified pipeline (T4)
 // ============================================================================
 
+import { modelVisibleToolOutput } from '../tools/toolResultMessageContent';
+import { appendBashStep, bashStepFromToolCall, markBashStepNotRun } from './bashStepOutcome';
+import type { BashStep } from '../../shared/contract/backgroundTask';
+import { publishEnvAssistToolNotice } from '../permissions/envAssist/toolNotice';
+import { buildConnectorToolFailureEvent } from './runtime/connectorScopeCard';
 import { resolveSubagentPreset } from './subagentFirstRunPreset';
 import type { AgentMessageOrigin } from './messageOrigin';
 import type { ToolCall } from '../../shared/contract';
@@ -20,10 +25,13 @@ import {
   getAgentMaxBudget,
 } from './agentDefinition';
 import { routeExternalSubagentExecution } from './subagentExecutionRouter';
+import { attachGuiTakeoverDisclosures } from './runtime/guiTakeoverDisclosure';
 import { compactSubagentMessages } from './subagentCompaction';
+import { SubagentContextProjection } from './subagentContextProjection';
 import { SUBAGENT_COMPACTION } from '../../shared/constants';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { getPlanApprovalGate } from './planApproval';
+import { getSpawnGuard } from './spawnGuard';
 import { buildChildContext } from './childContext';
 import { AgentTask, type SidecarMetadata } from './agentTask';
 import { generateMessageId } from '../../shared/utils/id';
@@ -74,6 +82,7 @@ import {
 import { getIncompleteTasks, adoptOrphanTasks } from '../services/planning/taskStore';
 import { addSubagentUsage, type SubagentUsage } from './subagentUsageAccounting';
 import { runSubagentExecutionWithTrace } from './subagentExecutionTracing';
+import { withSubagentRunOwner } from './subagentRunOwner';
 import { createSubagentToolRuntime } from './subagentToolRuntime';
 import {
   normalizeSubagentModelContext,
@@ -82,11 +91,13 @@ import {
 import { startSubagentLifecycle } from './subagentLifecycleHooks';
 import { SubagentDoomLoopGuard } from './subagentDoomLoopGuard';
 import { createSubagentTurnObservability } from './subagentTurnTrace';
+import { buildStepCapConclusion } from './subagentStepCapConclusion';
 import { noteSubagentLiveProgress } from './backgroundSubagentLiveProgress';
 import {
   handleSubagentAbort,
-  finalizeSubagentSuccess,
+  finalizeSubagentSuccess, appendSubagentLeftoverShellReport, reportSubagentLeftoverShells,
   handleSubagentFailure,
+  SubagentTextToolCallGuard,
   type SubagentCompletionDeps,
   type SubagentCompletionTerminal,
 } from './subagentExecutorCompletion';
@@ -135,11 +146,10 @@ export class SubagentExecutor {
     const request = applyRoleBoundaryToSubagentRequest(normalizeSubagentExecutionRequest(requestOrPrompt, legacyConfig, legacyContext));
     const externalExecution = routeExternalSubagentExecution(request);
     if (externalExecution) return externalExecution;
-    const { prompt, config, context } = request;
-    return runSubagentExecutionWithTrace(
-      request,
-      () => this.executeInternal(prompt, config, context),
-    );
+    return withSubagentRunOwner(request, (ownedRequest) => runSubagentExecutionWithTrace(
+      ownedRequest,
+      () => this.executeInternal(ownedRequest.prompt, ownedRequest.config, ownedRequest.context),
+    ));
   }
 
   private async executeInternal(
@@ -179,11 +189,13 @@ export class SubagentExecutor {
       ? Math.max(0, Math.floor(config.maxToolCalls))
       : undefined;
     const toolsUsed: string[] = [];
+    let bashSteps: BashStep[] = [];
     // 持久化角色履历用：收集实例产出的产物（设计 §4.3 履历 = 产物清单）
     const instanceArtifacts: Array<{ label: string; ref?: string }> = [];
     let toolCallsAttempted = 0;
     let iterations = 0;
     const doomLoopGuard = new SubagentDoomLoopGuard();
+    const contextProjection = new SubagentContextProjection(context.modelConfig.model, context.modelConfig.provider, sessionId);
     // ADR-067 D3：本轮最新输入的 origin 链。drain 注入时刷新；无注入的迭代保留
     // 上一条（peer 指令的影响跨 iteration 持续，直到下一条新输入到达）。
     let currentTurnOrigin: AgentMessageOrigin[] | undefined;
@@ -363,8 +375,8 @@ export class SubagentExecutor {
       sessionId,
       effectiveMode: subagentEffectiveMode,
       identity: turnObservability.identity,
-      allowedToolNames: allowedNames,
-      checkToolExecution: (request) => pipeline.checkToolExecution(pipelineContext, request).allowed,
+      allowedToolNames: allowedNames, policyName: effectivePreset,
+      checkToolExecution: (request) => pipeline.checkToolExecution(pipelineContext, request),
     });
     const subagentToolExecutor = toolRuntime.executor;
     const subagentPolicy = toolRuntime.policy;
@@ -373,6 +385,7 @@ export class SubagentExecutor {
     const { toolDefinitions, supportsTool } = buildSubagentToolTable(config.name, context.modelConfig, surface);
 
     const subagentContextStore = getSubagentContextStore();
+    const disclosedApps = new Set<string>();
     // Parallel/Team callers provide a stable composite execution identity.
     // Keep the pipeline's internal random id private to the pipeline registry;
     // user-facing events, tool calls, approvals and results must stay in the
@@ -393,6 +406,7 @@ export class SubagentExecutor {
       context.modelConfig.provider,
       toolsUsed,
       context.attachments,
+      bashSteps,
     );
     const emitContextSnapshot = (messageOverride?: RuntimeMessage[]): void => {
       const effectiveMessages = messageOverride || messages;
@@ -402,6 +416,7 @@ export class SubagentExecutor {
         context.modelConfig.provider,
         toolsUsed,
         context.attachments,
+        bashSteps,
       );
       context.onContextSnapshot?.(latestContextSnapshot);
       // 只读侧聊等一次性运行不落活动账（见 SubagentExecutionContext.suppressContextPublishing）
@@ -434,8 +449,8 @@ export class SubagentExecutor {
 
     const terminal: SubagentCompletionTerminal = { status: 'failed' };
 
-    // 早退失败收口（预算触顶 / 工具装配失败共用）：统一 cleanup + orphan 接管 +
-    // SubagentStop + 结构化失败返回，extra 携带各自的 failureCode/缺失清单等差异化字段。
+    // 早退/触顶失败收口（预算触顶 / 工具装配失败 / 迭代耗尽共用）：统一 cleanup + orphan 接管 +
+    // 后代子树取消 + SubagentStop + 结构化失败返回，extra 携带各自的 failureCode/缺失清单等差异化字段。
     const earlyFailure = (error: string, extra: Partial<SubagentResult>): SubagentResult => {
       logger.error(`[${config.name}] ${error}`);
       cleanupTimer();
@@ -445,11 +460,14 @@ export class SubagentExecutor {
       agentTask.fail(error);
       // orphan 接管（roadmap 2.6）：subagent 名下未收口任务释放回主会话
       adoptOrphanTasks(sessionId, pipelineContext.agentId);
+      const leftoverReport = reportSubagentLeftoverShells(executionAgentId, 'early-failure');
+      if (context.spawnGuardId) {
+        getSpawnGuard().cancelDescendants(context.spawnGuardId, 'parent-cancel');
+      }
       context.hooks?.triggerSubagentStop(config.name, undefined, sessionId, agentTask.id)
         .catch(silence(logger, 'triggerSubagentStop:early-failure', 'warn'));
       return {
         success: false,
-        output: '',
         error,
         toolsUsed: [],
         iterations: 0,
@@ -458,6 +476,7 @@ export class SubagentExecutor {
         agentId: executionAgentId,
         contextSnapshot: latestContextSnapshot,
         ...extra,
+        output: appendSubagentLeftoverShellReport(extra.output ?? '', leftoverReport),
       };
     };
 
@@ -506,9 +525,11 @@ export class SubagentExecutor {
       // 注入重入消息督办，上限 2 次（MiMo subagent 上限），防跑飞
       let taskGateReentries = 0;
       let memberInputReentries = 0;
+      const textToolCallGuard = new SubagentTextToolCallGuard();
       // finalOutput 在循环之后才声明。进度回调若读它，会在 TDZ 里抛 ReferenceError，
       // 被记账的 catch 吞掉，重启通知就永远没有花费和进度。
       let latestAssistantText = '';
+      let exitedLoop = false;
 
       while (iterations < maxIterations) {
         iterations++;
@@ -540,6 +561,7 @@ export class SubagentExecutor {
         const iterBudgetCheck = pipeline.checkBudget(pipelineContext);
         if (!iterBudgetCheck.allowed) {
           logger.warn(`[${config.name}] Budget exceeded at iteration ${iterations}`);
+          exitedLoop = true;
           break;
         }
 
@@ -556,11 +578,17 @@ export class SubagentExecutor {
         });
 
         const telemetryTurnId = turnObservability.startTurn(iterations);
-        // Auto-compaction: truncate old messages if approaching context limit
+        // Call model
+        const effectiveInterventions = getContextInterventionState().getEffectiveSnapshot(
+          sessionId,
+          executionAgentId,
+        );
+        const projectedMessages = await contextProjection.project(applyInterventionsToMessages(messages, effectiveInterventions), iterations, effectiveInterventions);
+        // Last-resort fallback on the request copy, after shared compression.
         if (iterations > SUBAGENT_COMPACTION.SKIP_FIRST_ITERATIONS) {
-          if (compactSubagentMessages(messages, context.modelConfig.model, context.modelConfig.provider)) {
+          if (compactSubagentMessages(projectedMessages, context.modelConfig.model, context.modelConfig.provider)) {
             turnObservability.recordCompaction(latestContextSnapshot.currentTokens);
-            for (const message of messages) {
+            for (const message of projectedMessages) {
               if (typeof message.content === 'string' && message.content.includes('[truncated]')) {
                 message.observation = buildObservation('compression_survivor', 'subagent_compaction', {
                   sourceKind: 'compression_survivor',
@@ -572,12 +600,7 @@ export class SubagentExecutor {
           }
         }
 
-        // Call model
-        const effectiveInterventions = getContextInterventionState().getEffectiveSnapshot(
-          sessionId,
-          executionAgentId,
-        );
-        const inferenceMessages = projectReadSubagentMessages(applyInterventionsToMessages(messages, effectiveInterventions));
+        const inferenceMessages = projectReadSubagentMessages(projectedMessages);
         const providerMessages = buildInferenceMessages(inferenceMessages);
         const telemetryTurnStartedAt = Date.now();
         const currentTelemetryTurnNumber = ++telemetryTurnNumber;
@@ -667,6 +690,11 @@ export class SubagentExecutor {
 
         // Handle text response - subagent is done
         if (response.type === 'text' && response.content) {
+          if (textToolCallGuard.retry(response.content, messages, iterations < maxIterations)) {
+            emitContextSnapshot();
+            persistTelemetryTurn(response.content, response.thinking);
+            continue;
+          }
           latestAssistantText = response.content;
           const wind = commitMemberTextAnswer({
             ledger: answerLedger,
@@ -688,6 +716,7 @@ export class SubagentExecutor {
           taskGateReentries = wind.taskGateReentries;
           memberInputReentries = wind.memberInputReentries;
           if (wind.continueLoop) continue;
+          exitedLoop = true;
           break;
         }
 
@@ -696,11 +725,9 @@ export class SubagentExecutor {
           doomLoopGuard.recordStep(response.toolCalls);
 
           const toolResults: string[] = [];
-          const assistantToolCalls: ToolCall[] = response.toolCalls.map((toolCall) => ({
-            id: toolCall.id,
-            name: toolCall.name,
-            arguments: toolCall.arguments,
-          }));
+          const assistantToolCalls: ToolCall[] = response.toolCalls.map(
+            ({ guiTakeoverDisclosure: _disclosure, ...toolCall }) => toolCall,
+          );
           pushObservabilityMessage({
             id: generateMessageId(),
             role: 'assistant',
@@ -711,7 +738,7 @@ export class SubagentExecutor {
             timestamp: Date.now(),
           });
 
-          for (const [toolIndex, toolCall] of response.toolCalls.entries()) {
+          for (const [toolIndex, toolCall] of assistantToolCalls.entries()) {
             if (maxToolCalls !== undefined && toolCallsAttempted >= maxToolCalls) {
               const error = `Tool call blocked by tool policy: maxToolCalls=${maxToolCalls}, attempted ${toolCall.name}`;
               logger.warn(`[${config.name}] ${error}`);
@@ -852,11 +879,15 @@ export class SubagentExecutor {
             }
 
             toolsUsed.push(toolCall.name);
+            if (toolCall.name === 'Bash' || toolCall.name === 'bash') bashSteps = appendBashStep(bashSteps, bashStepFromToolCall(toolCall));
             pipeline.recordToolUsage(pipelineContext, toolCall.name);
             logger.info(`[${config.name}] Executing tool: ${toolCall.name}`);
 
-            // 发射 subagent 工具调用开始事件
+            await attachGuiTakeoverDisclosures(disclosedApps, [toolCall]);
             turnObservability.emitToolCallStart(toolCall);
+            if (toolCall.guiTakeoverDisclosure) emitContextSnapshot([...messages, createRuntimeMessage({
+              role: 'assistant', content: '', toolCalls: assistantToolCalls.slice(0, toolIndex + 1),
+            })]);
 
             const toolStartTime = Date.now();
             const workspaceMutationSnapshot = await turnObservability.beginTool(toolCall.name);
@@ -895,10 +926,15 @@ export class SubagentExecutor {
                   subagentPolicy,
                 },
               ).finally(markToolEnd);
+              await publishEnvAssistToolNotice({ toolName: toolCall.name, result, sessionId: context.sessionId, runId: executionRunId, onEvent: (event) => context.events.emit(event.type, event.data), signal: effectiveSignal });
               descendantUsage = addSubagentUsage(descendantUsage, result.metadata);
+              bashSteps = markBashStepNotRun(bashSteps, toolCall.id, result) ?? bashSteps;
+              // MCP 权限范围不足：子代理（文字前台委派的常见路径）的失败也要给用户一张「重新授权」卡
+              const scopeCard = buildConnectorToolFailureEvent(result);
+              if (scopeCard) context.events.emit(scopeCard.type, scopeCard.data);
               const toolDuration = Date.now() - toolStartTime;
               toolResults.push(
-                `Tool ${toolCall.name}: ${result.success ? 'Success' : 'Failed'}\n${result.output || result.error || ''}`
+                `Tool ${toolCall.name}: ${result.success ? 'Success' : 'Failed'}\n${modelVisibleToolOutput(result)}`
               );
               // 持久化角色履历：从工具结果里收集产物引用
               if (config.roleId && result.success && result.metadata && typeof result.metadata === 'object') {
@@ -931,6 +967,7 @@ export class SubagentExecutor {
                   success: result.success,
                   output: result.output,
                   error: result.error,
+                  ...(result.userMessage !== undefined ? { userMessage: result.userMessage } : {}),
                   duration: toolDuration,
                   outputPath: result.outputPath,
                   metadata: result.metadata,
@@ -1002,6 +1039,13 @@ export class SubagentExecutor {
               },
             ),
           }));
+          doomLoopGuard.recordResults(telemetryToolCalls.map((call) => ({
+            name: call.name,
+            arguments: call.arguments,
+            success: call.success,
+            summary: call.resultSummary ?? call.error ?? '',
+          })));
+          contextProjection.recordToolResults(messages[messages.length - 1], assistantToolCalls, toolResults);
           doomLoopGuard.injectPendingNudge(messages);
           pushObservabilityMessage({
             id: generateMessageId(),
@@ -1021,6 +1065,7 @@ export class SubagentExecutor {
         }
 
         // No response, break
+        exitedLoop = true;
         break;
         } finally {
           await turnObservability.endTurn(telemetryTurnId);
@@ -1028,7 +1073,15 @@ export class SubagentExecutor {
         }
       }
 
-      return finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot });
+      if (!exitedLoop) {
+        return earlyFailure('Max iterations reached', {
+          iterations, toolsUsed, toolCallCount: turnObservability.getToolCallCount(), output: answerLedger.settled(),
+          failureCode: AgentFailureCode.StepCapReached,
+          // 只读提示：前台照 main 按失败返回；后台注册表据此给用户一句白话（而不是「额度用完了」）。
+          ...(answerLedger.settled() ? {} : { stopHint: { kind: 'step_cap' as const, conclusion: buildStepCapConclusion({ iterations, maxIterations, messages }) } }),
+        });
+      }
+      return finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot, maxIterations, messages });
     } catch (error) {
       return handleSubagentFailure(completionDeps, { error, iterations, latestContextSnapshot });
     } finally {

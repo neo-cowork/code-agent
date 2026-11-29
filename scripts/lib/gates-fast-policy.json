@@ -1,13 +1,64 @@
 {
   "version": 1,
   "budgetMs": 170000,
-  "maxFiles": 12,
+  "maxFiles": 16,
+  "deferMaxFiles": 200,
+  "ciCoveredPrefixes": [
+    "tests/unit/",
+    "tests/renderer/",
+    "tests/scripts/",
+    "tests/security/"
+  ],
+  "ciNotRunExact": [
+    "tests/unit/tools/modules/network/webSearch.test.ts",
+    "tests/unit/agent/goalVerifyGate.test.ts",
+    "tests/unit/permissions/writebackEdit.test.ts",
+    "tests/unit/runtime/runtimeAssetStatus.test.ts",
+    "tests/unit/security/commandSafety.approvalDecisionGaps.test.ts"
+  ],
   "baseline": [
     "tests/unit/agentEventSchemas.test.ts",
     "tests/unit/security/commandSafety.relativeDelete.test.ts",
     "tests/renderer/stores/swarmStore.test.ts"
   ],
   "rules": [
+    {
+      "id": "host-connector-copy",
+      "paths": [
+        "src/cli/tui-app/events.ts",
+        "src/host/agent/confirmationGate.ts",
+        "src/host/agent/runtime/messageProcessor.ts",
+        "src/host/agent/runtime/streamHandler.ts",
+        "src/host/agent/runtime/toolExecutionEngine.ts",
+        "src/host/agent/toolExecution/parallelStrategy.ts",
+        "src/host/config/hostUiLocale.ts",
+        "src/host/connectors/native/calendar.ts",
+        "src/host/connectors/native/mail.ts",
+        "src/host/connectors/native/reminders.ts",
+        "src/host/tools/artifacts/artifactMeta.ts",
+        "src/host/tools/dispatch/connectorReconnectGuidance.ts",
+        "src/host/tools/modules/connectors/appleScriptWriteFailure.ts",
+        "src/host/tools/modules/connectors/calendar*Event.ts",
+        "src/host/tools/modules/connectors/calendar.ts",
+        "src/host/tools/modules/connectors/connectorStatusText.ts",
+        "src/host/tools/modules/connectors/connectorTime.ts",
+        "src/host/tools/modules/connectors/mailDraft.ts",
+        "src/host/tools/modules/connectors/mailSend.ts",
+        "src/host/tools/modules/connectors/reminders*.ts",
+        "src/renderer/utils/toolResultDisplayText.ts",
+        "src/shared/i18n/connectorReconnect.ts",
+        "src/shared/i18n/hostConnectorCopy.ts",
+        "src/shared/i18n/hostTurnProgress.ts",
+        "src/shared/utils/calendarReceiptText.ts",
+        "src/shared/utils/connectorReceiptText.ts",
+        "src/shared/utils/toolProgressLabel.ts"
+      ],
+      "files": [
+        "tests/unit/agent/hostConnectorCopy.test.ts",
+        "tests/unit/agent/messageProcessor.textClose.test.ts",
+        "tests/unit/cli/tui-app/events.test.ts"
+      ]
+    },
     {
       "id": "contracts",
       "paths": [
@@ -127,7 +178,7 @@
     },
     {
       "id": "perf-journey-cold-start",
-      "note": "Shared product paths attach to exactly one journey. ChatInput stays here (cold-start harness hot path). Post-merge swarm-ci perf-journey-ratchet (push to main, no path filter) re-runs all four as the safety net for anything no longer selected at PR time.",
+      "note": "Product paths normally attach to exactly one journey; TurnBasedTraceView is the deliberate entry/scroll exception. ChatInput stays here (cold-start harness hot path). Post-merge swarm-ci perf-journey-ratchet (push to main, no path filter) re-runs all five as the safety net for anything no longer selected at PR time.",
       "paths": [
         "src/renderer/components/features/chat/ChatInput/**",
         "src/renderer/hooks/useI18n.ts",
@@ -172,7 +223,7 @@
     },
     {
       "id": "perf-journey-long-session",
-      "note": "TurnBasedTraceView.tsx attaches here only: long-session harness hot path, 32-turn scroll is the most commit-sensitive probe. MessageBubble is first-token's. Post-merge job is the safety net.",
+      "note": "TurnBasedTraceView.tsx entry probe (mount + wheel signal). Scripted scrolling and window swaps are measured by the sibling perf-journey-long-session-scroll probe (N-PERF-LONG-SESSION-SCROLL-COVERAGE), which shares the hot component and therefore lists it too. MessageBubble is first-token's. Post-merge job is the safety net.",
       "paths": [
         "src/renderer/components/features/chat/TurnBasedTraceView.tsx",
         "src/renderer/components/features/chat/TurnCard.tsx",
@@ -200,8 +251,27 @@
       ]
     },
     {
+      "id": "perf-journey-long-session-scroll",
+      "note": "Scroll + window-swap commit coverage for TurnBasedTraceView (N-PERF-LONG-SESSION-SCROLL-COVERAGE): scripted full-range jumps over fixture-fixed row heights. TurnBasedTraceView.tsx is shared with perf-journey-long-session (entry probe) and is listed in both on purpose: one hot component, two behavior surfaces. useSessionEntryScroll.ts was in no journey rule before. Post-merge job is the safety net.",
+      "paths": [
+        "src/renderer/components/features/chat/TurnBasedTraceView.tsx",
+        "src/renderer/components/features/chat/useSessionEntryScroll.ts",
+        "scripts/perf/journey-long-session-scroll-harness.tsx",
+        "scripts/perf/journey-browser-smoke.ts",
+        "scripts/perf/journey-probe-runtime.ts",
+        "scripts/perf/journey-probe-protocol.ts",
+        "scripts/perf/journey-probe-instrument.tsx",
+        "scripts/perf/journey-probe-test-support.ts",
+        "scripts/perf-journey-ratchet.mjs",
+        "scripts/perf-journey-ratchet-baseline.json"
+      ],
+      "files": [
+        "tests/scripts/perfJourneyLongSessionScroll.test.ts"
+      ]
+    },
+    {
       "id": "perf-journey-session-switch",
-      "note": "EmptySessionArea / SessionSwitchSkeleton stays here. MessageBubble → first-token; TurnBasedTraceView → long-session. Post-merge job is the safety net.",
+      "note": "EmptySessionArea / SessionSwitchSkeleton stays here. MessageBubble → first-token; TurnBasedTraceView → long-session + long-session-scroll. Post-merge job is the safety net.",
       "paths": [
         "src/renderer/components/features/chat/SessionSwitchSkeleton.tsx",
         "src/renderer/components/features/chat/NewSessionWelcome.tsx",
@@ -258,6 +328,16 @@
       ],
       "files": [
         "tests/scripts/gatesLocalLock.test.ts"
+      ]
+    },
+    {
+      "id": "renderer-cjk-literal-ratchet",
+      "paths": [
+        "scripts/renderer-cjk-literal-ratchet.mjs",
+        "scripts/renderer-cjk-literal-baseline.json"
+      ],
+      "files": [
+        "tests/scripts/rendererCjkLiteralRatchet.test.ts"
       ]
     },
     {
@@ -334,6 +414,19 @@
         "tests/unit/scripts/acceptance/jevRealSitesLib.test.ts",
         "tests/unit/scripts/acceptance/jevRealSitesArtifact.test.ts"
       ]
+    },
+    {
+      "id": "tauri-native-command-acl",
+      "note": "Every generate_handler! registration needs exactly one permissions/*.toml grant; the renderer facade is the third enum point that must stay in sync. A missing grant only surfaces as a packaged-build silent failure, so any touch of either side re-runs the reconciliation test.",
+      "paths": [
+        "src-tauri/src/main.rs",
+        "src-tauri/permissions/**",
+        "src-tauri/src/native_*.rs",
+        "src/renderer/services/nativeCommandFacade.ts"
+      ],
+      "files": [
+        "tests/scripts/tauriCommandAcl.test.ts"
+      ]
     }
   ],
   "sharedPackageInputs": [
@@ -358,10 +451,12 @@
     "private": 30000,
     "src-typecheck": 45000,
     "shell": 10000,
+    "no-direct-app-exec": 10000,
     "commit-checks": 45000,
     "vitest": 90000,
     "package-typechecks": 45000,
     "tests-typecheck": 45000,
-    "shared-host-boundary": 20000
+    "shared-host-boundary": 20000,
+    "user-visible-leak": 20000
   }
 }

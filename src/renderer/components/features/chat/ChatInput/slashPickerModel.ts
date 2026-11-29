@@ -4,6 +4,8 @@ import type { SessionSkillMount } from '@shared/contract/skillRepository';
 import type { WorkbenchCapabilityRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import { getAgentCommandOptions } from './agentCommand';
 import { zh } from '../../../../i18n/zh';
+import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 
 export type SlashCandidateKind = 'command' | 'prompt' | 'agent' | 'skill' | 'connector' | 'mcp';
 
@@ -245,16 +247,20 @@ export function createPromptCandidate(
 export function createAgentCandidates(
   agents: AgentListEntry[],
   labels?: SlashPickerLabels,
+  language = 'zh',
 ): SlashPickerCandidate[] {
   // 与 /agent 面板同源：无 Default 项（2026-07-29 起，去掉专家 chip 即恢复默认路由）
-  return getAgentCommandOptions(agents).map((option) => ({
+  return getAgentCommandOptions(agents).map((option) => {
+    const shown = localizeBuiltinRole(option.id ?? '', { name: option.name, profession: option.profession }, language);
+    const description = localizeBuiltinRoleCopy(option.id ?? '', { description: option.description }, language).description;
+    return {
     id: `agent:${option.id ?? 'default'}`,
     kind: 'agent',
     group: 'agent',
     actionKind: 'select-agent',
-    label: option.name,
-    sublabel: option.profession,
-    description: option.description,
+    label: shown.name,
+    sublabel: shown.profession,
+    description,
     slashText: `/agent ${option.token}`,
     effectLabel: labels?.setAgentForTurn ?? zh.slashCommands.picker.setAgentForTurn,
     agentToken: option.token,
@@ -262,11 +268,14 @@ export function createAgentCandidates(
     searchText: buildSearchText([
       option.id || '',
       option.name,
+      shown.name,
       option.description,
+      description,
       option.token,
       `/agent ${option.token}`,
     ]),
-  }));
+    };
+  });
 }
 
 export function deriveSkillLibraryId(skill: ParsedSkill): string {

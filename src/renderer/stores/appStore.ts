@@ -26,7 +26,7 @@ export function preserveLatestCompressionSignal(
     },
   };
 }
-import { defaultLanguage } from '../i18n';
+import { applyDocumentLanguage, defaultLanguage, readStoredLanguage, storeLanguage } from '../i18n';
 import {
   DEFAULT_PROVIDER,
   DEFAULT_MODEL,
@@ -49,9 +49,12 @@ import {
 } from '../utils/workbenchViews';
 import { createWorkbenchActions } from './workbenchActions';
 import { SECONDARY_PAGES_CLOSED } from './secondaryPages';
+import { useScheduleSettingsDraftStore } from './scheduleSettingsDraftStore';
 import { discardCronEditorDraft } from '../components/features/cron/cronEditorDraftStash';
 import { buildContentPreviewState } from './contentPreviewState';
-import { buildPermissionDecisionState, buildPermissionDismissState } from './permissionDecisionState';
+import { buildPermissionDecisionState, buildPermissionDismissState, buildForegroundRunEndState, buildBackgroundRunEndState } from './permissionDecisionState';
+import { useBackgroundTaskStore } from './backgroundTaskStore';
+import { isTerminalTaskStatus } from '@shared/contract/backgroundTask';
 import { installedBundledCapabilityIds } from './bundledCapabilityStore';
 
 // V2-A: 关 tab 时 fire-and-forget 调 stopDevServer。lazy import 避免
@@ -98,10 +101,13 @@ export type { WorkbenchTabId, WorkbenchViewId } from '../utils/workbenchViews';
 // when several activations fire in the same millisecond.
 let _previewTabTick = 0;
 const nextPreviewTabTick = () => ++_previewTabTick;
+let settingsModelFocusTick = 0;
 let _settingsMemoryFocusTick = 0;
 const nextSettingsMemoryFocusNonce = () => ++_settingsMemoryFocusTick;
 let _settingsCapabilityFocusTick = 0;
 const nextSettingsCapabilityFocusNonce = () => ++_settingsCapabilityFocusTick;
+const SETTINGS_MODAL_FOCUS_CLEARED = { settingsModelFocus: null, settingsMemoryFocus: null } as const;
+const ALL_SETTINGS_FOCUS_CLEARED = { ...SETTINGS_MODAL_FOCUS_CLEARED, settingsCapabilityFocus: null } as const;
 
 const GLOBAL_PERMISSION_REQUEST_SESSION_ID = 'global';
 
@@ -120,6 +126,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   showSettings: false,
   settingsReturnTo: null,
   settingsInitialTab: null,
+  settingsModelFocus: null,
   settingsMemoryFocus: null,
   settingsCapabilityFocus: null,
   composerFocusNonce: 0,
@@ -142,10 +149,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
   showProjectCollaborationPage: false,
   projectCollaborationPageProjectId: null,
   showProjectSpacePage: false,
+  projectSpaceCreateRequested: false,
   showActivityPanel: false,
   showCapabilityHub: false,
   capabilityHubTab: 'experts',
+  expertPanelTab: 'discover',
   showCronCenter: false,
+  cronCenterRunsRequested: false,
   showTimeCapabilityCenter: false,
   showFileExplorer: false,
   voicePasteStatus: 'idle' as const,
@@ -153,8 +163,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   optionalUpdateInfo: null,
   showOptionalUpdateModal: false,
 
-  // 语言默认为中文
-  language: defaultLanguage,
+  // 语言默认为中文；localStorage 快照仅作首帧取值，后端设置加载后仍为准
+  language: readStoredLanguage() ?? defaultLanguage,
 
   // 云端 UI 字符串（初始为 null，由主进程推送）
   cloudUIStrings: null,
@@ -164,6 +174,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   // 开发者模式默认关闭
   developerMode: false,
+
+  // 首次醒来卡片可见 roleId（null = 不可见）
+  firstWakeCardRoleId: null,
 
   // Initial Chat State (messages/todos/currentSessionId 已迁移到 sessionStore)
   isProcessing: false,
@@ -182,6 +195,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   devServerLauncherOpen: false,
 
   showLibraryPanel: false,
+  libraryMeetingTarget: null,
   expertDetailRoleId: null,
 
   // Initial file preview registry
@@ -212,9 +226,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   // Initial Model Config
   modelConfig: defaultModelConfig,
+  settingsLoaded: false,
 
   // Initial Workspace State
   workingDirectory: null,
+  hostHomeDir: null,
 
   // Initial Context Health State
   contextHealth: null,
@@ -224,25 +240,31 @@ export const useAppStore = create<AppState>()((set, get) => ({
   // 不带返回落点的关闭（引导完成 / 邀专家 / 建角色会话等，落点是聊天）：
   // 清掉返回落点，并作废「去设置」暂存的编辑器草稿——之后的「新建任务」给全新空白草稿。
   setShowSettings: (show) => {
-    if (!show) discardCronEditorDraft();
+    if (!show) {
+      discardCronEditorDraft();
+      useScheduleSettingsDraftStore.getState().clearDraft();
+    }
     set(show
       ? { showSettings: true }
-      : { ...SECONDARY_PAGES_CLOSED, showSettings: false, settingsReturnTo: null });
+      : { ...SECONDARY_PAGES_CLOSED, showSettings: false, settingsReturnTo: null, ...SETTINGS_MODAL_FOCUS_CLEARED });
   },
   // 带返回落点打开设置（Stripe portal return_url 模式）：深链落点不在设置页时退化为普通深链。
   openSettingsWithReturn: (tab, returnTo) => {
-    const noFocus = { settingsMemoryFocus: null, settingsCapabilityFocus: null };
     const target = resolveSettingsDeepLink(tab, installedBundledCapabilityIds());
     if (target.kind !== 'settings') {
       get().openSettingsTab(tab);
       return;
     }
-    set({ showSettings: true, settingsInitialTab: target.tab, settingsReturnTo: returnTo, ...noFocus });
+    set({ showSettings: true, settingsInitialTab: target.tab, settingsReturnTo: returnTo, ...ALL_SETTINGS_FOCUS_CLEARED });
   },
   // 用户关闭设置（X / Esc）：带返回落点时直接回该页（编辑器凭暂存草稿重开）；否则与 setShowSettings(false) 等价。
   closeSettings: () => {
     if (get().settingsReturnTo === 'cronCenter') {
-      set({ ...SECONDARY_PAGES_CLOSED, showSettings: false, showCronCenter: true, settingsReturnTo: null });
+      set({ ...SECONDARY_PAGES_CLOSED, showSettings: false, showCronCenter: true, settingsReturnTo: null, ...SETTINGS_MODAL_FOCUS_CLEARED });
+      return;
+    }
+    if (get().settingsReturnTo === 'chat') {
+      set({ ...SECONDARY_PAGES_CLOSED, showSettings: false, settingsReturnTo: null, ...SETTINGS_MODAL_FOCUS_CLEARED });
       return;
     }
     get().setShowSettings(false);
@@ -252,21 +274,27 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setShowPromptManager: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showPromptManager: show }),
   // 落点判定收在 resolveSettingsDeepLink 一处（ADR-049 §收窄），store 只负责应用
   openSettingsTab: (tab) => {
-    const noFocus = { settingsMemoryFocus: null, settingsCapabilityFocus: null };
     const target = resolveSettingsDeepLink(tab, installedBundledCapabilityIds());
     if (target.kind === 'cronCenter') {
       // 深链直达自动化（设置页搜索）：也算「回去了」，返回落点就地清掉，草稿留给编辑器取。
-      set({ ...SECONDARY_PAGES_CLOSED, showCronCenter: true, showSettings: false, settingsReturnTo: null, ...noFocus });
+      set({ ...SECONDARY_PAGES_CLOSED, showCronCenter: true, showSettings: false, settingsReturnTo: null, ...ALL_SETTINGS_FOCUS_CLEARED });
     } else if (target.kind === 'capabilityHub') {
       get().openCapabilityHub(target.tab);
-      set(noFocus);
+      set(ALL_SETTINGS_FOCUS_CLEARED);
     } else {
-      set({ showSettings: true, settingsInitialTab: target.tab, ...noFocus });
+      set({ showSettings: true, settingsInitialTab: target.tab, ...ALL_SETTINGS_FOCUS_CLEARED });
     }
   },
+  openModelSettings: (provider) => set({
+    showSettings: true, settingsInitialTab: 'model',
+    settingsModelFocus: { provider, nonce: ++settingsModelFocusTick },
+    settingsMemoryFocus: null, settingsCapabilityFocus: null,
+  }),
+  clearSettingsModelFocus: () => set({ settingsModelFocus: null }),
   openMemorySettings: (focus) => set({
     showSettings: true,
     settingsInitialTab: 'memory',
+    settingsModelFocus: null,
     settingsMemoryFocus: focus
       ? { ...focus, nonce: nextSettingsMemoryFocusNonce() }
       : null,
@@ -275,6 +303,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   openCapabilitySettingsTarget: (focus) => {
     get().openCapabilityHub(focus.kind === 'skill' ? 'skills' : 'connectors');
     set({
+      settingsModelFocus: null,
       settingsMemoryFocus: null,
       settingsCapabilityFocus: { ...focus, nonce: nextSettingsCapabilityFocusNonce() },
     });
@@ -352,22 +381,35 @@ export const useAppStore = create<AppState>()((set, get) => ({
     projectCollaborationPageProjectId: null,
   }),
   openProjectSpacePage: () => set({ ...SECONDARY_PAGES_CLOSED, showProjectSpacePage: true }),
-  closeProjectSpacePage: () => set({ showProjectSpacePage: false }),
+  openProjectSpaceCreate: () => set({
+    ...SECONDARY_PAGES_CLOSED,
+    showProjectSpacePage: true,
+    projectSpaceCreateRequested: true,
+  }),
+  consumeProjectSpaceCreate: () => set({ projectSpaceCreateRequested: false }),
+  closeProjectSpacePage: () => set({ showProjectSpacePage: false, projectSpaceCreateRequested: false }),
   setPendingInAppValidationRequest: (request) => set({ pendingInAppValidationRequest: request }),
   setShowActivityPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showActivityPanel: show }),
   setShowCapabilityHub: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showCapabilityHub: show }),
   openCapabilityHub: (tab) => {
+    const state = get();
     // 关掉设置且不回自动化：返回落点与暂存草稿一并作废（同 setShowSettings(false) 的放弃语义）。
     discardCronEditorDraft();
+    useScheduleSettingsDraftStore.getState().clearDraft();
     set({
       ...SECONDARY_PAGES_CLOSED,
       showCapabilityHub: true,
       showSettings: false,
       capabilityHubTab: tab,
+      expertPanelTab: !state.showCapabilityHub && !state.expertDetailRoleId ? 'discover' : state.expertPanelTab,
       settingsReturnTo: null,
+      ...SETTINGS_MODAL_FOCUS_CLEARED,
     });
   },
+  setExpertPanelTab: (tab) => set({ expertPanelTab: tab }),
   closeSecondaryPages: () => set({ ...SECONDARY_PAGES_CLOSED }),
+  openCronCenterRuns: () => set({ ...SECONDARY_PAGES_CLOSED, showCronCenter: true, cronCenterRunsRequested: true }),
+  clearCronCenterRunsRequest: () => set({ cronCenterRunsRequested: false }),
   setShowCronCenter: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showCronCenter: show }),
   setShowTimeCapabilityCenter: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showTimeCapabilityCenter: show }),
   setShowFileExplorer: (show) => {
@@ -380,10 +422,24 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
   setOptionalUpdateInfo: (info) => set({ optionalUpdateInfo: info }),
   setShowOptionalUpdateModal: (show) => set({ showOptionalUpdateModal: show }),
-  setLanguage: (language) => set({ language }),
+  setLanguage: (language) => {
+    set({ language });
+    storeLanguage(language);
+    applyDocumentLanguage(language);
+  },
   setCloudUIStrings: (strings) => set({ cloudUIStrings: strings }),
   setDisclosureLevel: (level) => set({ disclosureLevel: level }),
   setDeveloperMode: (enabled) => set({ developerMode: enabled }),
+  setFirstWakeCardRoleId: (roleId, previous) => {
+    if (roleId !== null) {
+      set({ firstWakeCardRoleId: roleId });
+      return;
+    }
+    // 清空只清自己那份：并发两张卡（banner + composer 位）不互相抹掉
+    const current = get().firstWakeCardRoleId;
+    if (previous && current !== previous) return;
+    set({ firstWakeCardRoleId: null });
+  },
 
 
   setIsProcessing: (processing) => set({ isProcessing: processing }),
@@ -416,6 +472,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   openDevServerLauncher: () => set({ devServerLauncherOpen: true }),
   closeDevServerLauncher: () => set({ devServerLauncherOpen: false }),
   setShowLibraryPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showLibraryPanel: show }),
+  openMeetingPage: (meetingId = null) => set({ ...SECONDARY_PAGES_CLOSED, showSettings: false, showLibraryPanel: true, libraryMeetingTarget: { meetingId } }),
+  clearLibraryMeetingTarget: () => set({ libraryMeetingTarget: null }),
   openExpertRoleDetail: (roleId) => set({ ...SECONDARY_PAGES_CLOSED, expertDetailRoleId: roleId }),
 
   openPreview: (filePath, options) => {
@@ -754,28 +812,23 @@ export const useAppStore = create<AppState>()((set, get) => ({
     return nextRequest;
   },
 
-  clearPermissionRequestsForSession: (sessionId) =>
-    set((state) => {
-      const nextQueues = { ...state.queuedPermissionRequests };
-      delete nextQueues[sessionId];
+  // run 终态清理（agent_complete / agent_cancelled / error / stream_end）：只收该会话里
+  // 没有 run 身份的前台请求；后台任务/子代理的审批卡（带 runId/agentId）保留——它们
+  // 归后台 run，宿主侧在前台 run 结束后仍 pending，要留给用户点
+  // （N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO）。
+  clearForegroundPermissionRequestsForSession: (sessionId) =>
+    set((state) => buildForegroundRunEndState(
+      state,
+      sessionId,
+      GLOBAL_PERMISSION_REQUEST_SESSION_ID,
+      (runId) => useBackgroundTaskStore.getState().tasks.some(
+        (task) => (task.id === runId || task.runId === runId) && !isTerminalTaskStatus(task.status),
+      ),
+    )),
 
-      const shouldClearPending = state.pendingPermissionSessionId === sessionId
-        || (
-          sessionId === GLOBAL_PERMISSION_REQUEST_SESSION_ID
-          && state.pendingPermissionRequest !== null
-          && state.pendingPermissionSessionId === null
-        );
-
-      return {
-        queuedPermissionRequests: nextQueues,
-        ...(shouldClearPending
-          ? {
-            pendingPermissionRequest: null,
-            pendingPermissionSessionId: null,
-          }
-          : {}),
-      };
-    }),
+  // 后台任务自己的 run 收线（subagent_run_end）：该 lane 未裁决的卡成死卡，按身份收走。
+  removePermissionRequestsForBackgroundRun: (identity) =>
+    set((state) => buildBackgroundRunEndState(state, identity)),
 
   setSessionTaskProgress: (sessionId, progress) =>
     set((state) => ({
@@ -890,6 +943,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setContextHealth: (health) => set({ contextHealth: health }),
   setContextHealthCollapsed: (collapsed) => set({ contextHealthCollapsed: collapsed }),
 }));
+
+// <html lang> 跟随初始语言：index.html 首帧脚本已按 localStorage 快照设过，
+// 这里兜底非 index.html 入口（测试、嵌入页）与快照无效回退默认语言的场景。
+applyDocumentLanguage(useAppStore.getState().language);
 
 // E2E/dev 调试钩子：真机测试用 openSettingsTab 打开设置并跳到指定 tab（同 window.__neo* 例）。
 if (typeof window !== 'undefined' && import.meta.env?.DEV) {

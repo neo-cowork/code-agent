@@ -1,5 +1,6 @@
+import type { SwarmAgentContextSnapshot } from './swarm';
 import type { AgentFailureCode } from './agentFailure';
-import type { LastToolStep } from './backgroundTask';
+import type { BashStep, LastToolStep } from './backgroundTask';
 import type { EvidenceRef } from './evidence';
 
 export type AgentTreeNodeStatus =
@@ -77,6 +78,11 @@ export interface AgentWorktreeReview extends AgentWorktreeArtifact {
 export interface AgentTreeNode {
   id: string;
   role: string;
+  displayName?: string;
+  /** Detached child that survives a failed primary run. */
+  background?: boolean;
+  /** Stable registry id retained when this node uses the execution-context id. */
+  backgroundAgentId?: string;
   status: AgentTreeNodeStatus;
   statusLabel: string;
   parentId?: string;
@@ -86,6 +92,8 @@ export interface AgentTreeNode {
   lastEvent?: AgentTreeEventSummary;
   activeTool?: string;
   lastToolStep?: LastToolStep;
+  guiDisclosures?: SwarmAgentContextSnapshot['guiDisclosures'];
+  bashSteps?: BashStep[];
   failureCode?: AgentFailureCode;
   failureReason?: string;
   worktreeState: AgentTreeWorktreeState;

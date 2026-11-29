@@ -33,6 +33,7 @@ const env = vi.hoisted(() => ({
     getTokenUsageSummary: vi.fn(() => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 })),
   },
   unattendedBudget: {
+    assertHydrated: vi.fn(),
     checkBudget: vi.fn(() => ({ used: 2 })),
     getConfig: vi.fn(() => ({ enabled: true, maxBudget: 3 })),
   },
@@ -139,6 +140,18 @@ describe('admin 门控', () => {
     const res = await callSettings('set', { settings: { theme: 'dark' } as never });
     expect(res.success).toBe(true);
     expect(env.config.updateSettings).toHaveBeenCalledWith({ theme: 'dark' });
+  });
+});
+
+describe('会前提醒开关只能由宿主打开（ADR-090 perm_calendars）', () => {
+  it('渲染层 set calendarReminder=true 被丢掉，其余字段照存', async () => {
+    await callSettings('set', { settings: { meeting: { calendarReminder: true, autoMinutes: false } } });
+    expect(env.config.updateSettings).toHaveBeenCalledWith({ meeting: { autoMinutes: false } });
+  });
+
+  it('关掉照常保存', async () => {
+    await callSettings('set', { settings: { meeting: { calendarReminder: false } } });
+    expect(env.config.updateSettings).toHaveBeenCalledWith({ meeting: { calendarReminder: false } });
   });
 });
 

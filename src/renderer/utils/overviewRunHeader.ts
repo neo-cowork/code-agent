@@ -1,3 +1,8 @@
+import type { RoleLabels } from '../stores/roleLabelsStore';
+import type { Message } from '@shared/contract';
+import { getLocalizedSessionTitle, splitCronSessionTitleParts } from './sessionPresentation';
+import { formatEditRoleUserPrompt } from './formatEditRoleUserPrompt';
+import { languages, type Language } from '../i18n';
 // ============================================================================
 // Overview Run header 视图模型（T1 主路径收口）
 // ----------------------------------------------------------------------------
@@ -7,6 +12,8 @@
 // ============================================================================
 
 import type { RunUiState, RunUiStatus } from '../types/runWorkbench';
+import type { OutcomeKey } from '../i18n/outcomeWords';
+import { resolveRunTerminalKey } from './terminalWord';
 
 /**
  * run 处于这些状态说明有活跃回合在跑。此前 useTaskActivity / RunWorkbenchCards
@@ -38,8 +45,10 @@ export function deriveRunOverviewTone(status: RunUiStatus): RunOverviewTone {
 }
 
 export interface OverviewRunHeaderModel {
-  /** 当前轮任务名：run 用户指令优先，缺失时才退回会话标题 / run.phase */
+  /** 主名：会话标题（与侧栏同名）优先，缺失时退回本轮用户指令 / run.phase */
   title: string;
+  /** 副标题：本轮用户指令（与主名不同且非空时），否则 null */
+  subtitle: string | null;
   /** 当前步骤（run.phase），与 title 相同则不重复渲染；完成/异常态为 null（动作句消失） */
   phase: string | null;
   status: RunUiStatus;
@@ -47,8 +56,8 @@ export interface OverviewRunHeaderModel {
   tone: RunOverviewTone;
   /** 步骤计数（第 N 步 / 共 M 步）；无 TODO 为 null */
   steps: { current: number; total: number } | null;
-  /** 异常态的人话结局键；非异常态为 null */
-  outcome: 'cancelled' | 'error' | null;
+  /** 终态词键（resolveRunTerminalKey 唯一解析，徽章/步骤后缀/第二行都读它）；活跃/等确认为 null */
+  terminal: OutcomeKey | null;
   /** 用时；起点未知时为 null（不假造 0） */
   elapsedMs: number | null;
   /** 活跃回合：秒表在走、给中断按钮 */
@@ -57,7 +66,11 @@ export interface OverviewRunHeaderModel {
 
 export function buildOverviewRunHeaderModel(args: {
   run: RunUiState;
+  primaryFailed?: boolean;
+  backgroundChildren?: number;
   sessionTitle?: string | null;
+  language?: Language;
+  roleLabels?: RoleLabels;
   now: number;
   /** TODO 进度（summarizeTodoProgress）；total=0 视为无 TODO，不出步骤段 */
   todoProgress?: { completed: number; total: number } | null;
@@ -66,26 +79,37 @@ export function buildOverviewRunHeaderModel(args: {
   // 拿状态判存在会给从没跑过的会话摆一条「已完成」表头。
   if (!args.run.identity.turnId) return null;
 
-  const live = isLiveRunStatus(args.run.status);
-  const tone = deriveRunOverviewTone(args.run.status);
-  const title = args.run.title?.trim() || args.sessionTitle?.trim() || args.run.phase;
+  const status = (args.backgroundChildren ?? 0) > 0 ? 'running'
+    : args.primaryFailed && args.run.status !== 'cancelled' ? 'blocked'
+      : args.run.status;
+  const live = isLiveRunStatus(status);
+  const tone = deriveRunOverviewTone(status);
+  const language = args.language ?? 'zh';
+  const sessionTitle = args.sessionTitle?.trim();
+  const automaticTitle = sessionTitle && splitCronSessionTitleParts(sessionTitle)
+    ? getLocalizedSessionTitle(sessionTitle, language) : null;
+  const runTitle = args.run.title?.trim()
+    ? formatEditRoleUserPrompt(args.run.title.trim(), languages[language].roleEditReceipt.userPrompt, args.roleLabels)
+    : undefined;
+  const displaySessionTitle = sessionTitle ? getLocalizedSessionTitle(sessionTitle, language).trim() : '';
+  const title = automaticTitle || displaySessionTitle || runTitle || args.run.phase;
+  const subtitle = runTitle && runTitle !== title ? runTitle : null;
   const total = args.todoProgress?.total ?? 0;
   const completed = args.todoProgress?.completed ?? 0;
 
   return {
     title,
+    subtitle,
     // 完成/异常态不摆当前动作句（异常态由 outcome 人话结局顶替）
-    phase: tone === 'live' || tone === 'waiting'
+    phase: !args.primaryFailed && (tone === 'live' || tone === 'waiting')
       ? (args.run.phase && args.run.phase !== title ? args.run.phase : null)
       : null,
-    status: args.run.status,
+    status,
     tone,
     steps: total > 0
       ? { current: tone === 'done' ? total : Math.min(completed + 1, total), total }
       : null,
-    outcome: tone === 'error'
-      ? (args.run.status === 'cancelled' ? 'cancelled' : 'error')
-      : null,
+    terminal: resolveRunTerminalKey({ ...args.run, status }),
     elapsedMs: elapsedMs(args.run, live, args.now),
     live,
   };
@@ -107,4 +131,15 @@ export function formatElapsedClock(ms: number): string {
   return hours > 0
     ? `${hours}:${mm}:${String(seconds).padStart(2, '0')}`
     : `${mm}:${String(seconds).padStart(2, '0')}`;
+}
+
+/** Hidden completion wakes do not replace the outcome of the user's failed request. */
+export function hasFailedCurrentRequest(messages: readonly Message[] = []): boolean {
+  let failed = false;
+  for (const message of messages) {
+    if (message.isMeta || message.metadata?.automation || (message.visibility && message.visibility !== 'active')) continue;
+    if (message.role === 'user') failed = false;
+    else if (message.role === 'assistant' && message.metadata?.agentError) failed = true;
+  }
+  return failed;
 }

@@ -1,25 +1,8 @@
+import { resolveExplicitAgentOverride } from '../../agent/explicitAgentOverride';
 import { UNATTENDED_TRUST_NOTICE } from '../../../shared/unattendedTrust';
-// ============================================================================
-// Role Proactivity — 角色主动性（cadence 触发器 + 醒来循环）
-// ============================================================================
-//
-// 设计：内部文档
-//
-// 核心循环（§3 八步）：
-//   预算检查 → 实例化（带记忆）→ 创建会话 → 跑实例 → 解析四选一决策
-//   → 沉默归档/非沉默推送 → 写回履历 → 实例销毁
-//
-// 两个触发入口共用本循环：
-//   - cadence：cron 到点（role-wake action → wakeRole(roleId, 'cadence')）
-//   - event：长任务跑完（Stop hook 链路 → wakeRole(roleId, 'event')）
-// ============================================================================
-
+// Role proactivity: cadence/event → budget → wake → decision → history.
 import { createLogger } from '../infra/logger';
-import {
-  evaluateNotificationPolicy,
-  sanitizeNotificationText,
-} from '../infra/notificationPolicy';
-import { ROLE_PROACTIVITY, SWARM_GOAL } from '../../../shared/constants';
+import { ROLE_ASSETS, ROLE_PROACTIVITY, SWARM_GOAL } from '../../../shared/constants';
 import type {
   RoleProactivityConfig,
   RoleProactivityLevel,
@@ -32,29 +15,28 @@ import { runRoleWriteBack } from './roleWriteBack';
 import {
   formatTopicPreferencePrompt,
   parseWakeRationale,
+  plainWakeSummary,
   stripWakeMarkup,
   topicExcludeHits,
 } from './wakeRationale';
-import { getSessionAutomationService } from '../sessionAutomation';
-import type { SessionAutomationEventKind, SessionAutomationStatus } from '../../../shared/contract/sessionAutomation';
-import { isExternalSideEffectTool } from '../../tools/externalSideEffect';
+import { recordWakeDecision, WAKE_LEDGER_PROMPT } from './roleWakeLedger';
+import { withRoleWakeAutomation } from './roleWakeAutomation';
+import { assertUnattendedBudgetAvailable } from './unattendedBudgetGate';
 import { getKnownToolNames } from '../../tools/knownToolNames';
-import { resolveRoleToolBoundary, toRoleBoundaryRunAllowlist } from './rolePersonalization';
+import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
+import { resolveTurnToolFace } from '../../agent/runtime/turnToolFace';
 import { correctDecisionForUnreadableSources, lastWakeDateFromHistory, resolveWakeExternalDelta, storeWakeProposalsFromWake } from './roleWakeFindWork';
+import {
+  observeGoalPauseFromEvents,
+  withGoalPauseAbort,
+  withWakeRunTimeout,
+  type GoalPauseObservation,
+} from './wakeRunGuard';
 
 const logger = createLogger('RoleProactivity');
 
-// ----------------------------------------------------------------------------
 // 配置解析（设计 §4：settings per-role 覆盖 > 角色 frontmatter > 全局默认）
-// ----------------------------------------------------------------------------
-
-/**
- * 解析一个角色的主动性配置。
- * 优先级：settings.roleAssets.proactivity.roles[roleId]（用户改的）
- *       > 角色 frontmatter proactivity-level / proactivity-cadence（角色定义自带）
- *       > settings.roleAssets.proactivity.defaultLevel（用户全局默认）
- *       > ROLE_PROACTIVITY.DEFAULT_LEVEL（常量兜底）
- */
+/** 配置优先级：settings per-role > frontmatter > settings default > ROLE_PROACTIVITY.DEFAULT_LEVEL。 */
 export async function resolveRoleProactivityConfig(roleId: string): Promise<RoleProactivityConfig> {
   // 1) settings per-role 覆盖
   let settingsDefault: RoleProactivityLevel | undefined;
@@ -95,10 +77,7 @@ function minutesSinceMidnight(value: string): number | null {
   return Number(match[1]) * 60 + Number(match[2]);
 }
 
-/**
- * 判断本地时间是否落在免打扰时段内。
- * start 为闭区间，end 为开区间；start === end 视为空时段。
- */
+/** 判断本地时间是否落在免打扰时段内。 start 为闭区间，end 为开区间；start === end 视为空时段。 */
 export function isWithinQuietHours(
   now: Date,
   quietHours: RoleProactivityConfig['quietHours'],
@@ -114,10 +93,7 @@ export function isWithinQuietHours(
     : current >= start || current < end;
 }
 
-// ----------------------------------------------------------------------------
 // 预算护栏（设计 §6：每角色每天最多醒 N 次，cadence + event 合计）
-// ----------------------------------------------------------------------------
-
 /** 履历中醒来条目的产物标签（按它统计当天醒来次数） */
 function wakeHistoryLabel(trigger: RoleWakeTrigger): string {
   return `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}(${trigger})`;
@@ -133,10 +109,7 @@ export async function countWakesToday(roleId: string): Promise<number> {
   ).length;
 }
 
-// ----------------------------------------------------------------------------
 // 醒来 prompt（设计 §3.1）
-// ----------------------------------------------------------------------------
-
 export function buildWakePrompt(
   trigger: RoleWakeTrigger,
   extraContext?: string,
@@ -144,7 +117,7 @@ export function buildWakePrompt(
   externalDeltaSection?: string,
 ): string {
   const lines = [
-    `你被${trigger === 'cadence' ? '定时' : '任务结束事件'}唤醒。这不是用户发来的消息，用户现在不在。`,
+    trigger === 'cadence' ? ROLE_ASSETS.WAKE_PROMPT_HEAD_CADENCE : ROLE_ASSETS.WAKE_PROMPT_HEAD_EVENT,
     '',
     '你的任务：',
     '1. 读你的工作履历（上面角色资产注入块里），找出你经手过的产物',
@@ -164,6 +137,7 @@ export function buildWakePrompt(
     '5. 若决策是 report 或 suggest，末尾还必须带：',
     '   <rationale>为什么现在值得打扰用户，最多两句。必须来自你实际检查到的履历或产物，不许事后编。</rationale>',
     '   <evidence>依据：会话 / 文件 / 记忆条目的引用；没有就留空</evidence>',
+    ...WAKE_LEDGER_PROMPT,
     '',
     `预算约束：你最多有 ${ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS} 轮工具调用，超出会被强制结束，重要的事先做。`,
   ];
@@ -190,10 +164,7 @@ export interface AdvanceGoalProposal {
   verify?: string;
 }
 
-/**
- * 从 advance 醒来产出解析 goal 提案。
- * 有 <goal> 标记 → 返回提案（含可选 <verify>）；无 → 返回 null（按普通 advance 处理，不发起 goal run）。
- */
+/** 从 advance 醒来产出解析 goal 提案。 有 <goal> 标记 → 返回提案（含可选 <verify>）；无 → 返回 null（按普通 advance 处理，不发起 goal run）。 */
 export function parseAdvanceGoalProposal(finalOutput: string): AdvanceGoalProposal | null {
   const goalMatch = finalOutput.match(SWARM_GOAL.GOAL_TAG_PATTERN);
   const goal = goalMatch?.[1]?.trim();
@@ -236,24 +207,18 @@ function inferGoalText(text: string, verify?: string): string {
   return '推进履历中的未完成待办';
 }
 
-/**
- * 模型偶尔会把明确的可验证下一步误标为 report。这里只在产出/角色资产里出现
- * 强推进信号时做确定性兜底，避免把普通巡检简报伪装成 advance。
- */
+/** 模型偶尔会把明确的可验证下一步误标为 report。这里只在产出/角色资产里出现 强推进信号时做确定性兜底，避免把普通巡检简报伪装成 advance。 */
 export function inferAdvanceGoalProposalFromWake(finalOutput: string, contextBlock?: string | null): AdvanceGoalProposal | null {
   const explicitProposal = parseAdvanceGoalProposal(finalOutput);
   if (explicitProposal) return explicitProposal;
-  const source = [finalOutput, contextBlock ?? ''].filter((s) => s.trim().length > 0).join('\n');
+  const source = [stripWakeMarkup(finalOutput), contextBlock ?? ''].filter((s) => s.trim().length > 0).join('\n');
   if (!ADVANCE_SIGNAL_PATTERN.test(source)) return null;
   const verify = inferVerifyCommand(source);
   const goal = inferGoalText(source, verify);
   return verify ? { goal, verify } : { goal };
 }
 
-// ----------------------------------------------------------------------------
 // 醒来循环（设计 §3）
-// ----------------------------------------------------------------------------
-
 export interface WakeRoleOptions {
   /** event 触发时的来源会话（长任务所在会话） */
   sourceSessionId?: string;
@@ -263,13 +228,12 @@ export interface WakeRoleOptions {
   handoffPrompt?: string;
   /** 工作目录（项目记忆 key）；不传用当前会话的 */
   workspacePath?: string;
+  /** 醒来 run 墙钟超时（ms，主醒来与 advance goal run 各生效一次）；
+   *  缺省 ROLE_PROACTIVITY.WAKE_TIMEOUT_MS（测试注入短超时用，不写魔法数字）。 */
+  wakeTimeoutMs?: number;
 }
 
-/**
- * 角色醒来完整循环。
- * 返回 RoleWakeResult（cron 执行记录 / E2E 验收用），不向上抛业务异常
- * （基础设施异常如 orchestrator 不可用仍会抛，让 cron 执行记录标 failed）。
- */
+/** 角色醒来完整循环。 返回 RoleWakeResult（cron 执行记录 / E2E 验收用），不向上抛业务异常 （基础设施异常如 orchestrator 不可用仍会抛，让 cron 执行记录标 failed）。 */
 export async function wakeRole(
   roleId: string,
   trigger: RoleWakeTrigger,
@@ -311,27 +275,6 @@ export async function wakeRole(
     return { roleId, trigger, status: 'skipped', skipReason: 'quiet_hours' };
   }
 
-  // ---- 步骤 2：空产物守卫（成本闸）+ 外部增量巡检 ----
-  // cadence 醒来的输入是"自己经手过的产物"；履历里没有任何产物条目（排除醒来记录本身）
-  // 就没有东西可巡检，确定性静默，不烧模型 token。event 触发不受此限（run 总结的输入是 runSummary）。
-  let externalDelta: Awaited<ReturnType<typeof resolveWakeExternalDelta>> | undefined;
-  if (trigger === 'cadence') {
-    const allHistory = await loadRoleHistory(roleId, Number.MAX_SAFE_INTEGER);
-    const productEntries = allHistory.filter((l) => !l.includes(ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX));
-    externalDelta = await resolveWakeExternalDelta({ roleId, hasProducts: productEntries.length > 0, lastWakeDate: lastWakeDateFromHistory(allHistory), config });
-    if (productEntries.length === 0 && externalDelta.sourceNames.length === 0) {
-      logger.info('Wake resolved to silence: no products in history', { roleId, trigger });
-      await appendRoleHistory(roleId, {
-        date: new Date().toISOString().slice(0, 10),
-        artifactLabel: wakeHistoryLabel(trigger),
-        artifactRef: '-',
-        summary: '巡检无需行动（履历中没有产物）',
-      });
-      return { roleId, trigger, status: 'completed', decision: 'silence', summary: '履历中没有产物，无需巡检' };
-    }
-  }
-
-  // ---- 步骤 3：实例化（带记忆；非持久化角色在这里抛错）----
   const { getSessionManager } = await import('../infra/sessionManager');
   const { getConfigService } = await import('../core/configService');
   const { resolveSessionDefaultModelConfig } = await import('../core/sessionDefaults');
@@ -350,13 +293,45 @@ export async function wakeRole(
     ?? settings.workspace?.recentDirectories?.[0]
     ?? settings.workspace?.defaultDirectory;
 
+  const now = new Date();
+  const recordDecision = (input: Parameters<typeof recordWakeDecision>[4]) =>
+    recordWakeDecision(roleId, trigger, workspacePath, now.getTime(), input);
+
+  // ---- 步骤 2：空产物守卫（成本闸）+ 外部增量巡检 ----
+  // cadence 醒来的输入是"自己经手过的产物"；履历里没有任何产物条目（排除醒来记录本身）
+  // 就没有东西可巡检，确定性静默，不烧模型 token。event 触发不受此限（run 总结的输入是 runSummary）。
+  let externalDelta: Awaited<ReturnType<typeof resolveWakeExternalDelta>> | undefined;
+  if (trigger === 'cadence') {
+    const allHistory = await loadRoleHistory(roleId, Number.MAX_SAFE_INTEGER);
+    const productEntries = allHistory.filter((l) => !l.includes(ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX));
+    const { allowedToolNames: declaredWakeTools } = await resolveWakeRunToolScope(roleId);
+    externalDelta = await resolveWakeExternalDelta({
+      roleId,
+      hasProducts: productEntries.length > 0,
+      lastWakeDate: lastWakeDateFromHistory(allHistory),
+      config,
+      ...(declaredWakeTools ? { roleToolNames: declaredWakeTools } : {}),
+    });
+    if (productEntries.length === 0 && externalDelta.sourceNames.length === 0) {
+      logger.info('Wake resolved to silence: no products in history', { roleId, trigger });
+      await appendRoleHistory(roleId, {
+        date: new Date().toISOString().slice(0, 10),
+        artifactLabel: wakeHistoryLabel(trigger),
+        artifactRef: '-',
+        summary: '巡检无需行动（履历中没有产物）',
+      });
+      const decision = await recordDecision({ decision: 'silence', silenceReason: 'no_products' });
+      return { roleId, trigger, status: 'completed', decision, summary: '履历中没有产物，无需巡检' };
+    }
+  }
+
+  // ---- 步骤 3：实例化（带记忆）----
   const instantiation = await instantiateRole(roleId, trigger, {
     task: `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}（${trigger}）`,
     workspacePath,
   });
 
   // ---- 步骤 4：创建醒来会话（origin 标记 role-cadence，防 event 递归触发）----
-  const now = new Date();
   const titleStamp = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   const session = await sessionManager.createSession({
     title: `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX} ${titleStamp}`,
@@ -378,251 +353,210 @@ export async function wakeRole(
     },
   });
 
-  if (options?.sourceSessionId) {
-    try {
-      await getSessionAutomationService().recordCreated({
-        id: `role_wake:${session.id}`,
-        sourceSessionId: options.sourceSessionId,
-        type: 'role_wake',
-        status: 'running',
-        title: `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`,
-        cadenceLabel: trigger === 'event' ? '任务完成后唤醒' : '定时醒来',
-        sourceRefId: session.id,
-        resultSessionId: session.id,
-        config: {
+  return withRoleWakeAutomation({
+    sessionId: session.id, roleId, trigger, sourceSessionId: options?.sourceSessionId,
+    title: `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`, handoffPrompt: options?.handoffPrompt,
+  }, async () => {
+    // ---- 步骤 5：跑实例（角色 agent 定义 + 记忆注入 + 迭代数硬约束）----
+    // 双路径：Electron main 走 TaskManager orchestrator（UI 事件路由 / 权限弹窗）；
+    // webServer/headless（发行版后端）走 cli/bootstrap createAgentLoop（与 /api/run 同源）。
+    // 无人值守必须套墙钟超时（D3）：run 挂死时取消底层 run 并抛错，cron 执行行标 failed。
+    const wakePrompt = buildWakePrompt(trigger, options?.runSummary, config, externalDelta?.section);
+    const { getTaskManager } = await import('../../task');
+    const tm = getTaskManager();
+    const orchestrator = tm.getOrCreateCurrentOrchestrator(session.id);
+    const wakeTimeoutMs = options?.wakeTimeoutMs ?? ROLE_PROACTIVITY.WAKE_TIMEOUT_MS;
+    assertUnattendedBudgetAvailable();
+
+    if (orchestrator) {
+      if (workspacePath) {
+        tm.setWorkingDirectory(session.id, workspacePath);
+      }
+      // 醒来是无人值守运行：与 cron agent 同口径走 async_agent，预算记到无人值守池而非前台池。
+      orchestrator.setExecutionTopology('async_agent');
+      const wakeTools = await resolveWakeRunToolScope(roleId);
+      try {
+        await withWakeRunTimeout(() => orchestrator.sendMessage(wakePrompt, undefined, {
+          mode: 'normal',
+          inputSource: 'automation',
+          systemInstructions: [UNATTENDED_TRUST_NOTICE],
+          disableAutoAgent: true,
+          agentOverrideId: roleId,
+          turnSystemContext: instantiation.contextBlock ? [instantiation.contextBlock] : undefined,
+          maxIterations: ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS,
+          ...(wakeTools.allowedToolNames ? { allowedToolNames: wakeTools.allowedToolNames } : {}),
+          ...(wakeTools.deniedToolNames?.length ? { deniedToolNames: wakeTools.deniedToolNames } : {}),
+        }), {
           roleId,
-          trigger,
-          ...(options.handoffPrompt ? {
-            handoffPrompt: options.handoffPrompt,
-            nextStage: { prompt: options.handoffPrompt, title: '角色唤醒后继续' },
-          } : {}),
-        },
-      });
-    } catch (err) {
-      logger.warn('Role wake automation creation feedback failed', { roleId, sessionId: session.id, error: String(err) });
-    }
-  }
-
-  // ---- 步骤 5：跑实例（角色 agent 定义 + 记忆注入 + 迭代数硬约束）----
-  // 双路径：Electron main 走 TaskManager orchestrator（UI 事件路由 / 权限弹窗）；
-  // webServer/headless（发行版后端）走 cli/bootstrap createAgentLoop（与 /api/run 同源）。
-  const wakePrompt = buildWakePrompt(trigger, options?.runSummary, config, externalDelta?.section);
-  const { getTaskManager } = await import('../../task');
-  const tm = getTaskManager();
-  const orchestrator = tm.getOrCreateCurrentOrchestrator(session.id);
-
-  if (orchestrator) {
-    if (workspacePath) {
-      tm.setWorkingDirectory(session.id, workspacePath);
-    }
-    const wakeTools = await resolveWakeRunToolScope(roleId);
-    try {
-      await orchestrator.sendMessage(wakePrompt, undefined, {
-        mode: 'normal',
-        inputSource: 'automation',
-        systemInstructions: [UNATTENDED_TRUST_NOTICE],
-        disableAutoAgent: true,
-        agentOverrideId: roleId,
-        turnSystemContext: instantiation.contextBlock ? [instantiation.contextBlock] : undefined,
-        maxIterations: ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS,
-        ...(wakeTools.allowedToolNames ? { allowedToolNames: wakeTools.allowedToolNames } : {}),
-        ...(wakeTools.deniedToolNames?.length ? { deniedToolNames: wakeTools.deniedToolNames } : {}),
-      });
-    } finally {
-      tm.cleanup(session.id);
-    }
-  } else {
-    await runWakeViaCliLoop({
-      sessionId: session.id,
-      roleId,
-      wakePrompt,
-      contextBlock: instantiation.contextBlock,
-      workspacePath,
-    });
-  }
-
-  // ---- 步骤 6：读最终产出，解析四选一决策 ----
-  // 两条路径都把消息持久化进会话（orchestrator / CLI），统一从会话读最后一条 assistant 消息。
-  const sessionWithMessages = await sessionManager.getSession(session.id);
-  const assistantMessages = (sessionWithMessages?.messages ?? []).filter((m) => m.role === 'assistant' && m.content);
-  const finalOutput = assistantMessages.length > 0 ? assistantMessages[assistantMessages.length - 1].content : '';
-
-  const parsedDecision = parseWakeDecision(finalOutput);
-  const inferredAdvanceProposal = parsedDecision === 'advance'
-    ? null
-    : inferAdvanceGoalProposalFromWake(finalOutput, instantiation.contextBlock);
-  let decision = inferredAdvanceProposal ? 'advance' : parsedDecision;
-  const parsedRationale = parseWakeRationale(finalOutput);
-  // exclude 是硬约束：命中则压成 silence。rationale 解析失败不影响原决策。
-  const excludeSource = [finalOutput, parsedRationale.rationale ?? ''].join('\n');
-  const excluded = topicExcludeHits(excludeSource, config.topicsExclude);
-  if (excluded) {
-    logger.info('Wake decision forced to silence: excluded topic', { roleId, trigger, parsedDecision });
-    decision = 'silence';
-  }
-  if (externalDelta?.section && !excluded) decision = correctDecisionForUnreadableSources({ decision, finalOutput, sourceNames: externalDelta.sourceNames, roleId });
-  await storeWakeProposalsFromWake({ roleId, finalOutput, config });
-  let summary = stripWakeMarkup(finalOutput)
-    .slice(0, ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
-  if (inferredAdvanceProposal && !excluded) {
-    logger.info('Wake decision inferred as advance from verifiable next-step signals', {
-      roleId,
-      trigger,
-      parsedDecision,
-      hasVerify: !!inferredAdvanceProposal.verify,
-    });
-  }
-
-  // ---- 步骤 6.5：advance 合流（P4）——多步推进升级为带完成判定的 goal run ----
-  // 醒来实例是侦察兵（便宜，判断要不要推进/推进什么）；goal run 是执行者（带闸，干完过验证）。
-  // 仅当 advance 且模型给出 <goal> 提案时升级；提案缺省 → 按普通 advance（侦察兵已自己做完）处理。
-  let advanceGoalStatus: 'met' | 'aborted' | undefined;
-  if (decision === 'advance' && !excluded) {
-    const proposal = parseAdvanceGoalProposal(finalOutput) ?? inferredAdvanceProposal;
-    if (proposal) {
-      logger.info('Advance → goal run', { roleId, goal: proposal.goal, hasVerify: !!proposal.verify });
-      advanceGoalStatus = await launchAdvanceGoalRun({
+          sessionId: session.id,
+          phase: 'wake-run', timeoutMs: wakeTimeoutMs,
+          cancel: () => orchestrator.cancel(),
+          settled: () => tm.whenAgentEventsSettled(session.id),
+        });
+      } finally {
+        tm.cleanup(session.id);
+      }
+    } else {
+      await runWakeViaCliLoop({
         sessionId: session.id,
         roleId,
-        proposal,
+        wakePrompt,
         contextBlock: instantiation.contextBlock,
         workspacePath,
-        orchestrator: tm.getOrCreateCurrentOrchestrator(session.id),
-        taskManager: tm,
+        timeoutMs: wakeTimeoutMs,
       });
-      summary = `[goal:${advanceGoalStatus}] ${proposal.goal}`.slice(0, ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
     }
-  }
 
-  // ---- 步骤 7：沉默处理（归档会话，不打扰用户）----
-  if (decision === 'silence') {
-    await sessionManager.archiveSession(session.id);
-    logger.info('Wake completed silently, session archived', { roleId, trigger, sessionId: session.id });
-  } else {
-    // ---- 步骤 8：非沉默推送（会话留在列表；realtime 档加桌面通知）----
-    if (config.level === 'realtime') {
-      await sendDesktopNotification(
-        `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`,
-        summary || `角色 ${roleId} 醒来产出了新内容`,
-      );
+    // ---- 步骤 6：读最终产出，解析四选一决策 ----
+    // 两条路径都把消息持久化进会话（orchestrator / CLI），统一从会话读最后一条 assistant 消息。
+    const sessionWithMessages = await sessionManager.getSession(session.id);
+    const assistantMessages = (sessionWithMessages?.messages ?? []).filter((m) => m.role === 'assistant' && m.content);
+    const finalOutput = assistantMessages.length > 0 ? assistantMessages[assistantMessages.length - 1].content : '';
+
+    const parsedDecision = parseWakeDecision(finalOutput);
+    const inferredAdvanceProposal = parsedDecision === 'advance'
+      ? null
+      : inferAdvanceGoalProposalFromWake(finalOutput, instantiation.contextBlock);
+    let decision = inferredAdvanceProposal ? 'advance' : parsedDecision;
+    const parsedRationale = parseWakeRationale(finalOutput);
+    // exclude 是硬约束：命中则压成 silence。rationale 解析失败不影响原决策。
+    const excludeSource = [finalOutput, parsedRationale.rationale ?? ''].join('\n');
+    const excluded = topicExcludeHits(excludeSource, config.topicsExclude);
+    if (excluded) {
+      logger.info('Wake decision forced to silence: excluded topic', { roleId, trigger, parsedDecision });
+      decision = 'silence';
     }
-    logger.info('Wake completed with output', { roleId, trigger, decision, sessionId: session.id });
-  }
+    if (externalDelta?.section && !excluded) decision = correctDecisionForUnreadableSources({ decision, finalOutput, sourceNames: externalDelta.sourceNames, roleId });
+    await storeWakeProposalsFromWake({ roleId, finalOutput, config });
+    const wakeText = stripWakeMarkup(finalOutput);
+    let summary = plainWakeSummary(wakeText, parsedRationale.rationale);
+    if (inferredAdvanceProposal && !excluded) {
+      logger.info('Wake decision inferred as advance from verifiable next-step signals', {
+        roleId,
+        trigger,
+        parsedDecision,
+        hasVerify: !!inferredAdvanceProposal.verify,
+      });
+    }
 
-  // ---- 步骤 8.5：suggest/report 才把 rationale 写进助手消息（沉默/推进不展示「没有记录理由」）----
-  const recordWhy = decision === 'suggest' || decision === 'report';
-  const lastAssistant = assistantMessages.length > 0 ? assistantMessages[assistantMessages.length - 1] : undefined;
-  if (recordWhy && lastAssistant?.id) {
-    try {
-      await sessionManager.updateMessage(lastAssistant.id, {
-        metadata: {
-          ...(lastAssistant.metadata ?? {}),
-          wakeRationale: {
-            ...(parsedRationale.rationale ? { rationale: parsedRationale.rationale } : {}),
-            ...(parsedRationale.evidence ? { evidence: parsedRationale.evidence } : {}),
-            missing: parsedRationale.missing,
+    // ---- 步骤 6.5：advance 合流（P4）——多步推进升级为带完成判定的 goal run ----
+    // 醒来实例是侦察兵（便宜，判断要不要推进/推进什么）；goal run 是执行者（带闸，干完过验证）。
+    // 仅当 advance 且模型给出 <goal> 提案时升级；提案缺省 → 按普通 advance（侦察兵已自己做完）处理。
+    let advanceGoalStatus: 'met' | 'aborted' | undefined;
+    if (decision === 'advance' && !excluded) {
+      const proposal = parseAdvanceGoalProposal(finalOutput) ?? inferredAdvanceProposal;
+      if (proposal) {
+        logger.info('Advance → goal run', { roleId, goal: proposal.goal, hasVerify: !!proposal.verify });
+        assertUnattendedBudgetAvailable();
+        advanceGoalStatus = await launchAdvanceGoalRun({
+          sessionId: session.id,
+          roleId,
+          proposal,
+          contextBlock: instantiation.contextBlock,
+          workspacePath,
+          orchestrator: tm.getOrCreateCurrentOrchestrator(session.id),
+          taskManager: tm,
+          timeoutMs: wakeTimeoutMs,
+        });
+        summary = `[goal:${advanceGoalStatus}] ${proposal.goal}`.slice(0, ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
+      }
+    }
+
+    const committedDecision = await recordDecision({
+      decision, finalOutput, rationale: parsedRationale.rationale, summary,
+      preserveReport: parsedDecision === 'silence',
+      ...(excluded ? { silenceReason: 'excluded_topic' } : {}),
+    });
+    if (committedDecision !== decision) summary = '';
+    decision = committedDecision;
+
+    // ---- 步骤 7：沉默处理（归档会话，不打扰用户）----
+    if (decision === 'silence') {
+      await sessionManager.archiveSession(session.id);
+      logger.info('Wake completed silently, session archived', { roleId, trigger, sessionId: session.id });
+    } else {
+      // ---- 步骤 8：非沉默推送（会话留在列表；realtime 档加桌面通知）----
+      if (config.level === 'realtime') {
+        const { notificationService } = await import('../infra/notificationService');
+        notificationService.notifyRoleWakeOutput({
+          sessionId: session.id,
+          title: `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`,
+          body: summary, roleId,
+        });
+      }
+      logger.info('Wake completed with output', { roleId, trigger, decision, sessionId: session.id });
+    }
+
+    // ---- 步骤 8.5：suggest/report 才把 rationale 写进助手消息（沉默/推进不展示「没有记录理由」）----
+    const recordWhy = decision === 'suggest' || decision === 'report';
+    const lastAssistant = assistantMessages.length > 0 ? assistantMessages[assistantMessages.length - 1] : undefined;
+    if (recordWhy && lastAssistant?.id) {
+      try {
+        await sessionManager.updateMessage(lastAssistant.id, {
+          metadata: {
+            ...(lastAssistant.metadata ?? {}),
+            wakeRationale: {
+              ...(parsedRationale.rationale ? { rationale: parsedRationale.rationale } : {}),
+              ...(parsedRationale.evidence ? { evidence: parsedRationale.evidence } : {}),
+              missing: parsedRationale.missing,
+            },
           },
-        },
-      });
-    } catch (err) {
-      logger.warn('Wake rationale metadata persist failed', { roleId, error: String(err) });
+        });
+      } catch (err) {
+        logger.warn('Wake rationale metadata persist failed', { roleId, error: String(err) });
+      }
     }
-  }
 
-  // ---- 步骤 9：写回履历（含沉默；决策入履历便于统计沉默率）+ 记忆写回 ----
-  // why 是履历独立字段，不拼进 summary 尾巴，也不走 summary 截断。
-  const today = now.toISOString().slice(0, 10);
-  const historySummary = decision === 'silence'
-    ? (excluded ? '命中排除话题，已停止汇报' : '巡检无需行动')
-    : `[${decision}] ${summary || '（无摘要）'}`;
-  await appendRoleHistory(roleId, {
-    date: today,
-    artifactLabel: wakeHistoryLabel(trigger),
-    artifactRef: '-',
-    summary: historySummary,
-    ...(recordWhy ? {
-      why: parsedRationale.missing ? '(missing)' : parsedRationale.rationale,
-      ...(parsedRationale.evidence ? { evidence: parsedRationale.evidence } : {}),
-    } : {}),
-  });
+    // ---- 步骤 9：写回履历（含沉默；决策入履历便于统计沉默率）+ 记忆写回 ----
+    // why 是履历独立字段，不拼进 summary 尾巴，也不走 summary 截断。
+    const today = now.toISOString().slice(0, 10);
+    const historySummary = decision === 'silence'
+      ? (excluded ? '命中排除话题，已停止汇报' : '巡检无需行动')
+      : `[${decision}] ${summary || '（无摘要）'}`;
+    await appendRoleHistory(roleId, {
+      date: today,
+      artifactLabel: wakeHistoryLabel(trigger),
+      artifactRef: '-',
+      summary: historySummary,
+      ...(recordWhy ? {
+        why: parsedRationale.missing ? '(missing)' : parsedRationale.rationale,
+        ...(parsedRationale.evidence ? { evidence: parsedRationale.evidence } : {}),
+      } : {}),
+    });
 
-  if (decision !== 'silence') {
-    // 记忆写回异步执行（quick model 判断 + write gate），失败只记日志
-    runRoleWriteBack({
+    if (decision !== 'silence') {
+      // 记忆写回异步执行（quick model 判断 + write gate），失败只记日志
+      runRoleWriteBack({
+        roleId,
+        workspacePath,
+        taskPrompt: `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}（${trigger} 触发）`,
+        finalOutput,
+      }).catch((err) => logger.warn('Wake write-back failed', { roleId, error: String(err) }));
+    }
+
+    // RoleWake hook 事件（可扩展性：用户可挂自己的 command/http hook 转发）
+    fireRoleWakeHook(roleId, trigger, decision, session.id, workspacePath).catch(
+      (err) => logger.warn('RoleWake hook failed', { roleId, error: String(err) }),
+    );
+
+    return {
       roleId,
-      workspacePath,
-      taskPrompt: `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}（${trigger} 触发）`,
-      finalOutput,
-    }).catch((err) => logger.warn('Wake write-back failed', { roleId, error: String(err) }));
-  }
-
-  // RoleWake hook 事件（可扩展性：用户可挂自己的 command/http hook 转发）
-  fireRoleWakeHook(roleId, trigger, decision, session.id, workspacePath).catch(
-    (err) => logger.warn('RoleWake hook failed', { roleId, error: String(err) }),
-  );
-
-  if (options?.sourceSessionId) {
-    const event: SessionAutomationEventKind = decision === 'silence'
-      ? 'skipped'
-      : decision === 'advance' && advanceGoalStatus === 'met'
-        ? 'stage_ready'
-        : 'completed';
-    const status: SessionAutomationStatus = decision === 'silence'
-      ? 'skipped'
-      : decision === 'advance' && advanceGoalStatus === 'aborted'
-        ? 'failed'
-        : 'completed';
-    try {
-      await getSessionAutomationService().recordEvent({
-        automationId: `role_wake:${session.id}`,
-        event,
-        status,
-        recordStatus: status,
-        resultSessionId: session.id,
-        summary: decision === 'silence'
-          ? '巡检无需行动。'
-          : `[${decision}] ${summary || '角色醒来产出了新内容'}`,
-        eventId: `role_wake:${session.id}:${decision}:${advanceGoalStatus ?? 'none'}`,
-        lastRunAt: Date.now(),
-        configPatch: {
-          decision,
-          advanceGoalStatus,
-          ...(recordWhy ? {
-            ...(parsedRationale.rationale ? { rationale: parsedRationale.rationale } : {}),
-            ...(parsedRationale.evidence ? { evidence: parsedRationale.evidence } : {}),
-            rationaleMissing: parsedRationale.missing,
-          } : {}),
-          ...(options.handoffPrompt ? {
-            handoffPrompt: options.handoffPrompt,
-            nextStage: { prompt: options.handoffPrompt, title: '角色唤醒后继续' },
-          } : {}),
-        },
-      });
-    } catch (err) {
-      logger.warn('Role wake automation result feedback failed', { roleId, sessionId: session.id, error: String(err) });
-    }
-  }
-
-  return {
-    roleId,
-    trigger,
-    status: 'completed',
-    decision,
-    sessionId: session.id,
-    summary,
-    advanceGoalStatus,
-    ...(recordWhy ? {
-      ...(parsedRationale.rationale ? { rationale: parsedRationale.rationale } : {}),
-      ...(parsedRationale.evidence ? { evidence: parsedRationale.evidence } : {}),
-      rationaleMissing: parsedRationale.missing,
-    } : {}),
-  };
+      trigger,
+      status: 'completed',
+      decision,
+      sessionId: session.id,
+      summary,
+      advanceGoalStatus,
+      ...(recordWhy ? {
+        ...(parsedRationale.rationale ? { rationale: parsedRationale.rationale } : {}),
+        ...(parsedRationale.evidence ? { evidence: parsedRationale.evidence } : {}),
+        rationaleMissing: parsedRationale.missing,
+      } : {}),
+    };
+  });
 }
 
-// ----------------------------------------------------------------------------
 // event 入口：长任务跑完触发（设计 §2.2）
-// ----------------------------------------------------------------------------
-
 /** 本次 run 中 spawn 过的持久化角色（sessionId → roleIds），run 结束后据此触发 event 醒来 */
 const roleParticipationBySession = new Map<string, Set<string>>();
 
@@ -643,10 +577,7 @@ function takeRoleParticipation(sessionId: string): string[] {
   return roles;
 }
 
-/**
- * 长任务跑完触发参与角色醒来（runFinalizer 在 run 成功收尾后 fire-and-forget 调用）。
- * 条件（设计 §2.2）：run 达到长任务门槛 + 本次 run spawn 过持久化角色 + 非醒来会话（防递归）。
- */
+/** 长任务跑完触发参与角色醒来（runFinalizer 在 run 成功收尾后 fire-and-forget 调用）。 条件（设计 §2.2）：run 达到长任务门槛 + 本次 run spawn 过持久化角色 + 非醒来会话（防递归）。 */
 export async function triggerEventWakes(sessionId: string, iterations: number, runSummary?: string): Promise<void> {
   // 长任务门槛不满足 → 清记录直接返回
   if (iterations < ROLE_PROACTIVITY.LONG_TASK_MIN_TURNS) {
@@ -693,14 +624,8 @@ export async function triggerEventWakes(sessionId: string, iterations: number, r
   }
 }
 
-// ----------------------------------------------------------------------------
 // cadence cron job 同步注册（设计 §2.1，参考 memory-consolidation 幂等模式）
-// ----------------------------------------------------------------------------
-
-/**
- * 应用启动时调用：扫描所有持久化角色的主动性配置，按需注册/更新/清理 cadence cron job。
- * 幂等：以 ROLE_PROACTIVITY.CADENCE_JOB_TAG 为标识，每个角色一个 job。
- */
+/** 应用启动时调用：扫描所有持久化角色的主动性配置，按需注册/更新/清理 cadence cron job。 幂等：以 ROLE_PROACTIVITY.CADENCE_JOB_TAG 为标识，每个角色一个 job。 */
 export async function syncCadenceJobs(): Promise<{ registered: string[]; removed: string[] }> {
   const { getCronService } = await import('../../cron/cronService');
   const cron = getCronService();
@@ -747,7 +672,7 @@ export async function syncCadenceJobs(): Promise<{ registered: string[]; removed
 
     await cron.createJob({
       name: `[Cadence] ${roleId}`,
-      description: `角色主动性：${roleId} 定时醒来巡检（内部文档）`,
+      description: `${roleId} 定时醒来巡检，有值得你知道的事再告诉你`,
       scheduleType: 'cron',
       schedule: { type: 'cron', expression: cadence },
       action: { type: 'role-wake', roleId },
@@ -769,10 +694,7 @@ export async function syncCadenceJobs(): Promise<{ registered: string[]; removed
   return { registered, removed };
 }
 
-// ----------------------------------------------------------------------------
 // 内部 helpers
-// ----------------------------------------------------------------------------
-
 /**
  * 醒来 run 的工具面。
  * 角色声明了工具：从声明出发，先丢掉对外副作用工具（醒来时没有人在场），
@@ -793,32 +715,33 @@ export async function resolveWakeRunToolScope(roleId: string): Promise<{
   }
 
   if (!declared || declared.length === 0) {
-    // 已知名册不含运行时才连上的 MCP 名。角色把这类名字写进 tools 时，走下面的声明过滤。
-    const deniedToolNames = new Set<string>();
-    for (const name of getKnownToolNames()) {
-      if (isExternalSideEffectTool(name)) deniedToolNames.add(name);
-    }
-    if (isExternalSideEffectTool('mail_send')) deniedToolNames.add('mail_send');
-    return deniedToolNames.size > 0 ? { deniedToolNames: [...deniedToolNames] } : {};
+    const known = [...getKnownToolNames(), 'mail_send'];
+    const allowed = new Set(resolveTurnToolFace({ baseToolNames: known, roleId, wake: true })?.map((name) => resolveToolAlias(name).toLowerCase()));
+    const deniedToolNames = known.filter((name) => !allowed.has(resolveToolAlias(name).toLowerCase()));
+    return deniedToolNames.length > 0 ? { deniedToolNames: [...new Set(deniedToolNames)] } : {};
   }
 
-  const withoutExternal = declared.filter((tool) => !isExternalSideEffectTool(tool));
-  const boundary = resolveRoleToolBoundary(roleId, withoutExternal);
-  const allowed = boundary ? boundary.allowedTools : withoutExternal;
-  return { allowedToolNames: toRoleBoundaryRunAllowlist(allowed) };
+  return { allowedToolNames: resolveTurnToolFace({ declaredToolNames: declared, roleId, wake: true }) };
 }
 
-/**
- * headless 醒来路径：cli/bootstrap createAgentLoop（与 /api/run 同源的执行链路）。
- * webServer（发行版后端）没有 Electron main 的 TaskManager orchestrator，走这条。
- * 角色 system prompt 和记忆注入块通过 config.systemPrompt 附加；工具面走 resolveWakeRunToolScope。
- */
+/** headless 路径没有 orchestrator：自建 run 级 executor 并标 async_agent，预算才进无人值守池。 */
+async function createUnattendedRunExecutor(sessionId: string, workingDirectory: string) {
+  const { createRunToolExecutor } = await import('../../../cli/bootstrap');
+  const { createRunContext } = await import('../../runtime/runContext');
+  const runContext = createRunContext({ sessionId, workspace: workingDirectory });
+  const executor = createRunToolExecutor(runContext);
+  executor.setExecutionTopology('async_agent');
+  return { executor, runContext };
+}
+
+/** headless 醒来路径：cli/bootstrap createAgentLoop（与 /api/run 同源的执行链路）。 webServer（发行版后端）没有 Electron main 的 TaskManager orchestrator，走这条。 角色身份走 config.agentOverride，记忆注入块通过 config.systemPrompt 附加；工具面走 resolveWakeRunToolScope。 */
 async function runWakeViaCliLoop(params: {
   sessionId: string;
   roleId: string;
   wakePrompt: string;
   contextBlock: string | null;
   workspacePath?: string;
+  timeoutMs: number;
 }): Promise<void> {
   const { createCLIAgent } = await import('../../../cli/adapter');
   const { createAgentLoop } = await import('../../../cli/bootstrap');
@@ -829,16 +752,9 @@ async function runWakeViaCliLoop(params: {
   });
   const config = agent.getConfig();
 
-  // 角色 agent 定义的 system prompt（有定义则注入，让醒来实例带角色人设）
-  let rolePrompt = '';
-  try {
-    const { resolveAgent } = await import('../../agent/agentRegistry');
-    rolePrompt = resolveAgent(params.roleId)?.prompt ?? '';
-  } catch {
-    // registry 不可用 → 只用记忆注入块
-  }
-
-  config.systemPrompt = [rolePrompt, params.contextBlock ?? ''].filter((s) => s.trim().length > 0).join('\n\n');
+  // Match first-wake: the role replaces the generic agent identity; assets remain an appended context.
+  config.agentOverride = resolveExplicitAgentOverride(params.roleId) ?? undefined;
+  config.systemPrompt = params.contextBlock ?? '';
   config.systemInstructions = [UNATTENDED_TRUST_NOTICE];
   config.maxIterations = ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS;
   // 角色醒来是无人值守发起，不进上线后评测分母。
@@ -849,14 +765,18 @@ async function runWakeViaCliLoop(params: {
     config.deniedToolNames = [...new Set([...(config.deniedToolNames ?? []), ...wakeTools.deniedToolNames])];
   }
 
-  const agentLoop = createAgentLoop(config, () => { /* 醒来是后台运行，无 UI 事件消费方 */ }, [], params.sessionId);
-  await agentLoop.run(params.wakePrompt);
+  const { executor, runContext } = await createUnattendedRunExecutor(params.sessionId, config.workingDirectory);
+  const agentLoop = createAgentLoop(config, () => { /* 醒来是后台运行，无 UI 事件消费方 */ }, [], params.sessionId, undefined, executor, runContext);
+  await withWakeRunTimeout(() => agentLoop.run(params.wakePrompt), {
+    roleId: params.roleId,
+    sessionId: params.sessionId,
+    phase: 'wake-run',
+    timeoutMs: params.timeoutMs,
+    cancel: () => agentLoop.cancel(),
+  });
 }
 
-// ----------------------------------------------------------------------------
 // advance → goal run（P4 合流，内部文档 §3.2）
-// ----------------------------------------------------------------------------
-
 /** advance goal run 的初始 prompt（goal 本体经 goalContract 注入，这里只下达任务指令） */
 function buildAdvanceGoalPrompt(proposal: AdvanceGoalProposal): string {
   return [
@@ -867,10 +787,7 @@ function buildAdvanceGoalPrompt(proposal: AdvanceGoalProposal): string {
   ].join('\n');
 }
 
-/**
- * 从已持久化的会话事件里读 goal 终态（Electron orchestrator 路径用——事件经
- * sessionEventService 落库，run 结束后查最后一条 goal_complete）。读不到保守按 aborted。
- */
+/** 从已持久化的会话事件里读 goal 终态（Electron orchestrator 路径用——事件经 sessionEventService 落库，run 结束后查最后一条 goal_complete）。读不到保守按 aborted。 */
 async function readGoalTerminalFromEvents(sessionId: string): Promise<'met' | 'aborted'> {
   try {
     const { getSessionEventService } = await import('../../session/sessionEventService');
@@ -890,6 +807,8 @@ async function readGoalTerminalFromEvents(sessionId: string): Promise<'met' | 'a
  * 双路径（与醒来实例同构）：
  *   - Electron orchestrator：sendMessage 带 goal 选项 → 终态从落库事件读
  *   - headless CLI loop：config.goalContract + onEvent 捕获 goal_complete.status
+ * 无人值守挂死双闸（D3）：墙钟超时（timeoutMs）+ goal_iteration 落 paused（如 anti_spin）
+ * 即取消并收场——醒来会话没有用户，paused 的 goal 永远不会被恢复，等下去就是挂死。
  * 防递归：goal run 跑在醒来会话内（origin=role-cadence），其 runFinalizer 的 event 醒来被会话 origin 守卫跳过。
  */
 async function launchAdvanceGoalRun(params: {
@@ -900,6 +819,7 @@ async function launchAdvanceGoalRun(params: {
   workspacePath?: string;
   orchestrator?: import('../../agent/agentOrchestrator').AgentOrchestrator;
   taskManager: import('../../task').TaskManager;
+  timeoutMs: number;
 }): Promise<'met' | 'aborted'> {
   const goalPrompt = buildAdvanceGoalPrompt(params.proposal);
   // 无 verify → 把 goal 文本作为闸2 软评审条件，保证契约有完成判据（buildGoalContract 要求二选一）
@@ -913,27 +833,47 @@ async function launchAdvanceGoalRun(params: {
   };
 
   const wakeTools = await resolveWakeRunToolScope(params.roleId);
-  if (params.orchestrator) {
+  const orchestrator = params.orchestrator;
+  if (orchestrator) {
     if (params.workspacePath) params.taskManager.setWorkingDirectory(params.sessionId, params.workspacePath);
+    // 与 wakeRole 同口径：goal run 也是无人值守，记无人值守池。
+    orchestrator.setExecutionTopology('async_agent');
     try {
-      await params.orchestrator.sendMessage(goalPrompt, undefined, {
-        mode: 'normal',
-        inputSource: 'automation',
-        systemInstructions: [UNATTENDED_TRUST_NOTICE],
-        disableAutoAgent: true,
-        agentOverrideId: params.roleId,
-        turnSystemContext: params.contextBlock ? [params.contextBlock] : undefined,
-        goal: goalInput,
-        ...(wakeTools.allowedToolNames ? { allowedToolNames: wakeTools.allowedToolNames } : {}),
-        ...(wakeTools.deniedToolNames?.length ? { deniedToolNames: wakeTools.deniedToolNames } : {}),
-      });
+      const outcome = await withGoalPauseAbort(
+        () => withWakeRunTimeout(() => orchestrator.sendMessage(goalPrompt, undefined, {
+          mode: 'normal',
+          inputSource: 'automation',
+          systemInstructions: [UNATTENDED_TRUST_NOTICE],
+          disableAutoAgent: true,
+          agentOverrideId: params.roleId,
+          turnSystemContext: params.contextBlock ? [params.contextBlock] : undefined,
+          goal: goalInput,
+          ...(wakeTools.allowedToolNames ? { allowedToolNames: wakeTools.allowedToolNames } : {}),
+          ...(wakeTools.deniedToolNames?.length ? { deniedToolNames: wakeTools.deniedToolNames } : {}),
+        }), {
+          roleId: params.roleId,
+          sessionId: params.sessionId,
+          phase: 'advance-goal-run',
+          timeoutMs: params.timeoutMs,
+          cancel: () => orchestrator.cancel(),
+          settled: () => params.taskManager.whenAgentEventsSettled(params.sessionId),
+        }),
+        {
+          roleId: params.roleId,
+          sessionId: params.sessionId,
+          pollIntervalMs: ROLE_PROACTIVITY.WAKE_PAUSE_POLL_MS,
+          observePause: () => observeGoalPauseFromEvents(params.sessionId),
+          cancel: () => orchestrator.cancel(),
+        },
+      );
+      if (outcome === 'goal-paused') return 'aborted';
     } finally {
       params.taskManager.cleanup(params.sessionId);
     }
     return await readGoalTerminalFromEvents(params.sessionId);
   }
 
-  // headless：CLI loop + goalContract，onEvent 捕获终态
+  // headless：CLI loop + goalContract，onEvent 捕获终态与暂停
   const { createCLIAgent } = await import('../../../cli/adapter');
   const { createAgentLoop } = await import('../../../cli/bootstrap');
   const { buildGoalContract } = await import('../../agent/goalModeController');
@@ -944,13 +884,8 @@ async function launchAdvanceGoalRun(params: {
   });
   const config = agent.getConfig();
 
-  let rolePrompt = '';
-  try {
-    const { resolveAgent } = await import('../../agent/agentRegistry');
-    rolePrompt = resolveAgent(params.roleId)?.prompt ?? '';
-  } catch { /* registry 不可用 → 只用记忆注入块 */ }
-
-  config.systemPrompt = [rolePrompt, params.contextBlock ?? ''].filter((s) => s.trim().length > 0).join('\n\n');
+  config.agentOverride = resolveExplicitAgentOverride(params.roleId) ?? undefined;
+  config.systemPrompt = params.contextBlock ?? '';
   config.systemInstructions = [UNATTENDED_TRUST_NOTICE];
   // goal run 同样是无人值守发起。
   config.originKind = 'headless';
@@ -967,7 +902,9 @@ async function launchAdvanceGoalRun(params: {
     allowSwarm: false,
   });
 
+  const { executor, runContext } = await createUnattendedRunExecutor(params.sessionId, config.workingDirectory);
   let terminal: 'met' | 'aborted' = 'aborted';
+  let pauseObserved: GoalPauseObservation = { paused: false };
   const agentLoop = createAgentLoop(
     config,
     (event) => {
@@ -975,29 +912,35 @@ async function launchAdvanceGoalRun(params: {
         const status = (event.data as { status?: string } | undefined)?.status;
         terminal = status === 'met' ? 'met' : 'aborted';
       }
+      if (event.type === 'goal_iteration') {
+        const data = event.data as { goalStatus?: string; pauseReason?: string } | undefined;
+        if (data?.goalStatus === 'paused') pauseObserved = { paused: true, pauseReason: data.pauseReason };
+      }
     },
     [],
     params.sessionId,
+    undefined,
+    executor,
+    runContext,
   );
-  await agentLoop.run(goalPrompt);
+  const outcome = await withGoalPauseAbort(
+    () => withWakeRunTimeout(() => agentLoop.run(goalPrompt), {
+      roleId: params.roleId,
+      sessionId: params.sessionId,
+      phase: 'advance-goal-run',
+      timeoutMs: params.timeoutMs,
+      cancel: () => agentLoop.cancel(),
+    }),
+    {
+      roleId: params.roleId,
+      sessionId: params.sessionId,
+      pollIntervalMs: ROLE_PROACTIVITY.WAKE_PAUSE_POLL_MS,
+      observePause: () => pauseObserved,
+      cancel: () => agentLoop.cancel(),
+    },
+  );
+  if (outcome === 'goal-paused') return 'aborted';
   return terminal;
-}
-
-/** realtime 档桌面通知（headless / webServer 环境无 electron 时静默跳过） */
-async function sendDesktopNotification(title: string, body: string): Promise<void> {
-  try {
-    const policy = evaluateNotificationPolicy('task_complete');
-    if (!policy.allowed) return;
-    const { Notification } = await import('electron');
-    if (Notification.isSupported()) {
-      new Notification({
-        title: sanitizeNotificationText(title, 120),
-        body: sanitizeNotificationText(body, 320),
-      }).show();
-    }
-  } catch {
-    // 非 Electron 环境（webServer headless）→ 跳过
-  }
 }
 
 /** fire RoleWake hook 事件（observer-only，不影响醒来结果）。

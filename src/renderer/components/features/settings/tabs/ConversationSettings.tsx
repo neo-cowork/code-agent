@@ -22,6 +22,7 @@ import { useAppStore } from '../../../../stores/appStore';
 import ipcService from '../../../../services/ipcService';
 import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
+import { localizeModelLabel } from '../../../../i18n/modelLabelDisplay';
 import { SettingsDetails, SettingsPage, SettingsSection } from '../SettingsLayout';
 import { zh } from '../../../../i18n/zh';
 
@@ -57,8 +58,8 @@ function percentLabel(value: number): string {
   return `${Math.round(value * 100)}%`;
 }
 
-function tokensLabel(value: number | undefined, unsetLabel: string): string {
-  if (!value) return unsetLabel;
+function tokensLabel(value: number | undefined): string {
+  if (!value) return '0';
   if (value >= 1000) return `${Math.round(value / 1000)}K`;
   return `${value}`;
 }
@@ -77,7 +78,7 @@ function getErrorMessage(error: unknown, fallback: string): string {
 }
 
 export const ConversationSettings: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const conversationText = t.settings.conversation;
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
   const [compressionState, setCompressionState] = useState<ContextCompressionChannelState>(DEFAULT_COMPRESSION_STATE);
@@ -91,8 +92,10 @@ export const ConversationSettings: React.FC = () => {
   const selectedModelLabel = useMemo(() => {
     const modelId = compressionState.compactModel.model || compressionState.config.compactModel;
     const found = selectedProvider?.models.find((m) => m.id === modelId);
-    return found?.label || modelId || conversationText.notSet;
-  }, [compressionState.compactModel.model, compressionState.config.compactModel, conversationText.notSet, selectedProvider]);
+    const raw = found?.label || modelId || conversationText.notSet;
+    if (!found?.label || !modelId) return raw;
+    return localizeModelLabel(modelId, found.label, language);
+  }, [compressionState.compactModel.model, compressionState.config.compactModel, conversationText.notSet, language, selectedProvider]);
 
   useEffect(() => {
     let cancelled = false;
@@ -207,11 +210,17 @@ export const ConversationSettings: React.FC = () => {
                 {conversationText.features.hooksPrefix}{featureLabel(compressionState.features.hooks, conversationText.featureStates)}
               </span>
               <span>
-                {conversationText.features.runtimePrefix}
-                {compressionState.runtime.compressionCount}
-                {conversationText.features.runtimeMiddle}
-                {tokensLabel(compressionState.runtime.totalSavedTokens, conversationText.notSet)}
-                {conversationText.features.runtimeSuffix}
+                {!compressionState.runtime.compressionCount && !compressionState.runtime.totalSavedTokens ? (
+                  conversationText.features.runtimeEmpty
+                ) : (
+                  <>
+                    {conversationText.features.runtimePrefix}
+                    {compressionState.runtime.compressionCount}
+                    {conversationText.features.runtimeMiddle}
+                    {tokensLabel(compressionState.runtime.totalSavedTokens)}
+                    {conversationText.features.runtimeSuffix}
+                  </>
+                )}
               </span>
               {savingCompression && <span>{t.common.saving}</span>}
             </div>

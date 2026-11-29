@@ -36,6 +36,8 @@ import type {
 } from '../../../protocol/tools';
 import { grepSchema as schema } from './grep.schema';
 import { applyPartialToOutput, parseSearchErrorStderr } from './partialResults';
+import { isPathMissing } from '../../file/pathUtils';
+import { isDefaultWorkDirectory, isPlannedSessionWorkDirectory } from '../../../config/sessionWorkDirectory';
 import { GREP, BASH } from '../../../../shared/constants';
 import {
   collectForeignSlotTraversalExcludes,
@@ -44,6 +46,8 @@ import {
 } from '../../../security/slotDataDirGuard';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { buildSpillNotice, spillToolResultArchive, type ToolResultArchiveRef } from '../../../utils/toolResultSpill';
+import { guardUnattendedInputPath, resolveInputPath } from '../../utils/resolveInputPath';
+import { appDataRootDiscoveryFilter, refuseAppDataDiscovery } from '../../utils/refuseAppDataDiscovery';
 
 const execFileAsync = promisify(execFile);
 const DISCOVERY_ARCHIVE_CHAR_LIMIT = 12_000;
@@ -130,6 +134,19 @@ function isEagainError(error: unknown): boolean {
     text.includes('resource temporarily unavailable') ||
     text.includes('eagain') ||
     err.code === 'EAGAIN'
+  );
+}
+
+/**
+ * rg/grep 对缺失路径报 exit 2，stderr 文本带 No such file or directory / os error 2
+ * —— 同样是「路径不存在」，归 ENOENT；FS_ERROR 只留给真正的读写失败。
+ * 「os error 2」必须按完整 errno 匹配：裸子串会命中 os error 20(ENOTDIR)/24(EMFILE)
+ * 等真实读写失败，把它们误报成「路径不存在」。
+ */
+function isMissingPathErrorText(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes('no such file or directory') || /\bos error 2\b/.test(lower)
   );
 }
 
@@ -487,6 +504,47 @@ function filterForeignSlotGrepOutput(
     .join('\n');
 }
 
+/**
+ * Result-side drop of the app data dir root and the regular files directly in
+ * it, for searches started above the data dir (e.g. path: ~). Same place and
+ * same shape as filterForeignSlotGrepOutput: never an rg --glob/exclude-dir,
+ * whose bare-dir-name semantics would also hide legitimate project folders
+ * that share the data dir name. Lines without a file:line prefix (engine
+ * notices such as "Binary file <path> matches") can still name a root file, so
+ * their whitespace-separated tokens go through the same predicate.
+ */
+function filterAppDataDiscoveryGrepOutput(
+  stdout: string,
+  searchPath: string,
+  appDataRootFilter: ((candidatePath: string) => boolean) | null,
+): string {
+  if (appDataRootFilter === null || !stdout) return stdout;
+  return stdout
+    .split('\n')
+    .filter((line) => {
+      if (!line || line === '--' || line.startsWith('... (') || line.startsWith('(showing ')) return true;
+      const match = line.match(/^(.*?)([:-])(\d+)([:-])(.*)$/);
+      // The lazy parse mis-splits filenames that themselves contain <sep><digits><sep>
+      // (e.g. "db-2024-11-x.json:3:hit" parses the file as "db"), so the file
+      // candidate is also taken from the greedy parse; a line is dropped when
+      // either extraction resolves to a data-dir root file.
+      if (match) {
+        const candidates = [match[1]];
+        const greedy = line.match(/^(.*)([:-])(\d+)([:-])(.*)$/);
+        if (greedy && greedy[1] !== match[1]) candidates.push(greedy[1]);
+        for (const rawFile of candidates) {
+          const file = path.isAbsolute(rawFile) ? rawFile : path.resolve(searchPath, rawFile);
+          if (appDataRootFilter(file)) return false;
+        }
+        return true;
+      }
+      return !line
+        .split(/\s+/)
+        .some((token) => appDataRootFilter(token.replace(/^["'(<[]+|["'()>\].:;,]+$/g, '')));
+    })
+    .join('\n');
+}
+
 function parseMatches(output: string, searchPath: string): GrepMatch[] {
   const matches: GrepMatch[] = [];
   const lines = output.split('\n').filter(Boolean);
@@ -553,6 +611,9 @@ class GrepHandler implements ToolHandler<Record<string, unknown>, string> {
       return { ok: false, error: 'pattern is required and must be a string', code: 'INVALID_ARGS' };
     }
 
+    const noWorkingFolder = guardUnattendedInputPath(args.path as string | undefined, ctx);
+    if (noWorkingFolder) return noWorkingFolder;
+
     const permit = await canUseTool(schema.name, args);
     if (!permit.allow) {
       return {
@@ -570,8 +631,11 @@ class GrepHandler implements ToolHandler<Record<string, unknown>, string> {
 
     // 参数解析
     const rawPath = (args.path as string | undefined) ?? ctx.workingDir;
-    const searchPath = path.isAbsolute(rawPath) ? rawPath : path.join(ctx.workingDir, rawPath);
+    const searchPath = resolveInputPath(rawPath, ctx.workingDir);
+    const refused = refuseAppDataDiscovery(searchPath, ctx.logger);
+    if (refused) return refused;
     const slotExcludes = collectForeignSlotTraversalExcludes(searchPath);
+    const appDataRootFilter = appDataRootDiscoveryFilter(searchPath);
     const include = args.include as string | undefined;
     const fileType = args.type as string | undefined;
     const caseInsensitive = Boolean(args.case_insensitive);
@@ -584,6 +648,28 @@ class GrepHandler implements ToolHandler<Record<string, unknown>, string> {
     // context 覆写 before/after
     const ctxBefore = contextLines ?? beforeContext;
     const ctxAfter = contextLines ?? afterContext;
+
+    // 搜索路径不存在时在进引擎前拦下（rg 对缺失目录报 exit 2 的 IO error，不该走到那一步）：
+    // 计划中的会话产出目录（任务_/Task_ 形状，懒创建、尚未落盘）与尚未落盘的默认工作根
+    // 本身（懒创建，新数据目录上首轮之前不存在）都按空目录处理，返回与零匹配相同的形状，
+    // 不建目录、不跑引擎（与 ListDirectory 的 planned-empty 分支同一策略）；其余缺失路径
+    // 报 ENOENT，让界面说「找不到」，而不是落成「被占用/没权限」的 FS_ERROR。
+    if (await isPathMissing(searchPath)) {
+      const isWorkRoot = isDefaultWorkDirectory(searchPath);
+      if (isWorkRoot || isPlannedSessionWorkDirectory(searchPath)) {
+        onProgress?.({ stage: 'completing', percent: 100 });
+        ctx.logger.info(`Grep done (planned empty ${isWorkRoot ? 'default work root' : 'session work directory'})`, {
+          pattern: pattern.slice(0, 80),
+          searchPath,
+        });
+        return {
+          ok: true,
+          output: 'No matches found',
+          meta: buildNoMatchesMeta('rg', pattern, searchPath, ctx),
+        };
+      }
+      return { ok: false, error: `Path not found: ${searchPath}`, code: 'ENOENT' };
+    }
 
     try {
       let stdout: string;
@@ -603,7 +689,11 @@ class GrepHandler implements ToolHandler<Record<string, unknown>, string> {
       );
 
       if (rgResult.found) {
-        stdout = filterForeignSlotGrepOutput(rgResult.stdout, searchPath, slotExcludes);
+        stdout = filterAppDataDiscoveryGrepOutput(
+          filterForeignSlotGrepOutput(rgResult.stdout, searchPath, slotExcludes),
+          searchPath,
+          appDataRootFilter,
+        );
         unreadablePaths = rgResult.unreadablePaths ?? [];
         engine = 'rg';
       } else if (rgResult.noMatches) {
@@ -630,7 +720,11 @@ class GrepHandler implements ToolHandler<Record<string, unknown>, string> {
             include,
             ctx.abortSignal,
           );
-          stdout = filterForeignSlotGrepOutput(grepResult.stdout, searchPath, slotExcludes);
+          stdout = filterAppDataDiscoveryGrepOutput(
+            filterForeignSlotGrepOutput(grepResult.stdout, searchPath, slotExcludes),
+            searchPath,
+            appDataRootFilter,
+          );
           unreadablePaths = grepResult.unreadablePaths;
           engine = 'grep';
         } catch (grepErr: unknown) {
@@ -685,7 +779,10 @@ class GrepHandler implements ToolHandler<Record<string, unknown>, string> {
       });
       const outputText = output || 'No matches found';
       const matches = parseMatches(outputText, searchPath)
-        .filter((match) => !isListedPathInsideForeignSlot(match.file, slotExcludes.roots));
+        .filter((match) => (
+          !isListedPathInsideForeignSlot(match.file, slotExcludes.roots)
+          && !appDataRootFilter?.(match.file)
+        ));
       const archive = (meta.truncated || stdout.length > DISCOVERY_ARCHIVE_CHAR_LIMIT)
         ? spillToolResultArchive({
             content: stdout,
@@ -772,6 +869,19 @@ class GrepHandler implements ToolHandler<Record<string, unknown>, string> {
 
       // ENOENT — 路径不存在
       if (errObj.code === 'ENOENT') {
+        return {
+          ok: false,
+          error: `Path not found: ${errMsg}`,
+          code: 'ENOENT',
+        };
+      }
+
+      // rg/grep exit 2 的 stderr 文本形态（No such file or directory / os error 2）
+      // 也是「路径不存在」——上面的 code 分流接不住这种文本，归 ENOENT 让界面说
+      // 「找不到」；FS_ERROR 只留给真正的读写失败。预检已确认搜索根存在，这里命中
+      // 只可能是 stat 与引擎之间被删的竞态或引擎遍历的内部路径——不能断言缺失的就
+      // 是 searchPath，带上引擎的原始错误文本（内含真实缺失路径）供排查。
+      if (isMissingPathErrorText(errMsg)) {
         return {
           ok: false,
           error: `Path not found: ${errMsg}`,

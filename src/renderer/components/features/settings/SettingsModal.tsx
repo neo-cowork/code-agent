@@ -49,10 +49,13 @@ import { useAuthStore } from '../../../stores/authStore';
 import { useExternalImportStore } from '../../../stores/externalImportStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { IconButton } from '../../primitives';
+import { ErrorBoundary } from '../../ErrorBoundary';
+import { SettingsLoadFallback } from './SettingsLoadFallback';
 import { ConfirmDialog } from '../../composites/ConfirmDialog';
 import { UpdateNotification } from '../../UpdateNotification';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { UpdateInfo } from '@shared/contract';
+import { usePageReturnPosition } from '../../../hooks/usePageReturn';
 import { createLogger } from '../../../utils/logger';
 import { isDesktopShellMode, isTauriMode } from '../../../utils/platform';
 import { createAccessSubject, type AccessSubject } from '../../../utils/accessControl';
@@ -331,6 +334,7 @@ export const SettingsModal: React.FC = () => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(
     settingsInitialTab ?? DEFAULT_SETTINGS_TAB
   );
+  usePageReturnPosition({ page: 'settings', tab: activeTab });
   // 「高级」等默认折叠组的展开状态（无权限语义，纯侧栏收纳）
   const [expandedCollapsedGroups, setExpandedCollapsedGroups] = useState<Set<SettingsTabGroupId>>(
     () => new Set()
@@ -381,6 +385,22 @@ export const SettingsModal: React.FC = () => {
     // ModelSettings 随 tab 切换 unmount，其 cleanup 会把 dirty 复位
     pending?.();
   }, [pendingNavigation]);
+
+  // 折叠组头点击（FB-572）：组头本身也是导航入口（Docusaurus link-less category 语义）——
+  // 折叠时点它 = 展开 + 落到组内第一个可见 tab（首项取自 buildSettingsTabGroups 的实际
+  // 可见列表，plugins 这类 admin-only 项天然排除）；已展开时点它 = 只收起，activeTab 不动。
+  // 切 tab 的那半步统一走 guardWhileModelDirty，别丢「通用模型」表单的未保存修改。
+  const handleCollapsedGroupHeaderClick = useCallback((group: SettingsTabGroupConfig) => {
+    if (expandedCollapsedGroups.has(group.id)) {
+      toggleCollapsedGroup(group.id);
+      return;
+    }
+    const firstTabId = group.tabs[0]?.id;
+    guardWhileModelDirty(() => {
+      toggleCollapsedGroup(group.id);
+      if (firstTabId !== undefined) setActiveTab(firstTabId);
+    });
+  }, [expandedCollapsedGroups, guardWhileModelDirty, toggleCollapsedGroup]);
 
   // 搜到的条目落点未必还在设置页（自动化 / 能力中心那几项已搬走），交给同一个判定函数分流
   const handleSearchNavigate = useCallback((tab: SettingsTab) => {
@@ -482,7 +502,7 @@ export const SettingsModal: React.FC = () => {
       variant="overlay"
       className="overflow-hidden animate-fadeIn"
     >
-      <div className="flex h-full min-h-0">
+      <div className="flex min-h-0 flex-1">
         <aside className="flex w-[280px] shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/95">
           {/* 整窗覆盖后侧栏/顶栏都被盖住，本行顶起拖拽区（控件逐个 no-drag，
               同 TitleBar 套路），不然设置打开期间窗口拖不动 */}
@@ -504,6 +524,7 @@ export const SettingsModal: React.FC = () => {
                 onNavigate={handleSearchNavigate}
                 access={accessSubject}
                 installedCapabilities={installedCapabilities}
+                externalImportAvailable={externalImportStatus === 'available'}
               />
             </div>
           </div>
@@ -512,14 +533,21 @@ export const SettingsModal: React.FC = () => {
             {tabGroups.map((group) => {
               const isCollapsible = COLLAPSED_SETTINGS_TAB_GROUPS.has(group.id);
               const isCollapsed = isCollapsible && !expandedCollapsedGroups.has(group.id);
+              // 折叠但 activeTab 在组内（如在组内 tab 上收起了组）：组头要顶替子项标出「你在这里」
+              const highlightCollapsedHeader = isCollapsed && group.tabs.some((tab) => tab.id === activeTab);
               return (
                 <div key={group.id} className="space-y-1">
                   {isCollapsible ? (
                     <button /* ds-allow:button: 设置分组折叠头，11px 微字号纯文本行头样式，primitive 无对应变体（同款豁免见 SidebarProjectDrawer） */
                       type="button"
-                      onClick={() => toggleCollapsedGroup(group.id)}
+                      onClick={() => handleCollapsedGroupHeaderClick(group)}
                       aria-expanded={!isCollapsed}
-                      className="flex w-full items-center gap-1 rounded-lg px-3 pb-1 pt-2 text-left text-[11px] font-medium tracking-wide text-zinc-500 transition-colors hover:text-zinc-300"
+                      aria-current={highlightCollapsedHeader ? 'true' : undefined}
+                      className={`flex w-full items-center gap-1 rounded-lg px-3 pb-1 pt-2 text-left text-[11px] font-medium tracking-wide transition-colors ${
+                        highlightCollapsedHeader
+                          ? 'bg-zinc-800/60 text-zinc-200'
+                          : 'text-zinc-500 hover:text-zinc-300'
+                      }`}
                     >
                       {isCollapsed
                         ? <ChevronRight className="h-3 w-3 shrink-0" />
@@ -593,40 +621,45 @@ export const SettingsModal: React.FC = () => {
               </div>
             </div>
 
-            <React.Suspense fallback={<SettingsTabSkeleton />}>
-              {activeTab === 'general' && <GeneralSettings />}
-              {activeTab === 'doctor' && <DoctorSettings />}
-              {activeTab === 'conversation' && <ConversationSettings />}
-              {activeTab === 'search' && <SearchSettings />}
-              {activeTab === 'voiceLive' && isSettingsTabCapabilityAvailable(activeTab, installedCapabilities) && <VoiceLiveSettings />}
-              {activeTab === 'voiceInput' && isSettingsTabCapabilityAvailable(activeTab, installedCapabilities) && <VoiceInputSettings />}
-              {activeTab === 'voiceModel' && isSettingsTabCapabilityAvailable(activeTab, installedCapabilities) && <VoiceModelSettings />}
-              {activeTab === 'keybindings' && <KeybindingsSettings />}
-              {activeTab === 'workspace' && <WorkspaceSettings />}
-              {activeTab === 'appshots' && <AppshotsSettings />}
-              {activeTab === 'model' && (
-                <ModelSettings config={modelConfig} onChange={setModelConfig} onDirtyChange={setModelFormDirty} />
-              )}
-              {activeTab === 'visualModels' && <VisualModelsSettings />}
-              {activeTab === 'agentEngine' && <AgentEngineSettings />}
-              {activeTab === 'appearance' && <AppearanceSettings />}
-              {activeTab === 'soul' && <SoulSettings />}
-              {activeTab === 'cache' && <DataSettings />}
-              {activeTab === 'channels' && <ChannelsSettings />}
-              {activeTab === 'hooks' && <HooksSettings />}
-              {activeTab === 'memory' && <MemoryTab />}
-              {activeTab === 'external-import' && <ExternalImportSettings />}
-              {activeTab === 'openchronicle' && <ScreenMemorySettings />}
-              {activeTab === 'privacy' && <PrivacySettings onNavigateSettings={handleSearchNavigate} />}
-              {showUpdateTab && activeTab === 'update' && (
-                <UpdateSettings
-                  updateInfo={optionalUpdateInfo}
-                  onUpdateInfoChange={setOptionalUpdateInfo}
-                  onShowUpdateModal={() => setShowUpdateModal(true)}
-                />
-              )}
-              {activeTab === 'about' && <AboutSettings />}
-            </React.Suspense>
+            <ErrorBoundary
+              key={activeTab}
+              fallback={<SettingsLoadFallback />}
+            >
+              <React.Suspense fallback={<SettingsTabSkeleton />}>
+                {activeTab === 'general' && <GeneralSettings />}
+                {activeTab === 'doctor' && <DoctorSettings />}
+                {activeTab === 'conversation' && <ConversationSettings />}
+                {activeTab === 'search' && <SearchSettings />}
+                {activeTab === 'voiceLive' && isSettingsTabCapabilityAvailable(activeTab, installedCapabilities) && <VoiceLiveSettings />}
+                {activeTab === 'voiceInput' && isSettingsTabCapabilityAvailable(activeTab, installedCapabilities) && <VoiceInputSettings />}
+                {activeTab === 'voiceModel' && isSettingsTabCapabilityAvailable(activeTab, installedCapabilities) && <VoiceModelSettings />}
+                {activeTab === 'keybindings' && <KeybindingsSettings />}
+                {activeTab === 'workspace' && <WorkspaceSettings />}
+                {activeTab === 'appshots' && <AppshotsSettings />}
+                {activeTab === 'model' && (
+                  <ModelSettings config={modelConfig} onChange={setModelConfig} onDirtyChange={setModelFormDirty} />
+                )}
+                {activeTab === 'visualModels' && <VisualModelsSettings />}
+                {activeTab === 'agentEngine' && <AgentEngineSettings />}
+                {activeTab === 'appearance' && <AppearanceSettings />}
+                {activeTab === 'soul' && <SoulSettings />}
+                {activeTab === 'cache' && <DataSettings />}
+                {activeTab === 'channels' && <ChannelsSettings />}
+                {activeTab === 'hooks' && <HooksSettings />}
+                {activeTab === 'memory' && <MemoryTab />}
+                {activeTab === 'external-import' && <ExternalImportSettings />}
+                {activeTab === 'openchronicle' && <ScreenMemorySettings />}
+                {activeTab === 'privacy' && <PrivacySettings onNavigateSettings={handleSearchNavigate} />}
+                {showUpdateTab && activeTab === 'update' && (
+                  <UpdateSettings
+                    updateInfo={optionalUpdateInfo}
+                    onUpdateInfoChange={setOptionalUpdateInfo}
+                    onShowUpdateModal={() => setShowUpdateModal(true)}
+                  />
+                )}
+                {activeTab === 'about' && <AboutSettings />}
+              </React.Suspense>
+            </ErrorBoundary>
             <SettingsSectionSlotHost />
           </div>
         </main>

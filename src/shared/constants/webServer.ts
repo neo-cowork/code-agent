@@ -39,6 +39,11 @@ export const WEB_DAEMON = {
    * WEB_SERVER_SHUTDOWN_TIMEOUTS.PRE_DB_BUDGET_MS（2s）同量级、不超 STEP_MS。
    */
   DRAIN_GRACE_UNDER_SHELL_MS: 1_000,
+  /**
+   * 「停止并退出」意图下，停机先 cancel 所有在跑 run 后等它们收口的宽限（ms）。
+   * 远小于 DRAIN_GRACE_MS：stop 的语义是真停，不再 60s 排空。
+   */
+  STOP_INTENT_CANCEL_GRACE_MS: 3_000,
   /** 排空 / 停止等待的轮询间隔（ms）。 */
   POLL_INTERVAL_MS: 250,
   /** `neo daemon stop` 发出 SIGTERM 后等 daemon 退出的上限（ms），须 ≥ DRAIN_GRACE_MS。 */
@@ -51,6 +56,22 @@ export const WEB_DAEMON = {
    * 函数内字面量，测试才能 vi.mock 整个常量模块来翻转。
    */
   WINDOWS_LOCK_ENABLED: false,
+} as const;
+
+/**
+ * N-WEBSERVER-DEATH-SUPERVISE-BANNER：renderer 侧后台服务连接监视器的全部节奏参数。
+ * 壳侧自动重启（webserver_supervise.rs）已经兜住「拉起来」，这里是用户可感知层：
+ * 服务死亡期间出「重连中」横幅、恢复后自动刷新一次；节奏只在这里定义，别处禁字面量。
+ */
+export const WEB_SERVER_CONNECTION_MONITOR = {
+  /** /api/health 探测间隔（ms）。首次上报立即探测，之后按此间隔轮询。 */
+  PROBE_INTERVAL_MS: 2_000,
+  /** 单次探测 fetch 的 abort 超时（ms），超时按失败计。 */
+  PROBE_TIMEOUT_MS: 2_000,
+  /** 连续探测失败达到此次数才进 recovering（出横幅）——短抖动不出横幅、不刷新。 */
+  FAILURES_BEFORE_BANNER: 2,
+  /** 出事后经过该时长（ms）仍不可达，横幅升级为 unavailable（带「重试」按钮）。 */
+  UNAVAILABLE_AFTER_MS: 30_000,
 } as const;
 
 /** Tauri boot handshake: a fresh 256-bit lowercase hex nonce per health probe. */

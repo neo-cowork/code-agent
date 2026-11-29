@@ -18,6 +18,8 @@ import { toast } from '../../../hooks/useToast';
 import { buildStreamRecoveryMessage } from '../../../utils/streamRecoveryMessage';
 import { humanizeInterruptedToolAction } from '../../../utils/streamInterruptionPresentation';
 import { StallNoticeLine } from './StallNoticeLine';
+import { useSessionAgentRows } from '../../../hooks/useSessionAgentRows';
+import { useAgentRowStallLevels } from '../../../hooks/useAgentRowStallLevels';
 import { Button } from '../../primitives';
 import { isEditableTarget } from '../../DecisionCard';
 import { PermissionCard } from '../../PermissionDialog/PermissionCard';
@@ -28,6 +30,8 @@ import { PlanApprovalCard } from '../../PlanApprovalCard';
 import type { PendingPlanApprovalTarget } from '../../../utils/planApprovalView';
 import { resolveStreamInterruptionOutcomeKey } from '../../../i18n/outcomeWords';
 import { hasCurrentTurnJevInjectionFlag } from '../../../utils/jevInjectionAdvisory';
+import { ParkedApprovalCards } from './ParkedApprovalCards';
+import { interpolatePlural } from '../../../i18n/interpolate';
 
 const GLOBAL_PERMISSION_SESSION_ID = 'global';
 
@@ -83,7 +87,7 @@ function interruptionSummary(
     .replace('{outcome}', outcome.label)
     .replace('{action}', action || t.chat.unknownTool)
     .replace('{extra}', snapshot.toolCalls.length > 1
-      ? t.chat.streamInterruptedDecisionExtra.replace('{count}', String(snapshot.toolCalls.length - 1))
+      ? interpolatePlural(t.chat.streamInterruptedDecisionExtra, snapshot.toolCalls.length - 1)
       : '');
 }
 
@@ -240,7 +244,11 @@ interface DecisionSlotProps {
   onUserQuestionSkipped?: () => void;
 }
 
-export function DecisionSlot({
+export function DecisionSlot(props: DecisionSlotProps) {
+  return <><LiveDecisionSlot {...props} /><ParkedApprovalCards /></>;
+}
+
+function LiveDecisionSlot({
   streamInterruption,
   userQuestion,
   userQuestionCount = userQuestion ? 1 : 0,
@@ -249,19 +257,30 @@ export function DecisionSlot({
 }: DecisionSlotProps) {
   const { t } = useI18n();
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
+  const isCronRunRecordSession = useSessionStore((state) => {
+    if (!state.currentSessionId) return false;
+    const kind = state.sessions?.find((session) => session.id === state.currentSessionId)?.origin?.kind;
+    return kind === 'cron' || kind === 'heartbeat';
+  });
   const sessionMessages = useSessionStore((state) => state.messages);
   const [resolvedTurnId, setResolvedTurnId] = useState<string | null>(null);
   const {
     pendingPermissionRequest,
     pendingPermissionSessionId,
     queuedPermissionRequests = {},
+    activeWorkbenchTab,
+    workbenchCollapsed,
   } = useAppStore();
-  const candidates = visibleCandidates(
-    pendingPermissionRequest,
-    pendingPermissionSessionId,
-    queuedPermissionRequests,
-    currentSessionId,
-  );
+  // 定时任务运行记录会话已由首气泡下方的 CronRunSessionStatusBar 原地承接「等你确认 · 批准/拒绝」，
+  // 底部不再叠一张重复的 PermissionCard。
+  const candidates = isCronRunRecordSession
+    ? []
+    : visibleCandidates(
+      pendingPermissionRequest,
+      pendingPermissionSessionId,
+      queuedPermissionRequests,
+      currentSessionId,
+    );
   const current = candidates[0];
   const [collapsed, setCollapsed] = useState(false);
   const interruptionVisible = streamInterruption
@@ -284,19 +303,34 @@ export function DecisionSlot({
   ].filter(Boolean).join('|');
   const expand = useCallback(() => setCollapsed(false), []);
 
+  // 子代理行已在提示「暂无进展」时，spawn_agent 的卡住提示让位给行徽标。放在早退之前常驻：
+  // 审批放行时刻要跨「有待决卡 / 没有」两种状态持续记录，否则和右栏面板算出的档位会不一致。
+  const { rows: agentRows } = useSessionAgentRows(currentSessionId);
+  const agentRowLevels = useAgentRowStallLevels(agentRows);
+  // 行徽标只画在右栏「专家」页签里：页签没打开（或右栏收起）时用户看不到徽标，输入框提示必须留着
+  const agentBadgeOnScreen = activeWorkbenchTab === 'experts' && workbenchCollapsed === false;
+  // 通知只带工具名，对不上具体哪一行：只有所有在干活的行都已静默才让位（任一行还在推进，说明
+  // 静默的那行未必是这次调用对应的，输入框提示留着，宁可多说一句也不能零提示）。
+  const workingRows = agentRows.filter((row) => row.status === 'working');
+  const agentRowFlagged = agentBadgeOnScreen && workingRows.length > 0 && workingRows.every((row) => {
+    const level = agentRowLevels.get(row.key);
+    return level === 'quiet' || level === 'long';
+  });
+
   // 任何新请求进入可见队列都自动展开，包括当前卡未换但队尾新增的情况。
   useEffect(() => {
     if (requestSignature) setCollapsed(false);
   }, [requestSignature]);
 
   // 有待决卡时不挂这行。等审批或提问的时间由 host 停表，不算模型卡住。
-  if (decisionCount === 0) return <StallNoticeLine />;
+  if (decisionCount === 0) return <StallNoticeLine agentRowFlagged={agentRowFlagged} />;
 
   return (
     <section
       aria-label={t.decisionCard.pendingLabel}
       className="w-full shrink-0 chat-col-pad pb-2"
       data-testid="decision-slot"
+      data-permission-request-id={current?.request.id}
     >
       {collapsed && (
         <div className="mx-auto flex max-w-3xl justify-end">
@@ -322,6 +356,7 @@ export function DecisionSlot({
             </div>
           )}
           <PermissionCard
+            key={current.request.id}
             requestOverride={current.request}
             sessionIdOverride={current.sessionId}
             remainingCount={decisionCount - 1}

@@ -110,6 +110,13 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     source: 'builtin',
   },
   {
+    name: 'meeting_records',
+    shortDescription: '查过去的会议记录：列出、按关键词搜、读某场会的纪要和转写',
+    tags: ['memory', 'search'],
+    aliases: ['meeting records', 'past meetings', 'meeting minutes', '会议记录', '会议纪要', '上次开会', '那场会', '会上说了什么', '会议转写'],
+    source: 'builtin',
+  },
+  {
     name: 'Append',
     shortDescription: '往文件尾部追加内容，用于一次 Write 装不下的大产物分块续写',
     tags: ['file'],
@@ -468,6 +475,10 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
   { name: 'tmeetMeetingList', shortDescription: '列出待开始、进行中或近 30 天已结束的腾讯会议', tags: ['planning', 'search'], aliases: ['tmeet meetings', 'Tencent Meeting list', '腾讯会议列表', '腾讯会议', '会议', '最近会议', '历史会议', '已结束会议', '最近开过的会'], source: 'builtin' },
   { name: 'tmeetMeetingSearch', shortDescription: '按关键词、会议号或时间窗搜索腾讯会议', tags: ['planning', 'search'], aliases: ['search Tencent Meeting', 'tmeet meeting search', '搜会议', '找会议', '会议号'], source: 'builtin' },
   { name: 'tmeetMeetingCreate', shortDescription: '创建腾讯会议', tags: ['planning'], aliases: ['create Tencent Meeting', 'new tmeet meeting', '创建腾讯会议'], source: 'builtin' },
+  { name: 'tmeetRecordList', shortDescription: '列出腾讯会议的云录制和文字转写（拿 record_file_id）', tags: ['planning', 'search'], aliases: ['Tencent Meeting recordings', 'tmeet records', '腾讯会议录制', '腾讯会议转写', '会议录制', '云录制'], source: 'builtin' },
+  { name: 'tmeetRecordRead', shortDescription: '读腾讯会议一场录制的智能纪要和逐段转写', tags: ['planning', 'search'], aliases: ['Tencent Meeting transcript', 'tmeet transcript', 'smart minutes', '腾讯会议纪要', '元宝纪要', '智能纪要', '腾讯会议逐字稿'], source: 'builtin' },
+  { name: 'feishuMinutesSearch', shortDescription: '按关键词或时间搜飞书妙记', tags: ['planning', 'search'], aliases: ['Feishu Minutes search', 'lark minutes', '飞书妙记', '妙记', '搜妙记'], source: 'builtin' },
+  { name: 'feishuMinutesRead', shortDescription: '读一条飞书妙记的转写、AI 摘要和待办', tags: ['planning', 'search'], aliases: ['Feishu Minutes transcript', 'read lark minutes', '妙记转写', '妙记逐字稿', '妙记链接'], source: 'builtin' },
   {
     name: 'mail',
     shortDescription: '读取 macOS Mail 中的本地邮件账户、邮箱和邮件内容',
@@ -811,11 +822,11 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
   // ============================================================================
   // 注：propose_role 只在 create-role / edit-role skill 上下文里用。它不是 core 工具
   // （避免污染普通会话），但必须登记为 deferred 工具，否则 deferred-loading 模式下
-  // selectTool 查不到它 → skill allowedTools 声明了也无法加载 → 模型看不见 → 无确认卡。
+  // selectTool 查不到它 → skill allowedTools 声明了也无法加载 → 模型看不见 → 无法建角色。
   // 进入对应 skill 时由 getDeferredToolsToPreloadForTurn 按 skillToolBoundary 预加载。
   {
     name: 'propose_role',
-    shortDescription: '对话式建/改角色：把起草好的角色定义入队为草稿，等用户确认落盘',
+    shortDescription: '对话式建/改角色：明确要求直接创建时落盘，否则展示确认草稿',
     tags: ['planning'],
     aliases: ['propose role', 'draft role', 'create role', 'edit role', '建角色', '改角色'],
     source: 'builtin',
@@ -873,6 +884,20 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     shortDescription: '列出本机可用于组队的权威专家名册（起草团队前先调它，别用 Bash/Glob 猜角色）',
     tags: ['planning'],
     aliases: ['list experts', 'list roles', 'available experts', '专家名册', '有哪些专家', '可用角色'],
+    source: 'builtin',
+  },
+  {
+    name: 'schedule_task',
+    shortDescription: 'Open a scheduled-task draft card; creates nothing until the user confirms',
+    tags: ['planning'],
+    aliases: ['scheduled task', 'recurring task', '定时任务', '自动化任务'],
+    source: 'builtin',
+  },
+  {
+    name: 'set_role_proactivity',
+    shortDescription: '对话里改角色主动性：打扰频率/每天一次/免打扰时段/话题增删，确认卡复述旧->新后写入',
+    tags: ['planning'],
+    aliases: ['set proactivity', 'role proactivity', '每天只说一次', '一天一次', '别报天气', '少烦我', '太吵了', '别打扰我', '免打扰', '改主动性'],
     source: 'builtin',
   },
   {
@@ -1093,6 +1118,13 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     shortDescription: '本地离线语音转文字（whisper-cpp，需本机已装）',
     tags: ['media'],
     aliases: ['local_speech_to_text', 'whisper', 'transcribe', 'asr', '语音转文字', '音频转录', '听写'],
+    source: 'builtin',
+  },
+  {
+    name: 'library_add',
+    shortDescription: '把本地文件放进资料库（面板里可见，之后可钉到对话）',
+    tags: ['file'],
+    aliases: ['library_add', '资料库', '放进资料库', '入库', '归档', 'library', 'add to library'],
     source: 'builtin',
   },
   {

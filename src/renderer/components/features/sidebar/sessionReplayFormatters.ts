@@ -11,8 +11,12 @@ import type {
 } from '@shared/contract/agentTrajectory';
 import type { Task, TaskEvent, TaskOutputRef } from '@shared/contract/backgroundTask';
 import type { ScriptRunAgentSnapshot, ScriptRunSnapshot } from '@shared/contract/scriptRun';
-import type { Translations } from '../../../i18n';
+import type { Language, Translations } from '../../../i18n';
+import { formatDateTime } from '../../../utils/formatDateTime';
 import type { SessionReplayEvidence } from '../../../utils/sessionReplayEvidence';
+import { shellBackgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
+import { formatSkillStatusText, isSkillStatusMessage } from '../chat/MessageBubble/SkillStatusMessage';
+import { filterSystemTags } from '../chat/MessageBubble/messageContentParts';
 
 type FocusedReplayOwner = { kind: 'workflow'; id: string } | { kind: 'background'; id: string };
 type SessionReplayLabels = Translations['sessionReplay'];
@@ -27,7 +31,7 @@ function formatDuration(ms: number | undefined, { dialog: d }: SessionReplayLabe
   return remainder > 0 ? `${minutes} ${d.unitMinute} ${remainder} ${d.unitSecond}` : `${minutes} ${d.unitMinute}`;
 }
 
-function formatTimestamp(timestamp: number | undefined): string | null {
+function formatTimestamp(timestamp: number | undefined, lang: Language): string | null {
   if (timestamp === undefined || !Number.isFinite(timestamp)) {
     return null;
   }
@@ -35,7 +39,7 @@ function formatTimestamp(timestamp: number | undefined): string | null {
   if (Number.isNaN(date.getTime())) {
     return null;
   }
-  return date.toLocaleString();
+  return formatDateTime(date, lang);
 }
 
 function getWorkflowSortTime(snapshot: ScriptRunSnapshot): number {
@@ -189,9 +193,9 @@ function formatWorkflowStatus(snapshot: ScriptRunSnapshot, { dialog: d }: Sessio
   }
 }
 
-function formatWorkflowRunMeta(snapshot: ScriptRunSnapshot, labels: SessionReplayLabels): string {
-  const started = formatTimestamp(snapshot.startedAt);
-  const finished = formatTimestamp(snapshot.finishedAt);
+function formatWorkflowRunMeta(snapshot: ScriptRunSnapshot, labels: SessionReplayLabels, lang: Language): string {
+  const started = formatTimestamp(snapshot.startedAt, lang);
+  const finished = formatTimestamp(snapshot.finishedAt, lang);
   return [
     `run ${snapshot.runId}`,
     started ? labels.dialog.metaStarted.replace('{time}', started) : null,
@@ -208,7 +212,8 @@ function formatWorkflowAgentSummary(snapshot: ScriptRunSnapshot): string {
   return items.length > 0 ? items.join(' · ') : `${snapshot.agents.length} agents`;
 }
 
-function formatTaskStatus(task: Task, { dialog: d }: SessionReplayLabels): string {
+function formatTaskStatus(task: Task, labels: SessionReplayLabels): string {
+  const { dialog: d } = labels;
   switch (task.status) {
     case 'queued':
       return d.taskQueued;
@@ -220,8 +225,11 @@ function formatTaskStatus(task: Task, { dialog: d }: SessionReplayLabels): strin
       return task.progress?.label ? d.taskStalledLabel.replace('{label}', task.progress.label) : d.taskStalled;
     case 'completed':
       return d.completed;
-    case 'failed':
-      return task.failure?.message ? d.failedPrefix.replace('{message}', truncateContent(task.failure.message, 48)) : d.failed;
+    case 'failed': {
+      const failure = shellBackgroundTaskFailureCopy(task, labels)
+        ?? (task.failure?.message ? truncateContent(task.failure.message, 48) : null);
+      return failure ? d.failedPrefix.replace('{message}', () => failure) : d.failed;
+    }
     case 'cancelled':
       return d.cancelled;
     case 'paused':
@@ -235,11 +243,10 @@ function formatTaskStatus(task: Task, { dialog: d }: SessionReplayLabels): strin
   }
 }
 
-function formatBackgroundTaskMeta(task: Task, labels: SessionReplayLabels): string {
-  const started = formatTimestamp(task.startedAt);
-  const updated = formatTimestamp(task.updatedAt);
+function formatBackgroundTaskMeta(task: Task, labels: SessionReplayLabels, lang: Language): string {
+  const started = formatTimestamp(task.startedAt, lang);
+  const updated = formatTimestamp(task.updatedAt, lang);
   return [
-    `task ${task.id}`,
     started ? labels.dialog.metaStarted.replace('{time}', started) : null,
     updated ? labels.dialog.metaUpdated.replace('{time}', updated) : null,
   ].filter(Boolean).join(' · ');
@@ -287,7 +294,7 @@ function formatTaskEventLabel(event: TaskEvent): string {
   return `${event.type}${status}`;
 }
 
-function formatTaskEventDetail(event: TaskEvent): string {
+function formatTaskEventDetail(event: TaskEvent, lang: Language): string {
   if (event.message) {
     return truncateContent(event.message, 96);
   }
@@ -298,7 +305,7 @@ function formatTaskEventDetail(event: TaskEvent): string {
       return 'event data';
     }
   }
-  return new Date(event.timestamp).toLocaleTimeString();
+  return formatDateTime(event.timestamp, lang);
 }
 
 function formatBlockLabel(block: ReplayBlock, { dialog: d }: SessionReplayLabels): string {
@@ -318,7 +325,12 @@ function formatBlockLabel(block: ReplayBlock, { dialog: d }: SessionReplayLabels
   return d.blockReply;
 }
 
-function formatBlockDetail(block: ReplayBlock, labels: SessionReplayLabels): string {
+function formatBlockDetail(
+  block: ReplayBlock,
+  labels: SessionReplayLabels,
+  t?: Pick<Translations, 'toolStepHumanize'>,
+  language?: Language,
+): string {
   const d = labels.dialog;
   if (block.type === 'tool_call' && block.toolCall) {
     const duration = formatDuration(block.toolCall.duration, labels);
@@ -329,6 +341,14 @@ function formatBlockDetail(block: ReplayBlock, labels: SessionReplayLabels): str
     const tokens = block.modelDecision.inputTokens + block.modelDecision.outputTokens;
     const latency = formatDuration(block.modelDecision.latencyMs, labels);
     return `${tokens} tokens · ${latency}`;
+  }
+  if (block.type === 'tool_result'
+    && /^(?:Background task|PTY session) started\.\s*<(?:task|session)-id>/.test(block.content ?? '')) {
+    return labels.shellTaskStarted;
+  }
+  if (block.type === 'user' && isSkillStatusMessage({ role: 'user', content: block.content ?? '' })) {
+    const humanized = t && language ? formatSkillStatusText(block.content, t, language) : null;
+    return humanized ?? filterSystemTags(block.content ?? '');
   }
   if (block.type === 'event') {
     // 去重修复（label 收敛为「事件」）后 summary 必须落在 detail 里，

@@ -36,6 +36,10 @@ Routing contract:
 - wait: Wait for elements or timeout
 - fill_form: Fill multiple form fields
 - get_logs: Get recent browser operation logs
+User-operated pages: open a new page for the user with browser_action navigate and engine="managed", not a shell command or OS browser opener. If Neo must continue after the user acts (for example, read a price after sign-in), call wait_for_user, then get_dom_snapshot after Done and finish the remaining task; do not poll for login, ask for a chat reply or finish with keep_result_page. If opening the page is the whole task and Neo has no follow-up work, call keep_result_page and finish; do not call wait_for_user.
+Keep-page requests: when the user says things like 把结果页留给我 / 别关窗口 / 我自己看 / leave it open for me, call keep_result_page (managed engine). Never tell the user the managed window is kept or still open unless keep_result_page succeeded; if it was refused or not called, say plainly the window is closed. On the relay engine keep_result_page is unavailable and the tab simply stays open in the user's own Chrome: say that, and do not claim it was closed.
+- keep_result_page: Keep the active page open for the user after the run ends (closes other tabs; not for relay/unattended runs or the shared personal profile)
+- wait_for_user: When a step in the page can only be done by the user (captcha, sign-in, payment confirmation), call this instead of asking in chat and ending the turn; it shows the user a Done button and blocks until they press it; needs reason (one plain sentence in the user's language, <=120 chars, no URLs/paths/tool names/button names). After Done call get_dom_snapshot before acting; on WAIT_FOR_USER_TIMEOUT end the turn with one plain sentence
 ${browserJevStepDescriptionSuffix()}
 
 ## Parameters:
@@ -71,6 +75,7 @@ ${browserJevStepDescriptionSuffix()}
           'get_dialog_state', 'handle_dialog', 'read_clipboard', 'write_clipboard',
           'screenshot', 'get_content', 'get_elements', 'get_dom_snapshot', 'get_a11y_snapshot',
           'get_workbench_state', 'wait_for_download', 'upload_file', 'wait', 'fill_form', 'get_logs',
+          'keep_result_page', 'wait_for_user',
           'execute_goal',
         ],
         description: 'The browser action to perform',
@@ -95,13 +100,13 @@ ${browserJevStepDescriptionSuffix()}
         description: '[Playwright] CSS selector for element interactions',
       },
       targetRef: {
-        type: 'object',
-        description: '[Playwright] Fresh target reference returned by get_dom_snapshot',
+        type: ['object', 'string'],
+        description: '[Playwright] Fresh target reference returned by get_dom_snapshot: pass the refId shown at the start of each get_dom_snapshot element line (the targetRef object form is also accepted), e.g. {"action":"click","targetRef":"<refId>"}.',
         additionalProperties: true,
       },
       destinationTargetRef: {
-        type: 'object',
-        description: '[Playwright] Fresh destination target reference for drag',
+        type: ['object', 'string'],
+        description: '[Playwright] Fresh destination target reference for drag (pass the refId from a get_dom_snapshot element line).',
         additionalProperties: true,
       },
       text: {
@@ -165,6 +170,10 @@ ${browserJevStepDescriptionSuffix()}
         type: 'string',
         description: '[Playwright] Target tab ID (optional, uses active tab)',
       },
+      offset: {
+        type: 'number',
+        description: '[Playwright] get_dom_snapshot only: index of the first interactive element to list (default 0). Use the offset from the "+K more elements" line to page.',
+      },
       timeout: {
         type: 'number',
         description: '[Playwright] Wait timeout in milliseconds (default: 5000)',
@@ -192,6 +201,10 @@ ${browserJevStepDescriptionSuffix()}
       prompt: {
         type: 'string',
         description: '[Playwright] Custom prompt for AI analysis',
+      },
+      reason: {
+        type: 'string',
+        description: 'wait_for_user only (required): one plain sentence in the user\'s language, at most 120 characters, saying what the user should do in the browser. Shown to the user as-is; no URLs, file paths, tool names or button names (the user already has a Done button; do not tell them to press anything).',
       },
       task: {
         type: 'string',

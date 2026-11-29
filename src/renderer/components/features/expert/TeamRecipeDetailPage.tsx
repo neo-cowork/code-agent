@@ -6,7 +6,9 @@ import type { SkillCategory } from '@shared/contract/skillRepository';
 import { Button } from '../../primitives/Button';
 import { SettingsSection } from '../settings/SettingsLayout';
 import { useI18n } from '../../../hooks/useI18n';
+import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 import { updateTeamRecipe, type TeamRecipeWrite } from '../../../services/teamRecipeClient';
+import { interpolatePlural } from '../../../i18n/interpolate';
 
 const CATEGORIES: SkillCategory[] = ['docs-office', 'data-analysis', 'design-creative', 'content-marketing', 'product', 'research', 'automation', 'development'];
 
@@ -44,7 +46,11 @@ export const TeamRecipeDetailPage: React.FC<Props> = ({ recipe, entries, editabl
     setError(null);
   }, [recipe]);
 
-  const roleName = (roleId: string) => entries.find((entry) => entry.roleId === roleId)?.displayName || roleId;
+  const localizeRole = useLocalizeRole();
+  const roleName = (roleId: string) => {
+    const name = entries.find((entry) => entry.roleId === roleId)?.displayName;
+    return (name ? localizeRole(roleId, { name }).name : '') || roleId;
+  };
   const updateMember = (index: number, patch: Partial<TeamRecipeMember>) => {
     setDraft((current) => ({ ...current, members: current.members.map((member, memberIndex) => memberIndex === index ? { ...member, ...patch } : member) }));
   };
@@ -103,7 +109,7 @@ export const TeamRecipeDetailPage: React.FC<Props> = ({ recipe, entries, editabl
         </>
       ) : (
         <>
-          <SettingsSection title={text.modeTitle} description={recipe.lead ? text.expertTeamMode.replace('{lead}', roleName(recipe.lead.roleId)) : text.expertGroupMode.replace('{count}', String(recipe.members.length))}>
+          <SettingsSection title={text.modeTitle} description={recipe.lead ? text.expertTeamMode.replace('{lead}', roleName(recipe.lead.roleId)) : interpolatePlural(text.expertGroupMode, recipe.members.length)}>
             <p className="text-xs text-zinc-400">{text.concurrent.replace('{count}', String(recipe.members.length))}</p>
             {recipe.lead ? <p className="text-xs text-zinc-400">{text.briefTemplate}: {recipe.lead.briefTemplate}</p> : null}
           </SettingsSection>

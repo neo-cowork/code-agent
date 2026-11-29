@@ -4,6 +4,7 @@ import { AlertTriangle, FolderPlus, Loader2, Settings2, Trash2, X } from 'lucide
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { ProjectDetail, ProjectSourceGitState, ProjectSourceInput } from '@shared/contract/project';
 import ipcService from '../services/ipcService';
+import { pickWorkingDirectory } from '../services/workingDirectoryPicker';
 import {
   deleteProject,
   getProjectDetail,
@@ -12,7 +13,12 @@ import {
 } from '../services/projectClient';
 import { useI18n } from '../hooks/useI18n';
 import { isWebMode } from '../utils/platform';
+import { formatPathForDisplay } from '../utils/formatPathForDisplay';
 import { Z_LAYERS } from '../styles/zLayers';
+import { createLogger } from '../utils/logger';
+import { requestConfirm } from '../services/confirmPrompt';
+
+const logger = createLogger('ProjectSettingsDialog');
 
 export interface ProjectSettingsDialogProps {
   projectId: string;
@@ -66,7 +72,9 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
       setGitStates(states);
       setConfirmedDirtySourceIds([]);
     }).catch((reason) => {
-      if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason));
+      if (cancelled) return;
+      logger.warn('Project settings load failed', { error: String(reason) });
+      setError(copy.loadFailed);
     }).finally(() => {
       if (!cancelled) setBusy(false);
     });
@@ -82,7 +90,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
 
   const addFolder = async (manualPath?: string): Promise<void> => {
     const selected = manualPath?.trim()
-      || await ipcService.invokeDomain<string | null>(IPC_DOMAINS.WORKSPACE, 'selectDirectory');
+      || await pickWorkingDirectory(copy.addFolder);
     if (!selected) return;
     await ipcService.invokeDomain(IPC_DOMAINS.FOLDER_TRUST, 'set', {
       workingDirectory: selected,
@@ -114,23 +122,31 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
       onSaved?.(updated);
       onClose();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      const code = (reason as { code?: unknown } | null)?.code;
+      const known = typeof code === 'string' && Object.hasOwn(copy.saveErrors, code);
+      setError(known ? copy.saveErrors[code as keyof typeof copy.saveErrors] : copy.saveErrors.fallback);
+      logger.warn('Project save failed', { error: String(reason) });
     } finally {
       setBusy(false);
     }
   };
 
-  const remove = (index: number): void => {
+  const remove = async (index: number): Promise<void> => {
     const source = sources[index];
     const sourceId = source.id;
     const dirty = sourceId
       ? gitStates.find((state) => state.sourceId === sourceId)?.dirtyFiles?.length
       : 0;
-    if (dirty && !window.confirm(copy.removeDirtyConfirm.replace('{path}', source.path))) return;
+    if (dirty && !await requestConfirm({
+      title: t.confirmPrompts.removeSource,
+      message: copy.removeDirtyConfirm.replace('{path}', source.path),
+      confirmText: t.confirmPrompts.remove,
+      variant: 'danger',
+    })) return;
     if (dirty && sourceId) {
       setConfirmedDirtySourceIds((current) => [...new Set([...current, sourceId])]);
     }
-    setSources((current) => current.filter((_, sourceIndex) => sourceIndex !== index));
+    setSources((current) => current.filter((entry) => entry !== source));
   };
 
   const setPrimary = (index: number): void => {
@@ -141,18 +157,28 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
     })));
   };
 
-  const setAccess = (index: number, access: 'read_only' | 'read_write'): void => {
+  const setAccess = async (index: number, access: 'read_only' | 'read_write'): Promise<void> => {
+    const target = sources[index];
     if (access === 'read_write') {
-      const source = sources[index];
-      if (!window.confirm(copy.promoteConfirm.replace('{path}', source.path))) return;
+      if (!await requestConfirm({
+        title: t.confirmPrompts.allowWriting,
+        message: copy.promoteConfirm.replace('{path}', target.path),
+        confirmText: t.confirmPrompts.allowWriting,
+        variant: 'warning',
+      })) return;
     }
-    setSources((current) => current.map((source, sourceIndex) => (
-      sourceIndex === index ? { ...source, access } : source
+    setSources((current) => current.map((source) => (
+      source === target ? { ...source, access } : source
     )));
   };
 
   const handleDelete = async (): Promise<void> => {
-    if (!window.confirm(copy.deleteConfirm)) return;
+    if (!await requestConfirm({
+      title: t.confirmPrompts.deleteProject,
+      message: copy.deleteConfirm,
+      confirmText: t.common.delete,
+      variant: 'danger',
+    })) return;
     setBusy(true);
     try {
       await deleteProject(projectId);
@@ -179,7 +205,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
           <h2 className="flex-1 text-sm font-semibold text-zinc-100">{copy.title}</h2>
           <button type="button" onClick={onClose} aria-label={copy.close}><X className="h-4 w-4 text-zinc-400" /></button>
         </header>
-        <div className="grid gap-4 overflow-y-auto p-4 text-xs">
+        <div className="grid grid-cols-1 gap-4 overflow-y-auto p-4 text-xs">
           <label className="grid gap-1 text-zinc-400">
             {copy.name}
             <input value={name} onChange={(event) => setName(event.target.value)} className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100" />
@@ -188,8 +214,8 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
             {copy.description}
             <textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={2} className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100" />
           </label>
-          <section className="grid gap-2">
-            <div className="grid gap-2">
+          <section className="grid grid-cols-1 gap-2">
+            <div className="grid grid-cols-1 gap-2">
               <div>
                 <h3 className="font-medium text-zinc-200">{copy.sourceFolders}</h3>
                 <p className="text-[11px] text-zinc-500">{copy.sourcePolicy}</p>
@@ -219,24 +245,24 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
               )}
             </div>
             {sources.map((source, index) => (
-              <div key={source.id ?? `${source.path}-${index}`} data-testid="project-source-row" className="grid gap-2 rounded-lg border border-zinc-800 bg-zinc-900/70 p-3">
+              <div key={source.id ?? `${source.path}-${index}`} data-testid="project-source-row" className="grid min-w-0 grid-cols-1 gap-2 rounded-lg border border-zinc-800 bg-zinc-900/70 p-3">
                 <div className="flex items-start gap-2">
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-zinc-200">{source.path}</span>
-                      {source.role === 'primary' && <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-badge-accent">Primary</span>}
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="min-w-0 truncate text-zinc-200" title={formatPathForDisplay(source.path)}>{formatPathForDisplay(source.path)}</span>
+                      {source.role === 'primary' && <span className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-badge-accent">{copy.primaryBadge}</span>}
                     </div>
                     <span className={source.trustState === 'trusted' ? 'text-[10px] text-zinc-500' : 'text-[10px] text-badge-danger'}>
                       {source.trustState === 'trusted' ? copy.trusted : copy.blocked}
                     </span>
                   </div>
                   {source.role !== 'primary' && (
-                    <button type="button" onClick={() => remove(index)} className="text-zinc-500 hover:text-badge-danger">{copy.remove}</button>
+                    <button type="button" onClick={() => remove(index)} className="shrink-0 text-zinc-500 hover:text-badge-danger">{copy.remove}</button>
                   )}
                 </div>
                 <div className="flex items-center gap-2">
                   <select
-                    aria-label={copy.sourceAccessAria.replace('{path}', source.path)}
+                    aria-label={copy.sourceAccessAria.replace('{path}', formatPathForDisplay(source.path))}
                     value={source.access}
                     disabled={source.role === 'primary'}
                     onChange={(event) => setAccess(index, event.target.value as 'read_only' | 'read_write')}

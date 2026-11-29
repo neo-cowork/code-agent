@@ -1,80 +1,54 @@
-// ============================================================================
-// Settings namespace translations (en/Models) — 纯平移拆分（债务门）
-// ============================================================================
-
+import { modelSwitcherCopyEn } from './modelSwitcherCopy';
 import { enSkillCaution } from './enSkillCaution';
 import { enSkillCautionRules } from './enSkillCautionRules';
-
 export const enSettingsModels = {
     model: {
-      title: 'Model configuration',
-      description: 'Optionally enable task-based switching first, then connect Providers and configure models below.',
-      unknownError: 'Unknown error',
-      // Unattended half-price tier note (N-MODELCAT-SERVICE-TIER-COST): the multiplier
-      // value is injected from the SERVICE_TIER_COST_MULTIPLIER constant, never a literal.
-      serviceTierCostNote: 'Unattended tasks automatically use the half-price tier (about {multiplier}x); if it is declined, they fall back to the standard price.',
+      title: 'Model configuration', description: 'Optionally enable task-based switching first, then connect Providers and configure models below.',
+      unknownError: 'Unknown error', serviceTierCostNote: 'Unattended tasks automatically use the half-price tier (about {multiplier}x); if it is declined, they fall back to the standard price.',
       providers: {
         deepseek: {
-          name: 'DeepSeek',
-          description: 'DeepSeek chat API',
+          name: 'DeepSeek', description: 'DeepSeek chat API',
         },
         anthropic: {
-          name: 'Claude',
-          description: 'Anthropic Claude API',
+          name: 'Claude', description: 'Anthropic Claude API',
         },
         openai: {
-          name: 'OpenAI',
-          description: 'GPT-4.1 / o3 series',
+          name: 'OpenAI', description: 'GPT-4.1 / o3 series',
         },
         gemini: {
-          name: 'Gemini',
-          description: 'Google Gemini 2.5 series',
+          name: 'Gemini', description: 'Google Gemini 2.5 series',
         },
         openrouter: {
-          name: 'OpenRouter',
-          description: 'Relay service (Gemini/Claude/GPT)',
+          name: 'OpenRouter', description: 'Relay service (Gemini/Claude/GPT)',
         },
         zhipu: {
-          name: '智谱 AI',
-          description: 'GLM-4 model series',
+          name: 'Zhipu GLM', description: 'GLM-4 model series',
         },
         qwen: {
-          name: '通义千问',
-          description: 'Alibaba Cloud 通义千问 models — one API key also powers live voice, image generation, and dictation',
+          name: 'Qwen', description: 'Alibaba Cloud Qwen models — one API key also powers live voice, image generation, and dictation',
         },
         moonshot: {
-          name: 'Kimi',
-          description: 'Moonshot AI models',
+          name: 'Kimi', description: 'Moonshot AI models',
         },
         minimax: {
-          name: 'MiniMax',
-          description: 'MiniMax Hailuo AI',
+          name: 'MiniMax', description: 'MiniMax Hailuo AI',
         },
         perplexity: {
-          name: 'Perplexity',
-          description: 'AI search service',
+          name: 'Perplexity', description: 'AI search service',
         },
       },
       helpers: {
-        iconSizePrefix: 'Currently about ',
-        iconSizeMiddle: ' KB; ',
-        iconTooLarge: 'Provider icons cannot exceed 96 KB.',
-        iconUnsupportedAssetRef: 'The Provider icon asset reference is invalid. Upload the image again.',
-        iconUnsupportedValue: 'Use a short text mark, or a PNG, JPG, WebP, GIF, or SVG base64 data:image icon.',
-        claudeProtocolSuffix: ' · Claude protocol',
-        keylessRunning: '✓ Local service',
-        keylessUnavailable: 'Service not running',
-        keylessChecking: 'Checking local service…',
-        protocolClaude: 'Claude protocol',
+        iconSizePrefix: 'Currently about ', iconSizeMiddle: ' KB; ',
+        iconTooLarge: 'Provider icons cannot exceed 96 KB.', iconUnsupportedAssetRef: 'The Provider icon asset reference is invalid. Upload the image again.',
+        iconUnsupportedValue: 'Use a short text mark, or a PNG, JPG, WebP, GIF, or SVG base64 data:image icon.', claudeProtocolSuffix: ' · Claude protocol',
+        keylessRunning: '✓ Local service', keylessUnavailable: 'Service not running',
+        keylessChecking: 'Checking local service…', protocolClaude: 'Claude protocol',
         protocolOpenai: 'OpenAI-compatible',
       },
       taskStrategy: {
-        loading: 'Task strategy configuration is still loading.',
-        toggleTitle: 'Enable automatic switching',
-        toggleDescription: 'When enabled, main / fast / deep / vision tasks can use different models. When disabled, everything uses the default model.',
-        toggleAriaLabel: 'Enable automatic model switching by task',
-        autoSaveBadge: 'Auto-saved',
-        unavailableBadge: 'Unavailable',
+        loading: 'Task strategy configuration is still loading.', toggleTitle: 'Enable automatic switching',
+        toggleDescription: 'When enabled, main / fast / deep / vision tasks can use different models. When disabled, everything uses the default model.', toggleAriaLabel: 'Enable automatic model switching by task',
+        autoSaveBadge: 'Auto-saved', unavailableBadge: 'Unavailable',
         unavailableSuffix: ' (unavailable)',
         profiles: {
           fast: { label: 'Fast task model', description: 'Short Q&A, rewriting, formatting' },
@@ -83,41 +57,39 @@ export const enSettingsModels = {
           vision: { label: 'Vision task model', description: 'Images, screenshots, visual input' },
         },
         memory: {
-          label: 'Memory organization model',
-          description: 'Used for conversation capture, review, and memory consolidation. It follows the fast model until configured separately.',
-          followFast: 'Follow fast model (default)',
-          costHint: 'Choosing a stronger model consumes more quota and may increase pay-as-you-go API charges.',
-          unavailableHint: 'This model is not in the enabled model list (it may have been written by hand, or its provider or model is disabled). Memory organization still calls it directly, and a round fails when the call fails. Follow the fast model instead, or enable this model in its provider.',
-          resetToFollowFast: 'Follow fast model instead',
+          label: 'Memory organization model', description: 'Used for conversation capture, review, and memory consolidation. It follows the fast model until configured separately.',
+          followFast: 'Follow fast model (default)', costHint: 'Choosing a stronger model consumes more quota and may increase pay-as-you-go API charges.',
+          unavailableHint: 'This model is not in the enabled model list (it may have been written by hand, or its provider or model is disabled). Memory organization still calls it directly, and a round fails when the call fails. Follow the fast model instead, or enable this model in its provider.', resetToFollowFast: 'Follow fast model instead',
         },
       },
       providerSection: {
-        title: 'Model Providers',
-        description: 'Connect Providers, choose the default model, and select which models appear in the chat model picker.',
+        title: 'Model Providers', description: 'Connect Providers, choose the default model, and select which models appear in the chat model picker.',
       },
       addProvider: {
-        title: 'Add Provider',
-        displayName: 'Display name',
-        apiKeyLabel: 'API Key',
-        baseUrlHint: 'Stop at /v1; do not include /chat/completions.',
-        afterAddHint: 'After adding it, click "Discover models" to fetch the models available from this Provider.',
-        submit: 'Add Provider',
+        title: 'Add Provider', displayName: 'Display name',
+        apiKeyLabel: 'API Key', baseUrlHint: 'Stop at /v1; do not include /chat/completions.',
+        afterAddHint: 'After adding it, click "Discover models" to fetch the models available from this Provider.', submit: 'Add Provider',
       },
       list: {
-        keyStatus: '✓ Key',
-        modelUnit: 'models',
-        defaultBadge: '★ Default',
-        ollamaUnavailableHint: 'Available after starting Ollama',
-        addKey: 'Add Key',
-        searchPlaceholder: 'Search Provider or model...',
+        keyStatus: '✓ Key', modelUnit: 'models',
+        defaultBadge: '★ Default', ollamaUnavailableHint: 'Available after starting Ollama',
+        addKey: 'Add Key', searchPlaceholder: 'Search Provider or model...',
         addProvider: 'Add Provider',
         doctor: 'Doctor',
         configuredPrefix: 'Available · ',
+        notReadyPrefix: 'Not ready · ', configuredEmpty: 'No provider is ready yet',
         noMatch: 'No matching Provider',
         unconfiguredTooltip: 'These Providers do not have a saved API Key yet. Add one before the model list is shown.',
         unconfiguredPrefix: 'Needs Key · ',
       },
       header: {
+        apiKeyAccount: 'Provided by your account',
+        apiKeyEnvironment: 'Using the key from your environment',
+        apiKeyUnsaved: 'API Key not saved yet',
+        apiKeyAvailable: 'API Key available',
+        noKeyGuide: 'No API key yet? Add one here',
+        keyNeededSuffix: ' (Key needed)',
+
         unsetAddress: 'No address set',
         noApiKey: 'No API Key needed',
         apiKeySaved: 'API Key saved',
@@ -160,16 +132,16 @@ export const enSettingsModels = {
         unverifiedGroup: 'Advanced: unverified models',
         unverifiedHint: 'Tool calling is unverified for these models. Picking one means Neo may stall or do nothing mid-task — at your own risk.',
         contextLabel: 'Context',
+        maxOutputLabel: 'Max output',
         effortSectionLabel: 'Thinking depth',
-        // Merged thinking segment (Thinking + Effort): Off/Low/Med/High quarters
         thinkingSectionLabel: 'Thinking',
         thinkingExternalHint: 'This engine decides its own reasoning level',
+        ...modelSwitcherCopyEn,
         thinkingOptionAuto: 'Auto',
         thinkingOptionOff: 'Off',
         thinkingOptionLow: 'Low',
         thinkingOptionMedium: 'Med',
         thinkingOptionHigh: 'High',
-        // Per-turn web search toggle: enabled when the model searches natively or an external source is configured
         searchSectionLabel: 'Web search',
         searchOptionOn: 'On',
         searchOptionOff: 'Off',
@@ -277,11 +249,12 @@ export const enSettingsModels = {
         'When on, a region edit that cannot pixel-guarantee the unselected area is unchanged is cancelled with a notice (instead of handing you an image whose other areas may have been silently altered). Off by default: best-effort lock, and when it cannot be enforced the model result is still used so your editing is not interrupted.',
     },
     providerDoctor: {
+      probeAuthMismatch: 'The test address returned {status}, but your recent real calls succeeded — the test path may differ from the real one.',
       title: 'System diagnostics',
       pageDescription: 'Checks 9 categories of system health — environment, network, config, database and more. Failures link to one-click fixes.',
       exportLogs: 'Export logs',
       exportBundle: 'Export diagnostics bundle',
-      includeRecordings: 'Include call recordings ({count} calls, {size})',
+      includeRecordings: { one: 'Include call recordings ({count} call, {size})', other: 'Include call recordings ({count} calls, {size})' },
       includeRecordingsHint: 'Recordings are raw audio and cannot be redacted. Unticked means no audio in the bundle.',
       rerun: 'Run again',
       start: 'Start diagnostics',
@@ -586,7 +559,17 @@ export const enSettingsModels = {
       grid: {
         title: 'All connectors',
         description: 'Browse by service source and where it runs. Connected services stay separate from services you can discover.',
-        connectedSummarySuffix: ' MCP servers connected',
+        connectedSummaryPrefix: 'Connected ',
+        connectedSummaryMiddle: ' of ',
+        connectedSummarySuffix: '',
+        cardStatus: {
+          connected: 'Connected',
+          connectsWhenNeeded: 'Connects when needed',
+          disabled: 'Disabled',
+          connectionFailed: 'Connection failed',
+          connecting: 'Connecting',
+          notConnected: 'Not connected',
+        },
         sections: {
           saas: {
             title: 'Work accounts and online services',
@@ -620,7 +603,7 @@ export const enSettingsModels = {
         discover: 'Discover connections',
       },
       toast: {
-        refreshSuccess: 'MCP configuration refreshed from cloud',
+        refreshSuccess: 'External tools configuration refreshed from cloud',
         refreshFailed: 'Refresh failed',
         reconnectSuccessSuffix: ' reconnected',
         reconnectFailedMiddle: ' reconnect failed: ',
@@ -632,11 +615,11 @@ export const enSettingsModels = {
         addServerFailed: 'Failed to add server',
       },
       trustSummary: {
-        authReauthorizeHint: 'OAuth/token needs reauthorization',
-        authMaskedHint: 'credentials are masked by default and not shown in the list',
+        authReauthorizeHint: 'Reconnect your account to continue',
+        authMaskedHint: 'Passwords and keys are never shown in plain text',
         toolUnit: 'tools',
         resourceUnit: 'resources',
-        approvalNotice: 'destructive/openWorld calls still require approval',
+        approvalNotice: 'Actions that may change data or reach the outside network still ask you first',
       },
       management: {
         title: 'MCP console',
@@ -649,7 +632,7 @@ export const enSettingsModels = {
         cancelling: 'Cancelling...',
         cancelInstall: 'Cancel connection',
         refreshing: 'Refreshing...',
-        refreshFromCloud: 'Refresh MCP config from cloud',
+        refreshFromCloud: 'Refresh external tools config from cloud',
         addServer: 'Add server',
         stats: {
           overview: { label: 'Overview', caption: 'Connected / total' },
@@ -735,6 +718,10 @@ export const enSettingsModels = {
           notConnected: 'Not connected · Open for connection options',
           connectionSetup: 'Connection setup',
           secretInNextStep: 'The next step opens a secure setup panel. Secrets use password fields and are saved to secure storage on this device.',
+          addDesktopOnly: 'Please add it in the desktop app. This page is view-only.',
+          enableDesktopOnly: 'Enable it in the desktop app. This page is view-only.',
+          addRequiresAdmin: 'You need administrator permissions to add this connector.',
+          browserSignIn: 'Sign in via browser',
           tryIt: 'Try it',
           examples: [
             'Use {name} to gather the external data this task needs and list the key results.',
@@ -791,7 +778,7 @@ export const enSettingsModels = {
         uninstall: 'Uninstall',
         install: 'Install',
         installedPrefix: 'Installed; available from the next conversation turn: ',
-        approvalQueued: 'Waiting for your approval to run: ',
+        approvalQueued: 'Needs your approval to run: ',
         versionsTitle: 'Saved versions',
         runningVersion: 'Running',
         lastSuccessfulVersion: 'Last successful',
@@ -884,7 +871,7 @@ export const enSettingsModels = {
         uninstallSuccessPrefix: 'Uninstalled ',
       },
       trustSummary: {
-        prefix: 'Trust: ',
+        prefix: '',
         skillsUnit: 'skills',
         commandsUnit: 'commands',
         permissionsUnit: 'permissions',
@@ -943,7 +930,6 @@ export const enSettingsModels = {
         commands: 'Commands',
         pluginAsset: 'Plugin asset',
         trust: 'Trust',
-        none: 'None',
       },
       marketplace: {
         title: 'Plugin marketplace',
@@ -995,6 +981,8 @@ export const enSettingsModels = {
         updatePrefix: ' · Updated ',
         refresh: 'Refresh',
         remove: 'Remove',
+        pluginCount: { one: '{count} plugin', other: '{count} plugins' },
+        autoUpdate: 'auto update',
       },
       visibleList: {
         title: 'Visible plugin list',

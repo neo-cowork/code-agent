@@ -16,6 +16,7 @@ import {
   getRunInterruptCause,
   MAX_AUTO_RESUME_COUNT,
 } from '../../shared/contract/durableRun';
+import { isEnvBlockerClass } from '../../shared/contract/envAssist';
 import type {
   DurableRunStores,
   RunEventAppend,
@@ -24,6 +25,7 @@ import type {
 } from './durableRunStores';
 import { canClaimOrphanedCliLease, isAbandonedCliProcess } from './cliOrphanLease';
 import { createKeyedSerializer } from './keyedSerializer';
+import type { NativeRecoveryDescriptor } from './nativeRecoveryHost';
 
 export class DurableRunPersistenceUnavailableError extends Error {
   readonly code = 'DURABLE_RUN_PERSISTENCE_UNAVAILABLE';
@@ -101,6 +103,7 @@ export interface DurableCheckpointInput {
   autoResumeCount?: number;
   clearInterruptCause?: boolean;
   quotaWaitDueAt?: number;
+  envBlocked?: RunEnvelope['envBlocked'];
 }
 
 export interface DurableTerminalInput {
@@ -110,6 +113,7 @@ export interface DurableTerminalInput {
   now: number;
   status: 'completed' | 'failed' | 'cancelled';
   reason?: string;
+  abandonedParked?: true;
   event: RunEventAppend;
 }
 
@@ -121,6 +125,7 @@ export interface RunKernelAdapter {
   checkpoint(input: DurableCheckpointInput): Promise<RunCheckpoint>;
   terminal(input: DurableTerminalInput): Promise<RunEnvelope>;
   release(runId: string, owner: RunOwnerLease, now: number): Promise<boolean>;
+  getRehydrationPlan?(runId: string): Promise<RunRehydrationPlan>;
   recoverOnStartup(now: number, limit?: number): Promise<RunRehydrationPlan[]>;
   prepareOperation(input: PrepareOperationInput): PendingOperation;
   prepareToolOperation(input: PrepareToolOperationInput): PendingOperation;
@@ -357,6 +362,7 @@ export class DurableRunKernel implements RunKernelAdapter {
         ?? ((envelope.autoResumeCount ?? 0) > 0 && recordsLiveProgress(input.events) ? 0 : undefined),
       clearInterruptCause: input.clearInterruptCause,
       quotaWaitDueAt: input.quotaWaitDueAt,
+      envBlocked: input.envBlocked,
     });
   }
 
@@ -371,6 +377,7 @@ export class DurableRunKernel implements RunKernelAdapter {
       expectedNextEventSeq: envelope.cursor.nextEventSeq,
       status: input.status,
       reason: input.reason,
+      abandonedParked: input.abandonedParked,
       event: input.event,
       terminalAt: input.now,
     });
@@ -378,6 +385,19 @@ export class DurableRunKernel implements RunKernelAdapter {
 
   async release(runId: string, owner: RunOwnerLease, now: number): Promise<boolean> {
     return this.requireStores().releaseLease(runId, owner, now);
+  }
+
+  async getRehydrationPlan(runId: string): Promise<RunRehydrationPlan> {
+    const stores = this.requireStores();
+    const envelope = await stores.get(runId);
+    if (!envelope) throw new Error('Continuation run is unavailable');
+    const previousAttempt = await stores.getAttempt(runId, envelope.attempt);
+    if (!previousAttempt) throw new Error('Continuation attempt is unavailable');
+    return {
+      envelope, previousAttempt, checkpoint: await stores.getLatest(runId),
+      pendingOperations: await stores.listPendingOperations(runId),
+      childRuns: await stores.listChildRuns(runId), requiresHumanConfirmation: [],
+    };
   }
 
   async recoverOnStartup(now: number, limit = 100): Promise<RunRehydrationPlan[]> {
@@ -446,6 +466,25 @@ export class DurableRunKernel implements RunKernelAdapter {
         leaseDurationMs: this.leaseDurationMs,
       });
       if (!claimed) continue;
+
+      const envBlocked = pendingEnvResume(envelope, checkpoint);
+      if (envBlocked && !pendingBeforeClaim.some((operation) => operation.kind === 'approval' && operation.status === 'waiting')) {
+        // The old tool may already be settled. Start the same environment
+        // continuation on session return, with its original operations intact.
+        const parkedCheckpoint = await this.checkpoint({
+          runId: envelope.runId, attempt: claimed.attempt.attempt, owner: claimed.owner,
+          now, status: 'waiting', state: checkpoint?.state, engineCursor: checkpoint?.cursor.engineCursor,
+          pendingOperations: pendingBeforeClaim, childRuns, interruptCause: 'env_blocked', envBlocked,
+          events: [{ type: 'run_interrupted', payload: { cause: 'env_blocked', envBlocked }, recordedAt: now }],
+        });
+        const parkedEnvelope = await stores.get(envelope.runId);
+        if (!parkedEnvelope) throw new Error(`Missing re-parked run ${envelope.runId}`);
+        plans.push({
+          envelope: parkedEnvelope, previousAttempt, checkpoint: parkedCheckpoint,
+          pendingOperations: pendingBeforeClaim, childRuns, requiresHumanConfirmation: [], resumeBlocked: true,
+        });
+        continue;
+      }
 
       const pendingOperations = pendingBeforeClaim.map((operation) =>
         classifyOperationForRecovery(operation, claimed.attempt.attempt, now));
@@ -527,6 +566,13 @@ export class DurableRunKernel implements RunKernelAdapter {
     if (!this.stores) throw new DurableRunPersistenceUnavailableError();
     return this.stores;
   }
+}
+
+function pendingEnvResume(envelope: RunEnvelope, checkpoint: RunCheckpoint | null): RunEnvelope['envBlocked'] {
+  if (envelope.engine.kind !== 'native' || envelope.status === 'waiting' || checkpoint?.status !== 'running') return;
+  const note = (checkpoint.state as Partial<NativeRecoveryDescriptor> | null)?.envResumePending;
+  if (note && isEnvBlockerClass(note.class) && typeof note.target === 'string' && note.target.trim()
+    && typeof note.toolCallId === 'string' && note.toolCallId.trim()) return note;
 }
 
 /** listParkedForReclaim 只会带出 crash_or_quit 的预算耗尽行（running/recovering），停靠时改记 budget_exhausted；显式停靠原因原样保留。 */

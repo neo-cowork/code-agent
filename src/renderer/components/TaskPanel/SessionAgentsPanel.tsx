@@ -14,6 +14,7 @@ import React, { useState } from 'react';
 import { Bot, ChevronDown, ChevronRight, Clock, Square, X, Zap } from 'lucide-react';
 import { cancelSwarmRunOrFallback } from '../features/swarm/SwarmInlineMonitor';
 import { useI18n } from '../../hooks/useI18n';
+import { interpolate, interpolatePlural } from '../../i18n/interpolate';
 import { useSessionAgentRows } from '../../hooks/useSessionAgentRows';
 import { useDurableSwarmRunDetail } from '../../hooks/useDurableSwarmRunDetail';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -21,8 +22,11 @@ import { useAppStore } from '../../stores/appStore';
 import { useSwarmStore } from '../../stores/swarmStore';
 import { useComposerStore } from '../../stores/composerStore';
 import { useMemberViewStore } from '../../stores/memberViewStore';
+import { isTerminalTaskStatus } from '@shared/contract/backgroundTask';
+import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { useVoiceLiveRuntime } from '../../hooks/useVoiceLiveRuntime';
 import { deriveAgentMergeState } from '../../utils/agentMergeState';
+import { useAgentRowStallLevels } from '../../hooks/useAgentRowStallLevels';
 import { stopSessionAgent } from '../../utils/stopSessionAgent';
 import type { AgentRow } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
@@ -36,11 +40,11 @@ function formatPanelTokens(tokens: number): string {
   return `${(tokens / 1_000_000).toFixed(2)}M`;
 }
 
-function formatPanelDuration(ms: number): string {
+function formatPanelDuration(ms: number, copy: { seconds: string; minutes: string }): string {
   const totalSeconds = Math.max(1, Math.round(ms / 1000));
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
-  return minutes > 0 ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`;
+  return interpolate(minutes > 0 ? copy.minutes : copy.seconds, { minutes, seconds });
 }
 
 export const SessionAgentsPanel: React.FC = () => {
@@ -58,11 +62,19 @@ export const SessionAgentsPanel: React.FC = () => {
   const voiceCallLive = voiceRuntime.phase === 'live' || voiceRuntime.phase === 'connecting';
   const voiceActiveAgentId = voiceRuntime.activeAgentId;
   const [stoppingKey, setStoppingKey] = useState<string | null>(null);
+  const [stopHintKey, setStopHintKey] = useState<string | null>(null);
   const [stoppingAll, setStoppingAll] = useState(false);
+  const [clearingFinished, setClearingFinished] = useState(false);
   const [eventsOpen, setEventsOpen] = useState(false);
 
   const mergeState = deriveAgentMergeState(rows, conflicts);
   const stoppableRows = rows.filter((row) => row.stoppable);
+  // 「清除已结束」只认后台任务行（kind=task + 终态）；成员/专家行不算
+  const hasEndedTaskRows = rows.some((row) => (
+    row.kind === 'task' && row.task !== undefined && isTerminalTaskStatus(row.task.status)
+  ));
+  // 「暂无进展」档位与输入框上方的「卡住了」提示共用同一个 hook（useAgentRowStallLevels）
+  const stallLevels = useAgentRowStallLevels(rows);
   const totalTokens = durableDetail
     ? durableDetail.run.totalTokensIn + durableDetail.run.totalTokensOut
     : 0;
@@ -71,7 +83,7 @@ export const SessionAgentsPanel: React.FC = () => {
     : null;
 
   const nameOf = (agentId: string): string =>
-    rows.find((row) => row.key === agentId)?.name ?? agentId;
+    (() => { const row = rows.find((item) => item.key === agentId); return row ? row.displayName ?? row.name : agentId; })();
 
   // standby ×：把该成员从本次预选排除（启动时少起这个人）；
   // × 到最后一个不剩 = 整团取消，清掉配方预选本身（排除标记随 setSelectedTeamRecipeId 一并复位）
@@ -91,8 +103,13 @@ export const SessionAgentsPanel: React.FC = () => {
   const stopRow = async (row: AgentRow) => {
     if (stoppingKey) return;
     setStoppingKey(row.key);
+    setStopHintKey(null);
     try {
-      await stopSessionAgent(row, sessionId, activeRunId ?? undefined);
+      const result = await stopSessionAgent(row, sessionId, activeRunId ?? undefined);
+      if (result !== 'stopped') setStopHintKey(row.key);
+      if (row.kind === 'task') {
+        await useBackgroundTaskStore.getState().refreshTasks().catch(() => undefined);
+      }
     } finally {
       setStoppingKey(null);
     }
@@ -114,24 +131,38 @@ export const SessionAgentsPanel: React.FC = () => {
     }
   };
 
+  const clearFinished = async () => {
+    if (!sessionId || clearingFinished) return;
+    setClearingFinished(true);
+    try {
+      await useBackgroundTaskStore.getState().dismissEndedTasks(sessionId);
+    } catch {
+      // 清除失败时行原样留着，用户可再点；下一轮 3s 轮询会重新对齐
+    } finally {
+      setClearingFinished(false);
+    }
+  };
+
   const statusLabel = (row: AgentRow): string => {
     const labels = text.panel.status;
     if (row.hold === 'approval') return labels.needsApproval;
+    const outcomeKey = row.outcomeKey;
+    const label = outcomeKey ? t.outcomeWords[outcomeKey].badge.label : labels[row.status];
     if (row.status === 'failed') {
-      return row.failureReason
-        ? `${labels.failed}：${row.failureReason}`
-        : labels.failed;
+      const reason = row.failureReason;
+      return reason
+        ? t.chat.delegationReceipt.failureDetail.replace('{status}', label).replace('{reason}', reason)
+        : label;
     }
-    if (row.status === 'cancelled') return labels.stopped;
-    return labels[row.status];
+    return label;
   };
 
   const mergeLabel = mergeState === 'merged'
-    ? text.mergeState.merged.replace('{count}', String(rows.filter((row) => row.status !== 'standby').length))
+    ? interpolatePlural(text.mergeState.merged, rows.filter((row) => row.status !== 'standby').length)
     : mergeState === 'reported'
-      ? text.mergeState.reported.replace('{count}', String(rows.filter((row) => row.status !== 'standby').length))
+      ? interpolatePlural(text.mergeState.reported, rows.filter((row) => row.status !== 'standby').length)
       : mergeState === 'conflict'
-        ? text.mergeState.conflict.replace('{count}', String(conflicts.length))
+      ? interpolatePlural(text.mergeState.conflict, conflicts.length)
         : mergeState === 'waiting'
           ? text.mergeState.waiting
           : null;
@@ -146,9 +177,20 @@ export const SessionAgentsPanel: React.FC = () => {
             data-testid="agents-panel-stop-all"
             onClick={() => { void stopAll(); }}
             disabled={stoppingAll}
-            className="rounded-md px-2 py-1 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-badge-danger disabled:cursor-not-allowed disabled:opacity-50"
+            className="whitespace-nowrap rounded-md px-2 py-1 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-badge-danger disabled:cursor-not-allowed disabled:opacity-50"
           >
             {stoppingAll ? text.stopAllStopping : text.stopAll}
+          </button>
+        )}
+        {hasEndedTaskRows && (
+          <button /* ds-allow:button: 面板顶部清除已结束与停止全部同档的超小文本按钮 */
+            type="button"
+            data-testid="agents-panel-clear-finished"
+            onClick={() => { void clearFinished(); }}
+            disabled={clearingFinished}
+            className="whitespace-nowrap rounded-md px-2 py-1 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {text.clearFinished}
           </button>
         )}
         <button /* ds-allow:button: 关闭右栏是图标级小按钮，Button primitive 无此紧凑图标变体 */
@@ -190,6 +232,7 @@ export const SessionAgentsPanel: React.FC = () => {
         )}
         {rows.map((row) => {
           const voiceActive = voiceCallLive && (row.key === voiceActiveAgentId || row.roleId === voiceActiveAgentId);
+          const stallLevel = stallLevels.get(row.key) ?? 'none';
           return (
             <div
               key={row.key}
@@ -210,7 +253,7 @@ export const SessionAgentsPanel: React.FC = () => {
                 {row.kind === 'expert' ? (
                   <RoleInitialAvatar
                     roleId={row.roleId ?? row.name}
-                    name={row.name}
+                    name={row.displayName ?? row.name}
                     icon={row.icon}
                     className="h-6 w-6 shrink-0 text-[10px]"
                   />
@@ -221,7 +264,7 @@ export const SessionAgentsPanel: React.FC = () => {
                 )}
                 <span className="flex min-w-0 flex-1 flex-col leading-tight">
                   <span className="flex items-center gap-1">
-                    <span className="truncate text-xs font-medium text-zinc-100">{row.name}</span>
+                    <span className="truncate text-xs font-medium text-zinc-100">{row.displayName ?? row.name}</span>
                     {row.isLead && (
                       <span
                         data-testid={`member-lead-badge-${row.roleId ?? row.key}`}
@@ -236,17 +279,45 @@ export const SessionAgentsPanel: React.FC = () => {
                       </span>
                     )}
                   </span>
-                  <span
-                    data-testid={`agents-panel-status-${row.key}`}
-                    className={`text-[10px] ${
-                      row.status === 'failed'
-                        ? 'text-badge-danger'
-                        : row.status === 'waiting'
-                          ? 'text-badge-warning'
-                          : 'text-zinc-500'
-                    }`}
-                  >
-                    {statusLabel(row)}
+                  <span className="flex min-w-0 items-baseline gap-1">
+                    <span
+                      data-testid={`agents-panel-status-${row.key}`}
+                      className={`text-[10px] ${
+                        row.status === 'failed'
+                          ? 'text-badge-danger'
+                          : row.status === 'waiting'
+                            ? 'text-badge-warning'
+                            : 'text-zinc-500'
+                      }`}
+                    >
+                      {statusLabel(row)}
+                    </span>
+                    {stopHintKey === row.key && (
+                      <span
+                        data-testid={`agents-panel-stop-hint-${row.key}`}
+                        className="text-[10px] text-badge-warning"
+                      >
+                        · {text.panel.stopFailedHint}
+                      </span>
+                    )}
+                    {/* spawn_agent 静默子代理的行级两档提示：quiet 复用 workflowStall.quiet； */}
+                    {/* long 用 rowLong（不复用 long：它声称已提醒 Neo，行级并没有）。 */}
+                    {stallLevel === 'quiet' && (
+                      <span
+                        data-testid={`agents-panel-quiet-${row.key}`}
+                        className="truncate text-[10px] text-badge-warning"
+                      >
+                        · {t.workflowStall.quiet}
+                      </span>
+                    )}
+                    {stallLevel === 'long' && (
+                      <span
+                        data-testid={`agents-panel-long-${row.key}`}
+                        className="truncate text-[10px] text-badge-warning"
+                      >
+                        · {t.workflowStall.rowLong}
+                      </span>
+                    )}
                   </span>
                 </span>
               </button>
@@ -255,7 +326,7 @@ export const SessionAgentsPanel: React.FC = () => {
                   type="button"
                   data-testid={`member-standby-remove-${row.roleId ?? row.key}`}
                   onClick={() => removeStandbyMember(row)}
-                  aria-label={text.standbyRemoveAria.replace('{name}', row.name)}
+                  aria-label={text.standbyRemoveAria.replace('{name}', row.displayName ?? row.name)}
                   className="shrink-0 rounded-full p-0.5 text-zinc-500 transition-colors hover:bg-zinc-700 hover:text-zinc-200"
                 >
                   <X className="h-3 w-3" aria-hidden />
@@ -267,7 +338,9 @@ export const SessionAgentsPanel: React.FC = () => {
                   data-testid={`agents-panel-stop-${row.key}`}
                   onClick={() => { void stopRow(row); }}
                   disabled={stoppingKey === row.key}
-                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-badge-danger disabled:cursor-not-allowed disabled:opacity-50"
+                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] transition-colors hover:bg-zinc-800 hover:text-badge-danger disabled:cursor-not-allowed disabled:opacity-50 ${
+                    stallLevel === 'long' ? 'text-badge-danger' : 'text-zinc-400'
+                  }`}
                 >
                   <Square className="mr-0.5 inline h-2.5 w-2.5" aria-hidden />
                   {stoppingKey === row.key ? text.stopAllStopping : text.panel.stopRow}
@@ -310,7 +383,7 @@ export const SessionAgentsPanel: React.FC = () => {
           {elapsedMs !== null && elapsedMs > 0 && (
             <span className="inline-flex items-center gap-1">
               <Clock className="h-3 w-3" aria-hidden />
-              {formatPanelDuration(elapsedMs)}
+              {formatPanelDuration(elapsedMs, text.panel.duration)}
             </span>
           )}
         </div>

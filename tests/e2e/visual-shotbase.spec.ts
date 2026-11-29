@@ -6,6 +6,7 @@ import {
   type Page,
 } from './fixtures/axeTest';
 import type { AgentEvent } from '../../src/shared/contract';
+import type { SwarmEvent } from '../../src/shared/contract/swarm';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
 
 type RendererAgentEvent = AgentEvent & { sessionId?: string };
@@ -43,14 +44,48 @@ async function emitAgentEvents(
   ).toBe(true);
 }
 
+async function emitSwarmEvent(request: APIRequestContext, token: string, event: SwarmEvent): Promise<void> {
+  const response = await request.post('/api/dev/emit-swarm-event', {
+    data: event,
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(response.ok(), `emit-swarm-event failed: ${response.status()} ${await response.text()}`).toBe(true);
+}
+
+/**
+ * 基线里的成员条「1 个代理 · 完成」原来靠 swarm-chain 留在同一服务里的会话账本：
+ * 新任务复用了那个空会话才有它；CI 上一旦新建了干净会话（侧栏多出一条「新对话」），成员条就没了。
+ * 这里给本会话自己写一次已收尾的单成员运行，成员条不再依赖前序用例。会话被复用时这次运行是最新的，
+ * 成员条读的仍是这一个成员，画面与基线一致。
+ */
+async function seedCompletedMemberRun(request: APIRequestContext, token: string, sessionId: string): Promise<void> {
+  const base = Date.now();
+  const runId = `visual-member-run-${base}`;
+  const treeId = `visual-member-tree-${base}`;
+  const agentState = (status: 'running' | 'completed') => ({
+    id: `visual-member-${base}`, name: 'visual-scout', role: 'scout', status, iterations: status === 'completed' ? 1 : 0, startTime: base,
+  });
+  const statistics = (done: boolean) => ({
+    total: 1, completed: done ? 1 : 0, failed: 0, running: 0, pending: done ? 0 : 1,
+    parallelPeak: done ? 1 : 0, totalTokens: 0, totalToolCalls: 0,
+  });
+  await emitSwarmEvent(request, token, { type: 'swarm:started', sessionId, runId, treeId, timestamp: base, data: { statistics: statistics(false) } } as SwarmEvent);
+  await emitSwarmEvent(request, token, { type: 'swarm:agent:added', sessionId, runId, treeId, timestamp: base + 1, data: { agentState: agentState('running') } } as SwarmEvent);
+  await emitSwarmEvent(request, token, { type: 'swarm:agent:completed', sessionId, runId, treeId, timestamp: base + 2, data: { agentState: agentState('completed') } } as SwarmEvent);
+  await emitSwarmEvent(request, token, {
+    type: 'swarm:completed', sessionId, runId, treeId, timestamp: base + 3,
+    data: { statistics: statistics(true), result: { success: true, totalTime: 1 } },
+  } as SwarmEvent);
+}
+
 async function createCleanSession(page: Page): Promise<string> {
   const newTask = page.getByTestId('sidebar-new-task');
   await expect(newTask).toBeVisible({ timeout: 15_000 });
   await newTask.click();
 
-  const activeSession = page.locator('[data-session-id][aria-current="true"]').first();
+  const activeSession = page.locator('[data-current-session-id]').first();
   await expect(activeSession).toBeVisible({ timeout: 15_000 });
-  const sessionId = await activeSession.getAttribute('data-session-id');
+  const sessionId = await activeSession.getAttribute('data-current-session-id');
   expect(sessionId, 'active session id missing after creating visual fixture session').toBeTruthy();
   await expect(page.locator('[data-chat-input]')).toBeVisible({ timeout: 10_000 });
   return sessionId!;
@@ -126,26 +161,21 @@ async function holdVisualTurnRunning(
   }));
 }
 
-async function ensureWorkbenchExpandedForVisualFrame(page: Page): Promise<void> {
-  const collapsePanel = page.getByRole('button', { name: '收起面板' }).first();
-  const expandPanel = page.getByRole('button', { name: '展开面板' });
-
-  if (await expandPanel.isVisible().catch(() => false)) {
-    await expandPanel.click();
-  }
-  await expect(collapsePanel).toBeVisible({ timeout: 10_000 });
-  await page.evaluate(() => new Promise<void>((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-  }));
-  await expect(page.getByText(RUNTIME_COMPOSER_PLACEHOLDER, { exact: true }))
-    .toBeVisible({ timeout: 5_000 });
-}
-
 for (const theme of ['light', 'dark'] as const) {
   test(`危险命令审批卡 · ${theme}`, async ({ page, request }, testInfo) => {
     await openAppWithTheme(page, theme);
     const token = await getAuthToken(page);
     const sessionId = await createCleanSession(page);
+    await seedCompletedMemberRun(request, token, sessionId);
+    // swarm:started 会顺手打开右侧任务面板；重新打开应用回到默认收起的右栏，再回到这个会话
+    await openAppWithTheme(page, theme);
+    // 空白会话没有侧栏行，重开应用后靠「上次查看」回到它；以当前会话 id 为准
+    await expect(page.locator(`[data-current-session-id=${JSON.stringify(sessionId)}]`).first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('[data-chat-input]')).toBeVisible({ timeout: 10_000 });
+    // 重开后页面还没有指针操作，审批卡自动聚焦「暂不」会按键盘态画焦点环（基线里没有）。
+    // 原先点侧栏会话行就是这次指针操作；空白会话没有行，改点一下输入框，再把指针移开。
+    await page.locator('[data-chat-input]').click();
+    await page.mouse.move(720, 300);
     const turnId = `visual-approval-${theme}-${Date.now()}`;
     const requestId = `visual-dangerous-command-${theme}-${Date.now()}`;
 
@@ -205,11 +235,15 @@ for (const theme of ['light', 'dark'] as const) {
     await waitForStableVisualFrame(page, theme);
 
     await holdVisualTurnRunning(page, request, token, sessionId, turnId);
-    // Linux 基线记录的是右侧专家面板展开态。agent event 到达后显式恢复
-    // 这一布局，等两帧并再次确认 turn 仍在运行。
-    await ensureWorkbenchExpandedForVisualFrame(page);
+    // 11-06 产品口径：专家面板不再自动打开，右栏默认收起。基线记录的就是这个默认态，
+    // 不再为截图强行展开右栏（展开后只剩一张空的视图启动页，反而不是用户会看到的画面）。
     // 基线保留成员条的文本与布局，只通过 avatarRegions mask 遮住动态头像。
     await expect(sessionMemberBar).toBeVisible({ timeout: 5_000 });
+
+    // 侧栏会话行/分组计数取决于共享服务里其他 spec 留下的会话残留，截图时整体隐藏（保留布局）。
+    await page.getByTestId('sidebar-session-scroll').evaluate((element) => {
+      (element as HTMLElement).style.visibility = 'hidden';
+    });
 
     await expect(page.locator('.h-screen')).toHaveScreenshot(
       `dangerous-command-approval-${theme}.png`,

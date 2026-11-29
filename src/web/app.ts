@@ -23,7 +23,7 @@ import type { BuildInfo, PermissionRequest, RendererServeDecision } from '../sha
 import type { ConversationEnvelope } from '../shared/contract/conversationEnvelope';
 
 import { formatError } from './helpers/utils';
-import { handleTempUpload, handleScreenshot } from './helpers/upload';
+import { handleTempUpload, handleTempBatchUpload, handleDiscardUpload, handleScreenshot } from './helpers/upload';
 import { dbAvailable, getPersistenceHealth } from './helpers/sessionCache';
 import { broadcastSSE } from './helpers/sse';
 
@@ -35,13 +35,16 @@ import {
   isWebServiceMode,
   rateLimitMiddleware,
 } from './middleware/auth';
+import { handleServerError, observeServerErrors } from './middleware/serverErrors';
 
 // Route modules
 import { createHealthRouter } from './routes/health';
 import { createQuitGuardRouter } from './routes/quitGuard';
 import { getCronService } from '../host/cron/cronService';
+import { getConfigService } from '../host/services/core/configService';
 import { isDurableRunGateOpen } from './routes/agentDurableRouteLifecycle';
 import { createSettingsRouter } from './routes/settings';
+import { createProjectTrustRouter } from './routes/projectTrust';
 import { createExtractRouter } from './routes/extract';
 import { createDomainRouter } from './routes/domain';
 import { createShellRouter } from './routes/shell';
@@ -67,6 +70,7 @@ import { createCompanionProvisioningRouter } from './routes/companionProvisionin
 import { CompanionGateway } from '../host/services/companion/CompanionGateway';
 import { companionApnsOutboxTransport } from '../host/services/companion/companionApnsProvider';
 import { CompanionPushOutbox, loadPushWrapKeySync } from '../host/services/companion/CompanionPushOutbox';
+import { desktopPresence } from '../host/services/companion/desktopPresence';
 import { projectCompanionEvent } from '../host/services/companion/projectCompanionEvent';
 import { CompanionApprovalService } from '../host/services/companion/CompanionApprovalService';
 import { CompanionQuestionService } from '../host/services/companion/CompanionQuestionService';
@@ -86,6 +90,7 @@ import { loadLanIdentity } from '../host/services/companion/lanIdentity';
 import { COMPANION_LIMITS, COMPANION_MANAGE_CHANNEL } from '../shared/constants/companion';
 import { projectScope } from '../shared/contract/companionLibrary';
 import { IPC_CHANNELS } from '../shared/ipc';
+import { BUILTIN_MAINTENANCE_JOB_TAGS } from '../shared/constants/memory';
 import { broadcastToRenderer } from '../host/platform/windowBridge';
 import { getDatabase } from '../host/services/core/databaseService';
 import type { AgentRunBody } from './routes/agentBodySchemas';
@@ -155,11 +160,14 @@ async function tryGetSessionManager() {
 
 /**
  * 「已启用定时任务」计数的唯一口径：quit-guard 计数与 daemon 空闲快照
- * （armedSchedules 信号）共用同一个 listJobs({ enabled: true }).length，
+ * （armedSchedules 信号）共用同一个已启用用户任务计数，
  * 不另造第二套「armed」定义。cron 是懒加载单例，失败上抛给调用方。
  */
 function countArmedSchedules(): number {
-  return getCronService().listJobs({ enabled: true }).length;
+  // Users did not create maintenance jobs; Cmd+Q must quit when only those remain.
+  return getCronService().listJobs({ enabled: true }).filter((job) =>
+    !Object.values(BUILTIN_MAINTENANCE_JOB_TAGS).some((tag) => job.tags?.includes(tag)),
+  ).length;
 }
 
 /**
@@ -184,6 +192,10 @@ async function readQuitGuardSnapshot(): Promise<{ activeRuns: number; armedSched
   const registry = getConfiguredApplicationRunRegistry();
   const activeRuns = registry === null ? 0 : registry.list().length;
   return { activeRuns, armedSchedules: countArmedSchedules() };
+}
+
+function readQuitGuardLanguage(): 'zh' | 'en' {
+  return getConfigService().getSettings().ui.language === 'en' ? 'en' : 'zh';
 }
 
 /**
@@ -244,6 +256,9 @@ export function createApp(deps: CreateAppDeps): express.Express {
   // JSON body parser
   app.use(express.json({ limit: '50mb', strict: false }));
 
+  // 5xx 观察者：显式 status(5xx) 的响应也留一条统一口径的 error 日志
+  app.use(observeServerErrors(logger));
+
   // ── Health & SSE (extracted to routes/health.ts) ────────────────────
   app.use('/api', createHealthRouter({
     handlers,
@@ -263,7 +278,10 @@ export function createApp(deps: CreateAppDeps): express.Express {
   // ── Quit guard：鉴权后的在跑任务 / 已启用定时任务计数 ───────────────
   app.use('/api', createQuitGuardRouter({
     getSnapshot: readQuitGuardSnapshot,
+    getLanguage: readQuitGuardLanguage,
   }));
+
+  app.post('/api/upload/discard', (req, res) => handleDiscardUpload(req, res, getDatabase().getDb()));
 
   // ── File upload ─────────────────────────────────────────────────────
   app.post('/api/upload/temp', async (req: Request, res: Response) => {
@@ -275,6 +293,19 @@ export function createApp(deps: CreateAppDeps): express.Express {
       const status = message.includes('50MB limit')
         ? 413
         : (message === 'Missing file field' || message === 'Upload aborted' ? 400 : 500);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/upload/temp/batch', async (req: Request, res: Response) => {
+    try {
+      await handleTempBatchUpload(req, res);
+    } catch (error) {
+      logger.error('Temporary batch upload failed', error);
+      const message = formatError(error);
+      const status = /\d+MB limit/.test(message)
+        ? 413
+        : (['Missing file field', 'Upload aborted', 'Invalid upload path'].includes(message) ? 400 : 500);
       res.status(status).json({ error: message });
     }
   });
@@ -510,6 +541,9 @@ export function createApp(deps: CreateAppDeps): express.Express {
         wrapKey: loadPushWrapKeySync(resolveCodeAgentDataDir()),
         apnsKeyPath: apns.apnsKeyPath,
         send: apns.send,
+        // 桌面在场抑制（N-NOTIFY-PRESENCE-HEARTBEAT）：与 notification IPC 的 reportPresence
+        // 共享同一单例——renderer 心跳写进去，这里读出来压掉普通完成推送。
+        presence: desktopPresence,
       });
       void services.library.cleanup().catch((error) => {
         logger.warn('Companion deleted-session cleanup unavailable', error);
@@ -743,10 +777,14 @@ export function createApp(deps: CreateAppDeps): express.Express {
     getSupabaseForSession,
     getDurableRunReadService: () => getDurableRunReadService(),
     getTraceReadService: () => traceReadService,
+    hasActiveRun: (sessionId) => runRegistry.hasSession(sessionId),
   }));
 
   // ── Settings (extracted to routes/settings.ts) ─────────────────────
   app.use('/api', createSettingsRouter({ handlers }));
+
+  // ── Project trust confirm (chat 内「确认并重发」，见 routes/projectTrust.ts) ──
+  app.use('/api/project', createProjectTrustRouter({ logger, tryGetSessionManager }));
 
   // ── Extract & Speech (extracted to routes/extract.ts) ───────────────
   app.use('/api', createExtractRouter({ handlers }));
@@ -767,6 +805,9 @@ export function createApp(deps: CreateAppDeps): express.Express {
     dataDir: resolveCodeAgentDataDir(),
     currentShellVersion: getAppVersion(),
   }));
+
+  // 终端错误处理（必须最后挂）：拒绝的 async handler 统一 JSON 应答，不出 HTML 错误页
+  app.use(handleServerError(logger));
 
   return app;
 }

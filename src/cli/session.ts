@@ -10,13 +10,19 @@ import type {
   TodoItem,
 } from '../shared/contract';
 import { stampAssistantMessageCorrelation } from '../host/session/assistantCorrelation';
+import { trackPendingSessionTitle } from '../host/session/pendingSessionTitle';
 import { readSqliteErrorCode } from '../host/services/core/database/sqliteErrors';
 import {
-  deriveFallbackSessionTitle,
+  resolveSessionTitle,
+  type SessionTitleModelAnswer,
   isProvisionalAutoTitle,
   sessionTitleSource,
 } from '../shared/sessionTitlePlaceholder';
 import crypto from 'crypto';
+import { createLogger } from '../host/services/infra/logger';
+import { initMemorySessionTitle } from '../host/services/infra/sessionFolderName';
+
+const logger = createLogger('CLI-Session');
 
 // ----------------------------------------------------------------------------
 // Types
@@ -32,6 +38,10 @@ export interface SessionCreateOptions {
   title?: string;
   modelConfig: ModelConfig;
   workingDirectory?: string;
+  /** 建行时写入的归属用户；缺省 NULL（纯 CLI 无登录）。 */
+  userId?: string | null;
+  /** 建行时写入的项目归属；之后分支会继承它，所以必须在建行时给。 */
+  projectId?: string | null;
 }
 
 export interface SessionScopedMessageOptions extends SessionCreateOptions {
@@ -114,9 +124,11 @@ export class CLISessionManager {
     const now = Date.now();
     db.createSession({
       id: sessionId,
+      ...(options.userId ? { userId: options.userId } : {}),
       title: options.title || this.generateSessionTitle(),
       modelConfig: options.modelConfig,
       workingDirectory: options.workingDirectory,
+      ...(options.projectId ? { projectId: options.projectId } : {}),
       createdAt: now,
       updatedAt: now,
     });
@@ -188,6 +200,14 @@ export class CLISessionManager {
     return sessionWithMessages;
   }
 
+  getSessionMetadata(sessionId: string): Record<string, unknown> | undefined {
+    return this.getDb()?.getSession(sessionId)?.metadata;
+  }
+
+  getSessionTitle(sessionId: string): string | undefined {
+    return this.getDb()?.getSession(sessionId)?.title;
+  }
+
   /**
    * 列出所有会话
    */
@@ -201,10 +221,17 @@ export class CLISessionManager {
   /**
    * 更新会话
    */
-  async updateSession(sessionId: string, updates: Partial<Session>): Promise<void> {
+  async updateSession(
+    sessionId: string,
+    updates: Partial<Session>,
+    options?: { broadcastTitle?: boolean },
+  ): Promise<void> {
+    let persisted = false;
     if (await this.ensureDbReady()) {
       try {
         this.getDb()!.updateSession(sessionId, updates);
+        persisted = true;
+        this.pushTitleToCloud(sessionId, updates);
         await this.syncTelemetrySessionTitle(sessionId, updates);
       } catch (error) {
         console.warn('[SessionManager] Failed to update session:', (error as Error).message);
@@ -216,6 +243,50 @@ export class CLISessionManager {
       const cached = this.sessionCache.get(sessionId)!;
       Object.assign(cached, updates, { updatedAt: Date.now() });
     }
+
+    // web 构建走本类，不经过 host SessionManager.notifySessionUpdated。
+    // 标题落库后立刻推到 renderer 总线，侧栏不必等本轮结束或整页刷新。
+    const title = typeof updates.title === 'string' ? updates.title : '';
+    if (persisted && title.trim() && options?.broadcastTitle !== false) {
+      this.broadcastSessionTitle(sessionId, title);
+    }
+  }
+
+  /** 懒加载：纯 CLI 启动不拉 window bridge；没有订阅者时 emit 是静默空操作。导入或发送失败只留痕，不阻断改名。 */
+  private broadcastSessionTitle(sessionId: string, title: string): void {
+    void import('../host/platform/windowBridge')
+      .then(({ broadcastToRenderer }) => {
+        broadcastToRenderer('session:updated', { sessionId, updates: { title } });
+      })
+      .catch((error: unknown) => {
+        logger.warn('session title broadcast failed', {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }
+
+  /** web 构建走本类而非 host SessionManager：标题变更同样回写云端行（懒加载，CLI 启动不拉起 supabase 栈）。 */
+  private pushTitleToCloud(sessionId: string, updates: Partial<Session>): void {
+    if (typeof updates.title !== 'string' || !updates.title.trim()) return;
+    const title = updates.title;
+    void import('../host/services/infra/sessionTitleCloudPush')
+      .then((m) => {
+        try {
+          m.pushSessionTitleToCloud(sessionId, title);
+        } catch (error) {
+          logger.warn('session title cloud push failed: push call threw', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        logger.warn('session title cloud push failed: module import failed', {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
   }
 
   /**
@@ -383,7 +454,15 @@ export class CLISessionManager {
       && typeof message.content === 'string'
       && message.content.trim()
     ) {
-      void this.maybeUpdateTitle(sessionId, message.content).catch(() => { /* 静默降级 */ });
+      trackPendingSessionTitle(
+        sessionId,
+        this.maybeUpdateTitle(sessionId, message.content).catch((error: unknown) => {
+          logger.warn('session title generation failed', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }),
+      );
     }
   }
 
@@ -507,12 +586,15 @@ export class CLISessionManager {
   private async maybeUpdateTitle(sessionId: string, firstMessage: string): Promise<void> {
     const session = await this.getSession(sessionId);
     if (!session) return;
-    const titleSource = sessionTitleSource(firstMessage);
+    const uiLanguage = await this.readUiLanguage();
+    const titleSource = sessionTitleSource(firstMessage, uiLanguage);
+    // 只剩恢复提示（含截断残留）：不起标题也不落 Appshot 固定名，会话保留占位。
+    if (!titleSource.trim()) return;
     // web 预写层的「prompt 头 + ...」临时档也是自动产物，智能标题照常替换。
     if (session.messageCount > 1 || !isProvisionalAutoTitle(session.title, titleSource)) return;
 
-    let title = await this.generateSmartTitle(titleSource);
-    if (!title) title = deriveFallbackSessionTitle(firstMessage);
+    const title = await initMemorySessionTitle(titleSource, session.workingDirectory)
+      ?? await resolveSessionTitle(titleSource, uiLanguage, (strict) => this.generateSmartTitle(titleSource, strict), logger);
 
     const latest = await this.getSession(sessionId);
     if (!latest || !isProvisionalAutoTitle(latest.title, titleSource)) return;
@@ -520,21 +602,32 @@ export class CLISessionManager {
     await this.updateSession(sessionId, { title });
   }
 
+  private async readUiLanguage(): Promise<'zh' | 'en'> {
+    try {
+      const { getConfigService } = await import('./bootstrap');
+      return getConfigService().getSettings().ui.language === 'en' ? 'en' : 'zh';
+    } catch {
+      return 'zh';
+    }
+  }
+
   /**
    * 使用小模型生成智能会话标题
-   * 模型不可用时返回 null，由调用方降级处理
+   * 模型不可用 / 无产出由 resolveSessionTitle 降级并留痕
    */
-  private async generateSmartTitle(message: string): Promise<string | null> {
+  private async generateSmartTitle(message: string, strict = false): Promise<SessionTitleModelAnswer> {
     try {
       const { quickTask, isQuickModelAvailable } = await import('../host/model/quickModel');
-      if (!isQuickModelAvailable()) return null;
+      if (!isQuickModelAvailable()) return { title: null, unavailable: true };
+      const { buildSessionTitlePrompt } = await import('../shared/sessionTitlePrompt');
+      const { getConfigService } = await import('./bootstrap');
 
       // 截取前 500 字符避免 prompt 太长
       const truncated = message.length > 500 ? message.slice(0, 500) + '...' : message;
 
-      const result = await quickTask(
-        `为以下用户消息生成一个简短的会话标题（10-25字，中文优先，不加引号不加标点）：\n\n${truncated}`
-      );
+      let uiLanguage: 'zh' | 'en' = 'zh';
+      try { uiLanguage = getConfigService().getSettings().ui.language === 'en' ? 'en' : 'zh'; } catch { /* 读不到按中文 */ }
+      const result = await quickTask(buildSessionTitlePrompt(truncated, uiLanguage, strict));
 
       if (result.success && result.content) {
         // 清理：去引号、去标点、限长
@@ -542,11 +635,12 @@ export class CLISessionManager {
           .replace(/^["'「『]|["'」』]$/g, '')
           .replace(/[。！？.!?]$/g, '');
         if (title.length > 50) title = title.slice(0, 50) + '...';
-        if (title.length >= 2) return title;
+        if (title.length >= 2) return { title };
       }
-      return null;
-    } catch {
-      return null; // 静默降级
+      return { title: null };
+    } catch (error) {
+      logger.warn('smart title generation failed', { error: String(error) });
+      return { title: null };
     }
   }
 

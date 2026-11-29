@@ -1,3 +1,4 @@
+import { FOREIGN_SLOT_DENIAL_ZH } from '@shared/i18n/foreignSlotDenial';
 // ============================================================================
 
 import { HostReasonCode } from '@shared/contract';
@@ -15,7 +16,7 @@ const hostReasonZh = {
   [HostReasonCode.PermissionReadOnlyConfirmationRequired]: { summary: '只读探索模式下，{toolName}需要确认' },
   [HostReasonCode.PermissionCommandAnalysisFailed]: { summary: '这条命令无法可靠检查，已按安全规则拦截' },
   [HostReasonCode.PermissionClassifierFailed]: { summary: '安全检查暂时不可用，这次操作需要人工确认' },
-  [HostReasonCode.PermissionDeniedByUser]: { summary: '你拒绝了{toolName}' },
+  [HostReasonCode.PermissionDeniedByUser]: { summary: '你拒绝了{toolName}', detail: '审批被拒绝，没有执行。你刚才拒绝了这类操作。请在新消息里再告诉 Neo 要做什么，确认卡片就会重新出现。' },
   [HostReasonCode.PermissionDeniedNoApprovalUi]: { summary: '当前运行环境无法显示审批，{toolName}已按安全规则拒绝' },
   [HostReasonCode.PermissionDeniedPeerOriginUnattended]: { summary: '{toolName}由 agent {senderAgentId} 的消息触发，无人值守下已按安全规则拒绝', detail: '其他 agent 转述的写入或执行，必须有你当场确认；请你在交互会话里直接发起这个操作。' },
   [HostReasonCode.PermissionPeerOriginConfirmationRequired]: { summary: '{toolName}由其他 agent 的消息触发，需要你确认' },
@@ -25,6 +26,8 @@ const hostReasonZh = {
   [HostReasonCode.PermissionDeniedCancelled]: { summary: '本次运行已取消，{toolName}没有执行' },
   [HostReasonCode.PermissionDeniedFailClosed]: { summary: '审批链路暂时不可用，{toolName}已按安全规则拒绝' },
   [HostReasonCode.PermissionDeniedScripted]: { summary: '评测策略拒绝了{toolName}' },
+  [HostReasonCode.PermissionDeniedUserRule]: { summary: '{toolName}被你设置的权限规则拦下了，没有执行', detail: '想允许的话，请到「设置 → 权限与安全」的「用户级权限规则」里修改或删除对应规则，再重新发起。' },
+  [HostReasonCode.PermissionDeniedSafetyRule]: { summary: '{toolName}触碰了 Neo 的内置安全底线，已被拦截，没有执行', detail: '这类操作（如改系统目录、读取 SSH 密钥）Neo 不会代做。请改在工作文件夹内操作，或自己手动完成。' },
   [HostReasonCode.DecisionPolicy]: { summary: '权限策略完成检查' },
   [HostReasonCode.DecisionGuard]: { summary: '运行安全规则完成检查' },
   [HostReasonCode.DecisionClassifier]: { summary: '工具安全分类完成检查' },
@@ -43,6 +46,9 @@ const hostReasonZh = {
   [HostReasonCode.OsSandboxApplied]: { summary: '命令将在操作系统沙箱中执行' },
   [HostReasonCode.OsSandboxDegraded]: { summary: '操作系统沙箱未套用，将在无隔离环境下执行' },
   [HostReasonCode.OsSandboxUnavailable]: { summary: '操作系统沙箱不可用，已拒绝执行' },
+  [HostReasonCode.UploadExpired]: { summary: '这个上传的文件已过期，读取不了', detail: '请重新上传该文件。' },
+  [HostReasonCode.ToolArgsInvalid]: { summary: '{toolName}的调用缺少必要信息，没有执行' },
+  [HostReasonCode.ForeignDataDir]: { summary: FOREIGN_SLOT_DENIAL_ZH, detail: '需要的话，直接告诉 Neo 你想找什么。' },
 } satisfies Record<HostReasonCode, { summary: string; detail?: string }>;
 
 const hostReasonEn: typeof hostReasonZh = {
@@ -58,7 +64,7 @@ const hostReasonEn: typeof hostReasonZh = {
   [HostReasonCode.PermissionReadOnlyConfirmationRequired]: { summary: '{toolName} needs confirmation in read-only exploration mode' },
   [HostReasonCode.PermissionCommandAnalysisFailed]: { summary: 'This command could not be checked reliably and was blocked by the safety policy' },
   [HostReasonCode.PermissionClassifierFailed]: { summary: 'The safety check is temporarily unavailable, so this action needs manual confirmation' },
-  [HostReasonCode.PermissionDeniedByUser]: { summary: 'You declined {toolName}' },
+  [HostReasonCode.PermissionDeniedByUser]: { summary: 'You declined {toolName}', detail: 'The approval was denied, so nothing ran. You declined this kind of action. Tell Neo what you want in a new message to bring the approval card back.' },
   [HostReasonCode.PermissionDeniedNoApprovalUi]: { summary: 'This environment cannot show approvals, so {toolName} was denied by the safety policy' },
   [HostReasonCode.PermissionDeniedPeerOriginUnattended]: { summary: '{toolName} was triggered by a message from agent {senderAgentId} and was denied by the safety policy while unattended', detail: 'Writes or executions relayed by another agent need your explicit confirmation. Start this action yourself in an interactive session.' },
   [HostReasonCode.PermissionPeerOriginConfirmationRequired]: { summary: '{toolName} was triggered by a message from another agent and needs your confirmation' },
@@ -68,6 +74,8 @@ const hostReasonEn: typeof hostReasonZh = {
   [HostReasonCode.PermissionDeniedCancelled]: { summary: 'This run was cancelled, so {toolName} did not run' },
   [HostReasonCode.PermissionDeniedFailClosed]: { summary: 'The approval path is unavailable, so {toolName} was denied by the safety policy' },
   [HostReasonCode.PermissionDeniedScripted]: { summary: 'The evaluation policy denied {toolName}' },
+  [HostReasonCode.PermissionDeniedUserRule]: { summary: '{toolName} was blocked by one of your permission rules and was not run', detail: 'To allow it, edit or remove that rule under Settings → Permissions & security (User-level permission rules), then ask again.' },
+  [HostReasonCode.PermissionDeniedSafetyRule]: { summary: "{toolName} hit one of Neo's built-in safety rules and was blocked; it did not run", detail: 'Neo does not perform this kind of action (such as modifying system directories or reading SSH keys). Work inside the workspace folder instead, or make the change yourself.' },
   [HostReasonCode.DecisionPolicy]: { summary: 'Permission policy check completed' },
   [HostReasonCode.DecisionGuard]: { summary: 'Runtime safety check completed' },
   [HostReasonCode.DecisionClassifier]: { summary: 'Tool safety classification completed' },
@@ -86,6 +94,9 @@ const hostReasonEn: typeof hostReasonZh = {
   [HostReasonCode.OsSandboxApplied]: { summary: 'The command will run inside the OS sandbox' },
   [HostReasonCode.OsSandboxDegraded]: { summary: 'The OS sandbox was not applied; the command will run without isolation' },
   [HostReasonCode.OsSandboxUnavailable]: { summary: 'The OS sandbox is unavailable, so the command was refused' },
+  [HostReasonCode.UploadExpired]: { summary: 'This uploaded file has expired and cannot be read', detail: 'Please upload the file again.' },
+  [HostReasonCode.ToolArgsInvalid]: { summary: 'This action was missing required information and did not run' },
+  [HostReasonCode.ForeignDataDir]: { summary: 'This belongs to a separate Neo data directory and cannot be read from here', detail: 'If you need something from it, just tell Neo what you are looking for.' },
 };
 // agentError 域词条（AgentErrorCard 会话区错误卡片）—— zh/en 同文件相邻维护。
 // 卡片文案按 category 表驱动：title 一句话说发生了什么，suggestion 给建议动作，
@@ -95,14 +106,39 @@ const hostReasonEn: typeof hostReasonZh = {
 export const agentErrorZh = {
   agentError: {
     ariaLabel: '运行失败',
+    backgroundContinuing: { one: '后台还有 {count} 个代理在继续，完成后会告诉你', other: '后台还有 {count} 个代理在继续，完成后会告诉你' },
     rateLimitedInline: '模型服务商限流，稍后重试',
     hostReasons: hostReasonZh,
+    // 连续同因折叠（N-UI-AGENT-ERROR-REPEAT-COLLAPSE）：早先失败轮压成的灰字行
+    // 与整卡上的「连续 N 次」说明。noRetry 只用于重试必然无效的分类：说明情况 + 给下一步，
+    // 不说「再发也不会好」这类像在怪用户的话（N-FIX-AGENT-ERROR-CARD-STICKS-TO-LATER-TURNS）。
+    mutedLine: '没有回复 · {reason}',
+    shortReasons: {
+      auth: '账号没通过授权',
+      insufficient_balance: '账号余额不足',
+      model_not_found: '模型名称或接口不匹配',
+      forbidden: '服务商拒绝了请求',
+      bad_request: '当前模型可能不支持这次请求',
+      rate_limited: '模型服务限流',
+      usage_limit: '套餐额度已用完',
+      concurrency: '账号并发已满',
+      network: '连不上模型服务',
+      context_length: '对话超出了模型上限',
+      image_payload: '图片太多或太大',
+      request_feature_rejected: '服务商拒绝了请求里的某项功能',
+      interrupted: '运行被中断',
+      generic: '运行失败',
+    },
+    repeat: {
+      noRetry: { one: '同样的问题已连续出现 {n} 次。可以先换个模型继续，或按上面的提示处理好再发。', other: '同样的问题已连续出现 {n} 次。可以先换个模型继续，或按上面的提示处理好再发。' },
+      retryable: { one: '同样的问题已连续出现 {n} 次。', other: '同样的问题已连续出现 {n} 次。' },
+    },
     categories: {
       auth: {
         // 401 只能证明「没通过授权」，区分不出是密钥不对还是额度耗尽（Codex 验证 2026-08-01）。
         // 把两个互斥原因并列写成确定结论，用户会照着错的那个去排查。
-        title: '这个模型暂时用不了：账号没通过授权',
-        suggestion: '可能是密钥填错、过期，或这个账号已经没有额度了。换一个模型继续，或去设置里检查这个模型的账号配置。重试无效。',
+        title: '这个模型用不了：账号没通过授权',
+        suggestion: '密钥可能填错、过期，或者额度用完了。',
       },
       insufficient_balance: {
         title: '这个账号余额不足',
@@ -110,15 +146,26 @@ export const agentErrorZh = {
       },
       model_not_found: {
         title: '模型接口或模型名称不匹配',
-        suggestion: '当前模型供应商返回 404/Not Found。请检查自定义模型的 Base URL、路径是否包含 /v1、模型 ID 是否正确；也可以先切换到其他模型后重试。',
+        suggestion: '当前模型供应商找不到这个接口或模型（404）。如果用的是自定义模型，请检查接口地址和模型名称是否填对；也可以先切换到其他模型后重试。',
       },
       forbidden: {
         title: '模型服务拒绝了这次请求',
         suggestion: '当前模型供应商返回 403/Forbidden。请检查 API Key 是否有效、账号是否有该模型权限、额度是否可用；也可以先切换到其他模型后重试。',
       },
+      bad_request: {
+        title: '当前模型可能用不了',
+        suggestion: '当前模型供应商没有说明原因就拒绝了请求。这个模型可能暂时不可用，或不支持这类请求；可以先切换到其他模型后重试。',
+      },
       rate_limited: {
         title: '模型服务暂时限流',
         suggestion: '当前模型供应商返回限流。请稍后重试，或先切换到其他可用模型。',
+      },
+      usage_limit: {
+        title: '{window}额度已用完',
+        suggestion: '预计 {resetTime} 恢复。恢复前可以先切换到其他模型继续。',
+        titleNoWindow: '套餐额度已用完',
+        suggestionNoReset: '服务商没有给出恢复时间，请向服务商确认额度何时恢复。恢复前可以先切换到其他模型继续。',
+        windowLabel: '{window}',
       },
       concurrency: {
         title: '模型账号并发已满',
@@ -126,7 +173,7 @@ export const agentErrorZh = {
       },
       network: {
         title: '暂时连不上模型服务',
-        suggestion: '当前模型请求没有成功到达供应商。请检查网络、代理或自定义模型 Base URL，稍后再重试。',
+        suggestion: '当前模型请求没有成功到达供应商。请检查网络连接或代理设置，稍后再重试。',
       },
       context_length: {
         title: '对话长度超出模型上下文限制',
@@ -136,6 +183,10 @@ export const agentErrorZh = {
         title: '图片太多或文件太大，模型无法接收',
         suggestion: '请新开会话，只带这次需要的图片；图片较多时分批发送，单张过大时先压缩后再发。',
       },
+      request_feature_rejected: {
+        title: '服务商拒绝了这次请求里的某项功能',
+        suggestion: '当前模型所在的中转服务没有接受请求中的一项附加能力，这不是你的操作问题。建议切换到其他模型后重试。',
+      },
       interrupted: {
         title: '已中断',
         suggestion: '这次运行在给出任何回复之前被停掉了。可以重试。',
@@ -143,6 +194,7 @@ export const agentErrorZh = {
       generic: {
         title: '运行失败',
         suggestion: '请重试一次；若反复失败，可新开会话继续，或复制错误报告反馈。',
+        providerReason: '服务商返回：「{reason}」',
       },
     },
     details: {
@@ -156,8 +208,8 @@ export const agentErrorZh = {
     actions: {
       retry: '重试',
       retryRunning: '会话运行中，稍后再试',
-      switchModel: '切换模型',
-      checkAccount: '检查账号设置',
+      switchModel: '换个模型',
+      checkAccount: '检查账号',
       newSession: '新开会话',
       copyReport: '复制错误报告',
       copied: '错误报告已复制',
@@ -182,12 +234,34 @@ export const agentErrorZh = {
 export const agentErrorEn: typeof agentErrorZh = {
   agentError: {
     ariaLabel: 'Run failed',
+    backgroundContinuing: { one: '{count} agent is still working in the background. I’ll let you know when it finishes.', other: '{count} agents are still working in the background. I’ll let you know when they finish.' },
     rateLimitedInline: 'Model provider rate limit reached. Retry in a moment',
     hostReasons: hostReasonEn,
+    mutedLine: 'No reply · {reason}',
+    shortReasons: {
+      auth: 'account authorization failed',
+      insufficient_balance: 'insufficient balance',
+      model_not_found: 'model name or endpoint mismatch',
+      forbidden: 'provider rejected the request',
+      bad_request: 'this model may not support this request',
+      rate_limited: 'rate limited',
+      usage_limit: 'plan quota used up',
+      concurrency: 'concurrency limit reached',
+      network: 'could not reach the model service',
+      context_length: 'conversation too long for the model',
+      image_payload: 'too many or oversized images',
+      request_feature_rejected: 'the provider rejected a request feature',
+      interrupted: 'run interrupted',
+      generic: 'run failed',
+    },
+    repeat: {
+      noRetry: { one: 'This has happened {n} time in a row. Switch to another model to keep going, or fix the issue above before sending again.', other: 'This has happened {n} times in a row. Switch to another model to keep going, or fix the issue above before sending again.' },
+      retryable: { one: 'This has happened {n} time in a row.', other: 'This has happened {n} times in a row.' },
+    },
     categories: {
       auth: {
         title: 'This model is unavailable: the account was not authorized',
-        suggestion: 'The key may be wrong or expired, or the account may be out of quota. Switch to another model, or check this model account in Settings. Retrying will not help.',
+        suggestion: 'The key may be wrong or expired, or the quota may be used up.',
       },
       insufficient_balance: {
         title: 'This account has insufficient balance',
@@ -195,15 +269,26 @@ export const agentErrorEn: typeof agentErrorZh = {
       },
       model_not_found: {
         title: 'Model endpoint or model name mismatch',
-        suggestion: 'The model provider returned 404/Not Found. Check the custom model Base URL, whether the path includes /v1, and whether the model ID is correct — or switch to another model and retry.',
+        suggestion: 'The model provider could not find this endpoint or model (404). If you use a custom model, check that its service address and model name are correct — or switch to another model and retry.',
       },
       forbidden: {
         title: 'The model service rejected this request',
         suggestion: 'The model provider returned 403/Forbidden. Check that the API Key is valid, the account has access to this model, and quota is available — or switch to another model and retry.',
       },
+      bad_request: {
+        title: 'This model may not work here',
+        suggestion: 'The model provider rejected the request without saying why. This model may be unavailable or not support this kind of request — switch to another model and retry.',
+      },
       rate_limited: {
         title: 'Model service is rate limited',
         suggestion: 'The model provider is throttling requests. Retry in a moment, or switch to another available model.',
+      },
+      usage_limit: {
+        title: 'The {window} quota is used up',
+        suggestion: 'Expected back around {resetTime}. Switch to another model to keep going until then.',
+        titleNoWindow: 'The plan quota is used up',
+        suggestionNoReset: 'The provider did not say when it resets — ask the provider for the reset time. Switch to another model to keep going until then.',
+        windowLabel: '{window}',
       },
       concurrency: {
         title: 'Model account concurrency is full',
@@ -211,7 +296,7 @@ export const agentErrorEn: typeof agentErrorZh = {
       },
       network: {
         title: 'Cannot reach the model service',
-        suggestion: 'The request never reached the provider. Check your network, proxy, or custom model Base URL, then retry.',
+        suggestion: 'The request never reached the provider. Check your network connection or proxy settings, then retry.',
       },
       context_length: {
         title: 'Conversation exceeds the model context limit',
@@ -221,6 +306,10 @@ export const agentErrorEn: typeof agentErrorZh = {
         title: 'There are too many images or the image files are too large',
         suggestion: 'Start a new session with only the images needed for this request. Send large sets in smaller batches, and compress oversized images before sending them.',
       },
+      request_feature_rejected: {
+        title: 'The provider rejected a feature in this request',
+        suggestion: 'The relay serving this model did not accept an extra capability in the request. This is not something you did wrong. Switch to another model and try again.',
+      },
       interrupted: {
         title: 'Interrupted',
         suggestion: 'This run was stopped before any reply. You can retry.',
@@ -228,6 +317,7 @@ export const agentErrorEn: typeof agentErrorZh = {
       generic: {
         title: 'Run failed',
         suggestion: 'Try again. If it keeps failing, start a new session, or copy the error report and send it to us.',
+        providerReason: 'Provider message: "{reason}"',
       },
     },
     details: {
@@ -242,7 +332,7 @@ export const agentErrorEn: typeof agentErrorZh = {
       retry: 'Retry',
       retryRunning: 'Session is running, try again later',
       switchModel: 'Switch model',
-      checkAccount: 'Check account settings',
+      checkAccount: 'Check account',
       newSession: 'New session',
       copyReport: 'Copy error report',
       copied: 'Error report copied',

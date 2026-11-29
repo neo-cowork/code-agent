@@ -2,26 +2,32 @@
 // Tool Summarizers - Smart result summaries for different tool types
 // ============================================================================
 
+import { localizeToolUserMessage } from '../../../../../../utils/toolExecutionPresentation';
 import type { ToolCall } from '@shared/contract';
+import type { Language, Translations } from '../../../../../../i18n';
 import { summarizeBash } from './bashSummarizer';
 import { summarizeGrep } from './grepSummarizer';
 import { summarizeGlob } from './globSummarizer';
 import { summarizeRead } from './readSummarizer';
 import { summarizeEdit, summarizeWrite } from './editSummarizer';
 import { summarizeDefault } from './defaultSummarizer';
+import { formatSessionTaskOutput } from '../../../../../../utils/sessionTaskPresentation';
 import { summarizeBrowserComputerActionResult } from '../../../../../../utils/browserComputerActionPreview';
+import { interpolatePlural } from '../../../../../../i18n/interpolate';
 
 /**
  * Generate a smart summary for a tool call result
  * Returns null if no summary is available
  */
-export function summarizeTool(toolCall: ToolCall): string | null {
+export function summarizeTool(toolCall: ToolCall, t: Translations, locale?: Language): string | null {
   if (!toolCall.result) return null;
 
   const { name, result } = toolCall;
-  const browserComputerSummary = name === 'browser_action' || name === 'computer_use'
-    ? summarizeBrowserComputerActionResult(toolCall)
-    : null;
+  if (result.success && typeof result.output === 'string') {
+    const sessionTaskOutput = formatSessionTaskOutput(result.metadata, result.output, t);
+    if (sessionTaskOutput !== result.output) return sessionTaskOutput;
+  }
+  const browserComputerSummary = summarizeBrowserComputerActionResult(toolCall, locale);
 
   if (browserComputerSummary) {
     return browserComputerSummary;
@@ -30,8 +36,9 @@ export function summarizeTool(toolCall: ToolCall): string | null {
   // Error case: show first line of error message.
   // 校验类错误以模型面向的 <tool-args-validation-error> 标签行开头（toolArgsValidator
   // 的重试协议），裸标签不能怼给用户——取第一行真正的人话（2026-07-27 dogfood）。
-  if (!result.success && result.error) {
-    const firstLine = result.error
+  const displayError = result.userMessage === undefined ? result.error : localizeToolUserMessage(result.userMessage, t);
+  if (!result.success && (result.userMessage !== undefined || displayError)) {
+    const firstLine = (displayError ?? '')
       .split('\n')
       .find((line) => line.trim() && !/^<\/?[a-z][a-z-]*>$/i.test(line.trim())) ?? '';
     return firstLine.length > 80 ? firstLine.slice(0, 77) + '...' : firstLine;
@@ -40,7 +47,7 @@ export function summarizeTool(toolCall: ToolCall): string | null {
   // Select summarizer based on tool type
   switch (name) {
     case 'Bash':
-      return summarizeBash(toolCall);
+      return summarizeBash(toolCall, t);
 
     case 'Grep':
       return summarizeGrep(toolCall);
@@ -50,15 +57,16 @@ export function summarizeTool(toolCall: ToolCall): string | null {
 
     case 'Read':
     case 'read_pdf':
-      return summarizeRead(toolCall);
+      return summarizeRead(toolCall, t);
 
     case 'Edit':
-      return summarizeEdit(toolCall);
+      return summarizeEdit(toolCall, t);
 
     case 'Write':
-      return summarizeWrite(toolCall);
+      return summarizeWrite(toolCall, t);
 
     case 'list_directory':
+    case 'ListDirectory':
       return summarizeListDirectory(toolCall);
 
     case 'task':
@@ -83,7 +91,7 @@ export function summarizeTool(toolCall: ToolCall): string | null {
       return summarizeWebSearch(toolCall);
 
     case 'web_fetch':
-      return summarizeWebFetch(toolCall);
+      return summarizeWebFetch(toolCall, t);
 
     case 'AskUserQuestion':
       return summarizeAskUser(toolCall);
@@ -105,7 +113,13 @@ function summarizeListDirectory(toolCall: ToolCall): string | null {
     return `${output.length} items`;
   }
 
-  const lines = String(output).trim().split('\n').filter(Boolean);
+  const entryCount = toolCall.result?.metadata?.entryCount;
+  if (typeof entryCount === 'number') return `${entryCount} items`;
+
+  const lines = String(output)
+    .trim()
+    .split('\n')
+    .filter((line) => line && !/^nextOffset:/.test(line) && !/^\(empty\b/.test(line));
   return `${lines.length} items`;
 }
 
@@ -221,7 +235,7 @@ function summarizeWebSearch(toolCall: ToolCall): string | null {
   return summary;
 }
 
-function summarizeWebFetch(toolCall: ToolCall): string | null {
+function summarizeWebFetch(toolCall: ToolCall, t: Translations): string | null {
   const output = toolCall.result?.output;
   if (!output) return null;
 
@@ -232,7 +246,7 @@ function summarizeWebFetch(toolCall: ToolCall): string | null {
   if (chars > 5000) {
     return `~${Math.round(chars / 1024)}KB`;
   }
-  return `${lines} lines`;
+  return interpolatePlural(t.toolResultSummary.lineCount, lines);
 }
 
 function summarizeAskUser(toolCall: ToolCall): string | null {

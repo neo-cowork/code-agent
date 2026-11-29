@@ -6,9 +6,7 @@
 import { AppWindow } from '../../platform';
 import { getDatabase, type StoredSession } from '../core';
 import { getToolCache } from './toolCache';
-import {
-  sanitizeModelConfigForSession,
-} from './sessionManagerNormalization';
+import { sanitizeModelConfigForSession, resolveCloudSessionTitle } from './sessionManagerNormalization';
 import { backfillMissingTelemetryUserPrompts } from './sessionManagerTelemetryBackfill';
 import { restoreLocalMessageContent } from './sessionMessagePresentation';
 import { getAuthService } from '../auth/authService';
@@ -20,20 +18,21 @@ import { toGenerativeUIExportSnapshot } from '../generativeUI/generativeUIExport
 import { getGenerativeUIRepository } from '../generativeUI/generativeUIRepositoryAccess';
 import { normalizeAgentEngineSession } from '../../../shared/contract/agentEngine';
 import { MODEL_OVERRIDE_METADATA_KEY } from '../../session/modelOverridePersistence';
-import {
-  deriveFallbackSessionTitle,
-  isProvisionalAutoTitle,
-  sessionTitleSource,
-} from '../../../shared/sessionTitlePlaceholder';
+import { resolveSessionTitle, type SessionTitleModelAnswer, isProvisionalAutoTitle, sessionTitleSource } from '../../../shared/sessionTitlePlaceholder';
 import { deriveSessionWorkbenchSnapshot, toSessionWorkbenchProvenance } from '../../../shared/contract/sessionWorkspace';
 import { SESSION_PROJECT_PINNED_METADATA_KEY, UNSORTED_PROJECT_ID } from '@shared/contract/project';
 import { createLogger } from './logger';
+import { initMemorySessionTitle } from './sessionFolderName';
+import { pushSessionTitleToCloud } from './sessionTitleCloudPush';
+import { isCloudSessionListSkipped } from './cloudSessionListGate';
 import { sanitizeSurfaceExecutionSessionExport } from '../../session/surfaceExecutionSessionExport';
 import { stripLegacyForkClaims } from '../sessionFork/portability';
 import { getContextHealthService } from '../../context/contextHealthService';
 import { stampAssistantMessageCorrelation } from '../../session/assistantCorrelation';
 import { getTelemetryCollector } from '../../telemetry';
+import { clearScheduleDraftRequest } from '../../cron/scheduleDraftRequests';
 import { clearSessionRuntimeCaches } from '../../session/sessionCacheLifecycle';
+import { trackPendingSessionTitle } from '../../session/pendingSessionTitle';
 import { removeToolScreenshotDir } from '../../tools/utils/toolScreenshotDir';
 
 import { Disposable, getServiceRegistry } from '../serviceRegistry';
@@ -79,6 +78,8 @@ export interface SessionCreateOptions {
 	  sourceRunId?: string;
 	  engine?: Session['engine'];
 	  metadata?: Session['metadata'];
+	  /** Explicit space ownership. Unknown, deleted, and archived ids throw. */
+	  projectId?: string;
 	  readOnly?: boolean;
   retryOfSessionId?: string;
   userId?: string | null; memoryMode?: Session['memoryMode'];
@@ -90,7 +91,7 @@ export interface SessionListOptions {
   searchQuery?: string;
   includeArchived?: boolean;
   /** 只取归档会话（侧栏「已归档」过滤器的独立分页路径，优先于 includeArchived） */
-  archivedOnly?: boolean;
+  archivedOnly?: boolean; projectScope?: import('../../../shared/ipc/types').CrossSessionSearchProjectScope; // projectScope 仅 archivedOnly 路径生效
 }
 
 // ----------------------------------------------------------------------------
@@ -234,12 +235,8 @@ export class SessionManager implements Disposable {
     // transaction as the session row. Resolve that boundary before creation so
     // a later Project assignment cannot invalidate the first message append.
     try {
-      const { getProjectService } = await import('../project/projectService');
-      const project = await getProjectService().ensureProjectForWorkspace(
-        session.workingDirectory,
-        now,
-      );
-      session.projectId = project.id;
+      const { applySessionProjectOnCreate } = await import('./explicitSessionProject');
+      await applySessionProjectOnCreate(session, options.projectId, now);
     } catch (err) {
       logger.error(
         '[SessionManager] 会话 Project 边界解析失败，已在写入前中止:',
@@ -261,6 +258,8 @@ export class SessionManager implements Disposable {
       if (originKind === 'cron' || originKind === 'heartbeat' || originKind === 'channel') {
         permissionManager.markUnattendedSession(session.id);
         markShortTierSession(session.id);
+        if (originKind !== 'channel') permissionManager.markUnattendedApprovalDegrade(session.id);
+        if (originKind === 'cron' && session.origin?.metadata?.trigger === 'first_wake') permissionManager.markFirstWakeSession(session.id);
       }
       permissionManager.initSessionMode(session.id);
     } catch (err) {
@@ -460,7 +459,7 @@ export class SessionManager implements Disposable {
 
     // archivedOnly：归档过滤器的独立分页路径——直接在 SQL 层只取归档页，
     // 不再拉混合页回前端挑（混合分页下归档会话会被摊薄到翻不到）。
-    let sessions = archivedOnly ? db.listArchivedSessions(limit, offset, ownerId) : db.listSessions(limit, offset, includeArchived, ownerId);
+    let sessions = archivedOnly ? db.listArchivedSessions(limit, offset, ownerId, ...(options.projectScope ? [options.projectScope] as const : [])) : db.listSessions(limit, offset, includeArchived, ownerId);
 
     // 搜索过滤
     if (options.searchQuery) {
@@ -500,6 +499,7 @@ export class SessionManager implements Disposable {
    * 从云端同步会话列表（仅元数据）
    */
   private async syncSessionListFromCloud(): Promise<void> {
+    if (isCloudSessionListSkipped()) return;
     const authService = getAuthService();
     const user = authService.getCurrentUser();
     if (!user || !isSupabaseInitialized()) return;
@@ -544,6 +544,7 @@ export class SessionManager implements Disposable {
               deletedAt: cloudSession.updated_at,
               syncOrigin: 'remote'
             });
+            clearScheduleDraftRequest(cloudSession.id);
             this.sessionCache.delete(cloudSession.id);
           }
           continue;
@@ -563,7 +564,7 @@ export class SessionManager implements Disposable {
           db.createSessionWithId(
             cloudSession.id,
             {
-              title: cloudSession.title,
+              title: resolveCloudSessionTitle(db, cloudSession.id, cloudSession.title),
               userId: user.id,
               modelConfig: {
                 provider: cloudSession.model_provider as ModelConfig['provider'],
@@ -580,11 +581,11 @@ export class SessionManager implements Disposable {
           );
           didMutate = true;
         } else if (cloudSession.updated_at > localSession.updatedAt) {
-          // 云端更新，更新本地元数据（保留云端原始时间戳）
+          // 云端更新，更新本地元数据（保留云端原始时间戳）。title 例外（FB-1089）：已定档标题不被云端首轮自动档顶回。
           db.updateSession(
             cloudSession.id,
             {
-              title: cloudSession.title,
+              title: resolveCloudSessionTitle(db, cloudSession.id, cloudSession.title),
               userId: localSession.userId ?? user.id,
               modelConfig: {
                 provider: cloudSession.model_provider as ModelConfig['provider'],
@@ -661,6 +662,7 @@ export class SessionManager implements Disposable {
       } catch (error) {
         logger.warn('[SessionManager] Telemetry title sync failed (ignored):', error);
       }
+      pushSessionTitleToCloud(sessionId, updates.title);
     }
 
     // 工作目录后补时，仅为未归桶/待整理会话重算项目归属；明确归属不覆盖。
@@ -803,21 +805,16 @@ export class SessionManager implements Disposable {
     this.assertAccessibleSession(sessionId); clearSessionRuntimeCaches(sessionId);
     if (commit) {
       commit(() => db.deleteSession(sessionId));
-      this.sessionCache.delete(sessionId);
-      if (this.currentSessionId === sessionId) this.currentSessionId = null;
-      this.notifySessionListUpdated();
-      db.logAuditEvent('session_deleted', { sessionId });
-      return; // Companion retains a durable cleanup job after the tombstone.
+    } else {
+      await (await import('../surfaceExecution/ManagedBrowserProviderAdapter')).getManagedBrowserProviderAdapter().clearConversationResumeState(sessionId);
+      // A terminal frame deletion failure must leave the conversation visible.
+      await this.deleteTerminalFrames(sessionId);
+      db.deleteSession(sessionId);
     }
-    await (await import('../surfaceExecution/ManagedBrowserProviderAdapter')).getManagedBrowserProviderAdapter().clearConversationResumeState(sessionId);
-    // 先删帧再写会话 tombstone。帧删失败时会话仍可见，不能让用户得到“已删除”假象。
-    await this.deleteTerminalFrames(sessionId);
-    db.deleteSession(sessionId);
+    clearScheduleDraftRequest(sessionId);
+    // Companion retains its own durable cleanup job after committing the tombstone.
+    if (!commit) await removeToolScreenshotDir(sessionId);
 
-    // 工具截图目录随会话回收（内部自吞失败，只 warn 不阻断删除）
-    await removeToolScreenshotDir(sessionId);
-
-    // 清除缓存
     this.sessionCache.delete(sessionId);
     if (this.currentSessionId === sessionId) {
       this.currentSessionId = null;
@@ -832,6 +829,7 @@ export class SessionManager implements Disposable {
 
   async cleanupDeletedSession(sessionId: string): Promise<void> {
     clearSessionRuntimeCaches(sessionId); if (getDatabase().getSession(sessionId)) throw new Error('SESSION_NOT_DELETED');
+    clearScheduleDraftRequest(sessionId);
     await (await import('../surfaceExecution/ManagedBrowserProviderAdapter')).getManagedBrowserProviderAdapter().clearConversationResumeState(sessionId);
     await this.deleteTerminalFrames(sessionId);
     // 工具截图目录随会话回收（内部自吞失败，只 warn 不阻断）
@@ -867,13 +865,13 @@ export class SessionManager implements Disposable {
   /**
    * 取消归档会话
    */
-  async unarchiveSession(sessionId: string, commit?: (write: () => void) => void): Promise<Session | null> {
+  async unarchiveSession(sessionId: string, commit?: (write: () => void) => void, updatedAt?: number): Promise<Session | null> {
     const db = getDatabase();
     const ownerId = this.currentOwnerUserId();
     this.assertAccessibleSession(sessionId, ownerId);
 
     // 取消归档
-    if (commit) commit(() => db.unarchiveSession(sessionId)); else db.unarchiveSession(sessionId);
+    if (commit) commit(() => db.unarchiveSession(sessionId, updatedAt)); else db.unarchiveSession(sessionId, updatedAt);
 
     // 清除缓存
     this.sessionCache.delete(sessionId);
@@ -1008,9 +1006,9 @@ export class SessionManager implements Disposable {
 
     // 第一条用户消息时自动生成会话标题（webServer 多会话路径走这里）
     if (inserted && isVisibleHistoryMessage(message) && message.role === 'user' && typeof message.content === 'string' && message.content.trim()) {
-      void this.maybeUpdateTitleForSession(sessionId, message.content).catch(() => {
+      trackPendingSessionTitle(sessionId, this.maybeUpdateTitleForSession(sessionId, message.content).catch(() => {
         /* 静默降级 */
-      });
+      }));
     }
   }
 
@@ -1049,11 +1047,11 @@ export class SessionManager implements Disposable {
     return db.getMessages(sessionId, limit, undefined, options);
   }
 
-  async replaceMessages(sessionId: string, messages: Message[]): Promise<void> {
+  async replaceMessages(sessionId: string, messages: Message[], updatedAt?: number): Promise<void> {
     const db = getDatabase();
     this.assertAccessibleSession(sessionId);
-    db.replaceMessages(sessionId, messages);
-    getContextHealthService().cleanup(sessionId);
+    db.replaceMessages(sessionId, messages, updatedAt);
+    getContextHealthService().cleanup(sessionId, updatedAt);
 
     if (this.sessionCache.has(sessionId)) {
       const cached = this.sessionCache.get(sessionId)!;
@@ -1068,6 +1066,7 @@ export class SessionManager implements Disposable {
   getSessionRuntimeState(sessionId: string): {
     compressionStateJson: string | null;
     persistentSystemContext: string[];
+    lastProviderUsageJson: string | null;
   } | null {
     const db = getDatabase();
     if (!this.getAccessibleStoredSession(sessionId)) {
@@ -1082,6 +1081,10 @@ export class SessionManager implements Disposable {
    */
   getSessionMetadata(sessionId: string): Record<string, unknown> | undefined {
     return this.getAccessibleStoredSession(sessionId)?.metadata;
+  }
+
+  getSessionTitle(sessionId: string): string | undefined {
+    return this.getAccessibleStoredSession(sessionId)?.title;
   }
 
   /**
@@ -1273,11 +1276,11 @@ export class SessionManager implements Disposable {
     const session = await this.getSession(sessionId);
     if (!session) return;
 
-    const titleSource = sessionTitleSource(firstMessage);
-    if (session.messageCount > 1 || !isProvisionalAutoTitle(session.title, titleSource)) return;
+    const titleSource = sessionTitleSource(firstMessage, (await import('../../session/sessionTitleHostPrompt')).readUiLanguage());
+    // titleSource 只剩恢复提示（含截断残留）时视为没有正文：不起标题也不落 Appshot 固定名，会话保留占位。
+    if (!titleSource.trim() || session.messageCount > 1 || !isProvisionalAutoTitle(session.title, titleSource)) return;
 
-    let title = await this.generateSmartTitle(titleSource);
-    if (!title) title = deriveFallbackSessionTitle(firstMessage);
+    const title = await initMemorySessionTitle(titleSource, session.workingDirectory) ?? await resolveSessionTitle(titleSource, 'zh', (strict) => this.generateSmartTitle(titleSource, strict), logger);
 
     // generateSmartTitle 要调小模型，实测能拖几十秒。这段窗口里目标会话可能已被
     // 改名（用户手动重命名，或它先被别的路径命名过），此时再写就是覆盖用户的标题。
@@ -1290,17 +1293,17 @@ export class SessionManager implements Disposable {
 
   /**
    * 使用小模型生成智能会话标题
-   * 模型不可用时返回 null，由调用方降级处理
+   * 模型不可用 / 无产出由 resolveSessionTitle 降级并留痕
    */
-  private async generateSmartTitle(message: string): Promise<string | null> {
+  private async generateSmartTitle(message: string, strict = false): Promise<SessionTitleModelAnswer> {
     try {
       const { quickTask, isQuickModelAvailable } = await import('../../model/quickModel');
-      if (!isQuickModelAvailable()) return null;
+      if (!isQuickModelAvailable()) return { title: null, unavailable: true };
 
       // 截取前 500 字符避免 prompt 太长
       const truncated = message.length > 500 ? message.slice(0, 500) + '...' : message;
 
-      const result = await quickTask(`为以下用户消息生成一个简短的会话标题（10-25字，中文优先，不加引号不加标点）：\n\n${truncated}`);
+      const result = await quickTask((await import('../../session/sessionTitleHostPrompt')).buildHostSessionTitlePrompt(truncated, strict));
 
       if (result.success && result.content) {
         // 清理：去引号、去标点、限长
@@ -1309,11 +1312,12 @@ export class SessionManager implements Disposable {
           .replace(/^["'「『]|["'」』]$/g, '')
           .replace(/[。！？.!?]$/g, '');
         if (title.length > 50) title = title.slice(0, 50) + '...';
-        if (title.length >= 2) return title;
+        if (title.length >= 2) return { title };
       }
-      return null;
-    } catch {
-      return null; // 静默降级
+      return { title: null };
+    } catch (error) {
+      logger.warn('smart title generation failed', { error: String(error) });
+      return { title: null };
     }
   }
 

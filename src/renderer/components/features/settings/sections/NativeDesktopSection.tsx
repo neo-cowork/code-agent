@@ -15,12 +15,13 @@ import {
   Image as ImageIcon,
   X,
   FileText,
-  ArrowLeft,
   Mic,
   MicOff,
   Volume2,
+  Users,
   Eye,
 } from 'lucide-react';
+import type { AudioCaptureMode } from '@shared/contract/audioCapture';
 import {
   getNativeDesktopCollectorStatus,
   listRecentNativeDesktopEvents,
@@ -35,6 +36,7 @@ import {
   type AudioCaptureStatus,
   type DesktopActivityEvent,
   type NativeDesktopCollectorStatus,
+  listMeetingRecords,
 } from '../../../../services/nativeDesktop';
 
 import {
@@ -43,11 +45,12 @@ import {
   build24HourBlocks,
   buildMeetingAppNameSet,
   clusterAppsByDuration,
-  clusterAudioTopics,
   formatAnalysisText,
   formatDate,
   formatDurationShort,
   formatTime,
+  nextAudioCaptureMode,
+  speakerName,
   speakerStyle,
   type AppCluster,
   type HourBlock,
@@ -55,9 +58,13 @@ import {
 } from './nativeDesktopActivityModel';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
 import { DangerButton } from '../../../primitives/Button';
+import { AudioCaptureReadinessLine, isAudioPrerequisiteCode, loadDayAndHourAudioSegments, NativeDesktopEmptyView } from './audioCaptureReadiness';
+import { getAudioCaptureErrorText } from './audioCaptureError';
+import { MeetingAutoMinutesToggle } from './MeetingAutoMinutesToggle';
 import { AudioRetentionFailureLine } from './audioRetentionFailure';
 import { useI18n } from '../../../../hooks/useI18n';
-import { interpolate } from '../../../../i18n/interpolate';
+import { useAppStore } from '../../../../stores/appStore';
+import { interpolate, interpolatePlural } from '../../../../i18n/interpolate';
 import { resolveScreenshotUrl } from '../../../../utils/resolveFileUrl';
 
 const AUDIO_RETENTION_HOURS = Math.round(FAILED_AUDIO_RETENTION_MS / (60 * 60 * 1000));
@@ -171,158 +178,14 @@ const HourSlot: React.FC<{
   );
 };
 
-// ============================================================================
-// Meeting detail panel (full overlay)
-// ============================================================================
-
-const MeetingDetailPanel: React.FC<{
-  appName: string;
-  audioSegs: AudioSegment[];
-  text: NativeDesktopText;
-  onClose: () => void;
-}> = ({ appName, audioSegs, text, onClose }) => {
-  const topics = useMemo(() => clusterAudioTopics(audioSegs, text.topics), [audioSegs, text]);
-  const [activeTopic, setActiveTopic] = useState<number>(0);
-  const transcriptRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-
-  const totalDuration = audioSegs.length > 0
-    ? audioSegs[audioSegs.length - 1].end_at_ms - audioSegs[0].start_at_ms
-    : 0;
-  const speakerIds = useMemo(() => {
-    const ids = new Set<number>();
-    for (const s of audioSegs) if (s.speaker_id && s.speaker_id > 0) ids.add(s.speaker_id);
-    return Array.from(ids).sort();
-  }, [audioSegs]);
-
-  const scrollToTopic = (idx: number) => {
-    setActiveTopic(idx);
-    const firstSeg = topics[idx]?.segments[0];
-    if (firstSeg) {
-      const el = transcriptRefs.current.get(audioSegs.indexOf(firstSeg));
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
-
-  return (
-    <div className="absolute inset-0 z-20 bg-zinc-900 flex flex-col">
-      {/* Header */}
-      <div className="flex items-center gap-3 px-5 py-3 border-b border-zinc-700/50 shrink-0">
-        <button /* ds-allow:button: 会议详情返回按钮，纯图标 p-1，primitive 变体会改变尺寸与外观 */ onClick={onClose} className="p-1 rounded hover:bg-zinc-700/50 text-zinc-400 hover:text-zinc-200">
-          <ArrowLeft className="w-4 h-4" />
-        </button>
-        <div className={`w-6 h-6 rounded-lg flex items-center justify-center text-white text-[10px] font-medium ${appColor(appName)}`}>
-          {appInitial(appName)}
-        </div>
-        <div>
-          <div className="text-sm font-medium text-zinc-200">{appName}{text.separator}{text.meetingDetails}</div>
-          <div className="text-[11px] text-zinc-500">
-            {audioSegs.length}{text.units.speechSegmentSuffix}{text.separator}{formatDurationShort(totalDuration, text.duration)}
-            {speakerIds.length > 0 && `${text.separator}${speakerIds.length}${text.units.speakerCountSuffix}`}
-          </div>
-        </div>
-      </div>
-
-      {/* Body: left topics + right transcript */}
-      <div className="flex flex-1 min-h-0">
-        {/* Left: topic timeline */}
-        <div className="w-[200px] border-r border-zinc-700/30 overflow-y-auto shrink-0 py-3">
-          {/* Speaker legend */}
-          {speakerIds.length > 0 && (
-            <div className="px-4 pb-3 mb-3 border-b border-zinc-800/50">
-              <div className="text-[10px] text-zinc-600 mb-1.5">{text.speaker}</div>
-              <div className="space-y-1">
-                {speakerIds.map((id) => {
-                  const style = speakerStyle(id);
-                  return (
-                    <div key={id} className="flex items-center gap-1.5">
-                      <div className={`w-2.5 h-2.5 rounded-full ${style.dot}`} />
-                      <span className={`text-[11px] ${style.text}`}>{text.speaker} {id}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Topic list */}
-          <div className="px-2 space-y-0.5">
-            {topics.map((topic, idx) => (
-              <button /* ds-allow:button: 话题列表项，全宽左对齐多行内容+选中态边框，primitive 居中变体不兼容 */
-                key={idx}
-                onClick={() => scrollToTopic(idx)}
-                className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors ${
-                  activeTopic === idx
-                    ? 'bg-cyan-500/10 border border-badge-info/20'
-                    : 'hover:bg-zinc-800/60 border border-transparent'
-                }`}
-              >
-                <div className="text-[10px] text-zinc-600 font-mono">
-                  {formatTime(topic.startMs)} - {formatTime(topic.endMs)}
-                </div>
-                <div className="text-[12px] text-zinc-300 mt-0.5 line-clamp-2 leading-snug">
-                  {topic.label}
-                </div>
-                <div className="text-[10px] text-zinc-600 mt-0.5">
-                  {topic.segments.length}{text.units.segmentSuffix}
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Right: full transcript */}
-        <div className="flex-1 overflow-y-auto py-4 px-5">
-          <div className="space-y-1">
-            {audioSegs.map((seg, idx) => {
-              const spkId = seg.speaker_id && seg.speaker_id > 0 ? seg.speaker_id : 0;
-              const style = spkId > 0 ? speakerStyle(spkId) : null;
-
-              // Check if we're entering a new topic — insert topic header
-              let topicHeader: string | null = null;
-              for (const topic of topics) {
-                if (topic.segments[0] === seg) {
-                  topicHeader = topic.label;
-                  break;
-                }
-              }
-
-              return (
-                <React.Fragment key={seg.id}>
-                  {topicHeader && (
-                    <div className="flex items-center gap-2 pt-4 pb-2 first:pt-0">
-                      <div className="h-px flex-1 bg-zinc-700/50" />
-                      <span className="text-[10px] text-zinc-500 shrink-0">{topicHeader}</span>
-                      <div className="h-px flex-1 bg-zinc-700/50" />
-                    </div>
-                  )}
-                  <div
-                    ref={(el) => { if (el) transcriptRefs.current.set(idx, el); }}
-                    className="flex gap-3 py-1.5 group"
-                  >
-                    <span className="text-zinc-600 font-mono text-[11px] w-11 shrink-0 text-right pt-0.5">
-                      {formatTime(seg.start_at_ms)}
-                    </span>
-                    {style ? (
-                      <div className={`shrink-0 w-16 flex items-center gap-1 pt-0.5`}>
-                        <div className={`w-2 h-2 rounded-full shrink-0 ${style.dot}`} />
-                        <span className={`text-[10px] font-medium ${style.text}`}>
-                          {text.speaker}{spkId}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="w-16 shrink-0" />
-                    )}
-                    <span className="text-[13px] text-zinc-300 leading-relaxed">{seg.transcript}</span>
-                  </div>
-                </React.Fragment>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-};
+// 会议详情已搬到资料库的会议页（N-MEETING-PAGE，features/meetings/MeetingPage.tsx）：
+// 这里的入口按录音时刻找到对应的那场会打开，找不到就打开会议列表。
+async function openMeetingCovering(segs: AudioSegment[]): Promise<void> {
+  const at = segs[0]?.start_at_ms;
+  const meetings = await listMeetingRecords().catch(() => []);
+  const hit = at === undefined ? undefined : meetings.find((m) => m.startedAtMs <= at && (m.endedAtMs ?? Number.MAX_SAFE_INTEGER) >= at);
+  useAppStore.getState().openMeetingPage(hit?.id ?? null);
+}
 
 // ============================================================================
 // Right: hour detail panel
@@ -457,7 +320,7 @@ const AppGroupCard: React.FC<{
                     return (
                       <div key={seg.id} className="flex gap-1.5 text-[12px]">
                         {style && (
-                          <span className={`shrink-0 ${style.text}`}>{text.speaker}{spkId}:</span>
+                          <span className={`shrink-0 ${style.text}`}>{speakerName(spkId, text)}:</span>
                         )}
                         <span className="text-zinc-400 line-clamp-1">{seg.transcript}</span>
                       </div>
@@ -487,24 +350,24 @@ const AppGroupCard: React.FC<{
 const HourDetailPanel: React.FC<{
   block: HourBlock;
   date: Date;
+  dayEventCount: number;
+  capturing: boolean;
   meetingAppNames: Set<string>;
   text: NativeDesktopText;
-}> = ({ block, date, meetingAppNames, text }) => {
+}> = ({ block, date, dayEventCount, capturing, meetingAppNames, text }) => {
   const [lightboxPath, setLightboxPath] = useState<string | null>(null);
   const [audioSegs, setAudioSegs] = useState<AudioSegment[]>([]);
+  const [dayAudioCount, setDayAudioCount] = useState<number>(0);
   const [collapsedApps, setCollapsedApps] = useState<Set<string>>(new Set());
-  const [meetingDetailApp, setMeetingDetailApp] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const appGroupRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
-  // Load audio segments for this hour (with periodic refresh)
   useEffect(() => {
     const load = () => {
-      const dayStart = new Date(date);
-      dayStart.setHours(block.hour, 0, 0, 0);
-      const dayEnd = new Date(date);
-      dayEnd.setHours(block.hour, 59, 59, 999);
-      listAudioSegments(dayStart.getTime(), dayEnd.getTime()).then(setAudioSegs);
+      void loadDayAndHourAudioSegments(date, block.hour, listAudioSegments).then((r) => {
+        setDayAudioCount(r.dayCount);
+        setAudioSegs(r.hourSegments as AudioSegment[]);
+      });
     };
     load();
     const timer = window.setInterval(load, 5000);
@@ -514,7 +377,6 @@ const HourDetailPanel: React.FC<{
   // Reset state when hour changes
   useEffect(() => {
     setCollapsedApps(new Set());
-    setMeetingDetailApp(null);
   }, [block.hour]);
 
   const appClusters = useMemo(() => clusterAppsByDuration(block.segments, 30), [block.segments]);
@@ -522,12 +384,11 @@ const HourDetailPanel: React.FC<{
 
   if (block.eventCount === 0 && audioSegs.length === 0) {
     return (
-      <div className="flex items-center justify-center h-full text-zinc-600">
-        <div className="text-center">
-          <Monitor className="w-8 h-8 mx-auto mb-2 text-zinc-700" />
-          <div className="text-sm">{text.emptyHour}</div>
-        </div>
-      </div>
+      <NativeDesktopEmptyView
+        emptyDay={dayEventCount === 0 && dayAudioCount === 0 && !capturing}
+        icon={<Monitor className="w-8 h-8 mx-auto mb-2 text-zinc-700" />}
+        text={text}
+      />
     );
   }
 
@@ -669,22 +530,12 @@ const HourDetailPanel: React.FC<{
                 text={text}
                 onToggle={() => toggleApp(cluster.appName)}
                 onScreenshotClick={(p) => setLightboxPath(p)}
-                onOpenMeeting={isMeeting && clusterAudioSegs.length > 0 ? () => setMeetingDetailApp(cluster.appName) : undefined}
+                onOpenMeeting={isMeeting && clusterAudioSegs.length > 0 ? () => { void openMeetingCovering(clusterAudioSegs); } : undefined}
               />
             </div>
           );
         })}
       </div>
-
-      {/* Meeting detail overlay */}
-      {meetingDetailApp && (
-        <MeetingDetailPanel
-          appName={meetingDetailApp}
-          audioSegs={audioSegs}
-          text={text}
-          onClose={() => setMeetingDetailApp(null)}
-        />
-      )}
 
       {lightboxPath && <ScreenshotLightbox path={lightboxPath} onClose={() => setLightboxPath(null)} />}
     </div>
@@ -709,6 +560,7 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedHour, setSelectedHour] = useState<number>(new Date().getHours());
   const [audioStatus, setAudioStatus] = useState<AudioCaptureStatus | null>(null);
+  const [failedAudioCode, setFailedAudioCode] = useState<Parameters<typeof AudioCaptureReadinessLine>[0]['failedCode']>(null);
   const [audioBusy, setAudioBusy] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -716,18 +568,19 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
   const hourListRef = useRef<HTMLDivElement>(null);
 
   const loadData = useCallback(async () => {
+    const audioPromise = getAudioCaptureStatus();
     try {
-      const [status, events, audio] = await Promise.all([
+      const [status, events] = await Promise.all([
         getNativeDesktopCollectorStatus(),
         listRecentNativeDesktopEvents(50),
-        getAudioCaptureStatus(),
       ]);
       setCollectorStatus(status);
       setRecentEvents(events);
-      if (audio) setAudioStatus(audio);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(getAudioCaptureErrorText(err, nativeDesktopText.audioErrors));
     } finally {
+      const audio = await audioPromise;
+      if (audio) setAudioStatus(audio);
       setLoading(false);
     }
   }, []);
@@ -758,13 +611,13 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
       }
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(getAudioCaptureErrorText(err, nativeDesktopText.audioErrors));
     } finally {
       setCollectorBusy(false);
     }
   };
 
-  const [audioCaptureMode, setAudioCaptureMode] = useState<'microphone' | 'system-audio'>('system-audio');
+  const [audioCaptureMode, setAudioCaptureMode] = useState<AudioCaptureMode>('meeting');
 
   const openClearConfirm = async () => {
     if (clearBusy) return;
@@ -778,15 +631,14 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
     setError(null);
     try {
       const result = await clearAudioRecordings();
-      setClearResult(interpolate(nativeDesktopText.audioRetention.cleared, {
-        count: result.deleted,
+      setClearResult(interpolatePlural(nativeDesktopText.audioRetention.cleared, result.deleted, {
         bytes: result.freedBytes,
       }));
       setClearConfirmOpen(false);
       const latest = await getAudioCaptureStatus();
       if (latest) setAudioStatus(latest);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(getAudioCaptureErrorText(err, nativeDesktopText.audioErrors));
     } finally {
       setClearBusy(false);
     }
@@ -795,16 +647,25 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
   const handleToggleAudio = async () => {
     setAudioBusy(true);
     setError(null);
+    setFailedAudioCode(null);
     try {
-      const result = audioStatus?.capturing
-        ? await stopAudioCapture()
-        : await startAudioCapture(audioCaptureMode);
-      setAudioStatus(result);
+      setAudioStatus(audioStatus?.capturing ? await stopAudioCapture() : await startAudioCapture(audioCaptureMode));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      const latest = await getAudioCaptureStatus();
+      if (latest) setAudioStatus(latest);
+      if (isAudioPrerequisiteCode(msg)) setFailedAudioCode(msg);
+      else setError(getAudioCaptureErrorText(err, nativeDesktopText.audioErrors));
     } finally {
       setAudioBusy(false);
     }
+  };
+
+  const handleRecheckAudio = async () => {
+    setError(null);
+    setFailedAudioCode(null);
+    const latest = await getAudioCaptureStatus();
+    if (latest) setAudioStatus(latest);
   };
 
   const navigateDate = (delta: number) => {
@@ -882,11 +743,15 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
           {/* 采集模式切换（非录音状态时可切换） */}
           {!audioStatus?.capturing && (
             <button /* ds-allow:button: 采集模式切换，自定义小尺寸 chip+图标随状态切换，primitive 无对应变体 */
-              onClick={() => setAudioCaptureMode(m => m === 'microphone' ? 'system-audio' : 'microphone')}
-              title={audioCaptureMode === 'system-audio' ? nativeDesktopText.audioMode.systemAudioTitle : nativeDesktopText.audioMode.microphone}
+              onClick={() => setAudioCaptureMode(nextAudioCaptureMode)}
+              title={audioCaptureMode === 'meeting'
+                ? nativeDesktopText.audioMode.meetingTitle
+                : audioCaptureMode === 'system-audio' ? nativeDesktopText.audioMode.systemAudioTitle : nativeDesktopText.audioMode.microphone}
               className="px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 bg-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-700 border border-zinc-700/50 transition-colors"
             >
-              {audioCaptureMode === 'system-audio' ? (
+              {audioCaptureMode === 'meeting' ? (
+                <><Users className="w-3 h-3" /> {nativeDesktopText.audioMode.meeting}</>
+              ) : audioCaptureMode === 'system-audio' ? (
                 <><Volume2 className="w-3 h-3" /> {nativeDesktopText.audioMode.systemAudio}</>
               ) : (
                 <><Mic className="w-3 h-3" /> {nativeDesktopText.audioMode.microphone}</>
@@ -899,7 +764,9 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
             disabled={audioBusy}
             title={audioStatus?.capturing
               ? nativeDesktopText.recording.stopTitle
-              : audioCaptureMode === 'system-audio'
+              : audioCaptureMode === 'meeting'
+                ? nativeDesktopText.recording.meetingTitle
+                : audioCaptureMode === 'system-audio'
                 ? nativeDesktopText.recording.systemAudioTitle
                 : nativeDesktopText.recording.microphoneTitle}
             className={`px-2.5 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors ${
@@ -944,6 +811,14 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
         </div>
       </div>
 
+      <AudioCaptureReadinessLine
+        status={audioStatus}
+        mode={audioCaptureMode}
+        failedCode={failedAudioCode}
+        text={nativeDesktopText.audioReadiness}
+        onRecheck={() => { void handleRecheckAudio(); }}
+      />
+      <MeetingAutoMinutesToggle />
       <div className="flex flex-wrap items-center gap-3 border-b border-zinc-800/50 px-5 py-2 shrink-0">
         <span className="text-[11px] text-zinc-400">
           {interpolate(nativeDesktopText.audioRetention.rule, { hours: AUDIO_RETENTION_HOURS })}
@@ -990,7 +865,10 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
           {audioStatus?.capturing && (
             <span className="text-badge-danger">
               {nativeDesktopText.recording.recording}{nativeDesktopText.separator}{audioStatus.totalSegments}{nativeDesktopText.units.segmentSuffix}{nativeDesktopText.separator}{audioStatus.asrEngine}
+              {audioStatus.captureMode === 'meeting' ? `${nativeDesktopText.separator}${nativeDesktopText.audioMode.meeting}` : ''}
               {audioStatus.captureMode === 'system-audio' ? `${nativeDesktopText.separator}${nativeDesktopText.audioMode.systemAudio}` : ''}
+              {audioStatus.requestedMode && audioStatus.requestedMode !== audioStatus.captureMode
+                ? `${nativeDesktopText.separator}${nativeDesktopText.audioMode.degradedToMicrophone}` : ''}
             </span>
           )}
         </div>
@@ -1018,6 +896,8 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
             <HourDetailPanel
               block={selectedBlock}
               date={currentDate}
+              dayEventCount={totalEvents}
+              capturing={Boolean(audioStatus?.capturing)}
               meetingAppNames={meetingAppNames}
               text={nativeDesktopText}
             />
@@ -1029,8 +909,7 @@ export const NativeDesktopSection: React.FC<NativeDesktopSectionProps> = ({
         isOpen={clearConfirmOpen}
         variant="danger"
         title={nativeDesktopText.audioRetention.confirmTitle}
-        message={interpolate(nativeDesktopText.audioRetention.confirmMessage, {
-          count: audioStatus?.retention?.fileCount ?? 0,
+        message={interpolatePlural(nativeDesktopText.audioRetention.confirmMessage, audioStatus?.retention?.fileCount ?? 0, {
           bytes: audioStatus?.retention?.bytes ?? 0,
         })}
         confirmText={nativeDesktopText.audioRetention.confirm}

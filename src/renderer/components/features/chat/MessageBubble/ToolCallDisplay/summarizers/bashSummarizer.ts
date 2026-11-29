@@ -3,8 +3,10 @@
 // ============================================================================
 
 import type { ToolCall } from '@shared/contract';
+import type { Translations } from '../../../../../../i18n';
+import { interpolatePlural } from '../../../../../../i18n/interpolate';
 
-export function summarizeBash(toolCall: ToolCall): string | null {
+export function summarizeBash(toolCall: ToolCall, t: Translations): string | null {
   const output = toolCall.result?.output;
   if (!output) return 'Done';
 
@@ -108,7 +110,7 @@ export function summarizeBash(toolCall: ToolCall): string | null {
   }
 
   // Multi-line output - show line count
-  return `${lines.length} lines`;
+  return interpolatePlural(t.toolResultSummary.lineCount, lines.length);
 }
 
 function shortenPath(path: string): string {

@@ -1,3 +1,4 @@
+import { CRON_RUNTIME_NOT_READY_MESSAGE_EN } from '../../../src/shared/utils/cronRuntimeNotReady';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../src/host/services/infra/notificationService', () => ({
@@ -13,7 +14,11 @@ import {
 import { CronCloudRuntime } from '../../../src/host/cron/cronCloudRuntime';
 import { buildCronAgentActionResult } from '../../../src/host/cron/cronNormalizers';
 import { buildCronLoginWallStopCode } from '../../../src/shared/utils/browserLoginWall';
-import { CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '../../../src/shared/utils/cronCloudUnavailable';
+import { cronFailureSourceText } from '../../../src/shared/utils/cronFailureClassification';
+import {
+  CRON_CLOUD_UNAVAILABLE_MESSAGE_EN,
+  CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH,
+} from '../../../src/shared/utils/cronCloudUnavailable';
 
 const notify = notificationService.notifyTaskComplete as ReturnType<typeof vi.fn>;
 
@@ -109,6 +114,18 @@ describe('notifyCronAgentExecution 无会话云端失败', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it('无 sessionId 的启动期运行时未就绪失败放行通知，带 runtime_starting 类别与 jobId', () => {
+    notifyCronAgentExecution(definition(), sessionlessExecution(CRON_RUNTIME_NOT_READY_MESSAGE_EN), new CronFailureNoticeGate());
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: '',
+      code: 'CRON_FAILURE',
+      failureKind: 'runtime_starting',
+      jobId: definition().id,
+      succeeded: false,
+    }), { force: true, urgent: false });
+  });
+
   it('带 sessionId 的 cloud_unavailable 失败载荷不变（既有路径零扰动）', () => {
     notifyCronAgentExecution(
       definition(),
@@ -124,8 +141,52 @@ describe('notifyCronAgentExecution 无会话云端失败', () => {
   });
 });
 
+// N-CRON-CLOUD-DOWN-NOTICE-MIXED-LANG（FB-547）：runJob 抛 Error(固定句, { cause: 英文原始报文 })，
+// 经 cronService 的收链口径（cronFailureSourceText）落库再进通知——中文界面的失败通知
+// 正文只能有中文固定句，不再追加 'Cloud cron API is not configured.' 之类的英文原文。
+describe('cloud_unavailable 通知正文单语', () => {
+  async function runJobError(language: 'zh' | 'en'): Promise<unknown> {
+    const runtime = new CronCloudRuntime(
+      () => undefined,
+      {
+        getJobs: () => [],
+        persistJob: async () => {},
+        persistExecution: async () => {},
+        loadExecutionStatus: () => undefined,
+        onCompleted: async () => {},
+        unavailableMessage: () => (language === 'en'
+          ? CRON_CLOUD_UNAVAILABLE_MESSAGE_EN
+          : CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH),
+      },
+    );
+    return runtime.runJob(definition()).then(
+      () => { throw new Error('runJob should have rejected'); },
+      (error: unknown) => error,
+    );
+  }
+
+  it('zh 运行：execution.error 与通知摘要都只有中文固定句，无 Cloud cron API 字样', async () => {
+    const executionError = cronFailureSourceText(await runJobError('zh'));
+    expect(executionError).toBe(CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH);
+    expect(executionError).not.toContain('Cloud cron API');
+
+    notifyCronAgentExecution(definition(), execution(executionError), new CronFailureNoticeGate());
+    expect(notify).toHaveBeenCalledTimes(1);
+    const payload = notify.mock.calls[0]?.[0] as { summary?: string; failureKind?: string };
+    expect(payload.summary).toBe(`定时任务失败：${CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH}`);
+    expect(payload.summary).not.toContain('Cloud cron API');
+    expect(payload.failureKind).toBe('cloud_unavailable');
+  });
+
+  it('en 运行：落库报文只有英文固定句', async () => {
+    const executionError = cronFailureSourceText(await runJobError('en'));
+    expect(executionError).toBe(CRON_CLOUD_UNAVAILABLE_MESSAGE_EN);
+    expect(executionError).not.toContain('not configured');
+  });
+});
+
 describe('notifyCronAgentExecution 失败载荷', () => {
-  it('非登录墙失败带 CRON_FAILURE、类别和写明的重置时间，正文仍保留旧摘要', () => {
+  it('额度失败保留重置时间元数据，正文使用固定额度文案', () => {
     notifyCronAgentExecution(
       definition(),
       execution('usage limit reached. next_flush_time: 2026-10-15T05:00:00Z'),
@@ -136,7 +197,7 @@ describe('notifyCronAgentExecution 失败载荷', () => {
       failureKind: 'quota',
       resetAt: '2026-10-15T05:00:00.000Z',
       succeeded: false,
-      summary: expect.stringContaining('定时任务失败：'),
+      summary: '定时任务失败：模型额度/余额用完了。恢复时间以服务商为准',
     }), { force: true, urgent: false });
   });
 

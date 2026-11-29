@@ -4,6 +4,7 @@ import type {
   SurfaceSessionStateV1,
 } from '@shared/contract/surfaceExecution';
 import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
+import type { PluralTemplates } from './interpolate';
 
 type SurfacePhaseV1 = 'prepare' | 'observe' | 'act' | 'verify' | 'human' | 'recover' | 'artifact' | 'cleanup';
 type SurfaceEventStatusV1 = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'ambiguous' | 'cancelled';
@@ -11,7 +12,7 @@ type SurfaceEventStatusV1 = 'queued' | 'running' | 'waiting' | 'succeeded' | 'fa
 export interface SurfaceExecutionTranslationsV1 {
   panel: {
     label: string;
-    sessionCount: string;
+    sessionCount: PluralTemplates;
     native: string;
     compatibility: string;
   };
@@ -40,8 +41,8 @@ export interface SurfaceExecutionTranslationsV1 {
     elapsed: string;
     heartbeat: string;
     justNow: string;
-    minutes: string;
-    hours: string;
+    minutes: PluralTemplates;
+    hours: PluralTemplates;
   };
   permission: {
     title: string;
@@ -51,8 +52,8 @@ export interface SurfaceExecutionTranslationsV1 {
     grantExpired: string;
     grantNone: string;
     capabilities: string;
-    actionScope: string;
-    dataScope: string;
+    actionScope: PluralTemplates;
+    dataScope: PluralTemplates;
     expires: string;
     readonly: string;
     capability: Record<'observe' | 'input' | 'navigate' | 'file' | 'secret' | 'destructive', string>;
@@ -107,10 +108,15 @@ export interface SurfaceExecutionTranslationsV1 {
   takeover: {
     title: string;
     description: string;
+    waitingTitle: string;
+    stoppedTitle: string;
+    done: string;
   };
   compact: {
     active: string;
     completed: string;
+    failed: string;
+    paused: string;
     open: string;
   };
   terminal: {
@@ -154,7 +160,7 @@ export interface SurfaceExecutionTranslationsV1 {
 export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
   panel: {
     label: 'Surface 执行',
-    sessionCount: '{count} 个执行会话',
+    sessionCount: { one: '{count} 个执行会话', other: '{count} 个执行会话' },
     native: '实时执行账本',
     compatibility: '历史兼容记录',
   },
@@ -183,8 +189,8 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
     elapsed: '已运行 {time}',
     heartbeat: '最近更新 {time}',
     justNow: '刚刚',
-    minutes: '{count} 分钟前',
-    hours: '{count} 小时前',
+    minutes: { one: '{count} 分钟前', other: '{count} 分钟前' },
+    hours: { one: '{count} 小时前', other: '{count} 小时前' },
   },
   permission: {
     title: '权限范围',
@@ -194,8 +200,8 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
     grantExpired: '授权已过期',
     grantNone: '未授予操作权限',
     capabilities: '能力',
-    actionScope: '{count} 类允许动作',
-    dataScope: '{count} 个数据范围',
+    actionScope: { one: '{count} 类允许动作', other: '{count} 类允许动作' },
+    dataScope: { one: '{count} 个数据范围', other: '{count} 个数据范围' },
     expires: '到期 {time}',
     readonly: '历史记录不会恢复旧授权；续跑会创建新的受控执行',
     capability: {
@@ -300,8 +306,8 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
     truncatedOutput: '内容较长，这里仅展示安全预览。',
     outputKind: { artifact: '产物', file: '文件', download: '下载', trace: '执行记录' },
   },
-  takeover: { title: '需要你接管', description: 'Neo 已释放输入控制。完成操作后可继续执行。' },
-  compact: { active: '正在操作 {target}', completed: '已完成', open: '在右栏查看浏览器现场' },
+  takeover: { title: '需要你接管', description: 'Neo 已释放输入控制。完成操作后可继续执行。', waitingTitle: 'Neo 在等你', stoppedTitle: 'Neo 已停下，在等你', done: '好了' },
+  compact: { active: '正在操作 {target}', completed: '已结束', failed: '已失败', paused: '已暂停', open: '在右栏查看浏览器现场' },
   terminal: {
     badge: '已结束',
     frameAlt: 'Neo 结束操作前的最后一帧画面',
@@ -345,7 +351,7 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
 const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
   panel: {
     label: 'Surface execution',
-    sessionCount: '{count} execution sessions',
+    sessionCount: { one: '{count} execution session', other: '{count} execution sessions' },
     native: 'Live execution ledger',
     compatibility: 'Historical compatibility record',
   },
@@ -374,8 +380,8 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
     elapsed: 'Running for {time}',
     heartbeat: 'Updated {time}',
     justNow: 'just now',
-    minutes: '{count} minutes ago',
-    hours: '{count} hours ago',
+    minutes: { one: '{count} minute ago', other: '{count} minutes ago' },
+    hours: { one: '{count} hour ago', other: '{count} hours ago' },
   },
   permission: {
     title: 'Permission scope',
@@ -385,8 +391,8 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
     grantExpired: 'Permission expired',
     grantNone: 'No operation permission',
     capabilities: 'Capabilities',
-    actionScope: '{count} allowed action classes',
-    dataScope: '{count} data scopes',
+    actionScope: { one: '{count} allowed action class', other: '{count} allowed action classes' },
+    dataScope: { one: '{count} data scope', other: '{count} data scopes' },
     expires: 'Expires {time}',
     readonly: 'History never restores old authority; continuation creates a new controlled run',
     capability: {
@@ -491,8 +497,8 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
     truncatedOutput: 'This safe preview shows only part of the output.',
     outputKind: { artifact: 'Artifact', file: 'File', download: 'Download', trace: 'Execution record' },
   },
-  takeover: { title: 'Your action is needed', description: 'Neo released input control. Resume when you are done.' },
-  compact: { active: 'Working on {target}', completed: 'Completed', open: 'View the live browser scene in the sidebar' },
+  takeover: { title: 'Your action is needed', description: 'Neo released input control. Resume when you are done.', waitingTitle: 'Neo is waiting for you', stoppedTitle: 'Neo stopped and is waiting for you', done: 'Done' },
+  compact: { active: 'Working on {target}', completed: 'Ended', failed: "Didn't finish", paused: 'Paused', open: 'View the live browser scene in the sidebar' },
   terminal: {
     badge: 'Ended',
     frameAlt: 'The last frame before Neo finished',

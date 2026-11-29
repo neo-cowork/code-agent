@@ -237,6 +237,42 @@ describe('SwarmTraceWriter', () => {
     expect(detail.run.errorSummary).toContain('timeout');
   });
 
+  it('中文供应商限流措辞归为 rate_limit', async () => {
+    const scope = makeScope();
+    emitter.started(scope, 1);
+    emitter.agentAdded(scope, { id: 'a1', name: 'A', role: 'a' });
+    emitter.agentUpdated(scope, 'a1', { status: 'running', startTime: 0 });
+    emitter.agentFailed(scope, 'a1', '您的账户已达到速率限制，请您控制请求频率');
+    emitter.completed(scope, { total: 1, completed: 0, failed: 1, parallelPeak: 1, totalTime: 100 });
+
+    await writer.drain();
+
+    const detail = repo.getRunDetail(createSwarmTraceStorageId(scope))!;
+    expect(detail.agents[0].failureCategory).toBe('rate_limit');
+  });
+
+  it('worktree 创建失败归为 worktree_create_failed，不被 git rev-parse 误判为 parse_error', async () => {
+    const scope = makeScope();
+    emitter.started(scope, 2);
+    emitter.agentAdded(scope, { id: 'a1', name: 'A1', role: 'a' });
+    emitter.agentAdded(scope, { id: 'a2', name: 'A2', role: 'a' });
+    emitter.agentUpdated(scope, 'a1', { status: 'running', startTime: 0 });
+    emitter.agentUpdated(scope, 'a2', { status: 'running', startTime: 0 });
+    emitter.agentFailed(
+      scope,
+      'a1',
+      "Failed to create worktree for agent: Command failed: git rev-parse 'HEAD'\nfatal: not a git repository (or any of the parent directories): .git",
+    );
+    emitter.agentFailed(scope, 'a2', 'Failed to parse JSON response');
+    emitter.completed(scope, { total: 2, completed: 0, failed: 2, parallelPeak: 2, totalTime: 100 });
+
+    await writer.drain();
+
+    const detail = repo.getRunDetail(createSwarmTraceStorageId(scope))!;
+    expect(detail.agents.find((agent) => agent.agentId === 'a1')?.failureCategory).toBe('worktree_create_failed');
+    expect(detail.agents.find((agent) => agent.agentId === 'a2')?.failureCategory).toBe('parse_error');
+  });
+
   it('cancelled 只关闭显式目标 scope', async () => {
     const scope = makeScope();
     emitter.started(scope, 2);

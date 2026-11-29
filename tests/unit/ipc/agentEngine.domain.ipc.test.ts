@@ -43,6 +43,25 @@ const env = vi.hoisted(() => {
       list: vi.fn(async (): Promise<unknown> => [{ id: 'entry-1', category: 'chats' }]),
       recordChats: vi.fn(async (): Promise<void> => {}),
     },
+    instructionsSync: {
+      get: vi.fn(async (): Promise<unknown> => ({ mode: 'off', available: false, pending: [] })),
+      set: vi.fn(async (mode: string): Promise<unknown> => ({ mode, available: true, pending: [] })),
+      confirm: vi.fn(async (instructionId: string): Promise<unknown> => ({
+        confirmation: { instructionId, confirmed: true, imported: true },
+        state: { mode: 'on', available: true, pending: [] },
+      })),
+    },
+    mcpSync: {
+      get: vi.fn(async (): Promise<unknown> => ({ mode: 'off', available: false, pending: [] })),
+      set: vi.fn(async (mode: string): Promise<unknown> => ({ mode, available: true, pending: [] })),
+      confirm: vi.fn(async (): Promise<unknown> => ({
+        added: true,
+        enabled: true,
+        neededEnvKeys: [],
+        state: { mode: 'on', available: true, pending: [] },
+      })),
+      dismiss: vi.fn(async (): Promise<unknown> => ({ mode: 'on', available: true, pending: [] })),
+    },
     session: {
       getSession: vi.fn(async (): Promise<unknown> => null),
       updateSession: vi.fn(async () => {}),
@@ -79,6 +98,22 @@ vi.mock('../../../src/host/externalImport/importHistory', () => ({
 vi.mock('../../../src/host/externalImport/chatsSyncPreference', () => ({
   readChatsSyncState: () => ({ mode: 'off' }),
   writeChatsSyncState: () => {},
+}));
+vi.mock('../../../src/host/externalImport/skillsSyncPreference', () => ({
+  readSkillsSyncState: () => ({ mode: 'off' }),
+  readSkillsSyncStored: () => ({ mode: 'off', handled: { codex: [], cursor: [] } }),
+  writeSkillsSyncStored: () => {},
+}));
+vi.mock('../../../src/host/externalImport/instructionsAutoSync', () => ({
+  getInstructionsSyncState: env.instructionsSync.get,
+  setInstructionsSyncMode: env.instructionsSync.set,
+  confirmInstructionsSyncItem: env.instructionsSync.confirm,
+}));
+vi.mock('../../../src/host/externalImport/mcpAutoSync', () => ({
+  getMcpSyncState: env.mcpSync.get,
+  setMcpSyncMode: env.mcpSync.set,
+  confirmMcpSyncItem: env.mcpSync.confirm,
+  dismissMcpSyncItem: env.mcpSync.dismiss,
 }));
 vi.mock('../../../src/host/services/sessionFork/ownerScope', () => ({
   currentSessionForkOwnerScopeId: () => 'owner-fixture',
@@ -160,6 +195,62 @@ describe('agentEngine.ipc dispatch 特征：只读委派', () => {
       fail('INVALID_PAYLOAD', 'setChatsSync requires mode off | on | paused.'),
     );
     expect(await call('setChatsSync')).toMatchObject({ success: false });
+  });
+
+  it('getSkillsSync 回传偏好状态；setSkillsSync 非法 mode → INVALID_PAYLOAD', async () => {
+    expect(await call('getSkillsSync')).toEqual({ success: true, data: { mode: 'off' } });
+    expect(await call('setSkillsSync', { mode: 'sometimes' })).toEqual(
+      fail('INVALID_PAYLOAD', 'setSkillsSync requires mode off | on | paused.'),
+    );
+    expect(await call('setSkillsSync')).toMatchObject({ success: false });
+  });
+
+  it('instructions sync actions validate payloads and delegate get/set/per-item confirm', async () => {
+    expect(await call('getInstructionsSync')).toEqual({
+      success: true,
+      data: { mode: 'off', available: false, pending: [] },
+    });
+    expect(await call('setInstructionsSync', { mode: 'on' })).toEqual({
+      success: true,
+      data: { mode: 'on', available: true, pending: [] },
+    });
+    expect(env.instructionsSync.set).toHaveBeenCalledWith('on');
+    expect(await call('setInstructionsSync', { mode: 'sometimes' })).toEqual(
+      fail('INVALID_PAYLOAD', 'setInstructionsSync requires mode off | on | paused.'),
+    );
+    expect(await call('confirmInstructionsSyncItem', { instructionId: 'instruction:hash' }))
+      .toMatchObject({ success: true, data: { confirmation: { imported: true } } });
+    expect(env.instructionsSync.confirm).toHaveBeenCalledWith('instruction:hash');
+    expect(await call('confirmInstructionsSyncItem')).toEqual(
+      fail('INVALID_PAYLOAD', 'confirmInstructionsSyncItem requires instructionId.'),
+    );
+  });
+
+  it('mcp sync actions validate payloads and delegate get/set/confirm/dismiss', async () => {
+    expect(await call('getMcpSync')).toEqual({
+      success: true,
+      data: { mode: 'off', available: false, pending: [] },
+    });
+    expect(await call('setMcpSync', { mode: 'on' })).toEqual({
+      success: true,
+      data: { mode: 'on', available: true, pending: [] },
+    });
+    expect(env.mcpSync.set).toHaveBeenCalledWith('on');
+    expect(await call('setMcpSync', { mode: 'sometimes' })).toEqual(
+      fail('INVALID_PAYLOAD', 'setMcpSync requires mode off | on | paused.'),
+    );
+    expect(await call('confirmMcpSyncItem', { itemId: 'hash-1' }))
+      .toMatchObject({ success: true, data: { added: true, enabled: true } });
+    expect(env.mcpSync.confirm).toHaveBeenCalledWith('hash-1');
+    expect(await call('confirmMcpSyncItem')).toEqual(
+      fail('INVALID_PAYLOAD', 'confirmMcpSyncItem requires itemId.'),
+    );
+    expect(await call('dismissMcpSyncItem', { itemId: 'hash-2' }))
+      .toMatchObject({ success: true, data: { mode: 'on', available: true, pending: [] } });
+    expect(env.mcpSync.dismiss).toHaveBeenCalledWith('hash-2');
+    expect(await call('dismissMcpSyncItem')).toEqual(
+      fail('INVALID_PAYLOAD', 'dismissMcpSyncItem requires itemId.'),
+    );
   });
 });
 

@@ -61,6 +61,8 @@ import {
   recordCronAutomationExecution,
 } from '../../../src/host/cron/cronAutomationBridge';
 import { cronLoginWallMetadata } from '../../../src/host/cron/cronLoginWall';
+import { cronFailureSourceText } from '../../../src/shared/utils/cronFailureClassification';
+import { ProjectSourceTrustError } from '../../../src/host/services/project/projectSourceTrustError';
 import { SessionAutomationService } from '../../../src/host/services/sessionAutomation/sessionAutomationService';
 import { resolveCronArtifactsForReview } from '../../../src/shared/cronArtifactPath';
 import { splitCronRunMessage } from '../../../src/shared/cronRunMessage';
@@ -264,6 +266,17 @@ describe('buildCronAutomationConfig', () => {
     expect(config.nextStage).toEqual({ prompt: 'go' });
   });
 
+  it('carries roleId for expert-bound agent and role-wake jobs; omits it for unbound jobs', () => {
+    const agent = (roleId?: string) => def({
+      action: { type: 'agent', agentType: 'coder', prompt: 'x', ...(roleId !== undefined ? { roleId } : {}) } as CronJobDefinition['action'],
+    });
+    expect(buildCronAutomationConfig(agent('role-weekly')).roleId).toBe('role-weekly');
+    expect(buildCronAutomationConfig(def({ action: { type: 'role-wake', roleId: 'role-weekly' } as CronJobDefinition['action'] })).roleId).toBe('role-weekly');
+    expect(buildCronAutomationConfig(agent())).not.toHaveProperty('roleId');
+    expect(buildCronAutomationConfig(agent('   '))).not.toHaveProperty('roleId');
+    expect(buildCronAutomationConfig(def())).not.toHaveProperty('roleId');
+  });
+
   it('drops a nextStage with only blank fields', () => {
     const config = buildCronAutomationConfig(def({ metadata: { nextStage: { prompt: '  ', goal: '' } } }));
     expect(config).not.toHaveProperty('nextStage');
@@ -283,9 +296,9 @@ describe('formatCronScheduleLabel', () => {
 
   it('formats cron expressions with optional timezone', () => {
     expect(formatCronScheduleLabel({ type: 'cron', expression: '0 9 * * *' })).toBe('每天 09:00');
-    // 人话形态不带时区后缀
+    // 本地时区的人话形态不带时区后缀
     expect(
-      formatCronScheduleLabel({ type: 'cron', expression: '0 9 * * *', timezone: 'Asia/Shanghai' })
+      formatCronScheduleLabel({ type: 'cron', expression: '0 9 * * *', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone })
     ).toBe('每天 09:00');
     // 复杂表达式回退「自定义时间 · 原文[ · 时区]」，不瞎猜
     expect(formatCronScheduleLabel({ type: 'cron', expression: '0 9 1,15 * *' })).toBe('自定义时间 · 0 9 1,15 * *');
@@ -320,7 +333,7 @@ describe('recordCronAutomationCreated', () => {
       def({
         metadata: { sourceSessionId: 'sess' },
         scheduleType: 'cron',
-        schedule: { type: 'cron', expression: '17 8 * * *', timezone: 'Asia/Shanghai' },
+        schedule: { type: 'cron', expression: '17 8 * * *', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
       }),
       identityRuntime
     );
@@ -468,6 +481,44 @@ describe('recordCronAutomationExecution', () => {
     expect(service.upsert.mock.calls[0][0].cadenceLabel).not.toContain('每');
   });
 
+  // N-FIX-CRON-RUN-ERROR-TRUST-RAW-ENGLISH-PATH 返修 r2：项目文件夹信任失败的 execution.error 是内部标记
+  // PROJECT_SOURCE_TRUST:<kind>:<文件夹名>（存量行是英文原句 + 本机绝对路径）。回流到源会话的 automation
+  // 消息（「错误：…」那一行）必须写人话，不能把这个标记原样给用户看。
+  it.each([
+    {
+      label: '新标记',
+      stored: cronFailureSourceText(new ProjectSourceTrustError('identity_changed', '/Users/someone/work/notes-proj')),
+      expected: '错误：项目文件夹“notes-proj”需要重新确认',
+    },
+    {
+      label: '存量英文句',
+      stored: 'Project Source is missing: /Users/x/proj',
+      expected: '错误：项目文件夹“proj”需要重新确认',
+    },
+  ])('项目文件夹信任失败（$label）：回流到源会话的消息写人话，不写内部标记、英文原句和路径', async ({ stored, expected }) => {
+    // 真实 SessionAutomationService + 真库：消息正文（buildEventMessage）与落库路径都是真的。
+    const automationService = new SessionAutomationService();
+    service.upsert.mockImplementation(automationService.upsert.bind(automationService));
+    service.getBySourceRef.mockImplementation(automationService.getBySourceRef.bind(automationService));
+    service.recordEvent.mockImplementation(automationService.recordEvent.bind(automationService));
+    dbState.db?.prepare(`
+      INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('sess', 'Source', 'test', 'test', 1, 1);
+
+    await recordCronAutomationExecution(
+      def({ metadata: { sourceSessionId: 'sess' }, action: { type: 'agent', agentType: 'default', prompt: '把笔记整理成晨报' } }),
+      exec({ status: 'failed', error: stored }),
+      identityRuntime,
+    );
+
+    const written = sessionMessages.addMessageToSession.mock.calls.map(([, message]) => message.content as string);
+    process.stdout.write(`[AUTOMATION MESSAGE ${stored}] ${JSON.stringify(written)}\n`);
+    expect(written).toEqual([expect.stringContaining(expected)]);
+    expect(written.join('\n')).not.toMatch(/PROJECT_SOURCE_TRUST|Project Source|\/Users\//);
+    expect(service.recordEvent.mock.calls[0][0]).toMatchObject({ event: 'failed', error: expected.slice('错误：'.length) });
+  });
+
   it('maps an unattended login wall to the review inbox with the site origin', async () => {
     await recordCronAutomationExecution(
       def({ metadata: { sourceSessionId: 'sess' }, action: { type: 'agent', agentType: 'default', prompt: 'visit site' } }),
@@ -497,6 +548,33 @@ describe('recordCronAutomationExecution', () => {
     expect(arg.configPatch).toEqual({ pendingReview: { resultSessionId: 'result-sess', at: 1234 } });
   });
 
+  it('retains a review body when the display preview ends at the urgency header', async () => {
+    await recordCronAutomationExecution(
+      def({ action: { type: 'agent', agentType: 'default', prompt: 'report' } }),
+      exec({ status: 'completed', sessionId: 'result-sess', result: { digest: {
+        summary: 'urgency: can_wait…', fullSummary: `urgency: can_wait\n${'正文'.repeat(600)}`, artifacts: [],
+      } } }),
+      identityRuntime,
+    );
+    const digest = service.recordEvent.mock.calls[0][0].configPatch.pendingReview.digest;
+    expect(digest.summaryLine).toBe(`${'正文'.repeat(60).slice(0, 119)}…`);
+    expect(digest.summaryText).toBe('正文'.repeat(600));
+  });
+
+  it('retains the entire parsed summary across both persistence preview caps', async () => {
+    const { parseCronRunDigest } = await import('../../../src/shared/cronRunDigest');
+    const full = '本周完成客户访谈，整理需求并确认下周计划。'.repeat(80) + '\n最后一句必须完整保留。';
+    await recordCronAutomationExecution(
+      def({ action: { type: 'agent', agentType: 'default', prompt: '周报' } }),
+      exec({ status: 'completed', sessionId: 'result-sess', result: { digest: parseCronRunDigest(`<cron_summary>${full}</cron_summary>`) } }),
+      identityRuntime,
+    );
+    const digest = service.recordEvent.mock.calls[0][0].configPatch.pendingReview.digest;
+    expect(digest.summaryLine).toMatch(/。…$/);
+    expect(digest.summaryLine.length).toBeLessThanOrEqual(120);
+    expect(digest.summaryText).toBe(full);
+  });
+
   it('透传定时任务结果 digest 的产物数和首行摘要，并省略空 digest', async () => {
     await recordCronAutomationExecution(
       def({
@@ -524,6 +602,7 @@ describe('recordCronAutomationExecution', () => {
         digest: {
           artifactCount: 2,
           summaryLine: '第一行摘要',
+          summaryText: '第一行摘要  \n第二行摘要',
           artifacts: [
             { path: 'report.md', openable: false },
             { path: 'chart.png', openable: false },

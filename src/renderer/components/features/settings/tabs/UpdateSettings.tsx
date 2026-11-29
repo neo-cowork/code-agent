@@ -5,6 +5,7 @@
 import React, { useState, useEffect } from 'react';
 import { Download, RefreshCw, CheckCircle, AlertCircle, Loader2 } from 'lucide-react';
 import { useI18n } from '../../../../hooks/useI18n';
+import { interpolate, interpolatePlural } from '../../../../i18n/interpolate';
 import { Button } from '../../../primitives';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
 import { SettingsPage } from '../SettingsLayout';
@@ -42,7 +43,8 @@ import {
   isNativeDesktopAvailable,
 } from '../../../../services/nativeDesktop';
 import { zh } from '../../../../i18n/zh';
-import { RuntimeAssetRow, getRuntimeAssetDisplayName } from './RuntimeAssetRow';
+import { RuntimeAssetRow, buildRuntimeCapabilityRows, getRuntimeAssetDisplayName } from './RuntimeAssetRow';
+import { DesktopShellDiagnosticRows } from './DesktopShellDiagnosticRows';
 
 export {
   getRendererBundleActivationText,
@@ -153,21 +155,16 @@ export function getRuntimeAssetsSummaryText(
   text: UpdateSettingsText['runtimeAssets'] = DEFAULT_UPDATE_SETTINGS_TEXT.runtimeAssets,
 ): string | null {
   if (!status) return null;
-  const optionalMissing = status.assets.filter((asset) => asset.delivery === 'optional' && asset.state === 'missing').length;
-  const bundledMissingAssets = status.assets.filter((asset) => asset.delivery === 'bundled' && asset.state === 'missing');
-  const bundledMissing = bundledMissingAssets.length;
-  const bundledReady = status.assets.filter((asset) => asset.delivery === 'bundled' && asset.state === 'bundledFallback').length;
-  if (bundledMissing > 0) {
-    const names = Array.from(new Set(
-      bundledMissingAssets.map((asset) => getRuntimeAssetDisplayName(asset, text.displayNames)),
-    )).slice(0, 3);
-    return `${names.join(text.listSeparator)}${text.summary.unavailableSuffix}`;
+  const rows = buildRuntimeCapabilityRows(status, text, false);
+  const missingNames = rows.filter((row) => row.state === 'missing').map((row) => row.displayName);
+  if (missingNames.length > 0) {
+    return `${missingNames.join(text.listSeparator)}${text.summary.unavailableSuffix}`;
   }
-  if (optionalMissing > 0 && bundledReady > 0) return text.summary.optionalWithBundled;
-  if (optionalMissing > 0) return text.summary.optionalOnly;
-  if (status.summary.missing > 0) return text.summary.partialUnavailable;
-  if (status.summary.installed > 0) return text.summary.allReady;
-  return text.summary.imageReady;
+  const firstUseNames = rows.filter((row) => row.state === 'firstUseDownload').map((row) => row.displayName);
+  if (firstUseNames.length > 0) {
+    return `${firstUseNames.join(text.listSeparator)}${text.summary.firstUseDownloadSuffix}`;
+  }
+  return text.summary.allReady;
 }
 
 export function shouldShowRuntimeAssetsPrepare(updateInfo: UpdateInfo | null): boolean {
@@ -224,7 +221,12 @@ export function getRendererBundleSummaryText(
 }
 
 export { getRendererBundleDiagnosticRows } from './UpdateSettings.helpers';
-import { getRendererBundleDiagnosticRows, shortContentHash } from './UpdateSettings.helpers';
+import {
+  getDesktopShellResourceDiagnosticRows,
+  getRendererBundleDiagnosticRows,
+  shortContentHash,
+  type DesktopShellDiagnosticRow,
+} from './UpdateSettings.helpers';
 import { getPythonEnvAssetRowDisplay } from './pythonEnvAssetRow';
 export function getDesktopShellSummaryText(
   diagnostics: DesktopShellDiagnostics | null,
@@ -271,7 +273,7 @@ function getNativePermissionSummaryText(snapshot: NativePermissionSnapshot | nul
 export function getDesktopShellDiagnosticRows(
   diagnostics: DesktopShellDiagnostics | null,
   text: UpdateSettingsText = DEFAULT_UPDATE_SETTINGS_TEXT,
-): Array<{ label: string; value: string }> {
+): DesktopShellDiagnosticRow[] {
   if (!diagnostics) return [];
   const labels = text.desktopShell.diagnosticLabels;
   const missingResources = diagnostics.resources.filter((resource) => resource.status !== 'present');
@@ -326,16 +328,17 @@ export function getDesktopShellDiagnosticRows(
   rows.push({
     label: labels.resourceCheck,
     value: missingResources.length
-      ? `${missingResources.length} missing · ${missingResources.map((resource) => resource.id).join(', ')}`
-      : `${diagnostics.resources.length} present`,
+      ? `${interpolate(labels.resourceMissingCount, { count: missingResources.length })} · ${missingResources.map((resource) => resource.id).join(', ')}`
+      : interpolate(labels.resourcePresentCount, { count: diagnostics.resources.length }),
   });
+  rows.push(...getDesktopShellResourceDiagnosticRows(diagnostics.resources, labels));
   if (diagnostics.runtimeAssets) {
     rows.push({
       label: labels.runtimeAssets,
       value: [
-        `${diagnostics.runtimeAssets.summary.installed} installed`,
-        `${diagnostics.runtimeAssets.summary.bundledFallback} bundled`,
-        `${diagnostics.runtimeAssets.summary.missing} missing`,
+        interpolate(labels.runtimeInstalledCount, { count: diagnostics.runtimeAssets.summary.installed }),
+        interpolate(labels.runtimeBundledCount, { count: diagnostics.runtimeAssets.summary.bundledFallback }),
+        interpolate(labels.runtimeMissingCount, { count: diagnostics.runtimeAssets.summary.missing }),
       ].join(' · '),
     });
     rows.push({
@@ -741,9 +744,7 @@ export const UpdateSettings: React.FC<UpdateSettingsProps> = ({
   const rendererBundleReloadBlockedReason = rendererBundlePendingActivation
     ? getRendererBundleReloadBlockedReason({ runningSessionCount, processingSessionCount, isProcessing })
     : null;
-  const visibleRuntimeAssets = runtimeAssetsStatus?.assets.filter(
-    (asset) => isDeveloperMode || asset.delivery === 'optional',
-  ) ?? [];
+  const visibleRuntimeCapabilities = buildRuntimeCapabilityRows(runtimeAssetsStatus, updateText.runtimeAssets, isDeveloperMode);
 
   return (
     <SettingsPage
@@ -782,17 +783,18 @@ export const UpdateSettings: React.FC<UpdateSettingsProps> = ({
               </div>
             </div>
             <div className="space-y-2 text-right">
-              {visibleRuntimeAssets.map((asset) => {
-                const isPreparing = preparingRuntimeAssetId === asset.id;
-                const preparation = runtimeAssetsStatus.preparation?.assetId === asset.id
-                  ? runtimeAssetsStatus.preparation
-                  : null;
-                // python-env 行的安装中/失败态来自 preparation，映射集中在 helper
-                const pythonEnvRow = getPythonEnvAssetRowDisplay(asset, preparation, updateText.runtimeAssets);
+              {visibleRuntimeCapabilities.map((capability) => {
+                const singleAsset = capability.assets.length === 1 ? capability.assets[0] : null;
+                const actionAssetId = capability.actionableAsset?.id ?? singleAsset?.id ?? capability.id;
+                const isPreparing = preparingRuntimeAssetId === actionAssetId;
+                const preparation = singleAsset && runtimeAssetsStatus.preparation?.assetId === singleAsset.id
+                  ? runtimeAssetsStatus.preparation : null;
+                const pythonEnvRow = singleAsset
+                  ? getPythonEnvAssetRowDisplay(singleAsset, preparation, updateText.runtimeAssets) : null;
                 return (
                   <RuntimeAssetRow
-                    key={asset.id}
-                    asset={asset}
+                    key={capability.id}
+                    capability={capability}
                     pythonEnvRow={pythonEnvRow}
                     text={updateText.runtimeAssets}
                     preparingAssetId={preparingRuntimeAssetId}
@@ -842,14 +844,7 @@ export const UpdateSettings: React.FC<UpdateSettingsProps> = ({
               </Button>
             </div>
           </div>
-          <div className="mt-3 grid gap-2 text-xs">
-            {getDesktopShellDiagnosticRows(desktopShellDiagnostics, updateText).map((row) => (
-              <div key={row.label} className="flex items-start justify-between gap-3">
-                <span className="shrink-0 text-zinc-500">{row.label}</span>
-                <span className="min-w-0 text-right text-zinc-400 break-all">{row.value}</span>
-              </div>
-            ))}
-          </div>
+          <DesktopShellDiagnosticRows rows={getDesktopShellDiagnosticRows(desktopShellDiagnostics, updateText)} copyPathLabel={updateText.desktopShell.diagnosticLabels.copyPath} />
         </div>
       )}
 
@@ -1016,7 +1011,7 @@ export const UpdateSettings: React.FC<UpdateSettingsProps> = ({
         title={updateText.install.confirmTitle}
         message={installConfirm?.count == null
           ? updateText.install.confirmUnknownMessage
-          : updateText.install.confirmRunningMessage.replace('{count}', String(installConfirm.count))}
+          : interpolatePlural(updateText.install.confirmRunningMessage, installConfirm.count)}
         confirmText={updateText.install.confirmAction}
         cancelText={updateText.install.confirmCancel}
         onCancel={() => setInstallConfirm(null)}

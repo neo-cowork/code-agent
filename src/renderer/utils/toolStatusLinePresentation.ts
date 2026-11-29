@@ -17,7 +17,9 @@ type ToolStatusLineTerminal =
   | 'interrupted'
   | 'failed'
   | 'not-executed'
-  | 'restart-interrupted';
+  | 'restart-interrupted'
+  /** 环境授权停车：在等用户允许，不是中断。 */
+  | 'env-waiting';
 
 interface ToolStatusLineFlags {
   /** Would have emitted 已中断 (status === interrupted). */
@@ -38,6 +40,15 @@ export interface ToolStatusLineInput {
   interruptionReason?: StreamInterruptionReason;
   toolCall: Pick<ToolCall, 'name' | 'arguments' | 'shortDescription' | 'stepLabel' | 'result'>;
   awaitingApproval?: boolean;
+  /**
+   * 这一步停在等环境授权上（env_blocked 停车）：人话授权目标（「日历」）。不是中断——
+   * 终态说在等什么，连接器名只在这里出现一次，动作不再带连接器前缀。
+   */
+  envWaitingTarget?: string;
+  /** 停车原因是登录过期（login_expired）：终态说「等你重新登录」，不说「允许」。 */
+  envWaitingLogin?: boolean;
+  /** 停在等运行时准备（runtime_missing），文案说「正在准备…」而非「等你允许…」。 */
+  envWaitingRuntime?: boolean;
 }
 
 export interface ToolStatusLineCopy {
@@ -70,7 +81,7 @@ function deriveToolStatusLineFlags(input: ToolStatusLineInput): ToolStatusLineFl
  */
 function resolveToolStatusLineTerminal(
   flags: ToolStatusLineFlags,
-): ToolStatusLineTerminal {
+): Exclude<ToolStatusLineTerminal, 'env-waiting'> {
   if (flags.restartInterrupted) return 'restart-interrupted';
   if (flags.interrupted) return 'interrupted';
   if (flags.notExecuted) return 'not-executed';
@@ -78,7 +89,7 @@ function resolveToolStatusLineTerminal(
 }
 
 function formatToolStatusLineTerminal(
-  terminal: ToolStatusLineTerminal,
+  terminal: Exclude<ToolStatusLineTerminal, 'env-waiting'>,
   t: Translations,
   interruptionReason?: StreamInterruptionReason,
 ): string {
@@ -111,10 +122,20 @@ function failedTerminalWord(t: Translations): string {
   return t.outcomeWords['failed-tool'].badge.label;
 }
 
+export function envWaitingStepText(t: Translations, target: string, login?: boolean): string {
+  const s = t.durableStopped;
+  return (login ? s.loginWaitingStep : s.envWaitingStep).replace('{target}', target);
+}
+
 export function buildToolStatusLineCopy(
   input: ToolStatusLineInput,
   t: Translations,
 ): ToolStatusLineCopy {
+  if (input.status === 'interrupted' && input.envWaitingTarget) {
+    const terminal = input.envWaitingRuntime ? t.durableStopped.envPreparingStep.replace('{target}', input.envWaitingTarget) : envWaitingStepText(t, input.envWaitingTarget, input.envWaitingLogin);
+    const action = humanizeInterruptedToolAction(input.toolCall, t, { connectorPrefixRendered: true });
+    return { terminalKey: 'env-waiting', terminal, action, line: `${terminal} · ${action}` };
+  }
   const flags = deriveToolStatusLineFlags(input);
   const terminalKey = resolveToolStatusLineTerminal(flags);
   const terminal = formatToolStatusLineTerminal(terminalKey, t, input.interruptionReason);

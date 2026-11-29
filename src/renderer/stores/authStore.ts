@@ -3,6 +3,8 @@
 // ============================================================================
 
 import { create } from 'zustand';
+import { languages } from '../i18n';
+import { useAppStore } from './appStore';
 import type { AuthSessionTrustState, AuthStatus, AuthUser, SyncStatus } from '../../shared/contract';
 import { IPC_CHANNELS, IPC_DOMAINS } from '../../shared/ipc';
 import { createLogger } from '../utils/logger';
@@ -26,8 +28,11 @@ interface AuthActionResult {
   error?: unknown;
 }
 
-const AUTH_BACKEND_STARTUP_MESSAGE = '登录服务启动失败，请重启应用或检查网络后重试。';
-const AUTH_BACKEND_REACHABILITY_MESSAGE = '登录服务暂时连不上，请检查网络或代理设置后重试。';
+// 登录错误文案随 UI 语言取值：store 在 React 外也会被调用（deep-link 回调等），
+// 不能用 hook，只能在调用时读 languages[当前语言]（同 sessionCreate.ts 先例）。
+function authErrorCopy() {
+  return languages[useAppStore.getState().language].auth.errors;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -62,25 +67,26 @@ function getErrorMessage(error: unknown): string {
 }
 
 export function formatAuthErrorMessage(message: unknown): string {
+  const copy = authErrorCopy();
   const rawMessage = getErrorMessage(message).trim();
-  if (!rawMessage) return '操作失败';
+  if (!rawMessage) return copy.operationFailed;
   if (/^(?:\{\}|\[object Object\])$/i.test(rawMessage)) {
-    return AUTH_BACKEND_REACHABILITY_MESSAGE;
+    return copy.backendReachability;
   }
   if (/invalid login credentials/i.test(rawMessage)) {
-    return '邮箱或密码不正确，请检查后重试。';
+    return copy.invalidCredentials;
   }
   if (/email not confirmed/i.test(rawMessage)) {
-    return '邮箱还没有完成验证，请先打开验证邮件。';
+    return copy.emailNotConfirmed;
   }
   if (/user already registered|already been registered/i.test(rawMessage)) {
-    return '这个邮箱已经注册过了，请直接登录或找回密码。';
+    return copy.emailAlreadyRegistered;
   }
   if (/auth_request_failed|fetch failed|failed to fetch|networkerror|network request failed|timeout|timed out|aborted|econn|enotfound|eai_again|epipe|socket hang up|proxy|tls handshake|service unavailable/i.test(rawMessage)) {
-    return AUTH_BACKEND_REACHABILITY_MESSAGE;
+    return copy.backendReachability;
   }
   if (/supabase not initialized|auth_backend_unavailable|invalid supabase url|missing supabase anon key/i.test(rawMessage)) {
-    return AUTH_BACKEND_STARTUP_MESSAGE;
+    return copy.backendStartup;
   }
   return rawMessage;
 }
@@ -124,8 +130,13 @@ async function reloadSessionsForAuthenticatedUser(options?: { principalChanged?:
 interface AuthState {
   // Auth state
   isAuthenticated: boolean;
+  statusLoadFailed: boolean;
+  /** consecutive failed getStatus reads; reset by setUser */
+  statusLoadFailureCount: number;
   user: AuthUser | null;
   isLoading: boolean;
+  /** false until the first host getStatus settles (ok or failed): identity is unknown, not signed out */
+  hasResolvedStatus: boolean;
   error: string | null;
   sessionTrustState: AuthSessionTrustState;
   authBackendAvailable: boolean | null;
@@ -136,6 +147,7 @@ interface AuthState {
 
   // UI state
   showAuthModal: boolean;
+  signInSkipped: boolean;
   showPasswordResetModal: boolean;
   passwordResetTokens: { accessToken: string; refreshToken: string } | null;
 
@@ -146,6 +158,7 @@ interface AuthState {
   setAuthStatusMeta: (status: Pick<AuthStatus, 'sessionTrustState' | 'authBackendAvailable' | 'hasCachedAdminClaim'>) => void;
   setSyncStatus: (status: SyncStatus) => void;
   setShowAuthModal: (show: boolean) => void;
+  setSignInSkipped: (skipped: boolean) => void;
   setShowPasswordResetModal: (show: boolean) => void;
   setPasswordResetTokens: (tokens: { accessToken: string; refreshToken: string } | null) => void;
 
@@ -174,8 +187,11 @@ interface AuthState {
 export const useAuthStore = create<AuthState>()((set, get) => ({
   // Initial state
   isAuthenticated: false,
+  statusLoadFailed: false,
+  statusLoadFailureCount: 0,
   user: null,
   isLoading: true,
+  hasResolvedStatus: false,
   error: null,
   sessionTrustState: 'none',
   authBackendAvailable: null,
@@ -187,16 +203,20 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     pendingChanges: 0,
   },
   showAuthModal: false,
+  signInSkipped: false,
   showPasswordResetModal: false,
   passwordResetTokens: null,
 
   // Setters
   setUser: (user) =>
-    set({
+    set((state) => ({
       user,
       isAuthenticated: !!user,
+      signInSkipped: !user && state.signInSkipped,
+      statusLoadFailed: false,
+      statusLoadFailureCount: 0,
       error: null,
-    }),
+    })),
   setLoading: (isLoading) => set({ isLoading }),
   setError: (error) => set({ error }),
   setAuthStatusMeta: (status) => set({
@@ -206,6 +226,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   }),
   setSyncStatus: (syncStatus) => set({ syncStatus }),
   setShowAuthModal: (showAuthModal) => set({ showAuthModal }),
+  setSignInSkipped: (signInSkipped) => set({ signInSkipped }),
   setShowPasswordResetModal: (showPasswordResetModal) => set({ showPasswordResetModal }),
   setPasswordResetTokens: (passwordResetTokens) => set({ passwordResetTokens }),
 
@@ -218,6 +239,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         set({
           user: result.user,
           isAuthenticated: true,
+          signInSkipped: false,
           isLoading: false,
           showAuthModal: false,
           sessionTrustState: 'verified',
@@ -227,7 +249,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         await reloadSessionsForAuthenticatedUser();
         return true;
       }
-      set({ error: getResultErrorMessage(result, '登录失败'), isLoading: false });
+      set({ error: getResultErrorMessage(result, languages[useAppStore.getState().language].authModal.signInFailed), isLoading: false });
       return false;
     } catch (error) {
       set({ error: getDisplayErrorMessage(error), isLoading: false });
@@ -243,6 +265,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         set({
           user: result.user,
           isAuthenticated: true,
+          signInSkipped: false,
           isLoading: false,
           showAuthModal: false,
           sessionTrustState: 'verified',
@@ -252,7 +275,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         await reloadSessionsForAuthenticatedUser();
         return true;
       }
-      set({ error: getResultErrorMessage(result, '注册失败'), isLoading: false });
+      set({ error: getResultErrorMessage(result, languages[useAppStore.getState().language].authModal.signUpFailed), isLoading: false });
       return false;
     } catch (error) {
       set({ error: getDisplayErrorMessage(error), isLoading: false });
@@ -278,6 +301,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         set({
           user: result.user,
           isAuthenticated: true,
+          signInSkipped: false,
           isLoading: false,
           showAuthModal: false,
           sessionTrustState: 'verified',
@@ -287,7 +311,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         await reloadSessionsForAuthenticatedUser();
         return true;
       }
-      set({ error: getResultErrorMessage(result, '快捷登录失败'), isLoading: false });
+      set({ error: getResultErrorMessage(result, languages[useAppStore.getState().language].auth.errors.quickLoginFailed), isLoading: false });
       return false;
     } catch (error) {
       set({ error: getDisplayErrorMessage(error), isLoading: false });
@@ -343,7 +367,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       if (result?.success) {
         return true;
       }
-      set({ error: getResultErrorMessage(result, '发送重置邮件失败') });
+      set({ error: getResultErrorMessage(result, languages[useAppStore.getState().language].auth.errors.sendResetMailFailed) });
       return false;
     } catch (error) {
       set({ error: getDisplayErrorMessage(error), isLoading: false });
@@ -363,7 +387,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         });
         return true;
       }
-      set({ error: getResultErrorMessage(result, '更新密码失败'), isLoading: false });
+      set({ error: getResultErrorMessage(result, languages[useAppStore.getState().language].auth.errors.updatePasswordFailed), isLoading: false });
       return false;
     } catch (error) {
       set({ error: getDisplayErrorMessage(error), isLoading: false });
@@ -387,7 +411,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         });
         return true;
       }
-      set({ error: getResultErrorMessage(result, '验证重置链接失败'), isLoading: false });
+      set({ error: getResultErrorMessage(result, languages[useAppStore.getState().language].auth.errors.verifyResetLinkFailed), isLoading: false });
       return false;
     } catch (error) {
       set({ error: getDisplayErrorMessage(error), isLoading: false });
@@ -429,6 +453,8 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   },
 }));
 
+let authSubscriptions: Array<(() => void) | undefined> = [];
+
 // Initialize auth store: load status and set up event listeners
 export async function initializeAuthStore(): Promise<void> {
   const store = useAuthStore.getState();
@@ -437,20 +463,28 @@ export async function initializeAuthStore(): Promise<void> {
   try {
     const status = await invokeDomain<AuthStatus>(IPC_DOMAINS.AUTH, 'getStatus');
     if (status) {
+      const wasResolved = useAuthStore.getState().hasResolvedStatus;
       const prevUserId = useAuthStore.getState().user?.id ?? null;
       store.setUser(status.user);
       store.setAuthStatusMeta(status);
       if (status.user) {
         if (status.analyticsDistinctId) identifyRenderer(status.analyticsDistinctId);
-        void reloadSessionsForAuthenticatedUser({ principalChanged: prevUserId !== status.user.id });
+        void reloadSessionsForAuthenticatedUser({
+          principalChanged: wasResolved ? prevUserId !== status.user.id : false,
+        });
       } else {
         resetRendererIdentity();
       }
     }
   } catch (error) {
+    useAuthStore.setState((state) => ({
+      statusLoadFailed: true,
+      statusLoadFailureCount: state.statusLoadFailureCount + 1,
+    }));
     logger.error('Failed to load auth status', error);
   } finally {
     store.setLoading(false);
+    useAuthStore.setState({ hasResolvedStatus: true });
   }
 
   // Load sync status
@@ -463,14 +497,18 @@ export async function initializeAuthStore(): Promise<void> {
     logger.error('Failed to load sync status', error);
   }
 
+  authSubscriptions.forEach((unsubscribe) => unsubscribe?.());
+  authSubscriptions = [];
+
   // Listen for auth events
-  ipcService.on(IPC_CHANNELS.AUTH_EVENT, (event) => {
+  authSubscriptions.push(ipcService.on(IPC_CHANNELS.AUTH_EVENT, (event) => {
     if (event.type === 'signed_in' && event.user) {
       // 启动时 host 会对同一用户重复推 signed_in（缓存用户 → profile 验证完成）。
       // 只有登录主体真的变了才允许破坏性的会话清空重载，否则窗口可见后会闪。
       const prevUserId = useAuthStore.getState().user?.id ?? null;
       store.setUser(event.user);
       store.setLoading(false);
+      useAuthStore.setState({ hasResolvedStatus: true });
       store.setShowAuthModal(false);
       store.setAuthStatusMeta({
         sessionTrustState: event.sessionTrustState ?? 'verified',
@@ -481,6 +519,7 @@ export async function initializeAuthStore(): Promise<void> {
     } else if (event.type === 'signed_out') {
       const prevUserId = useAuthStore.getState().user?.id ?? null;
       store.setUser(null);
+      useAuthStore.setState({ hasResolvedStatus: true });
       store.setAuthStatusMeta({
         sessionTrustState: 'none',
         authBackendAvailable: event.authBackendAvailable,
@@ -490,19 +529,19 @@ export async function initializeAuthStore(): Promise<void> {
     } else if (event.type === 'user_updated' && event.user) {
       store.setUser(event.user);
     }
-  });
+  }));
 
   // Listen for sync events
-  ipcService.on(IPC_CHANNELS.SYNC_EVENT, (status) => {
+  authSubscriptions.push(ipcService.on(IPC_CHANNELS.SYNC_EVENT, (status) => {
     store.setSyncStatus(status);
-  });
+  }));
 
   // Listen for password reset callback (from deep link)
-  ipcService.on(
+  authSubscriptions.push(ipcService.on(
     IPC_CHANNELS.AUTH_PASSWORD_RESET_CALLBACK,
     (data: { accessToken: string; refreshToken: string }) => {
       logger.info('Received password reset callback');
       store.handlePasswordResetCallback(data.accessToken, data.refreshToken);
     }
-  );
+  ));
 }

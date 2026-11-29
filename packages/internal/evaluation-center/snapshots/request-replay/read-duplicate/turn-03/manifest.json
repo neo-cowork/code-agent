@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "173a3141c841921db5b84be49939c3b66f2333c9617164a2adcd104b5f15a839",
+      "contentHash": "4b03cfae4aac78593993eccc6cd7f28c3d292853037401b7ccad8c27ca559119",
       "reason": "system_prompt_fallback"
     },
     {
@@ -59,7 +59,7 @@
       ]
     }
   ],
-  "toolSchemaHash": "c95b59dac52cf2b8864f089f4108cdf46ec3cac0cb99217692be0851126b9b50",
+  "toolSchemaHash": "8e6aba107b7b55903ddaeb1f02d3b2c62cb1d0548d239e710932bca776ce918f",
   "toolNames": [
     "AskUserQuestion",
     "Bash",
@@ -73,9 +73,7 @@
     "ToolSearch",
     "WebSearch",
     "Write",
-    "delegate_task",
-    "recommend_capability",
-    "task_status"
+    "recommend_capability"
   ],
   "requested": {
     "provider": "openai",
@@ -87,7 +85,7 @@
   },
   "actualProvider": "acceptance",
   "actualModel": "e2e-local-agent-model",
-  "appVersion": "0.33.0",
+  "appVersion": "0.34.2",
   "adapterDefaults": {
     "engine": "legacy",
     "temperature": null,

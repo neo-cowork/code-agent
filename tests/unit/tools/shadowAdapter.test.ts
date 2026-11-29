@@ -10,7 +10,7 @@
 // P0-6 step 3 已移除 runShadowCompare / buildAlwaysAllowCanUseTool（shadow 机制退役）
 // ============================================================================
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'fs';
 import path from 'path';
 import os from 'os';
@@ -95,6 +95,19 @@ describe('protocolAdapter — buildProtocolContext', () => {
     expect(typeof ctx.logger.info).toBe('function');
   });
 
+  it('Neo Tag 外部触发标记穿过 protocol 与 legacy 适配层', () => {
+    const neoTag = { runId: 'tag-run-1' } as LegacyToolContext['neoTag'];
+    const legacy = { ...makeLegacyCtx('/tmp/workdir'), neoTag } as LegacyToolContext;
+    const ctx = buildProtocolContext({
+      sessionId: 'sess-tag',
+      workingDirectory: '/tmp/workdir',
+      legacyCtx: legacy,
+    });
+
+    expect(ctx.neoTag).toBe(neoTag);
+    expect(buildLegacyCtxFromProtocol(ctx).neoTag).toBe(neoTag);
+  });
+
   it('sessionId 缺失时退回 protocol-unknown', () => {
     const legacy = makeLegacyCtx('/tmp/workdir');
     const ctx = buildProtocolContext({
@@ -102,6 +115,27 @@ describe('protocolAdapter — buildProtocolContext', () => {
       legacyCtx: legacy,
     });
     expect(ctx.sessionId).toBe('protocol-unknown');
+  });
+
+  // FB-772：delegate_session 的 submission_key 按发起轮 origin_turn_id 派生，
+  // adapter 漏搬 turnId = 协议工具恒看到 undefined，只能落跨轮共享常量。
+  it('原样搬运 legacy ctx 的 turnId（委托 submission_key 的发起轮来源）', () => {
+    const legacy = { ...makeLegacyCtx('/tmp/workdir'), turnId: 'turn-abc-123' } as LegacyToolContext;
+    const ctx = buildProtocolContext({
+      sessionId: 'sess-turn',
+      workingDirectory: '/tmp/workdir',
+      legacyCtx: legacy,
+    });
+    expect(ctx.turnId).toBe('turn-abc-123');
+  });
+
+  it('legacy ctx 没有 turnId 时不无中生有（fail-closed）', () => {
+    const ctx = buildProtocolContext({
+      sessionId: 'sess-no-turn',
+      workingDirectory: '/tmp/workdir',
+      legacyCtx: makeLegacyCtx('/tmp/workdir'),
+    });
+    expect(ctx.turnId).toBeUndefined();
   });
 
   it('外部传入的 abortSignal 被保留', () => {
@@ -327,6 +361,17 @@ describe('protocolAdapter — buildProtocolContext', () => {
     expect(capturedReason).toBe('dangerous:Sensitive Computer Use action requires explicit confirmation.');
   });
 
+  it('an in-handler approval without a hint still belongs to the calling session and run (11-16 real run: sessionId was null)', async () => {
+    const requests: Array<{ sessionId?: string; runId?: string }> = [];
+    const legacy = {
+      workingDirectory: '/tmp', sessionId: 'session-1', runId: 'run-1',
+      requestPermission: async (request: { sessionId?: string; runId?: string }) => { requests.push(request); return true; },
+    } as unknown as LegacyToolContext;
+    await buildCanUseToolFromLegacy(legacy, 'calendar_delete_event')('calendar_delete_event', { event_uid: 'x' });
+    await buildCanUseToolFromLegacy(legacy, 'calendar_delete_event')('calendar_delete_event', { event_uid: 'x' }, undefined, { sessionId: 'hinted', runId: 'hinted-run' } as never);
+    expect(requests.map((r) => [r.sessionId, r.runId])).toEqual([['session-1', 'run-1'], ['hinted', 'hinted-run']]);
+  });
+
   it('reuses ToolExecutor top-level grant only for the same unhinted handler call', async () => {
     const topLevelArgs = { command: 'git status' };
     const requestPermissionCalls: unknown[] = [];
@@ -435,6 +480,30 @@ describe('protocolAdapter — buildProtocolContext', () => {
 });
 
 describe('protocolAdapter — buildCanUseToolFromLegacy', () => {
+  it.each([undefined, { input: 'pwd' }, { input: 'ls', pressEnter: false }])(
+    'keeps unmatched terminal writes on the explicit approval path (%j)',
+    async (approvedArgs) => {
+      const requestPermission = vi.fn<LegacyToolContext['requestPermission']>().mockResolvedValue(false);
+      const ctx = {
+        ...makeLegacyCtx('/tmp'),
+        requestPermission,
+        approvedToolCall: approvedArgs ? { toolName: 'terminal_write', args: approvedArgs } : undefined,
+      };
+      const canUseTool = buildCanUseToolFromLegacy(ctx, 'terminal_write');
+
+      await expect(canUseTool('terminal_write', { input: 'ls' })).resolves.toMatchObject({ allow: false });
+      expect(requestPermission).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        type: 'command',
+        tool: 'terminal_write',
+        details: expect.objectContaining({
+          preview: { type: 'command', summary: 'ls' },
+          grantEligible: false,
+        }),
+      }));
+      expect(requestPermission.mock.calls[0][0].details.command).toBeUndefined();
+    },
+  );
+
   it('legacy requestPermission 返回 true → allow: true', async () => {
     const ctx = {
       workingDirectory: '/tmp',

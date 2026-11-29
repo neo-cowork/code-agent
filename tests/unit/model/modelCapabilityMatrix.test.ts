@@ -36,10 +36,10 @@ describe('model capability matrix', () => {
     expect(getModelScaffoldTier('deepseek-flash')).toBe('standard');
   });
 
-  it('resolves relay deepseek-v4-flash-0731 to Responses protocol with web search', () => {
+  it('resolves relay deepseek-v4-flash-0731 to Responses protocol without built-in web_search (relay 400s on it, 2026-11-15)', () => {
     expect(resolveModelCapabilities('custom-tokenrhythm', 'deepseek-v4-flash-0731')).toMatchObject({
       protocol: 'responses',
-      search: { mode: 'deepseek-responses' },
+      search: { mode: 'none' },
     });
   });
 
@@ -139,6 +139,8 @@ describe('model capability matrix', () => {
       ['volcengine', 'doubao-1.5-pro-256k'],
       ['longcat', 'LongCat-2.0'],
       ['xiaomi', 'mimo-v2.5-pro'],
+      // ADR-068 as-built note 8: the dogfood endpoint can restart from the beginning.
+      ['xiaomi', 'neohorse-1.5-flash-preview'],
       ['groq', 'llama-3.3-70b-versatile'],
       ['perplexity', 'sonar-pro'],
       ['local', 'qwen2.5-coder:7b'],

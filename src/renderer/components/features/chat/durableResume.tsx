@@ -1,17 +1,43 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { IPC_DOMAINS } from '@shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../../../services/ipcService';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { toast } from '../../../hooks/useToast';
 import { useI18n } from '../../../hooks/useI18n';
 import { ConfirmDialog } from '../../composites/ConfirmDialog';
+import type { DurableResumeState } from '@shared/contract/session';
+import { useEnvParkedCardOpen, useEnvTargetLabel } from '../../../hooks/useEnvParkedTarget';
+import { selectComposerStatusBarActive, useComposerNoticeStore } from '../../../stores/composerNoticeStore';
 
-/** 投影可能滞后于运行态：本轮已在跑时，「继续」必须让位给「停止」。 */
-function shouldShowDurableContinue(
-  resume: { mode: string; canContinue: boolean } | undefined,
-  turnActive: boolean,
-): boolean {
+type ParkedResume = { mode: string; canContinue: boolean; interruptCause?: string; quotaWait?: unknown };
+
+/** 停靠待「继续」：投影可能滞后于运行态，本轮已在跑时一律让位给「停止」。 */
+export function isParkedForUser(resume: ParkedResume | undefined, turnActive: boolean): boolean {
   return resume?.mode === 'continue' && resume.canContinue && !turnActive;
+}
+
+/** 环境授权停车会在授权后自动续做，手动「继续」只会误导（N-FIX-STEP-HEADER-AND-STOPPED-ROW-REPEAT ⑤）。 */
+function shouldShowDurableContinue(resume: ParkedResume | undefined, turnActive: boolean): boolean {
+  return isParkedForUser(resume, turnActive) && resume?.interruptCause !== 'env_blocked';
+}
+
+/**
+ * 停靠原因行：只说原因，不带按钮（操作入口只在输入框里）。quota_wait 有自己的 QuotaWaitNotice；
+ * 输入框上方已有录制条/循环条等状态条时让位，不叠成多行（操作入口仍在输入框里）。
+ */
+export function shouldShowParkedNotice(
+  resume: ParkedResume | undefined,
+  turnActive: boolean,
+  composerStatusBarActive = false,
+): boolean {
+  return isParkedForUser(resume, turnActive) && !resume?.quotaWait && !composerStatusBarActive;
+}
+
+/** 停住行让位：输入框上方已有录制条/循环条，或这一轮还挂着没收起的授权卡（卡已把话说全）。 */
+export function useParkedNoticeYields(resume: Pick<DurableResumeState, 'interruptCause' | 'runId'> | undefined): boolean {
+  const statusBarActive = useComposerNoticeStore(selectComposerStatusBarActive);
+  const envCardOpen = useEnvParkedCardOpen(resume);
+  return statusBarActive || envCardOpen;
 }
 
 /** The durable resume notice is the single recovery action for these modes. */
@@ -30,7 +56,7 @@ export function suppressLegacyInterruptionDecision<T>(
  * 且运行中以 taskStore 为准，续跑期间主按钮必须是「停止」。
  */
 export function useDurableContinueVisible(
-  resume: { mode: string; canContinue: boolean } | undefined,
+  resume: ParkedResume | undefined,
   turnActive: boolean,
 ): boolean {
   const hasResume = Boolean(resume);
@@ -88,3 +114,86 @@ export const DurableResumeNotice: React.FC<{ text: string }> = ({ text }) => (
     <span>{text}</span>
   </div>
 );
+
+type EnvBlock = NonNullable<DurableResumeState['envBlocked']>;
+
+/** 停住的任务输入框上方那一句原因：谁/为什么停；环境授权停车说在等什么。 */
+export const DurableParkedNotice: React.FC<{ interruptCause?: string; envBlocked?: EnvBlock }> = ({ interruptCause, envBlocked }) => {
+  const { t } = useI18n();
+  const target = useEnvTargetLabel(envBlocked);
+  const s = t.durableStopped;
+  const text = interruptCause === 'env_blocked'
+    ? (envBlocked?.class === 'login_expired'
+      ? s.loginWaiting.replace('{target}', target ?? s.loginTargetFallback)
+      : (envBlocked?.class === 'runtime_missing' ? s.envPreparing : s.envWaiting).replace('{target}', target ?? s.envTargetFallback))
+    : interruptCause === 'user_stop' ? s.userStop
+      : interruptCause === 'budget_exhausted' ? s.budgetExhausted
+        : interruptCause === 'guard_halt' ? s.guardHalt
+          : s.otherStop;
+  return (
+    <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 px-4 text-xs text-zinc-400" data-testid="durable-stopped-notice">
+      <span className="min-w-0 truncate" title={text}>{text}</span>
+    </div>
+  );
+};
+
+/**
+ * 停靠待「继续」的 run 的「放弃」入口（N-STOP-ABANDON-ENTRY）：模态二次确认后走
+ * 真实取消链路（agent:cancel → web /api/cancel 的 terminalRecoveredWaitingRun）终态化。
+ * selector 带 durableResume.runId + abandonParked，web 路由据此终止停靠的那个 run
+ * （重复 Stop 不带 abandonParked，对 user_stop 停靠是 no-op）；桌面 appService.cancel
+ * 按 sessionId + runId 落到同一 registry 方法。取消（模态的取消）不动 run。
+ */
+export function useAbandonParkedRun(
+  sessionId: string | null | undefined,
+  runId: string | null | undefined,
+): { onAbandon: () => void; confirmDialog: React.ReactNode } {
+  const { t } = useI18n();
+  const [confirming, setConfirming] = useState(false);
+  const abandon = useCallback(async () => {
+    if (!sessionId || !runId) return;
+    try {
+      // abandonParked 区分「放弃」与重复 Stop：后者对 waiting/user_stop 停靠是 no-op，
+      // 不得把「可继续」覆写成 cancelled（N-FIX-STOP-BEFORE-FIRST-RESPONSE-STUCK-RUNNING-FU1）。
+      await ipcService.invoke(IPC_CHANNELS.AGENT_CANCEL, { sessionId, runId, abandonParked: true });
+      // run 已终态化，但会话行 updatedAt 不动；不乐观清投影的话，
+      // loadSessions 的防陈旧快照守卫（preserveParkedContinueOnRefresh）会把
+      // 「可继续」投影原样复活，停靠行只能靠整页重载才消失（真跑 Rework r1 撞出）。
+      useSessionStore.setState((state) => ({
+        sessions: state.sessions.map((session) => (
+          session.id === sessionId && session.durableResume?.runId === runId
+            ? { ...session, durableResume: undefined }
+            : session
+        )),
+        streamSnapshot: state.streamSnapshot?.sessionId === sessionId && state.streamSnapshot.runId === runId
+          ? null
+          : state.streamSnapshot,
+      }));
+      const state = useSessionStore.getState();
+      // Invalidate a session load that may already have read the pre-abandon snapshot.
+      if (state.currentSessionId === sessionId && state.isHydratingSession) {
+        void state.switchSession(sessionId, { force: true });
+      }
+      void state.loadSessions({ silent: true });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  }, [sessionId, runId]);
+  return {
+    onAbandon: () => setConfirming(true),
+    confirmDialog: (
+      <ConfirmDialog
+        isOpen={confirming}
+        variant="danger"
+        title={t.chat.durableAbandonTitle}
+        message={t.chat.durableAbandonMessage}
+        confirmText={t.chat.durableAbandon}
+        onCancel={() => setConfirming(false)}
+        onConfirm={() => {
+          setConfirming(false);
+          void abandon();
+        }}
+      />
+    ),
+  };
+}

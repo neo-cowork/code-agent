@@ -1,3 +1,5 @@
+import { formatDisplayPath } from '../../../utils/displayPath';
+import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 import React from 'react';
 import { X } from 'lucide-react';
 import { IconButton, Modal } from '../../primitives';
@@ -13,7 +15,10 @@ import type {
 } from '@shared/contract/agentTrajectory';
 import type { Task } from '@shared/contract/backgroundTask';
 import type { ScriptRunSnapshot } from '@shared/contract/scriptRun';
+import { backgroundTaskLabels } from '../../../utils/agentRoleLabel';
 import { useI18n } from '../../../hooks/useI18n';
+import { interpolatePlural } from '../../../i18n/interpolate';
+import { formatDateTime } from '../../../utils/formatDateTime';
 import type { SessionReplayEvidence } from '../../../utils/sessionReplayEvidence';
 import {
   TRAJECTORY_DATASET_ROLE_OPTIONS,
@@ -106,7 +111,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
   onOpenEvidence,
   onClose,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const labels = t.sessionReplay;
   const [focusedReplayOwner, setFocusedReplayOwner] = React.useState<FocusedReplayOwner | null>(null);
   const [updatingDatasetRole, setUpdatingDatasetRole] = React.useState<AgentTrajectoryDatasetRole | null>(null);
@@ -127,6 +132,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
     (a, b) => getBackgroundTaskSortTime(b) - getBackgroundTaskSortTime(a),
   );
   const visibleWorkflowRuns = sortedWorkflowRuns.slice(0, 3);
+  const backgroundTaskDisplayLabels = React.useMemo(() => backgroundTaskLabels(backgroundTasks, t), [backgroundTasks, t]);
   const visibleBackgroundTasks = sortedBackgroundTasks.slice(0, 3);
   const attachedEvidenceIds = new Set<string>();
   for (const snapshot of visibleWorkflowRuns) {
@@ -166,7 +172,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
     <Modal
       isOpen={true}
       onClose={onClose}
-      title={sessionTitle}
+      title={getDisplaySessionTitle(sessionTitle, language)}
       size="md"
       className="!w-[80vw] !max-w-[1100px]"
       zIndex={Z_LAYERS.criticalOverlay}
@@ -174,7 +180,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
         <>
           <div className="min-w-0 flex-1">
             <div className="text-xs font-medium uppercase tracking-wide text-badge-accent">Replay</div>
-            <h2 className="mt-1 truncate text-sm font-semibold text-zinc-100">{sessionTitle}</h2>
+            <h2 className="mt-1 truncate text-sm font-semibold text-zinc-100">{getDisplaySessionTitle(sessionTitle, language)}</h2>
             <p className="mt-1 truncate text-[11px] text-zinc-500">{replay.traceIdentity.replayKey}</p>
           </div>
           <IconButton
@@ -320,7 +326,10 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
           <div className="mb-2 flex items-center justify-between gap-2">
             <div className="font-medium text-zinc-300">{labels.workflowBackground}</div>
             <div className="text-[10px] text-zinc-600">
-              {workflowRuns.length} workflow · {backgroundTasks.length} task · {evidence.length} evidence
+              {labels.dialog.workflowBackgroundCounts
+                .replace('{workflows}', String(workflowRuns.length))
+                .replace('{tasks}', String(backgroundTasks.length))
+                .replace('{evidence}', String(evidence.length))}
             </div>
           </div>
 
@@ -335,13 +344,13 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                         ? focusedWorkflowRun.goal
                           ? `Workflow: ${focusedWorkflowRun.goal}`
                           : `Workflow ${focusedWorkflowRun.runId}`
-                        : focusedBackgroundTask?.title}
+                        : focusedBackgroundTask ? backgroundTaskDisplayLabels.get(focusedBackgroundTask.id) : undefined}
                     </div>
                     <div className="mt-0.5 truncate text-[10px] text-zinc-500">
                       {focusedWorkflowRun
-                        ? `${formatWorkflowStatus(focusedWorkflowRun, labels)} · ${formatWorkflowRunMeta(focusedWorkflowRun, labels)}`
+                        ? `${formatWorkflowStatus(focusedWorkflowRun, labels)} · ${formatWorkflowRunMeta(focusedWorkflowRun, labels, language)}`
                         : focusedBackgroundTask
-                          ? `${formatTaskStatus(focusedBackgroundTask, labels)} · ${formatBackgroundTaskMeta(focusedBackgroundTask, labels)}`
+                          ? `${formatTaskStatus(focusedBackgroundTask, labels)} · ${formatBackgroundTaskMeta(focusedBackgroundTask, labels, language)}`
                           : ''}
                     </div>
                   </div>
@@ -392,7 +401,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                     })}
                     {focusedWorkflowRun.agents.length > 6 && (
                       <div className="px-1 text-[10px] text-zinc-600">
-                        {labels.dialog.moreWorkflowAgents.replace('{count}', String(focusedWorkflowRun.agents.length - 6))}
+                        {interpolatePlural(labels.dialog.moreWorkflowAgents, focusedWorkflowRun.agents.length - 6)}
                       </div>
                     )}
                   </div>
@@ -416,7 +425,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                       {focusedBackgroundTask.outputRefs.slice(0, 6).map((ref) => (
                         <span
                           key={`focused:${focusedBackgroundTask.id}:output:${ref.id}`}
-                          title={ref.path || ref.uri || ref.label}
+                          title={ref.path ? formatDisplayPath(ref.path) : ref.uri || ref.label}
                           className="rounded border border-zinc-700/60 bg-zinc-950/40 px-1.5 py-0.5 text-[10px] text-zinc-400"
                         >
                           {formatTaskOutputRef(ref)}
@@ -424,7 +433,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                       ))}
                       {focusedBackgroundTask.outputRefs.length > 6 && (
                         <span className="rounded border border-zinc-800 bg-zinc-950/60 px-1.5 py-0.5 text-[10px] text-zinc-600">
-                          {labels.dialog.moreOutputs.replace('{count}', String(focusedBackgroundTask.outputRefs.length - 6))}
+                          {interpolatePlural(labels.dialog.moreOutputs, focusedBackgroundTask.outputRefs.length - 6)}
                         </span>
                       )}
                     </div>
@@ -443,15 +452,15 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                             {formatTaskEventLabel(event)}
                           </span>
                           <span className="shrink-0 text-zinc-600">
-                            {new Date(event.timestamp).toLocaleTimeString()}
+                            {formatDateTime(event.timestamp, language)}
                           </span>
                         </div>
-                        <div className="mt-0.5 truncate text-zinc-500">{formatTaskEventDetail(event)}</div>
+                        <div className="mt-0.5 truncate text-zinc-500">{formatTaskEventDetail(event, language)}</div>
                       </div>
                     ))}
                     {focusedBackgroundTask.events.length > 5 && (
                       <div className="px-1 text-[10px] text-zinc-600">
-                        {labels.dialog.moreTaskEvents.replace('{count}', String(focusedBackgroundTask.events.length - 5))}
+                        {interpolatePlural(labels.dialog.moreTaskEvents, focusedBackgroundTask.events.length - 5)}
                       </div>
                     )}
                   </div>
@@ -480,7 +489,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                         {formatWorkflowStatus(snapshot, labels)}
                       </div>
                       <div className="mt-0.5 truncate text-[10px] text-badge-accent/45">
-                        {formatWorkflowRunMeta(snapshot, labels)}
+                        {formatWorkflowRunMeta(snapshot, labels, language)}
                       </div>
                     </div>
                     <div className="shrink-0 text-right text-[10px] text-badge-accent/60">
@@ -532,7 +541,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                       })}
                       {snapshot.agents.length > 4 && (
                         <div className="px-1 text-[10px] text-zinc-600">
-                          {labels.dialog.moreWorkflowAgents.replace('{count}', String(snapshot.agents.length - 4))}
+                          {interpolatePlural(labels.dialog.moreWorkflowAgents, snapshot.agents.length - 4)}
                         </div>
                       )}
                     </div>
@@ -553,7 +562,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
               );
             })}
             {hiddenWorkflowRunCount > 0 && (
-              <div className="px-1 text-[10px] text-zinc-600">{labels.dialog.moreWorkflowRuns.replace('{count}', String(hiddenWorkflowRunCount))}</div>
+              <div className="px-1 text-[10px] text-zinc-600">{interpolatePlural(labels.dialog.moreWorkflowRuns, hiddenWorkflowRunCount)}</div>
             )}
 
             {visibleBackgroundTasks.map((task) => {
@@ -571,14 +580,13 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate font-medium text-badge-info">{task.title}</div>
+                      <div className="truncate font-medium text-badge-info">{backgroundTaskDisplayLabels.get(task.id)}</div>
                       <div className="mt-0.5 truncate text-[10px] text-badge-info/60">{formatTaskStatus(task, labels)}</div>
                       <div className="mt-0.5 truncate text-[10px] text-badge-info/45">
-                        {formatBackgroundTaskMeta(task, labels)}
+                        {formatBackgroundTaskMeta(task, labels, language)}
                       </div>
                     </div>
                     <div className="shrink-0 text-right text-[10px] text-badge-info/60">
-                      <div>{task.source}</div>
                       {task.durationMs !== undefined && <div>{formatDuration(task.durationMs, labels)}</div>}
                       <button
                         type="button"
@@ -599,7 +607,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                       {task.outputRefs.slice(0, 4).map((ref) => (
                         <span
                           key={ref.id}
-                          title={ref.path || ref.uri || ref.label}
+                          title={ref.path ? formatDisplayPath(ref.path) : ref.uri || ref.label}
                           className="rounded border border-zinc-700/60 bg-zinc-900/60 px-1.5 py-0.5 text-[10px] text-zinc-400"
                         >
                           {formatTaskOutputRef(ref)}
@@ -624,10 +632,10 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                               {formatTaskEventLabel(event)}
                             </span>
                             <span className="shrink-0 text-badge-info/50">
-                              {new Date(event.timestamp).toLocaleTimeString()}
+                              {formatDateTime(event.timestamp, language)}
                             </span>
                           </div>
-                          <div className="mt-0.5 truncate text-zinc-500">{formatTaskEventDetail(event)}</div>
+                          <div className="mt-0.5 truncate text-zinc-500">{formatTaskEventDetail(event, language)}</div>
                         </div>
                       ))}
                     </div>
@@ -636,7 +644,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
               );
             })}
             {hiddenBackgroundTaskCount > 0 && (
-              <div className="px-1 text-[10px] text-zinc-600">{labels.dialog.moreBackgroundTasks.replace('{count}', String(hiddenBackgroundTaskCount))}</div>
+              <div className="px-1 text-[10px] text-zinc-600">{interpolatePlural(labels.dialog.moreBackgroundTasks, hiddenBackgroundTaskCount)}</div>
             )}
 
             {visibleEvidence.length > 0 && (
@@ -659,7 +667,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
       <div className="mt-3 min-h-0 flex-1 overflow-y-auto rounded-md border border-zinc-800 bg-zinc-950/60 p-2">
         <div className="mb-2 flex items-center justify-between gap-2">
           <div className="text-xs font-medium text-zinc-300">{labels.timeline}</div>
-          {hiddenTurnCount > 0 && <div className="text-[10px] text-zinc-600">{labels.dialog.moreTurnsHidden.replace('{count}', String(hiddenTurnCount))}</div>}
+          {hiddenTurnCount > 0 && <div className="text-[10px] text-zinc-600">{interpolatePlural(labels.dialog.moreTurnsHidden, hiddenTurnCount)}</div>}
         </div>
         {visibleTurns.length === 0 ? (
           <div className="rounded-md border border-zinc-800 bg-zinc-900/40 p-2 text-xs text-zinc-500">
@@ -683,7 +691,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                   <div className="mt-2 grid gap-1">
                     {turn.blocks.slice(0, 6).map((block, index) => {
                       const label = formatBlockLabel(block, labels);
-                      const detail = formatBlockDetail(block, labels);
+                      const detail = formatBlockDetail(block, labels, t, language);
                       return (
                         <div
                           key={`${turn.turnNumber}:${block.type}:${block.timestamp}:${index}`}
@@ -700,7 +708,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                       );
                     })}
                     {turn.blocks.length > 6 && (
-                      <div className="px-2 text-[10px] text-zinc-600">{labels.dialog.moreBlocks.replace('{count}', String(turn.blocks.length - 6))}</div>
+                      <div className="px-2 text-[10px] text-zinc-600">{interpolatePlural(labels.dialog.moreBlocks, turn.blocks.length - 6)}</div>
                     )}
                   </div>
                 )}

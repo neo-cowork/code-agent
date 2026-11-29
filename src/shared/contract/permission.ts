@@ -26,17 +26,20 @@ export type PermissionType =
 
 /**
  * Host 对写入目标的 stat 结论。渲染层只消费这个字段，不得从原始 file_path 推断。
- * unknown / 缺省一律按 regular 出覆盖警告（fail-closed）。
+ * absent 仅表示 lstat/stat 的 ENOENT/ENOTDIR；工作区内新目标无需覆盖警告。
+ * unknown / 缺省（含其他 stat 错误）一律按 regular 出覆盖警告（fail-closed）。
  */
-export const FILE_TARGET_KINDS = ['device', 'regular', 'unknown'] as const;
+export const FILE_TARGET_KINDS = ['device', 'regular', 'absent', 'unknown'] as const;
 export type FileTargetKind = (typeof FILE_TARGET_KINDS)[number];
 
 // 审批级别
 export type ApprovalLevel =
   | 'once'      // 允许一次
   | 'deny'      // 拒绝
-  | 'session'   // 本次会话允许
-  | 'always'    // 始终允许
+  | 'session'   // 本次会话允许（遗留：renderer 权限记忆；应用卡「本次对话允许」）
+  | 'always'    // 始终允许（遗留：renderer 权限记忆；应用卡「始终允许」）
+  | 'run'       // 到这次做完为止（N-PERM-GRANT-TIERS run 档，随 run 结束失效）
+  | '24h'       // 24 小时内允许（N-PERM-GRANT-TIERS 24h 档，到期失效）
   | 'never';    // 永不允许
 
 /** renderer 卡片沉淀用的终态；timeout / superseded 由 host 真源回传，不能靠 UI 计时猜。 */
@@ -70,6 +73,8 @@ export enum HostReasonCode {
   PermissionDeniedCancelled = 'PERMISSION_DENIED_CANCELLED',
   PermissionDeniedFailClosed = 'PERMISSION_DENIED_FAIL_CLOSED',
   PermissionDeniedScripted = 'PERMISSION_DENIED_SCRIPTED',
+  PermissionDeniedUserRule = 'PERMISSION_DENIED_USER_RULE',
+  PermissionDeniedSafetyRule = 'PERMISSION_DENIED_SAFETY_RULE',
   DecisionPolicy = 'DECISION_POLICY',
   DecisionGuard = 'DECISION_GUARD',
   DecisionClassifier = 'DECISION_CLASSIFIER',
@@ -88,6 +93,9 @@ export enum HostReasonCode {
   OsSandboxApplied = 'OS_SANDBOX_APPLIED',
   OsSandboxDegraded = 'OS_SANDBOX_DEGRADED',
   OsSandboxUnavailable = 'OS_SANDBOX_UNAVAILABLE',
+  UploadExpired = 'UPLOAD_EXPIRED',
+  ToolArgsInvalid = 'TOOL_ARGS_INVALID',
+  ForeignDataDir = 'FOREIGN_DATA_DIR',
 }
 
 export interface HostReasonPayload {
@@ -122,6 +130,15 @@ export function hostReasonModelText(reason: HostReasonValue): string {
   return typeof reason === 'string' ? reason : reason.modelText;
 }
 
+/** 一次审批所属轮次的来源描述（host AgentMessageOrigin 的跨端投影，ADR-067 D3）；仅本文件投影用，不外导。 */
+interface PermissionTurnOrigin {
+  senderKind: 'user' | 'orchestrator' | 'peer-agent' | 'dependency';
+  senderAgentId?: string;
+  sessionId?: string;
+  runId?: string;
+  turnId?: string;
+}
+
 // 权限请求
 export interface PermissionRequest {
   id: string;
@@ -130,6 +147,13 @@ export interface PermissionRequest {
   agentId?: string;
   runId?: string;
   parentToolUseId?: string;
+  /**
+   * 轮次来源链（ADR-067 D3；host toolExecutor 在 ask 时透传 options.turnOrigin）。
+   * 后台代理的审批卡以 origin.runId 指回发起这次委派的运行（delegate_task 任务的
+   * id/runId 即该 runId），渲染端据此把「审批卡未决」对回具体任务
+   * （N-APPROVAL-PENDING-STATUS-COPY）。
+   */
+  turnOrigin?: PermissionTurnOrigin[];
   forceConfirm?: boolean;
   /**
    * N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2：forceConfirm 的成因标记。
@@ -145,23 +169,42 @@ export interface PermissionRequest {
     pluginId?: string;
     /** Host-resolved display name of the plugin that registered this tool. */
     pluginName?: string;
+    /** Host-only snapshot field names: prefilled context, not proposed update arguments. */
+    calendarApprovalSnapshotFields?: string[];
     /** Host-resolved only; true when outbound sensitive data was masked. */
     outboundMasked?: boolean;
     path?: string;
     filePath?: string;
+    /** Browser upload approval: host-built ".../<file name>" display string; never an absolute path. */
+    file?: string;
     command?: string;
     url?: string;
     changes?: string;
+    /** 事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：宿主绑定的去向（群名）与本会发出的正文。 */
+    replyDestination?: string;
+    replyText?: string;
     oldContent?: string;
     newContent?: string;
     server?: string;
     toolName?: string;
+    /** Host catalog classification; never trusted from tool arguments or renderer input. */
+    connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+    purpose?: string;
+    /** Host-owned quote of the user's latest own message in this session; never trusted from tool arguments. */
+    userRequest?: { text: string; truncated: boolean };
+    /** Host-owned: the session was started by a scheduled/background task, so there is no user quote. */
+    startedByAutomation?: boolean;
+    startedByFirstWake?: boolean;
+    /** Host-owned: display name of the scheduled task that started this session; never trusted from tool arguments. */
+    scheduledTaskName?: string;
     /** commandSafety 结果；未识别却需确认时由执行层覆写为 unknown，供审批卡生成人话后果。 */
     commandRiskLevel?: 'safe' | 'unknown' | 'low' | 'medium' | 'high' | 'critical';
     commandSecurityFlags?: string[];
     /** 删除类命令在 host 侧解析并盘点出的目标证据。 */
     affectedPath?: string;
     affectedFileCount?: number;
+    /** Host-owned：details.path 按真实上传 / 临时根分类的结论；渲染层只据此用位置词显示。 */
+    pathDisplay?: { path: string; kind: 'upload' | 'temp'; rest: string };
     /**
      * Host 对 file_path 做 path.resolve + stat 后的目标种类。
      * 渲染层只消费：device 出设备文案；regular / unknown / 缺省一律覆盖警告。
@@ -172,6 +215,12 @@ export interface PermissionRequest {
      * 透传，供停车审批卡出「每次都允许发 <target>」铸权入口；模型侧无入口（no-self-grant）。
      */
     standingGrantTarget?: string;
+    /** Host-only exact scope for 24h terminal/process grants. Null means the command cannot be safely stored. */
+    commandGrantTarget?: string | null;
+    /** Host-only：这次询问时已记住的授权本可放行（没有任何强制确认）。同任务后来点的授权覆盖到它时自动放行。 */
+    grantEligible?: boolean;
+    /** Host-only action + exact origin; null means one-time permission only. */
+    browserSessionGrant?: { target: string | null; previousOrigins: string[] };
     /**
      * computer_use 的目标应用。有此字段时审批卡按应用给「始终 / 本次对话 / 拒绝」，
      * 不走工具级会话记忆。bundleId 缺省时按应用名匹配。
@@ -210,6 +259,18 @@ export interface PermissionRequest {
     deniedPath?: string;
     /** 沙盒写放宽动作：sandbox_escalate_once 或 sandbox_escalate_dir_once。 */
     action?: string;
+    /**
+     * ADR-088 敏感步骤交回：这一步 Neo 永不代执行，交回用户亲手完成。有此字段 =
+     * 审批卡渲染成交回卡（reasonCode=SensitiveStepHandback），应答永不铸造任何授权。
+     * 只含展示元数据；被键入的文本绝不进任何载荷（规格 docs/architecture/sensitive-step-handback.md §3）。
+     */
+    sensitiveStep?: {
+      kind: 'password' | 'verification_code' | 'payment';
+      /** 目标元素 label（公开界面元数据，非秘密本体） */
+      elementLabel?: string;
+      /** 展示用应用名（交回卡 {app} 变量）；不是 targetApp，不参与任何授权铸造 */
+      appName?: string;
+    };
   };
   /** 人类可读原因文案（向后兼容，旧路径仍只读此字段） */
   reason?: string;
@@ -242,6 +303,8 @@ export interface PermissionRequest {
   resolved?: boolean;
   /** 用户选择，或 host 的 timeout / superseded 结果；仅 resolved=true 时有意义。 */
   decision?: PermissionDecision;
+  /** 本机点下决定的时刻（毫秒）；渲染端用它给「已答、结果未到」的工具行一个有限宽限，不进协议。 */
+  answeredAt?: number;
   /** 裁决来自另一个面（手机 companion）；桌面据此收卡，不记成本机点击。 */
   resolvedBy?: 'companion';
 }
@@ -250,7 +313,23 @@ export interface PermissionRequest {
 // - allow_standing：批准本次并记住长期授权。external 工具在无人值守 automation 上
 //   铸造 (工具, target)；computer_use 带 targetApp 时记住该应用（交互会话没有 automation
 //   也能记）。铸造只由人工点击触发，模型侧无入口。
-export type PermissionResponse = 'allow' | 'allow_session' | 'allow_standing' | 'deny';
+// - allow_run / allow_24h（N-PERM-GRANT-TIERS）：host 侧 toolGrantStore 的两档工具授权。
+//   allow_run 只对 (会话, 工具[, target]) 生效到本轮 run 结束；allow_24h 全局生效 24 小时。
+//   两者在放行语义上等价 allow（isApproveResponse），改过参数的应答仍只配一次性放行。
+export type PermissionResponse = 'allow' | 'allow_session' | 'allow_run' | 'allow_24h' | 'allow_standing' | 'deny';
+
+/**
+ * 放行语义判定（N-PERM-GRANT-TIERS 收口）：所有「允许」形态——含 allow_run/allow_24h
+ * 两档工具授权——都算 approve。各消费点（审批岛 / web dev 路由等）统一走这里，
+ * 新增档位时不会再出现「某处 switch 忘了加值」把用户点的允许当拒绝。
+ */
+export function isApprovePermissionResponse(response: PermissionResponse): boolean {
+  return response === 'allow'
+    || response === 'allow_session'
+    || response === 'allow_standing'
+    || response === 'allow_run'
+    || response === 'allow_24h';
+}
 
 /**
  * 审批响应投递结果——「点了允许之后到底发生了什么」的唯一口径。
@@ -291,6 +370,8 @@ export type PermissionDeliveryOutcome =
 export type PermissionDenialSource =
   /** 真人在审批界面上点了拒绝 */
   | 'user'
+  /** 同一条用户消息（或同一无人值守 run）内真人刚拒绝过同族工具，host 守卫自动拦截（不出卡） */
+  | 'goal-sticky-host'
   /** 运行环境没有审批界面（非交互 CLI / web headless），需确认的一律 fail-closed 自动拒 */
   | 'no-approval-ui'
   /** 审批请求已发出但无人应答，超时自动拒 */
@@ -303,7 +384,7 @@ export type PermissionDenialSource =
   | 'scripted';
 
 /** 「这次审批是谁批准的」；机器批准必须显式自报，不能沿用真人批准的默认值。 */
-type PermissionApprovalSource =
+export type PermissionApprovalSource =
   /** 真人在审批界面上点了允许 */
   | 'user'
   /** dev 槽里的 devModeAutoApprove 机器放行 */
@@ -376,6 +457,8 @@ export enum PermissionRequestReason {
   NetworkEgress = 'network_egress',
   /** 调用 MCP 服务器工具 */
   McpTool = 'mcp_tool',
+  /** 敏感步骤交回用户（ADR-088：密码/验证码/支付 Neo 永不代做，交回用户亲手完成） */
+  SensitiveStepHandback = 'sensitive_step_handback',
   /** 未归类的原因（兜底；default 工具分支统一落此值，避免空白原因） */
   Unknown = 'unknown',
 }
@@ -398,6 +481,8 @@ export function permissionReasonText(code: PermissionRequestReason): string {
       return '访问外部网络资源';
     case PermissionRequestReason.McpTool:
       return '调用 MCP 服务器工具';
+    case PermissionRequestReason.SensitiveStepHandback:
+      return '敏感步骤交回用户';
     case PermissionRequestReason.Unknown:
       return '此操作需要你的确认';
     default: {

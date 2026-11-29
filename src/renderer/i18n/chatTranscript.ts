@@ -1,55 +1,72 @@
-// ============================================================================
-// Chat 转录域词条（ChatSearchBar / TurnBasedTraceView / ToolStepGroup /
-// statusLabels / TurnDiffSummary / 相对时间）—— zh/en 同文件相邻维护。
-// 拆出独立文件是为了让 zh.ts/en.ts 不撞 max-lines 棘轮（同 sessionReplay.ts 先例）。
-// ============================================================================
-
+import { cronRunRecordZh, cronRunRecordEn } from './cronRunRecord';
 import { turnDiffEn, turnDiffZh } from './turnDiff';
 import { turnCheckoutChatEn, turnCheckoutChatZh } from './turnCheckout';
 import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 import { toolStepVerbsEn, toolStepVerbsZh } from './toolStepVerbs';
 import { turnRailEn, turnRailZh } from './turnRail';
-import { toolErrorCodesEn, toolErrorCodesZh } from './toolErrorCodes';
-
+import { projectTrustTurnCardEn, projectTrustTurnCardZh, projectTrustTurnRunEn, projectTrustTurnRunZh } from './projectTrust';
+import { failedSendAttachmentTurnCardEn, failedSendAttachmentTurnCardZh } from './failedSendAttachment';
+import { chatErrorCopyEn, chatErrorCopyZh } from './chatErrorCopy';
+import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
 export const chatTranscriptZh = {
   ...turnRailZh,
 chat: {
   thinking: '正在思考…',
-  // 回响信号（等模型）
   waitingModel: '信号传输中，正在等待模型回响…',
-  waitingApproval: '任务在等你确认，请处理审批卡…',
+  waitingApproval: `${WAITING_ON_USER_LABELS.zh.approval}，请处理审批卡…`,
   // 编队信号（等子任务）：无数字版——单个子任务或计数不可用时用
   waitingSubagent: '代理工作中',
   // 编队信号带真实并发数版，{count} 来自当前回合仍在运行的子任务工具调用数
-  waitingSubagentFleet: '{count} 个代理并行中',
+  waitingSubagentFleet: { one: '{count} 个代理并行中', other: '{count} 个代理并行中' },
   activityIdle: '正在整理任务…',
   delegationReceipt: {
+    failureDetail: '{status}：{reason}',
+    headlines: { working: '{name} · 正在处理', completed: '{name} · 已完成', failed: '{name} · 没有完成', cancelled: '{name} · 已取消' },
     working: '代理工作中',
     completed: outcomeWordsZh.outcomeWords.completed.timeline.label,
     failed: outcomeWordsZh.outcomeWords['failed-unknown'].timeline.label,
+    cancelled: outcomeWordsZh.outcomeWords['cancelled-by-user'].detail.label,
     dispatched: '已派出',
-    steps: '做了 {count} 步',
+    steps: { one: '做了 {count} 步', other: '做了 {count} 步' },
+    stepsNotDone: { one: '做了 {count} 步', other: '做了 {count} 步' },
     output: '产出',
+    mergeBranch: '改动在分支 {branch}，合并后才会生效',
+    viewTargetSession: '查看目标会话',
+    leftoverShells: {
+      stillRunning: '仍在运行：{title}',
+      stopped: '已停止',
+      stop: '停止',
+      stopping: '正在停止…',
+      stopFailed: '未能停止，请稍后重试。',
+      runningSeconds: '已运行 {count} 秒',
+      runningMinutes: '已运行 {count} 分钟',
+      runningHours: '已运行 {count} 小时',
+    },
   },
   taskNotificationWithLog: '{message}。可在任务面板查看日志。',
+  taskTimeoutNotice: '后台任务运行超过 {minutes} 分钟，已被停止。',
+  taskTimeoutRerun: '重新运行',
+  taskTimeoutRerunPrompt: '刚才那个因运行太久被停止的后台任务，请帮我在后台重新运行一次。',
+  taskTimeoutRerunWrongSession: '请回到原来的会话再点重新运行。',
   // 巡航信号（长任务 ≥45s）：{elapsed} 为 mm:ss 秒表，中性陈述「一切正常」
   longToolCruise: '深空巡航中 · 已航行 {elapsed} · 链路正常',
   // 巡航信号旁的强制停止按钮
   longToolStop: '停止',
   sendingMessage: '正在发送消息…', queuedStarting: '已排队，正在启动…', preparingReply: '正在准备…', organizingStreamingReply: '正在整理回复…',
+  slowStarting: '启动比平时慢，请稍候…',
   organizingReply: '正在组织回答…',
   thinkingDigest: '思考',
-  thinkingSegments: ' · {count} 段',
-  thinkingDurationSeconds: '{seconds}s', thinkingActiveWithDuration: '正在思考… · {duration}', thinkingDigestWithDuration: '思考 {duration} · {count} 段',
+  thinkingSegments: { one: ' · {count} 段', other: ' · {count} 段' },
+  thinkingDurationSeconds: '{seconds}s', thinkingActiveWithDuration: '正在思考… · {duration}', thinkingDigestWithDuration: { one: '思考 {duration} · {count} 段', other: '思考 {duration} · {count} 段' },
+  thinkingDigestEnglishNote: '思考 {duration} · 推理原文为英文，点开可看',
   expandThinking: '展开思考',
   collapseThinking: '收起思考',
   unknownTool: '未知工具',
-  compactionSummary: '已压缩 {count} 条消息',
-  compactionTokensSaved: '节省 {count} tokens',
-  compactionCountBadge: '已压缩 {count} 次',
+  compactionSummary: { one: '已压缩 {count} 条消息', other: '已压缩 {count} 条消息' },
+  compactionTokensSaved: { one: '节省 {count} tokens', other: '节省 {count} tokens' },
+  compactionCountBadge: { one: '已压缩 {count} 次', other: '已压缩 {count} 次' },
   dropFilesHere: '拖放文件或文件夹到这里',
   configureModelKeyFirst: '当前主任务模型未配置 API Key，请切换到已配置的模型后再发送。',
-  configureModelFirst: '先配置一个模型后再发送。',
   rewindWhileRunning: '会话还在运行，先停止后再回退。',
   rewindSuccess: '已回到这一轮；可以反悔。',
   rewindSuccessWithPrompt: '已回到「{prompt}」；可以反悔。',
@@ -57,14 +74,14 @@ chat: {
   rewindDismiss: '关闭',
   rewindRestoreAction: '恢复对话',
   ...turnCheckoutChatZh,
-  rewindRestored: '已恢复 {count} 条历史消息。',
+  rewindRestored: { one: '已恢复 {count} 条历史消息。', other: '已恢复 {count} 条历史消息。' },
   rewindConfirmTitle: '回到这一轮？',
   rewindConfirmLine1: '文件和对话会一起回到这一轮开始前，后缀历史仍保留，可以反悔。',
   rewindConfirmLine2: '检测到人工编辑的文件不会被覆盖。外部命令造成的改动不会回滚。',
   rewindConfirmAction: '回到这一轮',
   rewindInProgress: '回退中…',
   streamInterruptedDecision: '上次回复{outcome}，{action} 未执行{extra}',
-  streamInterruptedDecisionExtra: '，另有 {count} 个步骤',
+  streamInterruptedDecisionExtra: { one: '，另有 {count} 个步骤', other: '，另有 {count} 个步骤' },
   streamInterruptedWrite: '写入 {file}',
   streamInterruptedWriteFallback: '写入一个文件',
   streamResumeReconnecting: '连接中断，正在续接 {n}/{N}', streamResumeSegmentNote: '连接已恢复，继续生成',
@@ -74,14 +91,20 @@ chat: {
   continueInterrupted: '继续',
   durableGuardContinueTitle: '继续这个被拦下的任务？',
   durableGuardContinueMessage: '上次对外部系统的操作可能已经执行，继续可能重复执行。确认外部系统的状态后再继续。',
+  durableAbandon: '放弃',
+  durableAbandonTitle: '放弃这个已停止的任务？', durableAbandonMessage: '放弃后这次任务会就此终止，之后无法再继续。',
   abandonInterrupted: '放弃', abandonInterruptedFailed: '放弃失败：那次中断的任务还没停下来，请重试。',
   quotaWaitUntil: '额度限流，预计 {when} 继续',
   quotaWaitDue: '已到点，点继续',
   quotaWaitRetryNow: '现在重试',
   welcomeTitle: '这次想去哪颗星球？',
-  welcomeSubtitle: '选一个示例，或者直接输入你想完成的事。',
+  welcomeSubtitle: '选一个示例填进输入框，改成你自己的内容再发送；或者直接输入你想完成的事。',
   resumedEmptyTitle: '继续上次的会话：{title}',
   resumedEmptySubtitle: '{time} · 这条会话还没有内容。在这里发消息会接着它继续；想从头开始请点「新任务」。',
+  // 专家（角色绑定）会话的空态副标题：专家主 thread 的标题就是角色名，「继续上次的
+  // 会话」+「这条会话还没有内容」对刚建好的专家 thread 自相矛盾——专家空态只说现在
+  // 该做什么，标题即专家名（N-ROLE-EMPTY-SESSION-WELCOME-COPY）。
+  expertEmptySubtitle: '还没有对话。直接告诉它你想让它做什么。',
   blankSession: '空白会话',
   projectSession: '项目会话 · {name}',
   inheritedWorkspace: '继承工作区：{path}',
@@ -129,6 +152,9 @@ chatSearch: {
   roleUser: '用户',
   roleAssistant: '助手',
   roleSystem: '系统',
+  roleTool: '工具输出',
+  messageHitPrefix: '消息命中',
+  toolHitPrefix: '工具输出命中',
   turnNumber: '第 {n} 轮',
 },
 forkLineage: {
@@ -156,7 +182,7 @@ forkLineage: {
     auditQuarantined: '已隔离',
     auditOverride: '修复豁免生效',
     auditFailed: '审计不可用',
-    evaluations: '评测归因 {count}',
+    evaluations: { one: '评测归因 {count}', other: '评测归因 {count}' },
     provenanceTitle: '消息来源',
     provenanceMessage: '选择消息',
     provenanceAction: '追溯消息来源',
@@ -195,7 +221,6 @@ forkLineage: {
     importFailed: '便携导入失败',
   },
 },
-
 // 相对时间（utils/i18nTime.ts）
 time: {
   justNow: '刚刚',
@@ -204,7 +229,6 @@ time: {
   daysAgo: '{n}天前',
   monthsAgo: '{n}个月前',
 },
-
 // 转录滚动视图（TurnBasedTraceView）
 traceView: {
   loadingOlder: '加载更早的消息…',
@@ -214,7 +238,6 @@ traceView: {
   renderFailedTitle: '这个会话的消息暂时显示不出来',
   renderFailedHint: '其他会话不受影响，可以先切到别的会话继续；切回来会自动重试。',
 },
-
 // 工具步骤组（ToolStepGroup）
 toolGroup: {
   statusRunning: '运行中',
@@ -223,25 +246,25 @@ toolGroup: {
   statusCompleted: outcomeWordsZh.outcomeWords.completed.badge.label,
   recovered: '已恢复',
   recoveredTitle: '这次失败后已自动恢复',
-  outputCount: '{count} 个产物',
+  outputCount: { one: '{count} 个产物', other: '{count} 个产物' },
   summaryFailed: '{count} 失败',
   summaryEmpty: '{count} 空结果',
   summaryCompleted: '{count} 完成',
-  completedSteps: '已完成 {count} 步',
+  completedSteps: { one: '已完成 {count} 步', other: '已完成 {count} 步' },
   executedSteps: '执行了 {count} 个步骤',
   // 这一屏原来有两套没说明的时间（轮「用时 30s」vs 每个工具裸的「2.6s」）。
   // 现在只剩轮级和组级两层，各自都带说明。
   durationTitle: '这几步用时',
 },
-
 // 工具步骤人话化（humanizeToolStep.ts）——把工具名+参数合成一句中文步骤文案，
 // 消费方 ToolStepGroup 的步骤行；原工具名/参数仍在展开详情（ToolHeader/ToolDetails）里，不删信息。
 toolStepHumanize: {
   ...toolStepVerbsZh,
+  excelRead: '读取 {target}', excelWrite: '写入 {target}',
   declared: { tmeetMeetingListUpcoming: '查了待开始/进行中的会议', tmeetMeetingListEnded: '查了近 30 天已结束的会议',
-    tmeetMeetingCreate: '创建了一场会议', tmeetMeetingSearch: '搜索了会议' },
+    tmeetMeetingCreate: '创建了一场会议', tmeetMeetingSearch: '搜索了会议', tmeetRecordList: '查了腾讯会议录制', tmeetRecordRead: '读了腾讯会议转写和纪要', feishuMinutesSearch: '搜了飞书妙记', feishuMinutesRead: '读了一条飞书妙记', meetingRecords: '查了会议记录' },
   intent: { tmeetMeetingListUpcoming: '查待开始/进行中的会议', tmeetMeetingListEnded: '查近 30 天已结束的会议',
-    tmeetMeetingCreate: '创建会议', tmeetMeetingSearch: '搜索会议' },
+    tmeetMeetingCreate: '创建会议', tmeetMeetingSearch: '搜索会议', tmeetRecordList: '查腾讯会议录制', tmeetRecordRead: '读腾讯会议转写和纪要', feishuMinutesSearch: '搜飞书妙记', feishuMinutesRead: '读一条飞书妙记', meetingRecords: '查会议记录' },
   read: '读取了 {target}', readFallback: '读取了一个文件',
   write: '写入了 {target}',
   writeFallback: '写入了一个文件',
@@ -253,6 +276,10 @@ toolStepHumanize: {
   searchFallback: '搜索了内容',
   listDir: '查看了 {target} 目录',
   listDirFallback: '查看了目录',
+  listDirWorking: '查看了当前工作目录',
+  listDirHome: '查看了主目录',
+  office: { excel: '导出了表格', docx: '生成了文档', ppt: '生成了演示文稿', pdf: '生成了 PDF', chart: '生成了图表', docEdit: '编辑了文档' },
+  fileStat: '查看了 {target} 的文件信息', fileStatFallback: '查看了文件信息',
   webSearch: '搜索了网页 {query}',
   webSearchFallback: '搜索了网页',
   webFetch: '打开了 {target}',
@@ -262,9 +289,12 @@ toolStepHumanize: {
   channelNames: { lark: '飞书', feishu: '飞书', slack: 'Slack', telegram: 'Telegram' } as Record<string, string>,
   subagentSpawn: '启动了代理 — {description}',
   subagentSpawnFallback: '启动了一个代理',
+  subagentSpawnParallel: '启动了 {count} 个代理 — {names}',
   subagentMessage: '给代理发了条消息',
   agentConversation: '正在跟 {name} 说话',
   agentConversationFallback: '正在跟代理说话',
+  delegateSession: { target: '「{target}」', targetFallback: '另一个对话', delegate_existing: '已把任务交给{target}', create_new: '已新建对话{target}并交给它', correct: '已调整对{target}的委托', stop: '已停止对{target}的委托', resume: '已恢复对{target}的委托', unknown: '处理了一项跨对话委托', reused: '已送达过，未重复发送' },
+  listSessionCandidates: '已查找可委托的对话',
   delegateTask: '派出后台任务：{description}',
   delegateTaskFallback: '派出后台任务',
   taskStatus: '查看后台任务进度',
@@ -301,7 +331,6 @@ toolStepHumanize: {
     used: '执行了 {count} 个步骤',
   },
 },
-
 // 单工具状态词表（statusLabels.ts 整表）
 toolStatus: {
   default: { preparing: '准备中…', running: '执行中…' },
@@ -309,10 +338,10 @@ toolStatus: {
   interrupted: outcomeWordsZh.outcomeWords['interrupted-restart'].timeline.label,
   notExecuted: '未执行',
   bashExitCode: '已执行（退出码 {code}）',
-  grepMatches: '找到 {count} 处匹配',
+  grepMatches: { one: '找到 {count} 处匹配', other: '找到 {count} 处匹配' },
   grepNoMatches: '无匹配',
-  globFiles: '找到 {count} 个文件',
-  readLines: '已读取 {count} 行',
+  globFiles: { one: '找到 {count} 个文件', other: '找到 {count} 个文件' },
+  readLines: { one: '已读取 {count} 行', other: '已读取 {count} 行' },
   tools: {
     Bash: { preparing: '生成命令…', running: '执行中…' },
     Read: { preparing: '定位文件…', running: '读取中…' },
@@ -321,6 +350,7 @@ toolStatus: {
     Glob: { preparing: '准备搜索…', running: '搜索文件…' },
     Grep: { preparing: '准备搜索…', running: '搜索内容…' },
     list_directory: { preparing: '准备浏览…', running: '浏览目录…' },
+    ListDirectory: { preparing: '准备浏览…', running: '浏览目录…' },
     WebSearch: { preparing: '准备搜索…', running: '搜索网络…' },
     web_fetch: { preparing: '准备抓取…', running: '抓取网页…' },
     task: { preparing: '准备任务…', running: '执行任务…' },
@@ -343,7 +373,6 @@ toolStatus: {
     findings_write: { preparing: '记录发现…', running: '写入发现…' },
   },
 },
-
 messageKeepHide: {
   menuLabel: '这条消息的上下文',
   pin: '记住这条，压缩时别丢',
@@ -353,13 +382,15 @@ messageKeepHide: {
   pinnedBadge: '已记住',
   excludedBadge: 'AI 看不到这条',
 },
-
 // 回合级文件变更卡（TurnDiffSummary）
 turnCard: {
   workedFor: '用时 {duration}',
   collapseTurn: '折叠本轮',
   expandTurn: '展开本轮',
   sendFailed: '没发出去',
+  ...projectTrustTurnCardZh,
+  ...failedSendAttachmentTurnCardZh,
+  recoveredFromRecord: '这条消息由运行记录还原，可能和你的原话略有出入',
   editAndResend: '编辑重发',
   fork: '创建分支',
   forking: '创建中…',
@@ -378,7 +409,6 @@ turnFeedback: {
   problem: '这一轮回答有问题',
 },
 turnDiff: turnDiffZh,
-
 // 会话里那行 Hooks：只说「哪个时机、是哪几个 hook、放行还是拦下」。
 // hook 的输出内容不在这里显示（契约层已无该字段）——它是任意文本，曾把整份记忆索引原文漏给用户。
 turnHooks: {
@@ -398,7 +428,6 @@ turnHooks: {
   sourceGlobal: '你的全局设置',
   sourceProject: '这个项目',
 },
-
 // 路由异常卡（TraceNodeRenderer 的 RoutingEvidenceNode）——只在路由 warning/error 时
 // 铺进主对话流；正常路由每轮内容一样，不渲染。
 turnRouting: {
@@ -415,7 +444,6 @@ turnRouting: {
   statusStarted: '已启动',
   statusFallback: '已回落',
 },
-
 // 回合运行状态（TurnCard 顶部状态条 + 流式状态横幅）——两处消费同一套键，别建两套
 turnRun: {
   status: {
@@ -436,58 +464,11 @@ turnRun: {
     stale: '保留现场但不重复播放旧内容',
   },
   cleanupBadge: '清理中',
-  outputsSignal: '{count} 个产出',
-  toolsSignal: '{count} 次工具调用',
+  outputsSignal: { one: '{count} 个产出', other: '{count} 个产出' },
+  toolsSignal: { one: '{count} 次工具调用', other: '{count} 次工具调用' },
+  ...projectTrustTurnRunZh,
 },
-
-// 系统错误节点兜底文案（TraceNodeRenderer 的 node.subtype === 'error'）——
-// 分类错误走 humanizeToolError 已有文案，这里只兜分不出类别的情况 + 折叠按钮。
-systemError: {
-  fallbackSummary: '执行时出了问题',
-  fallbackDetail: '可以重试一次，或换个说法再试试。',
-  viewDetails: '查看详情',
-  hideDetails: '收起',
-},
-
-// 工具报错人话化（toolExecutionPresentation.ts 的 humanizeToolError，7 类）——
-// 判别顺序有意为之，额度/余额排最前，避免上游把额度错误裹成 401 被误判成鉴权。
-toolErrors: {
-  quota: {
-    summary: '额度/余额不足：当前服务的用量或余额已耗尽',
-    detail: '请充值，或在设置里换一个还有额度的 key。',
-    sourcesSummary: '联网搜索额度不足：{sources} 的 API 套餐用量已耗尽',
-    sourcesDetail: '要恢复这些源请充值，或换一个还有额度的 key。',
-  },
-  rateLimit: {
-    summary: '请求过于频繁，被限流',
-    detail: '稍等片刻会自动重试；如持续可降低并发或稍后再试。',
-  },
-  auth: {
-    summary: '鉴权失败：API Key 无效或无权限',
-    detail: '去「设置 > Service API Keys」检查对应服务的 Key。',
-  },
-  overloaded: {
-    summary: '服务过载或暂时不可用',
-    detail: '稍后会自动重试。',
-  },
-  timeout: {
-    summary: '请求超时',
-    detail: '稍后重试，或检查网络 / 代理。',
-  },
-  network: {
-    summary: '网络异常，连接失败',
-    detail: '检查网络或代理后重试。',
-  },
-  autoLoaded: {
-    summary: '工具已自动加载，正在用正确参数重试',
-  },
-  artifactValidation: {
-    detail: '文件变更已落盘，但验收没有通过。',
-  },
-  // 未登记 code / 没有 metadata 的错误仍走正则兜底；分不出类别的由调用方展示原始报错。
-  codes: toolErrorCodesZh,
-},
-
+...chatErrorCopyZh,
 // 实时预览诊断条（LivePreviewFrame）——frameError 原文 + CSP snippet 折叠在
 // systemError 的查看详情/收起键后面，这里只放固定的人话摘要+建议。
 livePreview: {
@@ -505,6 +486,11 @@ livePreview: {
 turnSections: { outputs: '产物', sources: '来源', executed: '操作记录', skills: '技能' },
 // 分叉子会话首段用户输入上方的轻量来源提示（取代原顶部分支导航栏）。
 forkSourceHint: { source: '由此分支 · {parentTitle}', imported: '续接自 {source} 导入的对话 · {parentTitle}', originalChat: '原对话' },
+
+// 定时任务运行记录会话（origin cron/heartbeat）：首气泡上方的来源小标 + 气泡下方的
+// 状态行（N-UI-CRON-RUN-RECORD-CLEAR）。四种状态一眼可分：运行中（呼吸点+流逝时间）、
+// 等批准（带批准/拒绝）、已中断（带再跑一次）、已完成（带用时）。
+cronRunRecord: cronRunRecordZh,
 
 // 工具调用展示（LiveToolOutput / ToolDetails / ToolResultMediaDisplays / CodeBlock / AbilityMenu）的零碎 UI 文案。
 toolDisplay: {
@@ -528,39 +514,60 @@ chat: {
   thinking: 'Thinking…',
   // Echo signal (waiting on the model)
   waitingModel: 'Signal sent, awaiting model echo…',
-  waitingApproval: 'This task is waiting for you to confirm. Please review the approval card…',
+  waitingApproval: `${WAITING_ON_USER_LABELS.en.approval} — please review the approval card…`,
   // Fleet signal (waiting on subtasks): no-count version — single subtask or count unavailable
   waitingSubagent: 'Agent working',
   // Fleet signal with the real concurrency count; {count} comes from the turn's still-running subtask tool calls
-  waitingSubagentFleet: '{count} agents working in parallel',
+  waitingSubagentFleet: { one: '{count} agent working in parallel', other: '{count} agents working in parallel' },
   activityIdle: 'Organizing the task…',
   delegationReceipt: {
+    failureDetail: '{status}: {reason}',
+    headlines: { working: '{name} · is working', completed: '{name} · finished', failed: "{name} · didn't finish", cancelled: '{name} · was cancelled' },
     working: 'Agent working',
     completed: 'Completed',
     failed: 'Not completed',
+    cancelled: outcomeWordsEn.outcomeWords['cancelled-by-user'].detail.label,
     dispatched: 'Dispatched',
-    steps: 'Completed {count} steps',
+    steps: { one: 'Completed {count} step', other: 'Completed {count} steps' },
+    stepsNotDone: { one: 'Ran {count} step', other: 'Ran {count} steps' },
     output: 'Output',
+    mergeBranch: 'Changes are on branch {branch}; merge it to apply them',
+    viewTargetSession: 'View target chat',
+    leftoverShells: {
+      stillRunning: 'Still running: {title}',
+      stopped: 'Stopped',
+      stop: 'Stop',
+      stopping: 'Stopping…',
+      stopFailed: 'Could not stop this command. Please try again.',
+      runningSeconds: 'running {count} sec',
+      runningMinutes: 'running {count} min',
+      runningHours: 'running {count} hr',
+    },
   },
   taskNotificationWithLog: '{message}. View logs in the task panel.',
+  taskTimeoutNotice: 'Background task ran over {minutes} minutes and was stopped.',
+  taskTimeoutRerun: 'Re-run',
+  taskTimeoutRerunPrompt: 'The background task that was just stopped for running too long: please run it again in the background.',
+  taskTimeoutRerunWrongSession: 'Go back to the original conversation and click Re-run again.',
   // Cruise signal (long-running tool ≥45s): {elapsed} is the mm:ss stopwatch, a neutral "all is well" statement
   longToolCruise: 'Deep-space cruise · {elapsed} elapsed · link nominal',
   // Force-stop button next to the cruise signal
   longToolStop: 'Stop',
   sendingMessage: 'Sending message…', queuedStarting: 'Queued, starting…', preparingReply: 'Preparing…', organizingStreamingReply: 'Organizing the reply…',
+  slowStarting: 'Taking longer than usual to start…',
   organizingReply: 'Organizing the reply…',
   thinkingDigest: 'Thinking',
-  thinkingSegments: ' · {count} segments',
-  thinkingDurationSeconds: '{seconds}s', thinkingActiveWithDuration: 'Thinking… · {duration}', thinkingDigestWithDuration: 'Thought for {duration} · {count} segments',
+  thinkingSegments: { one: ' · {count} segment', other: ' · {count} segments' },
+  thinkingDurationSeconds: '{seconds}s', thinkingActiveWithDuration: 'Thinking… · {duration}', thinkingDigestWithDuration: { one: 'Thought for {duration} · {count} segment', other: 'Thought for {duration} · {count} segments' },
+  thinkingDigestEnglishNote: 'Thought for {duration} · original reasoning is in English, expand to read',
   expandThinking: 'Expand thinking',
   collapseThinking: 'Collapse thinking',
   unknownTool: 'Unknown tool',
-  compactionSummary: '{count} messages compacted',
-  compactionTokensSaved: 'Saved {count} tokens',
-  compactionCountBadge: 'Compacted {count} times',
+  compactionSummary: { one: '{count} message compacted', other: '{count} messages compacted' },
+  compactionTokensSaved: { one: 'Saved {count} token', other: 'Saved {count} tokens' },
+  compactionCountBadge: { one: 'Compacted {count} time', other: 'Compacted {count} times' },
   dropFilesHere: 'Drop files or folders here',
   configureModelKeyFirst: 'The main task model has no API key configured. Switch to a configured model before sending.',
-  configureModelFirst: 'Configure a model before sending.',
   rewindWhileRunning: 'The session is still running. Stop it before rewinding.',
   rewindSuccess: 'Went back to this turn; you can undo it.',
   rewindSuccessWithPrompt: 'Went back to "{prompt}"; you can undo it.',
@@ -568,14 +575,14 @@ chat: {
   rewindDismiss: 'Dismiss',
   rewindRestoreAction: 'Restore conversation',
   ...turnCheckoutChatEn,
-  rewindRestored: 'Restored {count} history messages.',
+  rewindRestored: { one: 'Restored {count} history message.', other: 'Restored {count} history messages.' },
   rewindConfirmTitle: 'Go back to this turn?',
   rewindConfirmLine1: 'Files and conversation go back together to the start of this turn. The suffix stays recoverable, so you can undo it.',
   rewindConfirmLine2: 'Files with manual edits are not overwritten. Changes caused by external commands are not rolled back.',
   rewindConfirmAction: 'Go back to this turn',
   rewindInProgress: 'Rewinding…',
   streamInterruptedDecision: 'The last reply was {outcome}; {action} was not executed{extra}',
-  streamInterruptedDecisionExtra: ', plus {count} more steps',
+  streamInterruptedDecisionExtra: { one: ', plus {count} more step', other: ', plus {count} more steps' },
   streamInterruptedWrite: 'Write {file}',
   streamInterruptedWriteFallback: 'Write a file',
   streamResumeReconnecting: 'Connection lost — resuming ({n}/{N})', streamResumeSegmentNote: 'Connection restored — continuing',
@@ -585,14 +592,20 @@ chat: {
   continueInterrupted: 'Continue',
   durableGuardContinueTitle: 'Continue this halted task?',
   durableGuardContinueMessage: 'The last operation on an external system may have already run; continuing may run it again. Check the external system before you continue.',
+  durableAbandon: 'Abandon',
+  durableAbandonTitle: 'Abandon this stopped task?', durableAbandonMessage: 'Abandoning ends this task for good; it cannot be continued afterwards.',
   abandonInterrupted: 'Abandon', abandonInterruptedFailed: 'Failed to abandon: that interrupted task is still running. Please try again.',
   quotaWaitUntil: 'Quota limit reached. Continuing at {when}',
   quotaWaitDue: 'The wait is over. Continue to resume',
   quotaWaitRetryNow: 'Retry now',
   welcomeTitle: 'Which planet are we heading to?',
-  welcomeSubtitle: 'Pick an example, or just type what you want to do.',
+  welcomeSubtitle: 'Pick an example to fill the box, edit it to your own content, then send — or just type what you want to do.',
   resumedEmptyTitle: 'Picking up your last session: {title}',
   resumedEmptySubtitle: '{time} · This session has no content yet. Sending here continues it — click “New task” to start fresh.',
+  // Expert (role-bound) session empty state: the expert main thread is titled with the
+  // role name, so "Picking up your last session" + "no content yet" contradicts itself
+  // on a just-created expert thread — say what to do now instead (title = expert name).
+  expertEmptySubtitle: 'No messages yet. Tell it what you want it to do.',
   blankSession: 'Blank session',
   projectSession: 'Project session · {name}',
   inheritedWorkspace: 'Inherited workspace: {path}',
@@ -640,6 +653,9 @@ chatSearch: {
   roleUser: 'User',
   roleAssistant: 'Assistant',
   roleSystem: 'System',
+  roleTool: 'Tool output',
+  messageHitPrefix: 'Message match',
+  toolHitPrefix: 'Tool output match',
   turnNumber: 'Turn {n}',
 },
 forkLineage: {
@@ -667,7 +683,7 @@ forkLineage: {
     auditQuarantined: 'Quarantined',
     auditOverride: 'Repair override active',
     auditFailed: 'Audit unavailable',
-    evaluations: '{count} evaluation attributions',
+    evaluations: { one: '{count} evaluation attribution', other: '{count} evaluation attributions' },
     provenanceTitle: 'Message provenance',
     provenanceMessage: 'Select message',
     provenanceAction: 'Trace message provenance',
@@ -728,17 +744,17 @@ traceView: {
 
 // Tool step group (ToolStepGroup)
 toolGroup: {
-  statusRunning: 'running',
-  statusPartial: 'partial',
+  statusRunning: 'In progress',
+  statusPartial: 'Some steps need attention',
   statusFailed: outcomeWordsEn.outcomeWords['failed-tool'].badge.label,
   statusCompleted: outcomeWordsEn.outcomeWords.completed.badge.label,
   recovered: 'Recovered',
   recoveredTitle: 'This failure was automatically recovered',
-  outputCount: '{count} outputs',
+  outputCount: { one: '{count} output', other: '{count} outputs' },
   summaryFailed: '{count} failed',
   summaryEmpty: '{count} empty',
   summaryCompleted: '{count} completed',
-  completedSteps: '{count} steps completed',
+  completedSteps: { one: '{count} step completed', other: '{count} steps completed' },
   executedSteps: 'Ran {count} steps',
   durationTitle: 'Time these steps took',
 },
@@ -748,10 +764,11 @@ toolGroup: {
 // The raw tool name/args still show in the expanded detail (ToolHeader/ToolDetails).
 toolStepHumanize: {
   ...toolStepVerbsEn,
+  excelRead: 'Read {target}', excelWrite: 'Write {target}',
   declared: { tmeetMeetingListUpcoming: 'Checked upcoming/in-progress meetings', tmeetMeetingListEnded: 'Checked meetings ended in the last 30 days',
-    tmeetMeetingCreate: 'Created a meeting', tmeetMeetingSearch: 'Searched meetings' },
+    tmeetMeetingCreate: 'Created a meeting', tmeetMeetingSearch: 'Searched meetings', tmeetRecordList: 'Checked Tencent Meeting recordings', tmeetRecordRead: 'Read a Tencent Meeting transcript', feishuMinutesSearch: 'Searched Feishu Minutes', feishuMinutesRead: 'Read a Feishu Minutes record', meetingRecords: 'Checked meeting records' },
   intent: { tmeetMeetingListUpcoming: 'Check upcoming/in-progress meetings', tmeetMeetingListEnded: 'Check meetings ended in the last 30 days',
-    tmeetMeetingCreate: 'Create a meeting', tmeetMeetingSearch: 'Search meetings' },
+    tmeetMeetingCreate: 'Create a meeting', tmeetMeetingSearch: 'Search meetings', tmeetRecordList: 'Check Tencent Meeting recordings', tmeetRecordRead: 'Read a Tencent Meeting transcript', feishuMinutesSearch: 'Search Feishu Minutes', feishuMinutesRead: 'Read a Feishu Minutes record', meetingRecords: 'Check meeting records' },
   read: 'Read {target}',
   readFallback: 'Read a file',
   write: 'Wrote {target}',
@@ -764,6 +781,10 @@ toolStepHumanize: {
   searchFallback: 'Searched',
   listDir: 'Viewed the {target} directory',
   listDirFallback: 'Viewed a directory',
+  listDirWorking: 'Viewed the working folder',
+  listDirHome: 'Viewed the home folder',
+  office: { excel: 'Exported spreadsheet', docx: 'Created a document', ppt: 'Created a presentation', pdf: 'Created a PDF', chart: 'Created a chart', docEdit: 'Edited a document' },
+  fileStat: 'Checked file info for {target}', fileStatFallback: 'Checked file info',
   webSearch: 'Searched the web for {query}',
   webSearchFallback: 'Searched the web',
   webFetch: 'Opened {target}',
@@ -773,9 +794,12 @@ toolStepHumanize: {
   channelNames: { lark: 'Lark', feishu: 'Feishu', slack: 'Slack', telegram: 'Telegram' } as Record<string, string>,
   subagentSpawn: 'Started an agent — {description}',
   subagentSpawnFallback: 'Started an agent',
+  subagentSpawnParallel: 'Started {count} agent tasks — {names}',
   subagentMessage: 'Sent a message to an agent',
   agentConversation: 'Talking to {name}',
   agentConversationFallback: 'Talking to an agent',
+  delegateSession: { target: '“{target}”', targetFallback: 'another conversation', delegate_existing: 'Sent the task to {target}', create_new: 'Created conversation {target} and sent it the task', correct: 'Adjusted the delegation to {target}', stop: 'Stopped the delegation to {target}', resume: 'Resumed the delegation to {target}', unknown: 'Handled a cross-conversation delegation', reused: 'Already delivered; not sent again' },
+  listSessionCandidates: 'Found conversations for delegation',
   delegateTask: 'Started background task: {description}',
   delegateTaskFallback: 'Started a background task',
   taskStatus: 'Checked background task progress',
@@ -819,10 +843,10 @@ toolStatus: {
   interrupted: outcomeWordsEn.outcomeWords['interrupted-restart'].timeline.label,
   notExecuted: 'not executed',
   bashExitCode: 'Executed (exit code {code})',
-  grepMatches: 'Found {count} matches',
+  grepMatches: { one: 'Found {count} match', other: 'Found {count} matches' },
   grepNoMatches: 'No matches',
-  globFiles: 'Found {count} files',
-  readLines: 'Read {count} lines',
+  globFiles: { one: 'Found {count} file', other: 'Found {count} files' },
+  readLines: { one: 'Read {count} line', other: 'Read {count} lines' },
   tools: {
     Bash: { preparing: 'Composing command…', running: 'Running…' },
     Read: { preparing: 'Locating file…', running: 'Reading…' },
@@ -831,6 +855,7 @@ toolStatus: {
     Glob: { preparing: 'Preparing search…', running: 'Searching files…' },
     Grep: { preparing: 'Preparing search…', running: 'Searching content…' },
     list_directory: { preparing: 'Preparing…', running: 'Listing directory…' },
+    ListDirectory: { preparing: 'Preparing…', running: 'Listing directory…' },
     WebSearch: { preparing: 'Preparing search…', running: 'Searching the web…' },
     web_fetch: { preparing: 'Preparing fetch…', running: 'Fetching page…' },
     task: { preparing: 'Preparing task…', running: 'Running task…' },
@@ -870,6 +895,9 @@ turnCard: {
   collapseTurn: 'Collapse this turn',
   expandTurn: 'Expand this turn',
   sendFailed: 'Not sent',
+  ...projectTrustTurnCardEn,
+  ...failedSendAttachmentTurnCardEn,
+  recoveredFromRecord: 'Restored from the run history; it may differ slightly from what you wrote',
   editAndResend: 'Edit and resend',
   fork: 'Fork',
   forking: 'Forking…',
@@ -945,60 +973,12 @@ turnRun: {
     stale: 'Keeping the state without replaying old content.',
   },
   cleanupBadge: 'cleanup',
-  outputsSignal: '{count} outputs',
-  toolsSignal: '{count} tool calls',
+  outputsSignal: { one: '{count} output', other: '{count} outputs' },
+  toolsSignal: { one: '{count} tool call', other: '{count} tool calls' },
+  ...projectTrustTurnRunEn,
 },
 
-// System error node fallback copy (TraceNodeRenderer node.subtype === 'error') —
-// classified errors use humanizeToolError's existing copy; this only covers
-// the unclassified fallback + the collapse toggle.
-systemError: {
-  fallbackSummary: 'Something went wrong while running this',
-  fallbackDetail: 'Try again, or rephrase your request.',
-  viewDetails: 'View details',
-  hideDetails: 'Hide',
-},
-
-// Tool error humanization (toolExecutionPresentation.ts's humanizeToolError, 7 kinds) —
-// order is intentional: quota/balance is checked first since upstream often wraps quota
-// errors as HTTP 401, which would otherwise be misread as an auth failure.
-toolErrors: {
-  quota: {
-    summary: 'Quota or balance exhausted for this service',
-    detail: 'Top up, or switch to a key with remaining quota in settings.',
-    sourcesSummary: 'Search quota exhausted: usage for {sources} is used up',
-    sourcesDetail: 'Top up these sources, or switch to a key with remaining quota.',
-  },
-  rateLimit: {
-    summary: 'Rate limited: too many requests',
-    detail: 'This will retry automatically shortly; lower concurrency or try again later if it persists.',
-  },
-  auth: {
-    summary: 'Authentication failed: invalid API key or no permission',
-    detail: 'Check the key for this service under Settings > Service API Keys.',
-  },
-  overloaded: {
-    summary: 'Service overloaded or temporarily unavailable',
-    detail: 'This will retry automatically shortly.',
-  },
-  timeout: {
-    summary: 'Request timed out',
-    detail: 'Retry later, or check your network / proxy.',
-  },
-  network: {
-    summary: 'Network error: connection failed',
-    detail: 'Check your network or proxy, then retry.',
-  },
-  autoLoaded: {
-    summary: 'Tool was auto-loaded and is retrying with the correct arguments',
-  },
-  artifactValidation: {
-    detail: 'The file change was written, but validation did not pass.',
-  },
-  // Unregistered codes and missing metadata still fall through to the regex path.
-  codes: toolErrorCodesEn,
-},
-
+...chatErrorCopyEn,
 // Live preview diagnostic strip (LivePreviewFrame) — frameError text + CSP
 // snippet collapse behind systemError's view/hide keys; this only holds the
 // fixed human summary + suggestion.
@@ -1015,6 +995,12 @@ livePreview: {
 // Turn timeline section titles (TraceNodeRenderer's ArtifactOwnershipNode / SkillActivityNode).
 turnSections: { outputs: 'Outputs', sources: 'Sources', executed: 'Activity', skills: 'Skills' },
 forkSourceHint: { source: 'Branched from · {parentTitle}', imported: 'Continued from a chat imported from {source} · {parentTitle}', originalChat: 'the original chat' },
+
+// Scheduled-run record session (origin cron/heartbeat): the small muted origin
+// label above the first bubble + the status line under it. Four visually
+// distinct states: running (pulsing dot + elapsed), awaiting approval (with
+// approve/reject), interrupted (with run-again), finished (with duration).
+cronRunRecord: cronRunRecordEn,
 
 toolDisplay: {
   liveOutput: 'Live output',

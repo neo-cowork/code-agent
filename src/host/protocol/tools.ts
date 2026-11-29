@@ -27,6 +27,7 @@ import type {
   ConversationExecutionIntent,
   WorkbenchToolScope,
 } from '@shared/contract/conversationEnvelope';
+import type { PermissionApprovalSource, PermissionDenialSource, PermissionRequestReason } from '@shared/contract/permission';
 import type { SwarmRunScope } from '@shared/contract/swarm';
 import type { WorkspaceScope } from '@shared/contract/project';
 import type { AgentEvent } from './events';
@@ -195,6 +196,8 @@ export interface ToolModule<Args = Record<string, unknown>, Output = unknown> {
 export interface ToolContext {
   /** Native Run identity only; Agent Team identity lives in swarmRunScope. */
   readonly runId?: string;
+  /** Native parent used for child-agent settlement, distinct from a surface owner. */
+  readonly spawnParentRunId?: string;
   /** Conversation turn that owns this tool call and its durable projections. */
   readonly turnId?: string;
   /** Stable user message that originated this native turn. */
@@ -228,10 +231,14 @@ export interface ToolContext {
   readonly allowedToolNames?: readonly string[];
   /** 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。 */
   readonly foregroundToolFace?: boolean;
+  /** 本次 LLM 请求实际下发的工具名列表（来自 requestManifest）；缺省表示未知。 */
+  readonly requestToolNames?: readonly string[];
   /** Opaque run-scoped SkillDiscoveryService handle. */
   readonly skillDiscoveryService?: unknown;
   /** Opaque run-scoped telemetry owner for spawned agents. */
   readonly telemetryCollector?: unknown;
+  /** Approved Neo Tag / external-trigger context; authoring tools must fail closed when present. */
+  readonly neoTag?: import('../../shared/contract/tag').NeoTagRunContext;
 
   /** 轻量 logger 接口，不耦合 services/infra/logger 实现 */
   readonly logger: Logger;
@@ -337,6 +344,8 @@ export interface ToolContext {
   readonly executionIntent?: ConversationExecutionIntent;
   /** Run-scoped trace context, injected by the dispatch boundary. */
   readonly traceContext?: unknown;
+  /** Literal file grants minted by ToolExecutor for this approved rm call. */
+  readonly approvedSandboxWriteFile?: string | readonly string[];
   /** ToolExecutor 针对本次记忆目录写入签发的一次性授权。 */
   readonly directiveMemoryWriteGrant?: DirectiveMemoryWriteGrant;
 }
@@ -400,8 +409,11 @@ export interface CanUseToolRequestHint {
   readonly tool?: string;
   readonly details?: Record<string, unknown>;
   readonly reason?: string;
+  readonly reasonCode?: PermissionRequestReason;
   readonly dangerLevel?: 'normal' | 'warning' | 'danger';
   readonly decisionTrace?: unknown;
+  /** True when a child ToolExecutor records its own ledger row for this forwarded ask. */
+  readonly ledgerRecordedByChild?: boolean;
 }
 
 export type CanUseToolFn = (
@@ -412,8 +424,8 @@ export type CanUseToolFn = (
 ) => Promise<CanUseToolResult>;
 
 export type CanUseToolResult =
-  | { allow: true }
-  | { allow: false; reason: string };
+  | { allow: true; approvalSource?: PermissionApprovalSource }
+  | { allow: false; reason: string; denialSource?: PermissionDenialSource };
 
 // ----------------------------------------------------------------------------
 // 进度回调 — 独立参数，非 ctx 字段
@@ -433,7 +445,7 @@ export interface ToolProgress {
 
 export type ToolResult<Output = unknown> =
   | { ok: true; output: Output; meta?: Record<string, unknown> }
-  | { ok: false; error: string; code?: string; meta?: Record<string, unknown> };
+  | { ok: false; error: string; userMessage?: string; code?: string; meta?: Record<string, unknown> };
 
 // ----------------------------------------------------------------------------
 // Registry 接口（main/tools/registry.ts 实现）

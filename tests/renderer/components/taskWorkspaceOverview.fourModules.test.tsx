@@ -75,9 +75,12 @@ const previewItemsState = vi.hoisted(() => ({
   receiptItems: [] as Array<Record<string, unknown>>,
 }));
 
+const locale = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
+
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ language: 'zh', t: zh }) };
+  const { en } = await import('../../../src/renderer/i18n/en');
+  return { useI18n: () => ({ language: locale.language, t: locale.language === 'zh' ? zh : en }) };
 });
 vi.mock('../../../src/renderer/stores/appStore', () => ({
   useAppStore: (selector?: (state: typeof appState) => unknown) => (
@@ -156,6 +159,7 @@ function sessionTask(steps: Array<{ title: string; status: string }>) {
 afterEach(() => cleanup());
 
 beforeEach(() => {
+  locale.language = 'zh';
   setRun('running');
   runWorkbenchState.tasks = [];
   runWorkbenchState.tools = [];
@@ -313,6 +317,81 @@ describe('上下文模块：每类上限与 +N 展开', () => {
     expect(more.textContent).toContain('2');
     fireEvent.click(more);
     expect(contextModule.querySelectorAll('[data-testid="overview-context-row"]')).toHaveLength(7);
+  });
+
+  it('英文 UI 下上下文类型列宽足够完整容纳六类标签且不加省略号，中文保持 w-9 不变', () => {
+    const seedAllSixKinds = () => {
+      statusRailState.context.items = [
+        ...Array.from({ length: 6 }, (_, index) => ({
+          id: `f${index}`,
+          label: `notes-${index}.md`,
+          detail: 'Read',
+          bucket: 'files',
+          source: 'tool',
+          path: `/repo/app/notes-${index}.md`,
+        })),
+        {
+          id: 's1',
+          label: 'morning-triage',
+          bucket: 'rules',
+          source: 'tool',
+        },
+      ] as never;
+      runWorkbenchState.tools = [
+        { id: 'tool:mcp__github__list_issues', label: 'mcp__github__list_issues', source: 'mcp', callable: true },
+        { id: 'tool:screenshot', label: 'Screen capture', source: 'computer', callable: true },
+        { id: 'tool:mail', label: 'mail', source: 'connector', callable: true },
+      ] as never;
+      runWorkbenchState.memoryActivities = [
+        { memoryId: 'mem-1', title: 'Morning routine', action: 'used' },
+      ] as never;
+    };
+
+    locale.language = 'zh';
+    seedAllSixKinds();
+    const zhView = render(<TaskWorkspaceOverview />);
+    const zhKindSpans = Array.from(
+      zhView.getByTestId('overview-context-module').querySelectorAll('[data-testid="overview-context-row"] > span:first-child'),
+    );
+    expect(Array.from(new Set(zhKindSpans.map((el) => el.textContent)))).toEqual([
+      '文件',
+      '技能',
+      'MCP',
+      '记忆',
+      '本机',
+      '连接器',
+    ]);
+    for (const span of zhKindSpans) {
+      expect(span.classList.contains('w-9')).toBe(true);
+      expect(span.classList.contains('w-14')).toBe(false);
+      expect(span.classList.contains('truncate')).toBe(false);
+    }
+    expect(zhView.getByTestId('overview-context-more-file').classList.contains('pl-11')).toBe(true);
+    zhView.unmount();
+
+    locale.language = 'en';
+    seedAllSixKinds();
+    const enView = render(<TaskWorkspaceOverview />);
+    const enKindSpans = Array.from(
+      enView.getByTestId('overview-context-module').querySelectorAll('[data-testid="overview-context-row"] > span:first-child'),
+    );
+    expect(Array.from(new Set(enKindSpans.map((el) => el.textContent)))).toEqual([
+      'File',
+      'Skill',
+      'MCP',
+      'Memory',
+      'Computer',
+      'Connector',
+    ]);
+    for (const span of enKindSpans) {
+      expect(span.classList.contains('w-9')).toBe(false);
+      expect(span.classList.contains('w-14')).toBe(true);
+      expect(span.classList.contains('truncate')).toBe(false);
+      expect(span.classList.contains('text-ellipsis')).toBe(false);
+      expect(span.classList.contains('overflow-hidden')).toBe(false);
+    }
+    expect(enView.getByTestId('overview-context-more-file').classList.contains('pl-16')).toBe(true);
+    expect(enView.getByTestId('overview-context-more-file').classList.contains('pl-11')).toBe(false);
   });
 });
 
@@ -541,5 +620,46 @@ describe('Todo 模块：组队会话成员级清单', () => {
     render(<TaskWorkspaceOverview />);
 
     expect(screen.queryByTestId('overview-todo-module')).toBeNull();
+  });
+});
+
+
+it.each([['zh', '待办'], ['en', 'Todo']] as const)('TaskWorkspaceOverview module label (%s): %s', (language, label) => {
+  locale.language = language;
+  runWorkbenchState.tasks = [sessionTask([{ title: '收集资料', status: 'in_progress' }])];
+  render(<TaskWorkspaceOverview />);
+  expect(screen.getByTestId('overview-todo-module').getAttribute('aria-label')).toBe(label);
+  expect(screen.getByTestId('overview-todo-module').textContent).toContain(label);
+});
+
+// FB-2291：右栏 MCP 行不再出现 mcp__ 原文 / 内部 server slug。
+// cua-driver（Computer Use 后端）出「电脑操作」，其余 server 出展示名。
+describe('上下文模块 MCP 行人话名（FB-2291）', () => {
+  it('cua-driver 工具行显示「电脑操作」，不出现 mcp__ / cua-driver', () => {
+    locale.language = 'zh';
+    runWorkbenchState.tools = [
+      { id: 'tool:mcp__cua-driver__list_apps', label: 'mcp__cua-driver__list_apps', source: 'mcp', callable: true, activatedForTurn: true },
+    ] as never;
+
+    render(<TaskWorkspaceOverview />);
+    const contextModule = screen.getByTestId('overview-context-module');
+    const text = contextModule.textContent || '';
+    expect(text).not.toContain('mcp__');
+    expect(text).not.toContain('cua-driver');
+    expect(text).toContain('电脑操作');
+  });
+
+  it('未知连字 server 行出 Title Case 展示名，不回原文', () => {
+    locale.language = 'zh';
+    runWorkbenchState.tools = [
+      { id: 'tool:mcp__totally-unknown-server__do_thing', label: 'mcp__totally-unknown-server__do_thing', source: 'mcp', callable: true, activatedForTurn: true },
+    ] as never;
+
+    render(<TaskWorkspaceOverview />);
+    const contextModule = screen.getByTestId('overview-context-module');
+    const text = contextModule.textContent || '';
+    expect(text).not.toContain('mcp__');
+    expect(text).not.toContain('totally-unknown-server');
+    expect(text).toContain('Totally Unknown Server');
   });
 });

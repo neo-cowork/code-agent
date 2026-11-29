@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import type { EnvAssistNotice } from './envAssist';
+import { EnvAssistNoticeSchema } from './envAssistSchema';
 
 import type {
   ArtifactLocatorTelemetryEventData,
@@ -26,6 +28,7 @@ import type {
   ResearchModeStartedData,
   ResearchProgressData,
   RoleDraftPendingData,
+  RoleCreatedDirectData,
   RoutingResolvedEventData,
   SkillDraftPendingData,
   TaskCompleteData,
@@ -69,6 +72,7 @@ const toolResultSchema = typed<ToolResult>(z.object({
   success: z.boolean(),
   output: z.string().optional(),
   error: z.string().optional(),
+  userMessage: z.string().optional(),
   outputPath: z.string().optional(),
   duration: z.number().optional(),
   metadata: unknownRecordSchema.optional(),
@@ -93,6 +97,11 @@ const toolCallSchema: z.ZodType<ToolCall> = typed<ToolCall>(z.object({
     'tmeetMeetingListEnded',
     'tmeetMeetingCreate',
     'tmeetMeetingSearch',
+    'tmeetRecordList',
+    'tmeetRecordRead',
+    'feishuMinutesSearch',
+    'feishuMinutesRead',
+    'meetingRecords',
   ]).optional(),
   targetContext: z.object({
     kind: z.enum(['app', 'browser', 'mcp_server', 'file', 'memory']).optional(),
@@ -100,6 +109,10 @@ const toolCallSchema: z.ZodType<ToolCall> = typed<ToolCall>(z.object({
     iconHint: z.string().optional(),
   }).optional(),
   expectedOutcome: z.string().optional(),
+  guiTakeoverDisclosure: z.object({
+    code: z.literal('gui_takeover'),
+    app: z.string(),
+  }).optional(),
 }));
 
 const messageSchema = typed<Message>(z.object({
@@ -164,6 +177,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
   type: z.enum(['file_read', 'file_write', 'file_edit', 'file_delete', 'command', 'dangerous_command', 'network', 'mcp', 'directory_access']),
   tool: z.string(),
   details: z.object({
+    calendarApprovalSnapshotFields: z.array(z.string()).optional(),
     path: z.string().optional(),
     filePath: z.string().optional(),
     command: z.string().optional(),
@@ -173,12 +187,20 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     newContent: z.string().optional(),
     server: z.string().optional(),
     toolName: z.string().optional(),
+    connectorAccess: z.object({ connectorId: z.string(), connectorName: z.string(), access: z.enum(['read', 'write']) }).optional(),
+    purpose: z.string().optional(),
+    userRequest: z.object({ text: z.string(), truncated: z.boolean() }).optional(),
+    startedByAutomation: z.boolean().optional(),
+    startedByFirstWake: z.boolean().optional(),
+    scheduledTaskName: z.string().optional(),
     commandRiskLevel: z.enum(['safe', 'unknown', 'low', 'medium', 'high', 'critical']).optional(),
     commandSecurityFlags: z.array(z.string()).optional(),
     affectedPath: z.string().optional(),
     affectedFileCount: z.number().int().nonnegative().optional(),
     targetKind: z.enum(FILE_TARGET_KINDS).optional(),
     standingGrantTarget: z.string().optional(),
+    commandGrantTarget: z.string().nullable().optional(),
+    browserSessionGrant: z.object({ target: z.string().nullable(), previousOrigins: z.array(z.string()) }).optional(),
     targetApp: z.object({
       bundleId: z.string().optional(),
       name: z.string(),
@@ -209,7 +231,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
   argsPreview: z.string().optional(),
   timestamp: z.number(),
   resolved: z.boolean().optional(),
-  decision: z.enum(['once', 'deny', 'session', 'always', 'never', 'timeout', 'superseded']).optional(),
+  decision: z.enum(['once', 'deny', 'session', 'always', 'run', '24h', 'never', 'timeout', 'superseded']).optional(),
   resolvedBy: z.enum(['companion']).optional(),
   dangerLevel: z.enum(['normal', 'warning', 'danger']).optional(),
   riskClass: z.literal('external').optional(),
@@ -468,6 +490,7 @@ const stabilityByType = {
   notification: 'experimental',
   routing_resolved: 'experimental',
   connector_required: 'experimental',
+  env_assist_notice: 'experimental',
   artifact_locator: 'stable',
   agent_complete: 'stable',
   agent_cancelled: 'stable',
@@ -491,7 +514,9 @@ const stabilityByType = {
   background_task_ledger_changed: 'experimental',
   memory_learned: 'experimental',
   skill_draft_pending: 'experimental',
+  schedule_draft_requested: 'experimental',
   role_draft_pending: 'experimental',
+  role_created_direct: 'experimental',
   team_recipe_draft_pending: 'experimental',
   research_mode_started: 'experimental',
   research_progress: 'experimental',
@@ -608,10 +633,11 @@ const hostReasonPayloadSchema = typed<HostReasonPayload>(z.object({
   modelText: z.string(),
 }));
 const RoutingResolvedEventSchema = event('routing_resolved', typed<RoutingResolvedEventData>(z.object({ mode: z.enum(['auto', 'explicit']), agentId: z.string(), agentName: z.string(), reason: z.union([z.string(), hostReasonPayloadSchema]), score: z.number(), fallbackToDefault: z.boolean().optional(), requestedAgentId: z.string().optional(), timestamp: z.number().optional() })));
-const ConnectorRequiredEventSchema = event('connector_required', typed<ConnectorRequiredEventData>(z.object({ connectors: z.array(z.object({ id: z.string(), source: z.enum(['selected', 'expert']), reason: z.string() })) })));
+const EnvAssistNoticeEventSchema = event('env_assist_notice', typed<EnvAssistNotice>(EnvAssistNoticeSchema));
+const ConnectorRequiredEventSchema = event('connector_required', typed<ConnectorRequiredEventData>(z.object({ connectors: z.array(z.object({ id: z.string(), source: z.enum(['selected', 'expert']), reason: z.string(), lostCode: z.enum(['cli_not_logged_in', 'cli_missing_configuration', 'mcp_oauth_authorization_required']).optional(), requiredScope: z.string().optional(), helpUrl: z.string().optional() })) })));
 const ArtifactLocatorEventSchema = event('artifact_locator', typed<ArtifactLocatorTelemetryEventData>(z.object({ state: z.enum(['resolved', 'stale', 'blocked']), kind: z.enum(['spreadsheet', 'presentation', 'document']), reason: z.string() })));
 const AgentCompleteEventSchema = event('agent_complete', z.null());
-const AgentCancelledEventSchema = event('agent_cancelled', z.null());
+const AgentCancelledEventSchema = event('agent_cancelled', z.object({ reason: z.enum(['idle_reaped', 'client_disconnect', 'offline']) }).nullable());
 const GoalIterationEventSchema = event('goal_iteration', z.object({ turn: z.number(), maxTurns: z.number(), goalStatus: z.enum(['pending', 'paused', 'met', 'aborted']), pauseReason: z.enum(['anti_spin']).optional(), tokensUsed: z.number(), tokenBudget: z.number(), wallClockBudgetMs: z.number().optional(), parentToolUseId: z.string().optional() }));
 const GoalGateEventSchema = event('goal_gate', z.object({
   gate: z.number(), pass: z.boolean(), exitCode: z.number().nullable().optional(), timedOut: z.boolean().optional(), reason: z.string().optional(), parentToolUseId: z.string().optional(),
@@ -664,7 +690,9 @@ const ModelResponseEventSchema = event('model_response', z.object({
   }).optional(),
 }));
 const ModelFallbackEventSchema = event('model_fallback', z.object({
-  reason: z.string(), from: z.string(), to: z.string(), category: z.string().optional(), strategy: modelFallbackStrategySchema.optional(), tried: z.array(modelFallbackTraceStepSchema).optional(), skipped: z.array(modelFallbackTraceStepSchema).optional(), toolPolicy: modelFallbackToolPolicySchema.optional(), fromIdentity: modelProviderIdentitySchema.optional(), toIdentity: modelProviderIdentitySchema.optional(), turnId: z.string().optional(),
+  // N-FIX-FALLBACK-BANNER-TO-FIELD-ZH-LITERAL：链耗尽时 host 不写 `to`（改发 exhausted: true），
+  // renderer 据此按 UI 语言渲染"未切换"，不再往 payload 里塞中文串。
+  reason: z.string(), from: z.string(), to: z.string().optional(), exhausted: z.boolean().optional(), category: z.string().optional(), strategy: modelFallbackStrategySchema.optional(), tried: z.array(modelFallbackTraceStepSchema).optional(), skipped: z.array(modelFallbackTraceStepSchema).optional(), toolPolicy: modelFallbackToolPolicySchema.optional(), fromIdentity: modelProviderIdentitySchema.optional(), toIdentity: modelProviderIdentitySchema.optional(), turnId: z.string().optional(),
 }));
 const ApiKeyRequiredEventSchema = event('api_key_required', z.object({ provider: z.string(), capability: z.string(), message: z.string() }));
 const TaskProgressEventSchema = event('task_progress', typed<TaskProgressData & { parentToolUseId?: string }>(z.object({ turnId: z.string(), phase: z.enum(['thinking', 'tool_pending', 'tool_running', 'generating', 'completed', 'failed']), step: z.string().optional(), progress: z.number().optional(), tool: z.string().optional(), toolIndex: z.number().optional(), toolTotal: z.number().optional(), parentToolUseId: z.string().optional() })));
@@ -672,7 +700,9 @@ const TaskCompleteEventSchema = event('task_complete', typed<TaskCompleteData & 
 const BackgroundTaskLedgerChangedEventSchema = event('background_task_ledger_changed', typed<BackgroundTaskLedgerChangedData>(z.object({ taskId: z.string(), sessionId: z.string().optional() })));
 const MemoryLearnedEventSchema = event('memory_learned', typed<MemoryLearnedData>(z.object({ sessionId: z.string(), knowledgeExtracted: z.number(), codeStylesLearned: z.number(), toolPreferencesUpdated: z.number() })));
 const SkillDraftPendingEventSchema = event('skill_draft_pending', typed<SkillDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), toolSequence: stringArraySchema, occurrences: z.number(), origin: z.enum(['telemetry-distilled', 'llm-review']) })) })));
+const ScheduleDraftRequestedEventSchema = event('schedule_draft_requested', z.object({ sessionId: z.string(), requestId: z.string(), description: z.string() }));
 const RoleDraftPendingEventSchema = event('role_draft_pending', typed<RoleDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), roleId: z.string(), description: z.string(), category: z.string().optional(), tools: stringArraySchema, editingRoleId: z.string().optional() })) })));
+const RoleCreatedDirectEventSchema = event('role_created_direct', typed<RoleCreatedDirectData>(z.object({ sessionId: z.string(), roleId: z.string(), displayName: z.string(), canDo: z.string(), willNotDo: z.string() })));
 const TeamRecipeDraftPendingEventSchema = event('team_recipe_draft_pending', typed<TeamRecipeDraftPendingData>(z.object({ sessionId: z.string(), drafts: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), lead: z.object({ roleId: z.string(), briefTemplate: z.string() }).optional(), members: z.array(z.object({ id: z.string().optional(), roleId: z.string(), taskTemplate: z.string() })), unknownRoleNames: stringArraySchema.optional() })) })));
 const ResearchModeStartedEventSchema = event('research_mode_started', typed<ResearchModeStartedData>(z.object({ topic: z.string(), reportStyle: z.enum(['default', 'academic', 'popular_science', 'news', 'social_media', 'strategic_investment']), triggeredBy: z.enum(['semantic', 'manual']).optional() })));
 const ResearchProgressEventSchema = event('research_progress', typed<ResearchProgressData>(z.object({ phase: z.enum(['planning', 'researching', 'reporting', 'complete', 'error']), message: z.string(), percent: z.number(), currentStep: z.object({ title: z.string(), status: z.enum(['running', 'completed', 'failed']) }).optional(), triggeredBy: z.enum(['semantic', 'manual']).optional(), currentIteration: z.number().optional(), maxIterations: z.number().optional(), coverage: z.number().optional(), activeSources: stringArraySchema.optional(), canDeepen: z.boolean().optional() })));
@@ -753,13 +783,13 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   ArtifactWriteStartedEventSchema, PermissionRequestEventSchema, ModelDecisionEventSchema, HookTriggerEventSchema,
   HookStartedEventSchema, ErrorEventSchema, MessageDeltaEventSchema, MessageSnapshotEventSchema, StreamChunkEventSchema,
   StreamReasoningEventSchema, StreamToolCallStartEventSchema, StreamToolCallDeltaEventSchema, TodoUpdateEventSchema,
-  TaskUpdateEventSchema, PlanApprovalUpdateEventSchema, TurnDiffEventSchema, NotificationEventSchema, RoutingResolvedEventSchema, ConnectorRequiredEventSchema, ArtifactLocatorEventSchema,
+  TaskUpdateEventSchema, PlanApprovalUpdateEventSchema, TurnDiffEventSchema, NotificationEventSchema, RoutingResolvedEventSchema, ConnectorRequiredEventSchema, EnvAssistNoticeEventSchema, ArtifactLocatorEventSchema,
   AgentCompleteEventSchema, AgentCancelledEventSchema, GoalIterationEventSchema, GoalGateEventSchema,
   GoalCompleteEventSchema, AgentThinkingEventSchema, TurnStartEventSchema, TurnEndEventSchema,
   SubagentActivityEventSchema, SubagentRunEndEventSchema, SkillActivatedEventSchema, MemoryInjectedEventSchema, MemoryWrittenEventSchema,
   ToolSchemaSnapshotEventSchema, ModelResponseEventSchema, ModelFallbackEventSchema, ApiKeyRequiredEventSchema,
   TaskProgressEventSchema, TaskCompleteEventSchema, BackgroundTaskLedgerChangedEventSchema, MemoryLearnedEventSchema,
-  SkillDraftPendingEventSchema, RoleDraftPendingEventSchema, TeamRecipeDraftPendingEventSchema,
+  SkillDraftPendingEventSchema, ScheduleDraftRequestedEventSchema, RoleDraftPendingEventSchema, RoleCreatedDirectEventSchema, TeamRecipeDraftPendingEventSchema,
   ResearchModeStartedEventSchema, ResearchProgressEventSchema, ResearchCompleteEventSchema, ResearchErrorEventSchema,
   ResearchDetectedEventSchema, BudgetWarningEventSchema, BudgetExceededEventSchema, ContextCompressedEventSchema, ContextCompressionSignalEventSchema,
   InterruptStartEventSchema, InterruptAcknowledgedEventSchema, InterruptCompleteEventSchema, InputRedirectedEventSchema, CitationsUpdatedEventSchema,

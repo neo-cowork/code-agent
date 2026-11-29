@@ -1,6 +1,8 @@
 import type { ToolHandler, ToolModule, ToolResult } from '../../../protocol/tools';
 import type { ConversationEnvelope } from '../../../../shared/contract/conversationEnvelope';
 import type { ModelConfig } from '../../../../shared/contract/model';
+import type { RunStatus } from '../../../../shared/contract/durableRun';
+import { DurableRunRepository } from '../../../services/core/repositories/DurableRunRepository';
 import { QueuedInputRepository } from '../../../services/core/repositories/QueuedInputRepository';
 import { SessionDelegationRepository, type SessionDelegationRecord } from '../../../services/core/repositories/SessionDelegationRepository';
 import {
@@ -17,16 +19,33 @@ import {
 } from '../../../services/delegation/delegationAdmission';
 import { deriveActionFingerprint, deriveSubmissionKey, delegationTargetIdentity } from '../../../services/delegation/delegationKeys';
 import { projectSessionCandidates, resolveCandidateRef } from '../../../services/delegation/delegationCandidates';
-import { getDelegationCandidateSecret, getDelegationToolRuntime, workspaceWithinRoots } from '../../../services/delegation/delegationToolRuntime';
+import { evaluateClarifyAnswer, evaluateClarifyGuard, type ClarifyGuardRule } from '../../../services/delegation/delegationClarifyGuard';
+import { askUserQuestionAnswerMark, askUserQuestionAnswersSince } from '../planning/askUserQuestionReplay';
+import { getDelegationCandidateSecret, getDelegationToolRuntime, readOriginUserMessage, workspaceWithinRoots } from '../../../services/delegation/delegationToolRuntime';
 import { isCrossSessionDelegationEnabled } from '../../../services/delegation/crossSessionDelegationFlag';
 import { createLogger } from '../../../services/infra/logger';
 import { trackNode } from '../../../observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../../shared/observability/posthog-events';
 import { delegateSessionSchema as schema } from './delegateSession.schema';
+import { deriveDelegatedSessionTitle } from './delegatedSessionTitle';
 
 const logger = createLogger('DelegateSession');
 
 const REJECTION_SUFFIX = ' Nothing was delegated. Ask the user with AskUserQuestion; do not retry with create_new.';
+
+// FB-772 / FB-873：origin_turn_id 参与 submission_key 派生（session\0turn\0action\0target）。
+// ctx.turnId 是单次模型推理步（agent step）id，由 streamHandler 每步重新生成；
+// ctx.runId 与用户发起轮（user turn）一一对应。优先用 ctx.runId 作发起轮身份，
+// 保证同一用户轮内多次迭代调用 delegate_session 命中同一 submission_key；
+// 仅在 ctx.runId 缺失时回退 ctx.turnId，二者双缺则拒绝并告警，绝不回退跨轮共享常量。
+function originTurnIdOf(ctx: Parameters<ToolHandler['execute']>[1]): string {
+  const runId = typeof ctx.runId === 'string' && ctx.runId.trim().length > 0 ? ctx.runId : undefined;
+  if (runId !== undefined) return runId;
+  const turnId = typeof ctx.turnId === 'string' && ctx.turnId.trim().length > 0 ? ctx.turnId : undefined;
+  if (turnId !== undefined) return turnId;
+  logger.warn('[DelegateSession] origin turn identity missing: ctx.turnId is empty and ctx.runId is empty; refusing to derive a submission key (no cross-turn constant fallback)');
+  throw new Error('delegate_session requires an origin turn identity; both ctx.turnId and ctx.runId are empty');
+}
 
 // ADR-072 E6 打点：meta 只带 code/gate 两个枚举值（无内容、无 id、无路径），
 // 记录层从这里读，避免解析模型可见的 error 文本。
@@ -34,12 +53,55 @@ function rejection(code: string, detail: string, gate?: string): ToolResult<stri
   return { ok: false, code: 'DELEGATION_REJECTED', error: `${code}: ${detail}.${REJECTION_SUFFIX}`, meta: { code, gate: gate ?? 'none' } };
 }
 
-function successfulOutput(input: { delegationId: string; targetName: string; queuedAhead: number }): ToolResult<string> {
+// 回执给模型的用户向状态描述：模型只复述这句，不得引用 status/runStatus 原始枚举。
+function plainStateOf(status: SessionDelegationRecord['status'], runStatus?: RunStatus): string {
+  if (runStatus === 'completed') return 'The target session has finished this request.';
+  if (runStatus === 'failed') return 'The target session tried this request but it failed.';
+  if (runStatus === 'cancelled') return 'The target session stopped before finishing this request.';
+  if (runStatus) return 'The target session is still working on this request.';
+  if (status === 'terminal_observed') return 'The target session has finished this request.';
+  return 'The target session has received this request and will handle it shortly.';
+}
+
+function successfulOutput(input: { targetSessionId: string; delegationId: string; targetName: string; queuedAhead: number; status: SessionDelegationRecord['status']; runStatus?: RunStatus; reused?: true }): ToolResult<string> {
+  const payload = {
+    delegationId: input.delegationId,
+    target: input.targetName,
+    status: input.status,
+    ...(input.runStatus ? { runStatus: input.runStatus } : {}),
+    queuedAhead: input.queuedAhead,
+    ...(input.reused ? {
+      reused: true as const,
+      stateDescription: plainStateOf(input.status, input.runStatus),
+      message: 'This request was already delivered; no second request was sent. Tell the user it was already delivered, and describe the current state using the wording in stateDescription. Never quote the raw status or runStatus values to the user. Do not retry or describe this as a rejection or an idempotency conflict.',
+    } : {}),
+  };
   return {
     ok: true,
-    output: JSON.stringify({ delegationId: input.delegationId, target: input.targetName, status: 'active', queuedAhead: input.queuedAhead }),
-    meta: { delegationId: input.delegationId, target: input.targetName, status: 'active', queuedAhead: input.queuedAhead },
+    output: JSON.stringify(payload),
+    // 目标会话 id 只进 meta（渲染端「查看目标会话」按钮用），绝不进模型可见的 output。
+    meta: { ...payload, targetSessionId: input.targetSessionId },
   };
+}
+
+async function reusedReceipt(
+  delegationId: string,
+  runtime: ReturnType<typeof getDelegationToolRuntime>,
+): Promise<ToolResult<string>> {
+  const db = runtime.getDb();
+  const row = db ? new SessionDelegationRepository(db).get(delegationId) : null;
+  if (!row || !db) return rejection('target_unavailable', 'delegation row is unavailable');
+  // INV-6: replay only reads the receipt; withdrawn work is never revived.
+  if (row.status === 'stopped' || row.status === 'aborted' || row.status === 'superseded') {
+    return rejection('delegation_not_active', `existing delegation ${row.delegationId} is ${row.status}; it is not revived on retry, re-issue the task as a new delegation`);
+  }
+  const run = row.targetRunId ? await new DurableRunRepository(db).get(row.targetRunId) : null;
+  return successfulOutput({
+    targetSessionId: row.targetSessionId,
+    delegationId: row.delegationId,
+    targetName: runtime.getSessionRow(row.targetSessionId)?.title ?? 'session',
+    queuedAhead: 0, status: row.status, runStatus: run?.status, reused: true,
+  });
 }
 
 function modelConfigOf(value: unknown): ModelConfig | undefined {
@@ -102,7 +164,7 @@ async function buildSnapshot(
   }
   return {
     originSessionId: ctx.sessionId,
-    originTurnId: ctx.turnId ?? 'unknown-turn',
+    originTurnId: originTurnIdOf(ctx),
     ...(hostWorkspaceRoot ? { hostWorkspaceRoot } : {}),
     ...(candidateSet ? {
       candidates: {
@@ -129,6 +191,83 @@ async function buildSnapshot(
     userQueuedOrSendingRows,
     existingDelegation,
     ...(chainDelegation ? { chainDelegation } : {}),
+  };
+}
+
+// 守卫已在本轮拒绝过的发起轮：key = 发起会话 + 发起轮身份，value = 拒绝时刻的作答流水 mark + 规则名。
+// 用户通过 AskUserQuestion 作答后（答案是工具输出，不是 messages 行），同一轮的重试不能再被
+// 同一条原始消息拒绝，否则本轮永远委托不出去。放行证据只认「拒绝之后真的有一次完整作答」
+// （askUserQuestionAnswersSince，来自作答记录路径；跳过/无界面/残缺答案走不到），并且答案
+// 文本必须点到这次要发的会话（evaluateClarifyAnswer）。没作答、点了别家、答案无关都继续拒。
+const clarificationAsked = new Map<string, { mark: number; rule: ClarifyGuardRule; supersededMark?: number }>();
+const CLARIFICATION_TRACK_LIMIT = 256;
+
+// ADR-072 D2/D3 确定性守卫：模型只给建议，目标不清时不绑定，改回一个可点选的问题。
+// 返回 null = 放行进准入门；否则是 needs_clarification 拒绝（候选只给显示名，不含 id）。
+function clarifyGuardRejection(
+  call: DelegateSessionCall,
+  ctx: Parameters<ToolHandler['execute']>[1],
+  runtime: ReturnType<typeof getDelegationToolRuntime>,
+): ToolResult<string> | null {
+  if (call.action !== 'delegate_existing' && call.action !== 'create_new') return null;
+  const userMessage = readOriginUserMessage(runtime.getDb(), ctx.sessionId, ctx.sourceMessageId);
+  if (userMessage === null) {
+    logger.warn('[DelegateSession] clarify guard message-based rules skipped: the session has no readable origin user message');
+    return null;
+  }
+  const scope = ctx.runId ?? ctx.turnId ?? '';
+  const turnKey = `${ctx.sessionId}\0${originTurnIdOf(ctx)}`;
+  const asked = clarificationAsked.get(turnKey);
+  const secret = getDelegationCandidateSecret();
+  const projection = projectSessionCandidates(runtime.listSessions(), {
+    originSessionId: ctx.sessionId,
+    now: runtime.now(),
+    secret,
+    isRunning: (sessionId) => runtime.getRun(sessionId) !== undefined,
+  });
+  let chosenIndex: number | null = null;
+  if (call.action === 'delegate_existing') {
+    // 引用解不开 / 集合过期交给 G3 原样拒绝（码与 gate 不变）。
+    const resolved = resolveCandidateRef({ candidateSetId: call.candidateSetId, candidateRef: call.candidateRef }, projection, secret);
+    if (!resolved.ok) return null;
+    chosenIndex = projection.sessionIds.indexOf(resolved.sessionId);
+  }
+  const guardCandidates = projection.candidates.map((candidate) => ({ shortName: candidate.shortName, workspaceName: candidate.workspaceName }));
+  // 作答证据：拒绝之后的作答，或（模型自己先问了用户、还没被守卫拒过时）本轮任何一次完整作答。
+  // 若上一轮作答是「都发/多选并列」（supersededMark），在新一次作答到来前保持原 mark 让同批重试都收到单选重问提示；
+  // 新一次作答到来（currentMark > supersededMark）后切到 supersededMark，只评判重问后的新答案。
+  const currentMark = askUserQuestionAnswerMark();
+  const effectiveMark =
+    asked?.supersededMark !== undefined && currentMark > asked.supersededMark
+      ? asked.supersededMark
+      : (asked?.mark ?? 0);
+  const answers = askUserQuestionAnswersSince(ctx.sessionId, scope, effectiveMark);
+  let verdict = evaluateClarifyGuard({ action: call.action, candidates: guardCandidates, chosenIndex, userMessage });
+  if (verdict.kind === 'proceed') return null;
+  // 没任务内容（vague_task_text）只认「守卫拒绝之后」的作答，无关的早先作答不算。
+  const answerConsulted = answers.length > 0 && (asked !== undefined || verdict.rule !== 'vague_task_text');
+  if (answerConsulted) {
+    verdict = evaluateClarifyAnswer({ rule: asked?.rule ?? verdict.rule, action: call.action, candidates: guardCandidates, chosenIndex, answerText: answers.join('\n') });
+    if (verdict.kind === 'proceed') {
+      clarificationAsked.delete(turnKey);
+      logger.info('[DelegateSession] clarify guard passed: the user answered a clarification question in this turn and the answer matches the target');
+      return null;
+    }
+    if (verdict.reason === 'non_single_answer') {
+      if (!asked && clarificationAsked.size >= CLARIFICATION_TRACK_LIMIT) clarificationAsked.delete(clarificationAsked.keys().next().value as string);
+      clarificationAsked.set(turnKey, { mark: effectiveMark, rule: asked?.rule ?? verdict.rule, supersededMark: currentMark });
+    }
+  }
+  // 作答后仍被拒（点了别家）不推进 mark：用户已经答过的那次作答，对之后改对的重试仍然有效。
+  if (!answerConsulted) {
+    if (!asked && clarificationAsked.size >= CLARIFICATION_TRACK_LIMIT) clarificationAsked.delete(clarificationAsked.keys().next().value as string);
+    clarificationAsked.set(turnKey, { mark: currentMark, rule: asked?.rule ?? verdict.rule });
+  }
+  return {
+    ok: false,
+    code: 'DELEGATION_REJECTED',
+    error: verdict.message,
+    meta: { code: 'needs_clarification', gate: 'none', rule: verdict.rule },
   };
 }
 
@@ -199,7 +338,7 @@ async function admissionFor(
   const db = runtime.getDb();
   const existing = db ? new SessionDelegationRepository(db).getBySubmissionKey(deriveSubmissionKey({
     originSessionId: ctx.sessionId,
-    originTurnId: ctx.turnId ?? 'unknown-turn',
+    originTurnId: originTurnIdOf(ctx),
     action: call.action,
     targetIdentity,
   })) : null;
@@ -255,19 +394,12 @@ async function runDelegateSession(
   const runtime = getDelegationToolRuntime(ctx);
   const call = parsed.call;
   try {
+    const guarded = clarifyGuardRejection(call, ctx, runtime);
+    if (guarded) return guarded;
     const admission = await admissionFor(call, ctx, runtime);
     if (admission.result.kind === 'rejected') return rejection(admission.result.code, admission.result.detail, admission.result.gate);
     if (admission.result.kind === 'reused') {
-      // rework r3：同指纹重放只证明「提交过」，不证明「还能投」。行已
-      // stopped/aborted/superseded 时载荷永久暂停（INV-6 撤回不复活），必须
-      // 照实回非成功回执，否则模型以为任务在队里，正文被静默丢弃。回执时点
-      // 重读行，不吃 admission 快照的旧状态。
-      const db = runtime.getDb();
-      const row = (db ? new SessionDelegationRepository(db).get(admission.result.delegationId) : null) ?? admission.row;
-      if (row && row.status !== 'active') {
-        return rejection('delegation_not_active', `existing delegation ${row.delegationId} is ${row.status}; it is not revived on retry, re-issue the task as a new delegation`);
-      }
-      return successfulOutput({ delegationId: admission.result.delegationId, targetName: runtime.getSessionRow(row?.targetSessionId ?? '')?.title ?? 'session', queuedAhead: 0 });
+      return reusedReceipt(admission.result.delegationId, runtime);
     }
     if (call.action === 'stop' || call.action === 'resume' || call.action === 'correct') {
       return executeChain(call, admission.row ?? null, ctx, runtime);
@@ -289,7 +421,10 @@ async function executeNewDelegation(
   if (!db) return rejection('target_unavailable', 'database is unavailable');
   const targetId = admission.result.targetSessionId ?? runtime.randomId('session_');
   const target = runtime.getSessionRow(targetId);
-  const targetName = target?.title ?? (call.action === 'create_new' ? (call.content?.trim().slice(0, 40) || 'new session') : 'session');
+  // create_new 的会话名：任务文本压成的确定性短主题，侧栏标题（下方 createSession）
+  // 与回执 targetName 共用同一值，只算一次；delegate_existing 的回执名仍是目标会话标题。
+  const delegatedTitle = call.action === 'create_new' ? deriveDelegatedSessionTitle(call.content) : '';
+  const targetName = target?.title ?? (delegatedTitle || 'session');
   const envelope: ConversationEnvelope = {
     content: call.content ?? '',
     sessionId: targetId,
@@ -299,7 +434,7 @@ async function executeNewDelegation(
   const input = {
     delegationId,
     originSessionId: ctx.sessionId,
-    originTurnId: ctx.turnId ?? 'unknown-turn',
+    originTurnId: originTurnIdOf(ctx),
     disposition: call.action as 'delegate_existing' | 'create_new',
     targetSessionId: targetId,
     submissionKey: admission.result.submissionKey,
@@ -314,7 +449,7 @@ async function executeNewDelegation(
     if (!modelConfig) return rejection('invalid_call', 'create_new requires a host model configuration');
     await manager.createSession({
       id: targetId,
-      title: call.content?.slice(0, 80) || 'Delegated session',
+      title: delegatedTitle || 'Delegated session',
       modelConfig,
       workingDirectory: ctx.workspaceScope?.primaryRoot ?? ctx.workspace,
       commit: (write) => { committed = commitDelegation(db, input, write); },
@@ -329,8 +464,9 @@ async function executeNewDelegation(
   if (committed.kind === 'idempotency_conflict') {
     return rejection('idempotency_conflict', 'same submission key with a different payload');
   }
+  if (committed.kind === 'reused') return reusedReceipt(committed.delegationId, runtime);
   runtime.notifyEnqueued(targetId);
-  return successfulOutput({ delegationId: committed.delegationId, targetName, queuedAhead: admission.snapshot.userQueuedOrSendingRows });
+  return successfulOutput({ targetSessionId: targetId, delegationId: committed.delegationId, targetName, status: 'active', queuedAhead: admission.snapshot.userQueuedOrSendingRows });
 }
 
 async function executeChain(
@@ -349,7 +485,7 @@ async function executeChain(
     const handle = runtime.getRun(row.targetSessionId);
     if (handle?.cancel && row.targetRunId && handle.context.runId === row.targetRunId) await handle.cancel('user');
     repository.markStopped(row.delegationId, { reason: 'user' }, now);
-    return successfulOutput({ delegationId: row.delegationId, targetName: runtime.getSessionRow(row.targetSessionId)?.title ?? 'session', queuedAhead: 0 });
+    return successfulOutput({ targetSessionId: row.targetSessionId, delegationId: row.delegationId, targetName: runtime.getSessionRow(row.targetSessionId)?.title ?? 'session', status: 'stopped', queuedAhead: 0 });
   }
   if (call.action === 'resume') {
     if (!row.targetQueuedInputId) return rejection('invalid_call', 'delegation has no queued input');
@@ -384,7 +520,7 @@ async function executeChain(
     queued.unpauseQueued(row.targetQueuedInputId, now);
     repository.markResumed(row.delegationId, now);
     runtime.notifyEnqueued(row.targetSessionId);
-    return successfulOutput({ delegationId: row.delegationId, targetName: runtime.getSessionRow(row.targetSessionId)?.title ?? 'session', queuedAhead: 0 });
+    return successfulOutput({ targetSessionId: row.targetSessionId, delegationId: row.delegationId, targetName: runtime.getSessionRow(row.targetSessionId)?.title ?? 'session', status: 'active', queuedAhead: 0 });
   }
   if (call.action === 'correct') {
     if (!call.content) return rejection('invalid_call', 'correct requires task text');
@@ -392,7 +528,7 @@ async function executeChain(
     const newTarget = row.targetSessionId;
     const target = runtime.getSessionRow(newTarget);
     const targetIdentity = `session:${newTarget}`;
-    const submissionKey = deriveSubmissionKey({ originSessionId: ctx.sessionId, originTurnId: ctx.turnId ?? 'unknown-turn', action: 'correct', targetIdentity: `delegation:${row.delegationId}` });
+    const submissionKey = deriveSubmissionKey({ originSessionId: ctx.sessionId, originTurnId: originTurnIdOf(ctx), action: 'correct', targetIdentity: `delegation:${row.delegationId}` });
     // The new queue row is a normal delegate_existing delivery; its stored
     // disposition must match the fingerprint used by K1C at delivery time.
     const actionFingerprint = deriveActionFingerprint({ action: 'delegate_existing', targetIdentity, content: call.content, attachmentRefs: [] });
@@ -400,7 +536,7 @@ async function executeChain(
     const envelope: ConversationEnvelope = { ...(oldEnvelope ?? { sessionId: newTarget }), content: call.content, sessionId: newTarget, options: target?.modelConfig ? { modelSpec: target.modelConfig } : oldEnvelope?.options };
     const committed = commitDelegation(
       db,
-      { delegationId: newId, originSessionId: ctx.sessionId, originTurnId: ctx.turnId ?? 'unknown-turn', disposition: 'delegate_existing', targetSessionId: newTarget, submissionKey, actionFingerprint, envelope, supersedesDelegationId: row.delegationId, now },
+      { delegationId: newId, originSessionId: ctx.sessionId, originTurnId: originTurnIdOf(ctx), disposition: 'delegate_existing', targetSessionId: newTarget, submissionKey, actionFingerprint, envelope, supersedesDelegationId: row.delegationId, now },
       undefined,
       {
         supersededDelegationId: row.delegationId,
@@ -412,8 +548,9 @@ async function executeChain(
     if (committed.kind === 'idempotency_conflict') {
       return rejection('idempotency_conflict', 'same submission key with a different payload');
     }
+    if (committed.kind === 'reused') return reusedReceipt(committed.delegationId, runtime);
     runtime.notifyEnqueued(newTarget);
-    return successfulOutput({ delegationId: committed.delegationId, targetName: target?.title ?? 'session', queuedAhead: 0 });
+    return successfulOutput({ targetSessionId: newTarget, delegationId: committed.delegationId, targetName: target?.title ?? 'session', status: 'active', queuedAhead: 0 });
   }
   return rejection('invalid_call', 'unsupported chain action');
 }

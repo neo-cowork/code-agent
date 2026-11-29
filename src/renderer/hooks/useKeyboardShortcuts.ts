@@ -6,6 +6,7 @@
 import { useEffect, useCallback, useMemo } from 'react';
 import { useSessionStore } from '../stores/sessionStore';
 import { useAppStore } from '../stores/appStore';
+import { useAuthStore } from '../stores/authStore';
 import { useMessageActionStore } from '../stores/messageActionStore';
 import { createLogger } from '../utils/logger';
 import { shouldTriggerBareComposerShortcut } from '../utils/composerShortcuts';
@@ -14,6 +15,7 @@ import {
   KEYBINDING_DEFINITION_BY_ID,
   eventToAccelerator,
   formatShortcutForDisplay,
+  isModifierOnlyAccelerator,
   normalizeAccelerator,
   type KeybindingActionId,
   type KeybindingCategory,
@@ -31,6 +33,8 @@ import { claimApprovalResponse, releaseApprovalResponse } from '../utils/approva
 import { claimDesignCanvasForSession } from '../components/design/designCanvasLaunch';
 import { useBundledCapabilityStore } from '../stores/bundledCapabilityStore';
 import { toggleInstalledVoiceCall } from './useVoiceLiveRuntime';
+import { languages } from '../i18n';
+import { requestConfirm } from '../services/confirmPrompt';
 
 const logger = createLogger('KeyboardShortcuts');
 
@@ -103,8 +107,6 @@ const COMMAND_PALETTE_COMPAT_ACCELERATORS = {
   win32: ['Ctrl+Shift+P'],
   linux: ['Ctrl+Shift+P'],
 } as const;
-
-const TAURI_UNSUPPORTED_GLOBAL_ACCELERATORS = new Set(['Cmd+Cmd']);
 
 interface GlobalHotkeyBindingPayload {
   actionId: KeybindingActionId;
@@ -246,7 +248,7 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig = {}): void
       const binding = keybindings.bindings[definition.id];
       if (!binding?.enabled || !binding.accelerator) continue;
       const accelerator = normalizeAccelerator(binding.accelerator, platform);
-      if (!accelerator || TAURI_UNSUPPORTED_GLOBAL_ACCELERATORS.has(accelerator)) continue;
+      if (!accelerator || isModifierOnlyAccelerator(accelerator, platform)) continue;
       bindings.push({ actionId: definition.id, accelerator });
     }
     return bindings;
@@ -310,6 +312,10 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig = {}): void
           }
           return true;
 
+        case 'sessionSearch.open':
+          window.dispatchEvent(new CustomEvent('app:openSessionSearch'));
+          return true;
+
         case 'session.new':
           if (!enableNewSession) return false;
           logger.info('Shortcut: New session');
@@ -324,11 +330,14 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig = {}): void
           }
           return true;
 
-        case 'settings.open':
+        case 'settings.open': {
           if (!enableSettings) return false;
           logger.info('Shortcut: Open settings');
+          const authState = useAuthStore.getState();
+          if (authState.showAuthModal) authState.setShowAuthModal(false);
           setShowSettings(true);
           return true;
+        }
 
         case 'settings.keybindings':
           openSettingsTab('keybindings');
@@ -419,12 +428,23 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig = {}): void
           await switchSession(sessions[currentSessionIndex < sessions.length - 1 ? currentSessionIndex + 1 : 0].id);
           return true;
 
-        case 'session.clear':
-          if (useAppStore.getState().isProcessing) return false;
-          if (window.confirm('清空当前会话消息？')) {
-            clearCurrentSession();
-          }
+        case 'session.clear': {
+          const { isProcessing, language } = useAppStore.getState();
+          if (isProcessing) return false;
+          event?.preventDefault();
+          event?.stopPropagation();
+          const copy = languages[language].confirmPrompts;
+          void requestConfirm({
+            title: copy.clearConversation,
+            message: copy.clearConversationMessage,
+            confirmText: copy.clear,
+            variant: 'danger',
+          }).then((confirmed) => {
+            if (confirmed && useSessionStore.getState().currentSessionId === currentSessionId
+              && !useAppStore.getState().isProcessing) return clearCurrentSession();
+          }).catch((error) => logger.error('Failed to clear conversation messages', error));
           return true;
+        }
 
         case 'session.compact':
           if (isInputField || !customHandlers.triggerCompact) return false;
@@ -574,6 +594,12 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig = {}): void
       ) {
         return;
       }
+      // sessionSearch.open 抢占 Cmd/Ctrl+P（系统打印）：必须在 keydown 派发内同步
+      // preventDefault，等 await 回来再拦就过了默认行为窗口，WebView2 会弹出打印框。
+      if (actionIds[0] === 'sessionSearch.open') {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       const handled = await runAction(actionIds[0], event);
       if (handled) {
         event.preventDefault();
@@ -634,6 +660,24 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig = {}): void
       }
     })();
 
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, [runAction]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cleanup: (() => void) | undefined;
+    let cancelled = false;
+    void listenTauriEvent('menu:open-settings', () => {
+      if (!cancelled) void runAction('settings.open');
+    }).then((unlisten) => {
+      if (cancelled) unlisten();
+      else cleanup = unlisten;
+    }).catch((error) => {
+      logger.warn('Failed to listen for settings menu events', { error });
+    });
     return () => {
       cancelled = true;
       cleanup?.();

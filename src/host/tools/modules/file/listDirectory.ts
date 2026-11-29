@@ -5,7 +5,7 @@
 // 改造点：
 // - 4 参数签名 (args, ctx, canUseTool, onProgress)
 // - 不 import services/infra/logger，走 ctx.logger
-// - 不 import resolvePath（生产 helper），用 path.resolve
+// - 输入路径统一走共享 resolveInputPath
 // - 输出格式保持和 legacy 一致（带 emoji 前缀），diff=true
 // ============================================================================
 
@@ -20,7 +20,11 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
+import { isDefaultWorkDirectory, isPlannedSessionWorkDirectory } from '../../../config/sessionWorkDirectory';
 import { buildSpillNotice, spillToolResultArchive, type ToolResultArchiveRef } from '../../../utils/toolResultSpill';
+import { guardUnattendedInputPath, resolveInputPath } from '../../utils/resolveInputPath';
+import { refuseAppDataDiscovery } from '../../utils/refuseAppDataDiscovery';
+import { buildExpiredChatUploadResult, isChatUploadPath } from '../../file/pathUtils';
 import { listDirectorySchema as schema } from './listDirectory.schema';
 
 interface DirEntry {
@@ -46,6 +50,9 @@ const MAX_LIMIT = 1000;
 const DISCOVERY_ARCHIVE_CHAR_LIMIT = 12_000;
 const NEXT_READ_HINT =
   '\n[next-read] Before Edit or overwrite Write on any listed file path, call Read on that exact file first.';
+const PLANNED_EMPTY_FOLDER_OUTPUT = '(empty — this task folder has no files yet)';
+// 默认工作根本身（懒创建、尚未落盘）：中性措辞，不把它说成任务文件夹
+const EMPTY_WORK_ROOT_OUTPUT = '(empty — this folder has no files yet)';
 
 const IGNORED_DIRS = new Set([
   'node_modules', '.git', 'dist', 'build', '.next', 'coverage', '__pycache__',
@@ -221,7 +228,10 @@ class ListDirectoryHandler implements ToolHandler<Record<string, unknown>, strin
     canUseTool: CanUseToolFn,
     onProgress?: ToolProgressFn,
   ): Promise<ToolResult<string>> {
-    const inputPath = (args.path as string | undefined) ?? ctx.workingDir;
+    const requestedPath = args.path as string | undefined;
+    const noWorkingFolder = guardUnattendedInputPath(requestedPath, ctx);
+    if (noWorkingFolder) return noWorkingFolder;
+    const inputPath = requestedPath ?? ctx.workingDir;
     const recursive = Boolean(args.recursive);
     const maxDepth = (args.max_depth as number | undefined) ?? 3;
     const offset = parsePositiveInteger(args.offset, 0, Number.MAX_SAFE_INTEGER);
@@ -239,9 +249,9 @@ class ListDirectoryHandler implements ToolHandler<Record<string, unknown>, strin
 
     onProgress?.({ stage: 'starting', detail: `list ${path.basename(inputPath)}` });
 
-    const dirPath = path.isAbsolute(inputPath)
-      ? inputPath
-      : path.resolve(ctx.workingDir, inputPath);
+    const dirPath = resolveInputPath(inputPath, ctx.workingDir);
+    const refused = refuseAppDataDiscovery(dirPath, ctx.logger);
+    if (refused) return refused;
 
     try {
       const gitignoreLines = respectGitignore ? await readGitignoreLines(dirPath) : [];
@@ -312,6 +322,56 @@ class ListDirectoryHandler implements ToolHandler<Record<string, unknown>, strin
     } catch (err) {
       const e = err as NodeJS.ErrnoException;
       if (e.code === 'ENOENT') {
+        // 计划中的会话产出目录（任务_/Task_ 形状，懒创建、尚未落盘）与尚未落盘的默认
+        // 工作根本身（懒创建，新数据目录上首轮之前不存在）都按空目录处理，不建目录
+        // （与 Glob/Grep 的 planned-empty 分支同一策略）；其余缺失路径报 ENOENT。
+        const isWorkRoot = isDefaultWorkDirectory(dirPath);
+        if (isWorkRoot || isPlannedSessionWorkDirectory(dirPath)) {
+          const output = `${isWorkRoot ? EMPTY_WORK_ROOT_OUTPUT : PLANNED_EMPTY_FOLDER_OUTPUT}\n\nnextOffset: null`;
+          onProgress?.({ stage: 'completing', percent: 100 });
+          ctx.logger.info(`ListDirectory done (planned empty ${isWorkRoot ? 'default work root' : 'session work directory'})`, { dirPath, recursive });
+          return {
+            ok: true,
+            output,
+            meta: {
+              dirPath,
+              recursive,
+              maxDepth,
+              offset,
+              limit,
+              sort,
+              respectGitignore,
+              entryCount: 0,
+              fileCount: 0,
+              directoryCount: 0,
+              entries: [],
+              nextOffset: null,
+              entriesTruncated: false,
+              artifact: createVirtualArtifact({
+                sourceTool: schema.name,
+                kind: 'text',
+                sessionId: ctx.sessionId,
+                name: `Directory: ${path.basename(dirPath) || dirPath}`,
+                mimeType: 'text/plain',
+                contentLength: output.length,
+                preview: output.slice(0, 500),
+                metadata: {
+                  dirPath,
+                  recursive,
+                  maxDepth,
+                  offset,
+                  limit,
+                  nextOffset: null,
+                  entryCount: 0,
+                  fileCount: 0,
+                  directoryCount: 0,
+                  entriesTruncated: false,
+                },
+              }),
+            },
+          };
+        }
+        if (isChatUploadPath(dirPath)) return buildExpiredChatUploadResult(dirPath);
         return { ok: false, error: `Directory not found: ${dirPath}`, code: 'ENOENT' };
       }
       return { ok: false, error: e.message ?? 'Failed to list directory', code: 'FS_ERROR' };

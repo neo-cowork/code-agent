@@ -1,3 +1,4 @@
+import { useLiveBackgroundAgentCount } from '../../hooks/useLiveBackgroundAgentCount';
 // ============================================================================
 // OverviewRunHeader —— 概览四模块 · 模块一「任务」：细进度线（2026-08-04 拍板二/三）
 // ----------------------------------------------------------------------------
@@ -11,21 +12,23 @@
 // useAgent cancel，这里不自己发 IPC。
 // ============================================================================
 
+import { useRoleLabels } from '../../stores/roleLabelsStore';
 import React, { useEffect, useState } from 'react';
 import { Square } from 'lucide-react';
 import { useI18n } from '../../hooks/useI18n';
 import { useRunWorkbenchModel } from '../../hooks/useRunWorkbenchModel';
 import { useRunControlStore } from '../../stores/runControlStore';
 import { useSessionStore } from '../../stores/sessionStore';
-import { getDisplaySessionTitle } from '../../utils/sessionPresentation';
 import {
   buildOverviewRunHeaderModel,
+  hasFailedCurrentRequest,
   formatElapsedClock,
   isLiveRunStatus,
   type RunOverviewTone,
 } from '../../utils/overviewRunHeader';
 import { summarizeTodoProgress } from './TaskWorkspaceOverview';
 import { GhostButton } from '../primitives';
+import { interpolatePlural } from '../../i18n/interpolate';
 
 const ELAPSED_TICK_MS = 1000;
 
@@ -57,20 +60,30 @@ function formatTemplate(template: string, values: Record<string, string | number
 }
 
 export const OverviewRunHeader: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const roleLabels = useRoleLabels();
   const runWorkbench = useRunWorkbenchModel();
+  const sessionId = useSessionStore((state) => state.currentSessionId);
+  const sessionStatus = useSessionStore((state) => state.sessions.find((session) => session.id === state.currentSessionId)?.status);
+  const primaryFailed = useSessionStore((state) => hasFailedCurrentRequest(state.messages));
+  const backgroundChildren = useLiveBackgroundAgentCount(sessionId, true, sessionStatus === 'running' && !primaryFailed);
   const interrupt = useRunControlStore((state) => state.actions?.interrupt);
   const sessionTitle = useSessionStore((state) => {
     const session = state.sessions.find((item) => item.id === state.currentSessionId);
-    return session ? getDisplaySessionTitle(session.title) : null;
+    // 原始存储标题原样传入；本地化在 buildOverviewRunHeaderModel 内做
+    return session?.title ?? null;
   });
 
   // 秒表只在活跃回合里装 interval；无 run 时 hook 照样要调用（hooks 规则），
   // 但 active=false 不会起定时器。
-  const now = useNow(isLiveRunStatus(runWorkbench.run.status));
+  const now = useNow(isLiveRunStatus(runWorkbench.run.status) || backgroundChildren > 0);
   const model = buildOverviewRunHeaderModel({
     run: runWorkbench.run,
+    primaryFailed: primaryFailed || sessionStatus === 'error',
+    backgroundChildren,
     sessionTitle,
+    language,
+    roleLabels,
     now,
     todoProgress: summarizeTodoProgress(runWorkbench.tasks),
   });
@@ -78,25 +91,18 @@ export const OverviewRunHeader: React.FC = () => {
   if (!model) return null;
 
   const wt = t.workbenchTabs;
-  const cancelledOutcome = t.outcomeWords['cancelled-by-user'].timeline;
-  const failedOutcome = t.outcomeWords['failed-unknown'].timeline;
+  const terminalWord = model.terminal ? t.outcomeWords[model.terminal].timeline : null;
   const toneLabel = model.tone === 'waiting'
     ? wt.overviewRunWaitingApproval
-    : model.outcome === 'cancelled'
-      ? cancelledOutcome.label
-      : model.outcome === 'error'
-        ? failedOutcome.label
-        : model.live
-          ? wt.overviewProgressLabel
-          : wt.overviewRunStepsDone.replace('{total}', String(model.steps?.total ?? 0));
+    : terminalWord
+      ? terminalWord.label
+      : wt.overviewProgressLabel;
 
-  // 第二行小字：waiting → 「等你确认」；error → 人话结局；live → 当前动作句
+  // 第二行小字：waiting → 「等你确认」；非干净终态 → 与徽章同一终态词 + 原因；live → 当前动作句
   const phaseLine = model.tone === 'waiting'
     ? wt.overviewRunWaitingApproval
-    : model.outcome
-      ? (model.outcome === 'cancelled'
-        ? `${cancelledOutcome.label} · ${cancelledOutcome.reason}`
-        : `${failedOutcome.label} · ${failedOutcome.reason}`)
+    : terminalWord && model.terminal !== 'completed'
+      ? `${terminalWord.label} · ${terminalWord.reason}`
       : model.phase;
 
   return (
@@ -107,7 +113,7 @@ export const OverviewRunHeader: React.FC = () => {
           data-tone={model.tone}
           role="img"
           aria-label={formatTemplate(wt.overviewRunDotLabel, { status: toneLabel })}
-          className={`h-2 w-2 shrink-0 rounded-full ${DOT_CLASS[model.tone]}`}
+          className={`h-2 w-2 shrink-0 rounded-full ${backgroundChildren > 0 ? 'bg-mark-success motion-safe:animate-pulse' : DOT_CLASS[model.tone]}`}
         />
         <span
           className="min-w-0 truncate text-sm font-medium text-zinc-100"
@@ -126,7 +132,9 @@ export const OverviewRunHeader: React.FC = () => {
                 current: model.steps.current,
                 total: model.steps.total,
               })
-              : formatTemplate(wt.overviewRunStepsDone, { total: model.steps.total })}
+              : model.terminal === 'completed' || !terminalWord
+                ? interpolatePlural(wt.overviewRunStepsDone, model.steps.total, { total: model.steps.total })
+                : terminalWord.label}
           </span>
         )}
         {model.elapsedMs !== null && (
@@ -149,6 +157,15 @@ export const OverviewRunHeader: React.FC = () => {
           </GhostButton>
         )}
       </div>
+      {model.subtitle && (
+        <div
+          data-testid="overview-run-header-subtitle"
+          className="truncate px-0.5 pl-4 text-[11px] text-zinc-400"
+          title={model.subtitle}
+        >
+          {model.subtitle}
+        </div>
+      )}
       {phaseLine && (
         <div
           data-testid="overview-run-header-phase"

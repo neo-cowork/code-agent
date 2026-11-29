@@ -5,6 +5,9 @@ import { useAppStore } from '../../stores/appStore';
 import type { SessionStatus as TaskSessionStatus } from '../../stores/taskStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { environmentProtocolUnsupportedMessage } from '../../i18n/executionEnvironment';
+import { rejectedRequestMessage } from '../../i18n/agentRunErrors';
+import { httpFailureMessage, isSessionConflictFailure } from '../../utils/httpFailureMessage';
+import { getServerReconnectingMessage } from '../../utils/serverConnectionMonitor';
 import { getApiBaseUrl } from '../../api/transport';
 
 export function isRuntimeBusyStatus(status: TaskSessionStatus | undefined): boolean {
@@ -17,11 +20,34 @@ export function isRuntimeCancellingStatus(status: TaskSessionStatus | undefined)
   return status === 'cancelling';
 }
 
-export function markLatestUserMessageRunCancelled(cancelledAt: number): void {
+export function getLatestNonMetaUserMessageId(
+  messages: readonly { id: string; role: string; isMeta?: boolean }[],
+): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'user' && !message.isMeta) {
+      return message.id;
+    }
+  }
+  return null;
+}
+
+export function markLatestUserMessageRunCancelled(
+  cancelledAt: number,
+  expectedSessionId?: string,
+  targetMessageId?: string | null,
+): void {
   const sessionStore = useSessionStore.getState();
-  const latestUser = [...sessionStore.messages]
-    .reverse()
-    .find((message) => message.role === 'user' && !message.isMeta);
+  if (expectedSessionId && sessionStore.currentSessionId !== expectedSessionId) {
+    return;
+  }
+  const latestUserId = targetMessageId !== undefined
+    ? targetMessageId
+    : getLatestNonMetaUserMessageId(sessionStore.messages);
+  if (!latestUserId) return;
+  const latestUser = sessionStore.messages.find(
+    (message) => message.id === latestUserId && message.role === 'user' && !message.isMeta,
+  );
   if (!latestUser) return;
 
   sessionStore.updateMessage(latestUser.id, {
@@ -47,10 +73,49 @@ export function getAgentSendFailureMessage(error: unknown): string {
       : '';
   const message = raw.trim();
   // ADR-081 协议版本闸：宿主只回稳定码，用户可见句子由 i18n 给，不透传原始报错。
-  return environmentProtocolUnsupportedMessage(error, useAppStore.getState().language)
-    ?? (message
-      ? `Error: ${message}`
-      : 'Error: 消息发送失败，但前端没有收到具体错误。请查看后台日志。');
+  const language = useAppStore.getState().language;
+  const protocolMessage = environmentProtocolUnsupportedMessage(error, language);
+  if (protocolMessage) return protocolMessage;
+  const rawBody = typeof error === 'object' && error !== null
+    ? (error as { rawErrorBody?: unknown }).rawErrorBody
+    : undefined;
+  // 400/422（含 PROMPT_REQUIRED / PROJECT_SOURCE_TRUST）：气泡只给下一步提示，原始响应体 warn 留痕。
+  const rejected = rejectedRequestMessage(error, language);
+  if (rejected) {
+    console.warn('[AgentSend] request rejected by host:', raw, rawBody ?? '');
+    return rejected;
+  }
+  // 域通道（/api/interrupt 等）非 2xx：transport 已按 status/code 把 message 换成人话
+  // （domainFailureMessage），直接用；否则会落到下面的通用句，丢掉「旧任务占着会话」这类可操作提示。
+  // （按 transport 的 HTTP_<status> 码判，不 import DomainInvokeError：很多测试整块 mock 掉 ipcService。）
+  const domainCode = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  if (typeof domainCode === 'string' && (/^HTTP_\d+$/.test(domainCode) || isSessionConflictFailure(error)) && message) {
+    console.warn('[AgentSend] domain http failure:', domainCode);
+    return message;
+  }
+  // HTTP 状态级失败（transport 带 status 的 Error）：一句话人话，不加 Error: 前缀、
+  // 不透传 message（可能是 HTML 错误页或内部报错文本）。
+  if (typeof error === 'object' && error !== null) {
+    const { status, code } = error as { status?: unknown; code?: unknown };
+    if (typeof status === 'number') {
+      // transport 挂的 rawErrorBody（原始响应体/HTML）只进 warn 诊断，不进气泡。
+      console.warn('[AgentSend] http failure:', raw, rawBody ?? '');
+      return httpFailureMessage({
+        status,
+        code: typeof code === 'string' ? code : undefined,
+        language,
+      });
+    }
+  }
+  // 网络层/未知无状态失败：原始报错只进 warn 留痕；若已是连接监视器的重连提示句则直接采用（无 Error: 前缀），
+  // 否则统一落回当前语言的通用重试句。
+  const cause = error instanceof Error ? error.cause : undefined;
+  console.warn('[AgentSend] send failure:', message || String(error), cause ?? '');
+  const reconnectingMessage = getServerReconnectingMessage();
+  if (message && message === reconnectingMessage) {
+    return reconnectingMessage;
+  }
+  return httpFailureMessage({ status: 0, language });
 }
 
 export function getRuntimeInputMode(context?: ConversationEnvelopeContext): RuntimeInputMode {
@@ -62,7 +127,7 @@ export function getRuntimeInputMode(context?: ConversationEnvelopeContext): Runt
  *
  * 它不是失败：模型上一轮已经答完了（用户也看到了），只是 agent_complete 到流关闭之间
  * 还有几秒收尾，run 仍占着 session。撞上这几秒的消息应该排队等下一轮，而不是给用户
- * 弹一条「云端代理请求失败」——真机 2026-08-01：回复答完 3 秒后发下一条就撞上。
+ * 弹一条发送失败——真机 2026-08-01：回复答完 3 秒后发下一条就撞上。
  */
 export function isSessionBusyRunConflict(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
@@ -173,11 +238,16 @@ export interface CancelSettlementResponse {
  */
 export async function requestCancelUntilSettled(input: {
   sessionId: string;
+  runId?: string;
+  onRunId?: (runId: string) => void;
   requestCancel: (selector: { runId?: string; sessionId?: string }) => Promise<CancelSettlementResponse | undefined>;
   isCancellationActive: () => boolean;
   wait: () => Promise<void>;
 }): Promise<boolean> {
-  let selector: { runId?: string; sessionId?: string } = { sessionId: input.sessionId };
+  let selector: { runId?: string; sessionId?: string } = {
+    sessionId: input.sessionId,
+    ...(input.runId ? { runId: input.runId } : {}),
+  };
 
   while (true) {
     const result = await input.requestCancel(selector);
@@ -190,6 +260,7 @@ export async function requestCancelUntilSettled(input: {
     if (!result.runId) {
       return false;
     }
+    input.onRunId?.(result.runId);
     selector = {
       runId: result.runId,
       sessionId: result.sessionId ?? input.sessionId,

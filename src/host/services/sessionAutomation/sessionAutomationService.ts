@@ -1,8 +1,12 @@
+import { RunSessionConflictError } from '../../runtime/runRegistry';
 // ============================================================================
 // SessionAutomationService — 会话级自动化状态与回流消息
 // ============================================================================
 
+import { UNATTENDED_APPROVAL_TIMEOUT } from '../../agent/unattendedApprovalTerminal';
 import { randomUUID } from 'node:crypto';
+import { approvalTaskTitle } from './parkedApprovalTaskTitle';
+import { listPendingLaunchInboxItems } from './parkedLaunchInboxItems';
 import type BetterSqlite3 from 'better-sqlite3';
 import type {
   Message,
@@ -15,6 +19,7 @@ import type {
   SessionAutomationStatus,
   SessionAutomationSummaryItem,
   SessionAutomationType,
+  RoleWakeRunStatus,
   StandingGrant,
   UpsertSessionAutomationInput,
 } from '../../../shared/contract';
@@ -24,12 +29,18 @@ import {
   type CronRunGroupable,
 } from '../../../shared/cronRunDigest';
 import type { ParkedApprovalInboxItem, ToolApprovalPayload } from '../../../shared/contract/pendingApproval';
+import { AwaitingApprovalRunListing } from './awaitingApprovalRuns';
 import type { AwaitingApprovalRun } from '../../../shared/contract/sessionAutomation';
+import { PARKED_APPROVAL_VOIDED_RETENTION_MS } from '../../../shared/constants/pendingApproval';
+import { describeParkedApprovalClosure } from '../../agent/parkedApprovalSurvival';
 import { getDatabase } from '../core/databaseService';
+import { stripSystemTitlePrefix, toUserFacingArgsPreview } from './parkedCardDisplay';
 import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
+import { pickApprovalOrigin } from '../../permissions/approvalOriginFields';
 import { broadcastToRenderer } from '../../platform';
 import { IPC_CHANNELS } from '../../../shared/ipc';
+import { roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
 
 const logger = createLogger('SessionAutomationService');
 
@@ -194,7 +205,9 @@ function formatShortRemaining(ts?: number): string | undefined {
 
 function buildCreationMessage(record: SessionAutomationRecord): string {
   const lines = [`自动化已创建：${record.title}`];
-  if (record.cadenceLabel) lines.push(`频率：${record.cadenceLabel}`);
+  if (record.cadenceLabel && record.config?.scheduleType !== 'at') {
+    lines.push(`频率：${record.cadenceLabel}`);
+  }
   const nextRun = formatTimestamp(record.nextRunAt);
   if (nextRun) lines.push(`下次运行：${nextRun}`);
   lines.push(`状态：${statusLabel(record.status)}`);
@@ -210,7 +223,7 @@ function buildEventMessage(record: SessionAutomationRecord, input: RecordAutomat
   const lines = [heading];
   if (input.summary?.trim()) lines.push(input.summary.trim());
   if (input.error?.trim()) lines.push(`错误：${input.error.trim()}`);
-  if (input.resultSessionId) lines.push(`结果会话：${input.resultSessionId}`);
+  if (input.resultSessionId) lines.push('结果在单独的会话里。');
   if (handoffPrompt) {
     lines.push(`下一步：已发送交接提示词${nextStage?.title ? `「${nextStage.title}」` : ''}`);
   }
@@ -537,7 +550,13 @@ export class SessionAutomationService {
       ...repo.listByKindAndStatus('channel_pairing', 'pending'),
       ...repo.listByKindAndStatus('channel_pairing', 'orphaned'),
     ];
-    return rows.map((row) => {
+    const now = Date.now();
+    const voided: ParkedApprovalInboxItem[] = [];
+    for (const row of repo.listByKindAndStatus('tool_approval', 'rejected')) {
+      const item = toVoidedInboxItem(row, now);
+      if (item) voided.push(item);
+    }
+    return [...rows.map((row): ParkedApprovalInboxItem => {
       if (row.kind === 'channel_pairing') {
         let payload: Record<string, unknown> = {};
         try {
@@ -569,72 +588,77 @@ export class SessionAutomationService {
         id: row.id,
         kind: row.kind === 'directory_access' ? 'directory_access' : 'tool_approval',
         sessionId: payload.sessionId ?? row.coordinatorId,
-        tool: payload.tool ?? 'unknown',
+        ...resolveApprovalSessionPresentation(payload.sessionId ?? row.coordinatorId, row.id, payload),
+        taskTitle: approvalTaskTitle(payload.sessionId ?? row.coordinatorId, payload),
+        ...((payload.toolCallId ?? payload.argsRef?.toolCallId) ? { toolCallId: payload.toolCallId ?? payload.argsRef?.toolCallId } : {}),
+        tool: payload.tool ?? '',
         displayTool: payload.displayTool,
         // N-PARKED-APPROVAL-SURVIVE-RESTART-PERSIST：老行没有该字段，undefined 照常透传（①）。
         argsPreview: payload.argsPreview,
+        commandPreview: payload.tool?.toLowerCase() === 'bash' ? payload.argsSummary : undefined,
         requestedAt: payload.requestedAt ?? row.submittedAt,
         status: row.status === 'orphaned' ? 'orphaned' : 'pending',
         riskClass: payload.riskClass ?? null,
         standingGrantTarget: payload.standingGrantTarget ?? null,
+        ...(payload.forceConfirm === true ? { forceConfirm: true } : {}),
+        ...(row.status !== 'orphaned' && payload.writeGrantFolder ? { writeGrantFolder: payload.writeGrantFolder } : {}),
+        sensitiveStep: payload.sensitiveStep,
       };
+    }), ...listPendingLaunchInboxItems(repo, resolveApprovalSessionPresentation), ...voided];
+  }
+
+  getRoleWakeRun(sessionId: string): RoleWakeRunStatus | null {
+    const run = this.getById(roleWakeAutomationId(sessionId));
+    if (run?.type !== 'role_wake' || run.resultSessionId !== sessionId) return null;
+    const rows = getDatabase().getPendingApprovalRepo().listByKindAndStatus('tool_approval', 'rejected');
+    const approvalTimedOut = rows.some((row) => {
+      if (!row.feedback?.startsWith(UNATTENDED_APPROVAL_TIMEOUT)) return false;
+      try {
+        return (JSON.parse(row.payloadJson) as Partial<ToolApprovalPayload>).sessionId === sessionId;
+      } catch {
+        return row.coordinatorId === sessionId;
+      }
     });
+    return { run, approvalTimedOut };
+  }
+
+  private readonly awaitingRuns = new AwaitingApprovalRunListing();
+
+  listAwaitingApprovalRuns(): AwaitingApprovalRun[] {
+    return this.awaitingRuns.list();
   }
 
   /**
-   * 无人值守停车可见性（N-CRON-UNATTENDED-BASH-PARK-STUCK）：pending 审批行 →
-   * 其会话 origin 是 cron/heartbeat 时，交出 jobId（origin.id）/executionId（sourceRunId）。
-   * 会话缺失或 origin 不可解析：跳过并 warn 留痕（不静默丢）。交互会话不在结果里。
+   * 运行详情页「为什么停了」（N-FIX-PARKED-APPROVAL-SURVIVE-RESTART-REALRUN-FU2）：
+   * 会话下被「重启后自动作废」的审批行 → 与收件箱同一句话；不受收件箱 3 天保留期限制。
+   * 没有作废行返回 null；有 Auto-rejected 行但原因码认不出时 warn 留痕后返回 null。
    */
-  listAwaitingApprovalRuns(): AwaitingApprovalRun[] {
+  getVoidedApprovalReason(sessionId: string): string | null {
     let repo;
     try {
       repo = getDatabase().getPendingApprovalRepo();
     } catch {
-      return [];
+      return null;
     }
-    const rows = [
-      ...repo.listByKindAndStatus('tool_approval', 'pending'),
-      ...repo.listByKindAndStatus('directory_access', 'pending'),
-    ];
-    const out: AwaitingApprovalRun[] = [];
-    const seen = new Set<string>();
-    for (const row of rows) {
-      let payload: Partial<ToolApprovalPayload>;
+    let latest: { resolvedAt: number; voided: VoidedFeedback } | null = null;
+    for (const row of repo.listByKindAndStatus('tool_approval', 'rejected')) {
+      if (!row.feedback?.startsWith(AUTO_REJECTED_AFTER_RESTART_PREFIX)) continue;
+      let payloadSessionId: string | null | undefined;
       try {
-        payload = JSON.parse(row.payloadJson) as Partial<ToolApprovalPayload>;
+        payloadSessionId = (JSON.parse(row.payloadJson) as Partial<ToolApprovalPayload>).sessionId;
       } catch {
-        logger.warn('Awaiting-approval run skipped: payload unreadable', { requestId: row.id });
+        // 损坏 payload 用列兜底
+      }
+      if ((payloadSessionId ?? row.coordinatorId) !== sessionId) continue;
+      const voided = parseVoidedFeedback(row.feedback);
+      if (!voided) {
+        logger.warn('Voided approval reason unparseable', { requestId: row.id, sessionId, feedback: row.feedback });
         continue;
       }
-      const sessionId = payload.sessionId ?? row.coordinatorId ?? null;
-      if (!sessionId) {
-        logger.warn('Awaiting-approval run skipped: no sessionId', { requestId: row.id });
-        continue;
-      }
-      if (seen.has(sessionId)) continue;
-      const session = getDatabase().getSession(sessionId);
-      if (!session) {
-        logger.warn('Awaiting-approval run skipped: session row missing', { requestId: row.id, sessionId });
-        continue;
-      }
-      const origin = session.origin;
-      if (!origin || (origin.kind !== 'cron' && origin.kind !== 'heartbeat')) {
-        continue;
-      }
-      if (!origin.id) {
-        logger.warn('Awaiting-approval run skipped: session origin has no job id', { requestId: row.id, sessionId, kind: origin.kind });
-        continue;
-      }
-      seen.add(sessionId);
-      out.push({
-        jobId: origin.id,
-        executionId: session.sourceRunId ?? null,
-        requestId: row.id,
-        requestedAt: payload.requestedAt ?? row.submittedAt,
-      });
+      const resolvedAt = row.resolvedAt ?? 0;
+      if (!latest || resolvedAt >= latest.resolvedAt) latest = { resolvedAt, voided };
     }
-    return out;
+    return latest ? describeVoided(latest.voided) : null;
   }
 
   /** 用户过目：清 pendingReview 标记；一次性任务的 pending_review 状态转 archived。不写回流消息。 */
@@ -814,8 +838,12 @@ export class SessionAutomationService {
       const taskManager = getTaskManager();
       const state = taskManager.getSessionState(record.sourceSessionId);
       if (state.status === 'idle' || state.status === 'error') {
-        await taskManager.startTask(record.sourceSessionId, prompt, undefined, undefined, messageMetadata, clientMessageId);
-        return;
+        try {
+          await taskManager.startTask(record.sourceSessionId, prompt, undefined, undefined, messageMetadata, clientMessageId);
+          return;
+        } catch (error) {
+          if (!(error instanceof RunSessionConflictError)) throw error;
+        }
       }
       // 源会话正忙：不打断用户当前任务（旧实现走 interruptAndContinue 属敌意行为），
       // 把交接提示词留成可见的待办提示，等空闲后由用户手动发送。
@@ -856,4 +884,68 @@ let instance: SessionAutomationService | null = null;
 export function getSessionAutomationService(): SessionAutomationService {
   if (!instance) instance = new SessionAutomationService();
   return instance;
+}
+
+const AUTO_REJECTED_AFTER_RESTART_PREFIX = 'Auto-rejected after restart: ';
+
+type VoidedFeedback = { reason: 'expired_after_restart_24h' | 'args_unavailable' | 'run_ended_after_restart'; workingDirectoryUnavailable: boolean };
+
+/** 解析「重启后自动作废」反馈串；不是该前缀或原因码认不出返回 null。 */
+function parseVoidedFeedback(feedback: string | null): VoidedFeedback | null {
+  if (!feedback?.startsWith(AUTO_REJECTED_AFTER_RESTART_PREFIX)) return null;
+  const match = /^(expired_after_restart_24h|args_unavailable|run_ended_after_restart)( \(session working directory unavailable\))?$/
+    .exec(feedback.slice(AUTO_REJECTED_AFTER_RESTART_PREFIX.length));
+  if (!match) return null;
+  return { reason: match[1] as VoidedFeedback['reason'], workingDirectoryUnavailable: Boolean(match[2]) };
+}
+
+const describeVoided = (voided: VoidedFeedback): string =>
+  describeParkedApprovalClosure(voided.reason, voided.workingDirectoryUnavailable ? 'working_directory_unavailable' : undefined);
+
+function resolveApprovalSessionPresentation(sessionId: string | null, requestId: string, payload: Partial<ToolApprovalPayload>) {
+  let sessionTitle: string | undefined;
+  let isFirstWake = false;
+  try {
+    const session = sessionId ? getDatabase().getSession(sessionId) : undefined;
+    // Older first-meeting approvals were stored with the generic automation flag.
+    isFirstWake = session?.origin?.metadata?.trigger === 'first_wake';
+    // N-FIX-PARKED-APPROVAL-VOIDED-CARD-INDISTINGUISHABLE-FU1：用超集前缀剥离，[Schedule]/[Cron]/[Heartbeat] 一并去掉。
+    const title = stripSystemTitlePrefix(session?.title ?? '');
+    if (title && !/^(?:session_|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)/i.test(title)) sessionTitle = title;
+  } catch {
+    logger.warn('Approval session title unavailable', { requestId });
+  }
+  return { sessionTitle, ...pickApprovalOrigin(isFirstWake ? { startedByFirstWake: true } : payload) };
+}
+
+/** 重启后被自动作废的 tool_approval 行 → 收件箱只读留痕；超出保留期或原因码认不出的行返回 null。 */
+function toVoidedInboxItem(
+  row: { id: string; payloadJson: string; coordinatorId: string | null; submittedAt: number; resolvedAt: number | null; feedback: string | null },
+  now: number,
+): ParkedApprovalInboxItem | null {
+  const voided = parseVoidedFeedback(row.feedback);
+  if (!voided) return null;
+  // 无人值守运行的作废审批只在对应运行详情里说明，不进收件箱灰行（收件箱只放交互会话的留痕）。
+  if (voided.reason === 'run_ended_after_restart') return null;
+  if (row.resolvedAt === null || now - row.resolvedAt > PARKED_APPROVAL_VOIDED_RETENTION_MS) return null;
+  let payload: Partial<ToolApprovalPayload> = {};
+  try {
+    payload = JSON.parse(row.payloadJson) as Partial<ToolApprovalPayload>;
+  } catch {
+    // 损坏 payload 用列兜底
+  }
+  const sessionId = payload.sessionId ?? row.coordinatorId;
+  return {
+    id: row.id,
+    kind: 'tool_approval',
+    sessionId,
+    ...resolveApprovalSessionPresentation(sessionId, row.id, payload),
+    taskTitle: approvalTaskTitle(sessionId, payload),
+    argsPreview: toUserFacingArgsPreview(payload.argsPreview),
+    tool: payload.tool ?? '',
+    displayTool: payload.displayTool,
+    requestedAt: payload.requestedAt ?? row.submittedAt,
+    status: 'voided',
+    voidReason: describeVoided(voided),
+  };
 }

@@ -11,18 +11,18 @@ function durationText(durationMs: number, locale: SessionTaskSlotLocale): string
 
 const messages = {
   zh: {
-    detail: (taskLabel: string, laneKey: string, duration: string) => (
-      `任务「${taskLabel}」在 lane「${laneKey}」占用 ${duration}后仍未收到终态事件，可能是运行进程异常退出。系统已自动释放占位，并将原任务标记为失败。`
+    detail: (taskLabel: string, duration: string) => (
+      `「${taskLabel}」已经 ${duration}没有进展，可能中途异常退出，我已把它标记为失败。`
     ),
     screen: '任务长时间没有回报结束状态，系统已释放它占用的任务队列，请重试',
     spoken: '任务长时间没有回报结束状态，系统已经释放任务队列。这件事没有完成，请重试。',
   },
   en: {
-    detail: (taskLabel: string, laneKey: string, duration: string) => (
-      `Task “${taskLabel}” occupied lane “${laneKey}” for ${duration} without a terminal event, likely because the run process exited unexpectedly. The slot was released automatically and the original task was marked as failed.`
+    detail: (taskLabel: string, duration: string) => (
+      `“${taskLabel}” has made no progress for ${duration} and may have stopped unexpectedly. I’ve marked it as failed.`
     ),
-    screen: 'The task stopped reporting its final state, so its queue slot was released. Please retry',
-    spoken: 'The task stopped reporting its final state, so its queue slot was released. It did not finish. Please retry.',
+    screen: 'The task has made no progress for a long time. Please retry',
+    spoken: 'The task has made no progress for a long time. It did not finish. Please retry.',
   },
 } as const;
 
@@ -31,7 +31,7 @@ const idleFailure = {
   en: (duration: string) => `Background task failed: the command stopped responding for ${duration}`,
 } as const;
 
-/** 未答审批等到上限的失败句：说清是「等你批准等太久」，不是任务本身没响应。 */
+/** 未答审批等到上限的失败句：说清是「等你确认等太久」，不是任务本身没响应。 */
 const approvalWaitFailure = {
   zh: (duration: string) => `后台任务失败：等待你的批准已超过 ${duration}，已取消并释放任务位，可重试`,
   en: (duration: string) => `Background task failed: waited more than ${duration} for your approval, cancelled`,
@@ -39,13 +39,11 @@ const approvalWaitFailure = {
 
 export function formatSessionTaskSlotRecoveryDetail(input: {
   taskLabel: string;
-  laneKey: string;
   occupiedMs: number;
   locale: SessionTaskSlotLocale;
 }): string {
   return messages[input.locale].detail(
     input.taskLabel,
-    input.laneKey,
     durationText(input.occupiedMs, input.locale),
   );
 }
@@ -57,16 +55,55 @@ export function describeSessionTaskSlotRecovery(locale: SessionTaskSlotLocale): 
   return messages[locale];
 }
 
+/** 回收时在途命令可能在等 macOS 系统授权框：框由系统持有、Neo 关不掉，只能提示用户手动处理。 */
+const systemPromptHint = {
+  zh: '系统授权框可能还在屏幕上，请手动点掉或点「不允许」。',
+  en: 'A system permission prompt may still be on screen; dismiss it or choose Don\'t Allow.',
+} as const;
+
+export function getSystemPromptHint(locale: SessionTaskSlotLocale): string {
+  return systemPromptHint[locale];
+}
+
+const automationPromptTimeoutHint = {
+  zh: `这条命令在等一个没人点的 macOS「自动化」授权框，已超时。请在「系统设置」>「隐私与安全性」>「自动化」中允许 Agent Neo 控制相应应用，然后重跑。${systemPromptHint.zh}`,
+  en: `This command was waiting for an unanswered macOS Automation prompt and timed out. In System Settings > Privacy & Security > Automation, allow Agent Neo to control the app, then rerun. ${systemPromptHint.en}`,
+} as const;
+
+export function withAutomationPromptTimeoutHint(
+  text: string,
+  locale: SessionTaskSlotLocale,
+  flag?: boolean,
+): string {
+  if (!flag) return text;
+  const separator = locale === 'zh' ? '' : ' ';
+  return `${automationPromptTimeoutHint[locale]}${separator}${text}`;
+}
+
+function withSystemPromptHint(text: string, locale: SessionTaskSlotLocale, flag?: boolean): string {
+  return flag ? `${text}${locale === 'zh' ? '。' : '. '}${getSystemPromptHint(locale)}` : text;
+}
+
 export function formatSessionCommandTaskIdleFailure(input: {
   idleMs: number;
   locale: SessionTaskSlotLocale;
+  mayAwaitSystemPrompt?: boolean;
 }): string {
-  return idleFailure[input.locale](durationText(input.idleMs, input.locale));
+  return withSystemPromptHint(
+    idleFailure[input.locale](durationText(input.idleMs, input.locale)),
+    input.locale,
+    input.mayAwaitSystemPrompt,
+  );
 }
 
 export function formatSessionTaskApprovalWaitFailure(input: {
   waitMs: number;
   locale: SessionTaskSlotLocale;
+  mayAwaitSystemPrompt?: boolean;
 }): string {
-  return approvalWaitFailure[input.locale](durationText(input.waitMs, input.locale));
+  return withSystemPromptHint(
+    approvalWaitFailure[input.locale](durationText(input.waitMs, input.locale)),
+    input.locale,
+    input.mayAwaitSystemPrompt,
+  );
 }

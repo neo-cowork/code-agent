@@ -9,6 +9,27 @@ export type SessionAutomationType = 'cron' | 'heartbeat' | 'loop' | 'role_wake' 
 /** Cron 运行结果头部行解析出的紧急档位（N-CRON-INBOX-URGENCY-TIER）：must_today 置顶、can_wait 次之、fyi 兜底。 */
 export type CronUrgency = 'must_today' | 'can_wait' | 'fyi';
 
+/**
+ * N-CRON-RUN-COMPLETED-BUT-DENIED：无人值守运行里有命令没获批准且没有产出。
+ * 执行状态保持 completed（拒绝不是任务失败，不触发重试/自动停用），由这个标记
+ * 让运行列表/详情/待过目收件箱把绿色「成功」换成琥珀色「需处理」。
+ * reason 归并自 hostReason.code：user=真人拒、timeout=等批准超时、
+ * cancelled=运行取消/重启作废、other=其余（fail-closed、无审批界面等）。
+ */
+export type CronPermissionDeniedReason = 'user' | 'timeout' | 'cancelled' | 'other';
+
+export interface CronPermissionDeniedMarker {
+  /** 被拒的 ask 级工具调用条数（= steps.length）。 */
+  count: number;
+  steps: Array<{
+    /** 工具内部名（bash / mcp__… 等）。 */
+    tool: string;
+    /** 一句话摘要（命令/路径，<=80 字符，已经过审批预览同款脱敏）。 */
+    summary: string;
+    reason: CronPermissionDeniedReason;
+  }>;
+}
+
 export type SessionAutomationStatus =
   | 'active'
   | 'running'
@@ -90,6 +111,8 @@ export interface SessionAutomationOwnerIdentity {
 
 export interface SessionAutomationConfig extends Record<string, unknown> {
   createdVia?: string;
+  /** 绑定的专家（cron 任务绑定了角色时由桥写入；收件箱据此显示专家名）。 */
+  roleId?: string;
   /** Execution location snapshot for review-inbox presentation. */
   runsOn?: 'local' | 'cloud';
   /** 进程归属戳（见 SessionAutomationOwnerStamp）；进入终态时清除。 */
@@ -113,10 +136,16 @@ export interface SessionAutomationConfig extends Record<string, unknown> {
     digest?: {
       artifactCount: number;
       summaryLine?: string;
+      /** Complete result summary for click-to-expand, without the urgency header. */
+      summaryText?: string;
       artifacts?: Array<{ path: string; openable: boolean }>;
     };
     /** 到达运行次数上限后由 cron 记录的待过目原因。 */
     maxRunsReached?: { maxRuns: number; summary?: string };
+    /** 无人值守运行发现连接器登录丢失：按连接器记最近一次写入的本地日历日（YYYY-MM-DD），同日去重；summary（面向用户，每个连接器一句）只属于 summaryDay 那一天。 */
+    connectorLost?: { days: Record<string, string>; summary?: string; summaryDay?: string };
+    /** 有命令没获批准且无产出的运行标记（N-CRON-RUN-COMPLETED-BUT-DENIED）：收件箱据此显示「需处理」。 */
+    permissionDenied?: CronPermissionDeniedMarker;
   };
   /** 最近一次无人值守运行遇到登录墙；用户过目后清除。 */
   loginWall?: { siteOrigin: string; at: number };
@@ -212,8 +241,24 @@ export interface UpsertSessionAutomationInput {
 
 /** 无人值守停车可见性（N-CRON-UNATTENDED-BASH-PARK-STUCK）：一条「等批准」运行（已 join 到 cron 任务）。 */
 export interface AwaitingApprovalRun {
-  jobId: string;
+  /** Real scheduled job id only; absent for first/event/cadence role wakes. */
+  jobId?: string;
+  /** Wake execution/session identity, independent of the cron job namespace. */
+  runKey?: string;
+  runKind?: 'role_wake';
+  title?: string;
   executionId: string | null;
   requestId: string;
+  sessionId?: string;
   requestedAt: number;
+  /** Approval tool identity, used to present a path or command without exposing raw arguments. */
+  tool?: string;
+  /** 已脱敏的命令/路径预览（argsPreview ?? argsSummary），没有则不带。 */
+  commandPreview?: string;
+}
+
+/** Persisted wake lifecycle and approval outcome, without inventing a cron execution. */
+export interface RoleWakeRunStatus {
+  run: SessionAutomationRecord;
+  approvalTimedOut: boolean;
 }

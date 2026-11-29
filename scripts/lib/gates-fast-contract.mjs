@@ -42,6 +42,24 @@ export function validateFiles(root, files, maxFiles) {
   }
 }
 
+// Plans the vitest gate. <= maxFiles: everything runs locally. Above that, only files PR CI
+// really runs (covered prefix, not in the exclude list) may be deferred; the rest stay local.
+export function planVitest(root, files, policy) {
+  const { maxFiles, deferMaxFiles } = policy;
+  if (files.length <= maxFiles) {
+    validateFiles(root, files, maxFiles);
+    return { mode: 'all-local', selected: files.length, cap: maxFiles, localFiles: [...files], deferredFiles: [] };
+  }
+  validateFiles(root, files, deferMaxFiles);
+  const deferred = (file) => policy.ciCoveredPrefixes.some((prefix) => file.startsWith(prefix)) && !policy.ciNotRunExact.includes(file);
+  const deferredFiles = files.filter(deferred);
+  const localFiles = files.filter((file) => !deferred(file));
+  if (localFiles.length > maxFiles) {
+    throw new Error(`FAIL: selected ${files.length} files; allowed 1..${maxFiles}/${deferMaxFiles}; ${localFiles.length} not covered by PR CI must run locally; never truncate`);
+  }
+  return { mode: 'deferred', selected: files.length, cap: maxFiles, localFiles, deferredFiles };
+}
+
 export function selectTests(policy, changed, regressions = [], deletedFiles = []) {
   const deleted = new Set(deletedFiles);
   const files = new Set(policy.baseline);
@@ -137,7 +155,10 @@ export function renderReceipt(receipt) {
   const ci = receipt.ci.status === 'pending' && receipt.prNumber === null
     ? 'CI: pending (PR not created; authoritative CI evidence will be bound after creation).'
     : `CI: ${receipt.ci.status}`;
-  return [local, ci];
+  const deferred = receipt.vitestDeferred;
+  const tt = receipt.testsTypecheckDeferred;
+  return [local, ...(tt ? [`gates:fast tests-typecheck 本机超预算（${tt.budgetMs}ms），交 PR CI`] : []), ...(deferred ? [`gates:fast vitest deferred to PR CI: selected ${deferred.selected} files > ${deferred.maxFiles}`] : []),
+    ci, ...(receipt.privateCheck ? [`private check: ${receipt.privateCheck.mode} inputHash=${receipt.privateCheck.inputHash.slice(0, 16)}`] : [])];
 }
 
 // ship pr 外层给 gates:fast 180s（~/.local/bin/ship），总上限必须留 10s 给回执落盘与核验。
@@ -147,11 +168,11 @@ const SHIP_OUTER_TIMEOUT_MS = 180000;
  * 预算两层（N-GATESFAST-TOTAL-BUDGET）：budgetsMs 是每格硬上限，budgetMs 是整跑硬上限。
  * 原 60s 累计预算在负载 ~10 时被 9 格常态耗时（合计 60s+）必然耗尽、截在最后一格，与该格自身快慢无关。
  */
-export function validateBudgetPolicy(policy) {
+export function validateBudgetPolicy(policy, outerMs = SHIP_OUTER_TIMEOUT_MS) {
   const total = policy.budgetMs;
-  const ceiling = SHIP_OUTER_TIMEOUT_MS - 10000;
+  const ceiling = outerMs - 10000;
   if (!Number.isInteger(total) || total <= 0 || total > ceiling) {
-    throw new Error(`FAIL: policy.budgetMs must be a positive integer <= ${ceiling}ms (ship outer timeout ${SHIP_OUTER_TIMEOUT_MS}ms)`);
+    throw new Error(`FAIL: policy.budgetMs must be a positive integer <= ${ceiling}ms (ship outer timeout ${outerMs}ms)`);
   }
   const gates = Object.entries(policy.budgetsMs ?? {});
   if (!gates.length) throw new Error('FAIL: policy.budgetsMs must declare per-gate budgets');
@@ -185,8 +206,25 @@ export function extractGateIds(source) {
   return ids;
 }
 
-export function validateGateBudgetCoverage(policy, gateIds) {
-  validateBudgetPolicy(policy);
+/**
+ * 高负载工人机放宽预算（11-08：mini 收活 tests-typecheck/private 一晚超时 77 次，全是负载不是代码）。
+ * GATES_FAST_BUDGET_SCALE=1..3 同比放大每格与整跑预算；外层 ship 超时同步用 SHIP_FASTGATE_TIMEOUT_S 传进来校验。
+ * 不设 = 原预算原外层，笔记本与 CI 行为不变；回执记 budgetScale 供核验。
+ */
+export function scaleBudgetPolicy(policy, env = {}) {
+  const raw = env.GATES_FAST_BUDGET_SCALE;
+  const scale = raw === undefined || raw === '' ? 1 : Number(raw);
+  if (!(scale >= 1 && scale <= 3)) throw new Error(`FAIL: GATES_FAST_BUDGET_SCALE must be within 1..3, got ${raw}`);
+  const outerRaw = env.SHIP_FASTGATE_TIMEOUT_S;
+  const outerMs = outerRaw === undefined || outerRaw === '' ? SHIP_OUTER_TIMEOUT_MS : Number(outerRaw) * 1000;
+  if (!Number.isInteger(outerMs) || outerMs < SHIP_OUTER_TIMEOUT_MS) throw new Error(`FAIL: SHIP_FASTGATE_TIMEOUT_S must be an integer >= ${SHIP_OUTER_TIMEOUT_MS / 1000}, got ${outerRaw}`);
+  if (scale === 1) return { policy, scale, outerMs };
+  const budgetsMs = Object.fromEntries(Object.entries(policy.budgetsMs ?? {}).map(([id, ms]) => [id, Math.round(ms * scale)]));
+  return { policy: { ...policy, budgetMs: Math.round(policy.budgetMs * scale), budgetsMs }, scale, outerMs };
+}
+
+export function validateGateBudgetCoverage(policy, gateIds, outerMs = SHIP_OUTER_TIMEOUT_MS) {
+  validateBudgetPolicy(policy, outerMs);
   if (!Array.isArray(gateIds) || gateIds.length === 0) {
     throw new Error('FAIL: gateIds must contain the literal gates-fast registrations');
   }
@@ -218,4 +256,10 @@ export function budgetFailure(deadline, argv) {
   return deadline.limit === 'gate'
     ? `FAIL: gate budget ${deadline.limitMs}ms exceeded${where}`
     : `FAIL: total budget ${deadline.limitMs}ms exhausted${where}`;
+}
+
+/** CI 环境（GitHub Actions 等设 CI=true）：tests-typecheck 不允许 deferred，必须全量跑完 */
+export function isCi(env = {}) {
+  const v = env.CI;
+  return v !== undefined && v !== '' && v !== '0' && String(v).toLowerCase() !== 'false';
 }

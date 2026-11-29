@@ -1,7 +1,10 @@
 import { isClosedTaskStatus, statusRequiresWaitReason } from '@shared/contract/planning';
 import type { RunUiState, TaskRecord } from '../types/runWorkbench';
+import { languages } from '../i18n';
+import { backgroundTaskLabel } from './agentRoleLabel';
+import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
 
-export type TaskRailMode = 'simple' | 'checklist';
+type TaskRailMode = 'simple' | 'checklist';
 
 export interface TaskRailStepView {
   title: string;
@@ -22,6 +25,7 @@ export interface TaskRailView {
   mode: TaskRailMode;
   title: string;
   status: TaskRecord['status'];
+  failed?: boolean;
   visibleSteps: TaskRailStepView[];
   completedSteps: TaskRailStepView[];
   hiddenCompletedCount: number;
@@ -31,6 +35,8 @@ export interface TaskRailView {
   taskCount: number;
   dependencySummary?: TaskRailDependencySummary;
   currentAction?: string;
+  /** currentAction 被清洗掉时的类别；渲染层用 taskBlockedReason[category] 兜底（ADR-050） */
+  currentActionCategory?: TaskRecord['resumeHintCategory'];
 }
 
 const UTILITY_STEP_PATTERNS = [
@@ -74,7 +80,7 @@ function statusLabel(status: TaskRecord['status']): string {
   }
 }
 
-function runStatusLabel(run?: RunUiState | null): string | null {
+function runStatusLabel(run?: RunUiState | null, language: 'zh' | 'en' = 'zh'): string | null {
   if (!run) return null;
   switch (run.status) {
     case 'completed':
@@ -82,7 +88,7 @@ function runStatusLabel(run?: RunUiState | null): string | null {
     case 'blocked':
       return '已阻塞';
     case 'waiting_approval':
-      return '等你确认';
+      return WAITING_ON_USER_LABELS[language].approval;
     case 'planning':
       return '正在分析';
     case 'using_tools':
@@ -96,14 +102,14 @@ function runStatusLabel(run?: RunUiState | null): string | null {
   }
 }
 
-function simpleTitle(task: TaskRecord, run?: RunUiState | null): string {
+function simpleTitle(title: string, task: TaskRecord, run?: RunUiState | null, language: 'zh' | 'en' = 'zh'): string {
   // 有明确标题优先显示标题（行内已单独展示状态标签，无需用状态词顶替标题）——
   // 否则终态的后台任务（如"循环 · …"失败）会丢掉名字、只剩"已阻塞/已取消"。
-  if (task.title) return task.title;
+  if (title) return title;
   if (isClosedTaskStatus(task.status) || statusRequiresWaitReason(task.status)) {
     return statusLabel(task.status);
   }
-  return runStatusLabel(run) || statusLabel(task.status);
+  return runStatusLabel(run, language) || statusLabel(task.status);
 }
 
 function toStepViews(task: TaskRecord): TaskRailStepView[] {
@@ -120,7 +126,8 @@ function toStepViews(task: TaskRecord): TaskRailStepView[] {
     .filter((step) => step.title && !isUtilityStepTitle(step.title));
 }
 
-export function deriveTaskRailView(task: TaskRecord, run?: RunUiState | null): TaskRailView {
+export function deriveTaskRailView(task: TaskRecord, run?: RunUiState | null, language: 'zh' | 'en' = 'zh'): TaskRailView {
+  const title = task.displayTitle ?? backgroundTaskLabel(task, languages[language]);
   const taskSteps = toStepViews(task);
   const waitingCount = taskSteps.filter((step) => (step.blockedByTitles?.length ?? 0) > 0).length;
   const unlockingCount = taskSteps.filter((step) => (step.blockedTaskTitles?.length ?? 0) > 0).length;
@@ -135,12 +142,15 @@ export function deriveTaskRailView(task: TaskRecord, run?: RunUiState | null): T
   // 后台/定时任务（global/scheduled）的 steps 是状态/时长/输出等元信息，不是子任务，
   // 不能当多任务清单渲染——否则单个后台任务会显示成"已完成 N 个任务（共 M 个）"。
   const isChecklist = task.scope === 'session' && taskSteps.length >= 2;
+  const currentAction = task.resumeHint && task.resumeHint !== task.title ? task.resumeHint : undefined;
+  const currentActionCategory = currentAction ? undefined : task.resumeHintCategory;
 
   if (!isChecklist) {
     return {
       mode: 'simple',
-      title: simpleTitle(task, run),
+      title: simpleTitle(title, task, run, language),
       status: task.status,
+      failed: task.failed,
       visibleSteps: [],
       completedSteps: [],
       hiddenCompletedCount: 0,
@@ -149,14 +159,16 @@ export function deriveTaskRailView(task: TaskRecord, run?: RunUiState | null): T
       total,
       taskCount,
       dependencySummary,
-      currentAction: task.resumeHint && task.resumeHint !== task.title ? task.resumeHint : undefined,
+      currentAction,
+      currentActionCategory,
     };
   }
 
   return {
     mode: 'checklist',
-    title: task.title || runStatusLabel(run) || statusLabel(task.status),
+    title: title || runStatusLabel(run, language) || statusLabel(task.status),
     status: task.status,
+    failed: task.failed,
     visibleSteps: taskSteps,
     completedSteps: [],
     hiddenCompletedCount: 0,
@@ -165,6 +177,7 @@ export function deriveTaskRailView(task: TaskRecord, run?: RunUiState | null): T
     total,
     taskCount,
     dependencySummary,
-    currentAction: task.resumeHint && task.resumeHint !== task.title ? task.resumeHint : undefined,
+    currentAction,
+    currentActionCategory,
   };
 }

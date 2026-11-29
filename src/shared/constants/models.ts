@@ -125,14 +125,124 @@ export const PROVIDER_MODELS_MAP: Record<string, ProviderInfo> = Object.fromEntr
   PROVIDER_MODELS.map((p) => [p.id, p])
 );
 
-export const MODEL_LABELS: Record<string, string> = Object.fromEntries(
-  PROVIDER_MODELS.flatMap((provider) =>
-    provider.models.map((model) => [model.id, model.label] as const)
-  )
-);
+/**
+ * Labels for runtime-only models that are real routing targets but intentionally
+ * absent from the catalog so they do not become selectable provider rows.
+ */
+const RUNTIME_ONLY_MODEL_LABELS: Record<string, string> = {
+  'glm-5.3': 'GLM-5.3',
+  // 注册表（BASE + ADDITIONAL = host PROVIDER_REGISTRY 全量）里登记但刻意不进 catalog
+  // 的模型（进 catalog 会变成设置页可选行）；标签取注册表 name，去掉末尾中文括号后缀
+  // （半角 (…) / 全角 （…） 都去）。新增注册模型没补标签会被
+  // tests/unit/shared/modelDisplayLabels.test.ts 钉红——那道门扫的是全量 patched 注册表。
+  // minimax
+  'abab6.5s-chat': 'abab6.5s',
+  'abab6.5-chat': 'abab6.5',
+  'abab5.5s-chat': 'abab5.5s',
+  'abab5.5-chat': 'abab5.5',
+  // gemini（直连侧未进 catalog 的档位）
+  'gemini-3-pro': 'Gemini 3 Pro',
+  'gemini-3-flash': 'Gemini 3 Flash',
+  'gemini-2.5-flash-lite': 'Gemini 2.5 Flash Lite',
+  // volcengine
+  'doubao-1.5-pro-256k': 'Doubao 1.5 Pro 256K',
+  'doubao-1.5-thinking-pro': 'Doubao 1.5 Thinking Pro',
+  'doubao-seed-1-6-vision-250815': 'Doubao Seed 1.6 Vision',
+  // xiaomi
+  'neohorse-1.5-flash-preview': 'NeoHorse 1.5 Flash',
+  // openrouter（label 查表是精确匹配，带上游前缀的完整 id 就是运行时真源 id）
+  'google/gemini-3-pro-preview': 'Gemini 3 Pro',
+  'google/gemma-3n-e2b-it:free': 'Gemma 3',
+  'anthropic/claude-opus-4.5': 'Claude Opus 4.5',
+  'anthropic/claude-sonnet-4.5': 'Claude Sonnet 4.5',
+  'anthropic/claude-haiku-4.5': 'Claude Haiku 4.5',
+  'openai/gpt-5.2': 'GPT-5.2',
+  'openai/gpt-5.2-codex': 'GPT-5.2 Codex',
+  'meta-llama/llama-3.3-70b-instruct:free': 'Llama 3.3 70B',
+  'meta-llama/llama-4-maverick': 'Llama 4 Maverick',
+  'deepseek/deepseek-v3.2': 'DeepSeek V3.2',
+  'deepseek/deepseek-r1-0528:free': 'DeepSeek R1',
+  // BASE_PROVIDER_REGISTRY（基础注册表）里同样没进 catalog 的模型，标签规则同上。
+  // deepseek
+  'deepseek-coder': 'DeepSeek Coder',
+  // claude（带日期后缀的正式 id）
+  'claude-sonnet-4-20250514': 'Claude 4 Sonnet',
+  'claude-3-5-sonnet-20241022': 'Claude 3.5 Sonnet',
+  'claude-3-5-haiku-20241022': 'Claude 3.5 Haiku',
+  // openai
+  'gpt-4o': 'GPT-4o',
+  'gpt-4o-mini': 'GPT-4o Mini',
+  // groq（带上游前缀的完整 id 就是运行时真源 id，同 openrouter 按精确匹配查表）
+  'meta-llama/llama-4-maverick-17b-128e-instruct': 'Llama 4 Maverick',
+  'meta-llama/llama-4-scout-17b-16e-instruct': 'Llama 4 Scout',
+  'openai/gpt-oss-20b': 'GPT OSS 20B',
+  'llama-3.1-8b-instant': 'Llama 3.1 8B',
+  'moonshotai/kimi-k2-instruct': 'Kimi K2',
+  'groq/compound': 'Groq Compound',
+  // local（Ollama 的 tag 形式 id，冒号是 id 的一部分）
+  'qwen2.5-coder:7b': 'Qwen 2.5 Coder 7B',
+  'qwen3:8b': 'Qwen3 8B',
+  'qwen3:32b': 'Qwen3 32B',
+  'gemma4:12b': 'Gemma4 12B',
+  'gemma4:27b': 'Gemma4 27B',
+  'deepseek-r1:7b': 'DeepSeek R1 7B',
+  'deepseek-r1:32b': 'DeepSeek R1 32B',
+  'llama4-scout:17b': 'Llama4 Scout 17B',
+  'codestral:22b': 'Codestral 22B',
+  // zhipu
+  'codegeex-4': 'CodeGeeX-4',
+  'cogview-3-flash': 'CogView-3 Flash',
+  'cogvideox-flash': 'CogVideoX Flash',
+  // qwen
+  'qwen-max': 'Qwen Max',
+  'qwen-plus': 'Qwen Plus',
+  'qwen-turbo': 'Qwen Turbo',
+  'qwq-plus': 'QwQ Plus',
+  'qvq-max': 'QVQ Max',
+  'qwen3-coder-plus': 'Qwen3 Coder Plus',
+  'qwen3-coder-flash': 'Qwen3 Coder Flash',
+  'qwen-coder-plus': 'Qwen Coder Plus',
+  'qwen3-vl-plus': 'Qwen3 VL Plus',
+  'qwen3-vl-flash': 'Qwen3 VL Flash',
+  'qwen-vl-ocr': 'Qwen VL OCR',
+  'qwen-omni-turbo': 'Qwen Omni Turbo',
+  'qwen3-omni-flash': 'Qwen3 Omni Flash',
+  'qwen-image-max': 'Qwen Image Max',
+  'qwen-image-edit-max': 'Qwen Image Edit',
+  'qwen3-tts-flash': 'Qwen3 TTS Flash',
+  'qwen3-asr-flash-realtime': 'Qwen3 ASR Flash',
+  'qwen2.5-7b-instruct-1m': 'Qwen 2.5 7B 1M',
+  'qwen-mt-turbo': 'Qwen MT Turbo',
+  'text-embedding-v4': 'Text Embedding V4',
+  // moonshot
+  'moonshot-v1-8k': 'Moonshot V1 8K',
+  'moonshot-v1-32k': 'Moonshot V1 32K',
+  'moonshot-v1-128k': 'Moonshot V1 128K',
+};
+
+const MODEL_LABELS: Record<string, string> = {
+  ...Object.fromEntries(
+    PROVIDER_MODELS.flatMap((provider) =>
+      provider.models.map((model) => [model.id, model.label] as const)
+    )
+  ),
+  ...RUNTIME_ONLY_MODEL_LABELS,
+};
+
+/**
+ * 未登记 id 的可读名回落：按 `-`/`_` 切词、丢弃空段、每词首字母大写、空格连接。
+ * my-custom-model-v2 → My Custom Model V2；空串 → 空串（保持原行为）。
+ */
+function readableModelIdFallback(modelId: string): string {
+  return modelId
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
 
 export function getModelDisplayLabel(modelId: string): string {
-  return MODEL_LABELS[modelId] ?? modelId;
+  return MODEL_LABELS[modelId] ?? readableModelIdFallback(modelId);
 }
 
 /** 模型 id → 能力档（catalog 标注的唯一消费入口，未标注 = standard） */
@@ -259,6 +369,8 @@ export const MODEL_FEATURES: Record<string, ('tool' | 'vision' | 'reasoning')[]>
   'doubao-seed-1-6-flash': ['tool'],
   'doubao-seed-1-6-lite': ['tool'],
   // xiaomi MiMo（thinking-mode + tool calling）
+  'neohorse-1.5-flash-preview': ['tool', 'vision'],
+  'mimo-v2.6-flash': ['tool', 'vision', 'reasoning'],
   'mimo-v2.5-pro': ['tool', 'reasoning'],
   'mimo-v2.5': ['tool', 'reasoning'],
   'mimo-v2-pro': ['tool', 'reasoning'],
@@ -286,6 +398,23 @@ export const MODEL_FEATURES: Record<string, ('tool' | 'vision' | 'reasoning')[]>
  * quick 默认档 glm-5.3-flash 不在此列，请求体保持原样（逐字节不变）。
  */
 export const QUICK_LANE_LOW_REASONING_EFFORT_MODELS: readonly string[] = ['glm-5.3'];
+
+/**
+ * 实际会思考、但 MODEL_FEATURES 没标 reasoning 的 quick 车道模型：同样发 thinking:{type:'disabled'}。
+ * 不去改 MODEL_FEATURES：那会牵动模型切换器的力度选项与能力矩阵。
+ * neohorse-1.5-flash-preview 不关思考时，会话判官（768 token / 8s）实测 1500 个 token 全是推理、
+ * 正文为空且耗时 16s+；关掉后同一提示词约 4.5s、441 token、JSON 完整。
+ */
+export const QUICK_LANE_THINKING_OFF_MODELS: readonly string[] = ['neohorse-1.5-flash-preview'];
+
+/**
+ * 默认引擎（buildVendorCompatSettings）对「不能关思考」的模型发 reasoning_effort:'low'。
+ * 精确 id 匹配，只含 glm-5.3；glm-5.3-flash 不在此列，请求体保持原样。
+ * 该模型只接受 max/high/low，省略该字段时推理会吃光输出预算
+ * （平台游戏提示实测 omit 0/4 写完文件，low 4/4）。effort 滑块不转发，固定 low。
+ * quick 车道用上面那份名单，这里不复用，两条车道各自维护。
+ */
+export const DEFAULT_ENGINE_LOW_REASONING_EFFORT_MODELS: readonly string[] = ['glm-5.3'];
 
 /**
  * 模型缩写 — 状态栏 ModelIndicator 显示用。
@@ -338,53 +467,8 @@ export const MODEL_ABBREV: Record<string, string> = {
   'claude-opus-4-20250514': 'opus-4',
 };
 
-export function getModelAbbrev(modelId: string): string {
-  return MODEL_ABBREV[modelId] ?? modelId.slice(0, 12);
-}
-
 /** 智谱视觉模型（支持 base64）。glm-4.1v-thinking-flash 是免费档，带推理链。 */
 export const ZHIPU_VISION_MODEL = 'glm-4.1v-thinking-flash' as const;
-
-/**
- * 已知支持视觉的 model id 列表（文档用，运行时仍以 model-catalog.json 的
- * `capabilities: ['vision', ...]` 为权威标识，通过 ModelRouter.getModelInfo
- * 的 supportsVision 标志检测）。
- *
- * 用户分发场景：OCR 走 macOS Vision Framework（vision-ocr binary，零配置）。
- * 复合视觉理解（看图说话/截图分析）则需要用户配置以下任一支持视觉的模型——
- * 推荐配置 1 个即可，咱们走 getModelForCapability('vision') 路由自动选。
- */
-export const VISION_CAPABLE_MODELS = [
-  // OpenAI
-  'gpt-4o',
-  'gpt-4o-mini',
-  'gpt-4-turbo',
-  'gpt-5',
-  // Anthropic
-  'claude-sonnet-4-6',
-  'claude-opus-4-7',
-  'claude-3-5-sonnet-20241022',
-  // Google
-  'gemini-2.5-pro',
-  'gemini-2.5-flash',
-  // 智谱
-  'glm-4.1v-thinking-flash',
-  'glm-4.6v',
-  // 小米 MiMo
-  'mimo-vl-7b',
-  'mimo-v2.5-omni',
-  // 阿里通义 Qwen
-  'qwen-vl-max',
-  'qwen-vl-plus',
-  'qwen2.5-vl-72b-instruct',
-  // 字节豆包
-  'doubao-vision-pro-32k',
-  'doubao-vision-lite-32k',
-  // Moonshot Kimi
-  'moonshot-v1-128k-vision-preview',
-  // OpenRouter routes (兜底)
-  'google/gemini-2.0-flash-exp:free',
-] as const;
 
 /**
  * visual_edit 工具专用模型配置 — 可被环境变量 override。
@@ -397,43 +481,6 @@ export const VISUAL_EDIT_MODEL_VISION = ZHIPU_VISION_MODEL;
 
 /** Mermaid 在线渲染 API */
 export const MERMAID_INK_API = 'https://mermaid.ink';
-
-/**
- * Model ID → tokenizer family mapping.
- * GPT-family models (OpenAI, Claude via cl100k approximation, etc.) all use
- * the same BPE vocabulary in gpt-tokenizer.  Extend this map when new
- * tokenizer families are added.
- */
-export const TOKENIZER_MAP: Record<string, 'cl100k_base' | 'o200k_base'> = {
-  // OpenAI GPT-4 / GPT-3.5 family
-  'gpt-4': 'cl100k_base',
-  'gpt-4-turbo': 'cl100k_base',
-  'gpt-4o': 'o200k_base',
-  'gpt-3.5-turbo': 'cl100k_base',
-  // Claude — approximated with cl100k (closest public BPE)
-  'claude-3-5-sonnet-20241022': 'cl100k_base',
-  'claude-sonnet-4-6': 'cl100k_base',
-  // DeepSeek — cl100k approximation
-  'deepseek-flash': 'cl100k_base',
-  'deepseek-v4-flash': 'cl100k_base',
-  'deepseek-v4-pro': 'cl100k_base',
-  'deepseek-chat': 'cl100k_base',
-  'deepseek-reasoner': 'cl100k_base',
-  // Kimi / Moonshot — cl100k approximation
-  'kimi-k2.6': 'cl100k_base',
-  'kimi-k2.5': 'cl100k_base',
-  'moonshot-v1-8k': 'cl100k_base',
-  'moonshot-v1-32k': 'cl100k_base',
-  'moonshot-v1-128k': 'cl100k_base',
-  // 小米 MiMo — cl100k approximation（小米未公开 tokenizer，沿用通用近似）
-  'mimo-v2.5-pro': 'cl100k_base',
-  'mimo-v2.5': 'cl100k_base',
-  'mimo-v2-pro': 'cl100k_base',
-  'mimo-v2-omni': 'cl100k_base',
-} as const;
-
-/** Default tokenizer used when model is not in TOKENIZER_MAP */
-export const DEFAULT_TOKENIZER = 'cl100k_base' as const;
 
 // ============================================================================
 // Step 7 PR 1: Model domain capability — 单一权威源 (constants 路线)
@@ -454,32 +501,10 @@ export const DEFAULT_TOKENIZER = 'cl100k_base' as const;
 export type ModelDomainCapability = 'tool' | 'vision' | 'reasoning' | 'long-context' | 'search';
 
 /** `'long-context'` 判定阈值 — context window 超过该值即视为长上下文。 */
-export const LONG_CONTEXT_THRESHOLD = 100_000;
+const LONG_CONTEXT_THRESHOLD = 100_000;
 
 function modelIdLooksSearchCapable(modelId: string): boolean {
   return /sonar|search|perplexity/i.test(modelId);
-}
-
-/**
- * 查询 model 的领域能力标签集合。
- *
- * 数据合成：
- * - `MODEL_FEATURES[modelId]` 的 `'tool'/'vision'/'reasoning'` 字面量直接采用
- * - `'long-context'` 按 `getContextWindow(modelId) > LONG_CONTEXT_THRESHOLD` 派生
- * - `'search'` 按搜索特化 model id 派生
- *
- * 未知 model id 返回空数组（不抛错），由调用方决定 fallback。
- */
-export function getModelCapabilities(modelId: string): ModelDomainCapability[] {
-  const features = MODEL_FEATURES[modelId] ?? [];
-  const caps: ModelDomainCapability[] = [...features];
-  if (getContextWindow(modelId) > LONG_CONTEXT_THRESHOLD) {
-    caps.push('long-context');
-  }
-  if (modelIdLooksSearchCapable(modelId)) {
-    caps.push('search');
-  }
-  return caps;
 }
 
 /**

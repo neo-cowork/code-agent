@@ -107,7 +107,54 @@ describe('mailDraftModule (native)', () => {
       getMock.mockReturnValue(undefined);
       const result = await run(validArgs);
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.code).toBe('NOT_INITIALIZED');
+      if (!result.ok) {
+        expect(result.code).toBe('NOT_INITIALIZED');
+        expect(result.error).toContain('Mail is not connected on this computer, so email cannot be created');
+        expect(result.error).toContain('Connectors page');
+        expect(result.error).not.toContain('connector is not available');
+      }
+    });
+
+    it('sanitizes osascript failures and preserves the raw detail only in the warning', async () => {
+      const ctx = makeCtx();
+      const rawError = Object.assign(
+        new Error("Command failed: osascript -e 'tell application \"Mail\" to get every item'\n1: execution error: denied"),
+        { stderr: 'Not authorized to send Apple events to Mail.', code: 1 },
+      );
+      execMock.mockRejectedValue(rawError);
+      const result = await run(validArgs, ctx);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).not.toContain('osascript -e');
+        expect(result.error).not.toContain('tell application');
+        expect(result.error).toContain('Do not work around this by running osascript or AppleScript through Bash or any script; tell the user what failed.');
+        const failed = result as typeof result & { meta?: { failureReason?: string; artifact?: { preview?: string; metadata?: { failureReason?: string } } } };
+        expect(failed.meta?.failureReason).toBe(result.error);
+        expect(failed.meta?.artifact?.preview).not.toContain('osascript -e');
+        expect(failed.meta?.artifact?.preview).not.toContain('tell application');
+        expect(failed.meta?.artifact?.metadata?.failureReason).toBe(result.error);
+      }
+      expect(ctx.logger.warn).toHaveBeenCalledWith(
+        'mail_draft osascript failed',
+        { connector: 'mail', code: 'not_authorized', detail: 'Not authorized to send Apple events to Mail.' },
+      );
+      expect((result as { code?: string }).code).toBe('not_authorized');
+    });
+
+    it('does not read a refusal out of the script body or a killed run (the draft may already be saved)', async () => {
+      const body = Object.assign(new Error("Command failed: osascript -e 'make new outgoing message with content \"Not authorized to send Apple events (-1743)\"'"), { stderr: 'execution error: Mail got an error: timed out (-1712)' });
+      execMock.mockRejectedValue(body);
+      expect((await run(validArgs) as { code?: string }).code).toBeUndefined();
+      const killed = Object.assign(new Error('Command failed: osascript'), { killed: true, signal: 'SIGTERM', stderr: 'Not authorized to send Apple events to Mail. (-1743)' });
+      execMock.mockRejectedValue(killed);
+      expect((await run(validArgs) as { code?: string }).code).toBeUndefined();
+    });
+
+    it('carries no code for a timeout or a plain connector error (only a refusal parks)', async () => {
+      execMock.mockRejectedValue(Object.assign(new Error('Command failed: osascript'), { killed: true, signal: 'SIGTERM' }));
+      expect((await run(validArgs) as { code?: string }).code).toBeUndefined();
+      execMock.mockRejectedValue(new Error('mail locked'));
+      expect((await run(validArgs) as { code?: string }).code).toBeUndefined();
     });
 
     it('wraps connector errors', async () => {

@@ -19,7 +19,9 @@ import type { SubagentExecutionContext as PipelineExecutionContext } from './sub
 import type { createMemberAnswerLedger } from './memberInputWindDown';
 import { createSubagentTurnObservability, type SubagentRunEndStatus } from './subagentTurnTrace';
 import type { SubagentToolSurface } from './subagentExecutorToolDefs';
-import type { buildContextSnapshot } from './subagentExecutorProjection';
+import { createRuntimeMessage, type RuntimeMessage, type buildContextSnapshot } from './subagentExecutorProjection';
+import { AntiPatternDetector } from './antiPattern/detector';
+import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { adoptOrphanTasks } from '../services/planning/taskStore';
 import { runRoleWriteBack, recordRoleParticipation } from '../services/roleAssets';
 import { SubagentDoomLoopStopError } from './subagentDoomLoopGuard';
@@ -27,13 +29,53 @@ import {
   flushSubagentCancellation,
   getSubagentIdleTimeout,
 } from './subagentExecutorCancellation';
+import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
+import { resolveStoppedTaskOutcome } from '../services/commandCenter/sessionTaskStopConclusion';
+import { buildStepCapConclusion } from './subagentStepCapConclusion';
 import {
   agentFailureCodeFromCancellationReason,
   inferAgentFailureCode,
 } from '../../shared/contract/agentFailure';
 import { normalizeCancellationReason, type CancellationReason } from '../../shared/contract/cancellation';
+import {
+  appendSubagentLeftoverShellReport,
+  appendSubagentLeftoverShellReportToError,
+  reportSubagentLeftoverShells,
+} from './subagentLeftoverShells';
+
+export { appendSubagentLeftoverShellReport, reportSubagentLeftoverShells } from './subagentLeftoverShells';
 
 const logger = createLogger('SubagentExecutor');
+
+const TEXT_TOOL_CALL_MAX_RETRIES = 2;
+
+class SubagentTextToolCallError extends Error {
+  constructor() {
+    super('The sub-agent could not produce a result: it kept describing actions instead of carrying them out.');
+  }
+}
+
+/** Repair plain-text action imitations before they reach the answer ledger. */
+export class SubagentTextToolCallGuard {
+  private readonly detector = new AntiPatternDetector();
+  private retries = 0;
+
+  retry(content: string, messages: RuntimeMessage[], canContinue: boolean): boolean {
+    const match = this.detector.detectFailedToolCallPattern(content, 'explicit-calls');
+    if (!match) return false;
+    if (!canContinue || this.retries >= TEXT_TOOL_CALL_MAX_RETRIES) {
+      logger.warn('Subagent text tool-call repair exhausted; failing without a result');
+      throw new SubagentTextToolCallError();
+    }
+    this.retries++;
+    logger.warn(`Subagent text tool-call nudge/retry ${this.retries}/${TEXT_TOOL_CALL_MAX_RETRIES}`);
+    messages.push(
+      createRuntimeMessage({ role: 'assistant', content }),
+      createRuntimeMessage({ role: 'system', content: this.detector.generateToolCallFormatError(match.toolName, content) }),
+    );
+    return true;
+  }
+}
 
 type MemberAnswerLedger = ReturnType<typeof createMemberAnswerLedger>;
 type SubagentTurnObservability = ReturnType<typeof createSubagentTurnObservability>;
@@ -73,6 +115,9 @@ export interface SubagentCompletionDeps {
 
 export interface SubagentCompletionState {
   iterations: number;
+  /** 步数上限与对话记录：步数用尽且无文字时据此拼收尾话术 */
+  maxIterations?: number;
+  messages?: ReadonlyArray<{ role: string; content?: unknown; toolCalls?: ReadonlyArray<{ arguments?: Record<string, unknown> }> }>;
   latestContextSnapshot: SubagentContextSnapshot;
 }
 
@@ -126,6 +171,7 @@ export async function handleSubagentAbort(
   agentTask.fail(errorMsg);
   // orphan 接管（roadmap 2.6）
   adoptOrphanTasks(sessionId, pipelineContext.agentId);
+  const leftoverReport = reportSubagentLeftoverShells(executionAgentId, 'cancelled');
   if (context.spawnGuardId) {
     getSpawnGuard().cancelDescendants(context.spawnGuardId, 'parent-cancel');
   }
@@ -133,10 +179,11 @@ export async function handleSubagentAbort(
   context.hooks?.triggerSubagentStop(config.name, answerLedger.settled() || undefined, sessionId, agentTask.id).catch(silence(logger, 'triggerSubagentStop:abort', 'warn'));
   return {
     success: false,
-    output: answerLedger.settled(),
+    output: appendSubagentLeftoverShellReport(answerLedger.settled(), leftoverReport),
     error: errorMsg,
     toolsUsed: [...new Set(toolsUsed)],
     toolCallCount: turnObservability.getToolCallCount(),
+    filesChanged: turnObservability.getFilesChanged(),
     iterations,
     tokensUsed: getTotalTokens(),
     cost: getTotalCost(),
@@ -161,6 +208,13 @@ export function finalizeSubagentSuccess(
   } = deps;
   const { iterations, latestContextSnapshot } = state;
   const finalOutput = answerLedger.settled();
+  if (new AntiPatternDetector().detectFailedToolCallPattern(finalOutput, 'explicit-calls')) {
+    return handleSubagentFailure(deps, { ...state, error: new SubagentTextToolCallError() });
+  }
+  const conclusionText = stripCardToolCallMarkup(finalOutput);
+  const stepCapConclusion = !conclusionText && state.maxIterations !== undefined && iterations >= state.maxIterations
+    ? buildStepCapConclusion({ iterations, maxIterations: state.maxIterations, messages: state.messages ?? [] })
+    : undefined;
 
   // Get final cost
   cleanupTimer();
@@ -170,13 +224,14 @@ export function finalizeSubagentSuccess(
   // Record final output in transcript and close AgentTask lifecycle
   agentTask.appendTranscript({
     role: 'assistant',
-    content: finalOutput || 'Subagent completed without output',
+    content: finalOutput || stepCapConclusion || 'Subagent completed without output',
     timestamp: Date.now(),
   });
   agentTask.stop();
 
   // orphan 接管（roadmap 2.6）：正常结束时名下未收口任务回归主会话
   adoptOrphanTasks(sessionId, pipelineContext.agentId);
+  const leftoverReport = reportSubagentLeftoverShells(executionAgentId, 'completed');
   if (context.spawnGuardId) {
     getSpawnGuard().cancelDescendants(context.spawnGuardId, 'parent-gone');
   }
@@ -208,12 +263,22 @@ export function finalizeSubagentSuccess(
     recordRoleParticipation(sessionId, config.roleId);
   }
 
+  // leftoverReport 来自上面唯一一次 reportSubagentLeftoverShells（有副作用，不重扫），随 stopHint 带给后台注册表。
+  const stopHint: SubagentResult['stopHint'] | undefined = conclusionText ? undefined
+    : stepCapConclusion
+      ? { kind: 'step_cap', conclusion: stepCapConclusion, leftoverReport }
+      : { kind: 'no_conclusion', conclusion: resolveStoppedTaskOutcome({ status: 'completed', detail: '' }).detail, leftoverReport };
+
   terminal.status = 'completed';
   return {
     success: true,
-    output: finalOutput || 'Subagent completed without output',
+    output: appendSubagentLeftoverShellReport(
+      finalOutput || 'Subagent completed without output',
+      leftoverReport,
+    ),
     toolsUsed: [...new Set(toolsUsed)],
     toolCallCount: turnObservability.getToolCallCount(),
+    filesChanged: turnObservability.getFilesChanged(),
     iterations,
     tokensUsed: getTotalTokens(),
     cost: getTotalCost(),
@@ -222,6 +287,8 @@ export function finalizeSubagentSuccess(
     // N-SUBAGENT-ZEROTOOLS：部分声明的工具没装配上时不失败，但清单必须带回
     // 父模型（由调用方透传），让父模型自行裁量这结果可信到什么程度。
     ...(surface.missingToolNames.length > 0 ? { missingTools: [...surface.missingToolNames] } : {}),
+    // 仅提示、不改判：前台 Task / 工作流子代理照旧按成功返回，只有后台注册表据此改写成白话停止说明。
+    ...(stopHint ? { stopHint } : {}),
   };
 }
 
@@ -253,6 +320,7 @@ export function handleSubagentFailure(
 
   // orphan 接管（roadmap 2.6）
   adoptOrphanTasks(sessionId, pipelineContext.agentId);
+  const leftoverReport = reportSubagentLeftoverShells(executionAgentId, 'failed');
   if (context.spawnGuardId) {
     getSpawnGuard().cancelDescendants(context.spawnGuardId, 'parent-cancel');
   }
@@ -262,13 +330,37 @@ export function handleSubagentFailure(
   if (context.hooks) {
     context.hooks.triggerSubagentStop(
       config.name,
-      answerLedger.settled() || undefined,
+      error instanceof SubagentTextToolCallError ? undefined : answerLedger.settled() || undefined,
       sessionId,
       agentTask.id,
     ).catch(() => {});
   }
 
-  if (error instanceof SubagentDoomLoopStopError) return { ...error.toResult(answerLedger.settled(), toolsUsed, iterations, getTotalTokens(), getTotalCost(), executionAgentId, latestContextSnapshot), toolCallCount: turnObservability.getToolCallCount() };
+  if (error instanceof SubagentTextToolCallError) {
+    terminal.status = 'failed';
+    return {
+      success: false,
+      output: appendSubagentLeftoverShellReport('', leftoverReport),
+      error: error.message,
+      failureCode: AgentFailureCode.ModelError,
+      toolsUsed: [...new Set(toolsUsed)],
+      toolCallCount: turnObservability.getToolCallCount(),
+      iterations,
+      tokensUsed: getTotalTokens(),
+      cost: getTotalCost(),
+      agentId: executionAgentId,
+      contextSnapshot: latestContextSnapshot,
+    };
+  }
+
+  if (error instanceof SubagentDoomLoopStopError) {
+    const result = error.toResult(answerLedger.settled(), toolsUsed, iterations, getTotalTokens(), getTotalCost(), executionAgentId, latestContextSnapshot);
+    return {
+      ...result,
+      output: appendSubagentLeftoverShellReport(result.output, leftoverReport),
+      toolCallCount: turnObservability.getToolCallCount(),
+    };
+  }
   const preservedExit = answerLedger.failureExit(error, {
     signalAborted: effectiveSignal.aborted,
     signalReason: effectiveSignal.reason,
@@ -280,15 +372,23 @@ export function handleSubagentFailure(
     agentId: executionAgentId,
     contextSnapshot: latestContextSnapshot,
   });
-  if (preservedExit) return preservedExit;
+  if (preservedExit) {
+    return {
+      ...preservedExit,
+      filesChanged: turnObservability.getFilesChanged(),
+      output: appendSubagentLeftoverShellReport(preservedExit.output, leftoverReport),
+    };
+  }
+
+  const reportedError = appendSubagentLeftoverShellReportToError(error, leftoverReport);
 
   // 把已消耗的 outputTokens 挂到 error 上，让 dynamic-workflow 的 BudgetTracker 在抛出路径
   // 也能记账（provider 产出部分 output 后崩的场景，Codex R2 MED#4）。不影响既有错误处理。
-  if (error && typeof error === 'object') {
+  if (reportedError && typeof reportedError === 'object') {
     try {
-      (error as { tokensUsed?: number; cost?: number }).tokensUsed = getTotalTokens();
-      (error as { tokensUsed?: number; cost?: number }).cost = getTotalCost();
+      (reportedError as { tokensUsed?: number; cost?: number }).tokensUsed = getTotalTokens();
+      (reportedError as { tokensUsed?: number; cost?: number }).cost = getTotalCost();
     } catch { /* frozen error, ignore */ }
   }
-  throw error; // re-throw to preserve existing error handling
+  throw reportedError;
 }

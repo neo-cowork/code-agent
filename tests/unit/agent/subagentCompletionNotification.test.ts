@@ -18,12 +18,15 @@ function completion(kind?: 'user_visible' | 'internal' | 'shell') {
 }
 
 describe('subagent completion response contract', () => {
-  it('asks for one summary sentence without repeating a result already visible to the user', () => {
+  it('asks for one plain report with the merge branch because the user has not seen the result', () => {
     const record = completion('user_visible');
 
     expect(record.content).toContain('"completion_kind": "user_visible"');
-    expect(record.content).toContain('结果已经展示给用户，不要复述子代理的原始结果');
-    expect(record.content).toContain('只用一句话归纳本批通知里的全部完成项');
+    expect(record.content).toContain('用户还没看到子代理的完整结果');
+    // 默认（inline，追加在父 run 的工具结果里）不得禁用工具
+    expect(record.content).not.toContain('不要调用任何工具');
+    expect(record.content).toContain('先完成你当前正在做的任务');
+    expect(record.content).toContain('写出分支名并说明需要合并才会生效');
     expect(record.content).toMatch(
       /<completion_ack_instruction>[\s\S]+<\/completion_ack_instruction>\n<\/subagent_notification>$/,
     );
@@ -43,7 +46,11 @@ describe('subagent completion response contract', () => {
     expect(record.content).toContain('"completion_kind": "shell"');
     expect(record.content).toContain('用简短、非技术化的话');
     expect(record.content).toContain('执行结果和下一步');
-    expect(record.content).toContain('不要只罗列退出码、日志或命令细节');
+    expect(record.content).toContain('没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言');
+    expect(record.content).toContain('不要写退出码');
+    expect(record.content).toContain('不要照抄英文报错原文');
+    expect(record.content).toContain('用户自己写过的命令可以点名');
+    expect(record.content).not.toContain('不要只罗列退出码');
   });
 
   it('defaults missing kind to internal and requires the recorded title instead of a generic agent label', () => {
@@ -53,7 +60,48 @@ describe('subagent completion response contract', () => {
     expect(record.kind).toBe('internal');
     expect(record.content).toContain('只能使用通知中的标题「依赖核验」');
     expect(record.content).toContain('禁止使用 [agent]、[worker]、agent 或 worker 等泛称');
-    expect(reminder).toContain('- 依赖核验 (reviewer): completed, duration_ms=150');
-    expect(reminder).not.toContain('- subagent-42 (reviewer):');
+    expect(reminder).toContain('- 依赖核验: completed, duration_ms=150');
+    expect(reminder).not.toContain('reviewer');
+    expect(record.content).toContain('回复中不要提及内部角色名、工具名或标识符；不要原样引用 agent_ 开头的内部编号');
+  });
+
+  it.each(['user_visible', 'internal', 'shell'] as const)('keeps role on the record but out of the %s notification payload', (kind) => {
+    const record = completion(kind);
+    const payload = JSON.parse(record.content.split('<subagent_notification>\n')[1].split('\n<completion_ack_instruction>')[0]);
+
+    expect(record.role).toBe('reviewer');
+    expect(payload).not.toHaveProperty('role');
+    expect(payload.title).toBe('依赖核验');
+    expect(formatSystemReminderForCompletions([record])).not.toContain('reviewer');
+  });
+
+  it.each([undefined, '', ' \n '])('uses the generic task title for a missing or blank title (%s)', (title) => {
+    const record = buildSubagentCompletionRecord({
+      agentId: 'private-agent-id', title, role: 'Explorer', status: 'completed', output: '统计完成。',
+    });
+
+    expect(record.title).toBe('后台任务');
+    expect(record.content).toContain('"title": "后台任务"');
+    expect(record.content).toContain('只能使用通知中的标题「后台任务」');
+    expect(formatSystemReminderForCompletions([record])).toContain('- 后台任务: completed');
+    expect(formatSystemReminderForCompletions([record])).not.toContain('Explorer');
+  });
+
+  it('never uses a role or id when formatting a record with an empty title', () => {
+    const record = { ...completion(), title: '   ' };
+    expect(formatSystemReminderForCompletions([record])).toContain('- 后台任务: completed');
+    expect(formatSystemReminderForCompletions([record])).not.toContain('reviewer');
+  });
+
+  it('wake variant tells the fresh parent turn not to call tools; inline does not', () => {
+    const record = completion('user_visible');
+    const wake = formatSystemReminderForCompletions([record], { delivery: 'wake' });
+    const inline = formatSystemReminderForCompletions([record], { delivery: 'inline' });
+    expect(wake).toContain('本轮不要调用任何工具');
+    expect(wake).not.toContain('先完成你当前正在做的任务');
+    expect(inline).not.toContain('不要调用任何工具');
+    expect(inline).toContain('先完成你当前正在做的任务');
+    expect(formatSystemReminderForCompletions([record])).toBe(inline);
+    expect(wake.split('<completion_ack_instruction>').length - 1).toBe(1);
   });
 });

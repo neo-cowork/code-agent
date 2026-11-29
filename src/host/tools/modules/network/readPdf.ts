@@ -19,6 +19,8 @@ import { z } from 'zod';
 import { getConfigService } from '../../../services';
 import { MODEL_API_ENDPOINTS } from '../../../../shared/constants';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
+import { buildExpiredChatUploadResult, isChatUploadPath } from '../../file/pathUtils';
+import { resolveInputPath } from '../../utils/resolveInputPath';
 import { readPdfSchema as schema } from './readPdf.schema';
 import { TOOL_DEPENDENCY_HINTS } from '../_helpers/dependencyHints';
 import { extractSelectablePdfText } from './pdfTextExtract';
@@ -136,10 +138,7 @@ export async function executeReadPdf(
 
   onProgress?.({ stage: 'starting', detail: 'read_pdf' });
 
-  let filePath = filePathArg;
-  if (!path.isAbsolute(filePath)) {
-    filePath = path.join(ctx.workingDir, filePath);
-  }
+  const filePath = resolveInputPath(filePathArg, ctx.workingDir);
 
   try {
     await fs.access(filePath);
@@ -171,6 +170,7 @@ export async function executeReadPdf(
     const errMsg = error instanceof Error ? error.message : String(error);
     const errCode = (error as { code?: string }).code;
     if (errCode === 'ENOENT') {
+      if (isChatUploadPath(filePath)) return buildExpiredChatUploadResult(filePath);
       return { ok: false, error: `文件不存在: ${filePath}`, code: 'ENOENT' };
     }
     if (isAbortLike(error, ctx.abortSignal)) {

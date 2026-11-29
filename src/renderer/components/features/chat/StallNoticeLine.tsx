@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ipcService } from '../../../services/ipcService';
 import { IPC_CHANNELS } from '@shared/ipc';
+import { useI18n } from '../../../hooks/useI18n';
 import { useSessionStore } from '../../../stores/sessionStore';
+import { humanizeToolStep } from '../../../utils/humanizeToolStep';
 
 interface StallNotice {
   sessionId?: string;
@@ -11,7 +13,13 @@ interface StallNotice {
   clear?: boolean;
 }
 
-export const StallNoticeLine: React.FC<{ hidden?: boolean }> = ({ hidden = false }) => {
+// agentRowFlagged：右栏专家行已经在提示「暂无进展」。此时 spawn_agent 的卡住提示让位给行徽标，
+// 其他工具的卡住提示照常显示；通知本身保留，行恢复后若仍卡住会重新露出，host 的 clear 照常清掉。
+export const StallNoticeLine: React.FC<{ hidden?: boolean; agentRowFlagged?: boolean }> = ({
+  hidden = false,
+  agentRowFlagged = false,
+}) => {
+  const { t } = useI18n();
   const sessionId = useSessionStore((state) => state.currentSessionId);
   const [notice, setNotice] = useState<StallNotice | null>(null);
   const hiddenRef = useRef(hidden);
@@ -39,7 +47,10 @@ export const StallNoticeLine: React.FC<{ hidden?: boolean }> = ({ hidden = false
   }, [hidden]);
 
   if (!notice || hidden || !notice.level) return null;
-  const stuckOn = notice.phase === 'tool' ? notice.detail : '等模型回响';
+  if (agentRowFlagged && notice.detail === 'spawn_agent') return null;
+  const stuckOn = notice.phase === 'tool'
+    ? humanizeToolStep(notice.detail ?? '', undefined, t, undefined, 'running')
+    : '等模型回响';
   return (
     <div
       data-testid="stall-notice"

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { chatInputZh } from '../../../src/renderer/i18n/chatInput';
 
 import React from 'react';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '@shared/contract';
 import type { CreateCronJobInput } from '../../../src/renderer/services/cronClient';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
@@ -10,6 +11,8 @@ import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 const mocks = vi.hoisted(() => ({
   generateFromPrompt: vi.fn(),
   createJob: vi.fn(),
+  getRecentExecutions: vi.fn().mockResolvedValue([]),
+  language: 'zh' as 'zh' | 'en',
   toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
@@ -17,12 +20,14 @@ vi.mock('../../../src/renderer/services/cronClient', () => ({
   cronClient: {
     generateFromPrompt: mocks.generateFromPrompt,
     createJob: mocks.createJob,
+    getRecentExecutions: mocks.getRecentExecutions,
   },
 }));
 vi.mock('../../../src/renderer/hooks/useToast', () => ({ toast: mocks.toast }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh, language: 'zh' }) };
+  const { en } = await import('../../../src/renderer/i18n/en');
+  return { useI18n: () => ({ t: mocks.language === 'en' ? en : zh, language: mocks.language }) };
 });
 
 import {
@@ -59,7 +64,7 @@ const rowLabels = {
   result: '结果送到哪里',
   fallbackWhat: '按任务描述执行并整理结果',
   fallbackNotifyWhen: '任务完成或发现异常时通知',
-  reviewInbox: '自动化审核收件箱',
+  reviewInbox: chatInputZh.scheduleConfirm.reviewInbox,
 };
 
 const rowInput = {
@@ -346,6 +351,24 @@ describe('scheduled task confirmation', () => {
   });
 });
 
+describe('buildScheduleConfirmRows display redaction', () => {
+  it('masks an action prompt used as the what fallback without changing the input payload', () => {
+    const prompt = 'back up notes --password=hunter2xyz';
+    const input = {
+      ...rowInput,
+      name: '',
+      description: '',
+      action: { type: 'agent', agentType: 'default', prompt },
+    } as CreateCronJobInput;
+    const rows = buildScheduleConfirmRows(
+      { input, restatement: undefined },
+      rowLabels,
+    );
+    expect(rows.find((row) => row.key === 'what')?.value).toBe('back up notes --password=***REDACTED***');
+    expect((input.action as { prompt: string }).prompt).toBe(prompt);
+  });
+});
+
 // ①（N-CRON-RESTATE-HUMAN-WHEN）：when 行按 UI 语言走 cronHumanize 人话文案；
 // 复杂表达式带「自定义时间 / Custom schedule」前缀，at 按语言本地化日期。
 describe('buildScheduleConfirmRows — when 行按 UI 语言说人话', () => {
@@ -370,14 +393,13 @@ describe('buildScheduleConfirmRows — when 行按 UI 语言说人话', () => {
     expect(whenRow(schedule as CreateCronJobInput['schedule'], lang as 'zh' | 'en')).toBe(expected);
   });
 
-  it('at 按语言本地化日期（zh/en 形状不同）；解析不了的 datetime 给一次性/Once', () => {
-    const ts = Date.UTC(2026, 11, 25, 1, 30);
+  it('at 按语言格式化本地日期时间；解析不了的 datetime 给一次性/Once', () => {
+    const ts = new Date(2026, 11, 25, 1, 30).getTime();
     const zhLabel = whenRow({ type: 'at', datetime: ts }, 'zh');
     const enLabel = whenRow({ type: 'at', datetime: ts }, 'en');
-    // 数字随运行机时区漂，只锁形状与「两种语言确实不同」
-    expect(zhLabel).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
-    expect(enLabel).toMatch(/^\d{2}\/\d{2}, \d{2}:\d{2} (AM|PM)$/);
-    expect(zhLabel).not.toBe(enLabel);
+    expect(zhLabel).toMatch(/^(?:2026\/)?12\/25 01:30$/);
+    expect(zhLabel).not.toMatch(/AM|PM/);
+    expect(enLabel).toMatch(/(?<!\d)12\/25(?!\d).*\s01:30(?!\d)/);
     expect(whenRow({ type: 'at', datetime: 'garbage' }, 'zh')).toBe('一次性');
     expect(whenRow({ type: 'at', datetime: 'garbage' }, 'en')).toBe('Once');
   });
@@ -396,7 +418,7 @@ describe('buildScheduleConfirmRows', () => {
       { key: 'what', label: '检查什么', value: '检查新邮件和需要跟进的事项' },
       { key: 'when', label: '什么时候', value: '每 1 天' },
       { key: 'notifyWhen', label: '什么变化值得通知', value: '发现高优先级或需要回复的邮件' },
-      { key: 'result', label: '结果送到哪里', value: '自动化审核收件箱' },
+      { key: 'result', label: '结果送到哪里', value: chatInputZh.scheduleConfirm.reviewInbox },
     ]);
   });
 
@@ -404,7 +426,7 @@ describe('buildScheduleConfirmRows', () => {
     const rows = buildScheduleConfirmRows({ input: rowInput }, rowLabels);
     expect(rows[0]?.value).toBe('邮件巡检');
     expect(rows[2]?.value).toBe('任务完成或发现异常时通知');
-    expect(rows[3]?.value).toBe('自动化审核收件箱');
+    expect(rows[3]?.value).toBe(chatInputZh.scheduleConfirm.reviewInbox);
   });
 
   it('uses an explicit result channel when the draft provides one', () => {
@@ -417,7 +439,7 @@ describe('untrusted cron draft fields never crash the confirm card', () => {
   const W = '检查新邮件和需要跟进的事项';
   const N = '发现高优先级或需要回复的邮件';
   const WHEN = '每 1 天';
-  const INBOX = '自动化审核收件箱';
+  const INBOX = chatInputZh.scheduleConfirm.reviewInbox;
   const FN = '任务完成或发现异常时通知';
 
   // 走真实链路：generateFromPrompt → runScheduleCreation 存草稿 → 确认卡渲染时调 buildScheduleConfirmRows。
@@ -474,7 +496,7 @@ describe('untrusted cron draft fields never crash the confirm card', () => {
     // when 行不再有「按配置」兜底：真实链路里无效 schedule 在规范化阶段就被拒，
     // 这里只保证纯函数对垃圾输入不抛错（when 留空，生产不可达）。
     // notifyWhen 行只对 agent 动作出（判据无法生效就不给假口子），garbage action=null → 不出。
-    expect(rows.map((row) => row.value)).toEqual(['按任务描述执行并整理结果', '', '自动化审核收件箱']);
+    expect(rows.map((row) => row.value)).toEqual(['按任务描述执行并整理结果', '', chatInputZh.scheduleConfirm.reviewInbox]);
   });
 });
 
@@ -531,7 +553,7 @@ describe('ScheduleConfirmCard', () => {
     expect(screen.getByText('什么变化值得通知')).toBeTruthy();
     expect(screen.getByText('结果送到哪里')).toBeTruthy();
     expect(screen.getByText('检查新邮件和需要跟进的事项')).toBeTruthy();
-    expect(screen.getByText('自动化审核收件箱')).toBeTruthy();
+    expect(screen.getByText(chatInputZh.scheduleConfirm.reviewInbox)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '确认创建' }));
     fireEvent.click(screen.getAllByRole('button', { name: '取消' })[1]!);
@@ -555,7 +577,7 @@ describe('ScheduleConfirmCard', () => {
     // shell 动作没有可生效的通知判据（prompt 注入与通知门都在 agent 执行链上）：
     // notifyWhen 整行不出，不给「看起来可配置」的假口子。
     expect(screen.queryByText('任务完成或发现异常时通知')).toBeNull();
-    expect(screen.getByText('自动化审核收件箱')).toBeTruthy();
+    expect(screen.getByText(chatInputZh.scheduleConfirm.reviewInbox)).toBeTruthy();
   });
 });
 
@@ -641,15 +663,16 @@ describe('ScheduleConfirmCard — 卡内编辑', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '编辑 什么时候' }));
     fireEvent.change(screen.getByLabelText('什么时候'), { target: { value: 'daily' } });
-    fireEvent.change(screen.getByLabelText('时间'), { target: { value: '08:30' } });
+    fireEvent.change(screen.getByLabelText('小时'), { target: { value: '08' } });
+    fireEvent.change(screen.getByLabelText('分钟'), { target: { value: '30' } });
     fireEvent.click(screen.getByText('保存'));
 
     expect(onDraftChange).toHaveBeenCalledTimes(1);
     const next = onDraftChange.mock.calls[0]?.[0] as PendingScheduleDraft;
     expect(next.input.schedule).toEqual({ type: 'cron', expression: '30 8 * * *' });
     expect(next.input.scheduleType).toBe('cron');
-    // 只动调度，其余字段原样带回
-    expect(next.restatement).toEqual(agentDraft().restatement);
+    // 时间真的变了：what 清空走兜底链（旧句子可能带旧间隔），notifyWhen 原样保留
+    expect(next.restatement).toEqual({ what: '', notifyWhen: agentDraft().restatement!.notifyWhen });
   });
 
   it('when 行：每周档带星期选择；每小时档编译成 every hours', () => {
@@ -660,7 +683,8 @@ describe('ScheduleConfirmCard — 卡内编辑', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '编辑 什么时候' }));
     fireEvent.change(screen.getByLabelText('什么时候'), { target: { value: 'weekly' } });
-    fireEvent.change(screen.getByLabelText('时间'), { target: { value: '09:00' } });
+    fireEvent.change(screen.getByLabelText('小时'), { target: { value: '09' } });
+    fireEvent.change(screen.getByLabelText('分钟'), { target: { value: '00' } });
     fireEvent.change(screen.getByLabelText('星期几'), { target: { value: '3' } });
     fireEvent.click(screen.getByText('保存'));
     expect((onDraftChange.mock.calls[0]?.[0] as PendingScheduleDraft).input.schedule)
@@ -673,6 +697,39 @@ describe('ScheduleConfirmCard — 卡内编辑', () => {
     fireEvent.click(screen.getByText('保存'));
     expect((onDraftChange.mock.calls[0]?.[0] as PendingScheduleDraft).input.schedule)
       .toEqual({ type: 'every', interval: 4, unit: 'hours' });
+  });
+
+  it('when 行：一次性档用日期 + 24 小时下拉，预填已存时间，保存为 at yyyy-MM-ddTHH:mm', () => {
+    const onDraftChange = vi.fn();
+    const { container } = render(
+      <ScheduleConfirmCard
+        draft={agentDraft({ schedule: { type: 'at', datetime: '2026-11-10T09:00:00' } })}
+        confirming={false}
+        onConfirm={vi.fn()}
+        onDismiss={vi.fn()}
+        onDraftChange={onDraftChange}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑 什么时候' }));
+    expect(container.querySelector('input[type="datetime-local"]')).toBeNull();
+    expect(screen.getByLabelText('日期')).toHaveProperty('value', '2026-11-10');
+    expect(screen.getByLabelText('小时')).toHaveProperty('value', '09');
+    fireEvent.change(screen.getByLabelText('小时'), { target: { value: '15' } });
+    fireEvent.click(screen.getByText('保存'));
+
+    expect((onDraftChange.mock.calls[0]?.[0] as PendingScheduleDraft).input.schedule)
+      .toEqual({ type: 'at', datetime: '2026-11-10T15:00' });
+  });
+
+  it('when 行：一次性档没选日期时日期框为空且保存不可用', () => {
+    const { container } = render(
+      <ScheduleConfirmCard draft={agentDraft()} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} onDraftChange={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '编辑 什么时候' }));
+    fireEvent.change(screen.getByLabelText('什么时候'), { target: { value: 'once' } });
+    expect(screen.getByLabelText('日期')).toHaveProperty('value', '');
+    expect((container.querySelector('[data-schedule-when-apply]') as HTMLButtonElement).hasAttribute('disabled')).toBe(true);
   });
 
   it('when 行：复杂表达式保持原样（keep 档），选了频率才可应用', () => {
@@ -694,7 +751,8 @@ describe('ScheduleConfirmCard — 卡内编辑', () => {
 
     // 选「每天」后输入出现、应用可用，应用即覆盖复杂表达式
     fireEvent.change(screen.getByLabelText('什么时候'), { target: { value: 'daily' } });
-    fireEvent.change(screen.getByLabelText('时间'), { target: { value: '09:15' } });
+    fireEvent.change(screen.getByLabelText('小时'), { target: { value: '09' } });
+    fireEvent.change(screen.getByLabelText('分钟'), { target: { value: '15' } });
     fireEvent.click(screen.getByText('保存'));
     expect((onDraftChange.mock.calls[0]?.[0] as PendingScheduleDraft).input.schedule)
       .toEqual({ type: 'cron', expression: '15 9 * * *' });
@@ -707,7 +765,8 @@ describe('ScheduleConfirmCard — 卡内编辑', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: '编辑 什么时候' }));
-    fireEvent.change(screen.getByLabelText('时间'), { target: { value: '23:59' } });
+    fireEvent.change(screen.getByLabelText('小时'), { target: { value: '23' } });
+    fireEvent.change(screen.getByLabelText('分钟'), { target: { value: '59' } });
     fireEvent.click(screen.getByText('不改了'));
     expect(onDraftChange).not.toHaveBeenCalled();
   });
@@ -756,5 +815,122 @@ describe('ScheduleConfirmCard — 卡内编辑', () => {
     render(<ScheduleConfirmCard draft={agentDraft()} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />);
     expect(screen.queryByRole('button', { name: '编辑 什么时候' })).toBeNull();
     expect(screen.queryByRole('button', { name: '编辑 什么变化值得通知' })).toBeNull();
+  });
+});
+
+
+describe('schedule confirmation recurring timezone labels', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['America/Los_Angeles', 'zh', '每天 09:00'],
+    ['America/Los_Angeles', 'en', 'Daily at 09:00'],
+    ['Asia/Shanghai', 'zh', '每天 09:00'],
+    ['Asia/Shanghai', 'en', 'Daily at 09:00'],
+  ] as const)('host %s local zone in %s has no suffix', (zone, lang, expected) => {
+    vi.stubEnv('TZ', zone);
+    expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(zone);
+    const input = { ...rowInput, scheduleType: 'cron' as const, schedule: { type: 'cron' as const, expression: '0 9 * * *', timezone: zone } };
+    expect(buildScheduleConfirmRows({ input }, rowLabels, lang).find(row => row.key === 'when')?.value).toBe(expected);
+  });
+
+  it.each([
+    ['zh', '每天 21:00（中国标准时间）'],
+    ['en', 'Daily at 21:00 (China Standard Time)'],
+  ] as const)('foreign zone in %s names the zone', (lang, expected) => {
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    const input = { ...rowInput, scheduleType: 'cron' as const, schedule: { type: 'cron' as const, expression: '0 21 * * *', timezone: 'Asia/Shanghai' } };
+    expect(buildScheduleConfirmRows({ input }, rowLabels, lang).find(row => row.key === 'when')?.value).toBe(expected);
+    if (lang === 'zh') {
+      render(<ScheduleConfirmCard draft={{ input, description: '备份照片', sourceSessionId: null }} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />);
+      expect(screen.getByText(expected)).toBeTruthy();
+    }
+  });
+});
+
+describe('schedule restatement — UI 语言透传与改时间后的旧间隔', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.language = 'zh';
+    mocks.generateFromPrompt.mockResolvedValue(generatedDraft);
+    mocks.createJob.mockResolvedValue(createdJob);
+  });
+  afterEach(() => {
+    mocks.language = 'zh';
+  });
+
+  it.each(['en', 'zh'] as const)('%s UI：generateFromPrompt 带上 language', async (language) => {
+    mocks.language = language;
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => {
+      await result.current.runScheduleCreation('check Hacker News every minute');
+    });
+    expect(mocks.generateFromPrompt).toHaveBeenCalledWith('check Hacker News every minute', language);
+  });
+
+  const staleDraft: PendingScheduleDraft = {
+    input: {
+      ...rowInput,
+      schedule: { type: 'every', interval: 1, unit: 'minutes' },
+    } as CreateCronJobInput,
+    restatement: { what: '每两分钟检查一次新的 AI 帖子', notifyWhen: '出现新的 AI 帖子时通知我' },
+    description: '每分钟看一下 Hacker News',
+    sourceSessionId: 'session-1',
+  };
+
+  function renderStateful(initial: PendingScheduleDraft) {
+    let latest = initial;
+    const Host = () => {
+      const [draft, setDraft] = React.useState(initial);
+      latest = draft;
+      return <ScheduleConfirmCard draft={draft} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} onDraftChange={setDraft} />;
+    };
+    const view = render(<Host />);
+    return { view, getDraft: () => latest };
+  }
+
+  it('改时间（每 1 分钟 → 每小时）：What 行不再带旧间隔，notifyWhen 行与值原样保留', () => {
+    const { view, getDraft } = renderStateful(staleDraft);
+    expect(view.container.textContent).toContain('每两分钟');
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑 什么时候' }));
+    fireEvent.change(screen.getByLabelText('什么时候'), { target: { value: 'hourly' } });
+    fireEvent.click(screen.getByText('保存'));
+
+    expect(getDraft().input.schedule).toEqual({ type: 'every', interval: 1, unit: 'hours' });
+    expect(view.container.textContent).not.toContain('每两分钟');
+    expect(view.container.textContent).toContain('出现新的 AI 帖子时通知我');
+    expect(getDraft().restatement).toEqual({ what: '', notifyWhen: '出现新的 AI 帖子时通知我' });
+  });
+
+  it('改时间后确认：写入 action.notifyWhen 的值不变', async () => {
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    await act(async () => {
+      await result.current.runScheduleCreation('每分钟看一下 Hacker News');
+    });
+    const draft = result.current.pendingScheduleDraft!;
+    act(() => {
+      result.current.storePendingScheduleDraft({
+        ...draft,
+        input: { ...draft.input, schedule: { type: 'every', interval: 1, unit: 'hours' } },
+        restatement: { what: '', notifyWhen: draft.restatement!.notifyWhen },
+      });
+    });
+    await act(async () => {
+      await result.current.confirmScheduleCreation();
+    });
+    expect(mocks.createJob.mock.calls[0]?.[0].action.notifyWhen).toBe(generatedDraft.restatement.notifyWhen);
+  });
+
+  it('时间没变（保存同一个 schedule）：模型写的句子保留', () => {
+    const hourly: PendingScheduleDraft = {
+      ...staleDraft,
+      input: { ...staleDraft.input, schedule: { type: 'every', interval: 1, unit: 'hours' } } as CreateCronJobInput,
+    };
+    const { view, getDraft } = renderStateful(hourly);
+    fireEvent.click(screen.getByRole('button', { name: '编辑 什么时候' }));
+    fireEvent.click(screen.getByText('保存'));
+    expect(getDraft().restatement).toEqual(staleDraft.restatement);
+    expect(view.container.textContent).toContain('每两分钟');
   });
 });

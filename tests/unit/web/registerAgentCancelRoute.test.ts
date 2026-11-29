@@ -3,14 +3,25 @@ import http from 'http';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DurableRunReadService } from '../../../src/host/app/durableRunReadService';
+import { app as platformApp } from 'electron';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DurableRunReadService } from '../../../src/host/app/durableRunReadService';
+import { resolveDurableRunRollout } from '../../../src/host/app/durableRunRollout';
+import { AgentAppServiceImpl } from '../../../src/host/app/agentAppService';
+import { SessionLifecycleAppService } from '../../../src/host/app/sessionLifecycleAppService';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
+import { getTaskManager } from '../../../src/host/task/TaskManager';
+import { getDatabase } from '../../../src/host/services/core/databaseService';
 import { DurableRunRepository } from '../../../src/host/services/core/repositories/DurableRunRepository';
+import { saveStreamSnapshot } from '../../../src/host/session/streamSnapshot';
+import { withDurableSessionReplayPayload } from '../../../src/web/helpers/durableSessionPayload';
+import { createAgentDurableRouteRunLifecycle } from '../../../src/web/routes/agentDurableRouteLifecycle';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
+
+vi.hoisted(() => vi.stubEnv('CODE_AGENT_WEB_MODE', '1'));
 
 vi.mock('../../../src/shared/constants', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../src/shared/constants')>();
@@ -30,6 +41,20 @@ const { registerAgentCancelRoute } = await import('../../../src/web/routes/regis
 describe('registerAgentCancelRoute honest cancel settlement (A3)', () => {
   let server: http.Server | undefined;
   let baseUrl = '';
+  let dataDir: string;
+
+  beforeAll(() => {
+    dataDir = mkdtempSync(path.join(tmpdir(), 'cancel-route-data-'));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
+    vi.spyOn(platformApp, 'getPath').mockReturnValue(dataDir);
+  });
+
+  afterAll(() => {
+    getDatabase().close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
 
   afterEach(async () => {
     if (server) {
@@ -332,6 +357,257 @@ describe('registerAgentCancelRoute honest cancel settlement (A3)', () => {
       registry.clear();
       db.close();
       rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * N-FIX-STOP-BEFORE-FIRST-RESPONSE-STUCK-RUNNING-FU1：首包前 Stop 后 run 停靠成
+   * waiting/user_stop；连点 Stop（含带 runId 的重复 POST）不得把它覆写成 cancelled，
+   * 只有「放弃」入口显式带 abandonParked 才终态化。
+   */
+  it('repeated cancels keep a user_stop park waiting; abandonParked terminalizes it', async () => {
+    const fixture = await recoveredWaitingRegistry({
+      runId: 'run-route-userstop',
+      sessionId: 'session-route-userstop',
+    });
+    const { registry, db, repository, workspace } = fixture;
+    await registry.checkpointDurable('run-route-userstop', {
+      now: 2_050,
+      status: 'waiting',
+      state: null,
+      pendingOperations: [],
+      childRuns: [],
+      interruptCause: 'user_stop',
+      events: [{ type: 'run_checkpointed', payload: { reason: 'fixture' }, recordedAt: 2_050 }],
+    });
+    const cancelledEvents: { runId: string; sessionId: string }[] = [];
+    try {
+      await start(registry, undefined, (input) => cancelledEvents.push(input));
+      expect(await repository.get('run-route-userstop')).toMatchObject({ status: 'waiting', interruptCause: 'user_stop' });
+
+      const cancel = (body: Record<string, unknown>) => fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+      // 连点 Stop：sessionId-only 与带 runId 的重复取消都是 no-op。
+      for (const body of [
+        { sessionId: 'session-route-userstop' },
+        { runId: 'run-route-userstop', sessionId: 'session-route-userstop' },
+        { runId: 'run-route-userstop', sessionId: 'session-route-userstop' },
+      ]) {
+        const response = await cancel(body);
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toMatchObject({ message: 'No active agent to cancel' });
+      }
+      expect(await repository.get('run-route-userstop')).toMatchObject({ status: 'waiting', interruptCause: 'user_stop' });
+      expect((await repository.get('run-route-userstop'))?.terminal).toBeUndefined();
+      expect(registry.hasDurableOwner('run-route-userstop')).toBe(true);
+      expect(cancelledEvents).toEqual([]);
+
+      // 放弃（abandonParked）：终态化 + 补发一次 agent_cancelled。
+      const abandon = await cancel({ runId: 'run-route-userstop', sessionId: 'session-route-userstop', abandonParked: true });
+      expect(abandon.status).toBe(200);
+      await expect(abandon.json()).resolves.toMatchObject({ message: 'Cancelled', runId: 'run-route-userstop' });
+      expect(await repository.get('run-route-userstop')).toMatchObject({
+        status: 'cancelled',
+        terminal: { status: 'cancelled', reason: 'recovered_waiting_run_cancelled' },
+      });
+      expect(cancelledEvents).toEqual([{ runId: 'run-route-userstop', sessionId: 'session-route-userstop' }]);
+    } finally {
+      registry.clear();
+      db.close();
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { timing: 'before reply text', partialContent: '' },
+    { timing: 'after reply text starts', partialContent: '1. Inventory the library collection.' },
+  ])('one abandon after Stop $timing survives session reload', async ({ timing, partialContent }) => {
+    const workspace = realpathSync(mkdtempSync(path.join(tmpdir(), 'cancel-after-stop-')));
+    const db = new Database(':memory:');
+    const repository = new DurableRunRepository(db);
+    repository.migrate();
+    const registry = new RunRegistry();
+    registry.configureDurableKernel(new DurableRunKernel({
+      stores: repository, ownerId: 'route-test', processInstanceId: 'stop-abandon', leaseDurationMs: 60_000,
+    }));
+    const sessionId = `session-fresh-stop-${timing.replaceAll(' ', '-')}`;
+    try {
+      const database = getDatabase();
+      await database.initialize();
+      database.createSessionWithId(sessionId, {
+        title: 'Library reopening plan',
+        workingDirectory: workspace,
+        modelConfig: { provider: 'openai', model: 'gpt-4o-mini' },
+      });
+      const lifecycle = new SessionLifecycleAppService({
+        getTaskManager,
+        getConfigService: () => null,
+        getCurrentSessionId: () => sessionId,
+        setCurrentSessionId: () => {},
+        getWorkingDirectory: () => workspace,
+      });
+      const readService = new DurableRunReadService(resolveDurableRunRollout({}), repository);
+      const reload = async () => withDurableSessionReplayPayload(await lifecycle.loadSession(sessionId), readService);
+      const run = createAgentDurableRouteRunLifecycle({
+        runRegistry: registry, sessionId, workspace, durableActivation: true,
+        logger: { info() {}, warn() {}, error() {} },
+      });
+      const { runHandle } = await run.start();
+      const { runId } = runHandle.context;
+      await registry.checkpointNativeModelOperation({
+        runId, sourceMessageId: 'message-stop', provider: 'openai', model: 'gpt-4o-mini',
+        logicalOperationId: 'turn-stop', phase: 'after_model_dispatch', status: 'dispatched',
+      });
+      await runHandle.attach({
+        cancel: async () => {
+          saveStreamSnapshot({
+            content: partialContent, reasoning: '', toolCalls: [],
+            estimatedTokens: partialContent ? 8 : 0, timestamp: Date.now(), isFinal: false,
+          }, { sessionId, runId, workingDir: workspace, turnId: 'assistant-stop' });
+          await run.markSuccess({ finalStatus: 'interrupted' });
+          await run.release();
+        },
+      });
+      await start(registry, readService);
+      const cancel = (body: { sessionId: string; runId?: string; abandonParked?: true }) =>
+        fetch(`${baseUrl}/api/cancel`, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+        });
+
+      const stopped = await cancel({ sessionId });
+      await expect(stopped.json()).resolves.toMatchObject({ message: 'Cancelled', runId });
+      const parked = await reload();
+      expect(parked.durableResume).toMatchObject({ runId, interruptCause: 'user_stop' });
+      expect(parked.streamSnapshot).toMatchObject({ runId, content: partialContent });
+
+      const abandoned = await cancel({ sessionId, runId: parked.durableResume!.runId, abandonParked: true });
+      await expect(abandoned.json()).resolves.toMatchObject({ message: 'Cancelled', runId });
+      expect(await repository.get(runId)).toMatchObject({
+        status: 'cancelled', terminal: { abandonedParked: true },
+      });
+      const reloaded = await reload();
+      expect(reloaded.status).toBe('cancelled');
+      expect(reloaded.durableResume).toBeUndefined();
+      expect(reloaded.streamSnapshot).toBeUndefined();
+    } finally {
+      registry.clear();
+      db.close();
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { name: 'clears the abandoned run snapshot from loadSession', scenario: 'web' },
+    { name: 'preserves a newer run snapshot in the same session', scenario: 'newer' },
+    { name: 'desktop abandonment clears only the requested parked run snapshot', scenario: 'desktop' },
+  ])('$name', async ({ scenario }) => {
+    const sessionId = `session-snapshot-${scenario}`;
+    const runId = 'run-abandoned';
+    const { registry, db, repository, workspace } = await recoveredWaitingRegistry({ runId, sessionId });
+    try {
+      const database = getDatabase();
+      await database.initialize();
+      database.createSessionWithId(sessionId, {
+        title: 'Stopped task',
+        workingDirectory: workspace,
+        modelConfig: { provider: 'openai', model: 'gpt-4o-mini' },
+      });
+      await registry.checkpointDurable(runId, {
+        now: 2_050,
+        status: 'waiting',
+        state: null,
+        pendingOperations: [],
+        childRuns: [],
+        interruptCause: 'user_stop',
+        events: [{ type: 'run_checkpointed', payload: { reason: 'fixture' }, recordedAt: 2_050 }],
+      });
+      const lifecycle = new SessionLifecycleAppService({
+        getTaskManager,
+        getConfigService: () => null,
+        getCurrentSessionId: () => sessionId,
+        setCurrentSessionId: () => {},
+        getWorkingDirectory: () => workspace,
+      });
+      const partial = { content: 'Partial reply', reasoning: '', toolCalls: [], estimatedTokens: 2, timestamp: 2_030, isFinal: false };
+      saveStreamSnapshot(partial, { sessionId, runId, workingDir: workspace, turnId: 'stopped-turn' });
+      const readService = new DurableRunReadService(resolveDurableRunRollout({}), repository);
+      const parked = await withDurableSessionReplayPayload(await lifecycle.loadSession(sessionId), readService);
+      expect(parked.streamSnapshot).toMatchObject({ runId });
+      expect(parked.status).toBe('interrupted');
+      if (scenario === 'newer') {
+        saveStreamSnapshot(partial, { sessionId, runId: 'run-newer', workingDir: workspace, turnId: 'newer-turn' });
+      }
+      if (scenario === 'desktop') {
+        const agent = new AgentAppServiceImpl(getTaskManager, () => null, () => sessionId, () => {}, registry);
+        await agent.cancel(sessionId, undefined, { abandonParked: true, runId: 'run-stale' });
+        expect((await lifecycle.loadSession(sessionId)).streamSnapshot).toMatchObject({ runId });
+        await agent.cancel(sessionId, undefined, { abandonParked: true, runId });
+      } else {
+        await start(registry);
+        const response = await fetch(`${baseUrl}/api/cancel`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId, runId, abandonParked: true }),
+        });
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toMatchObject({ message: 'Cancelled', runId });
+      }
+      const loaded = await withDurableSessionReplayPayload(await lifecycle.loadSession(sessionId), readService);
+      expect(loaded.status).toBe('cancelled');
+      expect(loaded.durableResume).toBeUndefined();
+      if (scenario === 'newer') {
+        expect(loaded.streamSnapshot).toMatchObject({ runId: 'run-newer', turnId: 'newer-turn' });
+      } else {
+        expect(loaded.streamSnapshot).toBeUndefined();
+      }
+    } finally {
+      registry.clear();
+      db.close();
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+  // N-FIX-COMPOSER-STOP-BG-BROWSER-SUBAGENT-REDESIGN：web 主链前台 run 只在 RunRegistry，
+  // 前台 idle（委派之后的常态）时 resolve() 为空——后台级联仍须发出，否则 Stop 静默无效。
+  it('fires the session background cascade even when no foreground run is registered', async () => {
+    const cascade = vi.spyOn(getTaskManager(), 'cancelSessionBackgroundWork').mockResolvedValue(undefined);
+    try {
+      await start(new RunRegistry());
+      const response = await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'session-idle-foreground' }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(cascade).toHaveBeenCalledTimes(1);
+      expect(cascade).toHaveBeenCalledWith('session-idle-foreground');
+    } finally {
+      cascade.mockRestore();
+    }
+  });
+
+  it('fires the cascade for the resolved run session when the caller only sent a runId', async () => {
+    const cascade = vi.spyOn(getTaskManager(), 'cancelSessionBackgroundWork').mockResolvedValue(undefined);
+    try {
+      const registry = new RunRegistry();
+      const handle = registry.start({ runId: 'run-cascade', sessionId: 'session-cascade', workspace: '/tmp/native-run-workspace' });
+      await handle.attach({ cancel: async () => { registry.unregister(handle.context.runId, handle); } });
+      await start(registry);
+
+      const response = await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ runId: 'run-cascade' }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(cascade).toHaveBeenCalledWith('session-cascade');
+    } finally {
+      cascade.mockRestore();
     }
   });
 });

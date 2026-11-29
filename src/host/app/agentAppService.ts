@@ -75,7 +75,9 @@ import type {
   WorkbenchMessageMetadata,
 } from '../../shared/contract/conversationEnvelope';
 import { resolveConnectorRequiredForTurn, withWorkbenchTurnSystemContext } from './workbenchTurnContext';
-import { withSessionCommandCenterBrain } from './sessionCommandCenterBrain';
+import { withMissingAttachmentTurnSystemContext } from './missingAttachmentTurnContext';
+import { resolveForegroundMcpToolScope } from '../mcp/foregroundMcpServers';
+import { resolveForegroundImageTurn, withSessionCommandCenterBrain } from './sessionCommandCenterBrain';
 import { isSessionCommandCenterTurn } from '../../shared/constants/sessionCommandCenter';
 import { getPermissionModeManager } from '../permissions/modes';
 import {
@@ -812,10 +814,19 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         : envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
     );
 
-    const workbenchOptions = withWorkbenchTurnSystemContext(
-      envelope.options as AppServiceRunOptions | undefined,
-      envelope.context,
-      getSessionManager().getSessionMetadata?.(resolvedSessionId),
+    const workbenchOptions = withMissingAttachmentTurnSystemContext(
+      withWorkbenchTurnSystemContext(
+        envelope.options as AppServiceRunOptions | undefined,
+        envelope.context,
+        getSessionManager().getSessionMetadata?.(resolvedSessionId),
+      ),
+      {
+        sessionId: resolvedSessionId,
+        userText: envelope.content,
+        attachments: envelope.attachments,
+        session,
+        workingDirectory: envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
+      },
     );
     await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const optionsWithTurnSettings: AppServiceRunOptions = {
@@ -828,7 +839,16 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       prompt: envelope.content,
       hasGoal: Boolean(optionsWithTurnSettings.goal),
     })
-      ? withSessionCommandCenterBrain(optionsWithTurnSettings, envelope.content)
+      ? withSessionCommandCenterBrain(
+        {
+          ...optionsWithTurnSettings,
+          toolScope: await resolveForegroundMcpToolScope(optionsWithTurnSettings.toolScope),
+        },
+        envelope.content,
+        resolveForegroundImageTurn(resolvedSessionId, envelope.attachments, optionsWithTurnSettings.modelSpec),
+        (await getSessionManager().getMessages(resolvedSessionId)).slice().reverse().find(message => message.role === 'assistant' && !message.isMeta && message.visibility !== 'rewound')?.metadata?.stoppedByStepLimit === true,
+        await getSessionManager().getMessages(resolvedSessionId),
+      )
       : optionsWithTurnSettings;
 
     // 云货架专家首跑：本轮档位钳到最严，让用户看见它每一步要干什么。
@@ -865,10 +885,17 @@ export class AgentAppServiceImpl implements AgentApplicationService {
   cancel(
     sessionId?: string,
     reason?: 'user' | 'session-switch' | CancellationReason,
+    options?: { abandonParked?: boolean; runId?: string },
   ): Promise<void> {
-    const tm = this.getTaskManager();
     const resolvedSessionId = this.resolveSessionId(sessionId);
     if (!resolvedSessionId) return Promise.reject(new Error('No active session'));
+    if (options?.abandonParked && options.runId) {
+      // A stale confirmation must never fall through to stopping the session's current run.
+      return this.externalRunRegistry?.terminalRecoveredWaitingRun(
+        { sessionId: resolvedSessionId, runId: options.runId }, undefined, { abandonParked: true },
+      ).then(() => undefined) ?? Promise.resolve();
+    }
+    const tm = this.getTaskManager();
 
     // Normalize legacy 'user' alias to 'user-cancel' for the cascade contract.
     const normalizedReason: CancellationReason = reason === 'user'
@@ -937,21 +964,41 @@ export class AgentAppServiceImpl implements AgentApplicationService {
 
         const state = tm.getSessionState(resolvedSessionId);
         if (isTaskManagerOwnedRunState(state.status)) {
-          await tm.cancelTask(resolvedSessionId);
+          await tm.cancelTask(resolvedSessionId, {
+            keepBackground: normalizedReason === 'session-switch',
+            ...(normalizedReason === 'user-cancel' || normalizedReason === 'session-switch'
+              ? {}
+              : { persistUserStop: false }),
+          });
         } else {
-          // 停靠待「继续」的 durable run（quota_wait / user_stop / guard_halt）没有活 loop：
-          // TaskManager 是 idle，orchestrator.cancel 对已结束的 loop 只发事件，parked run 会一直
-          // waiting、quotaWaitTimer 到点仍自动续跑——与用户显式取消相反。走 web /api/cancel 同款
-          // terminalRecoveredWaitingRun 终态化（同时清 due timer），命中即收工。
-          const parked = await this.externalRunRegistry?.terminalRecoveredWaitingRun({ sessionId: resolvedSessionId });
-          if (parked) return;
-          const orchestrator = this.getOrchestratorOrThrow(resolvedSessionId);
-          // Legacy orchestrator.cancel signature accepts 'user' | 'session-switch'
-          // — map our cascade reasons back for backward compatibility.
-          const legacyReason = normalizedReason === 'session-switch'
-            ? 'session-switch'
-            : 'user';
-          await orchestrator.cancel(legacyReason);
+          const backgroundSettled = normalizedReason === 'session-switch'
+            ? Promise.resolve()
+            : normalizedReason === 'user-cancel'
+              ? tm.cancelSessionBackgroundWork(resolvedSessionId)
+              : tm.cancelSessionBackgroundWork(resolvedSessionId, false);
+          try {
+            // 停靠待「继续」的 durable run（quota_wait / user_stop / guard_halt）没有活 loop：
+            // TaskManager 是 idle，orchestrator.cancel 对已结束的 loop 只发事件，parked run 会一直
+            // waiting、quotaWaitTimer 到点仍自动续跑——与用户显式取消相反。走 web /api/cancel 同款
+            // terminalRecoveredWaitingRun 终态化（同时清 due timer），命中即收工。
+            // user_stop 停靠只被显式「放弃」（abandonParked）终态化：重复 Stop/ESC 对它是 no-op，
+            // 不覆写「继续」投影（N-FIX-STOP-BEFORE-FIRST-RESPONSE-STUCK-RUNNING-FU1）。
+            const parked = await this.externalRunRegistry?.terminalRecoveredWaitingRun(
+              { sessionId: resolvedSessionId },
+              undefined,
+              { abandonParked: options?.abandonParked === true },
+            );
+            if (parked) return;
+            const orchestrator = this.getOrchestratorOrThrow(resolvedSessionId);
+            // Legacy orchestrator.cancel signature accepts 'user' | 'session-switch'
+            // — map our cascade reasons back for backward compatibility.
+            const legacyReason = normalizedReason === 'session-switch'
+              ? 'session-switch'
+              : 'user';
+            await orchestrator.cancel(legacyReason);
+          } finally {
+            await backgroundSettled;
+          }
         }
       } finally {
         this.cancelInFlight.delete(resolvedSessionId);
@@ -1006,17 +1053,35 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       resolvedSessionId,
       envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
     );
-    const workbenchOptions = withWorkbenchTurnSystemContext(
-      envelope.options as AppServiceRunOptions | undefined,
-      envelope.context,
-      getSessionManager().getSessionMetadata?.(resolvedSessionId),
+    const workbenchOptions = withMissingAttachmentTurnSystemContext(
+      withWorkbenchTurnSystemContext(
+        envelope.options as AppServiceRunOptions | undefined,
+        envelope.context,
+        getSessionManager().getSessionMetadata?.(resolvedSessionId),
+      ),
+      {
+        sessionId: resolvedSessionId,
+        userText: envelope.content,
+        attachments: envelope.attachments,
+        session,
+        workingDirectory: envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
+      },
     );
     await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const options = isSessionCommandCenterTurn({
       prompt: envelope.content,
       hasGoal: Boolean(workbenchOptions?.goal),
     })
-      ? withSessionCommandCenterBrain(workbenchOptions, envelope.content)
+      ? withSessionCommandCenterBrain(
+        {
+          ...(workbenchOptions ?? {}),
+          toolScope: await resolveForegroundMcpToolScope(workbenchOptions?.toolScope),
+        },
+        envelope.content,
+        resolveForegroundImageTurn(resolvedSessionId, envelope.attachments, workbenchOptions?.modelSpec),
+        (await getSessionManager().getMessages(resolvedSessionId)).slice().reverse().find(message => message.role === 'assistant' && !message.isMeta && message.visibility !== 'rewound')?.metadata?.stoppedByStepLimit === true,
+        await getSessionManager().getMessages(resolvedSessionId),
+      )
       : workbenchOptions;
     return tm.interruptAndContinue(
       resolvedSessionId,
@@ -1074,6 +1139,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     const sessions = await getSessionManager().listSessions({
       includeArchived: options?.includeArchived,
       archivedOnly: options?.archivedOnly,
+      ...(options?.projectScope ? { projectScope: options.projectScope } : {}),
       limit: options?.limit,
       offset: options?.offset,
     });
@@ -1096,8 +1162,8 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     return getSessionManager().archiveSession(sessionId);
   }
 
-  async unarchiveSession(sessionId: string): Promise<Session | null> {
-    return getSessionManager().unarchiveSession(sessionId);
+  async unarchiveSession(sessionId: string, updatedAt?: number): Promise<Session | null> {
+    return getSessionManager().unarchiveSession(sessionId, undefined, updatedAt);
   }
 
   async getMessages(sessionId: string): Promise<Message[]> {

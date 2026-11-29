@@ -12,6 +12,8 @@
 // 从 sessionStore 拆出（god-file 门：sessionStore effective 996/1000，只留最小接线）。
 // ============================================================================
 
+import { create } from 'zustand';
+import { sessionLoadErrorCode } from './sessionLoadRecovery';
 import type { Session } from '@shared/contract';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
 import { deriveSessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
@@ -29,9 +31,25 @@ const logger = createLogger('SessionListPagination');
 async function invokeSession<T>(action: string, payload?: unknown): Promise<T> {
   const response = await window.domainAPI?.invoke<T>(IPC_DOMAINS.SESSION, action, payload);
   if (!response?.success) {
-    throw new Error(response?.error?.message || `Session action failed: ${action}`);
+    throw Object.assign(new Error(response?.error?.message || `Session action failed: ${action}`), { code: response?.error?.code });
   }
   return response.data as T;
+}
+
+/** List readiness is independent of opening a session (which also uses isLoading). */
+export const useSessionListLoadStore = create<{
+  settled: boolean;
+  loading: boolean;
+  error: boolean;
+  errorCode: string | null;
+}>(() => ({ settled: false, loading: false, error: false, errorCode: null }));
+
+let listRequestVersion = 0;
+
+export function resetSessionListLoadState(): void {
+  listRequestVersion += 1;
+  _openedOutsideWindowIds.clear();
+  useSessionListLoadStore.setState({ settled: false, loading: false, error: false, errorCode: null });
 }
 
 /**
@@ -50,6 +68,38 @@ function getSessionsLocalVersion(): number {
 
 export function bumpSessionsLocalVersion(): void {
   _sessionsLocalVersion += 1;
+}
+
+/**
+ * 从搜索结果打开的、不在已加载分页窗口里的会话（"外来行"）。
+ * 它们要留在 sessions 里（顶栏标题等按 id 在 sessions 里查），但不属于分页窗口：
+ * 计 offset 时扣掉（否则翻页会漏一行），静默刷新重取窗口时要原样补回（否则标题又空了）。
+ */
+const _openedOutsideWindowIds = new Set<string>();
+
+export function withOpenedSessionOutsideWindow<T extends { id: string }>(sessions: T[], opened: T): T[] {
+  if (sessions.some((item) => item.id === opened.id)) {
+    return sessions.map((item) => (item.id === opened.id ? opened : item));
+  }
+  _openedOutsideWindowIds.add(opened.id);
+  return [opened, ...sessions];
+}
+
+function windowSessionCount(sessions: Array<{ id: string }>): number {
+  return sessions.filter((item) => !_openedOutsideWindowIds.has(item.id)).length;
+}
+
+/** 刷新后窗口里已含该会话 = 它不再是外来行；仍缺席的外来行补回列表。 */
+function keepOpenedOutsideWindow(
+  current: SessionListMeta[],
+  refreshed: SessionListMeta[],
+): SessionListMeta[] {
+  const refreshedIds = new Set(refreshed.map((item) => item.id));
+  for (const id of Array.from(_openedOutsideWindowIds)) {
+    if (refreshedIds.has(id)) _openedOutsideWindowIds.delete(id);
+  }
+  const extras = current.filter((item) => _openedOutsideWindowIds.has(item.id) && !refreshedIds.has(item.id));
+  return extras.length > 0 ? [...extras, ...refreshed] : refreshed;
 }
 
 /** 与 sessionStore/sessionCreate 同款的最小 meta 形状（避免与 sessionStore 循环 import 运行时值）。 */
@@ -107,12 +157,20 @@ function buildSessionListQuery(filter: SessionFilter, offset: number, limit: num
 
 /**
  * 防御性前端过滤：host 已在 SQL 层保证归档语义，正常路径下这里一行都不会删；
- * 保留它只是为 host 行为漂移兜底（与改动前的前端过滤语义一致），因此
- * sessions.length 始终等于已从 DB 取出的原始条数，可直接当 offset 用。
+ * 保留它只是为 host 行为漂移兜底（与改动前的前端过滤语义一致）。
  */
 function applyClientFilter(sessions: SessionListMeta[], filter: SessionFilter): SessionListMeta[] {
   if (filter !== 'active' && filter !== 'archived') return sessions;
   return sessions.filter((s) => (filter === 'archived' ? s.isArchived : !s.isArchived));
+}
+
+// Creating a replacement session can refresh the list during the undo window.
+// The host still has the pending rows until the timer commits the deletion.
+function excludePendingDeletes(sessions: SessionListMeta[]): SessionListMeta[] {
+  const pending = useSessionUIStore.getState().pendingDelete;
+  if (!pending) return sessions;
+  const deleted = new Set(pending.ids);
+  return sessions.filter((session) => !deleted.has(session.id));
 }
 
 export async function executeLoadSessions(
@@ -122,31 +180,46 @@ export async function executeLoadSessions(
   const { get, set } = deps;
   // silent：后台刷新（云端同步广播）不动 isLoading，避免侧栏白刷一帧。
   const silent = options?.silent ?? false;
-  const { filter } = useSessionUIStore.getState();
+  const { filter, pendingDelete } = useSessionUIStore.getState();
+  const requestVersion = ++listRequestVersion;
+  const readiness = useSessionListLoadStore.getState();
+  useSessionListLoadStore.setState({ loading: !silent || !readiness.settled || readiness.loading, error: false, errorCode: null });
   if (!silent) set({ isLoading: true, error: null });
   // 在途期间若发生本地乐观变更（归档/删除等），拿到的是陈旧快照——落地前比对。
   const localVersionAtStart = getSessionsLocalVersion();
   try {
     // 静默刷新保持已加载窗口：用户已翻到 N 条就按 N 条重取同一窗口，
     // 否则每次云端同步广播都会把列表收回第一页，翻出来的历史会话瞬间消失。
-    const loadedCount = silent ? get().sessions.length : 0;
-    const limit = Math.max(SESSION_LIST_PAGE_SIZE, loadedCount);
+    const loadedCount = silent ? windowSessionCount(get().sessions) : 0;
+    // The host page can still contain pending rows and a replacement that has
+    // yet to be inserted locally. Leave room for them so the loaded tail stays visible.
+    const reservedSlots = silent && pendingDelete
+      ? pendingDelete.ids.length + Number(Boolean(pendingDelete.replacement))
+      : 0;
+    const limit = Math.max(SESSION_LIST_PAGE_SIZE, loadedCount + reservedSlots);
     const sessions = await invokeSession<Session[]>('list', buildSessionListQuery(filter, 0, limit));
 
+    if (requestVersion !== listRequestVersion) return;
     if (localVersionAtStart !== getSessionsLocalVersion()) {
       // 快照陈旧（典型：归档①的广播触发本次 list，归档②在在途期间已乐观移除，
       // 且 dedupe 把归档②的广播并进本次请求）——丢弃重取，别把旧列表写回。
       return executeLoadSessions(deps, options);
     }
 
-    const sessionsWithMeta = preserveParkedContinueOnRefresh(get().sessions, applyClientFilter(
+    const refreshedWindow = applyClientFilter(
       (sessions || []).map((session) => normalizeSession(session as Session & { messageCount?: number; turnCount?: number })),
       filter,
+    );
+    const sessionsWithMeta = excludePendingDeletes(preserveParkedContinueOnRefresh(
+      get().sessions,
+      keepOpenedOutsideWindow(get().sessions, refreshedWindow),
     ));
 
+    useSessionListLoadStore.setState({ settled: true, loading: false, error: false, errorCode: null });
     // 闪烁修复：数据签名不变就保留旧引用、跳过 setState，避免云端同步广播触发侧栏整树重渲染。
     if (sessionsSignature(get().sessions) === sessionsSignature(sessionsWithMeta)) {
-      if (!silent) set({ isLoading: false });
+      // The winner also settles loading inherited from a superseded foreground read.
+      if (!silent || readiness.loading) set({ isLoading: false });
       return;
     }
 
@@ -157,6 +230,8 @@ export async function executeLoadSessions(
       hasOlderSessions: (sessions || []).length >= limit,
     });
   } catch (error) {
+    if (requestVersion !== listRequestVersion) return;
+    useSessionListLoadStore.setState({ settled: true, loading: false, error: true, errorCode: sessionLoadErrorCode(error) });
     logger.error('Failed to load sessions', error);
     set({
       error: error instanceof Error ? error.message : 'Failed to load sessions',
@@ -173,8 +248,8 @@ export async function executeLoadOlderSessions(deps: SessionListPaginationDeps):
   set({ isLoadingOlderSessions: true });
   const localVersionAtStart = getSessionsLocalVersion();
   try {
-    // sessions.length 恒等于已从 DB 取出的原始条数（见 applyClientFilter），直接当 offset。
-    const offset = state.sessions.length;
+    // 待撤销的行可能让本地窗口偏短。下一页会与已有行重叠，追加时按 id 去重。
+    const offset = windowSessionCount(state.sessions);
     const page = await invokeSession<Session[]>('list', buildSessionListQuery(filter, offset, SESSION_LIST_PAGE_SIZE));
 
     if (localVersionAtStart !== getSessionsLocalVersion()) {
@@ -192,7 +267,7 @@ export async function executeLoadOlderSessions(deps: SessionListPaginationDeps):
     // 重复扫到上一页末尾若干行——按 id 去重，只追加真正的新行。
     const current = get().sessions;
     const knownIds = new Set(current.map((session) => session.id));
-    const fresh = pageWithMeta.filter((session) => !knownIds.has(session.id));
+    const fresh = excludePendingDeletes(pageWithMeta).filter((session) => !knownIds.has(session.id));
 
     set({
       sessions: fresh.length > 0 ? [...current, ...fresh] : current,

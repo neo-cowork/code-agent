@@ -18,7 +18,8 @@ import type { MemoryRecord } from '../../../src/host/services/core/repositories'
 
 const mockConfigDir = vi.hoisted(() => ({ dir: '' }));
 
-vi.mock('../../../src/host/config/configPaths', () => ({
+vi.mock('../../../src/host/config/configPaths', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/config/configPaths')>(),
   getUserConfigDir: () => mockConfigDir.dir,
 }));
 
@@ -42,6 +43,14 @@ class MemoryDb {
 
   listMemories(): MemoryRecord[] {
     return [...this.records];
+  }
+
+  findMemoryByEntryId(entryId: string): MemoryRecord | null {
+    return this.records.find((record) => (record.metadata as { memoryEntry?: { id?: string } } | null)?.memoryEntry?.id === entryId) ?? null;
+  }
+
+  listMemoriesWithInjectionFeedback(): MemoryRecord[] {
+    return this.records.filter((record) => (record.metadata as Record<string, unknown> | null)?.injectionFeedback !== undefined);
   }
 
   createMemory(data: Omit<MemoryRecord, 'id' | 'accessCount' | 'createdAt' | 'updatedAt'>): MemoryRecord {
@@ -189,11 +198,12 @@ describe('instruction rule import（用户级说明文件拆条）', () => {
 
     const rerun = await dryRunMemoryHarnessImport(db, { homeDir, adapterIds: ['codex-local-custom'] });
     expect(rerun.instructions.map((item) => item.content)).not.toContain('每条回复结尾都带一行 —— 已收到');
-    expect(rerun.skipped).toContainEqual({
+    expect(rerun.skipped).toContainEqual(expect.objectContaining({
       adapterId: 'codex-local-custom',
       sourcePath: path.join(homeDir, '.codex', 'AGENTS.md'),
       reason: 'directive-already-imported',
-    });
+      contentHash: target.contentHash,
+    }));
     expect(rerun.instructions).toHaveLength(3);
   });
 

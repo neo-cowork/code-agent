@@ -5,8 +5,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import type { TraceNode } from '../../../src/shared/contract/trace';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { en } from '../../../src/renderer/i18n/en';
 
 const state = vi.hoisted(() => ({
+  language: 'zh' as 'zh' | 'en',
   resolved: [] as PermissionRequest[],
   pending: null as PermissionRequest | null,
   sendPrompt: vi.fn(async () => undefined),
@@ -14,7 +16,13 @@ const state = vi.hoisted(() => ({
 
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh, language: 'zh' }) };
+  const { en } = await import('../../../src/renderer/i18n/en');
+  return {
+    useI18n: () => ({
+      t: state.language === 'en' ? en : zh,
+      language: state.language,
+    }),
+  };
 });
 vi.mock('../../../src/renderer/stores/appStore', () => ({
   useAppStore: (selector: (value: Record<string, unknown>) => unknown) => selector({
@@ -22,6 +30,8 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
     pendingPermissionRequest: state.pending,
     pendingPermissionSessionId: state.pending ? 'session-1' : null,
     queuedPermissionRequests: {},
+    // 真实 store 必有此字段（FB-595 起 ToolStepGroup 读它判会话在线）；桩里补齐。
+    processingSessionIds: new Set<string>(),
     openPreview: vi.fn(),
     openSettingsTab: vi.fn(),
   }),
@@ -65,6 +75,7 @@ function resolved(decision: PermissionRequest['decision'], linked = true): Permi
 
 afterEach(() => {
   cleanup();
+  state.language = 'zh';
   state.resolved = [];
   state.pending = null;
   state.sendPrompt.mockClear();
@@ -131,5 +142,155 @@ describe('ToolStepGroup resolved permission evidence', () => {
     state.resolved = [resolved('once', false)];
     render(<ToolStepGroup nodes={[toolNode]} sessionId="session-1" />);
     expect(screen.queryByTestId('permission-decision-evidence')).toBeNull();
+  });
+
+  describe('连续同类「你已允许」折叠（N-FIX-EXCEL-READ-APPROVAL-PER-CALL）', () => {
+    const excelNodes: TraceNode[] = Array.from({ length: 7 }, (_, i) => ({
+      id: `node-x${i}`, type: 'tool_call', content: '', timestamp: i,
+      toolCall: { id: `call-x${i}`, name: 'ExcelAutomate', args: { action: 'read', file_path: `/outside/c${i}.xlsx` }, result: 'ok', success: true },
+    }));
+    const req = (i: number, decision: PermissionRequest['decision']): PermissionRequest => ({
+      id: `perm-x${i}`, sessionId: 'session-1', parentToolUseId: `call-x${i}`, tool: 'ExcelAutomate', type: 'file_read',
+      details: { action: 'read', file_path: `/outside/c${i}.xlsx` } as PermissionRequest['details'], timestamp: i, resolved: true, decision,
+    });
+
+    it('5 条连续已允许 → 1 行带次数', () => {
+      state.resolved = [0, 1, 2, 3, 4].map((i) => req(i, 'once'));
+      render(<ToolStepGroup nodes={excelNodes.slice(0, 5)} sessionId="session-1" />);
+      const rows = screen.getAllByTestId('permission-decision-evidence');
+      expect(rows).toHaveLength(1);
+      expect(rows[0].textContent).toContain('你已允许 · 读取 c0.xlsx · 共 5 次');
+    });
+
+    it('non-adjacent Excel calls do not fold across another tool', () => {
+      state.resolved = [req(0, 'once'), req(1, 'once')];
+      render(<ToolStepGroup nodes={[excelNodes[0], toolNode, excelNodes[1]]} sessionId="session-1" />);
+      expect(screen.getAllByTestId('permission-decision-evidence')).toHaveLength(2);
+    });
+
+    it('中间夹一条拒绝 → 不被折叠进去', () => {
+      state.resolved = [req(0, 'once'), req(1, 'once'), req(2, 'deny'), req(3, 'once'), req(4, 'once')];
+      render(<ToolStepGroup nodes={excelNodes.slice(0, 5)} sessionId="session-1" />);
+      const rows = screen.getAllByTestId('permission-decision-evidence').map((r) => r.textContent ?? '');
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toContain('共 2 次');
+      expect(rows[1]).not.toContain('共');
+      expect(rows[1]).not.toContain('你已允许');
+      expect(rows[2]).toContain('共 2 次');
+    });
+  });
+
+  describe('用户拒绝后的下一步指引（N-FIX-FIX-PERM-DENY-ENGLISH-COPY-FU2）', () => {
+    const deniedWriteNode: TraceNode = {
+      id: 'node-write-denied',
+      type: 'tool_call',
+      content: '',
+      timestamp: 1,
+      toolCall: {
+        id: 'call-write-denied',
+        name: 'Write',
+        args: { file_path: '/outside/summary.md', content: 'notes' },
+        result: 'Permission denied by user.',
+        success: false,
+      },
+    };
+    const deniedWriteReq = (decision: PermissionRequest['decision']): PermissionRequest => ({
+      id: `perm-write-${decision}`,
+      sessionId: 'session-1',
+      parentToolUseId: 'call-write-denied',
+      tool: 'Write',
+      type: 'file_write',
+      details: { path: '/outside/summary.md' } as PermissionRequest['details'],
+      timestamp: 1,
+      resolved: true,
+      decision,
+    });
+
+    it('zh 拒绝态：组头原因行和权限决策详情均包含下一步指引，且拒绝短语只出现一次', () => {
+      state.language = 'zh';
+      state.resolved = [deniedWriteReq('deny')];
+      render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const header = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(header).toContain(zh.outcomeWords['failed-approval-denied'].timeline.reason);
+      expect(header.match(/审批被拒绝/g)).toHaveLength(1);
+      expect(header).toContain(zh.decisionCard.permission.deniedNextStep);
+
+      const details = screen.getByTestId('permission-decision-details').textContent ?? '';
+      expect(details).toContain('未获批准 · 审批被拒绝');
+      expect(details).toContain(zh.decisionCard.permission.deniedNextStep);
+    });
+
+    it('en 拒绝态：组头原因行和权限决策详情均为纯英文且包含下一步指引', () => {
+      state.language = 'en';
+      state.resolved = [deniedWriteReq('deny')];
+      render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const header = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(header).toContain(en.outcomeWords['failed-approval-denied'].timeline.reason);
+      expect(header.match(/The approval was denied/g)).toHaveLength(1);
+      expect(header).toContain(en.decisionCard.permission.deniedNextStep);
+      expect(header).not.toMatch(/[\u4e00-\u9fff]/);
+
+      const details = screen.getByTestId('permission-decision-details').textContent ?? '';
+      expect(details).toContain('Not approved · The approval was denied');
+      expect(details).toContain(en.decisionCard.permission.deniedNextStep);
+      expect(details).not.toMatch(/[\u4e00-\u9fff]/);
+    });
+
+    it('超时态不附带拒绝下一步指引，并保留重试按钮与原超时文案（zh / en）', () => {
+      state.language = 'zh';
+      state.resolved = [deniedWriteReq('timeout')];
+      const { unmount } = render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const zhHeader = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(zhHeader).toContain(zh.outcomeWords['failed-timeout'].timeline.reason);
+      expect(zhHeader).not.toContain(zh.decisionCard.permission.deniedNextStep);
+      const zhEvidence = screen.getByTestId('permission-decision-evidence').textContent ?? '';
+      expect(zhEvidence).toContain('已中断 · 等待回答或权限确认超时');
+      expect(zhEvidence).not.toContain(zh.decisionCard.permission.deniedNextStep);
+      fireEvent.click(screen.getByRole('button', { name: zh.decisionCard.permission.retry }));
+      expect(state.sendPrompt).toHaveBeenCalledWith(zh.decisionCard.permission.retryPrompt);
+      unmount();
+
+      state.language = 'en';
+      state.sendPrompt.mockClear();
+      render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const enHeader = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(enHeader).toContain(en.outcomeWords['failed-timeout'].timeline.reason);
+      expect(enHeader).not.toContain(en.decisionCard.permission.deniedNextStep);
+      const enEvidence = screen.getByTestId('permission-decision-evidence').textContent ?? '';
+      expect(enEvidence).toContain('Interrupted · Waiting for an answer or permission timed out');
+      expect(enEvidence).not.toContain(en.decisionCard.permission.deniedNextStep);
+      fireEvent.click(screen.getByRole('button', { name: en.decisionCard.permission.retry }));
+      expect(state.sendPrompt).toHaveBeenCalledWith(en.decisionCard.permission.retryPrompt);
+    });
+
+    it('永久拒绝（decision=never）不承诺审批卡会重新出现（zh / en）', () => {
+      state.language = 'zh';
+      state.resolved = [deniedWriteReq('never')];
+      const { unmount } = render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const zhHeader = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(zhHeader).toContain(zh.outcomeWords['failed-approval-denied'].timeline.reason);
+      expect(zhHeader).not.toContain(zh.decisionCard.permission.deniedNextStep);
+      const zhDetails = screen.getByTestId('permission-decision-details').textContent ?? '';
+      expect(zhDetails).toContain('未获批准 · 审批被拒绝');
+      expect(zhDetails).not.toContain(zh.decisionCard.permission.deniedNextStep);
+      expect(screen.queryByTestId('permission-decision-denied-next-step')).toBeNull();
+      unmount();
+
+      state.language = 'en';
+      render(<ToolStepGroup nodes={[deniedWriteNode]} sessionId="session-1" />);
+
+      const enHeader = screen.getByRole('button', { expanded: false }).textContent ?? '';
+      expect(enHeader).toContain(en.outcomeWords['failed-approval-denied'].timeline.reason);
+      expect(enHeader).not.toContain(en.decisionCard.permission.deniedNextStep);
+      const enDetails = screen.getByTestId('permission-decision-details').textContent ?? '';
+      expect(enDetails).toContain('Not approved · The approval was denied');
+      expect(enDetails).not.toContain(en.decisionCard.permission.deniedNextStep);
+      expect(screen.queryByTestId('permission-decision-denied-next-step')).toBeNull();
+    });
   });
 });

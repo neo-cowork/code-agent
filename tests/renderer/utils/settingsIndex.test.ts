@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { SETTINGS_INDEX, searchSettings } from '../../../src/renderer/utils/settingsIndex';
-import { SETTINGS_TAB_IDS } from '../../../src/renderer/utils/settingsTabs';
+import {
+  CAPABILITY_HUB_TAB_BY_SETTINGS_TAB,
+  SETTINGS_TAB_IDS,
+  type SettingsTab,
+} from '../../../src/renderer/utils/settingsTabs';
 
 const zhSearchIndex = zh.settings.searchIndex as Record<string, string>;
 const enSearchIndex = en.settings.searchIndex as Record<string, string>;
@@ -16,6 +20,13 @@ describe('settings search index', () => {
       expect(zhSearchIndex[entry.labelKey]).toBeTruthy();
       expect(enSearchIndex[entry.labelKey]).toBeTruthy();
     }
+  });
+
+  it('会前提醒能被搜到（真机反馈：入口太深、搜不到）', () => {
+    for (const q of ['会前提醒', '日历', '会议提醒', 'meeting reminder']) {
+      expect(searchSettings(q).map((entry) => entry.labelKey), q).toContain('meetingCalendarReminder');
+    }
+    expect(SETTINGS_INDEX.find((e) => e.labelKey === 'meetingCalendarReminder')?.tab).toBe('openchronicle');
   });
 
   it('covers conversation settings', () => {
@@ -93,6 +104,13 @@ describe('settings search index', () => {
     expect(searchSettings(asr, { installedCapabilities: new Set(['builtin.voice-live']) })).toHaveLength(0);
   });
 
+  it('finds the OS sandbox and keeps existing permission mode searches', () => {
+    expect(searchSettings('沙箱')).toContainEqual(expect.objectContaining({ tab: 'general', labelKey: 'osSandbox' }));
+    for (const query of ['permission', 'bypassPermissions']) {
+      expect(searchSettings(query)).toContainEqual(expect.objectContaining({ tab: 'general', labelKey: 'permissionMode' }));
+    }
+  });
+
   it('covers permission/privacy boundary search terms', () => {
     expect(searchSettings(zh.settings.searchIndex.voiceTranscription).map((entry) => entry.tab)).toContain('privacy');
     expect(searchSettings(zh.settings.searchIndex.diagnosticBundle).map((entry) => entry.tab)).toContain('privacy');
@@ -103,10 +121,44 @@ describe('settings search index', () => {
     expect(searchSettings('progress spam').map((entry) => entry.tab)).toContain('channels');
   });
 
+  it('finds the external-import page when a source is detected', () => {
+    for (const q of ['导入', 'import', '保持聊天同步']) {
+      expect(searchSettings(q, { externalImportAvailable: true }).map((entry) => entry.tab)).toContain('external-import');
+    }
+  });
+
+  it('hides the external-import entry when no source is detected or the flag is omitted', () => {
+    for (const q of ['导入', 'import', '保持聊天同步']) {
+      expect(searchSettings(q, { externalImportAvailable: false }).map((entry) => entry.tab)).not.toContain('external-import');
+      expect(searchSettings(q).map((entry) => entry.tab)).not.toContain('external-import');
+    }
+  });
+
+  it('finds manualDesktopActivity via audio/record/transcription/microphone keywords', () => {
+    for (const q of ['audio', 'record', 'recording', 'transcription', 'microphone', '录音', '音频', '转写', '麦克风']) {
+      expect(searchSettings(q).map((entry) => entry.labelKey)).toContain('manualDesktopActivity');
+    }
+  });
+
   it('only references registered settings tabs', () => {
     const registered = new Set<string>(SETTINGS_TAB_IDS);
     for (const entry of SETTINGS_INDEX) {
       expect(registered.has(entry.tab)).toBe(true);
+    }
+  });
+
+  it('returns tab appshots for 应用截图, 截图, App snapshots, and appshots', () => {
+    for (const query of ['应用截图', '截图', 'App snapshots', 'appshots']) {
+      expect(searchSettings(query).map((entry) => entry.tab)).toContain('appshots');
+    }
+  });
+
+  it('has at least one search entry for every tab in SETTINGS_TAB_IDS except those exempted via CAPABILITY_HUB_TAB_BY_SETTINGS_TAB', () => {
+    const exemptedTabs = new Set(Object.keys(CAPABILITY_HUB_TAB_BY_SETTINGS_TAB) as SettingsTab[]);
+    const indexedTabs = new Set(SETTINGS_INDEX.map((entry) => entry.tab));
+    for (const tab of SETTINGS_TAB_IDS) {
+      if (exemptedTabs.has(tab)) continue;
+      expect(indexedTabs.has(tab)).toBe(true);
     }
   });
 });

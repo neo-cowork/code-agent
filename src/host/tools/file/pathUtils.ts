@@ -4,17 +4,73 @@
 
 import path from 'path';
 import os from 'os';
+import { realpathSync } from 'fs';
+import { stat as statPath } from 'fs/promises';
 import { resolveCanonicalRunPath } from '../../runtime/runContext';
-import { CHAT_UPLOAD_DIR_NAME } from '../../../shared/constants/chatUploads';
+import { getUserDataPath } from '../../platform/appPaths';
+import { createHostReason, HostReasonCode, type HostReasonPayload } from '../../../shared/contract/permission';
+import { CHAT_UPLOAD_DIR_NAME, CHAT_UPLOAD_SUBDIR_NAME } from '../../../shared/constants/chatUploads';
 
 /**
- * 是否落在聊天上传临时目录（web/Tauri 的 /api/upload/temp 落盘处，
- * webServer 启动/关停时整体清空）。Read 工具用它在上传副本 ENOENT 时
- * 给「上传已过期，请重新上传」的人话提示，而不是一句干巴巴的 not found。
+ * 把「可能不存在」的路径规范化：存在的前缀走 realpath（解析 /var → /private/var
+ * 这类软链别名），不存在的尾部原样拼回——文件被清理后 realpathSync 会抛，
+ * 不能拿它整条解析。
  */
+export function canonicalizePossiblyMissing(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    const parent = path.dirname(target);
+    if (parent === target) return target; // 到达文件系统根，无法再向上
+    return path.join(canonicalizePossiblyMissing(parent), path.basename(target));
+  }
+}
+
+/**
+ * 是否落在聊天上传目录（当前 `<userData>/uploads` 或历史 `os.tmpdir()/code-agent-uploads`）。
+ * 读类工具用它在上传副本 ENOENT 时给「上传已过期，请重新上传」的人话提示。
+ *
+ * macOS os.tmpdir() 返回 /var/…（软链别名），而 document-evidence 锚、上传
+ * 回执常以 realpath 形态（/private/var/…）回到读工具——纯词法前缀比对会漏。
+ * 词法不中时两侧都按「存在前缀 realpath、缺失尾部保留」规范化再比，
+ * 文件与上传根目录都不在了也能对上。
+ */
+/** 聊天上传的真实根目录（与 isChatUploadPath 同源）。 */
+export function getChatUploadRoots(): string[] {
+  const explicitDataDir = process.env.CODE_AGENT_DATA_DIR?.trim();
+  return [...new Set<string>([
+    path.join(getUserDataPath(), CHAT_UPLOAD_SUBDIR_NAME),
+    ...(explicitDataDir ? [path.join(path.resolve(explicitDataDir), CHAT_UPLOAD_SUBDIR_NAME)] : []),
+    path.join(os.tmpdir(), CHAT_UPLOAD_DIR_NAME),
+  ])];
+}
+
 export function isChatUploadPath(filePath: string): boolean {
-  const uploadRoot = path.join(os.tmpdir(), CHAT_UPLOAD_DIR_NAME);
-  return filePath.startsWith(`${uploadRoot}${path.sep}`);
+  const uploadRoots = getChatUploadRoots();
+  for (const uploadRoot of uploadRoots) {
+    if (filePath.startsWith(`${uploadRoot}${path.sep}`)) return true;
+  }
+  const canonicalTarget = canonicalizePossiblyMissing(filePath);
+  for (const uploadRoot of uploadRoots) {
+    const canonicalRoot = canonicalizePossiblyMissing(uploadRoot);
+    if (canonicalTarget.startsWith(`${canonicalRoot}${path.sep}`)) return true;
+  }
+  return false;
+}
+
+export function buildExpiredChatUploadResult(filePath: string): {
+  ok: false;
+  error: string;
+  code: 'ENOENT';
+  meta: { hostReason: HostReasonPayload };
+} {
+  const error = `File not found: ${filePath}（该文件是聊天上传的副本，已失效——请直接告诉用户：附件已失效，请重新拖入）`;
+  return {
+    ok: false,
+    error,
+    code: 'ENOENT',
+    meta: { hostReason: createHostReason(HostReasonCode.UploadExpired, error) },
+  };
 }
 
 /**
@@ -53,6 +109,21 @@ export function resolvePath(inputPath: string, workingDirectory: string): string
   }
 
   return confineEvalPath(resolvedPath, workingDirectory);
+}
+
+/**
+ * 路径是否不存在（stat ENOENT）。只读搜索工具（Grep/Glob）进引擎前用它拦下缺失的
+ * 搜索路径：计划中的会话产出目录（懒创建、尚未落盘）按空目录处理，其余报 ENOENT，
+ * 引擎不在缺失路径上空跑。stat 的其他错误（EACCES 等）不算「不存在」，返回 false
+ * 交给引擎与既有错误分流。
+ */
+export async function isPathMissing(target: string): Promise<boolean> {
+  try {
+    await statPath(target);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT';
+  }
 }
 
 /**

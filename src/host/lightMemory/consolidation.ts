@@ -29,11 +29,15 @@ import { memoryTask } from '../model/quickModel';
 import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
 import { MEMORY_CONSOLIDATION } from '../../shared/constants';
+import type { MemoryEntryStatus } from '../../shared/contract/memory';
 import { getMemoryDir } from './indexLoader';
+import { writeConsolidationPreviewFile } from './consolidationHistory';
 import {
   rebuildMemoryMirrorFromLightFiles,
 } from '../memory/memoryEntryRuntime';
 import { skipAutomaticMemory } from '../memory/automaticMemoryPolicy';
+import { memoryEntryMetadata } from '../memory/memoryEntryMetadata';
+import { readInjectionFeedback } from '../memory/memoryInjectionFeedback';
 import type { MemoryRecord } from '../services/core/repositories';
 
 const logger = createLogger('MemoryConsolidation');
@@ -65,6 +69,12 @@ interface ConsolidationConflict {
   source: string;
   status: 'candidate' | 'archived';
   reason: string;
+  /**
+   * 冲突源卡的原文快照（降级前的 status + 正文，N-MEM-CONSOLIDATION-HISTORY-UNDO）。
+   * 只在真跑计划确定后、写盘前捕获；「最近整理」的一键恢复用它把冲突卡还原原样。
+   * 旧审计行没有该字段——那部分只读展示，不阻塞合并部分的恢复。
+   */
+  original?: { status: MemoryEntryStatus | undefined; content: string };
 }
 
 export interface ConsolidationInstructionFile {
@@ -87,6 +97,9 @@ export interface ConsolidationMemoryDatabase {
   }): MemoryRecord[];
   createMemory(data: Omit<MemoryRecord, 'id' | 'accessCount' | 'createdAt' | 'updatedAt'>): MemoryRecord;
   updateMemory(id: string, updates: Partial<MemoryRecord>): MemoryRecord | null;
+  /** 全量取带注入负反馈 metadata 的行（N-MEM-SOURCE-WRONG-FEEDBACK r2）；缺省实现时回退窗口扫描 */
+  findMemoryByEntryId(entryId: string): MemoryRecord | null;
+  listMemoriesWithInjectionFeedback(): MemoryRecord[];
 }
 
 export interface ConsolidationReport {
@@ -120,6 +133,7 @@ interface TriggerDecision {
 function decideTrigger(
   health: Awaited<ReturnType<typeof getLightMemoryHealth>>,
   fileCount: number,
+  flaggedCount = 0,
 ): TriggerDecision {
   const reasons: string[] = [];
   if (health.indexTooLong) reasons.push(`INDEX over budget (${health.indexLineCount} lines)`);
@@ -130,10 +144,40 @@ function decideTrigger(
   if (fileCount >= MEMORY_CONSOLIDATION.FILE_COUNT_THRESHOLD) {
     reasons.push(`file count ${fileCount} ≥ threshold ${MEMORY_CONSOLIDATION.FILE_COUNT_THRESHOLD}`);
   }
+  // 用户负反馈（N-MEM-SOURCE-WRONG-FEEDBACK）：有标记待纠偏也算跑的理由，穿过小库健康跳过。
+  if (flaggedCount > 0) reasons.push(`${flaggedCount} user-flagged file(s) to correct or drop`);
 
   return reasons.length > 0
     ? { shouldRun: true, reason: reasons.join('; ') }
     : { shouldRun: false, reason: `healthy: ${fileCount} files, INDEX ${health.indexLineCount} lines` };
+}
+
+/**
+ * 被用户标记「不对/过时了」且标记仍生效的 light 文件名（N-MEM-SOURCE-WRONG-FEEDBACK）：
+ * 镜像行 metadata.injectionFeedback.kind 存在即命中。db 缺席或读失败按无标记处理（fail-open）。
+ */
+function flaggedLightFilenames(
+  files: LightMemoryFile[],
+  db?: ConsolidationMemoryDatabase,
+): Set<string> {
+  if (!db) return new Set();
+  try {
+    const flaggedEntryIds = new Set<string>();
+    // r2（N-MEM-SOURCE-WRONG-FEEDBACK）：全量负反馈查询优先——被标记的镜像行被 500 条
+    // 更新行挤出窗口后，整理点名不能丢。
+    const rows = db.listMemoriesWithInjectionFeedback();
+    for (const row of rows) {
+      const entryId = memoryEntryMetadata(row)?.id;
+      if (typeof entryId === 'string' && readInjectionFeedback(row.metadata)?.kind) {
+        flaggedEntryIds.add(entryId);
+      }
+    }
+    return new Set(files
+      .filter((file) => flaggedEntryIds.has(file.entryId || `light:${file.filename}`))
+      .map((file) => file.filename));
+  } catch {
+    return new Set();
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -421,7 +465,7 @@ async function appendAudit(
   const auditId = options.auditId || `mem_consolidation_${randomUUID()}`;
   await fs.mkdir(path.dirname(auditPath), { recursive: true });
   await fs.appendFile(auditPath, `${JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: 2,
     auditId,
     at: Date.now(),
     outcome: options.outcome
@@ -431,7 +475,16 @@ async function appendAudit(
     after: report.after,
     merges: report.actions.map((action) => ({
       sources: action.sources,
-      result: action.result ? { filename: action.result.filename, entryId: action.result.entryId } : null,
+      // 产物卡快照（N-MEM-CONSOLIDATION-HISTORY-UNDO）：v1 行只有 filename/entryId，
+      // v2 起带 name/description/type/content，「最近整理」用它还原/展示合并产物。
+      result: action.result ? {
+        filename: action.result.filename,
+        entryId: action.result.entryId,
+        name: action.result.name,
+        description: action.result.description,
+        type: action.result.type,
+        content: action.result.content,
+      } : null,
     })),
     conflicts: report.conflicts,
     ...extra,
@@ -460,13 +513,21 @@ export async function consolidateLightMemory(
   const dryRun = opts?.dryRun ?? false;
   const force = opts?.force ?? false;
 
+  const [health, allFiles] = await Promise.all([getLightMemoryHealth(), listMemoryFiles()]);
+  const files = allFiles.filter((file) => (file.status || 'active') === 'active'
+    && !skipAutomaticMemory(file, file.sessionId || 'memory-consolidation', 'consolidation'));
+  const beforeCount = allFiles.filter((file) => (file.status || 'active') === 'active').length;
+  const before = { fileCount: beforeCount, indexLineCount: health.indexLineCount };
+  // 用户负反馈标记（N-MEM-SOURCE-WRONG-FEEDBACK）：这些来源优先整理，审计行记 flaggedSources。
+  const flagged = flaggedLightFilenames(files, opts?.db);
+
   const finish = async (
     report: ConsolidationReport,
     extra: Record<string, unknown> = {},
     auditId?: string,
   ): Promise<ConsolidationReport> => {
     try {
-      return await appendAudit(report, extra, { auditId });
+      return await appendAudit(report, { flaggedSources: [...flagged], ...extra }, { auditId });
     } catch (error) {
       logger.error('Consolidation audit append failed', { error });
       return {
@@ -476,17 +537,21 @@ export async function consolidateLightMemory(
     }
   };
 
-  const [health, allFiles] = await Promise.all([getLightMemoryHealth(), listMemoryFiles()]);
-  const files = allFiles.filter((file) => (file.status || 'active') === 'active'
-    && !skipAutomaticMemory(file, file.sessionId || 'memory-consolidation', 'consolidation'));
-  const beforeCount = allFiles.filter((file) => (file.status || 'active') === 'active').length;
-  const before = { fileCount: beforeCount, indexLineCount: health.indexLineCount };
-
   const trigger = force
     ? { shouldRun: true, reason: 'forced (manual trigger, gate bypassed)' }
-    : decideTrigger(health, files.length);
+    : decideTrigger(health, files.length, flagged.size);
   if (!trigger.shouldRun) {
     logger.info('Consolidation skipped', { reason: trigger.reason });
+    if (dryRun) {
+      // 演练被健康门跳过 = 开启后也不会改动；预告句落在预览文件里给设置页读。
+      try {
+        await writeConsolidationPreviewFile({
+          wouldChangeNothing: true, reason: trigger.reason, merges: [], conflicts: [],
+        });
+      } catch (error) {
+        logger.warn('Consolidation preview write failed', { error: String(error) });
+      }
+    }
     return finish({
       triggered: false, applied: false, dryRun, reason: trigger.reason,
       before, after: before, actions: [], conflicts: [], diff: 'Skipped — memory healthy.',
@@ -497,7 +562,16 @@ export async function consolidateLightMemory(
     ?? await loadInstructionLayer(opts?.workingDirectory || process.cwd());
   const instructionsBefore = instructionDigest(instructionFiles);
   // Ask the configurable memory model for a compress-without-loss + instruction reconciliation plan.
-  const prompt = `${CONSOLIDATION_PROMPT}\n\n记忆文件：\n${buildFilesDump(files)}`
+  // 被标记「不对/过时了」的来源排最前并点名：改写修正或归档，不得原样带过。
+  const flaggedNote = flagged.size > 0
+    ? '\n\n用户已在对话里把这些记忆标记为「不对/过时了」（下面文件清单里排最前）：\n'
+      + [...flagged].map((filename) => `- ${filename}`).join('\n')
+      + '\n对它们要么改写修正后并入合并产物，要么列入 conflicts 归档；不得原样保留、不得原样并入。'
+    : '';
+  const orderedFiles = [...files].sort(
+    (a, b) => Number(flagged.has(b.filename)) - Number(flagged.has(a.filename)),
+  );
+  const prompt = `${CONSOLIDATION_PROMPT}${flaggedNote}\n\n记忆文件：\n${buildFilesDump(orderedFiles)}`
     + `\n\n只读指令层：\n${buildInstructionDump(instructionFiles)}`;
   let planRaw: string;
   try {
@@ -554,6 +628,17 @@ export async function consolidateLightMemory(
     conflicts,
   };
 
+  // 冲突源卡原文快照（写盘前捕获）：审计行靠它支持「最近整理」的一键还原。
+  // 此刻文件尚未被本次整理改动，读到即原文。
+  if (plan.conflicts.length > 0) {
+    plan.conflicts = await Promise.all(plan.conflicts.map(async (conflict) => {
+      const source = await readMemoryFile(conflict.source);
+      return source
+        ? { ...conflict, original: { status: source.status ?? 'active', content: source.content } }
+        : conflict;
+    }));
+  }
+
   const archivedSources = new Set(plan.actions.flatMap((action) => action.sources));
   for (const conflict of plan.conflicts) archivedSources.add(conflict.source);
   const afterCount = beforeCount - archivedSources.size + plan.actions.length;
@@ -568,6 +653,19 @@ export async function consolidateLightMemory(
   const maxRemovals = Math.max(3, Math.ceil(beforeCount * 0.5));
   if (netReduction > maxRemovals) {
     logger.warn('Consolidation blocked by safety guard', { netReduction, maxRemovals });
+    if (dryRun) {
+      // 真跑也会被这道闸拦下 → 预告句如实写「不会改动」。
+      try {
+        await writeConsolidationPreviewFile({
+          wouldChangeNothing: true,
+          reason: `safety guard: plan removes ${netReduction} files net (> ${maxRemovals}); not applied`,
+          merges: [],
+          conflicts: [],
+        });
+      } catch (error) {
+        logger.warn('Consolidation preview write failed', { error: String(error) });
+      }
+    }
     return finish({
       triggered: true, applied: false, dryRun, reason: trigger.reason,
       before, after: { fileCount: afterCount, indexLineCount: health.indexLineCount },
@@ -580,6 +678,31 @@ export async function consolidateLightMemory(
     logger.info('Consolidation dry-run / no-op', {
       dryRun, actionCount: plan.actions.length, conflictCount: plan.conflicts.length, netReduction,
     });
+    if (dryRun) {
+      // 演练产物落预览文件（最新一次覆盖）：设置页开关未开启时展示「开启后会改什么」。
+      // LLM 失败/计划不可解析的路径不写——失败的窥视不覆盖上一次的好预览。
+      try {
+        await writeConsolidationPreviewFile({
+          wouldChangeNothing: plan.actions.length === 0 && plan.conflicts.length === 0,
+          reason: trigger.reason,
+          merges: plan.actions.flatMap((action) => action.result ? [{
+            sources: action.sources,
+            result: {
+              filename: action.result.filename,
+              name: action.result.name,
+              description: action.result.description,
+            },
+          }] : []),
+          conflicts: plan.conflicts.map((conflict) => ({
+            source: conflict.source,
+            status: conflict.status,
+            reason: conflict.reason,
+          })),
+        });
+      } catch (error) {
+        logger.warn('Consolidation preview write failed', { error: String(error) });
+      }
+    }
     return finish({
       triggered: true, applied: false, dryRun, reason: trigger.reason,
       before, after: { fileCount: afterCount, indexLineCount: health.indexLineCount },
@@ -618,7 +741,7 @@ export async function consolidateLightMemory(
       actions: plan.actions,
       conflicts: plan.conflicts,
       diff,
-    }, auditContext, { outcome: 'pending' });
+    }, { ...auditContext, flaggedSources: [...flagged] }, { outcome: 'pending' });
   } catch (error) {
     logger.error('Consolidation pending audit append failed', { error });
     return {

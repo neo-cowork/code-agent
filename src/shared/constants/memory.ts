@@ -44,9 +44,13 @@ export const MEMORY_OFF_NOTICE =
 /** session 收尾 LLM 判断（runFinalizer → conversationJudge） */
 export const SESSION_JUDGE = {
   /** quick model max_tokens：需要容纳判断结果与少量长期事实正文 */
-  MAX_TOKENS: 768,
-  /** quick model 调用超时（ms）。收尾异步执行，不阻塞会话，给比 intent 分类宽松的窗口 */
-  TIMEOUT_MS: 8000,
+  MAX_TOKENS: 1024,
+  /**
+   * quick model 调用超时（ms）。收尾异步执行，不阻塞会话，给比 intent 分类宽松的窗口。
+   * 8000→20000：dogfood 模型关思考后判官典型 4–5s，但实测会有 14s 的尾延迟，8s 线上会整段降级成
+   * 「一条长期记忆也写不出」；仍须小于 SKILL_REVIEW.TIMEOUT_MS（conversationReview 单测钉着）。
+   */
+  TIMEOUT_MS: 20000,
   /** 参与判断的最近用户轮数（多轮会话取最近 N 轮即可锁定当前主题） */
   RECENT_USER_TURNS: 8,
   /** 单轮最多沉淀的长期事实条数 */
@@ -70,16 +74,30 @@ export const SESSION_JUDGE = {
   DURABLE_FACT_SUPERSEDES_LIST_MAX: 60,
 } as const;
 
+/** 自动全局记忆写入前对照手写记忆的语义分类（manualMemoryClassifier） */
+export const MANUAL_RECONCILE = {
+  /** quick model max_tokens：只返回一个小 JSON */
+  MAX_TOKENS: 128,
+  /** 参与对照的手写记忆条数上限（最新优先） */
+  MAX_ENTRIES: 40,
+  /** 每条手写记忆正文截断字符数 */
+  ENTRY_CONTENT_CHARS: 400,
+  /** 待写入新内容截断字符数 */
+  CANDIDATE_CONTENT_CHARS: 1200,
+} as const;
+
 /**
  * SKILL_REVIEW — 运行时 skill 自沉淀的 LLM 语义复盘链（借鉴 Hermes background_review）。
  * 与 telemetry n-gram 蒸馏并联：n-gram 只看工具序列，这条链让 quick model 读对话内容，
  * 提炼"这一类任务怎么做"的 class-level skill 草稿（仍进 skill-drafts 队列，由用户确认入库）。
  */
 export const SKILL_REVIEW = {
-  /** quick model max_tokens：需返回含 skill 正文的 JSON，给足余量 */
-  MAX_TOKENS: 1024,
-  /** LLM 复盘调用超时（ms）。收尾异步执行，不阻塞会话；Mimo 等 reasoning 模型关闭思考后仍可能需要 20s+ 输出 skill 正文 */
-  TIMEOUT_MS: 45000,
+  /** quick model max_tokens：需返回含 skill 正文的 JSON，并给仍吐 reasoning_content 的模型留足余量 */
+  MAX_TOKENS: 3072,
+  /** 首轮因截断或空回复重试时的更大 max_tokens 预算 */
+  RETRY_MAX_TOKENS: 6144,
+  /** LLM 复盘调用超时（ms）。收尾异步执行，不阻塞会话；预算提至 3072/6144 后实测 mimo-v2.6-flash 单轮非流式生成可超 45s，放宽至 90s */
+  TIMEOUT_MS: 90000,
   /** 参与复盘的最近用户轮数 */
   RECENT_USER_TURNS: 10,
   /** 助手最后回复纳入复盘时的截断字符数 */
@@ -147,6 +165,22 @@ export const MEMORY_CONSOLIDATION = {
   JOB_TAG: 'light-memory-consolidation',
   /** 每次真跑追加一行 JSON，保留合并/降级/索引/镜像的可回放证据。 */
   AUDIT_FILENAME: 'consolidation-audit.jsonl',
+  /**
+   * 演练预览文件（与审计文件同目录，只保留最近一次）：开关未开启时定时演练
+   * 「如果开启，下次会改什么」，设置页「最近整理」读它出预告句（N-MEM-CONSOLIDATION-HISTORY-UNDO）。
+   */
+  PREVIEW_FILENAME: 'consolidation-preview.json',
+  /** 「最近整理」列表最多返回的运行条数（新在前）。 */
+  HISTORY_MAX_RUNS: 20,
+  /** 列表/恢复读审计文件时最多回看的行数（一周一跑，400 行足够覆盖多年）。 */
+  HISTORY_TAIL_LINES: 400,
+} as const;
+
+/** Built-in maintenance is not a user-created schedule and must not keep the app resident. */
+export const BUILTIN_MAINTENANCE_JOB_TAGS = {
+  LIGHT_MEMORY: MEMORY_CONSOLIDATION.JOB_TAG,
+  DREAM_MEMORY: 'dream-memory-consolidation',
+  DISTILL_WORKFLOW: 'distill-workflow-packaging',
 } as const;
 
 /** 持久化角色资产（roles/<name>/ 三层记忆 + 履历 + 写回，内部文档） */
@@ -194,11 +228,40 @@ export const ROLE_ASSETS = {
   FIRST_WAKE_FILENAME: 'first-wake.json',
   /** 每日醒来外部增量提议：roles/<roleId>/wake-proposals.json */
   WAKE_PROPOSALS_FILENAME: 'wake-proposals.json',
+  WAKE_LEDGER_FILENAME: 'wake-ledger.jsonl',
   /** 首次醒来的工具调用轮数预算（独立于巡检醒来：提示词要求 ≤3 次只读探查后作答，
    *  6 = 探查 + 多步读取余量，掐掉长探查拖慢首次醒来。不许挪用 ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS，
    *  那是按「逐个检查产物」多步工作流设计的 15 轮预算，砍它会把巡检醒来掐断在半途）。 */
   FIRST_WAKE_MAX_ITERATIONS: 6,
+  /** 首次醒来内部指令的固定首行（两个提示词模板共用）。写回层拿它识别「这份
+   *  taskPrompt 不是用户原话」：合成指令绝不外显为履历摘要/专家列表的最近工作行。 */
+  FIRST_WAKE_PROMPT_HEAD: '你刚被用户创建为一位持久化专家，此刻是创建后的第一次巡览。这不是用户发来的消息，用户现在不在场。',
+  /** 定时巡检醒来内部指令的固定首行（供 roleProactivity.buildWakePrompt 构造、isSyntheticWakeTask 识别） */
+  WAKE_PROMPT_HEAD_CADENCE: '你被定时唤醒。这不是用户发来的消息，用户现在不在。',
+  /** 事件巡检醒来内部指令的固定首行（供 roleProactivity.buildWakePrompt 构造、isSyntheticWakeTask 识别） */
+  WAKE_PROMPT_HEAD_EVENT: '你被任务结束事件唤醒。这不是用户发来的消息，用户现在不在。',
+  /** 首次醒来写回无人工摘要时的履历回落短句：不外显内部指令，也不装作干过活
+   *  （2026-11-12 owner 裁决：首次见面的最近工作行绝不回落到任务提示词）。 */
+  FIRST_WAKE_HISTORY_FALLBACK_SUMMARY: '刚创建，还没开始工作',
+  /** Cadence/event scaffold recognition shared by write-back and legacy history presentation. */
+  WAKE_TASK_PROMPT_PATTERN: /你被(?:定时|任务结束事件)唤醒。这不是用户发来的消息，用户现在不在。/,
+  WAKE_HISTORY_FALLBACK_SUMMARY: '例行巡检记录',
+  /** 已删角色回收站根目录名（相对 getUserConfigDir()）：~/.code-agent/roles-trash/（N-ROLE-CREATE-DIRECT-DELETE） */
+  TRASH_DIR_NAME: 'roles-trash',
+  /** 回收站保留天数：过期条目在下次 trash/restore 时惰性清理（不新增定时器） */
+  TRASH_RETENTION_DAYS: 30,
+  /** 回收站条目元数据文件名：roles-trash/<trashId>/meta.json（roleId + deletedAt） */
+  TRASH_META_FILENAME: 'meta.json',
+  /** 回收站条目里的角色定义文件名：agents/<roleId>.md 移入后改名存放 */
+  TRASH_AGENT_FILENAME: 'agent.md',
 } as const;
+
+/**
+ * 首次醒来「正在思考」最多回溯多久。
+ * 主机在 running 中重启不会重跑，状态文件会停在 running；更老的 enqueuedAt
+ * 不能当成还在跑的起点，否则重载后数字会一直涨。
+ */
+export const ROLE_FIRST_WAKE_THINKING_TIMER_MAX_AGE_MS = 10 * 60 * 1000;
 
 /** 角色主动性（cadence 触发器 + 醒来循环，内部文档） */
 export const ROLE_PROACTIVITY = {
@@ -217,6 +280,9 @@ export const ROLE_PROACTIVITY = {
   WAKE_SESSION_TITLE_PREFIX: '主动巡检',
   /** 醒来实例的运行超时（ms），超时按失败处理 */
   WAKE_TIMEOUT_MS: 600000,
+  /** 无人值守 goal run 的暂停巡检间隔（ms）：anti_spin 暂停后没有用户会恢复，
+   *  按此间隔查 goal_iteration 状态以及时中止（首查立即执行，不等第一个间隔）。 */
+  WAKE_PAUSE_POLL_MS: 1000,
   /** 默认主动等级（角色 frontmatter / settings 都没配置时）。
    *  出厂 silent = 功能默认关闭（opt-in）：用户通过 settings.roleAssets.proactivity 或角色 frontmatter 显式开启。 */
   DEFAULT_LEVEL: 'silent',
@@ -230,8 +296,18 @@ export const ROLE_PROACTIVITY = {
   RATIONALE_MAX_CHARS: 240,
   /** 提取不到决策标记时的保守兜底决策 */
   FALLBACK_DECISION: 'report',
+  BASIS_TAG_PATTERN: /<basis>\s*([^<>]*?)\s*<\/basis>/i,
+  WAKE_LEDGER_MAX_ROWS: 256,
+  WAKE_LEDGER_DEDUP_DAYS: 30,
+  WAKE_LEDGER_FUNNEL_DAYS: 7,
+  /** 记录页「最近唤醒」一次带回的决策行数。 */
+  WAKE_LEDGER_RECENT_ROWS: 20,
+  /** 账本行与定时执行记录对齐的窗口：账本 at 落在 [startedAt, startedAt + 该值]。 */
+  WAKE_LEDGER_EXECUTION_MATCH_MS: 30 * 60 * 1000,
   /** 醒来履历条目的产出摘要截断字符数（why 是独立字段，不挤进这个预算） */
   HISTORY_SUMMARY_MAX_CHARS: 200,
+  /** 醒来 run 返回后等待 task_complete 收口链排空的上限（防泄漏兜底，非时序依赖） */
+  WAKE_EVENT_SETTLE_MAX_MS: 5000,
   /** 话题偏好单条最大字符数 */
   TOPIC_MAX_CHARS: 40,
   /** 话题偏好最多条数 */

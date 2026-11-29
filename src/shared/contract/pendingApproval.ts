@@ -17,7 +17,29 @@
 // 必须显式 retry 或 cancel 才能放行后续流程。
 // ============================================================================
 
-export type PendingApprovalKind = 'plan' | 'launch' | 'tool_approval' | 'directory_access' | 'channel_pairing';
+export type PendingApprovalKind = 'plan' | 'launch' | 'tool_approval' | 'directory_access' | 'channel_pairing' | 'outbound_draft';
+
+export interface OutboundDraftInboxItem {
+  id: string;
+  revision: string;
+  scheduledTaskName?: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  body: string;
+  attachmentNames: string[];
+  needsReconfirm: boolean;
+}
+
+export type OutboundDraftActionCode =
+  | 'OUTBOUND_DRAFT_SENT'
+  | 'OUTBOUND_DRAFT_DISCARDED'
+  | 'OUTBOUND_DRAFT_EXPIRED'
+  | 'OUTBOUND_DRAFT_CLOSED'
+  | 'OUTBOUND_DRAFT_RECONFIRM'
+  | 'OUTBOUND_DRAFT_ATTACHMENT_UNAVAILABLE'
+  | 'OUTBOUND_DRAFT_SEND_FAILED';
 
 /**
  * kind='tool_approval' 停车行的 payload（B2）。无人值守会话的工具审批请求超时不再 deny，
@@ -49,6 +71,24 @@ export interface ToolApprovalPayload {
    * 有它 = 该行可铸造 target 粒度长期授权（收件箱审批卡出「每次都允许发 <target>」按钮）。
    */
   standingGrantTarget?: string | null;
+  /** 后台任务/子代理 lane 发起的审批（请求带 runId/agentId）：放弃前台停靠 run 时不得连带作废，它的内存等待者仍活着。 */
+  backgroundLane?: true;
+  /** Must-confirm requests offer only one-time approval. */
+  forceConfirm?: boolean;
+  /** Host-owned origin of the request (copied from permission details): scheduled-task flag/name or the user's own quote. */
+  startedByAutomation?: boolean;
+  startedByFirstWake?: boolean;
+  scheduledTaskName?: string;
+  userRequest?: { text: string; truncated: boolean };
+  browserSessionGrant?: import('./permission').PermissionRequest['details']['browserSessionGrant'];
+  /** host 停车时已校验的应用目标（computer_use / cua-driver）；重启恢复只读这份落盘身份，不在点击时重推。 */
+  targetApp?: { bundleId?: string; name: string };
+  /**
+   * 「一键授权此任务写这个文件夹」候选（realpath 后的绝对路径）。仅无人值守 cron/heartbeat 的
+   * file_write/file_edit 在守卫通过时由 host 写入；缺省 = 不出按钮、逐文件审批。
+   * 授权动作不信任它：host 从 argsSummary 重新推导并对账。
+   */
+  writeGrantFolder?: string;
   /**
    * 跨重启找回这条调用的引用（N-PARKED-APPROVAL-SURVIVE-RESTART-PERSIST）。仅当 sessionId 与
    * toolCallId（parentToolUseId）都真实存在时写入；messageId 在权限请求路径上没有真源，
@@ -64,24 +104,55 @@ export interface ToolApprovalPayload {
   ledgerFaithful?: boolean;
   /** 脱敏（密钥/Bearer/.env 值）+ 截断的参数预览：收件箱/审批卡一眼看清这步要干什么。 */
   argsPreview?: string;
+  /**
+   * ADR-088 敏感步骤交回（透传自 permission request details.sensitiveStep）：该行渲染为
+   * 单状态交回卡（[完成后继续]/[这步不做了]），不出任何「每次都允许」铸权入口。
+   */
+  sensitiveStep?: {
+    kind: 'password' | 'verification_code' | 'payment';
+    elementLabel?: string;
+    appName?: string;
+  };
 }
 
 /** 收件箱「等待批准的操作」分组的行数据（B2）。id=requestId，回传 permissionResponse 用。 */
 export interface ParkedApprovalInboxItem {
   id: string;
-  kind?: 'tool_approval' | 'directory_access' | 'channel_pairing';
+  kind?: 'tool_approval' | 'directory_access' | 'channel_pairing' | 'launch';
   sessionId: string | null;
+  /** kind='launch' only: how many team members the pending launch would start. */
+  launchMemberCount?: number;
+  /** 原始 assistant tool_call id；渲染端据此把「等批准」精确对到会话里那一步。老行没有。 */
+  toolCallId?: string;
+  sessionTitle?: string;
+  /** Channel label sessions: task name from the last user message preceding this approval’s tool call. */
+  taskTitle?: string;
   tool: string;
   displayTool?: string;
   /** epoch ms，UI 算等待时长 */
   requestedAt: number;
-  /** pending=可批准/拒绝；orphaned=应用重启后过期，灰态不可操作 */
-  status: 'pending' | 'orphaned';
+  /** pending=可批准/拒绝；orphaned=应用重启后过期，灰态不可操作；voided=重启后被自动作废（留痕只读） */
+  status: 'pending' | 'orphaned' | 'voided';
+  /** voided 专用：一句大白话作废原因（describeParkedApprovalClosure） */
+  voidReason?: string;
   riskClass?: string | null;
   /** B4 授权目标精确串；非空 = 可铸造 target 粒度长期授权（出「每次都允许发 <target>」按钮） */
   standingGrantTarget?: string | null;
+  /** Must-confirm requests offer only one-time approval. */
+  forceConfirm?: boolean;
+  /** Host-owned origin: scheduled-task flag/name, or the user's own quote for manual turns. */
+  startedByAutomation?: boolean;
+  startedByFirstWake?: boolean;
+  scheduledTaskName?: string;
+  userRequest?: { text: string; truncated: boolean };
   /** 脱敏 + 截断的参数预览；老行没有该字段，收件箱按缺省不渲染。 */
   argsPreview?: string;
+  /** Complete redacted shell command for one-click inspection; never truncated. */
+  commandPreview?: string;
+  /** 可一键授权的文件夹（绝对路径，仅用于 title 与取文件夹名）；缺省不出第三个按钮。 */
+  writeGrantFolder?: string;
+  /** ADR-088 敏感步骤交回；非交回行缺省，收件箱按普通停车行渲染。 */
+  sensitiveStep?: ToolApprovalPayload['sensitiveStep'];
   pairingCode?: string;
   pairingSender?: string;
   pairingChannel?: 'feishu' | 'lark';

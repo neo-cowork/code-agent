@@ -21,7 +21,7 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
 
 const channelState = vi.hoisted(() => ({ sendMessage: vi.fn(), getAllAccounts: vi.fn() }));
 vi.mock('../../../src/host/channels/channelManager', () => ({
-  getChannelManager: () => ({ getAllAccounts: channelState.getAllAccounts, sendMessage: channelState.sendMessage }),
+  getChannelManager: () => ({ getAccount: () => undefined, getAllAccounts: channelState.getAllAccounts, sendMessage: channelState.sendMessage }),
 }));
 
 // 单 run 携带上限压到 3：5 个事件的批里才能出现「被携带上限丢掉」的那一条。
@@ -31,6 +31,7 @@ vi.mock('../../../src/shared/constants', async (importOriginal) => {
 });
 
 import { applySchema } from '../../../src/host/services/core/database/schema';
+import { applyCronEventDecisionsSchema } from '../../../src/host/services/core/database/schemaCronEventDecisions';
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
 import type { CronExecutionTrigger, CronJobDefinition } from '../../../src/shared/contract/cron';
 import { saveCronJob } from '../../../src/host/cron/cronPersistence';
@@ -160,22 +161,30 @@ describe('② 观察档的通道结果回复：零发送 + 一条 would_act', ()
     const body = '好的，周五下午三点开会，我来订会议室。'
       + '<cron_event_decision id="om_1" action="act">有人问会议时间</cron_event_decision>';
 
-    const outcome = await deliverCronResultToChannel(definition, body, new Map(), 'run-obs-1', {
+    const observedRun: import('../../../src/shared/contract/cron').CronJobExecution = {
+      id: 'run-obs-1', jobId: definition.id, runsOn: 'local', status: 'completed', scheduledAt: 1, retryAttempt: 0,
+    };
+    const outcome = await deliverCronResultToChannel(definition, body, new Map([[definition.id, [observedRun]]]), 'run-obs-1', {
       getLatestDefinition: () => definition,
       persistAction: vi.fn(),
     });
 
     expect(channelState.sendMessage).not.toHaveBeenCalled();
     expect(channelState.getAllAccounts).not.toHaveBeenCalled();
-    expect(outcome).toEqual({ delivered: false, observed: true });
+    expect(outcome).toEqual({ delivered: false, observed: true, note: 'observe-mode' });
+    expect(observedRun).toMatchObject({ pushNote: 'observe-mode', status: 'completed' });
+    expect(observedRun.error).toBeUndefined();
     const rows = loadCronEventDecisions(definition.id);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       kind: 'action',
       decision: 'would_act',
       tool: 'channel_reply',
+      reason: 'outbound action channel_reply intercepted in observe mode',
       target: 'feishu:oc_group',
       runId: 'run-obs-1',
+      // N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN：would_act 行也带「命中的规则」。
+      matchedRule: 'channel message · chat oc_group',
       // 逐事件决策标签不进「本会发出」的正文
       summary: '好的，周五下午三点开会，我来订会议室。',
     });
@@ -290,11 +299,11 @@ describe('③ 逐事件决策台账', () => {
     expect(byEvent.e5.reason).toBe('run failed: provider timeout after 3 retries');
     // 返修②：每条事件行都带「命中的任务规则」——配置推导（source + 账号 + 群/邮箱），
     // 模型陈述了 rule= 就用模型的（e2），被丢弃的 e4 也记录准入它的规则。
-    expect(byEvent.e1.matchedRule).toBe('channel message · account acc-1 · chat oc_group');
+    expect(byEvent.e1.matchedRule).toBe('channel message · chat oc_group');
     expect(byEvent.e2.matchedRule).toBe('客户群要周报');
-    expect(byEvent.e3.matchedRule).toBe('channel message · account acc-1 · chat oc_group');
-    expect(byEvent.e4.matchedRule).toBe('channel message · account acc-1 · chat oc_group');
-    expect(byEvent.e5.matchedRule).toBe('channel message · account acc-1 · chat oc_group');
+    expect(byEvent.e3.matchedRule).toBe('channel message · chat oc_group');
+    expect(byEvent.e4.matchedRule).toBe('channel message · chat oc_group');
+    expect(byEvent.e5.matchedRule).toBe('channel message · chat oc_group');
   });
 
   it('观察档：模型说 act 的事件记 would_act（不是 acted）', async () => {
@@ -324,7 +333,7 @@ describe('③ 逐事件决策台账', () => {
     trigger.dispose();
     expect(rows).toEqual([expect.objectContaining({
       eventId: 'e1', decision: 'would_act', reason: 'would answer the question', runId: 'run-o',
-      matchedRule: 'channel message · account acc-1 · chat oc_group',
+      matchedRule: 'channel message · chat oc_group',
     })]);
   });
 
@@ -341,6 +350,31 @@ describe('③ 逐事件决策台账', () => {
     }
     const kept = loadCronEventDecisions('job-observe');
     expect(kept.map((row) => row.eventId)).toEqual(['e6', 'e5', 'e4', 'e3', 'e2']);
+  });
+
+  it('老库增量添加 event_label，并在台账读写中原样 round-trip', () => {
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE cron_jobs (id TEXT PRIMARY KEY, schedule_type TEXT NOT NULL);
+      INSERT INTO cron_jobs (id, schedule_type) VALUES ('job-observe', 'event');
+      CREATE TABLE cron_event_decisions (
+        id TEXT PRIMARY KEY, job_id TEXT NOT NULL, kind TEXT NOT NULL, event_id TEXT,
+        decision TEXT NOT NULL, reason TEXT NOT NULL, run_id TEXT, matched_rule TEXT,
+        tool TEXT, target TEXT, summary TEXT, created_at INTEGER NOT NULL
+      );
+    `);
+    expect((db.pragma('table_info(cron_event_decisions)') as Array<{ name: string }>).some((column) => column.name === 'event_label')).toBe(false);
+    applyCronEventDecisionsSchema(db, noopLogger);
+    expect((db.pragma('table_info(cron_event_decisions)') as Array<{ name: string }>).some((column) => column.name === 'event_label')).toBe(true);
+    databaseState.db = db;
+
+    sqliteCronEventDecisionStore.record([{
+      jobId: 'job-observe', kind: 'event', eventId: '163|INBOX|430', eventLabel: '王阿姨 · 退款什么时候到账',
+      decision: 'ignored', reason: 'no per-event reason stated',
+    }], { now: NOW });
+    expect(loadCronEventDecisions('job-observe')[0]).toMatchObject({
+      eventId: '163|INBOX|430', eventLabel: '王阿姨 · 退款什么时候到账',
+    });
   });
 
   it('解析模型陈述：只认合法 act/ignore 标签，理由截成一行；可选 rule= 属性带出模型说的命中规则', () => {

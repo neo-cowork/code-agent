@@ -23,7 +23,12 @@ import { VOICE_SESSION_MAX_DURATION_MS } from '@shared/constants/voice';
 import { PROVIDER_MODELS, PROVIDER_MODELS_MAP } from '@shared/constants/models';
 import ipcService from '../../../../services/ipcService';
 import { createLogger } from '../../../../utils/logger';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 import { useI18n } from '../../../../hooks/useI18n';
+import { localizeModelLabel } from '../../../../i18n/modelLabelDisplay';
+import { localizeCatalogProviderName } from '../../../../i18n/providerDisplay';
+import { getProviderDisplayName } from '../../../../i18n/settingsVocabulary';
+import { formatDateTime } from '../../../../utils/formatDateTime';
 import { Toggle } from '../../../primitives/Toggle';
 import { Button } from '../../../primitives/Button';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
@@ -77,7 +82,8 @@ interface VoiceRecordingOverviewView {
 const formatMb = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 export const VoiceLiveSettingsSection: React.FC = () => {
-  const { t } = useI18n();
+  // uiLanguage：界面语言（本组件的 language state 是语音会话语言 auto/zh/en，两者无关）。
+  const { t, language: uiLanguage } = useI18n();
   const text = t.voice.settings;
   const { usage } = useVoiceLiveAvailability();
 
@@ -438,9 +444,10 @@ export const VoiceLiveSettingsSection: React.FC = () => {
             className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-accent-accessible"
           >
             <option value="">{text.executionModelFollowSession}</option>
-            {PROVIDER_MODELS.map((provider) => (
-              <option key={provider.id} value={provider.id}>{provider.name}</option>
-            ))}
+            {PROVIDER_MODELS.map((provider) => {
+              const providerLabel = getProviderDisplayName(provider.id, undefined, localizeCatalogProviderName(provider, uiLanguage), uiLanguage);
+              return <option key={provider.id} value={provider.id}>{providerLabel}</option>;
+            })}
           </select>
           <select
             data-testid="voice-execution-model"
@@ -453,9 +460,11 @@ export const VoiceLiveSettingsSection: React.FC = () => {
             className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-accent-accessible disabled:opacity-40"
           >
             {executionModel
-              ? (PROVIDER_MODELS_MAP[executionModel.provider]?.models ?? []).map((model) => (
-                <option key={model.id} value={model.id}>{model.label}</option>
-              ))
+              ? (PROVIDER_MODELS_MAP[executionModel.provider]?.models ?? []).map((model) => {
+                // 在 JSX 外算好本地化标签：渲染表达式里出现 model.id 会撞 internal-text-leak 门。
+                const label = localizeModelLabel(model.id, model.label, uiLanguage);
+                return <option key={model.id} value={model.id}>{label}</option>;
+              })
               : <option value="">{text.executionModelFollowSession}</option>}
           </select>
         </div>
@@ -708,7 +717,7 @@ export const VoiceLiveSettingsSection: React.FC = () => {
               <>
                 <p className="text-xs text-zinc-400" data-testid="voiceprint-status">
                   {voiceprint.status.registered
-                    ? text.voiceprintStatusRegistered.replace('{count}', String(voiceprint.status.sampleCount ?? 0))
+                    ? interpolatePlural(text.voiceprintStatusRegistered, voiceprint.status.sampleCount ?? 0)
                     : text.voiceprintStatusUnregistered}
                 </p>
                 <div className="flex items-center gap-3">
@@ -786,23 +795,17 @@ export const VoiceLiveSettingsSection: React.FC = () => {
             <p className="text-xs text-zinc-400" data-testid="call-recording-status">
               {recording.count === 0
                 ? text.recordCallsEmpty
-                : text.recordCallsStatus
-                  .replace('{count}', String(recording.count))
-                  .replace('{size}', formatMb(recording.totalBytes))}
+                : interpolatePlural(text.recordCallsStatus, recording.count, { size: formatMb(recording.totalBytes) })}
             </p>
             {/* 判据 5：清理必须对用户可见。台账在这里显示，不是静默删除。 */}
             <p className="text-xs text-zinc-500" data-testid="call-recording-cleanup">
               {recording.lastCleanup === null
                 ? text.recordCallsNeverCleaned
-                : text.recordCallsLastCleanup
-                  .replace('{time}', new Date(recording.lastCleanup.at).toLocaleString())
-                  .replace('{count}', String(recording.lastCleanup.deleted))
-                  .replace('{size}', formatMb(recording.lastCleanup.freedBytes))
-                  .replace('{rule}', [
+                : interpolatePlural(text.recordCallsLastCleanup, recording.lastCleanup.deleted, { time: formatDateTime(recording.lastCleanup.at, uiLanguage), size: formatMb(recording.lastCleanup.freedBytes), rule: [
                     recording.lastCleanup.byRule.age > 0 ? text.recordCallsRuleAge : null,
                     recording.lastCleanup.byRule.count > 0 ? text.recordCallsRuleCount : null,
                     recording.lastCleanup.byRule.bytes > 0 ? text.recordCallsRuleBytes : null,
-                  ].filter((rule): rule is string => rule !== null).join('、'))}
+                  ].filter((rule): rule is string => rule !== null).join('、') })}
             </p>
             <button
               type="button"

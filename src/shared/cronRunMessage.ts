@@ -14,6 +14,7 @@ const CRON_MACHINE_BLOCK_SOURCE =
   '<cron_(snapshot|alert|summary)\\s*>([\\s\\S]*?)<\\/cron_\\1\\s*>|<cron_(snapshot|alert|summary)\\b[^>]*>[\\s\\S]*$';
 
 const ARTIFACT_LINE = /^\s*artifact:\s*(\S.*)?\s*$/i;
+const ARTIFACT_HEADER = /^\s*artifact:\s*/i;
 const URGENCY_LINE = /^\s*urgency\s*:/i;
 
 function pushText(segments: CronRunMessageSegment[], raw: string): void {
@@ -54,18 +55,52 @@ export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
   let cursor = 0;
   for (const match of source.matchAll(pattern)) {
     const index = match.index ?? 0;
-    if (index > cursor) pushText(segments, source.slice(cursor, index));
     const closedKind = match[1]?.toLowerCase();
     const kind = closedKind || match[3]?.toLowerCase() || '';
+    const summary = kind === 'summary' && closedKind ? summarySegment(match[2] ?? '') : null;
+    const hasSummary = summary && (summary.text || summary.artifacts.length > 0);
+    if (index > cursor) {
+      const prose = source.slice(cursor, index);
+      pushText(segments, hasSummary
+        ? prose.replace(/(?:^|\r?\n)[ \t]*cron_summary:[ \t]*(?:\r?\n[ \t]*)*$/i, '')
+        : prose);
+    }
     if (kind === 'alert') {
       const text = (closedKind ? match[2] : unclosedBody(match[0])).trim();
       if (text) segments.push({ kind: 'alert', text, artifacts: [] });
-    } else if (kind === 'summary' && closedKind) {
-      const summary = summarySegment(match[2] ?? '');
-      if (summary.text || summary.artifacts.length > 0) segments.push(summary);
+    } else if (summary && hasSummary) {
+      segments.push(summary);
     }
     cursor = index + match[0].length;
   }
   if (cursor < source.length) pushText(segments, source.slice(cursor));
   return segments;
+}
+
+/** Flatten a cron reply into user-facing prose without machine metadata. */
+export function readableCronRunText(source: string): string {
+  return splitCronRunMessage(source).map((segment) => (
+    segment.text
+      .split(/\r?\n/)
+      .filter((line) => !URGENCY_LINE.test(line) && !ARTIFACT_HEADER.test(line))
+      .join('\n')
+      .trim()
+  )).filter(Boolean).join('\n\n');
+}
+
+// buildCronAgentPrompt（src/host/cron/cronAgentPrompt.ts）在用户任务后面追加的
+// 机器尾段以「空行 + 【当前时间】+ ISO 时间戳 + （UTC）。」开头。这个开头是
+// host 侧拼出来的固定结构（toISOString 无空格），用户手打不出来；按它切割只可能
+// 命中 cron 注入的尾段。事件触发 run 的事件载荷块拼在尾段之后，一起被切掉。
+const CRON_PROMPT_TAIL_PATTERN = /\n\n【当前时间】\d{4}-\d{2}-\d{2}T[\d:.]+Z（UTC）。/;
+
+/**
+ * 用户气泡只显示任务本身：去掉 cron host 注入的时间锚点 / 快照 / 摘要指令尾段。
+ * 只动展示，不动存储——发给模型的消息内容逐字节保持原样（含 fork 出的续聊子会话
+ * 复制到的前缀）。没有尾段（普通会话、手输消息）时原样返回。
+ */
+export function stripCronPromptDecoration(source: string): string {
+  const match = CRON_PROMPT_TAIL_PATTERN.exec(source);
+  if (!match) return source;
+  return source.slice(0, match.index).trimEnd();
 }

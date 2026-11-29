@@ -16,6 +16,7 @@ vi.mock('../../../src/renderer/services/projectClient', () => ({
   renameProject: vi.fn(),
   setProjectDescription: vi.fn(),
   deleteProject: vi.fn(),
+  setProjectStatus: vi.fn(),
   createSpace: vi.fn(),
   promoteToSpace: vi.fn(),
   promoteToCloudSpace: vi.fn(),
@@ -65,7 +66,11 @@ vi.mock('../../../src/renderer/components/features/chat/ChatInput', () => ({
   }) => {
     chatInputStub.lastProps = { sessionless: props.sessionless, disabled: props.disabled };
     const [text, setText] = React.useState('');
-    const submit = () => { void props.onSend({ content: text, ...chatInputStub.extras }); };
+    const submit = () => {
+      void Promise.resolve(props.onSend({ content: text, ...chatInputStub.extras })).then((accepted) => {
+        if (accepted) setText('');
+      });
+    };
     return (
       <div data-testid="mock-chat-input">
         <textarea
@@ -91,6 +96,7 @@ import { ProjectConfigRail } from '../../../src/renderer/components/features/pro
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useProjectChatSeedStore } from '../../../src/renderer/stores/projectChatSeedStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useSkillStore } from '../../../src/renderer/stores/skillStore';
 import * as projectClient from '../../../src/renderer/services/projectClient';
 import { tagClient } from '../../../src/renderer/services/tagClient';
 import * as rolesClient from '../../../src/renderer/services/rolesClient';
@@ -100,7 +106,8 @@ import { SKILL_CHANNELS } from '../../../src/shared/ipc/channels';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import ipcService from '../../../src/renderer/services/ipcService';
 import { toast } from '../../../src/renderer/hooks/useToast';
-import { projectSpaceZh } from '../../../src/renderer/i18n/projectSpace';
+import { projectSpaceEn, projectSpaceZh } from '../../../src/renderer/i18n/projectSpace';
+import { interpolatePlural } from '../../../src/renderer/i18n/interpolate';
 
 const ps = projectSpaceZh.projectSpace;
 const PROJECT_ID = 'proj_test1';
@@ -141,6 +148,7 @@ const projectFixture = {
   createdAt: 1,
   updatedAt: 2,
   activeTopicCount: 3,
+  visibleSessionCount: 3,
   lastActivityAt: Date.now() - 5 * 60_000,
 };
 
@@ -167,7 +175,7 @@ function setupHappyPathMocks() {
   ]);
   vi.mocked(projectClient.renameProject).mockResolvedValue({ ...projectFixture, name: '新名字' } as never);
   vi.mocked(projectClient.setProjectDescription).mockResolvedValue(projectFixture as never);
-  vi.mocked(projectClient.deleteProject).mockResolvedValue({ deleted: true });
+  vi.mocked(projectClient.setProjectStatus).mockResolvedValue(projectFixture as never);
   vi.mocked(projectClient.createSpace).mockResolvedValue(projectFixture as never);
   vi.mocked(projectClient.promoteToSpace).mockResolvedValue(projectFixture as never);
   vi.mocked(projectClient.promoteToCloudSpace).mockResolvedValue({
@@ -249,12 +257,12 @@ afterEach(() => {
 });
 
 describe('ProjectSpacePage 列表视图', () => {
-  it('渲染项目行：状态 chip + 活跃 topic 徽标', async () => {
+  it('渲染项目行：状态 chip + 活跃工作卡徽标', async () => {
     render(<ProjectSpacePage onClose={() => undefined} />);
     await screen.findByTestId(`project-space-list-item-${PROJECT_ID}`);
     expect(screen.getByTestId(`project-space-status-${PROJECT_ID}`).textContent).toBe(ps.statusActive);
     expect(screen.getByTestId(`project-space-topic-count-${PROJECT_ID}`).textContent).toBe(
-      ps.activeTopicBadge.replace('{count}', '3'),
+      interpolatePlural(ps.activeTopicBadge, 3),
     );
   });
 
@@ -281,27 +289,72 @@ describe('ProjectSpacePage 列表视图', () => {
     await waitFor(() => expect(projectClient.setProjectDescription).toHaveBeenCalledWith(PROJECT_ID, '新描述'));
   });
 
-  it('删除走确认对话框，确认后调 deleteProject；文案照实写会话/topic 归入「未分类」', async () => {
+  it('归档走确认对话框，确认后调 setProjectStatus(archived)；文案不提「未分类」也不说删除', async () => {
     render(<ProjectSpacePage onClose={() => undefined} />);
     await screen.findByTestId(`project-space-list-item-${PROJECT_ID}`);
 
-    fireEvent.click(screen.getByTestId(`project-space-delete-${PROJECT_ID}`));
-    const dialog = await screen.findByTestId('project-space-delete-modal');
-    expect(dialog.textContent).toContain('未分类');
+    fireEvent.click(screen.getByTestId(`project-space-archive-${PROJECT_ID}`));
+    const dialog = await screen.findByTestId('project-space-archive-modal');
+    expect(dialog.textContent).not.toContain('未分类');
     expect(dialog.textContent).toContain(projectFixture.name);
 
-    fireEvent.click(screen.getByText(ps.deleteSpace));
-    await waitFor(() => expect(projectClient.deleteProject).toHaveBeenCalledWith(PROJECT_ID));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: ps.archiveSpace }));
+    await waitFor(() => expect(projectClient.setProjectStatus).toHaveBeenCalledWith(PROJECT_ID, 'archived'));
+    await waitFor(() => expect(screen.queryByTestId('project-space-archive-modal')).toBeNull());
+    expect(projectClient.listProjectsWithActivity).toHaveBeenCalledTimes(4);
   });
 
-  it('proj_unsorted 保留桶：不显示编辑/删除，也不显示描述占位', async () => {
+  it.each([
+    ['zh', ps],
+    ['en', projectSpaceEn.projectSpace],
+  ] as const)('archive rejection keeps the modal open with a retryable plain sentence (%s)', async (language, copy) => {
+    useAppStore.setState({ language });
+    vi.mocked(projectClient.setProjectStatus).mockRejectedValueOnce(new Error('DISK_WRITE_FAILED: /private/workspace'));
+    render(<ProjectSpacePage onClose={() => undefined} />);
+    fireEvent.click(await screen.findByTestId(`project-space-archive-${PROJECT_ID}`));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: copy.archiveSpace }));
+
+    const error = await screen.findByTestId('project-space-archive-error');
+    expect(error.textContent).toBe(copy.archiveFailed);
+    expect(error.textContent).not.toContain('/private/workspace');
+    expect(screen.getByTestId('project-space-archive-modal')).toBeTruthy();
+    expect(projectClient.listProjectsWithActivity).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: copy.archiveSpace }));
+    await waitFor(() => expect(screen.queryByTestId('project-space-archive-modal')).toBeNull());
+    expect(projectClient.setProjectStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('已归档视图：有归档才出现入口，列出归档空间，恢复后调 setProjectStatus(active) 并重载', async () => {
+    const archived = { ...projectFixture, status: 'archived' };
+    vi.mocked(projectClient.listProjectsWithActivity).mockImplementation(async (includeArchived) => (
+      (includeArchived ? [archived] : []) as never
+    ));
+    render(<ProjectSpacePage onClose={() => undefined} />);
+    const toggle = await screen.findByTestId('project-space-archived-toggle');
+    expect(toggle.textContent).toBe(ps.archivedToggle.replace('{count}', '1'));
+
+    fireEvent.click(toggle);
+    expect((await screen.findByTestId(`project-space-status-${PROJECT_ID}`)).textContent).toBe(ps.statusArchived);
+    fireEvent.click(screen.getByTestId(`project-space-restore-${PROJECT_ID}`));
+    await waitFor(() => expect(projectClient.setProjectStatus).toHaveBeenCalledWith(PROJECT_ID, 'active'));
+    await waitFor(() => expect(projectClient.listProjectsWithActivity).toHaveBeenCalledTimes(4));
+  });
+
+  it('没有归档空间时不显示「已归档」入口', async () => {
+    render(<ProjectSpacePage onClose={() => undefined} />);
+    await screen.findByTestId(`project-space-list-item-${PROJECT_ID}`);
+    expect(screen.queryByTestId('project-space-archived-toggle')).toBeNull();
+  });
+
+  it('proj_unsorted 保留桶：不显示编辑/归档，也不显示描述占位', async () => {
     vi.mocked(projectClient.listProjectsWithActivity).mockResolvedValue([
       { ...projectFixture, id: 'proj_unsorted', name: '未分类', description: null },
     ] as never);
     render(<ProjectSpacePage onClose={() => undefined} />);
     await screen.findByTestId('project-space-list-item-proj_unsorted');
     expect(screen.queryByTestId('project-space-edit-proj_unsorted')).toBeNull();
-    expect(screen.queryByTestId('project-space-delete-proj_unsorted')).toBeNull();
+    expect(screen.queryByTestId('project-space-archive-proj_unsorted')).toBeNull();
     expect(screen.queryByTestId('project-space-description-placeholder-proj_unsorted')).toBeNull();
   });
 
@@ -374,7 +427,7 @@ describe('ProjectSpacePage 列表视图', () => {
     // 预检拦截：不切新弹层，同一 Modal 内出现确认步 + 危险项清单，createSpace 未提交
     const confirm = await screen.findByTestId('project-space-create-trust-confirm');
     expect(confirm.textContent).toContain(ps.trustConfirmHint);
-    expect(within(confirm).getByTestId('folder-trust-danger-list').textContent).toContain('.code-agent/hooks/hooks.json');
+    expect(within(confirm).getByTestId('folder-trust-danger-list').textContent).not.toContain('.code-agent/');
     expect(projectClient.createSpace).not.toHaveBeenCalled();
 
     // 再点「创建」= 知情确认：带 trustAcknowledged 提交
@@ -741,10 +794,18 @@ describe('ProjectConfigRail 项目配置（四卡竖排形态，第四波①回�
 });
 
 describe('ProjectComposer 底部输入框', () => {
+  // sessionless 期选中 skill 的可用技能表夹具：deriveSkillLibraryId 取 basePath 里 skills/ 的下一段
+  const availableExplainSkill = {
+    name: 'explain',
+    basePath: '/skills/official/explain',
+    source: 'library',
+  } as never;
+
   beforeEach(() => {
     chatInputStub.extras = {};
     chatInputStub.lastProps = {};
     useSessionStore.setState({ messages: [] } as never);
+    useSkillStore.setState({ availableSkills: [] } as never);
   });
 
   it('渲染完整 ChatInput（sessionless 模式），不是简化 textarea', async () => {
@@ -764,7 +825,11 @@ describe('ProjectComposer 底部输入框', () => {
     fireEvent.click(screen.getByTestId('project-space-composer-send'));
 
     await waitFor(() =>
-      expect(createSessionMock).toHaveBeenCalledWith('帮我整理这个项目的周报', { workingDirectory: '/tmp/ws' }),
+      expect(createSessionMock).toHaveBeenCalledWith('帮我整理这个项目的周报', {
+        workingDirectory: '/tmp/ws',
+        projectId: PROJECT_ID,
+        preserveSecondaryPages: true,
+      }),
     );
     // 落地即进行中态：切进会话那一刻用户消息已在时间线上
     await waitFor(() => {
@@ -811,10 +876,75 @@ describe('ProjectComposer 底部输入框', () => {
     await waitFor(() => expect(createSessionMock).toHaveBeenCalled());
     expect(useProjectChatSeedStore.getState().pendingProjectChatSeed).toBeNull();
     expect(useSessionStore.getState().messages).toHaveLength(0);
+    expect((input as HTMLTextAreaElement).value).toBe('整理周报');
+  });
+
+  it('无工作目录的空间发送时把 projectId 交给 createSession', async () => {
+    const noWorkspace = { ...projectFixture, workspacePath: null, workspaceKey: null };
+    vi.mocked(projectClient.listProjectsWithActivity).mockResolvedValue([noWorkspace] as never);
+    vi.mocked(projectClient.getProjectDetail).mockResolvedValue({
+      ...detailFixture,
+      project: { ...noWorkspace },
+    } as never);
+    await enterSpaceView();
+    const input = await screen.findByTestId('project-space-composer-input');
+    fireEvent.change(input, { target: { value: '整理周报' } });
+    fireEvent.click(screen.getByTestId('project-space-composer-send'));
+    await waitFor(() =>
+      expect(createSessionMock).toHaveBeenCalledWith('整理周报', {
+        workingDirectory: undefined,
+        projectId: PROJECT_ID,
+        preserveSecondaryPages: true,
+      }),
+    );
+  });
+
+  // ---- FB-1077：sessionless 期选中的未挂载 skill 在发送时落进新会话 ----
+  it('发送：sessionless 期选中的 skill 经 SESSION_MOUNT 挂进新会话，且在 switchSession 之前', async () => {
+    chatInputStub.extras = {
+      context: { routing: { mode: 'auto' }, selectedSkillIds: ['explain'] },
+    };
+    useSkillStore.setState({ availableSkills: [availableExplainSkill] } as never);
+    vi.mocked(invokeSkillIPCOrThrow).mockResolvedValueOnce(true as never);
+    await enterSpaceView();
+    const input = await screen.findByTestId('project-space-composer-input');
+    fireEvent.change(input, { target: { value: '帮我解释这段长文本' } });
+    fireEvent.click(screen.getByTestId('project-space-composer-send'));
+
+    await waitFor(() => expect(switchSessionMock).toHaveBeenCalledWith('sess-new'));
+    // 挂载打到 NEW 会话 id，libraryId 从 skillStore.availableSkills 派生
+    expect(invokeSkillIPCOrThrow).toHaveBeenCalledWith(
+      SKILL_CHANNELS.SESSION_MOUNT,
+      'sess-new',
+      'explain',
+      'official',
+    );
+    // 顺序：先挂载，后切页（switchSession 会 closeSecondaryPages 卸载本页）
+    expect(vi.mocked(invokeSkillIPCOrThrow).mock.invocationCallOrder[0])
+      .toBeLessThan(switchSessionMock.mock.invocationCallOrder[0]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('发送：skill 挂载失败不拦发送——报 mountSkillFailedPrefix toast，seed 照落、仍切新会话', async () => {
+    chatInputStub.extras = {
+      context: { routing: { mode: 'auto' }, selectedSkillIds: ['explain'] },
+    };
+    vi.mocked(invokeSkillIPCOrThrow).mockRejectedValueOnce(new Error('boom') as never);
+    await enterSpaceView();
+    const input = await screen.findByTestId('project-space-composer-input');
+    fireEvent.change(input, { target: { value: '帮我解释这段长文本' } });
+    fireEvent.click(screen.getByTestId('project-space-composer-send'));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('挂载 Skill 失败：explain'));
+    // 已打的字不能丢：发送照常完成（seed + 切会话）
+    await waitFor(() => expect(switchSessionMock).toHaveBeenCalledWith('sess-new'));
+    const seed = useProjectChatSeedStore.getState().pendingProjectChatSeed;
+    expect(seed?.envelope.content).toBe('帮我解释这段长文本');
+    expect(seed?.sessionId).toBe('sess-new');
   });
 });
 
-// ---- P1-C0：云协同空间（邀请按钮 / 成员卡 / 云标） ----
+// ---- P1-C0：云协作空间（邀请按钮 / 成员卡 / 云标） ----
 const cloudFixture = { ...projectFixture, cloudProjectId: 'cloud-1' };
 const cloudDetailFixture = { ...detailFixture, project: { ...cloudFixture } };
 
@@ -843,7 +973,7 @@ function setupCloudSpace() {
 }
 
 describe('空间页头邀请按钮（两态）', () => {
-  it('cloudProjectId 为空：文案「升级为协同空间」，确认后调 promoteToCloudSpace 并刷新 detail', async () => {
+  it('cloudProjectId 为空：文案「升级为协作空间」，确认后调 promoteToCloudSpace 并刷新 detail', async () => {
     await enterSpaceView();
     const button = await screen.findByTestId('project-space-invite-open');
     expect(button.textContent).toContain(ps.promoteToCloud);
@@ -861,7 +991,7 @@ describe('空间页头邀请按钮（两态）', () => {
   });
 
   it('promoteToCloudSpace 失败：toast 真因，detail 不刷新', async () => {
-    vi.mocked(projectClient.promoteToCloudSpace).mockRejectedValue(new Error('请先登录后再使用协同空间。'));
+    vi.mocked(projectClient.promoteToCloudSpace).mockRejectedValue(new Error('请先登录后再使用协作空间。'));
     await enterSpaceView();
     fireEvent.click(await screen.findByTestId('project-space-invite-open'));
     await screen.findByTestId('project-space-invite-promote-modal');
@@ -906,7 +1036,7 @@ describe('右栏成员卡（四卡形态的第五卡：云空间直渲染，无�
     return screen.findByTestId('project-space-members-card');
   }
 
-  it('云协同空间：渲染成员行（首字母圆片 + 显示名 + role chip），无显示名回落 userId', async () => {
+  it('云协作空间：渲染成员行（首字母圆片 + 显示名 + role chip），无显示名回落 userId', async () => {
     setupCloudSpace();
     vi.mocked(projectClient.listMembers).mockResolvedValue(membersFixture);
     const card = await openMembersCard();
@@ -966,7 +1096,7 @@ describe('云标', () => {
     expect(screen.queryByTestId(`project-space-cloud-badge-${PROJECT_ID}`)).toBeNull();
   });
 
-  it('空间页头：云协同空间状态 chip 旁出现云标', async () => {
+  it('空间页头：云协作空间状态 chip 旁出现云标', async () => {
     setupCloudSpace();
     await enterSpaceView();
     await screen.findByTestId('project-space-header-cloud-badge');
@@ -981,7 +1111,7 @@ describe('云标', () => {
 
 // ---- P1-C1：任务 tab 云端成员卡只读区（组件行为详见 cloudCollabCardsSection.test） ----
 describe('任务 tab 云端成员卡只读区（挂载条件）', () => {
-  it('云协同空间：切任务 tab 渲染只读区（在本地 topic 面板之上）', async () => {
+  it('云协作空间：切任务 tab 渲染只读区（在本地 topic 面板之上）', async () => {
     setupCloudSpace();
     await enterSpaceView();
     fireEvent.click(screen.getByTestId('project-space-tab-tasks'));

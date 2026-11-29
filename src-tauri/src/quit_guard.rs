@@ -7,19 +7,20 @@
 //! 纯逻辑（解析/决策/文案/协调器）不依赖 Tauri 类型，可单测；只有
 //! `install_shutdown_observer` 一处碰 objc2（macOS 关机通知）。
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::quit_dialog_i18n::prompt_text as localized_prompt_text;
+pub(crate) use crate::quit_dialog_i18n::QuitDialogLanguage;
+
 /// 查询 /api/quit-guard 的总超时（连接+读，reqwest client 的 timeout）。
 /// 超时/连接失败/非 200/解析失败一律按「有任务」处理（Unknown → 弹框）。
 pub const QUIT_GUARD_TIMEOUT: Duration = Duration::from_secs(2);
 pub const QUIT_GUARD_PATH: &str = "/api/quit-guard";
-/// Windows 后台继续：退壳前 POST，让 daemon 把随后的 stdin EOF 从停机指令里摘掉。
-pub const QUIT_GUARD_DETACH_PATH: &str = "/api/quit-guard/detach";
-/// 退壳前声明本次是后台继续还是停止并退出。detach 是 background 的别名。
+/// 退壳前声明本次是停止并退出（mode 仍接受 background 以兼容 daemon 协议）。
 pub const QUIT_INTENT_PATH: &str = "/api/quit-intent";
 /// 鉴权 token 文件名，与 src/web/middleware/auth.ts 的 .dev-token 生命周期对齐。
 pub const DEV_TOKEN_FILE: &str = ".dev-token";
@@ -35,29 +36,80 @@ pub enum GuardOutcome {
     Counts {
         active_runs: u64,
         armed_schedules: u64,
+        language: QuitDialogLanguage,
     },
-    Unknown,
+    Unknown {
+        language: QuitDialogLanguage,
+    },
 }
 
-/// 只接受恰好两个非负整数键的 `{"activeRuns":n,"armedSchedules":m}`：
+/// 只接受两个非负整数键和可选语言的响应：
 /// 非 200、缺键、多键、字符串数字、负数、浮点数一律 Unknown。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GuardCountsBody {
     active_runs: u64,
     armed_schedules: u64,
+    #[serde(default, deserialize_with = "deserialize_guard_language")]
+    language: GuardLanguageField,
+}
+
+#[derive(Debug, Default)]
+enum GuardLanguageField {
+    #[default]
+    Missing,
+    Null,
+    Value(serde_json::Value),
+}
+
+fn deserialize_guard_language<'de, D>(deserializer: D) -> Result<GuardLanguageField, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        Ok(GuardLanguageField::Null)
+    } else {
+        Ok(GuardLanguageField::Value(value))
+    }
 }
 
 pub fn parse_guard_response(status: u16, body: &str) -> GuardOutcome {
     if status != 200 {
-        return GuardOutcome::Unknown;
+        return unknown_outcome(&format!("non-200 status {status}"));
     }
     match serde_json::from_str::<GuardCountsBody>(body) {
-        Ok(counts) => GuardOutcome::Counts {
-            active_runs: counts.active_runs,
-            armed_schedules: counts.armed_schedules,
-        },
-        Err(_) => GuardOutcome::Unknown,
+        Ok(counts) => {
+            let language = match counts.language {
+                GuardLanguageField::Value(serde_json::Value::String(value)) => match QuitDialogLanguage::from_wire(&value) {
+                    Some(language) => language,
+                    None => {
+                        eprintln!("quit-guard: invalid language {value:?}; falling back to zh");
+                        QuitDialogLanguage::Zh
+                    }
+                },
+                GuardLanguageField::Missing => {
+                    eprintln!("quit-guard: missing language; falling back to zh");
+                    QuitDialogLanguage::Zh
+                }
+                GuardLanguageField::Null | GuardLanguageField::Value(_) => {
+                    return unknown_outcome("invalid language type");
+                }
+            };
+            GuardOutcome::Counts {
+                active_runs: counts.active_runs,
+                armed_schedules: counts.armed_schedules,
+                language,
+            }
+        }
+        Err(error) => unknown_outcome(&format!("invalid response: {error}")),
+    }
+}
+
+fn unknown_outcome(reason: &str) -> GuardOutcome {
+    eprintln!("quit-guard: unknown outcome ({reason}); falling back to zh");
+    GuardOutcome::Unknown {
+        language: QuitDialogLanguage::Zh,
     }
 }
 
@@ -65,11 +117,10 @@ pub fn parse_guard_response(status: u16, body: &str) -> GuardOutcome {
 // 退出决策（纯函数）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// 弹框文案的四种形态（text key），由 decide_quit 从计数推导。
+/// 弹框文案的三种形态（text key），由 decide_quit 从计数推导。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuitPrompt {
     RunningTasks,
-    ScheduledTasks,
     Both,
     Unverified,
 }
@@ -78,8 +129,13 @@ pub enum QuitPrompt {
 pub enum QuitDecision {
     /// 直接退出，不弹框。
     ExitNow,
+    /// Keep the shell and schedules alive without a dialog.
+    HideToBackground { language: QuitDialogLanguage },
     /// 弹原生确认框，携带对应文案。
-    Confirm(QuitPrompt),
+    Confirm {
+        prompt: QuitPrompt,
+        language: QuitDialogLanguage,
+    },
 }
 
 /// 豁免类：系统关机 / 已确认的更新重启 / 信号退出。任一命中 → ExitNow。
@@ -96,49 +152,39 @@ pub fn decide_quit(outcome: GuardOutcome, skip: Option<QuitSkip>) -> QuitDecisio
     }
     match outcome {
         // Unknown 宁可多问一次，绝不直接退出
-        GuardOutcome::Unknown => QuitDecision::Confirm(QuitPrompt::Unverified),
+        GuardOutcome::Unknown { language } => QuitDecision::Confirm {
+            prompt: QuitPrompt::Unverified,
+            language,
+        },
         GuardOutcome::Counts {
             active_runs,
             armed_schedules,
+            language,
         } => match (active_runs > 0, armed_schedules > 0) {
             (false, false) => QuitDecision::ExitNow,
-            (true, false) => QuitDecision::Confirm(QuitPrompt::RunningTasks),
-            (false, true) => QuitDecision::Confirm(QuitPrompt::ScheduledTasks),
-            (true, true) => QuitDecision::Confirm(QuitPrompt::Both),
+            (true, false) => QuitDecision::Confirm {
+                prompt: QuitPrompt::RunningTasks,
+                language,
+            },
+            (false, true) => QuitDecision::HideToBackground { language },
+            (true, true) => QuitDecision::Confirm {
+                prompt: QuitPrompt::Both,
+                language,
+            },
         },
     }
 }
 
-pub const QUIT_DIALOG_TITLE: &str = "确定要退出 Agent Neo 吗？";
-pub const QUIT_DIALOG_CANCEL_BUTTON: &str = "取消";
-/// N-RESIDENT-HOST-SHELL-RUST：第三个出口「后台继续」——壳退出，常驻宿主继续跑。
-pub const QUIT_DIALOG_BACKGROUND_BUTTON: &str = "后台继续";
-pub const QUIT_DIALOG_QUIT_BUTTON: &str = "停止并退出";
-
-/// 四种弹框文案。`offers_background_continue` 来自按钮组是否含「后台继续」
+/// 三种弹框文案。`offers_background_continue` 来自按钮组是否含「后台继续」
 /// （调用方用 `resident_host::quit_dialog_button_set_current()`，本模块不反依赖它）。
 /// 三键：先一行现状，再各一行写明两个退出按钮的后果。两键：只说退出会停掉任务，
 /// 不出现「后台继续」。三键默认键是留下任务继续跑，正文因此不写「将被中断」。
-pub fn quit_prompt_text(prompt: QuitPrompt, offers_background_continue: bool) -> &'static str {
-    if offers_background_continue {
-        match prompt {
-            QuitPrompt::RunningTasks => "有任务正在运行。\n后台继续：关闭窗口，任务和定时任务照常运行\n停止并退出：停止全部任务（含定时任务）并退出",
-            QuitPrompt::ScheduledTasks => "当前只有定时任务。停止后这些任务将不再运行。\n后台继续：关闭窗口，任务和定时任务照常运行\n停止并退出：停止全部任务（含定时任务）并退出",
-            QuitPrompt::Both => "有任务正在运行，也有定时任务。\n后台继续：关闭窗口，任务和定时任务照常运行\n停止并退出：停止全部任务（含定时任务）并退出",
-            QuitPrompt::Unverified => "无法确认是否有任务在运行。\n后台继续：关闭窗口，任务和定时任务照常运行\n停止并退出：停止全部任务（含定时任务）并退出",
-        }
-    } else {
-        match prompt {
-            QuitPrompt::RunningTasks => "有任务正在运行。退出将停止这些任务。",
-            QuitPrompt::ScheduledTasks => {
-                "当前只有定时任务。退出将停止这些定时任务，停止后不再运行。"
-            }
-            QuitPrompt::Both => "有任务正在运行，也有定时任务。退出将停止运行中的任务和定时任务。",
-            QuitPrompt::Unverified => {
-                "无法确认是否有任务在运行。退出将停止运行中的任务和定时任务。"
-            }
-        }
-    }
+pub fn quit_prompt_text(
+    prompt: QuitPrompt,
+    offers_background_continue: bool,
+    language: QuitDialogLanguage,
+) -> &'static str {
+    localized_prompt_text(prompt, offers_background_continue, language)
 }
 
 /// 对话框应答 → 动作。`custom_label` 是 tauri-plugin-dialog `show_with_result`
@@ -149,56 +195,31 @@ pub fn quit_prompt_text(prompt: QuitPrompt, offers_background_continue: bool) ->
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuitAnswerAction {
     StayRunning,
-    /// 后台继续（N-RESIDENT-HOST-SHELL-RUST）：壳退出，常驻宿主继续跑。
+    /// 后台继续：窗口收起，壳与托盘留着，常驻宿主继续跑。
     BackgroundContinue,
     Quit,
 }
 
-pub fn dialog_answer_action(custom_label: Option<&str>) -> QuitAnswerAction {
-    match custom_label {
-        Some(QUIT_DIALOG_BACKGROUND_BUTTON) => QuitAnswerAction::BackgroundContinue,
-        Some(QUIT_DIALOG_QUIT_BUTTON) => QuitAnswerAction::Quit,
-        // 「取消」、关闭对话框（None）与一切未知标签 → 不退出
-        Some(QUIT_DIALOG_CANCEL_BUTTON) | None | Some(_) => QuitAnswerAction::StayRunning,
-    }
-}
-
-/// 三种应答各自的收尾计划：要不要清理 webServer、要不要退壳、
-/// 退壳前要不要先把「stdin EOF = 停机」摘掉。
+/// 应答的收尾计划：要不要清理 webServer、要不要退壳。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuitExitPlan {
     pub cleanup_server: bool,
     pub exit: bool,
-    /// Windows 上 stdin EOF 就是 terminate_child 的停机指令，进程退出本身也会
-    /// 关掉管道写端。后台继续只跳过 cleanup 挡不住这次 EOF。退壳前必须先
-    /// 通知 daemon（`arm_background_continue_detach`），让这次 EOF 改走
-    /// 「忙则留守」。Unix 的 EOF 本来就是驻留信号，不能发这通通知——
-    /// 发失败时调用方会留在 app 里，unix 会被一次网络失败卡住。
-    pub arm_detach: bool,
 }
 
-/// 纯决策表（N-RESIDENT-HOST-SHELL-RUST）：
-/// - 取消：不清理、不退出，app 原样继续跑；
-/// - 后台继续：**不清理**、只退壳——常驻宿主（ADR-083）接管运行中的任务。
-///   `stdin_eof_means_quit`（Windows）时还要先 arm detach；
-/// - 停止并退出：清理（SIGTERM→SIGKILL / Windows 关 stdin）+ 退出，不 arm。
-///   arm 了再关 stdin，daemon 会把停机 EOF 当成驻留，3s 后被硬杀。
-pub fn quit_exit_plan(action: QuitAnswerAction, stdin_eof_means_quit: bool) -> QuitExitPlan {
+/// 纯决策表：
+/// - 取消 / 后台继续：都不清理、不退壳（后台继续 = 收起窗口，壳与托盘留着，
+///   见 background_resident::hide_to_background；唯一出口是托盘「完全退出」）；
+/// - 停止并退出：清理（SIGTERM→SIGKILL / Windows 关 stdin）+ 退出。
+pub fn quit_exit_plan(action: QuitAnswerAction) -> QuitExitPlan {
     match action {
-        QuitAnswerAction::StayRunning => QuitExitPlan {
+        QuitAnswerAction::StayRunning | QuitAnswerAction::BackgroundContinue => QuitExitPlan {
             cleanup_server: false,
             exit: false,
-            arm_detach: false,
-        },
-        QuitAnswerAction::BackgroundContinue => QuitExitPlan {
-            cleanup_server: false,
-            exit: true,
-            arm_detach: stdin_eof_means_quit,
         },
         QuitAnswerAction::Quit => QuitExitPlan {
             cleanup_server: true,
             exit: true,
-            arm_detach: false,
         },
     }
 }
@@ -217,14 +238,18 @@ pub struct QuitCoordinator {
     system_shutdown: AtomicBool,
     update_restart_confirmed: AtomicBool,
     signal_exit: AtomicBool,
-    /// 「后台继续」置位（N-RESIDENT-HOST-SHELL-RUST）：随后重入的
-    /// ExitRequested 与 RunEvent::Exit 都跳过 cleanup_server，常驻宿主留着跑。
+    /// 恒为 false：「后台继续」不再退壳，没有任何路径置位（读取方保留作不变量守卫）。
     background_continue: AtomicBool,
     /// 「停止并退出」的意图 POST 已被 daemon 确认（N-QUIT-STOP-DAEMON-FIX-FU1）：
     /// 随后的 cleanup_server 换「送达停机指令后等 daemon 自行排空退出」通道
     /// （owned 子进程 = 关 stdin 写端；附着守护 = 不发信号），预算
     /// `resident_host::STOP_INTENT_WAIT`。非消费语义：置位后进程即将退出。
     stop_intent_landed: AtomicBool,
+    /// macOS `applicationShouldTerminate` 已返回 TerminateLater、尚未回复（退出看门狗
+    /// 任务：任何退出路径提交前必须先回复，否则 AppKit 永远在等）。
+    terminate_reply_pending: AtomicBool,
+    /// 退出看门狗（见 exit_watchdog.rs）。
+    pub(crate) watchdog: crate::exit_watchdog::ExitWatchdog,
 }
 
 impl QuitCoordinator {
@@ -266,12 +291,6 @@ impl QuitCoordinator {
         self.signal_exit.store(true, Ordering::Release);
     }
 
-    /// 「后台继续」应答置位：非消费语义（ExitRequested 与随后的 RunEvent::Exit
-    /// 都要读到它，各跳过一次 cleanup_server；进程马上就退，不担心粘住）。
-    pub fn set_background_continue(&self) {
-        self.background_continue.store(true, Ordering::Release);
-    }
-
     pub fn background_continue(&self) -> bool {
         self.background_continue.load(Ordering::Acquire)
     }
@@ -280,6 +299,19 @@ impl QuitCoordinator {
     /// 决定走哪条停止通道。POST 失败/无 token 不置位 → 旧 SIGTERM+3s 兜底。
     pub fn set_stop_intent_landed(&self) {
         self.stop_intent_landed.store(true, Ordering::Release);
+    }
+
+    pub fn mark_terminate_reply_pending(&self) {
+        self.terminate_reply_pending.store(true, Ordering::SeqCst);
+    }
+
+    pub fn terminate_reply_pending(&self) -> bool {
+        self.terminate_reply_pending.load(Ordering::SeqCst)
+    }
+
+    /// 取走待回复标记；返回 true = 调用方负责发出这次回复。
+    pub fn take_terminate_reply_pending(&self) -> bool {
+        self.terminate_reply_pending.swap(false, Ordering::SeqCst)
     }
 
     pub fn stop_intent_landed(&self) -> bool {
@@ -357,7 +389,7 @@ fn is_packaged_resources_path(path: &Path) -> bool {
 pub fn query_quit_guard(base_url: &str, token: Option<&str>, timeout: Duration) -> GuardOutcome {
     // token 缺失/不可读 = 无法鉴权 = Unknown，且绝不发无鉴权请求
     let Some(token) = token else {
-        return GuardOutcome::Unknown;
+        return unknown_outcome("missing auth token");
     };
     let Ok(client) = reqwest::blocking::Client::builder()
         .timeout(timeout)
@@ -365,40 +397,15 @@ pub fn query_quit_guard(base_url: &str, token: Option<&str>, timeout: Duration) 
         .no_proxy()
         .build()
     else {
-        return GuardOutcome::Unknown;
+        return unknown_outcome("client construction failed");
     };
     let url = format!("{base_url}{QUIT_GUARD_PATH}");
     let Ok(response) = client.get(&url).bearer_auth(token).send() else {
-        return GuardOutcome::Unknown;
+        return unknown_outcome("host unreachable");
     };
     let status = response.status().as_u16();
     let body = response.text().unwrap_or_default();
     parse_guard_response(status, &body)
-}
-
-/// 退壳前通知 daemon：接下来的 stdin EOF 是后台继续，不是 Windows 停机指令。
-/// 无 token、建连失败、非 200 → false。调用方必须就此留在 app 里——
-/// 没通知成功就退壳，Windows 上任务会被 EOF 停掉。
-pub fn arm_background_continue_detach(
-    base_url: &str,
-    token: Option<&str>,
-    timeout: Duration,
-) -> bool {
-    let Some(token) = token else {
-        return false;
-    };
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .timeout(timeout)
-        .no_proxy()
-        .build()
-    else {
-        return false;
-    };
-    let url = format!("{base_url}{QUIT_GUARD_DETACH_PATH}");
-    matches!(
-        client.post(&url).bearer_auth(token).send(),
-        Ok(response) if response.status().as_u16() == 200
-    )
 }
 
 /// 退壳前声明退出意图。POST `{QUIT_INTENT_PATH}`，JSON `{"mode":"background"|"stop"}`，
@@ -490,9 +497,24 @@ mod tests {
     const TEST_UUID: &str = "0f1e2d3c-4b5a-6978-897a-6b5c4d3e2f10";
 
     fn counts(active_runs: u64, armed_schedules: u64) -> GuardOutcome {
+        counts_with_language(active_runs, armed_schedules, QuitDialogLanguage::Zh)
+    }
+
+    fn counts_with_language(
+        active_runs: u64,
+        armed_schedules: u64,
+        language: QuitDialogLanguage,
+    ) -> GuardOutcome {
         GuardOutcome::Counts {
             active_runs,
             armed_schedules,
+            language,
+        }
+    }
+
+    fn unknown() -> GuardOutcome {
+        GuardOutcome::Unknown {
+            language: QuitDialogLanguage::Zh,
         }
     }
 
@@ -504,24 +526,32 @@ mod tests {
             (counts(0, 0), QuitDecision::ExitNow),
             (
                 counts(1, 0),
-                QuitDecision::Confirm(QuitPrompt::RunningTasks),
+                QuitDecision::Confirm { prompt: QuitPrompt::RunningTasks, language: QuitDialogLanguage::Zh },
             ),
             (
                 counts(7, 0),
-                QuitDecision::Confirm(QuitPrompt::RunningTasks),
+                QuitDecision::Confirm { prompt: QuitPrompt::RunningTasks, language: QuitDialogLanguage::Zh },
             ),
             (
                 counts(0, 1),
-                QuitDecision::Confirm(QuitPrompt::ScheduledTasks),
+                QuitDecision::HideToBackground { language: QuitDialogLanguage::Zh },
             ),
             (
                 counts(0, 9),
-                QuitDecision::Confirm(QuitPrompt::ScheduledTasks),
+                QuitDecision::HideToBackground { language: QuitDialogLanguage::Zh },
             ),
-            (counts(2, 3), QuitDecision::Confirm(QuitPrompt::Both)),
             (
-                GuardOutcome::Unknown,
-                QuitDecision::Confirm(QuitPrompt::Unverified),
+                counts_with_language(0, 1, QuitDialogLanguage::En),
+                QuitDecision::HideToBackground { language: QuitDialogLanguage::En },
+            ),
+            (
+                GuardOutcome::Unknown { language: QuitDialogLanguage::En },
+                QuitDecision::Confirm { prompt: QuitPrompt::Unverified, language: QuitDialogLanguage::En },
+            ),
+            (counts(2, 3), QuitDecision::Confirm { prompt: QuitPrompt::Both, language: QuitDialogLanguage::Zh }),
+            (
+                unknown(),
+                QuitDecision::Confirm { prompt: QuitPrompt::Unverified, language: QuitDialogLanguage::Zh },
             ),
         ];
         for (outcome, expected) in cases {
@@ -540,7 +570,7 @@ mod tests {
             QuitSkip::UpdateRestart,
             QuitSkip::SignalExit,
         ];
-        let outcomes = [counts(0, 0), counts(1, 1), GuardOutcome::Unknown];
+        let outcomes = [counts(0, 0), counts(1, 0), counts(0, 1), counts(1, 1), unknown()];
         for skip in skips {
             for outcome in outcomes {
                 assert_eq!(
@@ -556,7 +586,6 @@ mod tests {
     fn quit_prompt_texts_match_the_button_set() {
         let prompts = [
             QuitPrompt::RunningTasks,
-            QuitPrompt::ScheduledTasks,
             QuitPrompt::Both,
             QuitPrompt::Unverified,
         ];
@@ -566,16 +595,16 @@ mod tests {
             for i in 0..prompts.len() {
                 for j in (i + 1)..prompts.len() {
                     assert_ne!(
-                        quit_prompt_text(prompts[i], offers_background),
-                        quit_prompt_text(prompts[j], offers_background),
+                        quit_prompt_text(prompts[i], offers_background, QuitDialogLanguage::Zh),
+                        quit_prompt_text(prompts[j], offers_background, QuitDialogLanguage::Zh),
                         "offers_background={offers_background} 的文案必须互不相同"
                     );
                 }
             }
         }
         for prompt in prompts {
-            let three = quit_prompt_text(prompt, true);
-            let two = quit_prompt_text(prompt, false);
+            let three = quit_prompt_text(prompt, true, QuitDialogLanguage::Zh);
+            let two = quit_prompt_text(prompt, false, QuitDialogLanguage::Zh);
             println!("three {prompt:?} {three}");
             println!("two {prompt:?} {two}");
             assert_ne!(three, two, "{prompt:?} 两套按钮的文案必须不同");
@@ -587,11 +616,9 @@ mod tests {
             );
             assert!(two.contains("停止"), "{two}");
         }
-        assert!(quit_prompt_text(QuitPrompt::ScheduledTasks, true).contains("不再运行"));
-        assert!(quit_prompt_text(QuitPrompt::ScheduledTasks, false).contains("不再运行"));
-        assert!(quit_prompt_text(QuitPrompt::Unverified, true).contains("无法确认是否有任务在运行"));
+        assert!(quit_prompt_text(QuitPrompt::Unverified, true, QuitDialogLanguage::Zh).contains("无法确认是否有任务在运行"));
         assert!(
-            quit_prompt_text(QuitPrompt::Unverified, false).contains("无法确认是否有任务在运行")
+            quit_prompt_text(QuitPrompt::Unverified, false, QuitDialogLanguage::Zh).contains("无法确认是否有任务在运行")
         );
     }
 
@@ -627,11 +654,13 @@ mod tests {
             r#"{"activeRuns":-1,"armedSchedules":0}"#,          // 负数
             r#"{"activeRuns":1.5,"armedSchedules":0}"#,         // 浮点
             r#"{"activeRuns":1.0,"armedSchedules":0}"#,         // 整值浮点也算非整数
+            r#"{"activeRuns":1,"armedSchedules":0,"language":42}"#, // language 类型错误
+            r#"{"activeRuns":1,"armedSchedules":0,"language":null}"#, // language null 也算类型错误
         ];
         for body in bad_bodies {
             assert_eq!(
                 parse_guard_response(200, body),
-                GuardOutcome::Unknown,
+                unknown(),
                 "200 + {body} 必须判 Unknown"
             );
         }
@@ -639,7 +668,7 @@ mod tests {
         for status in [401u16, 403, 500, 404, 502] {
             assert_eq!(
                 parse_guard_response(status, r#"{"activeRuns":0,"armedSchedules":0}"#),
-                GuardOutcome::Unknown,
+                unknown(),
                 "status {status} 必须判 Unknown"
             );
         }
@@ -725,10 +754,10 @@ mod tests {
     fn query_quit_guard_returns_counts_and_sends_bearer() {
         let (base_url, requests) = spawn_stub(StubMode::Respond {
             status: 200,
-            body: r#"{"activeRuns":1,"armedSchedules":2}"#,
+            body: r#"{"activeRuns":1,"armedSchedules":2,"language":"en"}"#,
         });
         let outcome = query_quit_guard(&base_url, Some(TEST_UUID), TEST_TIMEOUT);
-        assert_eq!(outcome, counts(1, 2));
+        assert_eq!(outcome, counts_with_language(1, 2, QuitDialogLanguage::En));
         let recorded = requests.lock().expect("stub mutex");
         let raw = recorded.first().expect("stub 应该看到恰好一个请求");
         assert!(
@@ -750,7 +779,7 @@ mod tests {
         });
         assert_eq!(
             query_quit_guard(&base_url, Some(TEST_UUID), TEST_TIMEOUT),
-            GuardOutcome::Unknown
+            unknown()
         );
     }
 
@@ -760,7 +789,7 @@ mod tests {
         let started = std::time::Instant::now();
         let outcome = query_quit_guard(&base_url, Some(TEST_UUID), TEST_TIMEOUT);
         let elapsed = started.elapsed();
-        assert_eq!(outcome, GuardOutcome::Unknown);
+        assert_eq!(outcome, unknown());
         assert!(
             elapsed >= TEST_TIMEOUT,
             "挂死连接应在超时后才返回，实际 {elapsed:?}"
@@ -780,7 +809,7 @@ mod tests {
         let base_url = format!("http://127.0.0.1:{port}");
         assert_eq!(
             query_quit_guard(&base_url, Some(TEST_UUID), TEST_TIMEOUT),
-            GuardOutcome::Unknown
+            unknown()
         );
     }
 
@@ -792,41 +821,12 @@ mod tests {
         });
         assert_eq!(
             query_quit_guard(&base_url, None, TEST_TIMEOUT),
-            GuardOutcome::Unknown
+            unknown()
         );
         thread::sleep(Duration::from_millis(200));
         assert!(
             requests.lock().expect("stub mutex").is_empty(),
             "token 缺失时绝不能发请求"
-        );
-    }
-
-    #[test]
-    fn arm_detach_posts_bearer_and_refuses_without_token() {
-        let (base_url, requests) = spawn_stub(StubMode::Respond {
-            status: 200,
-            body: r#"{"ok":true}"#,
-        });
-        assert!(arm_background_continue_detach(
-            &base_url,
-            Some(TEST_UUID),
-            TEST_TIMEOUT
-        ));
-        let recorded = requests.lock().expect("stub mutex");
-        let raw = recorded.first().expect("stub 应该看到请求");
-        assert!(
-            raw.starts_with("POST /api/quit-guard/detach HTTP/1.1"),
-            "请求行应是 POST {QUIT_GUARD_DETACH_PATH}，实际：{raw}"
-        );
-        assert!(
-            raw.contains(&format!("authorization: Bearer {TEST_UUID}"))
-                || raw.contains(&format!("Authorization: Bearer {TEST_UUID}")),
-            "必须携带 Authorization: Bearer <token>，实际：{raw}"
-        );
-        drop(recorded);
-        assert!(
-            !arm_background_continue_detach(&base_url, None, TEST_TIMEOUT),
-            "没有 token 不能 arm，否则会无鉴权打到 daemon"
         );
     }
 
@@ -887,7 +887,7 @@ mod tests {
     #[test]
     fn dialog_posts_quit_intent_before_exit_and_cleanup() {
         let main = include_str!("main.rs");
-        let dialog = main.find("fn show_quit_confirm_dialog").expect("dialog");
+        let dialog = main.find("fn execute_quit_exit_plan").expect("stop sequence");
         let body = &main[dialog..];
         let post_at = body
             .find("post_quit_intent(")
@@ -1036,107 +1036,41 @@ mod tests {
         assert!(coordinator.exit_allowed());
     }
 
-    // ── 对话框应答映射表（N-RESIDENT-HOST-SHELL-RUST 三键版） ────────────────
-
     #[test]
-    fn dialog_answer_action_maps_all_three_labels() {
-        let cases: &[(Option<&str>, QuitAnswerAction)] = &[
-            // 第一个按钮（= 默认回车键 =「取消」）→ 不退出
-            (
-                Some(QUIT_DIALOG_CANCEL_BUTTON),
-                QuitAnswerAction::StayRunning,
-            ),
-            (
-                Some(QUIT_DIALOG_BACKGROUND_BUTTON),
-                QuitAnswerAction::BackgroundContinue,
-            ),
-            (Some(QUIT_DIALOG_QUIT_BUTTON), QuitAnswerAction::Quit),
-            // 关闭对话框（Esc/系统取消 → 非 Custom 变体，main.rs 转 None）→ 不退出
-            (None, QuitAnswerAction::StayRunning),
-            // 未知标签一律按「取消」fail-safe
-            (Some(""), QuitAnswerAction::StayRunning),
-            (Some("退出"), QuitAnswerAction::StayRunning),
-            (Some("whatever"), QuitAnswerAction::StayRunning),
-        ];
-        for (label, expected) in cases {
-            assert_eq!(
-                dialog_answer_action(*label),
-                *expected,
-                "标签 {label:?} 应映射到 {expected:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn quit_dialog_labels_are_pinned() {
-        // 台账验收的三键原文（10-14 负责人拍板），互相必须不同
-        assert_eq!(QUIT_DIALOG_CANCEL_BUTTON, "取消");
-        assert_eq!(QUIT_DIALOG_BACKGROUND_BUTTON, "后台继续");
-        assert_eq!(QUIT_DIALOG_QUIT_BUTTON, "停止并退出");
+    fn invalid_or_missing_language_and_unknown_outcome_fall_back_to_chinese() {
+        let missing = parse_guard_response(200, r#"{"activeRuns":1,"armedSchedules":0}"#);
+        assert_eq!(missing, counts(1, 0));
+        let invalid = parse_guard_response(200, r#"{"activeRuns":1,"armedSchedules":0,"language":"fr"}"#);
+        assert_eq!(invalid, counts(1, 0));
+        assert_eq!(parse_guard_response(500, "{}"), unknown());
     }
 
     // ── 退出收尾计划（quit_exit_plan） ────────────────────────────────────────
 
     #[test]
     fn quit_exit_plan_table_for_all_three_actions() {
-        // unix：stdin EOF 不是停机指令，后台继续不 arm。
+        // 后台继续与取消同形：都不清理、不退壳（壳留着，托盘「完全退出」才是出口）。
         let cases: &[(QuitAnswerAction, QuitExitPlan)] = &[
             (
                 QuitAnswerAction::StayRunning,
-                QuitExitPlan {
-                    cleanup_server: false,
-                    exit: false,
-                    arm_detach: false,
-                },
+                QuitExitPlan { cleanup_server: false, exit: false },
             ),
             (
                 QuitAnswerAction::BackgroundContinue,
-                QuitExitPlan {
-                    cleanup_server: false,
-                    exit: true,
-                    arm_detach: false,
-                },
+                QuitExitPlan { cleanup_server: false, exit: false },
             ),
             (
                 QuitAnswerAction::Quit,
-                QuitExitPlan {
-                    cleanup_server: true,
-                    exit: true,
-                    arm_detach: false,
-                },
+                QuitExitPlan { cleanup_server: true, exit: true },
             ),
         ];
         for (action, expected) in cases {
             assert_eq!(
-                quit_exit_plan(*action, false),
+                quit_exit_plan(*action),
                 *expected,
                 "动作 {action:?} 的收尾计划应是 {expected:?}"
             );
         }
-    }
-
-    #[test]
-    fn background_continue_arms_detach_when_stdin_eof_is_quit() {
-        // Windows：只跳过 cleanup 不够，退壳前必须 arm，否则 EOF 把任务停掉。
-        assert_eq!(
-            quit_exit_plan(QuitAnswerAction::BackgroundContinue, true),
-            QuitExitPlan {
-                cleanup_server: false,
-                exit: true,
-                arm_detach: true,
-            }
-        );
-        // 停止并退出即使在 Windows 也不 arm：arm 之后关 stdin 会被当成驻留，
-        // 然后 3s TerminateProcess 硬杀。
-        assert_eq!(
-            quit_exit_plan(QuitAnswerAction::Quit, true),
-            QuitExitPlan {
-                cleanup_server: true,
-                exit: true,
-                arm_detach: false,
-            }
-        );
-        assert!(!quit_exit_plan(QuitAnswerAction::StayRunning, true).arm_detach);
     }
 
     #[test]
@@ -1150,7 +1084,7 @@ mod tests {
             QuitSkip::UpdateRestart,
             QuitSkip::SignalExit,
         ] {
-            for outcome in [counts(1, 1), GuardOutcome::Unknown] {
+            for outcome in [counts(1, 1), unknown()] {
                 assert_eq!(
                     decide_quit(outcome, Some(skip)),
                     QuitDecision::ExitNow,
@@ -1159,30 +1093,11 @@ mod tests {
             }
         }
         assert_eq!(
-            quit_exit_plan(QuitAnswerAction::Quit, true),
-            QuitExitPlan {
-                cleanup_server: true,
-                exit: true,
-                arm_detach: false,
-            }
+            quit_exit_plan(QuitAnswerAction::Quit),
+            QuitExitPlan { cleanup_server: true, exit: true }
         );
         // 协调器默认不置「后台继续」：豁免路径的 cleanup 不会被跳过
         let coordinator = QuitCoordinator::new();
         assert!(!coordinator.background_continue());
-    }
-
-    // ── 「后台继续」协调器标志 ────────────────────────────────────────────────
-
-    #[test]
-    fn coordinator_background_continue_flag_roundtrip() {
-        let coordinator = QuitCoordinator::new();
-        assert!(!coordinator.background_continue());
-        coordinator.set_background_continue();
-        assert!(coordinator.background_continue(), "置位后应读到 true");
-        // 非消费语义：ExitRequested 读过之后 RunEvent::Exit 仍要读到
-        assert!(coordinator.background_continue());
-        // 独立于豁免标志与一次性放行
-        assert_eq!(coordinator.current_skip(), None);
-        assert!(!coordinator.exit_allowed());
     }
 }

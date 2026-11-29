@@ -754,3 +754,10 @@ Context Health 的 bySource 是当前消息、system prompt 与已挂载技能�
 | 083 | 桌面常驻宿主：执行进程与 Tauri 壳解耦（关窗/Quit 不杀任务；daemon 主、壳/CLI/手机从；`owner_epoch` 定主；合盖仍 OS-owned） | 已接受（10-06，方案 A） | [ADR-083](./architecture/decisions/ADR-083-resident-host.md) |
 | 084 | 人审一次性支付凭据原语（Stripe Link 官方 CLI；审批卡与 secureref 托管填表；US/CA；不含 PAN） | 挂起（爸 10-14） | [ADR-084](./architecture/decisions/ADR-084-one-shot-payment-card.md) |
 | 087 | 云端 run 账本（账户、runId、四条触发、终态、同步取消、持久 FIFO 与配额、队列位置；定时由账本排程） | 已接受（方案 B，爸 10-29） | [ADR-087](./architecture/decisions/ADR-087-cloud-run-ledger.md) |
+| 088 | Jev 浏览器步骤（`execute_goal`）默认开启（保留 `CODE_AGENT_BROWSER_JEV_STEP=0` 关闭开关；敏感操作确认不放宽；无可用 Jev 路由时行为不变） | 已接受（方案 A，11-03） | [ADR-088](./architecture/decisions/ADR-088-jev-browser-step-default-on.md) |
+| 088 | 屏幕控制敏感步骤交回用户（密码/验证码/支付 Neo 不代做；forceConfirm 交回卡承载，任何按钮都不执行、永不铸授权） | 已拍板（方案 B，11-03） | `./architecture/sensitive-step-handback.md` |
+| 089 | Web 版通道账号管理保持仅桌面版（Web 只读查看账号与状态；添加/连接断开/编辑/删除在桌面版；开放 Web 管理需另开单做鉴权与远程凭据写入安全评估） | 已接受（方案 A，11-04） | [ADR-089](./architecture/decisions/ADR-089-web-channels-desktop-only.md) |
+| 090 | 环境自愈 Env Assist（统一环境提示卡=一句人话+一个按钮；诊断只用被动探针、永不弹系统授权框；能自修的自己修、修完沿用同一 run 自动续做；确认不了老实说并给替代路径；仅 macOS，Windows 明说不支持；含 EventKit 日历数据类 perm_calendars；11-17 修订：用户本人前台请求碰到「未决定」直接弹一次系统框） | 已接受（方案 A，11-09） | [ADR-090](./architecture/decisions/ADR-090-env-assist.md) |
+| 091 | 协作空间用「归档」代替「删除」（有聊天的空间因 `PROJECT_BOUNDARY_IMMUTABLE` 无法删除；空间从列表隐藏、会话保留原归属仍可从侧边栏和搜索查看；列表页「已归档（N）」视图可恢复；隔离边界不变，设置对话框删除路径暂未改） | 已接受（方案 B，爸 11-16） | [ADR-091](./architecture/decisions/ADR-091-project-space-archive-not-delete.md) |
+| 092 | 完全访问档下内置技能的 allowed-tools 边界不再弹审批（会话档 `bypassPermissions` 且边界 `source` 为 `builtin` 时，边界外调用交给正常分类；user / project / plugin / cloud / library 与缺少来源的边界照旧弹；其他档位不变） | 已接受（方案 B，决策点 11-08） | [ADR-092](./architecture/decisions/ADR-092-full-access-builtin-skill-boundary.md) |
+| 093 | 「本次任务内允许」run 档授权按用户指令作用域管理（作用域键 `message:<用户消息 id>`，经 `SessionCommandCenter.spawn` 派出的后台与排队运行沿 `parentRunId` 继承，无用户消息起点退回 `run:<runId>`；单 run 收尾仅摘除自身，作用域归零才清授权；不跨下一句话与跨会话，其他档位和默认不变） | 已接受（方案 B，爸 11-28） | [ADR-093](./architecture/decisions/ADR-093-run-grant-instruction-scope.md) |

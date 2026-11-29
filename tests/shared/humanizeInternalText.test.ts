@@ -1,0 +1,246 @@
+import { describe, expect, it } from 'vitest';
+import { humanizeInternalText } from '../../src/shared/humanizeInternalText';
+import { detectInternalTextLeaks, type InternalTextFormat } from '../../src/shared/internalTextLeakDetect';
+
+describe('humanizeInternalText', () => {
+  const formatCases: Array<{
+    format: InternalTextFormat;
+    raw: string;
+    expectedZhSubstring: string;
+    expectedEnSubstring: string;
+    expectCollapse: boolean;
+  }> = [
+    {
+      format: 'uuid',
+      raw: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
+      expectedZhSubstring: '内部记录',
+      expectedEnSubstring: 'Internal record',
+      expectCollapse: true,
+    },
+    {
+      format: 'session_id',
+      raw: 'session_1762451092123_abcd12',
+      expectedZhSubstring: '当前会话',
+      expectedEnSubstring: 'Current session',
+      expectCollapse: true,
+    },
+    {
+      format: 'call_id',
+      raw: 'toolu_01A2B3C4D5E6F7G8H9',
+      expectedZhSubstring: '工具操作',
+      expectedEnSubstring: 'Tool operation',
+      expectCollapse: true,
+    },
+    {
+      format: 'ou_id',
+      raw: 'ou_98a7b6c5d4e3f2a1',
+      expectedZhSubstring: '外部联系人',
+      expectedEnSubstring: 'External contact',
+      expectCollapse: true,
+    },
+    {
+      format: 'internal_tool_name',
+      raw: '正在使用 memory_search 配合 mcp__feishu__send_message 和 AskUserQuestion',
+      expectedZhSubstring: '记忆检索',
+      expectedEnSubstring: 'Memory search',
+      expectCollapse: false,
+    },
+    {
+      format: 'english_state_word',
+      raw: 'accepted：任务已入队 · [running] id=bg_42 · interrupted: process crashed · tool call was cancelled · result was recorded · mail message · account work · mailbox INBOX · no outbound action attempted · run result carried no eventDecisions',
+      expectedZhSubstring: '已接收：',
+      expectedEnSubstring: 'Received: ',
+      expectCollapse: false,
+    },
+    {
+      format: 'sandbox_exec',
+      raw: 'Command failed: sandbox-exec -f /tmp/seatbelt-profile.sb sh -c "echo hi"',
+      expectedZhSubstring: '系统安全沙箱',
+      expectedEnSubstring: 'macOS system sandbox',
+      expectCollapse: true,
+    },
+    {
+      format: 'temp_path',
+      raw: 'Output written to /private/tmp/neo-run-98123/report.pdf and /var/folders/xx/abc1234567890/T/scratch',
+      expectedZhSubstring: '临时文件（report.pdf）',
+      expectedEnSubstring: 'temporary file (report.pdf)',
+      expectCollapse: true,
+    },
+    {
+      format: 'raw_json',
+      raw: '{"status":"failed","code":"E_TIMEOUT","retryable":false}',
+      expectedZhSubstring: '结构化技术详情已折叠',
+      expectedEnSubstring: 'Structured details collapsed',
+      expectCollapse: true,
+    },
+  ];
+
+  it.each(formatCases)(
+    'detects and humanizes format "$format" in both zh and en without leaving raw leak tokens',
+    ({ format, raw, expectedZhSubstring, expectedEnSubstring, expectCollapse }) => {
+      const leaks = detectInternalTextLeaks(raw);
+      expect(leaks.map((l) => l.format)).toContain(format);
+
+      const zhResult = humanizeInternalText(raw, 'zh');
+      expect(zhResult.detectedFormats).toContain(format);
+      expect(zhResult.text).toContain(expectedZhSubstring);
+      expect(detectInternalTextLeaks(zhResult.text)).toEqual([]);
+
+      const enResult = humanizeInternalText(raw, 'en');
+      expect(enResult.detectedFormats).toContain(format);
+      expect(enResult.text).toContain(expectedEnSubstring);
+      expect(detectInternalTextLeaks(enResult.text)).toEqual([]);
+
+      if (expectCollapse) {
+        expect(zhResult.collapseIntoDetails).toEqual({
+          action: 'collapse_into_details',
+          label: '技术详情',
+          details: raw.trim(),
+        });
+      } else {
+        expect(zhResult.collapseIntoDetails).toBeUndefined();
+      }
+    },
+  );
+
+  // /private 前缀必须与路径在同一个 match 里整体吃掉，不允许残留孤儿 "/private"；
+  // /var/tmp 也属于临时目录（N-FIX-HUMANIZE-TEMP-PATH-PRIVATE-PREFIX-LEFTOVER）。
+  it.each([
+    { raw: '/private/var/folders/xx/yyyy/T/neo/uploads/dogfood-upload-test.txt', name: 'dogfood-upload-test.txt' },
+    { raw: '/var/folders/xx/yyyy/T/neo/uploads/dogfood-upload-test.txt', name: 'dogfood-upload-test.txt' },
+    { raw: '/private/tmp/neo-run-98123/report.pdf', name: 'report.pdf' },
+    { raw: '/tmp/neo-run-98123/report.pdf', name: 'report.pdf' },
+    { raw: '/private/var/tmp/neo-upload/r.pdf', name: 'r.pdf' },
+    { raw: '/var/tmp/neo-upload/r.pdf', name: 'r.pdf' },
+  ])('rewrites macOS temp path $raw as one whole match in both zh and en', ({ raw, name }) => {
+    const zh = humanizeInternalText(raw, 'zh');
+    expect(zh.text).toBe(`临时文件（${name}）`);
+    expect(zh.text).not.toContain('/private');
+    expect(zh.text).not.toContain('/var');
+    expect(detectInternalTextLeaks(zh.text)).toEqual([]);
+
+    const en = humanizeInternalText(raw, 'en');
+    expect(en.text).toBe(`temporary file (${name})`);
+    expect(en.text).not.toContain('/private');
+    expect(en.text).not.toContain('/var');
+    expect(detectInternalTextLeaks(en.text)).toEqual([]);
+  });
+
+  it('recognizes additional variants across the 9 formats (session-work-*, call_*, oc_*, etc.)', () => {
+    expect(detectInternalTextLeaks('session-work-20261107-alpha')[0]?.format).toBe('session_id');
+    expect(detectInternalTextLeaks('call_abc123xyz789')[0]?.format).toBe('call_id');
+    expect(detectInternalTextLeaks('oc_feishu_chat_998877')[0]?.format).toBe('ou_id');
+    expect(detectInternalTextLeaks('/tmp/playwright-trace-123.zip')[0]?.format).toBe('temp_path');
+    expect(detectInternalTextLeaks('read_file')[0]?.format).toBe('internal_tool_name');
+    expect(detectInternalTextLeaks('NotebookEdit')[0]?.format).toBe('internal_tool_name');
+
+    expect(detectInternalTextLeaks(humanizeInternalText('session-work-20261107-alpha', 'zh').text)).toEqual([]);
+    expect(detectInternalTextLeaks(humanizeInternalText('call_abc123xyz789', 'zh').text)).toEqual([]);
+    expect(detectInternalTextLeaks(humanizeInternalText('oc_feishu_chat_998877', 'zh').text)).toEqual([]);
+  });
+
+  it('passes ordinary Chinese and English prose through unchanged with zero false positives', () => {
+    const proseSamples = [
+      '已整理好本周的周报草稿，包含 3 个重点项目的交付进度与下周计划。',
+      '定时任务将在每天早上 09:00 自动检查收件箱并汇总重要邮件。',
+      'All 12 slides have been exported to your workspace folder.',
+      'Please review the generated table and let me know if any column needs adjustment.',
+      '正在读取项目文档并生成对比摘要',
+      '任务已完成，共处理 8 封邮件（无需额外操作）。',
+    ];
+
+    for (const sample of proseSamples) {
+      expect(detectInternalTextLeaks(sample)).toEqual([]);
+      const zh = humanizeInternalText(sample, 'zh');
+      expect(zh.text).toBe(sample);
+      expect(zh.detectedFormats).toEqual([]);
+      expect(zh.collapseIntoDetails).toBeUndefined();
+    }
+  });
+
+  it('handover tool names are humanized in zh and en; ordinary prose is untouched', () => {
+    const raw = 'call delegate_session after list_session_candidates (candidateSetId), then delegate_existing or create_new; MemoryRead, Glob';
+    const zh = humanizeInternalText(raw, 'zh').text;
+    const en = humanizeInternalText(raw, 'en').text;
+    for (const name of ['delegate_session', 'list_session_candidates', 'candidateSetId', 'delegate_existing', 'create_new', 'MemoryRead', 'Glob']) {
+      expect(zh).not.toContain(name);
+      expect(en).not.toContain(name);
+    }
+    expect(zh).toContain('转交到另一个会话');
+    expect(en).toContain('Hand off to another chat');
+    const prose = 'Globally, the user wants a new chat for the picnic plan.';
+    expect(humanizeInternalText(prose, 'en')).toEqual({ text: prose, detectedFormats: [] });
+  });
+
+  const STORAGE_UUID = '3f2504e0-4f89-11d3-9a0c-0305e82c3301';
+
+  it('collapses a UUID directory path to the file name in zh and en', () => {
+    const samples = [
+      `/Users/me/.code-agent/uploads/${STORAGE_UUID}/notes.txt`,
+      `…/${STORAGE_UUID}/notes.txt`,
+      `.../${STORAGE_UUID}/notes.txt`,
+    ];
+    for (const raw of samples) {
+      for (const lang of ['zh', 'en'] as const) {
+        const text = humanizeInternalText(raw, lang).text;
+        expect(text).toBe('notes.txt');
+        expect(text).not.toContain('内部记录');
+        expect(text).not.toMatch(/internal record/i);
+        expect(text).not.toContain(STORAGE_UUID);
+        expect(detectInternalTextLeaks(text)).toEqual([]);
+      }
+    }
+    expect(humanizeInternalText(`读取了 …/${STORAGE_UUID}/notes.txt`, 'zh').text).toBe('读取了 notes.txt');
+    expect(humanizeInternalText(`Read …/${STORAGE_UUID}/notes.txt`, 'en').text).toBe('Read notes.txt');
+    expect(humanizeInternalText(`…/${STORAGE_UUID}/会议笔记.txt`, 'zh').text).toBe('会议笔记.txt');
+  });
+
+  it('keeps prose glued to a storage path and still drops the UUID directory', () => {
+    const glued = `我已经把文件保存到/Users/me/.code-agent/uploads/${STORAGE_UUID}/notes.txt中`;
+    const text = humanizeInternalText(glued, 'zh').text;
+    expect(text).toBe('我已经把文件保存到notes.txt中');
+    expect(text).not.toContain(STORAGE_UUID);
+    expect(text).not.toContain('内部记录');
+    const comma = humanizeInternalText(`saved to /Users/me/.code-agent/uploads/${STORAGE_UUID}/notes.txt, then left`, 'en').text;
+    expect(comma).toBe('saved to notes.txt, then left');
+    expect(humanizeInternalText(`file_path=/Users/me/.code-agent/uploads/${STORAGE_UUID}/notes.txt`, 'en').text)
+      .toBe('file_path=notes.txt');
+    const url = humanizeInternalText(`https://example.com/uploads/${STORAGE_UUID}/notes.txt`, 'zh').text;
+    expect(url).toContain('https://');
+    expect(url).not.toContain(STORAGE_UUID);
+    expect(url).toContain('内部记录');
+  });
+
+  it('leaves a workspace-relative path unchanged', () => {
+    expect(humanizeInternalText('读取了 docs/报告.md', 'zh').text).toBe('读取了 docs/报告.md');
+    expect(humanizeInternalText('Read src/notes/weekly.md', 'en').text).toBe('Read src/notes/weekly.md');
+    expect(humanizeInternalText('读取了 …/docs/报告.md', 'zh').text).toBe('读取了 …/docs/报告.md');
+  });
+
+  it('keeps the in-place record replacement when the file name itself contains a UUID', () => {
+    const fileUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const raw = `…/${STORAGE_UUID}/${fileUuid}.pdf`;
+    expect(humanizeInternalText(raw, 'zh').text).toBe('…/内部记录/内部记录.pdf');
+    expect(humanizeInternalText(raw, 'en').text).toBe('…/internal record/internal record.pdf');
+  });
+
+  it('still collapses a temp path that also has a UUID directory', () => {
+    const raw = `/tmp/${STORAGE_UUID}/notes.txt`;
+    expect(humanizeInternalText(raw, 'zh').text).toBe('临时文件（notes.txt）');
+    expect(humanizeInternalText(raw, 'en').text).toBe('temporary file (notes.txt)');
+  });
+
+  it('internal `active` state forms are humanized; ordinary prose with "active" is unchanged', () => {
+    const raw = 'state is active; {"status":"active"}; status: active; `active`; Active: 1/1d';
+    const zh = humanizeInternalText(raw, 'zh').text;
+    const en = humanizeInternalText(raw, 'en').text;
+    for (const out of [zh, en]) expect(out).not.toMatch(/state is active|status: active|"status"|`active`|1\/1d/);
+    expect(zh).toContain('状态：进行中');
+    expect(zh).toContain('活跃会话 1 个');
+    expect(en).toContain('Status: in progress');
+    expect(en).toContain('Active chats: 1');
+    for (const prose of ["There's an active background task", 'no background tasks active', 'the status of active tasks']) {
+      expect(humanizeInternalText(prose, 'en')).toEqual({ text: prose, detectedFormats: [] });
+    }
+  });
+});

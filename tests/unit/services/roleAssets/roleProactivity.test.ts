@@ -13,9 +13,22 @@ import * as path from 'path';
 import os from 'os';
 
 const mockConfigDir = vi.hoisted(() => ({ dir: '' }));
-const mockOrchestrator = vi.hoisted(() => ({
-  sendMessage: vi.fn(),
+// 有状态：getExecutionTopology 返回 setExecutionTopology 设过的值（默认 'main'，同 toolExecutor）。
+const mockOrchestrator = vi.hoisted(() => {
+  const state = { topology: 'main' as string };
+  return {
+    state,
+    sendMessage: vi.fn(),
+    cancel: vi.fn(async () => undefined),
+    setExecutionTopology: vi.fn((t: string) => { state.topology = t; }),
+    getExecutionTopology: vi.fn(() => state.topology),
+  };
+});
+const mockDb = vi.hoisted(() => ({ appendUsageRecord: vi.fn() }));
+vi.mock('../../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => mockDb,
 }));
+const mockLogger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 const mockSessionManager = vi.hoisted(() => ({
   getCurrentSessionId: vi.fn(() => null),
   getSession: vi.fn(),
@@ -24,8 +37,12 @@ const mockSessionManager = vi.hoisted(() => ({
   updateMessage: vi.fn(),
 }));
 const mockRunRoleWriteBack = vi.hoisted(() => vi.fn(async () => ({ written: [], skipped: [], historyAppended: true })));
-// advance→goal run（P4）：Electron 路径用落库事件读 goal 终态
-const mockSessionEvents = vi.hoisted(() => ({ getEventsByType: vi.fn(() => [] as Array<{ eventData?: unknown }>) }));
+// advance→goal run（P4）：Electron 路径用落库事件读 goal 终态。
+// 签名对齐真实 SessionEventService.getEventsByType(sessionId, eventType)——0 参箭头会让
+// 带参 mockImplementation 撞 TS2345（tsc-tests-ratchet 2026-11-04 返修）。
+const mockSessionEvents = vi.hoisted(() => ({
+  getEventsByType: vi.fn((_sessionId: string, _eventType: string) => [] as Array<{ eventData?: unknown }>),
+}));
 const mockSessionAutomation = vi.hoisted(() => ({
   recordCreated: vi.fn(async () => undefined),
   recordEvent: vi.fn(async () => undefined),
@@ -36,8 +53,15 @@ vi.mock('../../../../src/host/config/configPaths', () => ({
   getAgentsMdDir: () => ({ user: path.join(mockConfigDir.dir, 'agents') }),
 }));
 
+// Match production's unsupported electron alias; notificationService itself stays real.
+vi.mock('../../../../src/host/platform', () => ({
+  Notification: { isSupported: () => false },
+  broadcastToRenderer: vi.fn(),
+}));
+
 vi.mock('../../../../src/host/services/infra/logger', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  createLogger: () => mockLogger,
+  logger: mockLogger,
 }));
 
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
@@ -116,24 +140,21 @@ import {
 import {
   formatTopicPreferencePrompt,
   parseWakeRationale,
-  sanitizeTopicList,
   stripWakeMarkup,
   topicExcludeHits,
 } from '../../../../src/host/services/roleAssets/wakeRationale';
+import { sanitizeTopicList } from '../../../../src/shared/roleTopicList';
 import { ensureRoleAssetDirs, appendRoleHistory, loadRoleHistory } from '../../../../src/host/services/roleAssets/roleAssetService';
 import { getRoleHistoryPath } from '../../../../src/host/services/roleAssets/roleAssetPaths';
 import { ROLE_PROACTIVITY } from '../../../../src/shared/constants';
+import { getBudgetService, initBudgetService, resolveBudgetScope, type BudgetScope } from '../../../../src/host/services/core/budgetService';
+
+import { notificationService } from '../../../../src/host/services/infra/notificationService';
 
 const RESEARCHER = '研究员';
 const TODAY = new Date().toISOString().slice(0, 10);
 
-/**
- * 把假时钟冻到 TODAY 当天的指定时刻。
- *
- * 不要写死某个日期：履历是按 TODAY（真实时钟）播种的，而 wakeRole 数「今天醒了几次」
- * 用的是当前时钟。两者一旦跨天错开，预算护栏就数到 0 而静默失效——测试会在写死的
- * 那天绿、第二天开始红。
- */
+/** 把假时钟冻到 TODAY 当天的指定时刻（不写死日期：履历按真实时钟播种，跨天错开会让预算护栏静默失效）。 */
 function freezeClockAt(hhmm: string): void {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(`${TODAY}T${hhmm}:00`));
@@ -171,15 +192,14 @@ describe('roleProactivity', () => {
     vi.clearAllMocks();
     mockSessionAutomation.recordCreated.mockClear();
     mockSessionAutomation.recordEvent.mockClear();
+    mockOrchestrator.state.topology = 'main';
   });
 
   afterEach(async () => {
     await fs.rm(mockConfigDir.dir, { recursive: true, force: true });
   });
 
-  // --------------------------------------------------------------------------
   // 配置解析与决策解析
-  // --------------------------------------------------------------------------
 
   describe('配置与决策解析', () => {
     it('出厂默认（无任何配置）为静默档：功能默认关闭，opt-in', async () => {
@@ -250,7 +270,19 @@ describe('roleProactivity', () => {
     it('解析 rationale/evidence；缺失或格式坏时只记 missing，不编理由', () => {
       expect(parseWakeRationale('<rationale>该提醒周报过期。</rationale><evidence>history.md</evidence>')).toEqual({
         rationale: '该提醒周报过期。',
-        evidence: 'history.md',
+        evidence: 'history',
+        missing: false,
+      });
+      // 裸路径 evidence 在源头即被压成文件名主干：不带 / 路径、.md、反引号
+      expect(parseWakeRationale('<rationale>该提醒周报过期。</rationale><evidence>`workspace/weekly/2026-W46.md`</evidence>')).toEqual({
+        rationale: '该提醒周报过期。',
+        evidence: '2026-W46',
+        missing: false,
+      });
+      // r2 复判：无空格的「中文+单斜杠缩写」不是路径，原样保留，不被吞段
+      expect(parseWakeRationale('<rationale>该提醒周报过期。</rationale><evidence>周会CI/CD流水线两周没跑</evidence>')).toEqual({
+        rationale: '该提醒周报过期。',
+        evidence: '周会CI/CD流水线两周没跑',
         missing: false,
       });
       expect(parseWakeRationale('没有任何标记的输出')).toEqual({ missing: true });
@@ -310,11 +342,134 @@ describe('roleProactivity', () => {
     });
   });
 
-  // --------------------------------------------------------------------------
   // 醒来循环（设计 §3 八步）
-  // --------------------------------------------------------------------------
 
   describe('wakeRole 醒来循环', () => {
+    describe('realtime desktop output through notificationService', () => {
+      beforeEach(() => {
+        vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
+        notificationService.clearRecentNotifications();
+      });
+      afterEach(() => {
+        notificationService.clearRecentNotifications();
+        vi.unstubAllEnvs();
+      });
+
+      it('realtime wakeRole records exactly one notice with the wake session id and dispatch log', async () => {
+        mockSettings.value = { roleAssets: { proactivity: { defaultLevel: 'realtime' } } };
+        await seedProductHistory(RESEARCHER);
+        primeWakeRun('report');
+        const result = await wakeRole(RESEARCHER, 'cadence');
+        expect(result).toMatchObject({ status: 'completed', decision: 'report', sessionId: 'wake-session-1' });
+        expect(notificationService.getRecentNotifications()).toEqual([
+          expect.objectContaining({
+            type: 'task_complete', sessionId: result.sessionId, delivery: 'dry_run',
+            title: `${RESEARCHER} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`, body: '检查完毕。',
+          }),
+        ]);
+        expect(mockLogger.info).toHaveBeenCalledWith('Notification dispatched', {
+          intent: 'task_complete', sessionId: result.sessionId,
+        });
+      });
+
+      it('realtime notice body is plain text: Markdown syntax is stripped, words kept', async () => {
+        mockSettings.value = { roleAssets: { proactivity: { defaultLevel: 'realtime' } } };
+        await seedProductHistory(RESEARCHER);
+        primeWakeRun('report');
+        const md = '## 汇报\n1. **观测数量明显上升**：12 → 18\n2. 看 `栖息点` 与 [报告](https://x.test/a) 的变化' + '。补充说明'.repeat(80);
+        mockSessionManager.getSession.mockResolvedValue({ id: 'wake-session-1', messages: [
+          { id: 'm2', role: 'assistant', content: `${md}<decision>report</decision>`, timestamp: 2 },
+        ] });
+        await wakeRole(RESEARCHER, 'cadence');
+        const [notice] = notificationService.getRecentNotifications();
+        expect(notice.body).not.toMatch(/\*\*|#|`|\]\(/);
+        expect(notice.body).toContain('观测数量明显上升：12 → 18');
+        expect(notice.body).toMatch(/栖息点 与 报告 的变化/);
+        expect(notice.body.length).toBeLessThanOrEqual(ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
+      });
+
+      it.each(['suggest', 'report'] as const)('FB-2119 raw table/path output: %s summary, history and banner are plain text', async (decision) => {
+        mockSettings.value = { roleAssets: { proactivity: { defaultLevel: 'realtime' } } };
+        await seedProductHistory(RESEARCHER);
+        const raw = [
+          '巡检完成。检查了我经手的两份周报，没有动任何文件。',
+          '',
+          '## 实测现状',
+          '| 检查项 | 结论 |',
+          '|---|---|',
+          '| `workspace/weekly/weekly-47.md` | 已更新 |',
+          '| `workspace/weekly/weekly-46.md` | 缺少下周计划 |',
+          '',
+          '---',
+          `<decision>${decision}</decision>`,
+        ].join('\n');
+        mockSessionManager.createSession.mockResolvedValue({ id: 'wake-fb2119', workingDirectory: undefined });
+        mockSessionManager.getSession.mockResolvedValue({ id: 'wake-fb2119', messages: [
+          { id: 'm-fb', role: 'assistant', content: raw, timestamp: 2 },
+        ] });
+        mockOrchestrator.sendMessage.mockResolvedValue(undefined);
+        const result = await wakeRole(RESEARCHER, 'cadence');
+        const historyLine = (await loadRoleHistory(RESEARCHER, 100)).find((line) => line.includes(`[${decision}]`)) ?? '';
+        const history = historyLine.split(`[${decision}] `)[1]?.split(' | why:')[0] ?? '';
+        const [notice] = notificationService.getRecentNotifications();
+        for (const text of [result.summary ?? '', history, notice.body]) {
+          expect(text).not.toMatch(/\||##|---|workspace\//);
+        }
+        expect(result.decision).toBe(decision);
+        expect(result.summary).toBe('巡检完成。检查了我经手的两份周报，没有动任何文件。');
+        expect(history).toBe(result.summary);
+        expect(notice.body).toBe(result.summary);
+      });
+
+      it('table-only suggest falls back to the rationale, still without table or path symbols', async () => {
+        mockSettings.value = { roleAssets: { proactivity: { defaultLevel: 'realtime' } } };
+        await seedProductHistory(RESEARCHER);
+        const raw = '| 检查项 | 结论 |\n|---|---|\n| `workspace/weekly/weekly-47.md` | 已更新 |\n<rationale>周报 weekly-47.md 已更新，下周计划还空着。</rationale><decision>suggest</decision>';
+        mockSessionManager.getSession.mockResolvedValue({ id: 'wake-session-1', messages: [
+          { id: 'm-fb', role: 'assistant', content: raw, timestamp: 2 },
+        ] });
+        const result = await wakeRole(RESEARCHER, 'cadence');
+        expect(result.summary).toBe('周报 weekly-47.md 已更新，下周计划还空着。');
+      });
+
+      it.each(['met', 'aborted'] as const)('realtime advance %s notice uses a human outcome, not internal goal markup', async (status) => {
+        mockSettings.value = { roleAssets: { proactivity: { defaultLevel: 'realtime' } } };
+        await seedProductHistory(RESEARCHER);
+        primeWakeRun('advance');
+        mockSessionManager.getSession.mockResolvedValue({ id: 'wake-session-1', messages: [
+          { id: 'm2', role: 'assistant', content: '<goal>核对观察记录</goal><decision>advance</decision>', timestamp: 2 },
+        ] });
+        mockSessionEvents.getEventsByType.mockReturnValue([{ eventData: { status } }]);
+        const result = await wakeRole(RESEARCHER, 'cadence');
+        expect(result.advanceGoalStatus).toBe(status);
+        expect(notificationService.getRecentNotifications()).toEqual([expect.objectContaining({
+          sessionId: result.sessionId, title: `${RESEARCHER} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`,
+          body: status === 'met' ? '巡检已完成，打开会话查看结果。' : '本次巡检未完成，打开会话查看已有进展。',
+        })]);
+      });
+
+      it.each(['daily', 'silent'] as const)('%s wakeRole records no desktop notice', async (level) => {
+        mockSettings.value = { roleAssets: { proactivity: { defaultLevel: level } } };
+        await seedProductHistory(RESEARCHER);
+        primeWakeRun('report');
+        const result = await wakeRole(RESEARCHER, 'cadence');
+        expect(result.status).toBe(level === 'silent' ? 'skipped' : 'completed');
+        expect(notificationService.getRecentNotifications()).toEqual([]);
+        expect(mockLogger.info).not.toHaveBeenCalledWith('Notification dispatched', expect.anything());
+      });
+
+      it('realtime wakeRole silence decision records no desktop notice', async () => {
+        mockSettings.value = { roleAssets: { proactivity: { defaultLevel: 'realtime' } } };
+        await seedProductHistory(RESEARCHER);
+        primeWakeRun('silence');
+        const result = await wakeRole(RESEARCHER, 'cadence');
+        expect(result).toMatchObject({ status: 'completed', decision: 'silence' });
+        expect(mockSessionManager.archiveSession).toHaveBeenCalledWith('wake-session-1');
+        expect(notificationService.getRecentNotifications()).toEqual([]);
+        expect(mockLogger.info).not.toHaveBeenCalledWith('Notification dispatched', expect.anything());
+      });
+    });
+
     it('出厂默认（silent，无任何配置）下醒来被跳过，不烧 token', async () => {
       freezeClockAt('23:00');
       try {
@@ -373,6 +528,23 @@ describe('roleProactivity', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('cadence reconnect report does not advance because its diagnostic rationale says no pending work', async () => {
+      await seedProductHistory(RESEARCHER);
+      primeWakeRun('report', 'reconnect-report');
+      const reply = '这次还没读到所需数据，请在能力中心 > 连接器重新连接后再试。';
+      mockSessionManager.getSession.mockResolvedValue({
+        id: 'reconnect-report',
+        messages: [{ id: 'report', role: 'assistant', content: `${reply}<decision>report</decision><rationale>清单存在且无待办，数据源尚未连接。</rationale><evidence>日历和邮件的本轮查询。</evidence>`, timestamp: 2 }],
+      });
+
+      const result = await wakeRole(RESEARCHER, 'cadence', { wakeTimeoutMs: 30 });
+
+      expect(result.decision).toBe('report');
+      expect(result.summary).toBe(reply);
+      expect(result.advanceGoalStatus).toBeUndefined();
+      expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(1);
     });
 
     it('cadence 醒来完整循环：实例化 → 跑实例 → 决策 → 履历（单测版 E2E AC2）', async () => {
@@ -490,7 +662,7 @@ describe('roleProactivity', () => {
 
       expect(result.decision).toBe('suggest');
       expect(result.rationale).toContain('连续两周没更新');
-      expect(result.evidence).toBe('history.md · 周报.md');
+      expect(result.evidence).toBe('history · 周报');
       expect(result.rationaleMissing).toBe(false);
       expect(mockSessionManager.updateMessage).toHaveBeenCalledWith(
         'm-suggest',
@@ -506,6 +678,39 @@ describe('roleProactivity', () => {
       const history = await loadRoleHistory(RESEARCHER, 100);
       expect(history.some((line) => line.includes('[suggest]') && line.includes('why:'))).toBe(true);
       expect(history.some((line) => line.includes('why:') && line.includes('连续两周没更新'))).toBe(true);
+    });
+
+    it('suggest 带裸路径 evidence：履历行与结果只留文件名主干，无 workspace/、.md、反引号', async () => {
+      await seedProductHistory(RESEARCHER);
+      const body = [
+        '建议把周报改成自动生成。',
+        '<rationale>履历里的周报已经连续两周没更新。</rationale>',
+        '<evidence>`workspace/weekly/2026-W46.md`</evidence>',
+        '<decision>suggest</decision>',
+      ].join('\n');
+      mockSessionManager.createSession.mockResolvedValue({ id: 'wake-ev-path', workingDirectory: undefined });
+      mockSessionManager.getSession.mockResolvedValue({
+        id: 'wake-ev-path',
+        messages: [{ id: 'm-evpath', role: 'assistant', content: body, timestamp: 2 }],
+      });
+      mockOrchestrator.sendMessage.mockResolvedValue(undefined);
+
+      const result = await wakeRole(RESEARCHER, 'cadence');
+
+      expect(result.evidence).toBe('2026-W46');
+      const wakeLine = (await loadRoleHistory(RESEARCHER, 100)).find((line) => line.includes('[suggest]'));
+      expect(wakeLine).toContain('evidence: 2026-W46');
+      expect(wakeLine).not.toContain('workspace/');
+      expect(wakeLine).not.toContain('.md');
+      expect(wakeLine).not.toContain('`');
+      expect(mockSessionManager.updateMessage).toHaveBeenCalledWith(
+        'm-evpath',
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            wakeRationale: expect.objectContaining({ evidence: '2026-W46' }),
+          }),
+        }),
+      );
     });
 
     it('多行 + 超长 suggest 产出写入履历后 why 完整可读', async () => {
@@ -534,7 +739,7 @@ describe('roleProactivity', () => {
       expect(wakeLine).toBeDefined();
       expect(wakeLine?.includes('\n')).toBe(false);
       expect(wakeLine).toContain(`why: ${why}`);
-      expect(wakeLine).toContain('evidence: history.md · 周报.md');
+      expect(wakeLine).toContain('evidence: history · 周报');
       const summaryPart = wakeLine?.split(' | why: ')[0].split(' | ').slice(2).join(' | ') ?? '';
       expect(summaryPart.length).toBeLessThanOrEqual(ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
     });
@@ -554,7 +759,7 @@ describe('roleProactivity', () => {
       const wakeLine = lines.find((line) => line.includes('[suggest]'));
       expect(wakeLine?.includes('\n')).toBe(false);
       expect(wakeLine).toContain(`why: ${why}`);
-      expect(wakeLine).toContain('evidence: history.md · 周报.md');
+      expect(wakeLine).toContain('evidence: history · 周报');
       const summaryPart = wakeLine?.split(' | why: ')[0].split(' | ').slice(2).join(' | ') ?? '';
       expect(summaryPart.length).toBeLessThanOrEqual(ROLE_PROACTIVITY.HISTORY_SUMMARY_MAX_CHARS);
     });
@@ -575,7 +780,7 @@ describe('roleProactivity', () => {
       const lines = await loadRoleHistory(RESEARCHER);
       expect(lines[0]?.startsWith('- ')).toBe(true);
       expect(lines[0]).toContain(`why: ${why}`);
-      expect(lines[0]).toContain('evidence: history.md');
+      expect(lines[0]).toContain('evidence: history');
     });
 
     it('rationale 缺失时仍保留原决策，只记 missing', async () => {
@@ -734,11 +939,20 @@ describe('roleProactivity', () => {
       });
       expect(await countWakesToday(RESEARCHER)).toBe(1);
     });
+
+    it('countWakesToday 在 ui.language=en 下仍按存量中文履历统计', async () => {
+      mockSettings.value = { ui: { language: 'en' } };
+      await appendRoleHistory(RESEARCHER, {
+        date: TODAY,
+        artifactLabel: `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}(cadence)`,
+        artifactRef: '-',
+        summary: '今天的醒来',
+      });
+      expect(await countWakesToday(RESEARCHER)).toBe(1);
+    });
   });
 
-  // --------------------------------------------------------------------------
   // event 触发链（设计 §2.2）— E2E AC5 的确定性兜底
-  // --------------------------------------------------------------------------
 
   describe('event 触发链（recordRoleParticipation → triggerEventWakes）', () => {
     it('长任务跑完触发参与的持久化角色醒来，过滤非持久化参与者', async () => {
@@ -832,6 +1046,133 @@ describe('roleProactivity', () => {
       await triggerEventWakes(wakeSessionId, ROLE_PROACTIVITY.LONG_TASK_MIN_TURNS);
 
       expect(mockOrchestrator.sendMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  // 无人值守挂死双闸（D3）：醒来 run 墙钟超时 + goal 暂停（anti_spin）即中止
+
+  describe('无人值守挂死双闸（超时 + goal 暂停）', () => {
+    it('醒来 run 永不返回 → 注入短超时切断：抛可区分超时错误、cancel 底层 run、warn 原因', async () => {
+      await seedProductHistory(RESEARCHER);
+      primeWakeRun('report', 'wake-timeout-1');
+      // 底层 run 挂死形状：sendMessage 永不 settle
+      mockOrchestrator.sendMessage.mockImplementation(() => new Promise(() => {}));
+
+      await expect(
+        wakeRole(RESEARCHER, 'cadence', { wakeTimeoutMs: 40 }),
+      ).rejects.toThrow(/Role wake timed out after 40ms \(wake-run/);
+
+      // 超时后取消底层 run（orchestrator.cancel），warn 里点名 roleId/sessionId/阶段
+      expect(mockOrchestrator.cancel).toHaveBeenCalled();
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('timed out'),
+        expect.objectContaining({
+          roleId: RESEARCHER,
+          sessionId: 'wake-timeout-1',
+          phase: 'wake-run',
+        }),
+      );
+    });
+
+    it('advance goal run 因 anti_spin 暂停 → 不再等下去：cancel 并按 aborted 收尾（D3 回归）', async () => {
+      await seedProductHistory(RESEARCHER);
+      const wakeOutput = '我要推进。<goal>创建 DONE.md</goal><verify>test -f DONE.md</verify><decision>advance</decision>';
+      mockSessionManager.createSession.mockResolvedValue({ id: 'wake-advance-paused', workingDirectory: undefined });
+      mockSessionManager.getSession.mockResolvedValue({
+        id: 'wake-advance-paused',
+        messages: [{ id: 'm2', role: 'assistant', content: wakeOutput, timestamp: 2 }],
+      });
+      // 第 1 次（侦察醒来）正常返回；第 2 次（goal run）永不返回 = D3 的挂死形状
+      let sendCalls = 0;
+      mockOrchestrator.sendMessage.mockImplementation(async () => {
+        sendCalls += 1;
+        if (sendCalls === 1) return undefined;
+        return new Promise<void>(() => {});
+      });
+      // orchestrator 路径从落库会话事件观察 goal_iteration：paused / anti_spin
+      mockSessionEvents.getEventsByType.mockImplementation((_sessionId: string, type: string) =>
+        type === 'goal_iteration'
+          ? [{ eventData: { goalStatus: 'paused', pauseReason: 'anti_spin' } }]
+          : [],
+      );
+
+      // 长超时在场也不许靠超时兜底：暂停观察必须先命中（否则本测试挂到 vitest 超时）
+      const result = await wakeRole(RESEARCHER, 'cadence', { wakeTimeoutMs: ROLE_PROACTIVITY.WAKE_TIMEOUT_MS });
+
+      expect(result.advanceGoalStatus).toBe('aborted');
+      expect(mockOrchestrator.cancel).toHaveBeenCalled();
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('paused'),
+        expect.objectContaining({
+          roleId: RESEARCHER,
+          sessionId: 'wake-advance-paused',
+          pauseReason: 'anti_spin',
+        }),
+      );
+      // wake 正常收尾：履历按既有 [goal:aborted] 摘要落账
+      const history = await loadRoleHistory(RESEARCHER, 100);
+      expect(history.some((l) => l.includes('[goal:aborted]'))).toBe(true);
+    });
+
+    it('正常醒来不受影响：不注入超时的 report 醒来一次 sendMessage 即完成、无 cancel', async () => {
+      await seedProductHistory(RESEARCHER);
+      primeWakeRun('report', 'wake-normal-guards');
+      mockSessionEvents.getEventsByType.mockReturnValue([]);
+
+      const result = await wakeRole(RESEARCHER, 'cadence');
+
+      expect(result.status).toBe('completed');
+      expect(result.decision).toBe('report');
+      expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(1);
+      expect(mockOrchestrator.cancel).not.toHaveBeenCalled();
+    });
+  });
+  describe('醒来的预算池归属（无人值守池，不吃前台额度）', () => {
+    const usage = () => ({ inputTokens: 1_000_000, outputTokens: 1_000_000, model: 'unknown-model', provider: 'unknown-provider', timestamp: Date.now() });
+    const resetPools = (unattendedMax = 1000) => {
+      initBudgetService({
+        foreground: { enabled: true, maxBudget: 1000 },
+        unattended: { enabled: true, maxBudget: unattendedMax },
+      });
+      getBudgetService('foreground').manualReset();
+      getBudgetService('unattended').manualReset();
+    };
+
+    it('cadence 侦察轮与 advance goal 轮都在 sendMessage 时落在 unattended 池，花费只涨无人值守池', async () => {
+      resetPools();
+      await seedProductHistory(RESEARCHER);
+      mockSessionManager.createSession.mockResolvedValue({ id: 'wake-scope-1', workingDirectory: undefined });
+      mockSessionManager.getSession.mockResolvedValue({
+        id: 'wake-scope-1',
+        messages: [{ id: 'm2', role: 'assistant', content: '推进。<goal>创建 DONE.md</goal><verify>test -f DONE.md</verify><decision>advance</decision>', timestamp: 2 }],
+      });
+      mockSessionEvents.getEventsByType.mockReturnValue([{ eventData: { status: 'met' } }]);
+      const scopes: BudgetScope[] = [];
+      mockOrchestrator.sendMessage.mockImplementation(async () => {
+        const scope = resolveBudgetScope(mockOrchestrator.getExecutionTopology());
+        scopes.push(scope);
+        getBudgetService(scope).recordUsage(usage());
+      });
+
+      await wakeRole(RESEARCHER, 'cadence');
+
+      expect(scopes).toEqual(['unattended', 'unattended']);
+      expect(getBudgetService('foreground').checkBudget().currentCost).toBe(0);
+      expect(getBudgetService('unattended').checkBudget().currentCost).toBeGreaterThan(0);
+    });
+
+    it('无人值守池已封顶：醒来不起推理，醒来记录写明额度用完', async () => {
+      resetPools(0.0001);
+      getBudgetService('unattended').recordUsage(usage());
+      await seedProductHistory(RESEARCHER);
+      mockSessionManager.createSession.mockResolvedValue({ id: 'wake-scope-2', workingDirectory: undefined });
+
+      await expect(wakeRole(RESEARCHER, 'cadence')).rejects.toThrow('无人值守额度已用完');
+
+      expect(mockOrchestrator.sendMessage).not.toHaveBeenCalled();
+      expect(mockSessionAutomation.recordEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'failed', error: '无人值守额度已用完' }),
+      );
     });
   });
 });

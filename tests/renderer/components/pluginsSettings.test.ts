@@ -104,7 +104,7 @@ describe('PluginsSettings helpers', () => {
       'design-tools@community',
     ]);
     expect(visibility.adminOnly.map((item) => item.kind)).toEqual(['installed', 'installed', 'available']);
-    expect(visibility.adminOnly.find((item) => item.spec === 'codex-auth@core')?.reason).toContain('adapter');
+    expect(visibility.adminOnly.find((item) => item.spec === 'codex-auth@core')?.reason).toContain('适配器');
   });
 
   it('separates plugin lifecycle enablement from runtime visibility', () => {
@@ -296,8 +296,8 @@ describe('PluginsSettings helpers', () => {
   });
 
   it('summarizes plugin trust fields and treats missing declarations as unknown risk', () => {
-    expect(getPluginTrustSummary(catalog[0]!)).toContain('1 skills');
-    expect(getPluginTrustSummary(catalog[0]!)).toContain('1 commands');
+    expect(getPluginTrustSummary(catalog[0]!)).toContain(`1 ${pluginsText.trustSummary.skillsUnit}`);
+    expect(getPluginTrustSummary(catalog[0]!)).toContain(`1 ${pluginsText.trustSummary.commandsUnit}`);
     expect(getPluginTrustSummary(catalog[1]!)).toContain(`${pluginsText.trustSummary.undeclared} ${pluginsText.trustSummary.permissionsUnit}`);
     expect(getPluginTrustSummary(catalog[1]!)).toContain(pluginsText.trustSummary.unknownRiskNotice);
   });

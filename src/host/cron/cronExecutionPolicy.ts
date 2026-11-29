@@ -1,6 +1,7 @@
-import { Cron } from 'croner';
-import { CRON_GUARDRAILS } from '../../shared/constants';
-import type { CronJobDefinition, CronMissedReason } from '../../shared/contract/cron';
+import { CRON_AGENT_TYPES, CRON_GUARDRAILS } from '../../shared/constants';
+import type { CronJobAction, CronJobDefinition, CronMissedReason } from '../../shared/contract/cron';
+import { isRoleBoundCronJob } from '../../shared/cronRoleBinding';
+import { cronScheduleMinimumIntervalSeconds, everyScheduleIntervalSeconds } from '../../shared/cronScheduleInterval';
 import { suggestCronStaggerMinute } from '../../shared/cronStagger';
 import {
   createScopedCostLimit,
@@ -42,17 +43,6 @@ export function computeCronFireJitterMs(
   return Math.floor(rand() * windowMs);
 }
 
-function everyScheduleIntervalSeconds(schedule: CronJobDefinition['schedule']): number | undefined {
-  if (schedule.type !== 'every') return undefined;
-  const multiplier = {
-    seconds: 1,
-    minutes: 60,
-    hours: 60 * 60,
-    days: 24 * 60 * 60,
-  }[schedule.unit];
-  return schedule.interval * multiplier;
-}
-
 /**
  * every 调度 → cron 表达式。小时/天级任务的分钟位用 jobId 哈希的稳定错峰值，
  * 不再全部落在 :00（整点扎堆源头）；同一任务重启后分钟不变（jobId 持久）。
@@ -72,22 +62,6 @@ export function intervalToCron(interval: number, unit: string, jobId: string): s
       throw new Error('Unsupported interval unit "weeks"; cron day-of-week syntax cannot express every N weeks.');
     default:
       return `0 */${interval} * * * *`; // Default to minutes
-  }
-}
-
-function cronScheduleMinimumIntervalSeconds(schedule: CronJobDefinition['schedule']): number | undefined {
-  if (schedule.type !== 'cron') return undefined;
-  const probe = new Cron(schedule.expression, { timezone: schedule.timezone, paused: true });
-  try {
-    const runs = probe.nextRuns(16);
-    let minimum: number | undefined;
-    for (let index = 1; index < runs.length; index++) {
-      const gap = (runs[index].getTime() - runs[index - 1].getTime()) / 1000;
-      minimum = minimum === undefined ? gap : Math.min(minimum, gap);
-    }
-    return minimum;
-  } finally {
-    probe.stop();
   }
 }
 
@@ -136,6 +110,14 @@ export function decideOneTimeJobStartup(
   return { kind: 'disable', dueAt: Number.isFinite(ts) ? ts : undefined, missedReason: 'app-offline', alreadyStarted: false };
 }
 
+export function assertCloudRunnableAction(
+  definition: Pick<CronJobDefinition, 'runsOn' | 'action'>,
+): void {
+  if (definition.runsOn === 'cloud' && definition.action.type === 'agent' && isRoleBoundCronJob(definition)) {
+    throw new Error('Role-bound agent jobs cannot run on the cloud scheduler because role memory is only available on this computer.');
+  }
+}
+
 export function assertExecutionLocationConstraints(
   definition: Pick<CronJobDefinition, 'runsOn' | 'schedule' | 'maxRunBudget' | 'maxRuns'>,
 ): void {
@@ -176,8 +158,24 @@ export async function runWithCronJobBudget<T>(
     return await jobCostLimit.run(operation);
   } catch (error) {
     if (isScopedCostLimitExceeded(error)) {
-      throw new Error(`Cron job run exceeded its $${maxRunBudget.toFixed(2)} budget limit.`, { cause: error });
+      const spent = error instanceof Error && 'costUsd' in error
+        && typeof error.costUsd === 'number' ? error.costUsd.toFixed(4) : undefined;
+      throw new Error(
+        `Cron job run exceeded its $${maxRunBudget.toFixed(2)} budget limit${spent ? ` (spent $${spent})` : ''}.`,
+        { cause: error },
+      );
     }
     throw error;
   }
+}
+
+/**
+ * 保存时校验 agent 动作的 agentType。create 传 previous=undefined；update 只在 agentType
+ * 相对已存值有变化时才校验（内部写回会原样重发旧动作，存量行不能因此被拒）。
+ */
+export function assertAgentTypeOnSave(action: CronJobAction | undefined, previous?: CronJobAction): void {
+  if (action?.type !== 'agent') return;
+  if (previous?.type === 'agent' && previous.agentType === action.agentType) return;
+  if ((CRON_AGENT_TYPES as readonly string[]).includes(action.agentType)) return;
+  throw new Error(`Agent 类型“${action.agentType}”不存在，可选值：${CRON_AGENT_TYPES.join('、')}。`);
 }

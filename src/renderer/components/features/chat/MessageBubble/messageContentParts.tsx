@@ -10,6 +10,7 @@ import type { Components } from 'react-markdown';
 import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useI18n } from '../../../../hooks/useI18n';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 import { SETTINGS_TAB_IDS, type SettingsTab } from '../../../../utils/settingsTabs';
 import {
   recordStreamingPerformanceCounter,
@@ -24,6 +25,7 @@ import {
   MediaAssetActionBar,
   MediaAssetLightbox,
 } from './MediaAssetControls';
+import { stripThinkMarkup } from '@shared/modelMarkupStrip';
 import {
   updateStreamingMarkdownBlockState,
   type StreamingMarkdownBlockState,
@@ -36,7 +38,17 @@ import {
 // react-markdown + katex/remark 插件家族(vendor-markdown/vendor-katex)与
 // Shiki core/主题/语法按需动态加载,只在真正渲染消息正文/代码块时才下载,
 // 移出首屏关键路径(同 mermaidLoader.ts 的设计动机)。
-const LazyMarkdownCore = lazy(() => import('./MarkdownCore'));
+// 冷启动首条消息撞上宿主已死时,chunk/CSS 拉取会拒绝;降级为与 Suspense fallback 同源的纯文本渲染,
+// 避免穿透到会话级 ErrorBoundary 把失败提示气泡替换成报错面板。
+const PlainTextMarkdownCoreFallback = ({ content }: { content: string }) => (
+  <div className="whitespace-pre-wrap break-words">{sanitizePlainTextFallback(content)}</div>
+);
+const LazyMarkdownCore = lazy(() => (
+  import('./MarkdownCore').catch((error: unknown) => {
+    console.warn('[MarkdownCore] chunk load failed, using plain text', error);
+    return { default: PlainTextMarkdownCoreFallback };
+  })
+));
 const LazyShikiCodeBlock = lazy(() => import('./ShikiCodeBlock'));
 
 // Language display names and colors
@@ -158,11 +170,13 @@ export const CodeBlock = memo(function CodeBlock({
   code,
   deferOffscreenLayout = false,
   isStreaming = false,
+  collapseLines = CODE_COLLAPSE_LINES,
 }: {
   language: string;
   code: string;
   deferOffscreenLayout?: boolean;
   isStreaming?: boolean;
+  collapseLines?: number;
 }) {
   const { t } = useI18n();
   const renderStartedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -171,7 +185,7 @@ export const CodeBlock = memo(function CodeBlock({
   const config = languageConfig[language] || { color: 'text-zinc-400', name: language || 'code' };
   const lines = useMemo(() => code.split('\n'), [code]);
   const showLineNumbers = lines.length > 3;
-  const isLong = lines.length > CODE_COLLAPSE_LINES;
+  const isLong = lines.length > collapseLines;
   const [copied, setCopied] = useState(false);
   const [wrapLines, setWrapLines] = useState(false);
   const [collapsed, setCollapsed] = useState(() => isLong && !isStreaming);
@@ -195,7 +209,7 @@ export const CodeBlock = memo(function CodeBlock({
     setTimeout(() => setCopied(false), UI.COPY_FEEDBACK_DURATION);
   }, [code]);
 
-  const displayCode = collapsed ? lines.slice(0, CODE_COLLAPSE_LINES).join('\n') : code;
+  const displayCode = collapsed ? lines.slice(0, collapseLines).join('\n') : code;
   const displayLines = collapsed ? displayCode.split('\n') : [];
   const deferredContentKind = getCodeBlockDeferredContentKind(lines.length);
 
@@ -216,7 +230,7 @@ export const CodeBlock = memo(function CodeBlock({
             {config.name}
           </span>
           <span className="text-xs text-zinc-600">
-            {lines.length} line{lines.length > 1 ? 's' : ''}
+            {interpolatePlural(t.codeBlock.lineCount, lines.length)}
           </span>
         </div>
         <div className="flex items-center gap-1">
@@ -228,7 +242,7 @@ export const CodeBlock = memo(function CodeBlock({
                 ? 'bg-zinc-700 text-zinc-200'
                 : 'hover:bg-zinc-700 text-zinc-500 hover:text-zinc-300'
             }`}
-            title={wrapLines ? '取消换行' : '自动换行'}
+            title={wrapLines ? t.codeBlock.wrapOff : t.codeBlock.wrapOn}
           >
             {t.toolDisplay.wrap}
           </button>
@@ -289,7 +303,7 @@ export const CodeBlock = memo(function CodeBlock({
           onClick={() => setCollapsed(!collapsed)}
           className="w-full py-1.5 text-xs text-zinc-500 hover:text-zinc-300 bg-zinc-800/50 border-t border-zinc-700 transition-colors"
         >
-          {collapsed ? `展开全部 (${lines.length} 行)` : '收起'}
+          {collapsed ? interpolatePlural(t.codeBlock.expandAll, lines.length) : t.codeBlock.collapse}
         </button>
       )}
     </div>
@@ -443,19 +457,19 @@ const SYSTEM_TAG_PATTERNS = [
   // 整段推理原文原样留在正文里、绕过思考折叠机制摊在转录里。兜底：把 <think> 到
   // 字符串结尾的全部内容都当推理一并删掉（宿主层 sseStream.ts 已修复不再产出这种
   // 数据，这里是渲染层兜底，防历史脏数据 / 未知泄漏路径）。
-  /<think>[\s\S]*?<\/think>/g,
-  /<\/think>/g,
-  /<think>[\s\S]*$/g,
+  // think 的三种形态（完整块 / 孤儿 </think> / 未闭合 <think>）在 filterSystemTags 里先由
+  // stripThinkMarkup 统一处理：孤儿闭标签之前的推理原文也要丢，不能只删标签。
   // 过滤 skill 加载状态标签（应由 SkillStatusMessage 组件渲染，此处作为兜底）
   /<command-message>[\s\S]*?<\/command-message>/g,
   /<command-name>[\s\S]*?<\/command-name>/g,
+  /<command-content-hash>[\s\S]*?<\/command-content-hash>/g,
 ];
 
 /**
  * Filter out system-injected tags that shouldn't be shown to users
  */
 export function filterSystemTags(text: string): string {
-  let filtered = text;
+  let filtered = stripThinkMarkup(text);
   for (const pattern of SYSTEM_TAG_PATTERNS) {
     filtered = filtered.replace(pattern, '');
   }

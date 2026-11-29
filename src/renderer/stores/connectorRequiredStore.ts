@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { create } from 'zustand';
-import type { ConnectorRequiredItem } from '@shared/contract/agent';
+import type { ConnectorLostCode, ConnectorRequiredItem } from '@shared/contract/agent';
 
 type ConnectorRequiredStatus = 'pending' | 'resuming' | 'dismissed';
 
@@ -19,14 +19,23 @@ export interface ConnectorRequiredEntry {
   /** 轮询到顶仍未连上：卡片改露手动「我已连好，继续」。 */
   gaveUp: boolean;
   polls: number;
+  /** lost_login 卡专用：已确认的失联原因码 */
+  lostCode?: ConnectorLostCode;
+  /** insufficient_scope 卡专用 */
+  requiredScope?: string;
+  helpUrl?: string;
+  reauth?: { state: 'running' | 'done' | 'failed'; error?: string };
 }
 
 interface ConnectorRequiredState {
   entries: Record<string, ConnectorRequiredEntry>;
   report: (sessionId: string, items: ConnectorRequiredItem[]) => void;
   dismiss: (sessionId: string, connectorId: string) => void;
+  /** 授权完成后的关闭：直接删除记录，不像 dismiss 那样永久静音 */
+  resolve: (sessionId: string, connectorId: string) => void;
   claimResume: (sessionId: string, connectorId: string) => boolean;
   recordPoll: (sessionId: string, connectorId: string, cap: number) => void;
+  setReauth: (sessionId: string, connectorId: string, reauth: ConnectorRequiredEntry['reauth']) => void;
 }
 
 export function connectorRequiredKey(sessionId: string, connectorId: string): string {
@@ -40,8 +49,9 @@ export const useConnectorRequiredStore = create<ConnectorRequiredState>((set, ge
     const entries = { ...state.entries };
     for (const item of items) {
       const key = connectorRequiredKey(sessionId, item.id);
-      // 「稍后」对该会话+连接器永久静音；其余状态（含已续跑过又掉线）重新回到 pending
-      if (entries[key]?.status === 'dismissed') continue;
+      // 「稍后」对该会话+连接器静音（lost_login 例外：每次再触发都要再露出来）；
+      // 其余状态（含已续跑过又掉线）重新回到 pending
+      if (entries[key]?.status === 'dismissed' && item.reason !== 'lost_login') continue;
       entries[key] = {
         sessionId,
         connectorId: item.id,
@@ -50,6 +60,9 @@ export const useConnectorRequiredStore = create<ConnectorRequiredState>((set, ge
         status: 'pending',
         gaveUp: false,
         polls: 0,
+        ...(item.lostCode ? { lostCode: item.lostCode } : {}),
+        ...(item.requiredScope ? { requiredScope: item.requiredScope } : {}),
+        ...(item.helpUrl ? { helpUrl: item.helpUrl } : {}),
       };
     }
     return { entries };
@@ -62,6 +75,13 @@ export const useConnectorRequiredStore = create<ConnectorRequiredState>((set, ge
     return { entries: { ...state.entries, [key]: { ...entry, status: 'dismissed' } } };
   }),
 
+  resolve: (sessionId, connectorId) => set((state) => {
+    const key = connectorRequiredKey(sessionId, connectorId);
+    if (!(key in state.entries)) return state;
+    const { [key]: _removed, ...entries } = state.entries;
+    return { entries };
+  }),
+
   claimResume: (sessionId, connectorId) => {
     const key = connectorRequiredKey(sessionId, connectorId);
     const entry = get().entries[key];
@@ -69,6 +89,13 @@ export const useConnectorRequiredStore = create<ConnectorRequiredState>((set, ge
     set((state) => ({ entries: { ...state.entries, [key]: { ...entry, status: 'resuming' } } }));
     return true;
   },
+
+  setReauth: (sessionId, connectorId, reauth) => set((state) => {
+    const key = connectorRequiredKey(sessionId, connectorId);
+    const entry = state.entries[key];
+    if (!entry) return state;
+    return { entries: { ...state.entries, [key]: { ...entry, reauth } } };
+  }),
 
   recordPoll: (sessionId, connectorId, cap) => set((state) => {
     const key = connectorRequiredKey(sessionId, connectorId);
@@ -85,12 +112,15 @@ export function parseConnectorRequiredPayload(data: unknown): ConnectorRequiredI
   if (!Array.isArray(connectors)) return [];
   return connectors.flatMap((item) => {
     if (!item || typeof item !== 'object') return [];
-    const { id, source, reason } = item as Record<string, unknown>;
+    const { id, source, reason, lostCode, requiredScope, helpUrl } = item as Record<string, unknown>;
     if (typeof id !== 'string' || !id) return [];
     return [{
       id,
       source: source === 'expert' ? 'expert' as const : 'selected' as const,
       reason: typeof reason === 'string' && reason ? reason : 'not_connected',
+      ...(lostCode === 'cli_not_logged_in' || lostCode === 'cli_missing_configuration' || lostCode === 'mcp_oauth_authorization_required' ? { lostCode } : {}),
+      ...(typeof requiredScope === 'string' && requiredScope ? { requiredScope } : {}),
+      ...(typeof helpUrl === 'string' && helpUrl ? { helpUrl } : {}),
     }];
   });
 }

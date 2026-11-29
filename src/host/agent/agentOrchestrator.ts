@@ -1,3 +1,5 @@
+import { takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
+import type { RunCancelReason } from '../runtime/runContext';
 import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
 // ============================================================================
 // Agent Orchestrator - Main controller for the AI agent
@@ -15,6 +17,7 @@ import type {
 import type { AgentRunOptions, ResearchUserSettings } from '../research/types';
 import { CHANNEL_REPLY_STYLE_INSTRUCTION } from '../channels/channelReplyBrevity';
 import { shouldDeliverAgentEvent } from '../protocol/events/eventFilter';
+import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun';
 import { AgentLoop } from './agentLoop';
 import { buildGoalContract } from './goalModeController';
 import { SYSTEM_PROMPT } from '../prompts/builder';
@@ -23,6 +26,7 @@ import { ToolExecutor } from '../tools/toolExecutor';
 import type { ExecutionTopology } from '../permissions';
 import { getPermissionModeManager, rolePermissionPresetToMode } from '../permissions/modes';
 import { beginRunPolicy, endRunPolicy } from '../permissions/runPolicySnapshot';
+import { registerRunGrantScopeForTurn, releaseRunGrantScope } from '../permissions/runGrantScope';
 import type { PermissionAskResult, PermissionDeliveryOutcome } from '../../shared/contract/permission';
 import { externalEngineWriteDenial } from '../services/agentEngine/agentEngineGuards';
 import type { ConfigService } from '../services/core/configService';
@@ -60,8 +64,9 @@ import {
   initRunDag,
 } from './orchestratorDagSync';
 import { seedGoalContractForRun } from './orchestratorGoalSeed';
-import { resolveRoleToolBoundary, toRoleBoundaryRunAllowlist } from '../services/roleAssets/rolePersonalization';
-import { applyMorningBriefSaveDraftRoleTools } from '../app/morningBriefSaveDraftTools';
+import { resolveRoleToolBoundary } from '../services/roleAssets/rolePersonalization';
+import { resolveRoleChatToolFace } from '../app/morningBriefSaveDraftTools';
+import { withMissingAttachmentTurnSystemContext } from '../app/missingAttachmentTurnContext';
 import { type AgentOrchestratorConfig, type PendingSteerMessage } from './orchestrator/types';
 import {
   resolveModelConfig,
@@ -72,6 +77,7 @@ import { runDeepResearch } from './orchestrator/researchRunner';
 import { runAutoAgentMode } from './orchestrator/autoAgentRunner';
 import { resolveNeoTagModelIntent } from '../services/project/neoTagModelIntentResolver';
 import { createRunContext, type RunHandle } from '../runtime/runContext';
+import { executingBackgroundPrimaryRunId } from '../session/backgroundSettlementHold';
 import { selectBackgroundWorkspaceScope } from '../runtime/workspaceAuthority';
 import type { RunRegistry } from '../runtime/runRegistry';
 import { getProjectService } from '../services/project/projectService';
@@ -124,6 +130,9 @@ export class AgentOrchestrator {
   // 火后即忘、不阻塞前台 turn，但链串在这个实例上，让生命周期边界（应用退出、测试拆除）
   // 有一个可等待的排空出口（drainWorkspaceServices）。两条私有链各自 catch 进 logger.warn，恒不 reject。
   private workspaceServicesChain: Promise<unknown> = Promise.resolve();
+  // finalizeRun 在终局事件之后的记忆/建议/学习是 fire-and-forget（不阻塞 UI）。
+  // 句柄留在实例上，测试拆除用 drainPostTerminalWork 等它落完再关 worker。
+  private postTerminalChain: Promise<void> = Promise.resolve();
 
   // Dependency injection: decoupled from Electron APIs
   private getHomeDir: () => string;
@@ -142,6 +151,8 @@ export class AgentOrchestrator {
       isDevModeAutoApproveEnabled: () => this.configService.isDevModeAutoApproveEnabled(),
       getExecutionTopology: () => this.toolExecutor.getExecutionTopology(),
       hasApprovalUi: config.hasApprovalUi,
+      isDetachedRun: config.isDetachedRun,
+      backgroundTaskLane: config.backgroundTaskLane,
       onEvent: (event) => this.onEvent(event),
       injectedPendingApprovalRepo: config.pendingApprovalRepo,
     });
@@ -211,6 +222,7 @@ export class AgentOrchestrator {
     const settings = this.configService.getSettings();
     const sessionManager = getSessionManager();
     const sessionId = await this.resolveSessionId();
+    const priorMessages = [...this.messageHistory.getMessages()];
     if (sessionId) { (await import('../tools/shell/foregroundTier')).resetShortTierWait(sessionId); await cancelTimeWakesOnUserReturn(sessionId, options); }
 
     if (persistUserMessage) {
@@ -241,7 +253,7 @@ export class AgentOrchestrator {
       sessionId,
       options?.modelSpec,
     );
-    if (sessionId) {
+    if (sessionId && options?.runRegistration !== 'auxiliary') {
       updateContextHealthSnapshot(sessionId, modelConfig.model, this.messageHistory.getMessagesForRun());
     }
 
@@ -256,7 +268,7 @@ export class AgentOrchestrator {
     }
     const telemetryCollector = getTelemetryCollector();
     const sessionAwareOnEvent = (event: AgentEvent) => {
-      if (shouldDeliverAgentEvent(event, options?.eventFilter)) {
+      if (!consumeSystemRunTerminalError(options, event) && shouldDeliverAgentEvent(event, options?.eventFilter)) {
         this.onEvent({ ...event, sessionId } as AgentEvent & { sessionId?: string });
       }
       if (sessionId) {
@@ -282,10 +294,19 @@ export class AgentOrchestrator {
     // 原话。桌面 run 无 metadata.channel，不注入。
     let runOptions = options;
     if (messageMetadata?.channel) {
-      runOptions = {
-        ...(options ?? { mode: 'normal' as const }),
-        turnSystemContext: [...(options?.turnSystemContext ?? []), CHANNEL_REPLY_STYLE_INSTRUCTION],
-      };
+      runOptions = withMissingAttachmentTurnSystemContext(
+        {
+          ...(options ?? { mode: 'normal' as const }),
+          turnSystemContext: [...(options?.turnSystemContext ?? []), CHANNEL_REPLY_STYLE_INSTRUCTION],
+        },
+        {
+          sessionId: sessionId ?? 'channel',
+          userText: content,
+          attachments: attachments as MessageAttachment[] | undefined,
+          session: { messages: priorMessages },
+          workingDirectory: this.getWorkingDirectory(),
+        },
+      );
     }
 
     // Route to appropriate mode
@@ -314,7 +335,7 @@ export class AgentOrchestrator {
     queuePendingSteerMessagesOrWarn(sessionId, asQueueable, logContext, logger);
   }
 
-  async cancel(reason?: 'user' | 'session-switch'): Promise<void> {
+  async cancel(reason?: RunCancelReason): Promise<void> {
     logger.info('Cancel requested', { reason });
     const sessionId = this.sessionId ?? getSessionManager().getCurrentSessionId();
 
@@ -337,10 +358,11 @@ export class AgentOrchestrator {
           });
         }
       } else {
+        this.retainPostTerminalWork();
         this.agentLoop = null;
         this.onEvent({
           type: 'agent_cancelled',
-          data: null,
+          data: reason === 'client-disconnect' ? { reason: 'client_disconnect' } : reason === 'idle-reaped' ? { reason: 'idle_reaped' } : null,
           sessionId,
         } as AgentEvent & { sessionId?: string });
       }
@@ -357,7 +379,7 @@ export class AgentOrchestrator {
 
     this.onEvent({
       type: 'agent_cancelled',
-      data: null,
+      data: reason === 'client-disconnect' ? { reason: 'client_disconnect' } : reason === 'idle-reaped' ? { reason: 'idle_reaped' } : null,
       sessionId,
     } as AgentEvent & { sessionId?: string });
   }
@@ -439,7 +461,7 @@ export class AgentOrchestrator {
     this.isInterrupting = false;
 
     const pending = this.pendingSteerMessages.splice(0);
-    await this.sendMessage(newMessage, attachments, options, messageMetadata, clientMessageId);
+    await this.sendMessage(newMessage, attachments, options?.displayContent ? { ...options, displayContent: newMessage } : options, messageMetadata, clientMessageId);
     this.queuePendingSteer(pending, sessionId, 'after interrupt');
     return { outcome: 'steered' };
   }
@@ -468,6 +490,11 @@ export class AgentOrchestrator {
 
   handlePermissionResponse(requestId: string, response: PermissionResponse, updatedArgs?: Record<string, unknown>): PermissionDeliveryOutcome {
     return this.permissions.handlePermissionResponse(requestId, response, updatedArgs);
+  }
+
+  /** Settle pending sibling cards in this orchestrator covered by a grant minted in another run of the same session. */
+  settlePendingSiblingsCoveredByGrant(answered: PermissionRequest): string[] {
+    return this.permissions.settleSiblingsCoveredByGrant(answered, true);
   }
 
   /** 当前仍由本 orchestrator 持有 resolver 的审批请求。供 renderer 重建快照使用。 */
@@ -506,6 +533,20 @@ export class AgentOrchestrator {
    * 否则链上的 console 写入会晚于调用方的生命周期（N-AGENTORCH-TEARDOWN-FLAKE）。
    */
   async drainWorkspaceServices(): Promise<void> { await this.workspaceServicesChain; }
+
+  /**
+   * 等本实例各轮终局之后的后台收尾落完。sendMessage 不等它（终局事件先到 UI）；
+   * 测试 afterEach 在 vi.restoreAllMocks 之前调用，收尾日志就不会挂到 worker 关闭后的 RPC 上。
+   */
+  async drainPostTerminalWork(): Promise<void> { await this.postTerminalChain; }
+
+  private retainPostTerminalWork(): void {
+    // Lightweight loops without a run finalizer have no post-terminal work to retain.
+    const pending = this.agentLoop?.whenPostTerminalWorkSettled?.();
+    if (!pending) return;
+    const settled = pending.then(() => undefined, () => undefined);
+    this.postTerminalChain = this.postTerminalChain.then(() => settled, () => settled);
+  }
 
   /** Set once on a newly-created background orchestrator from the foreground host run. */
   setWorkspaceScopeAuthority(workspaceScope: WorkspaceScope): void {
@@ -654,6 +695,9 @@ export class AgentOrchestrator {
       const executionContent = this.applyTurnSystemContext(content, options, sessionId);
 
       if (options?.disableAutoAgent) {
+        if (requirements.needsAutoAgent) {
+          logger.info('[AutoAgentRouting] skipped: disableAutoAgent option set by system-generated turn (e.g. background notification wake)', { sessionId });
+        }
         requirements.needsAutoAgent = false;
         requirements.executionStrategy = 'sequential';
       }
@@ -668,7 +712,7 @@ export class AgentOrchestrator {
 
       if (requirements.needsAutoAgent) {
         await runAutoAgentMode(content, executionContent, requirements, onEvent, modelConfig, {
-          workingDirectory: this.workingDirectory,
+          workingDirectory: this.workingDirectory, requestPermission: async (request) => (await this.permissions.requestPermission(request as Parameters<OrchestratorPermissionIsland['requestPermission']>[0])).approved,
           sessionId: this.sessionId,
           taskListManager: this.taskListManager,
           generateId: () => this.generateId(),
@@ -881,15 +925,9 @@ export class AgentOrchestrator {
       : null;
     // 局部变量让 TS 自己收窄，不用非空断言（eslint 棘轮把 no-non-null-assertion 记成 warning，
     // 新增一处就顶破基线）。
-    const requestedToolNames = applyMorningBriefSaveDraftRoleTools(content, options?.allowedToolNames, routedRole?.tools);
-    const intersectedBoundaryTools = roleToolBoundary
-      ? (requestedToolNames
-          ? roleToolBoundary.allowedTools.filter((tool) => requestedToolNames.some((allowed) => allowed.toLowerCase() === tool.toLowerCase()))
-          : roleToolBoundary.allowedTools)
-      : requestedToolNames;
-    const boundaryAllowedToolNames = roleToolBoundary
-      ? toRoleBoundaryRunAllowlist(intersectedBoundaryTools ?? [])
-      : intersectedBoundaryTools;
+    const boundaryAllowedToolNames = resolveRoleChatToolFace(
+      content, options?.allowedToolNames, routedRole?.tools, routedRole?.id, options?.foregroundToolFace === true,
+    );
     if (roleToolBoundary) {
       logger.info('[RoleBoundary] foreground role tool allowlist applied', {
         roleId: routedRole?.id,
@@ -904,7 +942,8 @@ export class AgentOrchestrator {
       ? `${baseSystemPrompt}\n\n${options.neoTag.promptLayer}`
       : baseSystemPrompt;
 
-    const nativeRunId = options?.runId?.trim() || `run-${generateMessageId()}`;
+    const primaryRunId = options?.runRegistration === 'auxiliary' ? undefined : executingBackgroundPrimaryRunId(sessionId);
+    const nativeRunId = options?.runId?.trim() || primaryRunId || `run-${generateMessageId()}`;
     let registeredRun: RunHandle | undefined;
     let runCompletedNormally = false;
     let rolePresetSessionId: string | undefined;
@@ -925,6 +964,7 @@ export class AgentOrchestrator {
       // 立即生效。放在角色档写入之后：专家自带的审批档属于本轮基线。
       beginRunPolicy(nativeRunId, sessionId);
       const runSession = sessionId ? await getSessionManager().getSession(sessionId) : undefined;
+      if (sessionId) registerRunGrantScopeForTurn({ sessionId, runId: nativeRunId, parentRunId: options?.parentRunId, messages: this.messageHistory.getMessagesForRun(), options, sessionOriginKind: runSession?.origin?.kind });
       const sessionWorkspaceScope = runSession
         ? resolveSessionWorkspaceScope(
             runSession,
@@ -978,6 +1018,7 @@ export class AgentOrchestrator {
       agentId: routingResolution?.agent?.id ?? 'default',
       agentName: routingResolution?.agent?.name ?? 'default',
       requestedAgentId,
+      publishContextHealth: options?.runRegistration !== 'auxiliary',
       memoryMode: sessionMemoryMode,
       suppressedMemoryEntryIds,
       workingDirectory: runWorkingDirectory,
@@ -993,10 +1034,11 @@ export class AgentOrchestrator {
       goalContract,
       goalRecoverySnapshot: options?.goalRecoverySnapshot,
       // 迭代数硬上限（角色主动性醒来等预算受限场景，内部文档 §6）
-      maxIterations: options?.maxIterations,
+      maxIterations: options?.maxIterations, completionReportOnly: options?.completionReportOnly,
       historyVisibility: options?.historyVisibility,
       // ADR-068 D4 断流续接分档：调用方显式声明（loop 轮）或会话已标无人值守（cron/heartbeat/channel）
       unattendedTurn: options?.unattended === true || getPermissionModeManager().isUnattendedSession(sessionId ?? undefined),
+      auxiliaryRun: options?.runRegistration === 'auxiliary',
       deniedToolNames,
       allowedToolNames: boundaryAllowedToolNames,
       foregroundToolFace: options?.foregroundToolFace === true && !roleToolBoundary,
@@ -1033,7 +1075,7 @@ export class AgentOrchestrator {
       logger.info('========== Starting agent loop ==========');
       // 第二个参数是用户原话：telemetry 的 user_prompt 只能存它，别存拼了
       // turnSystemContext 的 effectiveContent（backfill 会把那一列写回消息流）。
-      const runPromise = runLoop.run(effectiveContent, content);
+      const runPromise = runLoop.run(effectiveContent, options?.historyVisibility === 'meta' ? options.displayContent ?? content : content);
       this.activeRunPromise = runPromise;
       await runPromise;
       runCompletedNormally = true;
@@ -1053,6 +1095,10 @@ export class AgentOrchestrator {
     } finally {
       // N-PERM-POLICYVERSION：run 终点丢权限快照（begin 在角色档写入之后、try 体内，
       // 与这里严格配对；begin 未执行的异常路径 endRunPolicy 是 no-op）。
+      if (!runCompletedNormally && sessionId && options?.runRegistration !== 'auxiliary') {
+        takeApprovedRmLeftovers(sessionId, nativeRunId, 'desktop', false);
+      }
+      if (!runCompletedNormally && sessionId) releaseRunGrantScope(sessionId, nativeRunId);
       endRunPolicy(nativeRunId);
       // 只钳这一轮：下一轮换成别的专家（或回到主会话）时回到会话自己的档。
       if (rolePresetSessionId) {
@@ -1068,6 +1114,7 @@ export class AgentOrchestrator {
       }
       if (registeredRun) this.runRegistry?.unregister(nativeRunId, registeredRun);
       this.messageHistory.captureCompressionState();
+      this.retainPostTerminalWork();
       logger.info('========== Finally block, agentLoop = null ==========');
       this.agentLoop = null;
       this.activeRunPromise = null;

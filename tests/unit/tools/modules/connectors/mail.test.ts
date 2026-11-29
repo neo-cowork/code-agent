@@ -23,6 +23,7 @@ vi.mock('../../../../../src/host/connectors', () => ({
 }));
 
 import { mailModule } from '../../../../../src/host/tools/modules/connectors/mail';
+import { formatConnectorTime } from '../../../../../src/host/tools/modules/connectors/connectorTime';
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -112,7 +113,12 @@ describe('mailModule (native)', () => {
       const result = await run({ action: 'get_status' });
       expect(result.ok).toBe(true);
       if (result.ok) {
-        expect(result.output).toContain('Mail connector: unavailable');
+        expect(result.output).toContain(
+          'Mail is not connected on this computer, so email cannot be read.',
+        );
+        expect(result.meta?.modelGuidance).toContain('Connectors page');
+        expect(result.output).not.toMatch(/connector:\s*(unavailable|connected|disconnected)/i);
+        expect(result.output).not.toContain('Capabilities:');
         expect(result.meta).toMatchObject({
           status: {
             connected: false,
@@ -127,14 +133,57 @@ describe('mailModule (native)', () => {
       getMock.mockReturnValue(undefined);
       const result = await run({ action: 'list_accounts' });
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.code).toBe('NOT_INITIALIZED');
+      if (!result.ok) {
+        expect(result.code).toBe('NOT_INITIALIZED');
+        expect(result.error).toContain('Mail is not connected on this computer, so email cannot be read');
+        expect(result.error).toContain('Connectors page');
+        expect(result.error).not.toContain('connector is not available');
+      }
     });
 
-    it('wraps connector errors as FS-less failure', async () => {
-      execMock.mockRejectedValue(new Error('boom'));
+    it('returns a plain reason without the osascript command line', async () => {
+      const script = Array.from({ length: 40 }, (_, i) => `set a${i} to ${i}`).join('\n');
+      const raw = `Command failed: osascript -e tell application "Mail"\n${script}\nend tell\nMail got an error: Can't get mailbox "INBOX". (-1728)`;
+      expect(raw.length).toBeGreaterThan(300);
+      execMock.mockRejectedValue(Object.assign(new Error(raw), { code: 1 }));
+      const ctx = makeCtx();
+      const result = await run({ action: 'get_status' }, ctx);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).not.toMatch(/osascript|Command failed|tell application|set a1 to|end tell/);
+        expect(result.error).toContain('Mail');
+        expect(result.error).toContain('检查对应账户');
+      }
+      const warn = vi.mocked(ctx.logger.warn);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const meta = warn.mock.calls[0][1] as { connector: string; code: string; detail: string };
+      expect(meta).toMatchObject({ connector: 'mail', code: 'not_found' });
+      expect(meta.detail.length).toBeLessThanOrEqual(300);
+      expect(meta.detail).toContain('-1728');
+      expect(meta.detail).not.toContain('set a1 to');
+    });
+
+    it('tags non-osascript failures with CONNECTOR_FAILED and osascript ones with their own code', async () => {
+      execMock.mockRejectedValue(new Error('socket hang up'));
+      const plain = await run({ action: 'get_status' });
+      expect(plain.ok).toBe(false);
+      if (!plain.ok) {
+        expect(plain.error).toContain('Mail connector failed: socket hang up');
+        expect(plain.code).toBe('CONNECTOR_FAILED');
+      }
+      execMock.mockRejectedValue(Object.assign(new Error('Command failed: osascript\nMail got an error: Can\'t get mailbox (-1728)'), { code: 1 }));
+      const scripted = await run({ action: 'get_status' });
+      if (!scripted.ok) expect(scripted.code).toBe('not_found');
+    });
+
+    it('keeps connector validation errors intact instead of rewriting to a retry hint', async () => {
+      execMock.mockRejectedValue(new Error('mailbox is required for list_messages'));
       const result = await run({ action: 'get_status' });
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error).toContain('Mail connector failed: boom');
+      if (!result.ok) {
+        expect(result.error).toContain('mailbox is required for list_messages');
+        expect(result.error).not.toContain('读取失败');
+      }
     });
   });
 
@@ -146,9 +195,10 @@ describe('mailModule (native)', () => {
       const result = await run({ action: 'get_status' });
       expect(result.ok).toBe(true);
       if (result.ok) {
-        expect(result.output).toContain('Mail connector: connected');
-        expect(result.output).toContain('OK');
-        expect(result.output).toContain('Capabilities: read, send');
+        expect(result.output).toContain('Mail is connected. OK.');
+        expect(result.output).toContain('It supports read and send.');
+        expect(result.output).not.toMatch(/connector:\s*(unavailable|connected|disconnected)/i);
+        expect(result.output).not.toContain('Capabilities:');
         expect(result.meta).toMatchObject({
           action: 'get_status',
           connector: 'mail',
@@ -157,6 +207,32 @@ describe('mailModule (native)', () => {
         const artifact = result.meta?.artifact as { kind?: string; metadata?: Record<string, unknown> };
         expect(artifact.kind).toBe('text');
         expect(artifact.metadata?.action).toBe('get_status');
+      }
+    });
+
+    it('get_status formats disconnected status and humanizes snake_case capabilities when connected', async () => {
+      execMock.mockResolvedValueOnce({
+        data: { connected: false, detail: 'Permission check pending', capabilities: ['get_status', 'list_messages'] },
+      });
+      const disconnected = await run({ action: 'get_status' });
+      expect(disconnected.ok).toBe(true);
+      if (disconnected.ok) {
+        expect(disconnected.output).toContain('Mail is not connected right now, so email cannot be read.');
+        expect(disconnected.output).toContain('Permission check pending.');
+        expect(disconnected.meta?.modelGuidance).toContain('Connectors page');
+        expect(disconnected.output).not.toMatch(/connector:\s*(unavailable|connected|disconnected)/i);
+        expect(disconnected.output).not.toContain('Capabilities:');
+      }
+
+      execMock.mockResolvedValueOnce({
+        data: { connected: true, detail: 'OK', capabilities: ['get_status', 'list_messages', 'send_message'] },
+      });
+      const connected = await run({ action: 'get_status' });
+      expect(connected.ok).toBe(true);
+      if (connected.ok) {
+        expect(connected.output).toContain('It supports list messages and send message.');
+        expect(connected.output).not.toContain('list_messages');
+        expect(connected.output).not.toContain('Capabilities:');
       }
     });
 
@@ -232,18 +308,48 @@ describe('mailModule (native)', () => {
         expect(result.output).toContain('邮件列表 (2)');
         expect(result.output).toContain('#1 Hello');
         expect(result.output).toContain('Work / INBOX');
+        expect(result.output).toContain(formatConnectorTime(Date.UTC(2026, 3, 13)));
         expect(result.output).toContain('| 已读');
         expect(result.output).toContain('#2 Unread');
-        expect(result.output).toContain('未知时间');
+        expect(result.output).toContain('收信时间无法解析');
+        expect(result.output).not.toContain('未知时间');
         expect(result.output).toContain('| 未读');
         expect(result.meta).toMatchObject({
           action: 'list_messages',
           connector: 'mail',
           count: 2,
+          receivedTimeParsed: false,
         });
         const artifact = result.meta?.artifact as { kind?: string; metadata?: Record<string, unknown> };
         expect(artifact.kind).toBe('text');
         expect(artifact.metadata?.count).toBe(2);
+      }
+    });
+
+    it('list_messages meta marks receivedTimeParsed true when every time parsed', async () => {
+      execMock.mockResolvedValue({
+        data: [{ id: 1, subject: 'A', sender: 'a@x.com', receivedAtMs: Date.UTC(2026, 10, 3), read: true }],
+      });
+      const result = await run({ action: 'list_messages', mailbox: 'INBOX' });
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.output).not.toContain('收信时间无法解析');
+        expect(result.meta).toMatchObject({ receivedTimeParsed: true });
+      }
+    });
+
+    it('read_message distinguishes unparseable time from parsed time', async () => {
+      const base = { id: 9, subject: 'S', sender: 'a@x.com', read: true, content: 'c', attachmentCount: 0 };
+      execMock.mockResolvedValueOnce({ data: { ...base, receivedAtMs: null } });
+      const bad = await run({ action: 'read_message', message_id: 9 });
+      execMock.mockResolvedValueOnce({ data: { ...base, receivedAtMs: Date.UTC(2026, 10, 3) } });
+      const good = await run({ action: 'read_message', message_id: 9 });
+      expect(bad.ok && good.ok).toBe(true);
+      if (bad.ok && good.ok) {
+        expect(bad.output).toContain('时间：收信时间无法解析');
+        expect(bad.meta).toMatchObject({ receivedTimeParsed: false });
+        expect(good.output).not.toContain('收信时间无法解析');
+        expect(good.meta).toMatchObject({ receivedTimeParsed: true });
       }
     });
 
@@ -326,6 +432,27 @@ describe('mailModule (native)', () => {
         expect(result.output).toContain('附件：5 个');
         expect(result.output).not.toContain('(');
       }
+    });
+
+    it('read_message carries the image/attachment notice into tool output', async () => {
+      const notice = '邮件正文是图片/附件，未能提取出文本。 附件：1 个 (photo.png)';
+      execMock.mockResolvedValue({
+        data: {
+          id: 10,
+          subject: 'Image-only',
+          sender: 'a@x.com',
+          receivedAtMs: null,
+          read: true,
+          content: notice,
+          attachmentCount: 1,
+          attachments: ['photo.png'],
+        },
+      });
+
+      const result = await run({ action: 'read_message', message_id: 10 });
+
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.output).toContain(notice);
     });
   });
 

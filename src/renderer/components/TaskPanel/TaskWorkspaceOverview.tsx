@@ -36,7 +36,7 @@ import { SubagentRunRows, TaskDashboardSummary } from './RunWorkbenchCards';
 import { useMemberViewStore } from '../../stores/memberViewStore';
 import { useSessionMembers } from '../features/expert/SessionMemberBar';
 import { ReceiptRows } from '../ReceiptRows';
-import { getHumanToolLabel } from '../../utils/toolHumanLabel';
+import { getBackgroundTaskToolLabel, getHumanToolLabel } from '../../utils/toolHumanLabel';
 import type { Translations } from '../../i18n';
 
 // 真读取失败（读取异常且确有任务在跑）在 Todo 模块位置内联一行错误 + 重试/取消
@@ -186,14 +186,9 @@ function isInternalContextPath(path?: string): boolean {
   return /tool[-_]?result/i.test(name);
 }
 
-/** MCP 按 server 去重：tool:mcp__<server>__<tool> → server 名 */
-function mcpServerName(toolId: string, label: string): string {
-  const name = toolId.startsWith('tool:') ? toolId.slice('tool:'.length) : label;
-  if (name.startsWith('mcp__')) {
-    const server = name.split('__')[1];
-    if (server) return server;
-  }
-  return label;
+/** MCP 行取完整工具名（tool:mcp__<server>__<tool> → mcp__<server>__<tool>），人话名统一走 getHumanToolLabel。 */
+function mcpToolName(toolId: string, label: string): string {
+  return toolId.startsWith('tool:') ? toolId.slice('tool:'.length) : label;
 }
 
 export interface OverviewContextFallbacks {
@@ -219,12 +214,13 @@ export function buildOverviewContextRows(args: {
     if (isInternalContextPath(item.path)) continue;
     const identity = item.path || item.label;
     const key = `file:${identity}`;
+    const detail = item.detail ? getBackgroundTaskToolLabel({ toolName: item.detail, labels: fallbacks.humanToolLabels }) : undefined;
     const existing = rows.get(key);
     if (existing) {
-      if (item.detail && existing.detail !== item.detail) {
+      if (detail && existing.detail !== detail) {
         existing.detail = existing.detail
-          ? `${item.detail} / ${existing.detail}`
-          : item.detail;
+          ? `${detail} / ${existing.detail}`
+          : detail;
       }
       continue;
     }
@@ -232,7 +228,7 @@ export function buildOverviewContextRows(args: {
       id: key,
       kind: 'file',
       label: humanContextLabel(item.label, fallbacks.unnamedOutput),
-      detail: item.detail,
+      detail,
     });
   }
 
@@ -258,9 +254,10 @@ export function buildOverviewContextRows(args: {
     if (!invoked && tool.callable) continue;
     // 连接器行显示的是内部工具名（mail_send / calendar_create_event），对非程序员是噪音；
     // 走与「已执行」「来源」两区同一个 helper 出人话名（邮件 / 日历 / 提醒事项）。
-    // mcp 保留既有的 server 名解析，其余种类不动。
+    // mcp 行同走 getHumanToolLabel：cua-driver → 电脑操作，其余 server → 展示名，
+    // 不再出现 mcp__ 原文或裸 server slug（FB-2291）。
     const rawLabel = kind === 'mcp'
-      ? mcpServerName(tool.id, tool.label)
+      ? getHumanToolLabel({ toolName: mcpToolName(tool.id, tool.label), labels: fallbacks.humanToolLabels })
       : kind === 'connector'
         ? getHumanToolLabel({ toolName: tool.label, labels: fallbacks.humanToolLabels })
         : tool.label;
@@ -316,9 +313,11 @@ const CONTEXT_KIND_ORDER: OverviewContextKind[] = [
 const CONTEXT_KIND_CAP = 5;
 
 function ContextRows({ rows }: { rows: OverviewContextRow[] }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const wt = t.workbenchTabs;
   const [expandedKinds, setExpandedKinds] = useState<ReadonlySet<string>>(new Set());
+  const kindLabelWidthClass = language === 'en' ? 'w-14' : 'w-9';
+  const moreButtonIndentClass = language === 'en' ? 'pl-16' : 'pl-11';
 
   const kindLabels: Record<OverviewContextKind, string> = {
     file: wt.overviewContextKindFile,
@@ -352,7 +351,7 @@ function ContextRows({ rows }: { rows: OverviewContextRow[] }) {
                 className="flex min-w-0 items-baseline gap-2 px-0.5 py-0.5"
                 data-testid="overview-context-row"
               >
-                <span className="w-9 shrink-0 text-[10px] text-zinc-500">
+                <span className={`${kindLabelWidthClass} shrink-0 text-[10px] text-zinc-500`}>
                   {kindLabels[row.kind]}
                 </span>
                 <span
@@ -376,7 +375,7 @@ function ContextRows({ rows }: { rows: OverviewContextRow[] }) {
               <button /* ds-allow:button: 「+N」展开尾行是超小文本按钮（text-[10px]），primitive 最小 sm 仍更大 */
                 type="button"
                 data-testid={`overview-context-more-${kind}`}
-                className="px-0.5 pl-11 text-[10px] text-zinc-500 hover:text-zinc-300"
+                className={`px-0.5 ${moreButtonIndentClass} text-[10px] text-zinc-500 hover:text-zinc-300`}
                 aria-label={wt.overviewContextShowMore.replace('{count}', String(overflow))}
                 onClick={() => setExpandedKinds((prev) => new Set(prev).add(kind))}
               >

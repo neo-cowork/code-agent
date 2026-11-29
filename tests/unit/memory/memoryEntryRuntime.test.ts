@@ -10,7 +10,8 @@ const execFileAsync = promisify(execFile);
 
 const mockConfigDir = vi.hoisted(() => ({ dir: '' }));
 
-vi.mock('../../../src/host/config/configPaths', () => ({
+vi.mock('../../../src/host/config/configPaths', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/config/configPaths')>(),
   getUserConfigDir: () => mockConfigDir.dir,
 }));
 
@@ -35,6 +36,7 @@ import {
   updateMemoryEntry,
   writeEntryToLightMemory,
 } from '../../../src/host/memory/memoryEntryRuntime';
+import { readMemoryFile } from '../../../src/host/lightMemory/lightMemoryIpc';
 
 function sectionForEntry(block: string, entryId: string): string {
   const lines = block.split('\n');
@@ -127,6 +129,8 @@ Use current project patterns.
     const created: MemoryRecord[] = [];
     const db = {
       listMemories: vi.fn(() => [] as MemoryRecord[]),
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       createMemory: vi.fn((data: Omit<MemoryRecord, 'id' | 'accessCount' | 'createdAt' | 'updatedAt'>) => {
         const next = record({
           id: `mem-created-${created.length + 1}`,
@@ -204,6 +208,8 @@ Use current project patterns.
     });
     const db = {
       listMemories: vi.fn(() => [mirror] as MemoryRecord[]),
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       createMemory: vi.fn(),
       updateMemory: vi.fn((id: string, updates: Partial<MemoryRecord>) => record({
         ...mirror,
@@ -249,6 +255,79 @@ Use current project patterns.
     }), undefined);
   });
 
+  it('keeps half-width colons in title and summary when updating through the production entry path', async () => {
+    await fs.writeFile(path.join(memDir, 'project-rule.md'), `---
+name: Project Rule
+description: Follow current project patterns
+type: project
+entry_id: mem_entry_project
+status: active
+source: knowledge_inbox
+schema_version: 2
+---
+
+Use current project patterns.
+`, 'utf-8');
+
+    const mirror = record({
+      id: 'mem-mirror',
+      content: 'Use current project patterns.',
+      summary: 'Project Rule',
+      metadata: {
+        memoryEntry: {
+          schemaVersion: 2,
+          id: 'mem_entry_project',
+          status: 'active',
+          kind: 'project',
+          scope: 'project',
+          sourceOfTruth: 'light_file',
+          filePath: 'project-rule.md',
+          evidence: [{ filePath: 'project-rule.md' }],
+        },
+      },
+    });
+    const db = {
+      listMemories: vi.fn(() => [mirror] as MemoryRecord[]),
+      findMemoryByEntryId: vi.fn(() => null as MemoryRecord | null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
+      createMemory: vi.fn(),
+      updateMemory: vi.fn((id: string, updates: Partial<MemoryRecord>) => record({
+        ...mirror,
+        id,
+        ...updates,
+        updatedAt: 1778667000000,
+      })),
+    };
+
+    await updateMemoryEntry(db, {
+      entryId: 'mem_entry_project',
+      title: 'Weekly sync: 08:30-09:45',
+      summary: '临时测试：时间 08:30，结束 09:45。',
+      content: 'Use current project patterns.',
+    });
+
+    // 全部记忆列表（Settings -> Memory 用的 listUnifiedMemoryEntries）
+    const listed = await listUnifiedMemoryEntries(db);
+    const entry = listed.entries.find((item) => item.id === 'mem_entry_project');
+    expect(entry).toBeDefined();
+    expect(entry!.title).toBe('Weekly sync: 08:30-09:45');
+    expect(entry!.summary).toBe('临时测试：时间 08:30，结束 09:45。');
+    expect(entry!.summary).not.toContain('08 -30');
+
+    // 记忆文件管理（listMemoryFiles / readMemoryFile 用的 lightMemoryIpc 读取面）
+    const file = await readMemoryFile('project-rule.md');
+    expect(file).not.toBeNull();
+    expect(file!.name).toBe('Weekly sync: 08:30-09:45');
+    expect(file!.description).toBe('临时测试：时间 08:30，结束 09:45。');
+
+    // 落盘的 frontmatter 值原样保留半角冒号
+    const raw = await fs.readFile(path.join(memDir, 'project-rule.md'), 'utf-8');
+    expect(raw).toContain('name: Weekly sync: 08:30-09:45');
+    expect(raw).toContain('description: 临时测试：时间 08:30，结束 09:45。');
+    expect(raw).not.toContain('08 -30');
+    expect(raw).not.toContain(' -45');
+  });
+
   it('updates DB memory entries without creating Light Memory files', async () => {
     const dbRecord = record({
       id: 'mem-db',
@@ -268,6 +347,8 @@ Use current project patterns.
     });
     const db = {
       listMemories: vi.fn(() => [dbRecord] as MemoryRecord[]),
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       createMemory: vi.fn(),
       updateMemory: vi.fn((id: string, updates: Partial<MemoryRecord>) => record({
         ...dbRecord,
@@ -340,6 +421,8 @@ Use current project patterns.
     });
     const db = {
       listMemories: vi.fn(() => [mirror] as MemoryRecord[]),
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       createMemory: vi.fn(),
       updateMemory: vi.fn(),
       deleteMemory: vi.fn(() => true),
@@ -396,6 +479,8 @@ Use current project patterns.
     });
     const db = {
       listMemories: vi.fn(() => [mirror] as MemoryRecord[]),
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       createMemory: vi.fn(),
       updateMemory: vi.fn((id: string, updates: Partial<MemoryRecord>) => record({
         ...mirror,
@@ -446,6 +531,8 @@ schema_version: 2
 softforget marker from archived file.
 `, 'utf-8');
     const db = {
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       listMemories: vi.fn(() => [
         record({ id: 'mem-active-db', content: 'softforget marker active db', status: 'active', metadata: {} }),
         record({ id: 'mem-archived-db', content: 'softforget marker archived db', status: 'archived', metadata: {} }),
@@ -466,6 +553,8 @@ softforget marker from archived file.
 
   it('applies the historical-background boundary to directive-only memory injection too', async () => {
     const db = {
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       listMemories: vi.fn(() => [record({
         id: 'mem-directive',
         content: 'Use the remembered release checklist.',
@@ -512,6 +601,8 @@ The user's team uses Notion for weekly reports.
     await fs.utimes(path.join(memDir, 'weekly-reports.md'), when, when);
 
     const db = {
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       listMemories: vi.fn(() => [record({
         id: 'mem-directive',
         content: 'Always keep release notes in the repo.',
@@ -567,6 +658,8 @@ The left menu should keep common daily actions visible.
 `, 'utf-8');
 
     const db = {
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       listMemories: vi.fn(() => [
         record({
           id: 'mem-project-match',
@@ -627,6 +720,8 @@ The left menu should keep common daily actions visible.
     await execFileAsync('git', ['init', '-q'], { cwd: unrelatedDir });
 
     const db = {
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       listMemories: vi.fn(() => [
         record({
           id: 'mem-worktree-shared',
@@ -669,6 +764,8 @@ The left menu should keep common daily actions visible.
     await execFileAsync('git', ['init', '-q'], { cwd: repoDir });
 
     const db = {
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       listMemories: vi.fn(() => [
         record({
           id: 'mem-pkg-a',
@@ -709,6 +806,8 @@ The left menu should keep common daily actions visible.
       metadata: {},
     });
     const db = {
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       listMemories: vi.fn(() => [
         record({ id: 'mem-recent-noise', content: 'Unrelated recent note.', metadata: {} }),
       ] as MemoryRecord[]),
@@ -737,6 +836,8 @@ The left menu should keep common daily actions visible.
     });
     const db = {
       listMemories: vi.fn(() => [shared] as MemoryRecord[]),
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       searchMemories: vi.fn(() => [shared] as MemoryRecord[]),
       createMemory: vi.fn(),
       updateMemory: vi.fn(),
@@ -755,6 +856,8 @@ The left menu should keep common daily actions visible.
 
   it('excludes session-suppressed memory entries from pack candidates', async () => {
     const db = {
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       listMemories: vi.fn(() => [
         record({
           id: 'mem-visible',
@@ -788,6 +891,8 @@ The left menu should keep common daily actions visible.
   it('skips BM25 recall when there is no query', async () => {
     const db = {
       listMemories: vi.fn(() => [] as MemoryRecord[]),
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       searchMemories: vi.fn(() => [] as MemoryRecord[]),
       createMemory: vi.fn(),
       updateMemory: vi.fn(),
@@ -799,6 +904,8 @@ The left menu should keep common daily actions visible.
 
   it('renders a [#id] handle carrying the raw MemoryRecord id for db-only entries (memory_amend target)', async () => {
     const db = {
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       listMemories: vi.fn(() => [
         record({ id: 'mem-target', content: 'Correct me if wrong.', summary: 'target summary', metadata: {} }),
       ] as MemoryRecord[]),
@@ -828,6 +935,8 @@ Use current project patterns.
 
     const db = {
       listMemories: vi.fn(() => [] as MemoryRecord[]),
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       createMemory: vi.fn(),
       updateMemory: vi.fn(),
     };
@@ -893,6 +1002,8 @@ Use current project patterns.
     const created: MemoryRecord[] = [];
     const db = {
       listMemories: vi.fn(() => [] as MemoryRecord[]),
+      findMemoryByEntryId: vi.fn(() => null),
+      listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       createMemory: vi.fn((data: Omit<MemoryRecord, 'id' | 'accessCount' | 'createdAt' | 'updatedAt'>) => {
         const next = record({
           id: `mem-created-${created.length + 1}`,

@@ -1,9 +1,12 @@
+import { projectAgentErrorRuns } from '../utils/agentErrorRuns';
+import { isOfflineSendFailureCode } from '../utils/offlineSend';
 // ============================================================================
 // useTurnProjection - Project messages[] into TraceTurns
 // Pure derivation via useMemo, no new state or store
 // ============================================================================
 
 import { useMemo } from 'react';
+import { getLastConversationTurnIndex } from '../utils/conversationTurns';
 import type { Message, MessageMetadata } from '@shared/contract';
 import {
   findRegisteredSystemEvent,
@@ -13,12 +16,13 @@ import type { NeoWorkCardDetail } from '@shared/contract/tag';
 import type { TraceProjection, TraceTurn, TraceNode } from '@shared/contract/trace';
 import type { SwarmLaunchRequest } from '@shared/contract/swarm';
 import type { TurnArtifactOwnershipItem } from '@shared/contract/turnTimeline';
-import { isSkillStatusContent } from '../components/features/chat/MessageBubble/SkillStatusMessage';
+import { isSkillStatusMessage } from '../components/features/chat/MessageBubble/SkillStatusMessage';
 import { isGoalNoticeContent } from '../components/features/chat/goalNotice';
 import { isModelFallbackNoticeContent } from '../components/features/chat/fallbackNotice';
 import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
 import { isToolResultEcho } from '../utils/toolResultEcho';
+import { bareInterruptionNode, stoppedPartialText } from '../utils/bareInterruptionNode';
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
 import {
   isPersistedStreamInterruptionMessage,
@@ -26,9 +30,9 @@ import {
   stripStreamBreakMarker,
 } from '../utils/streamInterruptionPresentation';
 import { normalizeEditArgs } from '@shared/utils/editToolArgs';
+import { isRecoverableAfterLaterSuccess } from './failureRecovery';
 import { isToolInterruptionPlaceholder } from '../utils/toolExecutionPresentation';
-
-type MessageModelDecision = NonNullable<Message['modelDecision']>;
+import { buildModelDecisionProjectionKey } from './modelDecisionProjectionKey';
 
 /**
  * 一条持久化工具结果是否代表「真的执行过并给出了结局」（护栏判据）。
@@ -45,92 +49,6 @@ function isPersistedExecutionResult(
   return !/\b(?:cancel(?:led|ing)?|interrupt(?:ed|ing)?|crash(?:ed)?)\b/i.test(result.error ?? '');
 }
 
-function buildModelDecisionProjectionKey(decision: MessageModelDecision): string {
-  const health = decision.providerHealthSnapshot;
-  const tools = decision.toolStrategy;
-  const savings = tools?.tokenSavings;
-  const measurement = savings?.measurement;
-  const providerIdentity = decision.providerIdentity;
-  const engine = decision.externalEngine;
-  const reliability = engine?.reliability;
-  const failure = engine?.failure;
-
-  return JSON.stringify({
-    route: [
-      decision.reason,
-      decision.requestedProvider,
-      decision.requestedModel,
-      decision.resolvedProvider,
-      decision.resolvedModel,
-      decision.billingMode,
-      decision.fallbackFrom,
-    ],
-    strategy: [
-      decision.strategySummary,
-      decision.taskClass,
-      decision.costPolicy,
-      decision.speedPolicy,
-      decision.toolPolicy,
-      decision.capabilityNeeds,
-    ],
-	    // 只保留分类态（provider/status），不放 sampledAt/latency/errorRate 这类每次采样都变的
-	    // 遥测——否则同一个"用户选择 mimo"决策每轮 key 都不同，去重永远失效，chip 重复刷屏。
-	    health: health ? [health.provider, health.status] : null,
-	    providerIdentity: providerIdentity
-	      ? [
-	          providerIdentity.provider,
-	          providerIdentity.displayName,
-	          providerIdentity.sourceLabel,
-	          providerIdentity.protocol,
-	          providerIdentity.transportLabel,
-	          providerIdentity.endpoint,
-	        ]
-	      : null,
-	    // token 数值（savedTokens/providerUsage/...）每轮都变，不入 key；只保留工具结构性字段
-    // 和 savings 的分类态/来源，保证"决策本质没变"时能正确去重。
-    tools: tools
-      ? [
-          tools.visibleToolCount,
-          tools.mcpToolCount,
-          tools.mcpServerIds,
-          tools.programmaticToolCalling,
-          tools.programmaticToolCount,
-          savings?.status,
-          measurement?.savingsSource,
-          measurement?.usageSource,
-          savings?.providerReport?.source,
-        ]
-      : null,
-    engine: engine
-      ? [
-          engine.kind,
-          engine.installState,
-          engine.runtimeState,
-          engine.executable,
-          engine.model,
-          engine.version,
-          engine.capabilities,
-          reliability?.cliStatus,
-          reliability?.authState,
-          reliability?.quotaState,
-          reliability?.streamingMode,
-          reliability?.toolSupport,
-          reliability?.transcriptMode,
-          reliability?.partialMessages,
-          reliability?.mcpBridge,
-          failure?.category,
-          failure?.reason,
-          failure?.retryable,
-          failure?.statusCode,
-          failure?.exitCode,
-          failure?.reliability?.authState,
-          failure?.reliability?.quotaState,
-          failure?.reliability?.cliStatus,
-        ]
-      : null,
-  });
-}
-
 interface VoiceArtifactAnchor {
   nodeId: string;
   summary: string;
@@ -139,7 +57,7 @@ interface VoiceArtifactAnchor {
 function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): VoiceArtifactAnchor | null {
   const result = message.metadata?.backgroundTaskResult;
   if (!result?.artifacts?.length) return null;
-  const matchedTurn = findVoiceWorkTurn(turns, result.taskId);
+  const matchedTurn = findVoiceWorkTurn(turns, result.taskId) ?? findDelegatedTaskTurn(turns, result.taskId);
   if (!matchedTurn) return null;
 
   const artifactOwnership: TurnArtifactOwnershipItem[] = result.artifacts.flatMap((artifact) => (
@@ -251,6 +169,7 @@ export function projectTurns(
   let currentTurn: TraceTurn | null = null;
   let turnCounter = 0;
   const voiceArtifactAnchors = new Map<string, string>();
+  const seenSystemEventIds = new Set<string>(); // 同 id 的登记事件（直播+重载各送一次）只投一个节点
   // recovery snapshot 是「未执行」的展示权威源。同一 tool call 可能同时残留一条
   // success=false 的旧节点和一条 snapshot 在途节点；渲染只保留 snapshot 那条，
   // 且整次中断收成一个时间线落点，不让同一 Write 同屏报失败又报中断。
@@ -290,10 +209,25 @@ export function projectTurns(
     .find((message) => message.metadata?.turnCheckoutNote)?.id ?? null;
   // 连续相同的模型路由决策只显示首个——agent 一个 turn 内多次 LLM 调用会各发一条
   // "用户选择 mimo"，重复刷没意义；模型变化（降级/角色档位）时 key 不同会照常显示。
+  // 账本分两层：lastModelDecisionKey 记**每一条**决策（含空载体上的），用于 run 边界
+  // 判定——否则 healthy→degraded(空载体)→healthy 会被当成「回到旧 key 的重复」，
+  // 终稿正文上的 chip 被清掉；modelDecisionDisplayPending 记当前 run 的 chip 是否
+  // 已落到可见节点——首个决策的载体是空正文（重放侧中间轮）时，chip 顺延给同 run
+  // 下一个有正文的节点，而不是无声消失。
   let lastModelDecisionKey: string | null = null;
+  let modelDecisionDisplayPending = false;
+
+  // 连续同因失败折叠（N-UI-AGENT-ERROR-REPEAT-COLLAPSE）：一段连续失败轮若同
+  // agentError.category，只有段内最新一轮渲染整卡，早先的压成一行灰字。纯渲染期
+  // 从消息列表推导、不落库，重载历史得到同样结果。换 category，或中间出现成功轮
+  // （不带 agentError 的最终回复），都结束这一段。失败轮以用户消息为界：两条用户
+  // 消息之间的同因报错是**同一轮失败**的重复上报（web 路径 host 结构化标记与原始
+  // 供应商报错各落一条），只算一次、只渲染最后一条。带 toolCalls 的轮中消息不打断
+  // 连续段——那一轮可能还会失败。
+  const lastFailureId = messages.findLast(msg => msg.role === 'assistant' && msg.metadata?.agentError)?.id ?? null;
 
   for (const msg of messages) {
-    if (msg.source === 'skill' && isSkillStatusContent(msg.content)) {
+    if (isSkillStatusMessage(msg)) {
       const node: TraceNode = {
         id: msg.id,
         type: 'system',
@@ -459,11 +393,7 @@ export function projectTurns(
       continue;
     }
 
-    // 用户可见 system 事件：登记制（P0-2）。role:'system' 的落库消息默认是只给模型看的
-    // 内部指令（真库 635 条 metadata 全 NULL），谁该给用户看由写入侧的登记表
-    //（shared/contract/systemEventRegistry）决定，这里只查表：
-    // - 已登记：按表里的呈现类型/挂轮策略投影（通话摘要、通话失败 #908、派活失败 W6-5、
-    //   派活结局印章 X5.5-A2-a）；
+    // 用户可见 system 事件按登记表投影；内部指令默认不显示。
     // - 未登记但带「事件性」metadata 键：开发档 console.error（契约测试同步报红），
     //   意思是「有人新写了用户可见事件却没登记」；生产档维持现状跳过。
     // 总闸不拆：未匹配的 system 消息一律 continue，绝不外泄给用户。
@@ -476,6 +406,8 @@ export function projectTurns(
         continue;
       }
       const { spec, payload } = event;
+      if (seenSystemEventIds.has(msg.id)) continue;
+      seenSystemEventIds.add(msg.id);
       if (msg.metadata?.turnCheckoutNote && msg.id !== latestTurnCheckoutNoteId) {
         continue;
       }
@@ -492,14 +424,14 @@ export function projectTurns(
         id: msg.id,
         type: 'system',
         subtype: spec.subtype,
-        content: msg.content,
+        content: spec.displayContent ? spec.displayContent(msg.metadata ?? {}) : msg.content,
         timestamp: msg.timestamp,
         metadata: msg.metadata,
       };
       // matched-turn（派活失败 W6-5）：按 workItemId 对回 voiceDispatch 派活轮，
       // 对不上退当前轮，一个轮都没有就独立成轮——失败记录绝不丢，也不留在半空。
       // current-turn（通话摘要 §7.5 / 通话失败 T3-#908）：通话级事件，挂当前轮。
-      const hostTurn = spec.attach === 'matched-turn'
+      const hostTurn = spec.attach === 'standalone' ? undefined : spec.attach === 'matched-turn'
         ? findVoiceWorkTurn(turns, (payload as { workItemId?: string }).workItemId) ?? currentTurn
         : currentTurn;
       if (hostTurn) {
@@ -511,6 +443,7 @@ export function projectTurns(
           turnNumber: turnCounter,
           turnId: `turn-${turnCounter}`,
           nodes: [node],
+          standalone: spec.attach === 'standalone' || undefined,
           status: 'completed',
           startTime: msg.timestamp,
           endTime: msg.timestamp,
@@ -603,7 +536,11 @@ export function projectTurns(
       const hasToolCalls = msg.toolCalls && msg.toolCalls.length > 0;
       // 运行失败的结构化错误挂在 metadata 上（AgentErrorCard），content 可能为空——
       // 不能按"空消息"跳过，否则错误卡片投不出来。
-      const hasAgentError = Boolean(msg.metadata?.agentError);
+      const hasAgentError = Boolean(
+        msg.metadata?.agentError
+        || msg.metadata?.envAssist
+        || (typeof msg.metadata?.sendFailureCode === 'string' && isOfflineSendFailureCode(msg.metadata.sendFailureCode)),
+      );
 
       // Skip empty assistant messages
       if (!hasContent && !hasReasoning && !hasToolCalls && !hasAgentError) continue;
@@ -615,6 +552,10 @@ export function projectTurns(
       const projectedMetadata = streamInterruptionReason
         ? { ...msg.metadata, streamInterruptionReason }
         : msg.metadata;
+      // 错误属于整条消息的终态，不属于每个 text/tool 分片。
+      const contentMetadata = projectedMetadata?.agentError
+        ? { ...projectedMetadata, agentError: undefined }
+        : projectedMetadata;
       let recoveryToolProjected = false;
 
       // 一条 assistant 消息若因 content_parts 交错（text 穿插 tool_call）拆成多个
@@ -622,31 +563,48 @@ export function projectTurns(
       // 避免同一段 thinking 在多个折叠行里重复出现（P0 去噪：思考块过多问题的根因之一）。
       let reasoningAttachedForMessage = false;
 
-      const pushAssistantTextNode = (content: string, index?: number) => {
-        // 中断轮的唯一时间线信号由 recovery 工具节点承载。落库 marker 前的 partial
-        // 与 snapshot.content 是同一段流式正文，二者都继续投影会在重载后重复两遍，
-        // 也会破坏“灰字一行 + 决策槽一行”的单信号形态。
-        // ADR-068 刀 4 例外：断流续接的断点段（stream-break）不 suppression——它的
-        // 正文是真实答案的前半段（recovery 消息自己的文本仍被上方原规则压掉，不会
-        // 双渲染），只剥掉正文尾部的裸协议标记，中断语义走样式行。
+      const pushAssistantTextNode = (content: string, index?: number, includeAgentError = false) => {
+        // 保留 Stop 前的正文；同轮已有 recovery 时，继续由 recovery 承载中断信号。
         const streamBreakKeptSegment = streamInterruptionReason === 'stream-break' && !recoveryMessage;
-        if (streamInterruptionReason && !streamBreakKeptSegment && (
-          recoveryMessage
-          || isPersistedStreamInterruptionMessage(msg)
-        )) return;
-        const projectedContent = streamBreakKeptSegment ? stripStreamBreakMarker(content) : content;
-        if (streamBreakKeptSegment && !projectedContent.trim()) return;
+        let projectedContent = streamBreakKeptSegment ? stripStreamBreakMarker(content) : content;
+        let textMetadata = includeAgentError ? projectedMetadata : contentMetadata;
+        if (streamInterruptionReason && !streamBreakKeptSegment && (recoveryMessage || isPersistedStreamInterruptionMessage(msg))) {
+          const partial = streamInterruptionReason === 'user' ? stoppedPartialText(msg, messages, content) : null;
+          if (partial === null) {
+            const bare = bareInterruptionNode(msg, messages, streamInterruptionReason);
+            if (bare) turn.nodes.push(bare);
+            return;
+          }
+          projectedContent = partial;
+          // 停止原因由输入框上方通知呈现，正文节点不参与中断信号判断。
+          textMetadata = { ...textMetadata, streamInterruptionReason: undefined };
+        }
+        if (streamBreakKeptSegment && !projectedContent.trim()) {
+          const bare = bareInterruptionNode(msg, messages, streamInterruptionReason);
+          if (bare) turn.nodes.push(bare);
+          return;
+        }
         // 模型回显：小模型有时把工具结果 JSON 当正文复述，整段吞掉不当答案渲染。
         if (isToolResultEcho(content)) return;
         // 去重：连续相同的模型决策只在首个节点显示，避免每条消息都刷"用户选择 mimo"
         // 但策略解释字段变化时必须保留，否则 external engine / billing / fallback 诊断会被压掉。
+        // 空正文节点（reasoning/agentError 载体；重放侧中间轮正文不落库、形状就是空）
+        // 不承载 chip，但 run 边界照记（见上方账本注释）；本 run 的 chip 尚未落到可见
+        // 节点时顺延给下一个有正文的节点，直播（草稿带流式正文）与重放（只剩终稿正文）
+        // 落到同一个可见落点。
         let modelDecision = msg.modelDecision;
         if (modelDecision) {
           const key = buildModelDecisionProjectionKey(modelDecision);
-          if (key === lastModelDecisionKey) {
+          if (key !== lastModelDecisionKey) {
+            lastModelDecisionKey = key;
+            modelDecisionDisplayPending = true;
+          }
+          if (!modelDecisionDisplayPending) {
+            modelDecision = undefined;
+          } else if (!projectedContent.trim()) {
             modelDecision = undefined;
           } else {
-            lastModelDecisionKey = key;
+            modelDecisionDisplayPending = false;
           }
         }
         const attachReasoning = !reasoningAttachedForMessage;
@@ -661,11 +619,14 @@ export function projectTurns(
           thinking: attachReasoning ? msg.thinking : undefined,
           artifacts: msg.artifacts,
           modelDecision,
-          metadata: projectedMetadata,
+          metadata: index && index > 1 && textMetadata?.backgroundTaskPreannounce
+            ? { ...textMetadata, backgroundTaskPreannounce: undefined }
+            : textMetadata,
         });
       };
 
       const pushToolCallNode = (tc: NonNullable<Message['toolCalls']>[number]) => {
+        if (tc.result?.metadata?.envAssist) return;
         if (!recoveryMessage && interruptedToolCallIds.has(tc.id)
           && !executedToolCallIds.has(tc.id)) return;
         // 真身消息已携带同一调用（且已执行）时，recovery 侧让位不重复成行。
@@ -677,9 +638,10 @@ export function projectTurns(
         // result），按真实结局渲染，剥掉中断标记；否则维持中断单信号。
         const nodeMetadata = recoveryMessage && executedToolCallIds.has(tc.id)
           ? stripStreamRecoveryMarker(msg).metadata
-          : projectedMetadata;
+          : contentMetadata;
         turn.nodes.push({
           id: `${msg.id}-tc-${tc.id}`,
+          messageId: msg.id,
           type: 'tool_call',
           content: '',
           timestamp: msg.timestamp,
@@ -688,6 +650,7 @@ export function projectTurns(
             name: tc.name,
             args: tc.arguments,
             result: tc.result?.output || tc.result?.error,
+            ...(tc.result?.userMessage !== undefined ? { userMessage: tc.result.userMessage } : {}),
             success: tc.result?.success,
             duration: tc.result?.duration,
             outputPath: tc.result?.outputPath,
@@ -698,6 +661,7 @@ export function projectTurns(
             stepLabel: tc.stepLabel,
             targetContext: tc.targetContext,
             expectedOutcome: tc.expectedOutcome,
+            guiTakeoverDisclosure: tc.guiTakeoverDisclosure,
           },
           metadata: nodeMetadata,
         });
@@ -749,7 +713,7 @@ export function projectTurns(
         // 错误卡片尾随在工具行之后：带 agentError 的消息即使 content_parts 全是工具
         // 调用，也要补一个空正文节点承载 AgentErrorCard，否则失败无任何可见落点。
         if (hasAgentError) {
-          pushAssistantTextNode('');
+          pushAssistantTextNode('', textIndex + 1, true);
         }
 
         // content_parts 是权威交错顺序。走到这里若仍 textIndex===0，说明 parts 里没有
@@ -761,7 +725,7 @@ export function projectTurns(
       }
 
       if (hasContent || hasReasoning || hasAgentError) {
-        pushAssistantTextNode(msg.content);
+        pushAssistantTextNode(msg.content, undefined, true);
       }
 
       for (const tc of msg.toolCalls ?? []) {
@@ -807,6 +771,12 @@ export function projectTurns(
 
   anchorVoiceTaskArtifactsToCompletionBroadcast(turns, voiceArtifactAnchors);
 
+  // 后台代理续跑提示整段会话只挂一处：最后一条失败消息的最后一个节点（同一消息被重复投影也只一个）。
+  const lastFailureNodes = turns.flatMap((turn) => turn.nodes)
+    .filter((node) => node.messageId === lastFailureId && node.metadata?.agentError);
+  const lastFailureNode = lastFailureNodes.at(-1);
+  if (lastFailureNode) lastFailureNode.agentErrorLast = true;
+
   // X5.5-D5：语音派出的 run 刻意活得比通话久，挂断后 run 的收尾文本 timestamp
   // 晚于摘要卡的 endedAt——摘要卡因此不在消息流最后。展示层把摘要卡钉到所在轮
   // 末尾（不改落库时序），恒排在这通电话 episode 的内容之后。
@@ -816,8 +786,9 @@ export function projectTurns(
   // the in-flight task. Normal user turns can still be active while waiting
   // for the first assistant response.
   let activeTurnIndex = -1;
-  if (isProcessing && turns.length > 0) {
-    const latestTurn = turns[turns.length - 1];
+  const latestConversationIndex = getLastConversationTurnIndex(turns);
+  if (isProcessing && latestConversationIndex >= 0) {
+    const latestTurn = turns[latestConversationIndex];
     // 钉在轮尾的通话摘要卡不是活动内容（D5）——判断轮尾时跳过它，否则钉尾会把
     // 在跑的派活轮从 active 上顶下来（lastNode 变成 system，流式标记丢失）。
     const latestNode = lastNonVoiceSummaryNode(latestTurn);
@@ -834,12 +805,13 @@ export function projectTurns(
     // 跳过它，让下面的回扫继续找到真正在跑的那一轮。
     if (latestNode?.type === 'user' && !isDirectRoutedUserTurn && !isVoiceSubtitleTail) {
       latestTurn.status = 'streaming';
-      activeTurnIndex = turns.length - 1;
+      activeTurnIndex = latestConversationIndex;
     }
 
     for (let index = turns.length - 1; index >= 0; index -= 1) {
       if (activeTurnIndex >= 0) break;
       const candidateTurn = turns[index];
+      if (candidateTurn.standalone) continue;
       const lastNode = lastNonVoiceSummaryNode(candidateTurn);
       if (!lastNode) continue;
 
@@ -856,6 +828,7 @@ export function projectTurns(
     }
   }
 
+  projectAgentErrorRuns(messages, turns);
   markFeedbackEligibleNodes(turns);
   markRecoveredFailures(turns);
 
@@ -869,6 +842,15 @@ export function projectTurns(
     activeTurnIndex,
   };
   });
+}
+
+/** 按 taskId 倒查发起这个后台任务的轮（delegate_task 等工具结果里的 sessionTask.tasks）。 */
+function findDelegatedTaskTurn(turns: TraceTurn[], taskId: string | undefined): TraceTurn | undefined {
+  if (!taskId) return undefined;
+  return [...turns].reverse().find((turn) => turn.nodes.some((node) => {
+    const tasks = (node.toolCall?.metadata?.sessionTask as { tasks?: Array<{ taskId?: string }> } | undefined)?.tasks;
+    return tasks?.some((task) => task.taskId === taskId);
+  }));
 }
 
 /** 按 workItemId 倒查最近的 voiceDispatch 派活轮（matched-turn 挂轮策略专用）。 */
@@ -958,20 +940,16 @@ function markFeedbackEligibleNodes(turns: TraceTurn[]): void {
  * 或非空的助手正文/最终答案），说明这次失败已被恢复——标记 recovered，让 UI 把它降级
  * 为安静脚注，而不是用最差的中间步骤顶着红色 failed 当整轮头条。
  *
- * 降级只在两种情况下发生，别的失败一律照原样红着：
+ * 降级只在三种情况下发生，别的失败一律照原样红着：
  *  1. 【联网检索类工具】（web search / fetch）之后出现任意成功标志——这类"换搜索源/
  *     换抓取方式重试"是常态恢复模式；
  *  2. 【Edit】之后出现**同一处**编辑成功——判据是 editKey（路径 + 编辑项列表
  *     （old/new/replace_all，多 item 按序）全等，形状经 normalizeEditArgs 归一，
  *     兼容注册的 edits[] 形状与 legacy edit_file 平铺形状），不是"后面有别的成功
  *     就算"。Edit 的失败多半是独立真错误，只有当模型确实把同一处改成功了，那次
- *     失败才算被自己收尾。Bash 及其余工具不参与降级。
+ *     失败才算被自己收尾；
+ *  3. 【系统关卡封口行】（metadata.bounced，见 failureRecovery.ts）。Bash 的真实失败不参与降级。
  */
-function isRecoverableRetrievalTool(name: string | undefined): boolean {
-  if (!name) return false;
-  return /web|search|fetch|tavily|exa|perplexity|brave/i.test(name);
-}
-
 function markRecoveredFailures(turns: TraceTurn[]): void {
   for (const turn of turns) {
     let laterSuccess = false;
@@ -998,7 +976,7 @@ function markRecoveredFailures(turns: TraceTurn[]): void {
         node.type === 'tool_call' &&
         node.toolCall?.success === false &&
         laterSuccess &&
-        isRecoverableRetrievalTool(node.toolCall.name)
+        isRecoverableAfterLaterSuccess(node.toolCall)
       ) {
         node.toolCall.recovered = true;
       }

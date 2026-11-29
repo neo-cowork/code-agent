@@ -54,6 +54,7 @@ import {
 } from '../../../shared/constants';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
 import { resolveProviderBaseUrl, resolveProviderApiKey } from '../providers/providerResolution';
+import { describeBadSuccessBody, isRetryableBadSuccessBody, toBadSuccessBodyUserError, BAD_SUCCESS_BODY_MAX_RETRIES } from '../providers/badSuccessBody';
 import {
   withTransientRetry,
   isRetryableModelCallError,
@@ -74,7 +75,9 @@ import {
 } from '../providers/shared';
 import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
+import { getHostUiLocale, getHostUiSurface } from '../../config/hostUiLocale';
 import { logger, makeAiSdkFetch } from './aiSdkFetch';
+import { splitThinkTags } from '../../../shared/modelMarkupStrip';
 import {
   isInferenceClientTimeoutError,
   makeInferenceClientTimeoutError,
@@ -82,8 +85,9 @@ import {
   notifyStreamRetry,
   withRequestTimeout,
 } from './inferenceRetryNotify';
-import { buildVendorCompatSettings, resolveAiSdkProviderOptions } from './aiSdkVendorCompat';
+import { buildVendorCompatSettings, resolveAiSdkProviderOptions, resolveAiSdkReasoning } from './aiSdkVendorCompat';
 import { buildAiSdkPrompt, type AiSdkPromptShape } from './aiSdkPromptBuilder';
+import { createB2DedupGate, withB2ContinuationHint, type B2DedupGate } from './aiSdkStreamResumeDedup';
 import { normalizeAnthropicBaseUrl, resolveAdapterProtocol } from './aiSdkProtocol';
 import {
   buildStreamResponse,
@@ -208,7 +212,7 @@ function resolveModel(
         apiKey: req.apiKey,
         // transformRequestBody is applied inside the fetch wrapper (it is not a
         // native createOpenAICompatible option); includeUsage/headers are native.
-        fetch: makeAiSdkFetch(config.provider, vendor.transformRequestBody),
+        fetch: makeAiSdkFetch(config.provider, vendor.transformRequestBody, { dropRejectedReasoningEffort: true }),
         ...vendor,
       })(config.model);
     }
@@ -662,6 +666,7 @@ async function runInferenceViaAiSdk(
       options?.cacheRetention === 'none'
         ? aiMessages
         : applyAnthropicCacheBreakpoints(aiMessages, requestConfig.provider),
+      resolveModelCapabilities(requestConfig.provider, requestConfig.model).requestCompat?.describeThinkTags,
     );
   } catch (err) {
     const stage = !aiTools && tools.length > 0 && req.supportsTool ? 'buildTools' : 'toAiMessages';
@@ -706,7 +711,7 @@ async function generateViaAiSdk(params: {
             tools: aiTools,
             abortSignal: guard.signal,
             temperature: requestTemperature,
-            ...(config.reasoningEffort && config.reasoningEffort !== 'max' ? { reasoning: config.reasoningEffort } : {}),
+            ...(resolveAiSdkReasoning(config) ? { reasoning: resolveAiSdkReasoning(config) } : {}),
             ...(providerOptions ? { providerOptions } : {}),
             ...(options?.toolChoice ? { toolChoice: options.toolChoice as ToolChoice<ToolSet> } : {}),
             ...(typeof config.maxTokens === 'number' && Number.isFinite(config.maxTokens)
@@ -714,6 +719,8 @@ async function generateViaAiSdk(params: {
             maxRetries: 0,
           });
         } catch (err) {
+          const badBody = describeBadSuccessBody(err);
+          if (badBody) logger.warn(badBody);
           if (guard.timedOut() && !signal?.aborted) {
             throw makeInferenceClientTimeoutError(requestTimeoutMs, err);
           }
@@ -740,7 +747,7 @@ async function generateViaAiSdk(params: {
     );
   } catch (err) {
     logInferenceFailure(err, 'generateText', config, messages);
-    throw err;
+    throw toBadSuccessBodyUserError(err);
   }
 
   let responseText = result.text;
@@ -791,16 +798,22 @@ async function generateViaAiSdk(params: {
   // contentParts：text 与 tool_call 的交错顺序。老路径(openaiWrapper)对 tool_use 会带它，
   // 下游据此把 assistant.content 建成数组；缺了会建成字符串，Neo 转换器下一轮
   // 对其 .content.filter 崩（"r.content.filter is not a function"）。对齐契约。
+  const { content, reasoning } = splitThinkTags(responseText, result.reasoningText ?? '');
+  if (content !== responseText) {
+    logger.debug('[AiSdkAdapter] think markup split', {
+      exit: 'generateViaAiSdk', contentCharsBefore: responseText.length, contentCharsAfter: content.length,
+    });
+  }
   const contentParts: NonNullable<ModelResponse['contentParts']> = [];
-  if (responseText) contentParts.push({ type: 'text', text: responseText });
+  if (content) contentParts.push({ type: 'text', text: content });
   for (const tc of toolCalls) contentParts.push({ type: 'tool_call', toolCallId: tc.id });
 
   return {
     type: toolCalls.length > 0 ? 'tool_use' : 'text',
-    content: responseText,
+    content,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     contentParts: contentParts.length > 0 ? contentParts : undefined,
-    thinking: result.reasoningText || undefined,
+    thinking: reasoning || undefined,
     usage: normalizeAiSdkUsage(result.usage ?? {}),
     finishReason: result.finishReason,
   };
@@ -830,8 +843,11 @@ async function streamViaAiSdk(params: {
   // 首字节看门狗超时驱动的重试单独计数（issue #1989，对齐非流式 maxTimeoutRetries）：
   // 每次首字节超时最坏烧满 firstByteMs 窗口，与普通瞬态错误分开封顶。
   let timeoutRetriesUsed = 0;
+  let badBodyRetriesUsed = 0;
   // 续接 attempt 的 accumulator 断点态 seed（见 seedAccumulatorFromBreakpoint）；null = 全新累积器。
   let resumeSeed: StreamAccumulator | null = null;
+  // B2 已保留（已落库展示）的文本，跨多次断流累计；非空时续答请求带续写提示并做开头去重。
+  let b2KeptText = '';
   // 断流 attempt 已上报 usage 的累积（刀 3 合并记账）：成功时并入最终 usage = Σ attempts。
   let usageFromBrokenAttempts: StreamUsageTotal | undefined;
   const snapshotInterval = options?.snapshotIntervalMs ?? DEFAULT_SNAPSHOT_INTERVAL_MS;
@@ -861,6 +877,14 @@ async function streamViaAiSdk(params: {
         });
       }
     }
+    let b2Dedup: B2DedupGate | null = null;
+    if (b2KeptText && !accResumedFromBreakpoint) {
+      attemptPrompt = withB2ContinuationHint(attemptPrompt, b2KeptText);
+      b2Dedup = createB2DedupGate(b2KeptText, ({ reason, commonChars, keptChars }) => {
+        const log = reason === 'restated-trimmed' ? logger.info : logger.warn;
+        log.call(logger, `[AiSdkAdapter] B2 续答开头去重 reason=${reason} commonChars=${commonChars} keptChars=${keptChars}${reason === 'restated-trimmed' ? ` trimmedChars=${commonChars}` : ''}`);
+      });
+    }
     let emittedOutput = false;
     let lastEstimateAt = 0;
     let lastSnapshotAt = 0;
@@ -868,8 +892,7 @@ async function streamViaAiSdk(params: {
     const emitSnapshot = (isFinal: boolean): void => {
       if (!onSnapshot) return;
       const snapshot: StreamSnapshot = {
-        content: acc.content,
-        reasoning: acc.reasoning,
+        ...splitThinkTags(acc.content, acc.reasoning),
         toolCalls: [...acc.toolCalls.values()].map((t) => ({
           id: t.id, name: t.name, arguments: stringifyArgs(t.input, t.argsText),
         })),
@@ -878,6 +901,29 @@ async function streamViaAiSdk(params: {
         isFinal,
       };
       onSnapshot(snapshot);
+    };
+
+    const emitText = (delta: string): void => {
+      if (acc.lastPartType !== 'text') {
+        acc.contentParts.push({ type: 'text', text: '' });
+        acc.lastPartType = 'text';
+      }
+      const lastPart = acc.contentParts[acc.contentParts.length - 1];
+      if (lastPart?.type === 'text') lastPart.text += delta;
+      acc.content += delta;
+      acc.charCount += delta.length;
+      emittedOutput = true;
+      onStream({ type: 'text', content: delta });
+      const now = Date.now();
+      if (now - lastEstimateAt > TOKEN_ESTIMATE_INTERVAL_MS) {
+        lastEstimateAt = now;
+        onStream({ type: 'token_estimate', inputTokens: 0, outputTokens: Math.ceil(acc.charCount / 4) });
+      }
+    };
+    // B2 去重暂扣的开头文本在流结束 / 工具调用前定案放行，保证 text 先于 tool_call 入 contentParts。
+    const flushDedup = (): void => {
+      const tail = b2Dedup?.finish();
+      if (tail) emitText(tail);
     };
 
     // 首字节 / inactivity 看门狗：AI SDK 流式默认无超时，旧 sseStream 路径有
@@ -908,7 +954,7 @@ async function streamViaAiSdk(params: {
         tools: aiTools,
         abortSignal: streamSignal,
         temperature: requestTemperature,
-        ...(config.reasoningEffort && config.reasoningEffort !== 'max' ? { reasoning: config.reasoningEffort } : {}),
+        ...(resolveAiSdkReasoning(config) ? { reasoning: resolveAiSdkReasoning(config) } : {}),
         ...(providerOptions ? { providerOptions } : {}),
         ...(options?.toolChoice ? { toolChoice: options.toolChoice as ToolChoice<ToolSet> } : {}),
         // 主 loop 的 artifact 生成/修复按阶段 cap maxTokens，必须透传给 SDK 保住上限；
@@ -925,25 +971,13 @@ async function streamViaAiSdk(params: {
       for await (const part of result.stream as AsyncIterable<TextStreamPart<ToolSet>>) {
         // 收到任意事件即重置为 inactivity 窗口（首个事件顺带解除 first-byte 窗口）。
         armWatchdog(inactivityMs, 'stream inactivity');
+        if (part.type === 'tool-input-start' || part.type === 'tool-call') flushDedup();
         switch (part.type) {
           case 'text-delta': {
-            const delta = part.text;
+            if (part.text) emittedOutput = true; // 暂扣中的文本也算已出字：断流仍走续接预算而非首字节前重试
+            const delta = b2Dedup ? b2Dedup.push(part.text) : part.text;
             if (!delta) break;
-            if (acc.lastPartType !== 'text') {
-              acc.contentParts.push({ type: 'text', text: '' });
-              acc.lastPartType = 'text';
-            }
-            const lastPart = acc.contentParts[acc.contentParts.length - 1];
-            if (lastPart?.type === 'text') lastPart.text += delta;
-            acc.content += delta;
-            acc.charCount += delta.length;
-            emittedOutput = true;
-            onStream({ type: 'text', content: delta });
-            const now = Date.now();
-            if (now - lastEstimateAt > TOKEN_ESTIMATE_INTERVAL_MS) {
-              lastEstimateAt = now;
-              onStream({ type: 'token_estimate', inputTokens: 0, outputTokens: Math.ceil(acc.charCount / 4) });
-            }
+            emitText(delta);
             break;
           }
           case 'reasoning-delta': {
@@ -1002,6 +1036,7 @@ async function streamViaAiSdk(params: {
         }
       }
 
+      flushDedup();
       stopWatchdog();
       // 正常完成：发 usage + complete（对齐 sseStream），落最终 snapshot，累积成 ModelResponse。
       healthMonitor.recordSuccess(config.provider, Date.now() - startTime, { model: config.model });
@@ -1035,6 +1070,9 @@ async function streamViaAiSdk(params: {
       // 可重试判定要作用在「改写后的有效错误」上：看门狗超时的原始 err 是 'aborted'
       // （不是瞬态文案），改写后的 'first-byte/stream inactivity timeout' 才是。
       const effectiveErr = watchdogTimedOut ? new Error(msg, { cause: err }) : err;
+      const badBody = describeBadSuccessBody(err);
+      if (badBody) logger.warn(badBody);
+      const badBodyCapHit = isRetryableBadSuccessBody(err) && badBodyRetriesUsed >= BAD_SUCCESS_BODY_MAX_RETRIES;
       // emittedOutput 闸门：已向用户吐过 delta → 绝不重试（避免重复 emit）；只在首个可见
       // delta 之前的瞬态失败才重试，复用模型调用层统一可重试判定（status 429/5xx +
       // 网络瞬态文案/code，401/403/400 等确定性错误不重试）。
@@ -1042,12 +1080,13 @@ async function streamViaAiSdk(params: {
       // 每次最坏烧满 firstByteMs 窗口，预算耗尽即落终错（provider fallback 还有机会）。
       const timeoutCapHit = watchdogTimedOut && timeoutRetriesUsed >= INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX;
       if (timeoutCapHit) logger.warn(`[AiSdkAdapter] 首字节超时重试已达上限 (${INFERENCE_TIMEOUTS.TIMEOUT_RETRY_MAX})，放弃重试: "${msg}"`);
-      if (!emittedOutput && attempt < maxRetries && !signal?.aborted && !timeoutCapHit && isRetryableModelCallError(effectiveErr)) {
+      if (!emittedOutput && attempt < maxRetries && !signal?.aborted && !timeoutCapHit && !badBodyCapHit && isRetryableModelCallError(effectiveErr)) {
         // 挂起只认可停靠 run 的调用链（runWithQuotaWaitSuspendEligibility）；其余调用方
         // 保持首字节前封顶重试，耗尽后照常走 provider 降级，绝不静默转取消。
         const quotaSuspend = watchdogTimedOut || !isQuotaWaitSuspendEligible() ? null : quotaSuspendErrorFor(err);
         if (quotaSuspend) throw quotaSuspend;
         if (watchdogTimedOut) timeoutRetriesUsed += 1;
+        if (isRetryableBadSuccessBody(err)) badBodyRetriesUsed += 1;
         // B1 续接 attempt 的首字节前瞬态失败：断点态不能随「全新累积器」重置丢掉
         // （resumeSeed 已在循环顶消费）——挂回后再 continue，重试仍是 prefix 形状。
         if (accResumedFromBreakpoint) resumeSeed = acc;
@@ -1099,6 +1138,7 @@ async function streamViaAiSdk(params: {
           // await：调用方在 stream_break 分支里先落库断点 partial——落库完成前不进退避
           // 与重发，续答终稿不可能抢在 partial 前面写入（PR #1833 复审 Important）。
           await onStream({ type: 'stream_break', error: msg });
+          b2KeptText += acc.content;
           logger.info(`[AiSdkAdapter] B2 诚实分段：断点 partial（${acc.charCount} 字符）交调用方落库，续答另起新消息 (${reconnectsUsed}/${reconnectMax})`);
         }
         // 退避复用 computeRetryBackoffMs（base 1s + ±25% jitter），续接场景封顶 4s（ADR D4：
@@ -1124,11 +1164,12 @@ async function streamViaAiSdk(params: {
         if (!signal?.aborted) continue;
       }
       healthMonitor.recordFailure(config.provider, { cancelled: isCancellationError(err, signal), model: config.model, error: err });
+      const finalErr = toBadSuccessBodyUserError(effectiveErr);
       if (!signal?.aborted) {
-        onStream({ type: 'error', error: summarizeModelErrorForUser(msg), ...(code ? { errorCode: code } : {}) });
+        onStream({ type: 'error', error: summarizeModelErrorForUser(finalErr instanceof Error ? finalErr.message : msg, undefined, getHostUiLocale(), getHostUiSurface()), ...(code ? { errorCode: code } : {}) });
       }
       logInferenceFailure(effectiveErr, 'streamText', config, messages);
-      throw effectiveErr;
+      throw finalErr;
     }
   }
 }

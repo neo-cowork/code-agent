@@ -13,6 +13,7 @@ import {
 } from '../../../src/renderer/utils/toolExecutionPresentation';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
+import { SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } from '../../../src/shared/constants';
 
 function makeToolCall(overrides: Partial<ToolCall> & Pick<ToolCall, 'name'>): ToolCall {
   return {
@@ -23,6 +24,20 @@ function makeToolCall(overrides: Partial<ToolCall> & Pick<ToolCall, 'name'>): To
 }
 
 describe('toolExecutionPresentation', () => {
+  it.each([zh, en])('uses a localized reason for a denied Reminders read', (translations) => {
+    const call = makeToolCall({
+      name: 'reminders',
+      result: {
+        toolCallId: 'tool-1',
+        success: false,
+        error: 'The complete user-facing answer is exactly this single everyday sentence',
+        metadata: { code: 'not_authorized', accessProbeDenied: true },
+      },
+    });
+    expect(humanizeToolFailureReason(call, translations)).toBe(translations.toolErrors.remindersReadDenied);
+    expect(resolveCollapsedFailureSummary(call, translations)).toBeNull();
+  });
+
   it('classifies tool source for builtin, mcp, computer, and memory tools', () => {
     expect(getToolCapabilitySource('Read')).toBe('builtin');
     expect(getToolCapabilitySource('mcp__github__get_issue')).toBe('mcp');
@@ -474,6 +489,16 @@ describe('humanizeToolFailureReason — failureCode 优先翻成一句人话', (
     expect(reason).not.toBe(zh.toolStepHumanize.failureReasonMissing);
   });
 
+  it('批准后沙盒仍拒绝删除：中文结果卡同时说明原因和下一步', () => {
+    const reason = humanizeToolFailureReason(failedCall(
+      SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE,
+      'rm: target: Operation not permitted',
+    ), zh);
+    expect(reason).toBe('你已批准删除该文件，但沙盒仍然拒绝了删除；可以在访达里手动删除，或将文件移到当前工作目录后再试');
+    expect(reason).toContain('沙盒仍然拒绝');
+    expect(reason).toContain('在访达里手动删除');
+  });
+
   it('failureCode 人话优先于 metadata.reason 与原始 error', () => {
     const call = makeToolCall({
       name: 'spawn_agent',
@@ -495,5 +520,243 @@ describe('humanizeToolFailureReason — failureCode 优先翻成一句人话', (
   it('折叠摘要有 failureCode 人话时不再叠 fallbackSummary', () => {
     const call = failedCall('worktree-create-failed');
     expect(resolveCollapsedFailureSummary(call, zh)).toBeNull();
+  });
+});
+
+describe('humanizeToolFailureReason — 裸工程错误码翻成人话 + 下一步（FB-746）', () => {
+  function codeFailedCall(code: string): ToolCall {
+    return makeToolCall({
+      name: 'Read',
+      result: {
+        toolCallId: 'tool-code-1',
+        success: false,
+        error: `ENOENT: no such file or directory, open '/x'`,
+        metadata: { code },
+      },
+    });
+  }
+
+  it('ENOENT / INVALID_ARGS / FS_ERROR 显示原因 + 下一步，不再「错误码 X」', () => {
+    for (const code of ['ENOENT', 'INVALID_ARGS', 'FS_ERROR'] as const) {
+      const reason = humanizeToolFailureReason(codeFailedCall(code), zh);
+      expect(reason, code).toBe(zh.toolStepHumanize.rawFailureCodes[code]);
+      expect(reason, code).not.toContain('错误码');
+      expect(reason, code).not.toContain(code);
+      const reasonEn = humanizeToolFailureReason(codeFailedCall(code), en);
+      expect(reasonEn, code).toBe(en.toolStepHumanize.rawFailureCodes[code]);
+    }
+  });
+
+  it('未登记的全大写码走 generic 兜底句，不漏原始码', () => {
+    const reason = humanizeToolFailureReason(codeFailedCall('E_WHATEVER'), zh);
+    expect(reason).toBe(zh.toolStepHumanize.rawFailureCodeFallback);
+    expect(reason).not.toContain('E_WHATEVER');
+    expect(humanizeToolFailureReason(codeFailedCall('E_WHATEVER'), en))
+      .toBe(en.toolStepHumanize.rawFailureCodeFallback);
+  });
+
+  it('日历 unavailable 的折叠行走已登记人话，不暴露小写连接器码', () => {
+    const call = makeToolCall({
+      name: 'calendar_list_events',
+      result: {
+        toolCallId: 'tool-calendar-unavailable',
+        success: false,
+        error: 'Calendar is only available in the Agent Neo desktop app on macOS. （日历只能在 macOS 的 Agent Neo 桌面版里使用。）',
+        metadata: { code: 'unavailable' },
+      },
+    });
+    const reason = humanizeToolFailureReason(call, zh);
+    expect(reason).toBe(zh.toolStepHumanize.rawFailureCodeFallback);
+    expect(reason).not.toContain('错误码');
+    expect(reason).not.toContain('unavailable');
+    const reasonEn = humanizeToolFailureReason(call, en);
+    expect(reasonEn).toBe(en.toolStepHumanize.rawFailureCodeFallback);
+    expect(reasonEn).not.toContain('Error code');
+    expect(reasonEn).not.toContain('unavailable');
+  });
+
+  it('数字退出码与 HTTP nnn 保持「错误码 …」原样', () => {
+    expect(humanizeToolFailureReason(codeFailedCall('HTTP 404'), zh))
+      .toBe(zh.toolStepHumanize.failureCode.replace('{code}', 'HTTP 404'));
+    const exitCall = makeToolCall({
+      name: 'Bash',
+      result: {
+        toolCallId: 'tool-exit-1',
+        success: false,
+        error: 'process exited with code 137',
+        metadata: { exitCode: 137 },
+      },
+    });
+    expect(humanizeToolFailureReason(exitCall, zh)).toBe(zh.toolStepHumanize.failureCode.replace('{code}', '137'));
+  });
+
+  it('persisted spawn_agent invalid-agent-id failure infers tool-unavailable copy instead of failureReasonMissing', () => {
+    const persistedSpawnFailedCall: ToolCall = {
+      id: 'call_5fa74e436eb64c64be688ce9',
+      name: 'spawn_agent',
+      arguments: {
+        role: 'general-purpose',
+        task: '严格按以下两阶段执行，不得偏离：【阶段一 · 唯一一次工具调用】首先且仅调用一次 Bash 工具，命令为：printf "ok" > /tmp/neo-approve-test.txt',
+      },
+      result: {
+        toolCallId: 'call_5fa74e436eb64c64be688ce9',
+        success: false,
+        error: 'Invalid agent ID: "general-purpose". Valid IDs: coder, reviewer, explore, plan, awaiter, dream, distill, 万卷, 持衡, 数据分析师, 明镜, 溯真, 牧之, 记言, 青禾',
+        duration: 308,
+        metadata: {
+          executionStarted: true,
+          fromCache: false,
+          memoryTainted: true,
+        },
+      },
+    };
+    expect(humanizeToolFailureReason(persistedSpawnFailedCall, zh))
+      .toBe(zh.toolStepHumanize.failureCodes['tool-unavailable']);
+    expect(humanizeToolFailureReason(persistedSpawnFailedCall, zh))
+      .not.toBe(zh.toolStepHumanize.failureReasonMissing);
+  });
+
+  it('ENOENT 失败卡说「找不到这个文件或目录」，不再说「被占用/没权限」（N-FIX-LAZY-WORKDIR-READONLY-SEARCH-ENOENT）', () => {
+    const reasonZh = humanizeToolFailureReason(codeFailedCall('ENOENT'), zh);
+    expect(reasonZh).toBe(zh.toolStepHumanize.rawFailureCodes.ENOENT);
+    expect(reasonZh).toContain('找不到');
+    expect(reasonZh).toContain('路径');
+    // 不得落成 FS_ERROR 的「被占用 / 权限」口径
+    expect(reasonZh).not.toBe(zh.toolStepHumanize.rawFailureCodes.FS_ERROR);
+    expect(reasonZh).not.toContain('被占用');
+    expect(reasonZh).not.toContain('权限');
+    const reasonEn = humanizeToolFailureReason(codeFailedCall('ENOENT'), en);
+    expect(reasonEn).toBe(en.toolStepHumanize.rawFailureCodes.ENOENT);
+    expect(reasonEn).toContain('Could not find');
+    expect(reasonEn.toLowerCase()).not.toContain('in use');
+    expect(reasonEn.toLowerCase()).not.toContain('access');
+  });
+
+});
+
+
+describe('foreground wait validation copy', () => {
+  const error = 'foregroundBlockingBudgetMs must be less than role execution timeout (1200000 >= 900000)';
+  it.each([
+    [zh, '助手设置的等待时间超过了允许的上限，需要缩短', '这次任务的额度已经用完'],
+    [en, 'The wait time the assistant set exceeds the allowed limit and must be shortened.', 'This task used up its budget'],
+  ] as const)('shows the wait correction and preserves genuine budget copy (%#)', (t, expected, budgetCopy) => {
+    const call = makeToolCall({ name: 'spawn_agent', result: {
+      toolCallId: 'wait-argument', success: false, error,
+      metadata: { failureCode: 'invalid-arguments' },
+    } });
+    expect(humanizeToolFailureReason(call, t)).toBe(expected);
+    expect(humanizeToolError(error, call.name, t, call.result?.metadata)).toEqual({ summary: expected });
+    expect(humanizeToolFailureReason(call, t)).not.toMatch(/budget|quota|额度|预算|充值/iu);
+    expect(resolveToolTerminalOutcomeKey(call)).toBe('failed-tool');
+    // Historical rows may retain only the original English validation error.
+    expect(humanizeToolFailureReason({ ...call, result: { ...call.result!, metadata: {} } }, t)).toBe(expected);
+    const exhausted = { ...call, result: { ...call.result!, error: 'budget exhausted', metadata: { failureCode: 'budget-exhausted' } } };
+    expect(humanizeToolFailureReason(exhausted, t)).toBe(budgetCopy);
+    expect(resolveToolTerminalOutcomeKey(exhausted)).toBe('failed-budget');
+  });
+});
+
+describe('connector failure codes folded reason (mail / calendar / reminders)', () => {
+  it('surfaces authorization reason + next step for mail not_authorized in zh and en without leaking scripts or wrong language', () => {
+    const mailDeniedCall = makeToolCall({
+      name: 'mail',
+      result: {
+        toolCallId: 'mail-auth-1',
+        success: false,
+        error: 'Mail 未获授权：请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 控制 Mail，然后重试。',
+        metadata: { code: 'not_authorized' },
+      },
+    });
+    const zhReason = humanizeToolFailureReason(mailDeniedCall, zh);
+    expect(zhReason).toBe(zh.toolStepHumanize.connectorFailureCodes.not_authorized.mail.folded);
+    expect(zhReason).toContain('未获授权');
+    expect(zhReason).toContain('自动化');
+    expect(zhReason).not.toBe(zh.toolStepHumanize.rawFailureCodeFallback);
+    expect(zhReason).not.toBe(zh.toolStepHumanize.failureReasonMissing);
+    expect(zhReason).not.toMatch(/osascript|-1743|not_authorized/i);
+    expect(resolveCollapsedFailureSummary(mailDeniedCall, zh)).toBeNull();
+
+    const enReason = humanizeToolFailureReason(mailDeniedCall, en);
+    expect(enReason).toBe(en.toolStepHumanize.connectorFailureCodes.not_authorized.mail.folded);
+    expect(enReason).toContain('not authorized');
+    expect(enReason).toContain('Automation');
+    expect(enReason).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(enReason).not.toBe(en.toolStepHumanize.rawFailureCodeFallback);
+    expect(enReason).not.toBe(en.toolStepHumanize.failureReasonMissing);
+    expect(resolveCollapsedFailureSummary(mailDeniedCall, en)).toBeNull();
+  });
+
+  it('surfaces not_found reason + next step for mail, calendar, and reminders in zh and en', () => {
+    for (const [toolName, domain] of [
+      ['mail', 'mail'],
+      ['calendar', 'calendar'],
+      ['reminders_create', 'reminders'],
+    ] as const) {
+      const call = makeToolCall({
+        name: toolName,
+        result: {
+          toolCallId: `${toolName}-not-found`,
+          success: false,
+          error: `${toolName} not found`,
+          metadata: { code: 'not_found' },
+        },
+      });
+      expect(humanizeToolFailureReason(call, zh), toolName)
+        .toBe(zh.toolStepHumanize.connectorFailureCodes.not_found[domain].folded);
+      expect(humanizeToolFailureReason(call, en), toolName)
+        .toBe(en.toolStepHumanize.connectorFailureCodes.not_found[domain].folded);
+      expect(humanizeToolFailureReason(call, en), toolName).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(humanizeToolError(call.result?.error, toolName, zh, call.result?.metadata)).toEqual({
+        summary: zh.toolStepHumanize.connectorFailureCodes.not_found[domain].summary,
+        detail: zh.toolStepHumanize.connectorFailureCodes.not_found[domain].detail,
+      });
+    }
+  });
+
+  it('surfaces concrete reason for reminders_create unknown list (both structured code and legacy rows without code)', () => {
+    const legacyUnknownList = makeToolCall({
+      name: 'reminders_create',
+      result: {
+        toolCallId: 'rem-unknown-legacy',
+        success: false,
+        error: 'Reminders create failed: No reminder list named "不存在的清单". Available lists: Reminders. Omit list to use the default list.',
+        metadata: { action: 'create_reminder', connector: 'reminders', list: '不存在的清单' },
+      },
+    });
+    expect(humanizeToolFailureReason(legacyUnknownList, zh))
+      .toBe(zh.toolStepHumanize.connectorFailureCodes.not_found.reminders.folded);
+    expect(humanizeToolFailureReason(legacyUnknownList, en))
+      .toBe(en.toolStepHumanize.connectorFailureCodes.not_found.reminders.folded);
+    expect(humanizeToolFailureReason(legacyUnknownList, en)).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('surfaces concrete reason for calendar/reminders not_authorized without disturbing reminders accessProbeDenied', () => {
+    const calendarDenied = makeToolCall({
+      name: 'calendar',
+      result: {
+        toolCallId: 'cal-denied',
+        success: false,
+        error: 'Calendar access has not been allowed yet.',
+        metadata: { code: 'not_authorized' },
+      },
+    });
+    expect(humanizeToolFailureReason(calendarDenied, zh))
+      .toBe(zh.toolStepHumanize.connectorFailureCodes.not_authorized.calendar.folded);
+    expect(humanizeToolFailureReason(calendarDenied, en))
+      .toBe(en.toolStepHumanize.connectorFailureCodes.not_authorized.calendar.folded);
+
+    const remindersCreateDenied = makeToolCall({
+      name: 'reminders_create',
+      result: {
+        toolCallId: 'rem-create-denied',
+        success: false,
+        error: 'Reminders 未获授权 Do not work around this by running osascript',
+        metadata: { code: 'not_authorized', connector: 'reminders' },
+      },
+    });
+    expect(humanizeToolFailureReason(remindersCreateDenied, zh))
+      .toBe(zh.toolStepHumanize.connectorFailureCodes.not_authorized.reminders.folded);
+    expect(humanizeToolFailureReason(remindersCreateDenied, zh)).not.toContain('osascript');
   });
 });

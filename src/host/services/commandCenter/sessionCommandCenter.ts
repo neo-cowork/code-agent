@@ -1,12 +1,27 @@
+import { readableBrowserPage, browserPageFromOutput } from '../../agent/subagentStepCapConclusion';
+import { collectDeliverableFileArtifacts } from '../../tools/artifacts/collectDeliverableFileArtifacts';
+import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../session/approvedRmSettlementTargets';
+import { settleBackgroundOnTaskComplete } from '../../task/backgroundTaskTerminal';
+import { resolveBackgroundRunSettlement } from '../../session/backgroundRunSettlement';
+import { backgroundChildAdmitted, backgroundChildSettled, backgroundParentOwnsChildNotice } from '../../session/backgroundSettlementHold';
+import { registerBackgroundRunGrantScope, releaseRunGrantScope } from '../../permissions/runGrantScope';
+import { notificationService } from '../infra/notificationService';
+import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
+import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
+import { getDeleteIncompleteText } from '../../../shared/i18n/deleteIncomplete';
+import { BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../shared/constants';
+import { getMaxIterations } from '../cloud/featureFlagService';
+import { resolveStoppedTaskOutcome } from './sessionTaskStopConclusion';
 import type { AgentEvent, Message, MessageAttachment, TaskProgressData, ToolProgressData } from '../../../shared/contract';
-import type { TaskProgress } from '../../../shared/contract/backgroundTask';
-import type { ToolResult } from '../../../shared/contract/tool';
+import type { TaskFailure, TaskOutcome, TaskProgress } from '../../../shared/contract/backgroundTask';
+import type { ToolCall, ToolResult } from '../../../shared/contract/tool';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import type { WorkspaceScope } from '../../../shared/contract/project';
 import type { AgentRunOptions } from '../../research/types';
 import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../task/TaskManager';
+import { SESSION_STOP_REQUESTED_EVENT } from '../../task/taskManagerTypes';
 import {
   SessionTaskSlotLedger,
   getSessionTaskConcurrencyPool,
@@ -15,6 +30,17 @@ import {
 } from './sessionTaskSlotLedger';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { createForegroundWake } from './foregroundWake';
+import { BackgroundShellHold } from './backgroundShellHold';
+import {
+  clearSessionCommandTaskMarker,
+  markSessionCommandTaskRunning,
+  settleSessionCommandTaskMarkerForDeferredProjection,
+} from './sessionCommandTaskRestartRecovery';
+import {
+  deferTerminalResultProjectionUntilAccessible,
+  projectTerminalResult,
+} from './terminalResultProjection';
+import { isSessionNotAccessibleError } from './sessionAccessRetry';
 import { getConfigService } from '../core/configService';
 import {
   formatSessionCommandTaskIdleFailure,
@@ -28,6 +54,9 @@ import {
 } from '../../../shared/constants/sessionCommandCenter';
 import type { RuntimeInputMode } from '../../../shared/contract/conversationEnvelope';
 import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../../../shared/constants/runtimeInput';
+import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
+import { composeExpandedDetailText, composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
+import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
 
 const logger = createLogger('SessionCommandCenter');
 
@@ -52,7 +81,14 @@ export interface SessionCommandTask {
   createdAt: number;
   updatedAt: number;
   detail?: string;
+  outcome?: TaskOutcome; rawDetail?: string; verdict?: TaskFailure['verdict']; // 助手自报结局；原始说明只进展开详情；宿主判决码
+  leftoverPaths?: string[];
   summary?: string;
+  /** 模型侧结果文本：detail 规范化后按 SESSION_COMMAND_TASK_RESULT_MODEL_MAX_CHARS 封顶（超限带截断标记）；UI/账本仍读 240 字 summary。 */
+  resultText?: string;
+  stopped?: { content: string; kind: 'step_cap' | 'no_conclusion' | 'error' };
+  /** 这个任务自己的工具调用确认产出的文件交付物（按 taskId 归属的 tool_call_end 累积，终态写进 [任务结果]）。 */
+  deliverableArtifacts?: NormalizedToolArtifactMeta[];
   attachments?: MessageAttachment[];
   options?: AgentRunOptions;
   parentRunId?: string;
@@ -140,10 +176,18 @@ export class SessionCommandCenter {
   private readonly ledgers = new Map<string, SessionTaskSlotLedger>();
   /** 在途工具调用的名字（`${taskId}:${toolCallId}` → 工具名）；tool_call_end 即删，只活在途调用。 */
   private readonly toolNamesByCallId = new Map<string, string>();
+  /** 每个任务最近一次工具调用带的网址：任务没做完就停时，结论里说「最后停留在哪」。 */
+  private readonly lastUrlByTask = new Map<string, string>();
+  /** 主循环报过「撞步数上限」的任务（agent error 事件 code）。 */
+  private readonly stepCapHitTasks = new Set<string>();
+  /** 在途 shell 调用的命令文本（key 同 toolNamesByCallId），只供回收时判断是否可能卡在系统授权框。 */
+  private readonly shellCommandsByCallId = new Map<string, string>();
   /** permission_request ids still unresolved on the agent event stream, per task. */
   private readonly pendingApprovalIdsByTask = new Map<string, Set<string>>();
   /** 本轮审批等待的起点（首张未答审批时刻）；审批清空即删，下一张重新计时。 */
   private readonly approvalWaitStartedAtByTask = new Map<string, number>();
+  /** 子 run 起了后台 Bash 又没再调工具就结束：挂起收尾，等命令退出（见 backgroundShellHold.ts）。 */
+  private readonly shellHold = new BackgroundShellHold();
   private readonly approvalWaitCapMs: number;
   private readonly manager: TaskManager;
   private readonly projectTerminalResult: NonNullable<SessionCommandCenterDependencies['projectTerminalResult']>;
@@ -154,6 +198,12 @@ export class SessionCommandCenter {
   private readonly stopAgentEventObservation?: () => void;
   private readonly onTaskEvent = (event: TaskManagerEvent): void => {
     void this.handleTaskEvent(event);
+  };
+  /** 用户 Stop：排队中的任务尚无 run 可 abort，在这里直接终态化，且不得被前序任务的收线再放行启动。 */
+  private readonly onSessionStopRequested = (event: { sessionId: string }): void => {
+    for (const task of this.tasksBySession.get(event.sessionId)?.values() ?? []) {
+      if (task.status === 'queued') void this.settle(task, 'cancelled', '任务在开始前被取消。');
+    }
   };
 
   constructor(
@@ -174,6 +224,7 @@ export class SessionCommandCenter {
     for (const eventName of TASK_LIFECYCLE_EVENTS) {
       this.manager.on(eventName, this.onTaskEvent);
     }
+    this.manager.on(SESSION_STOP_REQUESTED_EVENT, this.onSessionStopRequested);
     if (typeof this.manager.observeAgentEvents === 'function') {
       this.stopAgentEventObservation = this.manager.observeAgentEvents((sessionId, event, taskId) => {
         this.handleAgentProgressEvent(sessionId, event, taskId);
@@ -181,7 +232,7 @@ export class SessionCommandCenter {
     }
   }
 
-  async spawn(input: SpawnSessionTaskInput): Promise<SpawnSessionTaskResult> {
+  async spawn(input: SpawnSessionTaskInput, priority = false): Promise<SpawnSessionTaskResult> {
     const ledger = this.ledger(input.sessionId);
     const id = taskId();
     const admission = ledger.admit({
@@ -189,7 +240,7 @@ export class SessionCommandCenter {
       sessionId: input.sessionId,
       laneKey: input.laneKey,
       submissionKey: input.submissionKey,
-    }, { queueWhenFull: input.queueWhenFull });
+    }, { queueWhenFull: input.queueWhenFull, priority });
 
     if (admission.outcome === 'requires_choice') {
       return { outcome: 'requires_choice', active: this.active(input.sessionId) };
@@ -234,6 +285,8 @@ export class SessionCommandCenter {
       toolCallId: input.toolCallId,
     };
     this.tasks(input.sessionId).set(id, task);
+    backgroundChildAdmitted(task);
+    registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId);
     this.projectTask(task);
     if (admission.outcome === 'started') this.launch(task);
     return { outcome: admission.outcome, task: { ...task } };
@@ -360,6 +413,11 @@ export class SessionCommandCenter {
       await this.settle(task, 'cancelled', '任务在开始前被取消。');
       return { outcome: 'resolved', task: { ...task } };
     }
+    if (this.shellHold.isHeld(task.id)) {
+      const live = this.tasksBySession.get(sessionId)?.get(task.id);
+      if (live) await this.settle(live, 'cancelled', '任务已取消。');
+      return { outcome: 'resolved', task: { ...(live ?? task) } };
+    }
     const accepted = await this.manager.cancelBackgroundTask(task.id);
     if (!accepted) return { outcome: 'missing' };
     task.status = 'cancelling';
@@ -367,13 +425,35 @@ export class SessionCommandCenter {
     return { outcome: 'resolved', task: { ...task } };
   }
 
+  async replace(input: SpawnSessionTaskInput, target: string): Promise<{
+    cancellation: SessionTaskReferenceResult;
+    replacement?: SpawnSessionTaskResult;
+  }> {
+    const ledger = this.ledger(input.sessionId);
+    ledger.holdDrain();
+    try {
+      const cancellation = await this.cancel(input.sessionId, target);
+      if (cancellation.outcome !== 'resolved') return { cancellation };
+      const replacement = await this.spawn({ ...input, queueWhenFull: true }, true);
+      return { cancellation, replacement };
+    } finally {
+      for (const slot of ledger.releaseDrain()) {
+        const task = this.tasks(input.sessionId).get(slot.workItemId);
+        if (task) this.launch(task);
+      }
+    }
+  }
+
   dispose(): void {
     for (const eventName of TASK_LIFECYCLE_EVENTS) {
       this.manager.off(eventName, this.onTaskEvent);
     }
+    this.manager.off(SESSION_STOP_REQUESTED_EVENT, this.onSessionStopRequested);
     for (const ledger of this.ledgers.values()) ledger.dispose();
     this.stopAgentEventObservation?.();
+    this.shellHold.dispose();
     this.toolNamesByCallId.clear();
+    this.shellCommandsByCallId.clear();
     this.pendingApprovalIdsByTask.clear();
     this.approvalWaitStartedAtByTask.clear();
   }
@@ -420,9 +500,13 @@ export class SessionCommandCenter {
         // 回收此刻审批还挂着 = 这轮到期是「等审批等到上限」造成的（豁免期内审批在，
         // 就不会被静默空闲回收），说审批句；否则按静默空闲句。
         const waitMs = this.approvalWaitMs(task.id, Date.now());
+        // 结论：macOS 没有公开 API 能关掉系统自己弹出的 TCC 自动化授权框（Apple 论坛
+        // thread/666528 里授权调用本身还能无限阻塞）；靠辅助功能替用户点系统框既要多一项
+        // 权限、又可能误点「允许」，已否决。所以回收后只能如实告诉用户框可能还在，不假装关掉。
+        const mayAwaitSystemPrompt = this.mayAwaitSystemPrompt(task.id);
         const detail = waitMs !== undefined
-          ? formatSessionTaskApprovalWaitFailure({ waitMs, locale })
-          : formatSessionCommandTaskIdleFailure({ idleMs: occupiedMs, locale });
+          ? formatSessionTaskApprovalWaitFailure({ waitMs, locale, mayAwaitSystemPrompt })
+          : formatSessionCommandTaskIdleFailure({ idleMs: occupiedMs, locale, mayAwaitSystemPrompt });
         void this.settle(task, 'failed', detail);
         this.cancelIdleRun(task.id);
       }
@@ -434,10 +518,19 @@ export class SessionCommandCenter {
     }
   }
 
+  private mayAwaitSystemPrompt(taskId: string): boolean {
+    const prefix = `${taskId}:`;
+    for (const [key, command] of this.shellCommandsByCallId) {
+      if (key.startsWith(prefix) && commandMayAwaitSystemPrompt(command)) return true;
+    }
+    return false;
+  }
+
   private launch(task: SessionCommandTask): void {
     task.status = 'running';
     task.updatedAt = Date.now();
     this.projectTask(task);
+    markSessionCommandTaskRunning(task);
     const failLaunch = (error: unknown): void => {
       void this.settle(task, 'failed', error instanceof Error ? error.message : String(error));
     };
@@ -467,6 +560,7 @@ export class SessionCommandCenter {
       taskId?: unknown;
       error?: unknown;
       conclusion?: unknown;
+      detail?: unknown;
       artifacts?: unknown;
     } | undefined;
     const id = typeof data?.taskId === 'string' ? data.taskId : undefined;
@@ -474,6 +568,7 @@ export class SessionCommandCenter {
     const task = this.tasksBySession.get(event.sessionId)?.get(id);
     if (!task) return;
 
+    if (event.type !== 'task_started') Object.assign(task, readOutcomeFields(data));
     if (event.type === 'task_started') {
       task.status = 'running';
       task.updatedAt = Date.now();
@@ -484,15 +579,41 @@ export class SessionCommandCenter {
       const artifacts = Array.isArray(data?.artifacts)
         ? data.artifacts as NormalizedToolArtifactMeta[]
         : undefined;
-      await this.settle(task, 'completed', conclusion, artifacts);
+      const held = this.shellHold.hold(task.id, ({ note, exited }) => {
+        // 命令已退出：命令结果就是结果，子 run 启动时的说明（「已启动…仍在运行」）已过时，不带入。
+        // 到上限仍在运行：说明当前状态，并把启动说明明确标成早先的说明。
+        const detail = exited || !conclusion ? note : `${note} 任务启动时的说明：${conclusion}`;
+        void this.settle(task, 'completed', detail, artifacts);
+      });
+      if (held) {
+        logger.info('Deferring task settlement until its background command exits', { taskId: task.id });
+        return;
+      }
+      // 没做完就停下（撞步数上限 / 最后一轮没有结论）：换成白话结论，且不再标「已完成」。
+      const stopped = resolveStoppedTaskOutcome({
+        status: 'completed',
+        detail: conclusion,
+        lastUrl: this.lastUrlByTask.get(task.id),
+        ...(this.stepCapHitTasks.has(task.id)
+          ? { stepCap: { max: task.options?.maxIterations ?? getMaxIterations() } }
+          : {}),
+      });
+      if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
+      await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
+        stopped.kind !== 'step_cap');
       return;
     }
     if (event.type === 'task_error') {
-      await this.settle(task, 'failed', typeof data?.error === 'string' ? data.error : '执行失败');
+      const rawError = typeof data?.error === 'string' ? data.error : '执行失败';
+      const stopped = resolveStoppedTaskOutcome({
+        status: 'failed', detail: rawError, lastUrl: this.lastUrlByTask.get(task.id), hostWritten: Boolean(task.outcome || task.rawDetail),
+      });
+      if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
+      await this.settle(task, 'failed', rawError);
       return;
     }
     if (event.type === 'task_cancelled') {
-      await this.settle(task, 'cancelled', '任务已取消。');
+      await this.settle(task, 'cancelled', typeof data?.detail === 'string' ? data.detail : '任务已取消。');
     }
   }
 
@@ -511,25 +632,49 @@ export class SessionCommandCenter {
       ? (event.data as ToolProgressData | undefined)?.inactiveMs
       : undefined;
     if (typeof heartbeatInactiveMs === 'number' && Number.isFinite(heartbeatInactiveMs)) {
-      if (!this.taskAwaitsApproval(taskId)) {
-        this.ledger(sessionId).touch(taskId, Date.now() - Math.max(0, heartbeatInactiveMs));
-      }
+      if (!this.taskAwaitsApproval(taskId)) this.ledger(sessionId).touch(taskId, Date.now() - Math.max(0, heartbeatInactiveMs));
     } else {
       this.ledger(sessionId).touch(taskId);
     }
     this.noteApprovalEvent(taskId, event);
+    if (event.type === 'error' && (event.data as { code?: unknown } | undefined)?.code === RUN_ERROR_CODE_MAX_ITERATIONS) {
+      this.stepCapHitTasks.add(taskId);
+    }
 
-    // tool_call_start 只记「这个 call id 是哪个工具」，供 tool_call_end 落
-    // lastToolFailure.tool / 对比同名工具的后续成功；end 时即删，map 只活在途调用。
+    // Keep the tool name for tool_call_end and publish the disclosure before approval.
     if (event.type === 'tool_call_start') {
-      const call = event.data as { id?: unknown; name?: unknown } | undefined;
+      const call = event.data as Partial<ToolCall> | undefined;
       if (typeof call?.id === 'string' && typeof call.name === 'string') {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
+        const disclosure = call.guiTakeoverDisclosure;
+        const guiDisclosures = task.progress?.guiDisclosures ?? [];
+        if (disclosure?.code === 'gui_takeover' && !guiDisclosures.some((entry) => entry.callId === call.id)) {
+          task.progress = { ...task.progress, guiDisclosures: [...guiDisclosures, { app: disclosure.app, callId: call.id }] };
+          task.updatedAt = Date.now();
+          this.projectTask(task);
+        }
+        const url = call.arguments?.url;
+        if (typeof url === 'string' && url && url !== 'about:blank') this.lastUrlByTask.set(taskId, readableBrowserPage(url));
+        const command = call.arguments?.command;
+        if (/bash|shell/i.test(call.name) && typeof command === 'string') {
+          this.shellCommandsByCallId.set(`${taskId}:${call.id}`, command);
+        }
       }
       return;
     }
     if (event.type === 'tool_call_end') {
-      this.applyToolCallEnd(task, event.data as ToolResult);
+      const result = event.data as ToolResult;
+      const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
+      if ((tool === 'Browser' || tool === 'browser_action' || tool === 'browser_navigate') && typeof result.output === 'string') {
+        const page = browserPageFromOutput(result.output);
+        if (page) this.lastUrlByTask.set(taskId, page);
+      }
+      const produced = collectDeliverableFileArtifacts([result]);
+      if (produced.length) {
+        const known = task.deliverableArtifacts ?? [];
+        task.deliverableArtifacts = [...known, ...produced.filter((a) => !known.some((k) => k.path === a.path))];
+      }
+      this.applyToolCallEnd(task, result);
       return;
     }
     if (event.type !== 'task_progress') return;
@@ -541,6 +686,9 @@ export class SessionCommandCenter {
       ...task.progress,
       ...(current === undefined ? {} : { current }),
       ...(data.toolTotal === undefined ? {} : { total: data.toolTotal }),
+      ...(data.tool === 'Bash' || data.tool === 'bash'
+        ? { bashSteps: appendBashStep(task.progress?.bashSteps, bashStepFromProgress(data)) }
+        : {}),
       ...(data.progress === undefined ? {} : { percent: data.progress }),
       ...(data.step ? { label: data.step } : {}),
       lastToolStep: {
@@ -548,6 +696,9 @@ export class SessionCommandCenter {
         ...(data.toolIndex === undefined ? {} : { toolIndex: data.toolIndex }),
         ...(data.toolTotal === undefined ? {} : { toolTotal: data.toolTotal }),
         ...(data.target ? { target: data.target } : {}),
+        ...(data.action ? { action: data.action } : {}),
+        ...(data.description ? { description: data.description } : {}),
+        ...(data.toolCallId ? { callId: data.toolCallId } : {}),
         at: Date.now(),
       },
     };
@@ -567,6 +718,8 @@ export class SessionCommandCenter {
     const mapKey = `${task.id}:${result.toolCallId}`;
     const tool = this.toolNamesByCallId.get(mapKey) ?? task.progress?.lastToolStep?.tool;
     this.toolNamesByCallId.delete(mapKey);
+    this.shellCommandsByCallId.delete(mapKey);
+    this.shellHold.noteToolCallEnd(task.id, result);
 
     if (result.success) {
       const failure = task.progress?.lastToolFailure;
@@ -580,8 +733,13 @@ export class SessionCommandCenter {
       return;
     }
 
+    task.progress = { ...withToolCallOutcome(task.progress, result), failedToolCalls: (task.progress?.failedToolCalls ?? 0) + 1 };
+    task.updatedAt = Date.now();
     const code = result.metadata?.code;
-    if (typeof code !== 'string' || !LAST_TOOL_FAILURE_CODES.has(code)) return;
+    if (typeof code !== 'string' || !LAST_TOOL_FAILURE_CODES.has(code)) {
+      this.projectTask(task);
+      return;
+    }
     const alternatives = result.metadata?.alternatives;
     task.progress = {
       ...task.progress,
@@ -672,7 +830,7 @@ export class SessionCommandCenter {
 
   private cancelIdleRun(taskId: string): void {
     try {
-      const cancel = this.manager.cancelBackgroundTask(taskId);
+      const cancel = this.manager.cancelBackgroundTask(taskId, 'idle-reaped');
       void Promise.resolve(cancel).catch((error: unknown) => {
         logger.warn('Failed to cancel a background task after it stopped responding', {
           taskId,
@@ -694,17 +852,64 @@ export class SessionCommandCenter {
     status: TerminalTaskStatus,
     detail?: string,
     artifacts?: NormalizedToolArtifactMeta[],
+    checkDelete = status === 'completed',
   ): Promise<void> {
     if (TERMINAL.has(task.status)) return;
+    const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
+    const leftoverPaths = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete);
+    const settlement = resolveBackgroundRunSettlement({ status: 'completed', leftoverPaths });
+    if (settlement.leftoverPaths) {
+      status = 'failed';
+      task.leftoverPaths = settlement.leftoverPaths;
+      task.deliverableArtifacts = undefined;
+      const locale = resolveSessionTaskResultLocale();
+      const incomplete = getDeleteIncompleteText(locale);
+      detail = incomplete.reason;
+      task.stopped = {
+        content: locale === 'en' ? `${incomplete.title}: ${incomplete.reason}` : `${incomplete.title}：${incomplete.reason}`,
+        kind: 'error',
+      };
+      logger.warn('Background task failed', { sessionId: task.sessionId, runId: task.id, error: settlement.message });
+    }
+    if (status === 'failed' && !task.stopped && !task.leftoverPaths) {
+      const stopped = resolveStoppedTaskOutcome({ status: 'failed', detail, lastUrl: this.lastUrlByTask.get(task.id) });
+      task.stopped = { content: stopped.notice ?? stopped.detail, kind: stopped.kind ?? 'error' };
+    }
+    this.shellHold.drop(task.id);
     this.approvalWaitStartedAtByTask.delete(task.id);
+    this.lastUrlByTask.delete(task.id);
+    this.stepCapHitTasks.delete(task.id);
+    releaseRunGrantScope(task.sessionId, task.id);
     task.status = status;
     task.detail = detail;
     task.summary = compactSummary(
       detail,
       status === 'completed' ? '任务已完成。' : status === 'cancelled' ? '任务已取消。' : '任务执行失败。',
     );
+    // 模型侧文本与 UI/账本 summary 分家：240 字硬切会截断 SSRF 拒绝提示里的
+    // 「改走 Bash curl 审批」整句，前台拿不到可执行的下一步（FB-577）。
+    task.resultText = composeModelResultText(task, detail);
     task.updatedAt = Date.now();
     this.projectTask(task);
+    // A delete that left the file behind is a finished (failed) task, not a crash: if the sweeper already
+    // parked its durable run as resumable, close it so the "app quit unexpectedly · Continue" banner never shows.
+    if (task.leftoverPaths) {
+      void getConfiguredApplicationRunRegistry()
+        ?.terminalRecoveredWaitingRun({ runId: task.id }, Date.now(), { abandonParked: true })
+        .catch((error: unknown) => logger.warn('Failed to close parked durable run of a settled delete-incomplete task', {
+          taskId: task.id,
+          message: error instanceof Error ? error.message : String(error),
+        }));
+    }
+    if (task.leftoverPaths && !backgroundParentOwnsChildNotice(task.sessionId, task.id)) {
+      notificationService.notifyTaskComplete({
+        sessionId: task.sessionId,
+        sessionTitle: task.title,
+        toolsUsed: [],
+        succeeded: false,
+        code: BACKGROUND_TASK_DELETE_INCOMPLETE,
+      }, { force: true });
+    }
     if (status === 'completed' && artifacts?.length) {
       try {
         this.projectOutputRefs(task, artifacts);
@@ -716,30 +921,69 @@ export class SessionCommandCenter {
       }
     }
 
-    // 账本落终态必须**先于**下面那个 await：task.status 在上面已经同步变成 failed 且投影出去了，
-    // 而账本要等投影 Promise 落地才记终态。中间这段窗口里，前台从 task_status 已经看得到
-    // failed，立刻用同一 submissionKey 重试——账本里那个 slot 还是 running，admit() 返回
-    // reused，重试静默失效。正是这条改动要消灭的形态，只是窗口更窄。
+    // Settle the slot synchronously so a retry cannot reuse an already terminal task.
+    // Only then release any waiting parent.
     const startable = this.ledger(task.sessionId).settle(task.id, status);
+    if (!backgroundChildSettled(task) && trackedDelete && status === 'completed') {
+      void settleBackgroundOnTaskComplete(task.sessionId, task.id, {}, () => (
+        this.manager.getSessionState(task.sessionId).status === 'running' || this.manager.hasActivePrimaryRun(task.sessionId)
+      )).catch((error: unknown) => {
+        logger.warn('Unable to send completion notice', { taskId: task.id, message: String(error) });
+      });
+    }
 
+    // 投影与唤醒各用各的 try：投影失败（登录恢复窗口里 addMessageToSession 抛
+    // Session not found）绝不能把唤醒一起跳过——旧代码两者同一个 try，一抛就只剩
+    // 一行 warn，结果行/唤醒/失败句全丢。settle 也只等投影的首次尝试，重试全部
+    // 离线进行，不推迟下面 startable 的下一轮 launch。
+    let terminalResultDelivered = false;
     try {
       await this.projectTerminalResult(task, status);
-      void this.wakeForegroundBrain(task, status).catch((error) => {
+      terminalResultDelivered = true;
+      clearSessionCommandTaskMarker(task.id);
+    } catch (error) {
+      logger.warn('Failed to project text command task result', {
+        reason: 'terminal_projection_failed',
+        sessionId: task.sessionId,
+        taskId: task.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      if (isSessionNotAccessibleError(error)) {
+        // running 标记先补终态快照再保留：重试窗口内宿主再崩，下次启动按真实结局补投结果，
+        // 不会把已 settle 的任务当中断改写成 failed（Rework r1）。
+        // 重试写成/致命失败时清标记；耗尽时保留——下次启动还能补投一次真实结果。
+        settleSessionCommandTaskMarkerForDeferredProjection({ ...task, status });
+        deferTerminalResultProjectionUntilAccessible({
+          task,
+          status,
+          write: (deferredTask, deferredStatus) => this.projectTerminalResult(deferredTask, deferredStatus),
+          onSettled: (outcome) => {
+            if (outcome === 'exhausted') return;
+            clearSessionCommandTaskMarker(task.id);
+          },
+        });
+      } else {
+        clearSessionCommandTaskMarker(task.id);
+      }
+    }
+    if (task.leftoverPaths) {
+      // The plain result and failure notification already report the outcome. A wake
+      // turn would also emit a generic completion notification for the same session.
+      logger.info('foreground_wake_skipped_delete_incomplete', { taskId: task.id });
+    } else if (terminalResultDelivered && (task.stopped?.kind === 'step_cap' || task.stopped?.kind === 'no_conclusion')) {
+      logger.info('foreground_wake_skipped_stop_note_delivered', { taskId: task.id, kind: task.stopped.kind });
+    } else {
+      void Promise.resolve(this.wakeForegroundBrain(task, status)).catch((error) => {
         logger.warn('Failed to wake text foreground brain after task settlement', {
           taskId: task.id,
           message: error instanceof Error ? error.message : String(error),
         });
       });
-    } catch (error) {
-      logger.warn('Failed to project text command task result', {
-        taskId: task.id,
-        message: error instanceof Error ? error.message : String(error),
-      });
     }
 
     for (const slot of startable) {
       const next = this.tasks(task.sessionId).get(slot.workItemId);
-      if (next) this.launch(next);
+      if (next && !TERMINAL.has(next.status)) this.launch(next);
     }
   }
 
@@ -761,8 +1005,9 @@ export class SessionCommandCenter {
         startedAt: task.status === 'running' ? task.updatedAt : undefined,
         completedAt: TERMINAL.has(task.status) ? task.updatedAt : undefined,
         progress: task.progress,
+        ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths } : {}),
         ...(task.status === 'failed' && task.detail
-          ? { failure: { message: task.detail, reason: 'session_command_task_failed' } }
+          ? { failure: { message: task.detail, reason: task.leftoverPaths ? BACKGROUND_TASK_DELETE_INCOMPLETE : 'session_command_task_failed', ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
           : {}),
         metadata: {
           shortName: task.shortName,
@@ -772,6 +1017,9 @@ export class SessionCommandCenter {
           retryOf: task.retryOf,
           parentRunId: task.parentRunId,
           childRunId: task.id,
+          ...(TERMINAL.has(task.status) && task.detail
+            ? { resultMarkdown: composeExpandedDetailText(task) }
+            : {}),
         },
       });
     } catch (error) {
@@ -812,27 +1060,6 @@ export class SessionCommandCenter {
       .at(-1);
     return previous?.id;
   }
-}
-
-async function projectTerminalResult(
-  task: SessionCommandTask,
-  status: TerminalTaskStatus,
-): Promise<void> {
-  await getSessionManager().addMessageToSession(task.sessionId, {
-    id: `session-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    role: 'system',
-    content: `[任务结果] ${task.shortName}｜${status}｜${task.summary}`,
-    timestamp: Date.now(),
-    metadata: {
-      backgroundTaskResult: {
-        source: 'agent-result',
-        taskId: task.id,
-        shortName: task.shortName,
-        status,
-        summary: task.summary ?? '',
-      },
-    },
-  });
 }
 
 let singleton: SessionCommandCenter | null = null;

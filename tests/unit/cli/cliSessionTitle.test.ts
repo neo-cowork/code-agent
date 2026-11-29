@@ -17,12 +17,19 @@ process.env.CODE_AGENT_DATA_DIR = tempDir;
 const quick = vi.hoisted(() => ({
   available: false,
   hold: false,
+  reply: '',
+  prompts: [] as string[],
   pending: null as null | ((value: { success: boolean; content: string }) => void),
 }));
 
 vi.mock('../../../src/host/model/quickModel', () => ({
   isQuickModelAvailable: () => quick.available,
-  quickTask: () => new Promise((resolve) => {
+  quickTask: (prompt: string) => new Promise((resolve) => {
+    quick.prompts.push(prompt);
+    if (quick.reply) {
+      resolve({ success: true, content: quick.reply });
+      return;
+    }
     if (quick.hold) {
       quick.pending = resolve as (value: { success: boolean; content: string }) => void;
       return;
@@ -45,7 +52,7 @@ import { persistAgentLoopMessageToSession } from '../../../src/cli/bootstrap';
 import { CLISessionManager } from '../../../src/cli/session';
 import { getCLIDatabase } from '../../../src/cli/database';
 import {
-  deriveFallbackSessionTitle,
+  resolveSessionTitle,
   isPlaceholderSessionTitle,
 } from '../../../src/shared/sessionTitlePlaceholder';
 import { isPlaceholderSessionTitle as webIsPlaceholderSessionTitle } from '../../../src/web/helpers/webSessionStore';
@@ -54,6 +61,8 @@ import { SessionManager } from '../../../src/host/services/infra/sessionManager'
 import Database from 'better-sqlite3';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 
+const ruleSummary = (source: string, language: 'zh' | 'en' = 'zh') =>
+  resolveSessionTitle(source, language, async () => ({ title: null, unavailable: true }), { info: vi.fn(), warn: vi.fn() });
 const LOGGER = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never;
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -105,6 +114,8 @@ describe('CLI session titles', () => {
   beforeEach(() => {
     quick.available = false;
     quick.hold = false;
+    quick.reply = '';
+    quick.prompts = [];
     quick.pending = null;
     manager = new CLISessionManager();
   });
@@ -118,7 +129,50 @@ describe('CLI session titles', () => {
     });
     await settle();
 
-    expect(readTitle(sessionId)).toBe('fix the login redirect');
+    expect(readTitle(sessionId)).toBe(await ruleSummary('fix the login redirect'));
+  });
+
+  it('title prompt follows the language of the first message, not a hardcoded Chinese-first rule', async () => {
+    quick.available = true;
+    quick.reply = 'Weekly report from meeting notes';
+    const en = 'cli_session_lang_en';
+    await persistAgentLoopMessageToSession(manager, userMessage('msg-lang-en', 'Summarize the three attached meeting notes into a weekly report'), {
+      sessionId: en,
+      modelConfig,
+      workingDirectory: tempDir,
+    });
+    await settle();
+    expect(quick.prompts[0]).toContain('Write the title in English');
+    expect(quick.prompts[0]).not.toContain('中文优先');
+    expect(readTitle(en)).toBe('Weekly report from meeting notes');
+
+    quick.reply = '会议纪要周报';
+    const zh = 'cli_session_lang_zh';
+    await persistAgentLoopMessageToSession(manager, userMessage('msg-lang-zh', '把三份会议纪要整理成一份周报'), {
+      sessionId: zh,
+      modelConfig,
+      workingDirectory: tempDir,
+    });
+    await settle();
+    expect(quick.prompts[1]).toContain('Write the title in Chinese');
+    expect(readTitle(zh)).toBe('会议纪要周报');
+  });
+
+  it('/init-memory gets the deterministic folder title on the CLI/web session path, small model skipped', async () => {
+    quick.available = true;
+    quick.reply = '会话记忆初始化指令说明';
+    const sessionId = 'cli_session_init_memory_1';
+    const folder = path.join(tempDir, '家庭账本项目');
+    fs.mkdirSync(folder, { recursive: true });
+    await persistAgentLoopMessageToSession(manager, userMessage('msg-init-memory', '/init-memory'), {
+      sessionId,
+      modelConfig,
+      workingDirectory: folder,
+    });
+    await settle();
+
+    expect(readTitle(sessionId)).toBe('家庭账本项目 · 初始化项目记忆');
+    expect(quick.prompts).toHaveLength(0);
   });
 
   it('strips appshot blocks before the fallback title', async () => {
@@ -136,7 +190,40 @@ describe('CLI session titles', () => {
     });
     await settle();
 
-    expect(readTitle(sessionId)).toBe('rename the export button');
+    expect(readTitle(sessionId)).toBe(await ruleSummary('rename the export button'));
+  });
+
+  // N-FIX-TELEMETRY-RECOVERY-NOTICE-RESIDUE-SKILLDRAFT-TITLE：CLI 标题来源经
+  // sessionTitleSource 剥掉旧恢复提示；只剩提示的消息保留占位，不起标题。
+  it('derives the title from the real text after the legacy recovery notice', async () => {
+    const LEGACY_NOTICE =
+      '【历史恢复提示】原始 user 消息缺失；以下内容由脱敏后的 telemetry 重建，不是用户原话。路径、标识符、数字和敏感值可能已被缩写或替换，不要将它们当作可直接执行的精确文件或命令目标。';
+    const sessionId = 'cli_session_notice_1';
+    await persistAgentLoopMessageToSession(
+      manager,
+      userMessage('msg-notice', `${LEGACY_NOTICE}\n\nSummarize the three meeting notes into a weekly report`),
+      { sessionId, modelConfig, workingDirectory: tempDir },
+    );
+    await settle();
+
+    const title = readTitle(sessionId) ?? '';
+    expect(title).toBe(await ruleSummary('Summarize the three meeting notes into a weekly report'));
+    expect(title).not.toMatch(/历史恢复提示|telemetry|重建|脱敏/);
+  });
+
+  it('keeps the placeholder title when the first message is only the recovery notice', async () => {
+    const LEGACY_NOTICE =
+      '【历史恢复提示】原始 user 消息缺失；以下内容由脱敏后的 telemetry 重建，不是用户原话。路径、标识符、数字和敏感值可能已被缩写或替换，不要将它们当作可直接执行的精确文件或命令目标。';
+    const sessionId = 'cli_session_notice_2';
+    await persistAgentLoopMessageToSession(manager, userMessage('msg-notice-only', `${LEGACY_NOTICE}\n\n`), {
+      sessionId,
+      modelConfig,
+      workingDirectory: tempDir,
+    });
+    await settle();
+
+    expect(quick.prompts).toHaveLength(0);
+    expect(readTitle(sessionId)).toBe('CLI Session');
   });
 
   it('does not overwrite a title the user set while the model call is in flight', async () => {
@@ -213,7 +300,7 @@ describe('CLI session titles', () => {
     await manager.addMessageToSession(session.id, userMessage('msg-provisional', longPrompt));
     await settle();
 
-    expect(readTitle(session.id)).toBe(deriveFallbackSessionTitle(longPrompt));
+    expect(readTitle(session.id)).toBe(await ruleSummary(longPrompt));
   });
 });
 
@@ -243,7 +330,7 @@ describe('placeholder predicate call sites', () => {
     telemetryDb = new Database(':memory:');
     applySchema(telemetryDb, LOGGER);
     const manager = new CLISessionManager();
-    const fallback = deriveFallbackSessionTitle(USER_TEXT);
+    const fallback = await ruleSummary(USER_TEXT);
 
     for (const [title, expected] of cases) {
       expect(isPlaceholderSessionTitle(title), `shared ${JSON.stringify(title)}`).toBe(expected);
@@ -328,7 +415,7 @@ describe('placeholder predicate call sites', () => {
       await (host as unknown as {
         maybeUpdateTitleForSession: (sessionId: string, firstMessage: string) => Promise<void>;
       }).maybeUpdateTitleForSession('host-session', longText);
-      expect(written.includes(deriveFallbackSessionTitle(longText)), `title=${JSON.stringify(title)}`).toBe(shouldWrite);
+      expect(written.includes(await ruleSummary(longText)), `title=${JSON.stringify(title)}`).toBe(shouldWrite);
       vi.restoreAllMocks();
     }
   });

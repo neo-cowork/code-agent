@@ -53,11 +53,74 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // 本回合已声明 targetApp 后，省略 targetApp 的 type/key（含 computer_batch 子动作）会被拒绝。
 // 整合合并：本单 sys-v90 × main 已合入的 sys-v90 撞号，合并后的 prompt 输入哈希面
 // 未在任何一侧记录过，按惯例升版。
+// sys-v93：N-IMAGE-MULTI-REF-IMPL——image_generate reference_images 由最多 1 张放宽到 1-3 张
+//（图1/图2/图3 = 数组顺序、比例跟随最后一张），schema 描述与示例同步改写。
 // sys-v95：N-FIX-BROWSER-SECRETREF-HARDEN-FU1-FU2-FU2——Browser 工具（BrowserTool.ts 与
 // browser.schema.ts 两份逐字孪生）inputSchema 与 ## Parameters: 列表补列 secretRef，
 // 描述与 browser_action 的 secretRef 逐字一致；模型才能把密码引用作为 secretRef
 // 参数传入而非把引用文本打进 text（FB-552/FB-544）。
-export const PROMPT_VERSION = 'sys-v95' as const;
+// sys-v97：N-ROLE-CREATE-DIRECT-CORE——propose_role 工具说明明确 host 会从
+// 用户原话判定直接创建或确认卡，模型不得提供直接创建参数。
+// sys-v99：N-CONNECTOR-READ-UNTRUSTED——mail/calendar/reminders/tmeetMeetingList/
+// tmeetMeetingSearch 五个连接器读 schema 加 readsUntrustedContent 元数据（同 sys-v89
+// 的 touchesWorkDirectory 口径：不进请求体，wire 序列化不含它，模型文本门要求 bump）。
+// 整合合并：本单与 main 已合入的 sys-v98 撞号，合并后的 prompt 输入哈希面未被记录过，按惯例升版。
+// 整合合并：本单 sys-v93（image_generate 多参考图 schema 面）× main 已合入的 sys-v95
+//（Browser secretRef schema 面），合并后的 prompt 输入哈希面未在任何一侧记录过，按惯例升版。
+// sys-v96：N-FG-CONNECTOR-TOOLS——指挥台 brain 提示词加 3a 条（连接器工具在场时
+// 发邮件/建日程/设提醒直调，审批卡在聊天内确认），且命中意图的轮次工具面新增
+// mail/calendar/reminders 连接器读写工具（ADR-059 修订，per-turn 进面）。
+// 整合合并 r2：本单 sys-v96（image 多参考图 × secretRef 合并面）× main 已合入的
+// sys-v96（连接器工具面）撞号，两个 sys-v96 的哈希面互不包含，合并面未在任何一侧
+// 记录过，按惯例升版。
+// 整合合并 r3：本单（image 多参考图 schema 面）× main 已合入的 sys-v99 撞号，合并面未在任何一侧
+// 记录过，按惯例升版。
+// sys-v100：整合 set_role_proactivity 的 schema 全额下发及 ToolSearch 索引行，
+// 合并后的 prompt 输入哈希面未在任何一侧记录过，按惯例升版。
+// sys-v101：N-FIX-BROWSER-TARGETREF-STRING-WASTE-STEPS 整合合并——browser_action / Browser schema
+// targetRef 与 destinationTargetRef 扩为 ['object', 'string'] 并附单串 refId 示例（模型可见面变化），
+// 与 main 已合入的 sys-v100 撞号，按惯例升版。
+// sys-v102：整合 list_experts 可选 name 参数，支持 edit-role 从当前槽读取
+// 持久化专家定义；合并后模型可见面未在任一侧单独记录。
+// sys-v103：native Reminders/Calendar create 的目标名称改为可选，并说明本地化名称校验。
+// sys-v104：task_status 描述纳入 spawn_agent 后台子代理的真实状态。
+// sys-v105：压缩 task_status 描述，保持模型可见的后台子代理提示在上下文预算内。
+// sys-v106：N-FIX-BROWSER-TASK-CONTEXT-BLOAT-SNAPSHOT——get_dom_snapshot 改紧凑逐行输出（refId | tag | label）+
+// 字符预算 + offset 分页；browser_action schema 新增 offset，targetRef 描述改为 refId 行。
+// sys-v107/v108 (GUI disclosure branch): first GUI action includes Bash/osascript; notices belong in visible content.
+// sys-v108：整合 main 多参考图 schema 与 delegate_task 满槽选择卡指引。
+// sys-v111: integrate main sys-v109 with missing-attachment context and same-language reply.
+// sys-v113: integrate main sys-v112 with the measured GUI disclosure wording (unchanged).
+// sys-v114: trim two filler words from the skills rule to fit the resident-layer budget (no semantic change).
+// sys-v115：整合合并——keep_result_page 枚举/描述/结果文案（本单）叠上 main 的 sys-v114 面，
+// 合并面未在任何一侧单独记录过，按惯例升版。
+// sys-v116 (main): preserve the main-branch prompt changes.
+// sys-v117–118: add wait_for_user and refine its instructions.
+// sys-v119: integrate wait_for_user with the updated main prompt surface.
+// sys-v120 (main): forbid mechanism/tool-name talk and align reply/narration language with user turn in communication contract.
+// sys-v121：N-MEETING-PAGE——新增 meeting_records、tmeetRecordList / tmeetRecordRead / feishuMinutesSearch / feishuMinutesRead 只读工具，五个会议读取工具加 stepLabel。
+// sys-v122：整合合并——本单 sys-v121（会议读取工具面）叠上 main 的 sys-v120（沟通约定面），合并后的 prompt 输入哈希面未在任何一侧记录过，按惯例升版。
+// sys-v123：N-MEETING-PAGE——meeting_records 进文字前台白名单（allowInTextForeground），前台分诊规则加「问过去的会用 meeting_records」。
+// sys-v124：N-FIX-EN-GENERATION-COST-CONFIRM-HOST-ZH-FU1——ui.language=en 时系统提示词追加回复语言指令（zh 字节不变）；叠加 main 的 sys-v123。
+// sys-v125: merge main's shared inability/language contract with ordered tool-face resolution and background handoff.
+// sys-v126：整合合并——自然语言定时任务按轮暴露 schedule_task 与精简后的延迟工具 JSON 用法措辞，叠上 main 的 sys-v125。
+// sys-v127–128：N-FIX-EN-REPLY-LANG-SOUL-TEMPLATE-ZH——SOUL.md 旧句「用中文沟通」在 ui.language=en 时取用期换成语言中立句（zh 字节不变）；init-soul 模板不再钉语言。
+// sys-v132：N-FIX-CALENDAR-TOOL-MODEL-EPOCH-MATH——calendar_create/update_event 增加 start_local/end_local（本机本地时间由 host 换算，模型不再算 epoch）与 create 的可选 notes，叠上 main 的 sys-v131。
+// sys-v135: integrate main sys-v134 with Bash command-substitution refusal guidance.
+// sys-v138: reminders_create omits notes unless the user asks, and must not restate the title or the time.
+// sys-v139 (branch): chat can copy a workspace file into the Library with library_add.
+// sys-v140 (branch): library_add confirms inside the handler, after empty and app-data checks.
+// sys-v139：N-FIX-BG-NEGATION-RE-BIE-FALSE-NEGATIVE——后台请求否定的「别」只认祈使：分句先整词摘掉「别」复合词（含报告/这个/部分等消歧前词）再测，分别/特别/差别等不再误判为否定，词尾字+祈使别（这份报告别放后台）与别处理/别处于仍算否定。
+// sys-v140：同单 r1——「别」排除从单字前后瞻改为整词摘除（BIE_COMPOUND_WORDS_RE），修复词尾字+祈使别（报告别/这个别/部分别…）与别处理/别处于被误组词放走的回归；sys-v139 未发版，两版合并为本 PR 的净行为。
+// sys-v141：同单 r2——以汉字收尾的「别」易混词（个别/类别/级别/告别/识别…）仅在前一字非汉字时整词摘除，修复「这一个别/警告别/班级别」把祈使别吞掉而被误判为明确要后台。
+// sys-v142：N-FIX-EN-SPACE-TERM-UNIFY——space_create/list/query 描述与 Space 上下文提示词英文统一为 Space（不再用 collaboration space）。
+// sys-v143：整合合并——本单 library_add 提示词（分支侧 sys-v139/v140，与 main 的 bg-negation 撞号）叠上 main 的 sys-v142，合并后的 prompt 输入哈希面未在任何一侧记录过，按惯例升版。
+// sys-v148: integrate the event reply tool with main's sys-v147 prompt surface.
+// sys-v153: integrate main with the people memory prompt surface.
+// sys-v154: an explicit PPT style preview request is routed to the bundled theme-samples.mjs.
+// sys-v155: same ticket, next round: the style samples and the style question come from the foreground conversation; a background task only renders and reports.
+// sys-v158: integrate main's sys-v157 with native session task progress tools in text foreground turns.
+export const PROMPT_VERSION = 'sys-v158' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
@@ -351,6 +414,12 @@ export const AGENT_WAKE = {
 } as const;
 
 
+/**
+ * 审批刚答完、工具结果还没到本页时，行保持「进行中」的宽限。旁观他端发起的 run 时，
+ * 终态广播到对账拉库约 3~6 秒；超过它仍无结果就是真没结果，读作「已中断」，不无限转圈。
+ */
+export const APPROVAL_ANSWER_RESULT_GRACE_MS = 15_000;
+
 /** Subagent progress watchdog; total execution budget remains an independent hard limit. */
 export const SUBAGENT_IDLE = {
   IDLE_MS: 120_000,
@@ -371,3 +440,8 @@ export const RUN_ERROR_CODE_MAX_ITERATIONS = 'MAX_ITERATIONS_REACHED';
  * BackgroundTaskManager.markCompleted；面板/通知侧不许直接展示这个裸串。
  */
 export const BACKGROUND_TASK_CANCELLED = 'USER_CANCELLED';
+export const BACKGROUND_TASK_DELETE_INCOMPLETE = 'DELETE_INCOMPLETE';
+export const BACKGROUND_TASK_MAX_LEFTOVER_PATHS = 8;
+
+/** 成员完成账本里 filesChanged 的条数上限（防止大目录改动撑爆账本行）。 */
+export const SUBAGENT_FILES_CHANGED_MAX = 200;

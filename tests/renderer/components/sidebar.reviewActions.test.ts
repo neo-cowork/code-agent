@@ -4,6 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { groupRunsByTask } from '../../../src/shared/cronRunDigest';
 
+// These fixtures contain a complete, already-loaded list; boot readiness is tested separately.
+vi.mock('../../../src/renderer/stores/sessionListPagination', () => ({
+  useSessionListLoadStore: () => ({ settled: true, loading: false, error: false, errorCode: null }),
+}));
+
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
   return { useI18n: () => ({ t: zh, language: 'zh' }) };
@@ -170,7 +175,8 @@ const authState = {
   signOut: vi.fn(async () => {}),
 };
 
-vi.mock('../../../src/renderer/stores/sessionStore', () => ({
+vi.mock('../../../src/renderer/stores/sessionStore', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/renderer/stores/sessionStore')>(),
   useSessionStore: (selector?: (state: typeof sessionState) => unknown) => selector ? selector(sessionState) : sessionState,
   initializeSessionStore: vi.fn(async () => {}),
 }));
@@ -310,13 +316,13 @@ describe('Sidebar review actions', () => {
     const html = renderSidebarWithContextMenu();
 
     expect(menuState.items.some((item) => item.label === '加入 Review')).toBe(false);
-    expect(menuState.items.some((item) => item.label === '打开 Replay')).toBe(false);
-    const replayAction = menuState.items.find((item) => item.label === 'Replay 仅管理员可用');
+    expect(menuState.items.some((item) => item.label === '回放过程')).toBe(false);
+    const replayAction = menuState.items.find((item) => item.label === '回放过程（仅管理员可用）');
     expect(replayAction).toBeTruthy();
     expect(replayAction?.disabled).toBe(true);
     // D-9: 非管理员不再渲染行内 Replay 按钮（之前是 disabled 仍可见）。
-    expect(html).not.toContain('打开 Reviewable Session Replay');
-    expect(html).not.toContain('Replay 仅管理员可用：Reviewable Session');
+    expect(html).not.toContain('回放 Reviewable Session 的过程');
+    expect(html).not.toContain('回放过程（仅管理员可用）：Reviewable Session');
     expect(menuState.items.some((item) => item.label === '导出 JSON')).toBe(false);
   });
 
@@ -345,11 +351,11 @@ describe('Sidebar review actions', () => {
 
     const html = renderSidebarWithContextMenu();
 
-    const replayAction = menuState.items.find((item) => item.label === '打开 Replay');
+    const replayAction = menuState.items.find((item) => item.label === '回放过程');
     expect(replayAction).toBeTruthy();
     expect(replayAction?.disabled).not.toBe(true);
     // 2026-07-29：行内 hover Replay 图标已撤（hover 只留归档），Replay 入口保留在右键菜单。
-    expect(html).not.toContain('aria-label="打开 Reviewable Session Replay"');
+    expect(html).not.toContain('aria-label="回放 Reviewable Session 的过程"');
 
     await replayAction?.onClick();
 

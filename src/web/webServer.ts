@@ -18,12 +18,11 @@ import './webEnvInit';
 // Platform 模块替代 electron mock
 import { handlers, ipcHost as mockIpcMain, AppWindow, onRendererPush, setBrowserWindowInteractionProbe } from '../host/platform';
 
-import http from 'http';
+import http from 'http'; import { devFaultAfterListen, devFaultAtBoot } from '../host/services/infra/devFaultLoader';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
 import { randomUUID } from 'node:crypto';
-import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { setupAllIpcHandlers, type IpcDependencies } from '../host/ipc';
 import { createLogger } from '../host/services/infra/logger';
 import { loadShellEnvironment } from '../host/services/infra/shellEnvironment';
@@ -49,12 +48,14 @@ import { createQueuedInputStartupSweepGate } from './queuedInputStartupSweep';
 import { kickoffStartupRetention } from './webStartupRetention';
 import { kickoffCloudPrompts } from './webStartupCloudPrompts';
 import { registerMemoryConsolidationJob } from './webStartupMemoryJobs';
+import { startEventLoopWatchdog } from './eventLoopWatchdog';
 import { setupWebLogBridge } from './webLogBridgeSetup';
 import { kickoffWebStartupServices } from './webStartupServices';
 import { killPortHolder } from './portCleanup';
 import { setDelegationEnqueueSignal } from '../host/services/delegation/delegationEnqueueSignal';
 
 const logger = createLogger('WebServer');
+let configService: import('../host/services/core/configService').ConfigService;
 
 // ── Boot timing instrumentation ─────────────────────────────────────
 // 结构化启动分段耗时。每段边界打点，listen 时输出一张 delta 表，用于对账
@@ -79,31 +80,6 @@ function dumpBootTiming(): void {
   });
 }
 
-// ── Event loop stall watchdog ───────────────────────────────────────
-// 2026-08-08 role e2e 排查留下的取证钩子：那次失败运行里 webServer **整整 36 秒零日志
-// 输出**，且 MCP 的 30s 超时定时器晚了约 7 秒才打出来——典型的事件循环被堵住，而当时
-// 什么都没记下来，只能靠"日志静默"这种间接证据推断。这里只**报告**不修复：
-// 停顿超过阈值就打一行，正常情况下完全静音。
-// 关：CODE_AGENT_LOOP_WATCHDOG=0；阈值：CODE_AGENT_LOOP_WATCHDOG_MS（默认 1000）。
-function startEventLoopWatchdog(): void {
-  if (process.env.CODE_AGENT_LOOP_WATCHDOG === '0') return;
-  const thresholdMs = Number(process.env.CODE_AGENT_LOOP_WATCHDOG_MS) || 1_000;
-  const histogram = monitorEventLoopDelay({ resolution: 20 });
-  histogram.enable();
-  const timer = setInterval(() => {
-    const maxMs = histogram.max / 1e6;   // 纳秒 → 毫秒
-    if (maxMs >= thresholdMs) {
-      logger.warn('[loop-watchdog] event loop stalled', {
-        max_ms: +maxMs.toFixed(1),
-        mean_ms: +(histogram.mean / 1e6).toFixed(1),
-        p99_ms: +(histogram.percentile(99) / 1e6).toFixed(1),
-        window_s: 5,
-      });
-    }
-    histogram.reset();
-  }, 5_000);
-  timer.unref();   // 别因为它拖着进程不退出
-}
 startEventLoopWatchdog();
 
 // 崩溃上报尽早初始化（无 SENTRY_DSN 时为 no-op）
@@ -274,6 +250,7 @@ async function initializeWebMcpServices(configService: ConfigServiceForBootstrap
       workingDir,
     });
 
+    await (await import('../host/mcp/cuaHelperReaper')).reapCuaHelperDaemons({ phase: 'startup' });
     await initMCPClient(mcpConfigs, workingDir);
 
     const mcpClient = getMCPClient();
@@ -336,12 +313,8 @@ export function startWebCapabilityBootstrap(
 // ============================================================================
 
 import { broadcastSSE, sseClients } from './helpers/sse';
-import {
-  applyDbIntegrityOutcome,
-  dbAvailable,
-  setDbAvailable,
-} from './helpers/sessionCache';
-import { cleanupUploadDirs, ensureUploadRootDir } from './helpers/upload';
+import { applyDbIntegrityOutcome, dbAvailable, setDbAvailable } from './helpers/sessionCache';
+import { ensureUploadRootDir, scheduleExpiredUploadReap } from './helpers/upload';
 
 // Middleware
 import {
@@ -363,10 +336,7 @@ import { getApplicationRunRegistry } from '../host/app/applicationRunRegistry';
 import { createApplicationAutoAgentRecoveryHost } from '../host/app/autoAgentRecoveryHost';
 import { createApplicationNativeRecoveryPorts } from '../host/app/nativeRecoveryHost';
 import { shouldStartQueuedAutoResume } from '../host/app/durableRunContinuation';
-import {
-  assembleDurableRun,
-  type DurableRunApplicationRuntime,
-} from '../host/app/initializeDurableRun';
+import { assembleDurableRun, type DurableRunApplicationRuntime } from '../host/app/initializeDurableRun';
 import { resolveDurableRunRollout } from '../host/app/durableRunRollout';
 import type { PendingDevPermissionRequest } from './routes/dev';
 import { createApp, type CreateAppDeps } from './app';
@@ -376,13 +346,13 @@ import { createDaemonResidencyReporter } from '../host/services/daemon/daemonSta
 import { getDaemonQuitIntent } from '../host/services/daemon/quitIntent';
 import { backgroundContinueDetachArmed, createDaemonExitRechecker, shouldStayResidentAfterShellExit, stdinEofIsQuitCommand } from '../host/services/daemon/shellExit';
 import { drainPendingOpsForShutdown, isDrainWatchdogActive } from '../host/services/daemon/daemonDrain';
+import { installExitCauseProbes, markShellPipeDetached, recordShutdownCause } from './shutdownCause';
 import { getBackgroundTaskLedger } from '../host/task/backgroundTaskLedger';
+import { closeIdleManagedBrowsers } from '../host/services/infra/browser/closeIdleManagedBrowsers';
 import { listForegroundPermissionRequests, onForegroundPermissionStateChange } from './foregroundPermissionRegistry';
 import { createWebSessionContext } from './sessionDomainHandler';
 import { startDurableRunStartup } from './durableRunStartup';
-import {
-  notifyDurableRecoveryWaiting as notifyDurableRecoveryWaitingWith,
-} from './durableRecoveryWaitingNotifier';
+import { notifyDurableRecoveryWaiting as notifyDurableRecoveryWaitingWith } from './durableRecoveryWaitingNotifier';
 import type { DurableRecoveryDispatchResult } from '../host/runtime/durableRecoveryDispatcher';
 
 // Re-export broadcastSSE for backward compatibility
@@ -506,13 +476,14 @@ async function initializeServices(): Promise<void> {
     logger.warn('Dev slot seeding skipped:', (e as Error).message);
   }
 
-  cleanupUploadDirs();
   ensureUploadRootDir();
 
   // 1. 初始化 ConfigService（main 模块的单例，IPC handler 通过 getConfigService() 获取）
   const { initConfigService } = await import('../host/services/core/configService');
-  const configService = initConfigService();
+  configService = initConfigService();
   await configService.initialize().then(() => logger.info('ConfigService initialized'));
+  configService.startWatchingConfigFile();
+  process.once('exit', () => configService.stopWatchingConfigFile());
   (await import('../host/observability/privacyGate')).installPrivacyGate(configService);
   bootMark('configService');
 
@@ -596,6 +567,7 @@ async function initializeServices(): Promise<void> {
     }
   }
   bootMark('database');
+  scheduleExpiredUploadReap(databaseForDurableRun?.getDb() ?? null);
 
   // 4.6 模型级可用性标记回灌（N-MOBILE-CONN-POLISH-R3 ④）：停用/不存在的模型标记持久化
   // 在数据目录，重启后继续生效——否则手机默认模型的回落链会把「从未调用过」的已停用模型
@@ -608,18 +580,12 @@ async function initializeServices(): Promise<void> {
   }
   bootMark('model-marks');
 
-  // 4.5 Loop 启动收口（N-LOOP-DURABLE 刀1 + 修复棒）：归属进程已确认消失的 loop 残留
-  // 在 session_automations 里永远停在 running，侧栏徽标继续谎报「运行中」。
-  // 在 renderer 连上来之前把残留收成终态并发一条人话通知（判据 = loopOwnership
-  // 进程归属戳，别的进程还在跑的不动）；只收口，不恢复续跑。
-  try {
-    const { markInterruptedLoops } = await import('../host/loop/loopStartupRecovery');
-    const lost = await markInterruptedLoops();
-    if (lost > 0) logger.info(`Loop startup recovery: ${lost} interrupted loop(s) marked as lost`);
-  } catch (error) {
-    logger.warn('Loop startup recovery failed (non-blocking):', (error as Error).message);
-  }
+  // 4.5 Loop 残留收口 + 孤儿任务夹清扫（实现见 startupSweeps.ts）
+  const { runStartupSweeps } = await import('./startupSweeps');
+  await runStartupSweeps(logger);
   bootMark('loop-recovery');
+  // 4.5b Swarm trace 启动收口（N-STALE-AGENT-CHIP-AFTER-QUIT A）：上一进程遗留的 running run 收 cancelled，细节见 swarmTraceStartupRecovery。
+  await import('../host/agent/swarmTraceStartupRecovery').then(({ runSwarmTraceStartupRecovery }) => runSwarmTraceStartupRecovery());
 
   // Capability migration needs initialized settings and message history. Activation still
   // finishes before IPC registration and before the agent runtime can settle a turn.
@@ -677,7 +643,7 @@ async function initializeServices(): Promise<void> {
   // Skills and MCP are useful immediately after launch, but remote connections
   // must not sit in front of /api/health or Tauri's first window navigation.
   const capabilityBootstrap = startWebCapabilityBootstrap(configService);
-  bootMark('capability-bootstrap-kickoff'); // 非阻塞：应≈0ms
+  bootMark('capability-bootstrap-kickoff'); void rendererWindowReady.then(() => notificationService.replayPersistedHeld()); // 非阻塞；首个 renderer 就绪后补发上次遗留的暂存通知
   if (databaseForDurableRun) {
     startDurableRunStartup({
       capabilityBootstrap,
@@ -816,6 +782,9 @@ async function initializeServices(): Promise<void> {
   // 「保持聊天同步」：auth 已恢复缓存用户（owner scope 才对），不 await；E2E 不跑。
   if (process.env.CODE_AGENT_E2E !== '1') {
     void import('../host/externalImport/chatsAutoSync').then((m) => m.startChatsAutoSync(() => broadcastSSE(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined)));
+    void import('../host/externalImport/skillsAutoSync').then((m) => m.startSkillsAutoSync());
+    void import('../host/externalImport/instructionsAutoSync').then((m) => m.startInstructionsAutoSync());
+    void import('../host/externalImport/mcpAutoSync').then((m) => m.startMcpAutoSync());
   }
 
   // 8. Log Bridge + P3-A 只读任务状态 provider。
@@ -978,7 +947,7 @@ function registerHandlers(): void {
       }
     },
     getPlanningService: () => null,
-    getTaskManager: () => null,
+    getTaskManager: () => getTaskManager(),
     getCurrentSessionId: () => currentSessionId,
     setCurrentSessionId: (id: string) => {
       currentSessionId = id;
@@ -1100,11 +1069,13 @@ async function runCompileWarmup(): Promise<never> {
 
 async function main(): Promise<void> {
   exitIfPackagedDevModeRefused(process.env);
+  // 最后遗言探针（uncaughtExceptionMonitor / exit）：越早装覆盖面越全，包括
+  // 启动早期崩溃。uncaughtExceptionMonitor 只旁观，不改变崩溃行为。
+  installExitCauseProbes();
   if (process.env.CODE_AGENT_COMPILE_WARMUP === '1') {
-    await runCompileWarmup();
-    return;
+    return runCompileWarmup();
   }
-  bootMark('main:start');
+  bootMark('main:start'); devFaultAtBoot();
   const port = parseInt(process.env.WEB_PORT || String(WEB_SERVER_DEFAULTS.PORT), 10);
   const host = process.env.WEB_HOST || WEB_SERVER_DEFAULTS.HOST;
   const serviceMode = isWebServiceMode();
@@ -1192,7 +1163,7 @@ async function main(): Promise<void> {
   });
 
   server.listen(port, host, () => {
-    bootMark('listen');
+    bootMark('listen'); devFaultAfterListen();
     dumpBootTiming();
     // Service secrets remain memory-only. Desktop/dev retains the existing mirror
     // file because Tauri and Vite use it to survive backend restarts.
@@ -1218,7 +1189,13 @@ async function main(): Promise<void> {
   });
 
   // 优雅退出
-  const shutdown = async () => {
+  // source 口径（N-WEBSERVER-DEATH-SUPERVISE-DIAG）：信号监听器触发时 Node 把
+  // 信号名传进来（'SIGTERM'/'SIGINT'）；stdin 断开路径显式传 'stdin-eof'/
+  // 'stdin-error'；无参调用 = daemon rechecker 触发。落盘在 shutdownCause.ts。
+  const shutdown = async (source?: string) => {
+    recordShutdownCause(source ?? 'daemon-rechecker');
+    closeIdleManagedBrowsers('shutdown');
+    configService.stopWatchingConfigFile();
     console.log('\nShutting down...');
     // 宽限期是有限的（Rust 侧 GRACEFUL_SHUTDOWN_TIMEOUT 到点就 SIGKILL），关库是这段
     // 时间里唯一不能省的一步——前面的清理任何一个卡住，都会把预算吃光，最后仍然被
@@ -1231,7 +1208,10 @@ async function main(): Promise<void> {
     // 宽限。win32 例外：stdin EOF 就是 Rust 的「请退出」指令（3s 后 TerminateProcess），
     // 管道断开时也必须留在看门狗档，档位判据在 isDrainWatchdogActive。
     // 强停后的真取消由下面的 reap 步骤执行。
-    await drainPendingOpsForShutdown({
+    // stop 意图（「停止并退出」）：不再 60s 排空，改为先 cancel 所有 run（停止按钮同款路径）、等短宽限、
+    // 再补一次空闲浏览器清理（stopIntentShutdownCancel）；其余意图走原排空。
+    if (getDaemonQuitIntent() === 'stop') await (await import('../host/runtime/stopIntentShutdownCancel')).cancelRunsOnStopIntentShutdown(runRegistry, { watchdogActive: isDrainWatchdogActive(shellPipeAttached), withCap });
+    else await drainPendingOpsForShutdown({
       getPendingOps: () => runRegistry.size + (getBackgroundTaskLedger().hasActiveTasks() ? 1 : 0),
       watchdogActive: isDrainWatchdogActive(shellPipeAttached),
       withCap,
@@ -1247,17 +1227,16 @@ async function main(): Promise<void> {
     // .dev-token 保留不删 — dev 下 kill/restart webServer 时 auth.ts 会复用
     // 同一个 token，避免 Tauri WebView 里固化的旧 token 失效踩 "Invalid auth
     // token"。若要轮换 token，手动删 .dev-token 后重启 webServer。
-    cleanupUploadDirs();
     // 收尸：取消在跑 agent + 确认后台任务进程树死干净。排在关库之前——关库不设
     // 超时上限，排它后面的步骤真机上可能永远轮不到。
     await withCap(
       (async () => {
         try {
           const { reapChildProcesses } = await import('../host/tools/shell/shutdownReaper');
-          const { cancelledAgents, killedTasks, killedPtySessions, killedTerminalSessions } = await reapChildProcesses('app_shutdown');
+          const { cancelledAgents, killedTasks, killedForegroundCommands, killedPtySessions, killedTerminalSessions } = await reapChildProcesses('app_shutdown');
           // 无条件打印：收尸步骤不留痕就没法在事后判断它到底跑没跑过（本仓吃过
           // 「exitReason 看着完美、shutdown 第一行日志从没打印」的亏）。
-          console.log(`[shutdown] reaped ${cancelledAgents} agent(s), ${killedTasks} background task(s), ${killedPtySessions} pty session(s), ${killedTerminalSessions} terminal session(s)`);
+          console.log(`[shutdown] reaped ${cancelledAgents} agent(s), ${killedTasks} background task(s), ${killedForegroundCommands} foreground command(s), ${killedPtySessions} pty session(s), ${killedTerminalSessions} terminal session(s)`);
         } catch (err) {
           console.warn('[shutdown] reapChildProcesses failed:', err);
         }
@@ -1306,8 +1285,8 @@ async function main(): Promise<void> {
   // 宽限，去留也改由空闲判据说了算：全空闲随壳退出（拍板记录 2），还有 run /
   // 配对伴侣 / 等审批就留守继续跑。standalone / dev 模式没有这个环境变量，不受影响。
   // 例外：win32 的 stdin EOF 默认是 Rust「请退出」指令（3s 后 TerminateProcess），
-  // 驻留判据不成立。后台继续会先 POST /api/quit-guard/detach，把这次 EOF 从停机
-  // 指令里摘掉，之后与 macOS/Linux 一样：忙则留守，空闲随壳退出（见 shellExit）。
+  // 驻留判据不成立；「停止并退出」壳先 POST /api/quit-intent{stop}，全平台 EOF
+  // 都成停机指令。「后台继续」= 壳不退出，没有 EOF（见 shellExit）。
   // 回调与 rechecker 构造都必须在守卫块外：gracefulShutdown 静态门用 lazy 正则截守卫块
   // 体（到第一个独行 `}` 为止），块内多行调用的收尾 `});` 会把 'end' 监听挤出匹配（r3/r14
   // 同型回归）。无 boot token 时 rechecker 为 undefined，订阅与回调空转，行为不变。
@@ -1331,28 +1310,31 @@ async function main(): Promise<void> {
     })
     : undefined;
   let shellPipeClosedHandled = false;
-  const onShellPipeClosed = () => {
+  const onShellPipeClosed = (cause: 'stdin-eof' | 'stdin-error' = 'stdin-eof') => {
     if (shellPipeClosedHandled) return;
     shellPipeClosedHandled = true;
     shellPipeAttached = false;
+    // 取证同步：此后任何退出原因都带「管道已断」这条事实
+    markShellPipeDetached();
     const shouldStay = shouldStayResidentAfterShellExit(process.platform, daemonIdleSnapshot?.(), eofIsQuitCommand(), getDaemonQuitIntent());
     if (daemonExitRechecker?.onShellPipeClosed()) return;
     if (!shouldStay) {
-      void shutdown();
+      void shutdown(cause);
       return;
     }
     logger.info('[daemon] shell exited while busy — staying resident (runs/companion/approval/armed schedules)');
+    closeIdleManagedBrowsers('shell-exit-resident');
   };
   if (daemonExitRechecker) {
-    const onResidencySignal = () => { daemonExitRechecker.recheck(); daemonResidency?.report(); };
+    const onResidencySignal = () => { if (!shellPipeAttached) closeIdleManagedBrowsers('residency-idle'); daemonExitRechecker.recheck(); daemonResidency?.report(); };
     runRegistry.onIdleTransition(onResidencySignal);
     onForegroundPermissionStateChange(onResidencySignal);
     getTaskManager().on('event', onResidencySignal);
   }
   if (process.env.CODE_AGENT_TAURI_BOOT_TOKEN) {
     process.stdin.resume();
-    process.stdin.on('end', onShellPipeClosed);
-    process.stdin.on('error', onShellPipeClosed);
+    process.stdin.on('end', () => onShellPipeClosed('stdin-eof'));
+    process.stdin.on('error', () => onShellPipeClosed('stdin-error'));
   }
 
   // ── 前端热更：启动后异步拉取（不阻塞 health，失败不影响启动）─────────

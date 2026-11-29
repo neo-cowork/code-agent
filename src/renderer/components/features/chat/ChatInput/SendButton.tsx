@@ -5,6 +5,8 @@
 import React from 'react';
 import { ArrowUp, Square, Loader2, RotateCcw } from 'lucide-react';
 import { useI18n } from '../../../../hooks/useI18n';
+import { IconButton } from '../../../primitives';
+import { StoppingButton } from './StoppingButton';
 
 export interface SendButtonProps {
   /** 是否禁用 */
@@ -13,8 +15,12 @@ export interface SendButtonProps {
   isProcessing?: boolean;
   /** 运行中输入正在接入（显示旋转加载图标） */
   isInterrupting?: boolean;
+  /** 停止请求已发出，等待运行时收线 */
+  isStopping?: boolean;
   /** 是否有内容可发送 */
   hasContent?: boolean;
+  /** Empty ordinary send can continue a step-limited turn. */
+  canSendEmpty?: boolean;
   /** 是否有一个 parked durable run 可由用户继续 */
   hasContinuation?: boolean;
   /** 表单提交类型 */
@@ -25,6 +31,10 @@ export interface SendButtonProps {
   onStop?: () => void;
   /** 继续 parked durable run 的回调 */
   onContinue?: () => void;
+  /** 放弃 parked durable run（与「继续」同一处入口） */
+  onAbandon?: () => void;
+  /** 停着但不给「继续」的 run（等环境授权，授权后自动续做）：发送键旁仍留「放弃」 */
+  canAbandon?: boolean;
   /** 自定义按钮文字（如 "开始研究"），传入后按钮会显示文字 */
   label?: string;
 }
@@ -40,12 +50,16 @@ export const SendButton: React.FC<SendButtonProps> = ({
   disabled = false,
   isProcessing = false,
   isInterrupting = false,
+  isStopping = false,
   hasContent = false,
+  canSendEmpty = false,
   hasContinuation = false,
   type = 'submit',
   onClick,
   onStop,
   onContinue,
+  onAbandon,
+  canAbandon = false,
   label,
 }) => {
   const { t } = useI18n();
@@ -54,6 +68,12 @@ export const SendButton: React.FC<SendButtonProps> = ({
   // 配色仍走主题 token（bg-brand 等），不改成字面白色——浅色主题下 --zinc-900 是
   // rgb(250,250,250)，白底按钮压在上面约 1.02:1，等于隐形。
   const baseIconButtonClass = 'relative flex-shrink-0 h-7 w-7 rounded-full grid place-items-center transition-all duration-200 focus-visible:outline-hidden before:absolute before:content-[\'\'] before:top-0 before:-bottom-4 before:-left-0.5 before:-right-3.5';
+
+  // 停止已发出但后台任务仍在收线：保持可点（再点一次是幂等的重发），不置灰。
+  // 有草稿时主按钮必须仍是发送/排队，不能被「正在停止」劫持成再次 onStop。
+  if (isStopping && !hasContent) {
+    return <StoppingButton onStop={onStop} testId="composer-stop-stopping" />;
+  }
 
   // 运行中输入接入中：显示旋转加载图标
   if (isInterrupting) {
@@ -85,38 +105,55 @@ export const SendButton: React.FC<SendButtonProps> = ({
   }
 
   // 处理中 + 无内容：显示停止按钮
+  // Preserve the original 12px icon, round shape and color over IconButton defaults.
   if (isProcessing) {
     return (
-      <button
+      <IconButton
         type="button"
         onClick={onStop}
-        className={`${baseIconButtonClass} bg-zinc-700/90 text-zinc-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] hover:bg-zinc-600 active:scale-95`}
+        size="sm"
+        icon={<Square className="h-3 w-3 fill-current stroke-[2.2]" />}
+        data-testid="composer-stop-button"
+        className={`${baseIconButtonClass} [&]:grid [&]:rounded-full [&]:p-0 [&]:text-zinc-200 [&:hover]:bg-zinc-600 [&:active]:scale-95 [&>span]:h-3 [&>span]:w-3 bg-zinc-700/90 text-zinc-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] hover:bg-zinc-600 active:scale-95`}
         aria-label={t.chatInput.stopAria}
-      >
-        <Square className="h-3 w-3 fill-current stroke-[2.2]" />
-      </button>
+      />
     );
   }
+
+  const abandonButton = onAbandon ? (
+    <button /* ds-allow:button: 与「继续」/发送同组的紧凑文本按钮，需保持发送区紧凑布局 */
+      type="button"
+      onClick={onAbandon}
+      className="h-7 shrink-0 whitespace-nowrap rounded-full px-1.5 text-xs text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
+      data-testid="abandon-run-button"
+    >
+      {t.chat.durableAbandon}
+    </button>
+  ) : null;
 
   // parked durable run + 空输入：继续原 run；一旦有草稿，上面的普通发送态优先。
+  // 停住的任务只有这一处操作入口：「继续」为主，「放弃」并在同一处（输入框上方只说原因）。
   if (hasContinuation && !hasContent) {
     return (
-      <button /* ds-allow:button: Continue 胶囊按钮包含图标与文本，需保持发送区紧凑布局 */
-        type="button"
-        onClick={onContinue}
-        className="flex h-7 items-center gap-1.5 rounded-full bg-brand px-3 text-xs font-medium text-white shadow-[0_10px_24px_var(--brand-primary-glow)] transition-all hover:bg-brand-hover active:scale-95"
-        aria-label={t.chatInput.continueAria}
-        title={t.chatInput.continueAria}
-        data-testid="continue-run-button"
-      >
-        <RotateCcw className="h-3.5 w-3.5" />
-        <span>{t.chatInput.continueLabel}</span>
-      </button>
+      <div className="flex shrink-0 items-center gap-0.5" data-testid="continue-run-control">
+        {abandonButton}
+        <button /* ds-allow:button: Continue 胶囊按钮包含图标与文本，需保持发送区紧凑布局 */
+          type="button"
+          onClick={onContinue}
+          className="flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-brand px-3 text-xs font-medium text-white shadow-[0_10px_24px_var(--brand-primary-glow)] transition-all hover:bg-brand-hover active:scale-95"
+          aria-label={t.chatInput.continueAria}
+          title={t.chatInput.continueAria}
+          data-testid="continue-run-button"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          <span>{t.chatInput.continueLabel}</span>
+        </button>
+      </div>
     );
   }
 
-  const isDisabled = disabled || !hasContent;
-  const showActiveState = hasContent && !disabled;
+  const isDisabled = disabled || (!hasContent && !canSendEmpty);
+  const showActiveState = (hasContent || canSendEmpty) && !disabled;
 
   // 如果有 label，显示带文字的按钮
   if (label) {
@@ -137,7 +174,7 @@ export const SendButton: React.FC<SendButtonProps> = ({
     );
   }
 
-  return (
+  const sendButton = (
     <button
       type={type}
       disabled={isDisabled}
@@ -152,6 +189,16 @@ export const SendButton: React.FC<SendButtonProps> = ({
       <ArrowUp className="h-3.5 w-3.5 stroke-[2.4]" />
     </button>
   );
+  // 等环境授权的停车没有「继续」（授权后自动续做），但用户不想授权时仍要能放弃：放弃留在发送键旁这一处。
+  if (canAbandon && abandonButton && !hasContent) {
+    return (
+      <div className="flex shrink-0 items-center gap-0.5" data-testid="continue-run-control">
+        {abandonButton}
+        {sendButton}
+      </div>
+    );
+  }
+  return sendButton;
 };
 
 export default SendButton;

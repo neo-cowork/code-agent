@@ -26,19 +26,36 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 mod agent_halo;
 mod appshots;
+mod appshots_hotkey_gate;
+mod background_resident;
+mod env_assist_bridge;
+mod env_assist_calendar;
+mod exit_watchdog;
+mod env_assist_calendar_items;
+mod env_assist_grant;
+mod env_assist_passive;
+mod menu_i18n;
+use menu_i18n::set_shell_language;
 mod native_app_icon;
 mod native_desktop;
+mod native_manifest;
+mod native_notification;
 mod pip;
 mod quit_guard;
+#[cfg(test)]
+mod quit_flow_tests;
+mod quit_dialog_i18n;
 mod resident_host;
 mod resident_host_windows;
 mod traffic_lights;
+mod webserver_exit;
+mod webserver_supervise;
 
 use appshots::{
-    appshots_last_front_app, appshots_read_image_data_url, appshots_read_image_data_url_by_id,
-    appshots_report_composer_slot, appshots_set_enabled,
-    appshots_set_motion_enabled, appshots_set_target_session, appshots_skip_motion,
-    appshots_trigger, appshots_trigger_for_pid, AppshotsState,
+    appshots_hotkey_status, appshots_last_front_app, appshots_read_image_data_url,
+    appshots_read_image_data_url_by_id, appshots_report_composer_slot, appshots_request_hotkey_access,
+    appshots_set_enabled, appshots_set_motion_enabled, appshots_set_target_session,
+    appshots_skip_motion, appshots_trigger, appshots_trigger_for_pid, AppshotsState,
 };
 use native_app_icon::desktop_get_app_icon;
 use native_desktop::{
@@ -49,6 +66,7 @@ use native_desktop::{
     desktop_stop_audio_rec, desktop_stop_collector, desktop_stop_voice_aec,
     desktop_update_analyze_text, desktop_write_voice_aec_playback, NativeDesktopState,
 };
+use native_notification::{post_system_notification, retract_system_notification};
 use agent_halo::{agent_halo_hide, agent_halo_mode, agent_halo_show, AgentHaloState};
 use pip::{pip_control, pip_controls, pip_frame, pip_hide, pip_show};
 
@@ -76,6 +94,8 @@ const RESOURCE_DIR_ENV: &str = "AGENT_NEO_RESOURCE_DIR";
 const BOOT_DIAGNOSTICS_PATH_ENV: &str = "AGENT_NEO_TAURI_BOOT_DIAGNOSTICS_FILE";
 const BOOT_DIAGNOSTICS_FILE: &str = "desktop-shell-boot-latest.json";
 const SHELL_EVENTS_FILE: &str = "desktop-shell-events.ndjson";
+const SHELL_EVENTS_MAX_BYTES: u64 = 5 * 1024 * 1024;
+static SHELL_EVENTS_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const GLOBAL_HOTKEY_FOCUS_RETRY_DELAYS_MS: &[u64] = &[0, 25, 50, 100, 200, 400, 800];
 const BUNDLED_NODE_PATHS: &[&[&str]] = &[
     &["dist", "bundled-node", "bin", "node"],
@@ -204,8 +224,13 @@ struct AppState {
     web_server: Mutex<Option<OwnedWebServerChild>>,
     /// 附着到的常驻守护。没有 Child 句柄，cleanup 按 pid 发信号。
     attached_daemon: Mutex<Option<resident_host::DaemonPidRecord>>,
+    /// 退出收尸已开跑（cleanup_server 置位，进程生命周期内不复位）：监督重启
+    /// 在每次 spawn 前后都再看一眼它，退出竞态下绝不把新孩子塞回槽里变孤儿
+    /// （N-WEBSERVER-DEATH-SUPERVISE-RESTART）。
+    shutting_down: AtomicBool,
 }
 
+#[derive(Debug)]
 struct OwnedWebServerChild {
     child: Child,
     pid: u32,
@@ -253,9 +278,22 @@ struct KeybindingGlobalHotkeyResult {
 }
 
 impl AppState {
-    fn store_child(&self, child: Child) {
+    /// 入槽前在**同一把锁里**核 shutting_down：cleanup 已经把旧世界收走时
+    /// 拒绝入槽并当场收掉这个刚拉起的孩子（kill + wait）——否则它会在壳退出
+    /// 后变成孤儿占着端口。Some(pid) = 已入槽。
+    fn store_child(&self, child: Child) -> Option<u32> {
         let pid = child.id();
         let mut guard = self.web_server.lock().expect("web_server mutex poisoned");
+        if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+            drop(guard);
+            let mut child = child;
+            let _ = child.kill();
+            let _ = child.wait();
+            eprintln!(
+                "webserver-supervise: shutting-down raced the respawn; reaped child pid {pid} instead of storing it"
+            );
+            return None;
+        }
         *guard = Some(OwnedWebServerChild {
             child,
             pid,
@@ -263,6 +301,7 @@ impl AppState {
             started_at: now_millis_string(),
             stdin_eof_cleanup: true,
         });
+        Some(pid)
     }
 
     fn store_attached_daemon(&self, record: resident_host::DaemonPidRecord) {
@@ -1054,7 +1093,7 @@ fn packaged_exe_roots(exe_path: &Path) -> Vec<PathBuf> {
     roots
 }
 
-fn candidate_roots(app: &tauri::AppHandle) -> Vec<PathBuf> {
+fn candidate_roots<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<PathBuf> {
     let mut dev_roots = Vec::new();
     let mut packaged_roots = Vec::new();
 
@@ -1103,7 +1142,7 @@ fn candidate_roots(app: &tauri::AppHandle) -> Vec<PathBuf> {
     unique_paths(roots)
 }
 
-fn resolve_server_script(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf), String> {
+fn resolve_server_script<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(PathBuf, PathBuf), String> {
     let relative_path = Path::new("dist").join("web").join("webServer.cjs");
 
     for root in candidate_roots(app) {
@@ -1132,7 +1171,7 @@ fn web_server_runtime_env(
     values
 }
 
-fn web_server_log_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+fn web_server_log_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
     app.path()
         .app_data_dir()
         .ok()
@@ -1268,7 +1307,7 @@ fn boot_diagnostics_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     web_server_log_dir(app).map(|dir| dir.join(BOOT_DIAGNOSTICS_FILE))
 }
 
-fn shell_events_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+fn shell_events_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
     web_server_log_dir(app).map(|dir| dir.join(SHELL_EVENTS_FILE))
 }
 
@@ -1327,26 +1366,53 @@ fn desktop_shell_event_payload(
     payload
 }
 
-fn append_shell_event_payload(app: &tauri::AppHandle, payload: serde_json::Value) {
-    let json = match serde_json::to_string(&payload) {
-        Ok(json) => json,
-        Err(_) => return,
-    };
-    eprintln!("{json}");
+fn append_shell_event_payload<R: tauri::Runtime>(app: &tauri::AppHandle<R>, payload: serde_json::Value) {
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let json = serde_json::to_string(&payload)?;
+        eprintln!("{json}");
+        let path = shell_events_path(app).ok_or("shell data directory unavailable")?;
+        // Serialize size check, rotation and append across shell worker threads.
+        let _guard = SHELL_EVENTS_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::create_dir_all(path.parent().ok_or("shell log parent unavailable")?)?;
+        let incoming = json.len() as u64 + 1;
+        if incoming > SHELL_EVENTS_MAX_BYTES {
+            return Err("shell event exceeds log size cap".into());
+        }
+        let size = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error.into()),
+        };
+        if size.saturating_add(incoming) > SHELL_EVENTS_MAX_BYTES {
+            let rotated = path.with_file_name(format!("{SHELL_EVENTS_FILE}.1"));
+            match std::fs::remove_file(&rotated) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+            std::fs::rename(&path, rotated)?;
+        }
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        writeln!(file, "{json}")?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        eprintln!("shell event write failed: {error}");
+    }
+}
 
-    let Some(path) = shell_events_path(app) else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "{json}");
-    }
+pub(crate) fn log_shell_line<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>, level: &str, event: &str, message: &str,
+) {
+    append_shell_event_payload(app, serde_json::json!({
+        "schemaVersion": 1,
+        "source": "tauri-shell",
+        "generatedAt": now_millis_string(),
+        "level": level,
+        "event": event,
+        "pid": std::process::id(),
+        "message": message,
+    }));
 }
 
 fn write_shell_event(
@@ -1363,7 +1429,7 @@ fn write_shell_event(
     );
 }
 
-fn write_process_cleanup_event(app: &tauri::AppHandle, cleanup: DesktopShellProcessCleanup) {
+fn write_process_cleanup_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, cleanup: DesktopShellProcessCleanup) {
     append_shell_event_payload(
         app,
         serde_json::json!({
@@ -1616,28 +1682,12 @@ fn resource_check(
     }
 }
 
-fn better_sqlite3_prebuild_name() -> String {
-    let platform = if cfg!(all(target_os = "linux", target_env = "musl")) {
-        "linuxmusl"
-    } else if cfg!(target_os = "linux") {
-        "linux"
-    } else if cfg!(target_os = "macos") {
-        "darwin"
-    } else if cfg!(target_os = "windows") {
-        "win32"
-    } else {
-        std::env::consts::OS
-    };
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else if cfg!(target_arch = "x86_64") {
-        "x64"
-    } else {
-        std::env::consts::ARCH
-    };
-    format!("{}-{}.node", platform, arch)
-}
-
+/// 桌面壳首启资源预检。native 条目（better-sqlite3）读 `<root>/dist/native/manifest.json`
+/// （ADR-086 §4.6 T4）。`cargo tauri dev`（debug）下 root 是 candidate_roots 选出的
+/// working_dir（首个含 dist/web/webServer.cjs 的候选；dev 序首位是工程根，即
+/// CARGO_MANIFEST_DIR 的父目录），清单从 `<repo>/dist/native/manifest.json` 读——构建
+/// 链产出过它才在。清单缺席时预检只进诊断、不拦启动（调用点的 !cfg!(debug_assertions)
+/// 闸，保持不动）；release 包缺清单走既有 Layer 3 首启失败弹窗。
 fn desktop_shell_resource_preflight(
     root: &Path,
     resource_dir: Option<&Path>,
@@ -1689,17 +1739,11 @@ fn desktop_shell_resource_preflight(
             false,
             false,
         ),
-        resource_check(
+        native_manifest::manifest_native_resource_check(
+            root,
+            "better-sqlite3",
             "better-sqlite3-native",
             "better-sqlite3 native module",
-            DesktopShellResourceKind::NativeModule,
-            root.join("dist")
-                .join("native")
-                .join("better-sqlite3")
-                .join("prebuilds")
-                .join(better_sqlite3_prebuild_name()),
-            true,
-            false,
         ),
     ]
 }
@@ -2041,19 +2085,66 @@ fn spawn_web_server_recording(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    // stdout/stderr 落盘取证：launchd 下 inherit 的输出直接丢失（batch-24 三连死
+    // 查不到现场的原因之一），webServer 自己的 "Shutting down..." 也只有 console。
+    // 打开失败回退 inherit 并落 warning 事件——不许静默降级（取证缺失要说出来）。
+    let (stdout_stdio, stderr_stdio) = match web_server_log_dir(app) {
+        Some(log_dir) => match webserver_exit::open_stdio_log(&log_dir) {
+            Ok(file) => match file.try_clone() {
+                Ok(stderr_file) => (Stdio::from(file), Stdio::from(stderr_file)),
+                Err(error) => {
+                    write_shell_event(
+                        app,
+                        diagnostics,
+                        "warning",
+                        "desktop-shell-webserver-stdio-log-failed",
+                        &format!("webServer stderr log handle failed, falling back to inherit: {error}"),
+                        Some(serde_json::json!({
+                            "path": webserver_exit::stdio_log_path(&log_dir),
+                        })),
+                    );
+                    (Stdio::inherit(), Stdio::inherit())
+                }
+            },
+            Err(error) => {
+                write_shell_event(
+                    app,
+                    diagnostics,
+                    "warning",
+                    "desktop-shell-webserver-stdio-log-failed",
+                    &format!("webServer stdio log failed, falling back to inherit: {error}"),
+                    Some(serde_json::json!({
+                        "path": webserver_exit::stdio_log_path(&log_dir),
+                    })),
+                );
+                (Stdio::inherit(), Stdio::inherit())
+            }
+        },
+        None => (Stdio::inherit(), Stdio::inherit()),
+    };
     command
         .arg(&script_path)
         .current_dir(&working_dir)
         .envs(env::vars())
         .env("CODE_AGENT_TAURI_BOOT_TOKEN", &boot_token)
+        .env("CODE_AGENT_SHELL_EXE", native_notification::shell_executable_path())
         .env("NODE_ENV", web_server_node_env())
         // 测试包用 8181、生产 8180，保证两包同时运行不抢端口（webServer 读 WEB_PORT）
         .env("WEB_PORT", web_port().to_string())
         // stdin 用 pipe：本进程死亡（含 panic/SIGABRT）时管道关闭，
         // webServer 监听 stdin EOF 自杀，不留孤儿进程占住端口
         .stdin(Stdio::piped())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+        .stdout(stdout_stdio)
+        .stderr(stderr_stdio);
+
+    command
+        .env_remove("CODE_AGENT_ENV_ASSIST_BRIDGE_URL")
+        .env_remove("CODE_AGENT_ENV_ASSIST_BRIDGE_TOKEN");
+    // 凭据只经 stdin 首行交给 webServer，绝不进 env/argv（ps eww 可读）；这里只放非密钥标志位。
+    let env_assist_handshake = env_assist_bridge::ensure_started();
+    if env_assist_handshake.is_some() {
+        command.env(env_assist_bridge::HANDSHAKE_FLAG_ENV, "1");
+    }
 
     for (key, value) in web_server_runtime_env(&working_dir, resource_dir.as_deref()) {
         command.env(key, value.as_os_str());
@@ -2062,7 +2153,7 @@ fn spawn_web_server_recording(
         command.env(BOOT_DIAGNOSTICS_PATH_ENV, boot_path.as_os_str());
     }
 
-    let child = command.spawn().map_err(|error| {
+    let mut child = command.spawn().map_err(|error| {
         format!(
             "Failed to start web server at {} (node: {}): {}",
             script_path.display(),
@@ -2070,6 +2161,29 @@ fn spawn_web_server_recording(
             error
         )
     })?;
+    if let Some((bridge_url, bridge_token)) = env_assist_handshake {
+        // 先于任何其他写入；句柄保持打开，webServer 靠 stdin EOF 判断父进程死亡。
+        if let Err(error) = env_assist_bridge::write_handshake(child.stdin.as_mut(), bridge_url, bridge_token) {
+            // 写失败 = webServer 日志里会出现 handshake_invalid(stdin_eof)；这里留下壳侧原因，两边对得上。
+            write_shell_event(
+                app,
+                diagnostics,
+                "warning",
+                "desktop-shell-env-assist-handshake-failed",
+                &format!("env assist bridge handshake not delivered to webServer: {error}"),
+                None,
+            );
+        }
+    } else if cfg!(target_os = "macos") {
+        write_shell_event(
+            app,
+            diagnostics,
+            "warning",
+            "desktop-shell-env-assist-bridge-unavailable",
+            "env assist loopback bridge failed to start; webServer spawned without handshake (host will log no_shell_reason handshake_flag_missing)",
+            None,
+        );
+    }
     diagnostics.web_server_pid = Some(child.id());
     write_shell_event(
         app,
@@ -2194,33 +2308,108 @@ fn renderer_navigation_failure_message(error: &str) -> String {
     format!("Renderer navigation failed after webServer healthcheck: {error}")
 }
 
-/// 僵尸实例自愈：主窗口已销毁时重建窗口并导航到 webServer；
-/// webServer 已死则先重新拉起。保证用户双击图标永远能得到一个窗口。
-fn recreate_main_window(app: &tauri::AppHandle) -> Result<(), String> {
+enum WebServerRecovery {
+    Healthy,
+    Restarted,
+    GuardHeld,
+    DaemonBusy,
+}
+
+/// Shared single-flight recovery for window recreation and menu reload.
+fn recover_web_server(app: &tauri::AppHandle) -> Result<WebServerRecovery, String> {
+    let mut recovery = WebServerRecovery::Healthy;
     if !is_server_running() {
-        // 与 setup 同一附着判定：is_server_running 偶发失败但守护活着且健康时
-        // 附着而不是 spawn——后者会经 clear_stale_web_server_port kill -9 活守护。
-        let attach_daemon = if !cfg!(debug_assertions) {
-            resident_host::decide_startup_io(real_data_dir().as_deref(), &health_url())
+        // 单飞闸（与死亡重启共用）：拿不到说明监督线程正在拉起，不与其抢
+        // spawn；它成功后会自己 navigate main 窗口。拿到则由本路径自愈。
+        if let Some(_restart_guard) = webserver_supervise::acquire_restart_guard() {
+            // 与 setup 同一附着判定：is_server_running 偶发失败但守护活着且健康时
+            // 附着而不是 spawn——后者会经 clear_stale_web_server_port kill -9 活守护。
+            let attach_daemon = if !cfg!(debug_assertions) {
+                resident_host::decide_startup_io(real_data_dir().as_deref(), &health_url())
+            } else {
+                None
+            };
+            if let Some(record) = attach_daemon {
+                app.state::<AppState>().store_attached_daemon(record.clone());
+                webserver_supervise::spawn_daemon_watcher(app.clone(), record.clone());
+                let diagnostics = new_boot_diagnostics(app);
+                write_shell_event(
+                    app,
+                    &diagnostics,
+                    "info",
+                    "desktop-shell-attached-daemon",
+                    "attached to resident daemon webServer (window recreate)",
+                    Some(serde_json::json!({ "daemonPid": record.pid })),
+                );
+            } else {
+                // SpawnOwned 同款闸：decide_startup_io 判 None 可能只是守护**忙**
+                //（身份在、/health 超时）。身份仍吻合 = 活守护，绝不 spawn——
+                // spawn 路径的 clear_stale_web_server_port 会 kill -9 它。
+                let attached = app
+                    .state::<AppState>()
+                    .attached_daemon
+                    .lock()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_else(|poisoned| poisoned.into_inner().clone());
+                let attached_alive = attached.as_ref().is_some_and(|record| {
+                    resident_host::process_identity_matches(
+                        record,
+                        resident_host::ps_process_identity(record.pid).as_deref(),
+                    )
+                });
+                if attached_alive {
+                    recovery = WebServerRecovery::DaemonBusy;
+                    let diagnostics = new_boot_diagnostics(app);
+                    write_shell_event(
+                        app,
+                        &diagnostics,
+                        "warning",
+                        "desktop-shell-webserver-restart-skipped",
+                        "webServer restart skipped: attached daemon alive but unhealthy (busy, not dead); not killing it",
+                        Some(serde_json::json!({
+                            "reason": webserver_supervise::SKIP_DAEMON_ALIVE,
+                            "path": "window-recreate",
+                            "daemonPid": attached.map(|record| record.pid),
+                        })),
+                    );
+                } else {
+                    let child = start_web_server(app)?;
+                    recovery = WebServerRecovery::Restarted;
+                    if let Some(child_pid) = app.state::<AppState>().store_child(child) {
+                        // 收管即监视：子进程死在槽里（非 cleanup 接手）才落
+                        // desktop-shell-webserver-exited-unexpectedly 事件，之后交给
+                        // 监督线程自动重启（N-WEBSERVER-DEATH-SUPERVISE-RESTART）
+                        webserver_exit::spawn_exit_watcher(app.clone(), child_pid);
+                    }
+                }
+            }
+            // 窗口重开自愈成功 = 新一轮：give-up 计数清零（重开窗口必须永远
+            // 能自愈，不能被上一轮的 3 连败卡死）。
+            webserver_supervise::reset_history();
         } else {
-            None
-        };
-        if let Some(record) = attach_daemon {
-            app.state::<AppState>().store_attached_daemon(record.clone());
+            recovery = WebServerRecovery::GuardHeld;
             let diagnostics = new_boot_diagnostics(app);
             write_shell_event(
                 app,
                 &diagnostics,
-                "info",
-                "desktop-shell-attached-daemon",
-                "attached to resident daemon webServer (window recreate)",
-                Some(serde_json::json!({ "daemonPid": record.pid })),
+                "warning",
+                "desktop-shell-webserver-restart-skipped",
+                "webServer restart skipped: restart-guard-held (supervisor already recovering)",
+                Some(serde_json::json!({
+                    "reason": webserver_supervise::SKIP_GUARD_HELD,
+                    "path": "window-recreate",
+                })),
             );
-        } else {
-            let child = start_web_server(app)?;
-            app.state::<AppState>().store_child(child);
         }
     }
+
+    Ok(recovery)
+}
+
+/// 僵尸实例自愈：主窗口已销毁时重建窗口并导航到 webServer；
+/// webServer 已死则先重新拉起。保证用户双击图标永远能得到一个窗口。
+fn recreate_main_window(app: &tauri::AppHandle) -> Result<(), String> {
+    recover_web_server(app)?;
 
     let url = boot_server_url()
         .parse::<tauri::Url>()
@@ -2232,6 +2421,7 @@ fn recreate_main_window(app: &tauri::AppHandle) -> Result<(), String> {
         .inner_size(1200.0, 800.0)
         .min_inner_size(960.0, 640.0)
         .disable_drag_drop_handler()
+        .accept_first_mouse(true)
         .build()
         .map_err(|error| format!("Failed to rebuild main window: {error}"))?;
 
@@ -2261,7 +2451,12 @@ fn show_startup_failure(error: &str, diagnostic_file: Option<&str>) {
     let _ = Command::new("osascript").arg("-e").arg(&script).status();
 }
 
-fn cleanup_server(app: &tauri::AppHandle) {
+fn cleanup_server<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    // 先立停机牌再收尸：监督重启路径（spawn 前后两道检查 + store_child 的锁内
+    // 检查）从此绝不再拉起/入槽，退出竞态下不会漏出一个孤儿 webServer。
+    app.state::<AppState>()
+        .shutting_down
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     // 「停止并退出」意图已被 daemon 确认时，cleanup 走「等自退」通道（最多 65s）。
     let stop_intent_landed = app
         .state::<Arc<quit_guard::QuitCoordinator>>()
@@ -2274,7 +2469,7 @@ fn cleanup_server(app: &tauri::AppHandle) {
 /// 「停止并退出」意图落地后的等待期藏掉全部 webview 窗口：排空最多 65s
 /// （STOP_INTENT_WAIT），用户已拍板退出，不能让无响应的窗口杵在屏幕上——main 之外
 /// halo / pip / appshots overlay 也都是独立窗口，一样要藏（fallback 的 3s 旧通道不藏）。
-fn hide_windows_for_stop_wait(app: &AppHandle) {
+fn hide_windows_for_stop_wait<R: tauri::Runtime>(app: &AppHandle<R>) {
     for win in app.webview_windows().into_values() {
         win.hide().ok();
     }
@@ -2331,10 +2526,17 @@ fn install_signal_handler(app: &tauri::AppHandle) {
         // SIGINT/SIGTERM 是系统/用户在进程层面的退出指令，不弹框
         //（QuitSkip::SignalExit 豁免对应这里，随 handle.exit(0) 重入的
         // ExitRequested 会经 current_skip() 放行）。
-        coordinator.set_signal_exit();
-        cleanup_server(&handle);
-        handle.exit(0);
+        run_signal_exit(&handle, &coordinator);
     });
+}
+
+/// 信号处理线程的函数体（ctrlc 的 handler 跑在它自己的线程上，主线程卡死也会被调到；
+/// 但 cleanup_server 可能阻塞，所以看门狗必须在它之前武装）。
+fn run_signal_exit<R: tauri::Runtime>(handle: &AppHandle<R>, coordinator: &Arc<quit_guard::QuitCoordinator>) {
+    coordinator.set_signal_exit();
+    exit_watchdog::commit_exit(handle, coordinator, exit_watchdog::ExitReason::Signal);
+    cleanup_server(handle);
+    handle.exit(0);
 }
 
 // ============================================================================
@@ -2350,10 +2552,54 @@ enum QuitFlowOrigin {
     MacApplicationTerminate,
 }
 
-fn spawn_quit_guard_flow(
-    app: AppHandle,
+/// `RunEvent::ExitRequested` 的处理体（抽成泛型函数，生产事件循环与无头测试共用）。
+fn handle_exit_requested<R: tauri::Runtime>(
+    app_handle: &AppHandle<R>,
+    code: Option<i32>,
+    prevent_exit: impl FnOnce(),
+    hint_poster: impl FnOnce(quit_dialog_i18n::QuitDialogLanguage) -> Result<(), String> + Send + 'static,
+) {
+    let coordinator = app_handle.state::<Arc<quit_guard::QuitCoordinator>>();
+    let restart_requested = code == Some(tauri::RESTART_EXIT_CODE);
+    if restart_requested || coordinator.exit_allowed() || coordinator.current_skip().is_some() {
+        // 「后台继续」（N-RESIDENT-HOST-SHELL-RUST）：壳退出但常驻宿主留着跑，
+        // 跳过 cleanup_server。豁免（关机/更新重启/信号）不置此标志，照旧清理。
+        if !coordinator.background_continue() {
+            exit_watchdog::commit_exit(app_handle, coordinator.inner(), exit_watchdog::ExitReason::ExitRequested);
+            cleanup_server(app_handle);
+        }
+    } else {
+        prevent_exit();
+        // 弹框去重：已开着 → 本次请求并入那个弹框，不重复弹也不直接退出
+        if coordinator.begin_request() {
+            spawn_quit_guard_flow_with(
+                app_handle.clone(),
+                coordinator.inner().clone(),
+                QuitFlowOrigin::TauriExit,
+                hint_poster,
+            );
+        }
+    }
+}
+
+/// `quit_app` 菜单项（⌘Q）的消费体：转 exit(0)，由运行时重入 ExitRequested。
+fn handle_quit_app_menu<R: tauri::Runtime>(_app_handle: &AppHandle<R>, request_exit: impl FnOnce(i32)) {
+    request_exit(0);
+}
+
+fn spawn_quit_guard_flow<R: tauri::Runtime>(
+    app: AppHandle<R>,
     coordinator: Arc<quit_guard::QuitCoordinator>,
     origin: QuitFlowOrigin,
+) {
+    spawn_quit_guard_flow_with(app, coordinator, origin, background_resident::post_native_hint);
+}
+
+fn spawn_quit_guard_flow_with<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    coordinator: Arc<quit_guard::QuitCoordinator>,
+    origin: QuitFlowOrigin,
+    hint_poster: impl FnOnce(quit_dialog_i18n::QuitDialogLanguage) -> Result<(), String> + Send + 'static,
 ) {
     thread::spawn(move || {
         // token 解析镜像 auth.ts resolveDevAuthTokenPath：以 webServer 的 cwd 为准，
@@ -2374,20 +2620,26 @@ fn spawn_quit_guard_flow(
                     QuitFlowOrigin::TauriExit => app.exit(0),
                     #[cfg(target_os = "macos")]
                     QuitFlowOrigin::MacApplicationTerminate => {
+                        exit_watchdog::arm(&app, &coordinator, exit_watchdog::ExitReason::MacTerminatePending);
                         reply_to_mac_application_terminate(&app, true);
                     }
                 }
             }
-            quit_guard::QuitDecision::Confirm(prompt) => {
+            quit_guard::QuitDecision::HideToBackground { language } => {
+                background_resident::hide_to_background(&app, &coordinator, origin, language, hint_poster);
+            }
+            quit_guard::QuitDecision::Confirm { prompt, language } => {
                 let offers_background_continue = matches!(
-                    resident_host::quit_dialog_button_set_current(),
+                    resident_host::quit_dialog_button_set_current(language),
                     resident_host::QuitDialogButtonSet::Three { .. }
                 );
                 show_quit_confirm_dialog(
                     &app,
                     &coordinator,
-                    quit_guard::quit_prompt_text(prompt, offers_background_continue),
+                    quit_guard::quit_prompt_text(prompt, offers_background_continue, language),
+                    language,
                     origin,
+                    hint_poster,
                 );
             }
         }
@@ -2405,21 +2657,36 @@ fn spawn_quit_guard_flow(
 /// （三键组「后台继续」、两键组「停止并退出」；rfd 无独立于槽位的默认键
 /// 入口），槽位序单一来源 resident_host 的 yes_no_cancel_slots /
 /// ok_cancel_slots，见 quit_guard::dialog_answer_action。
-fn show_quit_confirm_dialog(
-    app: &AppHandle,
+fn show_quit_confirm_dialog<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     coordinator: &Arc<quit_guard::QuitCoordinator>,
     message: &str,
+    language: quit_guard::QuitDialogLanguage,
     origin: QuitFlowOrigin,
+    hint_poster: impl FnOnce(quit_dialog_i18n::QuitDialogLanguage) -> Result<(), String> + Send + 'static,
 ) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-    let button_set = resident_host::quit_dialog_button_set_current();
+    let button_set = resident_host::quit_dialog_button_set_current(language);
+    let dialog_copy = quit_dialog_i18n::dialog_copy(language);
 
     let app = app.clone();
     let coordinator = coordinator.clone();
-    app.dialog()
-        .message(message)
-        .title(quit_guard::QUIT_DIALOG_TITLE)
+    let mut dialog = app.dialog().message(message);
+    // 必须挂到主窗口（N-FIX-QUIT-DIALOG-SYSTEM-ALERT）：没有父窗口时 rfd 的异步弹窗走
+    // CFUserNotificationDisplayAlert（超时 0），由系统 UserNotificationCenter 托管——
+    // 脚本按 Neo 进程点不到按钮，Neo 进程退了弹窗还挂在屏幕上。挂上主窗口后是
+    // Neo 自己的 NSAlert sheet。托盘退出时主窗口可能藏着，先显示出来，否则 sheet 看不见。
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        dialog = dialog.parent(&window);
+    } else {
+        eprintln!("quit guard: main window missing; quit dialog falls back to a system alert");
+    }
+    dialog
+        .title(dialog_copy.title)
         .kind(MessageDialogKind::Warning)
         .buttons(match button_set {
             resident_host::QuitDialogButtonSet::Three { .. } => {
@@ -2446,91 +2713,78 @@ fn show_quit_confirm_dialog(
                 MessageDialogResult::Custom(label) => Some(label),
                 _ => None,
             };
-            let plan = quit_guard::quit_exit_plan(
-                // 按钮组没提供「后台继续」时，该标签即使到达也按取消处理（防御）
-                resident_host::dialog_answer_action_gated(custom_label.as_deref(), button_set),
-                // Windows：stdin EOF 是停机指令，退壳会关掉写端。unix 不是。
-                cfg!(not(unix)),
+            // 按钮组没提供「后台继续」时，该标签即使到达也按取消处理（防御）
+            background_resident::handle_quit_dialog_answer(
+                &app,
+                &coordinator,
+                origin,
+                button_set.dialog_answer_action(custom_label.as_deref()),
+                language,
+                hint_poster,
             );
-            if plan.exit {
-                if plan.arm_detach {
-                    let token = resolve_server_script(&app).ok().and_then(|(_script, root)| {
-                        quit_guard::read_quit_guard_token(&root, real_data_dir().as_deref())
-                    });
-                    if !quit_guard::arm_background_continue_detach(
-                        &server_url(),
-                        token.as_deref(),
-                        quit_guard::QUIT_GUARD_TIMEOUT,
-                    ) {
-                        // 通知没落地就退壳 = Windows 上 EOF 把任务停掉。留在 app 里。
-                        eprintln!(
-                            "background-continue: daemon did not accept detach; staying in the app"
-                        );
-                        coordinator.finish();
-                        #[cfg(target_os = "macos")]
-                        if matches!(origin, QuitFlowOrigin::MacApplicationTerminate) {
-                            reply_to_mac_application_terminate(&app, false);
-                        }
-                        return;
-                    }
-                }
-                // 后台继续与停止并退出都在退壳 / cleanup 之前声明意图。
-                // Windows 后台继续的 detach 失败仍在上面 return（留在 app）；
-                // 这里的 POST 失败不拦退出：unix 没 token 和请求失败分开记一条警告。
-                let mode = if plan.cleanup_server { "stop" } else { "background" };
-                let token = resolve_server_script(&app).ok().and_then(|(_script, root)| {
-                    quit_guard::read_quit_guard_token(&root, real_data_dir().as_deref())
-                });
-                if token.is_none() {
-                    eprintln!("quit-intent: no token; continuing exit ({mode})");
-                } else if !quit_guard::post_quit_intent(
-                    &server_url(),
-                    token.as_deref(),
-                    mode,
-                    quit_guard::QUIT_GUARD_TIMEOUT,
-                ) {
-                    eprintln!("quit-intent: request failed; continuing exit ({mode})");
-                } else if plan.cleanup_server {
-                    // stop 意图已被 daemon 确认：cleanup 换「EOF + 等自退」通道（最多
-                    // 65s），等待期藏掉全部窗口；POST 失败/无 token 仍走旧 SIGTERM+3s。
-                    coordinator.set_stop_intent_landed();
-                    hide_windows_for_stop_wait(&app);
-                }
-                // 后台继续：不清理（ExitRequested/Exit 按 plan 跳过 cleanup_server），
-                // 常驻宿主接管运行中的任务；停止并退出：照旧清理。
-                if !plan.cleanup_server {
-                    coordinator.set_background_continue();
-                }
-                coordinator.allow_exit();
-                coordinator.finish();
-                match origin {
-                    QuitFlowOrigin::TauriExit => app.exit(0),
-                    #[cfg(target_os = "macos")]
-                    QuitFlowOrigin::MacApplicationTerminate => {
-                        if plan.cleanup_server {
-                            // AppKit 正在等待回复；先清理再批准退出，与 ExitRequested
-                            // 保持相同的优雅停止约定。
-                            cleanup_server(&app);
-                        }
-                        reply_to_mac_application_terminate(&app, true);
-                    }
-                }
-            } else {
-                // 取消：什么都不清理（webServer 继续跑），app 继续运行
-                coordinator.finish();
-                #[cfg(target_os = "macos")]
-                if matches!(origin, QuitFlowOrigin::MacApplicationTerminate) {
-                    reply_to_mac_application_terminate(&app, false);
-                }
-            }
         });
+}
+
+// Shared stop-and-quit sequence: the dialog and explicit full_quit cannot drift.
+fn execute_quit_exit_plan<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    coordinator: Arc<quit_guard::QuitCoordinator>,
+    origin: QuitFlowOrigin,
+    plan: quit_guard::QuitExitPlan,
+) {
+    // 停止并退出：在退壳 / cleanup 之前声明意图。
+    // POST 失败不拦退出：没 token 和请求失败分开记一条警告。
+    let token = resolve_server_script(&app).ok().and_then(|(_script, root)| {
+        quit_guard::read_quit_guard_token(&root, real_data_dir().as_deref())
+    });
+    if token.is_none() {
+        eprintln!("quit-intent: no token; continuing exit (stop)");
+    } else if !quit_guard::post_quit_intent(
+        &server_url(),
+        token.as_deref(),
+        "stop",
+        quit_guard::QUIT_GUARD_TIMEOUT,
+    ) {
+        eprintln!("quit-intent: request failed; continuing exit (stop)");
+    } else if plan.cleanup_server {
+        // stop 意图已被 daemon 确认：cleanup 换「EOF + 等自退」通道（最多
+        // 65s），等待期藏掉全部窗口；POST 失败/无 token 仍走旧 SIGTERM+3s。
+        coordinator.set_stop_intent_landed();
+        hide_windows_for_stop_wait(&app);
+    }
+    coordinator.allow_exit();
+    coordinator.finish();
+    match origin {
+        QuitFlowOrigin::TauriExit => {
+            // 可能还有更早的 ⌘Q / osascript terminate 请求悬在 AppKit 手里：先回复再退。
+            exit_watchdog::commit_exit(&app, &coordinator, exit_watchdog::ExitReason::FullQuit);
+            app.exit(0)
+        }
+        #[cfg(target_os = "macos")]
+        QuitFlowOrigin::MacApplicationTerminate => {
+            exit_watchdog::arm(&app, &coordinator, exit_watchdog::ExitReason::MacTerminatePending);
+            if plan.cleanup_server {
+                // AppKit 正在等待回复；先清理再批准退出，与 ExitRequested
+                // 保持相同的优雅停止约定。
+                cleanup_server(&app);
+            }
+            reply_to_mac_application_terminate(&app, true);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
 static MAC_QUIT_GUARD_APP: OnceLock<AppHandle> = OnceLock::new();
 
 #[cfg(target_os = "macos")]
-fn reply_to_mac_application_terminate(app: &AppHandle, should_terminate: bool) {
+fn reply_to_mac_application_terminate<R: tauri::Runtime>(app: &AppHandle<R>, should_terminate: bool) {
+    if let Some(coordinator) = app.try_state::<Arc<quit_guard::QuitCoordinator>>() {
+        coordinator.take_terminate_reply_pending();
+        if let Some(reply) = coordinator.watchdog.reply_override() {
+            reply(should_terminate);
+            return;
+        }
+    }
     if let Err(error) = app.run_on_main_thread(move || {
         use objc2::MainThreadMarker;
         use objc2_app_kit::NSApplication;
@@ -2574,6 +2828,7 @@ unsafe extern "C-unwind" fn mac_application_should_terminate(
         // 已有退出流程代表同一个用户决定；不能再挂起一个无人回复的请求。
         return NSApplicationTerminateReply::TerminateCancel;
     }
+    coordinator.mark_terminate_reply_pending();
     spawn_quit_guard_flow(
         app,
         coordinator,
@@ -2653,28 +2908,34 @@ fn install_mac_application_terminate_guard(app: &tauri::App) {
 fn setup_app_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     install_mac_application_terminate_guard(app);
     let handle = app.handle();
+    let product = menu_i18n::product_name(handle);
+    let labels = menu_i18n::read_language(real_data_dir().as_deref()).labels(&product);
     let pkg_info = handle.package_info();
     let about_metadata = AboutMetadata {
-        name: Some(pkg_info.name.clone()),
+        name: Some(product.clone()),
         version: Some(pkg_info.version.to_string()),
         copyright: handle.config().bundle.copyright.clone(),
         authors: handle.config().bundle.publisher.clone().map(|p| vec![p]),
         ..Default::default()
     };
 
+    let predefined = menu_i18n::AppPredefinedItems::build(handle, &labels, about_metadata)?;
     let app_submenu = Submenu::with_items(
         handle,
-        pkg_info.name.clone(),
+        product.clone(),
         true,
         &[
-            &PredefinedMenuItem::about(handle, None, Some(about_metadata))?,
+            &predefined.about,
             &PredefinedMenuItem::separator(handle)?,
-            &PredefinedMenuItem::services(handle, None)?,
+            &MenuItem::with_id(handle, "open_settings", labels.settings, true, Some("Cmd+,"))?,
             &PredefinedMenuItem::separator(handle)?,
-            &PredefinedMenuItem::hide(handle, None)?,
-            &PredefinedMenuItem::hide_others(handle, None)?,
+            &predefined.services,
             &PredefinedMenuItem::separator(handle)?,
-            &MenuItem::with_id(handle, "quit_app", "退出 Agent Neo", true, Some("Cmd+Q"))?,
+            &predefined.hide,
+            &predefined.hide_others,
+            &PredefinedMenuItem::separator(handle)?,
+            &MenuItem::with_id(handle, "quit_app", labels.quit, true, Some("Cmd+Q"))?,
+            &MenuItem::with_id(handle, "full_quit", labels.full_quit, true, None::<&str>)?,
         ],
     )?;
 
@@ -2697,7 +2958,11 @@ fn setup_app_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         handle,
         "View",
         true,
-        &[&PredefinedMenuItem::fullscreen(handle, None)?],
+        &[
+            &MenuItem::with_id(handle, "reload_window", labels.reload, true, Some("Cmd+R"))?,
+            &PredefinedMenuItem::separator(handle)?,
+            &PredefinedMenuItem::fullscreen(handle, None)?,
+        ],
     )?;
 
     let window_menu = Submenu::with_id_and_items(
@@ -2726,6 +2991,7 @@ fn setup_app_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         ],
     )?;
 
+    app.manage(predefined);
     app.set_menu(menu)?;
     Ok(())
 }
@@ -3281,8 +3547,9 @@ fn open_update_url(url: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod runtime_env_tests {
+    use super::native_manifest;
     use super::{
-        better_sqlite3_prebuild_name, bundled_node_candidates, channel_web_port, desktop_shell_channel,
+        bundled_node_candidates, channel_web_port, desktop_shell_channel,
         desktop_shell_event_payload, desktop_shell_resource_preflight, dev_channel_data_dir,
         dev_slot, packaged_exe_roots, parse_port_holder_pids, previous_boot_failure_from_value,
         renderer_navigation_failure_message,
@@ -3321,6 +3588,20 @@ mod runtime_env_tests {
 
     #[cfg(not(unix))]
     fn make_executable(_path: &Path) {}
+
+    /// 写一份声明 better-sqlite3 native 位置的合法清单（ADR-086 §4.1 形状）。
+    /// 预检三态失败与自定义文件名的用例在 native_manifest.rs 的测试模块里。
+    fn write_native_manifest(root: &Path, native: &str) {
+        write_file(
+            &native_manifest::manifest_path(root),
+            &format!(
+                "{{\"kind\":\"agent_neo_native_dep_manifest\",\"schemaVersion\":1,\
+                 \"platform\":\"test\",\"generatedAt\":\"2026-11-04T00:00:00.000Z\",\
+                 \"modules\":{{\"better-sqlite3\":{{\"kind\":\"node-module\",\
+                 \"entry\":\"dist/native/better-sqlite3\",\"native\":\"{native}\"}}}}}}"
+            ),
+        );
+    }
 
     #[test]
     fn packaged_exe_roots_include_macos_resources() {
@@ -3494,37 +3775,6 @@ mod runtime_env_tests {
         fs::remove_dir_all(root).ok();
     }
 
-    /// better-sqlite3 13.0.3 的 `prebuilds/` 里就这 8 个文件名（实测包内容）。
-    /// 判据钉在**上游的命名词表**，不是拿同一套 `cfg!` 再算一遍来自比——那样两边同错
-    /// 就同绿。Rust 侧把 macos 写成 "macos"、把 windows 写成 "windows"，或 arch 忘了
-    /// 从 aarch64/x86_64 翻成 arm64/x64，在对应平台的构建上会当场红。
-    #[test]
-    fn better_sqlite3_prebuild_name_matches_upstream_vocabulary() {
-        const UPSTREAM_PREBUILDS: [&str; 8] = [
-            "darwin-arm64.node",
-            "darwin-x64.node",
-            "linux-arm64.node",
-            "linux-x64.node",
-            "linuxmusl-arm64.node",
-            "linuxmusl-x64.node",
-            "win32-arm64.node",
-            "win32-x64.node",
-        ];
-        let name = better_sqlite3_prebuild_name();
-        assert!(
-            UPSTREAM_PREBUILDS.contains(&name.as_str()),
-            "better_sqlite3_prebuild_name() 产出 {name}，不在 better-sqlite3 v13 的预编译文件名里"
-        );
-
-        // 再钉一次「是本机那一个」：走 std::env::consts::ARCH 而不是 cfg!，与实现不同源。
-        let expected_arch = match std::env::consts::ARCH {
-            "aarch64" => "arm64",
-            "x86_64" => "x64",
-            other => other,
-        };
-        assert!(name.ends_with(&format!("-{expected_arch}.node")), "{name}");
-    }
-
     #[test]
     fn desktop_shell_preflight_accepts_required_packaged_resources() {
         let root = temp_root("agent-shell-preflight-ok");
@@ -3543,13 +3793,12 @@ mod runtime_env_tests {
             .join("node");
         write_file(&node, "#!/usr/bin/env node\n");
         make_executable(&node);
+        write_native_manifest(&root, "dist/native/better-sqlite3/darwin-arm64.node");
         write_file(
-            &root
-                .join("dist")
+            &root.join("dist")
                 .join("native")
                 .join("better-sqlite3")
-                .join("prebuilds")
-                .join(better_sqlite3_prebuild_name()),
+                .join("darwin-arm64.node"),
             "native",
         );
 
@@ -3926,21 +4175,25 @@ mod update_url_tests {
 }
 
 fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let product = menu_i18n::product_name(app);
+    let labels = menu_i18n::read_language(real_data_dir().as_deref()).labels(&product);
     let menu = MenuBuilder::new(app)
-        .text("quick_ask", "快速提问")
-        .text("new_chat", "新建对话")
-        .text("paste_context", "粘贴为上下文")
+        .text("quick_ask", labels.quick_ask)
+        .text("new_chat", labels.new_chat)
+        .text("paste_context", labels.paste_context)
         .separator()
         // 不用预定义 .quit()：它走 muda 的 terminate:/PostQuitMessage，绕过
         // ExitRequested，守卫拦不到。自定义项与 ⌘Q 走同一受守卫入口。
-        .text("quit_app", "退出 Agent Neo")
+        .text("quit_app", labels.quit)
+        .text("full_quit", labels.full_quit)
         .build()?;
     const TRAY_ICON: tauri::image::Image<'_> = include_image!("./icons/tray-template.png");
 
-    let _tray = TrayIconBuilder::new()
+    app.manage(menu_i18n::TrayMenu(menu.clone()));
+    let _tray = TrayIconBuilder::with_id(menu_i18n::TRAY_ID)
         .icon(TRAY_ICON)
         .icon_as_template(true)
-        .tooltip("Agent Neo")
+        .tooltip(&product)
         .menu(&menu)
         .on_menu_event(move |app_handle, event| {
             let activate_window = |handle: &tauri::AppHandle| {
@@ -4393,6 +4646,7 @@ fn setup_global_shortcut(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
 }
 
 fn main() {
+    native_notification::dispatch_notify_only();
     // T2 工单：必须在 Tauri 创建任何窗口（含 WebView2）/webServer 子进程之前
     // 完成，否则后创建的子孙进程赶不上加入 Job（见函数注释）。非 Windows 平台
     // 是空操作。
@@ -4449,6 +4703,9 @@ fn main() {
             desktop_control_voice_aec,
             desktop_stop_voice_aec,
             desktop_get_app_icon,
+            post_system_notification,
+            retract_system_notification,
+            set_shell_language,
             appshots_trigger,
             appshots_last_front_app,
             appshots_trigger_for_pid,
@@ -4459,6 +4716,8 @@ fn main() {
             appshots_skip_motion,
             appshots_set_target_session,
             appshots_set_motion_enabled,
+            appshots_hotkey_status,
+            appshots_request_hotkey_access,
             pip_show,
             pip_frame,
             pip_controls,
@@ -4471,6 +4730,7 @@ fn main() {
             renderer_ready
         ])
         .setup(|app| {
+            native_notification::install_notification_delegate(app.handle().clone(), request_main_window_focus);
             // 必须在 spawn webServer 之前：决定本进程（含 node 子进程）的数据目录通道。
             apply_channel_env(&app.handle());
             let mut boot_diagnostics = new_boot_diagnostics(&app.handle());
@@ -4523,6 +4783,9 @@ fn main() {
                 // cleanup_server 才能 SIGTERM 这个守护（进程不是这次 spawn 的，没有 Child）。
                 app.state::<AppState>()
                     .store_attached_daemon(record.clone());
+                // 附着守护没有退出 watcher（不是我们的子进程）——监督模块的
+                // daemon watcher 负责盯它死没死（N-WEBSERVER-DEATH-SUPERVISE-RESTART）。
+                webserver_supervise::spawn_daemon_watcher(app.handle().clone(), record.clone());
                 write_shell_event(
                     &app.handle(),
                     &boot_diagnostics,
@@ -4539,7 +4802,14 @@ fn main() {
                 );
             } else {
                 match start_web_server_recording(&app.handle(), &mut boot_diagnostics) {
-                    Ok(child) => app.state::<AppState>().store_child(child),
+                    Ok(child) => {
+                        if let Some(child_pid) = app.state::<AppState>().store_child(child) {
+                            // 收管即监视：子进程死在槽里（非 cleanup 接手）才落
+                            // desktop-shell-webserver-exited-unexpectedly 事件，
+                            // 之后交给监督线程自动重启（N-WEBSERVER-DEATH-SUPERVISE-RESTART）
+                            webserver_exit::spawn_exit_watcher(app.handle().clone(), child_pid);
+                        }
+                    }
                     Err(error) => {
                         // 不走 panic（SIGABRT 闪退无提示）：弹错误框告知用户后干净退出
                         show_startup_failure(&error, boot_diagnostics.diagnostic_file.as_deref());
@@ -4677,26 +4947,12 @@ fn main() {
         // 注意 ⌘Q 不天然走到这里：macOS 上 ⌘Q 由 setup_app_menu 的自定义项拦截后
         // 经 app.exit(0) 重入本分支（详见 setup_app_menu 注释）。
         RunEvent::ExitRequested { code, api, .. } => {
-            let coordinator = app_handle.state::<Arc<quit_guard::QuitCoordinator>>();
-            let restart_requested = code == Some(tauri::RESTART_EXIT_CODE);
-            if restart_requested || coordinator.exit_allowed() || coordinator.current_skip().is_some()
-            {
-                // 「后台继续」（N-RESIDENT-HOST-SHELL-RUST）：壳退出但常驻宿主留着跑，
-                // 跳过 cleanup_server。豁免（关机/更新重启/信号）不置此标志，照旧清理。
-                if !coordinator.background_continue() {
-                    cleanup_server(app_handle);
-                }
-            } else {
-                api.prevent_exit();
-                // 弹框去重：已开着 → 本次请求并入那个弹框，不重复弹也不直接退出
-                if coordinator.begin_request() {
-                    spawn_quit_guard_flow(
-                        app_handle.clone(),
-                        coordinator.inner().clone(),
-                        QuitFlowOrigin::TauriExit,
-                    );
-                }
-            }
+            handle_exit_requested(
+                app_handle,
+                code,
+                || api.prevent_exit(),
+                background_resident::post_native_hint,
+            );
         }
         RunEvent::Exit => {
             // 与 ExitRequested 同一判据：后台继续不清理；其余退出照旧收尸。
@@ -4705,13 +4961,55 @@ fn main() {
                 .state::<Arc<quit_guard::QuitCoordinator>>()
                 .background_continue()
             {
+                exit_watchdog::commit_exit_from_state(app_handle, exit_watchdog::ExitReason::ExitRequested);
                 cleanup_server(app_handle);
             }
         }
         // quit_app 的唯一消费点：app 菜单（⌘Q/菜单退出）与托盘退出都汇到这里，
         // 统一转 exit(0) → ExitRequested 的受守卫路径。
+        RunEvent::MenuEvent(event) if event.id().as_ref() == "open_settings" => {
+            let _ = request_main_window_focus(app_handle);
+            app_handle.emit("menu:open-settings", ()).ok();
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::MenuEvent(event) if event.id().as_ref() == "reload_window" => {
+            let app = app_handle.clone();
+            thread::spawn(move || {
+                let result = (|| -> Result<_, String> {
+                    let recovery = recover_web_server(&app)?;
+                    let window = app.get_webview_window("main").ok_or("Main window unavailable")?;
+                    window.reload().map_err(|error| error.to_string())?;
+                    match recovery {
+                        WebServerRecovery::Healthy => Ok(serde_json::json!({ "outcome": "reloaded" })),
+                        WebServerRecovery::Restarted => Ok(serde_json::json!({ "outcome": "restarted-server" })),
+                        WebServerRecovery::GuardHeld => Ok(serde_json::json!({
+                            "outcome": "skipped-guard-held", "reason": webserver_supervise::SKIP_GUARD_HELD,
+                        })),
+                        WebServerRecovery::DaemonBusy => Err(webserver_supervise::SKIP_DAEMON_ALIVE.to_string()),
+                    }
+                })();
+                let (level, details) = match result {
+                    Ok(details) => ("info", details),
+                    Err(error) => ("error", serde_json::json!({ "outcome": "failed", "error": error })),
+                };
+                write_shell_event(
+                    &app, &new_boot_diagnostics(&app), level, "desktop-shell-reload-window",
+                    "main window reload requested", Some(details),
+                );
+            });
+        }
+        RunEvent::MenuEvent(event) if event.id().as_ref() == "full_quit" => {
+            let app = app_handle.clone();
+            let coordinator = app_handle.state::<Arc<quit_guard::QuitCoordinator>>().inner().clone();
+            thread::spawn(move || {
+                execute_quit_exit_plan(
+                    app, coordinator, QuitFlowOrigin::TauriExit,
+                    quit_guard::quit_exit_plan(quit_guard::QuitAnswerAction::Quit),
+                )
+            });
+        }
         RunEvent::MenuEvent(event) if event.id().as_ref() == "quit_app" => {
-            app_handle.exit(0);
+            handle_quit_app_menu(app_handle, |code| app_handle.exit(code));
         }
         _ => {}
     });

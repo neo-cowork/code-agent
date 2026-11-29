@@ -1,5 +1,6 @@
  
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentAppServiceImpl } from '../../../src/host/app/agentAppService';
 import { DurableRunReadService } from '../../../src/host/app/durableRunReadService';
@@ -9,6 +10,7 @@ import { getSessionManager } from '../../../src/host/services';
 import { getDatabase } from '../../../src/host/services/core/databaseService';
 import { getFileCheckpointService } from '../../../src/host/services/checkpoint';
 import { loadStreamSnapshot } from '../../../src/host/session/streamSnapshot';
+import { getDefaultWorkDirectory } from '../../../src/host/config/configPaths';
 
 vi.mock('../../../src/host/services', () => ({
   getSessionManager: vi.fn(),
@@ -83,6 +85,7 @@ describe('AgentAppService lifecycle routing', () => {
     setWorkingDirectory: ReturnType<typeof vi.fn>;
   };
 	  let sessionManager: {
+      getMessages: ReturnType<typeof vi.fn>;
 	    getSession: ReturnType<typeof vi.fn>;
 	    listSessions: ReturnType<typeof vi.fn>;
 	    createSession: ReturnType<typeof vi.fn>;
@@ -104,6 +107,7 @@ describe('AgentAppService lifecycle routing', () => {
     applyPromptRewind: ReturnType<typeof vi.fn>;
     restorePromptRewind: ReturnType<typeof vi.fn>;
     repairConversationLineage: ReturnType<typeof vi.fn>;
+    listRecordedWorkingDirectories: ReturnType<typeof vi.fn>;
   };
   let checkpointService: {
     getFirstCheckpointAtOrAfter: ReturnType<typeof vi.fn>;
@@ -115,6 +119,7 @@ describe('AgentAppService lifecycle routing', () => {
     interruptAndContinue: ReturnType<typeof vi.fn>;
     cleanup: ReturnType<typeof vi.fn>;
     cancelTask: ReturnType<typeof vi.fn>;
+    cancelSessionBackgroundWork: ReturnType<typeof vi.fn>;
     getOrCreateCurrentOrchestrator: ReturnType<typeof vi.fn>;
     setCurrentSessionId: ReturnType<typeof vi.fn>;
     setSessionContext: ReturnType<typeof vi.fn>;
@@ -127,6 +132,7 @@ describe('AgentAppService lifecycle routing', () => {
       setWorkingDirectory: vi.fn(),
     };
 	    sessionManager = {
+      getMessages: vi.fn().mockResolvedValue([]),
 	      getSession: vi.fn().mockResolvedValue({ id: 'session-1', workingDirectory: '/old/project' }),
 	      listSessions: vi.fn().mockResolvedValue([]),
 	      createSession: vi.fn(async (options) => ({
@@ -156,6 +162,7 @@ describe('AgentAppService lifecycle routing', () => {
       applyPromptRewind: vi.fn(),
       restorePromptRewind: vi.fn(),
       repairConversationLineage: vi.fn(),
+      listRecordedWorkingDirectories: vi.fn(() => []),
     };
     checkpointService = {
       getFirstCheckpointAtOrAfter: vi.fn(),
@@ -167,6 +174,7 @@ describe('AgentAppService lifecycle routing', () => {
       interruptAndContinue: vi.fn().mockResolvedValue({ outcome: 'steered' }),
       cleanup: vi.fn(),
       cancelTask: vi.fn().mockResolvedValue(undefined),
+      cancelSessionBackgroundWork: vi.fn().mockResolvedValue(undefined),
       getOrCreateCurrentOrchestrator: vi.fn(() => orchestrator),
       setCurrentSessionId: vi.fn(),
       setSessionContext: vi.fn(),
@@ -344,6 +352,28 @@ describe('AgentAppService lifecycle routing', () => {
       workingDirectory: '/current/project',
     }));
     expect(orchestrator.setWorkingDirectory).toHaveBeenCalledWith('/current/project');
+  });
+
+  it('preserves an explicitly selected planned task directory even when another session recorded it', async () => {
+    const selectedDirectory = path.join(
+      getDefaultWorkDirectory(),
+      '任务_1107_写一篇文章',
+    );
+    database.listRecordedWorkingDirectories.mockReturnValue([selectedDirectory]);
+    const service = createServiceWithConfig(taskManager, {
+      getSettings: () => ({ model: { provider: 'openai', model: 'gpt-5.4' } }),
+    });
+
+    const session = await service.createSession({
+      title: '继续写文章',
+      workingDirectory: selectedDirectory,
+    });
+
+    expect(session.workingDirectory).toBe(selectedDirectory);
+    expect(sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      title: '继续写文章',
+      workingDirectory: selectedDirectory,
+    }));
   });
 
   it('persists only expertThread after creating an expert session and preserves existing metadata', async () => {
@@ -695,6 +725,30 @@ describe('AgentAppService lifecycle routing', () => {
     expect(sessionManager.updateSession).not.toHaveBeenCalled();
   });
 
+  // N-FIX-ATTACH-IMAGE-ANALYZE-GLOB-WASTE-FU1 返修：桌面 envelope 不带 modelSpec，
+  // 模型必须从运行循环同款解析（会话 override）拿到，否则视觉模型也会被加 image_analyze。
+  describe.each([
+    ['text-only', { provider: 'zhipu', model: 'glm-5' }, true],
+    ['vision-capable', { provider: 'claude', model: 'claude-sonnet-4-6' }, false],
+  ])('desktop image turn on %s session model', (_label, override, expectTool) => {
+    const image = { id: 'a1', type: 'image', category: 'image', name: 'r.png', size: 1, mimeType: 'image/png', path: '/tmp/r.png' };
+
+    it('image_analyze 取决于会话实际模型（envelope 无 modelSpec）', async () => {
+      const { getModelSessionState } = await import('../../../src/host/session/modelSessionState');
+      getModelSessionState().setOverride('session-1', override as never);
+      try {
+        const service = createService(taskManager);
+        await service.sendMessage({ sessionId: 'session-1', content: '这张报销单总额是多少？', attachments: [image] } as any);
+        const names = taskManager.startTask.mock.calls.at(-1)?.[3]?.allowedToolNames as string[];
+        expect(names.includes('image_analyze')).toBe(expectTool);
+        await service.sendMessage({ sessionId: 'session-1', content: '谢谢' } as any);
+        expect(taskManager.startTask.mock.calls.at(-1)?.[3]?.allowedToolNames).not.toContain('image_analyze');
+      } finally {
+        getModelSessionState().clearOverride?.('session-1');
+      }
+    });
+  });
+
   it('keeps an isolated Fork on its verified child root when the renderer sends a stale source cwd', async () => {
     sessionManager.getSession.mockResolvedValue({
       id: 'session-1',
@@ -828,7 +882,7 @@ describe('AgentAppService lifecycle routing', () => {
 
       await service.cancel('session-1');
 
-      expect(taskManager.cancelTask).toHaveBeenCalledWith('session-1');
+      expect(taskManager.cancelTask).toHaveBeenCalledWith('session-1', { keepBackground: false });
       expect(taskManager.getOrCreateCurrentOrchestrator).not.toHaveBeenCalled();
       expect(orchestrator.cancel).not.toHaveBeenCalled();
     },
@@ -843,6 +897,35 @@ describe('AgentAppService lifecycle routing', () => {
     expect(taskManager.cancelTask).not.toHaveBeenCalled();
     expect(taskManager.getOrCreateCurrentOrchestrator).toHaveBeenCalledWith('session-1');
     expect(orchestrator.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  // N-FIX-COMPOSER-STOP-BG-BROWSER-SUBAGENT-REDESIGN：前台 idle 不进 cancelTask，后台级联必须在这条分支发出。
+  it('fires the background cascade for an idle foreground before the direct orchestrator cancel returns', async () => {
+    const order: string[] = [];
+    taskManager.getSessionState.mockReturnValue({ status: 'idle' });
+    taskManager.cancelSessionBackgroundWork.mockImplementation(() => {
+      order.push('background-fired');
+      return Promise.resolve().then(() => { order.push('background-settled'); });
+    });
+    orchestrator.cancel.mockImplementation(async () => { order.push('foreground'); });
+    const service = createService(taskManager);
+
+    await service.cancel('session-1');
+
+    expect(taskManager.cancelSessionBackgroundWork).toHaveBeenCalledWith('session-1');
+    expect(order[0]).toBe('background-fired');
+    expect(order).toContain('background-settled');
+  });
+
+  it('leaves background work alone when cancel is only a session switch', async () => {
+    taskManager.getSessionState.mockReturnValue({ status: 'idle' });
+    const service = createService(taskManager);
+    await service.cancel('session-1', 'session-switch');
+    expect(taskManager.cancelSessionBackgroundWork).not.toHaveBeenCalled();
+
+    taskManager.getSessionState.mockReturnValue({ status: 'running' });
+    await service.cancel('session-1', 'session-switch');
+    expect(taskManager.cancelTask).toHaveBeenCalledWith('session-1', { keepBackground: true });
   });
 
   it('restores incomplete stream snapshots for the loaded session', async () => {

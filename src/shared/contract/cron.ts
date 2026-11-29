@@ -79,8 +79,9 @@ export interface CronJobDefinition {
   maxRuns?: number | null;
   /**
    * Counted runs so far (one per settled run with terminal status completed/failed,
-   * including runs that went through the retry chain; cancelled and capacity-wait
-   * runs do not count). Read-only for callers; reset to 0 on re-enable.
+   * including runs that went through the retry chain; cancelled runs, capacity-wait
+   * runs, and connector sign-out skips before the first attempt do not count).
+   * Read-only for callers; reset to 0 on re-enable.
    */
   runCount?: number;
   /** Whether the job is enabled */
@@ -90,7 +91,7 @@ export interface CronJobDefinition {
   /** Delay between retries in milliseconds */
   retryDelay?: number;
   /** Timeout for job execution in milliseconds */
-  timeout?: number;
+  timeout?: number | null;
   /** Tags for categorization */
   tags?: string[];
   /** Custom metadata */
@@ -199,6 +200,8 @@ export interface CronEventDecision {
   kind: 'event' | 'action';
   /** Platform message id / mail id / webhook delivery id (event rows). */
   eventId?: string;
+  /** Event rows: user-readable sender/subject label when the source provides one. */
+  eventLabel?: string;
   decision: CronEventDecisionOutcome;
   /** One-line reason (model-stated, drop cause or failure). */
   reason: string;
@@ -238,6 +241,10 @@ export interface EventChannelScheduleConfig {
   batchWindowSec?: number;
   /** Minimum spacing between two runs (seconds). Default 60, floor 30. */
   minRunIntervalSec?: number;
+  /** Optional one-sentence filter: only events matching it start a run (max 200 chars). */
+  prefilter?: string;
+  /** Rolling one-hour cap on started runs. Default 20. */
+  maxRunsPerHour?: number;
 }
 
 /**
@@ -264,6 +271,10 @@ export interface EventConnectorMailScheduleConfig {
   batchWindowSec?: number;
   /** Minimum spacing between two runs (seconds). Default 60, floor 30. */
   minRunIntervalSec?: number;
+  /** Optional one-sentence filter: only events matching it start a run (max 200 chars). */
+  prefilter?: string;
+  /** Rolling one-hour cap on started runs. Default 20. */
+  maxRunsPerHour?: number;
 }
 
 /**
@@ -284,6 +295,20 @@ export interface EventWebhookScheduleConfig {
   batchWindowSec?: number;
   /** Minimum spacing between two runs (seconds). Default 60, floor 30. */
   minRunIntervalSec?: number;
+  /** Optional one-sentence filter: only events matching it start a run (max 200 chars). */
+  prefilter?: string;
+  /** Rolling one-hour cap on started runs. Default 20. */
+  maxRunsPerHour?: number;
+}
+
+/** Cumulative counters shown on an event automation's detail page. */
+export interface CronEventStats {
+  /** Times the one-sentence prefilter was asked to judge a batch. */
+  prefilterCalls: number;
+  /** Events the prefilter said not to handle. */
+  prefilterSkipped: number;
+  /** Events postponed because the hourly run cap was reached. */
+  heldByCap: number;
 }
 
 /** mail 源账号/邮箱目录的账号项（mail connector list_accounts 的 data 项形状）。 */
@@ -376,6 +401,8 @@ export interface AgentAction {
    * （N-CRON-MORNING-TRIAGE-URGENCY-RULE）。
    */
   urgencyCriteria?: string;
+  /** Personal skill names explicitly enabled for this task; command approvals are unchanged. */
+  allowedPersonalSkillIds?: string[];
   /**
    * 用户设定的「什么变化才值得通知」判据（一句话，trim 后非空才生效，上限
    * CRON_URGENCY_CRITERIA.MAX_CHARS——与 urgencyCriteria 同一收口）。设置后：
@@ -459,6 +486,23 @@ export interface CronExecutionTrigger {
   eventIds?: string[];
   /** True when any carried event arrived via a group listen binding (no @-mention needed). */
   listen?: boolean;
+  /**
+   * Host-bound reply destinations for channel events (N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN):
+   * one per carried channel event, mapping the event id to the chat it came from. The
+   * reply_to_event tool resolves its destination from this table only — never from model
+   * params. Absent for mail/webhook runs (they keep mail_send / no reply action).
+   */
+  replyTargets?: CronEventReplyTarget[];
+}
+
+/** Per-event reply destination carried by a channel-event run trigger. */
+export interface CronEventReplyTarget {
+  /** Carried event id (platform message id) this destination answers. */
+  eventId: string;
+  /** Chat the event came from (platform receive id, e.g. Feishu oc_/ou_). */
+  chatId: string;
+  /** Human-readable chat name when the platform provided one (group name). */
+  chatName?: string;
 }
 
 /**
@@ -493,9 +537,18 @@ export interface CronJobExecution {
   exitCode?: number;
   /** Actual model cost of this run in USD (local runs, from the scoped cost meter); undefined = no model call happened or a cloud run. */
   cost?: number;
+  /** True when the run used a flat-fee / free-quota (zero-priced) model and measured no USD cost: show "not billed in USD", never a dollar figure. Unset on rows recorded before this field existed. */
+  flatFee?: true;
   /** Trigger descriptor: why this run happened (event runs only). */
   trigger?: CronExecutionTrigger;
+  /** Result-push outcome when a push target is configured and nothing failed: pushed, or why nothing was sent. Not a failure. */
+  pushNote?: CronPushNote;
 }
+
+export const CRON_PUSH_NOTES = [
+  'pushed', 'duplicate', 'empty-body', 'empty-result', 'observe-mode', 'quiet-watch-round', 'notify-quiet-round',
+] as const;
+export type CronPushNote = (typeof CRON_PUSH_NOTES)[number];
 
 /**
  * Heartbeat configuration

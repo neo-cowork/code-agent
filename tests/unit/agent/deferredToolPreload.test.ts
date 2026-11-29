@@ -31,11 +31,13 @@ import { getTextForegroundToolNames } from '../../../src/host/tools/protocolRegi
 import { getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
 import { isToolDeniedByRunPolicy } from '../../../src/host/tools/runToolPolicy';
 
+const preloadLogger = vi.hoisted(() => ({ warn: vi.fn(), debug: vi.fn() }));
+
 vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({
-    debug: vi.fn(),
+    debug: preloadLogger.debug,
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: preloadLogger.warn,
     error: vi.fn(),
   }),
   logger: {
@@ -89,6 +91,9 @@ function registerProtocolToolForPreload(name: 'Browser' | 'computer_use' | 'work
 
 describe('deferred tool preload', () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
+    preloadLogger.warn.mockClear();
+    preloadLogger.debug.mockClear();
     resetProtocolRegistry();
     registerProtocolToolForPreload('Browser');
     registerProtocolToolForPreload('computer_use');
@@ -96,6 +101,41 @@ describe('deferred tool preload', () => {
     registerProtocolToolForPreload('workflow_orchestrate');
     registerProtocolToolForPreload('MCPUnified');
     resetToolSearchService();
+  });
+
+  it('warns once per turn for an allowlisted preload failure and keeps retrying', () => {
+    const error = new Error('tool registry unavailable');
+    const select = vi.spyOn(getToolSearchService(), 'selectTool').mockImplementation(() => { throw error; });
+    const ctx = runtime({ allowedToolNames: ['Browser'] });
+    preloadLogger.debug.mockClear();
+
+    expect(preloadDeferredToolsForTurn(ctx)).toEqual([]);
+    expect(preloadDeferredToolsForTurn(ctx)).toEqual([]);
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(preloadLogger.warn).toHaveBeenCalledExactlyOnceWith(
+      '[ContextAssembly] Allowlisted deferred tool preload failed',
+      { toolName: 'Browser', cause: 'select_tool_failed', error: 'tool registry unavailable' },
+    );
+    expect(preloadLogger.debug).not.toHaveBeenCalled();
+
+    ctx.turn.beginTurn('next-turn', 'iteration');
+    preloadDeferredToolsForTurn(ctx);
+    expect(preloadLogger.warn).toHaveBeenCalledTimes(2);
+    ctx.turn.beginRun('next question');
+    preloadDeferredToolsForTurn(ctx);
+    expect(preloadLogger.warn).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps opportunistic preload failures at debug', () => {
+    vi.spyOn(getToolSearchService(), 'selectTool').mockImplementation(() => { throw new Error('tool registry unavailable'); });
+    expect(preloadDeferredToolsForTurn(runtime({
+      messages: [{ id: 'm1', role: 'user', content: 'Use browser automation', timestamp: 1 }],
+    }))).toEqual([]);
+    expect(preloadLogger.warn).not.toHaveBeenCalled();
+    expect(preloadLogger.debug).toHaveBeenCalledWith(
+      '[ContextAssembly] Deferred tool preload skipped',
+      { toolName: 'Browser', cause: 'select_tool_failed', error: 'tool registry unavailable' },
+    );
   });
 
   it('attributes a preloaded tool to the runtime session so that session can evict it', () => {
@@ -223,6 +263,25 @@ describe('deferred tool preload', () => {
     expect(getToolSearchService().isToolLoaded('workflow_orchestrate')).toBe(true);
   });
 
+  it.each([
+    '以后每天只跟我说一次，别报天气',
+    '少烦我',
+    'Please change this role proactivity to daily',
+  ])('preloads set_role_proactivity for role proactivity chat intent: %s', (content) => {
+    expect(getDeferredToolsToPreloadForTurn(runtime({
+      messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }],
+    }))).toContain('set_role_proactivity');
+    expect(getTextForegroundToolNamesForPrompt(content)).toContain('set_role_proactivity');
+  });
+
+  it('does not preload set_role_proactivity for unrelated daily conversation', () => {
+    expect(getDeferredToolsToPreloadForTurn(runtime({
+      messages: [{ id: 'm1', role: 'user', content: '每天早上我都会看天气', timestamp: 1 }],
+    }))).not.toContain('set_role_proactivity');
+    expect(getTextForegroundToolNamesForPrompt('每天早上我都会看天气'))
+      .not.toContain('set_role_proactivity');
+  });
+
   it('preloads dynamic workflow for /workflow and script workflow requests', () => {
     const loaded = preloadDeferredToolsForTurn(runtime({
       messages: [{
@@ -257,12 +316,13 @@ describe('deferred tool preload', () => {
     }))).toEqual(['workflow_orchestrate']);
   });
 
+  // Keep the server fixture distinct from the real registered jira tool name.
   it('preloads MCPUnified for explicit MCP management requests', () => {
     const loaded = preloadDeferredToolsForTurn(runtime({
       messages: [{
         id: 'm1',
         role: 'user',
-        content: '帮我配置一个 jira 的 http-streamable MCP server',
+        content: '帮我配置一个 planning-mcp 的 http-streamable MCP server',
         timestamp: 1,
       }],
     }));
@@ -284,6 +344,23 @@ describe('deferred tool preload', () => {
     }))).not.toContain('spawn_agent');
   });
 
+  it('问过去的会 / 会议页「交给 Neo」首句：预载 meeting_records（否则模型拿会议名去 Grep 文件）', () => {
+    for (const content of [
+      '10 月 30 号礼品中心那场会，最后定了哪些事？',
+      '会议「转写_林晨的快速会议」（10月30日 15:06）上的一条行动项，请帮我推进：修改原型\n可用 meeting_records 查这场会（meeting_id: meeting-tmeet-2116064201123786753）。',
+    ]) {
+      expect(getDeferredToolsToPreloadForTurn(runtime({
+        messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }],
+      }))).toContain('meeting_records');
+    }
+  });
+
+  it('和会议无关的请求不预载 meeting_records', () => {
+    expect(getDeferredToolsToPreloadForTurn(runtime({
+      messages: [{ id: 'm1', role: 'user', content: '帮我改下这个函数', timestamp: 1 }],
+    }))).not.toContain('meeting_records');
+  });
+
   it('普通请求不预载 spawn_agent', () => {
     expect(getDeferredToolsToPreloadForTurn(runtime({
       messages: [{ id: 'm1', role: 'user', content: '帮我改下这个函数', timestamp: 1 }],
@@ -293,7 +370,7 @@ describe('deferred tool preload', () => {
   it('preloads every deferred tool declared by a selected CLI connector', () => {
     expect(getDeferredToolsToPreloadForTurn(runtime({
       toolScope: { allowedConnectorIds: ['tmeet'] },
-    }))).toEqual(['tmeetMeetingList', 'tmeetMeetingCreate', 'tmeetMeetingSearch']);
+    }))).toEqual(['tmeetMeetingList', 'tmeetMeetingCreate', 'tmeetMeetingSearch', 'tmeetRecordList', 'tmeetRecordRead']);
   });
 
   it('preloads deferred MCP tools from selected servers only', () => {

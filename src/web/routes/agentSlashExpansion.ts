@@ -1,7 +1,20 @@
+import * as path from 'path';
+import { getDefaultWorkDirectory, isLegacyDefaultWorkDirectory } from '../../host/config/configPaths';
+import { getHostUiLocale } from '../../host/config/hostUiLocale';
+import { isPlannedSessionWorkDirectory } from '../../host/config/sessionWorkDirectory';
 import { getPromptCommandService } from '../../host/services/commands/promptCommandService';
 import { createLogger } from '../../host/services/infra/logger';
+import { getInitMemoryNoFolderHint } from '../../shared/i18n/chooseFolderEntry';
 
 const logger = createLogger('AgentSlashExpansion');
+
+function isSystemAssignedWorkingDirectory(workingDirectory?: string): boolean {
+  if (!workingDirectory?.trim()) return false;
+  const resolved = path.resolve(workingDirectory.trim());
+  return resolved === path.resolve(getDefaultWorkDirectory())
+    || isLegacyDefaultWorkDirectory(resolved)
+    || isPlannedSessionWorkDirectory(resolved);
+}
 
 /**
  * 桌面主链 /api/run 的 "/name args" 模型面展开（appService.sendMessage 的对应物）。
@@ -17,6 +30,10 @@ export async function expandSlashPromptForModel(
   try {
     const resolution = await getPromptCommandService().resolveInvocation(visiblePrompt, workingDirectory);
     if (!resolution) return visiblePrompt;
+    if (resolution.name === 'init-memory' && isSystemAssignedWorkingDirectory(workingDirectory)) {
+      logger.info('Skipped /init-memory expansion: working directory not chosen by user');
+      return `Call no tools. Reply with exactly the following text, character for character, and nothing else:\n${getInitMemoryNoFolderHint(getHostUiLocale())}`;
+    }
     logger.info('Expanded prompt command', { name: resolution.name, source: resolution.source });
     return resolution.prompt;
   } catch (err) {

@@ -9,6 +9,19 @@ import { humanizeInterruptedToolAction } from '../../../src/renderer/utils/strea
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 
+describe('event reply step', () => {
+  it.each([
+    ['pending-approval', '请求回复消息', 'Request to reply to a message'],
+    ['running', '正在处理回复', 'Processing the reply'],
+    ['completed', '已处理回复', 'Processed the reply'],
+    ['failed', '处理回复未成功', 'Could not process the reply'],
+  ] as const)('shows the localized %s label without implying delivery', (status, expectedZh, expectedEn) => {
+    const args = { text: 'RR51-PONG', event_id: 'event-1' };
+    expect(humanizeToolStep('reply_to_event', args, zh, undefined, status)).toBe(expectedZh);
+    expect(humanizeToolStep('reply_to_event', args, en, undefined, status)).toBe(expectedEn);
+  });
+});
+
 describe('humanizeToolStep — per-category snapshots (zh)', () => {
   it('read: file path shortened', () => {
     expect(humanizeToolStep('Read', { file_path: '/Users/me/project/docs/报告.md' }, zh))
@@ -27,24 +40,23 @@ describe('humanizeToolStep — per-category snapshots (zh)', () => {
     expect(humanizeToolStep('Edit', { file_path: 'src/index.ts' }, zh)).toBe('编辑了 src/index.ts');
   });
 
-  it('bash: uses command preview when no shortDescription', () => {
-    expect(humanizeToolStep('Bash', { command: 'ls src/' }, zh)).toBe('运行了命令 ls src/');
+  it('bash: uses localized narration without command preview', () => {
+    expect(humanizeToolStep('Bash', { command: 'ls src/' }, zh)).toBe('运行了一条命令');
   });
 
-  it('bash: shortDescription wins over command', () => {
-    expect(humanizeToolStep('Bash', { command: 'ls src/' }, zh, '列出源码目录')).toBe('列出源码目录');
+  it('bash: uses trusted localized narration instead of model shortDescription', () => {
+    expect(humanizeToolStep('Bash', { command: 'ls src/' }, zh, '列出源码目录')).toBe('运行了一条命令');
   });
 
-  it('bash: schema description becomes the user-facing narration', () => {
+  it('bash: usable arguments.description is the row text', () => {
     expect(humanizeToolStep('Bash', { command: 'ls src/', description: '列出源码目录' }, zh))
       .toBe('列出源码目录');
   });
 
-  // 「注入对用户可见」红线在会话侧的一半：Neo 往用户终端敲了什么，聊天里要读得出来，
-  // 不能只显示一句「使用了 terminal_write」。
-  it('terminal_write: shows what was typed into the user terminal', () => {
+  // 2026-11-13 owner decision: command details belong in explicit inspection, not timeline labels.
+  it('terminal_write: keeps command text out of the timeline row', () => {
     expect(humanizeToolStep('terminal_write', { input: 'grok ask "hi"' }, zh))
-      .toBe('运行了命令 grok ask "hi"');
+      .toBe('运行了一条命令');
   });
 
   it('search: Grep pattern', () => {
@@ -52,7 +64,7 @@ describe('humanizeToolStep — per-category snapshots (zh)', () => {
   });
 
   it('search: Glob pattern', () => {
-    expect(humanizeToolStep('Glob', { pattern: '**/*.ts' }, zh)).toBe('搜索了 **/*.ts');
+    expect(humanizeToolStep('Glob', { pattern: '**/*.ts' }, zh)).toBe('查找了 .ts 文件');
   });
 
   it('listDir', () => {
@@ -83,9 +95,9 @@ describe('humanizeToolStep — per-category snapshots (zh)', () => {
       .toBe('在飞书发了一条消息');
   });
 
-  it('mcp channel: non-messaging lark tool stays generic', () => {
+  it('mcp channel: non-messaging lark tool names the catalog connector, never the raw id', () => {
     expect(humanizeToolStep('mcp__lark__calendar_v4_event_list', {}, zh))
-      .toBe('通过 lark 查询了信息');
+      .toBe('已读取飞书');
   });
 
   it('subagent spawn: with description', () => {
@@ -209,6 +221,11 @@ describe('humanizeToolStep — per-category snapshots (zh)', () => {
     ['tmeetMeetingList', { scope: 'ended' }, 'tmeetMeetingListEnded', '查了近 30 天已结束的会议'],
     ['tmeetMeetingCreate', {}, 'tmeetMeetingCreate', '创建了一场会议'],
     ['tmeetMeetingSearch', {}, 'tmeetMeetingSearch', '搜索了会议'],
+    ['tmeetRecordList', {}, 'tmeetRecordList', '查了腾讯会议录制'],
+    ['tmeetRecordRead', {}, 'tmeetRecordRead', '读了腾讯会议转写和纪要'],
+    ['feishuMinutesSearch', {}, 'feishuMinutesSearch', '搜了飞书妙记'],
+    ['feishuMinutesRead', {}, 'feishuMinutesRead', '读了一条飞书妙记'],
+    ['meeting_records', {}, 'meetingRecords', '查了会议记录'],
   ] as const)('schema stepLabel: %s 使用本地化人话句', (name, args, stepLabel, expected) => {
     expect(humanizeToolStep(name, args, zh, 'Use internal tool', 'completed', stepLabel)).toBe(expected);
   });
@@ -219,7 +236,7 @@ describe('humanizeToolStep — per-category snapshots (zh)', () => {
     ['mcp__github__create_issue', {}, undefined, '通过 github 创建内容未成功'],
     ['mcp__lark__im_v1_message_create', {}, undefined, '在飞书发消息未成功'],
     ['Read', { file_path: 'report.md' }, undefined, '读取 report.md 未成功'],
-    ['Bash', { command: 'npm test' }, undefined, '运行命令 npm test 未成功'],
+    ['Bash', { command: 'npm test' }, undefined, '运行命令未成功'],
     ['todo_write', {}, undefined, '更新待办清单未成功'],
   ] as const)('failed %s 使用未遂式，不声称动作已经完成', (name, args, stepLabel, expected) => {
     expect(humanizeToolStep(name, args, zh, '执行了这个动作', 'failed', stepLabel)).toBe(expected);
@@ -234,7 +251,7 @@ describe('humanizeToolStep — per-category snapshots (zh)', () => {
     expect(humanizeToolStep('mcp__lark__im_v1_message_create', {}, en, 'Sent the message', 'failed'))
       .toBe('Could not send a message in Lark');
     expect(humanizeToolStep('Bash', { command: 'npm test' }, en, undefined, 'failed'))
-      .toBe('Could not run command npm test');
+      .toBe('Could not run a command');
   });
 
   it.each([
@@ -317,15 +334,15 @@ describe('humanizeToolStep — shortDescription 语种不符时退回模板', ()
 describe('humanizeToolStep — en locale parity', () => {
   it('renders the same categories in English', () => {
     expect(humanizeToolStep('Read', { file_path: 'report.md' }, en)).toBe('Read report.md');
-    expect(humanizeToolStep('Bash', { command: 'ls src/' }, en)).toBe('Ran command ls src/');
+    expect(humanizeToolStep('Bash', { command: 'ls src/' }, en)).toBe('Ran a command');
     expect(humanizeToolStep('unknown_tool', {}, en)).toBe('Ran a tool operation');
     expect(humanizeToolStep('TaskManager', {}, en)).toBe('Updated tasks');
     expect(humanizeToolStep('mcp__lark__im_v1_message_create', {}, en)).toBe('Sent a message in Lark');
   });
 
-  it('英文界面仍接受英文 shortDescription', () => {
+  it('英文命令行也使用可信的本地化描述', () => {
     expect(humanizeToolStep('Bash', { command: 'ls src/' }, en, 'List the source directory'))
-      .toBe('List the source directory');
+      .toBe('Ran a command');
   });
 });
 
@@ -405,5 +422,216 @@ describe('isInternalStreamTool / getToolFilePath', () => {
     expect(getToolFilePath('Read', { file_path: '/Users/me/project/docs/report.md' }))
       .toBe('/Users/me/project/docs/report.md');
     expect(getToolFilePath('Bash', { command: 'ls' })).toBeNull();
+  });
+});
+
+
+describe('file selection patterns use plain step copy', () => {
+  it.each(['Glob', 'glob', 'Grep', 'grep'])('%s humanizes wildcard and file-glob patterns', (tool) => {
+    expect(humanizeToolStep(tool, { pattern: '**/*' }, zh)).toBe('查看了文件夹里的文件');
+    expect(humanizeToolStep(tool, { pattern: '**/*' }, en)).toBe('Viewed files in the folder');
+    expect(humanizeToolStep(tool, { pattern: '**/*' }, en, 'Find files matching **/*')).toBe('Viewed files in the folder');
+    expect(humanizeToolStep(tool, { pattern: '**/*.md' }, zh)).toBe('查找了 .md 文件');
+    expect(humanizeToolStep(tool, { pattern: '*.md' }, en)).toBe('Looked for .md files');
+    expect(humanizeToolStep(tool, { pattern: 'src/**/*.{ts,tsx}' }, zh)).toBe('查看了文件夹里的文件');
+  });
+  it('preserves ordinary searches and meaningful content regexes', () => {
+    for (const pattern of ['meeting notes', 'TODO', 'error.*timeout', '(foo|bar)']) {
+      expect(humanizeToolStep('Grep', { pattern }, zh)).toBe(`搜索了 ${pattern}`);
+    }
+  });
+});
+
+// ============================================================================
+// N-FIX-STEP-ROW-GENERIC-TOOL-VERB-OFFICE-LISTDIR
+// ListDirectory（schema 注册名）此前漏在 LISTDIR_TOOLS 分类表外，落「执行了工具操作」
+// 兜底；Office 文档工具（excel/docx/ppt/pdf/chart 生成 + DocEdit）同样落兜底。
+// 这里钉四态专句；注册表全量的「不落兜底」门见 toolStepRegistryVerbs.gate.test.ts。
+// ============================================================================
+describe('ListDirectory — schema 注册名复用 listDir 句式', () => {
+  it('completed: 与 list_directory 同句式（zh/en）', () => {
+    expect(humanizeToolStep('ListDirectory', { path: '/Users/me/project/src/renderer' }, zh))
+      .toBe('查看了 …/src/renderer 目录');
+    expect(humanizeToolStep('ListDirectory', { path: '/Users/me/project/src/renderer' }, en))
+      .toBe('Viewed the …/src/renderer directory');
+  });
+
+  it('四态使用 listDir 词表，不落工具操作兜底、不露内部名', () => {
+    expect(humanizeToolStep('ListDirectory', { path: 'src' }, zh, undefined, 'pending-approval')).toBe('请求查看 src 目录');
+    expect(humanizeToolStep('ListDirectory', { path: 'src' }, zh, undefined, 'running')).toBe('正在查看 src 目录');
+    expect(humanizeToolStep('ListDirectory', { path: 'src' }, zh, undefined, 'completed')).toBe('查看了 src 目录');
+    expect(humanizeToolStep('ListDirectory', { path: 'src' }, zh, undefined, 'failed')).toBe('查看 src 目录未成功');
+    expect(humanizeToolStep('ListDirectory', { path: 'src' }, zh)).not.toContain('ListDirectory');
+    expect(humanizeToolStep('ListDirectory', { path: 'src' }, en, undefined, 'failed')).toBe('Could not view the src directory');
+  });
+
+  // 返修 r1：path 为 "."/"./"/缺省 = 工作目录本身（schema 默认 workingDir），
+  // 不许把裸点「.」当目标上屏（真跑实测「查看了 . 目录」缺陷）。
+  it('path 为 . / ./ / 缺省时渲染「当前工作目录」而非裸点（zh/en 四态）', () => {
+    expect(humanizeToolStep('ListDirectory', { path: '.' }, zh, undefined, 'pending-approval')).toBe('请求查看当前工作目录');
+    expect(humanizeToolStep('ListDirectory', { path: '.' }, zh, undefined, 'running')).toBe('正在查看当前工作目录');
+    expect(humanizeToolStep('ListDirectory', { path: '.' }, zh, undefined, 'completed')).toBe('查看了当前工作目录');
+    expect(humanizeToolStep('ListDirectory', { path: '.' }, zh, undefined, 'failed')).toBe('查看当前工作目录未成功');
+    expect(humanizeToolStep('ListDirectory', { path: './' }, zh)).toBe('查看了当前工作目录');
+    expect(humanizeToolStep('ListDirectory', {}, zh)).toBe('查看了当前工作目录');
+    expect(humanizeToolStep('ListDirectory', { path: '.' }, en, undefined, 'pending-approval')).toBe('Request to view the working folder');
+    expect(humanizeToolStep('ListDirectory', { path: './' }, en, undefined, 'running')).toBe('Viewing the working folder');
+    expect(humanizeToolStep('ListDirectory', { path: '.' }, en)).toBe('Viewed the working folder');
+    expect(humanizeToolStep('ListDirectory', { path: './' }, en, undefined, 'failed')).toBe('Could not view the working folder');
+  });
+
+  it.each(['.', './', ''] as const)('path=%j 的四态句子里不出现裸点目标', (path) => {
+    for (const status of ['pending-approval', 'running', 'completed', 'failed'] as const) {
+      expect(humanizeToolStep('ListDirectory', path === '' ? {} : { path }, zh, undefined, status))
+        .not.toContain(' . ');
+      expect(humanizeToolStep('ListDirectory', path === '' ? {} : { path }, en, undefined, status))
+        .not.toContain(' . ');
+    }
+  });
+
+  it('path 为 ~ / ~/ 时渲染「主目录」而非裸波浪号（zh/en 四态）', () => {
+    expect(humanizeToolStep('ListDirectory', { path: '~' }, zh, undefined, 'completed')).toBe('查看了主目录');
+    expect(humanizeToolStep('ListDirectory', { path: '~' }, zh, undefined, 'pending-approval')).toBe('请求查看主目录');
+    expect(humanizeToolStep('ListDirectory', { path: '~/' }, zh, undefined, 'failed')).toBe('查看主目录未成功');
+    expect(humanizeToolStep('ListDirectory', { path: '~' }, en)).toBe('Viewed the home folder');
+    expect(humanizeToolStep('ListDirectory', { path: '~/' }, en, undefined, 'running')).toBe('Viewing the home folder');
+  });
+
+  it('具名路径保持既有 {target} 句式', () => {
+    expect(humanizeToolStep('ListDirectory', { path: 'src' }, zh)).toBe('查看了 src 目录');
+    expect(humanizeToolStep('list_directory', { path: '.' }, zh)).toBe('查看了当前工作目录');
+    expect(humanizeToolStep('LS', { path: '.' }, en)).toBe('Viewed the working folder');
+  });
+
+  it('组聚合落 explored 桶（与 list_directory 一致，不再算「执行了 N 个步骤」）', () => {
+    expect(humanizeToolGroupLabel(['ListDirectory'], zh)).toBe('查看了 1 次内容');
+  });
+});
+
+describe('Office 文档工具四态专句', () => {
+  const STATUSES = ['pending-approval', 'running', 'completed', 'failed'] as const;
+  const GENERIC = {
+    zh: {
+      'pending-approval': '请求执行工具操作', running: '正在执行工具操作',
+      completed: '执行了工具操作', failed: '执行工具操作未成功',
+    },
+    en: {
+      'pending-approval': 'Request to run a tool operation', running: 'Running a tool operation',
+      completed: 'Ran a tool operation', failed: 'Could not run the tool operation',
+    },
+  } as const;
+
+  it.each([
+    ['excel_generate', { title: '月度销售', data: 'x', output_path: '/Users/me/reports/sales.xlsx' }, '导出了表格 sales.xlsx'],
+    ['docx_generate', { title: '周报', content: 'x', output_path: '/Users/me/reports/weekly.docx' }, '生成了文档 weekly.docx'],
+    ['ppt_generate', { topic: '复盘', output_path: '/Users/me/reports/deck.pptx' }, '生成了演示文稿 deck.pptx'],
+    ['pdf_generate', { title: '简报', content: 'x', output_path: '/Users/me/reports/brief.pdf' }, '生成了 PDF brief.pdf'],
+    ['chart_generate', { type: 'bar', output_path: '/Users/me/reports/chart.png' }, '生成了图表 chart.png'],
+    ['DocEdit', { file_path: '/Users/me/reports/plan.docx', operations: [] }, '编辑了文档 plan.docx'],
+  ] as const)('%s 完成态命名文档种类并带文件名', (name, args, expected) => {
+    expect(humanizeToolStep(name, args, zh)).toBe(expected);
+  });
+
+  it('文件名参数缺失时句子仍成立（不带文件名后缀）', () => {
+    expect(humanizeToolStep('excel_generate', { title: '月度销售', data: 'x' }, zh)).toBe('导出了表格');
+    expect(humanizeToolStep('DocEdit', { operations: [] }, zh)).toBe('编辑了文档');
+  });
+
+  it('四态（zh/en）动词形态对齐，失败态不带文件名', () => {
+    const args = { output_path: '/Users/me/reports/sales.xlsx' };
+    expect(humanizeToolStep('excel_generate', args, zh, undefined, 'pending-approval')).toBe('请求导出表格 sales.xlsx');
+    expect(humanizeToolStep('excel_generate', args, zh, undefined, 'running')).toBe('正在导出表格 sales.xlsx');
+    expect(humanizeToolStep('excel_generate', args, zh, undefined, 'failed')).toBe('导出表格未成功');
+    expect(humanizeToolStep('excel_generate', args, en, undefined, 'pending-approval')).toBe('Request to export spreadsheet sales.xlsx');
+    expect(humanizeToolStep('excel_generate', args, en, undefined, 'running')).toBe('Exporting spreadsheet sales.xlsx');
+    expect(humanizeToolStep('excel_generate', args, en, undefined, 'completed')).toBe('Exported spreadsheet sales.xlsx');
+    expect(humanizeToolStep('excel_generate', args, en, undefined, 'failed')).toBe('Could not export spreadsheet');
+  });
+
+  it('DocEdit 待批/进行/失败态（en）', () => {
+    const args = { file_path: '/Users/me/reports/plan.docx', operations: [] };
+    expect(humanizeToolStep('DocEdit', args, en, undefined, 'pending-approval')).toBe('Request to edit a document plan.docx');
+    expect(humanizeToolStep('DocEdit', args, en, undefined, 'running')).toBe('Editing a document plan.docx');
+    expect(humanizeToolStep('DocEdit', args, en, undefined, 'failed')).toBe('Could not edit a document');
+  });
+
+  // 全矩阵：ListDirectory + 六个 Office 工具 × 四态 × zh/en 都不等于兜底句，且不露原始工具名。
+  const NO_FALLBACK_TOOLS = ['ListDirectory', 'excel_generate', 'docx_generate', 'ppt_generate', 'pdf_generate', 'chart_generate', 'DocEdit'] as const;
+  it.each(NO_FALLBACK_TOOLS)('%s 空参四态不落「工具操作」兜底、不含原始工具名', (name) => {
+    for (const status of STATUSES) {
+      const zhLine = humanizeToolStep(name, {}, zh, undefined, status);
+      expect(zhLine, `zh ${status}`).not.toBe(GENERIC.zh[status]);
+      expect(zhLine, `zh ${status}`).not.toContain(name);
+      const enLine = humanizeToolStep(name, {}, en, undefined, status);
+      expect(enLine, `en ${status}`).not.toBe(GENERIC.en[status]);
+      expect(enLine, `en ${status}`).not.toContain(name);
+    }
+  });
+});
+
+// ============================================================================
+// 返修 r1（2026-11-19）：Blob 不许再落「执行了工具操作」兜底 —— 它在本单用户路径
+// （列目录 → 导出 Excel）上真实出现（zh 真跑 FALLBACK-ROWS 实测）。
+// read_text/read_base64 是读内容 → 复用 read 句；stat 只看元信息 → 专属「文件信息」句。
+// ============================================================================
+describe('Blob — 文件查看族专句', () => {
+  const STATUSES = ['pending-approval', 'running', 'completed', 'failed'] as const;
+  const GENERIC = {
+    zh: {
+      'pending-approval': '请求执行工具操作', running: '正在执行工具操作',
+      completed: '执行了工具操作', failed: '执行工具操作未成功',
+    },
+    en: {
+      'pending-approval': 'Request to run a tool operation', running: 'Running a tool operation',
+      completed: 'Ran a tool operation', failed: 'Could not run the tool operation',
+    },
+  } as const;
+
+  it('read_text / read_base64 复用 read 句（带文件路径）', () => {
+    expect(humanizeToolStep('Blob', { action: 'read_text', file_path: 'monthly-sales.csv' }, zh))
+      .toBe('读取了 monthly-sales.csv');
+    expect(humanizeToolStep('Blob', { action: 'read_base64', file_path: 'monthly-sales.csv' }, zh))
+      .toBe('读取了 monthly-sales.csv');
+    expect(humanizeToolStep('Blob', { action: 'read_text', file_path: 'report.md' }, en))
+      .toBe('Read report.md');
+    expect(humanizeToolStep('Blob', { action: 'read_text', file_path: 'notes.md' }, zh, undefined, 'failed'))
+      .toBe('读取 notes.md 未成功');
+  });
+
+  it('stat 用「文件信息」专句（zh/en 四态，带文件路径）', () => {
+    const args = { action: 'stat', file_path: 'monthly-sales.xlsx' };
+    expect(humanizeToolStep('Blob', args, zh, undefined, 'pending-approval')).toBe('请求查看 monthly-sales.xlsx 的文件信息');
+    expect(humanizeToolStep('Blob', args, zh, undefined, 'running')).toBe('正在查看 monthly-sales.xlsx 的文件信息');
+    expect(humanizeToolStep('Blob', args, zh, undefined, 'completed')).toBe('查看了 monthly-sales.xlsx 的文件信息');
+    expect(humanizeToolStep('Blob', args, zh, undefined, 'failed')).toBe('查看 monthly-sales.xlsx 的文件信息未成功');
+    expect(humanizeToolStep('Blob', args, en, undefined, 'completed')).toBe('Checked file info for monthly-sales.xlsx');
+    expect(humanizeToolStep('Blob', args, en, undefined, 'failed')).toBe('Could not check file info for monthly-sales.xlsx');
+  });
+
+  // 全矩阵：三种 action × 四态 × zh/en 都不等于兜底句、不露原始工具名。
+  it.each(['read_text', 'read_base64', 'stat'] as const)('action=%s 空参四态不落兜底、不含原始工具名', (action) => {
+    for (const status of STATUSES) {
+      const zhLine = humanizeToolStep('Blob', { action }, zh, undefined, status);
+      expect(zhLine, `zh ${status}`).not.toBe(GENERIC.zh[status]);
+      expect(zhLine, `zh ${status}`).not.toContain('Blob');
+      const enLine = humanizeToolStep('Blob', { action }, en, undefined, status);
+      expect(enLine, `en ${status}`).not.toBe(GENERIC.en[status]);
+      expect(enLine, `en ${status}`).not.toContain('Blob');
+    }
+  });
+});
+
+describe('Append step row', () => {
+  it.each([
+    ['pending-approval', '请求追加到 notes.md', '请求追加到文件', 'Request to append to notes.md', 'Request to append to a file'],
+    ['running', '正在追加到 notes.md', '正在追加到文件', 'Appending to notes.md', 'Appending to a file'],
+    ['completed', '已追加到 notes.md', '已追加到文件', 'Appended to notes.md', 'Appended to a file'],
+    ['failed', '追加到 notes.md 未成功', '追加到文件未成功', 'Could not append to notes.md', 'Could not append to a file'],
+  ] as const)('uses localized %s copy with and without file_path', (status, targetZh, fallbackZh, targetEn, fallbackEn) => {
+    const args = { file_path: '/project/meeting/notes.md' };
+    expect(humanizeToolStep('Append', args, zh, undefined, status)).toBe(targetZh);
+    expect(humanizeToolStep('Append', {}, zh, undefined, status)).toBe(fallbackZh);
+    expect(humanizeToolStep('Append', args, en, undefined, status)).toBe(targetEn);
+    expect(humanizeToolStep('Append', {}, en, undefined, status)).toBe(fallbackEn);
   });
 });

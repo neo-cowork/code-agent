@@ -4,22 +4,27 @@
 // props 全量透传现有 state/回调，行为零变化；三分区逻辑后续只加在本组件，不回填主文件。
 // ============================================================================
 
+import { formatDateTime } from '../../../utils/formatDateTime';
 import React, { useCallback } from 'react';
 import { ChevronRight, Cloud, Loader2, Plus } from 'lucide-react';
 import { PLAIN_CHAT_SUMMARY_LABEL } from '@shared/contract/sessionWorkspace';
 import { SESSION_LIST_PAGE_SIZE } from '@shared/constants';
+import { useSessionListLoadStore } from '../../../stores/sessionListPagination';
+import { retrySessionRead } from '../../../stores/sessionLoadRecovery';
+import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
 import { useAppStore } from '../../../stores/appStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useSessionUIStore, type SessionStatusFilter } from '../../../stores/sessionUIStore';
 import type { SessionWithMeta } from '../../../stores/sessionStore';
-import { localeForLanguage } from '../../../utils/i18nTime';
-import { getDisplaySessionTitle, getSessionStatusPresentation } from '../../../utils/sessionPresentation';
+import { getLocalizedSessionTitle, getSessionStatusPresentation } from '../../../utils/sessionPresentation';
 import { hasSessionDeliverySignals } from '../../../utils/sessionRecoveryHints';
 import { PlanetSphere } from '../../brand/PlanetSphere';
 import {
   buildSidebarSessionTierSections,
+  SIDEBAR_SESSION_TIER_ORDER,
   type SidebarSessionTier,
+  type SidebarSessionTierSection,
 } from '../../../utils/sidebarSessionTiers';
 import type { SidebarProjectDrawerSession } from './SidebarProjectDrawer';
 import { getSessionTypeLabel } from './SessionTypeFilterBar';
@@ -32,6 +37,7 @@ export interface SidebarSessionListProps extends Omit<SidebarProjectGroupProps, 
   hasAnySessions: boolean;
   filteredSessionsEmpty: boolean;
   messageSearchLoading: boolean;
+  messageSearchFailed: boolean;
   searchQuery: string;
   sessionStatusFilter: SessionStatusFilter;
   activeStatusFilterLabel: string;
@@ -49,10 +55,10 @@ export interface SidebarSessionListProps extends Omit<SidebarProjectGroupProps, 
 
 export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
   groups,
-  isLoading,
   hasAnySessions,
   filteredSessionsEmpty,
   messageSearchLoading,
+  messageSearchFailed,
   searchQuery,
   sessionStatusFilter,
   activeStatusFilterLabel,
@@ -85,11 +91,13 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
 }) => {
   const { t, language } = useI18n();
   const sb = t.sidebar;
+  const listLoad = useSessionListLoadStore();
+  const loadSessions = useSessionStore((state) => state.loadSessions);
   const p = t.sidebarProject;
-  // 分区节头交互状态（折叠持久化、solo 会话内）都在 sessionUIStore；新建空间入口复用 appStore 的 openProjectSpacePage。
+  // 分区节头交互状态（折叠持久化、solo 会话内）都在 sessionUIStore；新建空间入口复用 appStore 的 openProjectSpaceCreate。
   const collapsedTiers = useSessionUIStore((state) => state.collapsedTiers);
   const setTierCollapsed = useSessionUIStore((state) => state.setTierCollapsed);
-  const openProjectSpacePage = useAppStore((state) => state.openProjectSpacePage);
+  const openProjectSpaceCreate = useAppStore((state) => state.openProjectSpaceCreate);
   // 会话列表分页（2026-08-07：侧栏原只加载最近 50 条，历史会话翻不到）——
   // 三态页脚：加载中转圈 / 还有更早会话给「加载更多」钮 / 已翻到底给明确收尾文案。
   const loadedSessionCount = useSessionStore((state) => state.sessions.length);
@@ -130,12 +138,24 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
         const pendingReviewCount = (reviewItemsBySessionId[session.id] ?? []).filter(
           (item) => item.reviewStatus === 'pending',
         ).length;
-        const snapshotSummary = session.workbenchSnapshot?.summary?.trim();
-        const hasMeaningfulSummary = Boolean(snapshotSummary && snapshotSummary !== PLAIN_CHAT_SUMMARY_LABEL);
+        const snapshot = session.workbenchSnapshot;
+        const snapshotSummary = snapshot?.summary?.trim();
+        const isDefaultWorkspaceChat =
+          snapshot?.primarySurface === 'workspace' &&
+          (!snapshot.routingMode || snapshot.routingMode === 'auto') &&
+          !snapshot.skillIds?.length &&
+          !snapshot.connectorIds?.length &&
+          !snapshot.mcpServerIds?.length &&
+          !snapshot.recentToolNames?.length;
+        const hasMeaningfulSummary = Boolean(
+          snapshotSummary &&
+            snapshotSummary !== PLAIN_CHAT_SUMMARY_LABEL &&
+            !isDefaultWorkspaceChat,
+        );
 
         return {
           id: session.id,
-          title: getDisplaySessionTitle(session.title),
+          title: getLocalizedSessionTitle(session.title, language),
           statusLabel:
             status.kind === 'error'
               ? t.common.error
@@ -144,9 +164,9 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
                 : status.label,
           statusToneClassName: status.toneClassName,
           showStatusBadge: status.showBadge,
-          typeLabel: getSessionTypeLabel(session.type),
+          typeLabel: session.origin?.metadata?.trigger === 'first_wake' ? null : getSessionTypeLabel(session.type, t),
           summary: hasMeaningfulSummary ? snapshotSummary : undefined,
-          lastActiveTitle: new Date(latestActivityAt).toLocaleString(localeForLanguage(language)),
+          lastActiveTitle: formatDateTime(latestActivityAt, language),
           workingDirectory: session.workingDirectory,
           gitBranch: session.gitBranch,
           prLabel: session.prLink ? `PR #${session.prLink.number}` : undefined,
@@ -168,12 +188,41 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
       reviewItemsBySessionId,
       sessionRuntimes,
       sessionStates,
+      language,
       t,
     ],
   );
+  const listErrorNotice = listLoad.error ? (
+    <div role="alert" data-testid="sidebar-list-error" className="flex flex-col items-center gap-3 px-4 py-8 text-center">
+      <p className="text-sm text-zinc-400">{sb.loadSessionsFailed}</p>
+      <Button variant="secondary" size="sm" onClick={() => retrySessionRead(listLoad.errorCode, loadSessions)}>{sb.retryLoadSessions}</Button>
+    </div>
+  ) : null;
   // 三分区归位（ADR-053）：判据与排序规则全部在 sidebarSessionTiers，
   // 组内/组间排序不动，空分区整节不出现在返回里（含节头）。
-  const tierSections = buildSidebarSessionTierSections(groups, projectMetaById);
+  const builtTierSections = buildSidebarSessionTierSections(groups, projectMetaById);
+  // 项目分区恒显（无搜索筛选时）：零项目用户也要有「选择文件夹」入口，节头不随空分区省略。
+  const tierSections: SidebarSessionTierSection[] = hasSearchFilters || builtTierSections.some((section) => section.tier === 'project')
+    ? builtTierSections
+    : SIDEBAR_SESSION_TIER_ORDER.flatMap((tier) =>
+        tier === 'project'
+          ? [{ tier, groups: [], sessionCount: 0 }]
+          : builtTierSections.filter((section) => section.tier === tier),
+      );
+  const chooseFolderDisabled = isCreatingSession || creatingWorkspaceKey !== null;
+  const chooseFolderRow = (
+    <Button
+      variant="ghost"
+      size="sm"
+      leftIcon={<Plus className="h-full w-full" />}
+      data-testid="sidebar-choose-folder-entry"
+      disabled={chooseFolderDisabled}
+      onClick={() => void handleNewIndependentSpace()}
+      className="mx-1 w-[calc(100%-0.5rem)] justify-start"
+    >
+      {p.chooseFolderEntry}
+    </Button>
+  );
   const tierLabels: Record<SidebarSessionTier, string> = {
     space: p.tierSpace,
     project: p.tierProject,
@@ -192,20 +241,27 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
        把那条窄带"要回来"，`overflow-y-scroll` 恒定占位把滚动条正好摆进去 ⇒ 它的内容盒宽度
        回到与兄弟块相同的内轨。滚动条照常可见，且与列表溢不溢出无关。 */
     <div className="scrollbar-band flex-1 overflow-y-scroll px-1 min-h-0 mr-[calc(var(--scrollbar-size)*-1)]" data-testid="sidebar-session-scroll">
-      {isLoading && !hasAnySessions ? (
-        <div className="flex flex-col items-center justify-center py-12 gap-3">
+      {!listLoad.settled || (listLoad.loading && !hasAnySessions) ? (
+        <div data-testid="sidebar-list-loading" className="flex flex-col items-center justify-center py-12 gap-3">
           <Loader2 className="w-6 h-6 animate-spin text-badge-accent" />
           <span className="text-xs text-zinc-500">{sb.loading}</span>
         </div>
-      ) : !hasAnySessions ? (
+      ) : listLoad.error && !hasAnySessions ? (
+        listErrorNotice
+      ) : !hasAnySessions && groups.length === 0 ? (
         /* 空态星球（2026-08-02 星球品牌升级）：列表空 = 地球（母星，"还没有勘测记录"），
-           替代原 MessageSquare 灰瓷砖；引导文案 startNewTask 保留。 */
+           替代原 MessageSquare 灰瓷砖；引导文案 startNewTask 保留。
+           没有任何会话、但已有协作空间组时不走这里：空空间也要出现在「协作空间」下。 */
         <div className="flex flex-col items-center justify-center h-full text-center px-4">
           <div className="mb-3">
             <PlanetSphere kind="earth" spinSeconds={24} glowColor="rgba(96,165,250,.20)" size={42} />
           </div>
           <p className="text-sm text-zinc-400 mb-1">{sb.noSessions}</p>
           <p className="text-xs text-zinc-500">{sb.startNewTask}</p>
+          <section aria-label={p.tierProject} data-testid="sidebar-tier-project" className="mt-4 w-full">
+            <div className="pb-1 text-left text-sm text-zinc-500 pl-1.5">{p.tierProject}</div>
+            {chooseFolderRow}
+          </section>
         </div>
       ) : filteredSessionsEmpty && hasSearchFilters ? (
         /* 搜索/筛选无结果 = 水星（最近太阳的孤星，"这片星域没有信号"），替代原 Search 图标。 */
@@ -216,7 +272,9 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
           <p className="text-sm text-zinc-500">
             {messageSearchLoading
               ? sb.searchingMessageContent
-              : !searchQuery && sessionStatusFilter !== 'all'
+              : messageSearchFailed
+                ? sb.searchFailed
+                : !searchQuery && sessionStatusFilter !== 'all'
                 ? sb.noStatusSessions.replace('{label}', activeStatusFilterLabel)
                 : sb.noMatchedSessions}
           </p>
@@ -267,7 +325,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
                     data-testid="sidebar-tier-new-space"
                     onClick={(e) => {
                       e.stopPropagation();
-                      openProjectSpacePage();
+                      openProjectSpaceCreate();
                     }}
                     className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-600 hover:bg-zinc-700/70 hover:text-zinc-300 focus:outline-hidden"
                   >
@@ -280,7 +338,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
                     aria-label={p.tierNewProject}
                     title={p.tierNewProject}
                     data-testid="sidebar-tier-new-project"
-                    disabled={isCreatingSession || creatingWorkspaceKey !== null}
+                    disabled={chooseFolderDisabled}
                     onClick={(e) => {
                       e.stopPropagation();
                       void handleNewIndependentSpace();
@@ -310,6 +368,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
               {/* 组列：组间距 10px 由本列 gap-2.5 统一给（批P 第五波①：原靠组根 mb-2.5，
                   末组的外边距会混进分区间距，三段节奏量出来 16/10 不一致；移进列内后
                   分区间距由外层 gap-2 独占，永远 8px）。 */}
+              {!isCollapsed && section.tier === 'project' && section.groups.length === 0 && chooseFolderRow}
               {!isCollapsed && (
                 <div className="flex flex-col gap-2.5">
                   {section.groups.map((group) => (
@@ -371,6 +430,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({
           ) : null}
         </div>
       )}
+      {listLoad.settled && hasAnySessions && listErrorNotice}
     </div>
   );
 };

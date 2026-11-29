@@ -68,6 +68,7 @@ export interface RuntimeContext {
   readonly onEvent: (event: AgentEvent) => void;
   readonly modelRouter: ModelRouter;
   readonly maxIterations: number;
+  readonly completionReportOnly?: boolean;
   readonly workingDirectory: string;
   readonly projectConfigDirectory?: string;
   readonly workspaceScope?: WorkspaceScope;
@@ -123,7 +124,11 @@ export interface RuntimeContext {
   readonly systemPromptStore?: Pick<SystemPromptCache, 'store' | 'get'>;
   readonly inferenceOptions?: InferenceOptions;
   readonly historyVisibility?: 'visible' | 'meta';
+  /** Auxiliary runs keep their provider usage out of the session's main ring. */
+  readonly publishContextHealth?: boolean;
   readonly unattendedTurn?: boolean;
+  /** Delegated/background run (runRegistration auxiliary): skill alias hits do not narrow its tools. */
+  readonly auxiliaryRun?: boolean;
   readonly deniedToolNames?: string[];
   readonly allowedToolNames?: string[];
   readonly foregroundToolFace?: boolean;

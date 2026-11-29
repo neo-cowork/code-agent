@@ -1,3 +1,4 @@
+import { persistBackgroundSubagentFailure } from './subagentContextLifecycle';
 // ============================================================================
 // 后台 subagent 注册表 — 进程内后台执行 + 稳定 agent_id（Kimi 借鉴 #2 / ADR-025）
 // ============================================================================
@@ -11,6 +12,13 @@
 // 时回填状态与结果。getStatus / await 凭 agentId 查状态、取结果。
 // ============================================================================
 
+import { recordBackgroundTaskStopNote } from '../services/commandCenter/backgroundTaskStopNote';
+import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
+import { formatSessionTaskCancelledClosing } from '../../shared/constants/sessionCommandCenter';
+import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
+import { resolveStoppedTaskOutcome } from '../services/commandCenter/sessionTaskStopConclusion';
+import { describeSubagentStopReason } from './subagentFailureReason';
+import { appendSubagentLeftoverShellReport } from './subagentLeftoverShells';
 import { randomUUID } from 'node:crypto';
 import type { SubagentResult } from './subagentExecutorTypes';
 import { AgentFailureCode, inferAgentFailureCode, type AgentFailureCode as AgentFailureCodeType } from '../../shared/contract/agentFailure';
@@ -35,6 +43,7 @@ export type BackgroundSubagentStatus = 'running' | 'completed' | 'failed';
 export interface BackgroundSubagentHandle {
   agentId: string;
   title?: string;
+  displayName?: string;
   completionKind?: SubagentCompletionKind;
   status: BackgroundSubagentStatus;
   sessionId?: string;
@@ -50,10 +59,16 @@ export interface BackgroundSubagentHandle {
 }
 
 interface BackgroundSubagentEntry extends BackgroundSubagentHandle {
+  /** 用户 Stop 已对该 run 发出 abort：之后收线（哪怕返回空输出的「成功」）都是取消，不是「没有结论就停下」。 */
+  cancelRequested?: boolean;
+  durableSession: Promise<BackgroundSubagentDurableLedger> | null;
+  userStopPersisted?: Promise<void>;
   /** 后台 run 的 promise——await(agentId) 复用它，不重复触发。 */
   done: Promise<SubagentResult | undefined>;
   /** 运行中快照，只给 durable 账本；不进 getStatus/list。 */
   liveProgress?: BackgroundSubagentProgressSnapshot;
+  /** 用户 Stop 时触发该 run 独立 controller 的 abort；不进 getStatus/list。 */
+  abort?: () => void;
 }
 
 export interface BackgroundSubagentScopeFilter {
@@ -65,6 +80,7 @@ export interface BackgroundSubagentScopeFilter {
 export interface BackgroundSubagentOptions {
   agentId?: string;
   title?: string;
+  displayName?: string;
   completionKind?: SubagentCompletionKind;
   sessionId?: string;
   runId?: string;
@@ -73,6 +89,8 @@ export interface BackgroundSubagentOptions {
   declaredOutputs?: string[];
   suppressIdleWake?: boolean;
   suppressReason?: 'block-wait' | 'cancelled' | 'goal-loop';
+  /** 后台 run 用独立 AbortController（不随父 turn abort），用户 Stop 时靠它收线。 */
+  abort?: () => void;
   /**
    * 完成通知闸门（N-WF-SETTLEMENT-DEDUPE）：对象按引用穿透 adopt/spawn 内部的
    * options 拷贝，完成时可读到调用方置的最新值。suppress=true 时 recordCompletion
@@ -88,11 +106,22 @@ export class BackgroundSubagentRegistry {
   private readonly pendingNotifications: SubagentCompletionRecord[] = [];
   private readonly queuedNotificationKeys = new Set<string>();
   private readonly liveProgressByAgent = new Map<string, BackgroundSubagentProgressSnapshot>();
+  /** 每个后台 run 内真人的审批决定计数（仅内存：应用重启则丢失，不做持久化）。 */
+  private readonly userApprovalsByAgent = new Map<string, { approved: number; denied: number }>();
   private readonly now: () => number;
 
   // now 注入便于测试；默认墙钟。本类非 DB 写路径，不受 repository Date.now 禁令约束。
   constructor(now: () => number = () => Date.now()) {
     this.now = now;
+  }
+
+  /** 记一次真人在审批卡上的决定；调用方只传真人的决定，机器放行/拒绝不要调。 */
+  recordUserApprovalDecision(agentId: string, decision: 'approved' | 'denied'): void {
+    // 前台子代理也会经过审批点；不是后台登记过的 run 不记，免得计数表只增不减。
+    if (!this.entries.has(agentId)) return;
+    const tally = this.userApprovalsByAgent.get(agentId) ?? { approved: 0, denied: 0 };
+    tally[decision] += 1;
+    this.userApprovalsByAgent.set(agentId, tally);
   }
 
   /** 后台跑 run，立即返回稳定 agentId，不阻塞调用方。 */
@@ -110,7 +139,6 @@ export class BackgroundSubagentRegistry {
       ...options,
       agentId,
       startedAt,
-      durableSession,
     });
 
     this.entries.set(agentId, {
@@ -118,17 +146,72 @@ export class BackgroundSubagentRegistry {
       status: 'running',
       startedAt,
       done,
+      durableSession,
       ...(options.sessionId ? { sessionId: options.sessionId } : {}),
       ...(options.runId ? { runId: options.runId } : {}),
       ...(options.treeId ? { treeId: options.treeId } : {}),
       ...(options.role ? { role: options.role } : {}),
       ...(options.title ? { title: options.title } : {}),
+      ...(options.displayName ? { displayName: options.displayName } : {}),
       ...(options.completionKind ? { completionKind: options.completionKind } : {}),
       ...(options.declaredOutputs && options.declaredOutputs.length > 0
         ? { declaredOutputs: options.declaredOutputs }
         : {}),
+      ...(options.abort ? { abort: options.abort } : {}),
     });
     return agentId;
+  }
+
+  /**
+   * 用户 Stop：同步触发该会话所有运行中后台 subagent 的 abort（逐个 try/catch，不 await），
+   * 返回各自的收线 promise 供调用方限时等待。
+   */
+  cancelSession(sessionId: string, persistUserStop = true): Array<{
+    agentId: string;
+    settled: Promise<unknown>;
+    persisted: Promise<void>;
+  }> {
+    const fired = [];
+    for (const entry of this.entries.values()) {
+      if (entry.sessionId !== sessionId || entry.status !== 'running' || !entry.abort) continue;
+      const persisted = this.requestStop(entry, persistUserStop);
+      fired.push({
+        agentId: entry.agentId,
+        settled: Promise.all([entry.done, persisted]),
+        persisted,
+      });
+    }
+    return fired;
+  }
+
+  /** The per-member UI stop shares the durable write with session Stop. */
+  async persistAgentUserStop(agentId: string, sessionId?: string): Promise<void> {
+    const entry = this.entries.get(agentId);
+    if (entry?.status !== 'running' || (sessionId && entry.sessionId !== sessionId)) return;
+    entry.cancelRequested = true;
+    await this.persistUserStop(entry);
+  }
+
+  private requestStop(entry: BackgroundSubagentEntry, persistUserStop: boolean): Promise<void> {
+    entry.cancelRequested = true;
+    const persisted = persistUserStop ? this.persistUserStop(entry) : Promise.resolve();
+    try {
+      entry.abort?.();
+    } catch (error) {
+      logger.warn('Background subagent abort threw on session stop', {
+        agentId: entry.agentId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return persisted;
+  }
+
+  private persistUserStop(entry: BackgroundSubagentEntry): Promise<void> {
+    return entry.userStopPersisted ??= Promise.resolve(entry.durableSession)
+      .then((ledger) => ledger?.noteUserStop(entry.agentId))
+      .catch((error: unknown) => {
+        logger.warn('Background subagent user stop persistence failed', { agentId: entry.agentId, error });
+      });
   }
 
   adopt(promise: Promise<SubagentResult>, options: BackgroundSubagentOptions & { agentId: string; startedAt?: number }):
@@ -145,7 +228,6 @@ export class BackgroundSubagentRegistry {
     })(), {
       ...options,
       startedAt,
-      durableSession,
     });
 
     this.entries.set(options.agentId, {
@@ -153,11 +235,14 @@ export class BackgroundSubagentRegistry {
       status: 'running',
       startedAt,
       done,
+      durableSession,
+      ...(options.abort ? { abort: options.abort } : {}),
       ...(options.sessionId ? { sessionId: options.sessionId } : {}),
       ...(options.runId ? { runId: options.runId } : {}),
       ...(options.treeId ? { treeId: options.treeId } : {}),
       ...(options.role ? { role: options.role } : {}),
       ...(options.title ? { title: options.title } : {}),
+      ...(options.displayName ? { displayName: options.displayName } : {}),
       ...(options.completionKind ? { completionKind: options.completionKind } : {}),
       ...(options.declaredOutputs && options.declaredOutputs.length > 0
         ? { declaredOutputs: options.declaredOutputs }
@@ -176,7 +261,7 @@ export class BackgroundSubagentRegistry {
     agentId: string,
     options: BackgroundSubagentOptions,
     startedAt: number,
-  ): Promise<BackgroundSubagentDurableLedger | null> | null {
+  ): Promise<BackgroundSubagentDurableLedger> | null {
     if (!options.sessionId) return null;
     if (!options.runId) {
       logger.warn(`background subagent ${agentId} has no parent runId; skipping durable ledger`);
@@ -227,18 +312,15 @@ export class BackgroundSubagentRegistry {
     }
   }
 
-  private async finalizeDurable(
-    durableSession: Promise<BackgroundSubagentDurableLedger | null> | null,
-    entry: BackgroundSubagentEntry,
-  ): Promise<void> {
-    if (!durableSession) return;
-    let ledger: BackgroundSubagentDurableLedger | null;
+  private async finalizeDurable(entry: BackgroundSubagentEntry): Promise<void> {
+    if (!entry.durableSession) return;
+    let ledger: BackgroundSubagentDurableLedger;
     try {
-      ledger = await durableSession;
+      ledger = await entry.durableSession;
     } catch {
       return; // 落账本身就失败了，没有行可收。
     }
-    if (!ledger) return;
+    await entry.userStopPersisted;
     const cancelled = entry.failureCode === AgentFailureCode.CancelledByUser
       || entry.failureCode === AgentFailureCode.CancelledByParent
       || Boolean(entry.result?.cancellationReason);
@@ -264,46 +346,66 @@ export class BackgroundSubagentRegistry {
     promise: Promise<SubagentResult>,
     options: BackgroundSubagentOptions & {
       startedAt: number;
-      durableSession?: Promise<BackgroundSubagentDurableLedger | null> | null;
     },
   ): Promise<SubagentResult | undefined> {
     return (async (): Promise<SubagentResult | undefined> => {
       try {
-        const result = await promise;
+        const returned = await promise;
+        // 前台共用的执行器只给 stopHint、不改判；后台注册表才把「没有结论就停下」落成失败 + 白话说明。
+        const cancelRequested = this.entries.get(agentId)?.cancelRequested === true;
+        const hint: SubagentResult['stopHint'] | undefined = returned.success && !cancelRequested
+          ? returned.stopHint ?? (!stripCardToolCallMarkup(returned.output).trim()
+            ? { kind: 'no_conclusion', conclusion: resolveStoppedTaskOutcome({ status: 'completed', detail: '' }).detail }
+            : undefined)
+          : undefined;
+        const result: SubagentResult = hint
+          ? {
+            ...returned, success: false, error: hint.conclusion, stopKind: hint.kind,
+            // 结论在前，保留完成路径已生成的仍在运行的后台 shell 报告（含 taskId，否则没人会去清理它）。
+            output: appendSubagentLeftoverShellReport(hint.conclusion, hint.leftoverReport ?? ''),
+          }
+          : returned;
         const entry = this.entries.get(agentId);
         if (entry) {
           entry.status = result.success ? 'completed' : 'failed';
           entry.result = result;
           if (!result.success) {
-            entry.error = result.error ?? 'Subagent failed';
+            const rawError = result.error ?? 'Subagent failed';
             entry.failureCode = inferAgentFailureCode({
               failureCode: result.failureCode,
               cancellationReason: result.cancellationReason,
               error: result.error,
             });
+            entry.error = rawError;
           }
           entry.finishedAt = this.now();
-          this.recordCompletion(entry, options);
-          await this.finalizeDurable(options.durableSession ?? null, entry);
+          await this.recordCompletion(entry, options);
+          await this.finalizeDurable(entry);
         }
         return result;
       } catch (err) {
         const entry = this.entries.get(agentId);
         if (entry) {
           entry.status = 'failed';
-          entry.error = err instanceof Error ? err.message : String(err);
+          const rawError = err instanceof Error ? err.message : String(err);
           entry.failureCode = inferAgentFailureCode({ error: err, defaultCode: undefined });
+          entry.error = rawError;
           entry.finishedAt = this.now();
-          this.recordCompletion(entry, options);
-          await this.finalizeDurable(options.durableSession ?? null, entry);
+          await this.recordCompletion(entry, options);
+          await this.finalizeDurable(entry);
         }
         return undefined;
       }
     })();
   }
 
-  private recordCompletion(entry: BackgroundSubagentEntry, options: BackgroundSubagentOptions): void {
+  private async recordCompletion(entry: BackgroundSubagentEntry, options: BackgroundSubagentOptions): Promise<void> {
     this.liveProgressByAgent.delete(entry.agentId);
+    const userApprovals = this.userApprovalsByAgent.get(entry.agentId);
+    this.userApprovalsByAgent.delete(entry.agentId);
+    if (entry.sessionId && entry.failureCode && entry.finishedAt !== undefined) {
+      persistBackgroundSubagentFailure(entry.sessionId, entry.agentId, entry.failureCode, entry.finishedAt);
+    }
     if (options.completionNotificationGate?.suppress) return;
     const record = buildSubagentCompletionRecord({
       agentId: entry.agentId,
@@ -320,16 +422,42 @@ export class BackgroundSubagentRegistry {
       toolsUsed: entry.result?.toolsUsed,
       iterations: entry.result?.iterations,
       cost: entry.result?.cost,
+      userApprovals,
       sessionId: entry.sessionId,
       runId: entry.runId,
       treeId: entry.treeId,
     });
+    const cancelled = entry.failureCode === AgentFailureCode.CancelledByUser
+      || entry.failureCode === AgentFailureCode.CancelledByParent;
+    const autoReportsToUser = record.kind === 'user_visible' && !options.suppressIdleWake;
+    if (entry.status === 'failed' && entry.sessionId && !cancelled && !entry.cancelRequested
+      && !(autoReportsToUser && stripCardToolCallMarkup(entry.result?.output ?? '').trim())) {
+      try {
+        // 给用户的白话说明只在这条用户可见通道里生成；entry.error / durable terminal.reason 保留原始错误。
+        const plain = entry.result?.stopHint?.kind === 'step_cap'
+          ? entry.result.stopHint.conclusion
+          : describeSubagentStopReason(entry.error ?? record.summary, entry.failureCode ?? AgentFailureCode.Unknown);
+        await recordBackgroundTaskStopNote(entry.sessionId, record.title, plain, {
+          taskId: entry.agentId,
+          kind: entry.result?.stopKind ?? (entry.result?.stopHint?.kind === 'step_cap' ? 'step_cap' : 'error'),
+        });
+        // With no partial result to deliver, the persisted stop note closes the task.
+        if (autoReportsToUser) return;
+      } catch (error) { logger.warn('Failed to record background stop note', error); }
+    }
+    if (entry.status === 'failed' && entry.sessionId && (cancelled || entry.cancelRequested)) {
+      // 取消不唤醒模型；宿主写一句收尾，避免卡片「已取消」而正文仍停在「还在跑」。
+      try {
+        await recordBackgroundTaskStopNote(
+          entry.sessionId, record.title, formatSessionTaskCancelledClosing(resolveSessionTaskResultLocale()),
+          { taskId: entry.agentId, kind: 'cancelled' },
+        );
+      } catch (error) { logger.warn('Failed to record background cancelled note', error); }
+    }
     if (!this.queuedNotificationKeys.has(record.dedupeKey)) {
       this.queuedNotificationKeys.add(record.dedupeKey);
       this.pendingNotifications.push(record);
     }
-    const cancelled = entry.failureCode === AgentFailureCode.CancelledByUser
-      || entry.failureCode === AgentFailureCode.CancelledByParent;
     if (!options.suppressIdleWake && !cancelled) {
       void options.onComplete?.(record);
     }
@@ -354,8 +482,16 @@ export class BackgroundSubagentRegistry {
     return [...this.entries.values()].map((entry) => this.toHandle(entry));
   }
 
+  /** 当前会话的所有后台 subagent 状态快照，包含已完成和失败的条目。 */
+  listBySession(sessionId: string): BackgroundSubagentHandle[] {
+    return this.list().filter((handle) => handle.sessionId === sessionId);
+  }
+
   private toHandle(entry: BackgroundSubagentEntry): BackgroundSubagentHandle {
-    const { done: _done, liveProgress: _liveProgress, ...handle } = entry;
+    const {
+      done: _done, liveProgress: _liveProgress, abort: _abort, cancelRequested: _cancelRequested,
+      durableSession: _durableSession, userStopPersisted: _userStopPersisted, ...handle
+    } = entry;
     return handle;
   }
 
@@ -380,20 +516,28 @@ export class BackgroundSubagentRegistry {
     lastProgress?: string;
     /** 账本里至少有过一笔花费或进度。缺省视为什么都没记下。 */
     progressRecorded?: boolean;
-  }): SubagentCompletionRecord {
+  } & (
+    | { status: 'cancelled'; failureCode: AgentFailureCode.CancelledByUser }
+    | { status?: 'failed'; failureCode?: AgentFailureCode.ParentGone }
+  )): SubagentCompletionRecord {
     const interrupted = 'Background subagent was interrupted by an application restart before it finished '
       + '(interrupted_by_restart). Its final result is unavailable; inspect the session and '
       + 'decide whether to spawn it again.';
+    const status = input.status ?? 'failed';
+    const failureCode = input.failureCode ?? AgentFailureCode.ParentGone;
+    const cancelled = status === 'cancelled';
     const record = buildSubagentCompletionRecord({
       agentId: input.agentId,
       title: input.title,
       role: input.role,
       kind: input.completionKind,
-      status: 'failed',
-      error: input.progressRecorded ? interrupted : `${interrupted} no progress recorded`,
+      status,
+      ...(cancelled ? { output: 'Stopped by the user.' } : {
+        error: input.progressRecorded ? interrupted : `${interrupted} no progress recorded`,
+      }),
       startedAt: input.startedAt,
       finishedAt: this.now(),
-      failureCode: AgentFailureCode.ParentGone,
+      failureCode,
       cost: input.cost,
       iterations: input.iterations,
       toolCallCount: input.toolCalls,
@@ -415,8 +559,9 @@ export class BackgroundSubagentRegistry {
         status: 'failed',
         startedAt,
         finishedAt: this.now(),
-        error: 'interrupted_by_restart: background subagent was interrupted by an application restart',
-        failureCode: AgentFailureCode.ParentGone,
+        ...(!cancelled ? { error: 'interrupted_by_restart: background subagent was interrupted by an application restart' } : {}),
+        failureCode,
+        durableSession: null,
         done: Promise.resolve(undefined),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         ...(input.runId ? { runId: input.runId } : {}),
@@ -481,6 +626,11 @@ export class BackgroundSubagentRegistry {
     this.pendingNotifications.length = 0;
     this.pendingNotifications.push(...remaining);
     return matched;
+  }
+
+  restoreCompletionNotifications(records: readonly SubagentCompletionRecord[]): void {
+    // Draining leaves dedupe keys intact. Restore the original records in delivery order.
+    this.pendingNotifications.unshift(...records);
   }
 
   private matchesScope(record: SubagentCompletionRecord, scope?: BackgroundSubagentScopeFilter): boolean {

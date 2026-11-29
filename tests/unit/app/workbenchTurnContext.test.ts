@@ -461,16 +461,28 @@ describe('workbenchTurnContext', () => {
     });
   });
 
-  it('does not allow unchecked or failed connectors into the runtime tool scope', () => {
+  it('allows unchecked (probe-on-demand) but not failed or unavailable connectors into the runtime tool scope', () => {
     registerConnector('mail', { connected: false, readiness: 'unchecked' });
     registerConnector('calendar', { connected: false, readiness: 'failed', error: 'not authorized' });
     registerConnector('reminders', { connected: true, readiness: 'ready' });
+    registerConnector('photos', { connected: false, readiness: 'unavailable' });
 
     expect(buildWorkbenchToolScope({
-      selectedConnectorIds: ['mail', 'calendar', 'reminders'],
+      selectedConnectorIds: ['mail', 'calendar', 'reminders', 'photos'],
     })).toEqual({
-      allowedConnectorIds: ['reminders'],
+      allowedConnectorIds: ['mail', 'reminders'],
     });
+  });
+
+  it.each(['failed', 'unavailable'] as const)('logs the omitted connector readiness cause: %s', (readiness) => {
+    const status: ConnectorStatus = { connected: false, readiness, capabilities: ['get_status'] };
+    registerConnector('calendar', status);
+
+    expect(buildWorkbenchToolScope({ selectedConnectorIds: ['calendar'] })).toBeUndefined();
+    expect(loggerSpies.info).toHaveBeenCalledExactlyOnceWith(
+      '[WorkbenchTurnContext] Selected connector omitted from turn scope',
+      { connectorId: 'calendar', readiness, connected: false, cause: `readiness_${readiness}` },
+    );
   });
 
   it('uses the cached CLI OAuth status without probing a subprocess each turn', () => {
@@ -483,7 +495,7 @@ describe('workbenchTurnContext', () => {
     expect(buildWorkbenchToolScope({ selectedConnectorIds: ['tmeet'] })).toBeUndefined();
     expect(loggerSpies.info).toHaveBeenCalledWith(
       '[WorkbenchTurnContext] Selected connector omitted from turn scope',
-      { connectorId: 'tmeet' },
+      { connectorId: 'tmeet', connected: false, cause: 'not_connected' },
     );
   });
 

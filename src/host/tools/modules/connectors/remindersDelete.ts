@@ -2,6 +2,9 @@
 // RemindersDelete (P0-6.3 Batch 5 — connectors: native ToolModule rewrite)
 // ============================================================================
 
+import { stripReminderRowIds } from '../../../../shared/utils/connectorReceiptText';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
+import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
 import type {
   ToolHandler,
   ToolModule,
@@ -11,7 +14,14 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { getConnectorRegistry } from '../../../connectors';
+import { formatConnectorUnavailableMessage } from './connectorStatusText';
 import { createFailedReceiptArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
+import {
+  appleScriptFailureForDisplay,
+  appleScriptWriteFailureCode,
+  connectorNotFoundCode,
+  describeAppleScriptWriteFailure,
+} from './appleScriptWriteFailure';
 import { remindersDeleteSchema as schema } from './remindersDelete.schema';
 import { captureReminderBefore } from './undoMetadata';
 
@@ -40,9 +50,11 @@ async function executeRemindersDelete(
 
   const connector = getConnectorRegistry().get('reminders');
   if (!connector) {
-    return { ok: false, error: 'Reminders connector is not available.', code: 'NOT_INITIALIZED' };
+    return { ok: false, error: formatConnectorUnavailableMessage('reminders', 'change'), code: 'NOT_INITIALIZED' };
   }
 
+  const locale = getHostUiLocale();
+  const { separator, reminders: copy, appleScriptFailure } = getHostConnectorCopy(locale);
   try {
     const undoMetadata = await captureReminderBefore(connector, args);
     const result = await connector.execute('delete_reminder', args);
@@ -53,7 +65,7 @@ async function executeRemindersDelete(
       deleted: boolean;
     };
     ctx.logger.debug('reminders_delete', { id: reminder.id, list: reminder.list });
-    const output = `已删除提醒：\n- #${reminder.id} [${reminder.list}] ${reminder.title}`;
+    const output = `${copy.deleted}${separator.trimEnd()}\n- #${reminder.id} [${reminder.list}] ${reminder.title}`;
 
     return {
       ok: true,
@@ -71,10 +83,10 @@ async function executeRemindersDelete(
           kind: 'text',
           role: 'receipt',
           sessionId: ctx.sessionId,
-          name: `已删除提醒：${reminder.title}`,
+          name: `${copy.deleted}${separator}${reminder.title}`,
           mimeType: 'text/markdown',
           contentLength: output.length,
-          preview: output.slice(0, 500),
+          preview: stripReminderRowIds(output).slice(0, 500),
           metadata: {
             connector: 'reminders',
             action: 'delete_reminder',
@@ -86,10 +98,21 @@ async function executeRemindersDelete(
       },
     };
   } catch (error) {
-    const failure = `Reminders delete failed: ${error instanceof Error ? error.message : String(error)}`;
+    const failure = describeAppleScriptWriteFailure(
+      'Reminders',
+      'Reminders delete failed',
+      error,
+      ctx.logger,
+      schema.name,
+    );
+    const failureName = copy.deleteFailed;
+    const failureCode = appleScriptWriteFailureCode(error).code ?? connectorNotFoundCode(error);
+    const userMessage = locale === 'en' ? appleScriptFailureForDisplay(error, 'Reminders', appleScriptFailure, failureCode) : undefined;
     return {
       ok: false,
       error: failure,
+      ...(userMessage ? { userMessage } : {}),
+      ...(failureCode ? { code: failureCode } : {}),
       meta: {
         action: 'delete_reminder',
         connector: 'reminders',
@@ -100,7 +123,8 @@ async function executeRemindersDelete(
           sourceTool: schema.name,
           sessionId: ctx.sessionId,
           action: 'delete_reminder',
-          name: `删除提醒失败：${String(args.reminder_id)}`,
+          name: failureName,
+          ...(userMessage ? { preview: `${failureName}${separator}${userMessage}` } : {}),
           error: failure,
           metadata: { connector: 'reminders', id: args.reminder_id, list: args.list },
         }),

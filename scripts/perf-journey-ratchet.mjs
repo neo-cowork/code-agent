@@ -7,15 +7,16 @@ import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const JOURNEY_IDS = ['cold-start', 'first-token', 'long-session', 'session-switch'];
+const JOURNEY_IDS = ['cold-start', 'first-token', 'long-session', 'long-session-scroll', 'session-switch'];
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 
 // Post-merge swarm-ci `perf-journey-ratchet` (push to main, no path filter) re-runs
-// all four journeys. That is the safety net for product paths that PR-time
-// gates:fast no longer selects: each shared product path is attached to exactly
-// one journey. Shared probe infra (journey-probe-*, journey-browser-smoke.ts,
-// this script and its baseline) still selects all four.
+// all five journeys. That is the safety net for product paths that PR-time
+// gates:fast no longer selects. Product paths normally attach to one journey;
+// TurnBasedTraceView deliberately attaches to both entry and scroll coverage.
+// Shared probe infra (journey-probe-*, journey-browser-smoke.ts, this script
+// and its baseline) still selects all five.
 
 function fail(message) {
   console.error(`[perf-journey-ratchet] ✗ ${message}`);
@@ -143,6 +144,22 @@ function writeStepSummary(markdown) {
   writeFileSync(file, `${markdown.endsWith('\n') ? markdown : `${markdown}\n`}`, { flag: 'a' });
 }
 
+function formatCommitTrace(trace) {
+  if (!Array.isArray(trace)) return null;
+  if (trace.length === 0) return '(empty)';
+  return trace
+    .map((entry) => `#${entry.index} ${entry.phase}@${Number(entry.startMs).toFixed(1)}ms/${Number(entry.actualDurationMs).toFixed(1)}ms`)
+    .join(' | ');
+}
+
+function formatEnvironment(env) {
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return null;
+  const viewport = env.viewport && typeof env.viewport === 'object'
+    ? `${env.viewport.width}x${env.viewport.height}`
+    : 'unknown';
+  return `viewport=${viewport} devicePixelRatio=${env.devicePixelRatio} fontsLoaded=${env.fontsLoaded} bodyFontFamily=${JSON.stringify(env.bodyFontFamily)} userAgent=${JSON.stringify(env.userAgent)}`;
+}
+
 function formatSummary({ comparisons, increases, decreases }) {
   const rows = comparisons.map((entry) => {
     const delta = entry.current - entry.reference;
@@ -162,6 +179,18 @@ function formatSummary({ comparisons, increases, decreases }) {
   ];
   if (increases.length) {
     lines.push(`**Regressions (blocking):** ${increases.map((entry) => `${entry.journey} ${entry.reference} → ${entry.current}`).join(', ')}`, '');
+    const detailLines = [];
+    for (const entry of increases) {
+      if (entry.commitTrace !== null) {
+        detailLines.push(`- \`${entry.journey}\` commit-trace: \`${entry.commitTrace}\``);
+      }
+      if (entry.environment !== null) {
+        detailLines.push(`- \`${entry.journey}\` environment: \`${entry.environment}\``);
+      }
+    }
+    if (detailLines.length) {
+      lines.push(...detailLines, '');
+    }
   }
   if (decreases.length) {
     lines.push(`**Can tighten:** ${decreases.map((entry) => `${entry.journey} ${entry.reference} → ${entry.current}`).join(', ')}`, '');
@@ -169,7 +198,7 @@ function formatSummary({ comparisons, increases, decreases }) {
   } else {
     lines.push('**Can tighten:** none', '');
   }
-  lines.push('This job has no path filter and always runs all four journeys. It is the safety net for product paths that PR-time `gates:fast` no longer selects (each shared path is attached to exactly one journey).');
+  lines.push('This job has no path filter and always runs all five journeys. It is the safety net for product paths that PR-time `gates:fast` no longer selects (product paths normally attach to one journey; TurnBasedTraceView deliberately attaches to entry and scroll probes).');
   return `${lines.join('\n')}\n`;
 }
 
@@ -204,10 +233,18 @@ for (const report of reports) {
   const reference = baseline.journeys[report.journey].commitCount;
   const current = report.commitCount;
   const delta = current - reference;
+  const commitTrace = formatCommitTrace(report.commitTrace);
+  const environment = formatEnvironment(report.environment);
   comparisons.push({ journey: report.journey, current, reference, delta });
   console.log(`[perf-journey-ratchet] ${report.journey} commitCount current=${current} baseline=${reference} wallClockMs=${report.wallClockMs} longTaskCount=${report.longTaskCount} hotRenderCount=${report.hotRenderCount}`);
+  if (commitTrace !== null) {
+    console.log(`[perf-journey-ratchet] ${report.journey} commit-trace: ${commitTrace}`);
+  }
+  if (environment !== null) {
+    console.log(`[perf-journey-ratchet] ${report.journey} environment: ${environment}`);
+  }
   if (current > reference) {
-    increases.push({ journey: report.journey, current, reference, delta });
+    increases.push({ journey: report.journey, current, reference, delta, commitTrace, environment });
     console.error(`[perf-journey-ratchet] ✗ ${report.journey} commitCount 上升：${reference} -> ${current} (+${delta})。这是确定性计数回归，禁止合入；把多余 commit 从热路径拿掉。`);
   } else if (current < reference) {
     decreases.push({ journey: report.journey, current, reference, delta });

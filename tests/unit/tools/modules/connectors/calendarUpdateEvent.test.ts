@@ -19,6 +19,8 @@ vi.mock('../../../../../src/host/connectors', () => ({
 }));
 
 import { calendarUpdateEventModule } from '../../../../../src/host/tools/modules/connectors/calendarUpdateEvent';
+import { CalendarFailure } from '../../../../../src/host/connectors/native/calendar';
+import { formatConnectorTime } from '../../../../../src/host/tools/modules/connectors/connectorTime';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -59,6 +61,10 @@ beforeEach(() => {
 
 describe('calendarUpdateEventModule (native)', () => {
   describe('schema', () => {
+    it('documents that a start-only update keeps the duration', () => {
+      expect(calendarUpdateEventModule.schema.description).toContain('keeps its duration');
+    });
+
     it('has correct metadata', () => {
       expect(calendarUpdateEventModule.schema.name).toBe('calendar_update_event');
       expect(calendarUpdateEventModule.schema.category).toBe('mcp');
@@ -110,7 +116,27 @@ describe('calendarUpdateEventModule (native)', () => {
       getMock.mockReturnValue(undefined);
       const result = await run(validArgs);
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.code).toBe('NOT_INITIALIZED');
+      if (!result.ok) {
+        expect(result.code).toBe('NOT_INITIALIZED');
+        expect(result.error).toContain('Calendar is not connected on this computer, so calendar events cannot be changed');
+        expect(result.error).toContain('Connectors page');
+        expect(result.error).not.toContain('connector is not available');
+      }
+    });
+
+    it('passes the EventKit not_authorized code through (permission card) with plain copy only', async () => {
+      const ctx = makeCtx();
+      execMock.mockRejectedValue(new CalendarFailure('not_authorized'));
+      const result = await run(validArgs, ctx);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe('not_authorized');
+        expect(result.error).toBe(new CalendarFailure('not_authorized').message);
+        const failed = result as typeof result & { meta?: { failureReason?: string; artifact?: { metadata?: { failureReason?: string } } } };
+        expect(failed.meta?.failureReason).toBe(result.error);
+        expect(failed.meta?.artifact?.metadata?.failureReason).toBe(result.error);
+      }
+      expect(ctx.logger.warn).toHaveBeenCalledWith('calendar_update_event failed', { connector: 'calendar', code: 'not_authorized' });
     });
 
     it('wraps connector errors', async () => {
@@ -172,7 +198,7 @@ describe('calendarUpdateEventModule (native)', () => {
         expect(artifact).toMatchObject({
           kind: 'text',
           role: 'receipt',
-          name: `已更新日历事件：Standup v2（${new Date(1700000000000).toLocaleString('zh-CN')}）`,
+          name: `已更新日历事件：Standup v2（${formatConnectorTime(1700000000000)}）`,
         });
         expect(artifact.metadata?.action).toBe('update_event');
         expect(artifact.metadata).toMatchObject({ undoable: true, before });

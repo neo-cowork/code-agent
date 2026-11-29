@@ -1,6 +1,8 @@
 import {
   InsufficientScopeError,
   METHOD_NOT_FOUND,
+  OAuthError,
+  OAuthErrorCode,
   ProtocolError,
   SdkErrorCode,
   SdkHttpError,
@@ -17,6 +19,7 @@ const SERVICE_UNAVAILABLE_ERROR_PREFIX = 'mcp-service-unavailable';
 
 export function isOAuthAuthorizationRequiredError(error: unknown): boolean {
   if (UnauthorizedError.isInstance(error)) return true;
+  if (OAuthError.isInstance(error) && error.code !== OAuthErrorCode.ServerError) return true;
   if (SdkHttpError.isInstance(error)) {
     return error.code === SdkErrorCode.ClientHttpAuthentication || error.status === 401;
   }
@@ -27,7 +30,9 @@ export function isOAuthAuthorizationRequiredError(error: unknown): boolean {
 
 export function formatMcpConnectionError(error: unknown): string {
   if (isOAuthAuthorizationRequiredError(error)) {
-    const message = error instanceof Error ? error.message : 'authorization required';
+    const message = OAuthError.isInstance(error)
+      ? `${error.code}${error.message ? `: ${error.message}` : ''}`
+      : (error instanceof Error ? error.message : 'authorization required');
     return `${OAUTH_AUTHORIZATION_REQUIRED_ERROR_PREFIX}: ${message}`;
   }
   // 设置页 state.error 面向用户：中文短句。给模型的英文出路在 formatMcpConnectorErrorExit。
@@ -146,6 +151,24 @@ function requiredScopeOf(error: unknown): string | undefined {
   return InsufficientScopeError.isInstance(error) && typeof error.requiredScope === 'string'
     ? error.requiredScope
     : undefined;
+}
+
+/** ToolResult.metadata 里标记「权限范围不足」的键；引擎据此发 connector_required 卡。 */
+export const MCP_INSUFFICIENT_SCOPE_METADATA_KEY = 'mcpInsufficientScope';
+
+/** 权限范围不足时给 ToolResult.metadata 用的结构化信息；其他错误返回 undefined。 */
+export function mcpInsufficientScopeMetadata(error: unknown): Record<string, unknown> | undefined {
+  if (!isMcpInsufficientScopeError(error)) return undefined;
+  const requiredScope = requiredScopeOf(error);
+  return { [MCP_INSUFFICIENT_SCOPE_METADATA_KEY]: requiredScope ? { requiredScope } : {} };
+}
+
+/** ToolResult.metadata 里标记「服务端要求重新授权（401）」的键；引擎据此发 lost_login 连接卡。 */
+export const MCP_AUTHORIZATION_REQUIRED_METADATA_KEY = 'mcpAuthorizationRequired';
+
+/** 401 时给 ToolResult.metadata 用的标记；过期与撤销在 401 上不可区分，所以只记「需要重新授权」。 */
+export function mcpAuthorizationRequiredMetadata(error: unknown): Record<string, unknown> | undefined {
+  return isOAuthAuthorizationRequiredError(error) ? { [MCP_AUTHORIZATION_REQUIRED_METADATA_KEY]: true } : undefined;
 }
 
 /** 连接阶段（尚无会话）的 404 才表示端点不存在；会话期 404 是过期会话，走重连。 */

@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CronCloudRuntime } from '../../../src/host/cron/cronCloudRuntime';
 import type { CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
-import { CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '../../../src/shared/utils/cronCloudUnavailable';
+import {
+  CRON_CLOUD_UNAVAILABLE_MESSAGE_EN,
+  CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH,
+} from '../../../src/shared/utils/cronCloudUnavailable';
 
 function cloudJob(): CronJobDefinition {
   return {
@@ -164,6 +167,68 @@ describe('CronCloudRuntime.recordFailure 失败钩子', () => {
   });
 });
 
+// N-CRON-CLOUD-DOWN-NOTICE-MIXED-LANG：runJob 失败的落库报文只剩语言固定句，英文底因
+// （'Cloud cron API is not configured.' 等）必须先进日志（recordFailure 同款格式），
+// 否则中英混排修好的同时排查线索也丢了（FB-547）。
+describe('CronCloudRuntime.runJob 失败留痕', () => {
+  it('未配置：抛语言固定句，英文底因以 recordFailure 同款格式进 console.warn', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const runtime = new CronCloudRuntime(
+        () => undefined,
+        {
+          getJobs: () => [{ definition: cloudJob(), cloudJobId: 'remote-1' }],
+          persistJob: async () => {},
+          persistExecution: async () => {},
+          loadExecutionStatus: () => undefined,
+          onCompleted: async () => {},
+          unavailableMessage: () => CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH,
+        },
+      );
+
+      const caught = await runtime.runJob(cloudJob()).then(
+        () => { throw new Error('runJob should have rejected'); },
+        (error: unknown) => error,
+      );
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toBe(CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        '[CronService] Cloud job operation failed for local-job-1:',
+        'Cloud cron API is not configured.',
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('fetch 打不通：同样抛固定句、底因进日志（真实断网的 cause 链形状）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const runtime = new CronCloudRuntime(
+        () => ({ baseUrl: 'https://cron.example.test', token: 'secret-token' }),
+        {
+          getJobs: () => [{ definition: cloudJob(), cloudJobId: 'remote-1' }],
+          persistJob: async () => {},
+          persistExecution: async () => {},
+          loadExecutionStatus: () => undefined,
+          onCompleted: async () => {},
+          unavailableMessage: () => CRON_CLOUD_UNAVAILABLE_MESSAGE_EN,
+        },
+        vi.fn(async () => { throw new Error('fetch failed'); }) as unknown as typeof fetch,
+      );
+
+      await expect(runtime.runJob(cloudJob())).rejects.toThrow(CRON_CLOUD_UNAVAILABLE_MESSAGE_EN);
+      expect(warn).toHaveBeenCalledWith(
+        '[CronService] Cloud job operation failed for local-job-1:',
+        'Cloud cron API is unavailable.',
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 describe('CronCloudRuntime.reconcile', () => {
   // 云端把这条弄丢了（Pod 重建 / 手工清理）时，本地那条会永远停在 enabled 却再也不触发，
   // 无人值守场景没有任何信号。对账要能把它重新注册回去。
@@ -202,9 +267,213 @@ describe('CronCloudRuntime.reconcile', () => {
 
     await runtime.reconcile();
 
-    expect(calls).toEqual(['/api/cron/list']);
+    expect(calls).toEqual(['/api/cron/list', '/api/cron/update']);
     expect(jobs[0]?.cloudJobId).toBe('remote-9');
     expect(persisted).toEqual([{ jobId: 'local-job-1', cloudJobId: 'remote-9' }]);
+  });
+
+  it('re-pushes a matched enabled cloud job once per process and skips on subsequent reconciles', async () => {
+    const calls: Array<{ path: string; body?: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      calls.push({ path, body });
+      if (path.endsWith('/api/cron/list')) {
+        return jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1', declarationKey: 'neo:local-job-1' }] } });
+      }
+      return jsonResponse({ ok: true, result: {} });
+    });
+    const future = { ...cloudJob(), schedule: { type: 'at' as const, datetime: Date.now() + 3_600_000 } };
+    const { runtime } = buildRuntime(fetchMock as typeof fetch, [
+      { definition: future, cloudJobId: 'remote-1' },
+    ]);
+
+    await runtime.reconcile();
+    await runtime.reconcile();
+
+    expect(calls.map((c) => c.path)).toEqual(['/api/cron/list', '/api/cron/update', '/api/cron/list']);
+    const updateBody = calls[1]?.body as { id: string; patch: { payload: { toolsAllow: string[]; message: string } } };
+    expect(updateBody.id).toBe('remote-1');
+    expect(updateBody.patch.payload.toolsAllow).toEqual(['web_search', 'web_fetch']);
+    expect(updateBody.patch.payload.message).toMatch(/^Important: This task runs unattended in Neo's cloud/);
+  });
+
+  it('shares an in-flight reconcile across overlapping ticks', async () => {
+    const list = Promise.withResolvers<Response>();
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      calls.push(path);
+      if (path.endsWith('/api/cron/list')) return list.promise;
+      return jsonResponse({ ok: true, result: {} });
+    });
+    const future = { ...cloudJob(), schedule: { type: 'at' as const, datetime: Date.now() + 3_600_000 } };
+    const { runtime } = buildRuntime(fetchMock as typeof fetch, [
+      { definition: future, cloudJobId: 'remote-1' },
+    ]);
+    const first = runtime.reconcile();
+    const second = runtime.reconcile();
+    list.resolve(jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1' }] } }));
+
+    await Promise.all([first, second]);
+
+    expect(calls).toEqual(['/api/cron/list', '/api/cron/update']);
+  });
+
+  it('skips a job disabled while the remote list is loading', async () => {
+    const list = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn(async () => list.promise);
+    const future = { ...cloudJob(), schedule: { type: 'at' as const, datetime: Date.now() + 3_600_000 } };
+    const { runtime, jobs } = buildRuntime(fetchMock as typeof fetch, [
+      { definition: future, cloudJobId: 'remote-1' },
+    ]);
+    const reconcile = runtime.reconcile();
+    jobs[0] = { definition: { ...future, enabled: false }, cloudJobId: 'remote-1' };
+    list.resolve(jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1' }] } }));
+
+    await reconcile;
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // 已过触发时刻的一次性任务即使远端仍留着记录（例如失败停用或未清理），对账也不许重推 enabled:true
+  // 过去时刻的 at schedule，否则每次重启都可能把它重新启用并再执行一遍。
+  it('does not re-push a matched one-shot job whose fire time has passed', async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      calls.push(new URL(String(url)).pathname);
+      return jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1', declarationKey: 'neo:local-job-1' }] } });
+    });
+    const { runtime } = buildRuntime(fetchMock as typeof fetch);
+
+    await runtime.reconcile();
+
+    expect(calls).toEqual(['/api/cron/list']);
+  });
+
+  it('retries the one-time reconcile re-push on the next round if the first update fails', async () => {
+    let updateAttempts = 0;
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      calls.push(path);
+      if (path.endsWith('/api/cron/list')) {
+        return jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1', declarationKey: 'neo:local-job-1' }] } });
+      }
+      updateAttempts += 1;
+      if (updateAttempts === 1) return jsonResponse({ ok: false, error: 'gateway_unavailable' });
+      return jsonResponse({ ok: true, result: {} });
+    });
+    const future = { ...cloudJob(), schedule: { type: 'at' as const, datetime: Date.now() + 3_600_000 } };
+    const { runtime, executions } = buildRuntime(fetchMock as typeof fetch, [
+      { definition: future, cloudJobId: 'remote-1' },
+    ]);
+
+    await runtime.reconcile();
+    await runtime.reconcile();
+    await runtime.reconcile();
+
+    expect(calls).toEqual([
+      '/api/cron/list',
+      '/api/cron/update',
+      '/api/cron/list',
+      '/api/cron/update',
+      '/api/cron/list',
+    ]);
+    expect(executions).toEqual([]);
+  });
+
+  // I1 回归防线：对账期重推已匹配任务失败时，远端调度仍在运行——不许落假失败执行、
+  // 不许触发 onFailureRecorded 通知，也不许阻断同轮其它任务的重推。
+  it('does not record failed runs or fire failure notices when reconcile re-push keeps failing', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const executions: CronJobExecution[] = [];
+      const failures: Array<{ definition: CronJobDefinition; execution: CronJobExecution }> = [];
+      const updatedIds: string[] = [];
+      const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const path = new URL(String(url)).pathname;
+        if (path.endsWith('/api/cron/list')) {
+          return jsonResponse({
+            ok: true,
+            result: {
+              jobs: [
+                { id: 'remote-1', declarationKey: 'neo:local-job-1' },
+                { id: 'remote-2', declarationKey: 'neo:local-job-2' },
+              ],
+            },
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { id?: string };
+        if (body.id) updatedIds.push(body.id);
+        if (body.id === 'remote-1') {
+          return jsonResponse({ ok: false, error: 'gateway_error', detail: { message: 'unsupported toolsAllow' } });
+        }
+        return jsonResponse({ ok: true, result: {} });
+      });
+      const future1 = { ...cloudJob(), id: 'local-job-1', schedule: { type: 'at' as const, datetime: Date.now() + 3_600_000 } };
+      const future2 = { ...cloudJob(), id: 'local-job-2', schedule: { type: 'at' as const, datetime: Date.now() + 3_600_000 } };
+      const jobs = [
+        { definition: future1, cloudJobId: 'remote-1' },
+        { definition: future2, cloudJobId: 'remote-2' },
+      ];
+      const runtime = new CronCloudRuntime(
+        () => ({ baseUrl: 'https://cron.example.test', token: 'secret-token' }),
+        {
+          getJobs: () => jobs,
+          persistJob: async () => {},
+          persistExecution: async (execution) => { executions.push(execution); },
+          loadExecutionStatus: () => undefined,
+          onCompleted: async () => {},
+          onFailureRecorded: (definition, execution) => { failures.push({ definition, execution }); },
+          unavailableMessage: () => CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH,
+        },
+        fetchMock as typeof fetch,
+      );
+
+      await runtime.reconcile();
+      await runtime.reconcile();
+      await runtime.reconcile();
+
+      expect(executions).toEqual([]);
+      expect(failures).toEqual([]);
+      expect(updatedIds.filter((id) => id === 'remote-2')).toEqual(['remote-2']);
+      expect(warn).toHaveBeenCalledWith(
+        '[CronService] Cloud job local-job-1 reconcile re-push skipped:',
+        expect.stringContaining('unsupported toolsAllow'),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  // 显式 updateJob（用户保存编辑）仍走默认 recordFailure=true，不能被对账免记失败波及。
+  it('still records a failure and fires onFailureRecorded for explicit updateJob failures', async () => {
+    const executions: CronJobExecution[] = [];
+    const failures: Array<{ definition: CronJobDefinition; execution: CronJobExecution }> = [];
+    const fetchMock = vi.fn(async () => jsonResponse({ ok: false, error: 'gateway_unavailable' }));
+    const definition = cloudJob();
+    const runtime = new CronCloudRuntime(
+      () => ({ baseUrl: 'https://cron.example.test', token: 'secret-token' }),
+      {
+        getJobs: () => [{ definition, cloudJobId: 'remote-1' }],
+        persistJob: async () => {},
+        persistExecution: async (execution) => { executions.push(execution); },
+        loadExecutionStatus: () => undefined,
+        onCompleted: async () => {},
+        onFailureRecorded: (failedDefinition, execution) => {
+          failures.push({ definition: failedDefinition, execution });
+        },
+        unavailableMessage: () => CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH,
+      },
+      fetchMock as typeof fetch,
+    );
+
+    await runtime.updateJob(definition);
+
+    expect(executions).toHaveLength(1);
+    expect(executions[0]?.status).toBe('failed');
+    expect(failures).toHaveLength(1);
   });
 
   // 一次性任务跑完云端会自动清除——那正是「远端没有这条」的正常形态。把它当丢失重新注册

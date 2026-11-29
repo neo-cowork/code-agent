@@ -4,14 +4,19 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import { Archive, Bot, Brain, ChevronDown, ChevronRight, Cpu, EyeOff, Gauge, Wrench } from 'lucide-react';
 import ipcService from '../../../services/ipcService';
 import { useAppStore } from '../../../stores/appStore';
+import { useAgentRegistryStore } from '../../../stores/agentRegistryStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { toast } from '../../../hooks/useToast';
 import { useI18n } from '../../../hooks/useI18n';
+import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 import { unescapeHtmlEntities } from '../../../utils/htmlEntities';
 import { useSessionModels } from './sessionModelsContext';
+import { MemorySourceChip, hasUsedMemory } from './MemorySourceChip';
 
 interface TurnQualityStripProps {
   summary: TurnQualitySummary;
+  /** 同一 UI 轮只在 chip owner 上画记忆芯片。缺省 true，单独复用本条时行为不变。 */
+  showMemoryChip?: boolean;
 }
 
 function formatModel(summary: TurnQualitySummary): string {
@@ -20,8 +25,12 @@ function formatModel(summary: TurnQualitySummary): string {
   return provider ? `${provider}/${model}` : model;
 }
 
+// user-directives 每轮无条件全量注入、不算本轮命中的记忆（同 MemorySourceChip 口径），
+// 计数与块数回退一律排除。
 function memoryItems(summary: TurnQualitySummary): TurnQualityMemoryItem[] {
-  const items = summary.memory.blocks.flatMap((block) => block.items || []);
+  const items = summary.memory.blocks
+    .filter((block) => block.blockType !== 'user-directives')
+    .flatMap((block) => block.items || []);
   const seen = new Set<string>();
   return items.filter((item) => {
     if (seen.has(item.entryId)) return false;
@@ -34,7 +43,9 @@ function memoryLabel(summary: TurnQualitySummary): string {
   if (summary.memory.mode === 'off') return '记忆关闭';
   const items = memoryItems(summary);
   if (items.length > 0) return `记忆 ${items.length}`;
-  const injectedBlocks = summary.memory.blocks.filter((block) => block.injected);
+  const injectedBlocks = summary.memory.blocks.filter(
+    (block) => block.injected && block.blockType !== 'user-directives',
+  );
   if (injectedBlocks.some((block) => block.blockType === 'memory_hint')) return '记忆提示';
   if (injectedBlocks.length > 0) return `记忆 ${injectedBlocks.length}`;
   return '记忆 0';
@@ -88,8 +99,17 @@ function blockLabel(blockType: string): string {
   }
 }
 
-export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary }) => {
+export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, showMemoryChip = true }) => {
   const developerMode = useAppStore((state) => state.developerMode);
+  const agentEntries = useAgentRegistryStore((state) => state.entries);
+  const localizeRole = useLocalizeRole();
+  // 与 composer 的 AgentChip 共用 agents:list 展示名；历史消息仍保留原始 agentId。
+  const labelFor = (agentId?: string, name?: string): string | undefined => {
+    const entry = agentEntries.find((candidate) => candidate.id === agentId);
+    const raw = entry?.displayName || entry?.name || name || agentId;
+    return raw && agentId ? localizeRole(agentId, { name: raw }).name : raw;
+  };
+  const agentName = labelFor(summary.capabilities?.agentId, summary.capabilities?.agentName);
   const sessionModels = useSessionModels();
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -159,7 +179,6 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary }) =
       && (rerouted || sessionModels === null || sessionModels.size > 1);
     // 手动 /agent 指定（非 default）时透出"本轮由 X 执行"的安静徽标，
     // 恢复自动路由后 agentName 回到 default 徽标自然消失。
-    const agentName = summary.capabilities?.agentName;
     const showAgent = Boolean(agentName && agentName !== 'default');
     // 显式选择降级：用户点名的 agent 没生效（requestedAgentId ≠ 实际 agentId）。
     // 徽标显示 host 实际路由值，降级不再静默——透出安静警示。
@@ -167,9 +186,10 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary }) =
     const degradedAgentId = requestedAgentId && requestedAgentId !== summary.capabilities?.agentId
       ? requestedAgentId
       : null;
-    if (!showModel && !showAgent && !degradedAgentId) return null;
+    const showMemory = showMemoryChip && hasUsedMemory(summary);
+    if (!showModel && !showAgent && !degradedAgentId && !showMemory) return null;
     return (
-      <div className="mb-2 flex items-center gap-1">
+      <div className="mb-2 flex min-w-0 flex-wrap items-start gap-1">
         {showModel && (
           <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] text-zinc-600">
             {modelName}
@@ -184,13 +204,14 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary }) =
         {degradedAgentId && (
           <span
             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-badge-warning/80"
-            title={`${t.agentCommand.badgeNotAppliedTitlePrefix}${summary.capabilities?.agentName || 'default'}`}
+            title={`${t.agentCommand.badgeNotAppliedTitlePrefix}${agentName || 'default'}`}
           >
             <Bot className="h-3 w-3" />
-            {degradedAgentId}
+            {labelFor(degradedAgentId)}
             {t.agentCommand.badgeNotAppliedSuffix}
           </span>
         )}
+        {showMemory && <MemorySourceChip summary={summary} />}
       </div>
     );
   }
@@ -222,10 +243,10 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary }) =
               <Cpu className="h-3 w-3 shrink-0" />
               <span className="truncate">{strategyLabel(summary)} · {formatModel(summary)}</span>
             </span>
-            {summary.capabilities?.agentName && (
+            {agentName && (
               <span className="inline-flex items-center gap-1 rounded border border-badge-accent/15 bg-fuchsia-400/10 px-1.5 py-0.5 text-badge-accent">
                 <Bot className="h-3 w-3" />
-                {summary.capabilities.agentName}
+                {agentName}
               </span>
             )}
             {summary.capabilities?.toolsUsed?.length ? (
@@ -266,7 +287,7 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary }) =
           {summary.agentScorecard && (
             <div className="mb-2 rounded-md border border-badge-accent/10 bg-fuchsia-400/[0.04] px-2 py-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-zinc-300">
-                <span>{summary.agentScorecard.agentName || summary.agentScorecard.agentId || 'Main agent'}</span>
+                <span>{labelFor(summary.agentScorecard.agentId, summary.agentScorecard.agentName) || 'Main agent'}</span>
                 <span className="font-mono text-zinc-500">
                   {summary.agentScorecard.score.score}/{summary.agentScorecard.score.max}
                 </span>

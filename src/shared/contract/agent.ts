@@ -50,7 +50,10 @@ export interface TaskProgressData {
   tool?: string;           // 当前工具名
   toolIndex?: number;      // 当前工具索引
   toolTotal?: number;      // 工具总数
+  toolCallId?: string;     // 本步对应的工具调用 id（prepare 阶段即带上，结果按它精确回填）
   target?: string;         // 当前工具最像宾语的一个参数（已截断）
+  action?: string;         // 当前工具的 action 参数（同名工具按 action 区分读/写，如 ExcelAutomate）
+  description?: string;    // Bash 调用的 arguments.description（模型自写人话；渲染端过滤后才上屏）
 }
 
 // 任务完成事件数据
@@ -179,6 +182,15 @@ export interface RoleDraftPendingData {
     /** 有值 = 对话式改已有角色（确认卡切「确认修改」文案；缺省 = 新建） */
     editingRoleId?: string;
   }>;
+}
+
+/** 用户明确要求直接创建后，host 已安装角色并让聊天展示可撤销的完成卡。 */
+export interface RoleCreatedDirectData {
+  sessionId: string;
+  roleId: string;
+  displayName: string;
+  canDo: string;
+  willNotDo: string;
 }
 
 /** 对话式建团队配方草稿待确认（propose_team_recipe 工具发射，聊天弹确认卡） */
@@ -383,11 +395,30 @@ export interface RoutingResolvedEventData {
   timestamp?: number;
 }
 
-/** connector_required 事件里的一个未就绪连接器。reason 目前恒为 'not_connected'，留给后续（过期/重新登录）扩展。 */
+/**
+ * lost_login 卡允许展示的失联原因码——只收 docs/architecture/connector-lost-login-signals.md 里 CONFIRMED 的行。
+ * stale / 超时 / 未分类失败不在此列；MCP 401 不区分过期与撤销，只说「需要重新授权」。
+ */
+export type ConnectorLostCode =
+  | 'cli_not_logged_in'
+  | 'cli_missing_configuration'
+  | 'mcp_oauth_authorization_required';
+
+/**
+ * connector_required 事件里的一个需要用户处理的连接器。
+ * reason：'not_connected'（默认，未连接）| 'insufficient_scope'（已连接但授权范围不足，卡片给「重新授权」）
+ * | 'lost_login'（探测确认登录丢失，带 lostCode，卡片给「重新连接」）。
+ */
 export interface ConnectorRequiredItem {
   id: string;
   source: 'selected' | 'expert';
   reason: string;
+  /** lost_login：已确认的失联原因码 */
+  lostCode?: ConnectorLostCode;
+  /** insufficient_scope：服务端挑战里声明缺的 scope（可能缺省） */
+  requiredScope?: string;
+  /** insufficient_scope：仅来自「已核实官方权限页」表，缺省即不展示链接 */
+  helpUrl?: string;
 }
 
 /** 用户选中 / 专家声明的连接器未就绪：每轮在首个模型输出前至多发一次，renderer 据此在聊天里展示连接卡。 */

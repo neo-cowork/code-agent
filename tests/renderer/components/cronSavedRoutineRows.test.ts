@@ -1,3 +1,4 @@
+import { chatInputZh } from '../../../src/renderer/i18n/chatInput';
 // ============================================================================
 // savedRoutineRows 纯函数测试（N-ROLE-ROUTINE-RESTATE）：
 // 保存成功定义 → what/when/result 三行；角色绑定判据；resultChannel 标签解析。
@@ -13,17 +14,22 @@ import {
   cronJobBoundRoleId,
   isRoleBoundCronJob,
 } from '../../../src/shared/cronRoleBinding';
+import { buildCronJobInput, createDefaultCronJobDraft } from '../../../src/renderer/components/features/cron/types';
 
 const labels = {
   what: '检查什么',
   when: '什么时候',
+  notifyWhen: '什么变化值得通知',
+  fallbackNotifyWhen: '任务完成或发现异常时通知',
   result: '结果送到哪里',
   fallbackWhat: '按任务描述执行并整理结果',
-  reviewInbox: '自动化审核收件箱',
+  reviewInbox: chatInputZh.scheduleConfirm.reviewInbox,
   savedWhenEvent: '有新消息到达时',
   savedRolePrefix: '由 {role} 执行：',
   savedStatusLabel: '状态',
   savedStatusPaused: '当前已停用，点启用后才会按时跑',
+  archiveLabel: '产出归档到',
+  archiveUnknown: '所选项目（名称暂时读不到）',
 };
 
 function agentJob(overrides: Partial<CronJobDefinition> = {}): CronJobDefinition {
@@ -133,7 +139,7 @@ describe('buildSavedRoutineRestateRows', () => {
     });
     expect(rows[0].value).toBe('由 小星 执行：小星主动性');
     expect(rows[1].value).toBe('每 1 天');
-    expect(rows[2].value).toBe('自动化审核收件箱');
+    expect(rows[2].value).toBe(chatInputZh.scheduleConfirm.reviewInbox);
   });
 
   it('every / at / 复杂 cron 的人话 when（en 档按语言切换）', () => {
@@ -254,6 +260,20 @@ describe('buildSavedRoutineRestateRows', () => {
     expect(rows[0].value).toBe('由 小星 执行：记录里的名字');
   });
 
+  it('what 行只遮罩展示值，保存记录里的 prompt 保持原文', () => {
+    const prompt = '备份笔记 --password=hunter2xyz';
+    const rows = buildSavedRoutineRestateRows({
+      job: agentJob({ action: { type: 'agent', agentType: 'default', prompt, roleId: 'role-x' } }),
+      roleDisplayName: '小星',
+      channelLabel: '',
+      labels,
+    });
+    expect(rows[0].value).toBe('由 小星 执行：备份笔记 --password=***REDACTED***');
+    expect(rows[0].value).not.toContain('hunter2xyz');
+    expect((agentJob({ action: { type: 'agent', agentType: 'default', prompt, roleId: 'role-x' } }).action as { prompt: string }).prompt)
+      .toBe(prompt);
+  });
+
   // N-ROLE-ROUTINE-RESTATE-FU1-FU1：copy-to-cloud 一律 enabled:false，用户读着
   // 「每天 09:00」会以为它会跑——停用副本必须出第四行「状态」讲清楚。
   it('停用副本追加第四行「状态」，启用任务保持恰好三行', () => {
@@ -298,5 +318,133 @@ describe('buildSavedRoutineRestateRows', () => {
       label: 'Status',
       value: 'Currently paused — it will only run on schedule after you turn it on.',
     });
+  });
+});
+
+// N-CRON-MORNING-TRIAGE-REST1：保存前确认卡（notifyWhenRow + create 输入形状 +
+// 无角色前缀）。同一份 builder，不另立措辞。
+describe('buildSavedRoutineRestateRows · 预保存确认卡（notifyWhenRow）', () => {
+  function roleLessInput(overrides: Partial<CronJobDefinition> = {}): CronJobDefinition {
+    return agentJob({
+      action: { type: 'agent', agentType: 'default', prompt: '盯竞品并汇总' },
+      ...overrides,
+    });
+  }
+
+  it('notifyWhenRow：四行 what/when/notifyWhen/result，无角色前缀，notifyWhen 走兜底文案', () => {
+    const rows = buildSavedRoutineRestateRows({
+      job: roleLessInput(),
+      channelLabel: '',
+      labels,
+      notifyWhenRow: true,
+    });
+    expect(rows.map((row) => row.key)).toEqual(['what', 'when', 'notifyWhen', 'result']);
+    expect(rows[0].value).toBe('盯竞品并汇总');
+    expect(rows[0].value).not.toContain('执行：');
+    expect(rows[1].value).toBe('每天 09:00');
+    expect(rows[2]).toEqual({ key: 'notifyWhen', label: '什么变化值得通知', value: '任务完成或发现异常时通知' });
+  });
+
+  it('notifyWhenRow：设了 urgencyCriteria 时 notifyWhen 行陈述判据原文', () => {
+    const rows = buildSavedRoutineRestateRows({
+      job: roleLessInput({
+        action: {
+          type: 'agent', agentType: 'default', prompt: '盯竞品并汇总',
+          urgencyCriteria: '只有老板发来的邮件算今天必须处理',
+        },
+      }),
+      channelLabel: '',
+      labels,
+      notifyWhenRow: true,
+    });
+    expect(rows[2].value).toBe('只有老板发来的邮件算今天必须处理');
+  });
+
+  it('notifyWhenRow：action.notifyWhen 优先于 urgencyCriteria', () => {
+    const rows = buildSavedRoutineRestateRows({
+      job: roleLessInput({
+        action: {
+          type: 'agent', agentType: 'default', prompt: '盯竞品并汇总',
+          notifyWhen: '发现新版本发布才通知', urgencyCriteria: '只有老板发来的邮件算今天必须处理',
+        },
+      }),
+      channelLabel: '',
+      labels,
+      notifyWhenRow: true,
+    });
+    expect(rows[2].value).toBe('发现新版本发布才通知');
+  });
+
+  it('notifyWhenRow：非 agent 动作不出 notifyWhen 行（通知判据只挂在 agent 执行链上）', () => {
+    const rows = buildSavedRoutineRestateRows({
+      job: agentJob({ action: { type: 'shell', command: 'echo ok' } }),
+      channelLabel: '',
+      labels,
+      notifyWhenRow: true,
+    });
+    expect(rows.map((row) => row.key)).toEqual(['what', 'when', 'result']);
+  });
+
+  it('不开 notifyWhenRow 照旧三行（保存后复述视图形状不变）', () => {
+    const rows = buildSavedRoutineRestateRows({
+      job: agentJob({ action: { type: 'agent', agentType: 'default', prompt: 'p', urgencyCriteria: '判据' } }),
+      roleDisplayName: '小星',
+      channelLabel: '',
+      labels,
+    });
+    expect(rows.map((row) => row.key)).toEqual(['what', 'when', 'result']);
+  });
+
+  it('接受 buildCronJobInput 产出的 create 输入形状（id/createdAt/updatedAt 缺席）', () => {
+    const draft = {
+      ...createDefaultCronJobDraft(),
+      name: '盯竞品',
+      actionType: 'agent' as const,
+      agentType: 'default',
+      agentPrompt: '盯竞品并汇总',
+      scheduleType: 'cron' as const,
+      cronExpression: '0 9 * * *',
+    };
+    const input = buildCronJobInput(draft);
+    expect('id' in input).toBe(false);
+    const rows = buildSavedRoutineRestateRows({ job: input, channelLabel: '', labels, notifyWhenRow: true });
+    expect(rows.map((row) => row.key)).toEqual(['what', 'when', 'notifyWhen', 'result']);
+    expect(rows[1].value).toBe('每天 09:00');
+  });
+});
+
+describe('buildSavedRoutineRestateRows · 归档项目行', () => {
+  const withArchive = (id: string) => agentJob({
+    action: { type: 'agent', agentType: 'default', prompt: '看一圈邮件并汇总重点', libraryProjectId: id },
+  });
+
+  it('有归档项目：result 之后出 archive 行，值是项目名而非 id', () => {
+    const rows = buildSavedRoutineRestateRows({
+      job: withArchive('proj-123'), channelLabel: '', labels, archiveProjectName: ' 季度复盘 ',
+    });
+    expect(rows.map((row) => row.key)).toEqual(['what', 'when', 'result', 'archive']);
+    expect(rows[3]).toEqual({ key: 'archive', label: '产出归档到', value: '季度复盘' });
+  });
+
+  it('名称读不到（缺省/空白）：落兜底文案，绝不透出 id；停用状态行仍排在最后', () => {
+    for (const name of [undefined, '  ']) {
+      const rows = buildSavedRoutineRestateRows({
+        job: { ...withArchive('proj-123'), enabled: false }, channelLabel: '', labels, archiveProjectName: name,
+      });
+      expect(rows.map((row) => row.key)).toEqual(['what', 'when', 'result', 'archive', 'status']);
+      expect(rows[3].value).toBe('所选项目（名称暂时读不到）');
+      expect(JSON.stringify(rows)).not.toContain('proj-123');
+    }
+  });
+
+  it('没有归档项目（缺省/空白 id/非 agent）：不出 archive 行', () => {
+    for (const job of [
+      agentJob(),
+      withArchive('  '),
+      agentJob({ action: { type: 'role-wake', roleId: 'role-x' }, scheduleType: 'every', schedule: { type: 'every', interval: 1, unit: 'days' } }),
+    ]) {
+      const rows = buildSavedRoutineRestateRows({ job, channelLabel: '', labels, archiveProjectName: '不该出现' });
+      expect(rows.map((row) => row.key)).not.toContain('archive');
+    }
   });
 });

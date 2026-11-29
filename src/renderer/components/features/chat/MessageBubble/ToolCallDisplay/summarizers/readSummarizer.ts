@@ -3,8 +3,10 @@
 // ============================================================================
 
 import type { ToolCall } from '@shared/contract';
+import type { Translations } from '../../../../../../i18n';
+import { interpolatePlural } from '../../../../../../i18n/interpolate';
 
-export function summarizeRead(toolCall: ToolCall): string | null {
+export function summarizeRead(toolCall: ToolCall, t: Translations): string | null {
   const output = toolCall.result?.output;
   if (!output) return null;
 
@@ -14,8 +16,8 @@ export function summarizeRead(toolCall: ToolCall): string | null {
   // Add file size estimate for context
   const charCount = content.length;
   if (charCount > 10000) {
-    return `Read ${lines} lines (~${Math.round(charCount / 1024)}KB)`;
+    return interpolatePlural(t.toolResultSummary.readLinesWithSize, lines, { size: String(Math.round(charCount / 1024)) });
   }
 
-  return `Read ${lines} lines`;
+  return interpolatePlural(t.toolResultSummary.readLines, lines);
 }

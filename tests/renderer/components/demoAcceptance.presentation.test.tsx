@@ -10,11 +10,45 @@ import { humanizeToolFailureReason } from '../../../src/renderer/utils/toolExecu
 import { wrapFilePathsInBackticks, wrapTicketsAsLinks } from '../../../src/renderer/components/features/chat/MessageBubble/filePathProcessor';
 import { runHref } from './encodeRunCommand';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { interpolatePlural } from '../../../src/renderer/i18n/interpolate';
 
-vi.mock('../../../src/renderer/hooks/useI18n', () => ({ useI18n: () => ({ t: zh, language: 'zh' }) }));
+const locale = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
+vi.mock('../../../src/renderer/hooks/useI18n', () => ({
+  useI18n: () => ({ t: locale.language === 'en' ? en : zh, language: locale.language }),
+}));
 const failed = (name: string, error: string, metadata = {}): ToolCall => ({ id: 'x', name, arguments: { file_path: '/workspace/report.md' }, result: { toolCallId: 'x', success: false, error, metadata } });
 
 describe('demo acceptance: truthful historical presentation', () => {
+  it('explains automatic file repair consistently in both languages and every presentation', () => {
+    const reasons = [zh.deliveryExperience.repairReason, en.deliveryExperience.repairReason];
+    expect(reasons[0]).not.toBe(reasons[1]);
+    try {
+      for (const language of ['zh', 'en'] as const) {
+        locale.language = language;
+        const t = language === 'en' ? en : zh;
+        const reason = t.deliveryExperience.repairReason;
+        expect(reason.trim()).not.toBe('');
+        expect(reason).not.toMatch(/deliverable|repair scope|成品|修复范围/i);
+        for (const name of ['Read', 'Bash']) {
+          const tool = failed(name, 'blocked', { artifactRepairGuard: { blocked: true } });
+          const headerReason = toolPreflightCopy(tool, t)?.reason;
+          const detailReason = humanizeToolFailureReason(tool, t);
+          expect(getToolPreflightKind(tool)).toBe('repair');
+          expect(headerReason).toBe(reason);
+          expect(detailReason).toBe(headerReason);
+          const nodes: TraceNode[] = [{ id: tool.id, type: 'tool_call', content: '', timestamp: 1,
+            toolCall: { id: tool.id, name, args: tool.arguments, success: false,
+              result: tool.result!.error, metadata: tool.result!.metadata } }];
+          const group = renderToStaticMarkup(<ToolStepGroup nodes={nodes} defaultExpanded={false} />);
+          const reasonMarkup = renderToStaticMarkup(<span>{detailReason}</span>).slice(6, -7);
+          expect(group).toContain('aria-expanded="false"');
+          expect(group.slice(0, group.indexOf('</button>'))).toContain(reasonMarkup);
+        }
+      }
+    } finally {
+      locale.language = 'zh';
+    }
+  });
   it('explains repair scope without exposing paths or claiming an absent error', () => {
     const tool = failed('Read', 'Artifact repair mode is active for /workspace/report.html. Read is limited to the target artifact file during repair.', { artifactRepairGuard: { blocked: true } });
     expect(humanizeToolFailureReason(tool, zh)).toBe(zh.deliveryExperience.repairReason);
@@ -66,18 +100,17 @@ describe('demo acceptance: truthful historical presentation', () => {
     expect(reason).toBeTruthy();
   });
 
-  // ai-review #1741 Important：非文件类工具被拦下时，折叠行必须带上命令原文。否则一轮里
-  // 连着几条命令被权限层拦下，时间线上就是数条一模一样的「未执行 · 需要人工确认」，
-  // 用户分不清拦的是哪条（origin/main 显示的是「运行命令 npm test 未成功」，原文在行内）。
-  it('a blocked command keeps its own text in the folded row', () => {
-    const tool: ToolCall = { id: 'b', name: 'Bash', arguments: { command: 'npm test' },
-      result: { toolCallId: 'b', success: false, error: 'denied', metadata: { failureCode: 'permission-denied' } } };
-    expect(toolPreflightCopy(tool, zh)?.action).toContain('npm test');
-    const other: ToolCall = { ...tool, id: 'c', arguments: { command: 'npm run build' } };
-    expect(toolPreflightCopy(other, zh)?.action).toContain('npm run build');
-    expect(toolPreflightCopy(tool, zh)?.action).not.toBe(toolPreflightCopy(other, zh)?.action);
+  // 2026-11-13 owner decision supersedes the command-preview acceptance:
+  // blocked rows describe the outcome; raw commands remain in explicit details.
+  it('blocked commands use plain outcome text without exposing either command', () => {
+    for (const command of ['npm test', 'npm run build']) {
+      const tool: ToolCall = { id: 'b', name: 'Bash', arguments: { command },
+        result: { toolCallId: 'b', success: false, error: 'denied', metadata: { failureCode: 'permission-denied' } } };
+      expect(toolPreflightCopy(tool, zh)?.action).toBe('未执行');
+      expect(toolPreflightCopy(tool, zh)?.action).not.toContain(command);
+      expect(tool.arguments.command).toBe(command);
+    }
   });
-
   // ai-review #1741 Important：artifactRepairGuard.blocked 是重载字段——执行前拦下会挂它，
   // 执行**之后**锚点失配也会补挂（toolResultLifecycle.ts:144），后者是真跑过的 Edit。
   // 只认 blocked 会把「old_string 对不上」渲染成「未修改 · 超出允许的修复范围」，
@@ -128,7 +161,7 @@ describe('demo acceptance: truthful historical presentation', () => {
     expect(nodes.find((node) => node.toolCall?.id === 'x')?.toolCall?.recovered).toBe(true);
     const html = renderToStaticMarkup(<ToolStepGroup nodes={nodes.filter((node) => node.toolCall)} defaultExpanded={false} />);
     expect(html).not.toContain('未成功');
-    expect(html).not.toContain(zh.deliveryExperience.blockedSteps.replace('{count}', '1'));
+    expect(html).not.toContain(interpolatePlural(zh.deliveryExperience.blockedSteps, 1));
   });
 
   // ai-review #1741 Important：组内节点**全部**被判为 recovered 时，分桶不能把它们一个不剩地

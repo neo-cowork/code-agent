@@ -1,25 +1,51 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskManager, TaskManagerEvent } from '../../../src/host/task/TaskManager';
+import { TaskProgressSchema } from '../../../src/shared/ipc/schemas/backgroundTask';
 import type { AgentEvent } from '../../../src/shared/contract';
+import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools';
 import {
   SessionCommandCenter,
+  getSessionCommandCenter,
+  resetSessionCommandCenterForTest,
   type SessionCommandTask,
 } from '../../../src/host/services/commandCenter/sessionCommandCenter';
+import { composeSessionCommandTaskDisplayText } from '../../../src/shared/constants/sessionCommandCenter';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
-import { describeDelegateTaskResult } from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
+import {
+  describeDelegateTaskResult,
+  executeDelegateTask,
+  executeTaskStatus,
+} from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import {
   getBackgroundTaskLedger,
   resetBackgroundTaskLedgerForTest,
 } from '../../../src/host/task/backgroundTaskLedger';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
+import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
 import {
   SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS,
   SESSION_COMMAND_TASK_APPROVAL_WAIT_CAP_MS,
+  TASK_STATUS_UNCHANGED_HINT,
   resolveSessionCommandTaskIdleTimeoutMs,
   resolveSessionCommandTaskApprovalWaitCapMs,
 } from '../../../src/shared/constants/sessionCommandCenter';
 import { INTERACTION_TIMEOUTS } from '../../../src/shared/constants/timeouts';
+import {
+  dropTaskStatusRecordIfIdle,
+  recordTaskStatusAnswer,
+  shouldReturnTaskStatusUnchangedHint,
+} from '../../../src/host/tools/modules/commandCenter/taskStatusDedupe';
+import { getBackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
+
+// N-FIX-WEBFETCH-BLOCK-PRIVATE-NET-FU2：executeTaskStatus 走单例指挥台，单例构造默认拿
+// 真实 getTaskManager()——未 initialize 时 startBackgroundTask 同步抛错，任务会被立刻
+// fail 收尾，喂不进自定义 conclusion。这里把单例的 manager 换成本文件的 FakeTaskManager。
+const singletonTaskManagerHolder = vi.hoisted(() => ({ manager: undefined as unknown }));
+vi.mock('../../../src/host/task/TaskManager', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getTaskManager: () => singletonTaskManagerHolder.manager,
+}));
 
 const PROJECT_SCOPE = createWorkspaceScope('project-session-a', [{
   sourceId: 'source-session-a',
@@ -129,6 +155,74 @@ describe('SessionCommandCenter', () => {
     expect(repeated).toMatchObject({ outcome: 'reused', task: { shortName: '任务1' } });
     expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
     center.dispose();
+  });
+
+  it('keeps command-center rows stable and appends the running status guidance with id-free metadata', async () => {
+    singletonTaskManagerHolder.manager = new FakeTaskManager();
+    resetSessionCommandCenterForTest();
+    const allow = vi.fn().mockResolvedValue({ allow: true }) as CanUseToolFn;
+    const ctx = {
+      sessionId: 'session-meta',
+      workspace: PROJECT_SCOPE.primaryRoot,
+      workspaceScope: PROJECT_SCOPE,
+      abortSignal: new AbortController().signal,
+    } as unknown as ToolContext;
+    const firstArgs = {
+      title: '读取项目名',
+      short_name: '首项',
+      lane_key: 'inspect',
+      submission_key: 'inspect-1',
+      prompt: '读取 package.json 的 name',
+    };
+
+    try {
+      const accepted = await executeDelegateTask(firstArgs, ctx, allow);
+      const queued = await executeDelegateTask({
+        ...firstArgs,
+        title: '读取版本号',
+        short_name: '排队',
+        submission_key: 'inspect-2',
+        prompt: '读取 package.json 的 version',
+        queue_when_full: true,
+      }, ctx, allow);
+      const reused = await executeDelegateTask(firstArgs, ctx, allow);
+      const status = await executeTaskStatus({}, ctx, allow);
+
+      expect(accepted).toEqual({
+        ok: true,
+        output: `后台任务「首项」已开始，尚未完成；完成后会在这里告诉你结果。`,
+        meta: { sessionTask: { outcome: 'accepted', tasks: [{ shortName: '首项', status: 'running' }] } },
+      });
+      expect(queued).toEqual({
+        ok: true,
+        output: `已把「排队」加入排队，空闲后自动开始。`,
+        meta: { sessionTask: { outcome: 'queued', tasks: [{ shortName: '排队', status: 'queued' }] } },
+      });
+      expect(reused).toEqual({
+        ok: true,
+        output: `继续跟踪「首项」，当前进行中。`,
+        meta: { sessionTask: { outcome: 'reused', tasks: [{ shortName: '首项', status: 'running' }] } },
+      });
+      expect(status).toEqual({
+        ok: true,
+        output: `1. 首项：进行中\n2. 排队：等待开始\n没有剩余时间数据，请勿估算完成时间。请以本次查询为准，已结束的任务不能说成仍在进行。`,
+        meta: {
+          sessionTaskWorkspaceRoots: [PROJECT_SCOPE.primaryRoot],
+          sessionTask: {
+            outcome: 'status',
+            tasks: [
+              { shortName: '首项', status: 'running' },
+              { shortName: '排队', status: 'queued' },
+            ],
+          },
+        },
+      });
+      expect(JSON.stringify([accepted.meta, queued.meta, reused.meta, status.meta]))
+        .not.toContain('session-work-');
+    } finally {
+      resetSessionCommandCenterForTest();
+      singletonTaskManagerHolder.manager = undefined;
+    }
   });
 
   it('projects task_progress to the exact taskId when two background runs share one session', async () => {
@@ -317,7 +411,7 @@ describe('SessionCommandCenter', () => {
     });
     expect(retry.task.id).not.toBe(first.task.id);
     expect(center.list('session-a')).toHaveLength(2);
-    expect(describeDelegateTaskResult(retry)).toContain('上一次 [failed]：上游超时');
+    expect(describeDelegateTaskResult(retry)).toContain('上一次未完成：上游超时');
     center.dispose();
   });
 
@@ -471,6 +565,62 @@ describe('SessionCommandCenter', () => {
     } as AgentEvent;
   }
 
+  it('projects a GUI disclosure from tool start and keeps it after subsequent progress', async () => {
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager);
+    try {
+      const spawned = await center.spawn(input(1));
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      const taskId = spawned.task.id;
+      const guiDisclosures = [{ app: 'Keynote', callId: 'keynote-call' }];
+      const start: AgentEvent = {
+        type: 'tool_call_start',
+        data: { id: 'keynote-call', name: 'Bash', arguments: {}, guiTakeoverDisclosure: { code: 'gui_takeover', app: 'Keynote' } },
+      };
+      const readProgress = () => TaskProgressSchema.parse(
+        getBackgroundTaskLedger().listTasks({ sessionId: 'session-a' }).find((task) => task.id === taskId)?.progress,
+      );
+
+      manager.emitAgent('session-a', start, taskId);
+      expect(readProgress().guiDisclosures).toEqual(guiDisclosures);
+      manager.emitAgent('session-a', start, taskId);
+      manager.emitAgent('session-a', {
+        type: 'task_progress',
+        data: { turnId: 'turn-1', phase: 'tool_running', tool: 'Read', toolCallId: 'read-call' },
+      }, taskId);
+      expect(readProgress()).toMatchObject({ guiDisclosures, lastToolStep: { callId: 'read-call' } });
+    } finally {
+      center.dispose();
+    }
+  });
+
+  it('attributes file deliverables to the task whose own tool_call_end produced them, not to a sibling task in the same session', async () => {
+    const manager = new FakeTaskManager();
+    const projectTerminalResult = vi.fn();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, { projectTerminalResult });
+    const a = await center.spawn(input(1, 'lane-a'));
+    const b = await center.spawn(input(2, 'lane-b'));
+    if (a.outcome === 'requires_choice' || b.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    const docEnd = (callId: string, name: string) => ({
+      type: 'tool_call_end',
+      data: {
+        toolCallId: callId,
+        success: true,
+        output: 'ok',
+        metadata: { artifacts: [{ artifactId: name, kind: 'document', role: 'deliverable', sourceTool: 'Bash', name, path: `/work/${name}` }] },
+      },
+    }) as AgentEvent;
+    manager.emitAgent('session-a', docEnd('call-a', 'a.docx'), a.task.id);
+    manager.emitAgent('session-a', docEnd('call-b', 'b.docx'), b.task.id);
+    manager.emitTask({ type: 'task_completed', sessionId: 'session-a', data: { taskId: a.task.id, conclusion: 'done a' } });
+    manager.emitTask({ type: 'task_completed', sessionId: 'session-a', data: { taskId: b.task.id, conclusion: 'done b' } });
+    await vi.waitFor(() => expect(projectTerminalResult).toHaveBeenCalledTimes(2));
+    const byId = new Map(projectTerminalResult.mock.calls.map(([task]) => [task.id, task]));
+    expect(byId.get(a.task.id).deliverableArtifacts.map((x: { path: string }) => x.path)).toEqual(['/work/a.docx']);
+    expect(byId.get(b.task.id).deliverableArtifacts.map((x: { path: string }) => x.path)).toEqual(['/work/b.docx']);
+    center.dispose();
+  });
+
   it('writes progress.lastToolFailure from an allow-listed tool_call_end failure', async () => {
     const manager = new FakeTaskManager();
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {
@@ -493,6 +643,28 @@ describe('SessionCommandCenter', () => {
       alternatives: 'zhipu:glm-5.3',
       at: expect.any(Number),
     });
+    center.dispose();
+  });
+
+  it('counts every failed tool call in progress.failedToolCalls, even without an allow-listed code', async () => {
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      projectTerminalResult: vi.fn(),
+    });
+    const spawned = await center.spawn(input(1, 'media'));
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    manager.emitAgent('session-a', {
+      type: 'tool_call_start',
+      data: { id: 'call-read-1', name: 'Read', arguments: { file_path: 'a.pdf' } },
+    } as AgentEvent, spawned.task.id);
+    manager.emitAgent('session-a', {
+      type: 'tool_call_end',
+      data: { toolCallId: 'call-read-1', success: false, error: 'cannot read' },
+    } as AgentEvent, spawned.task.id);
+    const projected = getBackgroundTaskLedger().listTasks({ sessionId: 'session-a' })
+      .find((task) => task.id === spawned.task.id);
+    expect(projected?.progress?.failedToolCalls).toBe(1);
+    expect(projected?.progress?.lastToolFailure).toBeUndefined();
     center.dispose();
   });
 
@@ -665,7 +837,52 @@ describe('SessionCommandCenter idle expiry', () => {
     });
     expect(wakeForegroundBrain).toHaveBeenCalledTimes(1);
     expect(manager.cancelBackgroundTask).toHaveBeenCalledTimes(1);
+    // 空闲回收必须带 reason，下游才不会把系统动作记成「用户停止」
+    expect(manager.cancelBackgroundTask).toHaveBeenCalledWith(spawned.task.id, 'idle-reaped');
     center.dispose();
+  });
+
+  describe('system permission prompt hint on idle reap', () => {
+    const HINT = 'A system permission prompt may still be on screen; dismiss it or choose Don\'t Allow.';
+    async function reapAfter(command: string, finishBeforeReap = false) {
+      const manager = new FakeTaskManager();
+      const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+        projectTerminalResult: vi.fn().mockResolvedValue(undefined),
+        wakeForegroundBrain: vi.fn().mockResolvedValue(undefined),
+        slotLedgerOptions: { slotTimeoutMs: 30_000, cleanupIntervalMs: 1_000 },
+        slotRecoveryLocale: 'en',
+      });
+      const spawned = await center.spawn(input(1, 'report'));
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      manager.emitAgent('session-a', {
+        type: 'tool_call_start',
+        data: { id: 'call-1', name: 'Bash', arguments: { command } },
+      }, spawned.task.id);
+      if (finishBeforeReap) {
+        manager.emitAgent('session-a', {
+          type: 'tool_call_end',
+          data: { toolCallId: 'call-1', success: true, output: 'ok' },
+        }, spawned.task.id);
+      }
+      await vi.advanceTimersByTimeAsync(31_000);
+      const detail = center.list('session-a')[0]?.detail;
+      center.dispose();
+      return detail;
+    }
+
+    it('appends the hint when the in-flight command is an osascript call', async () => {
+      const detail = await reapAfter('osascript -e \'tell application "Reminders" to get name of every list\'');
+      expect(detail).toBe(`Background task failed: the command stopped responding for 30 seconds. ${HINT}`);
+    });
+
+    it('leaves a plain command\'s failure text unchanged', async () => {
+      expect(await reapAfter('sleep 600')).toBe('Background task failed: the command stopped responding for 30 seconds');
+    });
+
+    it('adds no hint when the osascript command already finished before the reap', async () => {
+      const detail = await reapAfter('osascript -e "return 1"', true);
+      expect(detail).not.toContain('permission prompt');
+    });
   });
 
   it('keeps running when tool_progress reports real output that resets inactivity', async () => {
@@ -796,6 +1013,7 @@ describe('SessionCommandCenter idle expiry', () => {
       detail: 'Background task failed: waited more than 30 seconds for your approval, cancelled',
     });
     expect(manager.cancelBackgroundTask).toHaveBeenCalledTimes(1);
+    expect(manager.cancelBackgroundTask).toHaveBeenCalledWith(spawned.task.id, 'idle-reaped');
     expect(wakeForegroundBrain).toHaveBeenCalledTimes(1);
     expect(wakeForegroundBrain).toHaveBeenCalledWith(
       expect.objectContaining({ id: spawned.task.id }),
@@ -912,5 +1130,425 @@ describe('SessionCommandCenter idle expiry', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(injectedCenter.list('session-a')[0]?.status).toBe('failed');
     injectedCenter.dispose();
+  });
+});
+
+// ============================================================================
+// N-FIX-WEBFETCH-BLOCK-PRIVATE-NET-FU2：模型侧结果文本（resultText）
+// FB-577 复盘：388 字结论经 240 字 summary 硬切，SSRF 拒绝提示里
+// 「use a Bash curl command instead — it asks the user for approval.」整句
+// 到不了前台，四条用户可见回复全丢下一步指引。模型侧改读 8000 预算的
+// resultText；UI/账本 summary 维持 240 不变。
+// ============================================================================
+describe('model-facing task result text', () => {
+  beforeEach(() => {
+    resetSessionTaskConcurrencyPoolForTest();
+    resetBackgroundTaskLedgerForTest();
+  });
+
+  const HINT_SENTENCE = 'use a Bash curl command instead — it asks the user for approval.';
+
+  /** FB-577 镜像：总长 388 字，提示句从第 262 字开始——240 字旧截断必然丢句。 */
+  function fb577Conclusion(): string {
+    const prefix = '后台任务已结束：只调用了 web_fetch 抓取 http://127.0.0.1:8181/，工具拒绝访问私有环回地址，'
+      .padEnd(262, '。');
+    const tail = ' 本地地址不在 web_fetch 的可达范围。'
+      .padEnd(388 - 262 - HINT_SENTENCE.length, '。');
+    return `${prefix}${HINT_SENTENCE}${tail}`;
+  }
+
+  /** 提示句落在第 1000 字：截断线（1500）之前的正文必须原样到达。 */
+  function overCapConclusion(): string {
+    return `${'前情提要。'.repeat(200)}${HINT_SENTENCE}${'x'.repeat(5000 - 1000 - HINT_SENTENCE.length)}`;
+  }
+
+  function spawnAndSettle(center: SessionCommandCenter, manager: FakeTaskManager, conclusion: string) {
+    return center.spawn(input(1)).then((spawned) => {
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      manager.emitTask({
+        type: 'task_completed',
+        sessionId: 'session-a',
+        data: { taskId: spawned.task.id, conclusion },
+      });
+      return spawned;
+    });
+  }
+
+  it('keeps the full curl-approval hint in the task-result system message for a 388-char conclusion', async () => {
+    const conclusion = fb577Conclusion();
+    // 夹具钉死 FB-577 形状：388 字、提示句在 262——改文案时先在这里对齐
+    expect(conclusion).toHaveLength(388);
+    expect(conclusion.indexOf(HINT_SENTENCE)).toBe(262);
+
+    const manager = new FakeTaskManager();
+    const addMessageToSession = vi
+      .spyOn(getSessionManager(), 'addMessageToSession')
+      .mockResolvedValue(undefined);
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      wakeForegroundBrain: vi.fn(),
+    });
+    try {
+      const spawned = await spawnAndSettle(center, manager, conclusion);
+      await vi.waitFor(() => expect(addMessageToSession).toHaveBeenCalledTimes(1));
+
+      const message = addMessageToSession.mock.calls[0][1];
+      expect(addMessageToSession.mock.calls[0][0]).toBe('session-a');
+      expect(message.role).toBe('system');
+      expect(message.content).toBe(`[任务结果] 任务1｜已完成｜${conclusion}`);
+      expect(message.content).toContain(HINT_SENTENCE);
+      expect(message.content.length).toBeGreaterThan(300);
+      expect(message.metadata?.backgroundTaskResult?.summary).toBe(conclusion);
+
+      // UI/账本侧 summary 仍是 240 字硬切：被切的 summary 必然不含整句提示
+      const settled = center.list('session-a').find((task) => task.id === spawned.task.id);
+      expect(settled?.summary).toHaveLength(240);
+      expect(settled?.summary).not.toContain(HINT_SENTENCE);
+      expect(settled?.resultText).toBe(conclusion);
+    } finally {
+      addMessageToSession.mockRestore();
+      center.dispose();
+    }
+  });
+
+  it('delivers a 5000-char conclusion whole (under the 8000 model budget) with no truncation marker', async () => {
+    const conclusion = overCapConclusion();
+    expect(conclusion).toHaveLength(5000);
+
+    const manager = new FakeTaskManager();
+    const addMessageToSession = vi
+      .spyOn(getSessionManager(), 'addMessageToSession')
+      .mockResolvedValue(undefined);
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      wakeForegroundBrain: vi.fn(),
+    });
+    try {
+      await spawnAndSettle(center, manager, conclusion);
+      await vi.waitFor(() => expect(addMessageToSession).toHaveBeenCalledTimes(1));
+
+      const message = addMessageToSession.mock.calls[0][1];
+      expect(message.content).toBe(`[任务结果] 任务1｜已完成｜${conclusion}`);
+      expect(message.content).toContain(HINT_SENTENCE);
+      expect(message.content).not.toContain('truncated');
+
+      // 账本/UI summary 维持 240 字上限，不随 resultText 放宽
+      const ledgerTask = getBackgroundTaskLedger().listTasks({ sessionId: 'session-a' })[0];
+      expect(ledgerTask?.summary).toHaveLength(240);
+      const settled = center.list('session-a')[0];
+      expect(settled?.summary).toHaveLength(240);
+    } finally {
+      addMessageToSession.mockRestore();
+      center.dispose();
+    }
+  });
+
+  it('keeps newlines of the conclusion in ledger metadata.resultMarkdown for the member page, and closes a fence cut by the cap', async () => {
+    const lsLines = Array.from({ length: 12 }, (_, n) => `-rw-r--r--  1 u  staff  2 Nov 17 22:58 报表${n}.xlsx`).join('\n');
+    const conclusion = `共 **9** 个表格。\n\n\`ls -la\` 原始输出：\n\n\`\`\`\n${lsLines}\n\`\`\`\n`;
+    const manager = new FakeTaskManager();
+    vi.spyOn(getSessionManager(), 'addMessageToSession').mockResolvedValue(undefined);
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, { wakeForegroundBrain: vi.fn() });
+    try {
+      await spawnAndSettle(center, manager, conclusion);
+      const ledgerTask = getBackgroundTaskLedger().listTasks({ sessionId: 'session-a' })[0];
+      // summary 仍是 240 字单行；resultMarkdown 保留换行与完整围栏
+      expect(ledgerTask?.summary).not.toContain('\n');
+      expect(ledgerTask?.metadata?.resultMarkdown).toBe(conclusion.trim());
+      expect(String(ledgerTask?.metadata?.resultMarkdown).split('\n')).toHaveLength(conclusion.trim().split('\n').length);
+    } finally {
+      center.dispose();
+    }
+
+    const long = `\`\`\`\n${'-rw-r--r-- 1 u staff 2 file.xlsx\n'.repeat(400)}`;
+    const display = composeSessionCommandTaskDisplayText(long) ?? '';
+    expect(display.length).toBeLessThan(long.length);
+    expect((display.match(/^\s*```/gm) ?? []).length % 2).toBe(0);
+  });
+
+  it('task_status lists the model-facing result text, not the 240-char summary', async () => {
+    const conclusion = fb577Conclusion();
+    // 旧口径（240 字 summary）必然不含整句——这条断言防「回落悄悄复活」
+    expect(conclusion.slice(0, 240)).not.toContain(HINT_SENTENCE);
+
+    singletonTaskManagerHolder.manager = new FakeTaskManager();
+    resetSessionCommandCenterForTest();
+    const loadSession = vi.spyOn(getSessionManager(), 'getSession').mockResolvedValue(null);
+    const addMessageToSession = vi
+      .spyOn(getSessionManager(), 'addMessageToSession')
+      .mockResolvedValue(undefined);
+    try {
+      const center = getSessionCommandCenter();
+      const spawned = await center.spawn({ ...input(1), sessionId: 'session-status' });
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      (singletonTaskManagerHolder.manager as FakeTaskManager).emitTask({
+        type: 'task_completed',
+        sessionId: 'session-status',
+        data: { taskId: spawned.task.id, conclusion },
+      });
+      await vi.waitFor(() => {
+        expect(center.list('session-status')).toMatchObject([{ status: 'completed' }]);
+      });
+
+      const result = await executeTaskStatus(
+        {},
+        { sessionId: 'session-status' } as unknown as ToolContext,
+        vi.fn().mockResolvedValue({ allow: true }) as CanUseToolFn,
+      );
+      expect(result).toMatchObject({ ok: true });
+      if (!result.ok) return;
+      expect(result.output).toContain(spawned.task.shortName);
+      expect(result.output).not.toContain(spawned.task.id);
+      expect(result.output).toContain(conclusion);
+      expect(result.output).toContain(HINT_SENTENCE);
+    } finally {
+      addMessageToSession.mockRestore();
+      loadSession.mockRestore();
+      resetSessionCommandCenterForTest();
+      singletonTaskManagerHolder.manager = undefined;
+    }
+  });
+});
+
+// ============================================================================
+// N-FIX-BGTASK-STATUS-POLL-TRIPLE-CARDS-REST1：task_status 同 turn 去重
+// 派活后模型常在几秒内连查 2-3 次 task_status，全量回答每次重画一张「进行中」卡片。
+// 同一 turn + 签名未变 → 短提示（meta 原样，卡片与折叠行为不变）；签名变化、换 turn、
+// 缺 turnId 或终态 → 照旧全量。全部走生产入口 executeTaskStatus + 真实单例指挥台。
+// ============================================================================
+describe('task_status same-turn dedupe', () => {
+  const SESSION = 'session-dedupe';
+  const allow = vi.fn().mockResolvedValue({ allow: true }) as CanUseToolFn;
+
+  function statusCtx(turnId?: string): ToolContext {
+    return {
+      sessionId: SESSION,
+      ...(turnId === undefined ? {} : { turnId }),
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      abortSignal: new AbortController().signal,
+    } as unknown as ToolContext;
+  }
+
+  /** 生产入口结果收窄：非 ok 直接判失败，不让失败静默溜过断言（比 if (!ok) return 更强）。 */
+  async function expectOkStatus(ctx: ToolContext) {
+    const result = await executeTaskStatus({}, ctx, allow);
+    if (!result.ok) throw new Error(`task_status unexpectedly failed: ${result.error}`);
+    return result;
+  }
+
+  async function spawnRunning() {
+    const center = getSessionCommandCenter();
+    const spawned = await center.spawn({ ...input(1), sessionId: SESSION });
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    return spawned.task;
+  }
+
+  function emitTaskCompleted(taskId: string, conclusion: string): void {
+    (singletonTaskManagerHolder.manager as FakeTaskManager).emitTask({
+      type: 'task_completed',
+      sessionId: SESSION,
+      data: { taskId, conclusion },
+    });
+  }
+
+  function emitTaskError(taskId: string, error: string): void {
+    (singletonTaskManagerHolder.manager as FakeTaskManager).emitTask({
+      type: 'task_error',
+      sessionId: SESSION,
+      data: { taskId, error },
+    });
+  }
+
+  /** 终态投影会落 [任务结果] 消息并唤醒前台 brain：单测里把会话库挡掉（同上文件 1163 行的口径）。 */
+  function stubSessionStore() {
+    const addMessageToSession = vi.spyOn(getSessionManager(), 'addMessageToSession').mockResolvedValue(undefined);
+    const loadSession = vi.spyOn(getSessionManager(), 'getSession').mockResolvedValue(null);
+    return () => {
+      addMessageToSession.mockRestore();
+      loadSession.mockRestore();
+    };
+  }
+
+  beforeEach(() => {
+    resetSessionTaskConcurrencyPoolForTest();
+    resetBackgroundTaskLedgerForTest();
+    // 清上一条用例在本会话留下的去重记录：复用生产侧空闲清理（空会话即清），
+    // 不为测试单开 reset 导出（knip production profile 会判 dead export）。
+    dropTaskStatusRecordIfIdle(SESSION, [], []);
+    singletonTaskManagerHolder.manager = new FakeTaskManager();
+    resetSessionCommandCenterForTest();
+  });
+
+  afterEach(() => {
+    resetSessionCommandCenterForTest();
+    singletonTaskManagerHolder.manager = undefined;
+    vi.useRealTimers();
+  });
+
+  it('answers the first poll of a turn with the full list and repeats with the short hint while meta stays identical', async () => {
+    await spawnRunning();
+    const ctx = statusCtx('turn-1');
+
+    const first = await expectOkStatus(ctx);
+    const second = await expectOkStatus(ctx);
+    const third = await expectOkStatus(ctx);
+
+    // 第 1 次：全量列表（含运行中护栏行），不含短提示
+    expect(first.output).toContain('1. 任务1：进行中');
+    expect(first.output).toContain('没有剩余时间数据');
+    expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+    // 第 2/3 次：短提示 + 同口径标识符行（活跃序号/短名），不再重复护栏行
+    expect(second.output).toBe(`${TASK_STATUS_UNCHANGED_HINT}\n1. 任务1：进行中`);
+    expect(third.output).toBe(second.output);
+    // meta 三次 deep-equal：用户卡片由 meta 构建、foldSessionTaskStatus 只键在 meta 上，行为不变
+    expect(second.meta).toEqual(first.meta);
+    expect(third.meta).toEqual(first.meta);
+  });
+
+  it('returns the full answer again once the task completes (status and result text changed)', async () => {
+    const task = await spawnRunning();
+    const ctx = statusCtx('turn-1');
+    const first = await expectOkStatus(ctx);
+    const second = await expectOkStatus(ctx);
+    expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+    expect(second.output).toContain(TASK_STATUS_UNCHANGED_HINT);
+
+    const restoreSessionStore = stubSessionStore();
+    try {
+      emitTaskCompleted(task.id, '报告已生成并通过检查。');
+      await vi.waitFor(() => {
+        expect(getSessionCommandCenter().list(SESSION)).toMatchObject([{ status: 'completed' }]);
+      });
+
+      const third = await expectOkStatus(ctx);
+      expect(third.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+      expect(third.output).toContain('已完成：报告已生成并通过检查。');
+    } finally {
+      restoreSessionStore();
+    }
+  });
+
+  it('still dedupes a new task polled in the same turn after an earlier task already finished', async () => {
+    const center = getSessionCommandCenter();
+    const a = await spawnRunning();
+    const restoreSessionStore = stubSessionStore();
+    try {
+      emitTaskCompleted(a.id, '任务A完成。');
+      await vi.waitFor(() => {
+        expect(center.list(SESSION)).toMatchObject([{ status: 'completed' }]);
+      });
+      const spawnedB = await center.spawn({ ...input(2), sessionId: SESSION });
+      if (spawnedB.outcome === 'requires_choice') throw new Error('unexpected admission result');
+
+      const ctx = statusCtx('turn-2');
+      const first = await expectOkStatus(ctx);
+      const second = await expectOkStatus(ctx);
+      const third = await expectOkStatus(ctx);
+      expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+      expect(second.output).toContain(TASK_STATUS_UNCHANGED_HINT);
+      expect(third.output).toBe(second.output);
+      expect(second.meta).toEqual(first.meta);
+    } finally {
+      restoreSessionStore();
+    }
+  });
+
+  it('keeps answering in full when every task in the session is already finished', async () => {
+    const task = await spawnRunning();
+    const restoreSessionStore = stubSessionStore();
+    try {
+      emitTaskCompleted(task.id, '全部完成。');
+      await vi.waitFor(() => {
+        expect(getSessionCommandCenter().list(SESSION)).toMatchObject([{ status: 'completed' }]);
+      });
+      const ctx = statusCtx('turn-1');
+      const first = await expectOkStatus(ctx);
+      const second = await expectOkStatus(ctx);
+      expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+      expect(second.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+    } finally {
+      restoreSessionStore();
+    }
+  });
+
+  it('returns the full answer again once the task fails', async () => {
+    const task = await spawnRunning();
+    const ctx = statusCtx('turn-1');
+    const first = await expectOkStatus(ctx);
+    const second = await expectOkStatus(ctx);
+    expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+    expect(second.output).toContain(TASK_STATUS_UNCHANGED_HINT);
+
+    const restoreSessionStore = stubSessionStore();
+    try {
+      emitTaskError(task.id, '上游超时');
+      await vi.waitFor(() => {
+        expect(getSessionCommandCenter().list(SESSION)).toMatchObject([{ status: 'failed' }]);
+      });
+
+      const third = await expectOkStatus(ctx);
+      expect(third.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+      expect(third.output).toContain('未完成：上游超时');
+    } finally {
+      restoreSessionStore();
+    }
+  });
+
+  it('returns the full answer when the turnId differs (the user asked again in a new turn)', async () => {
+    await spawnRunning();
+    const firstCtx = statusCtx('turn-1');
+    const secondCtx = statusCtx('turn-2');
+
+    const first = await expectOkStatus(firstCtx);
+    expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+    const second = await expectOkStatus(secondCtx);
+    expect(second.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+    expect(second.output).toContain('1. 任务1：进行中');
+    // 新 turn 的全量回答已入账：同一新 turn 内再查才回短提示
+    const third = await expectOkStatus(secondCtx);
+    expect(third.output).toContain(TASK_STATUS_UNCHANGED_HINT);
+  });
+
+  it('answers in full and logs one debug line when turnId is absent', async () => {
+    await spawnRunning();
+    const ctx = statusCtx();
+
+    const first = await expectOkStatus(ctx);
+    const second = await expectOkStatus(ctx);
+    expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+    expect(second.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
+    expect(second.output).toContain('1. 任务1：进行中');
+    const logger = (ctx as unknown as { logger: { debug: ReturnType<typeof vi.fn> } }).logger;
+    expect(logger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('turnId'),
+      expect.objectContaining({ sessionId: SESSION }),
+    );
+  });
+
+  it('still returns the hint when only the sub-agent elapsed seconds changed, keeping the Agent ID suffix', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-24T00:00:00.000Z'));
+    const agentId = getBackgroundSubagentRegistry().spawn(
+      () => new Promise(() => {}),
+      { sessionId: SESSION, title: '调研' },
+    );
+    const ctx = statusCtx('turn-1');
+
+    const first = await expectOkStatus(ctx);
+    expect(first.output).toContain(`（Agent ID: ${agentId}）`);
+    expect(first.output).toContain('已用时0 秒');
+
+    vi.setSystemTime(new Date('2026-08-24T00:00:05.000Z'));
+    const second = await expectOkStatus(ctx);
+    // 已用时变了但签名把它排除在外：仍回短提示，且保留 collect 所需的 Agent ID 后缀
+    expect(second.output).toBe(`${TASK_STATUS_UNCHANGED_HINT}\n- 调研 ：进行中（Agent ID: ${agentId}）`);
+    expect(second.output).not.toContain('已用时');
+    expect(second.output).not.toMatch(/\b(running|completed|failed|cancelled|queued)\b/);
+  });
+
+  it('treats a changed result text as a new answer even while the status is unchanged', () => {
+    const task = { id: 'task-1', shortName: '任务1', status: 'running' } as SessionCommandTask;
+    recordTaskStatusAnswer(SESSION, 'turn-1', [task], []);
+    // 签名里的 resultText 变了（生产里命令任务的结果文本只在终态出现，这里直接钉签名敏感性）
+    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [{ ...task, resultText: '新结论' }], [])).toBe(false);
+    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [task], [])).toBe(true);
   });
 });

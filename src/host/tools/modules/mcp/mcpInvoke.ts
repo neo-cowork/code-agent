@@ -28,6 +28,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { getMCPClient } from '../../../mcp/mcpClient';
+import { MCP_AUTHORIZATION_REQUIRED_METADATA_KEY, MCP_INSUFFICIENT_SCOPE_METADATA_KEY } from '../../../mcp/mcpErrors';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { mcpInvokeSchema as schema } from './mcpInvoke.schema';
 
@@ -175,11 +176,16 @@ export async function executeMcpInvoke(
         };
       }
       const status = mcpClient.getStatus();
+      const serverError = mcpClient.getServerState(server)?.error;
+      const authRequired = typeof serverError === 'string' && serverError.startsWith('oauth-authorization-required');
       return {
         ok: false,
         error: `MCP 服务器 '${server}' 未连接。已连接的服务器: ${status.connectedServers.join(', ') || '无'}`,
         code: 'NOT_INITIALIZED',
-        meta: buildMcpInvokeMeta({ server, tool, errorCode: 'NOT_INITIALIZED' }),
+        meta: {
+          ...buildMcpInvokeMeta({ server, tool, errorCode: 'NOT_INITIALIZED' }),
+          ...(authRequired ? { [MCP_AUTHORIZATION_REQUIRED_METADATA_KEY]: true } : {}),
+        },
       };
     }
   }
@@ -220,7 +226,13 @@ export async function executeMcpInvoke(
       ok: false,
       error: result.error || 'MCP 工具调用失败',
       code: errorCode,
-      meta: buildMcpInvokeMeta({ server, tool, duration: result.duration, errorCode }),
+      meta: {
+        ...buildMcpInvokeMeta({ server, tool, duration: result.duration, errorCode }),
+        // 权限范围不足标记透传，引擎据此发「重新授权」连接卡
+        ...(result.metadata?.[MCP_INSUFFICIENT_SCOPE_METADATA_KEY] ? { [MCP_INSUFFICIENT_SCOPE_METADATA_KEY]: result.metadata[MCP_INSUFFICIENT_SCOPE_METADATA_KEY] } : {}),
+        // 401 标记透传，引擎据此发 lost_login 连接卡
+        ...(result.metadata?.[MCP_AUTHORIZATION_REQUIRED_METADATA_KEY] ? { [MCP_AUTHORIZATION_REQUIRED_METADATA_KEY]: true } : {}),
+      },
     };
   } catch (error: unknown) {
     if (isAbortError(error) || ctx.abortSignal.aborted) {

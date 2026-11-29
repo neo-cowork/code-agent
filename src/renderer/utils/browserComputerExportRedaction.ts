@@ -12,6 +12,7 @@ import {
   surfaceExecutionArgumentsForExport,
 } from '@shared/utils/surfaceExecutionExportProjection';
 import { redactSurfaceExecutionValue } from '@shared/utils/surfaceExecutionRedaction';
+import { normalizeBrowserComputerCatalogToolName } from '@shared/utils/browserComputerActionCatalog';
 import {
   formatBrowserComputerActionResultDetails,
   summarizeBrowserComputerActionResult,
@@ -33,7 +34,7 @@ function redactSurfaceResultText(value: string | undefined): string | undefined 
   return value === undefined ? undefined : String(redactSurfaceExecutionValue(value));
 }
 
-export function formatToolResultForBrowserComputerExport(call: ToolCall): string | undefined {
+function formatToolResultForBrowserComputerExport(call: ToolCall): string | undefined {
   if (!isBrowserComputerToolName(call.name) || !call.result) {
     return undefined;
   }
@@ -66,7 +67,13 @@ function buildBrowserComputerExportMetadata(
   });
 }
 
-export function sanitizeBrowserComputerToolCallForExport(
+// Alias names (e.g. "Browser") are normalized by the chat-card formatters; export keeps them raw.
+function isAliasedBrowserComputerToolName(name: string): boolean {
+  const catalogTool = normalizeBrowserComputerCatalogToolName(name);
+  return catalogTool !== null && catalogTool !== name;
+}
+
+function sanitizeBrowserComputerToolCallForExport(
   call: ToolCall,
   resultMetadata?: Record<string, unknown>,
 ): ToolCall {
@@ -81,11 +88,13 @@ export function sanitizeBrowserComputerToolCallForExport(
     : call.arguments;
   const safeResultSummary = (isBrowserComputerToolName(call.name)
     ? formatToolResultForBrowserComputerExport(call)
-    : formatBrowserComputerActionResultDetails({
-        name: call.name,
-        arguments: rawArguments,
-        result: call.result,
-      })) ?? undefined;
+    : isAliasedBrowserComputerToolName(call.name)
+      ? undefined
+      : formatBrowserComputerActionResultDetails({
+          name: call.name,
+          arguments: rawArguments,
+          result: call.result,
+        })) ?? undefined;
 
   return {
     ...call,

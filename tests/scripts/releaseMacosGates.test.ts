@@ -341,6 +341,8 @@ describe('macOS release fail-closed gates', () => {
       const run = steps[manifestIndex]?.run ?? '';
       const buildRun = steps[buildIndex]?.run ?? '';
       expect(run).toContain(testCase.overlay);
+      expect(steps[manifestIndex]?.env?.TAURI_UPDATER_PUBKEY, `${testCase.path} ${testCase.job} overlay step must receive the updater pubkey`)
+        .toBeTruthy();
       expect(buildRun).toContain(testCase.build);
       expect(run, `${testCase.path} ${testCase.job} must generate the native manifest`).toContain(testCase.writer);
       expect(run.indexOf(testCase.writer), `${testCase.path} ${testCase.job} writer follows overlay`)
@@ -740,14 +742,15 @@ describe('macOS release fail-closed gates', () => {
     ]) {
       expect(stepByName(name)?.if).toBe(buildCondition);
     }
+    expect(stepByName('Verify production renderer rollout control plane')?.if).toBe(publishCondition);
+    const gatedPublishCondition = "${{ env.CODE_AGENT_CONTROL_PLANE_PRIVATE_KEY != '' && env.CODE_AGENT_CONTROL_PLANE_KEY_ID != '' && env.RENDERER_BUNDLE_DRY_RUN != 'true' && env.RENDERER_PUBLISH_BLOCKED != 'true' }}";
     for (const name of [
-      'Verify production renderer rollout control plane',
       'Install ossutil (Aliyun OSS CLI)',
       'Upload renderer bundle to Aliyun OSS',
       'Verify published renderer bundle',
       'Verify production renderer hot-update surface',
     ]) {
-      expect(stepByName(name)?.if).toBe(publishCondition);
+      expect(stepByName(name)?.if).toBe(gatedPublishCondition);
     }
   });
 
@@ -825,8 +828,6 @@ describe('macOS release fail-closed gates', () => {
     // （#663 棘轮 / #671 组件崩 / #681 i18n 断言过期），三次 PR 门都是绿的。
     // 这条断言防的是"下次有人为了省 CI 时长把它悄悄摘掉"——摘可以，但要摘得见光。
     const parsed = readWorkflow('.github/workflows/swarm-ci.yml');
-    // 2026-09-05：这一步已从 smoke 搬到分片的 unit job（N-CI-SHARD）。门守的是「renderer /
-    // design 在 PR 门的 vitest 子集里」，不是「它待在哪个 job」——所以跨 job 找，
     // 别让一次合理的搬家把这条断言变成假红（或更糟：被人顺手删掉）。
     const subsetStep = Object.values(parsed.jobs ?? {})
       .flatMap((job) => job?.steps ?? [])
@@ -836,6 +837,8 @@ describe('macOS release fail-closed gates', () => {
     expect(subsetStep?.run).toContain('tests/renderer');
     // 整目录参数包含 design、根级和未来新增目录；子目录点名不能冒充整目录覆盖。
     expect(subsetStep?.run).toMatch(/npx vitest run tests\/unit\s+tests\/renderer(?:\s|$)/);
+    expect(subsetStep?.run).toContain('tests/shared tests/agent tests/main tests/wrappers tests/services tests/channels');
+    expect(subsetStep?.run).toContain('tests/tools tests/web tests/artifacts tests/utils tests/integration');
     // 一侧目录搬走/清空时，另一侧仍能让 Vitest 非零；分别查真实目录，不能只守参数字面量。
     for (const directory of ['tests/unit', 'tests/renderer']) {
       const hasTests = readdirSync(resolve(repoRoot, directory), { recursive: true, withFileTypes: true })

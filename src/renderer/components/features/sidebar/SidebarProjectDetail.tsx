@@ -1,3 +1,4 @@
+import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   Archive,
@@ -22,6 +23,8 @@ import type {
   SidebarProjectMeta,
 } from '../../../utils/sidebarProjectSummary';
 import { useI18n } from '../../../hooks/useI18n';
+import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import type { Translations } from '../../../i18n';
 import ipcService from '../../../services/ipcService';
 import {
@@ -31,6 +34,8 @@ import {
   renameProject,
   setProjectStatus,
 } from '../../../services/projectClient';
+import { interpolatePlural } from '../../../i18n/interpolate';
+import { projectArtifactKindLabel } from '../../../utils/projectArtifactKind';
 
 export interface SidebarProjectDetailProps {
   projectId?: string;
@@ -66,18 +71,6 @@ function getGoalStatusLabel(status: SidebarProjectGoalMeta['status'], t: Transla
   }
 }
 
-function getArtifactKindLabel(kind: SidebarProjectArtifactMeta['kind'], t: Translations): string {
-  const k = t.sidebarProject.artifactKind;
-  switch (kind) {
-    case 'process-output':
-      return k.processOutput;
-    case 'process-log':
-      return k.processLog;
-    default:
-      return k[kind] ?? kind;
-  }
-}
-
 function getGoalStatusIcon(status: SidebarProjectGoalMeta['status']): React.ReactNode {
   if (status === 'met') return <CheckCircle2 className="h-3 w-3 text-badge-success" />;
   if (status === 'aborted') return <XCircle className="h-3 w-3 text-badge-danger" />;
@@ -97,13 +90,13 @@ function getGoalCounts(goals: SidebarProjectGoalMeta[] | undefined): Record<Side
   return counts;
 }
 
-function formatRecentArtifactLine(artifact: SidebarProjectArtifactMeta, t: Translations): string {
-  const parts = [getArtifactKindLabel(artifact.kind, t)];
+function formatRecentArtifactLine(artifact: SidebarProjectArtifactMeta, t: Translations, language: 'zh' | 'en'): string {
+  const parts = [projectArtifactKindLabel(artifact.kind, t.sidebarProject.artifactKind)];
   if (artifact.toolName?.trim()) {
     parts.push(artifact.toolName.trim());
   }
   if (artifact.sessionTitle?.trim()) {
-    parts.push(artifact.sessionTitle.trim());
+    parts.push(getDisplaySessionTitle(artifact.sessionTitle, language));
   }
   return parts.join(' · ');
 }
@@ -116,11 +109,12 @@ export const SidebarProjectDetail: React.FC<SidebarProjectDetailProps> = ({
   onStartGoal,
   onMetaChange,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const localizeRole = useLocalizeRole();
   const p = t.sidebarProject;
   const sessionCount = meta?.sessionCount ?? fallbackSessionCount;
-  const goalFallback = meta ? p.goalCountFallback.replace('{count}', String(meta.goalCount ?? 0)) : p.detailLoading;
-  const artifactFallback = meta ? p.artifactCountFallback.replace('{count}', String(meta.artifactCount ?? 0)) : p.detailLoading;
+  const goalFallback = meta ? interpolatePlural(p.goalCountFallback, meta.goalCount ?? 0) : p.detailLoading;
+  const artifactFallback = meta ? interpolatePlural(p.artifactCountFallback, meta.artifactCount ?? 0) : p.detailLoading;
   const goalCounts = getGoalCounts(meta?.goals);
   const visibleGoals = meta?.goals?.slice(0, 4) ?? [];
   const visibleArtifacts = meta?.recentArtifacts?.slice(0, 4) ?? [];
@@ -424,7 +418,7 @@ export const SidebarProjectDetail: React.FC<SidebarProjectDetailProps> = ({
             <FileText className="h-3 w-3 shrink-0 text-zinc-600" />
             <span className="shrink-0 text-zinc-500">{p.artifacts}</span>
             <span className="min-w-0 flex-1 truncate text-zinc-600">
-              {meta ? p.artifactCountFallback.replace('{count}', String(meta.artifactCount ?? 0)) : artifactFallback}
+              {meta ? interpolatePlural(p.artifactCountFallback, meta.artifactCount ?? 0) : artifactFallback}
             </span>
           </div>
           {visibleArtifacts.length > 0 ? (
@@ -437,7 +431,7 @@ export const SidebarProjectDetail: React.FC<SidebarProjectDetailProps> = ({
                     <Layers3 className="h-3 w-3 shrink-0 text-zinc-600" />
                     <span className="min-w-0 flex-1 truncate text-zinc-400">{artifact.title}</span>
                     <span className="shrink-0 truncate text-[10px] text-zinc-600">
-                      {formatRecentArtifactLine(artifact, t)}
+                      {formatRecentArtifactLine(artifact, t, language)}
                     </span>
                   </>
                 );
@@ -531,9 +525,9 @@ export const SidebarProjectDetail: React.FC<SidebarProjectDetailProps> = ({
                     className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left hover:bg-zinc-800 disabled:opacity-50"
                   >
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[11px] text-zinc-300">{role.roleId}</span>
+                      <span className="block truncate text-[11px] text-zinc-300">{localizeRole(role.roleId, { name: role.roleId }).name}</span>
                       {role.description?.trim() && (
-                        <span className="block truncate text-[10px] text-zinc-600">{role.description}</span>
+                        <span className="block truncate text-[10px] text-zinc-600">{localizeBuiltinRoleCopy(role.roleId, { description: role.description }, language).description}</span>
                       )}
                     </span>
                   </button>

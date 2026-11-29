@@ -8,6 +8,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { MessageAttachment } from '../../../../../shared/contract';
 import { UI } from '@shared/constants';
+import { useI18n } from '../../../../hooks/useI18n';
+import { mergeAttachments } from './attachmentDedupe';
+import { notifyAttachmentMerge } from './attachmentDiscard';
 import { collectDroppedAttachmentsAndSkillZips } from './utils';
 
 interface UseDragAndDropOptions {
@@ -28,6 +31,7 @@ export function useDragAndDrop({
   setIsUploading,
   onDroppedSkillZips,
 }: UseDragAndDropOptions) {
+  const { t } = useI18n();
   const [isDragOver, setIsDragOver] = useState(false);
 
   const clearDragState = useCallback(() => {
@@ -76,12 +80,16 @@ export function useDragAndDrop({
       );
 
       if (newAttachments.length > 0) {
-        setAttachments((prev) => [...prev, ...newAttachments].slice(0, UI.MAX_ATTACHMENTS_DROP));
+        setAttachments((prev) => {
+          const result = mergeAttachments(prev, newAttachments, UI.MAX_ATTACHMENTS);
+          notifyAttachmentMerge(result, t.chatInput);
+          return result.attachments;
+        });
       }
     } finally {
       setIsUploading(false);
     }
-  }, [onDroppedSkillZips, processFile, processFolderEntry, setAttachments, setIsUploading]);
+  }, [onDroppedSkillZips, processFile, processFolderEntry, setAttachments, setIsUploading, t.chatInput]);
 
   return { isDragOver, handleDragOver, handleDragLeave, handleDrop };
 }

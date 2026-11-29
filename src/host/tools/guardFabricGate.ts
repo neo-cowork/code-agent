@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { DecisionStep, DecisionTrace } from '../../shared/contract/decisionTrace';
+import { HostReasonCode, createHostReason, type HostReasonPayload } from '../../shared/contract/permission';
 import { getGuardFabric, type ExecutionTopology } from '../permissions';
 import { resolveGuardLevel } from '../permissions/guardFabric';
 import type { PermissionLevel } from '../../shared/contract/tool';
@@ -10,6 +11,12 @@ import { getPolicyEngine } from '../permissions/policyEngine';
 import { resolveEffectivePolicyRules } from '../permissions/runPolicySnapshot';
 import { createLogger } from '../services/infra/logger';
 import { createTraceBuilder } from '../security/decisionTraceBuilder';
+import { isBashToolName } from './toolNames';
+import { matchUserAskRule } from './userAskRuleGate';
+import { isReadOnlyProbeEnabled } from './readOnlyProbeHook';
+import { scheduleReadOnlyProbeRoot } from './scheduleReadOnlyProbe';
+import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
+import { homedir } from 'os';
 
 const logger = createLogger('GuardFabricGate');
 
@@ -28,9 +35,13 @@ export interface GuardFabricGateResult {
   deny?: {
     error: string;
     reason: string;
+    /** 结构化原因（稳定 code + toolName 元数据），renderer 登记表直查，不落英文原句。 */
+    hostReason?: HostReasonPayload;
     trace?: DecisionTrace;
   };
   forceApproval?: boolean;
+  /** forceApproval 仅来自用户 ask 规则：分类器仍要跑（deny 兜底），但 approve 不得放行。 */
+  userAskRuleOnly?: boolean;
   traceStep?: DecisionStep;
 }
 
@@ -68,9 +79,11 @@ function evaluateUserDeny(input: GuardFabricGateInput): GuardFabricGateResult['d
   const trace = createTraceBuilder(input.executionToolName)
     .addStep('policy_enforcer', matchedRule.id, 'deny', reason)
     .build('deny');
+  const error = `Blocked by your permission deny rule (${matchedRule.name}). This tool call is denied by the user's settings; do not retry it or try to achieve the same effect another way.`;
   return {
-    error: `Blocked by your permission deny rule (${matchedRule.name}). This tool call is denied by the user's settings; do not retry it or try to achieve the same effect another way.`,
+    error,
     reason,
+    hostReason: createHostReason(HostReasonCode.PermissionDeniedUserRule, error, { toolName: input.executionToolName }),
     trace,
   };
 }
@@ -87,9 +100,11 @@ function evaluateBuiltinHardDeny(input: GuardFabricGateInput): GuardFabricGateRe
   const trace = createTraceBuilder(input.executionToolName)
     .addStep('policy_enforcer', rule.id, 'deny', reason)
     .build('deny');
+  const error = `Blocked by built-in safety rule (${rule.name}): ${rule.reason}. Do not retry. Write inside the workspace/project directory instead, or ask the user to make this change themselves.`;
   return {
-    error: `Blocked by built-in safety rule (${rule.name}): ${rule.reason}. Do not retry. Write inside the workspace/project directory instead, or ask the user to make this change themselves.`,
+    error,
     reason,
+    hostReason: createHostReason(HostReasonCode.PermissionDeniedSafetyRule, error, { toolName: input.executionToolName }),
     trace,
   };
 }
@@ -101,10 +116,40 @@ export function evaluateGuardFabricGate(input: GuardFabricGateInput): GuardFabri
   const builtinDeny = evaluateBuiltinHardDeny(input);
   if (builtinDeny) return { deny: builtinDeny };
 
-  if (input.topology === 'main') {
-    return {};
+  // Closed compound plans expose their primitive commands too. An explicit deny
+  // on cat/head must remain a hard deny, never become an approvable topology ask.
+  const plan = isBashToolName(input.policyToolName) && typeof input.params.command === 'string'
+    ? compileReadOnlyProbePlan(input.params.command, { homeDir: homedir(), platform: process.platform }) : null;
+  for (const source of plan?.steps.flatMap((step) => [step.source, ...step.extraSources ?? []]) ?? []) {
+    const primitive = { ...input, params: { ...input.params, command: source } };
+    const denied = evaluateUserDeny(primitive) ?? evaluateBuiltinHardDeny(primitive);
+    if (denied) return { deny: denied };
   }
 
+  // 用户 ask 规则命中（任意工具，含 Read；Bash(rm *) 同路径）：强制进审批，不被自动放行捷径越过。
+  // deny 已在上面先行；非 main 拓扑的 topology 裁决（deny/ask）仍优先于这里的 ask。
+  const userAsk = matchUserAskRule(buildPolicyRequest(input), input.sessionId, input.executionToolName);
+  const askResult: GuardFabricGateResult = userAsk ? { forceApproval: true, userAskRuleOnly: true, traceStep: userAsk.traceStep } : {};
+
+  if (input.topology === 'main') {
+    return askResult;
+  }
+
+  const topologyResult = evaluateTopologyGate(input);
+  // Option B: the cron folder grant covers proven local reads too. Only relax the
+  // topology ask; all remaining ToolExecutor guards and in-process probe checks run.
+  if (!userAsk && input.topology === 'async_agent' && topologyResult.forceApproval
+    && topologyResult.traceStep?.rule === 'topology: bash/async_agent'
+    && isBashToolName(input.policyToolName) && typeof input.params.command === 'string'
+    && isReadOnlyProbeEnabled() && scheduleReadOnlyProbeRoot(input.sessionId, input.params.command)) {
+    logger.info('schedule_readonly_probe_topology_covered', { sessionId: input.sessionId });
+    return askResult;
+  }
+  if (topologyResult.deny || topologyResult.forceApproval) return topologyResult;
+  return askResult;
+}
+
+function evaluateTopologyGate(input: GuardFabricGateInput): GuardFabricGateResult {
   try {
     const guardDecision = getGuardFabric().evaluate({
       tool: input.policyToolName,

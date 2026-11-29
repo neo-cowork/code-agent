@@ -1,4 +1,5 @@
 import type { Message, ModelConfig, PermissionPreset, ToolDefinition } from '../../shared/contract';
+import type { RequestPermissionResult } from '../../shared/contract/permission';
 import type { SwarmAgentContextSnapshot, SwarmRunScope } from '../../shared/contract/swarm';
 import type { CancellationReason } from '../../shared/contract/cancellation';
 import type { AgentFailureCode } from '../../shared/contract/agentFailure';
@@ -58,6 +59,8 @@ export interface SubagentResult {
   /** Terminal tool events, including rejected and failed attempts. */
   toolCallCount?: number;
   iterations: number;
+  /** Files this subagent really changed (successful file-mutation tools / workspace diff), de-duplicated across turns. */
+  filesChanged?: string[];
   /** Cost incurred by this subagent */
   cost?: number;
   /** 本次 subagent 跨迭代累计的 outputTokens（dynamic-workflow BudgetTracker 计费用）。 */
@@ -75,6 +78,10 @@ export interface SubagentResult {
    */
   cancellationReason?: CancellationReason;
   failureCode?: AgentFailureCode;
+  /** Deterministic early-stop category, independent of failure-code billing/cancellation semantics. */
+  stopKind?: 'step_cap' | 'no_conclusion';
+  /** 成功返回但没有文字结论（撞步数上限 / 最后一轮只有工具调用）；只有后台注册表据此改判，前台调用方不受影响。 */
+  stopHint?: { kind: 'step_cap' | 'no_conclusion'; conclusion: string; /** 完成路径已生成的「仍在运行的后台 shell」报告（含 taskId），后台注册表改写 output 时须保留。 */ leftoverReport?: string };
   /**
    * N-SUBAGENT-ZEROTOOLS：声明了但（触发按需连接后仍）未装配上的工具名。
    * 全部未装配时配合 failureCode: ToolUnavailable 结构化失败；
@@ -104,7 +111,7 @@ export interface SubagentPermissionRequest {
 }
 
 export interface SubagentPermissionPort {
-  request(request: SubagentPermissionRequest): Promise<boolean>;
+  request(request: SubagentPermissionRequest): Promise<RequestPermissionResult>;
 }
 
 export interface SubagentHookPort {
@@ -133,6 +140,12 @@ export interface SubagentEventPort {
    * 进度要记到这上面。前台收养路径不设，执行器改用 executionAgentId。
    */
   backgroundDurableAgentId?: string;
+  /**
+   * The child no longer keeps the parent's foreground call alive: run_in_background,
+   * waitForCompletion:false, or foreground-timeout adoption (set at adoption time).
+   * Detached children must not bump the parent's composer stall clock.
+   */
+  detached?: boolean;
 }
 
 export interface SubagentAttachment {
@@ -145,6 +158,8 @@ export interface SubagentAttachment {
 }
 
 export interface SubagentExecutionContext {
+  /** Identity assigned by a detached wrapper for this spawn invocation only; never inherited by its children. */
+  managedAgentId?: string;
   /** Native run identity; never inferred from a process singleton. */
   runId?: string;
   /** Stable user message that originated the parent native turn. */

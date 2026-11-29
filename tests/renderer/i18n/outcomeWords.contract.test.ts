@@ -10,6 +10,8 @@ import {
 const I18N_DIR = path.resolve(process.cwd(), 'src/renderer/i18n');
 
 const OUTCOME_KEYS = [
+  'working',
+  'waiting-input',
   'cancelled-by-user',
   'interrupted-session-switch',
   'interrupted-restart',
@@ -21,17 +23,20 @@ const OUTCOME_KEYS = [
   'failed-unknown',
   'failed-approval-denied',
   'failed-timeout',
+  'failed-idle-reaped',
   'failed-budget',
+  'failed-step-cap',
   'failed-dependency',
   'failed-unavailable',
   'failed-upstream',
+  'delete-incomplete',
   'completed',
   'completed-with-warnings',
   'aborted',
   'goal-met',
 ] as const;
 
-const OUTCOME_AUDIENCES = ['timeline', 'badge', 'detail', 'notification'] as const;
+const OUTCOME_AUDIENCES = ['timeline', 'badge', 'detail', 'notification', 'assistant'] as const;
 
 const LEGACY_DICTIONARIES = [
   'chatTranscript.ts',
@@ -107,6 +112,13 @@ describe('outcomeWords contract', () => {
     }
   });
 
+  it.each(OUTCOME_AUDIENCES)('completed-with-warnings/%s describes an unsuccessful step in zh and en', (audience) => {
+    expect(outcomeWordsZh.outcomeWords['completed-with-warnings'][audience].reason)
+      .toBe('有步骤没有成功，结果可能不完整');
+    expect(outcomeWordsEn.outcomeWords['completed-with-warnings'][audience].reason)
+      .toBe('A step did not succeed, so the result may be incomplete');
+  });
+
   it('gives every badge outcome a reason phrase', () => {
     for (const outcome of OUTCOME_KEYS) {
       expect(outcomeWordsZh.outcomeWords[outcome].badge.reason.trim(), `zh ${outcome}`).not.toBe('');
@@ -130,6 +142,7 @@ describe('outcomeWords contract', () => {
       'interrupted-by-parent',
       'interrupted-unknown',
       'failed-timeout',
+      'failed-idle-reaped',
     ] as const) {
       expect(outcomeWordsZh.outcomeWords[outcome].timeline.label, `zh ${outcome}`).toBe('已中断');
       expect(outcomeWordsEn.outcomeWords[outcome].timeline.label, `en ${outcome}`).toBe('Interrupted');

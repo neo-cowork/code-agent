@@ -1,0 +1,234 @@
+// @vitest-environment jsdom
+import { cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ROLE_PROACTIVITY } from '../../../src/shared/constants';
+import { CRON_CONNECTOR_LOST } from '../../../src/shared/constants/cronErrors';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
+
+const h = vi.hoisted(() => ({
+  show: null as null | ((e: unknown) => void),
+  click: null as null | ((e: { payload: { id: string; sessionId?: string } }) => void),
+  unlisten: vi.fn(),
+  action: null as null | (() => void),
+  parked: [] as Array<{ sessionId: string; status: string; startedByFirstWake?: boolean }>,
+}));
+
+vi.mock('../../../src/renderer/services/ipcService', () => ({
+  default: {
+    on: (channel: string, cb: (e: unknown) => void) => {
+      if (channel === IPC_CHANNELS.NOTIFICATION_SHOW) h.show = cb;
+      return () => {};
+    },
+    invokeDomain: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+vi.mock('../../../src/renderer/services/tauriPluginFacade', () => ({
+  listenTauriEvent: vi.fn(async (_n: string, cb: (e: { payload: { id: string; sessionId?: string } }) => void) => {
+    h.click = cb;
+    return h.unlisten;
+  }),
+}));
+vi.mock('../../../src/renderer/services/sessionAutomationClient', () => ({
+  sessionAutomationClient: { listParkedApprovals: vi.fn(async () => h.parked) },
+}));
+vi.mock('../../../src/renderer/utils/osNotification', () => ({
+  postOsNotification: vi.fn(async () => undefined),
+  registerNotificationClick: vi.fn(async (cb: () => void) => {
+    h.action = cb;
+    return async () => {};
+  }),
+}));
+
+import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useCronStore } from '../../../src/renderer/stores/cronStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+
+const flush = () => new Promise((r) => setTimeout(r, 20));
+const done = { id: 'a', title: 'done', body: 'ok', sessionId: 'sess-a' };
+const ask = { id: 'b', title: 'ask', body: 'approve?', sessionId: 'sess-b', urgent: true };
+
+let open: ReturnType<typeof vi.fn>;
+const mount = async () => {
+  open = vi.fn();
+  renderHook(() => useCronOsNotification({} as never, open as never));
+  await flush();
+};
+const click = async (id: string) => { h.click!({ payload: { id } }); await flush(); };
+
+beforeEach(() => {
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  h.parked = [];
+  h.click = null;
+  h.unlisten.mockClear();
+  useCronStore.setState({ selectedJobId: null });
+  useAppStore.setState({ showCronCenter: false, cronCenterRunsRequested: false });
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+});
+
+describe('notification-clicked 路由', () => {
+  it('完成事件 → 打开该 run 的会话', async () => {
+    await mount();
+    h.show!(done);
+    await click('a');
+    expect(open).toHaveBeenCalledWith('sess-a');
+  });
+
+  it('needs-input 且有 pending 待审批 → 自动化中心 runs 页（中心已开在 jobs 也行）', async () => {
+    h.parked = [{ sessionId: 'sess-b', status: 'pending' }];
+    useAppStore.setState({ showCronCenter: true });
+    await mount();
+    h.show!(ask);
+    await click('b');
+    expect(open).not.toHaveBeenCalled();
+    expect(useAppStore.getState().showCronCenter).toBe(true);
+    expect(useAppStore.getState().cronCenterRunsRequested).toBe(true);
+  });
+
+  it.each([
+    ['用户自己发起的会话 → 回该会话（卡在聊天里原位）', { id: 'sess-b' }, 'session'],
+    ['定时运行会话 → 运行记录页', { id: 'sess-b', origin: { kind: 'cron', id: 'job-1', name: 'Daily brief' } }, 'runs'],
+    ['专家首次见面 → 回该会话', { id: 'sess-b', origin: { kind: 'cron', name: ROLE_PROACTIVITY.CADENCE_JOB_TAG, metadata: { roleId: 'calendar-expert', trigger: 'first_wake' } } }, 'session'],
+  ])('needs-input 有 pending 停车行：%s', async (_n, session, dest) => {
+    h.parked = [{ sessionId: 'sess-b', status: 'pending' }];
+    const prev = useSessionStore.getState().sessions;
+    useSessionStore.setState({ sessions: [session] as never });
+    try {
+      await mount();
+      h.show!(ask);
+      await click('b');
+      if (dest === 'session') expect(open).toHaveBeenCalledWith('sess-b');
+      else expect(open).not.toHaveBeenCalled();
+      expect(useAppStore.getState().cronCenterRunsRequested).toBe(dest === 'runs');
+    } finally {
+      useSessionStore.setState({ sessions: prev });
+    }
+  });
+
+  it('needs-input 无待审批项（或仅 orphaned）→ 会话', async () => {
+    h.parked = [{ sessionId: 'sess-b', status: 'orphaned' }];
+    await mount();
+    h.show!(ask);
+    await click('b');
+    expect(open).toHaveBeenCalledWith('sess-b');
+    expect(useAppStore.getState().cronCenterRunsRequested).toBe(false);
+  });
+
+  it('仅 jobId → 自动化中心并选中该任务', async () => {
+    await mount();
+    h.show!({ id: 'j', title: 't', body: 'b', jobId: 'job-9', urgent: true });
+    await click('j');
+    expect(open).not.toHaveBeenCalled();
+    expect(useCronStore.getState().selectedJobId).toBe('job-9');
+    expect(useAppStore.getState().showCronCenter).toBe(true);
+  });
+
+  it('signed-out connector notification opens only the Connectors tab', async () => {
+    const openCapabilityHub = vi.spyOn(useAppStore.getState(), 'openCapabilityHub');
+    const selectJob = vi.spyOn(useCronStore.getState(), 'selectJob');
+    const previousTab = useAppStore.getState().capabilityHubTab;
+    const previousVisibility = useAppStore.getState().showCapabilityHub;
+    try {
+      await mount();
+      h.show!({
+        ...ask,
+        sessionId: '',
+        jobId: 'job-connector',
+        code: CRON_CONNECTOR_LOST,
+      });
+      await click(ask.id);
+      expect(openCapabilityHub).toHaveBeenCalledExactlyOnceWith('connectors');
+      expect(useAppStore.getState().capabilityHubTab).toBe('connectors');
+      expect(open).not.toHaveBeenCalled();
+      expect(selectJob).not.toHaveBeenCalled();
+      expect(useAppStore.getState().showCronCenter).toBe(false);
+    } finally {
+      useAppStore.setState({ capabilityHubTab: previousTab, showCapabilityHub: previousVisibility });
+    }
+  });
+
+  it.each([
+    ['完成', { id: 'jc', title: 't', body: 'b', jobId: 'job-c' }, 'job-c'],
+    ['失败', { id: 'jf', title: 't', body: 'b', jobId: 'job-f', failure: true }, 'job-f'],
+  ])('%s事件仅 jobId → 自动化中心并选中该任务', async (_n, ev, jobId) => {
+    await mount();
+    h.show!(ev);
+    await click(ev.id);
+    expect(open).not.toHaveBeenCalled();
+    expect(useCronStore.getState().selectedJobId).toBe(jobId);
+    expect(useAppStore.getState().showCronCenter).toBe(true);
+  });
+
+  it('重复事件、事件+旧 onAction 只路由一次', async () => {
+    await mount();
+    h.show!(done);
+    await click('a');
+    await click('a');
+    h.action!();
+    await flush();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('两条待处理，点第一条 → 打开第一条', async () => {
+    await mount();
+    h.show!(done);
+    h.show!({ id: 'c', title: 't', body: 'b', sessionId: 'sess-c' });
+    await click('a');
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith('sess-a');
+  });
+
+  it('卸载时取消 notification-clicked 监听', async () => {
+    open = vi.fn();
+    const view = renderHook(() => useCronOsNotification({} as never, open as never));
+    await flush();
+    expect(h.unlisten).not.toHaveBeenCalled();
+    view.unmount();
+    expect(h.unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it('cold notification-clicked unknown id with sessionId and pending approval → Automation Run records', async () => {
+    h.parked = [{ sessionId: 'cold-session', status: 'pending' }];
+    await mount();
+    h.click!({ payload: { id: 'cold-id', sessionId: 'cold-session' } });
+    await flush();
+    expect(open).not.toHaveBeenCalled();
+    expect(useAppStore.getState().showCronCenter).toBe(true);
+    expect(useAppStore.getState().cronCenterRunsRequested).toBe(true);
+    h.click!({ payload: { id: 'cold-id', sessionId: 'cold-session' } });
+    await flush();
+  });
+
+  it('cold first-meeting click uses the parked origin before sessions are loaded', async () => {
+    h.parked = [{ sessionId: 'cold-session', status: 'pending', startedByFirstWake: true }];
+    const openRuns = vi.spyOn(useAppStore.getState(), 'openCronCenterRuns');
+    await mount();
+    h.click!({ payload: { id: 'cold-id', sessionId: 'cold-session' } });
+    await flush();
+    expect(open).toHaveBeenCalledExactlyOnceWith('cold-session');
+    expect(openRuns).not.toHaveBeenCalled();
+  });
+
+  it.each(['none', 'orphaned', 'other-session'])('cold notification-clicked unknown id without matching pending approval (%s) → session', async (kind) => {
+    h.parked = kind === 'none' ? [] : [{ sessionId: kind === 'other-session' ? 'another' : 'cold-session', status: kind === 'orphaned' ? 'orphaned' : 'pending' }];
+    await mount();
+    h.click!({ payload: { id: 'cold-id', sessionId: 'cold-session' } });
+    await flush();
+    expect(open).toHaveBeenCalledExactlyOnceWith('cold-session');
+    expect(useAppStore.getState().cronCenterRunsRequested).toBe(false);
+  });
+
+  it('未知 id → 不导航并 warn', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await mount();
+    h.show!(done);
+    await click('nope');
+    expect(open).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown notification id'), 'nope');
+  });
+});

@@ -2,6 +2,9 @@
 // Background Task Types - shared contract for main-side task ledgers
 // ============================================================================
 
+import type { SessionTaskDeliveryFailure } from '../constants/sessionCommandCenter';
+import type { SwarmAgentContextSnapshot } from './swarm';
+
 export type TaskStatus =
   | 'queued'
   | 'running'
@@ -23,6 +26,7 @@ export type TaskNotificationType =
   | 'task_updated'
   | 'task_completed'
   | 'task_failed'
+  | 'task_cancelled'
   | 'output_added'
   | 'custom';
 
@@ -65,11 +69,22 @@ export interface TaskOutputRef {
   metadata?: TaskMetadata;
 }
 
+/** 委派任务的助手在最终回复开头自报的结局（done 全做成 / partial 只做了一部分 / failed 没做成）。 */
+export interface TaskOutcome {
+  status: 'done' | 'partial' | 'failed';
+  /** 助手自写的一句原因：只进展开详情，折叠面不显示。 */
+  reason?: string;
+}
+
 export interface TaskFailure {
   message: string;
   reason?: string;
   exitCode?: number;
   category?: string;
+  /** 助手自报 failed / partial 时的结构化结局；各界面据它判「没做完」，不看文字。 */
+  outcome?: TaskOutcome;
+  /** 宿主的终态判决（等不到批准 / 工具连续出错）：折叠那一句由它决定，排在助手自报的通用句前面。 */
+  verdict?: SessionTaskDeliveryFailure;
 }
 
 export interface LastToolStep {
@@ -77,6 +92,13 @@ export interface LastToolStep {
   toolIndex?: number;
   toolTotal?: number;
   target?: string;
+  action?: string;
+  /** Bash 的 arguments.description；渲染端过滤（usableBashDescription）后才上屏，不是 shortDescription。 */
+  description?: string;
+  /** 产生这一步的工具调用 id（task_progress 在 prepare 阶段带来）；notRun 只按它精确落标。 */
+  callId?: string;
+  /** 该调用从未执行（被拒/封存）；缺省 = 未知或已执行。 */
+  notRun?: boolean;
   at: number;
 }
 
@@ -92,13 +114,28 @@ export interface LastToolFailure {
   at: number;
 }
 
+/** 委派任务里每次 Bash 调用的 arguments.description（可能缺）与命令；渲染端过滤后才可上屏。 */
+export interface BashStep {
+  description?: string;
+  command: string;
+  /** 工具调用 id；结果到达时按它精确标 notRun，绝不按命令文本匹配。 */
+  callId?: string;
+  /** 该调用从未执行（用户拒绝 / 主机封存）；缺省 = 已执行或未知。 */
+  notRun?: boolean;
+}
+
 export interface TaskProgress {
   current?: number;
   total?: number;
   percent?: number;
   label?: string;
   lastToolStep?: LastToolStep;
+  guiDisclosures?: SwarmAgentContextSnapshot['guiDisclosures'];
+  /** 按调用序的 Bash 步骤（最近 20 条），任务结束后仍在。 */
+  bashSteps?: BashStep[];
   lastToolFailure?: LastToolFailure;
+  /** 委派任务内失败的工具调用累计数（不论 code，不随后续成功清零）；缺省 = 无失败记录。 */
+  failedToolCalls?: number;
 }
 
 export interface TaskNotification {
@@ -140,6 +177,7 @@ export interface Task {
   durationMs?: number;
   progress?: TaskProgress;
   failure?: TaskFailure;
+  leftoverPaths?: string[];
   metadata?: TaskMetadata;
   events: TaskEvent[];
   outputRefs: TaskOutputRef[];
@@ -165,6 +203,7 @@ export interface UpsertTaskInput {
   durationMs?: number;
   progress?: TaskProgress;
   failure?: TaskFailure;
+  leftoverPaths?: string[];
   metadata?: TaskMetadata;
 }
 
@@ -217,6 +256,9 @@ export const TERMINAL_TASK_STATUSES: readonly TaskStatus[] = [
   'expired',
   'orphaned',
 ] as const;
+
+/** 台账列表给「已被用户在专家面板清除」的任务打的 metadata 标记；只有面板据此隐藏行。 */
+export const TASK_PANEL_DISMISSED_KEY = 'panelDismissed';
 
 export function isTerminalTaskStatus(status: TaskStatus): boolean {
   return TERMINAL_TASK_STATUSES.includes(status);

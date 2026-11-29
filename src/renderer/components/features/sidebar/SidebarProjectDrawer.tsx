@@ -1,3 +1,6 @@
+import { formatDateTime } from '../../../utils/formatDateTime';
+import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
+import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 import React from 'react';
 import {
   AlertTriangle,
@@ -25,8 +28,10 @@ import type {
 import type { ProjectStatus } from '@shared/contract/project';
 import { Z_LAYERS } from '../../../styles/zLayers';
 import { useI18n } from '../../../hooks/useI18n';
+import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 import type { Language, Translations } from '../../../i18n';
-import { localeForLanguage } from '../../../utils/i18nTime';
+import { interpolatePlural } from '../../../i18n/interpolate';
+import { projectArtifactKindLabel } from '../../../utils/projectArtifactKind';
 
 export interface SidebarProjectDrawerSession {
   id: string;
@@ -83,18 +88,6 @@ function getGoalStatusLabel(status: SidebarProjectGoalMeta['status'], t: Transla
   }
 }
 
-function getArtifactKindLabel(kind: SidebarProjectArtifactMeta['kind'], t: Translations): string {
-  const k = t.sidebarProject.artifactKind;
-  switch (kind) {
-    case 'process-output':
-      return k.processOutput;
-    case 'process-log':
-      return k.processLog;
-    default:
-      return k[kind] ?? kind;
-  }
-}
-
 function getProjectStatusLabel(status: ProjectStatus, t: Translations): string {
   const p = t.sidebarProject;
   if (status === 'idle') return p.statusIdle;
@@ -106,7 +99,7 @@ function formatRelativeUpdatedAt(timestamp: number | undefined, language: Langua
   if (!timestamp || !Number.isFinite(timestamp)) {
     return null;
   }
-  return new Date(timestamp).toLocaleString(localeForLanguage(language));
+  return formatDateTime(timestamp, language);
 }
 
 function getGoalStatusIcon(status: SidebarProjectGoalMeta['status']): React.ReactNode {
@@ -116,17 +109,17 @@ function getGoalStatusIcon(status: SidebarProjectGoalMeta['status']): React.Reac
   return <Target className="h-3.5 w-3.5 text-badge-accent" />;
 }
 
-function formatArtifactMeta(artifact: SidebarProjectArtifactMeta, t: Translations): string {
+function formatArtifactMeta(artifact: SidebarProjectArtifactMeta, t: Translations, language: 'zh' | 'en'): string {
   return [
-    getArtifactKindLabel(artifact.kind, t),
+    projectArtifactKindLabel(artifact.kind, t.sidebarProject.artifactKind),
     artifact.toolName?.trim(),
-    artifact.sessionTitle?.trim(),
+    artifact.sessionTitle ? getDisplaySessionTitle(artifact.sessionTitle, language) : undefined,
   ].filter(Boolean).join(' · ');
 }
 
 function getPrimaryPath(paths: string[], t: Translations): string {
   const primary = paths.find((path) => path.trim());
-  return primary || t.sidebarProject.unboundWorkspace;
+  return primary ? formatPathForDisplay(primary) : t.sidebarProject.unboundWorkspace;
 }
 
 export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
@@ -149,6 +142,7 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
   onSetProjectStatus,
 }) => {
   const { t, language } = useI18n();
+  const localizeRole = useLocalizeRole();
   const p = t.sidebarProject;
   const [editingProject, setEditingProject] = React.useState(false);
   const [draftName, setDraftName] = React.useState(title);
@@ -430,7 +424,7 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
                         <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-200">{artifact.title}</span>
                         {canOpen && <ArrowRight className="h-3.5 w-3.5 shrink-0 text-zinc-600" />}
                       </div>
-                      <div className="mt-0.5 truncate pl-5 text-[10px] text-zinc-600">{formatArtifactMeta(artifact, t)}</div>
+                      <div className="mt-0.5 truncate pl-5 text-[10px] text-zinc-600">{formatArtifactMeta(artifact, t, language)}</div>
                     </button>
                   );
                 })}
@@ -456,7 +450,7 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
                   <button /* ds-allow:button: 会话卡片，全宽左对齐多行内容+当前态边框，primitive 居中变体不兼容 */
                     key={session.id}
                     type="button"
-                    aria-label={p.openProjectSession.replace('{title}', session.title)}
+                    aria-label={p.openProjectSession.replace('{title}', getDisplaySessionTitle(session.title, language))}
                     title={session.lastActiveTitle}
                     onClick={() => { void onOpenSession(session.id); }}
                     className={`rounded-md border px-2.5 py-2 text-left transition-colors hover:bg-zinc-800/70 ${
@@ -466,7 +460,7 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-200">{session.title}</span>
+                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-200">{getDisplaySessionTitle(session.title, language)}</span>
                       {session.typeLabel && (
                         <span className="shrink-0 rounded border border-zinc-700 bg-zinc-950/60 px-1.5 py-0.5 text-[10px] text-zinc-500">
                           {session.typeLabel}
@@ -480,7 +474,7 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
                     </div>
                     <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[10px] text-zinc-600">
                       <span className="min-w-0 flex-1 truncate">
-                        {session.summary || session.workingDirectory || p.messageCount.replace('{count}', String(session.messageCount ?? 0))}
+                        {session.summary || interpolatePlural(p.messageCount, session.messageCount ?? 0)}
                       </span>
                     </div>
                     <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1">
@@ -515,7 +509,7 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
                   </button>
                 ))}
                 {sessions.length > 12 && (
-                  <div className="px-1 text-[10px] text-zinc-600">{p.moreSessionsHidden.replace('{count}', String(sessions.length - 12))}</div>
+                  <div className="px-1 text-[10px] text-zinc-600">{interpolatePlural(p.moreSessionsHidden, sessions.length - 12)}</div>
                 )}
               </div>
             ) : (
@@ -536,7 +530,7 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
                   <div className="text-[10px] font-medium text-zinc-500">{p.workspace}</div>
                   <div className="mt-1 grid gap-1">
                     {paths.slice(0, 6).map((path) => (
-                      <div key={path} className="truncate text-[11px] text-zinc-400">{path}</div>
+                      <div key={path} className="truncate text-[11px] text-zinc-400">{formatPathForDisplay(path)}</div>
                     ))}
                   </div>
                 </div>
@@ -547,7 +541,7 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
                   <div className="mt-1 flex flex-wrap gap-1">
                     {visibleRoles.map((roleId) => (
                       <span key={roleId} className="rounded border border-zinc-800 bg-zinc-950/50 px-1.5 py-0.5 text-[10px] text-zinc-500">
-                        {roleId}
+                        {localizeRole(roleId, { name: roleId }).name}
                       </span>
                     ))}
                   </div>

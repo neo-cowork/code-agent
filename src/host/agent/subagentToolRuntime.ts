@@ -1,3 +1,4 @@
+import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
 import { createRunContext } from '../runtime/runContext';
 import { resolveBackgroundWorkspaceAuthority } from '../runtime/workspaceAuthority';
 import { createWorkspaceScope, isPathWithinRoot } from '../runtime/workspaceScope';
@@ -11,9 +12,11 @@ import { permissionModeAutoApproves, type PermissionMode } from '../permissions/
 import { resolveSessionPermissionMode } from '../tools/toolPermissionClassification';
 import { mustAskUnderAcceptEdits } from '../tools/externalSideEffect';
 import { isAgentWorktreePath } from './agentWorktreePath';
+import { isTaskOutputFileWriteAuthorized } from '../tools/fileWriteClassification';
 import type { ToolExecutionRequest } from './subagentPipeline';
 import type { SubagentExecutionContext } from './subagentExecutorTypes';
 import type { SubagentEventIdentity } from './subagentLifecycleEvents';
+import { getBackgroundSubagentRegistry } from './backgroundSubagentRegistry';
 
 /**
  * N-EVAL-POLICY-WRITE-BOUNDARY-ENABLE 修复轮 2：worktree 子代理重建 scope 时保留
@@ -65,13 +68,22 @@ function inheritParentAdditionalRoots(
   return createWorkspaceScope(worktreeScope.projectId, roots);
 }
 
+type SubagentPolicyDecision = 'deny' | 'ask' | { decision: 'deny' | 'ask'; reason?: string; policyName?: string; forceConfirm?: boolean };
+
+export interface SubagentToolPolicy {
+  allowedTools: Set<string>;
+  policyName?: string;
+  check: (toolName: string, params: Record<string, unknown>) => SubagentPolicyDecision;
+}
+
 export function createSubagentToolRuntime(input: {
   context: SubagentExecutionContext;
   sessionId: string;
   effectiveMode: string;
   identity: SubagentEventIdentity;
   allowedToolNames: Set<string>;
-  checkToolExecution(request: ToolExecutionRequest): boolean;
+  policyName?: string;
+  checkToolExecution(request: ToolExecutionRequest): boolean | { allowed: boolean; reason?: string; forceConfirm?: boolean };
 }) {
   const { context } = input;
   const worktreeWorkspace = isAgentWorktreePath(context.cwd) ? context.cwd : undefined;
@@ -95,10 +107,12 @@ export function createSubagentToolRuntime(input: {
   const executor = new ToolExecutor({
     workingDirectory: nativeRunContext?.cwd ?? context.cwd,
     runContext: nativeRunContext,
+    spawnParentRunId: context.parentNativeRunId,
     // N-EVAL-POLICY-WRITE-BOUNDARY-ENABLE：这里不走 forRun 派生，父执行器的写边界
     // 开关必须显式继承——漏传等于子代理绕过写边界（#1686 第四轮 ai-review 形状）。
     restrictWritesToWorkspace: context.restrictWritesToWorkspace === true,
     permissionModeOverride: input.effectiveMode as PermissionMode,
+    permissionModeOverrideIsInheritedCeiling: true,
     // 拓扑由构造点显式标注（SubagentExecutionContext.executionTopology），缺省 main：
     // 未标注的子 agent 路径不受 TOPOLOGY_RULES 约束（Option A 保守默认）。
     executionTopology: context.executionTopology ?? 'main',
@@ -110,7 +124,11 @@ export function createSubagentToolRuntime(input: {
     requestPermission: async (request) => {
       const forceConfirm = request.forceConfirm === true;
       // 限流在 spawn 之后才置位，不能用构造时的 effectiveMode 决定免确认。
-      const mode = resolveSessionPermissionMode(input.effectiveMode as PermissionMode, input.sessionId);
+      const mode = resolveSessionPermissionMode(
+        input.effectiveMode as PermissionMode,
+        input.sessionId,
+        true,
+      );
       if (
         !forceConfirm
         && (
@@ -119,24 +137,76 @@ export function createSubagentToolRuntime(input: {
         )
         // acceptEdits 下连接器写以 type:'file_write' 进来，档位判据只看 type 会放过工具名——
         // 出站 / 不可逆 / 进程类工具（mustAskUnderAcceptEdits）仍要落到 permission.request。
-        && !(mode === 'acceptEdits' && mustAskUnderAcceptEdits(request.tool))
+        && !(mode === 'acceptEdits' && (mustAskUnderAcceptEdits(request.tool) || request.tool === 'ExcelAutomate'))
       ) return true;
-      return context.permission.request({ ...request, ...input.identity });
+      const result = await context.permission.request({ ...request, sessionId: input.sessionId, ...input.identity });
+      // 只记真人的决定：批准看 approvalSource==='user'，拒绝只认显式的 denialSource==='user'（裸 false 来源不明，不记）。
+      const agentId = input.identity.agentId;
+      if (agentId && typeof result === 'object') {
+        if (result.approved && result.approvalSource === 'user') {
+          getBackgroundSubagentRegistry().recordUserApprovalDecision(agentId, 'approved');
+        } else if (!result.approved && result.denialSource === 'user') {
+          getBackgroundSubagentRegistry().recordUserApprovalDecision(agentId, 'denied');
+        }
+      }
+      return result;
     },
   });
+  const policyName = input.policyName || 'subagent pipeline';
   const policy = {
     allowedTools: input.allowedToolNames,
-    check: (toolName: string, params: Record<string, unknown>): 'deny' | 'ask' => {
+    policyName,
+    check: (
+      toolName: string,
+      params: Record<string, unknown>,
+    ): SubagentPolicyDecision => {
       const definition = context.resolver.getDefinition(toolName);
       const request: ToolExecutionRequest = {
+        taskOutputAuthorized: isTaskOutputFileWriteAuthorized(toolName, params, {
+          sessionId: input.sessionId,
+          permissionMode: resolveSessionPermissionMode(input.effectiveMode as PermissionMode, input.sessionId, true),
+          workingDirectory: context.cwd,
+        }),
         toolName,
-        permissionLevel: definition?.permissionLevel ?? 'read',
+        permissionLevel: toolName === 'ExcelAutomate' && EXCEL_READ_ACTIONS.has(String(params.action ?? '')) ? 'read' : definition?.permissionLevel ?? 'read',
         path: (params.path as string | undefined) ?? (params.file_path as string | undefined),
         command: params.command as string | undefined,
         url: params.url as string | undefined,
       };
-      return input.checkToolExecution(request) ? 'ask' : 'deny';
+      const outcome = input.checkToolExecution(request);
+      if (typeof outcome === 'boolean') {
+        return outcome ? 'ask' : { decision: 'deny', reason: 'Permission denied', policyName };
+      }
+      if (outcome.allowed) return outcome.forceConfirm ? { decision: 'ask', forceConfirm: true } : 'ask';
+      return { decision: 'deny', reason: outcome.reason || 'Permission denied', policyName };
     },
   };
   return { executor, policy };
+}
+
+export function evaluateSubagentPolicyDenial(
+  subagentPolicy: SubagentToolPolicy,
+  toolName: string,
+  params: Record<string, unknown>,
+): { denial: { error: string; reason: string; policyName: string } | null; forceConfirm: boolean } {
+  const result = subagentPolicy.check(toolName, params);
+  if (result === 'ask') return { denial: null, forceConfirm: false };
+  if (result === 'deny') {
+    const policyName = subagentPolicy.policyName || 'subagent pipeline';
+    return {
+      forceConfirm: false,
+      denial: {
+        policyName,
+        reason: 'Permission denied',
+        error: `Denied by subagent permission policy (${policyName}): Permission denied (${toolName})`,
+      },
+    };
+  }
+  if (result.decision === 'ask') return { denial: null, forceConfirm: result.forceConfirm === true };
+  const policyName = result.policyName || subagentPolicy.policyName || 'subagent pipeline';
+  const reason = result.reason || 'Permission denied';
+  return {
+    forceConfirm: false,
+    denial: { policyName, reason, error: `Denied by subagent permission policy (${policyName}): ${reason} (${toolName})` },
+  };
 }

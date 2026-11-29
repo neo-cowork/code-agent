@@ -2,6 +2,7 @@
 // Config Service - Manage application settings
 // ============================================================================
 
+import os from 'os';
 import path from 'path';
 import fs from 'fs/promises';
 import { watch, type FSWatcher } from 'node:fs';
@@ -11,7 +12,9 @@ import type { IReadConfigService, ServiceApiKey } from '../../../shared/contract
 import * as dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import { getSecureStorage } from './secureStorage';
+import { resolveProviderKey } from './configProviderKey';
 import { createLogger } from '../infra/logger';
+import { bindBackgroundTaskUiLanguage } from '../../config/backgroundTaskLocale';
 import { getPolicyEngine } from '../../permissions/policyEngine';
 import { hydratePersistedPermissionMode } from '../../permissions/modes';
 import { setProviderConcurrencyOverrides } from '../../model/concurrencyLimiter';
@@ -36,7 +39,6 @@ import { assertValidUserPermissionRules } from '../../../shared/permissionRuleSy
 import {
   CONFIG_SELF_WRITE_WINDOW_MS,
   CONFIG_WATCH_DEBOUNCE_MS,
-  PROVIDER_ENV_KEY_MAP,
   SERVICE_ENV_KEY_MAP,
   SHARED_MODEL_PROVIDER_KEYS,
   SHARED_SEARCH_SERVICE_KEYS,
@@ -107,6 +109,7 @@ export class ConfigService implements IReadConfigService {
   private configWatcher: FSWatcher | null = null;
   private configWatchTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSelfWriteAt = 0;
+  private lastSelfWriteContent = '';
   private settingsUpdatedListeners: Array<(settings: AppSettings) => void> = [];
 
   constructor() {
@@ -220,9 +223,12 @@ export class ConfigService implements IReadConfigService {
    * 刻意不做 restoreFromKeychain / migrate / save —— 那些是启动一次性逻辑,
    * 且 save 会写盘从而触发 watcher 回环。
    */
-  async reloadFromDisk(): Promise<boolean> {
+  async reloadFromDisk(skipUnchangedSelfWrite = false): Promise<boolean> {
     try {
       const data = await fs.readFile(this.configPath, 'utf-8');
+      if (skipUnchangedSelfWrite
+        && Date.now() - this.lastSelfWriteAt < CONFIG_SELF_WRITE_WINDOW_MS
+        && data === this.lastSelfWriteContent) return false;
       const loaded = parseJsonValue(data);
       if (!isRecord(loaded)) {
         logger.warn('Config reload skipped: file is not a JSON object');
@@ -246,7 +252,7 @@ export class ConfigService implements IReadConfigService {
 
   /**
    * 监听 config.json 的外部改动并热重载。app 内通过 updateSettings 的修改
-   * 会经 save() 标记 lastSelfWriteAt 被跳过,只响应外部编辑。
+   * 经 save() 记录写入时间与内容，watcher 只跳过内容未变的自身写入。
    * @param onReloaded 热重载成功后的回调(供上层广播给 renderer 等)
    */
   startWatchingConfigFile(onReloaded?: () => void): void {
@@ -256,15 +262,15 @@ export class ConfigService implements IReadConfigService {
     try {
       this.configWatcher = watch(dir, (_eventType, filename) => {
         if (filename !== base) return;
-        // 跳过本进程 save() 触发的写入,避免热重载回环
-        if (Date.now() - this.lastSelfWriteAt < CONFIG_SELF_WRITE_WINDOW_MS) return;
         if (this.configWatchTimer) clearTimeout(this.configWatchTimer);
         this.configWatchTimer = setTimeout(() => {
-          void this.reloadFromDisk().then((ok) => {
+          void this.reloadFromDisk(true).then((ok) => {
             if (ok && onReloaded) onReloaded();
           });
         }, CONFIG_WATCH_DEBOUNCE_MS);
+        this.configWatchTimer.unref();
       });
+      this.configWatcher.unref();
       this.configWatcher.on('error', (error) => {
         logger.warn('Config watcher error (non-fatal)', { error: String(error) });
       });
@@ -610,11 +616,15 @@ export class ConfigService implements IReadConfigService {
     if (settings.models?.providers) {
       for (const provider of Object.keys(settings.models.providers)) {
         const apiKey = storage.getApiKey(provider);
-        const apiKeyConfigured = Boolean(apiKey || this.getApiKey(provider as ModelProvider));
-        settings.models.providers[provider as keyof typeof settings.models.providers].apiKeyConfigured = apiKeyConfigured;
+        const resolved = resolveProviderKey(provider as ModelProvider, this.settings, storage);
+        const providerConfig = settings.models.providers[provider as ModelProvider];
+        providerConfig.apiKeyConfigured = Boolean(apiKey || resolved.key);
+        delete providerConfig.apiKeySource;
+        if (resolved.source) providerConfig.apiKeySource = resolved.source;
       }
     }
 
+    settings.hostHomeDir = os.homedir();
     return settings;
   }
 
@@ -649,6 +659,8 @@ export class ConfigService implements IReadConfigService {
   }
 
   async updateSettings(updates: Partial<AppSettings>): Promise<void> {
+    // hostHomeDir 是只读运行时注入字段，绝不落盘
+    if ('hostHomeDir' in updates) delete updates.hostHomeDir;
     // SECURITY: Prevent enabling devModeAutoApprove outside an explicit dev slot.
     if (updates.permissions?.devModeAutoApprove !== undefined) {
       if (!isDevSlotRuntime() && updates.permissions.devModeAutoApprove) {
@@ -892,38 +904,7 @@ export class ConfigService implements IReadConfigService {
   }
 
   getApiKey(provider: ModelProvider): string | undefined {
-    // Priority: secure storage > environment variable
-    const storage = getSecureStorage();
-    const secureKey = normalizeApiKey(storage.getApiKey(provider));
-    if (secureKey) return secureKey;
-
-    // Legacy: check config.json (for migration)
-    const configKey = normalizeApiKey(this.settings.models.providers[provider]?.apiKey);
-    if (configKey) {
-      // Migrate to secure storage
-      storage.setApiKey(provider, configKey);
-      // Remove from config (will be saved on next settings update)
-      delete this.settings.models.providers[provider]?.apiKey;
-      return configKey;
-    }
-
-    // 控制面托管 key 兜底（登录后下发，用户自配 key 优先；与 getServiceApiKey 的
-    // 「user > cloud managed > env」次序一致）
-    const managedCloudKey = normalizeApiKey(storage.getApiKey(getCloudManagedProviderKeyId(provider)));
-    if (managedCloudKey) return managedCloudKey;
-
-    // Fallback to environment variable
-    const envKeyMap = PROVIDER_ENV_KEY_MAP;
-
-    const envKey = envKeyMap[provider];
-    const primaryEnvKey = normalizeApiKey(envKey ? process.env[envKey] : undefined);
-    if (primaryEnvKey) return primaryEnvKey;
-
-    if (provider === 'moonshot') {
-      return normalizeApiKey(process.env.KIMI_K25_API_KEY);
-    }
-
-    return undefined;
+    return resolveProviderKey(provider, this.settings, getSecureStorage()).key;
   }
 
   hasConfiguredKey(provider: string): boolean {
@@ -1129,9 +1110,11 @@ export class ConfigService implements IReadConfigService {
       // Save config (API keys are stored in SecureStorage, not here)
       const toSave = this.sanitizeSettingsForSave(this.settings);
 
+      const serialized = JSON.stringify(toSave, null, 2);
       // mode 只在新建文件时生效；存量文件靠启动扫层收紧（config/dataDirPermissions）
-      await fs.writeFile(this.configPath, JSON.stringify(toSave, null, 2), { mode: 0o600 });
-      // 标记本进程刚写过盘,让 config 热重载 watcher 忽略这次自身写入
+      await fs.writeFile(this.configPath, serialized, { mode: 0o600 });
+      // watcher 只忽略内容相同的自身写入，窗口内的外部编辑仍会生效
+      this.lastSelfWriteContent = serialized;
       this.lastSelfWriteAt = Date.now();
 
       // Also sync key settings to Keychain for persistence across reinstalls
@@ -1258,3 +1241,5 @@ export function getConfigService(): ConfigService {
   }
   return configServiceInstance;
 }
+
+bindBackgroundTaskUiLanguage(() => getConfigService().getSettings().ui.language);

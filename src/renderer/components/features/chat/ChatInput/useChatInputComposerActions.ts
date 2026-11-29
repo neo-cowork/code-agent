@@ -1,10 +1,18 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type React from 'react';
 import type { MessageAttachment } from '@shared/contract';
 import type { SpeechTranscribeResult } from '@shared/contract';
 import type { ConversationVoiceInputMetadata } from '@shared/contract/conversationEnvelope';
 import { UI } from '@shared/constants';
+import { useI18n } from '../../../../hooks/useI18n';
+import { toast } from '../../../../hooks/useToast';
+import { createLogger } from '../../../../utils/logger';
+import { mergeAttachments } from './attachmentDedupe';
+import { dismissAttachmentLimitToast } from './attachmentMergeToast';
+import { notifyAttachmentMerge } from './attachmentDiscard';
 import type { InputAreaRef } from './InputArea';
+
+const logger = createLogger('useChatInputComposerActions');
 
 type VoiceInputContextValue = {
   anchor: string;
@@ -14,7 +22,8 @@ type VoiceInputContextValue = {
 export interface UseChatInputComposerActionsParams {
   processFile: (file: File) => Promise<MessageAttachment | null>;
   inputAreaRef: React.RefObject<InputAreaRef | null>;
-  setIsUploading: React.Dispatch<React.SetStateAction<boolean>>;
+  setIsUploading: (uploading: boolean) => void;
+  attachmentCount: number;
   setAttachments: React.Dispatch<React.SetStateAction<MessageAttachment[]>>;
   setValue: React.Dispatch<React.SetStateAction<string>>;
   setVoiceInputContext: React.Dispatch<React.SetStateAction<VoiceInputContextValue>>;
@@ -30,10 +39,39 @@ export function useChatInputComposerActions(params: UseChatInputComposerActionsP
     processFile,
     inputAreaRef,
     setIsUploading,
+    attachmentCount,
     setAttachments,
     setValue,
     setVoiceInputContext,
   } = params;
+  const { t } = useI18n();
+
+  const previousAttachmentCount = useRef(attachmentCount);
+  // Removing attachments or sending makes the previous limit warning stale.
+  useEffect(() => {
+    if (attachmentCount < previousAttachmentCount.current) dismissAttachmentLimitToast();
+    previousAttachmentCount.current = attachmentCount;
+  }, [attachmentCount]);
+
+  const appendAttachments = useCallback((incoming: MessageAttachment[]) => {
+    if (incoming.length === 0) return;
+    setAttachments((prev) => {
+      const result = mergeAttachments(prev, incoming, UI.MAX_ATTACHMENTS);
+      notifyAttachmentMerge(result, t.chatInput);
+      return result.attachments;
+    });
+  }, [setAttachments, t.chatInput]);
+
+  // processFile 抛异常时不能静默：否则用户选了文件却既没有 chip 也没有任何提示
+  const processFileOrToast = async (file: File): Promise<MessageAttachment | null> => {
+    try {
+      return await processFile(file);
+    } catch (error) {
+      logger.error('processFile threw', error, { fileName: file.name });
+      toast.show('error', t.chatInput.uploadProcessFailed.replace('{name}', file.name));
+      return null;
+    }
+  };
 
   // 处理文件选择
   const handleFileSelect = async (files: FileList) => {
@@ -41,12 +79,10 @@ export function useChatInputComposerActions(params: UseChatInputComposerActionsP
     try {
       const newAttachments: MessageAttachment[] = [];
       for (const file of Array.from(files)) {
-        const attachment = await processFile(file);
+        const attachment = await processFileOrToast(file);
         if (attachment) newAttachments.push(attachment);
       }
-      if (newAttachments.length > 0) {
-        setAttachments((prev) => [...prev, ...newAttachments].slice(0, UI.MAX_ATTACHMENTS_FILE_SELECT));
-      }
+      appendAttachments(newAttachments);
     } finally {
       setIsUploading(false);
     }
@@ -56,14 +92,18 @@ export function useChatInputComposerActions(params: UseChatInputComposerActionsP
   const handleImagePaste = useCallback(async (file: File) => {
     setIsUploading(true);
     try {
-      const attachment = await processFile(file);
-      if (attachment) {
-        setAttachments((prev) => [...prev, attachment].slice(0, UI.MAX_ATTACHMENTS_FILE_SELECT));
+      let attachment: MessageAttachment | null = null;
+      try {
+        attachment = await processFile(file);
+      } catch (error) {
+        logger.error('processFile threw', error, { fileName: file.name });
+        toast.show('error', t.chatInput.uploadProcessFailed.replace('{name}', file.name));
       }
+      if (attachment) appendAttachments([attachment]);
     } finally {
       setIsUploading(false);
     }
-  }, [processFile, setAttachments, setIsUploading]);
+  }, [processFile, appendAttachments, setIsUploading, t.chatInput]);
 
   // 移除附件
   const removeAttachment = (id: string) => {

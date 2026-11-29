@@ -1,10 +1,12 @@
 // ContextAssembly - Persistent system context stack and context event ledger.
 import type { Message } from '../../../../shared/contract';
+import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../../shared/constants/tools';
 import type {
   ContextEventRecord,
   ContextInjectionSource,
 } from '../../../context/contextEventLedger';
 import { getSessionManager } from '../../../services';
+import { createSessionAccessRetry, isSessionNotAccessibleError } from '../../../services/commandCenter/sessionAccessRetry';
 import type { SystemEventMessageMetadata } from '../../../../shared/contract/systemEventRegistry';
 import { estimateTokens } from '../../../context/tokenOptimizer';
 import { getContextEventLedger } from '../../../context/contextEventLedger';
@@ -12,13 +14,19 @@ import type { ContextAssemblyCtx } from './shared';
 import type { AdvisoryTailKey } from '../turnState';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { attachMessageCorrelation } from '../turnQuality';
+import { MAX_STEPS_REASON } from '../maxStepsFallback';
 import { getHarnessKnob } from '../harnessKnobs';
+import { createLogger } from '../../../services/infra/logger';
+import { detectReplyEgressLeaks } from '../../../../shared/replyEgressLeakDetect';
+import { userFacingMessage } from '../narrationSuppression';
 import {
   logger,
   MAX_PERSISTENT_SYSTEM_CONTEXT_ITEMS,
   MAX_PERSISTENT_SYSTEM_CONTEXT_ITEM_TOKENS,
   normalizePersistentSystemContextKey,
 } from './shared';
+
+const replyEgressLogger = createLogger('ReplyEgress');
 
 const CONTEXT_ASSEMBLY_PERSISTED_MESSAGE = Symbol.for('code-agent.contextAssembly.persistedMessage');
 const CONTEXT_INJECTION_METADATA = Symbol.for('code-agent.contextAssembly.injectionMetadata');
@@ -34,6 +42,8 @@ type ContextInjectionMessage = Message & {
 };
 
 const bufferedInjectionSources = new WeakMap<object, Set<ContextInjectionSource>>();
+const visibleQuestionCallIds = new WeakMap<ContextAssemblyCtx['runtime'], Set<string>>();
+const questionToolNames = new Set<string>(ASK_USER_QUESTION_TOOL_NAMES);
 
 function markMessagePersistedByContextAssembly(message: Message): void {
   Object.defineProperty(message, CONTEXT_ASSEMBLY_PERSISTED_MESSAGE, {
@@ -240,16 +250,64 @@ export function inferBufferedSystemMessageCategory(ctx: ContextAssemblyCtx, cont
  * formatTerminalError 只取 message，不带堆栈），所以写成人话而不是技术描述。
  */
 class MessagePersistenceError extends Error {
-  constructor() {
-    super('对话记录写入失败，已停止本轮工具执行，避免产生记录里查不到的改动。请检查磁盘空间和数据库状态后重试。');
+  constructor(loginChanged = false) {
+    super(loginChanged
+      ? '登录状态已变化，任务已停止，可以重新登录后重试。'
+      : '对话记录写入失败，已停止本轮工具执行，避免产生记录里查不到的改动。请检查磁盘空间和数据库状态后重试。');
     this.name = 'MessagePersistenceError';
   }
 }
 
 export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Message): Promise<void> {
+  if (ctx.runtime.foregroundToolFace && ctx.runtime.maxIterations > 1
+    && ctx.runtime.control.forceFinalResponseReason === MAX_STEPS_REASON
+    && message.role === 'assistant' && !message.toolCalls?.length) {
+    message.metadata = { ...message.metadata, stoppedByStepLimit: true };
+  }
   message.metadata = attachMessageCorrelation(ctx.runtime, message.metadata);
-  if (ctx.runtime.historyVisibility === 'meta') {
+  const isMetaRun = ctx.runtime.historyVisibility === 'meta';
+  const questionCalls = isMetaRun && message.role === 'assistant' && !message.isMeta
+    ? message.toolCalls?.filter((call) => questionToolNames.has(call.name))
+    : undefined;
+  let questionIds = visibleQuestionCallIds.get(ctx.runtime);
+  const answersVisibleQuestion = isMetaRun && message.role === 'tool'
+    && message.toolResults?.some((result) => questionIds?.has(result.toolCallId));
+  // Show the question prelude before dispatch can open its card. Keep failed-command
+  // results visible too, with their assistant call revealed separately after persistence.
+  const failedCommandCallIds = isMetaRun && message.role === 'tool'
+    ? (message.toolResults ?? [])
+      .filter((result) => !result.success && result.metadata?.code === 'COMMAND_FAILED')
+      .map((result) => result.toolCallId)
+    : [];
+  if (isMetaRun && !questionCalls?.length && !answersVisibleQuestion && failedCommandCallIds.length === 0) {
     message.isMeta = true;
+  }
+
+  if (message.role === 'assistant' && !message.isMeta && typeof message.content === 'string') {
+    try {
+      const leak = detectReplyEgressLeaks(message.content, ctx.runtime.turn?.runUserPrompt ?? '', {
+        hasToolCalls: (message.toolCalls?.length ?? 0) > 0,
+      });
+      const suppress = (message.toolCalls?.length ?? 0) > 0 && leak.categories.includes('english_reply_to_zh');
+      if (suppress) message.metadata = { ...message.metadata, narrationSuppressed: true };
+      if (leak.categories.length > 0) {
+        replyEgressLogger.warn('Reply egress leak detected', {
+          reason: 'reply_egress_leak_detected',
+          action: suppress ? 'suppressed' : 'observed',
+          sessionId: ctx.runtime.sessionId,
+          messageId: message.id,
+          categories: leak.categories,
+          matches: leak.matchedTokens,
+        });
+      }
+    } catch (error) {
+      replyEgressLogger.warn('Reply egress probe failed', {
+        reason: 'reply_egress_probe_error',
+        sessionId: ctx.runtime.sessionId,
+        messageId: message.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   ctx.runtime.messages.push(message);
@@ -261,43 +319,91 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
   // 两条路径**都**失败时抛（fail-closed）——调用方 messageProcessor 紧接着就 dispatch
   // 工具，落库不成还往下走等于执行一批记录里根本不存在的副作用，重启后无从追溯。
   let persisted = false;
+  const stored = userFacingMessage(message);
   // 只有「真尝试写过且全失败」才算失败。没有 callback 也没有 sessionId 的运行时
   // （一次性/无持久化场景）本就不写库，那不是故障，不能拿它挡住工具。
   let attempted = false;
 
-  if (ctx.runtime.persistMessage) {
-    attempted = true;
-    try {
-      await ctx.runtime.persistMessage(message);
-      persisted = true;
-    } catch (error) {
-      logger.warn('[ContextAssembly] persistMessage callback failed; falling back to sessionManager', {
-        sessionId: ctx.runtime.sessionId,
-        messageId: message.id,
-        role: message.role,
-        error: error instanceof Error ? error.message : String(error),
-      });
+  let persistenceError: unknown;
+  const persist = async (): Promise<void> => {
+    if (ctx.runtime.persistMessage) {
+      attempted = true;
+      try {
+        await ctx.runtime.persistMessage(stored);
+        persisted = true;
+      } catch (error) {
+        persistenceError = error;
+        logger.warn('[ContextAssembly] persistMessage callback failed; falling back to sessionManager', {
+          sessionId: ctx.runtime.sessionId,
+          messageId: message.id,
+          role: message.role,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
-  }
 
-  if (!persisted && ctx.runtime.sessionId) {
-    attempted = true;
-    try {
-      const sessionManager = getSessionManager();
-      await sessionManager.addMessageToSession(ctx.runtime.sessionId, message);
-      persisted = true;
-    } catch (error) {
-      logger.warn('[ContextAssembly] sessionManager.addMessageToSession failed', {
-        sessionId: ctx.runtime.sessionId,
-        messageId: message.id,
-        role: message.role,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    if (!persisted && ctx.runtime.sessionId) {
+      attempted = true;
+      try {
+        const sessionManager = getSessionManager();
+        await sessionManager.addMessageToSession(ctx.runtime.sessionId, stored);
+        persisted = true;
+      } catch (error) {
+        persistenceError = error;
+        logger.warn('[ContextAssembly] sessionManager.addMessageToSession failed', {
+          sessionId: ctx.runtime.sessionId,
+          messageId: message.id,
+          role: message.role,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
+  };
+  await persist();
+
+  if (!persisted && isSessionNotAccessibleError(persistenceError)) {
+    logger.warn('[ContextAssembly] waiting for session owner before persisting message', {
+      reason: 'message_persistence_waiting_for_owner',
+      sessionId: ctx.runtime.sessionId,
+      messageId: message.id,
+    });
+    // This await is before messageProcessor dispatches tools. Each retry still uses
+    // the original owner-filtered persistence paths; no write authority is retained.
+    await new Promise<void>((resolve, reject) => {
+      createSessionAccessRetry({
+        reasonKey: 'message_persistence',
+        attemptsUsed: 1,
+        logContext: { sessionId: ctx.runtime.sessionId, messageId: message.id },
+        attempt: async () => {
+          await persist();
+          if (!persisted) throw persistenceError;
+        },
+        onSettled: (outcome) => {
+          if (outcome === 'written') {
+            logger.warn('[ContextAssembly] message persistence resumed for session owner', {
+              reason: 'message_persistence_owner_resumed',
+              sessionId: ctx.runtime.sessionId,
+              messageId: message.id,
+            });
+            resolve();
+          } else {
+            reject(new MessagePersistenceError(outcome === 'exhausted'));
+          }
+        },
+        logger,
+      }).start();
+    });
   }
 
   if (persisted) {
     markMessagePersistedByContextAssembly(message);
+    if (questionCalls?.length) {
+      if (!questionIds) {
+        questionIds = new Set();
+        visibleQuestionCallIds.set(ctx.runtime, questionIds);
+      }
+      for (const call of questionCalls) questionIds.add(call.id);
+    }
     if (
       ctx.runtime.sessionId
       && message.role === 'assistant'
@@ -314,6 +420,7 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
         });
       }
     }
+    if (failedCommandCallIds.length > 0) await revealCommandCallMessages(ctx, failedCommandCallIds);
   } else {
     logger.warn('[ContextAssembly] message NOT persisted to db', {
       sessionId: ctx.runtime.sessionId,
@@ -322,6 +429,29 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
       hasCallback: !!ctx.runtime.persistMessage,
     });
     if (attempted) throw new MessagePersistenceError();
+  }
+}
+
+/**
+ * 发起失败命令的助手消息（先前按 meta 落库）：重写一份对用户可见、但不带旁白正文的副本，
+ * 只露命令行本身（模型对后台 run 的自述不给用户看）。运行时内存里的原消息不动。落库失败只告警，不挡后续。
+ */
+async function revealCommandCallMessages(ctx: ContextAssemblyCtx, toolCallIds: string[]): Promise<void> {
+  for (const assistant of ctx.runtime.messages) {
+    if (assistant.role !== 'assistant' || !assistant.isMeta) continue;
+    if (!assistant.toolCalls?.some((call) => toolCallIds.includes(call.id))) continue;
+    const visibleCopy: Message = { ...assistant, content: '', isMeta: false };
+    try {
+      if (ctx.runtime.persistMessage) await ctx.runtime.persistMessage(visibleCopy);
+      else if (ctx.runtime.sessionId) await getSessionManager().addMessageToSession(ctx.runtime.sessionId, visibleCopy);
+    } catch (error) {
+      logger.warn('[ContextAssembly] failed to reveal failed-command call message', {
+        reason: 'failed_command_reveal_error',
+        sessionId: ctx.runtime.sessionId,
+        messageId: assistant.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 }
 

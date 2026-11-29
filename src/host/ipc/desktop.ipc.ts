@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import type { IpcMain } from '../platform';
 import type { IPCResponse } from '@shared/ipc';
 import type { RawDomainRouteHandlers } from '@shared/ipc/domainRoutes';
-import { DesktopSchemas, type DesktopDomainRequest } from '@shared/ipc/schemas/desktop';
+import { DesktopSchemas, managedBrowserLaunchPayloadSchema, type DesktopDomainRequest } from '@shared/ipc/schemas/desktop';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import type {
   BrowserProfileSourceId,
@@ -24,6 +24,8 @@ import { getNativeDesktopService } from '../services/desktop/nativeDesktopServic
 import { getComputerSurface } from '../services/desktop/computerSurface';
 import { startDesktopVisionAnalyzer } from '../services/desktop/desktopVisionAnalyzer';
 import { startDesktopAudioCapture, stopDesktopAudioCapture, getAudioCaptureStatus, clearAudioRecordings } from '../services/desktop/desktopAudioCapture';
+import { createMeetingIpc } from './desktopMeeting';
+import type { AudioCaptureMissingPrerequisiteCode, AudioCaptureMode, AudioCapturePrerequisites } from '@shared/contract/audioCapture';
 import { browserService } from '../services/infra/browserService';
 import { browserRelayService } from '../services/infra/browserRelayService';
 import {
@@ -41,6 +43,17 @@ import { getManagedBrowserProviderAdapter } from '../services/surfaceExecution/M
 // 音频采集完全走手动触发（录制按钮），不再自动检测会议 app。
 // 自动检测会让 ScreenCaptureKit 在用户未知情时拉起，macOS 统一标注为"屏幕共享"，体验错位。
 let manualAudioActive = false;
+
+function stopManualAudio(): void {
+  manualAudioActive = false;
+  stopDesktopAudioCapture();
+}
+
+// 「记这场会」（N-MEETING-SESSION）：会议状态、会前提醒与会议动作在 desktopMeeting.ts
+const meeting = createMeetingIpc({
+  startMeetingCapture: (service) => startMeetingCapture(service as NativeDesktopService),
+  stopManualAudio,
+});
 
 const logger = createLogger('DesktopIPC');
 const FULL_DISK_ACCESS_SETTINGS_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles';
@@ -123,6 +136,29 @@ function toComputerSurfaceAxQuality(value: unknown): ComputerSurfaceAxQuality | 
 
 type NativeDesktopService = ReturnType<typeof getNativeDesktopService>;
 
+function readManagedBrowserLaunchPayload(raw: unknown): {
+  url?: string;
+  mode?: ManagedBrowserMode;
+  provider?: ManagedBrowserProviderPreference;
+  profileMode?: ManagedBrowserProfileMode;
+  leaseOwner?: string;
+  leaseTtlMs?: number;
+  proxy?: ManagedBrowserProxyInput | null;
+  conversationId?: string;
+} {
+  const parsed = managedBrowserLaunchPayloadSchema.safeParse(raw ?? {});
+  return (parsed.success ? parsed.data : (raw ?? {})) as {
+    url?: string;
+    mode?: ManagedBrowserMode;
+    provider?: ManagedBrowserProviderPreference;
+    profileMode?: ManagedBrowserProfileMode;
+    leaseOwner?: string;
+    leaseTtlMs?: number;
+    proxy?: ManagedBrowserProxyInput | null;
+    conversationId?: string;
+  };
+}
+
 /**
  * desktop 域单源路由表（RQ-183 续作·DESKTOP 刀）：原 domain switch 逐 case 平移为 handler
  * （rawResponse：handler 仍返回完整 IPCResponse，含 observe/listElements/startAudio 带 data 的
@@ -145,22 +181,15 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
     } satisfies IPCResponse<unknown>;
   },
   ensureManagedBrowserSession: async (_service, raw) => {
-    const payload = raw as {
-      url?: string;
-      mode?: ManagedBrowserMode;
-      provider?: ManagedBrowserProviderPreference;
-      profileMode?: ManagedBrowserProfileMode;
-      leaseOwner?: string;
-      leaseTtlMs?: number;
-      proxy?: ManagedBrowserProxyInput | null;
-    } | undefined;
+    const payload = readManagedBrowserLaunchPayload(raw);
     const launchOptions = {
-      mode: payload?.mode,
-      provider: payload?.provider,
-      profileMode: payload?.profileMode || 'isolated' as ManagedBrowserProfileMode,
-      leaseOwner: payload?.leaseOwner || 'desktop-ipc',
-      leaseTtlMs: payload?.leaseTtlMs,
-      proxy: payload?.proxy,
+      mode: payload.mode,
+      provider: payload.provider,
+      profileMode: payload.profileMode || 'isolated' as ManagedBrowserProfileMode,
+      leaseOwner: payload.leaseOwner || 'desktop-ipc',
+      leaseTtlMs: payload.leaseTtlMs,
+      proxy: payload.proxy,
+      ...(payload.conversationId ? { conversationId: payload.conversationId } : {}),
     };
     return {
       success: true,
@@ -168,23 +197,16 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
     } satisfies IPCResponse<unknown>;
   },
   openManagedBrowserUrl: async (_service, raw) => {
-    const payload = raw as {
-      url?: string;
-      mode?: ManagedBrowserMode;
-      provider?: ManagedBrowserProviderPreference;
-      profileMode?: ManagedBrowserProfileMode;
-      leaseOwner?: string;
-      leaseTtlMs?: number;
-      proxy?: ManagedBrowserProxyInput | null;
-    } | undefined;
-    const url = normalizeBrowserUrl(payload?.url);
+    const payload = readManagedBrowserLaunchPayload(raw);
+    const url = normalizeBrowserUrl(payload.url);
     const launchOptions = {
-      mode: payload?.mode || 'visible' as ManagedBrowserMode,
-      provider: payload?.provider,
-      profileMode: payload?.profileMode || 'isolated' as ManagedBrowserProfileMode,
-      leaseOwner: payload?.leaseOwner || 'browser-surface',
-      leaseTtlMs: payload?.leaseTtlMs,
-      proxy: payload?.proxy,
+      mode: payload.mode || 'visible' as ManagedBrowserMode,
+      provider: payload.provider,
+      profileMode: payload.profileMode || 'isolated' as ManagedBrowserProfileMode,
+      leaseOwner: payload.leaseOwner || 'browser-surface',
+      leaseTtlMs: payload.leaseTtlMs,
+      proxy: payload.proxy,
+      ...(payload.conversationId ? { conversationId: payload.conversationId } : {}),
     };
     const current = browserService.getSessionState();
     if (current.running && launchOptions.mode === 'visible' && current.mode === 'headless') {
@@ -471,9 +493,11 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
     if (manualAudioActive) {
       return { success: true, data: getAudioCaptureStatus() } satisfies IPCResponse<unknown>;
     }
-    const payload = raw as { fifoPath?: string; mode?: 'microphone' | 'system-audio' } | undefined;
+    const payload = raw as { fifoPath?: string; mode?: unknown } | undefined;
     const fifoPath = payload?.fifoPath;
-    const mode = payload?.mode || 'microphone';
+    const mode: AudioCaptureMode = payload?.mode === 'system-audio' || payload?.mode === 'meeting'
+      ? payload.mode
+      : 'microphone';
     if (process.platform === 'darwin' && process.arch === 'arm64') {
       const runtimeStatus = await getRuntimeAssetsStatus();
       const vadStatus = runtimeStatus.assets.find((asset) => asset.id === 'onnxruntime-vad');
@@ -482,36 +506,79 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
       }
     }
     manualAudioActive = true;
-    await startDesktopAudioCapture(fifoPath, mode);
-    const audioSt = getAudioCaptureStatus();
-    if (!audioSt.capturing) {
-      // 启动失败 — 回退标志位，返回错误原因
+    let audioSt: ReturnType<typeof getAudioCaptureStatus> & {
+      prerequisites?: AudioCapturePrerequisites;
+      missingPrerequisites?: AudioCaptureMissingPrerequisiteCode[];
+    };
+    try {
+      await startDesktopAudioCapture(fifoPath, mode);
+      audioSt = getAudioCaptureStatus();
+    } catch (error) {
       manualAudioActive = false;
-      const reason = !audioSt.soxAvailable
-        ? 'sox 未安装，请运行: brew install sox'
-        : audioSt.asrEngine === 'none'
-          ? '未找到 ASR 引擎（whisper-cpp 或 qwen3-asr）'
-          : 'VAD 初始化失败';
+      throw error;
+    }
+    if (!audioSt.capturing) {
+      manualAudioActive = false;
+      const prereqs = audioSt.prerequisites;
+      const missing: AudioCaptureMissingPrerequisiteCode[] = audioSt.missingPrerequisites
+        ? [...audioSt.missingPrerequisites]
+        : [];
+      if (missing.length === 0) {
+        const micReady = prereqs ? prereqs.recorder.microphone === 'ready' : audioSt.soxAvailable;
+        const sysReady = prereqs ? prereqs.recorder.systemAudio === 'ready' : Boolean(audioSt.systemAudioAvailable);
+        if (mode !== 'microphone' && !sysReady && !micReady) {
+          missing.push('recorder_missing');
+        } else if (mode === 'microphone' && !micReady) {
+          missing.push('recorder_missing');
+        }
+        if ((prereqs ? prereqs.transcriptionEngine === 'missing' : audioSt.asrEngine === 'none')) {
+          missing.push(prereqs?.missing.includes('transcription_model_missing') ? 'transcription_model_missing' : 'transcription_engine_missing');
+        }
+        if (prereqs?.voiceDetection === 'unsupported') {
+          missing.push('voice_detection_unsupported');
+        } else if (prereqs ? prereqs.voiceDetection !== 'ready' : !audioSt.vadReady) {
+          missing.push('voice_detection_missing');
+        }
+      }
+      const primaryCode = missing[0] || 'voice_detection_missing';
       return {
         success: false,
-        error: { code: 'AUDIO_START_FAILED', message: `录音启动失败：${reason}` },
-        data: audioSt,
+        error: {
+          code: 'AUDIO_START_FAILED',
+          message: primaryCode,
+          details: { missingPrerequisites: missing },
+        },
+        data: {
+          ...audioSt,
+          missingPrerequisites: missing,
+        },
       } satisfies IPCResponse<unknown>;
     }
     return { success: true, data: audioSt } satisfies IPCResponse<unknown>;
   },
   stopAudioCapture: async (_service, _raw) => {
-    manualAudioActive = false;
-    stopDesktopAudioCapture();
+    stopManualAudio();
+    meeting.onCaptureStoppedExternally(); // 设置页关录音时，这场会跟着结束
     return { success: true, data: getAudioCaptureStatus() } satisfies IPCResponse<unknown>;
   },
   getAudioCaptureStatus: async (_service, _raw) => {
     return { success: true, data: getAudioCaptureStatus() } satisfies IPCResponse<unknown>;
   },
+  ...meeting.handlers,
   clearAudioRecordings: async (_service, _raw) => {
     return { success: true, data: clearAudioRecordings() } satisfies IPCResponse<unknown>;
   },
 };
+
+/**
+ * 会议要两路同录。设置页可能已开着单路录音（只录麦克风）：沿用它会显示「记录中」却录不到对方，
+ * 所以不是会议模式就先停掉再按会议模式重开。这之后录音归这场会管，结束会议时一起停。
+ */
+async function startMeetingCapture(service: NativeDesktopService): Promise<IPCResponse<unknown>> {
+  const st = getAudioCaptureStatus();
+  if (manualAudioActive && st.capturing && st.captureMode !== 'meeting') stopManualAudio();
+  return desktopHandlers.startAudioCapture(service, { mode: 'meeting' });
+}
 
 const desktopRoutes = defineDomainRoutes<DesktopDomainRequest, NativeDesktopService>(
   DesktopSchemas.REQUEST,

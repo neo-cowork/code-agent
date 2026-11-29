@@ -1,3 +1,4 @@
+import { formatDateTime } from '../../../../utils/formatDateTime';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Terminal } from 'lucide-react';
 import type { AppSettings } from '@shared/contract';
@@ -11,6 +12,7 @@ import { createLogger } from '../../../../utils/logger';
 import { isWebMode } from '../../../../utils/platform';
 import { Select } from '../../../primitives';
 import { SettingsSection } from '../SettingsLayout';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 
 const logger = createLogger('AgentEngineModelCatalogSection');
 
@@ -29,19 +31,13 @@ function formatCatalogDate(value?: string, locale: string = localeForLanguage('z
   if (!value) return '-';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(locale, {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
+  return formatDateTime(date, locale.startsWith('en') ? 'en' : 'zh');
 }
 
 export const AgentEngineModelCatalogSection: React.FC = () => {
   const { t, language } = useI18n();
   const section = t.engineCompat.catalogSection;
+  const webNote = isWebMode() ? t.settings.webModeBanner.engineManageDesktopOnly : undefined;
   const [catalogResult, setCatalogResult] = useState<AgentEngineModelCatalogResult | null>(null);
   const [defaults, setDefaults] = useState<Partial<Record<ExternalAgentEngineKind, string>>>({});
   const [savingDefault, setSavingDefault] = useState<ExternalAgentEngineKind | null>(null);
@@ -113,7 +109,7 @@ export const AgentEngineModelCatalogSection: React.FC = () => {
   return (
     <SettingsSection
       title={section.title}
-      description={section.description}
+      description={[section.description, webNote].filter(Boolean).join(' ')}
     >
       <div className="rounded-lg border border-zinc-700/70 bg-zinc-900/60">
         <div className="grid grid-cols-2 gap-px border-b border-zinc-700/60 bg-zinc-800/80 lg:grid-cols-4">
@@ -159,7 +155,7 @@ export const AgentEngineModelCatalogSection: React.FC = () => {
                     <span>{AGENT_ENGINE_LABELS[engine.kind]}</span>
                   </div>
                   <div className="mt-1 truncate font-mono text-[11px] text-zinc-500" title={engine.defaultModel}>
-                    {section.remoteDefaultLabel}：{engine.defaultModel}
+                    {section.remoteDefaultLabel}{engine.defaultModel}
                   </div>
                 </div>
 
@@ -171,6 +167,7 @@ export const AgentEngineModelCatalogSection: React.FC = () => {
                     value={selectedDefault}
                     onChange={(event) => void handleDefaultChange(engine.kind, event.target.value)}
                     selectSize="sm"
+                    title={webNote}
                     disabled={isWebMode() || enabledModels.length === 0 || savingDefault === engine.kind}
                   >
                     {enabledModels.map((model) => (
@@ -183,9 +180,7 @@ export const AgentEngineModelCatalogSection: React.FC = () => {
 
                 <div className="min-w-0 text-xs text-zinc-400">
                   <div>
-                    {section.modelSelectableSummary
-                      .replace('{enabled}', String(enabledModels.length))
-                      .replace('{total}', String(engine.models.length))}
+                    {interpolatePlural(section.modelSelectableSummary, engine.models.length, { total: engine.models.length, enabled: String(enabledModels.length) })}
                   </div>
                   <div className="mt-1 flex flex-wrap gap-1">
                     {engine.models.slice(0, 5).map((model) => (

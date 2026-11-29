@@ -4,9 +4,12 @@
 
 export const renderHumanPipeZh = {
   rendererHumanPipe: {
+    routeTrace: {
+      diagnostics: '诊断',
+    },
     toolDetails: {
       collapse: '收起',
-      expandRemaining: '展开剩余 {count} 行',
+      expandRemaining: { one: '展开剩余 {count} 行', other: '展开剩余 {count} 行' },
       noChange: '没有变化',
       viewDiff: '查看改动',
       fileLabel: '文件',
@@ -28,6 +31,9 @@ export const renderHumanPipeZh = {
       copied: '已复制',
       copyError: '复制错误',
       retryFromHere: '从此重试',
+      globEmpty: '没有匹配的文件。',
+      directoryEmpty: '这个文件夹是空的。',
+      moreResultsAvailable: '还有更多结果可查看。',
       recovery: {
         launchBrowserTitle: '启动隔离浏览器',
         launchBrowserDetail: '只启动受管浏览器，不执行点击或输入。',
@@ -69,6 +75,7 @@ export const renderHumanPipeZh = {
         accessibilitySnapshot: '辅助功能快照',
         capturedAt: '读取时间',
       },
+      completenessWarningNote: '检测到文件可能没写完整。如果内容有缺，告诉 Neo「继续补全」即可。',
     },
     fallbackBanner: {
       summary: '已自动换用备用模型',
@@ -84,6 +91,7 @@ export const renderHumanPipeZh = {
       switchDetails: '切换详情',
       fromModel: '原模型',
       currentModel: '现用模型',
+      notSwitched: '未切换',
       source: '来源',
       name: '名称',
       protocol: '连接方式',
@@ -95,6 +103,7 @@ export const renderHumanPipeZh = {
       toolsDisabled: '部分工具暂不可用',
       hiddenTools: '受影响的工具',
       rawReason: '原始原因',
+      technicalDetails: '技术详情',
       strategies: {
         provider: '自动换用备用模型',
         capability: '自动换用支持当前任务的模型',
@@ -109,7 +118,7 @@ export const renderHumanPipeZh = {
       genericTool: '完成了一个步骤',
     },
     workflowPreview: {
-      agents: '{count} 个子任务',
+      agents: { one: '{count} 个子任务', other: '{count} 个子任务' },
       completed: '{completed}/{total} 已完成',
       failed: '{count} 未完成',
       step: '第 {count} 步',
@@ -129,9 +138,12 @@ export const renderHumanPipeZh = {
 
 export const renderHumanPipeEn: typeof renderHumanPipeZh = {
   rendererHumanPipe: {
+    routeTrace: {
+      diagnostics: 'Diagnostics',
+    },
     toolDetails: {
       collapse: 'Collapse',
-      expandRemaining: 'Show {count} more lines',
+      expandRemaining: { one: 'Show {count} more line', other: 'Show {count} more lines' },
       noChange: 'No changes',
       viewDiff: 'View changes',
       fileLabel: 'File',
@@ -153,6 +165,9 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
       copied: 'Copied',
       copyError: 'Copy error',
       retryFromHere: 'Retry from here',
+      globEmpty: 'No matching files.',
+      directoryEmpty: 'This folder is empty.',
+      moreResultsAvailable: 'More results are available.',
       recovery: {
         launchBrowserTitle: 'Start isolated browser',
         launchBrowserDetail: 'Starts the managed browser without clicking or typing.',
@@ -194,6 +209,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
         accessibilitySnapshot: 'Accessibility snapshot',
         capturedAt: 'Captured at',
       },
+      completenessWarningNote: 'This file may be incomplete. If anything is missing, tell Neo to "continue and complete it".',
     },
     fallbackBanner: {
       summary: 'Switched to a backup model automatically',
@@ -209,6 +225,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
       switchDetails: 'Switch details',
       fromModel: 'Original model',
       currentModel: 'Current model',
+      notSwitched: 'Not switched',
       source: 'Source',
       name: 'Name',
       protocol: 'Connection',
@@ -220,6 +237,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
       toolsDisabled: 'Some tools are temporarily unavailable',
       hiddenTools: 'Affected tools',
       rawReason: 'Original reason',
+      technicalDetails: 'Technical details',
       strategies: {
         provider: 'Automatically switched to a backup model',
         capability: 'Automatically selected a model that supports this task',
@@ -234,7 +252,7 @@ export const renderHumanPipeEn: typeof renderHumanPipeZh = {
       genericTool: 'Completed a step',
     },
     workflowPreview: {
-      agents: '{count} subtasks',
+      agents: { one: '{count} subtask', other: '{count} subtasks' },
       completed: '{completed}/{total} completed',
       failed: '{count} not completed',
       step: 'Step {count}',

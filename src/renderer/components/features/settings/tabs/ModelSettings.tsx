@@ -1,9 +1,3 @@
-// ModelSettings - Model Configuration Tab
-//
-// Master-Detail 布局：左侧 Provider 列表（已可用 / 待添加 Key 分组）+ 右侧详情面板。
-// 详情面板三段式：① 连接 → ② 模型 → ③ 高级（折叠）。
-// 所有保存 / 测试 / 发现 / 新增 handler 与重构前完全一致，仅 UI 结构重组。
-//
 // 保存语义契约（2026-07 设置页 P0）：
 // - TaskStrategySettingsPanel（顶部「按任务自动切换」）改动即存，UI 标注「自动保存」，
 //   不参与 dirty 追踪。
@@ -17,7 +11,9 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Plus } from 'lucide-react';
 import { useI18n } from '../../../../hooks/useI18n';
-import { Button, Toggle } from '../../../primitives';
+import { localizeModelLabel } from '../../../../i18n/modelLabelDisplay';
+import { resolveProviderText } from '../../../../i18n/providerDisplay';
+import { Button } from '../../../primitives';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { AppSettings, ModelEntrySettings, ModelProvider, ModelProviderProtocol, ModelProviderSettings, TaskModelStrategySettings } from '@shared/contract';
 import { MODEL, PROVIDER_MODELS, getProviderEndpointForProtocol, PROVIDER_CONCURRENCY_LIMITS } from '@shared/constants';
@@ -25,7 +21,6 @@ import {
   buildProviderInfoFromSettings,
   getProviderIconPresets,
   getProviderRuntimeModels,
-  isProviderImageIcon,
   isDynamicCustomProviderId,
   normalizeProviderIcon,
   resolveProviderProtocol,
@@ -34,14 +29,13 @@ import {
 } from '@shared/modelRuntime';
 import { createLogger } from '../../../../utils/logger';
 import { toast } from '../../../../hooks/useToast';
-import { saveProviderIconAssetFromDataUrl, useProviderIconImageSource } from '../../../../utils/providerIconAssets';
+import { saveProviderIconAssetFromDataUrl } from '../../../../utils/providerIconAssets';
 import { getModelTemperatureControl } from '@shared/modelSampling';
 import { resolveConfiguredDefaultProvider } from '@shared/modelDefaults';
 
 const logger = createLogger('ModelSettings');
 
 // ============================================================================
-// Types
 // ============================================================================
 
 // Re-export ModelConfig from shared types for consistency
@@ -57,17 +51,17 @@ import {
   buildLegacyLongCatProviderMigration,
   buildProviderConfigForSave,
   buildProviderManagementRows,
+  buildProviderSavePromotion,
   buildProviderSettingsUpdate,
   createCustomProviderId,
   describeProviderIconValidationError,
-  getProtocolLabel,
+  getModelLabel,
   hasCustomEndpointOverride,
   isProviderIdentityManaged,
   mergeDiscoveredModelEntry,
   orderProviderManagementRows,
   providerRequiresApiKey,
   resolveModelForProvider,
-  shouldPromoteProviderToDefault,
   type DiscoverModelsResult,
   type ProviderConfigMap,
   type ProviderDisplayInfo,
@@ -78,9 +72,13 @@ import {
   ProviderConnectionSection,
 } from './ProviderDetailSections';
 import { TaskStrategySettingsPanel } from './TaskStrategySettingsPanel';
+import { ModelKeyGuide } from './ModelKeyGuide';
+import { hasSavedProviderKey, isStagedApiKeyUnsaved, ProviderSettingsHeader } from './ProviderSettingsHeader';
+import { ProviderSaveBar } from './ProviderSaveBar';
 import { ServiceTierCostNote } from './ServiceTierCostNote';
 import { ProviderModelsSection } from './ProviderModelsSection';
 import { AddProviderCard } from './AddProviderCard';
+import { useModelSettingsFocus } from './useModelSettingsFocus';
 import { useModelThinkingSettings } from './useModelThinkingSettings';
 export type { ModelConfig };
 
@@ -97,12 +95,12 @@ interface DefaultModelSelection {
 }
 
 // ============================================================================
-// Component
 // ============================================================================
 
 export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, onDirtyChange }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const modelText = t.settings.model;
+  const webNote = isWebMode() ? t.settings.webModeBanner.modelManageDesktopOnly : undefined;
   const temperatureControl = useMemo(() => getModelTemperatureControl(config.model), [config.model]);
   const [isSaving, setIsSaving] = useState(false);
   // staged-dirty：Provider 表单有未保存修改（定义见文件头「保存语义契约」）
@@ -151,8 +149,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     const providerTexts = modelText.providers as Record<string, { name?: string; description?: string }>;
     const builtInProviders = PROVIDER_MODELS.map((p) => ({
       id: p.id,
-      name: providerTexts?.[p.id === 'claude' ? 'anthropic' : p.id]?.name || p.name,
-      description: providerTexts?.[p.id === 'claude' ? 'anthropic' : p.id]?.description || p.description,
+      ...resolveProviderText(p.id, providerTexts?.[p.id === 'claude' ? 'anthropic' : p.id], language, p),
       models: p.models,
     }));
     const seen = new Set(builtInProviders.map((provider) => provider.id));
@@ -161,7 +158,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
       .map(([providerId, providerConfig]) => buildProviderInfoFromSettings(providerId as ModelProvider, providerConfig))
       .filter((provider): provider is ProviderDisplayInfo => Boolean(provider));
     return [...builtInProviders, ...customProviders];
-  }, [modelText.providers, providerConfigs]);
+  }, [language, modelText.providers, providerConfigs]);
 
   useEffect(() => {
     let cancelled = false;
@@ -224,13 +221,13 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     if (!query) return currentModels;
     return currentModels.filter((model) =>
       model.id.toLowerCase().includes(query) ||
-      model.label.toLowerCase().includes(query) ||
+      localizeModelLabel(model.id, model.label, language).toLowerCase().includes(query) ||
       model.capabilities.some((capability) => capability.toLowerCase().includes(query))
     );
-  }, [currentModels, modelSearch]);
+  }, [currentModels, language, modelSearch]);
   const providerRows = useMemo(
-    () => buildProviderManagementRows({ providers, config, providerConfigs, labels: modelText.helpers }),
-    [providers, config, providerConfigs, modelText.helpers],
+    () => buildProviderManagementRows({ providers, config, providerConfigs, labels: modelText.helpers, language }),
+    [providers, config, providerConfigs, modelText.helpers, language],
   );
   const orderedProviderRows = useMemo(() => orderProviderManagementRows(providerRows, defaultSelection.provider), [providerRows, defaultSelection.provider]);
   const selectedProviderRow = providerRows.find((provider) => provider.selected);
@@ -239,12 +236,13 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
   const hasStoredApiKey = Boolean(currentProviderConfig?.apiKey || currentProviderConfig?.apiKeyConfigured);
   const hasApiKey = !needsApiKey || hasInputApiKey || hasStoredApiKey;
 
-  // Master-Detail：按「是否已配置 Key」给左侧列表分组（local 等无需 Key 的视为已配置）
-  const providerHasKey = useCallback((providerId: ModelProvider) => {
-    if (!providerRequiresApiKey(providerId)) return true;
-    const providerConfig = providerConfigs[providerId];
-    return Boolean(providerConfig?.apiKeyConfigured || providerConfig?.apiKey);
-  }, [providerConfigs]);
+  // Master-Detail：按「是否已配置 Key」给左侧列表分组（local 等无需 Key 的视为已配置）；
+  // 以最后一次 host settings get 为准——粘贴未保存的草稿不算「已有 Key」。
+  const providerHasKey = useCallback(
+    (providerId: ModelProvider) => hasSavedProviderKey(providerId, appSettings?.models.providers),
+    [appSettings],
+  );
+  const keySaved = providerHasKey(config.provider);
   const configuredRows = useMemo(
     () => orderedProviderRows.filter((row) => providerHasKey(row.id)),
     [orderedProviderRows, providerHasKey],
@@ -252,6 +250,11 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
   const unconfiguredRows = useMemo(
     () => orderedProviderRows.filter((row) => !providerHasKey(row.id)),
     [orderedProviderRows, providerHasKey],
+  );
+  // 已粘贴未保存草稿的 provider：未配置组行尾改显「密钥尚未保存」
+  const unsavedKeyProviderIds = useMemo(
+    () => new Set(unconfiguredRows.filter((row) => isStagedApiKeyUnsaved(providerConfigs[row.id], true, false)).map((row) => row.id)),
+    [unconfiguredRows, providerConfigs],
   );
 
   const patchCurrentProviderConfig = useCallback((patch: Partial<ModelProviderSettings>) => {
@@ -287,14 +290,15 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     setIsAddingProvider(false);
   }, [config, onChange, providerConfigs]);
 
+  const modelPanelRef = useModelSettingsFocus(config.provider, settingsLoaded, isAddingProvider, handleSelectProvider);
   const handleApiKeyChange = useCallback((value: string) => {
     markDirty();
     patchCurrentProviderConfig({
       apiKey: value,
-      apiKeyConfigured: value.trim() ? true : currentProviderConfig?.apiKeyConfigured,
+      apiKeyConfigured: value.trim() ? true : appSettings?.models.providers[config.provider]?.apiKeyConfigured,
     });
     onChange({ ...config, apiKey: value });
-  }, [config, currentProviderConfig?.apiKeyConfigured, markDirty, onChange, patchCurrentProviderConfig]);
+  }, [appSettings, config, markDirty, onChange, patchCurrentProviderConfig]);
 
   const handleBaseUrlChange = useCallback((value: string) => {
     markDirty();
@@ -468,15 +472,8 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     setIsSaving(true);
     try {
       const providerConfigForSave = buildCurrentProviderConfigForSave(currentProviderConfig?.model || config.model);
-      await ipcService.invokeDomain(IPC_DOMAINS.SETTINGS, 'set', {
-        ...buildProviderSettingsUpdate(config.provider, providerConfigForSave),
-      });
-      setProviderConfigs((prev) => ({
-        ...prev,
-        [config.provider]: providerConfigForSave,
-      }));
-      // 主任务模型指针与已配置 provider 解耦修复：出厂默认没 key 时，配好的 provider 自动接管主任务模型，
-      // 否则发送被门禁拦下（"当前主任务模型未配置 API Key"）。
+      await ipcService.invokeDomain(IPC_DOMAINS.SETTINGS, 'set', buildProviderSettingsUpdate(config.provider, providerConfigForSave));
+      setProviderConfigs((prev) => ({ ...prev, [config.provider]: providerConfigForSave }));
       setAppSettings((prev) => prev ? {
         ...prev,
         models: {
@@ -489,15 +486,22 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
       } : prev);
       try {
         const latestSettings = await ipcService.invokeDomain<AppSettings>(IPC_DOMAINS.SETTINGS, 'get');
-        if (shouldPromoteProviderToDefault(config.provider, providerConfigForSave, latestSettings)) {
-          await ipcService.invokeDomain(
-            IPC_DOMAINS.SETTINGS,
-            'set',
-            buildDefaultModelSettingsUpdate(config.provider, providerConfigForSave)
-          );
-          const promotedModel = providerConfigForSave.model || config.model;
+        setProviderConfigs(latestSettings.models.providers);
+        setAppSettings(latestSettings);
+        const promotion = await buildProviderSavePromotion(config.provider, providerConfigForSave, latestSettings, appSettings);
+        if (promotion) {
+          await ipcService.invokeDomain(IPC_DOMAINS.SETTINGS, 'set', promotion.update);
+          const promotedModel = promotion.config.model || config.model;
+          patchCurrentProviderConfig({ model: promotedModel, models: promotion.config.models });
+          if (promotion.config !== providerConfigForSave && promotedModel !== config.model) {
+            const model = getProviderRuntimeModels(currentProviderInfo, promotion.config).find(({ id }) => id === promotedModel);
+            onChange({ ...config, model: promotedModel, capabilities: model?.capabilities, maxTokens: model?.maxTokens ?? config.maxTokens });
+          }
+          const promotedTaskStrategy = promotion.update.models?.taskStrategy;
+          if (promotedTaskStrategy) setTaskStrategy(promotedTaskStrategy);
           setDefaultSelection({ provider: config.provider, model: promotedModel });
-          toast.success(`${modelText.toast.defaultPromotedPrefix}${providerConfigForSave.displayName || currentProviderInfo?.name || config.provider} / ${promotedModel}`);
+          const promotedLabel = promotion.config === providerConfigForSave ? promotedModel : promotion.config.models?.[promotedModel]?.label || getModelLabel(currentModels, promotedModel);
+          if (promotedTaskStrategy) toast.success(`${modelText.toast.defaultPromotedPrefix}${selectedProviderRow?.name || config.provider} / ${promotedLabel}`);
         }
       } catch (promoteError) {
         logger.warn('Failed to auto-promote default model after provider save', {
@@ -852,10 +856,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     toast.success(modelText.toast.modelAdded);
   }, [config, effectiveBaseUrl, effectiveProtocol, hasStoredApiKey, manualModelId, manualModelLabel, markDirty, modelText.toast.modelAdded, modelText.toast.modelIdRequired, onChange]);
 
-  const providerTitle = currentProviderConfig?.displayName || selectedProviderRow?.name || config.provider;
-  const providerIcon = normalizeProviderIcon(currentProviderConfig?.icon) || providerTitle.slice(0, 1).toUpperCase();
-  const providerIconIsImage = isProviderImageIcon(providerIcon);
-  const providerIconImageSource = useProviderIconImageSource(providerIcon);
+  const providerTitle = selectedProviderRow?.name || config.provider;
   const providerIconPresets = getProviderIconPresets(config.provider);
   const providerIdentityManaged = isProviderIdentityManaged(currentProviderConfig);
 
@@ -871,34 +872,36 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
         settings={appSettings}
         providerConfigs={providerConfigs}
         config={config}
+        defaultModel={defaultSelection}
         strategy={taskStrategy}
         disabled={isWebMode()}
         onChange={persistTaskStrategy}
         onMemoryRouteChange={persistMemoryRouting}
       />
 
-      <ServiceTierCostNote />
+      <ServiceTierCostNote provider={defaultSelection.provider} />
 
       {/* ── 模型提供商：左 Provider 列表 + 右详情 ── */}
       <SettingsSection
-        title={modelText.providerSection.title}
-        description={modelText.providerSection.description}
+        title={modelText.providerSection.title} description={[modelText.providerSection.description, webNote].filter(Boolean).join(' ')}
         actions={
           <Button
             size="sm"
             variant={isAddingProvider ? 'secondary' : 'primary'}
             onClick={() => setIsAddingProvider(true)}
-            disabled={isWebMode()}
+            disabled={isWebMode()} title={webNote}
             leftIcon={<Plus className="h-3.5 w-3.5" />}
           >
             {modelText.list.addProvider}
           </Button>
         }
       >
+      <ModelKeyGuide settings={appSettings} defaultProvider={defaultSelection.provider} />
       <div className="grid gap-4 lg:grid-cols-[252px_minmax(0,1fr)] lg:items-start">
         <ProviderListPanel
           configuredRows={configuredRows}
           unconfiguredRows={unconfiguredRows}
+          unsavedKeyProviderIds={unsavedKeyProviderIds}
           keylessReachability={keylessReachability}
           selectedProviderId={config.provider}
           defaultProviderId={defaultSelection.provider}
@@ -907,7 +910,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
           onOpenDoctor={() => setIsDoctorOpen(true)}
         />
 
-        <div className="min-w-0 space-y-4">
+        <div ref={modelPanelRef} data-model-provider={config.provider} className="min-w-0 space-y-4">
           {isAddingProvider ? (
             <AddProviderCard
               name={newProviderName}
@@ -922,44 +925,12 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
             />
           ) : (
             <>
-              {/* ── 详情 Header ── */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <span className="relative flex h-10 w-10 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-800 text-base font-bold text-zinc-200">
-                    {providerIconIsImage ? (
-                      providerIconImageSource ? (
-                        <img src={providerIconImageSource} alt="" className="h-full w-full rounded-lg object-cover" />
-                      ) : (
-                        providerTitle.slice(0, 1).toUpperCase()
-                      )
-                    ) : (
-                      providerIcon
-                    )}
-                  </span>
-                  <div>
-                    <h4 className="text-base font-semibold text-zinc-100">{providerTitle}</h4>
-                    <p className="mt-0.5 max-w-[420px] truncate text-xs text-zinc-500" title={effectiveBaseUrl}>
-                      {getProtocolLabel(effectiveProtocol, modelText.helpers)} · {effectiveBaseUrl || modelText.header.unsetAddress}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-4">
-                  <span className={`text-xs ${hasApiKey ? 'text-badge-success' : 'text-badge-warning'}`}>
-                    {!needsApiKey ? modelText.header.noApiKey : hasApiKey ? modelText.header.apiKeySaved : modelText.header.waitingApiKey}
-                  </span>
-                  <label className="flex items-center gap-2 text-xs text-zinc-400" title={modelText.header.selectableTitle}>
-                    <span>{modelText.header.selectableLabel}</span>
-                    <Toggle
-                      checked={currentProviderConfig?.enabled !== false}
-                      onChange={(checked) => {
-                        markDirty();
-                        patchCurrentProviderConfig({ enabled: checked });
-                      }}
-                      aria-label={modelText.header.selectableAriaLabel}
-                    />
-                  </label>
-                </div>
-              </div>
+              <ProviderSettingsHeader
+                title={providerTitle} providerConfig={currentProviderConfig}
+                protocol={effectiveProtocol} baseUrl={effectiveBaseUrl}
+                needsApiKey={needsApiKey} hasApiKey={hasApiKey} keySaved={keySaved}
+                onEnabledChange={(enabled) => { markDirty(); patchCurrentProviderConfig({ enabled }); }}
+              />
 
               {/* ── ① 连接 ── */}
               <ProviderConnectionSection
@@ -1034,33 +1005,25 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
                   }}
                 />
               )}
-
-              {/* ── 保存 ── */}
-              <div className="flex flex-col gap-2 border-t border-zinc-800 pt-4">
-                {providerFormDirty && (
-                  <span className="inline-flex w-fit items-center rounded border border-badge-warning/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-badge-warning">
-                    {modelText.header.unsavedBadge}
-                  </span>
-                )}
-                <Button
-                  disabled={isWebMode()}
-                  onClick={handleSave}
-                  loading={isSaving}
-                  size="lg"
-                  variant="primary"
-                  className="w-full"
-                >
-                  {isSaving ? t.common.saving : modelText.header.saveConfig}
-                </Button>
-                <span className="text-xs text-zinc-500">
-                  {modelText.header.saveHintPrefix}{providerTitle}{modelText.header.saveHintSuffix}
-                </span>
-              </div>
             </>
           )}
         </div>
       </div>
       </SettingsSection>
+
+      {/* 吸底的包含块必须从视口内开始。窄屏下列表面板叠在表单上方，
+          表单列的顶边会落到折叠线附近，sticky 拉不出那一列。 */}
+      {!isAddingProvider && (
+        <ProviderSaveBar
+          dirty={providerFormDirty}
+          apiKeyUnsaved={isStagedApiKeyUnsaved(currentProviderConfig, needsApiKey, keySaved)}
+          saving={isSaving}
+          disabled={isWebMode()}
+          disabledTitle={webNote}
+          providerTitle={providerTitle}
+          onSave={handleSave}
+        />
+      )}
 
       <ProviderDoctorDialog
         isOpen={isDoctorOpen}

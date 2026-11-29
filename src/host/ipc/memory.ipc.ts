@@ -3,6 +3,11 @@
 // ============================================================================
 
 import { memoryInjectionPauses, resumeMemoryInjection } from '../memory/memoryUsageEviction';
+import {
+  clearMemoryInjectionFlag,
+  flagMemoryInjection,
+  memoryUserFlagCounts,
+} from '../memory/memoryInjectionFeedback';
 import type { IpcMain } from '../platform';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { getSessionManager, getDatabase } from '../services';
@@ -37,6 +42,10 @@ import {
   writeEntryToLightMemory,
 } from '../memory/memoryEntryRuntime';
 import { batchReviewMemoryEntries } from '../memory/memoryEntryReview';
+import {
+  listConsolidationRuns,
+  restoreConsolidationRun,
+} from '../lightMemory/consolidationHistory';
 import {
   deleteProjectScopedMemoryEntry,
   isProjectScopedEntryId,
@@ -78,12 +87,16 @@ import type {
   MemoryChangeJournalRequest,
   MemoryChangeJournalResult,
   MemoryChangeJournalContext,
+  MemoryTidyRestoreRequest,
+  MemoryTidyRestoreResult,
 } from '../../shared/contract/memory';
 import type {
   ExternalImportSetClaudeLegacySkillsRequest,
   ExternalSkillsApplyRequest,
   ExternalSkillsPreviewRequest,
 } from '../../shared/contract/externalImport';
+import type { MemoryEntryCreateRequest } from '../../shared/contract/memory';
+import { createManualMemoryEntry } from '../memory/memoryEntryCreate';
 import { respondToDirectiveMemoryConfirmation } from '../memory/directiveMemoryConfirmation';
 
 const logger = createLogger('MemoryIPC');
@@ -552,7 +565,8 @@ async function handleMemoryAudit(payload: MemoryAuditRequest): Promise<{
 
 /**
  * 面板要看得到「为什么这条不再自动带上」：只给 active 条目标注（其余本来就不注入）。
- * 标注失败只 warn，不能连累列表本身（否则会退回不带数据库条目的列表）。
+ * 同一趟顺带标注 userFlagCount（被标记过 N 次，撤销不清零）。标注失败只 warn，
+ * 不能连累列表本身（否则会退回不带数据库条目的列表）。
  */
 function annotateInjectionPauses(result: MemoryEntryListResult, db: ReturnType<typeof getDatabase>): void {
   try {
@@ -566,6 +580,17 @@ function annotateInjectionPauses(result: MemoryEntryListResult, db: ReturnType<t
       error: error instanceof Error ? error.message : String(error),
     });
   }
+  try {
+    const flagCounts = memoryUserFlagCounts(db);
+    for (const entry of result.entries) {
+      const count = flagCounts.get(entry.id);
+      if (count) entry.userFlagCount = count;
+    }
+  } catch (error) {
+    logger.warn('Memory user flag count annotation skipped', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 async function handleListMemoryEntries(): Promise<Awaited<ReturnType<typeof listUnifiedMemoryEntries>>> {
@@ -573,7 +598,7 @@ async function handleListMemoryEntries(): Promise<Awaited<ReturnType<typeof list
     const db = getDatabase();
     const result = await listUnifiedMemoryEntries(db);
     annotateInjectionPauses(result, db);
-    return overlayProjectScopedEntries(result);
+    return overlayProjectScopedEntries(result, db);
   } catch (error) {
     logger.warn('Memory entry DB mirror read skipped', {
       error: error instanceof Error ? error.message : String(error),
@@ -597,6 +622,23 @@ async function handleMemoryEntryResumeInjection(payload: { entryId?: string }): 
   return { resumed: resumeMemoryInjection(getDatabase(), payload.entryId) };
 }
 
+/** 回复下方记忆来源行「不对 / 过时了」（N-MEM-SOURCE-WRONG-FEEDBACK）：落 metadata、停自动注入。 */
+async function handleMemoryEntryFlagInjection(
+  payload: { entryId?: string; flag?: string },
+): Promise<{ flagged: boolean }> {
+  if (!payload?.entryId) throw new Error('memory entry flag requires entryId');
+  if (payload.flag !== 'wrong' && payload.flag !== 'outdated') {
+    throw new Error('memory entry flag requires wrong or outdated');
+  }
+  return { flagged: await flagMemoryInjection(getDatabase(), payload.entryId, payload.flag) };
+}
+
+/** 撤销负反馈：只清 metadata 标记（count 保留），不记使用、不动 access_count。 */
+async function handleMemoryEntryClearInjectionFlag(payload: { entryId?: string }): Promise<{ cleared: boolean }> {
+  if (!payload?.entryId) throw new Error('memory entry clear flag requires entryId');
+  return { cleared: clearMemoryInjectionFlag(getDatabase(), payload.entryId) };
+}
+
 async function handleMemoryEntryDelete(payload: MemoryEntryDeleteRequest): Promise<Awaited<ReturnType<typeof deleteMemoryEntry>>> {
   if (!payload?.entryId) throw new Error('memory entry delete requires entryId');
   if (isProjectScopedEntryId(payload.entryId)) return deleteProjectScopedMemoryEntry(payload);
@@ -618,6 +660,29 @@ async function handleMemoryEntryBatchReview(payload: MemoryEntryBatchReviewReque
     throw new Error('memory entry batch review requires approve or reject');
   }
   return batchReviewMemoryEntries(getDatabase(), payload);
+}
+
+/** 「最近整理」列表（N-MEM-CONSOLIDATION-HISTORY-UNDO）：审计行 + 最近一次演练预览。 */
+async function handleMemoryTidyList(): Promise<Awaited<ReturnType<typeof listConsolidationRuns>>> {
+  return listConsolidationRuns();
+}
+
+/** 一键恢复一次整理。拒绝走 typed code 返回（不向 UI 抛异常）；镜像库不可用时同样 typed 拒绝。 */
+async function handleMemoryTidyRestore(payload: MemoryTidyRestoreRequest): Promise<MemoryTidyRestoreResult> {
+  const auditId = payload?.auditId?.trim();
+  if (!auditId) {
+    return { ok: false, code: 'run-not-found', message: 'memory tidy restore requires auditId' };
+  }
+  try {
+    return await restoreConsolidationRun({ auditId, db: getDatabase() });
+  } catch (error) {
+    logger.error('Memory tidy restore handler error', { error });
+    return {
+      ok: false,
+      code: 'restore-failed',
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 async function handleMemoryHarnessImportDryRun(payload: MemoryImportDryRunRequest): Promise<Awaited<ReturnType<typeof dryRunMemoryHarnessImport>>> {
@@ -902,10 +967,15 @@ const memoryRoutes = defineDomainRoutes<MemoryDomainRequest, void>(
     memoryInboxResolve: (_ctx, payload) => handleMemoryInboxResolve(payload as MemoryInboxResolveRequest),
     memoryEntries: () => handleListMemoryEntries(),
     memoryRebuildMirror: () => handleRebuildMemoryMirror(),
+    memoryTidyList: () => handleMemoryTidyList(),
+    memoryTidyRestore: (_ctx, payload) => handleMemoryTidyRestore(payload as MemoryTidyRestoreRequest),
+    memoryEntryCreate: (_ctx, payload) => createManualMemoryEntry(getDatabase(), payload as MemoryEntryCreateRequest, PANEL_JOURNAL),
     memoryEntryUpdate: (_ctx, payload) => handleMemoryEntryUpdate(payload as MemoryEntryUpdateRequest),
     memoryEntryDelete: (_ctx, payload) => handleMemoryEntryDelete(payload as MemoryEntryDeleteRequest),
     memoryEntryJournal: (_ctx, payload) => handleMemoryEntryJournal(payload as MemoryChangeJournalRequest),
     memoryEntryResumeInjection: (_ctx, payload) => handleMemoryEntryResumeInjection(payload as { entryId?: string }),
+    memoryEntryFlagInjection: (_ctx, payload) => handleMemoryEntryFlagInjection(payload as { entryId?: string; flag?: string }),
+    memoryEntryClearInjectionFlag: (_ctx, payload) => handleMemoryEntryClearInjectionFlag(payload as { entryId?: string }),
     memoryEntryBatchReview: (_ctx, payload) => handleMemoryEntryBatchReview(payload as MemoryEntryBatchReviewRequest),
     memoryPack: (_ctx, payload) => handleMemoryPack(payload as MemoryPackRequest),
     memoryExportV2: () => handleMemoryExportV2(),
@@ -994,11 +1064,26 @@ export function registerMemoryHandlers(ipcMain: IpcMain): void {
         case 'memoryRebuildMirror':
           data = await handleRebuildMemoryMirror();
           break;
+        case 'memoryTidyList':
+          data = await handleMemoryTidyList();
+          break;
+        case 'memoryTidyRestore':
+          data = await handleMemoryTidyRestore(request as unknown as MemoryTidyRestoreRequest);
+          break;
+        case 'memoryEntryCreate':
+          data = await createManualMemoryEntry(getDatabase(), request as MemoryEntryCreateRequest, PANEL_JOURNAL);
+          break;
         case 'memoryEntryUpdate':
           data = await handleMemoryEntryUpdate(request as unknown as MemoryEntryUpdateRequest);
           break;
         case 'memoryEntryResumeInjection':
           data = await handleMemoryEntryResumeInjection(request as { entryId?: string });
+          break;
+        case 'memoryEntryFlagInjection':
+          data = await handleMemoryEntryFlagInjection(request as { entryId?: string; flag?: string });
+          break;
+        case 'memoryEntryClearInjectionFlag':
+          data = await handleMemoryEntryClearInjectionFlag(request as { entryId?: string });
           break;
         case 'memoryEntryDelete':
           data = await handleMemoryEntryDelete(request as unknown as MemoryEntryDeleteRequest);

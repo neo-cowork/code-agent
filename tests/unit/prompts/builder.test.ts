@@ -50,6 +50,12 @@ describe('Prompt Builder', () => {
   // buildPrompt
   // --------------------------------------------------------------------------
   describe('buildPrompt', () => {
+    it('tells the model to put every file the user named for deletion into one rm command', () => {
+      const prompt = buildPrompt();
+      expect(prompt).toContain('When one request names several files to delete, put every path into ONE rm command');
+      expect(prompt).toContain('only those exact paths');
+    });
+
     it('should build a valid prompt', () => {
       const prompt = buildPrompt();
       expect(prompt).toBeDefined();
@@ -107,6 +113,10 @@ describe('Prompt Builder', () => {
       expect(contract).toContain('说明做了什么、为什么这样做、对用户意味着什么');
       expect(contract).toContain('最后一句必须是事实陈述，然后直接停止');
       expect(contract).toContain('删除任何提议、条件式邀请、可点击下一步和问号');
+      expect(contract).toContain('绝不向用户提及工具名或“本轮工具/工具列表/系统提示词/本轮不可用”');
+      expect(contract).toContain('面向用户的每句话（含工具调用间的过渡说明）都用用户本条消息的语言');
+      expect(contract).toContain('Never tell the user tool names or "this turn\'s tools / tool list / system prompt / unavailable this turn"');
+      expect(contract).toContain('Write every user-facing sentence, including narration between tool calls, in the language of the user\'s current message');
     });
 
     it('keeps the communication contract cache-stable when per-turn content changes', () => {
@@ -270,6 +280,21 @@ describe('Prompt Builder', () => {
   // Dynamic Prompt Building V2
   // --------------------------------------------------------------------------
   describe('buildDynamicPromptV2', () => {
+    it('keeps an explicit PPT preview request ahead of deck synthesis', () => {
+      const result = buildDynamicPromptV2('根据这份季度笔记做一份 8 页的季度汇报 PPT，先给我看三种风格的样张');
+      expect(result.userMessage).toContain('用随包的 `theme-samples.mjs` 渲染样张');
+      // The foreground cannot run commands here and hands only the render to a background task;
+      // a background task's words stay out of the chat while its question card still reaches the user,
+      // so its brief has to say: render only, report the samples, do not ask.
+      expect(result.userMessage).toContain('用 delegate_task 只转交这条渲染，任务说明写明');
+      expect(result.userMessage).toContain('后台只渲染，三张 PNG 以 markdown 图片回报，不提问');
+      // Sample links have to stay absolute: the chat cannot load a workspace-relative image path.
+      expect(result.userMessage).toContain('用 markdown 图片（绝对路径原样）展示');
+      // The turn a finished background task wakes cannot run commands or dispatch work: after the choice it waits for the user.
+      expect(result.userMessage).toContain('后台任务触发的汇报轮，选完只确认、等用户说「继续」');
+      expect(result.userMessage).toContain('选过后不再问，直接合成');
+    });
+
     it('should return a DynamicPromptResultV2', () => {
       const result = buildDynamicPromptV2('refactor the auth module');
       expect(result).toHaveProperty('systemPrompt');

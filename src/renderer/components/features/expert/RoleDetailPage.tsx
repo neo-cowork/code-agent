@@ -2,6 +2,7 @@
 // RoleDetailPage - 角色详情（设置页与专家面板共用）
 // ============================================================================
 
+import { stripKeywordsTail } from './memoryDescriptionDisplay';
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlarmClock,
@@ -13,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { IPC_DOMAINS } from "@shared/ipc";
+import { ROLE_PROACTIVITY } from "@shared/constants";
 import { sanitizeTopicList } from "@shared/roleTopicList";
 import type {
   RolePanelDetail,
@@ -28,7 +30,9 @@ import ipcService from "../../../services/ipcService";
 import { createLogger } from "../../../utils/logger";
 import { startEditRoleChat } from "../../../utils/startEditRoleChat";
 import { goToExpertThread } from "../../../utils/inviteExpert";
+import { formatLocalDateTime } from "../../../utils/i18nTime";
 import { useI18n } from "../../../hooks/useI18n";
+import { useLocalizeRole } from "../../../hooks/useLocalizeRole";
 import { useMcpServerStates } from "../../../hooks/useMcpServerStates";
 import { resolveSessionConnectorIds } from "@shared/contract/expertConnectors";
 import { RoleIcon } from "../shared/RoleIcon";
@@ -38,15 +42,19 @@ import { RoleWakeLedger } from "./RoleWakeLedger";
 import { RoleBindingsSection } from "../settings/tabs/RoleBindingsSection";
 import { RoleMemoryActions } from "./RoleMemoryActions";
 import { useAppStore } from "../../../stores/appStore";
-import { Button } from "../../primitives/Button";
+import { Badge, Button, TimeInput24 } from "../../primitives";
 import { FullScreenPage, FullScreenPageHeader } from "../shared/FullScreenPage";
 import { RoleBasicTab } from './RoleBasicTab';
+import { RoleBasicSummary } from './RoleBasicSummary';
 import { RoleEquipmentTab } from './RoleEquipmentTab';
+import { RoleSkillsEditor } from './RoleSkillsEditor';
 import { RoleModelTab } from './RoleModelTab';
 import { RoleSecurityTab } from './RoleSecurityTab';
 import { RolePersonalizationTab } from './RolePersonalizationTab';
 import { RoleRecordsTab } from './RoleRecordsTab';
 import { RoleRoutinesSection } from './RoleRoutinesSection';
+import { RoleDeleteControl, shouldMountRoleDeleteControl } from './RoleDeleteControl';
+import { formatRoleHistoryLine } from "./roleHistoryPresentation";
 
 const logger = createLogger("RoleDetailPage");
 
@@ -171,32 +179,6 @@ const RecommendedConnectors: React.FC<{ connectors?: RoleRecommendedConnector[] 
   );
 };
 
-/** 技能页只管 技能/工具/迭代上限；模型档位与指定模型搬去模型页，保存时原样带回不丢。 */
-const SkillsEditor: React.FC<{ roleId: string; equipment: Equipment; onSaved: () => void }> = ({ roleId, equipment, onSaved }) => {
-  const { t } = useI18n();
-  const text = t.expert.roleDetail;
-  const skillsText = t.expert.roleSkills;
-  const [draft, setDraft] = useState(() => ({ skills: equipment.skills, tools: equipment.tools, maxIterations: equipment.maxIterations }));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const toggle = (key: "skills" | "tools", value: string) => setDraft((current) => ({ ...current, [key]: current[key].includes(value) ? current[key].filter((item) => item !== value) : [...current[key], value] }));
-  const save = async () => {
-    setBusy(true); setError(null);
-    try { await updateRoleEquipment(roleId, { ...draft, model: equipment.model, modelOverride: equipment.modelOverride ?? null }); onSaved(); }
-    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
-    finally { setBusy(false); }
-  };
-  return <SettingsSection title={skillsText.title} description={skillsText.description}>
-    <div data-testid="role-equipment-editor" className="space-y-4">
-      <label className="block space-y-1 text-xs text-zinc-400"><span>{text.maxIterations}</span><input data-testid="role-equipment-max-iterations" type="number" min={1} max={200} value={draft.maxIterations} onChange={(event) => setDraft({ ...draft, maxIterations: Math.max(1, Math.min(200, Number(event.target.value) || 1)) })} className="w-full rounded border border-zinc-700 bg-zinc-950/70 px-2 py-1.5 text-sm text-zinc-200" /></label>
-      <fieldset><legend className="mb-1 text-xs text-zinc-400">{text.skills}</legend><div className="grid max-h-40 grid-cols-2 gap-1 overflow-auto rounded border border-zinc-800 p-2">{equipment.availableSkills.map((skill) => <label key={skill} className="flex items-center gap-1.5 text-xs text-zinc-300"><input type="checkbox" checked={draft.skills.includes(skill)} onChange={() => toggle("skills", skill)} />{skill}</label>)}</div></fieldset>
-      <fieldset><legend className="mb-1 text-xs text-zinc-400">{text.tools}</legend><div className="grid max-h-48 grid-cols-2 gap-1 overflow-auto rounded border border-zinc-800 p-2">{equipment.availableTools.map((tool) => <label key={tool} className="flex items-center gap-1.5 text-xs text-zinc-300"><input type="checkbox" checked={draft.tools.includes(tool)} onChange={() => toggle("tools", tool)} />{tool}</label>)}</div></fieldset>
-      <button /* ds-allow:button: 技能表单的紧凑保存按钮，Button primitive 会改变布局 */ data-testid="role-equipment-save" type="button" disabled={busy} onClick={() => void save()} className="rounded bg-emerald-500/20 px-3 py-1.5 text-xs text-badge-success disabled:opacity-50">{busy ? skillsText.saving : skillsText.save}</button>
-      {error ? <div className="text-xs text-badge-danger">{error}</div> : null}
-    </div>
-  </SettingsSection>;
-};
-
 /** 模型页保存时把技能页那几项原样带回，避免改模型把技能勾选冲掉。 */
 const ModelEditor: React.FC<{ roleId: string; equipment: Equipment; onSaved: () => void }> = ({ roleId, equipment, onSaved }) => (
   <RoleModelTab
@@ -286,8 +268,6 @@ const VisualEditor: React.FC<{
 
   return (
     <SettingsSection title={text.title} description={text.description}>
-      {/* E6-3 接入 locallyModified 前，内置角色统一提示：这里拿不到角色包的本地修改状态。 */}
-      {detail.isBuiltin ? <p className="mb-3 rounded-md bg-amber-500/10 px-3 py-2 text-xs text-badge-warning">{text.builtinNotice}</p> : null}
       <div className="grid gap-3 md:grid-cols-2">
         <label className="space-y-1 text-xs text-zinc-400">
           <span>{text.displayName}</span>
@@ -335,7 +315,7 @@ interface MemoryRowProps {
 }
 
 const MemoryRow: React.FC<MemoryRowProps> = ({ roleId, memory, onChanged }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const roleText = t.settings.roles;
   const commonText = t.common;
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -378,12 +358,16 @@ const MemoryRow: React.FC<MemoryRowProps> = ({ roleId, memory, onChanged }) => {
     <div className="rounded-lg border border-zinc-700/60 bg-zinc-900/40 p-3">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium text-zinc-200">{memory.name}</div>
-          <div className="mt-0.5 text-xs text-zinc-500">
-            {memory.description}
+          <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-zinc-200">
+            {memory.name}
+            {memory.lastChange?.actor === 'role_wake' ? (
+              <Badge title={t.expert.roleDetail.roleWakeTooltip.replace('{time}', memory.lastChange.timestamp ? formatLocalDateTime(memory.lastChange.timestamp, language) : '')} className="border-border-default bg-surface-hover text-[10px] text-text-secondary">
+                {t.expert.roleDetail.roleWakeLabel}
+              </Badge>
+            ) : null}
           </div>
-          <div className="mt-0.5 text-[10px] text-zinc-600">
-            {memory.filename}
+          <div className="mt-0.5 text-xs text-zinc-500">
+            {stripKeywordsTail(memory.description)}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -476,6 +460,13 @@ const PROACTIVITY_LEVELS: RoleProactivityLevel[] = [
   "realtime",
 ];
 
+/** 每日简报 cadence（秒 分 时 * * *）里的钟点；解析不了就落回默认每日简报的钟点。 */
+function dailyBriefClock(cadence: string | undefined): string {
+  const parse = (cron: string | undefined) => /^0 (\d{1,2}) (\d{1,2}) \* \* \*$/.exec(cron ?? "");
+  const match = parse(cadence) ?? parse(ROLE_PROACTIVITY.DAILY_BRIEF_CRON);
+  return match ? `${match[2].padStart(2, "0")}:${match[1].padStart(2, "0")}` : "";
+}
+
 const ProactivitySelector: React.FC<{
   roleId: string;
   current: RoleProactivityConfig;
@@ -531,7 +522,9 @@ const ProactivitySelector: React.FC<{
               >
                 {option.label}
               </div>
-              <div className="mt-0.5 text-xs text-zinc-500">{option.hint}</div>
+              <div className="mt-0.5 text-xs text-zinc-500">
+                {option.hint.replace("{time}", dailyBriefClock(current.cadence))}
+              </div>
             </div>
           </button>
         );
@@ -596,22 +589,26 @@ const QuietHoursEditor: React.FC<{
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <label className="space-y-1 text-xs text-zinc-500">
           <span className="block">{text.quietHoursStart}</span>
-          <input
-            data-testid="role-quiet-hours-start"
-            type="time"
+          <TimeInput24
+            testId="role-quiet-hours-start"
             value={start}
-            onChange={(event) => setStart(event.target.value)}
-            className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-sm text-zinc-200 outline-none focus:border-badge-success"
+            onChange={setStart}
+            hourLabel={t.expert.roleDetail.timeHourLabel}
+            minuteLabel={t.expert.roleDetail.timeMinuteLabel}
+            disabled={busy}
+            size="sm"
           />
         </label>
         <label className="space-y-1 text-xs text-zinc-500">
           <span className="block">{text.quietHoursEnd}</span>
-          <input
-            data-testid="role-quiet-hours-end"
-            type="time"
+          <TimeInput24
+            testId="role-quiet-hours-end"
             value={end}
-            onChange={(event) => setEnd(event.target.value)}
-            className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-sm text-zinc-200 outline-none focus:border-badge-success"
+            onChange={setEnd}
+            hourLabel={t.expert.roleDetail.timeHourLabel}
+            minuteLabel={t.expert.roleDetail.timeMinuteLabel}
+            disabled={busy}
+            size="sm"
           />
         </label>
         <button /* ds-allow:button: 免打扰时段使用紧凑行内保存动作 */
@@ -766,7 +763,7 @@ const RoleTrainingSummary: React.FC<{
 }> = ({ detail }) => {
   const { t } = useI18n();
   const text = t.settings.roles.detail;
-  const latest = detail.history.at(-1)?.replace(/^- /, "");
+  const latest = formatRoleHistoryLine(detail.history.at(-1) ?? "", t.expert.roleDetail.historyDecision, t.expert.roleDetail.historyWake).replace(/^- /, "");
 
   return (
     <section
@@ -816,6 +813,7 @@ function initialRoleDetailTab(): RoleDetailTab {
 
 export const RoleDetailPage: React.FC<RoleDetailPageProps> = ({ roleId }) => {
   const { t } = useI18n();
+  const localizeRole = useLocalizeRole();
   const roleText = t.settings.roles;
   const expertText = t.expert;
   const [tab, setTab] = useState<RoleDetailTab>(initialRoleDetailTab);
@@ -851,14 +849,15 @@ export const RoleDetailPage: React.FC<RoleDetailPageProps> = ({ roleId }) => {
   }, [loadDetail]);
   // 头像资产按 roleId 查表，命中就替掉页头的 lucide 图标（未命中的自建角色仍走图标）
   const detailAvatar = getRoleAvatarAsset(roleId);
+  const shownRole = localizeRole(roleId, { name: detail?.visual.displayName ?? '', profession: detail?.visual.profession });
   return (
     <FullScreenPage testId={`role-detail-page-${roleId}`} variant="inline">
       <FullScreenPageHeader
         icon={detailAvatar
-          ? <img src={detailAvatar} alt={detail?.visual.displayName || roleId} className="h-7 w-7 rounded-lg object-cover" />
+          ? <img src={detailAvatar} alt={shownRole.name || roleId} className="h-7 w-7 rounded-lg object-cover" />
           : <RoleIcon name={detail?.visual.icon} className="h-5 w-5 text-zinc-300" />}
-        title={detail?.visual.displayName || roleId}
-        description={detail?.visual.profession || roleText.detail.subtitle}
+        title={shownRole.name || roleId}
+        description={shownRole.profession || roleText.detail.subtitle}
         onClose={closeDetail}
         closeLabel={t.capabilityHub.title}
         actions={<div className="flex items-center gap-2">
@@ -866,6 +865,7 @@ export const RoleDetailPage: React.FC<RoleDetailPageProps> = ({ roleId }) => {
               = 切到本页「技能」tab，详情页本身就是配置处) + 原有 tab 分段控件 */}
           <Button variant="primary" size="sm" data-testid="role-detail-go-thread" onClick={() => void goToExpertThread(roleId, { title: detail?.visual.displayName || roleId })}>{expertText.invite}</Button>
           <Button variant="secondary" size="sm" data-testid="role-detail-configure" onClick={() => setTab('skills')}>{expertText.configure}</Button>
+          {detail && shouldMountRoleDeleteControl(detail) ? <RoleDeleteControl roleId={roleId} displayName={detail.visual.displayName || roleId} onDeleted={closeDetail} onRestored={loadDetail} /> : null}
           <div className="flex rounded-md border border-zinc-700 p-0.5" role="tablist">{ROLE_DETAIL_TABS.map((key) => <button /* ds-allow:button: 详情页内部 tab 使用语义分段控件 */ key={key} type="button" role="tab" aria-selected={tab === key} data-testid={`role-detail-tab-${key}`} onClick={() => setTab(key)} className={`rounded px-2.5 py-1 text-xs transition-colors ${tab === key ? 'bg-zinc-700 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}>{expertText.detailTabs[key]}</button>)}</div>
         </div>}
       />
@@ -876,8 +876,8 @@ export const RoleDetailPage: React.FC<RoleDetailPageProps> = ({ roleId }) => {
       {error ? <div className="text-sm text-badge-danger">{error}</div> : null}
       {detail ? (
         <>
-          {tab === 'basic' ? <RoleBasicTab action={<button /* ds-allow:button: 对话式修改入口，紧凑辅助动作 */ type="button" onClick={() => void startEditRoleChat(roleId)} title={roleText.detail.editByChatTitle} className="flex shrink-0 items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-1 text-xs text-badge-success transition-colors hover:bg-emerald-500/25"><MessageSquarePlus className="h-3.5 w-3.5" />{roleText.detail.editByChat}</button>} editor={<VisualEditor key={roleId} roleId={roleId} detail={detail} onSaved={loadDetail} />} notice={detail.locallyModified ? <p data-testid="role-locally-modified" className="rounded-md bg-amber-500/10 px-3 py-2 text-xs text-badge-warning">{expertText.visual.builtinNotice}</p> : null} /> : null}
-          {tab === 'skills' && detail.equipment ? <RoleEquipmentTab><SkillsEditor key={roleId} roleId={roleId} equipment={detail.equipment} onSaved={loadDetail} /><RecommendedConnectors connectors={detail.recommendedConnectors} /></RoleEquipmentTab> : null}
+          {tab === 'basic' ? <RoleBasicTab summary={<RoleBasicSummary detail={detail} />} action={<button /* ds-allow:button: 对话式修改入口，紧凑辅助动作 */ type="button" onClick={() => void startEditRoleChat(roleId)} title={roleText.detail.editByChatTitle} className="flex shrink-0 items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-1 text-xs text-badge-success transition-colors hover:bg-emerald-500/25"><MessageSquarePlus className="h-3.5 w-3.5" />{roleText.detail.editByChat}</button>} editor={<VisualEditor key={roleId} roleId={roleId} detail={detail} onSaved={loadDetail} />} notice={detail.locallyModified ? <p data-testid="role-locally-modified" className="rounded-md bg-amber-500/10 px-3 py-2 text-xs text-badge-warning">{expertText.visual.builtinNotice}</p> : null} /> : null}
+          {tab === 'skills' && detail.equipment ? <RoleEquipmentTab><RoleSkillsEditor key={roleId} roleId={roleId} equipment={detail.equipment} onSaved={loadDetail} /><RecommendedConnectors connectors={detail.recommendedConnectors} /></RoleEquipmentTab> : null}
           {tab === 'model' && detail.equipment ? <ModelEditor key={roleId} roleId={roleId} equipment={detail.equipment} onSaved={loadDetail} /> : null}
           {tab === 'security' && detail.equipment ? <SecurityEditor key={roleId} roleId={roleId} equipment={detail.equipment} onSaved={loadDetail} /> : null}
           {tab === 'personalization' ? <RolePersonalizationTab key={roleId} roleId={roleId} personalization={detail.personalization} onSaved={loadDetail} identityEditor={<DefinitionEditor roleId={roleId} definition={detail.definition} restore={detail.restore} onSaved={loadDetail} />} /> : null}
@@ -949,7 +949,7 @@ export const RoleDetailPage: React.FC<RoleDetailPageProps> = ({ roleId }) => {
                     className="flex items-start gap-2 text-xs text-zinc-400"
                   >
                     <History className="mt-0.5 h-3 w-3 shrink-0 text-zinc-600" />
-                    <span>{line.replace(/^- /, "")}</span>
+                    <span>{formatRoleHistoryLine(line, t.expert.roleDetail.historyDecision, t.expert.roleDetail.historyWake).replace(/^- /, "")}</span>
                   </li>
                 ))}
               </ul>

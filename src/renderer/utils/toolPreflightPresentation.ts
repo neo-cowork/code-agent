@@ -1,8 +1,7 @@
 import { AgentFailureCode, HostReasonCode, type ToolCall } from '@shared/contract';
 import { ASK_USER_QUESTION_UNANSWERED_PREFIX } from '@shared/contract/askUserQuestion';
-import { redactCredentialText } from '@shared/security/secretPatterns';
 import type { Translations } from '../i18n';
-import { classifyToolName } from './humanizeToolStep';
+import { classifyToolName, usableBashDescription } from './humanizeToolStep';
 
 type PreflightKind = 'question' | 'repair' | 'approvalUnavailable' | 'approvalRequired' | 'readRequired';
 
@@ -20,6 +19,15 @@ const UNDELIVERED_QUESTION_PLACEHOLDER = new RegExp(
 // rejected there (classifier/policy/hard-gate/timeout/cancel), as opposed to no approval UI
 // existing at all (PermissionDeniedNoApprovalUi, handled separately below).
 const APPROVAL_REQUIRED_HOST_CODES: ReadonlySet<HostReasonCode> = new Set([
+  // 用户自己的 deny 规则也是权限层硬拒（evaluateGuardFabricGate → evaluateUserDeny）：
+  // 工具在执行前被拦下，什么都没写。不认它的话 ToolHeader 把这类行当普通失败渲染，
+  // 标题仍是「打开预览」按钮——点开一个从未写出的文件，右栏红字「failed to load
+  // file」（N-FIX-PREFLIGHT-UNWRITTEN-TITLE-OPEN-PREVIEW-FAIL-FU1）。失败原因行不受
+  // 影响：humanizeToolFailureReason 先查 hostReason 登记表，出「被你设置的权限规则
+  // 拦下了」的登记文案，不会落到这里的 approvalRequired「需要人工确认」。
+  HostReasonCode.PermissionDeniedUserRule,
+  // 内置安全硬拒与用户 deny 同走执行前拦下路径，什么都没写，标题不许再是「打开预览」按钮（N-FIX-PREFLIGHT-UNWRITTEN-TITLE-OPEN-PREVIEW-FAIL-FU1-FU1）。
+  HostReasonCode.PermissionDeniedSafetyRule,
   HostReasonCode.PermissionClassifierDenied,
   HostReasonCode.PermissionHighRiskActionBlocked,
   HostReasonCode.PermissionUnregisteredActionBlocked,
@@ -87,31 +95,25 @@ export function getToolPreflightKind(tool: Pick<ToolCall, 'name' | 'result'>): P
   return null;
 }
 
-const COMMAND_PREVIEW_MAX = 80;
-
-/** 与 humanizeToolStep 的 takePreview 同口径：压空白、超长尾部截断。 */
-function previewCommand(value: string): string | undefined {
-  const trimmed = redactCredentialText(value.trim().replace(/\s+/g, ' '));
-  if (!trimmed) return undefined;
-  return trimmed.length <= COMMAND_PREVIEW_MAX ? trimmed : `${trimmed.slice(0, COMMAND_PREVIEW_MAX)}…`;
-}
-
 export function toolPreflightCopy(tool: Pick<ToolCall, 'name' | 'result'> & Partial<Pick<ToolCall, 'arguments'>>, t: Translations): { action: string; reason: string } | null {
   const kind = getToolPreflightKind(tool);
   if (!kind) return null;
+  // 后续同一步已成功：行标题回到普通人话，由「后续修改已成功」脚注交代结局，
+  // 不再同时写「未修改 · 文件名」自相矛盾。例外：recovered 对闸门封口行（bounced）、
+  // 修复模式打回（repair）和主机封存未执行的行（skipped）只表示「不再顶红」，这些步骤
+  // 从未执行，必须继续说「未执行/未修改」，否则用户会以为命令或编辑已经发生。
+  const meta = tool.result?.metadata;
+  const neverExecuted = kind === 'repair' || kind === 'question' || meta?.bounced === true || meta?.skipped === true;
+  if (meta?.recovered === true && !neverExecuted) return null;
   const c = t.deliveryExperience;
   if (kind === 'question') return { action: c.questionUnavailable, reason: c.questionReason };
   const category = classifyToolName(tool.name);
   const verb = category === 'write' ? c.notWritten : category === 'edit' ? c.notEdited : category === 'read' ? c.notRead : c.blocked;
-  // 文件类给 basename，非文件类（Bash / Process / terminal_write…）给命令原文——
-  // 否则连着几条命令被权限层拦下时，时间线上是数条一模一样的「未执行 · 需要人工确认」，
-  // 用户分不清拦下的是哪条。origin/main 同一输入显示的是「运行命令 npm test 未成功」，
-  // 命令原文在行内，不是只在 hover tooltip 里。
   const path = tool.arguments?.file_path ?? tool.arguments?.path;
-  const command = tool.arguments?.command ?? tool.arguments?.input;
-  const subject = typeof path === 'string'
-    ? path.split(/[\\/]/).pop()
-    : typeof command === 'string' ? previewCommand(command) : undefined;
-  return { action: subject ? `${verb} · ${subject}` : verb,
+  const subject = category !== 'bash' && typeof path === 'string'
+    ? path.split(/[\\/]/).pop() : undefined;
+  const bashDescription = category === 'bash'
+    ? usableBashDescription(tool.name, tool.arguments as Record<string, unknown> | undefined, t) : undefined;
+  return { action: subject || bashDescription ? `${verb} · ${subject ?? bashDescription}` : verb,
     reason: kind === 'repair' ? c.repairReason : c[kind] };
 }

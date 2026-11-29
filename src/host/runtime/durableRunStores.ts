@@ -33,6 +33,8 @@ export interface RunLeaseClaim {
 
 export interface RunAbandonedLeaseClaim extends RunLeaseClaim {
   abandonedProcessInstanceId: string;
+  /** Restart approval closure also requires expiry, checked atomically with the claim. */
+  requireExpiredLease?: true;
 }
 
 export interface RunTransition {
@@ -125,6 +127,7 @@ export interface CheckpointCommit {
   autoResumeCount?: number;
   clearInterruptCause?: boolean;
   quotaWaitDueAt?: number;
+  envBlocked?: RunEnvelope['envBlocked'];
 }
 
 export interface CheckpointStore {
@@ -155,6 +158,7 @@ export interface TerminalCommit {
   expectedNextEventSeq: number;
   status: 'completed' | 'failed' | 'cancelled';
   reason?: string;
+  abandonedParked?: true;
   event: RunEventAppend;
   terminalAt: number;
 }

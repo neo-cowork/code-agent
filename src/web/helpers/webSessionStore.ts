@@ -4,6 +4,9 @@ import type { DatabaseService } from '../../host/services/core/databaseService';
 import { extractArtifacts } from '../../host/agent/artifactExtractor';
 import type { SessionCreateOptions } from '../../cli/session';
 import { generateMessageId } from '../../shared/utils/id';
+import path from 'node:path';
+import { getProjectService } from '../../host/services/project/projectService';
+import { getAuthService } from '../../host/services/auth/authService';
 import { attachAssistantCorrelation, stampAssistantMessageCorrelation } from '../../host/session/assistantCorrelation';
 import type { WebRouteLogger } from '../routes/routeTypes';
 import {
@@ -133,7 +136,11 @@ export const inMemorySessionsProjection = {
 interface WebCLISessionManagerLike {
   getMessages?(sessionId: string, limit?: number): Promise<Message[]>;
   getSession?(sessionId: string, messageLimit?: number): Promise<{ title?: string } | null>;
-  updateSession?(sessionId: string, updates: Partial<Session>): Promise<void> | void;
+  updateSession?(
+    sessionId: string,
+    updates: Partial<Session>,
+    options?: { broadcastTitle?: boolean },
+  ): Promise<void> | void;
   addMessageToSession?(
     sessionId: string,
     message: Message,
@@ -169,6 +176,7 @@ interface WebSessionStoreDeps {
 interface PrePersistUserMessageInput {
   sessionId: string;
   title: string;
+  titleAlreadyBroadcast?: boolean;
   modelConfig: Pick<ModelConfig, 'provider' | 'model'>;
   /**
    * 会话行在本轮才创建（preflight 时行还不存在：服务端生成 sessionId、渲染端建行失败等）
@@ -249,12 +257,46 @@ function isDuplicateMessageError(error: unknown): boolean {
   return message.includes('UNIQUE constraint failed') || message.includes('SQLITE_CONSTRAINT');
 }
 
+/**
+ * 建行时解析项目归属：先精确路径、再 workspace key；只查不铸造。
+ * 解析不到一律留 NULL，但必须留下可区分原因（不得静默）。
+ */
+function resolveProjectIdForNewSession(
+  logger: WebRouteLogger,
+  sessionId: string,
+  workingDirectory: string | undefined,
+): string | undefined {
+  const dir = workingDirectory?.trim();
+  if (!dir || !path.isAbsolute(dir)) {
+    logger.info?.(
+      `[AgentRouter] session ${sessionId} created without project_id: ${dir ? 'relative-directory' : 'empty-directory'}`,
+    );
+    return undefined;
+  }
+  try {
+    const service = getProjectService();
+    const project = service.getProjectForWorkspace(dir) ?? service.findProjectForWorkspace(dir);
+    if (!project) {
+      logger.info?.(`[AgentRouter] session ${sessionId} created without project_id: no-registered-project (${dir})`);
+      return undefined;
+    }
+    return project.id;
+  } catch (error) {
+    logger.warn(
+      `[AgentRouter] session ${sessionId} created without project_id: lookup-failed:`,
+      error instanceof Error ? error.message : String(error),
+    );
+    return undefined;
+  }
+}
+
 async function ensureDbSession(
   getDatabase: WebSessionStoreDeps['getDatabase'],
   sessionId: string,
   title: string,
   modelConfig: Pick<ModelConfig, 'provider' | 'model'>,
   workingDirectory?: string,
+  projectId?: string,
 ): Promise<DatabaseService> {
   const db = await getDatabase();
   const existing = db.getSession(sessionId);
@@ -263,6 +305,7 @@ async function ensureDbSession(
       title,
       modelConfig,
       ...(workingDirectory ? { workingDirectory } : {}),
+      ...(projectId ? { projectId } : {}),
     });
   } else {
     // renderer 端常用 '新对话' 占位 title 先创建 session 行，再发 user message。
@@ -351,13 +394,19 @@ async function prepareCliSessionForWrite(
   sessionManager: Required<Pick<WebCLISessionManagerLike, 'getSession' | 'updateSession'>>,
   sessionId: string,
   title: string,
+  titleAlreadyBroadcast?: boolean,
 ): Promise<boolean> {
   const existing = await sessionManager.getSession(sessionId, 1);
   if (!existing) return false;
 
   if (isPlaceholderSessionTitle(existing.title) && title && title !== existing.title) {
     try {
-      await sessionManager.updateSession(sessionId, { title, updatedAt: Date.now() });
+      const updates = { title, updatedAt: Date.now() };
+      if (titleAlreadyBroadcast) {
+        await sessionManager.updateSession(sessionId, updates, { broadcastTitle: false });
+      } else {
+        await sessionManager.updateSession(sessionId, updates);
+      }
     } catch {
       // 标题升级失败不阻塞主流程，commitTurn 的元数据更新还会再试。
     }
@@ -603,17 +652,25 @@ export function createWebSessionStore(deps: WebSessionStoreDeps) {
         );
         const cliSessionManager = hasCliSessionLifecycle(sm) ? sm : null;
         const sessionExists = cliSessionManager
-          ? await prepareCliSessionForWrite(cliSessionManager, input.sessionId, input.title)
+          ? await prepareCliSessionForWrite(cliSessionManager, input.sessionId, input.title, input.titleAlreadyBroadcast)
           : false;
-        const db = cliSessionManager
-          ? null
-          : await ensureDbSession(
-            deps.getDatabase,
+        const fallbackDb = cliSessionManager ? null : await deps.getDatabase();
+        const willCreateRow = fallbackDb
+          ? !fallbackDb.getSession(input.sessionId)
+          : !sessionExists;
+        const projectId = willCreateRow
+          ? resolveProjectIdForNewSession(deps.logger, input.sessionId, input.workingDirectory)
+          : undefined;
+        const db = fallbackDb
+          ? await ensureDbSession(
+            () => fallbackDb,
             input.sessionId,
             input.title,
             input.modelConfig,
             input.workingDirectory,
-          );
+            projectId,
+          )
+          : null;
         await persistMessageToDb(
           sm,
           db,
@@ -623,7 +680,10 @@ export function createWebSessionStore(deps: WebSessionStoreDeps) {
             ? {
               title: input.title,
               modelConfig: input.modelConfig,
+              // 与 infra SessionManager 的 owner 过滤对齐：无归属行在已登录进程里读写全报 not found
+              userId: getAuthService().getCurrentUser()?.id ?? null,
               ...(input.workingDirectory ? { workingDirectory: input.workingDirectory } : {}),
+              ...(projectId ? { projectId } : {}),
             }
             : undefined,
         );

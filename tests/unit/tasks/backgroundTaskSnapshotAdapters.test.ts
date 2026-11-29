@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.unmock('better-sqlite3');
 
-vi.mock('../../../src/host/tools/modules/shell/backgroundTaskSources', () => ({
+vi.mock('../../../src/host/tools/modules/shell/backgroundTaskSources', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/tools/modules/shell/backgroundTaskSources')>(),
   getAllBackgroundTasks: mocks.getAllBackgroundTasks,
   getAllPtySessions: mocks.getAllPtySessions,
   onBackgroundTaskLifecycleEvent: mocks.onBackgroundTaskLifecycleEvent,
@@ -20,6 +21,7 @@ vi.mock('../../../src/host/tools/modules/shell/backgroundTaskSources', () => ({
 }));
 
 import Database from 'better-sqlite3';
+import { getConfigService } from '../../../src/host/services/core/configService';
 import { BackgroundTaskLedger } from '../../../src/host/task/backgroundTaskLedger';
 import { SqliteBackgroundTaskStore } from '../../../src/host/task/backgroundTaskStore';
 import type { BackgroundTaskLedgerChangedData } from '../../../src/shared/contract/agent';
@@ -27,10 +29,13 @@ import { getEventBus, shutdownEventBus } from '../../../src/host/services/eventi
 import {
   installBackgroundTaskEventAdapters,
   syncBackgroundTaskSnapshotsToLedger,
+  syncShellTaskSnapshotToLedger,
+  syncPtySessionSnapshotToLedger,
 } from '../../../src/host/task/backgroundTaskSnapshotAdapters';
-import type {
-  BackgroundTaskLifecycleEvent,
-  PtySessionLifecycleEvent,
+import {
+  resolveBackgroundTaskName,
+  type BackgroundTaskLifecycleEvent,
+  type PtySessionLifecycleEvent,
 } from '../../../src/host/tools/modules/shell/backgroundTaskSources';
 
 describe('backgroundTaskSnapshotAdapters', () => {
@@ -41,6 +46,39 @@ describe('backgroundTaskSnapshotAdapters', () => {
 
   afterEach(() => {
     shutdownEventBus();
+  });
+
+  it.each([
+    ['zh', 'Copy missing-report.txt into archive in background', '复制 missing-report.txt 到 archive'],
+    ['zh', '把缺失的报告移入归档', '把缺失的报告移入归档'],
+    ['en', '把缺失的报告移入归档', 'Copy missing-report.txt to archive'],
+  ] as const)('persists the %s shell terminal message for %s', (language, displayName, expectedTitle) => {
+    const config = getConfigService();
+    const settings = config.getSettings();
+    const getSettings = vi.spyOn(config, 'getSettings').mockReturnValue({
+      ...settings,
+      ui: { ...settings.ui, language },
+    });
+    const db = new Database(':memory:');
+    try {
+      const ledger = new BackgroundTaskLedger({ store: new SqliteBackgroundTaskStore(db) });
+      syncShellTaskSnapshotToLedger({
+        taskId: 'missing-report', status: 'failed', command: 'cp missing-report.txt archive/',
+        displayName, cwd: '/repo', sessionId: 'session-1', startTime: 1_000, endTime: 1_250,
+        duration: 250, exitCode: 1, outputFile: '/tmp/missing-report.log',
+      }, ledger);
+
+      const row = db.prepare('SELECT notification_json FROM background_task_notifications').get() as {
+        notification_json: string;
+      };
+      expect(JSON.parse(row.notification_json)).toMatchObject({
+        message: `${expectedTitle} 失败，耗时 不到 1 秒`,
+        payload: { source: 'shell', label: expectedTitle },
+      });
+    } finally {
+      getSettings.mockRestore();
+      db.close();
+    }
   });
 
   it('does not publish invalidations during pull-driven snapshot reconciliation', () => {
@@ -114,7 +152,7 @@ describe('backgroundTaskSnapshotAdapters', () => {
     expect(shellTask).toMatchObject({
       kind: 'shell',
       source: 'shell',
-      title: 'npm test',
+      title: 'npm',
       status: 'failed',
       command: 'npm test',
       cwd: '/repo',
@@ -124,6 +162,7 @@ describe('backgroundTaskSnapshotAdapters', () => {
       durationMs: 1_500,
       failure: {
         message: 'Process exited with code 1',
+        reason: 'shell_command_failed',
         exitCode: 1,
         category: 'command_failed',
       },
@@ -140,7 +179,7 @@ describe('backgroundTaskSnapshotAdapters', () => {
     expect(ptyTask).toMatchObject({
       kind: 'pty',
       source: 'pty',
-      title: 'bash -lc npm run dev',
+      title: 'npm',
       status: 'running',
       command: 'bash -lc npm run dev',
       cwd: '/repo',
@@ -173,13 +212,186 @@ describe('backgroundTaskSnapshotAdapters', () => {
         id: 'shell:shell-1:terminal:failed',
         taskId: 'shell:shell-1',
         type: 'task_failed',
-        message: expect.stringContaining('npm test 失败'),
+        message: expect.stringContaining('npm 失败'),
+        payload: expect.objectContaining({ source: 'shell', status: 'failed', label: 'npm', exitCode: 1, durationMs: 1_500 }),
       }),
     ]);
+    expect(notifications[0]?.message).not.toMatch(/退出码|exit code|\.log/);
     expect(ledger.drainNotifications('session-1')).toEqual([]);
   });
 
-  it('maps completed shell and pty snapshots with empty output to failed', async () => {
+  it('shell task wrapped in sandbox-exec without displayCommand uses the inner executable; message has no log path', () => {
+    const ledger = new BackgroundTaskLedger();
+    syncShellTaskSnapshotToLedger({
+      taskId: 'abcdef123456', status: 'completed', command: 'sandbox-exec -f /var/folders/x/profile-1.sb /bin/sh -c "x"',
+      cwd: '/repo', sessionId: 's-wrap', startTime: 1_000, endTime: 2_000, duration: 1_000, exitCode: 0,
+      outputFile: '/tmp/wrap.log',
+    }, ledger);
+    expect(ledger.getTask('shell:abcdef123456')?.title).toBe('x');
+    const [n] = ledger.drainNotifications('s-wrap');
+    expect(n?.message).not.toMatch(/sandbox-exec|\.log/);
+    expect(n?.payload).toMatchObject({ outputFile: '/tmp/wrap.log' });
+  });
+
+  it('shell task title uses displayName while displayCommand keeps the real command', () => {
+    const config = getConfigService();
+    const settings = config.getSettings();
+    using _getSettings = vi.spyOn(config, 'getSettings').mockReturnValue({
+      ...settings,
+      ui: { ...settings.ui, language: 'en' },
+    });
+    const ledger = new BackgroundTaskLedger();
+    syncShellTaskSnapshotToLedger({
+      taskId: 'named123456', status: 'running', command: 'sandbox-exec -f /tmp/p.sb /bin/sh -c "osascript -e x"',
+      displayCommand: 'osascript -e x', displayName: 'Ask Finder for selection',
+      cwd: '/repo', sessionId: 's-named', startTime: 1_000, duration: 0, outputFile: '/tmp/named.log',
+    }, ledger);
+    expect(ledger.getTask('shell:named123456')?.title).toBe('Ask Finder for selection');
+  });
+
+  it('unnamed shell and PTY titles use the same target fallback; details retain commands', () => {
+    const ledger = new BackgroundTaskLedger();
+    const command = 'curl -s -m 5 http://127.0.0.1:8899/; echo done';
+    const displayName = resolveBackgroundTaskName(undefined, command);
+    syncShellTaskSnapshotToLedger({
+      taskId: 'unnamed', status: 'running', command, displayCommand: command, displayName,
+      cwd: '/repo', startTime: 1_000, duration: 0, outputFile: '/tmp/unnamed.log',
+    }, ledger);
+    syncPtySessionSnapshotToLedger({
+      sessionId: 'unnamed', status: 'running', command, args: [], displayCommand: command, displayName,
+      cwd: '/repo', startTime: 1_000, duration: 0, outputFile: '/tmp/unnamed.log', cols: 80, rows: 24,
+    }, ledger);
+    expect(ledger.getTask('shell:unnamed')).toMatchObject({ title: '127.0.0.1:8899', command });
+    expect(ledger.getTask('pty:unnamed')).toMatchObject({ title: '127.0.0.1:8899', command });
+  });
+
+  it('PTY snapshots retain the full unwrapped command in ledger and SQLite recovery when displayName is shortened', () => {
+    const db = new Database(':memory:');
+    try {
+      const store = new SqliteBackgroundTaskStore(db);
+      const ledger = new BackgroundTaskLedger({ store });
+      const unwrapped = 'npm run dev';
+      const shortName = resolveBackgroundTaskName(undefined, unwrapped);
+      expect(shortName).toBe('npm');
+
+      syncPtySessionSnapshotToLedger({
+        sessionId: 'pty-unsandboxed',
+        status: 'running',
+        command: unwrapped,
+        args: [],
+        displayCommand: unwrapped,
+        displayName: shortName,
+        cwd: '/repo',
+        ownerSessionId: 'session-pty',
+        startTime: 1_000,
+        duration: 500,
+        outputFile: '/tmp/pty-unsandboxed.log',
+        cols: 80,
+        rows: 24,
+      }, ledger);
+
+      syncPtySessionSnapshotToLedger({
+        sessionId: 'pty-sandboxed',
+        status: 'completed',
+        command: 'sandbox-exec -f /var/folders/x/profile.sb /bin/sh -c "npm run dev"',
+        args: [],
+        displayCommand: unwrapped,
+        displayName: shortName,
+        sandboxed: true,
+        cwd: '/repo',
+        ownerSessionId: 'session-pty',
+        startTime: 2_000,
+        endTime: 3_000,
+        duration: 1_000,
+        exitCode: 0,
+        outputFile: '/tmp/pty-sandboxed.log',
+        cols: 80,
+        rows: 24,
+      }, ledger);
+
+      const genericFallbackCommand = '[ -f ready ] && echo ok';
+      syncPtySessionSnapshotToLedger({
+        sessionId: 'pty-generic',
+        status: 'running',
+        command: genericFallbackCommand,
+        args: [],
+        displayCommand: genericFallbackCommand,
+        displayName: resolveBackgroundTaskName(undefined, genericFallbackCommand),
+        cwd: '/repo',
+        ownerSessionId: 'session-pty',
+        startTime: 3_500,
+        duration: 100,
+        outputFile: '/tmp/pty-generic.log',
+        cols: 80,
+        rows: 24,
+      }, ledger);
+
+      expect(ledger.getTask('pty:pty-unsandboxed')).toMatchObject({ title: 'npm', command: 'npm run dev' });
+      expect(ledger.getTask('pty:pty-sandboxed')).toMatchObject({ title: 'npm', command: 'npm run dev' });
+      expect(ledger.getTask('pty:pty-generic')).toMatchObject({
+        title: '后台命令',
+        command: genericFallbackCommand,
+      });
+      expect(store.loadTerminalTask('pty:pty-unsandboxed')).toMatchObject({ title: 'npm', command: 'npm run dev' });
+      expect(store.loadTerminalTask('pty:pty-sandboxed')).toMatchObject({ title: 'npm', command: 'npm run dev' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('maps stopped shell snapshots to cancelled with displayCommand and task_cancelled notification', () => {
+    mocks.getAllBackgroundTasks.mockReturnValue([
+      {
+        taskId: 'shell-stopped',
+        status: 'failed',
+        stoppedByRequest: true,
+        command: 'sandbox-exec -f /tmp/profile.sb /bin/sh -c "sleep 600 && echo done"',
+        displayCommand: 'sleep 600 && echo done',
+        cwd: '/repo',
+        sessionId: 'session-stop',
+        toolCallId: 'tool-stop',
+        startTime: 1_000,
+        endTime: 1_500,
+        duration: 500,
+        outputFile: '/tmp/shell-stopped.log',
+      },
+    ]);
+    mocks.getAllPtySessions.mockReturnValue([]);
+
+    const ledger = new BackgroundTaskLedger();
+    syncBackgroundTaskSnapshotsToLedger(ledger);
+    syncBackgroundTaskSnapshotsToLedger(ledger);
+
+    const shellTask = ledger.getTask('shell:shell-stopped');
+    expect(shellTask).toMatchObject({
+      kind: 'shell',
+      source: 'shell',
+      title: 'sleep',
+      status: 'cancelled',
+      command: 'sandbox-exec -f /tmp/profile.sb /bin/sh -c "sleep 600 && echo done"',
+      sessionId: 'session-stop',
+      toolCallId: 'tool-stop',
+      completedAt: 1_500,
+      durationMs: 500,
+      failure: undefined,
+    });
+
+    const notifications = ledger.drainNotifications('session-stop');
+    expect(notifications).toEqual([
+      expect.objectContaining({
+        id: 'shell:shell-stopped:terminal:cancelled',
+        taskId: 'shell:shell-stopped',
+        type: 'task_cancelled',
+        title: '任务已停止',
+        message: 'sleep 已停止，耗时 不到 1 秒',
+      }),
+    ]);
+    expect(notifications[0]?.message).not.toContain('sandbox-exec');
+    expect(notifications[0]?.message).not.toContain('失败');
+    expect(notifications[0]?.message).not.toContain('退出码');
+  });
+
+  it('maps completed shell and pty snapshots with empty output to completed', async () => {
     const tempDir = await mkdtemp(path.join(tmpdir(), 'background-empty-output-'));
     try {
       const emptyShellLog = path.join(tempDir, 'empty-shell.log');
@@ -234,21 +446,13 @@ describe('backgroundTaskSnapshotAdapters', () => {
       syncBackgroundTaskSnapshotsToLedger(ledger);
 
       expect(ledger.getTask('shell:empty-shell')).toMatchObject({
-        status: 'failed',
-        failure: {
-          message: 'Process completed with exit code 0 but produced no output.',
-          exitCode: 0,
-          category: 'empty_output',
-        },
+        status: 'completed',
+        failure: undefined,
         outputRefs: [expect.objectContaining({ size: 0 })],
       });
       expect(ledger.getTask('pty:empty-pty')).toMatchObject({
-        status: 'failed',
-        failure: {
-          message: 'Process completed with exit code 0 but produced no output.',
-          exitCode: 0,
-          category: 'empty_output',
-        },
+        status: 'completed',
+        failure: undefined,
         outputRefs: [expect.objectContaining({ size: 0 })],
       });
       expect(ledger.getTask('shell:non-empty-shell')).toMatchObject({
@@ -258,6 +462,48 @@ describe('backgroundTaskSnapshotAdapters', () => {
       });
     } finally {
       await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { status: 'completed' as const, exitCode: 0, stoppedByRequest: false, expected: 'completed' },
+    { status: 'failed' as const, exitCode: 3, stoppedByRequest: false, expected: 'failed' },
+    { status: 'failed' as const, exitCode: undefined, stoppedByRequest: true, expected: 'cancelled' },
+  ])('public snapshot entries preserve $expected with missing logs', ({ status, exitCode, stoppedByRequest, expected }) => {
+    const config = getConfigService();
+    const settings = config.getSettings();
+    using _getSettings = vi.spyOn(config, 'getSettings').mockReturnValue({
+      ...settings,
+      ui: { ...settings.ui, language: 'en' },
+    });
+    const ledger = new BackgroundTaskLedger();
+    const shared = {
+      status, exitCode, stoppedByRequest, command: 'true', displayName: 'Archive meeting notes',
+      cwd: '/repo', startTime: 1_000, duration: 100,
+    };
+    syncShellTaskSnapshotToLedger({
+      ...shared, taskId: 'missing-shell', sessionId: 'session-1', outputFile: '/missing/shell.log',
+    }, ledger);
+    syncPtySessionSnapshotToLedger({
+      ...shared, sessionId: 'missing-pty', ownerSessionId: 'session-1', args: [], cols: 80, rows: 24, outputFile: '',
+    }, ledger);
+
+    for (const id of ['shell:missing-shell', 'pty:missing-pty']) {
+      expect(ledger.getTask(id)?.status).toBe(expected);
+      expect(ledger.getTask(id)?.failure).toEqual(expected === 'failed'
+        ? { message: 'Process exited with code 3', reason: 'shell_command_failed', exitCode: 3, category: 'command_failed' }
+        : undefined);
+      expect(ledger.getTask(id)?.outputRefs[0]?.size).toBeUndefined();
+    }
+    const notifications = ledger.drainNotifications('session-1');
+    expect(notifications).toHaveLength(2);
+    for (const source of ['shell', 'pty']) {
+      const notification = notifications.find((item) => item.taskId.startsWith(`${source}:`));
+      expect(notification).toMatchObject({
+        type: `task_${expected}`,
+        payload: { source, status: expected, label: 'Archive meeting notes', durationMs: 100 },
+      });
+      expect(notification?.message).not.toMatch(/退出码|exit code|\.log|Process exited/);
     }
   });
 

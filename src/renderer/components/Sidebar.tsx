@@ -14,7 +14,6 @@ import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
 import { useWorkflowStore } from '../stores/workflowStore';
 import {
   User,
-  LogIn,
   ChevronDown,
   Trash2,
   Search,
@@ -27,6 +26,7 @@ import { toast } from '../hooks/useToast';
 import { IconButton, UndoToast } from './primitives';
 import { ConfirmDialog } from './composites/ConfirmDialog';
 import { createLogger } from '../utils/logger';
+import { useClearCurrentUnreadOnReturn } from './features/sidebar/useClearCurrentUnreadOnReturn';
 import { SessionContextMenu, type ContextMenuItem } from './features/sidebar/SessionContextMenu';
 import { SidebarSessionList } from './features/sidebar/SidebarSessionList';
 import { SidebarCapabilityZone } from './features/sidebar/SidebarCapabilityZone';
@@ -39,9 +39,11 @@ import { NeoBrandMark } from './features/sidebar/NeoBrandMark';
 import { isTauriMode } from '../utils/platform';
 import { isNativeWindowFullscreen } from '../services/tauriPluginFacade';
 import { useI18n } from '../hooks/useI18n';
+import { sessionReplayBackgroundTasks } from '../utils/sessionReplayContext';
 import { cronRunAggregatesByTaskId, useCronRunGroups } from '../hooks/useCronRunGroups';
 import ipcService from '../services/ipcService';
 import { isOptionalUpdateAvailable } from '../utils/updatePrompt';
+import { useInterfaceUpdateNeedsUpgrade } from '../hooks/useInterfaceUpdateNeedsUpgrade';
 import { canAccessFeature } from '../utils/accessControl';
 import { buildSessionContextMenuItems } from './features/sidebar/sessionContextMenuItems';
 import { useSidebarDerivedSessions } from './features/sidebar/useSidebarDerivedSessions';
@@ -49,7 +51,10 @@ import { useSidebarSessionActions } from './features/sidebar/useSidebarSessionAc
 import { useSidebarRowActions, resolveRuntimeLogsDir } from './features/sidebar/useSidebarRowActions';
 import { SidebarStatusFilterDropdown } from './features/sidebar/SidebarStatusFilterDropdown';
 import { SidebarAccountMenu } from './features/sidebar/SidebarAccountMenu';
+import { SidebarAccountStatus } from './features/sidebar/SidebarAccountStatus';
+import { useSidebarSearchShortcut } from './features/sidebar/useSidebarSearchShortcut';
 import { SidebarSearchDialog } from './features/sidebar/SidebarSearchDialog';
+import { ArchiveUndoToast } from './features/sidebar/ArchiveUndoToast';
 import { SidebarNewTaskRow } from './features/sidebar/SidebarNewTaskRow';
 import { applySessionNotificationAttention } from './features/sidebar/sessionNotificationAttention';
 import {
@@ -64,6 +69,7 @@ import type {
   AgentTrajectoryDatasetRole,
   AgentTrajectorySessionQualitySummary,
 } from '@shared/contract/agentTrajectory';
+import { interpolatePlural } from '../i18n/interpolate';
 export { resolveRuntimeLogsDir };
 const logger = createLogger('Sidebar');
 const VoiceAuditDialog = React.lazy(() => import('./features/voice/VoiceAuditDialog').then((module) => ({
@@ -164,6 +170,7 @@ export const Sidebar: React.FC = () => {
       unsubscribe?.();
     };
   }, [markSessionUnread]);
+  useClearCurrentUnreadOnReturn();
   const {
     pinnedSessionIds,
     togglePin,
@@ -195,7 +202,7 @@ export const Sidebar: React.FC = () => {
     user,
     isAuthenticated,
     isLoading: isAuthLoading,
-    setShowAuthModal,
+    hasResolvedStatus: hasResolvedAuthStatus,
     sessionTrustState,
     authBackendAvailable,
     hasCachedAdminClaim,
@@ -314,11 +321,12 @@ export const Sidebar: React.FC = () => {
     effectiveSearchScope,
     setSearchScope,
     messageSearchHitsBySessionId,
-    messageSearchLoading,
+    messageSearchLoading, messageSearchFailed,
     searchResultSessions,
     reviewItemsBySessionId,
     trajectoryQualityBySessionId,
     mergeTrajectoryQualitySummary,
+    hasAnySessions,
     filteredSessions,
     workspaceGroupedSessions,
     projectMetaById,
@@ -384,6 +392,11 @@ export const Sidebar: React.FC = () => {
   }): Promise<boolean> => new Promise((resolve) => {
     setSessionForkConfirm({ ...options, resolve });
   }), []);
+  const openSearchDialog = useCallback(() => {
+    setSearchQuery('');
+    setSearchDialogOpen(true);
+  }, [setSearchQuery]);
+  const searchShortcut = useSidebarSearchShortcut(openSearchDialog);
   const collapseTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   useEffect(
@@ -554,8 +567,6 @@ export const Sidebar: React.FC = () => {
       t,
     ],
   );
-
-  const hasAnySessions = sessions.length > 0;
   const hasActiveTrajectoryFilter =
     trajectoryTierFilter !== 'all' || trajectoryFailureFilter !== 'all' || trajectoryReviewFilter !== 'all';
   const hasSearchFilters = Boolean(searchQuery.trim()) || sessionStatusFilter !== 'all' || hasActiveTrajectoryFilter;
@@ -583,6 +594,7 @@ export const Sidebar: React.FC = () => {
     (option) => !option.adminOnly || canOpenSessionReplay,
   );
   const showOptionalUpdateButton = isOptionalUpdateAvailable(optionalUpdateInfo);
+  const needsUpgradeForInterface = useInterfaceUpdateNeedsUpgrade(optionalUpdateInfo);
   const optionalUpdateLabel = optionalUpdateInfo?.latestVersion ? `v${optionalUpdateInfo.latestVersion}` : sb.newVersion;
   const handleUpdateTrajectoryCollection = useCallback(
     async (datasetRole: AgentTrajectoryDatasetRole): Promise<void> => {
@@ -645,9 +657,9 @@ export const Sidebar: React.FC = () => {
 
   const handleSelectSearchSession = async (sessionId: string) => {
     try {
-      if (sessionId !== currentSessionId) {
-        await switchSession(sessionId);
-      }
+      // 走带「命中跳转」的选择路径：先种 pendingSearchJump（消息节点高亮 / 找不到时打开会话内搜索），
+      // 再切会话；此前弹窗里点命中只切会话，跳转与兜底都不会发生。
+      await handleSelectSession(sessionId);
     } finally {
       closeSearchDialog();
     }
@@ -704,12 +716,9 @@ export const Sidebar: React.FC = () => {
               size="md"
               className="h-8 w-8"
               icon={<Search className="h-4 w-4" />}
-              aria-label={sb.openSearch}
+              aria-label={sb.openSearch} title={[sb.searchDialogTitle, searchShortcut].filter(Boolean).join(' ')}
               data-testid="sidebar-search-trigger"
-              onClick={() => {
-                setSearchQuery('');
-                setSearchDialogOpen(true);
-              }}
+              onClick={openSearchDialog}
             />
             {/* 状态筛选：仅管理员可见；搜索入口对所有人可见。 */}
             {canOpenSessionReplay && (
@@ -768,12 +777,12 @@ export const Sidebar: React.FC = () => {
           滚动条/右轨对齐的完整推导随之迁走，见该文件头注释。） */}
       <SidebarSessionList
         groups={workspaceGroupedSessions}
-        // 云标点亮（第三波预留接口）：本机存在已绑云身份的空间时，协同空间节头亮云图标
+        // 云标点亮（第三波预留接口）：本机存在已绑云身份的空间时，协作空间节头亮云图标
         cloudBadge={Object.values(projectMetaById).some((meta) => Boolean(meta.cloudProjectId))}
         isLoading={isLoading}
         hasAnySessions={hasAnySessions}
         filteredSessionsEmpty={filteredSessions.length === 0}
-        messageSearchLoading={messageSearchLoading}
+        messageSearchLoading={messageSearchLoading} messageSearchFailed={messageSearchFailed}
         searchQuery={searchQuery}
         sessionStatusFilter={sessionStatusFilter}
         activeStatusFilterLabel={activeStatusFilterLabel}
@@ -829,16 +838,18 @@ export const Sidebar: React.FC = () => {
         <div className="px-1 pb-1 flex-shrink-0">
           <button
             type="button"
+            aria-describedby={needsUpgradeForInterface ? 'sidebar-update-needs-upgrade' : undefined}
             onClick={() => setShowOptionalUpdateModal(true)}
             aria-label={sb.viewUpdateContent.replace('{version}', optionalUpdateLabel)}
             title={sb.viewUpdateContent.replace('{version}', optionalUpdateLabel)}
-            className="group flex w-full items-center gap-2 rounded-lg border border-badge-accent/20 bg-indigo-500/10 px-3 py-2 text-sm text-badge-accent transition-colors hover:border-badge-accent/30 hover:bg-indigo-500/15 hover:text-badge-accent focus:outline-hidden"
+            className="group flex w-full flex-wrap items-center gap-x-2 rounded-lg border border-badge-accent/20 bg-indigo-500/10 px-3 py-2 text-sm text-badge-accent transition-colors hover:border-badge-accent/30 hover:bg-indigo-500/15 hover:text-badge-accent focus:outline-hidden"
           >
             <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-indigo-500/15 text-badge-accent group-hover:text-badge-accent">
               <Download className="h-3.5 w-3.5" />
             </span>
             <span className="min-w-0 flex-1 truncate text-left font-medium">{sb.updateAvailable}</span>
             <span className="shrink-0 font-mono text-[11px] text-badge-accent/80">{optionalUpdateLabel}</span>
+            {needsUpgradeForInterface && <span id="sidebar-update-needs-upgrade" className="basis-full text-balance pl-8 text-left text-[11px] leading-4 text-zinc-400">{sb.upgradeForInterfaceUpdates}</span>}
           </button>
         </div>
       )}
@@ -850,7 +861,9 @@ export const Sidebar: React.FC = () => {
           注意行内容高由**最高的那个**决定（昵称 text-sm 的 20，不是头像的 16）——
           按 16 算会差 2px，实测才发现（2026-07-28）。横向仍是 4，与其他区块 px-1 同规范。 */}
       <div className="px-1 py-1.5 relative flex-shrink-0" ref={accountMenuRef}>
-        {isAuthenticated && user ? (
+        {!hasResolvedAuthStatus && !(isAuthenticated && user) ? (
+          <div className="h-8" data-testid="sidebar-account-loading" aria-busy="true" />
+        ) : isAuthenticated && user ? (
           <>
             <button
               onClick={() => setShowUserMenu(!showUserMenu)}
@@ -898,13 +911,7 @@ export const Sidebar: React.FC = () => {
             )}
           </>
         ) : (
-          <button
-            onClick={() => setShowAuthModal(true)}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.08] border border-white/[0.06] text-zinc-400 text-sm font-medium transition-colors"
-          >
-            <LogIn className="w-4 h-4" />
-            {sb.signIn}
-          </button>
+          <SidebarAccountStatus />
         )}
       </div>
 
@@ -916,7 +923,7 @@ export const Sidebar: React.FC = () => {
         sessions={searchResultSessions}
         currentSessionId={currentSessionId}
         messageSearchHitsBySessionId={messageSearchHitsBySessionId}
-        messageSearchLoading={messageSearchLoading}
+        messageSearchLoading={messageSearchLoading} messageSearchFailed={messageSearchFailed}
         effectiveSearchScope={effectiveSearchScope}
         setSearchScope={setSearchScope}
         canSearchCurrentProject={canSearchCurrentProject}
@@ -929,7 +936,7 @@ export const Sidebar: React.FC = () => {
           sessionTitle={replayDialog.sessionTitle}
           replay={replayDialog.replay}
           workflowRuns={Object.values(workflowRuns).filter((run) => run.sessionId === replayDialog.sessionId)}
-          backgroundTasks={durableBackgroundTasks.filter((task) => task.sessionId === replayDialog.sessionId)}
+          backgroundTasks={sessionReplayBackgroundTasks(durableBackgroundTasks, replayDialog.sessionId)}
           evidence={replayEvidenceBySessionId.get(replayDialog.sessionId) ?? []}
           trajectorySummary={trajectoryQualityBySessionId[replayDialog.sessionId]}
           onUpdateTrajectoryDatasetRole={handleUpdateTrajectoryCollection}
@@ -987,14 +994,12 @@ export const Sidebar: React.FC = () => {
       {/* 撤销删除 Toast */}
       {pendingDelete && (
         <UndoToast
-          message={sb.deletedCount.replace('{count}', String(pendingDelete.ids.length))}
+          message={interpolatePlural(sb.deletedCount, pendingDelete.ids.length)}
           onUndo={undoDelete}
-          onDismiss={() => {
-            // timer 已经在 softDelete 中设置了，这里是视觉消失后的回调
-            // 不需要额外操作，confirmDelete 由 timer 触发
-          }}
+          onDismiss={() => {}} // confirmDelete 由 softDelete 的 timer 触发
         />
       )}
+      <ArchiveUndoToast />
     </div>
   );
 };

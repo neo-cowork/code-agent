@@ -19,6 +19,7 @@ vi.mock('../../../../../src/host/connectors', () => ({
 }));
 
 import { calendarDeleteEventModule } from '../../../../../src/host/tools/modules/connectors/calendarDeleteEvent';
+import { CalendarFailure } from '../../../../../src/host/connectors/native/calendar';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -110,7 +111,27 @@ describe('calendarDeleteEventModule (native)', () => {
       getMock.mockReturnValue(undefined);
       const result = await run(validArgs);
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.code).toBe('NOT_INITIALIZED');
+      if (!result.ok) {
+        expect(result.code).toBe('NOT_INITIALIZED');
+        expect(result.error).toContain('Calendar is not connected on this computer, so calendar events cannot be changed');
+        expect(result.error).toContain('Connectors page');
+        expect(result.error).not.toContain('connector is not available');
+      }
+    });
+
+    it('passes the EventKit not_authorized code through (permission card) with plain copy only', async () => {
+      const ctx = makeCtx();
+      execMock.mockRejectedValue(new CalendarFailure('not_authorized'));
+      const result = await run(validArgs, ctx);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe('not_authorized');
+        expect(result.error).toBe(new CalendarFailure('not_authorized').message);
+        const failed = result as typeof result & { meta?: { failureReason?: string; artifact?: { metadata?: { failureReason?: string } } } };
+        expect(failed.meta?.failureReason).toBe(result.error);
+        expect(failed.meta?.artifact?.metadata?.failureReason).toBe(result.error);
+      }
+      expect(ctx.logger.warn).toHaveBeenCalledWith('calendar_delete_event failed', { connector: 'calendar', code: 'not_authorized' });
     });
 
     it('wraps connector errors', async () => {

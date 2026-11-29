@@ -1,3 +1,4 @@
+import { isSendFailureTurn } from './projectTrustTurn';
 import type { TraceTurn } from '@shared/contract/trace';
 import type { StreamRecoverySnapshot } from '@shared/contract/session';
 import type { Translations } from '../i18n';
@@ -11,7 +12,7 @@ export type RuntimeSessionStatus =
   | 'cancelled'
   | 'error';
 
-export type StreamingUiStatus =
+type StreamingUiStatus =
   | 'idle'
   | 'drafting'
   | 'using_tools'
@@ -22,7 +23,7 @@ export type StreamingUiStatus =
   | 'completed'
   | 'blocked';
 
-export type StreamingUiTone = 'neutral' | 'info' | 'success' | 'warning' | 'error';
+type StreamingUiTone = 'neutral' | 'info' | 'success' | 'warning' | 'error';
 
 export interface StreamingUiState {
   status: StreamingUiStatus;
@@ -73,6 +74,7 @@ export function hasIncompleteStreamSnapshot(
   }
   return turn.nodes.some((node) =>
     node.messageId === snapshot.turnId ||
+    node.metadata?.correlation?.turnId === snapshot.turnId ||
     node.id === snapshot.turnId ||
     node.id.startsWith(`${snapshot.turnId}-`),
   );
@@ -81,6 +83,12 @@ export function hasIncompleteStreamSnapshot(
 export function hasCancelledRunMarker(turn: TraceTurn): boolean {
   return turn.nodes.some(
     (node) => node.metadata?.workbench?.runCancellation?.status === 'cancelled',
+  );
+}
+
+export function isIdleReapedRun(turn: TraceTurn): boolean {
+  return turn.nodes.some(
+    (node) => node.metadata?.workbench?.runCancellation?.reason === 'idle_reaped',
   );
 }
 
@@ -119,6 +127,9 @@ export function buildStreamingUiState({
   if (sessionStatus === 'cancelled' || hasCancelledRunMarker(turn)) {
     return idleState;
   }
+
+  // 发送未进 host 运行期（含旧项目待确认与 4xx/5xx/断网拒收）：气泡已给下一步，不出「遇到问题 / 等待恢复」横幅。
+  if (isSendFailureTurn(turn)) return idleState;
 
   if (turn.status === 'error' || sessionStatus === 'error') {
     return {

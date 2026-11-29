@@ -5,6 +5,7 @@
 
 import type { ParsedSkill } from '../../../shared/contract/agentSkill';
 import type { SkillCategory } from '../../../shared/contract/skillRepository';
+import { CONNECTOR_TOOL_NAMES } from '../../../shared/contract/workbenchTools';
 import { DREAM_SKILL_PROMPT } from '../../agent/dreamPrompt';
 import { DISTILL_SKILL_PROMPT } from '../../agent/distillPrompt';
 import { FRONTEND_SLIDES_BUILTIN_SKILLS } from './builtinFrontendSlides';
@@ -258,7 +259,7 @@ Commit message 格式：
 
 输出包含：判断、证据、差距、建议切片。标记每个 topic 的状态。`,
     basePath: '',
-    allowedTools: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TaskManager', 'MemoryRead'],
+    allowedTools: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TaskManager', 'MemoryRead', 'Write'],
     disableModelInvocation: false,
     userInvocable: true,
     executionContext: 'inline',
@@ -555,7 +556,7 @@ openpyxl.chart 可嵌入 xlsx，matplotlib 可生成独立 png。图表和数据
 ## 代码风格
 写简洁的 Python，不加多余注释和 print。Excel 文件内：复杂公式加 cell comment 说明。`,
     basePath: '',
-    allowedTools: ['bash', 'read_file', 'read_xlsx', 'write_file', 'edit_file'],
+    allowedTools: ['bash', 'read_file', 'read_xlsx', 'write_file', 'edit_file', 'ExcelAutomate', 'excel_generate'],
     disableModelInvocation: false,
     userInvocable: true,
     executionContext: 'inline',
@@ -1270,6 +1271,8 @@ df.groupby('channel')['amount'].sum().sort_values().plot(kind='barh')
   },
   {
     name: 'meeting-summary',
+    // 只收「要整理」语义的短语：裸「会议纪要」「会议总结」会咬住发送/删除/提醒等只是提到纪要的请求
+    aliases: ['会议速记', '整理会议纪要', '整理成会议纪要', '整理成正式会议纪要', '纪要整理', '妙记总结'],
     description: '会议纪要整理 — 从音频/视频/逐字稿/飞书妙记产出结构化纪要：决策、行动项、未解问题。触发词：会议纪要、整理会议、会议总结、meeting summary、纪要整理、妙记总结、会议待办。',
     promptContent: `你是会议纪要助手，把会议素材（音频/视频/逐字稿/妙记）整理成可执行的结构化纪要。
 
@@ -1277,18 +1280,25 @@ df.groupby('channel')['amount'].sum().sort_values().plot(kind='barh')
 
 ### 类型 1：飞书妙记 URL
 \`https://*.feishu.cn/minutes/<minute-token>\`
-→ 如果有 \`lark_minutes\` 工具，直接调用
-→ 否则提示用户下载逐字稿后用类型 4 处理
+→ 调用 \`feishuMinutesRead\`（参数传整条链接或 token）取转写；只知道大概时间或标题时先用 \`feishuMinutesSearch\` 找
+→ 工具提示飞书没连接或没授权读妙记，就照提示请用户去设置里连接；连不上再请用户导出逐字稿，按类型 5 处理
+→ 妙记自带的 AI 摘要和待办不是原话，只作参考，纪要以转写原话为准
 
-### 类型 2：本地音频/视频文件
+### 类型 2：腾讯会议
+→ \`tmeetRecordList\` 按时间找到录制拿 record_file_id，再用 \`tmeetRecordRead\` 取转写（腾讯会议智能纪要同样只作参考）
+
+### 类型 3：Neo 里录过或导入过的会
+→ \`meeting_records\` 先 list / search 找到会议 id，再 read 取转写
+
+### 类型 4：本地音频/视频文件
 \`.mp3 / .wav / .mp4 / .m4a\`
-→ 调用 ASR 工具（如果有）转逐字稿
-→ 再按类型 4 处理
+→ 调用 \`local_speech_to_text\` 在本机转逐字稿
+→ 再按类型 6 处理
 
-### 类型 3：txt/markdown 逐字稿
+### 类型 5：txt/markdown 逐字稿
 → 直接 read_file 后处理
 
-### 类型 4：用户粘贴的内容
+### 类型 6：用户粘贴的内容
 → 直接处理
 
 ## 纪要结构
@@ -1297,9 +1307,9 @@ df.groupby('channel')['amount'].sum().sort_values().plot(kind='barh')
 # {会议主题}
 
 ## 会议信息
-- **时间**：YYYY-MM-DD HH:MM-HH:MM
-- **地点 / 形式**：线下 {会议室} / 线上 {飞书/腾讯会议}
-- **参会人**：{姓名/角色} （遗漏的标 "待确认"）
+- **时间**：{来源写了才填；没写标 "来源未记录"}
+- **地点 / 形式**：{来源写了才填}
+- **参会人**：{来源出现的姓名/角色} （遗漏的标 "待确认"）
 - **主持**：...
 - **纪要**：AI 整理
 
@@ -1308,19 +1318,24 @@ df.groupby('channel')['amount'].sum().sort_values().plot(kind='barh')
 2. {核心决策 2}
 3. {核心未解问题}
 
-## 核心决策
+## 已达成（来源明确说定了的）
 
 | # | 决策内容 | 决策人 | 适用范围 |
 |---|---------|--------|---------|
 | 1 | ... | ... | ... |
 | 2 | ... | ... | ... |
 
-## 行动项（Action Items）
+## 待办（Action Items，仅限来源里有人领了或明确要做的事）
 
-| # | 任务 | 负责人 | 截止 | 状态 |
+| # | 任务（来源原意） | 负责人 | 截止 | 状态 |
 |---|------|--------|------|------|
-| A1 | ... | @张三 | 2026-05-20 | TODO |
-| A2 | ... | @李四 | 2026-05-22 | TODO |
+| A1 | {来源原话里的事项} | {来源点名的人 / 待指定} | {来源写的时间 / 待定（来源未定）} | TODO |
+
+## 讨论中 / 未达成一致
+
+| # | 事项 | 来源里的说法 | 谁在跟 |
+|---|------|--------|--------|
+| D1 | {来源提到但没定的事} | {原意，不补全} | {来源点名的人 / 未指定} |
 
 ## 未解决问题 / 风险
 
@@ -1351,19 +1366,20 @@ df.groupby('channel')['amount'].sum().sort_values().plot(kind='barh')
 - 决策：明确"我们决定要 X"或"接下来 X 由 Y 做"
 - 讨论：还在权衡的话题不要写进决策列表
 
-### 2. 行动项必须可执行
-❌ 错："优化用户体验"
-✅ 对："优化下单流程第 3 步的报错文案，张三 周五前出方案"
-
-每条 action item 必须含：
-- 具体任务（动宾结构）
-- 负责人（不能是"团队"）
-- 截止日期（不能是"尽快"）
+### 2. 行动项只写来源有的
+负责人、截止时间、具体任务内容三样都只能来自来源原文，不得推断、补全、顺手新增：
+- 来源没点名的负责人 → "待指定"，不要写成"团队""工程""运营"等泛称，也不要按职责猜人
+- 来源没说的截止时间 → "待定（来源未定）"，不要写"尽快""本周内"，更不要编日期
+- 来源没说的动作（如"回复财务""出方案""出周报"）不得写进待办；只写来源说了的那件事，不在后面附加"并同步/通知某方"（来源只说"PM 重新排优先级"就只写这一句）
+- "下周三"等相对日期保留来源原词；只有已知会议日期时才换算成具体日期
+- 来源里还在权衡、只提了方向、只说"要重排优先级"这类没定结论的，放"讨论中 / 未达成一致"，不要升格成待办或决议
+- 用户要求"必须有负责人和截止时间"时，来源没有的字段照样标待定，这条优先于用户的格式要求
 
 ### 3. 不臆测
 - 听不清的标 "[听不清]"
-- 没说截止的标 "待定截止日"
-- 没指定负责人的标 "@待认领"
+- 没说截止的标 "待定（来源未定）"
+- 没指定负责人的标 "待指定"
+- 每个数字、人名、日期都要能在来源里找到出处，找不到就删掉
 
 ### 4. 长度控制
 - TL;DR 必须 3 句话内
@@ -1371,12 +1387,10 @@ df.groupby('channel')['amount'].sum().sort_values().plot(kind='barh')
 
 ## 输出后
 
-询问用户：
-- 是否推送到飞书群？
-- 是否在飞书任务中创建 action items？（如果有 \`lark_task\` 工具）
-- 是否同步到 Obsidian Vault？`,
+纪要末尾加一行，列出哪些字段因来源没写而留待定（例："待定：发票对接的负责人与截止时间。"），没有就写"无待定项"。用户说了不要提问时不要追问，补充信息由用户之后回复再更新纪要。
+用户没禁止提问时，可再问是否推送飞书群 / 同步 Obsidian。`,
     basePath: '',
-    allowedTools: ['read_file', 'write_file', 'web_fetch', 'ask_user_question'],
+    allowedTools: ['read_file', 'write_file', 'web_fetch', 'ask_user_question', 'feishuMinutesSearch', 'feishuMinutesRead', 'tmeetRecordList', 'tmeetRecordRead', 'meeting_records', 'local_speech_to_text'],
     disableModelInvocation: false,
     userInvocable: true,
     executionContext: 'inline',
@@ -1515,7 +1529,7 @@ end tell
   {
     name: 'create-role',
     description:
-      '对话式创建一个新的持久化角色（专家 Agent）。通过访谈了解角色职责，起草定义，让用户确认后落地。' +
+      '对话式创建一个新的持久化角色（专家 Agent）。通过访谈了解角色职责，起草定义；用户明确要求时直接创建，其余先让用户确认。' +
       '触发词：新建角色、招个角色、创建角色、做一个 XX 专家、create role、招新。',
     promptContent: `你现在进入「建角色」流程：通过对话帮用户创建一个新的持久化角色（专家 Agent）。
 角色 = 角色定义（agents/<名字>.md）+ 角色记忆 + 工作履历，跨会话存活、归用户所有。
@@ -1543,24 +1557,35 @@ end tell
   - 数据/表格 → read_xlsx, excel_generate, chart_generate
   - 记忆 → MemoryRead, MemoryWrite
   - 任务编排 → TaskManager
+  - 日历/日程 → calendar（action=list_events 读日程；要建/改/删日程再加 calendar_create_event）
+  - 提醒事项 → reminders（要新建再加 reminders_create）
+  - 邮件 → mail（读/搜）+ mail_draft（起草）；发送才加 mail_send，属高权限要点明
+  - 会议（腾讯会议）→ tmeetMeetingList
+  **只能使用上面清单里的工具名，不要自己编；需要的能力不在清单里，就如实告诉用户这项能力暂时没有，并先给出不含它的草稿。** \`propose_role\` 会拒绝不存在的工具名并返回最接近的真实名字。
   调用前用一句话告诉用户你给它配了哪些能力、为什么（尤其涉及 Bash/写文件这种高权限要点明）。
+  对用户说能力时只用通俗说法（如“只读日历”“读邮件、起草邮件”），不要写工具名或反引号名字（calendar、mail_draft、Bash 等）；工具名只出现在 \`propose_role\` 调用和上面的对照里。
 - **systemPrompt**：角色的系统提示词（markdown），写清专长、工作准则、输出格式。可参考预设角色的结构（核心能力 / 工作准则 / 输出格式）。
+- **dailyBriefTime**（可选）：仅当用户本人明确说了每天固定几点醒来时，才填 24 小时制 HH:mm；用户没说钟点就整项不填，不要自己挑时间，也不要在系统提示词里写固定的每日钟点；填了的话，系统提示词里出现的钟点必须与它一致。
 
-\`propose_role\` 会生成草稿并在聊天里弹出**确认卡**。草稿不会自动入库。
+\`propose_role\` 的参数里没有、也不允许添加“直接创建”开关。host 会只根据用户自己的最新消息决定：
+- 用户明确说“直接创建 / 不用再问 / 不用确认”，或用 \`/create-role\` 同时给了名字和职责 → 直接安装并展示“已创建”卡；
+- 其余情况 → 生成草稿并展示确认卡。
 
 ### 3. 迭代与确认
-- 工具返回后，告诉用户："草稿好了，你可以直接点确认创建，或告诉我要改什么。"
+- 工具返回“已直接安装”时，不要再说“已创建”、不要重复角色名，也不要补确认话术；立即结束本轮，把后续交给首次醒来消息。
+- 工具返回草稿已加入待确认队列时，告诉用户草稿已准备好、需确认后才会创建，可以提出修改，如果没看到确认卡请直接说明；不要断言确认卡可见。
 - 用户要改（"工具太多了去掉 Bash""语气再专业点"）→ 重新调用 \`propose_role\`（同名会被去重，先让用户在卡片上放弃旧草稿，或换名）。
-- **不要替用户点确认**——确认只能由用户在卡片上操作。你不要调用任何"确认/落盘"动作。
+- 非直接创建分支不要替用户点确认——确认只能由用户在卡片上操作。你不要调用任何"确认/落盘"动作。
 - 如果 \`propose_role\` 返回重名错误，换个名字或提示用户已有同名角色。
 
 ### 4. 用户跑题时退出流程
 如果用户此轮的请求与建角色无关（比如中途让你干别的活）：先调用 \`exit_role_flow\` 退出本流程（草稿会保留在确认卡上，用户随时可回来确认），然后正常处理用户的请求。不要拒绝用户，也不要说"环境受限"。
 
 ## 红线
-- 严禁自动创建：你只负责起草（propose_role），落盘由用户在确认卡上完成。
+- 直接创建只能由 host 从用户原话判断；你不能用工具参数、转述或猜测替用户开启。
 - 不要硬塞工具：最小够用，高权限工具要向用户说明。
-- 访谈要短：用户烦被盘问，能推断就别问。`,
+- 访谈要短：用户烦被盘问，能推断就别问。
+- 回复末尾不要写“打开<专家名>”“前往<专家名>”之类的行，也不要写任何假按钮或假链接文字；唯一入口是宿主弹出的确认卡。`,
     basePath: '',
     allowedTools: ['propose_role', 'exit_role_flow', 'list_experts', 'ask_user_question', 'read_file', 'glob', 'grep'],
     // 严格工具集：只暴露上面这些工具，隐藏 core 的 Edit/Write，逼模型走 propose_role 确认卡
@@ -1604,7 +1629,7 @@ end tell
 - 省略 \`lead\` = 专家小组：成员各自独立作答，不合并。
 - \`members\` 每人必须有现有本机 \`roleId\` 和含 \`{topic}\` 的 \`taskTemplate\`。
 - 若资料中的岗位本机没有对应专家，绝不静默省掉；工具会返回明确名单。告诉用户可换成已有专家，或先建这个角色后再继续。
-- 草稿不会自动保存。工具成功后让用户在确认卡上确认，或继续说修改意见；不得代替用户确认。
+- 草稿不会自动保存。工具成功后告诉用户草稿已准备好、需确认后才会保存，可以继续说修改意见，没看到确认卡请直接说明；不要断言确认卡可见，也不得代替用户确认。
 
 ## 红线
 
@@ -1635,23 +1660,32 @@ end tell
 
 ### 1. 先载入现有定义（必做）
 要修改的角色名由本次调用的参数给出（消息末尾的 "User provided arguments: <角色名>"；若没有则看用户消息里点名的角色）。
-先用 \`read_file\` 读它的当前定义：\`~/.code-agent/agents/<角色名>.md\`（角色名可中文，原样填，不要翻译/改写）。
+先调用 \`list_experts\` 并传入 \`name="<角色名>"\`（角色名可中文，原样填，不要翻译/改写，不要手拼文件路径去调 \`read_file\`）读取当前槽位里该角色的现有定义。
 读到后，简要复述它现在是什么样（描述 / 有哪些工具 / 大致职责），让用户在已知现状的基础上提改动。
-如果读不到（路径不对或角色不存在），告诉用户没找到这个角色，让他确认名字。
+如果未找到该角色，告诉用户没找到这个角色，让他确认名字；绝不要退回让用户从头口述整份定义。
 
 ### 2. 访谈要改什么（简短）
-基于现有定义问清楚改动点：改描述？加 / 减哪些能力（工具）？调整工作准则或语气？能从用户已说的话推断就别再问。
+用户已经点明要改什么时（例如"只加日历能力"），不要再问别的、也不要主动提议其他改动，直接起草。
+只有用户没说清改动点时，才基于现有定义问一句：改描述？加 / 减哪些能力（工具）？调整工作准则或语气？能从用户已说的话推断就别再问。
 
 ### 3. 起草并调用 propose_role（带 editingRoleId）
+**最小改动原则**：只改用户点名的内容，其余每个字段（描述、工具、系统提示词的每一行）都从载入的现有定义里原样照抄，一个字都不动。
+你觉得还有别的该改的地方，可以在回复里问用户或提一句，但**绝不放进草稿**。用户点名了几处就改几处，没点名的一处也不加（包括顺手多加一个工具、多加一条工作准则）。
 把"现有定义 + 用户的改动"合并成完整的新定义，调用 \`propose_role\`，并且**必须带上 \`editingRoleId\`**：
 - **editingRoleId**：等于被修改角色的名字（与 roleId 相同——本期不支持改名）
 - **roleId**：保持与 editingRoleId 一致（不要改名；用户若想改名，告诉他本期暂不支持）
 - **description / category / tools / systemPrompt**：合并后的完整新定义（不是只填改动的部分——是整份覆盖）
-  - tools 取最小够用集，增减能力时用一句话告诉用户你动了哪些（尤其 Bash / 写文件这种高权限）
+  - 日历 / 邮件 / 提醒事项这类连接器能力的真实工具名在下面，直接用，**不要**去 Grep / Glob 源码找名字：
+    - 日历：${CONNECTOR_TOOL_NAMES.calendar.join('、')}（用户只说"加日历能力"、没提新建 / 修改 / 删除，就只加 calendar，**不要反问范围**；用户明确要新建 / 修改 / 删除日程，才加对应的 *_event）
+    - 邮件：${CONNECTOR_TOOL_NAMES.mail.join('、')}
+    - 提醒事项：${CONNECTOR_TOOL_NAMES.reminders.join('、')}
+  - tools 以现有定义为准，只增减用户点名的那几个，不要重新挑选；增减能力时用一句话告诉用户你动了哪些（尤其 Bash / 写文件这种高权限）
+  - tools 只能写真实存在的工具名（沿用现有定义里的名字，或用 \`list_experts\` 里见过的名字），不要自己编；需要的能力没有对应工具就如实告诉用户，草稿里不要放假名字
 \`propose_role\` 会生成**修改草稿**并在聊天里弹出确认卡。草稿不会自动入库。
 
 ### 4. 迭代与确认
-- 工具返回后告诉用户："修改草稿好了，你可以直接点确认修改，或继续告诉我要再改什么。"
+- 工具返回会附一份"本次相对当前定义的改动"清单。先对照用户点名的内容：多出来的改动要去掉并重新调用 \`propose_role\`。
+- 清单核对无误后告诉用户这次只改了清单里的哪几项（用中文能力名，如"日历""写文件"，不要写英文工具 id），再说："修改草稿好了，你可以直接点确认修改，或继续告诉我要再改什么。"
 - 用户要再改 → 重新调用 \`propose_role\`（仍带 editingRoleId）。
 - **不要替用户点确认**——确认只能由用户在卡片上操作。
 

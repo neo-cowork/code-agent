@@ -16,12 +16,15 @@ import type {
   ManagedBrowserSessionState,
 } from '@shared/contract/desktop';
 import { useComposerStore } from '../../../stores/composerStore';
+import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
+import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 import { useWorkbenchBrowserSession } from '../../../hooks/useWorkbenchBrowserSession';
 import { useLiveAgentPointer } from '../../../hooks/useLiveAgentPointer';
 import { buildBrowserWorkbenchStatusRows } from '../../../utils/workbenchPresentation';
 import ipcService from '../../../services/ipcService';
 import { AgentPointerPreviewCard, AgentPointerTimelineList } from '../../workbench/AgentPointerOverlay';
+import { requestConfirm } from '../../../services/confirmPrompt';
 
 interface AccountRefreshResult {
   accountState: ManagedBrowserAccountStateSummary;
@@ -81,6 +84,7 @@ function getStatusClass(ready: boolean): string {
 // 不再自带 FullScreenPage 外壳；页面标题与关闭由外层页头负责。
 export const BrowserSurfaceContent: React.FC = () => {
   const setBrowserSessionMode = useComposerStore((state) => state.setBrowserSessionMode);
+  const currentSessionId = useSessionStore((state) => state.currentSessionId);
   const { t } = useI18n();
   const cookieCopy = t.workbenchTabs.agentWindow;
   const browserSession = useWorkbenchBrowserSession();
@@ -121,20 +125,29 @@ export const BrowserSurfaceContent: React.FC = () => {
     await ipcService.invokeDomain<ManagedBrowserSessionState>(
       IPC_DOMAINS.DESKTOP,
       'openManagedBrowserUrl',
-      { url, mode: 'visible', profileMode: 'isolated' },
+      {
+        url,
+        mode: 'visible',
+        profileMode: 'isolated',
+        ...(currentSessionId ? { conversationId: currentSessionId } : {}),
+      },
     );
     setNotice('已在本次隔离的托管浏览器打开。关闭后会清理临时 profile。');
-  }), [run, setBrowserSessionMode, url]);
+  }), [currentSessionId, run, setBrowserSessionMode, url]);
 
   const handleLaunch = useCallback(() => run('launch', async () => {
     setBrowserSessionMode('managed');
     await ipcService.invokeDomain<ManagedBrowserSessionState>(
       IPC_DOMAINS.DESKTOP,
       'ensureManagedBrowserSession',
-      { mode: 'visible', profileMode: 'isolated' },
+      {
+        mode: 'visible',
+        profileMode: 'isolated',
+        ...(currentSessionId ? { conversationId: currentSessionId } : {}),
+      },
     );
     setNotice('托管浏览器已启动。');
-  }), [run, setBrowserSessionMode]);
+  }), [currentSessionId, run, setBrowserSessionMode]);
 
   const handleRefreshAccount = useCallback(() => run('refresh', async () => {
     await ipcService.invokeDomain<AccountRefreshResult>(
@@ -245,13 +258,18 @@ export const BrowserSurfaceContent: React.FC = () => {
     void importProfileWithDomains(selectedDomains);
   }, [cookieCopy.importCookiesDomainRequired, importProfileWithDomains, selectedDomains]);
 
-  const handleImportAllProfile = useCallback(() => {
+  const handleImportAllProfile = useCallback(async () => {
     const selected = profiles.find((item) => `${item.source}::${item.profileId}` === selectedProfileKey);
     const domains = selected?.cookieDomains?.map((entry) => entry.domain) || [];
     if (domains.length === 0) return;
-    if (!window.confirm(cookieCopy.importCookiesImportAllConfirm)) return;
+    if (!await requestConfirm({
+      title: t.confirmPrompts.importAllCookies,
+      message: cookieCopy.importCookiesImportAllConfirm,
+      confirmText: t.confirmPrompts.importAll,
+      variant: 'warning',
+    })) return;
     void importProfileWithDomains(domains);
-  }, [cookieCopy.importCookiesImportAllConfirm, importProfileWithDomains, profiles, selectedProfileKey]);
+  }, [cookieCopy.importCookiesImportAllConfirm, importProfileWithDomains, profiles, selectedProfileKey, t.confirmPrompts]);
 
   const handleClearCookies = useCallback(() => run('clearCookies', async () => {
     await ipcService.invokeDomain<AccountClearResult>(
@@ -398,7 +416,7 @@ export const BrowserSurfaceContent: React.FC = () => {
               <div className="space-y-1.5 text-[11px]">
                 <InfoRow label="Port" value={bridge?.port ? String(bridge.port) : '未启动'} />
                 <InfoRow label="Token" value={bridge?.tokenHint || '未生成'} />
-                <InfoRow label="Extension" value={bridge?.extensionPath ? '已打包' : '未找到'} title={bridge?.extensionPath || undefined} />
+                <InfoRow label="Extension" value={bridge?.extensionPath ? '已打包' : '未找到'} title={bridge?.extensionPath ? formatPathForDisplay(bridge.extensionPath) : undefined} />
                 <InfoRow label="Leased" value={String(bridge?.attachedTabCount || 0)} />
               </div>
 
@@ -433,7 +451,7 @@ export const BrowserSurfaceContent: React.FC = () => {
                     复用浏览器登录
                   </div>
                   <div className="text-[11px] text-zinc-500">
-                    从本机 Chrome / Edge / Brave / Arc… 导入 Cookie 到托管浏览器（需 Keychain 授权，不落 cookie value）
+                    从本机 Chrome / Edge / Brave / Arc… 导入 Cookie 到托管浏览器（需钥匙串授权，不保存登录凭据）
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -518,7 +536,7 @@ export const BrowserSurfaceContent: React.FC = () => {
                             {' · '}
                             {profile.profileName}
                           </span>
-                          <span className="mt-0.5 block truncate text-zinc-500" title={profile.profileDir}>
+                          <span className="mt-0.5 block truncate text-zinc-500" title={formatPathForDisplay(profile.profileDir)}>
                             {summarizeProfilePath(profile.profileDir)}
                           </span>
                         </span>
@@ -585,8 +603,7 @@ export const BrowserSurfaceContent: React.FC = () => {
               <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
                 <AgentPointerPreviewCard
                   event={pointerPreview}
-                  title="Agent pointer"
-                  detail="Browser actions use the same visible pointer in trace rows and screenshot previews."
+                  detail={t.localOps.pointer.browserDetail}
                   live={livePointer.isLive || !livePointer.lastEvent}
                 />
                 <AgentPointerTimelineList entries={livePointer.timeline} />
@@ -622,7 +639,7 @@ export const BrowserSurfaceContent: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <div className="text-[11px] text-zinc-500">尚未刷新账号状态摘要。这里不会展示 cookie value 或 token。</div>
+              <div className="text-[11px] text-zinc-500">尚未刷新账号状态摘要。这里不会显示登录凭据。</div>
             )}
           </section>
 

@@ -1,10 +1,11 @@
+import { getDisplaySessionTitle } from '../../../../utils/sessionPresentation';
 // ============================================================================
 // ChatInput - 消息输入组件主入口
 // 支持多模态输入：文本、图片、代码、PDF、文件夹
 // 深度研究通过语义自动检测触发，无需手动切换
 // ============================================================================
 
-import React, { useState, useRef, useCallback, useEffect, useImperativeHandle, forwardRef, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useImperativeHandle, forwardRef, useMemo, useSyncExternalStore } from 'react';
 import { Image, FileText } from 'lucide-react';
 import type { MessageAttachment } from '../../../../../shared/contract';
 import type {
@@ -26,6 +27,7 @@ import { InputAddMenu } from './InputAddMenu';
 import { SuggestionBar } from './SuggestionBar';
 import { ComposerCoreActions, type ComposerCoreAction } from './ComposerCoreActions';
 import { BackgroundHandoffButton } from './BackgroundHandoffButton';
+import { DraftingStopButton } from './DraftingStopButton';
 import { useBackgroundHandoffSubmit } from './useBackgroundHandoffSubmit';
 import { DictationRecordingBar } from './DictationRecordingBar';
 import {
@@ -46,17 +48,20 @@ import { ContextUsagePill } from '../ContextUsagePill';
 import { CommandPalette } from '../../../CommandPalette';
 import { SlashCommandPopover } from './SlashCommandPopover';
 import { useFileUpload } from './useFileUpload';
+import { usePendingUploadSend } from './usePendingUploadSend';
 import { useChatInputSessionScope } from './useChatInputSessionScope';
 import {
   useAtMentionPanel,
   type AtMentionArtifactRow,
   type AtMentionFileRow,
+  type AtMentionLibraryRow,
   type AtMentionSessionRow,
 } from './useAtMentionPanel';
 import { AtMentionPopover } from './AtMentionPopover';
 import { useWorkbenchBrowserSession } from '../../../../hooks/useWorkbenchBrowserSession';
 import { useSessionUIStore } from '../../../../stores/sessionUIStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
+import { isAgentEventForCurrentSession } from '../../../../hooks/agent/agentEventSession';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useSwarmStore } from '../../../../stores/swarmStore';
 import { useAgentRegistryStore } from '../../../../stores/agentRegistryStore';
@@ -75,50 +80,52 @@ import { useAppStore } from '../../../../stores/appStore';
 import { useAppshotsStore } from '../../../../stores/appshotsStore';
 import { ComposerChipsRow } from './ComposerChipsRow';
 import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCapabilityRegistry';
-import { ModelSwitcher } from '../../../StatusBar/ModelSwitcher';
+import { ModelSlot } from '../../../StatusBar/ModelSlot';
 import ipcService from '../../../../services/ipcService';
-import {
-  invokeNativeCommandAction,
-  isNativeCommandRuntimeAvailable,
-} from '../../../../services/nativeCommandFacade';
+import { invokeNativeCommandAction, isNativeCommandRuntimeAvailable } from '../../../../services/nativeCommandFacade';
 import { goalComposerDraftToParsed } from './parseGoalCommand';
 import { LoopStatusBar } from './LoopStatusBar';
+import { MeetingBar } from './MeetingBar';
 import { ScheduleComposerCard } from './ScheduleComposerCard';
 import { ScheduleConfirmCard } from './ScheduleConfirmCard';
 import { GoalConfirmCard } from './GoalConfirmCard';
 import { SeedComposerCard, type SeedComposerKind } from './SeedComposerCard';
 import { buildVerifyCandidates } from './goalConfirm';
 import { readWorkspaceFile } from '../../../design/designFiles';
-import {
-  buildDirectRoutingPlaceholder,
-  getPreferredAgentMentionToken,
-  isLeadingAgentMentionInput,
-} from './agentMentionRouting';
+import { buildDirectRoutingPlaceholder, getPreferredAgentMentionToken, isLeadingAgentMentionInput } from './agentMentionRouting';
 import { useDragAndDrop } from './useDragAndDrop';
 import { useChatInputEnvelope } from './useChatInputEnvelope';
 import { useChatInputAgentCommand } from './useChatInputAgentCommand';
+import { useComposerPopoverMaxHeight } from './useComposerPopoverMaxHeight';
 import { useChatInputSlashCommands } from './useChatInputSlashCommands';
 import { useComposerFocusRequest } from './useComposerFocusRequest';
 import { useComposerPrefill } from './useComposerPrefill';
 import { useChatInputSubmit } from './useChatInputSubmit';
-import { useComposerDraftPersistence } from './useComposerDraftPersistence';
-import { UnsentDraftNotice } from './UnsentDraftNotice';
+import { useQuestionCardPlaceholder } from './questionCardAnswer';
+import { readComposerRoundtripText, useComposerDraftPersistence } from './useComposerDraftPersistence';
+import { ComposerDraftNotices } from './OfflinePendingSendNotice';
+import { useOfflinePendingSend, type OfflinePendingSendController } from './useOfflinePendingSend';
+import { PendingStopNotice } from './PendingStopNotice';
 import { AgentCommandAutocomplete } from './AgentCommandAutocomplete';
+import { useScheduleDraftRequest } from './useScheduleDraftRequest';
 import { useScheduleDraft } from './useScheduleDraft';
 import { useChatInputComposerActions } from './useChatInputComposerActions';
-import {
-  clearDebugDraftParamsFromCurrentUrl,
-  readDebugDraftFromLocation,
-} from './debugDraftUrl';
+import { clearDebugDraftParamsFromCurrentUrl, readDebugDraftFromLocation } from './debugDraftUrl';
+import { mergeAttachments } from './attachmentDedupe';
+import { notifyAttachmentMerge } from './attachmentDiscard';
 import { getTrailingSlashToken } from './slashPickerModel';
 import type { InlineChipRef } from './composerRichTextModel';
 import type { InlineChipView } from './InlineComposerChip';
+import { pdfPageSentence } from './pdfPageSentence';
 import { usePinnedLibraryItems } from './PinnedLibraryChips';
 import { buildMentionAttachment } from './mentionAttachment';
+import { getAttachmentDisplayName, getCollisionHoverTitles } from './attachmentDisplayName';
 import { AgentChip } from './AgentChip';
 import { MountedConnectorIcons } from './MountedConnectorIcons';
 import { getAgentSlashCommandQuery } from './agentCommand';
 import { ComposerUploadStatus } from './ComposerUploadStatus';
+import { ComposerRejectedUploadsNotice } from './ComposerRejectedUploadsNotice';
+import { ComposerAttachmentLimitNotice } from './ComposerAttachmentLimitNotice';
 import { QueuedInputTray } from './QueuedInputTray';
 import { composerEditModeState } from './composerEditMode';
 import { useBundledCapabilityStore } from '../../../../stores/bundledCapabilityStore';
@@ -126,6 +133,13 @@ import { ReadOnlySessionNotice } from './ReadOnlySessionNotice';
 import { ImportedSessionNotice } from './ImportedSessionNotice';
 import { useImportedSessionNotice } from '../../../../hooks/useImportedSessionResume';
 import { useComposerAppEvents } from './useComposerAppEvents';
+import {
+  deriveCronRunStatusLine,
+  findCronExecutionForSession,
+  getObservedCronRunStatusForSession,
+  subscribeObservedCronRunStatus,
+} from '../cronRunSessionStatus';
+import { useCronStore } from '../../../../stores/cronStore';
 
 // ============================================================================
 // 类型定义
@@ -145,10 +159,16 @@ export interface ChatInputProps {
   hasStoppableBackgroundWork?: boolean;
   /** 运行中输入正在接入 */
   isInterrupting?: boolean;
+  /** 用户已请求停止，等待前后台任务全部收线 */
+  isStopping?: boolean;
   /** 停止处理回调 */
   onStop?: () => void;
   /** parked durable run 的用户继续回调 */
   onContinue?: () => void;
+  /** 放弃停靠的 durable run（与「继续」同处，输入框上方不再另放一组） */
+  onAbandonContinuation?: () => void;
+  /** 停着但不给「继续」的 run（等环境授权）：发送键旁留「放弃」 */
+  canAbandonParked?: boolean;
   /** 当前会话有可手动继续的 durable run */
   hasContinuation?: boolean;
   /** 是否有 Plan */
@@ -180,6 +200,13 @@ export interface ChatInputHandle {
     clientMessageId?: string;
   }) => void;
   focus: () => void;
+  /** FB-580 欢迎页示例卡：composer 是否已有内容（文本 / 内联 chip 含附件 / 待发 appshot）。 */
+  hasDraftOccupancy: () => boolean;
+  /**
+   * FB-580 欢迎页示例卡：模板追加到现有文本之后（空行分隔），附件与 chip 原样保留，
+   * 聚焦输入框。不发送。
+   */
+  appendDraftPrompt: (prompt: string) => void;
 }
 
 // ============================================================================
@@ -235,6 +262,29 @@ export function resolveComposerCoreActions(params: Parameters<typeof resolveLive
   return params.voiceInputInstalled === false ? [primaryAction] : ['voice-input', primaryAction];
 }
 
+// ============================================================================
+// 欢迎页示例卡 × 草稿保育（FB-580，2026-11-05 真机复现）
+// ============================================================================
+// 用户已在 composer 打字/挂附件/摆 chip 时点欢迎页示例卡：不发送、不丢弃，
+// 模板追加进输入框（空行分隔），发送时机由用户决定。占用判定与追加语义放纯函数，
+// handle（hasDraftOccupancy / appendDraftPrompt）与单测共用同一份口径——两个函数
+// 只在本文件消费（handle 是唯一出口），不导出（knip production 档不把测试当消费方）。
+// 占用的「chip」口径 = inlineChips 全集（命令 / 当轮 skill / @文件附件 / 资料库 pin /
+// 会话与产物引用）+ 待发 appshot——即输入区里用户摆进来的任何东西。
+function resolveDraftOccupancy(params: {
+  text: string;
+  inlineChipCount: number;
+  hasPendingAppshot: boolean;
+}): boolean {
+  return params.text.trim().length > 0 || params.inlineChipCount > 0 || params.hasPendingAppshot;
+}
+
+/** 模板追加语义：现有文本收掉尾随空白，空一行再接模板；空文本直接给模板。 */
+function appendComposerPrompt(currentText: string, prompt: string): string {
+  const base = currentText.replace(/\s+$/, '');
+  return base ? `${base}\n\n${prompt}` : prompt;
+}
+
 const ignoreVoiceInput = () => undefined;
 const UNAVAILABLE_VOICE_INPUT: UseVoiceInputReturn = {
   status: 'idle',
@@ -267,8 +317,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   isProcessing,
   hasStoppableBackgroundWork,
   isInterrupting,
+  isStopping,
   onStop,
   onContinue,
+  onAbandonContinuation,
+  canAbandonParked,
   hasContinuation,
   hasPlan,
   onPlanClick,
@@ -276,8 +329,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   sessionless = false,
   scopeProjectId = null,
 }, ref) => {
-  const { t } = useI18n();
-  const [value, setValue] = useState('');
+  const { t, language } = useI18n();
+  const [value, setValue] = useState(() => readComposerRoundtripText(
+    sessionless ? null : useSessionStore.getState().currentSessionId,
+    sessionless,
+    scopeProjectId,
+  ));
   const inputMemoryTainted = useRef(false);
   useEffect(() => { if (!value) inputMemoryTainted.current = false; }, [value]);
   // @ 文件附件是异步读盘构建的，chip 替换触发词时需要此刻的最新文本（闭包里的 value 可能已旧）
@@ -295,6 +352,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const [editingQueuedInputId, setEditingQueuedInputId] = useState<string | null>(null);
 
   const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
+  const attachmentsRef = useRef(attachments); attachmentsRef.current = attachments;
   const [sessionReferences, setSessionReferences] = useState<ConversationSessionReference[]>([]);
   const [artifactReferences, setArtifactReferences] = useState<ConversationArtifactReference[]>([]);
   const pendingResendClientMessageIdRef = useRef<string | null>(null);
@@ -312,8 +370,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const composerDraft = useComposerDraftPersistence({
     sessionId: currentSessionId,
     sessionless,
+    scopeProjectId,
     value,
     setValue,
+    attachments,
+    setAttachments,
     suspend: editingQueuedInputId !== null,
   });
 
@@ -328,6 +389,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const clearAppshot = useAppshotsStore((s) => s.clear);
   const appshotSlotRef = useRef<HTMLDivElement>(null);
   const [isUploading, setIsUploading] = useState(false);
+  // 本轮上传是否有文件没读出来：processFile / processFolderEntry 返回 null 记一次，
+  // 上传回合结束时汇成 uploadFailed，交给挂起发送分流（见 usePendingUploadSend）。
+  const [uploadFailed, setUploadFailed] = useState(false);
+  const uploadFailureCountRef = useRef(0);
   const [suggestions, setSuggestions] = useState<Array<{ id: string; text: string; source: string }>>([]);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [slashFilter, setSlashFilter] = useState('');
@@ -345,6 +410,34 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const currentSessionReadOnly = useSessionStore((s) => (
     s.sessions.find((session) => session.id === currentSessionId)?.readOnly === true
   ));
+  // 定时任务运行记录（N-UI-CRON-RUN-RECORD-CLEAR）：readOnly 只是「记录不改写」的内部
+  // 标志，对用户不出现「只读」。composer 照常可用，发送经 useCronRunFollowUpSend
+  // fork 出新对话带走任务+结果，placeholder 直接说清去向。
+  const isCronRunRecordSession = useSessionStore((s) => {
+    const kind = s.sessions.find((session) => session.id === currentSessionId)?.origin?.kind;
+    return kind === 'cron' || kind === 'heartbeat';
+  });
+  const cronRunFollowUpMode = currentSessionReadOnly && isCronRunRecordSession;
+  const observedCronRunStatus = useSyncExternalStore(
+    subscribeObservedCronRunStatus,
+    () => getObservedCronRunStatusForSession(currentSessionId),
+    () => null,
+  );
+  const cronStoreStatusKind = useCronStore((state) => {
+    if (!cronRunFollowUpMode || !currentSessionId) return null;
+    const session = useSessionStore.getState().sessions.find((item) => item.id === currentSessionId);
+    const jobId = session?.origin?.id?.trim();
+    if (!jobId) return null;
+    const latestForJob = state.latestExecutions[jobId];
+    const candidates = [
+      ...(state.executionsByJobId[jobId] ?? []),
+      ...(latestForJob ? [latestForJob] : []),
+      ...state.recentExecutions.filter((item) => item.jobId === jobId),
+    ];
+    const execution = findCronExecutionForSession(candidates, { executionId: session?.sourceRunId, sessionId: currentSessionId });
+    return deriveCronRunStatusLine({ execution, pendingApproval: null })?.kind ?? null;
+  });
+  const cronRunStatusKind = observedCronRunStatus?.kind ?? cronStoreStatusKind;
   // 导入的外部历史会话：composer 保持可用，上方挂一行「发送即开新会话续聊」说明。
   const importedSessionNotice = useImportedSessionNotice();
   const [pendingPromptCommand, setPendingPromptCommand] = useState<ComposerPromptCommandSelection | null>(null);
@@ -357,7 +450,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     stepCount: number;
     toolNames: string[];
   } | null>(null);
-  const { scheduleComposerOpen, setScheduleComposerOpen, creatingSchedule, setCreatingSchedule, pendingScheduleDraft, storePendingScheduleDraft, discardPendingScheduleDraft } = useScheduleDraft(currentSessionId);
+  const { scheduleComposerOpen, setScheduleComposerOpen, creatingSchedule, setCreatingSchedule, pendingScheduleDraft, storePendingScheduleDraft, discardPendingScheduleDraft, clearRequestDraft } = useScheduleDraft(currentSessionId);
   // /goal 安静确认卡（主路径：自然语言 → 提炼草案 → 轻确认启动）
   const [goalConfirm, setGoalConfirm] = useState<{ initialGoal: string } | null>(null);
   const [goalVerifyCandidates, setGoalVerifyCandidates] = useState<string[]>([]);
@@ -366,6 +459,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const [submittingSeedComposer, setSubmittingSeedComposer] = useState(false);
   const inputAreaRef = useRef<InputAreaRef>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const agentMentionListRef = useRef<HTMLDivElement>(null);
   const debugDraftAppliedRef = useRef(false);
 
   useComposerAppEvents(setShowCommandPalette, setSeedComposer);
@@ -415,7 +509,28 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     };
   }, []);
 
-  const { processFile, processFolderEntry } = useFileUpload();
+  const { processFile: processFileRaw, processFolderEntry: processFolderEntryRaw } = useFileUpload();
+  // 包一层记失败：附件没读出来（返回 null）计一次，FB-579 的挂起发送据此「不发并告知」。
+  const processFile = useCallback(async (file: File) => {
+    const attachment = await processFileRaw(file);
+    if (!attachment) uploadFailureCountRef.current += 1;
+    return attachment;
+  }, [processFileRaw]);
+  const processFolderEntry = useCallback(async (dirEntry: FileSystemDirectoryEntry, folderName: string) => {
+    const attachment = await processFolderEntryRaw(dirEntry, folderName);
+    if (!attachment) uploadFailureCountRef.current += 1;
+    return attachment;
+  }, [processFolderEntryRaw]);
+  // 上传回合起止：起点清失败计数，终点汇出 uploadFailed（与 setIsUploading 同批提交）。
+  const handleUploadStateChange = useCallback((uploading: boolean) => {
+    setIsUploading(uploading);
+    if (uploading) {
+      uploadFailureCountRef.current = 0;
+      setUploadFailed(false);
+    } else {
+      setUploadFailed(uploadFailureCountRef.current > 0);
+    }
+  }, []);
   const handleDroppedSkillZips = useCallback(async (files: File[]) => {
     const { divertDroppedSkillZips } = await import('../../../../services/skillLocalZip');
     return divertDroppedSkillZips(files, {
@@ -430,7 +545,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     processFile,
     processFolderEntry,
     setAttachments,
-    setIsUploading: (uploading) => setIsUploading(uploading),
+    setIsUploading: handleUploadStateChange,
     onDroppedSkillZips: handleDroppedSkillZips,
   });
   // Composer typing stays passive for generic heuristics; only official registry skill
@@ -476,11 +591,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   // @ 文件 → attachments（文件类型图标）。视觉顺序由编辑器 DOM 里的挂载点位置决定。
   // 本会话 pin 的资料并入文字流（产品负责人 2026-08-05：不再独立一行）
   const { pinnedItems: pinnedLibraryItems, removePin: removeLibraryPin } = usePinnedLibraryItems(currentSessionId ?? null);
-  const pinnedLibraryItemsRef = useRef(pinnedLibraryItems);
-  pinnedLibraryItemsRef.current = pinnedLibraryItems;
-  const removeLibraryPinRef = useRef(removeLibraryPin);
-  removeLibraryPinRef.current = removeLibraryPin;
+  // store→DOM 对账 epoch：框选/⌘A+粘贴等原生编辑把 chip 挂载点从 DOM 吞掉后推一档，
+  // 让 inlineChips 重算出新数组身份，InputArea 的 syncChipMounts 对账 effect 才会重跑
+  // （补回缺席挂载点）。引用条目不按 DOM 在场与否裁剪，见 handleInlineChipsChanged。
+  const [chipReconcileEpoch, setChipReconcileEpoch] = useState(0);
   const inlineChips = useMemo<InlineChipView[]>(() => {
+    void chipReconcileEpoch; // 只触发重算，不参与内容
     const chips: InlineChipView[] = [];
     if (pendingCommand) {
       chips.push({ key: `command:${pendingCommand.id}`, kind: 'command', id: pendingCommand.id, label: pendingCommand.name });
@@ -489,26 +605,34 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       const item = capabilityRegistry.items.find((entry) => entry.kind === 'skill' && entry.id === skillId);
       chips.push({ key: `skill:${skillId}`, kind: 'skill', id: skillId, label: item?.label ?? skillId });
     }
+    const hoverTitles = getCollisionHoverTitles(attachments, useAppStore.getState().workingDirectory ?? null);
     for (const attachment of attachments) {
       chips.push({
         key: `file:${attachment.id}`,
         kind: 'file',
         id: attachment.id,
-        label: attachment.name,
+        label: getAttachmentDisplayName(attachment.name),
+        title: hoverTitles.get(attachment.id),
         category: attachment.category,
+        thumbnail: attachment.category === 'image' ? attachment.thumbnail : undefined,
+        description: attachment.category === 'pdf'
+          ? pdfPageSentence(t.chatInput, attachment.pageCount)
+          : undefined,
       });
     }
     for (const item of pinnedLibraryItems) {
       chips.push({ key: `library:${item.id}`, kind: 'library', id: item.id, label: item.title });
     }
     for (const reference of sessionReferences) {
-      chips.push({ key: `session:${reference.id}`, kind: 'session', id: reference.id, label: reference.title });
+      chips.push({ key: `session:${reference.id}`, kind: 'session', id: reference.id, label: getDisplaySessionTitle(reference.title, language) });
     }
     for (const reference of artifactReferences) {
       chips.push({ key: `artifact:${reference.id}`, kind: 'artifact', id: reference.id, label: reference.name });
     }
     return chips;
-  }, [pendingCommand, selectedSkillIds, attachments, pinnedLibraryItems, sessionReferences, artifactReferences, capabilityRegistry.items]);
+  }, [pendingCommand, selectedSkillIds, attachments, pinnedLibraryItems, sessionReferences, artifactReferences, capabilityRegistry.items, language, t, chipReconcileEpoch]);
+  const inlineChipsRef = useRef(inlineChips);
+  inlineChipsRef.current = inlineChips;
 
   // slash 面板选中后：光标前的触发词（/goal、/sk…）原位替换成 chip 挂载点。
   // 无触发词（+ 菜单等无光标来源）时 no-op——store 更新后编辑器对账会把 chip 补到末尾。
@@ -550,27 +674,21 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     setAttachments((prev) => prev.filter((attachment) => attachment.id !== chip.id));
   }, [removeLibraryPin]);
 
-  // 浏览器侧删了 chip（框选删除 / 剪切）：DOM 现存的 chip key 回传，缺席的 store 条目同步移除。
+  // 浏览器侧删了 chip（框选删除 / 剪切 / ⌘A+粘贴）：DOM 现存 chip key 回传。
+  // 只有 command 还按 DOM 在场与否移除；skill / library / session / artifact / 附件
+  // 五类不裁剪——⌘A+粘贴/剪切会连带吞掉 chip 挂载点（attachment 前例
+  // N-FIX-COMPOSER-SELECT-ALL-PASTE-DROPS-ATTACHMENT），按 DOM 裁剪会静默丢掉用户
+  // 摆进来的引用。缺席挂载点推对账 epoch 由 syncChipMounts 补回；显式删除走
+  // handleRemoveInlineChip（chip × 按钮 / Backspace·Delete 紧贴 chip），那才是移除意图。
   const handleInlineChipsChanged = useCallback((presentKeys: string[]) => {
     const present = new Set(presentKeys);
     const store = useComposerStore.getState();
     if (store.pendingCommand && !present.has(`command:${store.pendingCommand.id}`)) {
       store.setPendingCommand(null);
     }
-    const keptSkills = store.selectedSkillIds.filter((id) => present.has(`skill:${id}`));
-    if (keptSkills.length !== store.selectedSkillIds.length) {
-      store.setTurnCapabilityScopeMode('manual');
-      store.setSelectedSkillIds(keptSkills);
+    if (inlineChipsRef.current.some((chip) => !present.has(chip.key))) {
+      setChipReconcileEpoch((epoch) => epoch + 1);
     }
-    setAttachments((prev) => {
-      const next = prev.filter((attachment) => present.has(`file:${attachment.id}`));
-      return next.length === prev.length ? prev : next;
-    });
-    for (const item of pinnedLibraryItemsRef.current) {
-      if (!present.has(`library:${item.id}`)) removeLibraryPinRef.current(item.id);
-    }
-    setSessionReferences((prev) => prev.filter((reference) => present.has(`session:${reference.id}`)));
-    setArtifactReferences((prev) => prev.filter((reference) => present.has(`artifact:${reference.id}`)));
   }, []);
 
   const buildEnvelope = useChatInputEnvelope({
@@ -601,7 +719,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       invokeNativeCommandAction('reportAppshotComposerSlot', {
           slot: { x: r.left, y: r.top, width: r.width, height: r.height },
         })
-        .catch(() => {});
+        .catch((error) => {
+          console.warn('[appshot] Failed to report composer slot to native shell', error);
+        });
     };
     const timer = window.setTimeout(report, 300);
     window.addEventListener('resize', report);
@@ -620,9 +740,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   // Expose addAttachments to parent via ref (for global drop zone)
   useImperativeHandle(ref, () => ({
     addAttachments: (items: MessageAttachment[]) => {
-      if (items.length > 0) {
-        setAttachments((prev) => [...prev, ...items].slice(0, UI.MAX_ATTACHMENTS_DROP));
-      }
+      if (items.length === 0) return;
+      const result = mergeAttachments(attachmentsRef.current, items, UI.MAX_ATTACHMENTS);
+      setAttachments(result.attachments);
+      notifyAttachmentMerge(result, t.chatInput);
     },
     setDraft: (draft) => {
       const mode = composerEditModeState(
@@ -632,7 +753,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       );
       inputMemoryTainted.current = true;
       setValue(draft.content);
-      setAttachments((draft.attachments ?? []).slice(0, UI.MAX_ATTACHMENTS_DROP));
+      setAttachments((draft.attachments ?? []).slice(0, UI.MAX_ATTACHMENTS));
       pendingResendClientMessageIdRef.current = mode.pendingResendClientMessageId;
       setEditingQueuedInputId(mode.editingQueuedInputId);
       setVoiceInputContext(null);
@@ -641,7 +762,22 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     focus: () => {
       inputAreaRef.current?.focus();
     },
-  }), []);
+    // FB-580 欢迎页示例卡：占位探针读 latestValueRef（避免逐键重建 handle），chip /
+    // appshot 计数走依赖数组保持新鲜——空 composer 的「一键直发」与「有内容改填充」
+    // 都以用户此刻输入区里的真实状态为准。
+    hasDraftOccupancy: () => resolveDraftOccupancy({
+      text: latestValueRef.current,
+      inlineChipCount: inlineChips.length,
+      hasPendingAppshot: pendingAppshot !== null,
+    }),
+    appendDraftPrompt: (prompt) => {
+      if (!prompt) return;
+      // 与 setDraft 同款口径：程序写入的文本不算用户亲手输入，envelope 记 memoryTainted。
+      inputMemoryTainted.current = true;
+      setValue((prev) => appendComposerPrompt(prev, prompt));
+      inputAreaRef.current?.focus();
+    },
+  }), [inlineChips, pendingAppshot, t.chatInput]);
 
   useEffect(() => {
     setVoiceInputContext(null);
@@ -664,8 +800,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
 
   // Listen for context-aware suggestions from agent (pushed after each turn)
   useEffect(() => {
-    const unsubscribe = ipcService.on('agent:event', (event: { type: string; data: unknown }) => {
-      if (event.type === 'suggestions_update' && Array.isArray(event.data)) {
+    const unsubscribe = ipcService.on('agent:event', (event: { type: string; data: unknown; sessionId?: string }) => {
+      // 芯片属于事件里的那个会话。agent:event 是全局广播（收线后补播、镜像轮、别的窗口的轮都
+      // 走它），停在别的会话上的输入框不能收：点了就把与当前会话无关的指令发了出去。
+      if (
+        event.type === 'suggestions_update'
+        && Array.isArray(event.data)
+        && isAgentEventForCurrentSession(event, sessionless ? null : useSessionStore.getState().currentSessionId)
+      ) {
         setSuggestions(event.data as Array<{ id: string; text: string; source: string }>);
       }
       // Combo Skill suggestion from backend
@@ -674,7 +816,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       }
     });
     return () => { unsubscribe?.(); };
-  }, []);
+  }, [sessionless]);
+
+  // 切换会话：上一个会话的芯片不留在新会话的输入框里
+  useEffect(() => {
+    setSuggestions([]);
+  }, [currentSessionId]);
 
   // IACT protocol: listen for inline interaction events from message bubbles
   // （!run 的执行不走这里：RunCommandCard 自己就地执行 + 渲染结果。但它的「发给 Neo」
@@ -724,41 +871,41 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   }, []);
 
   // @ 触发面板（任务 14：资料库 pin + 工作区文件分组；任务 15：query echo + 键盘导航）
-  // 文件行选中 = 触发词原位变文件 chip + 构建附件（文本类内联内容，二进制只带路径）；
-  // 目录行保留旧行为（@path 文本）；资料库行选中在 hook 内切换 pin。
+  // 文件/目录行选中 = 触发词原位变 chip + 构建附件（文本类内联内容，二进制/目录只带路径）；
+  // 资料库行只清掉尾部 @query，chip 由 pin 对账补到末尾。
   const handleAtFileSelect = useCallback((row: AtMentionFileRow) => {
     const editor = inputAreaRef.current;
-    const caret = editor?.getCaretOffset() ?? latestValueRef.current.length;
-    const beforeCaret = latestValueRef.current.slice(0, caret);
-    const triggerMatch = beforeCaret.match(/@([^\s@]*)$/);
-    const triggerStart = triggerMatch ? caret - triggerMatch[0].length : caret;
-
-    if (row.isDirectory || !editor) {
-      editor?.replaceRangeWithText(triggerStart, caret, `@${row.path} `);
-      editor?.focus();
-      return;
-    }
+    if (!editor) return;
 
     const workingDirectory = useAppStore.getState().workingDirectory
       ?? useSessionStore.getState().sessions.find((session) => session.id === currentSessionId)?.workingDirectory
       ?? null;
     void (async () => {
-      const attachment = await buildMentionAttachment({ path: row.path, name: row.name, workingDirectory });
+      const attachment = await buildMentionAttachment({
+        path: row.path,
+        name: row.name,
+        workingDirectory,
+        isDirectory: row.isDirectory,
+      });
       // 读盘期间用户可能继续输入：以最新文本重定位触发词，找不到就交给对账把 chip 补到末尾
+      const result = mergeAttachments(attachmentsRef.current, [attachment], UI.MAX_ATTACHMENTS);
       const freshCaret = editor.getCaretOffset();
       const freshBefore = latestValueRef.current.slice(0, freshCaret);
       const freshMatch = freshBefore.match(/@([^\s@]*)$/);
       if (freshMatch) {
-        editor.replaceRangeWithChip(freshCaret - freshMatch[0].length, freshCaret, {
+        const triggerStart = freshCaret - freshMatch[0].length;
+        if (result.addedCount === 0) editor.replaceRangeWithText(triggerStart, freshCaret, '');
+        else editor.replaceRangeWithChip(triggerStart, freshCaret, {
           key: `file:${attachment.id}`,
           kind: 'file',
           id: attachment.id,
         });
       }
-      setAttachments((prev) => [...prev, attachment].slice(0, UI.MAX_ATTACHMENTS_DROP));
+      setAttachments(result.attachments);
+      notifyAttachmentMerge(result, t.chatInput);
     })();
     editor.focus();
-  }, [currentSessionId]);
+  }, [currentSessionId, t.chatInput]);
   const replaceAtTriggerWithChip = useCallback((chip: InlineChipRef) => {
     const editor = inputAreaRef.current;
     if (!editor) return;
@@ -787,15 +934,27 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         }]);
     replaceAtTriggerWithChip({ key: `artifact:${row.id}`, kind: 'artifact', id: row.id });
   }, [replaceAtTriggerWithChip]);
+  const handleAtLibrarySelect = useCallback((row: AtMentionLibraryRow) => {
+    const editor = inputAreaRef.current;
+    if (!editor || row.kind !== 'library') return;
+    // 光标可能不在触发词末尾（← 后再 Enter）：向后吞掉词尾残字，向前找 @ 起点
+    const caret = editor.getCaretOffset();
+    const text = latestValueRef.current;
+    const tail = text.slice(caret).match(/^@?[^\s@]*/)?.[0] ?? '';
+    const end = caret + tail.length;
+    const triggerMatch = text.slice(0, end).match(/@([^\s@]*)$/);
+    if (!triggerMatch) { editor.focus(); return; }
+    editor.replaceRangeWithText(end - triggerMatch[0].length, end, '');
+    editor.focus();
+  }, []);
   const atMention = useAtMentionPanel({
     sessionId: currentSessionId ?? null,
     projectId: pinScopeProjectId,
     onFileSelect: handleAtFileSelect,
     onSessionSelect: handleAtSessionSelect,
     onArtifactSelect: handleAtArtifactSelect,
+    onLibrarySelect: handleAtLibrarySelect,
   });
-  const { search: searchAtMention, dismiss: dismissAtMention } = atMention;
-
   // Track input changes for @ autocomplete and / command palette
   const handleValueChange = useCallback((newValue: string) => {
     setValue(newValue);
@@ -804,7 +963,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     }
     if (newValue.toLowerCase().startsWith('/agent ')) {
       setShowSlashPopover(false);
-      dismissAtMention();
+      atMention.dismiss();
       return;
     }
     // 触发词识别是光标位置感知的：只看光标前的纯文本算尾 token
@@ -815,17 +974,17 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     if (slashToken) {
       setShowSlashPopover(true);
       setSlashFilter(slashToken.query);
-      dismissAtMention();
+      atMention.dismiss();
       return;
     }
     setShowSlashPopover(false);
-    if (isLeadingAgentMentionInput(newValue, swarmAgents)) {
-      dismissAtMention();
+    if (isLeadingAgentMentionInput(newValue, swarmAgents, agentEntries)) {
+      atMention.dismiss();
       return;
     }
     // Check for @ pattern at cursor position
-    searchAtMention(newValue, caret);
-  }, [dismissAtMention, pendingPromptCommand, searchAtMention, swarmAgents]);
+    atMention.search(newValue, caret);
+  }, [atMention.dismiss, atMention.search, pendingPromptCommand, swarmAgents, agentEntries]);
 
   const focusComposer = useCallback(() => {
     requestAnimationFrame(() => inputAreaRef.current?.focus());
@@ -860,10 +1019,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     setValue,
     setShowSlashPopover,
     setSlashFilter,
-    setPendingAgentSelection,
-    setActiveAgentId,
+    setPendingAgentSelection, setActiveAgentId,
+    dismissAtMention: atMention.dismiss,
     onComposerDraftDiscarded: clearPendingResendClientMessageId,
   });
+  const agentMentionMaxHeight = useComposerPopoverMaxHeight(
+    agentMentionListRef,
+    240,
+    isAgentMentionAutocompleteOpen,
+  );
 
   // 斜杠命令 / 能力选择单元：slash popover 选择分发 + skill/connector/mcp 当轮挂载
   const {
@@ -872,6 +1036,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   } = useChatInputSlashCommands({
     value,
     currentSessionId,
+    // 无会话语境（协作空间页）：未挂载 skill 只记选择，挂载推迟到发送时落进新会话
+    deferMountUntilSend: sessionless,
     skillRecommendations,
     mountRecommendedSkill,
     installRecommendedSkill,
@@ -890,26 +1056,28 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   });
 
   // 历史命令功能
-  const {
-    addToInputHistory,
-    getPreviousInput,
-    getNextInput,
-    resetInputHistoryIndex,
-  } = useSessionUIStore();
+  const { addToInputHistory, getPreviousInput, getNextInput, resetInputHistoryIndex } = useSessionUIStore();
 
-  // 键盘导航分发：@ 面板与 agent 自动补全互斥打开，先问 @ 面板再交 agent 链路
+  // 键盘分发：agent 行（swarm/专家）已显示时先于 @ 引用搜索消费按键，否则搜索计时器/加载态吞 Enter
   const handleComposerAutocompleteKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => (
-    atMention.handleKeyDown(e) || handleAutocompleteKeyDown(e)
+    handleAutocompleteKeyDown(e) || atMention.handleKeyDown(e)
   ), [atMention.handleKeyDown, handleAutocompleteKeyDown]);
 
+  const questionCardPlaceholder = useQuestionCardPlaceholder(currentSessionId);
   const resolvedPlaceholder = useMemo(() => {
     if (placeholder) return placeholder;
-    if (inputPlaceholder) return inputPlaceholder;
-    if (!isProcessing) return undefined;
-    return t.chatInputSubmit.runtimeInputPlaceholder;
-  }, [inputPlaceholder, isProcessing, placeholder, t]);
+    if (cronRunFollowUpMode) {
+      // 只有 finished 有结果可带；中断/没跑成/取消/进行中一律不承诺「带上这次的结果」。
+      return cronRunStatusKind === 'finished'
+        ? t.chatInput.cronFollowUpPlaceholder
+        : t.chatInput.cronFollowUpPlaceholderNoResult;
+    }
+    // 卡片打开时占位随行为改口：单问题=Enter 作答；多问题=引导回卡片（不再说「排队」）
+    if (inputPlaceholder || !isProcessing) return inputPlaceholder;
+    return questionCardPlaceholder ?? t.chatInputSubmit.runtimeInputPlaceholder;
+  }, [cronRunFollowUpMode, cronRunStatusKind, inputPlaceholder, isProcessing, placeholder, questionCardPlaceholder, t]);
 
-  // 提交发送管线（schedule/loop/goal/agent 命令分支 + appshot 注入 + ! shell 快捷 + 失败回滚）
+  const offlineSendRef = useRef<OfflinePendingSendController | null>(null);
   const { handleSubmit, runScheduleCreation, confirmScheduleCreation, startGoalRun, submitSeedComposer } = useChatInputSubmit({
     value,
     attachments,
@@ -921,12 +1089,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     artifactReferences,
     currentSessionId,
     isProcessing,
+    neverQueueToSession: cronRunFollowUpMode,
     disabled,
     isUploading,
     onSend,
     onSteer,
     onComposerDraftOptimisticClear: composerDraft.noteOptimisticClear,
     onComposerDraftSendSettled: composerDraft.noteSendSettled,
+    onOfflineSendFailed: (info) => offlineSendRef.current?.recordOfflineFailure(info),
+    onDraftCleared: atMention.dismiss,
     onQueuedInputChanged: () => setQueuedInputRevision((value) => value + 1),
     agentEntries,
     buildEnvelope,
@@ -942,17 +1113,32 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     setSessionReferences,
     setArtifactReferences,
     setScheduleComposerOpen,
-    scheduleDraft: { pendingScheduleDraft, storePendingScheduleDraft, discardPendingScheduleDraft, setCreatingSchedule },
+    scheduleDraft: { pendingScheduleDraft, storePendingScheduleDraft, discardPendingScheduleDraft, setCreatingSchedule, clearRequestDraft },
     openGoalConfirm: (initialGoal: string) => setGoalConfirm({ initialGoal }),
     closeGoalConfirm: () => setGoalConfirm(null),
     openSeedComposer: (kind) => setSeedComposer({ kind, initialText: '' }),
     setActiveAgentId,
     pendingResendClientMessageIdRef,
   });
+  useScheduleDraftRequest(currentSessionId, creatingSchedule, { pendingScheduleDraft, storePendingScheduleDraft, clearRequestDraft }, formRef);
   // 「转后台继续聊」：当前会话转后台 + 新前台会话发草稿（排队/改道默认路径不动）
   const submitBackgroundHandoff = useBackgroundHandoffSubmit({ currentSessionId, handleSubmit });
 
-  const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string }) => {
+  // FB-579：上传中的提交不丢——先挂起（提示「正在上传，完成后自动发送」），
+  // 上传结束自动重放；失败 / 等待期间改草稿则作废并告知（见 usePendingUploadSend）。
+  const pendingUploadReplayRef = useRef<((opts?: { steer?: boolean; content?: string }) => unknown) | null>(null);
+  const { pending: pendingUploadSend, park: parkUploadSend } = usePendingUploadSend({
+    isUploading,
+    uploadFailed,
+    disabled,
+    isProcessing: Boolean(isProcessing),
+    value,
+    attachments,
+    hasPendingCommand: Boolean(pendingCommand),
+    replayRef: pendingUploadReplayRef,
+  });
+
+  const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string }) => {
     event?.preventDefault();
     if (editingQueuedInputId) {
       const content = (opts?.content ?? value).trim();
@@ -970,8 +1156,17 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       inputAreaRef.current?.focus();
       return;
     }
+    // 上传还没结束：提交先挂起，草稿原地不动；上传结束由 usePendingUploadSend 重放本函数。
+    if (isUploading) {
+      parkUploadSend(opts);
+      return;
+    }
     return handleSubmit(undefined, opts);
-  }, [editingQueuedInputId, handleSubmit, value]);
+  }, [editingQueuedInputId, handleSubmit, isUploading, parkUploadSend, value]);
+  // 重放入口给 effect 用 ref 拿最新闭包：重放当刻的 value / attachments / isUploading 都是最新的。
+  pendingUploadReplayRef.current = (replayOpts) => {
+    void submitWithRuntimeChoice(undefined, replayOpts);
+  };
 
   // 附件 / 语音动作单元
   const {
@@ -981,7 +1176,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   } = useChatInputComposerActions({
     processFile,
     inputAreaRef,
-    setIsUploading,
+    setIsUploading: handleUploadStateChange,
+    attachmentCount: attachments.length,
     setAttachments,
     setValue,
     setVoiceInputContext,
@@ -995,6 +1191,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   handleVoiceTranscriptRef.current = handleVoiceTranscript;
   const handleSubmitRef = useRef(submitWithRuntimeChoice);
   handleSubmitRef.current = submitWithRuntimeChoice;
+  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, setValue, disabled, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard });
+  offlineSendRef.current = offlineSend;
   // 浏览器批注（N3）：appshotsStore 已写 pending 后，把 pin 文案塞进输入框并走主提交链路
   // （appshot 附件/XML 与用户手动发送同路径）；必须挂在 handleSubmitRef 之后。
   useEffect(() => {
@@ -1156,6 +1354,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             <LoopStatusBar sessionId={currentSessionId} />
           </SlotEntry>
 
+          {/* 「记这场会」录制条（L3 上下文层，组件自闸；入口在 + 菜单） */}
+          <SlotEntry id="meeting-status">
+            <MeetingBar />
+          </SlotEntry>
+
           {/* 定时任务对话式创建卡片（/schedule 不带参数时）（L1 阻塞决策层） */}
           <SlotEntry id="schedule-composer" active={scheduleComposerOpen}>
             {scheduleComposerOpen && (
@@ -1220,10 +1423,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             </button>
           </SlotEntry>
 
-          {/* 文件处理中提示（L2 进行中层，组件自闸 + 自己走互斥表） */}
+          {/* 文件处理中提示（L2 进行中层，组件自闸 + 自己走互斥表）；挂起发送时换成「完成后自动发送」 */}
           <SlotEntry id="upload">
-            <ComposerUploadStatus active={isUploading} />
+            <ComposerUploadStatus active={isUploading} pendingSend={pendingUploadSend} />
           </SlotEntry>
+
+          <SlotEntry id="rejected-uploads"><ComposerRejectedUploadsNotice /></SlotEntry>
+          <SlotEntry id="attachment-limit"><ComposerAttachmentLimitNotice /></SlotEntry>
 
           {/* Combo Skill suggestion card（L4 建议层） */}
           <SlotEntry id="combo-skill" active={Boolean(comboSuggestion)}>
@@ -1324,17 +1530,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           }}
         />
 
-        {composerDraft.notice && !currentSessionReadOnly && (
-          <UnsentDraftNotice
-            preview={composerDraft.notice.preview}
-            onPutBack={composerDraft.putBack}
-            onDiscard={composerDraft.discard}
-          />
-        )}
+        <PendingStopNotice sessionId={currentSessionId} onRetryStop={onStop} />
+        <ComposerDraftNotices visible={!currentSessionReadOnly || cronRunFollowUpMode} offlineStatus={offlineSend.status} suppressGenericDraftNotice={offlineSend.suppressGenericDraftNotice} onCancelAutoSend={offlineSend.cancelAutoSend} draftNotice={composerDraft.notice} onPutBackDraft={() => { composerDraft.putBack(); inputAreaRef.current?.focus(); }} onDiscardDraft={offlineSend.discardWithDraft} />
         {!currentSessionReadOnly && importedSessionNotice && (
           <ImportedSessionNotice state={importedSessionNotice} />
         )}
-        {currentSessionReadOnly ? (
+        {currentSessionReadOnly && !cronRunFollowUpMode ? (
           <ReadOnlySessionNotice />
         ) : (
         // composer 浮起（2026-08-04 §3.1）：L2 底 + 投影，默认无边框、聚焦描边显现，
@@ -1370,7 +1571,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           )}
           {/* @ File autocomplete dropdown */}
           {!isAgentCommandAutocompleteOpen && isAgentMentionAutocompleteOpen && agentMentionAutocomplete && (
-            <div className="absolute bottom-full left-0 right-0 mb-1 elevation-l2 popover-enter rounded-lg z-20 max-h-[240px] overflow-y-auto">
+            <div
+              ref={agentMentionListRef}
+              data-agent-mention-autocomplete
+              style={{ maxHeight: agentMentionMaxHeight }}
+              className="absolute bottom-full left-0 right-0 mb-1 elevation-l2 popover-enter rounded-lg z-20 overflow-y-auto"
+            >
               {agentMentionAutocomplete.matches.map((agent, index) => {
                 const agentRole = (agent as { role?: string }).role;
                 // Neo 合成候选（工作卡 / 续接 topic）自带 role：主文案直接用 name
@@ -1458,7 +1664,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           {/* 底部工具栏。录音中这一行**原地变成波形条**（`+` 留在最左，波形铺中间，右侧
               时长 + 停止 + 发送）——不在输入框上方另悬浮一条，也就不会出现两个发送键
               （产品负责人 2026-07-27 真机反馈，形态对齐 Codex composer）；输入框本体全程可见可编辑。 */}
-          <div className="flex items-center gap-1 px-4 pb-2">
+          <div className="flex items-center gap-1 px-4 pb-2 max-sm:has-[.composer-drafting-stop]:flex-wrap">
             {/* pb-2(8) 不是 16 的笔误：16px 字形居中在 32px 可见盒里，44px 伪元素命中区不改布局，
                 盒底自带 8px 隐形 chrome，8+8=16 才是「图标到下边框」距离，与左轨的 16 一致。 */}
             {/* "+" 二级菜单（Codex 风格 B+）— 收纳上传附件 + 能力入口 + 交互模式 */}
@@ -1488,7 +1694,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             {/* 运行权限模式 chip（高频，保留独立位置） */}
             <PermissionToggle disabled={disabled && !isProcessing} />
 
-            {/* 当前会话挂载的连接器 / MCP chip 放在「请求批准」右侧；无挂载不占位 */}
+            {/* 当前会话挂载的连接器 / MCP chip 放在「每次先问我」右侧；无挂载不占位 */}
             <MountedConnectorIcons />
 
             {/* B+ 移除: AbilityMenu (Routing/Browser/Live Preview) — 挪到 Settings；
@@ -1503,35 +1709,46 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             <ContextUsagePill />
 
             {/* 模型选择器（已合并 Agent Engine 选择到下拉框顶部 chip 行） */}
-            <div className="text-xs">
-              <ModelSwitcher currentModel={modelConfig.model} />
+            {/* min-w-0：窄屏（390）时模型名先截断，让给右端「放弃 / 继续」，不把主操作挤出输入框 */}
+            <div className="flex min-w-0 text-xs">
+              <ModelSlot currentModel={modelConfig.model} />
             </div>
 
-            {/* 运行中第三个显式动作（次级位，紧挨发送；不占核心操作区、不加默认键位） */}
-            <BackgroundHandoffButton
-              isProcessing={Boolean(isProcessing)}
-              draftText={value}
-              attachmentCount={attachments.length}
-              sessionId={currentSessionId}
-              editingQueuedInput={Boolean(editingQueuedInputId)}
-              onTrigger={() => { void submitBackgroundHandoff(); }}
-            />
-            {/* 核心操作区 = 工具栏右端同级的「口述输入 + 主操作」，上限 2 项；逐项消费
-              resolveComposerCoreActions。附件 +、身份/连接器/权限/模型、审批与提示 chip 不在核心操作区。 */}
-            <ComposerCoreActions
-              actions={composerCoreActions}
-              voice={voice}
-              disabled={disabled}
-              sessionId={currentSessionId ?? null}
-              hasMessages={hasMessages}
-              configured={liveVoiceAvailability.configured}
-              isProcessing={Boolean(isProcessing)}
-              isInterrupting={isInterrupting}
-              hasContent={hasContent}
-              hasContinuation={Boolean(hasContinuation)}
-              onStop={onStop}
-              onContinue={onContinue}
-            />
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              <DraftingStopButton
+                isProcessing={isProcessing}
+                hasStoppableBackgroundWork={hasStoppableBackgroundWork}
+                hasContent={hasContent}
+                isStopping={isStopping} onStop={onStop}
+              />
+              <BackgroundHandoffButton
+                isProcessing={Boolean(isProcessing)}
+                draftText={value}
+                attachmentCount={attachments.length}
+                sessionId={currentSessionId}
+                editingQueuedInput={Boolean(editingQueuedInputId)}
+                onTrigger={() => { void submitBackgroundHandoff(); }}
+              />
+              {/* 核心操作区 = 工具栏右端同级的「口述输入 + 主操作」，上限 2 项；逐项消费
+                resolveComposerCoreActions。附件 +、身份/连接器/权限/模型、审批与提示 chip 不在核心操作区。 */}
+              <ComposerCoreActions
+                actions={composerCoreActions}
+                voice={voice}
+                disabled={disabled}
+                sessionId={currentSessionId ?? null}
+                hasMessages={hasMessages}
+                configured={liveVoiceAvailability.configured}
+                isProcessing={Boolean(isProcessing)}
+                isInterrupting={isInterrupting}
+                isStopping={isStopping}
+                hasContent={hasContent}
+                hasContinuation={Boolean(hasContinuation)}
+                onStop={onStop}
+                onContinue={onContinue}
+                onAbandon={onAbandonContinuation}
+                canAbandon={canAbandonParked}
+              />
+            </div>
             </>
             )}
           </div>

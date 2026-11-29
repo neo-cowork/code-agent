@@ -13,8 +13,8 @@
 // 分类 chips 口径：RolePanelEntry.category 是现成分类字段（SkillCategory 子集，
 // 与技能包同套体系），直接按 SKILL_CATEGORIES 顺序推导；无 category 的自建角色归「其他」。
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { Quote, RefreshCw, UserRound, Users } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Quote, RefreshCw, Search, UserRound, Users } from 'lucide-react';
 import type { RolePanelEntry } from '@shared/contract/roleAssets';
 import type { TeamRecipe } from '@shared/contract/teamRecipe';
 import { TEAM_RECIPES } from '@shared/constants/teamRecipeCatalog';
@@ -40,11 +40,18 @@ import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
 import { Button } from '../../primitives/Button';
 import { Badge } from '../../primitives/Badge';
+import { Input } from '../../primitives/Input';
 import { RoleAvatarTile } from './RoleAvatarTile';
 import { RolePackHealthNotice, RolePackShelf } from './RolePackShelf';
+import { formatRoleHistoryLine } from './roleHistoryPresentation';
+import { RecentlyDeletedRoles } from './RecentlyDeletedRoles';
 import { TeamRecipeDetailPage } from './TeamRecipeDetailPage';
-import { groupRolesByCategory } from './roleCategoryGroups';
+import { groupRolesByCategory, matchesRoleSearch } from './roleCategoryGroups';
 import { HubTabHeader } from '../capabilityHub/HubTabHeader';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
+import { localizeRoleWakeTitle } from '@shared/cronSessionTitle';
+import { interpolatePlural } from '../../../i18n/interpolate';
+import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 
 type ExpertTab = 'mine' | 'discover';
 
@@ -55,6 +62,32 @@ const SHELF_TAG_CLASS = 'rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc
 /** 云货架拉取超过这个时长就当作超时，给可退出的空态 + 重试，不再让「正在加载…」常驻 */
 const ROLE_PACKS_LOAD_TIMEOUT_MS = 8000;
 
+function matchesSearchFields(query: string, fields: ReadonlyArray<string | undefined>): boolean {
+  const normalized = query.trim().toLocaleLowerCase();
+  if (!normalized) return true;
+  return fields.some((field) => field?.toLocaleLowerCase().includes(normalized) ?? false);
+}
+
+function matchesTeamRecipeSearch(recipe: TeamRecipe, query: string): boolean {
+  return matchesSearchFields(query, [recipe.name, recipe.description, ...(recipe.tags ?? [])]);
+}
+
+function matchesRolePackSearch(
+  item: RolePackListItem,
+  query: string,
+  categoryLabels: { categories: Record<string, string>; uncategorized: string },
+): boolean {
+  const { entry } = item;
+  return matchesSearchFields(query, [
+    entry.displayName || entry.visual.displayName || entry.roleId,
+    entry.visual.profession,
+    entry.description,
+    ...(entry.tags ?? []),
+    ...entry.visual.tags,
+    categoryLabels.categories[entry.visual.category] ?? categoryLabels.uncategorized,
+  ]);
+}
+
 /** 来源徽标文案：复用设置页角色卡的同一套口径（预设/自建/项目/缺定义），不再另造一套词 */
 function expertSourceLabel(entry: RolePanelEntry, sourceText: Record<string, string>): string {
   return sourceText[entry.source === 'orphan' ? 'missing' : entry.source] ?? entry.source;
@@ -64,19 +97,23 @@ function expertSourceLabel(entry: RolePanelEntry, sourceText: Record<string, str
 const ExpertCardHead: React.FC<{ entry: RolePanelEntry; professionFallback: string }> = ({
   entry,
   professionFallback,
-}) => (
-  <div className="flex items-center gap-2.5">
-    <RoleAvatarTile roleId={entry.roleId} icon={entry.icon} name={entry.displayName} />
-    <span className="min-w-0">
-      <span className="block truncate text-sm font-medium text-zinc-100">
-        {entry.displayName || entry.roleId}
+}) => {
+  const localized = useLocalizeRole()(entry.roleId, { name: entry.displayName ?? '', profession: entry.profession });
+  const shownName = localized.name || entry.roleId;
+  return (
+    <div className="flex items-center gap-2.5">
+      <RoleAvatarTile roleId={entry.roleId} icon={entry.icon} name={localized.name} />
+      <span className="min-w-0">
+        <span className="block truncate text-sm font-medium text-zinc-100">
+          {shownName}
+        </span>
+        <span className="block truncate text-xs text-zinc-500">
+          {localized.profession || professionFallback}
+        </span>
       </span>
-      <span className="block truncate text-xs text-zinc-500">
-        {entry.profession || professionFallback}
-      </span>
-    </span>
-  </div>
-);
+    </div>
+  );
+};
 
 const ExpertCard: React.FC<{
   entry: RolePanelEntry;
@@ -103,7 +140,7 @@ const ExpertCard: React.FC<{
     {/* truncate 只对块级生效：外层必须 flex + min-w-0，否则长履历会撑破卡片 */}
     {tab === 'mine' ? (
       <div className="flex min-w-0 items-baseline text-[11px] text-zinc-500">
-        {entry.memoryCount > 0 || entry.lastWork ? <><span className="flex-shrink-0">{text.memoryCount.replace('{count}', String(entry.memoryCount))}</span>{entry.lastWork ? <span className="ml-2 min-w-0 truncate" title={entry.lastWork}>{text.lastWorkPrefix}{entry.lastWork}</span> : null}</> : text.noRecordYet}
+        {entry.memoryCount > 0 || entry.lastWork ? <><span className="flex-shrink-0">{interpolatePlural(text.memoryCount, entry.memoryCount)}</span>{entry.lastWork ? <span className="ml-2 min-w-0 truncate" title={formatRoleHistoryLine(entry.lastWork, text.roleDetail.historyDecision, text.roleDetail.historyWake)}>{text.lastWorkPrefix}{formatRoleHistoryLine(entry.lastWork, text.roleDetail.historyDecision, text.roleDetail.historyWake)}</span> : null}</> : text.noRecordYet}
       </div>
     ) : null}
     {tab === 'mine' ? <RolePackHealthNotice item={rolePacksByRoleId.get(entry.roleId)} busy={busyRolePackId === entry.roleId} onRetryMissingSkills={onRetryMissingSkills} /> : null}
@@ -127,18 +164,22 @@ const ExpertCard: React.FC<{
 );
 
 export const ExpertPanel: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const text = t.expert;
   const openExpertRoleDetail = useAppStore((s) => s.openExpertRoleDetail);
+  const tab = useAppStore((s) => s.expertPanelTab);
+  const setTab = useAppStore((s) => s.setExpertPanelTab);
 
-  const [tab, setTab] = useState<ExpertTab>('discover');
   const [entries, setEntries] = useState<RolePanelEntry[]>([]);
+  const localizeRole = useLocalizeRole();
   const [rolePacks, setRolePacks] = useState<RolePackListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [rolePacksLoading, setRolePacksLoading] = useState(true);
   const [rolePacksError, setRolePacksError] = useState(false);
   const [rolePacksTimedOut, setRolePacksTimedOut] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const preserveHintSearch = useRef(false);
   const [busyRolePackId, setBusyRolePackId] = useState<string | null>(null);
   const [userRecipes, setUserRecipes] = useState<TeamRecipe[]>([]);
   const [selectedRecipe, setSelectedRecipe] = useState<{ recipe: TeamRecipe; editable: boolean } | null>(null);
@@ -198,9 +239,11 @@ export const ExpertPanel: React.FC = () => {
     return () => clearTimeout(timer);
   }, [rolePacksLoading]);
 
-  // 切 tab 时分类过滤回到「全部」，避免「我的」里选的分类把「发现」过滤空
+  // 提示行保留搜索词直达匹配专家；手动切 tab 仍重置分类与搜索。
   useEffect(() => {
     setSelectedCategory('all');
+    if (!preserveHintSearch.current) setSearchQuery('');
+    preserveHintSearch.current = false;
   }, [tab]);
 
   const invite = (entry: RolePanelEntry, seed?: string) => {
@@ -259,18 +302,41 @@ export const ExpertPanel: React.FC = () => {
   };
 
   const discoverEntries = entries.filter((e) => e.source === 'builtin');
-  const shown = tab === 'mine' ? entries : discoverEntries;
+  // Display copy (en swaps factory description/tags/quick prompts) is applied before search so search matches what the card shows.
+  const shown = (tab === 'mine' ? entries : discoverEntries).map((entry) => ({
+    ...localizeBuiltinRoleCopy(entry.roleId, entry, language),
+    ...(entry.lastWork ? { lastWork: localizeRoleWakeTitle(entry.lastWork, language) } : {}),
+  }));
   // 分类 chips 推导口径：category 是角色数据的现成字段（SkillCategory 子集），
   // 直接复用 groupRolesByCategory（顺序跟 SKILL_CATEGORIES，无 category 归「其他」），
   // 不另起 tag 聚类——tags 是自由文本，聚出来不可控。
-  const categoryGroups = groupRolesByCategory(shown, {
+  const categoryLabels = {
     categories: t.settings.roles.categories,
     uncategorized: t.settings.roles.uncategorizedCategory,
-  });
+  };
+  const categoryGroups = groupRolesByCategory(shown, categoryLabels);
+  const mineMatchCount = entries.filter((entry) => entry.source !== 'builtin'
+    && matchesRoleSearch(entry, searchQuery, categoryLabels)).length;
+  const searchedShown = shown.filter((entry) => matchesRoleSearch(entry, searchQuery, categoryLabels));
   const activeCategory = categoryGroups.some((group) => group.key === selectedCategory) ? selectedCategory : 'all';
-  const filteredShown = activeCategory === 'all'
+  const categoryFiltered = activeCategory === 'all'
     ? shown
     : categoryGroups.find((group) => group.key === activeCategory)?.entries ?? [];
+  const filteredShown = categoryFiltered.filter((entry) => matchesRoleSearch(entry, searchQuery, categoryLabels));
+  const searchActive = searchQuery.trim().length > 0;
+  const filteredBuiltinRecipes = TEAM_RECIPES.filter((recipe) => matchesTeamRecipeSearch(recipe, searchQuery));
+  const filteredUserRecipes = userRecipes.filter((recipe) => matchesTeamRecipeSearch(recipe, searchQuery));
+  const filteredRolePacks = rolePacks.filter((item) => matchesRolePackSearch(item, searchQuery, categoryLabels));
+  const discoverHasSearchMatch = filteredShown.length > 0
+    || filteredBuiltinRecipes.length > 0
+    || filteredUserRecipes.length > 0
+    || filteredRolePacks.length > 0;
+  const showSearchEmpty = !loading
+    && shown.length > 0
+    && searchActive
+    && (tab === 'mine'
+      ? filteredShown.length === 0
+      : !discoverHasSearchMatch);
   const rolePacksByRoleId = new Map(rolePacks.map((item) => [item.entry.roleId, item]));
 
   // 请专家团=请专家同交互（负责人 2026-08-05 拍板）：不弹主题输入、不直接发起会话，
@@ -320,9 +386,12 @@ export const ExpertPanel: React.FC = () => {
     }
   };
 
-  const recipeMode = (recipe: TeamRecipe) => recipe.lead
-    ? t.team.expertTeam.replace('{lead}', entries.find((entry) => entry.roleId === recipe.lead?.roleId)?.displayName || recipe.lead.roleId)
-    : t.team.expertGroup.replace('{count}', String(recipe.members.length));
+  const recipeMode = (recipe: TeamRecipe) => {
+    const leadId = recipe.lead?.roleId;
+    if (!leadId) return interpolatePlural(t.team.expertGroup, recipe.members.length);
+    const rawName = entries.find((entry) => entry.roleId === leadId)?.displayName ?? '';
+    return t.team.expertTeam.replace('{lead}', () => localizeRole(leadId, { name: rawName }).name || leadId);
+  };
 
   // 滚动由能力中心的外层容器统一负责，这里只排内容；
   // 页头走四 tab 共用的 HubTabHeader（吸顶）：第一行 = 大标题「专家」+ 操作簇
@@ -355,6 +424,7 @@ export const ExpertPanel: React.FC = () => {
                   </button>
                 ))}
               </div>
+              {tab === 'mine' ? <RecentlyDeletedRoles onRestored={async () => { setEntries(await listRoles()); }} /> : null}
               <Button
                 variant="ghost"
                 size="sm"
@@ -373,9 +443,30 @@ export const ExpertPanel: React.FC = () => {
             </>
           )}
         >
+          {!loading && shown.length > 0 ? (
+            <div className="w-56">
+              <Input
+                type="search"
+                inputSize="sm"
+                data-testid="expert-search-input"
+                aria-label={text.searchAria}
+                placeholder={text.searchPlaceholder}
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                leftIcon={<Search className="h-3.5 w-3.5" />}
+              />
+            </div>
+          ) : null}
           {!loading && categoryGroups.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5" data-testid="expert-category-chips">
-              {[{ key: 'all', label: text.categoryAll, count: shown.length }, ...categoryGroups.map((group) => ({ key: group.key, label: group.label, count: group.entries.length }))].map((chip) => (
+              {[
+                { key: 'all', label: text.categoryAll, count: searchedShown.length },
+                ...categoryGroups.map((group) => ({
+                  key: group.key,
+                  label: group.label,
+                  count: group.entries.filter((entry) => matchesRoleSearch(entry, searchQuery, categoryLabels)).length,
+                })),
+              ].map((chip) => (
                 <button /* ds-allow:button: 分类过滤 chip（aria-pressed 切换胶囊），Button primitive 无 chip/筛选语义变体 */
                   key={chip.key}
                   type="button"
@@ -412,6 +503,19 @@ export const ExpertPanel: React.FC = () => {
           />
         ) : (
           <>
+        {tab === 'discover' && searchActive && mineMatchCount > 0 ? (
+          <div
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-700 bg-zinc-900/60 p-3 text-sm text-zinc-300"
+            data-testid="expert-discover-mine-hint"
+          >
+            <span>{text.searchMineMatches[mineMatchCount === 1 ? 'one' : 'other']
+              .replace('{count}', String(mineMatchCount))
+              .replace('{query}', searchQuery.trim())}</span>
+            <Button variant="secondary" size="sm" data-testid="expert-discover-mine-hint-go" onClick={() => { preserveHintSearch.current = true; setTab('mine'); }}>
+              {text.searchViewMine}
+            </Button>
+          </div>
+        ) : null}
         {!loading && tab === 'mine' && shown.length === 0 ? (
           <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-zinc-700/70 p-8 text-center text-sm text-zinc-500">
             <span>{text.emptyMine}</span>
@@ -419,12 +523,30 @@ export const ExpertPanel: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-6">
-            {tab === 'discover' ? (
-              <section aria-labelledby="team-recipes-title">
+            {showSearchEmpty ? (
+              <div
+                data-testid="expert-search-empty"
+                className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-zinc-700/70 p-8 text-center text-sm text-zinc-500"
+              >
+                <span>{text.searchNoResults.replace('{query}', searchQuery.trim())}</span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="expert-search-clear"
+                  onClick={() => setSearchQuery('')}
+                >
+                  {text.clearSearch}
+                </Button>
+              </div>
+            ) : null}
+
+            {tab === 'discover' && (!searchActive || filteredBuiltinRecipes.length > 0 || filteredUserRecipes.length > 0) ? (
+              <section aria-labelledby="team-recipes-title" data-testid="team-recipes-section">
                 <h2 id="team-recipes-title" className="mb-3 text-sm font-medium text-zinc-200">{t.team.sectionTitle}</h2>
+                {!searchActive || filteredBuiltinRecipes.length > 0 ? <>
                 <h3 className="mb-2 text-xs font-medium text-zinc-400">{t.team.builtinRecipes}</h3>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                  {TEAM_RECIPES.map((recipe) => {
+                  {filteredBuiltinRecipes.map((recipe) => {
                     const quickPrompt = recipe.quickPrompts?.[0];
                     return (
                     <div
@@ -472,10 +594,12 @@ export const ExpertPanel: React.FC = () => {
                     );
                   })}
                 </div>
+                </> : null}
+                {!searchActive || filteredUserRecipes.length > 0 ? <>
                 <h3 className="mb-2 mt-5 text-xs font-medium text-zinc-400">{t.team.myRecipes}</h3>
-                {userRecipes.length === 0 ? <p data-testid="team-my-recipes-empty" className="text-xs text-zinc-500">{t.team.myRecipesEmpty}</p> : null}
+                {!searchActive && userRecipes.length === 0 ? <p data-testid="team-my-recipes-empty" className="text-xs text-zinc-500">{t.team.myRecipesEmpty}</p> : null}
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                  {userRecipes.map((recipe) => (
+                  {filteredUserRecipes.map((recipe) => (
                     <div key={recipe.id} data-testid={`team-recipe-${recipe.id}`} className={SHELF_CARD_CLASS}>
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5">
@@ -499,12 +623,13 @@ export const ExpertPanel: React.FC = () => {
                     </div>
                   ))}
                 </div>
+                </> : null}
               </section>
             ) : null}
 
             {tab === 'discover' ? (
               <RolePackShelf
-                items={rolePacks}
+                items={filteredRolePacks}
                 loading={rolePacksLoading}
                 error={rolePacksError}
                 timedOut={rolePacksTimedOut}
@@ -513,6 +638,7 @@ export const ExpertPanel: React.FC = () => {
                 onInstall={(roleId) => { void installWithElevation(roleId); }}
                 onUninstall={(roleId) => { void runRolePackAction(roleId, uninstallRolePack); }}
                 onRetryMissingSkills={(roleId) => { void runRolePackAction(roleId, retryRolePackMissingSkills); }}
+                hideWhenEmpty={searchActive}
               />
             ) : null}
 
@@ -541,7 +667,7 @@ export const ExpertPanel: React.FC = () => {
                   {/* 映射表没收录的工具原样露出：漏显示一项能力等于骗用户，看不懂也好过看不见 */}
                   {consentToolSummary.unmapped.length > 0 ? (
                     <li className="ml-3 text-zinc-400">
-                      {t.expert.rolePackConsent.toolsOther}：{consentToolSummary.unmapped.join('、')}
+                      {t.expert.rolePackConsent.toolsOther}{consentToolSummary.unmapped.join('、')}
                     </li>
                   ) : null}
                   {pendingConsent.connectors.length > 0 ? (
@@ -582,22 +708,24 @@ export const ExpertPanel: React.FC = () => {
             {/* 卡片区一律扁平 3 列（2026-07-27 审美关拍板：分类靠上面的 chips 表达，
                 「全部」chip 就是原先的分组总览）。此前「全部」态在网格里插 col-span-full 的
                 分类小标题，每个分类只有 1–2 人时每行就只剩一张卡，看着像单列。 */}
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {filteredShown.map((entry) => (
-                <ExpertCard
-                  key={entry.roleId}
-                  entry={entry}
-                  tab={tab}
-                  text={text}
-                  sourceText={t.settings.roles.card.source}
-                  rolePacksByRoleId={rolePacksByRoleId}
-                  busyRolePackId={busyRolePackId}
-                  onRetryMissingSkills={(roleId) => { void runRolePackAction(roleId, retryRolePackMissingSkills); }}
-                  onDetail={() => openExpertRoleDetail(entry.roleId)}
-                  onInvite={(seed) => invite(entry, seed)}
-                />
-              ))}
-            </div>
+            {filteredShown.length > 0 ? (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {filteredShown.map((entry) => (
+                  <ExpertCard
+                    key={entry.roleId}
+                    entry={entry}
+                    tab={tab}
+                    text={text}
+                    sourceText={t.settings.roles.card.source}
+                    rolePacksByRoleId={rolePacksByRoleId}
+                    busyRolePackId={busyRolePackId}
+                    onRetryMissingSkills={(roleId) => { void runRolePackAction(roleId, retryRolePackMissingSkills); }}
+                    onDetail={() => openExpertRoleDetail(entry.roleId)}
+                    onInvite={(seed) => invite(entry, seed)}
+                  />
+                ))}
+              </div>
+            ) : null}
           </div>
         )}
           </>

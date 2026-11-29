@@ -5,6 +5,8 @@
 import { permissionVocabularyEn } from './permissionVocabulary';
 
 export const enSettingsCore = {
+    pageLoadFailed: 'This settings page can’t load right now.',
+    reloadPage: 'Reload',
     tabs: {
       general: 'Permissions & security',
       model: 'General model',
@@ -65,6 +67,7 @@ export const enSettingsCore = {
     },
     searchIndex: {
       permissionMode: 'Safety mode',
+      osSandbox: 'OS sandbox',
       modelRoutingStrategy: 'Model routing strategy',
       voiceInput: 'Voice input',
       voiceLive: 'Live Voice',
@@ -123,17 +126,21 @@ export const enSettingsCore = {
       skillLibraryManagement: 'Skill library management',
       searchSkill: 'Search Skill',
       customRepository: 'Custom repository',
+      searchSources: 'Search sources',
       multichannelAccess: 'Multi-channel access',
       channelPrivacyPolicy: 'Channel privacy policy',
       lowNoiseNotifications: 'Low-noise notifications',
       feishu: 'Feishu',
       telegram: 'Telegram',
       httpApi: 'HTTP API',
+      externalImport: 'Import from other AI apps',
       lightMemory: 'Light Memory',
       sessionStats: 'Session stats',
       modelUsage: 'Model usage',
       automaticScreenMemory: 'Automatic screen memory',
       manualDesktopActivity: 'Manual desktop activity',
+      meetingCalendarReminder: 'Meeting reminder (calendar)',
+      appshots: 'App snapshots',
       permissionDataBoundary: 'Permissions and data boundary',
       voiceTranscription: 'Voice transcription',
       diagnosticBundle: 'Diagnostic bundle',
@@ -196,14 +203,22 @@ export const enSettingsCore = {
         title: 'System notifications',
         on: 'On',
         off: 'Off in macOS',
-        unknown: 'Cannot confirm',
+        unknown: 'Status unknown',
         onDescription: 'Task-finished and failure alerts can appear as system notifications.',
         offDescription: 'Task-finished and failure alerts will not pop up.',
-        unknownDescription: 'Neo cannot read the macOS setting; check System Settings.',
+        unknownDescription: 'You can check in System Settings whether notifications are on.',
         openSettings: 'Open system settings',
         openSettingsFailed: 'Unable to open System Settings. Open Notifications manually.',
+        deniedNotice: 'System notifications are turned off, so task alerts will not pop up',
+        deniedNoticeAction: 'Turn on',
       },
       permissions: {
+        readOnlyLookups: {
+          title: 'Look-ups without asking',
+          description: 'When on, checking whether a file exists or listing a folder needs no approval card; turn off to ask first on the next look-up.',
+          savedOn: 'Look-ups without asking are on.',
+          savedOff: 'Look-ups without asking are off. Neo will ask before the next look-up.',
+        },
         pageTitle: 'Permissions & security',
         pageDescription: 'Manage permission checks for sensitive Agent actions and the permission inheritance policy for sub-agents.',
         unknownError: 'Unknown error',
@@ -277,10 +292,18 @@ export const enSettingsCore = {
         },
         sandbox: {
           title: 'OS sandbox',
-          available: 'Bash runs inside the OS sandbox by default in Default and Accept edits modes.',
-          unavailable: 'OS sandbox is unavailable on this machine. Bash will run with an explicit degradation mark instead of a silent naked fallback.',
-          disabled: 'OS sandbox is turned off. OS_SANDBOX_ENABLED=false is an emergency opt-out only.',
-          installHint: 'On Linux, install bubblewrap (bwrap). macOS uses the built-in sandbox-exec.',
+          available: {
+            description: 'On. Commands that run in the sandbox can change files only in the current work folder and temporary folders. Internet access is blocked by default, with exceptions for some commands.',
+            hint: 'This is an extra layer of protection. You do not need to set anything up.',
+          },
+          disabled: {
+            description: 'Off. Commands Neo runs may change files outside the work folder. When Neo needs your approval, the confirmation card will say the command will run without isolation.',
+            hint: 'The sandbox was turned off in Neo’s startup settings. This is intended for short troubleshooting sessions. If you did not turn it off on purpose, ask the person who installed Neo to restore the default settings.',
+          },
+          unavailable: {
+            description: 'The sandbox is unavailable on this computer. Neo may still run commands that can change files outside the work folder. When Neo needs your approval, the confirmation card will say the command will run without isolation.',
+            hint: 'On macOS, restart your computer and check this page again. On Linux, install bubblewrap first.',
+          },
         },
         controlPlane: {
           title: 'Permission control plane',
@@ -313,6 +336,8 @@ export const enSettingsCore = {
           recommended: 'Recommended',
         },
         userRules: {
+          kindLabels: { deny: 'Deny', ask: 'Ask', allow: 'Allow' },
+          savedKindLabels: { deny: 'deny', ask: 'ask', allow: 'allow' },
           title: 'User-level permission rules',
           description: 'One Tool(glob) rule per line. These affect the main Agent and all sub-agents.',
           denyCaption: 'Deny, highest priority',
@@ -429,6 +454,7 @@ export const enSettingsCore = {
         runtimePrefix: 'Cleaned ',
         runtimeMiddle: ' times · freed ',
         runtimeSuffix: ' tokens',
+        runtimeEmpty: 'No cleanups yet',
       },
       details: {
         title: 'Cleanup thresholds and audit trail',
@@ -468,6 +494,7 @@ export const enSettingsCore = {
       autosaveHint: 'Changes are saved automatically. System-level hotkeys will be re-registered in the desktop runtime; failed items stay in config and are logged for diagnostics.',
       registrationFailedPrefix: 'Registration failed: ',
       registrationFailedUnknown: 'Unknown registration error',
+      modifierOnlyNote: 'Handled separately by App snapshots',
       categories: {
         global: 'Global launch',
         sessionEditing: 'Session editing',
@@ -549,6 +576,10 @@ export const enSettingsCore = {
         'commandPalette.open': {
           label: 'Open command palette',
           description: 'Search and run app commands',
+        },
+        'sessionSearch.open': {
+          label: 'Search sessions',
+          description: 'Search and open sessions',
         },
         'session.stop': {
           label: 'Stop generation',

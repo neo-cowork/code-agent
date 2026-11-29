@@ -5,9 +5,10 @@
 // ============================================================================
 
 import { IPC_DOMAINS } from '@shared/ipc';
-import type { RoleFirstWakeSnapshot, RolePanelEntry, RoleWakeProposal } from '@shared/contract/roleAssets';
+import type { RoleFirstWakeSnapshot, RolePanelEntry, RoleWakeFunnel, RoleWakeLedgerRecentRow, RoleWakeProposal, TrashedRoleEntry } from '@shared/contract/roleAssets';
 import type { RolePackEntry } from '@shared/contract/rolePackRegistry';
 import ipcService from './ipcService';
+import { useRoleLabelsStore } from '../stores/roleLabelsStore';
 
 export interface RolePackListItem {
   entry: RolePackEntry;
@@ -36,7 +37,17 @@ export interface RolePackActionResult {
 }
 
 export async function listRoles(): Promise<RolePanelEntry[]> {
-  return ipcService.invokeDomain<RolePanelEntry[]>(IPC_DOMAINS.ROLES, 'list');
+  const roles = await ipcService.invokeDomain<RolePanelEntry[]>(IPC_DOMAINS.ROLES, 'list');
+  useRoleLabelsStore.getState().setRoles(roles);
+  return roles;
+}
+
+export async function listDeletedRoles(): Promise<TrashedRoleEntry[]> {
+  return ipcService.invokeDomain<TrashedRoleEntry[]>(IPC_DOMAINS.ROLES, 'listDeletedRoles');
+}
+
+export async function restoreDeletedRole(trashId: string): Promise<{ roleId: string }> {
+  return ipcService.invokeDomain<{ roleId: string }>(IPC_DOMAINS.ROLES, 'restoreDeletedRole', { trashId });
 }
 
 /** roles IPC firstWakeGet。无状态文件时宿主返回 null。 */
@@ -47,6 +58,24 @@ export async function getFirstWake(roleId: string): Promise<RoleFirstWakeSnapsho
 /** roles IPC firstWakeSkip。把 pending / running / completed / failed 封成 skipped。 */
 export async function skipFirstWake(roleId: string): Promise<{ success: boolean }> {
   return ipcService.invokeDomain<{ success: boolean }>(IPC_DOMAINS.ROLES, 'firstWakeSkip', { roleId });
+}
+
+/** roles IPC firstWakeConsumeSuggestion。只移除匹配标题的首次醒来建议。 */
+export async function consumeFirstWakeSuggestion(roleId: string, title: string): Promise<{ success: boolean }> {
+  return ipcService.invokeDomain<{ success: boolean }>(IPC_DOMAINS.ROLES, 'firstWakeConsumeSuggestion', { roleId, title });
+}
+
+/** roles IPC firstWakeRetry。failed 终态复位 pending 重新排队（其余终态宿主拒绝）。 */
+export async function retryFirstWake(roleId: string): Promise<{ retried: boolean }> {
+  return ipcService.invokeDomain<{ retried: boolean }>(IPC_DOMAINS.ROLES, 'firstWakeRetry', { roleId });
+}
+
+export async function getRoleWakeFunnel(roleId: string): Promise<RoleWakeFunnel> {
+  return ipcService.invokeDomain<RoleWakeFunnel>(IPC_DOMAINS.ROLES, 'wakeLedgerGet', { roleId });
+}
+
+export async function getRoleWakeLedgerRecent(roleId: string): Promise<RoleWakeLedgerRecentRow[]> {
+  return ipcService.invokeDomain<RoleWakeLedgerRecentRow[]>(IPC_DOMAINS.ROLES, 'wakeLedgerRecent', { roleId });
 }
 
 /** roles IPC wakeProposalsList。每日醒来「外部增量」给出的一键工作提议（pending）。 */

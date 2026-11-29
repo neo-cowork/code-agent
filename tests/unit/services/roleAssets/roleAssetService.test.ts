@@ -27,6 +27,7 @@ import {
   isSafeRoleId,
   getProjectKey,
   getRoleDir,
+  getRoleHistoryPath,
 } from '../../../../src/host/services/roleAssets/roleAssetPaths';
 import { ROLE_ASSETS } from '../../../../src/shared/constants';
 import {
@@ -136,6 +137,75 @@ describe('roleAssetService', () => {
       const roles = await listPersistentRoles();
       expect(roles.sort()).toEqual(['数据分析师', '研究员'].sort());
     });
+
+    it.each(['researcher', '研究员'])('lists and detects agents-only expert %s without creating assets', async (id) => {
+      const agentsDir = path.join(mockConfigDir.dir, 'agents');
+      await fs.mkdir(agentsDir);
+      await fs.writeFile(path.join(agentsDir, `${id}.md`), `---\nname: ${id}\n---\nCite sources.\n`);
+
+      expect(await listPersistentRoles()).toEqual([id]);
+      expect(await isPersistentRole(id)).toBe(true);
+      await expect(fs.stat(path.join(mockConfigDir.dir, 'roles'))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('rejects unsafe agent filenames and frontmatter ids', async () => {
+      const agentsDir = path.join(mockConfigDir.dir, 'agents');
+      await fs.mkdir(agentsDir);
+      await fs.writeFile(path.join(agentsDir, 'safe.md'), '---\nname: ../etc\n---\nCite sources.\n');
+      if (process.platform !== 'win32') {
+        await fs.writeFile(path.join(agentsDir, 'bad\\name.md'), '---\nname: researcher\n---\nCite sources.\n');
+      }
+      expect(await listPersistentRoles()).toEqual([]);
+      for (const id of ['safe', '../etc', 'bad/name', 'bad\\name', 'bad\0name']) {
+        expect(await isPersistentRole(id)).toBe(false);
+      }
+    });
+
+    it('excludes core agent overrides', async () => {
+      const agentsDir = path.join(mockConfigDir.dir, 'agents');
+      await fs.mkdir(agentsDir);
+      await fs.writeFile(path.join(agentsDir, 'coder.md'), '---\nname: coder\n---\nCustom coder.\n');
+      await fs.writeFile(path.join(agentsDir, 'alias.md'), '---\nname: explore\n---\nCustom explorer.\n');
+      expect(await listPersistentRoles()).toEqual([]);
+      expect(await isPersistentRole('coder')).toBe(false);
+      expect(await isPersistentRole('alias')).toBe(false);
+    });
+
+    it('keeps a pre-existing core agent asset directory persistent', async () => {
+      await ensureRoleAssetDirs('coder');
+
+      expect(await listPersistentRoles()).toEqual(['coder']);
+      expect(await isPersistentRole('coder')).toBe(true);
+    });
+
+    it('excludes an unparseable user Markdown file', async () => {
+      const agentsDir = path.join(mockConfigDir.dir, 'agents');
+      await fs.mkdir(agentsDir);
+      await fs.writeFile(path.join(agentsDir, 'invalid.md'), '---\nname: invalid\nMissing closing delimiter.');
+
+      expect(await listPersistentRoles()).toEqual([]);
+      expect(await isPersistentRole('invalid')).toBe(false);
+    });
+
+    it('excludes a user Markdown file whose registered id differs from its filename', async () => {
+      const agentsDir = path.join(mockConfigDir.dir, 'agents');
+      await fs.mkdir(agentsDir);
+      await fs.writeFile(path.join(agentsDir, 'schedule-steward.md'), '---\nname: 日程管家\n---\nCheck the calendar.\n');
+
+      expect(await listPersistentRoles()).toEqual([]);
+      expect(await isPersistentRole('schedule-steward')).toBe(false);
+      expect(await isPersistentRole('日程管家')).toBe(false);
+    });
+
+    it('merges role directories and agent files in stable order without duplicates', async () => {
+      const agentsDir = path.join(mockConfigDir.dir, 'agents');
+      await fs.mkdir(agentsDir);
+      await fs.writeFile(path.join(agentsDir, 'alpha.md'), '---\nname: alpha\n---\nCite sources.\n');
+      await fs.writeFile(path.join(agentsDir, 'zulu.md'), '---\nname: zulu\n---\nCite sources.\n');
+      await ensureRoleAssetDirs('zulu');
+      await ensureRoleAssetDirs('middle');
+      expect(await listPersistentRoles()).toEqual(['alpha', 'middle', 'zulu']);
+    });
   });
 
   describe('ensureRoleAssetDirs', () => {
@@ -153,6 +223,61 @@ describe('roleAssetService', () => {
       await fs.writeFile(indexPath, '# custom index content\n', 'utf-8');
       await ensureRoleAssetDirs('研究员');
       expect(await fs.readFile(indexPath, 'utf-8')).toBe('# custom index content\n');
+    });
+  });
+
+  describe.each(['role', 'project'] as const)('memory headers (%s)', (scope) => {
+    const nested = '---\nname: model name\ntype: reference\n---\n\n';
+    const body = 'Weekly numbers use WAC and the new-signup rate.';
+    it.each([
+      ['double header', nested + nested + body, body],
+      ['single header', nested + body, body],
+      ['no header', body, body],
+      ['horizontal rules', '---\nKeep this paragraph.\n---\n' + body, '---\nKeep this paragraph.\n---\n' + body],
+      ['mixed block', '---\nname: example\nKeep this paragraph.\n---\n' + body, '---\nname: example\nKeep this paragraph.\n---\n' + body],
+      ['unclosed header', '---\nname: example\n' + body, '---\nname: example\n' + body],
+      ['CRLF headers', nested.replaceAll('\n', '\r\n') + body, body],
+    ])('writes %s with one host header', async (_label, content, expected) => {
+      const target = { scope, roleId: 'reporter', workspacePath: mockConfigDir.dir };
+      const file = await writeScopedMemory(target, { filename: 'reporting.md', name: 'Reporting', description: 'Weekly convention', content });
+      const raw = await fs.readFile(file, 'utf-8');
+      expect(raw.slice(raw.indexOf('\n---\n') + 5).trim()).toBe(expected);
+      expect(await listScopedMemories(target)).toEqual([expect.objectContaining({ name: 'Reporting', description: 'Weekly convention', content: expected })]);
+    });
+    it('reads existing nested headers using only first-header metadata', async () => {
+      const target = { scope, roleId: 'reporter', workspacePath: mockConfigDir.dir };
+      const file = await writeScopedMemory(target, { filename: 'reporting.md', name: 'Reporting', description: 'Weekly convention', content: body });
+      const raw = await fs.readFile(file, 'utf-8');
+      await fs.writeFile(file, raw.replace(body, nested + nested + body));
+      expect(await listScopedMemories(target)).toEqual([expect.objectContaining({ name: 'Reporting', description: 'Weekly convention', content: body })]);
+    });
+    it.each(['\n', '\r\n'])('reads writer metadata with multiline descriptions (%j)', async (newline) => {
+      const target = { scope, roleId: 'reporter', workspacePath: mockConfigDir.dir };
+      const description = `Weekly convention${newline}Use the same reporting window.`;
+      const file = await writeScopedMemory(target, { filename: 'reporting.md', name: 'Reporting', description, content: nested + body });
+      expect(await fs.readFile(file, 'utf-8')).toContain(`description: ${description}`);
+      expect(await listScopedMemories(target)).toEqual([expect.objectContaining({ name: 'Reporting', description: 'Weekly convention', content: body })]);
+    });
+    it('reads manually edited multiline metadata and strips further strict headers', async () => {
+      const target = { scope, roleId: 'reporter', workspacePath: mockConfigDir.dir };
+      const file = await writeScopedMemory(target, { filename: 'reporting.md', name: 'Reporting', description: 'Weekly convention', content: body });
+      await fs.writeFile(file, '---\nname: Reporting\nAdditional name line\ndescription: Weekly convention\n  Additional description line\n---\n\n' + nested + body);
+      expect(await listScopedMemories(target)).toEqual([expect.objectContaining({ name: 'Reporting', description: 'Weekly convention', content: body })]);
+    });
+    it('preserves a mixed first block without the scoped-memory metadata fields', async () => {
+      const target = { scope, roleId: 'reporter', workspacePath: mockConfigDir.dir };
+      const file = await writeScopedMemory(target, { filename: 'reporting.md', name: 'Reporting', description: '', content: body });
+      const content = '---\nname: example\nKeep this paragraph.\n---\n' + body;
+      await fs.writeFile(file, content);
+      expect(await listScopedMemories(target)).toEqual([expect.objectContaining({ name: 'reporting', description: '', content })]);
+    });
+    it('reads a headerless file and preserves a horizontal-rule block', async () => {
+      const target = { scope, roleId: 'reporter', workspacePath: mockConfigDir.dir };
+      const file = await writeScopedMemory(target, { filename: 'reporting.md', name: 'Reporting', description: '', content: body });
+      for (const content of [body, '---\nA paragraph, not metadata.\n---\n' + body]) {
+        await fs.writeFile(file, content);
+        expect(await listScopedMemories(target)).toEqual([expect.objectContaining({ name: 'reporting', description: '', content })]);
+      }
     });
   });
 
@@ -400,6 +525,37 @@ describe('roleAssetService', () => {
       expect(history[1]).not.toContain('](-)');
     });
 
+    it('cleans raw-path evidence on append and on load of legacy lines without rewriting the file', async () => {
+      await ensureRoleAssetDirs('研究员');
+      await appendRoleHistory('研究员', {
+        date: '2026-11-20',
+        artifactLabel: 'RoleWake(cadence)',
+        artifactRef: '-',
+        summary: '[suggest] 周报两周没更新',
+        why: '该跟进周报',
+        evidence: '`workspace/weekly/2026-W46.md`',
+      });
+      // 存量旧行：磁盘上原样保留 raw path evidence
+      await fs.appendFile(
+        getRoleHistoryPath('研究员'),
+        `- 2026-11-19 | 旧巡检 | [report] 旧行 | why: 旧理由 | evidence: workspace/weekly/2026-W45.md\n`,
+        'utf-8',
+      );
+      const bytesBefore = await fs.readFile(getRoleHistoryPath('研究员'), 'utf-8');
+
+      const history = await loadRoleHistory('研究员');
+      expect(history.length).toBe(2);
+      for (const line of history) {
+        expect(line).not.toContain('workspace/');
+        expect(line).not.toContain('.md');
+        expect(line).not.toContain('`');
+      }
+      expect(history[0]).toContain('evidence: 2026-W46');
+      expect(history[1]).toContain('evidence: 2026-W45');
+      // 读取不写盘：旧行字节原样保留
+      expect(await fs.readFile(getRoleHistoryPath('研究员'), 'utf-8')).toBe(bytesBefore);
+    });
+
     it('limits loaded history entries', async () => {
       await ensureRoleAssetDirs('研究员');
       for (let i = 0; i < 15; i++) {
@@ -529,9 +685,9 @@ describe('roleAssetService', () => {
   describe('subagent system prompt role memory gate', () => {
     it('omits generic agent role memory and injects it for a self-made role directory', async () => {
       const input = {
-        agentName: 'coder',
+        agentName: 'custom-coder',
         systemPrompt: 'base system prompt',
-        roleId: 'coder',
+        roleId: 'custom-coder',
         cwd: '/tmp/workspace',
       };
       const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
@@ -539,10 +695,10 @@ describe('roleAssetService', () => {
       const genericPrompt = await buildEffectiveSubagentSystemPrompt(input, logger);
       expect(genericPrompt).not.toContain('<role_assets');
 
-      await fs.mkdir(path.join(mockConfigDir.dir, 'roles', 'coder'), { recursive: true });
+      await fs.mkdir(path.join(mockConfigDir.dir, 'roles', 'custom-coder'), { recursive: true });
 
       const persistentPrompt = await buildEffectiveSubagentSystemPrompt(input, logger);
-      expect(persistentPrompt).toContain('<role_assets role="coder">');
+      expect(persistentPrompt).toContain('<role_assets role="custom-coder">');
     });
   });
 

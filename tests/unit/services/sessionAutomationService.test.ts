@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatCronScheduleLabel, recordCronAutomationCreated } from '../../../src/host/cron/cronAutomationBridge';
+import type { CronJobDefinition } from '../../../src/shared/contract/cron';
+import { TaskManager } from '../../../src/host/task/TaskManager';
+import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../src/host/app/applicationRunRegistry';
+import type { Message } from '../../../src/shared/contract';
 
 type Row = {
   id: string;
@@ -21,13 +26,14 @@ type ParkedRow = { id: string; kind: string; status: string; payloadJson: string
 const state = vi.hoisted(() => ({
   rows: new Map<string, Row>(),
   parkedRows: new Map<string, ParkedRow>(),
-  messages: [] as Array<{ sessionId: string; message: unknown }>,
+  messages: [] as Array<{ sessionId: string; message: Message }>,
   taskStarts: [] as Array<{ sessionId: string; message: string; clientMessageId?: string }>,
   broadcasts: [] as Array<{ channel: string; data: unknown }>,
   sessionStatus: 'idle' as string,
 }));
 
-vi.mock('../../../src/host/platform', () => ({
+vi.mock('../../../src/host/platform', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/platform')>(),
   broadcastToRenderer: (channel: string, data: unknown) => {
     state.broadcasts.push({ channel, data });
   },
@@ -109,18 +115,27 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
 
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({
-    addMessageToSession: vi.fn(async (sessionId: string, message: unknown) => {
+    addMessageToSession: vi.fn(async (sessionId: string, message: Message) => {
       state.messages.push({ sessionId, message });
     }),
   }),
 }));
 
-vi.mock('../../../src/host/services/infra/logger', () => ({
-  createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
+vi.mock('../../../src/host/services/infra/logger', () => {
+  const logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+  return { logger, createLogger: () => logger };
+});
+
+let realTaskManager: TaskManager | undefined;
+vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
+  AgentOrchestrator: class {
+    setSessionId = vi.fn();
+    sendMessage = vi.fn();
+  },
 }));
 
 vi.mock('../../../src/host/task', () => ({
-  getTaskManager: () => ({
+  getTaskManager: () => realTaskManager ?? ({
     getSessionState: () => ({ status: state.sessionStatus }),
     startTask: async (
       sessionId: string,
@@ -160,6 +175,9 @@ describe('SessionAutomationService', () => {
   });
 
   afterEach(() => {
+    realTaskManager = undefined;
+    resetApplicationRunRegistryForTests();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -196,6 +214,44 @@ describe('SessionAutomationService', () => {
         },
       },
     });
+  });
+
+  it.each([
+    ['Pacific/Auckland', '每天 21:00（中国标准时间）'],
+    ['Asia/Shanghai', '每天 21:00'],
+  ])('formatCronScheduleLabel and created notice under machine zone %s: %s', async (timeZone, label) => {
+    // Fake timers wrap Intl with own resolvedOptions methods; mock the native prototype instead.
+    vi.useRealTimers();
+    const original = Intl.DateTimeFormat.prototype.resolvedOptions;
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+      return { ...original.call(this), timeZone };
+    });
+    const schedule = { type: 'cron', expression: '0 21 * * *', timezone: 'Asia/Shanghai' } as const;
+    expect(formatCronScheduleLabel(schedule)).toBe(label);
+    const definition: CronJobDefinition = {
+      id: 'job-timezone', name: '整理周报', runsOn: 'local', enabled: true,
+      scheduleType: 'cron', schedule,
+      action: { type: 'agent', agentType: 'default', prompt: '提醒我整理周报' },
+      metadata: { sourceSessionId: 'session-1' },
+      createdAt: Date.now(), updatedAt: Date.now(),
+      nextRunAt: Date.parse('2026-06-18T13:00:00Z'),
+    };
+    await recordCronAutomationCreated(definition, (job) => job);
+    expect(state.rows.get('cron:job-timezone')?.cadence_label).toBe(label);
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0].message.content).toBe(
+      `自动化已创建：整理周报\n频率：${label}\n下次运行：${new Date(definition.nextRunAt!).toLocaleString('zh-CN', {
+        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+      })}\n状态：已启用`,
+    );
+  });
+
+  it('cron notice leaves missing/invalid zones alone and includes a complex-expression zone exactly once', () => {
+    for (const timezone of [undefined, 'Invalid/Zone']) {
+      expect(formatCronScheduleLabel({ type: 'cron', expression: '0 21 * * *', timezone })).toBe('每天 21:00');
+    }
+    expect(formatCronScheduleLabel({ type: 'cron', expression: '0 21 1,15 * *', timezone: 'Asia/Shanghai' }))
+      .toBe('自定义时间 · 0 21 1,15 * * · Asia/Shanghai');
   });
 
   it('summarizes the next active automation for sidebar badges', () => {
@@ -237,19 +293,24 @@ describe('SessionAutomationService', () => {
       event: 'completed',
       status: 'completed',
       recordStatus: 'active',
-      resultSessionId: 'result-session-1',
+      resultSessionId: 'session_1793000000000_result',
       eventId: 'execution:exec-1',
       summary: '定时任务已完成。',
     });
 
     expect(state.rows.get('cron:job-1')?.status).toBe('active');
-    expect(state.rows.get('cron:job-1')?.result_session_id).toBe('result-session-1');
+    expect(state.rows.get('cron:job-1')?.result_session_id).toBe('session_1793000000000_result');
     expect(state.messages.at(-1)).toMatchObject({
       message: {
         id: 'automation:execution:exec-1',
         content: expect.stringContaining('自动化已完成'),
       },
     });
+    const content = state.messages.at(-1)?.message.content;
+    expect(content).not.toMatch(/session_[A-Za-z0-9]/);
+    expect(content).not.toContain('结果会话：');
+    expect(content).toContain('结果在单独的会话里。');
+    console.log('[automation-event-message]', content);
     expect(state.taskStarts).toHaveLength(0);
   });
 
@@ -333,8 +394,18 @@ describe('SessionAutomationService', () => {
     });
   });
 
-  it('defers the handoff to a visible message instead of interrupting a busy session', async () => {
-    state.sessionStatus = 'running';
+  it.each(['TaskManager', 'web-direct'] as const)('defers the handoff while a %s parent is busy', async (owner) => {
+    const started = vi.fn();
+    if (owner === 'web-direct') {
+      const runRegistry = getApplicationRunRegistry();
+      runRegistry.start({ sessionId: 'session-1', runId: 'web-direct-parent', workspace: process.cwd() });
+      realTaskManager = new TaskManager();
+      realTaskManager.initialize({ configService: {} as never, runRegistry, onAgentEvent: vi.fn() });
+      realTaskManager.on('task_started', started);
+      expect(realTaskManager.getSessionState('session-1').status).toBe('idle');
+    } else {
+      state.sessionStatus = 'running';
+    }
     const service = new SessionAutomationService();
     service.upsert({
       id: 'loop:run-1',
@@ -368,6 +439,7 @@ describe('SessionAutomationService', () => {
     });
     // 忙会话绝不打断：不调用 startTask / interruptAndContinue。
     expect(state.taskStarts).toHaveLength(0);
+    expect(started).not.toHaveBeenCalled();
   });
 
   it('broadcasts every automation message to the renderer for live visibility', async () => {
@@ -392,6 +464,17 @@ describe('SessionAutomationService', () => {
   });
 
   describe('listParkedApprovals (B2)', () => {
+    it.each(['pending', 'orphaned'] as const)('missing tool stays a valid empty string without an English sentinel (%s)', (status) => {
+      state.parkedRows.set('missing-tool', {
+        id: 'missing-tool', kind: 'tool_approval', status,
+        submittedAt: 1000, coordinatorId: 'session-1',
+        payloadJson: JSON.stringify({ sessionId: 'session-1', requestedAt: 1000 }),
+      });
+      const [item] = new SessionAutomationService().listParkedApprovals();
+      expect(item.tool).toBe('');
+      expect(`${item.tool}${item.displayTool ?? ''}`).not.toContain('unknown');
+    });
+
     it('id 原样返回（= requestId），拿去 permissionResponse 能命中内存 pending', () => {
       // 停车行 id = parkApproval 写入时的 requestId；listParkedApprovals 不得改写 id，
       // 否则收件箱回传 permissionResponse 会命中不了内存 pending。
@@ -493,11 +576,93 @@ describe('SessionAutomationService', () => {
           requestedAt: 1000,
           argsRef: { sessionId: 'session-prev', toolCallId: 'toolu_prev' },
           argsPreview: 'npm run gates:fast · ***REDACTED***',
+          argsSummary: 'npm run gates:fast · ***REDACTED***' + ' --long-argument'.repeat(40),
         }),
       });
       const items = new SessionAutomationService().listParkedApprovals();
       expect(items).toHaveLength(1);
       expect(items[0].argsPreview).toBe('npm run gates:fast · ***REDACTED***');
+      expect(items[0].commandPreview).toBe('npm run gates:fast · ***REDACTED***' + ' --long-argument'.repeat(40));
+    });
+  });
+
+  describe('buildCreationMessage card text via recordCreated (N-FIX-AUTOMATION-CREATED-CARD-AT-FREQUENCY-DUP)', () => {
+    it('omits "频率：" on one-shot (scheduleType: "at") tasks and shows only a single "下次运行：" line', async () => {
+      const service = new SessionAutomationService();
+      const targetTs = new Date(2026, 10, 4, 0, 44).getTime();
+
+      await service.recordCreated({
+        id: 'cron:job-at',
+        sourceSessionId: 'session-1',
+        type: 'cron',
+        status: 'active',
+        title: '给张经理回电话',
+        cadenceLabel: '11/04 00:44',
+        nextRunAt: targetTs,
+        sourceRefId: 'job-at',
+        config: { scheduleType: 'at' },
+      });
+
+      const content = state.messages.at(-1)?.message.content ?? '';
+      expect(content).not.toContain('频率：');
+      expect(content.match(/下次运行：/g)).toHaveLength(1);
+      expect(content).toBe('自动化已创建：给张经理回电话\n下次运行：11/04 00:44\n状态：已启用');
+    });
+
+    it('omits both "频率：" and "下次运行：" when a one-shot task has no nextRunAt', async () => {
+      const service = new SessionAutomationService();
+
+      await service.recordCreated({
+        id: 'cron:job-at-invalid',
+        sourceSessionId: 'session-1',
+        type: 'cron',
+        status: 'active',
+        title: '时间无法解析的一次性任务',
+        cadenceLabel: '一次性',
+        nextRunAt: undefined,
+        sourceRefId: 'job-at-invalid',
+        config: { scheduleType: 'at' },
+      });
+
+      const content = state.messages.at(-1)?.message.content ?? '';
+      expect(content).not.toContain('频率：');
+      expect(content).not.toContain('下次运行：');
+      expect(content).toBe('自动化已创建：时间无法解析的一次性任务\n状态：已启用');
+    });
+
+    it('keeps byte-identical "频率：" and "下次运行：" lines for "every" and "cron" tasks', async () => {
+      const service = new SessionAutomationService();
+      const targetTs = new Date(2026, 10, 4, 8, 17).getTime();
+
+      await service.recordCreated({
+        id: 'cron:job-every',
+        sourceSessionId: 'session-1',
+        type: 'cron',
+        status: 'active',
+        title: '每隔三小时巡检',
+        cadenceLabel: '每 3 小时',
+        nextRunAt: targetTs,
+        sourceRefId: 'job-every',
+        config: { scheduleType: 'every' },
+      });
+      expect(state.messages.at(-1)?.message.content).toBe(
+        '自动化已创建：每隔三小时巡检\n频率：每 3 小时\n下次运行：11/04 08:17\n状态：已启用',
+      );
+
+      await service.recordCreated({
+        id: 'cron:job-cron',
+        sourceSessionId: 'session-1',
+        type: 'cron',
+        status: 'active',
+        title: '晨会简报',
+        cadenceLabel: '每天 08:17',
+        nextRunAt: targetTs,
+        sourceRefId: 'job-cron',
+        config: { scheduleType: 'cron' },
+      });
+      expect(state.messages.at(-1)?.message.content).toBe(
+        '自动化已创建：晨会简报\n频率：每天 08:17\n下次运行：11/04 08:17\n状态：已启用',
+      );
     });
   });
 });

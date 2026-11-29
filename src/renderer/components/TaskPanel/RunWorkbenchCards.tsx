@@ -1,3 +1,8 @@
+import { getDisplaySessionTitle } from '../../utils/sessionPresentation';
+import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { formatDisplayPath } from '../../utils/displayPath';
+import { resolveRunCancellationOutcomeKey } from '../../i18n/outcomeWords';
+import { HumanizedText } from '../HumanizedText';
 import type React from 'react';
 import { useState } from 'react';
 import { BackgroundTaskSchemas } from '@shared/ipc/schemas';
@@ -40,6 +45,7 @@ import type { Translations } from '../../i18n';
 import { typedInvokeDomain } from '../../services/typedInvoke';
 import { useAppStore } from '../../stores/appStore';
 import { useRightPanelTabsStore } from '../../stores/rightPanelTabsStore';
+import { interpolatePlural } from '../../i18n/interpolate';
 
 function runStatusClass(status: RunUiStatus): string {
   switch (status) {
@@ -62,7 +68,11 @@ function runStatusClass(status: RunUiStatus): string {
 /** run.status（RunUiStatus）不是 TaskRecord['status']，两套枚举不共用同一份
  * 翻译表——running/completed/blocked/cancelled 复用既有 rw.status* 键，
  * planning/waiting_approval/using_tools/verifying 是 RunUiStatus 独有值。 */
-export function getRunUiStatusLabel(status: RunUiStatus, t: Translations): string {
+export function getRunUiStatusLabel(
+  status: RunUiStatus,
+  t: Translations,
+  terminalReason?: RunUiState['terminalReason'],
+): string {
   const rw = t.taskStatusPanels.runWorkbench;
   switch (status) {
     case 'completed':
@@ -70,7 +80,7 @@ export function getRunUiStatusLabel(status: RunUiStatus, t: Translations): strin
     case 'blocked':
       return rw.statusBlocked;
     case 'cancelled':
-      return t.outcomeWords['cancelled-by-user'].badge.label;
+      return t.outcomeWords[resolveRunCancellationOutcomeKey(terminalReason)].badge.label;
     case 'waiting_approval':
       return rw.statusWaitingApproval;
     case 'using_tools':
@@ -117,7 +127,7 @@ export const RunOverview = ({ model, onOpenMemory }: RunOverviewProps) => {
   const runBlockedHint = run.blockedReason
     || (run.blockedReasonCategory ? t.taskPanel.taskBlockedReason[run.blockedReasonCategory] : null);
   const terminalReason = run.status === 'cancelled'
-    ? t.outcomeWords['cancelled-by-user'].badge.reason
+    ? t.outcomeWords[resolveRunCancellationOutcomeKey(run.terminalReason)].badge.reason
     : null;
 
   return (
@@ -131,18 +141,18 @@ export const RunOverview = ({ model, onOpenMemory }: RunOverviewProps) => {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             {isCompleted ? (
-              <span className="truncate text-xs text-zinc-300">{run.phase}</span>
+              <span className="truncate text-xs text-zinc-300"><HumanizedText text={run.phase} /></span>
             ) : (
-              <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${runStatusClass(run.status)}`}>
-                {getRunUiStatusLabel(run.status, t)}
+              <span className={`shrink-0 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${runStatusClass(run.status)}`}>
+                {getRunUiStatusLabel(run.status, t, run.terminalReason)}
               </span>
             )}
             {run.activeToolName && (
-              <span className="truncate text-[11px] text-zinc-500">{run.activeToolName}</span>
+              <span className="truncate text-[11px] text-zinc-500"><HumanizedText text={run.activeToolName} /></span>
             )}
           </div>
           {!isCompleted && (
-            <div className="mt-1 truncate text-xs text-zinc-200">{run.phase}</div>
+            <div className="mt-1 truncate text-xs text-zinc-200"><HumanizedText text={run.phase} /></div>
           )}
           {/* 与任务轨同口径（ADR-050）：agent 的人话优先，判成 raw 日志时退回类别文案 */}
           {runBlockedHint && (
@@ -188,8 +198,9 @@ function getTaskStatusClass(status: TaskRecord['status']): string {
   }
 }
 
-function getTaskStatusLabel(status: TaskRecord['status'], t: Translations): string {
+function getTaskStatusLabel(status: TaskRecord['status'], t: Translations, failed?: boolean): string {
   const rw = t.taskStatusPanels.runWorkbench;
+  if (failed && status === 'blocked') return t.outcomeWords['failed-unknown'].badge.label;
   switch (status) {
     case 'in_progress':
       return rw.statusRunning;
@@ -239,9 +250,7 @@ function dependencySummaryLabel(
     }));
   }
   if (summary.unlockingCount > 0) {
-    parts.push(formatTemplate(t.taskPanel.taskDependencySummaryUnlocking, {
-      count: summary.unlockingCount,
-    }));
+    parts.push(interpolatePlural(t.taskPanel.taskDependencySummaryUnlocking, summary.unlockingCount));
   }
 
   return parts.length > 0 ? parts.join(t.taskPanel.taskDependencySummarySeparator) : null;
@@ -268,12 +277,12 @@ export const TaskDashboardSummary = ({
           className="flex items-center gap-2 px-1 py-1"
         >
           <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin text-badge-info" />
-          <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${runStatusClass(run.status)}`}>
-            {getRunUiStatusLabel(run.status, t)}
+          <span className={`shrink-0 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${runStatusClass(run.status)}`}>
+            {getRunUiStatusLabel(run.status, t, run.terminalReason)}
           </span>
-          <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{run.phase}</span>
+          <span className="min-w-0 flex-1 truncate text-xs text-zinc-200"><HumanizedText text={run.phase} /></span>
           {run.activeToolName && (
-            <span className="truncate text-[11px] text-zinc-500">{run.activeToolName}</span>
+            <span className="truncate text-[11px] text-zinc-500"><HumanizedText text={run.activeToolName} /></span>
           )}
         </div>
       );
@@ -391,8 +400,8 @@ const TaskRecordRow = ({
   primary?: boolean;
   showOutputRefs?: boolean;
 }) => {
-  const { t } = useI18n();
-  const rail = deriveTaskRailView(task, run);
+  const { t, language } = useI18n();
+  const rail = deriveTaskRailView(task, run, language === 'en' ? 'en' : 'zh');
   const dependencySummary = dependencySummaryLabel(rail.dependencySummary, t);
   const rw = t.taskStatusPanels.runWorkbench;
   const detailLabel = task.status === 'blocked'
@@ -402,6 +411,12 @@ const TaskRecordRow = ({
       : task.status === 'completed'
         ? rw.result
         : rw.currentAction;
+  // 与 run 卡同口径（ADR-050 / FB-746）：失败原因被判定成 raw 日志清洗掉时，
+  // 退回 taskBlockedReason[category] 类别文案，行上永不出现报错原文。
+  const currentActionCopy = rail.currentAction
+    ?? (rail.currentActionCategory ? t.taskPanel.taskBlockedReason[rail.currentActionCategory] : null);
+  const detailCopy = currentActionCopy ? `${detailLabel}：${currentActionCopy}` : null;
+  const [rawErrorOpen, setRawErrorOpen] = useState(false);
 
   return (
     <div
@@ -419,9 +434,9 @@ const TaskRecordRow = ({
             data-testid="task-record-status"
             data-task-status={rail.status}
           >
-            {getTaskStatusLabel(rail.status, t)}
+            {getTaskStatusLabel(rail.status, t, rail.failed)}
           </span>
-          <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{rail.title}</span>
+          <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{getDisplaySessionTitle(rail.title, language)}</span>
         </div>
       )}
 
@@ -445,8 +460,38 @@ const TaskRecordRow = ({
 
       {/* 结果/原因/当前动作行只挂在非 checklist 行（后台任务等）——checklist 会话任务的
           当前动作与「任务」模块进度线的 phase 是同一份内容，不重复（四模块禁止内容重复） */}
-      {rail.mode !== 'checklist' && rail.currentAction && (
-        <div className="mt-1 truncate text-[11px] text-zinc-500">{detailLabel}：{rail.currentAction}</div>
+      {rail.mode !== 'checklist' && detailCopy && (
+        <div className="mt-1 line-clamp-3 text-[11px] text-zinc-500" title={humanizeInternalText(detailCopy, language).text}><HumanizedText text={detailCopy} /></div>
+      )}
+
+      {/* 后台任务失败：原因下面给一句下一步；原始报错默认不渲染，点开才出现 */}
+      {rail.mode !== 'checklist' && task.failureCategory && (
+        <div className="mt-1 text-[11px] text-zinc-400" data-testid="task-record-next-step">
+          {t.backgroundPanel.failureNextStepLine.replace('{step}', t.backgroundPanel.failureNextStep[task.failureCategory])}
+        </div>
+      )}
+      {rail.mode !== 'checklist' && task.failureDetail && (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="-ml-1 mt-0.5 !rounded !px-1 !py-0.5 text-[11px]"
+            aria-expanded={rawErrorOpen}
+            data-testid="task-record-raw-error-toggle"
+            onClick={() => setRawErrorOpen((open) => !open)}
+          >
+            {rawErrorOpen ? t.rendererHumanPipe.toolDetails.hideRawError : t.rendererHumanPipe.toolDetails.viewRawError}
+          </Button>
+          {rawErrorOpen && (
+            <pre
+              className="mt-1 max-h-48 select-text overflow-auto whitespace-pre-wrap break-words rounded-md border border-zinc-600 bg-zinc-800 p-2 text-[11px] text-zinc-200"
+              data-testid="task-record-raw-error"
+            >
+              {task.failureDetail}
+            </pre>
+          )}
+        </>
       )}
 
       {showOutputRefs && task.outputRefs && task.outputRefs.length > 0 && (
@@ -459,7 +504,7 @@ const TaskRecordRow = ({
 // 进度计数只在「任务」模块的进度线出现一次（四模块禁止内容重复）——
 // checklist 头部不再摆「已完成 x/y」大计数，步骤行自己讲进度。
 const TaskChecklistHeader = ({ rail }: { rail: ReturnType<typeof deriveTaskRailView> }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const waitingOnUser = rail.status === 'needs_decision' || rail.status === 'user_action';
   return (
     <div className="flex items-center gap-2">
@@ -468,10 +513,10 @@ const TaskChecklistHeader = ({ rail }: { rail: ReturnType<typeof deriveTaskRailV
         data-testid="task-record-status"
         data-task-status={rail.status}
       >
-        {getTaskStatusLabel(rail.status, t)}
+        {getTaskStatusLabel(rail.status, t, rail.failed)}
       </span>
       {waitingOnUser ? (
-        <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{rail.title}</span>
+        <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{getDisplaySessionTitle(rail.title, language)}</span>
       ) : null}
     </div>
   );
@@ -548,7 +593,7 @@ const TaskOutputRefRow = ({ outputRef: ref }: { outputRef: TaskRecordOutputRef }
   return (
     <div
       className="min-w-0 rounded bg-surface-subtle px-2 py-1"
-      title={ref.pathOrUrl || ref.label}
+      title={ref.type === 'url' ? ref.pathOrUrl || ref.label : formatDisplayPath(ref.pathOrUrl || ref.label)}
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className={`flex-shrink-0 rounded border px-1.5 py-0.5 text-[9px] ${outputRefTone(ref.type)}`}>
@@ -667,7 +712,7 @@ const TaskRailStepRow = ({ step, muted = false }: { step: TaskRailStepView; mute
               ? 'text-zinc-600 line-through decoration-zinc-600/80'
               : 'text-zinc-200'
         }`}>
-          {step.title}
+          <HumanizedText text={step.title} />
         </span>
         {stuckHint && (
           <span
@@ -747,7 +792,7 @@ export const MemoryActivitySummary = ({ activities, onOpenActivity }: MemoryActi
             <Brain className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-badge-accent" />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <span className={`rounded border px-1.5 py-0.5 text-[10px] ${memoryActionClass(activity.action)}`}>
+                <span className={`shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] ${memoryActionClass(activity.action)}`}>
                   {memoryActionLabel(activity.action)}
                 </span>
                 {activity.confidence !== undefined && (
@@ -757,7 +802,7 @@ export const MemoryActivitySummary = ({ activities, onOpenActivity }: MemoryActi
               <div className="truncate text-xs text-zinc-200">{activity.title}</div>
               <div className="truncate text-[11px] text-zinc-500">{activity.reason}</div>
               {activity.sourceSessionId && (
-                <div className="truncate text-[11px] text-zinc-600">source {activity.sourceSessionId}</div>
+                <div className="truncate text-[11px] text-zinc-600"><HumanizedText text={activity.sourceSessionId} /></div>
               )}
               {(activity.filename || activity.targetPath) && (
                 <div className="truncate text-[11px] text-zinc-600">{activity.filename || activity.targetPath}</div>

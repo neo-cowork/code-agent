@@ -9,6 +9,17 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { getUserConfigDir } from '../../config/configPaths';
+import { BASH } from '../../../shared/constants';
+import { quote } from 'shell-quote';
+import { getLiteralCopyMoveOperands, parseShellCommand } from '../../security/commandParse';
+import { getBackgroundTaskUiLanguage } from '../../config/backgroundTaskLocale';
+import type { HostUiLocale } from '../../config/hostUiLocale';
+import {
+  BACKGROUND_COMMAND_TITLE,
+  formatBackgroundFileActionTitle,
+  isEnglishBackgroundFileActionTitle,
+  isForeignBackgroundTaskTitle,
+} from '../../../shared/backgroundTaskTitle';
 
 // ============================================================================
 // Constants
@@ -16,7 +27,6 @@ import { getUserConfigDir } from '../../config/configPaths';
 
 const MAX_BACKGROUND_TASKS = 10;
 const MAX_BACKGROUND_OUTPUT = 1024 * 1024; // 1MB per task
-const BACKGROUND_TASK_MAX_RUNTIME = 10 * 60 * 1000; // 10 minutes
 const TASK_CLEANUP_INTERVAL = 60 * 1000; // 1 minute
 
 // ============================================================================
@@ -35,6 +45,8 @@ export interface TaskState {
   maxRuntime: number;
   outputSize: number;
   command: string;
+  displayCommand?: string;
+  displayName?: string;
   exitCode?: number;
   lastReadPosition: number;
   /** 主超时定时器 */
@@ -43,7 +55,12 @@ export interface TaskState {
   cwd: string;
   sessionId?: string;
   toolCallId?: string;
+  ownerAgentId?: string;
   sandboxed?: boolean;
+  stoppedByRequest?: boolean;
+  /** 被最长运行时间上限终止（区别于用户 Stop 与普通失败） */
+  timedOut?: boolean;
+  terminalEventEmitted?: boolean;
   onExit?: () => void;
 }
 
@@ -51,14 +68,20 @@ export interface TaskInfo {
   taskId: string;
   status: 'running' | 'completed' | 'failed';
   command: string;
+  displayCommand?: string;
+  displayName?: string;
   cwd: string;
   sessionId?: string;
   toolCallId?: string;
+  ownerAgentId?: string;
   startTime: number;
   endTime?: number;
   duration: number;
   exitCode?: number;
   outputFile: string;
+  stoppedByRequest?: boolean;
+  timedOut?: boolean;
+  maxRuntime?: number;
 }
 
 export interface TaskOutput {
@@ -72,6 +95,9 @@ export interface TaskOutput {
 export interface StartBackgroundTaskOptions {
   sessionId?: string;
   toolCallId?: string;
+  ownerAgentId?: string;
+  displayCommand?: string;
+  displayName?: string;
   env?: NodeJS.ProcessEnv;
   sandboxed?: boolean;
   onExit?: () => void;
@@ -117,6 +143,11 @@ function isTaskStatus(value: unknown): value is TaskState['status'] {
   return value === 'running' || value === 'completed' || value === 'failed';
 }
 
+function normalizeOwnerAgentId(value: string | undefined): string | undefined {
+  const ownerAgentId = value?.trim();
+  return ownerAgentId && ownerAgentId !== 'primary' ? ownerAgentId : undefined;
+}
+
 function parsePersistedTask(value: unknown): PersistedTask | null {
   if (!isRecord(value)) return null;
   const taskId = readString(value, 'taskId');
@@ -128,7 +159,11 @@ function parsePersistedTask(value: unknown): PersistedTask | null {
   if (!taskId || !command || !cwd || startTime === null || !outputFile || !isTaskStatus(status)) {
     return null;
   }
-  return { taskId, command, cwd, startTime, outputFile, status };
+  const ownerAgentId = normalizeOwnerAgentId(readString(value, 'ownerAgentId') ?? undefined);
+  return {
+    taskId, command, cwd, startTime, outputFile, status,
+    ...(ownerAgentId ? { ownerAgentId } : {}),
+  };
 }
 
 function parsePersistedTasks(value: unknown): PersistedTask[] {
@@ -160,18 +195,29 @@ function toTaskInfo(task: TaskState): TaskInfo {
     taskId: task.taskId,
     status: task.status,
     command: task.command,
+    displayCommand: task.displayCommand,
+    displayName: task.displayName,
     cwd: task.cwd,
     sessionId: task.sessionId,
     toolCallId: task.toolCallId,
+    ...(task.ownerAgentId ? { ownerAgentId: task.ownerAgentId } : {}),
     startTime: task.startTime,
     endTime: task.endTime,
     duration: (task.endTime || Date.now()) - task.startTime,
     exitCode: task.exitCode,
     outputFile: task.outputFile,
+    ...(task.stoppedByRequest ? { stoppedByRequest: true } : {}),
+    ...(task.timedOut ? { timedOut: true, maxRuntime: task.maxRuntime } : {}),
   };
 }
 
 function emitTaskLifecycleEvent(type: BackgroundTaskLifecycleEventType, task: TaskState): void {
+  // 每个任务最多一条终态事件（进程 close / error / kill 谁先到谁发），否则 CLI TUI 之类
+  // 不去重的订阅方会对同一次停止弹两条消息、发两次系统通知。
+  if (type === 'completed' || type === 'failed') {
+    if (task.terminalEventEmitted) return;
+    task.terminalEventEmitted = true;
+  }
   backgroundTaskEvents.emit('lifecycle', {
     type,
     task: toTaskInfo(task),
@@ -225,6 +271,7 @@ function registerBackgroundTaskProcess(
   const taskId = uuidv4();
   const outputFile = getTaskOutputPath(taskId);
   const outputStream = fs.createWriteStream(outputFile, { flags: 'w' });
+  const ownerAgentId = normalizeOwnerAgentId(options.ownerAgentId);
   const taskState: TaskState = {
     taskId,
     process: proc,
@@ -233,13 +280,16 @@ function registerBackgroundTaskProcess(
     outputStream,
     status: 'running',
     startTime: options.startedAt ?? Date.now(),
-    maxRuntime: Math.min(maxRuntime, BACKGROUND_TASK_MAX_RUNTIME),
+    maxRuntime: Math.min(maxRuntime, BASH.BACKGROUND_MAX_RUNTIME),
     outputSize: 0,
     command,
+    displayCommand: options.displayCommand,
+    displayName: options.displayName,
     lastReadPosition: 0,
     cwd,
     sessionId: options.sessionId,
     toolCallId: options.toolCallId,
+    ...(ownerAgentId ? { ownerAgentId } : {}),
     sandboxed: options.sandboxed,
     onExit: options.onExit,
   };
@@ -248,7 +298,8 @@ function registerBackgroundTaskProcess(
     const data = chunk.toString();
     const text = stream === 'stderr' ? `[stderr] ${data}` : data;
     taskState.outputSize += text.length;
-    taskState.outputStream?.write(text);
+    // kill 会先 end() 日志流；进程树退出前仍可能有输出到达，写已结束的流会抛 write-after-end。
+    if (taskState.outputStream && !taskState.outputStream.writableEnded) taskState.outputStream.write(text);
     if (taskState.outputSize < MAX_BACKGROUND_OUTPUT) {
       taskState.output.push(text);
     } else if (!taskState.output[taskState.output.length - 1]?.includes('[Output limit reached]')) {
@@ -262,6 +313,7 @@ function registerBackgroundTaskProcess(
   const timeout = setTimeout(() => {
     if (taskState.status === 'running') {
       console.warn(`[BackgroundTasks] Task ${taskId} exceeded max runtime, terminating...`);
+      taskState.timedOut = true;
       void killProcessTree(proc, { posixGroupKill: true })
         .then(() => runTaskExitCallback(taskState));
     }
@@ -308,13 +360,81 @@ function registerBackgroundTaskProcess(
   return { success: true, taskId, outputFile };
 }
 
+const NAME_MAX = 40;
+const SETUP_COMMANDS = new Set(['cd', 'export', 'set', 'source', '.', 'echo', 'printf']);
+
+function sandboxCommand(args: string[]): string {
+  let index = 0;
+  while (index < args.length && args[index].startsWith('-')) {
+    const flag = args[index++];
+    if (flag === '--') break;
+    if (['-f', '-p', '-D'].includes(flag)) index++;
+  }
+  return quote(args.slice(index));
+}
+
+function fileActionTitle(command: string, language: HostUiLocale, depth = 0): string {
+  if (depth > 4) return '';
+  const parsed = parseShellCommand(command);
+  if (parsed.parsingFailed) return '';
+  const action = parsed.executions.find(({ program }) => !SETUP_COMMANDS.has(path.posix.basename(program.replaceAll('\\', '/'))));
+  if (!action) return '';
+  const verb = path.posix.basename(action.program.replaceAll('\\', '/'));
+  if (verb === 'sandbox-exec') return fileActionTitle(sandboxCommand(action.args), language, depth + 1);
+  if (verb !== 'cp' && verb !== 'mv') return '';
+  const operands = getLiteralCopyMoveOperands(verb, action.args);
+  const [source, destination] = operands.map((operand) => path.posix.basename(operand.replaceAll('\\', '/')));
+  if (!source || !destination) return '';
+  return formatBackgroundFileActionTitle(verb, source, destination, language, NAME_MAX);
+}
+
+function shortTarget(command: string, depth = 0): string {
+  if (depth > 4) return '';
+  const url = command.match(/\bhttps?:\/\/[^\s'"<>;|&\\]+/i);
+  if (url) {
+    try {
+      return new URL(url[0]).host.slice(0, NAME_MAX);
+    } catch { /* Incomplete URLs fall back to the executable. */ }
+  }
+  // Reuse the quote-aware shell parser to unwrap sudo/env/shells and ignore redirects.
+  for (const { program, args } of parseShellCommand(command).executions) {
+    const base = path.posix.basename(program.replaceAll('\\', '/'));
+    if (SETUP_COMMANDS.has(base)) continue;
+    if (base === 'sandbox-exec') return shortTarget(sandboxCommand(args), depth + 1);
+    // A title must never contain command syntax, even for an unparseable script.
+    if (/^[\p{L}\p{N}_.+-]+$/u.test(base)) return base.slice(0, NAME_MAX);
+  }
+  return '';
+}
+
+/**
+ * One user-readable name for a background shell/PTY task: the model's Bash `description`
+ * when it is short, single-line and in the UI language. Otherwise derive a purpose or short
+ * target from the command, then fall back to a generic title in the UI language.
+ */
+export function resolveBackgroundTaskName(
+  description: unknown, command: string, language = getBackgroundTaskUiLanguage(),
+): string {
+  if (typeof description === 'string') {
+    const trimmed = description.trim();
+    if (trimmed && !/[\r\n]/.test(trimmed) && trimmed.length <= 60
+      && !isForeignBackgroundTaskTitle(trimmed, language)) {
+      if (language === 'zh' && isEnglishBackgroundFileActionTitle(trimmed)) {
+        return fileActionTitle(command, language) || trimmed;
+      }
+      return trimmed;
+    }
+  }
+  return fileActionTitle(command, language) || shortTarget(command) || BACKGROUND_COMMAND_TITLE[language];
+}
+
 /**
  * Start a background task
  */
 export function startBackgroundTask(
   command: string,
   cwd: string,
-  maxRuntime: number = BACKGROUND_TASK_MAX_RUNTIME,
+  maxRuntime: number = BASH.BACKGROUND_MAX_RUNTIME,
   options: StartBackgroundTaskOptions = {},
 ): { success: boolean; taskId?: string; error?: string; outputFile?: string } {
   const capacity = ensureTaskCapacity();
@@ -345,7 +465,7 @@ export function adoptBackgroundTask(
   if (proc.exitCode !== null || proc.signalCode !== null) {
     return { success: false, error: 'The timed-out process has already exited.' };
   }
-  return registerBackgroundTaskProcess(proc, command, cwd, BACKGROUND_TASK_MAX_RUNTIME, options);
+  return registerBackgroundTaskProcess(proc, command, cwd, BASH.BACKGROUND_MAX_RUNTIME, options);
 }
 
 /**
@@ -356,6 +476,7 @@ export function adoptBackgroundTask(
  */
 export async function killBackgroundTask(
   taskId: string,
+  options: { reason?: 'stop' | 'timeout' } = {},
 ): Promise<{ success: boolean; error?: string; message?: string }> {
   const task = backgroundTasks.get(taskId);
   if (!task) {
@@ -363,19 +484,28 @@ export async function killBackgroundTask(
   }
 
   try {
+    // 入口时已结束的任务（completed / failed）不能被 kill 重新标注，也不发生命周期事件。
+    const wasRunning = task.status === 'running';
     // 清理现有定时器
     if (task.timeout) {
       clearTimeout(task.timeout);
     }
 
+    // 超时清扫不是用户/模型的停止请求：不打 stopped 标记，账本仍记 failed。
+    if (wasRunning) {
+      if (options.reason === 'timeout') task.timedOut = true;
+      else task.stoppedByRequest = true;
+    }
     task.outputStream?.end();
     // SIGTERM → 宽限 → SIGKILL → 探到整组消失，全在 killProcessTree 内部。
     await killProcessTree(task.process, { posixGroupKill: true });
 
-    // Update status
-    task.status = 'failed';
-    task.endTime = Date.now();
+    if (wasRunning) {
+      task.status = 'failed';
+      task.endTime = task.endTime ?? Date.now();
+    }
     runTaskExitCallback(task);
+    if (wasRunning) emitTaskLifecycleEvent('failed', task);
 
     return {
       success: true,
@@ -487,7 +617,7 @@ export function cleanupTimedOutTasks(): void {
     if (task.status === 'running' && now - task.startTime > task.maxRuntime) {
       console.warn(`[BackgroundTasks] Task ${taskId} timed out, killing...`);
       // 周期清理定时器回调，没有 await 的位置；killBackgroundTask 内部不 reject。
-      void killBackgroundTask(taskId);
+      void killBackgroundTask(taskId, { reason: 'timeout' });
     }
   }
 }
@@ -516,6 +646,7 @@ interface PersistedTask {
   startTime: number;
   outputFile: string;
   status: 'running' | 'completed' | 'failed';
+  ownerAgentId?: string;
 }
 
 function getPersistenceFile(): string {
@@ -538,6 +669,7 @@ export function persistRunningTasks(): void {
         startTime: task.startTime,
         outputFile: task.outputFile,
         status: task.status,
+        ...(task.ownerAgentId ? { ownerAgentId: task.ownerAgentId } : {}),
       });
     }
   }
@@ -596,7 +728,7 @@ process.on('beforeExit', persistRunningTasks);
 // 这里原本挂的是 SIGINT/SIGTERM 处理器，末尾 `process.exit(0)`。它是模块级代码，
 // 在 esbuild 单包里于 `main()` 之前就注册好，于是排在 webServer 自己那个
 // `process.on('SIGTERM', shutdown)` 前面——SIGTERM 一到，这里同步 exit(0)，
-// webServer 的 shutdown()（cleanupUploadDirs → durable/devServer 收尾 →
+// webServer 的 shutdown()（durable/devServer 收尾 →
 // closeAllDatabaseConnections 做 WAL checkpoint）**一步都跑不到**。
 // 2026-08-08 mac Dev 槽真机坐实：正常退出 exitReason=graceful-sigterm、
 // waitStatus=exit status: 0（看起来完美），但 -wal 4.1MB / -shm 32KB 原样残留，

@@ -219,7 +219,7 @@ async function openAppWithCleanSession(page: Page, baseUrl: string) {
   await expect(newSessionBtn).toBeVisible({ timeout: 15_000 });
   await newSessionBtn.click();
 
-  await expect(page.locator('[data-session-id][aria-current="true"]').first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('[data-current-session-id]').first()).toBeVisible({ timeout: 10_000 });
   const chatInput = page.locator('[data-chat-input]');
   await expect(chatInput).toBeVisible({ timeout: 10_000 });
   return chatInput;
@@ -274,9 +274,9 @@ async function pollDomain<T>(
 
 async function currentSessionId(page: Page): Promise<string> {
   const id = await page
-    .locator('[data-session-id][aria-current="true"]')
+    .locator('[data-current-session-id]')
     .first()
-    .getAttribute('data-session-id');
+    .getAttribute('data-current-session-id');
   if (!id) throw new Error('拿不到当前 sessionId');
   return id;
 }
@@ -400,7 +400,7 @@ test.describe('/schedule + /loop 斜杠命令', () => {
       name: jobName,
       scheduleType: 'at',
       schedule: { type: 'at', datetime: runAt },
-      action: { type: 'agent', agentType: 'general', prompt: '回复一句“定时已执行”即可，不要调用任何工具。' },
+      action: { type: 'agent', agentType: 'default', prompt: '回复一句“定时已执行”即可，不要调用任何工具。' },
       enabled: true,
     });
 
@@ -461,7 +461,7 @@ test.describe('/schedule + /loop 斜杠命令', () => {
         name: `过去任务-${Date.now()}`,
         scheduleType: 'at',
         schedule: { type: 'at', datetime: past },
-        action: { type: 'agent', agentType: 'general', prompt: 'x' },
+        action: { type: 'agent', agentType: 'default', prompt: 'x' },
         enabled: true,
       });
     } catch (err) {

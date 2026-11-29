@@ -1,3 +1,4 @@
+import { userDeniedGoalStickyError } from '../../../src/host/tools/toolPermissionClassification';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mcpDefinition = {
@@ -170,7 +171,7 @@ describe('ToolExecutor MCP dynamic direct execution', () => {
     );
 
     expect(result.success).toBe(false);
-    expect(result.error).toBe('Permission denied by user');
+    expect(result.error).toBe(`Permission denied by user. ${userDeniedGoalStickyError('mcp__github__search_code').modelText}`);
     expect(mocks.callTool).not.toHaveBeenCalled();
   });
 

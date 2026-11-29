@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useSessionLoadRecoveryStore, sessionLoadErrorCode } from './sessionLoadRecovery';
 import type { Session, Message, SessionTask, TodoItem, StreamRecoverySnapshot, UserQuestionRequest } from '@shared/contract';
 import type { AgentEngineSessionMetadata } from '@shared/contract/agentEngine';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
@@ -25,21 +26,35 @@ import {
   clearConversationTerminalFrames,
   forgetConversationFramesInMemory,
 } from './sessionTerminalFrames';
-import { executeCreateSession } from './sessionCreate';
-import { bumpSessionsLocalVersion, executeLoadOlderSessions, executeLoadSessions } from './sessionListPagination';
+import { executeCreateSession, observeSessionDraftUsage } from './sessionCreate';
+import { bumpSessionsLocalVersion, executeLoadOlderSessions, executeLoadSessions, resetSessionListLoadState, useSessionListLoadStore, withOpenedSessionOutsideWindow } from './sessionListPagination';
 import { mergeSnapshotWithLiveTail } from './sessionSnapshotMerge';
+import { clearFailedSend, mergeFailedSendOutbox } from './failedSendOutbox';
 import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
 import { recoveryLoadLightsTurn, runtimeStatusCountsAsRunning } from './parkedContinueTurn';
 import { hostStampPredatesTerminal } from './terminalRunGuardStore';
 import { bindInitializedSessionBroadcasts } from './sessionStoreBroadcasts';
 import { openInitialSession } from './sessionBootDraft';
+import { useSessionArchiveUndoStore } from './sessionArchiveUndoStore';
+import { composerDraftStorageKey, removeComposerDraft } from '../components/features/chat/ChatInput/composerDraftStore';
+import { getSessionTitlePlaceholder } from '../utils/sessionTitlePlaceholder';
+import { UNSORTED_PROJECT_ID } from '@shared/contract/project';
+import { notifyProjectSpaceList } from '../services/projectSpaceListEvents';
+import { findSessionAfterRemoval } from '../utils/workspaceGrouping';
 
 const logger = createLogger('SessionStore');
+
+function clearOpenSession(set: (partial: Partial<SessionState>) => void, sessions?: SessionWithMeta[]): void {
+  invalidatePendingSessionSwitches();
+  useAppStore.getState().syncActiveAgentForSession(null);
+  useAppStore.getState().syncWorkbenchForSession(null);
+  set({ ...(sessions ? { sessions } : {}), currentSessionId: null, messages: [], todos: [], sessionTasks: [], streamSnapshot: null, isLoading: false, isHydratingSession: false });
+}
 
 async function invokeSession<T>(action: string, payload?: unknown): Promise<T> {
   const response = await window.domainAPI?.invoke<T>(IPC_DOMAINS.SESSION, action, payload);
   if (!response?.success) {
-    throw new Error(response?.error?.message || `Session action failed: ${action}`);
+    throw Object.assign(new Error(response?.error?.message || `Session action failed: ${action}`), { code: response?.error?.code });
   }
   return response.data as T;
 }
@@ -130,6 +145,8 @@ export type SessionFilter = 'active' | 'archived' | 'all';
 
 export interface CreateSessionOptions {
   workingDirectory?: string | null;
+  /** Explicit collaboration space. Blank drafts are reused only for this same id. */
+  projectId?: string;
   engine?: Partial<AgentEngineSessionMetadata> | null;
   expertRoleId?: string;
   /** Keep secondary pages mounted while a workflow creates a target session. */
@@ -138,6 +155,13 @@ export interface CreateSessionOptions {
 
 function normalizeDraftDirectory(value?: string | null): string {
   return value?.trim() ?? '';
+}
+
+/** 显式协作空间的项目 id。未分类桶不算空间归属。 */
+function explicitSpaceProjectId(projectId?: string | null): string {
+  const trimmed = projectId?.trim() ?? '';
+  if (!trimmed || trimmed === UNSORTED_PROJECT_ID) return '';
+  return trimmed;
 }
 
 /**
@@ -150,24 +174,33 @@ function normalizeDraftDirectory(value?: string | null): string {
  */
 export function isBlankNewSession(
   session: Pick<SessionWithMeta, 'title' | 'messageCount' | 'turnCount' | 'isArchived' | 'status'>,
+  language = useAppStore.getState().language,
 ): boolean {
   if (session.isArchived || session.status === 'archived') {
     return false;
   }
-  if ((session.title || '').trim() !== '新对话') {
+  if (getSessionTitlePlaceholder(session.title, language) === null) {
     return false;
   }
   return (session.messageCount ?? 0) === 0 && (session.turnCount ?? 0) === 0;
 }
 
 function isUntouchedNewSession(
-  session: Pick<SessionWithMeta, 'title' | 'messageCount' | 'turnCount' | 'isArchived' | 'workingDirectory' | 'status'>,
+  session: Pick<SessionWithMeta, 'title' | 'messageCount' | 'turnCount' | 'isArchived' | 'workingDirectory' | 'status' | 'projectId'>,
   workingDirectory?: string | null,
+  projectId?: string | null,
 ): boolean {
   if (!isBlankNewSession(session)) {
     return false;
   }
-  return normalizeDraftDirectory(session.workingDirectory) === normalizeDraftDirectory(workingDirectory);
+  if (normalizeDraftDirectory(session.workingDirectory) !== normalizeDraftDirectory(workingDirectory)) {
+    return false;
+  }
+  const requested = explicitSpaceProjectId(projectId);
+  const owned = explicitSpaceProjectId(session.projectId);
+  // 点名要某个空间时，只复用这个空间自己的空白草稿。
+  // 没点名时，绝不复用已经属于某个空间的草稿，免得「新任务」掉进空间里。
+  return requested ? owned === requested : owned === '';
 }
 
 export function findReusableNewSessionDraft(params: {
@@ -176,6 +209,7 @@ export function findReusableNewSessionDraft(params: {
   messages: Message[];
   todos: TodoItem[];
   workingDirectory?: string | null;
+  projectId?: string | null;
 }): SessionWithMeta | null {
   const current = params.currentSessionId
     ? params.sessions.find((session) => session.id === params.currentSessionId) ?? null
@@ -187,13 +221,13 @@ export function findReusableNewSessionDraft(params: {
     visibleMessages.length === 0 &&
     !hasRenderableMetaMessages &&
     params.todos.length === 0 &&
-    isUntouchedNewSession(current, params.workingDirectory)
+    isUntouchedNewSession(current, params.workingDirectory, params.projectId)
   ) {
     return current;
   }
 
   return params.sessions.find((session) =>
-    isUntouchedNewSession(session, params.workingDirectory)
+    isUntouchedNewSession(session, params.workingDirectory, params.projectId)
   ) ?? null;
 }
 
@@ -239,11 +273,11 @@ interface SessionActions {
   createSession: (title?: string, options?: CreateSessionOptions) => Promise<Session | null>;
   /** In-flight createSession promise, if any — send path awaits this to rebind to the new session. */
   getPendingSessionCreate: () => Promise<Session | null> | null;
-  switchSession: (sessionId: string, options?: { force?: boolean }) => Promise<void>;
+  switchSession: (sessionId: string, options?: { force?: boolean; preserveSecondaryPages?: boolean }) => Promise<void>;
   refreshContextHealth: (sessionId?: string) => Promise<ContextHealthState | null>;
   deleteSession: (sessionId: string) => Promise<void>;
   archiveSession: (sessionId: string) => Promise<void>;
-  unarchiveSession: (sessionId: string) => Promise<void>;
+  unarchiveSession: (sessionId: string, updatedAt?: number) => Promise<void>;
   addMessage: (message: Message) => void;
   updateMessage: (id: string, updates: Partial<Message>) => void;
   setMessages: (messages: Message[]) => void;
@@ -255,7 +289,7 @@ interface SessionActions {
   updateSessionEngine: (sessionId: string, engine: Partial<AgentEngineSessionMetadata>) => Promise<void>;
   updateSessionMemoryMode: (sessionId: string, memoryMode: Session['memoryMode']) => Promise<void>;
   suppressMemoryEntryForSession: (sessionId: string, entryId: string) => Promise<void>;
-  markSessionUnread: (sessionId: string) => void;
+  markSessionUnread: (sessionId: string, options?: { includeCurrent?: boolean }) => void;
   markSessionRead: (sessionId: string) => void;
   isSessionUnread: (sessionId: string) => boolean;
   updateSessionRuntime: (event: SessionStatusUpdateEvent) => void;
@@ -263,6 +297,8 @@ interface SessionActions {
   getRunningSessionCount: () => number;
   moveToBackground: (sessionId: string) => Promise<boolean>;
   moveToForeground: (sessionId: string) => Promise<void>;
+  stopBackgroundSession: (sessionId: string) => Promise<void>;
+  dismissBackgroundSession: (sessionId: string) => Promise<void>;
   updateBackgroundTask: (event: BackgroundTaskUpdateEvent) => void;
   getBackgroundTaskCount: () => number;
   renameSession: (id: string, title: string) => Promise<void>;
@@ -279,7 +315,7 @@ interface SessionActions {
 
 type SessionStore = SessionState & SessionActions;
 
-export const useSessionStore = create<SessionStore>()((set, get) => ({
+export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((set, get) => ({
     sessions: [],
     currentSessionId: null,
     messages: [],
@@ -344,14 +380,15 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
       const { currentSessionId, unreadSessionIds } = get();
       // 落到某个会话 = 回到会话区：二级页（能力中心/资料库/自动化…）让位。
       // 放在早退之前——从二级页点当前会话也要回得来。
-      if (!options?.force) useAppStore.getState().closeSecondaryPages();
+      if (!options?.force && !options?.preserveSecondaryPages) useAppStore.getState().closeSecondaryPages();
       if (currentSessionId === sessionId && !options?.force) return;
 
-      // 竞态保护：记录本次切换的版本号，异步完成后检查是否过期
+      useSessionLoadRecoveryStore.setState({ sessionId: null, errorCode: null });
       const switchVersion = ++_switchCounter;
       const previewSession = get().sessions.find((session) => session.id === sessionId) ?? null;
+      const isReload = !!options?.force && currentSessionId === sessionId; // 强刷当前会话不是「打开」，不清未读
       const nextUnreadIds = new Set(unreadSessionIds);
-      nextUnreadIds.delete(sessionId);
+      if (!isReload) nextUnreadIds.delete(sessionId);
 
       useAppStore.getState().setContextHealth(null);
       useAppStore.getState().setWorkingDirectory(previewSession?.workingDirectory ?? null);
@@ -409,7 +446,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
           const snapshotMerge = options?.force || hasLiveMessagesDuringHydration
             ? mergeSnapshotWithLiveTail(snapshotMessages, liveMessages)
             : null;
-          const loadedMessages = snapshotMerge?.messages ?? snapshotMessages;
+          const loadedMessages = mergeFailedSendOutbox(sessionId, snapshotMerge?.messages ?? snapshotMessages, session.messages || []);
           // agent live 事件会先点亮 app/task 的纯内存运行态。dev 注入事件不落库，
           // 因而慢快照可能仍返回 idle + 空消息；只要 live 消息在请求期间出现、且
           // renderer 此刻仍明确在跑，就不能让这个旧快照撤掉运行态。若 live 终态
@@ -431,12 +468,11 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
             streamSnapshot,
             isLoading: false,
             isHydratingSession: false,
-            unreadSessionIds: nextUnreadIds,
+            unreadSessionIds: isReload ? get().unreadSessionIds : nextUnreadIds,
             hasOlderMessages: totalCount > loadedMessages.length,
             isLoadingOlder: false,
-            sessions: get().sessions.map((item) =>
-              item.id === sessionId ? deriveCurrentSessionMeta(normalizedSession, loadedMessages) : item
-            ),
+            // 从搜索打开的老会话不在已加载分页里：补进 sessions，顶栏标题才查得到
+            sessions: withOpenedSessionOutsideWindow(get().sessions, deriveCurrentSessionMeta(normalizedSession, loadedMessages)),
           });
           // 宿主说这个会话还有活跃 run（刷新/切回来最常见）：前端运行态纯内存，不接回来
           // 就显示空闲——后台还在跑时停止按钮消失、排队卡邀请「立即发送」，一点就撞车
@@ -469,6 +505,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
       } catch (error) {
         logger.error('Failed to switch session', error);
         if (switchVersion === _switchCounter) {
+          useSessionLoadRecoveryStore.setState({ sessionId, errorCode: sessionLoadErrorCode(error) });
           set({
             error: error instanceof Error ? error.message : 'Failed to switch session',
             isLoading: false,
@@ -507,6 +544,10 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
     deleteSession: async (sessionId: string) => {
       try {
         await invokeSession('delete', { sessionId });
+        // 乐观更新早于落库：落库后再通知，侧栏空空间目录才能读到最新可见会话数。
+        notifyProjectSpaceList('sessions');
+        clearFailedSend(sessionId);
+        removeComposerDraft(composerDraftStorageKey(sessionId, false));
 
         // 清理该会话的设计态：design-active 标记 + 画布属主，避免悬空。
         useDesignCanvasStore.getState().releaseSessionDesignState(sessionId);
@@ -517,19 +558,13 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 
         const { currentSessionId, sessions } = get();
         const newSessions = sessions.filter((s) => s.id !== sessionId);
-
         bumpSessionsLocalVersion();
-        if (currentSessionId === sessionId) {
-          if (newSessions.length > 0) {
-            set({ sessions: newSessions });
-            await get().switchSession(newSessions[0].id);
-          } else {
-            useAppStore.getState().syncActiveAgentForSession(null);
-            useAppStore.getState().syncWorkbenchForSession(null);
-            set({ sessions: newSessions, currentSessionId: null, messages: [], todos: [], sessionTasks: [], streamSnapshot: null });
-          }
-        } else {
+        const neighbour = currentSessionId === sessionId ? findSessionAfterRemoval(sessions, sessionId) : undefined;
+        if (currentSessionId !== sessionId || neighbour) {
           set({ sessions: newSessions });
+          if (neighbour) await get().switchSession(neighbour.id);
+        } else {
+          clearOpenSession(set, newSessions);
         }
       } catch (error) {
         logger.error('Failed to delete session', error);
@@ -539,11 +574,9 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 
     archiveSession: async (sessionId: string) => {
       const { filter } = useSessionUIStore.getState();
-      const { currentSessionId, sessions } = get();
+      const { sessions } = get();
       const previousSessions = sessions;
-
-      // 乐观更新（2026-08-01 归档连点无响应）：行先消失/置标，IPC 失败再回滚。
-      // 版本号 +1 让在途的 loadSessions 识别自己拿到的是陈旧快照（见 sessionListPagination）。
+      // 乐观更新（2026-08-01 归档连点）：行先消失/置标，失败回滚；版本号 +1 让在途 loadSessions 丢弃陈旧快照。
       bumpSessionsLocalVersion();
       if (filter === 'active') {
         set({ sessions: sessions.filter((s) => s.id !== sessionId) });
@@ -557,23 +590,22 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 
       try {
         await invokeSession('archive', { sessionId });
+        notifyProjectSpaceList('sessions');
 
         // 清理该会话的设计态：design-active 标记 + 画布属主，避免悬空。
         useDesignCanvasStore.getState().releaseSessionDesignState(sessionId);
 
-        // 归档的是当前会话：IPC 落定后再切到下一条（切会话重，不进乐观路径）。
-        if (filter === 'active' && currentSessionId === sessionId) {
-          const remaining = get().sessions;
-          if (remaining.length > 0) {
-            await get().switchSession(remaining[0].id);
-          } else {
-            useAppStore.getState().syncActiveAgentForSession(null);
-            useAppStore.getState().syncWorkbenchForSession(null);
-            set({ currentSessionId: null, messages: [], todos: [], sessionTasks: [], streamSnapshot: null });
-          }
+        // 归档的是当前会话：IPC 落定后再切到同项目下一条（切会话重，不进乐观路径）。
+        if (filter === 'active' && get().currentSessionId === sessionId) {
+          const liveIds = new Set(get().sessions.map((s) => s.id));
+          const removedIds = new Set(previousSessions.filter((s) => s.id === sessionId || !liveIds.has(s.id)).map((s) => s.id));
+          const neighbour = findSessionAfterRemoval(previousSessions, sessionId, removedIds);
+          if (neighbour) await get().switchSession(neighbour.id);
+          else clearOpenSession(set);
         }
 
         logger.info('Session archived', { sessionId });
+        useSessionArchiveUndoStore.getState().show(sessionId, previousSessions.find((s) => s.id === sessionId));
       } catch (error) {
         logger.error('Failed to archive session', error);
         // 回滚乐观移除（版本号再 +1：回滚本身也是一次本地变更）。
@@ -585,13 +617,12 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
       }
     },
 
-    unarchiveSession: async (sessionId: string) => {
+    unarchiveSession: async (sessionId: string, updatedAt?: number) => {
       try {
-        await invokeSession('unarchive', { sessionId });
+        await invokeSession('unarchive', { sessionId, updatedAt });
 
         const { filter } = useSessionUIStore.getState();
         const { sessions } = get();
-
         bumpSessionsLocalVersion();
         if (filter === 'archived') {
           set({
@@ -606,6 +637,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
         }
 
         logger.info('Session unarchived', { sessionId });
+        await get().loadSessions({ silent: true }); // active 过滤下归档行已被移除，必须重取才能让行回到侧栏
       } catch (error) {
         logger.error('Failed to unarchive session', error);
         set({
@@ -817,9 +849,9 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
       }
     },
 
-    markSessionUnread: (sessionId: string) => {
+    markSessionUnread: (sessionId: string, options) => {
       const { currentSessionId, unreadSessionIds } = get();
-      if (currentSessionId === sessionId) return;
+      if (currentSessionId === sessionId && !options?.includeCurrent) return;
 
       const newUnreadIds = new Set(unreadSessionIds);
       newUnreadIds.add(sessionId);
@@ -916,6 +948,23 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
         }
       } catch (error) {
         logger.error('Failed to move session to foreground', error);
+      }
+    },
+
+    stopBackgroundSession: async (sessionId: string) => {
+      try {
+        await ipcService.invoke(IPC_CHANNELS.AGENT_CANCEL, { sessionId });
+        logger.info('Background session stop requested', { sessionId });
+      } catch (error) {
+        logger.error('Failed to stop background session', error);
+      }
+    },
+
+    dismissBackgroundSession: async (sessionId: string) => {
+      try {
+        await ipcService.invoke(IPC_CHANNELS.BACKGROUND_DISMISS_TERMINAL, sessionId);
+      } catch (error) {
+        logger.error('Failed to dismiss background session', error);
       }
     },
 
@@ -1028,7 +1077,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
     getSessionDesignBrief: (sessionId) => {
       return get().sessionDesignBriefs.get(sessionId);
     },
-  }));
+  })));
 
 let _initialized = false;
 let _settleInitialSessionState: (() => void) | null = null;
@@ -1075,6 +1124,8 @@ export async function reloadSessionsForAuthChange(options?: { principalChanged?:
   if (options?.principalChanged === false) {
     return useSessionStore.getState().loadSessions({ silent: true });
   }
+  resetSessionListLoadState();
+  useSessionLoadRecoveryStore.setState({ sessionId: null, errorCode: null });
   clearSessionStateForAuthChange();
   if (!_initialized) {
     return;
@@ -1083,9 +1134,7 @@ export async function reloadSessionsForAuthChange(options?: { principalChanged?:
   const store = useSessionStore.getState();
   await store.loadSessions();
   const { sessions, currentSessionId } = useSessionStore.getState();
-  if (currentSessionId) {
-    return;
-  }
+  if (currentSessionId || !useSessionListLoadStore.getState().settled || useSessionListLoadStore.getState().loading || useSessionListLoadStore.getState().error) return;
   await openBootSession(store, sessions);
 }
 
@@ -1093,8 +1142,8 @@ function openBootSession(store: SessionStore, sessions: SessionWithMeta[]): Prom
   return openInitialSession({
     sessions,
     isBlank: isBlankNewSession,
-    switchSession: store.switchSession,
-    createSession: () => store.createSession('新对话', { workingDirectory: null }),
+    switchSession: (id) => store.switchSession(id, { preserveSecondaryPages: true }),
+    createSession: () => store.createSession('新对话', { workingDirectory: null, preserveSecondaryPages: true }),
   });
 }
 
@@ -1110,12 +1159,7 @@ export async function initializeSessionStore(): Promise<void> {
 
     const { sessions, currentSessionId } = useSessionStore.getState();
 
-    if (currentSessionId) {
-      // A user action may create/select a session while the initial list request is
-      // still in flight. Keep that newer session and only finish wiring listeners.
-    } else {
-      await openBootSession(store, sessions);
-    }
+    if (!currentSessionId && useSessionListLoadStore.getState().settled && !useSessionListLoadStore.getState().loading && !useSessionListLoadStore.getState().error) await openBootSession(store, sessions);
   } finally {
     performance.mark('boot:session-settled');
     // 失败也要 settle：renderer-ready 就绪门不许挂死窗口显示

@@ -67,6 +67,14 @@ export interface RolePanelEntry {
   quickPrompts?: string[];
 }
 
+/** A user-created expert currently held in the 30-day trash window. */
+export interface TrashedRoleEntry {
+  trashId: string;
+  roleId: string;
+  displayName: string;
+  deletedAt: string;
+}
+
 // ----------------------------------------------------------------------------
 // 专家默认资料架（Batch 3 E3，调研文档 §4.1）
 // ----------------------------------------------------------------------------
@@ -94,6 +102,7 @@ export interface RolePanelMemory {
   description: string;
   content: string;
   updatedAt: string;
+  lastChange?: { actor: string; timestamp: number };
 }
 
 /** 详情页反向展示的角色 cron 绑定；编辑仍由自动化面板负责。 */
@@ -145,6 +154,37 @@ export type RoleWakeDecision = 'advance' | 'report' | 'suggest' | 'silence';
 /** 醒来触发方式 */
 export type RoleWakeTrigger = 'cadence' | 'event';
 
+export interface RoleWakeFunnel {
+  wakes: number;
+  reports: number;
+  suppressed: number;
+  fallbackSent: number;
+  duplicates: Array<{ at: number; firstReportedAt: number }>;
+}
+
+/** 账本落盘的决策。silence 在文件里写成 silent。 */
+export type RoleWakeLedgerStoredDecision =
+  | 'advance'
+  | 'report'
+  | 'suggest'
+  | 'silent'
+  | 'suppressed_duplicate';
+
+/** 相对上一行新增的依据，只按邮件 / 日程计数，不含原始编号。 */
+export interface RoleWakeLedgerBasisCounts {
+  mail: number;
+  calendar: number;
+}
+
+/** roles IPC wakeLedgerRecent 的一行。reason 是已知原因码，或模型写下的第一句。 */
+export interface RoleWakeLedgerRecentRow {
+  at: number;
+  decision: RoleWakeLedgerStoredDecision;
+  reason: string;
+  newBasis: RoleWakeLedgerBasisCounts;
+  firstReportedAt?: number;
+}
+
 /** 首次醒来的一条可一键委托建议：title 一句话；prompt = 用户点这条时发给角色的话 */
 export interface RoleFirstWakeSuggestion {
   title: string;
@@ -169,11 +209,18 @@ export interface RoleFirstWakeSnapshot {
   sessionId?: string;
   /** connected = 提示词带了已连接源名单；none = 无已连接源（引导连接，不编造建议） */
   sourcesMode: 'connected' | 'none';
+  /** 已连接源的名字（failed 时卡片用来区分「没能看你的日历/你的数据」）。 */
+  sources?: string[];
   suggestions: RoleFirstWakeSuggestion[];
-  /** 自我介绍正文：最终输出去掉建议块、trim、最多 1200 字。没有正文时缺省。 */
+  /** 开场正文：最终输出去掉建议块、trim、最多 1200 字。没有正文时缺省。 */
   intro?: string;
-  /** 失败短因（无堆栈）。仅 failed 时有。 */
+  /** 失败短因（无堆栈，仅在开发者模式原样展示；普通用户走 classifyAgentError 映射）。 */
   failureReason?: string;
+  /**
+   * 本次醒来入队时间（epoch ms），来自状态文件的 enqueuedAt。
+   * 缺字段或不是有限数时不带。重试会写成新的入队时间。
+   */
+  startedAt?: number;
 }
 
 /** 一次醒来的执行结果（cron 执行记录 / E2E 验收用） */
@@ -220,6 +267,8 @@ export interface RolePanelDetail {
   definition: string | null;
   /** agent 定义文件路径（编辑跳转用） */
   definitionPath: string;
+  /** 一句话简介（agent.md frontmatter description；可能是加载器的占位文案，展示前需过滤） */
+  description?: string;
   /** 角色记忆（可删可编辑） */
   memories: RolePanelMemory[];
   /** 工作履历（产物清单，最新在后） */

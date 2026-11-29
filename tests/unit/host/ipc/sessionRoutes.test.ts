@@ -59,8 +59,8 @@ function createDummyContext(): SessionCommandContext {
 }
 
 describe('defineSessionRoutes 表面差异', () => {
-  it('全量表 47 个 action，与 web 形态同集合（桩替换的是 handler 不是键）', () => {
-    expect(Object.keys(sessionRoutes.actions)).toHaveLength(47);
+  it('全量表 48 个 action，与 web 形态同集合（桩替换的是 handler 不是键）', () => {
+    expect(Object.keys(sessionRoutes.actions)).toHaveLength(48);
     expect(Object.keys(defineSessionRoutes('web').actions).sort())
       .toEqual(Object.keys(sessionRoutes.actions).sort());
   });
@@ -94,7 +94,21 @@ describe('defineSessionRoutes 表面差异', () => {
     expect(svc.importSession).toHaveBeenCalledWith({ id: 'x' });
   });
 
-  it('search 在 web 形态走 performCrossSessionSearch 真链路（取 sessions().listSessions 拼标题表）', async () => {
+  it('unarchive 透传可选 updatedAt（撤销回原位）；缺省/非法值保持原单参调用', async () => {
+    const { registered, target } = createTarget();
+    const unarchiveSession = vi.fn(async () => null);
+    installDomainRoutes(target, defineSessionRoutes('web'), {
+      ...createDummyContext(),
+      sessions: async () => ({ unarchiveSession }),
+    } as unknown as SessionCommandContext);
+    const invoke = registered.get('domain:session');
+    await invoke?.(undefined, { action: 'unarchive', payload: { sessionId: 's1', updatedAt: 1234 } });
+    await invoke?.(undefined, { action: 'unarchive', payload: { sessionId: 's2' } });
+    await invoke?.(undefined, { action: 'unarchive', payload: { sessionId: 's3', updatedAt: 'x' } });
+    expect(unarchiveSession.mock.calls).toEqual([['s1', 1234], ['s2'], ['s3']]);
+  });
+
+  it('search 在 web 形态走 performCrossSessionSearch 真链路（标题改由 DB 按命中会话取，不再依赖 listSessions）', async () => {
     const { registered, target } = createTarget();
     const svc = {
       listSessions: vi.fn(async () => [{ id: 's1', title: 'T' }]),
@@ -112,7 +126,7 @@ describe('defineSessionRoutes 表面差异', () => {
     expect(response.success).toBe(true);
     expect(response.data.query).toBe('needle');
     expect(response.data.results).toEqual([]);
-    expect(svc.listSessions).toHaveBeenCalledWith({ includeArchived: true });
+    expect(svc.listSessions).not.toHaveBeenCalled();
   });
 
   it('create 只认合法 memoryMode 枚举：off 透传、垃圾值静默忽略', async () => {
@@ -135,6 +149,27 @@ describe('defineSessionRoutes 表面差异', () => {
 
     await invoke?.(undefined, { action: 'create', payload: { title: 'T', memoryMode: { inject: true } } });
     expect(svc.createSession.mock.calls.at(-1)?.[0]).not.toHaveProperty('memoryMode', { inject: true });
+  });
+
+  it('create 只转发非空字符串 projectId', async () => {
+    const { registered, target } = createTarget();
+    const svc = {
+      createSession: vi.fn(async (_config: Record<string, unknown>) => ({ id: 's-new' })),
+    };
+    installDomainRoutes(target, defineSessionRoutes('web'), {
+      ...createDummyContext(),
+      sessions: async () => svc,
+    } as unknown as SessionCommandContext);
+    const invoke = registered.get('domain:session');
+
+    await invoke?.(undefined, { action: 'create', payload: { title: 'T', projectId: ' proj_space ' } });
+    expect(svc.createSession).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'proj_space' }));
+
+    await invoke?.(undefined, { action: 'create', payload: { title: 'T', projectId: '   ' } });
+    expect(svc.createSession.mock.calls.at(-1)?.[0]).not.toHaveProperty('projectId');
+
+    await invoke?.(undefined, { action: 'create', payload: { title: 'T', projectId: 12 } });
+    expect(svc.createSession.mock.calls.at(-1)?.[0]).not.toHaveProperty('projectId');
   });
 
   it('gap action 的 backend 门失败（sessions() 抛 SERVICE_UNAVAILABLE）仍先落 code', async () => {

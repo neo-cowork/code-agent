@@ -7,39 +7,192 @@ import path from 'path';
 import fs from 'fs';
 import { randomUUID } from 'crypto';
 import type { Request, Response } from 'express';
+import type BetterSqlite3 from 'better-sqlite3';
+import { createLogger } from '../../host/services/infra/logger';
 import { getUserDataPath } from '../../host/platform/appPaths';
 import { getDefaultWorkDirectory, getLegacyDefaultWorkDirectory } from '../../host/config/configPaths';
 import { MANAGED_BROWSER_ARTIFACT_DIR } from '../../host/services/infra/browser/managedBrowserHelpers';
 import { resolveNativeDesktopCandidateRoots } from '../../host/services/desktop/nativeDesktopService';
 import { PRESENTATION_PREVIEW_CACHE_DIRNAME } from '../../host/tools/media/ppt/constants';
 import { PREVIEW_FORMAT_CACHE_DIRNAME } from '../../host/ipc/previewFormatCacheName';
-import { CHAT_UPLOAD_DIR_NAME } from '../../shared/constants/chatUploads';
+import {
+  CHAT_UPLOAD_REAP_DELAY_MS,
+  CHAT_UPLOAD_RETENTION_DAYS,
+  CHAT_UPLOAD_SUBDIR_NAME,
+  MAX_FOLDER_BATCH_BODY_SIZE,
+} from '../../shared/constants/chatUploads';
+
+import { MAX_UPLOAD_DISCARD_PATHS } from '../../shared/constants/uploadDiscard';
+
+const logger = createLogger('UploadReaper');
 
 export const MAX_UPLOAD_SIZE = 50 * 1024 * 1024;
-export const UPLOAD_ROOT_DIR = path.join(os.tmpdir(), CHAT_UPLOAD_DIR_NAME);
+export const UPLOAD_ROOT_DIR = path.join(getUserDataPath(), CHAT_UPLOAD_SUBDIR_NAME);
+const UPLOAD_RETENTION_MS = CHAT_UPLOAD_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 export function ensureUploadRootDir(): void {
   fs.mkdirSync(UPLOAD_ROOT_DIR, { recursive: true });
 }
 
-export function cleanupUploadDirs(): void {
+const UPLOAD_DIR_NAME_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UPLOAD_DIR_NAME_GLOBAL_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+/** 一次流式扫描收集所有被消息/排队消息引用的上传 uuid（不按目录逐个全表扫描）。 */
+function collectReferencedUploadIds(db: BetterSqlite3.Database, candidates: ReadonlySet<string>): Set<string> {
+  const referenced = new Set<string>();
+  const collect = (row: Record<string, unknown>) => {
+    for (const value of Object.values(row)) {
+      if (typeof value !== 'string') continue;
+      for (const match of value.matchAll(UPLOAD_DIR_NAME_GLOBAL_RE)) {
+        const id = match[0].toLowerCase();
+        if (candidates.has(id)) referenced.add(id);
+      }
+    }
+  };
+  const marker = `%${CHAT_UPLOAD_SUBDIR_NAME}%`;
+  for (const row of db.prepare(
+    `SELECT content, tool_calls, tool_results, attachments, metadata FROM messages
+       WHERE content LIKE @m OR tool_calls LIKE @m OR tool_results LIKE @m OR attachments LIKE @m OR metadata LIKE @m`,
+  ).iterate({ m: marker })) collect(row as Record<string, unknown>);
+  for (const row of db.prepare('SELECT envelope_json FROM queued_inputs WHERE envelope_json LIKE ?')
+    .iterate(marker)) collect(row as Record<string, unknown>);
+  return referenced;
+}
+
+/** Discard only unreferenced UUID upload directories; never follow caller-supplied symlinks. */
+export function handleDiscardUpload(req: Request, res: Response, db: BetterSqlite3.Database | null): void {
+  const paths: unknown = (req.body as { paths?: unknown } | undefined)?.paths;
+  if (!Array.isArray(paths) || paths.length > MAX_UPLOAD_DISCARD_PATHS) {
+    res.status(400).json({ error: 'INVALID_UPLOAD_DISCARD_PATHS' });
+    return;
+  }
+  const candidates = new Map<string, { directory: string; filePath: string }>();
+  const ignore = (reason: string, filePath: unknown) => logger.warn('POST /api/upload/discard ignored', { reason, path: filePath });
+  for (const filePath of paths) {
+    if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
+      ignore('not-absolute-path', filePath);
+      continue;
+    }
+    if (filePath.split(/[\\/]/).includes('..')) {
+      ignore('traversal', filePath);
+      continue;
+    }
+    const resolved = path.resolve(filePath);
+    const relative = path.relative(UPLOAD_ROOT_DIR, resolved);
+    if (!relative || !isPathWithinBase(resolved, UPLOAD_ROOT_DIR)) {
+      ignore('outside-upload-root', filePath);
+      continue;
+    }
+    const id = relative.split(path.sep)[0];
+    if (!UPLOAD_DIR_NAME_RE.test(id)) {
+      ignore('non-uuid-directory', filePath);
+      continue;
+    }
+    const directory = path.join(UPLOAD_ROOT_DIR, id);
+    try {
+      if (fs.existsSync(directory)) {
+        const stats = fs.lstatSync(directory);
+        if (!stats.isDirectory() || stats.isSymbolicLink()
+          || !isPathWithinBase(fs.realpathSync(directory), fs.realpathSync(UPLOAD_ROOT_DIR))
+          || (fs.existsSync(resolved) && !isPathWithinBase(fs.realpathSync(resolved), fs.realpathSync(directory)))) {
+          ignore('symlink-or-non-directory', filePath);
+          continue;
+        }
+      }
+      candidates.set(id.toLowerCase(), { directory, filePath });
+    } catch (error) {
+      logger.warn('POST /api/upload/discard ignored', { reason: 'path-check-failed', path: filePath, error });
+    }
+  }
+  try {
+    // Keep all uploads if the reference scan is unavailable or fails.
+    if (!db) {
+      for (const { filePath } of candidates.values()) ignore('database-unavailable', filePath);
+    } else {
+      const referenced = collectReferencedUploadIds(db, new Set(candidates.keys()));
+      for (const [id, { directory, filePath }] of candidates) {
+        if (referenced.has(id)) {
+          ignore('referenced-uuid', filePath);
+          continue;
+        }
+        try {
+          fs.rmSync(directory, { recursive: true, force: true });
+          logger.info('POST /api/upload/discard removed', { id, path: filePath });
+        } catch (error) {
+          logger.warn('POST /api/upload/discard ignored', { reason: 'remove-failed', path: filePath, error });
+        }
+      }
+    }
+  } catch (error) {
+    logger.warn('POST /api/upload/discard ignored', { reason: 'reference-scan-failed', error });
+  }
+  res.json({ success: true });
+}
+
+/** 启动回收：只删「超过保留期」且「未被任何会话消息/排队消息引用」的上传子目录。库不可用 → 一律不删。 */
+function reapExpiredUploadDirs(db: BetterSqlite3.Database | null): void {
   try {
     if (!fs.existsSync(UPLOAD_ROOT_DIR)) return;
+    const cutoffMs = Date.now() - UPLOAD_RETENTION_MS;
+    const expired = new Map<string, string>();
     for (const entry of fs.readdirSync(UPLOAD_ROOT_DIR)) {
-      fs.rmSync(path.join(UPLOAD_ROOT_DIR, entry), { recursive: true, force: true });
+      try {
+        if (!UPLOAD_DIR_NAME_RE.test(entry)) continue;
+        const entryPath = path.join(UPLOAD_ROOT_DIR, entry);
+        const stats = fs.lstatSync(entryPath);
+        if (stats.isDirectory() && stats.mtimeMs < cutoffMs) expired.set(entry.toLowerCase(), entryPath);
+      } catch (error) {
+        logger.warn('Upload reaper skipped entry', { entry, reason: error instanceof Error ? error.message : String(error) });
+      }
     }
-  } catch {
-    // Swallow — caller can log if needed
+    if (expired.size === 0) return;
+    if (!db) {
+      logger.warn('Upload reaper skipped: database unavailable, keeping all chat uploads');
+      return;
+    }
+    const referenced = collectReferencedUploadIds(db, new Set(expired.keys()));
+    for (const [id, entryPath] of expired) {
+      if (referenced.has(id)) continue;
+      try {
+        fs.rmSync(entryPath, { recursive: true, force: true });
+      } catch (error) {
+        logger.warn('Upload reaper failed to remove entry', { id, reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  } catch (error) {
+    logger.warn('Upload reaper failed', { reason: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/** 延迟到 HTTP 就绪之后再回收，避免扫库拖慢启动。 */
+export function scheduleExpiredUploadReap(db: BetterSqlite3.Database | null): void {
+  setTimeout(() => reapExpiredUploadDirs(db), CHAT_UPLOAD_REAP_DELAY_MS).unref();
+}
+
+const MAX_UPLOAD_SEGMENT_BYTES = 200;
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  let result = '';
+  let bytes = 0;
+  for (const character of value) {
+    bytes += Buffer.byteLength(character, 'utf8');
+    if (bytes > maxBytes) break;
+    result += character;
+  }
+  return result;
 }
 
 function sanitizePathSegment(segment: string): string {
   const cleaned = segment
-    .replace(/[/\\]/g, '')
     .replace(/\.\.+/g, '.')
-    .replace(/[^a-zA-Z0-9._-]/g, '_')
-    .replace(/^_+|_+$/g, '');
-  return cleaned || 'file';
+    .replace(/[^\p{L}\p{M}\p{N}._-]/gu, '_')
+    .replace(/^_+|_+$/g, '') || 'file';
+  if (Buffer.byteLength(cleaned, 'utf8') <= MAX_UPLOAD_SEGMENT_BYTES) return cleaned;
+
+  // Reserve the extension, but bound even an unusually long extension itself.
+  const extension = truncateUtf8(path.extname(cleaned), MAX_UPLOAD_SEGMENT_BYTES - 4);
+  const stem = cleaned.slice(0, cleaned.length - path.extname(cleaned).length);
+  return truncateUtf8(stem, MAX_UPLOAD_SEGMENT_BYTES - Buffer.byteLength(extension, 'utf8')) + extension;
 }
 
 function sanitizeRelativePath(relativePath?: string): string[] {
@@ -51,7 +204,7 @@ function sanitizeRelativePath(relativePath?: string): string[] {
     .map(sanitizePathSegment);
 }
 
-async function readRequestBuffer(req: Request, maxSize: number): Promise<Buffer> {
+async function readRequestBuffer(req: Request, maxSize: number, destroyOnLimit = true): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -60,10 +213,11 @@ async function readRequestBuffer(req: Request, maxSize: number): Promise<Buffer>
       total += chunk.length;
       if (total > maxSize) {
         reject(new Error(`File exceeds ${Math.floor(maxSize / (1024 * 1024))}MB limit`));
-        req.destroy();
+        chunks.length = 0;
+        if (destroyOnLimit) req.destroy();
         return;
       }
-      chunks.push(chunk);
+      if (total <= maxSize) chunks.push(chunk);
     });
 
     req.on('end', () => resolve(Buffer.concat(chunks)));
@@ -72,15 +226,14 @@ async function readRequestBuffer(req: Request, maxSize: number): Promise<Buffer>
   });
 }
 
-function parseMultipartUpload(body: Buffer, boundary: string): {
-  filename: string;
-  data: Buffer;
+function parseMultipartParts(body: Buffer, boundary: string): {
+  files: Array<{ fieldName: string; filename: string; data: Buffer }>;
   fields: Record<string, string>;
 } {
   const delimiter = Buffer.from(`--${boundary}`);
   const headerSeparator = Buffer.from('\r\n\r\n');
   const fields: Record<string, string> = {};
-  let filePart: { filename: string; data: Buffer } | null = null;
+  const files: Array<{ fieldName: string; filename: string; data: Buffer }> = [];
   let cursor = body.indexOf(delimiter);
 
   while (cursor !== -1) {
@@ -118,7 +271,7 @@ function parseMultipartUpload(body: Buffer, boundary: string): {
     }
 
     if (filenameMatch) {
-      filePart = { filename: filenameMatch[1], data: content };
+      files.push({ fieldName, filename: filenameMatch[1], data: content });
     } else {
       fields[fieldName] = content.toString('utf8');
     }
@@ -126,6 +279,12 @@ function parseMultipartUpload(body: Buffer, boundary: string): {
     cursor = nextBoundary;
   }
 
+  return { files, fields };
+}
+
+function parseMultipartUpload(body: Buffer, boundary: string) {
+  const { files, fields } = parseMultipartParts(body, boundary);
+  const filePart = files.at(-1);
   if (!filePart) {
     throw new Error('Missing file field');
   }
@@ -161,7 +320,53 @@ export async function handleTempUpload(req: Request, res: Response): Promise<voi
 
   fs.mkdirSync(path.dirname(resolvedDestination), { recursive: true });
   fs.writeFileSync(resolvedDestination, data);
+  logger.info('handleTempUpload stored', { path: resolvedDestination });
   res.json({ path: resolvedDestination });
+}
+
+/** Each fileN part is paired with relativePathN; validate everything before writing. */
+export async function handleTempBatchUpload(req: Request, res: Response): Promise<void> {
+  const contentType = req.header('content-type') || '';
+  const boundaryMatch = contentType.match(/boundary=([^;]+)/i);
+  if (!contentType.toLowerCase().startsWith('multipart/form-data') || !boundaryMatch) {
+    res.status(400).json({ error: 'Expected multipart/form-data' });
+    return;
+  }
+  if (Number(req.header('content-length')) > MAX_FOLDER_BATCH_BODY_SIZE) {
+    req.resume();
+    throw new Error('File exceeds 200MB limit');
+  }
+  const body = await readRequestBuffer(req, MAX_FOLDER_BATCH_BODY_SIZE, false);
+  const { files, fields } = parseMultipartParts(body, boundaryMatch[1].trim().replace(/^"|"$/g, ''));
+  if (!files.length) throw new Error('Missing file field');
+  const root = path.join(UPLOAD_ROOT_DIR, randomUUID());
+  const destinations = new Set<string>();
+  const uploads = files.map(({ fieldName, data }) => {
+    if (data.length > MAX_UPLOAD_SIZE) throw new Error('File exceeds 50MB limit');
+    const index = /^file(\d+)$/.exec(fieldName)?.[1];
+    const relativePath = index === undefined ? undefined : fields[`relativePath${index}`];
+    if (!relativePath || /^(?:[\\/]|[A-Za-z]:)/.test(relativePath)
+      || relativePath.split(/[\\/]+/).some((segment) => segment.trim() === '..')) {
+      throw new Error('Invalid upload path');
+    }
+    const segments = sanitizeRelativePath(relativePath);
+    const destination = path.resolve(root, ...segments);
+    if (!destination.startsWith(`${root}${path.sep}`) || destinations.has(destination)) {
+      throw new Error('Invalid upload path');
+    }
+    destinations.add(destination);
+    return { relativePath, path: destination, data };
+  });
+  try {
+    for (const upload of uploads) {
+      fs.mkdirSync(path.dirname(upload.path), { recursive: true });
+      fs.writeFileSync(upload.path, upload.data);
+    }
+  } catch (error) {
+    fs.rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+  res.json({ root, files: uploads.map(({ relativePath, path: filePath }) => ({ relativePath, path: filePath })) });
 }
 
 // ── Screenshot proxy (serves local screenshot files via HTTP) ──────────────
@@ -221,6 +426,7 @@ export function handleScreenshot(
   // 渲染为灰底问号裂图（2026-08-04 C.12：真实存在的 png 被 403）。
   const isScreenshotDir = isPathWithinBase(resolved, path.join(userData, MANAGED_BROWSER_ARTIFACT_DIR))
     || isPathWithinBase(resolved, path.join(userData, 'appshots'))
+    || isPathWithinBase(resolved, UPLOAD_ROOT_DIR)
     || isPathWithinBase(resolved, path.join(userData, 'cache', PRESENTATION_PREVIEW_CACHE_DIRNAME))
     || isPathWithinBase(resolved, path.join(userData, 'cache', PREVIEW_FORMAT_CACHE_DIRNAME))
     || isPathWithinBase(resolved, getDefaultWorkDirectory())
@@ -292,6 +498,7 @@ function isWorkspaceFileAllowed(
   const allowedRoots = [
     path.resolve(process.cwd()),
     path.resolve(os.tmpdir()),
+    UPLOAD_ROOT_DIR,
   ];
   if (allowedRoots.some((root) => isPathWithinBase(targetPath, root))) return true;
   const workDirectories = [

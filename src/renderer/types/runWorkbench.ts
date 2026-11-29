@@ -34,6 +34,10 @@ export interface RunUiState {
   blockedReason?: string;
   blockedReasonCategory?: TaskBlockedCategory;
   completionSignal?: string;
+  /** 系统回收（长时间无进展）而非用户停止；仅 status='cancelled' 时出现 */
+  terminalReason?: 'idle_reaped' | 'client_disconnect';
+  /** 本轮已收尾工具步骤里未恢复失败的条数 / 总数；后续同目标成功会恢复失败，终态词的唯一输入 */
+  toolStepOutcome?: { failed: number; total: number };
   /** 当前轮起止时间（来自 TraceTurn），Overview Run header 的用时来源 */
   startedAt?: number;
   endedAt?: number;
@@ -73,6 +77,10 @@ export interface TaskRecord {
   id: string;
   scope: 'session' | 'global' | 'scheduled';
   title: string;
+  /** 后台任务账本来源；渲染层据此决定标题是否需要折叠成本地化兜底名 */
+  source?: import('@shared/contract/backgroundTask').Task['source'];
+  /** 已按会话账本全集编号的展示名（助手 1/2）；缺省时渲染层按 source+title 现算 */
+  displayTitle?: string;
   status: 'pending' | 'in_progress' | 'completed' | 'blocked' | 'cancelled' | 'needs_decision' | 'user_action';
   steps: Array<{
     title: string;
@@ -86,7 +94,15 @@ export interface TaskRecord {
   ownerRunId?: string | null;
   sourceThreadId?: string | null;
   resumeHint?: string;
+  /** resumeHint 是 raw 日志被清洗掉时（ADR-050）的语义类别；渲染层用 taskBlockedReason[category] 兜底 */
+  resumeHintCategory?: TaskBlockedCategory;
   outputRefs?: TaskRecordOutputRef[];
+  /** 终态失败（后台任务 failed/expired/orphaned）：status 仍为 blocked，面板标签显示「失败」 */
+  failed?: boolean;
+  /** 后台任务失败原因的类别；渲染层据此给出「下一步」一句 */
+  failureCategory?: TaskBlockedCategory;
+  /** 失败的原始报错全文；行上默认不显示，点开「查看原始报错」才渲染 */
+  failureDetail?: string;
 }
 
 export interface TaskRecordOutputRef {

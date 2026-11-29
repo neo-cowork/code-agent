@@ -1,3 +1,4 @@
+import { formatDateTime } from '../../../../utils/formatDateTime';
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, History } from 'lucide-react';
 import {
@@ -10,7 +11,8 @@ import { useI18n } from '../../../../hooks/useI18n';
 import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useExternalImportHistoryStore } from '../../../../stores/externalImportHistoryStore';
-import { formatRelativeTime, localeForLanguage } from '../../../../utils/i18nTime';
+import { formatRelativeTime } from '../../../../utils/i18nTime';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 import { Button } from '../../../primitives';
 
 type ExternalImportCopy = ReturnType<typeof useI18n>['t']['settings']['externalImport'];
@@ -74,7 +76,7 @@ export const ExternalImportHistory: React.FC = () => {
                   copy={copy}
                   expanded={expandedId === entry.id}
                   onToggle={() => setExpandedId((current) => current === entry.id ? null : entry.id)}
-                  absoluteTime={new Date(entry.at).toLocaleString(localeForLanguage(language))}
+                  absoluteTime={formatDateTime(entry.at, language)}
                   relativeTime={formatRelativeTime(t, entry.at)}
                 />
               ))}
@@ -162,9 +164,12 @@ function HistoryRow({
           {confirming ? (
             <>
               <div className="text-[11px] text-zinc-300" data-testid={`external-import-history-undo-confirm-${entry.id}`}>
-                {historyCopy.undoConfirm
-                  .replace('{chats}', String(entry.category === 'chats' ? undoable : 0))
-                  .replace('{skills}', String(entry.category === 'skills' ? undoable : 0))}
+                {entry.category === 'mcp'
+                  ? interpolatePlural(historyCopy.undoConfirmMcp, undoable)
+                  : historyCopy.undoConfirm
+                    .replace('{chats}', String(entry.category === 'chats' ? undoable : 0))
+                    .replace('{skills}', String(entry.category === 'skills' ? undoable : 0))
+                    .replace('{instructions}', String(entry.category === 'instructions' ? undoable : 0))}
               </div>
               {failed && <div className="text-[11px] text-badge-danger">{historyCopy.undoFailed}</div>}
               <div className="flex gap-2">

@@ -212,6 +212,108 @@ describe('ipcService.on', () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 
+  it('delivers a host broadcast whose seq collides with the synthesized stream_end (N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO)', () => {
+    // httpTransport 在 per-run 流结束时会合成 stream_end（宿主从不发它）。合成号若
+    // 记进宿主 per-session 序列账，收线后补播的 permission_request（宿主分配的正是
+    // 下一个号）会被当重复丢掉——后台任务的审批卡在活页上永远不升级。
+    const listeners = new Map<string, (...args: any[]) => void>();
+    mockOn.mockImplementation((channel: string, callback: (...args: any[]) => void) => {
+      listeners.set(channel, callback);
+      return () => {};
+    });
+
+    const callback = vi.fn();
+    ipcService.on(IPC_CHANNELS.AGENT_EVENT, callback);
+
+    const fire = (event: Record<string, unknown>) =>
+      listeners.get(IPC_CHANNELS.AGENT_EVENT)?.(event);
+
+    // per-run 流：最后一条宿主事件 seq=1（agent_complete）
+    fire({ type: 'agent_complete', streamEpoch: 'http:epoch-1', sessionId: 'session-1', seq: 1, data: null });
+    // 流结束，httpTransport 合成 stream_end，seq 取「最后见到 +1」
+    fire({ type: 'stream_end', streamEpoch: 'http:epoch-1', sessionId: 'session-1', seq: 2, data: { sessionId: 'session-1' } });
+    // run 收线后补播的 permission_request：宿主计数器分配的正是 seq=2
+    const lateRequest = {
+      type: 'permission_request',
+      streamEpoch: 'http:epoch-1',
+      sessionId: 'session-1',
+      seq: 2,
+      data: { id: 'perm-late-1', sessionId: 'session-1', tool: 'Bash', type: 'command' },
+    };
+    fire(lateRequest);
+
+    expect(callback).toHaveBeenCalledTimes(3);
+    expect(callback).toHaveBeenLastCalledWith(lateRequest);
+  });
+
+  it('still delivers the synthesized stream_end itself to consumers', () => {
+    const listeners = new Map<string, (...args: any[]) => void>();
+    mockOn.mockImplementation((channel: string, callback: (...args: any[]) => void) => {
+      listeners.set(channel, callback);
+      return () => {};
+    });
+
+    const callback = vi.fn();
+    ipcService.on(IPC_CHANNELS.AGENT_EVENT, callback);
+
+    listeners.get(IPC_CHANNELS.AGENT_EVENT)?.({
+      type: 'stream_end',
+      streamEpoch: 'http:epoch-1',
+      sessionId: 'session-1',
+      seq: 2,
+      data: { sessionId: 'session-1' },
+    });
+
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(callback).toHaveBeenCalledWith(expect.objectContaining({ type: 'stream_end' }));
+  });
+
+  describe('task_start without epoch/seq', () => {
+    function subscribe() {
+      const listeners = new Map<string, (...args: any[]) => void>();
+      mockOn.mockImplementation((channel: string, callback: (...args: any[]) => void) => {
+        listeners.set(channel, callback);
+        return () => {};
+      });
+      const callback = vi.fn();
+      const snapshotRequired = vi.fn();
+      ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, snapshotRequired);
+      ipcService.on(IPC_CHANNELS.AGENT_EVENT, callback);
+      return { fire: listeners.get(IPC_CHANNELS.AGENT_EVENT)!, callback, snapshotRequired };
+    }
+
+    it('delivers task_start that carries clientMessageId even without epoch/seq', () => {
+      const { fire, callback } = subscribe();
+      const event = { type: 'task_start', sessionId: 'session-ts-1', data: { sessionId: 'session-ts-1', clientMessageId: 'cm-1' } };
+      fire(event);
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(callback).toHaveBeenCalledWith(event);
+    });
+
+    it('drops task_start without clientMessageId and without epoch/seq', () => {
+      const { fire, callback } = subscribe();
+      fire({ type: 'task_start', sessionId: 'session-ts-2', data: { sessionId: 'session-ts-2' } });
+      expect(callback).not.toHaveBeenCalled();
+    });
+
+    it('still drops other event types without epoch/seq', () => {
+      const { fire, callback } = subscribe();
+      fire({ type: 'turn_start', sessionId: 'session-ts-3', data: { sessionId: 'session-ts-3', clientMessageId: 'cm-3' } });
+      fire({ type: 'message_delta', sessionId: 'session-ts-3', data: { text: 'x', clientMessageId: 'cm-3' } });
+      expect(callback).not.toHaveBeenCalled();
+    });
+
+    it('leaves the sequence ledger untouched: seq=1 afterwards is delivered without snapshot-required', () => {
+      const { fire, callback, snapshotRequired } = subscribe();
+      fire({ type: 'task_start', sessionId: 'session-ts-4', data: { sessionId: 'session-ts-4', clientMessageId: 'cm-4' } });
+      const first = { type: 'turn_start', streamEpoch: 'http:epoch-ts', sessionId: 'session-ts-4', seq: 1, data: { turnId: 't1' } };
+      fire(first);
+      expect(callback).toHaveBeenCalledTimes(2);
+      expect(callback).toHaveBeenLastCalledWith(first);
+      expect(snapshotRequired).not.toHaveBeenCalled();
+    });
+  });
+
   it('should return unsubscribe function', () => {
     const unsubscribe = vi.fn();
     mockOn.mockReturnValue(unsubscribe);

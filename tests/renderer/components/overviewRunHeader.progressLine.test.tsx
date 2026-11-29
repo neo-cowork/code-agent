@@ -12,6 +12,7 @@ import {
   deriveRunOverviewTone,
 } from '../../../src/renderer/utils/overviewRunHeader';
 import type { RunUiState, RunUiStatus } from '../../../src/renderer/types/runWorkbench';
+import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProjection';
 
 const runModel = vi.hoisted(() => ({ current: null as unknown }));
 
@@ -83,14 +84,47 @@ describe('deriveRunOverviewTone', () => {
 });
 
 describe('buildOverviewRunHeaderModel 步骤计数与结局', () => {
-  it('uses the current run instruction instead of the session first-message title', () => {
+  it('会话标题是主名，本轮用户指令降为副标题', () => {
     const model = buildOverviewRunHeaderModel({
       run: run({ status: 'completed', title: '第二轮任务' }),
       sessionTitle: '第一轮会话标题',
       now: START,
     });
 
-    expect(model?.title).toBe('第二轮任务');
+    expect(model?.title).toBe('第一轮会话标题');
+    expect(model?.subtitle).toBe('第二轮任务');
+  });
+
+  it('会话标题为空 → 回落本轮指令作主名，无副标题；指令也空则回落 phase', () => {
+    const withRun = buildOverviewRunHeaderModel({
+      run: run({ status: 'completed', title: '第二轮任务' }),
+      sessionTitle: '  ',
+      now: START,
+    });
+    expect(withRun).toMatchObject({ title: '第二轮任务', subtitle: null });
+
+    const phaseOnly = buildOverviewRunHeaderModel({ run: run({ status: 'completed' }), sessionTitle: null, now: START });
+    expect(phaseOnly).toMatchObject({ title: '调用工具', subtitle: null });
+  });
+
+  it('指令与会话标题相同时不重复出副标题', () => {
+    const model = buildOverviewRunHeaderModel({
+      run: run({ status: 'completed', title: '写周报' }),
+      sessionTitle: '写周报',
+      now: START,
+    });
+    expect(model).toMatchObject({ title: '写周报', subtitle: null });
+  });
+
+  it('定时会话标题分支不变：仍是本地化的 [定时] 名，指令作副标题', () => {
+    const model = buildOverviewRunHeaderModel({
+      run: run({ status: 'completed', title: '执行巡检' }),
+      sessionTitle: '[Schedule] 日报',
+      language: 'zh',
+      now: START,
+    });
+    expect(model?.title).toBe('[定时] 日报');
+    expect(model?.subtitle).toBe('执行巡检');
   });
 
   it('进行中且有 TODO：steps = 当前步/总步（当前步 = 已完成 + 1）', () => {
@@ -138,8 +172,28 @@ describe('buildOverviewRunHeaderModel 步骤计数与结局', () => {
       now: START + 3_000,
     });
 
-    expect(cancelled).toMatchObject({ tone: 'error', outcome: 'cancelled', phase: null });
-    expect(blocked).toMatchObject({ tone: 'error', outcome: 'error', phase: null });
+    expect(cancelled).toMatchObject({ tone: 'error', terminal: 'cancelled-by-user', phase: null });
+    expect(blocked).toMatchObject({ tone: 'error', terminal: 'failed-unknown', phase: null });
+  });
+
+  it('终态词跟生效状态走：后台子代理仍在跑/主请求失败时，不并出「已完成」终态词（与 #3225 合并缝）', () => {
+    // run 本身 completed，但后台子代理仍在跑 → 生效状态 running，终态词必须为 null
+    const withLiveChild = buildOverviewRunHeaderModel({
+      run: run({ status: 'completed', startedAt: START, endedAt: START + 5_000 }),
+      primaryFailed: true,
+      backgroundChildren: 1,
+      now: START + 6_000,
+    });
+    expect(withLiveChild).toMatchObject({ tone: 'live', status: 'running', terminal: null });
+
+    // 子代理结束后主请求失败 → 生效状态 blocked，终态词是失败词而不是「已完成」
+    const childEnded = buildOverviewRunHeaderModel({
+      run: run({ status: 'completed', startedAt: START, endedAt: START + 5_000 }),
+      primaryFailed: true,
+      backgroundChildren: 0,
+      now: START + 9_000,
+    });
+    expect(childEnded).toMatchObject({ tone: 'error', status: 'blocked', terminal: 'failed-unknown' });
   });
 });
 
@@ -149,6 +203,14 @@ describe('OverviewRunHeader 细进度线', () => {
     useSessionStore.setState({ currentSessionId: 'session-a', sessions: [
       { id: 'session-a', title: '写周报' },
     ] as never });
+  });
+
+  it('主名与侧栏同为会话标题，副标题显示本轮指令', () => {
+    setRun(run({ status: 'running', startedAt: START, title: '帮我看看服务合同.pdf' }));
+    render(<OverviewRunHeader />);
+
+    expect(screen.getByTestId('overview-run-header-title').textContent).toBe('写周报');
+    expect(screen.getByTestId('overview-run-header-subtitle').textContent).toBe('帮我看看服务合同.pdf');
   });
 
   it('不再是带边框的卡片容器', () => {
@@ -206,11 +268,69 @@ describe('OverviewRunHeader 细进度线', () => {
     expect(screen.queryByTestId('overview-run-header-phase')).toBeNull();
   });
 
+  it('工具阶段旧式 step「执行 calendar」渲染成人话，不外露工具 id', () => {
+    const live = buildRunUiState({
+      projection: { sessionId: 'session-a', turns: [], activeTurnIndex: -1 },
+      sessionId: 'session-a',
+      language: 'zh',
+      taskProgress: { turnId: 'turn-1', phase: 'tool_running', step: '执行 calendar', tool: 'calendar' },
+    });
+    // 空 projection 没有 turnId，头部不渲染；phase 仍是真实 builder 产出，只补身份。
+    setRun({ ...live, identity: { ...live.identity, turnId: 'turn-1', runId: 'run-1' }, startedAt: START });
+    render(<OverviewRunHeader />);
+    const header = screen.getByTestId('overview-run-header');
+    expect(screen.getByTestId('overview-run-header-phase').textContent).toBe('正在查看日历');
+    expect(header.textContent).not.toMatch(/calendar|tool_running/);
+  });
+
   it('异常态显示人话结局，不出现 error/blocked 字样', () => {
     setRun(run({ status: 'cancelled', startedAt: START, endedAt: START + 2_000 }));
     render(<OverviewRunHeader />);
     const phase = screen.getByTestId('overview-run-header-phase');
     expect(phase.textContent).toBe('已取消 · 你停止了这次执行');
     expect(screen.getByTestId('overview-run-header').textContent).not.toMatch(/cancelled|blocked|error/i);
+  });
+  it('停止后：徽章步骤后缀、第二行红字同属「已取消」，不再并出「已完成」', () => {
+    setRun(
+      run({ status: 'cancelled', startedAt: START, endedAt: START + 2_000 }),
+      sessionTask([
+        { title: '收集资料', status: 'completed' },
+        { title: '整理成文', status: 'in_progress' },
+      ]),
+    );
+    render(<OverviewRunHeader />);
+    expect(screen.getByTestId('overview-run-header').getAttribute('data-run-status')).toBe('cancelled');
+    expect(screen.getByTestId('overview-run-header-steps').textContent).toBe('已取消');
+    expect(screen.getByTestId('overview-run-header-phase').textContent).toBe('已取消 · 你停止了这次执行');
+    expect(screen.getByTestId('overview-run-header').textContent).not.toContain('已完成');
+  });
+
+  it('唯一一步失败：不显示「已完成」，徽章与第二行都是失败词', () => {
+    setRun(
+      run({ status: 'completed', startedAt: START, endedAt: START + 2_000, toolStepOutcome: { failed: 1, total: 1 } }),
+      sessionTask([{ title: '复制文件', status: 'completed' }]),
+    );
+    render(<OverviewRunHeader />);
+    expect(screen.getByTestId('overview-run-header-steps').textContent).toBe('执行失败');
+    expect(screen.getByTestId('overview-run-header-phase').textContent).toBe('执行失败 · 工具没有完成这一步');
+    expect(screen.getByTestId('overview-run-header').textContent).not.toContain('已完成');
+  });
+
+  it('部分步骤失败：显示「已完成，有提醒」而不是干净的已完成', () => {
+    setRun(
+      run({ status: 'completed', startedAt: START, endedAt: START + 2_000, toolStepOutcome: { failed: 1, total: 3 } }),
+      sessionTask([{ title: '整理', status: 'completed' }]),
+    );
+    render(<OverviewRunHeader />);
+    expect(screen.getByTestId('overview-run-header-steps').textContent).toBe('已完成，有提醒');
+  });
+
+  it('批准后继续跑完且无失败步骤：仍是干净的「已完成 · 共 N 步」', () => {
+    setRun(
+      run({ status: 'completed', startedAt: START, endedAt: START + 2_000, toolStepOutcome: { failed: 0, total: 2 } }),
+      sessionTask([{ title: '整理', status: 'completed' }]),
+    );
+    render(<OverviewRunHeader />);
+    expect(screen.getByTestId('overview-run-header-steps').textContent).toBe('已完成 · 共 1 步');
   });
 });

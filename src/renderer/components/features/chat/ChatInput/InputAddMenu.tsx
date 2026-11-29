@@ -3,7 +3,7 @@
 // ChatInput 工具栏只露真正高频的（权限模式 / 上下文 / 模型 / 语音 / 发送）。
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Plus, Image as ImageIcon, MonitorUp, Bot, ChevronRight, Plug, Sparkles, UsersRound, BookX } from 'lucide-react';
+import { Plus, Image as ImageIcon, MonitorUp, Bot, ChevronRight, Plug, Sparkles, UsersRound, BookX, Mic } from 'lucide-react';
 import type { AppSettings } from '@shared/contract';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useAppStore } from '../../../../stores/appStore';
@@ -16,7 +16,10 @@ import { useTeamRecipeStore } from '../../../../stores/teamRecipeStore';
 import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCapabilityRegistry';
 import type { WorkbenchCapabilityRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import { useI18n } from '../../../../hooks/useI18n';
-import { getNativeDesktopPermissionStatus } from '../../../../services/nativeDesktop';
+import { useLocalizeRole } from '../../../../hooks/useLocalizeRole';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
+import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable } from '../../../../services/nativeDesktop';
+import { useMeetingSessionStore } from '../../../../stores/meetingSessionStore';
 import {
   invokeNativeCommandAction,
   isNativeCommandRuntimeAvailable,
@@ -26,6 +29,7 @@ import ipcService from '../../../../services/ipcService';
 import { Toggle } from '../../../primitives/Toggle';
 import { Badge } from '../../../primitives/Badge';
 import { InputAddSubmenu, type InputAddSubmenuItem } from './InputAddSubmenu';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 
 interface Props {
   onFileSelect: (files: FileList) => void;
@@ -42,7 +46,8 @@ export const InputAddMenu: React.FC<Props> = ({
   onFileSelect,
   onSelectCapability,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const localizeRole = useLocalizeRole();
   const [open, setOpen] = useState(false);
   const [submenu, setSubmenu] = useState<SubmenuKind | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -96,6 +101,9 @@ export const InputAddMenu: React.FC<Props> = ({
     }
     setDraftMemoryOff(next);
   };
+  // 「记这场会」：只在桌面端出现（录音靠本机采集）；已在记录时禁用，录制条上操作
+  const meetingRecording = useMeetingSessionStore((s) => Boolean(s.status?.current));
+  const startMeeting = useMeetingSessionStore((s) => s.start);
   const [lastFrontApp, setLastFrontApp] = useState<AppshotsLastFrontApp | null>(null);
   const [appshotsEnabled, setAppshotsEnabled] = useState(true);
   const [lastFrontAppLoading, setLastFrontAppLoading] = useState(false);
@@ -224,30 +232,33 @@ export const InputAddMenu: React.FC<Props> = ({
     id: item.id,
     label: item.label,
     sublabel: item.kind !== 'skill' && expertOptionalIds.has(item.id)
-      ? t.chatInput.connectorSource.menuRecommended.replace('{expert}', activeExpert?.name || activeExpert?.id || '')
+      ? t.chatInput.connectorSource.menuRecommended.replace('{expert}', activeExpert ? localizeRole(activeExpert.id, { name: activeExpert.displayName || activeExpert.name || activeExpert.id }).name : '')
       : undefined,
     description: item.kind === 'skill'
       ? item.description
       : item.kind === 'connector'
         ? item.detail || item.capabilities.join(' · ')
         // MCP server：优先展示与能力中心「连接器」页同源的目录描述，没有才回退工具数
-        : item.description || item.error || (item.toolCount > 0 ? t.inputAddMenu.submenuMcpTools.replace('{count}', String(item.toolCount)) : undefined),
+        : item.description || item.error || (item.toolCount > 0 ? interpolatePlural(t.inputAddMenu.submenuMcpTools, item.toolCount) : undefined),
     selected: item.selected,
   }));
   const teamItems: InputAddSubmenuItem[] = recipes.map((recipe) => ({
     id: recipe.id,
     label: recipe.name,
-    sublabel: recipe.lead ? t.inputAddMenu.teamLeadPrefix.replace('{lead}', recipe.lead.roleId) : undefined,
+    sublabel: recipe.lead ? t.inputAddMenu.teamLeadPrefix.replace('{lead}', localizeRole(recipe.lead.roleId, { name: recipe.lead.roleId }).name) : undefined,
     description: recipe.description,
     selected: recipe.id === selectedTeamRecipeId,
   }));
-  const expertItems: InputAddSubmenuItem[] = expertEntries.map((entry) => ({
-    id: entry.id,
-    label: entry.name || entry.id,
-    sublabel: entry.profession,
-    description: entry.description,
-    selected: entry.id === activeAgentId,
-  }));
+  const expertItems: InputAddSubmenuItem[] = expertEntries.map((entry) => {
+    const localized = localizeRole(entry.id, { name: entry.displayName || entry.name || entry.id, profession: entry.profession });
+    return {
+      id: entry.id,
+      label: localized.name,
+      sublabel: localized.profession,
+      description: localizeBuiltinRoleCopy(entry.id, { description: entry.description }, language).description,
+      selected: entry.id === activeAgentId,
+    };
+  });
   useEffect(() => {
     if (open && !recipesLoaded) void refreshRecipes();
   }, [open, recipesLoaded, refreshRecipes]);
@@ -363,6 +374,25 @@ export const InputAddMenu: React.FC<Props> = ({
               <span className="max-w-[9rem] truncate text-[10px] text-zinc-500">{lastFrontAppReason}</span>
             )}
           </button>
+
+          {isNativeDesktopAvailable() && (
+            <button /* ds-allow:button: 添加菜单整行热区（图标+标签+提示），与上方上传项同形，Button primitive 不适配 */
+              type="button"
+              data-testid="input-add-meeting"
+              disabled={meetingRecording}
+              onClick={() => { void startMeeting(); closeMenu(); }}
+              onMouseEnter={closeSubmenuNow}
+              className="w-full flex items-center gap-2 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-700 transition-colors text-left disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Mic className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{t.inputAddMenu.meetingLabel}</span>
+                <span className="block truncate text-[10px] text-zinc-500">
+                  {meetingRecording ? t.inputAddMenu.meetingRecordingHint : t.inputAddMenu.meetingHint}
+                </span>
+              </span>
+            </button>
+          )}
 
           <div className="border-t border-zinc-700/60 mt-1 pt-1">
             {([

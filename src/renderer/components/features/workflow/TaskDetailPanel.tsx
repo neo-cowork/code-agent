@@ -4,6 +4,7 @@
 // ============================================================================
 
 import React, { memo, useMemo } from 'react';
+import { humanizeInternalText, type InternalTextLanguage } from '@shared/humanizeInternalText';
 import type { TaskNodeData } from '../../../../shared/contract/dagVisualization';
 import {
   TASK_STATUS_COLORS,
@@ -11,6 +12,8 @@ import {
   formatDuration,
   formatCost,
 } from '../../../../shared/contract/dagVisualization';
+import { useAppStore } from '../../../stores/appStore';
+import { formatDateTime } from '../../../utils/formatDateTime';
 
 interface TaskDetailPanelProps {
   task: TaskNodeData | null;
@@ -21,6 +24,8 @@ interface TaskDetailPanelProps {
  * 任务详情面板
  */
 export const TaskDetailPanel = memo(({ task, onClose }: TaskDetailPanelProps) => {
+  // hooks 必须在早退 return 之前调用；语言来自全局 store（本面板无 i18n 文案树）。
+  const language = useAppStore((state) => state.language);
   if (!task) return null;
 
   const colors = TASK_STATUS_COLORS[task.status];
@@ -65,7 +70,7 @@ export const TaskDetailPanel = memo(({ task, onClose }: TaskDetailPanelProps) =>
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {/* 基本信息 */}
         <Section title="Basic Info">
-          <InfoRow label="Task ID" value={task.taskId} mono />
+          <InfoRow label="Task ID" value={<InternalValue input={task.taskId} language={language} />} mono />
           <InfoRow label="Type" value={task.type} />
           <InfoRow label="Status" value={task.status} />
           <InfoRow label="Priority" value={task.priority} />
@@ -82,10 +87,10 @@ export const TaskDetailPanel = memo(({ task, onClose }: TaskDetailPanelProps) =>
         {/* 时间信息 */}
         <Section title="Timing">
           {task.startedAt && (
-            <InfoRow label="Started" value={new Date(task.startedAt).toLocaleString()} />
+            <InfoRow label="Started" value={formatDateTime(task.startedAt, language)} />
           )}
           {task.completedAt && (
-            <InfoRow label="Completed" value={new Date(task.completedAt).toLocaleString()} />
+            <InfoRow label="Completed" value={formatDateTime(task.completedAt, language)} />
           )}
           {actualDuration !== null && (
             <InfoRow label="Duration" value={formatDuration(actualDuration)} />
@@ -156,9 +161,7 @@ export const TaskDetailPanel = memo(({ task, onClose }: TaskDetailPanelProps) =>
             {task.output.data && Object.keys(task.output.data).length > 0 && (
               <div className="mt-2">
                 <p className="text-xs text-gray-500 mb-1">Data:</p>
-                <pre className="text-xs bg-gray-800 p-2 rounded overflow-x-auto">
-                  {JSON.stringify(task.output.data, null, 2)}
-                </pre>
+                <InternalValue input={JSON.stringify(task.output.data, null, 2)} language={language} />
               </div>
             )}
           </Section>
@@ -194,6 +197,22 @@ export const TaskDetailPanel = memo(({ task, onClose }: TaskDetailPanelProps) =>
 });
 
 TaskDetailPanel.displayName = 'TaskDetailPanel';
+
+function InternalValue({ input, language }: { input: string; language: InternalTextLanguage }) {
+  const presentation = humanizeInternalText(input, language);
+  const details = presentation.collapseIntoDetails;
+  return (
+    <div>
+      <span>{presentation.text}</span>
+      {details && (
+        <details key={input} className="mt-2">
+          <summary className="text-xs cursor-pointer">{details.label}</summary>
+          <pre className="text-xs bg-gray-800 p-2 rounded overflow-x-auto">{details.details}</pre>
+        </details>
+      )}
+    </div>
+  );
+}
 
 /**
  * 区块组件
@@ -234,14 +253,14 @@ const InfoRow = memo(({
   mono = false,
 }: {
   label: string;
-  value: string;
+  value: React.ReactNode;
   mono?: boolean;
 }) => (
   <div className="flex justify-between items-center py-1">
     <span className="text-xs text-gray-500">{label}</span>
-    <span className={`text-sm text-gray-300 ${mono ? 'font-mono text-xs' : ''}`} /* ds-allow:color: InfoRow 只在 TaskDetailPanel 根容器固定 bg-gray-900 内渲染 */>
+    <div className={`text-sm text-gray-300 ${mono ? 'font-mono text-xs' : ''}`} /* ds-allow:color: InfoRow 只在 TaskDetailPanel 根容器固定 bg-gray-900 内渲染 */>
       {value}
-    </span>
+    </div>
   </div>
 ));
 

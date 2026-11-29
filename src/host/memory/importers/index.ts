@@ -31,6 +31,8 @@ interface MemoryImporterDatabase {
   }): MemoryRecord[];
   createMemory(data: Omit<MemoryRecord, 'id' | 'accessCount' | 'createdAt' | 'updatedAt'>): MemoryRecord;
   updateMemory(id: string, updates: Partial<MemoryRecord>): MemoryRecord | null;
+  findMemoryByEntryId(entryId: string): MemoryRecord | null;
+  listMemoriesWithInjectionFeedback(): MemoryRecord[];
 }
 
 const ADAPTERS: MemoryImporterAdapter[] = [
@@ -145,6 +147,7 @@ export async function dryRunMemoryHarnessImport(
           adapterId: item.adapterId,
           sourcePath: item.sourcePath,
           reason: 'directive-already-imported',
+          contentHash: hash,
         });
         continue;
       }

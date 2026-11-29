@@ -118,6 +118,8 @@ describe('group-listen template fill step', () => {
     expect(chatSelect.value).toBe('oc_release');
 
     fireEvent.click(screen.getByText('创建任务'));
+    // 无角色（模板没选角色）先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
+    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
     await waitFor(() => expect(cronStore.createJob).toHaveBeenCalledTimes(1));
     const payload = cronStore.createJob.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(payload.schedule).toEqual({
@@ -128,5 +130,54 @@ describe('group-listen template fill step', () => {
     expect(payload.maxRunBudget).toBe(0.5);
     expect((payload.action as Record<string, unknown>).prompt).toBe('有人提到发布就总结给我');
     expect((payload.action as Record<string, unknown>).type).toBe('agent');
+  });
+
+  it('limit boxes in the fill step flow into the createJob payload', async () => {
+    await openGroupListenFillStep();
+    fireEvent.change(controlForLabel(/^要做什么/), { target: { value: '总结催款' } });
+    fireEvent.change(await screen.findByLabelText(/^触发账号/), { target: { value: feishuAccount.id } });
+    fireEvent.change(await screen.findByLabelText('限定会话 / 群（可选）'), { target: { value: 'oc_release' } });
+    fireEvent.change(screen.getByTestId('cron-event-prefilter-input'), { target: { value: '只处理催款的消息' } });
+    fireEvent.change(screen.getByTestId('cron-event-max-runs-input'), { target: { value: '10' } });
+    fireEvent.click(screen.getByText('创建任务'));
+    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect(cronStore.createJob).toHaveBeenCalledTimes(1));
+    const payload = cronStore.createJob.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload.schedule).toEqual({
+      type: 'event', source: 'channel', eventName: 'message', accountId: 'account-feishu', chatId: 'oc_release',
+      prefilter: '只处理催款的消息', maxRunsPerHour: 10,
+    });
+  });
+
+  it('clears the required-fields banner as the last missing field is filled', async () => {
+    render(<CronJobEditor isOpen job={null} onClose={() => undefined} />);
+    fireEvent.click(screen.getByText('从模板创建'));
+    fireEvent.click(await screen.findByText('飞书表格行变更监听'));
+
+    fireEvent.click(screen.getByText('创建任务'));
+    expect(await screen.findByText('请填写：Base App Token、数据表 ID')).toBeTruthy();
+
+    fireEvent.change(controlForLabel('Base App Token'), { target: { value: 'app_token' } });
+    await waitFor(() => expect(screen.getByText('请填写：数据表 ID')).toBeTruthy());
+    fireEvent.change(controlForLabel('数据表 ID'), { target: { value: 'tbl_123' } });
+    await waitFor(() => expect(screen.queryByText('请填写：数据表 ID')).toBeNull());
+  });
+
+  it('keeps a save error visible while editing a valid template field', async () => {
+    cronStore.createJob.mockRejectedValueOnce(new Error('保存失败'));
+    render(<CronJobEditor isOpen job={null} onClose={() => undefined} />);
+    fireEvent.click(screen.getByText('从模板创建'));
+    fireEvent.click(await screen.findByText('网页更新提醒'));
+
+    const url = controlForLabel('网页地址');
+    fireEvent.change(url, { target: { value: 'https://example.com' } });
+    fireEvent.click(screen.getByText('创建任务'));
+    expect(cronStore.createJob).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    expect(await screen.findByText('保存失败')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('cron-pending-routine-back'));
+
+    fireEvent.change(controlForLabel('网页地址'), { target: { value: 'https://example.org' } });
+    expect(screen.getByText('保存失败')).toBeTruthy();
   });
 });

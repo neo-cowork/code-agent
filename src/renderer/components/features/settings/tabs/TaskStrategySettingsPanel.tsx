@@ -9,9 +9,14 @@ import type {
   TaskStrategyProfileId,
 } from '@shared/contract';
 import { PROVIDER_MODELS } from '@shared/constants';
-import { buildRuntimeModelOptions } from '@shared/modelRuntime';
+import { buildRuntimeModelOptions, isDynamicCustomProviderId, isRuntimeProviderAvailable } from '@shared/modelRuntime';
 import { Button, Select, Toggle } from '../../../primitives';
 import { useI18n } from '../../../../hooks/useI18n';
+import type { Language } from '../../../../i18n';
+import { isWebMode } from '../../../../utils/platform';
+import { modelKeyOptionLabel } from './modelKeyOptionLabel';
+import { localizeModelLabel } from '../../../../i18n/modelLabelDisplay';
+import { resolveProviderLabel } from '../../../../i18n/providerDisplay';
 
 // 自动模式下四档都要可见可改：代码/文件/产物任务运行时走 profiles.main（modelDecision.applyStrategySlot），
 // 它不跟随默认模型，藏起来就是一个看不见、改不了却在生效的配置。
@@ -31,8 +36,16 @@ function parseOptionValue(value: string): { provider: ModelProvider; model: stri
   return { provider: provider as ModelProvider, model };
 }
 
-function modelLabel(provider: string, model: string): string {
-  return `${provider}/${model}`;
+function modelLabel(
+  provider: ModelProvider,
+  model: string,
+  displayName: string | undefined,
+  language: Language,
+): string {
+  const prefix = isDynamicCustomProviderId(provider)
+    ? resolveProviderLabel(provider, displayName, language)
+    : provider;
+  return `${prefix}/${model}`;
 }
 
 // 记忆整理模型 Select 的「跟随快速模型」哨兵值：选中即清除 routing.memory 覆盖。
@@ -42,6 +55,8 @@ export interface TaskStrategySettingsPanelProps {
   settings: AppSettings | null;
   providerConfigs: Partial<Record<string, ModelProviderSettings>>;
   config: ModelConfig;
+  /** Saved default, independent of the provider currently being edited. */
+  defaultModel: Pick<ModelConfig, 'provider' | 'model'>;
   strategy: TaskModelStrategySettings | null;
   disabled?: boolean;
   /** 改动即存：开关 / 四档模型修改后立即调用持久化 */
@@ -54,12 +69,13 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
   settings,
   providerConfigs,
   config,
+  defaultModel,
   strategy,
   disabled,
   onChange,
   onMemoryRouteChange,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const strategyText = t.settings.model.taskStrategy;
   const effectiveSettings = useMemo<AppSettings | null>(() => {
     if (!settings) return null;
@@ -76,6 +92,9 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
     };
   }, [providerConfigs, settings, strategy]);
 
+  const optionLabel = (provider: ModelProvider, modelId: string, label: string) => modelKeyOptionLabel(
+    localizeModelLabel(modelId, label, language), provider, providerConfigs[provider], t.settings.model.header.keyNeededSuffix,
+  );
   const memoryRoute = settings?.models.routing.memory;
   const effectiveMemoryRoute = memoryRoute ?? settings?.models.routing.fast;
   const profileProviders = useMemo(
@@ -86,30 +105,55 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
     [effectiveMemoryRoute, strategy],
   );
 
-  const modelOptions = useMemo(() => buildRuntimeModelOptions(
+  const runtimeModelOptions = useMemo(() => buildRuntimeModelOptions(
     effectiveSettings,
     PROVIDER_MODELS.map((provider) => provider.id),
-    { includeDisabledProviders: Array.from(new Set([...profileProviders, config.provider])), dedupeProviderGroups: false },
-  ), [config.provider, effectiveSettings, profileProviders]);
+    { includeDisabledProviders: Array.from(new Set([
+      ...profileProviders, config.provider,
+      ...Object.keys(providerConfigs).filter((id) => providerConfigs[id]?.enabled !== false) as ModelProvider[],
+    ])), dedupeProviderGroups: false },
+  ), [config.provider, effectiveSettings, profileProviders, providerConfigs]);
+
+  const modelOptions = useMemo(() => {
+    const options = [...runtimeModelOptions];
+    const provider = providerConfigs[defaultModel.provider];
+    // Only the saved remote default gets the catalog-missing display exemption.
+    // Explicitly disabled models and undiscovered local models stay unavailable.
+    if (defaultModel.model && defaultModel.provider !== 'local'
+      && provider?.enabled !== false && isRuntimeProviderAvailable(defaultModel.provider, provider)
+      && provider?.models?.[defaultModel.model]?.enabled !== false
+      && !options.some((option) => option.provider === defaultModel.provider && option.model === defaultModel.model)) {
+      options.push({
+        provider: defaultModel.provider,
+        model: defaultModel.model,
+        label: modelLabel(defaultModel.provider, defaultModel.model, provider?.displayName, language),
+        providerLabel: provider?.displayName
+          || options.find((option) => option.provider === defaultModel.provider)?.providerLabel
+          || defaultModel.provider,
+        features: [],
+      });
+    }
+    return options;
+  }, [defaultModel.provider, defaultModel.model, language, runtimeModelOptions, providerConfigs]);
 
   // 按 Provider 分组（optgroup）：避免所有已配模型平铺成一长串，effort 噪音靠分组收敛。
   const groupedOptions = useMemo(() => {
     const groups = new Map<string, { label: string; options: typeof modelOptions }>();
     for (const option of modelOptions) {
-      const key = option.providerLabel || option.provider;
+      const key = resolveProviderLabel(option.provider, option.providerLabel, language);
       const group = groups.get(key) ?? { label: key, options: [] as typeof modelOptions };
       group.options.push(option);
       groups.set(key, group);
     }
     return Array.from(groups.values());
-  }, [modelOptions]);
+  }, [language, modelOptions]);
 
-  // 自愈：开启自动切换时，若某档位指向不可用模型，回退到当前默认模型（消除「不可用」）。
+  // 自愈目标必须来自运行时可选列表；展示豁免不授权把其他档位改写成该模型。
   useEffect(() => {
     if (strategy?.mode !== 'auto') return;
     const available = new Set(modelOptions.map((option) => optionValue(option.provider, option.model)));
     const fallback = optionValue(config.provider, config.model);
-    if (!available.has(fallback)) return;
+    if (!runtimeModelOptions.some((option) => optionValue(option.provider, option.model) === fallback)) return;
     let changed = false;
     const profiles = { ...strategy.profiles };
     for (const profile of SELF_HEAL_PROFILES) {
@@ -120,7 +164,7 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
       }
     }
     if (changed) onChange({ ...strategy, profiles });
-  }, [strategy, modelOptions, config.provider, config.model, onChange]);
+  }, [strategy, modelOptions, runtimeModelOptions, config.provider, config.model, onChange]);
 
   if (!strategy) {
     return <div className="text-sm text-zinc-500">{strategyText.loading}</div>;
@@ -143,6 +187,7 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
     });
   };
 
+  const webNote = isWebMode() ? t.settings.webModeBanner.taskStrategyDesktopOnly : undefined;
   const selectedOptionSet = new Set(modelOptions.map((option) => optionValue(option.provider, option.model)));
   // 记忆整理不自愈（用户显式选过的路由不静默改写），但要说清原因并给一键回到跟随快速模型。
   const memoryRouteUnavailable = Boolean(memoryRoute && !selectedOptionSet.has(optionValue(memoryRoute.provider, memoryRoute.model)));
@@ -163,9 +208,11 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
           checked={strategy.mode === 'auto'}
           onChange={(checked) => patchStrategy({ mode: checked ? 'auto' : 'manual' })}
           disabled={disabled}
+          title={webNote}
           aria-label={strategyText.toggleAriaLabel}
         />
       </label>
+      {webNote ? <p className="text-xs text-zinc-500">{webNote}</p> : null}
 
       {strategy.mode === 'auto' && (
         <div className="grid gap-2 sm:grid-cols-2">
@@ -191,14 +238,15 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
                     if (parsed) patchProfile(profile, parsed);
                   }}
                   disabled={disabled}
+                  title={webNote}
                   className="w-full"
                 >
-                  {unavailable ? <option value={value}>{modelLabel(slot.provider, slot.model)}{strategyText.unavailableSuffix}</option> : null}
+                  {unavailable ? <option value={value}>{optionLabel(slot.provider, slot.model, modelLabel(slot.provider, slot.model, providerConfigs[slot.provider]?.displayName, language))}{strategyText.unavailableSuffix}</option> : null}
                   {groupedOptions.map((group) => (
                     <optgroup key={group.label} label={group.label}>
                       {group.options.map((option) => (
                         <option key={optionValue(option.provider, option.model)} value={optionValue(option.provider, option.model)}>
-                          {option.label}
+                          {optionLabel(option.provider, option.model, option.label)}
                         </option>
                       ))}
                     </optgroup>
@@ -228,20 +276,21 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
               if (parsed) onMemoryRouteChange(parsed);
             }}
             disabled={disabled}
+            title={webNote}
             className="w-full"
             aria-label={strategyText.memory.label}
           >
             <option value={FOLLOW_FAST_VALUE}>{strategyText.memory.followFast}</option>
             {memoryRoute && memoryRouteUnavailable ? (
               <option value={optionValue(memoryRoute.provider, memoryRoute.model)}>
-                {modelLabel(memoryRoute.provider, memoryRoute.model)}{strategyText.unavailableSuffix}
+                {optionLabel(memoryRoute.provider, memoryRoute.model, modelLabel(memoryRoute.provider, memoryRoute.model, providerConfigs[memoryRoute.provider]?.displayName, language))}{strategyText.unavailableSuffix}
               </option>
             ) : null}
             {groupedOptions.map((group) => (
               <optgroup key={group.label} label={group.label}>
                 {group.options.map((option) => (
                   <option key={optionValue(option.provider, option.model)} value={optionValue(option.provider, option.model)}>
-                    {option.label}
+                    {optionLabel(option.provider, option.model, option.label)}
                   </option>
                 ))}
               </optgroup>
@@ -250,7 +299,7 @@ export const TaskStrategySettingsPanel: React.FC<TaskStrategySettingsPanelProps>
           {memoryRouteUnavailable ? (
             <div data-testid="memory-route-unavailable" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-badge-warning/30 bg-badge-warning px-2.5 py-2">
               <p className="min-w-0 flex-1 text-xs text-badge-warning">{strategyText.memory.unavailableHint}</p>
-              <Button size="sm" variant="secondary" onClick={() => onMemoryRouteChange(null)} disabled={disabled}>
+              <Button size="sm" variant="secondary" onClick={() => onMemoryRouteChange(null)} disabled={disabled} title={webNote}>
                 {strategyText.memory.resetToFollowFast}
               </Button>
             </div>

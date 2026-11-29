@@ -1,3 +1,4 @@
+import { getDisplaySessionTitle } from '../../../../utils/sessionPresentation';
 // ============================================================================
 // AtMentionPopover - @ 触发面板（WorkBuddy 形态，2026-07-29 UX round2 任务 14/15）
 // ============================================================================
@@ -20,7 +21,10 @@ import {
   type AtMentionRow,
   type AtMentionSessionRow,
   type AtMentionTab,
+  libraryRowSubtitle,
 } from './atMentionPanelModel';
+import { interpolatePlural } from '../../../../i18n/interpolate';
+import { useComposerPopoverMaxHeight } from './useComposerPopoverMaxHeight';
 
 interface AtMentionPopoverProps {
   query: string;
@@ -47,8 +51,9 @@ export const AtMentionPopover: React.FC<AtMentionPopoverProps> = ({
   onSelect,
   onHover,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const listRef = useRef<HTMLDivElement>(null);
+  const popoverMaxHeight = useComposerPopoverMaxHeight(listRef, 280);
   const totalCount = libraryRows.length + fileRows.length + sessionRows.length + artifactRows.length;
 
   // 高亮行滚动跟随（同 SlashCommandPopover 的 data-selected 方案）
@@ -65,12 +70,13 @@ export const AtMentionPopover: React.FC<AtMentionPopoverProps> = ({
     <div
       ref={listRef}
       data-at-mention-popover
-      className="absolute bottom-full left-0 right-0 mb-1 elevation-l2 popover-enter rounded-lg z-20 max-h-[280px] overflow-y-auto"
+      style={{ maxHeight: popoverMaxHeight }}
+      className="absolute bottom-full left-0 right-0 mb-1 elevation-l2 popover-enter rounded-lg z-20 overflow-y-auto"
     >
       {/* 任务 15：搜索可见性 —— query 非空回显结果数，空 query 提示可搜索 */}
       <div className="sticky top-0 z-10 elevation-l2 border-b border-zinc-800 px-3 py-1.5 text-[11px] text-zinc-500">
         {query.trim()
-          ? t.mentionPanel.searchEcho.replace('{query}', query).replace('{count}', String(totalCount))
+          ? interpolatePlural(t.mentionPanel.searchEcho, totalCount, { query })
           : t.mentionPanel.emptyHint}
       </div>
 
@@ -115,7 +121,7 @@ export const AtMentionPopover: React.FC<AtMentionPopoverProps> = ({
                   </span>
                 </span>
                 <span className="block truncate text-[10px] text-zinc-500">
-                  {row.item.summary || row.item.pathOrUri}
+                  {libraryRowSubtitle(row.item, t)}
                 </span>
               </span>
               {row.pinned && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-badge-accent" aria-label={t.mentionPanel.pinnedBadge} />}
@@ -134,7 +140,7 @@ export const AtMentionPopover: React.FC<AtMentionPopoverProps> = ({
             const Icon = row.isDirectory ? Folder : FileIcon;
             return (
               <button /* ds-allow:button: 面板候选行是图标+双行文字的整行热区，Button primitive 不适配 */
-                key={`file:${row.path}`}
+                key={row.source === 'attachment' ? `file:attachment:${row.name}` : `file:${row.path}`}
                 type="button"
                 data-selected={index === selectedIndex}
                 onClick={() => onSelect(row)}
@@ -144,7 +150,9 @@ export const AtMentionPopover: React.FC<AtMentionPopoverProps> = ({
                 <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-500" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-xs">{row.name}</span>
-                  {row.dir && <span className="block truncate text-[10px] text-zinc-500">{row.dir}</span>}
+                  {row.source === 'attachment'
+                    ? <span className="block truncate text-[10px] text-zinc-500">{t.mentionPanel.sessionAttachment}</span>
+                    : row.dir && <span className="block truncate text-[10px] text-zinc-500">{row.dir}</span>}
                 </span>
               </button>
             );
@@ -170,12 +178,9 @@ export const AtMentionPopover: React.FC<AtMentionPopoverProps> = ({
               >
                 <History className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-500" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs">{row.title}</span>
+                  <span className="block truncate text-xs">{getDisplaySessionTitle(row.title, language)}</span>
                   <span className="block truncate text-[10px] text-zinc-500">
-                    {t.mentionPanel.sessionMeta
-                      .replace('{time}', formatRelativeTime(t, row.updatedAt))
-                      .replace('{count}', String(row.messageCount))
-                      .replace('{project}', row.projectName || t.mentionPanel.unknownProject)}
+                    {interpolatePlural(t.mentionPanel.sessionMeta, row.messageCount, { time: formatRelativeTime(t, row.updatedAt), project: row.projectName || t.mentionPanel.unknownProject })}
                   </span>
                 </span>
               </button>
@@ -210,7 +215,7 @@ export const AtMentionPopover: React.FC<AtMentionPopoverProps> = ({
                   </span>
                   <span className="block truncate text-[10px] text-zinc-500">
                     {t.mentionPanel.artifactMeta
-                      .replace('{session}', row.sessionTitle || t.mentionPanel.unknownSession)
+                      .replace('{session}', row.sessionTitle ? getDisplaySessionTitle(row.sessionTitle, language) : t.mentionPanel.unknownSession)
                       .replace('{time}', formatRelativeTime(t, row.createdAt))}
                   </span>
                 </span>

@@ -42,10 +42,14 @@ export interface DecisionCardProps {
   headerMeta?: string;
   /** 头部右侧终态徽标等；未传时其他消费方 DOM 不变。 */
   headerEnd?: React.ReactNode;
+  headerLine?: string;
   /** 一行问题句（「允许写入 ~/work/report.md？」） */
   question: string;
   /** 结构化详情区（mono 路径/命令块、边界徽章、任务列表等），由各适配层提供 */
   details?: React.ReactNode;
+  /** Keep the question, context and two actions visible while only details fold. */
+  quietFace?: boolean;
+  faceContent?: React.ReactNode;
   options: DecisionOption[];
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -75,6 +79,7 @@ export interface DecisionCardProps {
   collapseLabel?: string;
   /** 选项改为点即裁决按钮，不再先选单选项再二次确认。 */
   directActions?: boolean;
+  showActionDescriptions?: boolean;
   onDirectAction?: (id: string) => void;
   /** 直裁决模式下的蓝色主按钮；危险卡传 deny。 */
   primaryActionId?: string;
@@ -114,9 +119,12 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   title,
   headerMeta,
   headerEnd,
+  headerLine,
   question,
   details,
   options,
+  quietFace = false,
+  faceContent,
   selectedId,
   onSelect,
   onConfirm,
@@ -135,6 +143,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
   expandLabel = 'Details',
   collapseLabel = 'Collapse',
   directActions = false,
+  showActionDescriptions = false,
   onDirectAction,
   primaryActionId,
   dangerActionId,
@@ -238,24 +247,33 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         key={option.id}
         size="sm"
         variant={primary ? 'primary' : 'ghost'}
-        className={`h-7 shrink-0 rounded-md py-1 ${
+        className={`${showActionDescriptions ? 'h-auto whitespace-normal text-left' : 'h-7'} shrink-0 rounded-md py-1 ${
           dangerAction ? 'border border-red-500/50 text-badge-danger hover:bg-red-500/10 hover:text-badge-danger' : ''
         } ${primary && dangerActionId ? 'ml-auto' : ''}`}
         disabled={option.disabled || submitting}
         loading={submitting && primary}
         onClick={() => onDirectAction?.(option.id)}
       >
-        <span className="inline-flex items-center gap-1.5">
-          {option.label}
-          {option.shortcut && (
-            <kbd className="rounded bg-zinc-700 px-1 py-px font-mono text-[9px] text-zinc-400">
-              {option.shortcut}
-            </kbd>
+        <span className={showActionDescriptions ? 'flex max-w-56 flex-col items-start gap-0.5' : 'inline-flex items-center gap-1.5'}>
+          <span className="inline-flex items-center gap-1.5">
+            {option.label}
+            {option.shortcut && (
+              <kbd className="rounded bg-zinc-700 px-1 py-px font-mono text-[9px] text-zinc-400">
+                {option.shortcut}
+              </kbd>
+            )}
+          </span>
+          {showActionDescriptions && option.description && (
+            <span className={`whitespace-normal break-words text-[11px] font-normal ${primary ? 'text-white/90' : 'text-zinc-400'}`}>{option.description}</span>
           )}
         </span>
       </Button>
     );
   });
+
+  const headerLineContent = headerLine && (
+    <p className="truncate text-xs text-zinc-400" data-testid={`${testId}-header-line`}>{headerLine}</p>
+  );
 
   return (
     <div className={className} data-testid={testId}>
@@ -267,12 +285,40 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         } ${compact ? 'overflow-hidden' : pinActions ? 'flex max-h-[40vh] flex-col overflow-hidden' : ''}`}
         data-view-mode={viewMode}
       >
-        {compact ? (
+        {quietFace ? (
+          <>
+            <div className="flex items-center gap-2 px-3.5 py-2">
+              <span className={`shrink-0 ${danger ? 'text-badge-danger' : 'text-badge-warning'}`}>{icon}</span>
+              <span className="min-w-0 flex-1 break-words text-xs font-semibold text-zinc-200">{title}</span>
+              {headerEnd}
+            </div>
+            <div className="space-y-2 px-4 pb-2" data-testid={`${testId}-face`}>
+              {headerLineContent}
+              <p className="break-words text-[13px] font-semibold leading-[1.5] text-zinc-100">{question}</p>
+              {faceContent}
+              <div className={`flex flex-wrap items-center gap-2 ${dangerActionId ? '' : 'justify-end'}`}>
+                {actionButtons}
+              </div>
+            </div>
+            {onViewModeChange && (
+              <Button size="sm" variant="ghost" className="mx-3 mb-2 h-auto self-start whitespace-normal text-left"
+                aria-expanded={!compact}
+                aria-controls={`${testId}-details`}
+                onClick={() => onViewModeChange(compact ? 'expanded' : 'compact')}>
+                {compact ? expandLabel : collapseLabel}
+              </Button>
+            )}
+            {!compact && <div id={`${testId}-details`} className="min-h-0 space-y-3 overflow-y-auto px-4 pb-3" data-testid={`${testId}-details-scroll`}>{details}</div>}
+          </>
+        ) : compact ? (
           <div className="flex h-10 items-center gap-2 px-3" data-testid={`${testId}-compact-row`}>
             <span className={`shrink-0 ${danger ? 'text-badge-danger' : amber ? 'text-badge-warning' : 'text-badge-info'}`}>
               {icon}
             </span>
-            <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{question}</span>
+            <div className="min-w-0 flex-1">
+              {headerLineContent}
+              <p className="truncate text-xs text-zinc-200">{question}</p>
+            </div>
             {directActions && actionButtons}
             {onViewModeChange && (
               <Button
@@ -311,6 +357,8 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
           )}
         </div>
 
+        {headerLineContent && <div className="shrink-0 px-4 pt-2">{headerLineContent}</div>}
+
         {/* 槽位卡只让详情区滚动；选项与确认区留在可见卡底。其他消费方保持原骨架。 */}
         {pinActions ? (
           <>
@@ -319,6 +367,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
               data-testid={`${testId}-details-scroll`}
             >
               <p className="text-[13px] font-semibold leading-[1.5] text-zinc-100">{question}</p>
+              {faceContent}
               {details}
             </div>
             {options.length > 0 && (
@@ -334,6 +383,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         ) : (
           <div className="space-y-3 max-h-[50vh] overflow-y-auto px-4 py-3">
             <p className="text-[13px] font-semibold leading-[1.5] text-zinc-100">{question}</p>
+            {faceContent}
             {details}
             <div className="space-y-2">
               {directActions ? actionButtons : optionRows}

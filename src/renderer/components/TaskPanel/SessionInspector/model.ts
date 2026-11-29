@@ -49,6 +49,8 @@ export interface TurnOutcomeStamp {
   evidenceCount: number;
   evidenceProblems: readonly string[];
   source: string | null;
+  /** 非用户意图的取消原因；仅 terminal='cancelled' 时出现 */
+  cancelReason?: 'idle_reaped' | 'client_disconnect';
 }
 
 export function readTurnOutcome(event: TraceLedgerEvent): TurnOutcomeStamp | null {
@@ -63,6 +65,7 @@ export function readTurnOutcome(event: TraceLedgerEvent): TurnOutcomeStamp | nul
     evidenceCount: invalidated ? 0 : Array.isArray(data.evidenceRefs) ? data.evidenceRefs.length : 0,
     evidenceProblems: strArray(data.evidenceProblems),
     source: str(data.source),
+    ...(data.cancelReason === 'idle_reaped' || data.cancelReason === 'client_disconnect' ? { cancelReason: data.cancelReason } : {}),
   };
 }
 
@@ -74,6 +77,7 @@ interface ToolDispatchRow {
   success: boolean;
   durationMs: number | null;
   error: string | null;
+  userMessage?: string;
   fromCache: boolean;
   /** 人话活动桶（层1 明细行/活行用；归类规则集中在 classifyToolActivity） */
   bucket: ToolActivityBucket;
@@ -188,6 +192,7 @@ function readToolDispatch(event: TraceLedgerEvent): ToolDispatchRow | null {
     success: data.success === true,
     durationMs: num(data.durationMs),
     error: str(data.error),
+    ...(typeof data.userMessage === 'string' ? { userMessage: data.userMessage } : {}),
     fromCache: data.fromCache === true,
     bucket: classifyToolActivity(toolName),
   };

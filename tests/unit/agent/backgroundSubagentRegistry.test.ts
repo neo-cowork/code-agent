@@ -4,7 +4,10 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { BackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
 import type { SubagentResult } from '../../../src/host/agent/subagentExecutorTypes';
+import { resolveStoppedTaskOutcome } from '../../../src/host/services/commandCenter/sessionTaskStopConclusion';
 import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
+import { appendSubagentLeftoverShellReport } from '../../../src/host/agent/subagentLeftoverShells';
+import { formatSubagentLeftoverShellReport } from '../../../src/shared/i18n/subagentLeftoverShells';
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -240,5 +243,99 @@ describe('BackgroundSubagentRegistry', () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
     expect(reg.drainCompletionNotifications({ sessionId: 'session-adopt', runId: 'run-adopt' })).toHaveLength(1);
     expect(reg.drainCompletionNotifications({ sessionId: 'session-adopt', runId: 'run-adopt' })).toEqual([]);
+  });
+
+  describe('early-stop delivery (background only)', () => {
+    it('turns a stopHint success into a failed entry with the Chinese conclusion and step_cap kind', async () => {
+      const reg = new BackgroundSubagentRegistry();
+      const conclusion = '后台任务做到第 3 步（上限 3 步）就用完了步数，还没有得出最终结果。';
+      const agentId = reg.spawn(async () => ({
+        success: true, output: 'Subagent completed without output', toolsUsed: [], iterations: 3,
+        stopHint: { kind: 'step_cap' as const, conclusion },
+      }));
+      const result = await reg.await(agentId);
+      expect(result).toMatchObject({ success: false, error: conclusion, stopKind: 'step_cap' });
+      expect(reg.getStatus(agentId)?.status).toBe('failed');
+      // 步数用尽不是预算用尽：不能带 BudgetExhausted。
+      expect(reg.getStatus(agentId)?.failureCode).not.toBe(AgentFailureCode.BudgetExhausted);
+    });
+
+    it('keeps the executor step-cap code for a cap hit while carrying the plain conclusion', async () => {
+      const reg = new BackgroundSubagentRegistry();
+      const agentId = reg.spawn(async () => ({
+        success: false, output: '', error: 'Max iterations reached', failureCode: AgentFailureCode.StepCapReached,
+        toolsUsed: [], iterations: 3,
+        stopHint: { kind: 'step_cap' as const, conclusion: '后台任务做到第 3 步（上限 3 步）就用完了步数。' },
+      }));
+      await reg.await(agentId);
+      expect(reg.getStatus(agentId)).toMatchObject({ status: 'failed', error: 'Max iterations reached', failureCode: AgentFailureCode.StepCapReached });
+    });
+
+    it.each(['step_cap', 'no_conclusion'] as const)('keeps the leftover background shell report (by human title, without taskId) after the %s conclusion', async (kind) => {
+      const reg = new BackgroundSubagentRegistry();
+      const conclusion = kind === 'step_cap' ? '后台任务做到第 3 步（上限 3 步）就用完了步数。' : '后台任务停下来了，但没有留下最终结果。';
+      const report = formatSubagentLeftoverShellReport(
+        [{ title: '本地预览服务', elapsedMs: 1000, mayAwaitSystemPrompt: false }], 'zh',
+      );
+      // 与完成路径同形：output 已带报告，stopHint 带同一份报告对象（不重扫 shell）。
+      const agentId = reg.spawn(async () => ({
+        success: true, toolsUsed: [], iterations: 3,
+        output: appendSubagentLeftoverShellReport('Subagent completed without output', report),
+        stopHint: { kind, conclusion, leftoverReport: report },
+      }));
+      const result = await reg.await(agentId);
+      const output = reg.getStatus(agentId)?.result?.output ?? '';
+      expect(result?.output).toBe(output);
+      expect(output.startsWith(conclusion)).toBe(true);
+      expect(output).toContain('本地预览服务');
+      expect(output).toContain('仍在运行，可手动停止。');
+      // 判定与错误文本不动：error 仍只是结论，不混入报告。
+      expect(reg.getStatus(agentId)).toMatchObject({ status: 'failed', error: conclusion });
+    });
+
+    it.each(['<tool_call>x</tool_call>', '<tool_call>{'])('fails a success whose output is only tool-call markup (%s)', async (output) => {
+      const reg = new BackgroundSubagentRegistry();
+      const agentId = reg.spawn(async () => ({ success: true, output, toolsUsed: [], iterations: 1 }));
+      const result = await reg.await(agentId);
+      const sentence = resolveStoppedTaskOutcome({ status: 'completed', detail: '' }).detail;
+      expect(result).toMatchObject({ success: false, error: sentence, stopKind: 'no_conclusion' });
+      expect(reg.getStatus(agentId)?.status).toBe('failed');
+    });
+
+    it('keeps prose mixed with tool-call markup as completed', async () => {
+      const reg = new BackgroundSubagentRegistry();
+      const agentId = reg.spawn(async () => fakeResult('页面标题是 Example Domain。<tool_call>x</tool_call>'));
+      const result = await reg.await(agentId);
+      expect(result?.success).toBe(true);
+      expect(reg.getStatus(agentId)?.status).toBe('completed');
+    });
+
+    it('a user Stop that settles with empty output stays a cancellation, never a "stopped without conclusion" failure', async () => {
+      const reg = new BackgroundSubagentRegistry();
+      let finish: (() => void) | undefined;
+      const agentId = reg.spawn(() => new Promise<SubagentResult>((resolve) => {
+        finish = () => resolve({ success: true, output: '', toolsUsed: [], iterations: 0 });
+      }), { sessionId: 'session-stop', abort: () => finish?.() });
+
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+      const [fired] = reg.cancelSession('session-stop');
+      await fired.settled;
+
+      expect(reg.getStatus(agentId)?.status).toBe('completed');
+      expect(reg.getStatus(agentId)?.result?.stopKind).toBeUndefined();
+      expect(reg.getStatus(agentId)?.error).toBeUndefined();
+    });
+
+    it('keeps the raw error on the entry (diagnosis) for thrown and returned failures', async () => {
+      const reg = new BackgroundSubagentRegistry();
+      const thrown = reg.spawn(async () => { throw new Error('Durable Run persistence is unavailable'); });
+      const returned = reg.spawn(async () => ({
+        success: false, output: '', error: 'budget exhausted', toolsUsed: [], iterations: 1,
+      }));
+      await reg.await(thrown);
+      await reg.await(returned);
+      expect(reg.getStatus(thrown)?.error).toBe('Durable Run persistence is unavailable');
+      expect(reg.getStatus(returned)?.error).toBe('budget exhausted');
+    });
   });
 });

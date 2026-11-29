@@ -1,3 +1,5 @@
+import { clearEnvResumeWaiter } from './envResumeWaiter';
+import { parkEnvBlockedRun, readEnvContinuationPlan, type DurableParkInput } from './envRunParking';
 import {
   createRunContext,
   createRunHandle,
@@ -52,17 +54,20 @@ import path from 'node:path';
 import { isNativeRecoveryDescriptor, type NativeRecoveryDescriptor } from './nativeRecoveryHost';
 import type { ConversationModelSpec } from '../../shared/contract/conversationEnvelope';
 import { createKeyedSerializer } from './keyedSerializer';
+import { assertCurrentDurableHandle, renewDurableLease, renewHeartbeatedLeasesBeforeSweep } from './durableLeaseGuards';
 import { findRecoveredWaitingRun as matchRecoveredWaitingRun, findSupersededSessionRoots, settleModelOpsForManualContinue, supersedeSessionRoots, terminalRecoveredWaitingRunOnce } from './recoveredWaitingRun';
 import { isDurableResumeQueued } from './durableRecoveryQueueState';
-import { asNativeAgentTeamProjectionState, isDurableActiveSessionConstraint, isHeartbeatFencingError, isSqliteBusyError, mergeAgentTeamProjectionState } from './runRegistrySupport';
+import { agentTeamOperationIds, asNativeAgentTeamProjectionState, isDurableActiveSessionConstraint, isHeartbeatFencingError, isSqliteBusyError, mergeAgentTeamProjectionState } from './runRegistrySupport';
 import { armQuotaWaitOnPark, clearQuotaWaitTimer } from './quotaWaitTimer';
 import { resolveAdoptedRecoveryWorkspace } from './adoptedRecoveryWorkspace';
 import { createLogger } from '../services/infra/logger';
 
+import { settleParentRunTerminal } from './parentRunTerminalSettlement';
+import { settleDetachedToolOperations } from './detachedToolOperations';
+import { backgroundPrimaryRunStarted } from '../session/backgroundSettlementHold';
 const logger = createLogger('RunRegistry');
 
 const HEARTBEAT_TRANSIENT_RETRY_WINDOWS = 2;
-
 export class RunSessionConflictError extends Error {
   readonly code = 'RUN_SESSION_CONFLICT';
 
@@ -87,7 +92,6 @@ export interface ExternalDurableRunStart {
   handle: RunHandle;
   launchOperation: PendingOperation;
 }
-
 export class RunRegistry implements AgentTeamDurableParentHost {
   private readonly handlesByRunId = new Map<string, RunHandle>();
   private readonly runIdBySessionId = new Map<string, string>();
@@ -342,9 +346,9 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     return { handle, launchOperation };
   }
 
-  async heartbeatDurable(runId: string, now = Date.now()): Promise<RunOwnerLease> {
+  async heartbeatDurable(runId: string, now = Date.now(), via: 'heartbeat' | 'sweep' = 'heartbeat'): Promise<RunOwnerLease> {
     const live = this.requireDurableOwner(runId);
-    const owner = await this.requireKernel().heartbeat(runId, live.owner, now);
+    const owner = await renewDurableLease(this.requireKernel(), runId, live.owner, now, via);
     this.durableOwners.set(runId, { ...live, owner });
     return owner;
   }
@@ -377,21 +381,25 @@ export class RunRegistry implements AgentTeamDurableParentHost {
           ...(input.autoResumeCount === undefined ? {} : { autoResumeCount: input.autoResumeCount }),
           ...(input.clearInterruptCause ? { clearInterruptCause: true } : {}),
           ...(input.quotaWaitDueAt !== undefined ? { quotaWaitDueAt: input.quotaWaitDueAt } : {}),
+          ...(input.envBlocked ? { envBlocked: input.envBlocked } : {}),
         }));
       }
+      if (input.status !== 'waiting') clearEnvResumeWaiter(runId);
       this.durableCheckpointStates.set(runId, input.state);
       return checkpoint;
     });
   }
 
-  async parkDurable(runId: string, input: { now?: number; reason?: 'user_stop' | 'quota_wait'; dueAt?: number } = {}, expected?: RunHandle): Promise<void> {
-    if (expected && this.handlesByRunId.get(runId) !== expected) throw new Error(`Durable Run park fenced by stale handle: ${runId}`);
+  async parkDurable(runId: string, input: DurableParkInput = {}, expected?: RunHandle): Promise<void> {
+    assertCurrentDurableHandle('park', runId, expected, this.handlesByRunId.get(runId), this.durableOwners.get(runId));
+    clearEnvResumeWaiter(runId);
+    if (input.reason === 'env_blocked') { clearQuotaWaitTimer(runId); await parkEnvBlockedRun(this, runId, input); return; }
     const envelope = this.durableEnvelopes.get(runId); if (!envelope) throw new Error(`Durable Run ${runId} is not active`); const now = input.now ?? Date.now(); const cause = input.reason ?? 'user_stop'; if (cause !== 'quota_wait') clearQuotaWaitTimer(runId); const dueAt = cause === 'quota_wait' ? input.dueAt : undefined; await this.checkpointDurable(runId, { now, status: 'waiting', state: this.durableCheckpointStates.get(runId), engineCursor: envelope.cursor.engineCursor, pendingOperations: envelope.pendingOperations ?? [], childRuns: envelope.childRuns, interruptCause: cause, ...(dueAt !== undefined ? { quotaWaitDueAt: dueAt } : {}), events: [{ type: 'run_interrupted', payload: { cause, ...(dueAt !== undefined ? { dueAt } : {}) }, recordedAt: now }] }); if (dueAt !== undefined) armQuotaWaitOnPark({ runId, sessionId: envelope.sessionId, dueAt, now });
   }
 
   /** Reset the automatic restart budget when a user explicitly continues a parked run. */
   async resetDurableResumeBudget(runId: string, now = Date.now()): Promise<void> {
-    clearQuotaWaitTimer(runId); const envelope = this.durableEnvelopes.get(runId); if (!envelope) throw new Error(`Durable Run ${runId} is not active`);
+    clearEnvResumeWaiter(runId); clearQuotaWaitTimer(runId); const envelope = this.durableEnvelopes.get(runId); if (!envelope) throw new Error(`Durable Run ${runId} is not active`);
     await this.checkpointDurable(runId, { now, status: 'running', state: this.durableCheckpointStates.get(runId), engineCursor: envelope.cursor.engineCursor, pendingOperations: settleModelOpsForManualContinue(envelope.pendingOperations ?? [], now, envelope), childRuns: envelope.childRuns, clearInterruptCause: true, autoResumeCount: 0, events: [{ type: 'manual_resume_requested', payload: { sessionId: envelope.sessionId }, recordedAt: now }] });
   }
   async checkpointNativeModelOperation(input: {
@@ -603,7 +611,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     const previousProjection = asNativeAgentTeamProjectionState(previousState);
     const teamProjection = previousProjection?.teams.find((team) => team.teamRunId === input.teamRunId);
     const pendingOperations: PendingOperation[] = (projected.pendingOperations ?? []).map((operation) =>
-      operation.kind === 'child_run' && operation.operationId === teamProjection?.operationId
+      operation.kind === 'child_run' && operation.operationId === (teamProjection?.operationId ?? agentTeamOperationIds.get(input.teamRunId))
         ? {
             ...operation,
             status: input.status === 'completed' ? 'succeeded' : 'failed',
@@ -619,7 +627,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
       state: mergeAgentTeamProjectionState(previousState, {
         teamRunId: input.teamRunId,
         treeId: teamProjection?.treeId ?? input.teamRunId,
-        operationId: teamProjection?.operationId ?? '',
+        operationId: teamProjection?.operationId ?? agentTeamOperationIds.get(input.teamRunId) ?? '',
         status: input.status,
         resultRef: input.resultRef,
       }),
@@ -640,23 +648,23 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     expected?: RunHandle,
   ) {
     return this.serializeDurableMutation(runId, async () => {
-      if (expected && this.handlesByRunId.get(runId) !== expected) {
-        throw new Error(`Durable Run terminal fenced by stale handle: ${runId}`);
-      }
+      assertCurrentDurableHandle('terminal', runId, expected, this.handlesByRunId.get(runId), this.durableOwners.get(runId));
       const live = this.requireDurableOwner(runId);
+      if (input.status === 'completed') await settleDetachedToolOperations(this.durableEnvelopes.get(runId), (cp) => this.checkpointDurable(runId, { ...cp, state: this.durableCheckpointStates.get(runId) }));
       const envelope = await this.requireKernel().terminal({
         ...input,
         runId,
         attempt: live.attempt,
         owner: live.owner,
       });
-      this.durableOwners.delete(runId); clearQuotaWaitTimer(runId);
+      this.durableOwners.delete(runId); clearEnvResumeWaiter(runId); clearQuotaWaitTimer(runId);
       this.durableEnvelopes.delete(runId);
       this.durableCheckpointStates.delete(runId);
       this.stopHeartbeat(runId);
       this.endAttemptSpan(runId, input.status === 'completed' ? 'ok' : input.status === 'cancelled' ? 'cancelled' : 'error', {
         'terminal.status': input.status,
       });
+      await settleParentRunTerminal(envelope, childRunId => this.get(childRunId));
       this.unregister(runId, expected);
       return envelope;
     });
@@ -738,7 +746,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     if (!live) return false;
     const released = await this.requireKernel().release(runId, live.owner, now);
     if (released) {
-      this.durableOwners.delete(runId);
+      this.durableOwners.delete(runId); clearEnvResumeWaiter(runId);
       this.durableEnvelopes.delete(runId);
       this.durableCheckpointStates.delete(runId);
       this.stopHeartbeat(runId);
@@ -748,21 +756,17 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     return released;
   }
 
-  findRecoveredWaitingRun(selector: { runId?: string; sessionId?: string }): { runId: string; sessionId: string } | undefined {
-    return matchRecoveredWaitingRun(
-      this.durableEnvelopes.values(),
-      (runId) => this.handlesByRunId.has(runId),
-      (runId) => this.durableOwners.has(runId),
-      selector,
-    );
+  findRecoveredWaitingRun(selector: { runId?: string; sessionId?: string }, options?: { excludeUserStopParked?: boolean }): { runId: string; sessionId: string } | undefined {
+    return matchRecoveredWaitingRun(this.durableEnvelopes.values(), (runId) => this.handlesByRunId.has(runId), (runId) => this.durableOwners.has(runId), selector, options);
   }
 
-  /** 把 findRecoveredWaitingRun 命中的 run 沿 terminalDurable 规范路径（owner/attempt fence + 事件序号）终态化成 cancelled。 */
+  /** 终态化 findRecoveredWaitingRun 命中的 run 为 cancelled；默认跳过 user_stop 停靠（Stop 幂等），abandonParked 显式放弃。 */
   async terminalRecoveredWaitingRun(
     selector: { runId?: string; sessionId?: string },
     now = Date.now(),
+    options?: { abandonParked?: boolean },
   ): Promise<{ runId: string; sessionId: string; joined?: true } | undefined> {
-    return terminalRecoveredWaitingRunOnce(this, this.recoveredWaitingCancels, selector, now);
+    return terminalRecoveredWaitingRunOnce(this, this.recoveredWaitingCancels, selector, now, options);
   }
 
   /**
@@ -776,6 +780,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
   }
 
   async recoverDurable(now = Date.now()): Promise<RunRehydrationPlan[]> {
+    await renewHeartbeatedLeasesBeforeSweep([...this.heartbeatTimers.keys()], (runId) => this.heartbeatDurable(runId, now, 'sweep'), (runId) => this.standDownDurableRun(runId));
     const plans = await this.requireKernel().recoverOnStartup(now);
     for (const plan of plans) {
       const owner = plan.envelope.owner;
@@ -816,6 +821,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
 
   register(handle: RunHandle): void {
     this.registerHandle(handle, true);
+    backgroundPrimaryRunStarted(handle.context.sessionId, handle.context.runId);
   }
 
   /** 运行从 registry 消失后通知需要观察宿主空闲转场的调用方。 */
@@ -937,6 +943,8 @@ export class RunRegistry implements AgentTeamDurableParentHost {
 
   hasDurableOwner(runId: string): boolean { return this.durableOwners.has(runId); }
 
+  getDurableRehydrationPlan(runId: string): Promise<RunRehydrationPlan> { return readEnvContinuationPlan(this.requireKernel(), runId, this.requireDurableOwner(runId)); }
+
   getDurableCheckpointState(runId: string): unknown { return this.durableCheckpointStates.get(runId); }
 
   getDurableEnvelope(runId: string): RunEnvelope | undefined { const envelope = this.durableEnvelopes.get(runId); return envelope ? { ...envelope, cursor: { ...envelope.cursor } } : undefined; }
@@ -964,6 +972,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
   }
 
   clear(): void {
+    for (const runId of this.durableEnvelopes.keys()) clearEnvResumeWaiter(runId);
     for (const timer of this.heartbeatTimers.values()) clearInterval(timer);
     this.heartbeatTimers.clear();
     for (const runId of [...this.durableTraceContexts.keys()]) {
@@ -1041,7 +1050,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
 
   private async standDownDurableRun(runId: string): Promise<void> {
     const handle = this.handlesByRunId.get(runId);
-    this.stopHeartbeat(runId);
+    this.stopHeartbeat(runId); clearEnvResumeWaiter(runId);
     this.durableOwners.delete(runId); this.durableEnvelopes.delete(runId);
     this.durableCheckpointStates.delete(runId);
     this.endAttemptSpan(runId, 'error', { 'terminal.status': 'stale_owner' });

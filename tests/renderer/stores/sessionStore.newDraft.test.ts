@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findReusableNewSessionDraft } from '../../../src/renderer/stores/sessionStore';
+import { findReusableNewSessionDraft, isBlankNewSession } from '../../../src/renderer/stores/sessionStore';
 import type { SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
 
 function session(overrides: Partial<SessionWithMeta>): SessionWithMeta {
@@ -59,5 +59,57 @@ describe('findReusableNewSessionDraft', () => {
       todos: [],
       workingDirectory: null,
     })?.id).toBe('draft-1');
+  });
+});
+
+describe('explicit space draft reuse', () => {
+  it('reuses a blank draft only when the requested space id matches', () => {
+    const draft = session({ id: 'space-draft', projectId: 'proj_space', workingDirectory: undefined });
+    const params = {
+      sessions: [draft],
+      currentSessionId: draft.id,
+      messages: [],
+      todos: [],
+      workingDirectory: null,
+    };
+    expect(findReusableNewSessionDraft({ ...params, projectId: 'proj_space' })?.id).toBe('space-draft');
+    expect(findReusableNewSessionDraft({ ...params, projectId: 'proj_other' })).toBeNull();
+  });
+
+  it('does not reuse an explicit space draft for a plain new task', () => {
+    const draft = session({ id: 'space-draft', projectId: 'proj_space' });
+    expect(findReusableNewSessionDraft({
+      sessions: [draft],
+      currentSessionId: draft.id,
+      messages: [],
+      todos: [],
+    })).toBeNull();
+  });
+
+  it('still reuses an unsorted blank draft for a plain new task', () => {
+    const draft = session({ id: 'unsorted-draft', projectId: 'proj_unsorted' });
+    expect(findReusableNewSessionDraft({
+      sessions: [draft],
+      currentSessionId: draft.id,
+      messages: [],
+      todos: [],
+    })?.id).toBe('unsorted-draft');
+  });
+});
+
+describe('blank placeholder titles in either UI language', () => {
+  it.each(['新对话', 'New conversation', 'New Chat', '新会话', ''])('recognises %j without changing stored text', (title) => {
+    const draft = session({ title });
+    expect(isBlankNewSession(draft)).toBe(true);
+    expect(findReusableNewSessionDraft({ sessions: [draft], currentSessionId: draft.id, messages: [], todos: [] })).toBe(draft);
+    expect(draft.title).toBe(title);
+    expect(isBlankNewSession({ ...draft, messageCount: 1 })).toBe(false);
+    expect(isBlankNewSession({ ...draft, turnCount: 1 })).toBe(false);
+    expect(isBlankNewSession({ ...draft, isArchived: true })).toBe(false);
+  });
+  it('keeps a named empty conversation distinct from a blank draft', () => {
+    expect(isBlankNewSession(session({ title: 'Trip planning' }))).toBe(false);
+    expect(isBlankNewSession(session({ title: 'Session Native Workspace' }))).toBe(false);
+    expect(isBlankNewSession(session({ title: 'CLI Session notes' }))).toBe(false);
   });
 });

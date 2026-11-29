@@ -19,6 +19,7 @@ vi.mock('../../../../../src/host/connectors', () => ({
 }));
 
 import { calendarModule } from '../../../../../src/host/tools/modules/connectors/calendar';
+import { CalendarFailure } from '../../../../../src/host/connectors/native/calendar';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -100,7 +101,12 @@ describe('calendarModule (native)', () => {
       const result = await run({ action: 'get_status' });
       expect(result.ok).toBe(true);
       if (result.ok) {
-        expect(result.output).toContain('Calendar connector: unavailable');
+        expect(result.output).toContain(
+          'Calendar is not connected on this computer, so calendar events cannot be read.',
+        );
+        expect(result.meta?.modelGuidance).toContain('Connectors page');
+        expect(result.output).not.toMatch(/connector:\s*(unavailable|connected|disconnected)/i);
+        expect(result.output).not.toContain('Capabilities:');
         expect(result.meta).toMatchObject({
           status: {
             connected: false,
@@ -115,14 +121,42 @@ describe('calendarModule (native)', () => {
       getMock.mockReturnValue(undefined);
       const result = await run({ action: 'list_calendars' });
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.code).toBe('NOT_INITIALIZED');
+      if (!result.ok) {
+        expect(result.code).toBe('NOT_INITIALIZED');
+        expect(result.error).toContain('Calendar is not connected on this computer, so calendar events cannot be read');
+        expect(result.error).toContain('Connectors page');
+        expect(result.error).toContain('能力中心 > 连接器');
+        expect(result.error).not.toContain('设置 > 连接器');
+        expect(result.error).toContain('never state that there are no events');
+        expect(result.error).toContain('other sources');
+        expect(result.error).not.toContain('connector is not available');
+      }
     });
 
-    it('wraps connector errors', async () => {
-      execMock.mockRejectedValue(new Error('boom'));
+    it('passes the EventKit failure code through (not_authorized drives the permission card) with no native detail', async () => {
+      for (const code of ['not_authorized', 'not_found', 'unavailable', 'read_failed'] as const) {
+        execMock.mockRejectedValueOnce(new CalendarFailure(code));
+        const ctx = makeCtx();
+        const result = await run({ action: 'list_events' }, ctx);
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+          expect(result.code).toBe(code);
+          expect(result.error).toBe(new CalendarFailure(code).message);
+          expect(result.error).not.toMatch(/osascript|AppleScript|Automation|自动化/);
+        }
+        expect(vi.mocked(ctx.logger.warn).mock.calls[0][1]).toEqual({ connector: 'calendar', code });
+      }
+    });
+
+    it('keeps connector validation errors intact instead of rewriting to a retry hint', async () => {
+      execMock.mockRejectedValue(new Error('end_ms must be greater than or equal to start_ms'));
       const result = await run({ action: 'get_status' });
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error).toContain('Calendar connector failed: boom');
+      if (!result.ok) {
+        expect(result.error).toContain('end_ms must be greater than or equal to start_ms');
+        expect(result.code).toBe('CONNECTOR_FAILED');
+        expect(result.error).not.toContain('读取失败');
+      }
     });
   });
 
@@ -134,9 +168,10 @@ describe('calendarModule (native)', () => {
       const result = await run({ action: 'get_status' });
       expect(result.ok).toBe(true);
       if (result.ok) {
-        expect(result.output).toContain('Calendar connector: connected');
-        expect(result.output).toContain('EventKit OK');
-        expect(result.output).toContain('Capabilities: read, write');
+        expect(result.output).toContain('Calendar is connected. EventKit OK.');
+        expect(result.output).toContain('It supports read and write.');
+        expect(result.output).not.toMatch(/connector:\s*(unavailable|connected|disconnected)/i);
+        expect(result.output).not.toContain('Capabilities:');
         expect(result.meta).toMatchObject({
           action: 'get_status',
           connector: 'calendar',
@@ -145,6 +180,34 @@ describe('calendarModule (native)', () => {
         const artifact = result.meta?.artifact as { kind?: string; metadata?: Record<string, unknown> };
         expect(artifact.kind).toBe('text');
         expect(artifact.metadata?.action).toBe('get_status');
+      }
+    });
+
+    it('get_status formats disconnected status and humanizes snake_case capabilities when connected', async () => {
+      execMock.mockResolvedValueOnce({
+        data: { connected: false, detail: 'Automation permission needed', capabilities: ['get_status', 'list_events'] },
+      });
+      const disconnected = await run({ action: 'get_status' });
+      expect(disconnected.ok).toBe(true);
+      if (disconnected.ok) {
+        expect(disconnected.output).toContain(
+          'Calendar is not connected right now, so calendar events cannot be read.',
+        );
+        expect(disconnected.output).toContain('Automation permission needed.');
+        expect(disconnected.meta?.modelGuidance).toContain('Connectors page');
+        expect(disconnected.output).not.toMatch(/connector:\s*(unavailable|connected|disconnected)/i);
+        expect(disconnected.output).not.toContain('Capabilities:');
+      }
+
+      execMock.mockResolvedValueOnce({
+        data: { connected: true, detail: 'EventKit OK', capabilities: ['get_status', 'list_calendars', 'list_events'] },
+      });
+      const connected = await run({ action: 'get_status' });
+      expect(connected.ok).toBe(true);
+      if (connected.ok) {
+        expect(connected.output).toContain('It supports list calendars and list events.');
+        expect(connected.output).not.toContain('list_events');
+        expect(connected.output).not.toContain('Capabilities:');
       }
     });
 
@@ -209,7 +272,10 @@ describe('calendarModule (native)', () => {
       execMock.mockResolvedValue({ data: [] });
       const result = await run({ action: 'list_events' });
       expect(result.ok).toBe(true);
-      if (result.ok) expect(result.output).toBe('没有找到匹配的日历事件。');
+      if (result.ok) {
+        expect(result.output).toContain('以下时间均按该时区显示。');
+        expect(result.output).toContain('没有找到匹配的日历事件。');
+      }
     });
   });
 

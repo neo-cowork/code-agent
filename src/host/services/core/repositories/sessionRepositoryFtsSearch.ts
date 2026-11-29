@@ -5,6 +5,8 @@
 
 import type BetterSqlite3 from 'better-sqlite3';
 import { SESSION_SEARCH } from '../../../../shared/constants';
+import type { CrossSessionSearchProjectScope } from '../../../../shared/ipc/types';
+import { pushProjectScopeCondition } from './sessionProjectScope';
 import { TRANSCRIPT_FTS_BODY_COLUMN_INDEX, type TranscriptKind } from '../../../../shared/transcriptFts.sql';
 import { createLogger } from '../../infra/logger';
 import { isFtsSearchDegraded, markFtsTableRepairFailed, probeFtsTable, repairFtsTable, type FtsTableName } from '../database/ftsRepair';
@@ -57,6 +59,12 @@ export interface SessionMessagesFtsSearchOptions {
    * 默认 false：agent 记忆侧维持原语义（短查询无召回），不受影响。
    */
   shortQueryFallback?: boolean;
+  /**
+   * 只召回「活跃会话」的消息：未删除、未归档、归属匹配 userId（null = 未登录/无主）。
+   * 必须在 SQL 层、LIMIT 之前生效——否则大量归档/已删除会话的命中会先占满候选再被后置过滤清空。
+   * 不传 = 不过滤（agent 记忆侧语义不变）。
+   */
+  activeSessionScope?: { userId: string | null; projectScope?: CrossSessionSearchProjectScope; includeArchived?: boolean };
 }
 
 /** session_messages_fts 命中计数选项 */
@@ -67,6 +75,12 @@ export interface SessionMessagesFtsCountOptions {
   includeRewound?: boolean;
   /** 见 SessionMessagesFtsSearchOptions.shortQueryFallback */
   shortQueryFallback?: boolean;
+  /**
+   * 只召回「活跃会话」的消息：未删除、未归档、归属匹配 userId（null = 未登录/无主）。
+   * 必须在 SQL 层、LIMIT 之前生效——否则大量归档/已删除会话的命中会先占满候选再被后置过滤清空。
+   * 不传 = 不过滤（agent 记忆侧语义不变）。
+   */
+  activeSessionScope?: { userId: string | null; projectScope?: CrossSessionSearchProjectScope; includeArchived?: boolean };
 }
 
 function normalizeFtsQuery(raw: string): string {
@@ -74,6 +88,26 @@ function normalizeFtsQuery(raw: string): string {
     return raw;
   }
   return '"' + raw.replace(/"/g, '""') + '"';
+}
+
+/** activeSessionScope → SQL 条件（sessionColumn 为 FTS/messages 上的会话列）。 */
+function pushActiveSessionScope(
+  conditions: string[],
+  params: unknown[],
+  sessionColumn: string,
+  scope: { userId: string | null; projectScope?: CrossSessionSearchProjectScope; includeArchived?: boolean } | undefined,
+): void {
+  if (!scope) return;
+  const owner = scope.userId === null ? 'AND s.user_id IS NULL' : 'AND s.user_id = ?';
+  const ownerParams: unknown[] = scope.userId === null ? [] : [scope.userId];
+  const projectConditions: string[] = [];
+  const projectParams: unknown[] = [];
+  pushProjectScopeCondition(projectConditions, projectParams, scope.projectScope);
+  const project = projectConditions.map((c) => ` AND ${c}`).join('');
+  conditions.push(
+    `${sessionColumn} IN (SELECT s.id FROM sessions s WHERE s.is_deleted = 0${scope.includeArchived ? '' : " AND COALESCE(s.status, '') != 'archived'"} ${owner}${project})`,
+  );
+  params.push(...ownerParams, ...projectParams);
 }
 
 /**
@@ -99,6 +133,7 @@ function buildSessionMessagesFtsFilter(
     conditions.push('f.role = ?');
     params.push(options.role);
   }
+  pushActiveSessionScope(conditions, params, sessionColumn, options.activeSessionScope);
 
   return { clause: conditions.length > 0 ? `AND ${conditions.join(' AND ')}` : '', params };
 }
@@ -124,6 +159,7 @@ function buildShortQueryFilter(
     conditions.push('m.role = ?');
     params.push(options.role);
   }
+  pushActiveSessionScope(conditions, params, 'm.session_id', options.activeSessionScope);
   return { clause: conditions.length > 0 ? `AND ${conditions.join(' AND ')}` : '', params };
 }
 

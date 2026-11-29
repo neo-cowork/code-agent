@@ -36,11 +36,14 @@ import {
   shouldShowPersistenceWarning,
 } from '../../../../services/persistenceHealth';
 import { useI18n } from '../../../../hooks/useI18n';
+import { formatDateTime } from '../../../../utils/formatDateTime';
+import type { Language } from '../../../../i18n';
 import { zh } from '../../../../i18n/zh';
 import {
   CacheRetentionFailureLine,
   type CacheRetentionStatus,
 } from '../sections/cacheRetentionFailure';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 
 const logger = createLogger('DataSettings');
 type DataSettingsText = typeof zh.settings.data;
@@ -291,17 +294,18 @@ interface TelemetryHealthSummary {
 function formatLastEventAt(
   ts: number | null,
   text: DataSettingsText['telemetry']['time'] = DEFAULT_DATA_SETTINGS_TEXT.telemetry.time,
+  lang: Language = 'zh',
 ): string {
   if (!ts) return text.noEvents;
   const delta = Date.now() - ts;
   if (delta < 60_000) return text.justNow;
   if (delta < 3_600_000) return `${Math.floor(delta / 60_000)}${text.minuteSuffix}`;
   if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)}${text.hourSuffix}`;
-  return new Date(ts).toLocaleString();
+  return formatDateTime(ts, lang);
 }
 
 export const DataSettings: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const dataText = t.settings.data;
   const isAdmin = useAuthStore((s) => s.user?.isAdmin === true);
   const [stats, setStats] = useState<DataStats | null>(null);
@@ -674,16 +678,14 @@ export const DataSettings: React.FC = () => {
               </span>
               <span className="text-zinc-400">
                 {dataText.telemetry.recentPrefix}
-                {formatLastEventAt(telemetrySummary.lastEventAt, dataText.telemetry.time)}
+                {formatLastEventAt(telemetrySummary.lastEventAt, dataText.telemetry.time, language)}
               </span>
               {telemetrySummary.lastUploadError && (
                 <span
                   className="inline-flex items-center gap-1.5 rounded-md border border-red-500/30 bg-red-500/10 px-2 py-1 text-badge-danger"
                   title={telemetrySummary.lastUploadError}
                 >
-                  {dataText.telemetry.uploadFailedSummary
-                    .replace('{count}', String(telemetrySummary.uploadFailureCount))
-                    .replace('{time}', formatLastEventAt(telemetrySummary.lastUploadErrorAt, dataText.telemetry.time))}
+                  {interpolatePlural(dataText.telemetry.uploadFailedSummary, telemetrySummary.uploadFailureCount, { time: formatLastEventAt(telemetrySummary.lastUploadErrorAt, dataText.telemetry.time, language) })}
                 </span>
               )}
             </div>

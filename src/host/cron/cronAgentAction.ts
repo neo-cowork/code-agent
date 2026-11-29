@@ -1,3 +1,5 @@
+import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
+import { filterReadOnlyCronArtifacts, type CronRunArtifactContext } from './cronRunArtifacts';
 // ============================================================================
 // CronAgentAction - executeAction 的 agent 分支执行体
 // ============================================================================
@@ -8,8 +10,12 @@
 // ============================================================================
 
 import { UNATTENDED_TRUST_NOTICE } from '../../shared/unattendedTrust';
-import { CRON_AGENT_SNAPSHOT, EXTERNAL_WATCH } from '../../shared/constants';
-import type { AgentAction, CronJobDefinition } from '../../shared/contract/cron';
+import { CRON_AGENT_SNAPSHOT, CRON_GUARDRAILS, EXTERNAL_WATCH, isZeroPricedModel } from '../../shared/constants';
+import { CRON_RUNTIME_NOT_READY_MESSAGE_EN } from '../../shared/utils/cronRuntimeNotReady';
+import { createLogger } from '../services/infra/logger';
+import type { AgentAction, CronJobDefinition, CronExecutionTrigger } from '../../shared/contract/cron';
+import { bindEventReplySession } from '../tools/eventReplySession';
+import { enrichReplyTargetChatNames, resolveEventAccountName } from './cronEventChatNames';
 import {
   buildCronAgentActionResult,
   cronAgentRunHasAlert,
@@ -19,14 +25,38 @@ import { buildCronAgentRunOptions } from './cronAgentRoleContext';
 import { BACKGROUND_AGENT_EVENT_FILTER } from '../protocol/events/eventFilter';
 import type { AgentRunOptions } from '../research/types';
 import { appendCronAgentExpertThreadReceipt } from './cronAgentExpertThreadReceipt';
-import { buildCronAgentPrompt, truncateUtf8Snapshot } from './cronAgentPrompt';
+import { buildCronAgentPrompt, CRON_NO_WORKING_FOLDER_NOTICE, truncateUtf8Snapshot } from './cronAgentPrompt';
 import { beginArtifactRefresh, finishArtifactRefresh } from './artifactStandingRefresh';
 import { runWithCronJobBudget } from './cronExecutionPolicy';
-import { attachCronRunCost, createCronRunCostMeter } from './cronRunCostMeter';
+import { attachCronRunCost, createCronRunCostMeterForExecution, cronFlatFeeForModel } from './cronRunCostMeter';
 import { cronNotifyQuietRound } from './cronFailurePolicy';
+import type { CronResultDeliverySkip } from './cronResultDelivery';
 import { getCronAutomationType } from './cronAutomationBridge';
+import { takeUnattendedApprovalDenials } from '../agent/unattendedApprovalTerminal';
 import { parseStatedEventDecisions } from './cronEventDecisions';
 import { enterObserveModeForCronRun } from './cronObserveMode';
+import { deriveCronPermissionDenied } from './cronPermissionDenied';
+import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
+import { parseCronRunDigest } from '../../shared/cronRunDigest';
+import { readableCronRunText } from '../../shared/cronRunMessage';
+import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
+
+const logger = createLogger('CronAgentAction');
+
+/** 包月（价表 0 元）模型上设了美元单次上限：上限永不触发，留痕但不改闸门行为。 */
+function warnIfBudgetCapCannotTrigger(
+  definition: CronJobDefinition,
+  modelConfig: { provider: string; model: string } | undefined,
+): void {
+  if ((definition.maxRunBudget ?? 0) <= 0 || !modelConfig) return;
+  if (!isZeroPricedModel(modelConfig.provider, modelConfig.model)) return;
+  logger.warn('Run budget cap cannot trigger on a zero-priced model', {
+    jobId: definition.id,
+    model: modelConfig.model,
+    maxRunBudget: definition.maxRunBudget,
+    reason: 'cap cannot trigger on a zero-priced model',
+  });
+}
 
 export interface CronAgentActionHost {
   /** 从内存 job 表取该任务当前定义（快照写回与常设刷新结算都要最新底稿）。 */
@@ -34,7 +64,33 @@ export interface CronAgentActionHost {
   /** 即 CronService.updateJob：快照写回、常设刷新结算落库。 */
   updateJob: (jobId: string, updates: Partial<Omit<CronJobDefinition, 'id' | 'createdAt'>>) => Promise<unknown>;
   /** 即 CronService.deliverCronResult：安静轮判定通过后的通道推送。 */
-  deliverCronResult: (definition: CronJobDefinition, result: unknown, executionId?: string) => Promise<void>;
+  deliverCronResult: (definition: CronJobDefinition, result: unknown, executionId?: string, gate?: CronResultDeliverySkip) => Promise<void>;
+  /** 会话一建好就把 id 记进执行记录并落库：进程在模型跑到一半被杀，运行详情仍能顺着它找到会话与作废审批。 */
+  recordSessionId: (executionId: string, sessionId: string) => Promise<void>;
+}
+
+/** 有效时限：有限、>0 且不是旧默认 60000 才生效；其余视为不限时（与改动前一致）。 */
+function effectiveAgentTimeoutMs(timeout: number | undefined): number | undefined {
+  if (timeout === undefined || !Number.isFinite(timeout) || timeout <= 0) return undefined;
+  return timeout === CRON_GUARDRAILS.LEGACY_DEFAULT_TIMEOUT_MS ? undefined : timeout;
+}
+
+/** 到点先取消底层 run 再抛错；cancel 后 sendMessage 即使正常 resolve 也不再算成功。 */
+function runWithAgentTimeout<T>(
+  limitMs: number | undefined,
+  cancel: () => Promise<void>,
+  operation: () => Promise<T>,
+): Promise<T> {
+  if (limitMs === undefined) return operation();
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const failure = new Error(`Cron job run exceeded its ${Number((limitMs / 1000).toFixed(1))}s time limit.`);
+      cancel().catch((cancelError) => {
+        console.warn('[CronService] Failed to cancel agent run after time limit', cancelError);
+      }).finally(() => reject(failure));
+    }, limitMs);
+    operation().then(resolve, reject).finally(() => clearTimeout(timer));
+  });
 }
 
 export async function executeCronAgentAction(
@@ -43,6 +99,8 @@ export async function executeCronAgentAction(
   action: AgentAction,
   executionId?: string,
   eventPayloadBlock?: string,
+  timeout?: number,
+  eventTrigger?: CronExecutionTrigger,
 ): Promise<unknown> {
   const runStartedAt = Date.now();
   // Heartbeat 任务: 检查 active_hours 窗口
@@ -55,17 +113,76 @@ export async function executeCronAgentAction(
     }
   }
 
+  // 核心 CLI 连接器（飞书 / 腾讯会议）：先刷新登录状态。确认未登录则不建会话、不调模型。
+  // 探测超时或失败则照常跑，避免一份过期的「未登录」缓存把任务永久跳过。
+  const connectorPrecheck = await refreshLostCoreCliConnectors(action.roleId);
+  if (connectorPrecheck.kind === 'fail-open') {
+    logger.warn('CLI connector status probe did not refresh; cron run continues', {
+      jobId: definition.id,
+      roleId: action.roleId,
+      probeOutcome: connectorPrecheck.probe,
+      ...(connectorPrecheck.message ? { probeError: connectorPrecheck.message } : {}),
+      waitMs: connectorPrecheck.waitMs,
+    });
+  } else if (connectorPrecheck.kind === 'lost' && definition.scheduleType !== 'at') {
+    await recordCronConnectorLost(definition, connectorPrecheck.ids, () => Date.now(), { notify: true });
+    const skipReason = `connector_lost:${connectorPrecheck.ids.join(',')}`;
+    logger.warn('Cron run skipped because a core CLI connector is signed out', {
+      jobId: definition.id,
+      roleId: action.roleId,
+      connectorIds: connectorPrecheck.ids,
+      skipReason,
+    });
+    return { skipped: true, status: 'skipped', skipReason };
+  } else if (connectorPrecheck.kind === 'lost') {
+    // 一次性任务跑完就会停用。跳过它会留下「重新连接后会继续」，但任务已经没了。
+    logger.warn('One-time cron run continues despite a signed-out core CLI connector', {
+      jobId: definition.id,
+      roleId: action.roleId,
+      connectorIds: connectorPrecheck.ids,
+    });
+    await recordCronConnectorLost(definition, connectorPrecheck.ids, () => Date.now());
+  }
   // 通过 TaskManager 获取 orchestrator（避免 cronService → bootstrap 循环依赖）
   const { getTaskManager } = await import('../task');
   const tm = getTaskManager();
+  // 启动期补跑早于 createAgentRuntime：先有上限地等运行时就绪，再建会话（失败不留孤儿会话）。
+  const waitStartedAt = Date.now();
+  if (!await tm.waitUntilReady(CRON_GUARDRAILS.RUNTIME_READY_WAIT_MS)) {
+    logger.warn('Cron run gave up waiting for agent runtime', { jobId: definition.id, waitedMs: Date.now() - waitStartedAt });
+    throw new Error(CRON_RUNTIME_NOT_READY_MESSAGE_EN);
+  }
+  const waitedMs = Date.now() - waitStartedAt;
+  if (waitedMs > 0) logger.info('Cron run waited for agent runtime', { jobId: definition.id, waitedMs });
   const cronSession = await createCronAgentSession(definition, action, executionId);
+  if (executionId) await host.recordSessionId(executionId, cronSession.id);
   const orchestrator = tm.getOrCreateCurrentOrchestrator(cronSession.id) ?? null;
   if (!orchestrator) {
-    throw new Error(`AgentOrchestrator not available for cron session ${cronSession.id}`);
+    throw new Error(CRON_RUNTIME_NOT_READY_MESSAGE_EN);
   }
+  // 回复目的地绑定（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：把本批通道事件的逐事件
+  // 目的地登记进会话——reply_to_event 只认这张表，且 withEventReplyTools 只给绑定的会话注入工具。
+  // 群名缺位时按账号从通道会话目录补齐（TTL 缓存；失败回落原始会话 id，见 cronEventChatNames）。
+  const rawReplyTargets = eventTrigger?.replyTargets;
+  const eventReplyAccountId = eventTrigger?.accountId;
+  const eventReplyTargets = eventReplyAccountId && rawReplyTargets && rawReplyTargets.length > 0
+    ? await enrichReplyTargetChatNames(eventReplyAccountId, rawReplyTargets)
+    : undefined;
+  const leaveEventReply = eventReplyAccountId && eventReplyTargets && eventReplyTargets.length > 0
+    ? bindEventReplySession(cronSession.id, eventReplyAccountId, eventReplyTargets)
+    : undefined;
+  // 命中规则的账号位只使用账号显示名。
+  const eventReplyAccountName = eventReplyAccountId ? await resolveEventAccountName(eventReplyAccountId) : undefined;
   // cron/heartbeat 无人值守会话标 async_agent（2026-07-13 拍板）：bash 走
   // ask+forceConfirm，无人应答由 requestPermission 60s 超时 deny 兜底，
   // 与 readOnly 会话档双保险。必须在 sendMessage 前标注。
+  const optInPersonalSkillIds = normalizePersonalSkillIds(action.allowedPersonalSkillIds);
+  const timeZone = definition.schedule.type === 'cron' ? definition.schedule.timezone : undefined;
+  const previousSnapshot = ctx?.[CRON_AGENT_SNAPSHOT.CONTEXT_KEY];
+  const snapshotTrackingEnabled = ctx?.[CRON_AGENT_SNAPSHOT.ENABLED_KEY] === true;
+  // external_event（业务事件监听）任务：无 <cron_alert> = 无新料 = 本次安静。
+  // notifyWhen / urgencyCriteria 的「值得打扰」判据收口在 cronAgentRunHasAlert。
+  const isExternalWatch = Boolean(ctx?.[EXTERNAL_WATCH.CONTEXT_KEY]);
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
     tm.setWorkingDirectory(cronSession.id, cronSession.workingDirectory);
@@ -76,34 +193,43 @@ export async function executeCronAgentAction(
     mode: 'normal',
     ...await buildCronAgentRunOptions(action.roleId, cronSession.workingDirectory),
     eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
+    toolScope: { optInPersonalSkillIds },
   };
-  agentRunOptions.systemInstructions = [UNATTENDED_TRUST_NOTICE];
-  const previousSnapshot = ctx?.[CRON_AGENT_SNAPSHOT.CONTEXT_KEY];
-  const snapshotTrackingEnabled = ctx?.[CRON_AGENT_SNAPSHOT.ENABLED_KEY] === true;
-  // external_event（业务事件监听）任务：无 <cron_alert> = 无新料 = 本次安静。
-  // notifyWhen / urgencyCriteria 的「值得打扰」判据收口在 cronAgentRunHasAlert。
-  const isExternalWatch = Boolean(ctx?.[EXTERNAL_WATCH.CONTEXT_KEY]);
+  agentRunOptions.systemInstructions = [
+    UNATTENDED_TRUST_NOTICE,
+    ...(cronSession.workingDirectory ? [] : [CRON_NO_WORKING_FOLDER_NOTICE]),
+  ];
 
   let result: unknown; let finalAssistantText = '';
   let runError: unknown; let runFailed = false;
+  let permissionDenied: CronPermissionDeniedMarker | undefined;
+  let artifactContext: CronRunArtifactContext | undefined;
   // 常设刷新（metadata.artifactRefresh）：跑前建快照记基线；非刷新任务返回 undefined 零扰动
   // N-CRON-RUN-LEDGER-VISIBLE：单次运行成本计量（maxRunBudget 有值时计量器兼任预算闸，见 cronRunCostMeter 头注）。
-  const costMeter = createCronRunCostMeter(definition.maxRunBudget);
+  const costMeter = createCronRunCostMeterForExecution(definition.maxRunBudget, executionId);
+  warnIfBudgetCapCannotTrigger(definition, cronSession.modelConfig);
   const artifactRefresh = beginArtifactRefresh(definition);
   // 观察档（N-TRIGGER-OBSERVE-MODE）：本会话的对外副作用调用由 ToolExecutor 拦下记 would_act。
-  const leaveObserveMode = enterObserveModeForCronRun(definition, cronSession.id, executionId);
+  const leaveObserveMode = enterObserveModeForCronRun(definition, cronSession.id, executionId, undefined, {
+    // 可读会话位：本批事件带的群名。
+    chatName: eventReplyTargets?.find((target) => target.chatName?.trim())?.chatName,
+    accountName: eventReplyAccountName,
+  });
   try {
     try {
       // 事件触发时通道载荷只以 untrusted 定界块追加在 prompt 尾部，并给该条
       // 用户消息标 memoryTainted（跳过自动记忆写）。调度触发的 run 字节不变。
       const sendMessage = () => orchestrator.sendMessage(
-        buildCronAgentPrompt(action.prompt, previousSnapshot, snapshotTrackingEnabled, undefined, action.urgencyCriteria, action.notifyWhen)
+        buildCronAgentPrompt(action.prompt, previousSnapshot, snapshotTrackingEnabled, undefined, action.urgencyCriteria, action.notifyWhen,
+          timeZone, action.allowedPersonalSkillIds)
           + (eventPayloadBlock === undefined ? '' : `\n\n${eventPayloadBlock}`),
         undefined,
         agentRunOptions,
         eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
       );
-      result = await runWithCronJobBudget(definition.maxRunBudget, () => costMeter.run(sendMessage));
+      result = await runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
+        effectiveAgentTimeoutMs(timeout), () => orchestrator.cancel(), () => costMeter.run(sendMessage),
+      ));
       const unattendedTimeout = (await import('../agent/unattendedApprovalTerminal')).takeUnattendedApprovalTimeout(cronSession.id);
       if (unattendedTimeout) throw new Error(unattendedTimeout);
 
@@ -136,11 +262,12 @@ export async function executeCronAgentAction(
       if (action.libraryProjectId) {
         try {
           const { getLibraryService } = await import('../services/library/libraryService');
-          if (finalAssistantText) {
+          const readableText = readableCronRunText(finalAssistantText);
+          if (readableText) {
             getLibraryService().archiveText({
               projectId: action.libraryProjectId,
               title: definition.name,
-              text: finalAssistantText,
+              text: readableText,
               tags: ['定稿'],
               sourceSessionId: cronSession.id,
               sourceRoleId: action.roleId,
@@ -154,6 +281,7 @@ export async function executeCronAgentAction(
       }
     } catch (error) {
       runFailed = true;
+      takeUnattendedApprovalDenials(cronSession.id);
       runError = ((code: string | undefined) => code ? new Error(code) : error)((await import('../agent/unattendedApprovalTerminal')).takeUnattendedApprovalTimeout(cronSession.id));
       try {
         const lastAssistant = [...orchestrator.getMessages()].reverse().find((message) => message.role === 'assistant');
@@ -162,7 +290,25 @@ export async function executeCronAgentAction(
         console.warn('[CronService] Failed to read partial agent conclusion after cron run failure', messageReadError);
       }
     }
+    // N-CRON-RUN-COMPLETED-BUT-DENIED：被拒且无产出的运行不能顶着绿色「成功」。
+    // 必须在 tm.cleanup 前扫——getMessages() 随会话清理一起没；失败路径也照扫
+    // （下面 runFailed 会 throw，标记随之丢弃，扫描零副作用）。
+    try {
+      artifactContext = { messages: orchestrator.getMessages(), workingDirectory: cronSession.workingDirectory };
+      permissionDenied = deriveCronPermissionDenied(
+        artifactContext.messages,
+        filterReadOnlyCronArtifacts(parseCronRunDigest(finalAssistantText), artifactContext).artifacts.length > 0,
+      );
+    } catch (deniedScanError) {
+      console.warn('[CronService] Failed to scan permission-denied tool results after cron run', deniedScanError);
+    }
+    try {
+      await recordCronConnectorLost(definition, scanLostMcpConnectors(orchestrator.getMessages()), () => Date.now());
+    } catch (lostScanError) {
+      console.warn('[CronService] Failed to scan connector-lost tool results after cron run', lostScanError);
+    }
   } finally {
+    leaveEventReply?.();
     leaveObserveMode();
     tm.cleanup(cronSession.id);
   }
@@ -173,7 +319,7 @@ export async function executeCronAgentAction(
 
   if (action.roleId) {
     try {
-      await appendCronAgentExpertThreadReceipt({
+      const { expertThreadSessionId } = await appendCronAgentExpertThreadReceipt({
         definition,
         roleId: action.roleId,
         cronSessionId: cronSession.id,
@@ -185,6 +331,7 @@ export async function executeCronAgentAction(
         automationType: getCronAutomationType(definition),
         workingDirectory: cronSession.workingDirectory,
       });
+      logger.info('Named-agent cron receipt saved', { executionId, cronSessionId: cronSession.id, expertThreadSessionId });
     } catch (receiptError) {
       console.warn(
         `[CronService] Failed to append named-agent cron receipt; cron result preserved `
@@ -199,7 +346,7 @@ export async function executeCronAgentAction(
     if (runError instanceof Error && !('cronSessionId' in runError)) {
       (runError as Error & { cronSessionId?: string }).cronSessionId = cronSession.id;
     }
-    attachCronRunCost(runError, costMeter);
+    attachCronRunCost(runError, costMeter, cronSession.modelConfig);
     throw runError;
   }
 
@@ -218,6 +365,9 @@ export async function executeCronAgentAction(
     // 推送正文必须是最后一条 assistant 正文：orchestrator.sendMessage 是 Promise<void>，
     // result 恒 undefined，推它等于永远不推（PR#2060 ai-review Important）。
     await host.deliverCronResult(definition, finalAssistantText || result, executionId);
+  } else {
+    // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
+    await host.deliverCronResult(definition, undefined, executionId, { skip: quietWatchRound ? 'quiet-watch-round' : 'notify-quiet-round' });
   }
 
   // 无新料的监听运行整成 skipped 形状：复用 isSkippedResult 门，
@@ -225,14 +375,16 @@ export async function executeCronAgentAction(
   // 结果组装（digest + 紧急档位 N-CRON-INBOX-URGENCY-TIER）在 cronNormalizers：
   // cronService 贴 max-lines 线，档位优先读摘要头部行、无摘要块读正文头部。
   // notifyQuietRound 只打 notifySuppressed 标记（通知门），不进 skipped 形状。
-  const actionResult = buildCronAgentActionResult(action, result, cronSession.id, finalAssistantText, quietWatchRound, notifyQuietRound);
+  const actionResult = buildCronAgentActionResult(action, result, cronSession.id, finalAssistantText, quietWatchRound, notifyQuietRound, permissionDenied, artifactContext);
   // 事件 run：模型逐事件陈述的 act/ignore + 理由带出去，供决策台账结算（cronEventDecisions）。
   const eventDecisions = eventPayloadBlock === undefined ? [] : parseStatedEventDecisions(finalAssistantText);
   // N-CRON-RUN-LEDGER-VISIBLE：本地运行实测成本（scoped 计量器读数）；失败路径已挂在 error 上。
   const costUsd = costMeter.getCostUsd();
+  const unattendedApprovalDenials = takeUnattendedApprovalDenials(cronSession.id);
   return {
     ...actionResult,
+    ...(unattendedApprovalDenials.length > 0 ? { unattendedApprovalDenials } : {}),
     ...(eventDecisions.length > 0 ? { eventDecisions } : {}),
-    ...(costUsd > 0 ? { costUsd } : {}),
+    ...(costUsd > 0 ? { costUsd } : cronFlatFeeForModel(cronSession.modelConfig, costUsd) ? { flatFee: true as const } : {}),
   };
 }

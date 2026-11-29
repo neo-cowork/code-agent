@@ -1,3 +1,5 @@
+import { CRON_WORKING_DIRECTORY_METADATA_KEY, cronSourceSessionIdFromDefinition, cronWorkingDirectoryFromMetadata } from '@shared/cronWriteScope';
+import { normalizePersonalSkillIds } from '@shared/cronPersonalSkills';
 import type {
   AgentAction,
   CronJobDefinition,
@@ -12,8 +14,15 @@ import type {
   WebhookAction,
 } from '@shared/contract';
 import { validateEventScheduleConstraints } from '@shared/cronEventValidation';
-import { CRON_EVENT_TRIGGER } from '@shared/constants';
+import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
+import { CRON_AGENT_TYPES, CRON_EVENT_TRIGGER } from '@shared/constants';
 import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } from '@shared/cronHumanize';
+import { redactCommandKeywordSecrets, redactCredentialText } from '@shared/security/secretPatterns';
+import { cronEditorChromeZh } from '../../../i18n/cronEditorChrome';
+import { formatDateTime } from '../../../utils/formatDateTime';
+import { mailboxDisplayName } from '../../../utils/mailboxDisplayName';
+import { readWakeSkipFromResult } from '@shared/cronRunLedger';
+import { getBuiltinJobDisplay, roleWakeActionLabel } from './builtinJobDisplay';
 
 export interface CronJobDraft {
   runsOn: CronJobDefinition['runsOn'];
@@ -49,6 +58,10 @@ export interface CronJobDraft {
    * 'event-mail' 调度：绑定的 Mail 账号名（mail connector 的账号名，非通道账号 id）。
    */
   eventMailAccountId: string;
+  /** 事件调度（三种来源共用）：只处理符合这句话的消息；空串 = 不筛。 */
+  eventPrefilter: string;
+  /** 事件调度（三种来源共用）：每小时最多运行次数；空串 = 缺省值（不落键）。 */
+  eventMaxRunsPerHour: string;
   /**
    * 'event-mail' 调度：监听邮箱名；空串 = 缺省 INBOX（保存时不落 mailbox 键）。
    */
@@ -88,6 +101,7 @@ export interface CronJobDraft {
   agentLibraryProjectId?: string;
   /** agent 动作：用户自定义 must_today 判据（N-CRON-MORNING-TRIAGE-URGENCY-RULE）。 */
   agentUrgencyCriteria?: string;
+  agentAllowedPersonalSkillIds?: string[];
   webhookUrl: string;
   webhookMethod: WebhookAction['method'];
   webhookHeadersText: string;
@@ -121,18 +135,21 @@ export function createDefaultCronJobDraft(): CronJobDraft {
     eventChatId: '',
     eventMailAccountId: '',
     eventMailMailbox: '',
+    eventPrefilter: '',
+    eventMaxRunsPerHour: '',
     actionType: 'shell',
     shellCommand: '',
     shellCwd: '',
     shellUsePty: false,
     toolName: '',
     toolParametersText: '{}',
-    agentType: '',
+    agentType: 'default',
     agentPrompt: '',
     agentContextText: '{}',
     agentRoleId: '',
     agentLibraryProjectId: '',
     agentUrgencyCriteria: '',
+    agentAllowedPersonalSkillIds: [],
     webhookUrl: '',
     webhookMethod: 'POST',
     webhookHeadersText: '{}',
@@ -193,6 +210,8 @@ export function buildDraftFromJob(job: CronJobDefinition): CronJobDraft {
     // 上，保存时仅覆盖 accountId/mailbox，可选窗口字段原样保留（round-trip）。
     // webhook 源没有账号表单：分型为 'event-webhook' 并带出原绑定。若落进通用 'event'
     // 分支，保存会当成 channel（没账号存不了；补上账号则 source 被改写、窗口被清掉）。
+    draft.eventPrefilter = job.schedule.prefilter ?? '';
+    draft.eventMaxRunsPerHour = job.schedule.maxRunsPerHour !== undefined ? String(job.schedule.maxRunsPerHour) : '';
     if (job.schedule.source === 'channel') {
       draft.eventAccountId = job.schedule.accountId;
       draft.eventChatId = job.schedule.chatId || '';
@@ -232,6 +251,7 @@ export function buildDraftFromJob(job: CronJobDefinition): CronJobDraft {
       draft.agentRoleId = action.roleId ?? '';
       draft.agentLibraryProjectId = action.libraryProjectId ?? '';
       draft.agentUrgencyCriteria = action.urgencyCriteria ?? '';
+      draft.agentAllowedPersonalSkillIds = normalizePersonalSkillIds(action.allowedPersonalSkillIds) ?? [];
       break;
     }
     case 'webhook': {
@@ -273,9 +293,59 @@ function parseJsonValue(value: string, fieldName: string): Record<string, unknow
   }
 }
 
-export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 'id' | 'createdAt' | 'updatedAt'> {
+/** 保存前规整 metadata.workingDirectory：去首尾空白，空白串视为没选（删键）。 */
+function normalizeWorkingDirectory(metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  const raw = metadata?.workingDirectory;
+  if (!metadata || typeof raw !== 'string') return metadata;
+  const { workingDirectory: _raw, ...rest } = metadata;
+  const trimmed = raw.trim();
+  return trimmed ? { ...rest, workingDirectory: trimmed } : rest;
+}
+
+/** 本机文件夹路径在云端没有意义：云端任务不落 workingDirectory。 */
+function metadataForRunsOn(
+  metadata: Record<string, unknown> | undefined,
+  runsOn: CronJobDraft['runsOn'],
+): Record<string, unknown> | undefined {
+  if (!metadata || runsOn === 'local' || !(CRON_WORKING_DIRECTORY_METADATA_KEY in metadata)) return metadata;
+  const { [CRON_WORKING_DIRECTORY_METADATA_KEY]: _folder, ...rest } = metadata;
+  return rest;
+}
+
+/**
+ * 复制任务时只带走工作文件夹，其余 metadata 不继承。文件夹取原任务实际用的那个：
+ * metadata.workingDirectory（绝对路径）优先，否则来源会话的工作目录（同样要求绝对路径）。
+ * 写进副本自己的 metadata，副本不再依赖来源会话是否还在。
+ */
+export function copiedWorkingDirectoryMetadata(
+  source: Pick<CronJobDefinition, 'metadata' | 'action'>,
+  sessions: ReadonlyArray<{ id: string; workingDirectory?: string | null }>,
+): Record<string, unknown> | undefined {
+  const sourceSessionId = cronSourceSessionIdFromDefinition(source);
+  const sessionFolder = sourceSessionId ? sessions.find((session) => session.id === sourceSessionId)?.workingDirectory : undefined;
+  const folder = cronWorkingDirectoryFromMetadata(source.metadata)
+    ?? cronWorkingDirectoryFromMetadata({ [CRON_WORKING_DIRECTORY_METADATA_KEY]: sessionFolder });
+  return folder ? { [CRON_WORKING_DIRECTORY_METADATA_KEY]: folder } : undefined;
+}
+
+/** 事件调度共用的两项限额：空值不落键（host 归一落缺省）；mail/webhook 的原绑定值被表单值覆盖。 */
+function eventLimitsFromDraft(draft: CronJobDraft): { prefilter?: string; maxRunsPerHour?: number } {
+  const prefilter = draft.eventPrefilter.trim();
+  const cap = Number(draft.eventMaxRunsPerHour);
+  return {
+    ...(prefilter ? { prefilter } : {}),
+    ...(draft.eventMaxRunsPerHour.trim() && Number.isFinite(cap) ? { maxRunsPerHour: cap } : {}),
+  };
+}
+
+export function buildCronJobInput(
+  draft: CronJobDraft,
+  validation = cronEditorChromeZh.editorChrome.validation,
+  /** 编辑已有任务：位置只读，不能擅自删掉它已存的文件夹。 */
+  isEditing = false,
+): Omit<CronJobDefinition, 'id' | 'createdAt' | 'updatedAt'> {
   if (!draft.name.trim()) {
-    throw new Error('任务名称不能为空');
+    throw new Error(validation.nameRequired);
   }
 
   const common = {
@@ -286,14 +356,12 @@ export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 
     enabled: draft.enabled,
     maxRetries: parseOptionalNumber(draft.maxRetries) ?? 0,
     retryDelay: parseOptionalNumber(draft.retryDelay),
-    timeout: parseOptionalNumber(draft.timeout),
+    // Explicit null survives JSON transport so clearing overrides the previous value.
+    timeout: parseOptionalNumber(draft.timeout) ?? null,
     // 清空/不支持的额度字段必须送 null 而不是 undefined：HTTP 传输 JSON.stringify 会丢
     // undefined 键，而 host updateJob 是 {...existing, ...updates} 合并——缺键=保留旧值，
     // 「清空上限」会静默不生效，编辑带 maxRuns 的任务上云端也会把旧值继承回去
     // （PR#2208 ai-review R4 Important）。云端不支持次数上限（R2）：一律送 null 丢弃。
-    // 客户端门（N-CRON-BUDGET-EXPOSE-SHOTS）：host 同款判据（cronExecutionPolicy 的
-    // assertExecutionLocationConstraints）抛的是英文原文，不经翻译就进表单错误框；
-    // 提交前就地拦下，错误文案与本文件兄弟校验（「间隔必须大于 0」）同风格。
     maxRunBudget: parseOptionalNumber(draft.maxRunBudget) ?? null,
     maxRuns: draft.runsOn === 'cloud' ? null : parseOptionalNumber(draft.maxRuns) ?? null,
     tags: draft.tagsText
@@ -301,19 +369,19 @@ export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 
       .map((tag) => tag.trim())
       .filter(Boolean),
     // 原样回写编辑前的 metadata（编辑器无 metadata 表单）；新建任务没有底稿 → 空。
-    metadata: draft.metadata ?? {},
+    metadata: metadataForRunsOn(normalizeWorkingDirectory(draft.metadata), isEditing ? 'local' : draft.runsOn) ?? {},
   };
   if (common.maxRunBudget != null && (!Number.isFinite(common.maxRunBudget) || common.maxRunBudget < 0)) {
-    throw new Error('单次预算上限必须是大于等于 0 的数字');
+    throw new Error(validation.budgetInvalid);
   }
   if (common.maxRuns != null && (!Number.isInteger(common.maxRuns) || common.maxRuns < 1)) {
-    throw new Error('运行次数上限必须是大于等于 1 的整数');
+    throw new Error(validation.runsInvalid);
   }
 
   let schedule: CronJobDefinition['schedule'];
   if (draft.scheduleType === 'at') {
     if (!draft.atDatetime) {
-      throw new Error('请选择执行时间');
+      throw new Error(validation.timeRequired);
     }
     schedule = {
       type: 'at',
@@ -322,10 +390,10 @@ export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 
   } else if (draft.scheduleType === 'every') {
     const interval = parseOptionalNumber(draft.everyInterval);
     if (!interval || interval <= 0) {
-      throw new Error('间隔必须大于 0');
+      throw new Error(validation.intervalInvalid);
     }
     if ((draft.everyUnit as string) === 'weeks') {
-      throw new Error('周间隔不受支持，请改用 Cron 表达式描述周历调度');
+      throw new Error(validation.weeksUnsupported);
     }
     schedule = {
       type: 'every',
@@ -336,7 +404,7 @@ export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 
     };
   } else if (draft.scheduleType === 'cron') {
     if (!draft.cronExpression.trim()) {
-      throw new Error('Cron 表达式不能为空');
+      throw new Error(validation.cronRequired);
     }
     schedule = {
       type: 'cron',
@@ -359,6 +427,10 @@ export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 
       ...(mailbox ? { mailbox } : {}),
     };
     if (!mailbox) delete schedule.mailbox;
+    // 原绑定里的限额不能在用户清空表单后残留。
+    delete schedule.prefilter;
+    delete schedule.maxRunsPerHour;
+    Object.assign(schedule, eventLimitsFromDraft(draft));
   } else if (draft.scheduleType === 'event-webhook') {
     // 已落库的 webhook 任务：整份回写原绑定（含窗口）。通道账号字段不参与——
     // 补选账号不能把 source 改成 channel。改成别的调度类型则走对应分支，原绑定作废。
@@ -369,6 +441,7 @@ export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 
       eventName: 'message',
       ...(source?.batchWindowSec !== undefined ? { batchWindowSec: source.batchWindowSec } : {}),
       ...(source?.minRunIntervalSec !== undefined ? { minRunIntervalSec: source.minRunIntervalSec } : {}),
+      ...eventLimitsFromDraft(draft),
     };
   } else {
     // 'event'（通道源）：显式 (accountId, chatId) 绑定即群监听，chatId 缺省 = 该账号
@@ -380,13 +453,14 @@ export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 
       accountId: draft.eventAccountId.trim(),
       eventName: 'message',
       ...(draft.eventChatId.trim() ? { chatId: draft.eventChatId.trim() } : {}),
+      ...eventLimitsFromDraft(draft),
     };
   }
 
   let action: CronJobDefinition['action'];
   if (draft.actionType === 'shell') {
     if (!draft.shellCommand.trim()) {
-      throw new Error('Shell 命令不能为空');
+      throw new Error(validation.shellRequired);
     }
     action = {
       type: 'shell',
@@ -396,19 +470,24 @@ export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 
     };
   } else if (draft.actionType === 'tool') {
     if (!draft.toolName.trim()) {
-      throw new Error('Tool 名称不能为空');
+      throw new Error(validation.toolRequired);
     }
     action = {
       type: 'tool',
       toolName: draft.toolName.trim(),
-      parameters: parseJsonValue(draft.toolParametersText, 'Tool 参数') as Record<string, unknown>,
+      parameters: parseJsonValue(draft.toolParametersText, validation.toolParameters) as Record<string, unknown>,
     };
   } else if (draft.actionType === 'agent') {
     if (!draft.agentType.trim()) {
-      throw new Error('Agent 类型不能为空');
+      throw new Error(validation.agentTypeRequired);
+    }
+    if (!(CRON_AGENT_TYPES as readonly string[]).includes(draft.agentType.trim())) {
+      throw new Error(validation.agentTypeUnknown
+        .replace('{type}', draft.agentType.trim())
+        .replace('{types}', CRON_AGENT_TYPES.join(validation.agentTypeSeparator)));
     }
     if (!draft.agentPrompt.trim()) {
-      throw new Error('Prompt 不能为空');
+      throw new Error(validation.promptRequired);
     }
     action = {
       type: 'agent',
@@ -418,10 +497,11 @@ export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 
       roleId: draft.agentRoleId?.trim() || undefined,
       libraryProjectId: draft.agentLibraryProjectId?.trim() || undefined,
       urgencyCriteria: draft.agentUrgencyCriteria?.trim() || undefined,
+      allowedPersonalSkillIds: normalizePersonalSkillIds(draft.agentAllowedPersonalSkillIds),
     };
   } else if (draft.actionType === 'webhook') {
     if (!draft.webhookUrl.trim()) {
-      throw new Error('Webhook URL 不能为空');
+      throw new Error(validation.webhookRequired);
     }
     action = {
       type: 'webhook',
@@ -432,7 +512,7 @@ export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 
     };
   } else {
     if (!draft.ipcChannel.trim()) {
-      throw new Error('IPC channel 不能为空');
+      throw new Error(validation.ipcRequired);
     }
     action = {
       type: 'ipc',
@@ -465,32 +545,46 @@ export function buildCronJobInput(draft: CronJobDraft): Omit<CronJobDefinition, 
   };
 }
 
-export function formatDateTime(value?: string | number): string {
-  if (value == null) return '未设置';
-  const date = typeof value === 'number' ? new Date(value) : new Date(value);
-  if (Number.isNaN(date.getTime())) return '无效时间';
-  return date.toLocaleString();
-}
+// 详情页时间统一走 utils/formatDateTime（FB-567/FB-570；N-CRON-DETAIL-TIME-FORMAT-MIXED-FU1
+// 迁出供全 renderer 复用）。运行列表仍用 formatRunListTime（月/日短格式，避免撑出容器）。
 
-/** 运行记录表的时间：月/日 + 时/分。详情仍用完整本地时间，避免两列日期把表撑出容器。 */
+/** Run table: MM/DD HH:mm in the current local year; YYYY/MM/DD HH:mm otherwise. */
 export function formatRunListTime(value?: string | number): string {
   if (value == null) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
-  const pad = (part: number) => String(part).padStart(2, '0');
-  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const full = formatDateTime(date);
+  return date.getFullYear() === new Date().getFullYear() ? full.slice(5) : full;
 }
 
-export function formatDuration(ms?: number): string {
-  if (ms == null) return '—';
-  if (ms < 1000) return `${ms}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${(ms / 60_000).toFixed(1)}m`;
+/**
+ * 运行耗时的人话显示：<1s / N 秒 / X 分 Y 秒 / X 小时 Y 分 / X 天 Y 小时，末尾为 0 的部分省略。
+ * 先取整到秒再按余数拆分，59.9s 才会正确进位成 1 分。
+ */
+export function formatDuration(ms?: number | null, lang: CronHumanLang = 'zh'): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—';
+  const zh = lang === 'zh';
+  if (ms === 0) return '0s';
+  if (ms < 1000) return '<1s';
+  const total = Math.round(ms / 1000);
+  const units = zh ? ['天', '小时', '分', '秒'] : ['d', 'h', 'm', 's'];
+  const sizes = [86400, 3600, 60, 1];
+  const start = sizes.findIndex((size) => total >= size);
+  const major = Math.floor(total / sizes[start]);
+  const minor = start + 1 < sizes.length ? Math.floor((total % sizes[start]) / sizes[start + 1]) : 0;
+  const part = (value: number, unit: string) => (zh ? `${value} ${unit}` : `${value}${unit}`);
+  const text = [part(major, units[start])];
+  if (minor > 0) text.push(part(minor, units[start + 1]));
+  return text.join(' ');
 }
 
-/** 单次运行/每日小计的美元显示（保留 4 位小数）。无模型调用与云端运行都是 dash。 */
-export function formatRunCostUsd(value?: number, runsOn?: 'local' | 'cloud'): string {
-  if (runsOn === 'cloud' || value == null || !Number.isFinite(value)) return '—';
+/**
+ * 单次运行/每日小计的美元显示（保留 4 位小数）。无模型调用与云端运行都是 dash；
+ * 包月运行（无美元读数）传入 flatFeeLabel 显示「不按美元计费」，不编造美元数。
+ */
+export function formatRunCostUsd(value?: number, runsOn?: 'local' | 'cloud', flatFeeLabel?: string): string {
+  if (runsOn === 'cloud') return '—';
+  if (value == null || !Number.isFinite(value)) return flatFeeLabel ?? '—';
   return `$${value.toFixed(4)}`;
 }
 
@@ -507,7 +601,7 @@ export function formatScheduleSummary(
 ): string {
   switch (job.schedule.type) {
     case 'at':
-      return `一次性 · ${formatDateTime(job.schedule.datetime)}`;
+      return `一次性 · ${formatDateTime(job.schedule.datetime, lang)}`;
     case 'every': {
       if ((job.schedule.unit as string) === 'weeks') {
         return `不支持的周间隔 · ${job.schedule.interval} weeks`;
@@ -525,7 +619,7 @@ export function formatScheduleSummary(
       // connector 源（mail）：账号是 Mail 账号名、绑定粒度是邮箱，不查通道目录。
       if (job.schedule.source === 'connector') {
         const mailLabel = lang === 'en' ? 'Mail message' : '邮件消息';
-        const mailbox = job.schedule.mailbox ?? CRON_EVENT_TRIGGER.DEFAULT_MAILBOX;
+        const mailbox = mailboxDisplayName(job.schedule.mailbox ?? CRON_EVENT_TRIGGER.DEFAULT_MAILBOX, lang);
         return `${mailLabel} · ${job.schedule.accountId} · ${mailbox}`;
       }
       // 显示名优先（通道目录里的账号名/群名），目录没有或还没加载完才回落 id；
@@ -543,26 +637,38 @@ export function formatScheduleSummary(
   }
 }
 
-export function formatActionSummary(job: CronJobDefinition): string {
+export function formatActionSummary(job: CronJobDefinition, lang: CronHumanLang = 'zh'): string {
+  const builtin = getBuiltinJobDisplay(job, lang);
+  if (builtin) return builtin.actionLabel;
   switch (job.action.type) {
     case 'shell':
-      return job.action.command;
+      return redactCronDisplayText(job.action.command);
     case 'tool':
       return `${job.action.toolName}()`;
     case 'agent':
       // agentType 是自由文本标签（'default' / 'heartbeat'），不是注册表键，执行链只用 roleId+prompt。
       // 直接显示它等于往列表里种一行 "default agent" 这种没信息量的开发者字串。
-      return job.action.prompt;
+      return redactCronDisplayText(job.action.prompt);
     case 'webhook':
       return `${job.action.method} ${job.action.url}`;
     case 'ipc':
       return job.action.channel;
+    case 'role-wake':
+      return roleWakeActionLabel(lang);
     default:
       return (job.action as { type: string }).type;
   }
 }
 
-export function getExecutionStatusMeta(status: CronJobStatus): { label: string; className: string } {
+/** Renderer-only masking for user-visible automation text; stored actions stay byte-identical. */
+export function redactCronDisplayText(value: string): string {
+  return redactCommandKeywordSecrets(
+    redactCredentialText(value, { redacted: '***REDACTED***' }),
+    { redacted: '***REDACTED***' },
+  );
+}
+
+function getExecutionStatusMeta(status: CronJobStatus): { label: string; className: string } {
   switch (status) {
     case 'completed':
       return { label: '成功', className: 'text-badge-success bg-emerald-500/10' };
@@ -581,6 +687,20 @@ export function getExecutionStatusMeta(status: CronJobStatus): { label: string; 
   }
 }
 
+/**
+ * 完成态运行是否要按「需处理」呈现（N-CRON-RUN-COMPLETED-BUT-DENIED）：结果带
+ * permissionDenied 标记 = 有命令没获批准且没有产出。状态仍是 completed——调用方
+ * 只换徽章文案与配色，不改任何状态语义。旧结果无标记恒 false（绿色成功不变）。
+ */
+export function isPermissionDeniedExecution(
+  execution: Pick<CronJobExecution, 'status' | 'result'>,
+): boolean {
+  const result = execution.result;
+  return execution.status === 'completed'
+    && typeof result === 'object' && result !== null
+    && isCronPermissionDeniedMarker((result as { permissionDenied?: unknown }).permissionDenied);
+}
+
 export function prettyJson(value: unknown): string {
   if (value == null) return '—';
   if (typeof value === 'string') return value;
@@ -591,11 +711,20 @@ export function prettyJson(value: unknown): string {
   }
 }
 
+/** Shared localized verdict for run rows, run details and latest-run summaries. */
 export function getLatestExecutionStatus(
-  execution?: CronJobExecution | null
+  execution: CronJobExecution | null | undefined,
+  copy: { status: Record<CronJobStatus | 'none', string>; permissionDeniedBadge: string },
+  wakeCopy?: { skippedBadge: string },
 ): { label: string; className: string } {
   if (!execution) {
-    return { label: '未执行', className: 'text-zinc-300 bg-zinc-500/10' };
+    return { label: copy.status.none, className: 'text-zinc-300 bg-zinc-500/10' };
   }
-  return getExecutionStatusMeta(execution.status);
+  if (isPermissionDeniedExecution(execution)) {
+    return { label: copy.permissionDeniedBadge, className: 'text-badge-warning bg-amber-500/10' };
+  }
+  if (wakeCopy && readWakeSkipFromResult(execution.result)) {
+    return { label: wakeCopy.skippedBadge, className: 'text-zinc-300 bg-zinc-500/10' };
+  }
+  return { label: copy.status[execution.status], className: getExecutionStatusMeta(execution.status).className };
 }

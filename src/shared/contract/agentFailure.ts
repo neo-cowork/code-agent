@@ -6,7 +6,9 @@ export enum AgentFailureCode {
   BlockedByParentRole = 'blocked-by-parent-role',
   PermissionDenied = 'permission-denied',
   ToolUnavailable = 'tool-unavailable',
+  InvalidArguments = 'invalid-arguments',
   BudgetExhausted = 'budget-exhausted',
+  StepCapReached = 'step-cap-reached',
   Timeout = 'timeout',
   ParentGone = 'parent-gone',
   CancelledByUser = 'cancelled-by-user',
@@ -105,6 +107,9 @@ export function inferAgentFailureCode(input: {
   if (normalized.includes('worktree') && (normalized.includes('create') || normalized.includes('add'))) {
     return AgentFailureCode.WorktreeCreateFailed;
   }
+  if (normalized.startsWith('foregroundblockingbudgetms must be less than role execution timeout (')) {
+    return AgentFailureCode.InvalidArguments;
+  }
   if (normalized.includes('timeout') || normalized.includes('timed out')) {
     return AgentFailureCode.Timeout;
   }
@@ -113,6 +118,10 @@ export function inferAgentFailureCode(input: {
   }
   if (normalized.includes('cancel') || normalized.includes('abort') || message.includes('取消')) {
     return AgentFailureCode.CancelledByUser;
+  }
+  // 只剩错误原文的消费方（检查器工具行）仍要能归到步数上限。执行器返回点本身带 StepCapReached。
+  if (normalized.includes('max iterations reached')) {
+    return AgentFailureCode.StepCapReached;
   }
   if (normalized.includes('budget') || normalized.includes('max token')) {
     return AgentFailureCode.BudgetExhausted;
@@ -123,7 +132,12 @@ export function inferAgentFailureCode(input: {
   if (normalized.includes('failed dependencies') || normalized.includes('dependency failed')) {
     return AgentFailureCode.DependencyFailed;
   }
-  if (normalized.includes('unknown agent') || normalized.includes('unknown role') || normalized.includes('unknown workflow')) {
+  if (
+    normalized.includes('unknown agent')
+    || normalized.includes('invalid agent id')
+    || normalized.includes('unknown role')
+    || normalized.includes('unknown workflow')
+  ) {
     return AgentFailureCode.ToolUnavailable;
   }
   if (normalized.includes('workflow') || normalized.includes('stage')) {

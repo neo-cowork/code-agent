@@ -1,3 +1,4 @@
+import { withConnectorReconnectGuidance } from './connectorReconnectGuidance';
 // ============================================================================
 // Protocol Adapter — 旧 ToolContext → protocol ToolContext 的桥接 + 执行入口
 //
@@ -8,6 +9,7 @@
 // ============================================================================
 
 import { createLogger } from '../../services/infra/logger';
+import { commandGrantTarget } from '../../permissions/commandGrantTarget';
 import type {
   ToolContext as ProtocolToolContext,
   CanUseToolFn,
@@ -16,10 +18,15 @@ import type {
   PlanModeController,
 } from '../../protocol/tools';
 import type { AgentEvent } from '../../protocol/events';
-import type { ToolContext as LegacyToolContext, ToolExecutionResult } from '../types';
+import type {
+  PermissionRequestData,
+  ToolContext as LegacyToolContext,
+  ToolExecutionResult,
+} from '../types';
 import { hasProtocolTool, resolveProtocolTool } from '../protocolToolRegistration';
 import { sameToolName } from '../toolNames';
 import { getActiveRunTraceContext } from '../../telemetry/runTraceContext';
+import { buildTerminalApprovalPreview } from '../modules/terminal/terminalApprovalPreview';
 
 // ----------------------------------------------------------------------------
 // FileReadCache — 进程级单例，避免每次构造 ctx 时重建缓存
@@ -121,6 +128,11 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
 
   return {
     runId: input.runId,
+    spawnParentRunId: legacy?.spawnParentRunId as string | undefined,
+    // FB-772：委托幂等键（submission_key）按发起轮 origin_turn_id 派生，漏搬 =
+    // 协议工具恒看到 undefined，delegate_session 只能落跨轮共享的 'unknown-turn'
+    // 常量，同目标第二个不同正文的委托被 G4 误拒。
+    turnId: input.legacyCtx.turnId,
     sourceMessageId: input.legacyCtx.sourceMessageId,
     sessionId: input.sessionId ?? 'protocol-unknown',
     workspace: input.workspace,
@@ -140,8 +152,10 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     deniedToolNames: legacy?.deniedToolNames as readonly string[] | undefined,
     allowedToolNames: legacy?.allowedToolNames as readonly string[] | undefined,
     foregroundToolFace: legacy?.foregroundToolFace === true ? true : undefined,
+    requestToolNames: legacy?.requestToolNames as readonly string[] | undefined,
     skillDiscoveryService: legacy?.skillDiscoveryService,
     telemetryCollector: legacy?.telemetryCollector,
+    neoTag: input.legacyCtx.neoTag,
     // PTC 再入口原样透传：由 ToolExecutor 绑定，adapter 只搬运不改写
     // （漏搬 = PTC 通道在真实调用路径上恒关闭，而单测里注入 ctx 又永远是通的）。
     executeTool: legacy?.executeTool as ProtocolToolContext['executeTool'],
@@ -177,6 +191,7 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     toolScope: legacy?.toolScope as ProtocolToolContext['toolScope'],
     executionIntent: legacy?.executionIntent as ProtocolToolContext['executionIntent'],
     traceContext: getActiveRunTraceContext(),
+    approvedSandboxWriteFile: input.legacyCtx.approvedToolCall?.sandboxWriteFile,
     directiveMemoryWriteGrant: input.legacyCtx.directiveMemoryWriteGrant,
   };
 }
@@ -198,7 +213,6 @@ export function buildCanUseToolFromLegacy(
     const isDangerous = typeof reason === 'string' && reason.startsWith(DANGEROUS_PREFIX);
     const cleanReason = isDangerous ? reason.slice(DANGEROUS_PREFIX.length).trimStart() : reason;
     const requestedToolName = requestHint?.tool || name || toolName;
-    const details = requestHint?.details ?? input;
 
     const approvedTopLevelCall = legacyCtx.approvedToolCall;
     if (
@@ -211,6 +225,10 @@ export function buildCanUseToolFromLegacy(
       return { allow: true };
     }
 
+    const terminalInput = requestedToolName === 'terminal_write' && typeof input.input === 'string'
+      ? input.input
+      : undefined;
+    const details = requestHint?.details ?? input;
     const type: 'file_read' | 'file_write' | 'file_edit' | 'command' | 'network' | 'dangerous_command' | 'directory_access' =
       requestHint?.type ??
       (isDangerous
@@ -221,23 +239,51 @@ export function buildCanUseToolFromLegacy(
             ? 'network'
             : 'command');
 
+    // 只有工具开头那次授权（无 reason / 无 hint / 非危险）且不在「一律走审批处理器」的运行里，
+    // 才允许被已记住的工具级授权放行；体内的二次确认（如 git push、删工作树）永远问人。
+    // 消费与记账在 toolExecutor 的体内 requestPermission 包装器里（那里有账本与 forcePermissionHandler）。
+    const grantable = terminalInput === undefined && !isDangerous && !reason && !requestHint && legacyCtx.forcePermissionHandler !== true;
+    const sessionId = requestHint?.sessionId ?? legacyCtx.sessionId;
+
     try {
-      const allowed = await legacyCtx.requestPermission({
-        sessionId: requestHint?.sessionId,
+      const permissionRequest: PermissionRequestData = {
+        // 工具体内的审批也要归到本会话（真机第四轮：没传 hint 时 sessionId 为空，停车 / 无人值守 / 收件箱都认不出是谁的）
+        sessionId,
         agentId: requestHint?.agentId,
-        runId: requestHint?.runId,
+        runId: requestHint?.runId ?? legacyCtx.runId,
         parentToolUseId: requestHint?.parentToolUseId,
         forceConfirm: requestHint?.forceConfirm,
         type,
         tool: requestedToolName,
-        details,
-        reason: requestHint?.reason ?? cleanReason ?? `protocol tool ${requestedToolName}`,
+        // grantEligible 只由 host 写：覆盖参数里同名键，防模型自报。
+        details: {
+          ...details,
+          ...(terminalInput !== undefined ? { preview: buildTerminalApprovalPreview(terminalInput) } : {}),
+          commandGrantTarget: !reason && !requestHint && sameToolName(requestedToolName, toolName)
+            ? commandGrantTarget(requestedToolName, input)
+            : undefined,
+          grantEligible: grantable,
+        },
+        reason: requestHint?.reason ?? cleanReason ?? (terminalInput === undefined
+          ? `protocol tool ${requestedToolName}`
+          : `typing into the user's live terminal: ${terminalInput.slice(0, 200)}`),
+        ...(requestHint?.reasonCode ? { reasonCode: requestHint.reasonCode } : {}),
         dangerLevel: requestHint?.dangerLevel,
         decisionTrace: requestHint?.decisionTrace as never,
-      });
+        ...(requestHint?.ledgerRecordedByChild ? { ledgerRecordedByChild: true } : {}),
+      };
+      const allowed = await legacyCtx.requestPermission(permissionRequest);
+      const ask = legacyCtx.permissionAskResults?.get(permissionRequest);
       return allowed
-        ? { allow: true }
-        : { allow: false, reason: reason ?? 'denied by user' };
+        ? {
+            allow: true,
+            ...(ask?.approved && ask.approvalSource ? { approvalSource: ask.approvalSource } : {}),
+          }
+        : {
+            allow: false,
+            reason: reason ?? 'denied by user',
+            ...(ask && !ask.approved && ask.denialSource ? { denialSource: ask.denialSource } : {}),
+          };
     } catch (err) {
       return {
         allow: false,
@@ -288,7 +334,7 @@ export async function executePocToolViaProtocol(
 
     const canUseTool = buildCanUseToolFromLegacy(legacyCtx, input.toolName);
 
-    const protoResult = await handler.execute(input.params, ctx, canUseTool);
+    const protoResult = withConnectorReconnectGuidance(input.toolName, await handler.execute(input.params, ctx, canUseTool));
 
     if (protoResult.ok) {
       const output = typeof protoResult.output === 'string'
@@ -304,6 +350,7 @@ export async function executePocToolViaProtocol(
       return {
         success: false,
         error: protoResult.error,
+        ...(protoResult.userMessage !== undefined ? { userMessage: protoResult.userMessage } : {}),
         metadata: { code: protoResult.code, ...(protoResult.meta ?? {}) },
       };
     }

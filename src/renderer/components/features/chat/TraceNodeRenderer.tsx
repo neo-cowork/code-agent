@@ -1,3 +1,5 @@
+import { presentReplyBody } from '@shared/replyBodyPresentation';
+import { HumanizedText } from '../../HumanizedText';
 // ============================================================================
 // TraceNodeRenderer - Render individual trace nodes by type
 // Reuses existing MessageContent, ToolCallDisplay components; UserNode below
@@ -5,13 +7,17 @@
 // dead code removed in ADR-043 T2 遗留刀2).
 // ============================================================================
 
+import { useRoleLabels } from '../../../stores/roleLabelsStore';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import type { TraceNode } from '@shared/contract/trace';
-import type { ToolCall } from '@shared/contract';
+import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import type { FileChange } from '../../../utils/turnDiffSummary';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
+import { stripLegacyTeamRecipeSeed } from '@shared/utils/legacyTeamRecipeDisplay';
 import { extractUserRequest, stripSystemReminderBlocks } from '@shared/utils/turnScaffold';
 import { normalizeSpokenFileName } from '@shared/utils/normalizeSpokenFileName';
+import { isImageAttachmentMissingData } from '@shared/utils/messageAttachments';
+import { isTelemetryRecoveredMessage, stripTelemetryRecoveryNotice } from '@shared/telemetryRecovery';
 import { MessageContent } from './MessageBubble/MessageContent';
 import { restoreNeoTagTokenForDisplay } from './MessageBubble/triggerTokenHighlight';
 import { ToolCallDisplay } from './MessageBubble/ToolCallDisplay/index';
@@ -25,22 +31,34 @@ import { FallbackBanner } from './MessageBubble/FallbackBanner';
 import { ContextCompressionSignalBanner } from './MessageBubble/ContextCompressionSignalBanner';
 import { RouteTraceChip, shouldRenderModelDecisionChip } from './RouteTraceChip';
 import { TurnQualityStrip } from './TurnQualityStrip';
+import { EnvAssistCard } from './EnvAssistCard';
 import { AgentErrorPresentation } from './AgentErrorCard';
+import { ProjectTrustConfirmCard } from './ProjectTrustConfirmCard';
+import { SessionConflictCard } from './SessionConflictCard';
+import { OfflineSendCard } from './OfflineSendCard';
+import { OFFLINE_SEND_FAILED_CODE, OFFLINE_SEND_PENDING_CODE } from '../../../utils/offlineSend';
 import { VoiceCallSummaryCard } from '../voice/VoiceCallSummaryCard';
 import { useSmoothStreamingText } from '../../../hooks/useSmoothStreamingText';
 import { Archive, AudioLines, ChevronDown, ChevronRight, AlertTriangle, Copy, Check, RefreshCw, RotateCcw } from 'lucide-react';
 import { UI } from '@shared/constants';
+import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { humanizeToolError } from '../../../utils/toolExecutionPresentation';
 import { useI18n } from '../../../hooks/useI18n';
-import { interpolate } from '../../../i18n/interpolate';
+import { getRoleToolCapabilities } from '../../../utils/roleToolCapabilities';
+import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPrompt';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
+import { getStreamInterruptionReasonLabel } from '../../../utils/streamInterruptionPresentation';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
+import { formatRoleHistoryLine } from '../expert/roleHistoryPresentation';
 import { MemberInputNote } from '../expert/MemberInputNote';
 import { WakeRationaleNote, wakeRationaleFromMetadata } from './WakeRationaleNote';
 import { TurnTimelineNodeRenderer } from './TraceTimelineNodes';
 import { MessageContextFrame, MessageContextMenu } from './MessageContextMenu';
 import { messageContextMenuId } from './useMessageContextInterventions';
+import { BackgroundWakeFailureNote } from './BackgroundWakeFailureNote';
+import { StepLimitContinue } from './StepLimitContinue';
 
 interface TraceNodeRendererProps {
   node: TraceNode;
@@ -49,6 +67,8 @@ interface TraceNodeRendererProps {
   attachments?: import('@shared/contract').MessageAttachment[];
   /** Whether this node is in a currently streaming turn */
   isStreaming?: boolean;
+  /** The external run ledger confirms an unfinished persisted tool is still live. */
+  unfinishedToolIsLive?: boolean;
   /**
    * X5.5-D4/D6：节点处于语音派活任务卡内。徽标已上提到轮层（卡头 AudioLines
    * 图标是这通派活唯一的语音标记），轮内节点级的「语音」小标全部抑制。
@@ -57,7 +77,13 @@ interface TraceNodeRendererProps {
   onStreamingDisplayUpdate?: (nodeId: string, displayLength: number, isAnimating: boolean) => void;
   onRewindUserPrompt?: (messageId: string, content: string) => void;
   rewindDisabled?: boolean;
+  /** 旧项目待确认轮：用户气泡不挂「没发出去 · 编辑重发」（见 utils/projectTrustTurn）。 */
+  suppressSendFailedBadge?: boolean;
   fileChangesByPath?: ReadonlyMap<string, FileChange>;
+  /** 记忆芯片只挂在本轮 chip owner 上；不传则 TurnQualityStrip 按默认显示。 */
+  showMemoryChip?: boolean;
+  /** 本轮已有降级横幅时隐藏仅因降级而存在的路由 chip。 */
+  hideRouteChip?: boolean;
 }
 
 export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
@@ -65,12 +91,17 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
   sessionId,
   attachments,
   isStreaming,
+  unfinishedToolIsLive,
   inVoiceDispatchCard,
   onStreamingDisplayUpdate,
   onRewindUserPrompt,
   rewindDisabled,
+  suppressSendFailedBadge,
   fileChangesByPath,
+  showMemoryChip,
+  hideRouteChip,
 }) => {
+  const { t } = useI18n();
   let content: React.ReactNode;
 
   switch (node.type) {
@@ -82,7 +113,9 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           content={node.content}
           attachments={attachments}
           sourceType={node.metadata?.source}
-          sendFailed={node.metadata?.sendFailed === true}
+          sendFailed={node.metadata?.sendFailed === true && !suppressSendFailedBadge}
+          imageDataLost={node.metadata?.sendFailed === true && Boolean(attachments?.some(isImageAttachmentMissingData))}
+          telemetryRecovered={isTelemetryRecoveredMessage({ role: 'user', content: node.content, metadata: node.metadata })}
           suppressVoiceBadge={Boolean(inVoiceDispatchCard)}
           isNeoTagMessage={Boolean(node.metadata?.neoTag)}
           streaming={isStreaming}
@@ -99,16 +132,20 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
       }
       content = (
         <AssistantTextNode
-          node={node}
+          node={node.metadata?.automation?.automationType === 'role_wake'
+            ? { ...node, content: formatRoleHistoryLine(node.content, t.expert.roleDetail.historyDecision, t.expert.roleDetail.historyWake) }
+            : node}
           sessionId={sessionId}
           isStreaming={isStreaming}
           inVoiceDispatchCard={inVoiceDispatchCard}
           onStreamingDisplayUpdate={onStreamingDisplayUpdate}
+          showMemoryChip={showMemoryChip}
+          hideRouteChip={hideRouteChip}
         />
       );
       break;
     case 'tool_call':
-      content = <ToolCallNode node={node} sessionId={sessionId} />;
+      content = <ToolCallNode node={node} sessionId={sessionId} unfinishedToolIsLive={unfinishedToolIsLive} />;
       break;
     case 'system':
       content = <SystemNode node={node} sessionId={sessionId} />;
@@ -144,6 +181,9 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
   return (
     <div data-trace-node-id={node.id} data-trace-node-type={node.type}>
       {content}
+      {node.type === 'assistant_text' && node.feedbackEligible && node.metadata?.stoppedByStepLimit && (
+        <StepLimitContinue sessionId={sessionId} messageId={node.messageId ?? node.id} />
+      )}
     </div>
   );
 };
@@ -158,26 +198,32 @@ const UserNode: React.FC<{
   sourceType?: 'voice' | 'dictation' | 'typed';
   /** 发送失败后留在时间线上的乐观用户气泡 */
   sendFailed?: boolean;
+  /** 超配额持久化导致失败轮次的图片附件丢失字节（无 data 且无 path） */
+  imageDataLost?: boolean;
+  /** 由运行记录还原的消息（新标记或旧前缀行）：气泡旁加一句说明 */
+  telemetryRecovered?: boolean;
   /** X5.5-D4：语音任务卡内抑制节点级「语音」小标（轮头已显示一次） */
   suppressVoiceBadge?: boolean;
   isNeoTagMessage?: boolean;
   onRewind?: (messageId: string, content: string) => void;
   rewindDisabled?: boolean;
   streaming?: boolean;
-}> = ({ messageId, sessionId, content, attachments, sourceType, sendFailed, suppressVoiceBadge, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
+}> = ({ messageId, sessionId, content, attachments, sourceType, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
   const { t } = useI18n();
+  const roleLabels = useRoleLabels();
   const editAndResendMessage = useMessageActionStore((state) => state.editAndResendMessage);
   // 展示面还原：带 turnSystemContext 脚手架（<user_request> 包裹）的历史/泄漏消息只显示
   // 用户原话——包装是模型面，用户界面显示原话（UX round2 20f，定义在 shared/utils/turnScaffold）。
   // @neo 落库正文被剥了前缀（它兼任模型 prompt），渲染时补回展示，重启后也能看到带色的 @neo
   const rawDisplayContent = restoreNeoTagTokenForDisplay(
-    stripSystemReminderBlocks(stripAppshotBlocks(extractUserRequest(content || ''))),
+    stripLegacyTeamRecipeSeed(stripSystemReminderBlocks(stripAppshotBlocks(extractUserRequest(stripTelemetryRecoveryNotice(content || ''))))),
     Boolean(isNeoTagMessage),
   );
   const displayContent = sourceType === 'voice'
     ? normalizeSpokenFileName(rawDisplayContent)
     : rawDisplayContent;
-  const showUserChrome = Boolean(displayContent) || sendFailed;
+  const shownContent = formatEditRoleUserPrompt(displayContent, t.roleEditReceipt.userPrompt, roleLabels);
+  const showUserChrome = Boolean(shownContent) || sendFailed || imageDataLost;
 
   return (
     <div>
@@ -203,10 +249,13 @@ const UserNode: React.FC<{
             {sendFailed && (
               <div
                 data-testid="user-message-send-failed"
-                className="mb-1 flex items-center justify-end gap-2 text-2xs text-badge-danger/90"
+                className="mb-1 flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-2xs text-badge-danger/90"
               >
-                <AlertTriangle className="h-3 w-3" />
+                <AlertTriangle className="h-3 w-3 shrink-0" />
                 <span>{t.turnCard.sendFailed}</span>
+                {imageDataLost && (
+                  <span data-testid="user-message-image-data-lost">{t.turnCard.failedImageDataLost}</span>
+                )}
                 <button
                   type="button"
                   data-testid="user-message-edit-resend"
@@ -217,7 +266,21 @@ const UserNode: React.FC<{
                 </button>
               </div>
             )}
-            {displayContent && (
+            {!sendFailed && imageDataLost && (
+              <div
+                data-testid="user-message-image-data-lost"
+                className="mb-1 flex items-center justify-end gap-1.5 text-2xs text-badge-danger/90"
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" />
+                <span>{t.turnCard.failedImageDataLost}</span>
+              </div>
+            )}
+            {telemetryRecovered && shownContent && (
+              <div data-testid="user-message-recovered-note" className="mb-1 text-right text-2xs text-zinc-500">
+                {t.turnCard.recoveredFromRecord}
+              </div>
+            )}
+            {shownContent && (
               <div className="group/user-prompt flex items-start gap-1.5">
                 {onRewind && (
                   <button
@@ -236,7 +299,7 @@ const UserNode: React.FC<{
                 <div className={`rounded-2xl px-4 py-2.5 bg-zinc-800/60 border ${sendFailed ? 'border-red-500/40' : 'border-border-muted'}`}>
                   <div className="text-zinc-200 leading-relaxed select-text">
                     <MessageContent
-                      content={displayContent}
+                      content={shownContent}
                       isUser={true}
                       messageId={messageId}
                       mediaContext={{ sessionId, messageId }}
@@ -305,8 +368,10 @@ const AssistantTextNode: React.FC<{
   /** X5.5-D4/D6：语音任务卡内抑制节点级语音小标与派活 label（轮头已讲） */
   inVoiceDispatchCard?: boolean;
   onStreamingDisplayUpdate?: (nodeId: string, displayLength: number, isAnimating: boolean) => void;
-}> = ({ node, sessionId, isStreaming: turnStreaming, inVoiceDispatchCard, onStreamingDisplayUpdate }) => {
-  const { t } = useI18n();
+  showMemoryChip?: boolean;
+  hideRouteChip?: boolean;
+}> = ({ node, sessionId, isStreaming: turnStreaming, inVoiceDispatchCard, onStreamingDisplayUpdate, showMemoryChip, hideRouteChip }) => {
+  const { t, language } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const wasReportingStreamingDisplayRef = useRef(false);
@@ -324,10 +389,24 @@ const AssistantTextNode: React.FC<{
   const sessionLive = useAppStore((state) => (sessionId ? state.processingSessionIds.has(sessionId) : false));
   const resumeNote = sessionLive ? node.metadata?.streamResumeNote : undefined;
   const keptBreakSegment = node.metadata?.streamInterruptionReason === 'stream-break';
-  const wakeFields = wakeRationaleFromMetadata(node.metadata);
+  const metadataWakeFields = wakeRationaleFromMetadata(node.metadata);
 
+  const preannounce = node.metadata?.backgroundTaskPreannounce;
+  const handoffEnded = node.metadata?.backgroundHandoffEnded;
+  const preannounceCopy = preannounce?.title
+    ? interpolate(t.backgroundPanel.preannounce.named, { title: preannounce.title })
+    : t.backgroundPanel.preannounce.generic;
+  const localizedContent = preannounce?.text && node.content.startsWith(preannounce.text)
+    ? preannounceCopy + node.content.slice(preannounce.text.length) : node.content;
+  const automationType = node.metadata?.automation?.automationType;
+  const protocol = node.metadata?.wakeRationale || automationType === 'role_wake'
+    ? 'wake' : automationType === 'cron' ? 'cron' : undefined;
+  const reply = presentReplyBody(localizedContent, language, { protocol, isStreaming: Boolean(turnStreaming) });
+  const wakeFields = metadataWakeFields ?? (reply.rationale || reply.evidence
+    ? { rationale: reply.rationale, evidence: reply.evidence, missing: !reply.rationale }
+    : null);
   const { displayContent, isAnimating, tailStartIndex } = useSmoothStreamingText({
-    content: node.content || '',
+    content: reply.text || '',
     isStreaming: Boolean(turnStreaming),
   });
 
@@ -374,9 +453,12 @@ const AssistantTextNode: React.FC<{
   // 在这条独立路径上正确地渲染成"无"，不是遗漏。
   const hasRenderableContent = Boolean(
     node.content
-    || (node.modelDecision && shouldRenderModelDecisionChip(node.modelDecision))
+    || (node.modelDecision && !hideRouteChip && shouldRenderModelDecisionChip(node.modelDecision))
     || node.metadata?.turnQuality
     || node.metadata?.agentError
+    || node.metadata?.envAssist
+    || node.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
+    || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE
     // ADR-068 刀 4：B2 续答段刚起头时正文还空，一次性续接说明先于首字渲染
     || resumeNote
     || resumeSignal,
@@ -387,6 +469,10 @@ const AssistantTextNode: React.FC<{
   // （历史消息、仍在思考中的节点）保持原样不渲染，不动既有折叠/思考展示逻辑。
   const isActiveEmptyGap =
     turnStreaming && !hasRenderableContent && !(node.thinking || node.reasoning)?.trim();
+  const bareStopReason = !node.content && !node.metadata?.agentError ? node.metadata?.streamInterruptionReason : undefined;
+  if (bareStopReason) {
+    return <div data-testid="bare-interruption-note" className="py-1 text-xs text-zinc-500">{getStreamInterruptionReasonLabel(bareStopReason, t)}</div>;
+  }
   if (!hasRenderableContent) {
     if (!isActiveEmptyGap) return null;
     return (
@@ -415,7 +501,7 @@ const AssistantTextNode: React.FC<{
   return (
     <div
       ref={rootRef}
-      aria-label="助手消息"
+      aria-label={t.assistantMessageAria}
       className="relative group/msg"
       onMouseUp={updateSelectionCopy}
       onKeyUp={updateSelectionCopy}
@@ -438,7 +524,7 @@ const AssistantTextNode: React.FC<{
         </div>
       )}
 
-      {node.modelDecision && shouldRenderModelDecisionChip(node.modelDecision) && (
+      {node.modelDecision && !hideRouteChip && shouldRenderModelDecisionChip(node.modelDecision) && (
         <div className="mb-2 flex min-w-0">
           <RouteTraceChip
             decision={node.modelDecision}
@@ -448,7 +534,7 @@ const AssistantTextNode: React.FC<{
       )}
 
       {node.metadata?.turnQuality && (
-        <TurnQualityStrip summary={node.metadata.turnQuality} />
+        <TurnQualityStrip summary={node.metadata.turnQuality} showMemoryChip={showMemoryChip} />
       )}
 
       {node.metadata?.source === 'voice' && !node.metadata?.voiceDispatch && !inVoiceDispatchCard && (
@@ -485,6 +571,12 @@ const AssistantTextNode: React.FC<{
         ) : assistantTextBody
       )}
 
+      {handoffEnded && (
+        <div data-testid="background-handoff-ended-note" className="mt-1 text-xs text-zinc-500">
+          {t.backgroundPanel.handoffEnded[handoffEnded]}
+        </div>
+      )}
+
       {/* ADR-068 刀 4（D5）：断流续接状态行——同一 streaming 消息内嵌，一屏一个信号；
           续答恢复（B1 无缝续打 / B2 落到续答段）或终态一到即消除。 */}
       {resumeSignal && (
@@ -510,60 +602,64 @@ const AssistantTextNode: React.FC<{
         </div>
       )}
 
-      {/* 运行失败的结构化错误卡片（替代旧版 merge 进正文的 ⚠ 文本） */}
+      {/* 运行失败的结构化错误卡片（替代旧版 merge 进正文的 ⚠ 文本）。
+          run 是投影层推导的同因连续段：早先的失败轮降为灰字行，只有最新一轮整卡。 */}
+      {node.metadata?.envAssist && !node.metadata.agentError?.envAssist && <EnvAssistCard notice={node.metadata.envAssist} />}
       {node.metadata?.agentError && (
         <AgentErrorPresentation
           error={node.metadata.agentError}
           messageId={messageId}
           sessionId={sessionId}
+          run={node.agentErrorRun}
+          lastFailure={node.agentErrorLast}
         />
       )}
 
+      {/* 旧项目 Source 快照缺失的发送失败：正文已是人话句子，这里补「确认并重发」 */}
+      {node.metadata?.sendFailureCode === 'PROJECT_SOURCE_TRUST' && (
+        <ProjectTrustConfirmCard node={node} sessionId={sessionId} />
+      )}
+
+      {/* 会话被没结束的旧任务占着：说明句点名的「放弃 / 重试」在这里真有按钮 */}
+      {node.metadata?.sendFailureCode === 'RUN_SESSION_CONFLICT' && (
+        <SessionConflictCard node={node} sessionId={sessionId} />
+      )}
+
+      {/* 离线发送挂起与自动重放失败卡片 */}
+      {(node.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
+        || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE) && (
+        <OfflineSendCard node={node} sessionId={sessionId} />
+      )}
+
       {wakeFields ? <WakeRationaleNote fields={wakeFields} /> : null}
+      {reply.technicalDetails && (
+        <details className="mt-2 text-xs text-zinc-500" data-testid="reply-technical-details">
+          <summary className="cursor-pointer">{t.agentError.details.technical}</summary>
+          <pre className="whitespace-pre-wrap break-words">{reply.technicalDetails}</pre>
+        </details>
+      )}
 
     </div>
   );
 };
 
 // ---- Tool Call Node ----
-const ToolCallNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, sessionId }) => {
+const ToolCallNode: React.FC<{ node: TraceNode; sessionId?: string; unfinishedToolIsLive?: boolean }> = ({ node, sessionId, unfinishedToolIsLive }) => {
   if (!node.toolCall) return null;
   const interruptionReason = node.metadata?.streamInterruptionReason;
 
   // Reconstruct ToolCall object for ToolCallDisplay
   // 必须把语义字段（shortDescription / targetContext / expectedOutcome）一起带回来，
   // 否则 ToolCallDisplay / ToolHeader 拿不到，会 fallback 到机械路径并多渲染重复信息
-  const toolCall: ToolCall = {
-    id: node.toolCall.id,
-    name: node.toolCall.name,
-    arguments: node.toolCall.args,
-    _streaming: node.toolCall._streaming,
-    shortDescription: node.toolCall.shortDescription,
-    stepLabel: node.toolCall.stepLabel,
-    targetContext: node.toolCall.targetContext,
-    expectedOutcome: node.toolCall.expectedOutcome,
-    result: node.toolCall.result !== undefined ? {
-      toolCallId: node.toolCall.id,
-      success: node.toolCall.success ?? true,
-      output: node.toolCall.success !== false ? node.toolCall.result : undefined,
-      error: node.toolCall.success === false ? node.toolCall.result : undefined,
-      duration: node.toolCall.duration,
-      outputPath: node.toolCall.outputPath,
-      // 投影层的 recovered 标记要随 result.metadata 带给 ToolCallDisplay（同 ToolStepGroup
-      // 的构造路径），否则已恢复的失败行仍按普通失败渲染「未成功」+ 失败原因行。
-      metadata: node.toolCall.recovered
-        ? { ...(node.toolCall.metadata || {}), recovered: true }
-        : node.toolCall.metadata,
-    } : undefined,
-    liveOutput: node.toolCall.liveOutput,
-  };
+  const toolCall = traceTerminalToolCall(node.toolCall);
 
   return (
     <ToolCallDisplay
       toolCall={toolCall}
       index={0}
       total={1}
-      statusOverride={node.metadata?.streamRecovery || interruptionReason ? 'interrupted' : undefined}
+      sessionLive={unfinishedToolIsLive}
+      agentId={node.metadata?.agentTeam?.agentId}
       interruptionReason={interruptionReason ?? (node.metadata?.streamRecovery ? 'app-restart' : undefined)}
       mediaContext={{ sessionId, messageId: node.messageId || node.id }}
     />
@@ -625,7 +721,44 @@ const SystemErrorNode: React.FC<{ node: TraceNode }> = ({ node }) => {
 // ---- System Node ----
 const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, sessionId }) => {
   const [expanded, setExpanded] = useState(false);
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+
+  if (node.metadata?.backgroundWakeFailed) {
+    return (
+      <BackgroundWakeFailureNote
+        detail={node.metadata.backgroundWakeFailed}
+        content={node.content}
+        sessionId={sessionId}
+      />
+    );
+  }
+
+  const receipt = node.metadata?.roleEditReceipt;
+  if (receipt) {
+    const copy = t.roleEditReceipt;
+    const unchanged = !receipt.addedTools.length && !receipt.removedTools.length
+      && !receipt.descriptionChanged && !receipt.promptChanged;
+    const title = (receipt.diffAvailable === false ? copy.unavailable : unchanged ? copy.unchanged : copy.updated)
+      .replace('{role}', localizeBuiltinRole(receipt.roleId, { name: receipt.roleId }, language).name);
+    const capabilities = (toolNames: string[]) => getRoleToolCapabilities({
+      toolNames,
+      capabilityLabels: t.receiptPresentation.roleCapabilityLabels,
+      humanToolLabels: t.receiptPresentation.humanToolLabels,
+    }).join(t.receiptPresentation.roleCapabilityLabels.separator);
+    return (
+      <div className="shrink-0 mx-3 my-1.5 rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs text-zinc-400">
+        <div className="font-medium text-zinc-300">{title}</div>
+        {receipt.diffAvailable !== false && !unchanged && (
+          <div className="mt-1">
+            {receipt.addedTools.length > 0 && <div>{copy.added.replace('{tools}', capabilities(receipt.addedTools))}</div>}
+            {receipt.removedTools.length > 0 && <div>{copy.removed.replace('{tools}', capabilities(receipt.removedTools))}</div>}
+            <div>{receipt.descriptionChanged ? copy.descriptionChanged : copy.descriptionUnchanged}</div>
+            <div>{receipt.promptChanged ? copy.promptChanged : copy.promptUnchanged}</div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const checkoutNote = node.metadata?.turnCheckoutNote;
   if (checkoutNote) {
@@ -660,7 +793,7 @@ const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, s
       <div className="mx-3 my-1.5 rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs text-zinc-400">
         <div className="font-medium text-zinc-300">{title}</div>
         <div className="mt-1">
-          {t.chat.turnCheckoutNoteChanged.replace('{count}', String(checkoutNote.changedFileCount))}
+          {interpolatePlural(t.chat.turnCheckoutNoteChanged, checkoutNote.changedFileCount)}
         </div>
         {[...skipped, ...otherFailures].map((line) => <div key={line} className="mt-1">{line}</div>)}
         <div className="mt-1 text-zinc-500">{t.chat.turnCheckoutExternalEffects}</div>
@@ -722,10 +855,19 @@ const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, s
     return <VoiceCallSummaryCard summary={node.metadata.voiceCallSummary} />;
   }
 
+  // 后台任务提前停下的结论句：是会话末尾的结论行，不是过程噪音——正常字号/字重、不斜体。
+  if (node.metadata?.backgroundTaskStopped) {
+    return (
+      <div className="py-1.5 text-sm leading-relaxed text-zinc-300" data-testid="background-task-stopped-note">
+        {node.content}
+      </div>
+    );
+  }
+
   // generic system
   return (
     <div className="px-3 py-1.5 text-xs text-zinc-500 italic">
-      {node.content}
+      <HumanizedText text={node.metadata?.backgroundTaskInterrupted ? t.backgroundPanel.interrupted : node.content} />
     </div>
   );
 };

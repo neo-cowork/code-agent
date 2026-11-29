@@ -21,6 +21,7 @@ vi.mock('../../../../../src/host/connectors', () => ({
 }));
 
 import { mailSendModule } from '../../../../../src/host/tools/modules/connectors/mailSend';
+import { withPrivateMailDraftDiagnostics } from '../../../../../src/host/tools/outboundGuard';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -115,7 +116,78 @@ describe('mailSendModule (native)', () => {
       getMock.mockReturnValue(undefined);
       const result = await run(validArgs);
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.code).toBe('NOT_INITIALIZED');
+      if (!result.ok) {
+        expect(result.code).toBe('NOT_INITIALIZED');
+        expect(result.error).toContain('Mail is not connected on this computer, so email cannot be sent');
+        expect(result.error).toContain('Connectors page');
+        expect(result.error).not.toContain('connector is not available');
+      }
+    });
+
+    it('sanitizes osascript failures and preserves the raw detail only in the warning', async () => {
+      const ctx = makeCtx();
+      const rawError = Object.assign(
+        new Error("Command failed: osascript -e 'tell application \"Mail\" to get every item'\n1: execution error: denied"),
+        { stderr: 'Not authorized to send Apple events to Mail.', code: 1 },
+      );
+      execMock.mockRejectedValue(rawError);
+      const result = await run(validArgs, ctx);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).not.toContain('osascript -e');
+        expect(result.error).not.toContain('tell application');
+        expect(result.error).toContain('Do not work around this by running osascript or AppleScript through Bash or any script; tell the user what failed.');
+        const failed = result as typeof result & { meta?: { failureReason?: string; artifact?: { preview?: string; metadata?: { failureReason?: string } } } };
+        expect(failed.meta?.failureReason).toBe(result.error);
+        expect(failed.meta?.artifact?.preview).not.toContain('osascript -e');
+        expect(failed.meta?.artifact?.preview).not.toContain('tell application');
+        expect(failed.meta?.artifact?.metadata?.failureReason).toBe(result.error);
+      }
+      expect(ctx.logger.warn).toHaveBeenCalledWith(
+        'mail_send osascript failed',
+        { connector: 'mail', code: 'not_authorized', detail: 'Not authorized to send Apple events to Mail.' },
+      );
+    });
+
+    it('treats a timeout as an unconfirmed write instead of recommending a retry', async () => {
+      const ctx = makeCtx();
+      const rawError = Object.assign(
+        new Error("Command failed: osascript -e 'tell application \"Mail\" to send message'"),
+        { killed: true, signal: 'SIGTERM' },
+      );
+      execMock.mockRejectedValue(rawError);
+      const result = await run(validArgs, ctx);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toMatch(/结果无法确认|could not be confirmed/i);
+        expect(result.error).toMatch(/不要直接重试|do not retry/i);
+        expect(result.error).not.toMatch(/请稍后重试|Please try again later/i);
+        expect(result.error).not.toContain('osascript -e');
+      }
+      expect(ctx.logger.warn).toHaveBeenCalledWith(
+        'mail_send osascript failed',
+        expect.objectContaining({ connector: 'mail', code: 'timeout' }),
+      );
+    });
+
+    it('keeps saved draft text out of connector failures and their warning details', async () => {
+      const ctx = makeCtx();
+      const content = 'The confidential draft message';
+      const failure = Object.assign(new Error(`Command failed: osascript -e ${content}`), {
+        stderr: `Not authorized to send Apple events to Mail. ${content}`,
+      });
+      execMock.mockRejectedValueOnce(failure).mockRejectedValueOnce(new Error(content));
+
+      const send = () => withPrivateMailDraftDiagnostics(() => run({ ...validArgs, content }, ctx));
+      const scriptFailure = await send();
+      expect(scriptFailure.ok).toBe(false);
+      expect(JSON.stringify(scriptFailure)).not.toContain(content);
+      expect(ctx.logger.warn).toHaveBeenCalledExactlyOnceWith(
+        'mail_send osascript failed',
+        { connector: 'mail', code: 'not_authorized' },
+      );
+
+      await expect(send()).resolves.toMatchObject({ ok: false, error: 'Mail send failed' });
     });
 
     it('wraps connector errors', async () => {

@@ -62,6 +62,7 @@ vi.mock('../../../src/host/services', () => ({
 
 vi.mock('../../../src/host/task', () => ({
   getTaskManager: () => ({
+    waitUntilReady: async () => true,
     getOrCreateCurrentOrchestrator: () => ({
       sendMessage: agentState.sendMessage,
       getMessages: agentState.getMessages,
@@ -73,6 +74,11 @@ vi.mock('../../../src/host/task', () => ({
 }));
 
 import { CronService } from '../../../src/host/cron/cronService';
+import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
+import { permissionDenialError } from '../../../src/host/tools/toolPermissionClassification';
+import { AgentFailureCode } from '../../../src/shared/contract';
+import { buildCronAgentPrompt, CRON_NO_WORKING_FOLDER_NOTICE } from '../../../src/host/cron/cronAgentPrompt';
+import { stripCronPromptDecoration } from '../../../src/shared/cronRunMessage';
 
 interface CronServiceHarness {
   jobs: Map<string, { definition: CronJobDefinition }>;
@@ -153,8 +159,34 @@ describe('CronService agent run snapshot wiring', () => {
 
     await expect(
       harness.executeAction(definition, definition.action, undefined, 'execution-budget'),
-    ).rejects.toThrow('Cron job run exceeded its $0.01 budget limit.');
+    ).rejects.toThrow('Cron job run exceeded its $0.01 budget limit (spent $0.0200).');
     expect(agentState.cleanup).toHaveBeenCalledWith('cron-session-1');
+  });
+
+  it('passes task personal opt-ins into runtime scope and removes the default personal-source denial', async () => {
+    const service = new CronService();
+    const harness = service as unknown as CronServiceHarness;
+    const definition = makeDefinition();
+    if (definition.action.type !== 'agent') throw new Error('Expected agent');
+    definition.action.allowedPersonalSkillIds = [' wechat-local-query ', 'wechat-local-query'];
+    await harness.executeAction(definition, definition.action);
+    expect(agentState.sendMessage.mock.calls[0][2].toolScope).toEqual({ optInPersonalSkillIds: ['wechat-local-query'] });
+    expect(agentState.sendMessage.mock.calls[0][0]).not.toContain('默认不读个人聊天记录');
+    expect(agentState.sendMessage.mock.calls[0][2].systemInstructions).toContain(UNATTENDED_TRUST_NOTICE);
+  });
+
+  it('运行会话没有工作文件夹时追加「未选择工作文件夹」系统提示；有文件夹则不追加', async () => {
+    const service = new CronService();
+    const harness = service as unknown as CronServiceHarness;
+    const definition = makeDefinition();
+    if (definition.action.type !== 'agent') throw new Error('Expected agent');
+    await harness.executeAction(definition, definition.action);
+    expect(agentState.sendMessage.mock.calls[0][2].systemInstructions).toContain(CRON_NO_WORKING_FOLDER_NOTICE);
+
+    agentState.sendMessage.mockClear();
+    agentState.createSession.mockResolvedValue({ id: 'cron-session-2', workingDirectory: '/Users/me/notes' });
+    await harness.executeAction(definition, definition.action);
+    expect(agentState.sendMessage.mock.calls[0][2].systemInstructions).toEqual([UNATTENDED_TRUST_NOTICE]);
   });
 
   it('subscribes unattended cron and heartbeat runs without streaming deltas', async () => {
@@ -201,6 +233,32 @@ describe('CronService agent run snapshot wiring', () => {
     expect(sentPrompt).toContain('【当前时间】');
     expect(sentPrompt).toContain('回复末尾请用 <cron_snapshot>...</cron_snapshot> 包住本次需要记住的简短快照，供下次对比。');
     expect(sentPrompt).not.toContain('<previous_snapshot>'); // 首次无旧快照
+  });
+
+  it('N-UI-CRON-RUN-RECORD-CLEAR：模型收到的 prompt 逐字节等于 buildCronAgentPrompt 的产出；气泡只在渲染层切尾段', async () => {
+    // 气泡「只显示任务」的实现是渲染层 stripCronPromptDecoration，host 侧发送内容
+    // 必须一字不动。这里字节级钉住：从发出的 prompt 里取回它自己的时间锚点 Date，
+    // 用同一个 now 重建期望值，逐字节相等（锚点 ms 精度随发送时刻，不能另取 now）。
+    await runAgentAction(
+      {
+        [CRON_AGENT_SNAPSHOT.ENABLED_KEY]: true,
+        [CRON_AGENT_SNAPSHOT.CONTEXT_KEY]: '标题 A\n状态：开放',
+      },
+      '本次结果',
+    );
+
+    const [sentPrompt] = agentState.sendMessage.mock.calls[0] as [string, unknown, unknown];
+    const anchorIso = /【当前时间】([^（]+)（UTC）/.exec(String(sentPrompt))?.[1];
+    expect(anchorIso).toBeTruthy();
+    const expected = buildCronAgentPrompt(
+      '检查网页',
+      '标题 A\n状态：开放',
+      true,
+      new Date(anchorIso!),
+    );
+    expect(sentPrompt).toBe(expected);
+    // 展示层切完只剩任务原文——切掉的就是机器尾段整体。
+    expect(stripCronPromptDecoration(String(sentPrompt))).toBe('检查网页');
   });
 
   it('开了追踪但模型没吐标记：不拿整段回答顶替', async () => {
@@ -385,5 +443,46 @@ describe('CronService external_event 无变化则安静门', () => {
       '这只是一次普通心跳，没有任何标记。',
     );
     expect(result.skipped).toBeUndefined();
+  });
+});
+
+
+describe('executeCronAgentAction — declined scheduled step', () => {
+  it.each([false, true])('includes the denial attribution sentence in agent prompts (snapshot=%s)', async (snapshot) => {
+    const definition = makeDefinition(snapshot ? { [CRON_AGENT_SNAPSHOT.ENABLED_KEY]: true } : undefined);
+    const host = { loadJob: () => definition, updateJob: vi.fn(), deliverCronResult: vi.fn(), recordSessionId: vi.fn() };
+    await executeCronAgentAction(host, definition, definition.action as AgentAction, 'denied-run');
+    const prompt = agentState.sendMessage.mock.calls[0][0];
+    expect(prompt).toContain('the user clicked Deny on the approval card');
+    expect(prompt).toContain('a timeout is an automatic denial');
+    expect(prompt).toContain('never say nobody can confirm');
+    expect(prompt).toContain('name the declined step');
+    expect(prompt).toContain('explicitly say "you declined <step>" for a user denial');
+    expect(prompt).toContain('nothing was done if no productive action succeeded');
+  });
+
+  it.each(['ListDirectory', 'Write'])('settles user denial followed by successful %s through the production entry', async (name) => {
+    const definition = makeDefinition();
+    const final = assistantMessage('<cron_summary>urgency: must_today\nYou declined moving downloaded files; nothing was moved.</cron_summary>');
+    agentState.getMessages.mockReturnValue([
+      { role: 'assistant', toolCalls: [{ id: 'denied', name: 'Bash', arguments: { command: 'mv Downloads/notes.txt Documents/' } }] },
+      { role: 'tool', toolResults: [{ toolCallId: 'denied', success: false, metadata: {
+        failureCode: AgentFailureCode.PermissionDenied, hostReason: permissionDenialError('Bash', 'user'),
+      } }] },
+      { role: 'assistant', toolCalls: [{ id: 'fallback', name, arguments: { path: 'Downloads' } }] },
+      { role: 'tool', toolResults: [{ toolCallId: 'fallback', success: true, output: 'notes.txt' }] }, final,
+    ]);
+    const host = { loadJob: () => definition, updateJob: vi.fn(), deliverCronResult: vi.fn(), recordSessionId: vi.fn() };
+    const result = await executeCronAgentAction(host, definition, definition.action as AgentAction, 'denied-run') as {
+      permissionDenied?: { steps: Array<{ reason: string }> }; urgency: string;
+    };
+    if (name === 'ListDirectory') {
+      expect(result.permissionDenied?.steps[0].reason).toBe('user');
+      expect(result.urgency).toBe('fyi');
+    } else {
+      expect(result.permissionDenied).toBeUndefined();
+      expect(result.urgency).toBe('must_today');
+    }
+    expect(agentState.cleanup).toHaveBeenCalledWith('cron-session-1');
   });
 });

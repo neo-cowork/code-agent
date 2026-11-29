@@ -235,7 +235,7 @@ export interface IpcInvokeHandlers {
 
   // Memory (Phase 2/3)
 
-  [IPC_CHANNELS.MEMORY]: (payload: { action: 'list' | 'update' | 'delete' | 'deleteByCategory' | 'export' | 'import' | 'getStats' | 'add' | 'getLearningInsights' | 'lightList' | 'lightRead' | 'lightDelete' | 'lightStats' | 'lightHealth' | 'lightRebuildIndex' | 'memoryAudit' | 'memoryInboxResolve' | 'memoryEntries' | 'memoryRebuildMirror' | 'memoryEntryUpdate' | 'memoryEntryDelete' | 'memoryEntryJournal' | 'memoryEntryResumeInjection' | 'memoryEntryBatchReview' | 'memoryPack' | 'memoryExportV2' | 'memoryImportV2DryRun' | 'memoryImportV2Apply' | 'memoryHarnessImportDryRun' | 'memoryHarnessImportApply' | 'memoryHarnessImportConfirmDirective'; category?: MemoryCategory; id?: string; content?: string; data?: MemoryExport; bundle?: MemoryExportV2Bundle; allowConflicts?: boolean; query?: string; request?: MemoryPackRequest; item?: Partial<MemoryItem>; filename?: string; candidateId?: string; candidateIds?: string[]; instructionId?: string; decision?: 'approve' | 'reject'; title?: string; source?: string; reason?: string; kind?: string; projectPath?: string | null; sessionId?: string | null; limit?: number; entryId?: string; entryIds?: string[]; adapterIds?: Array<'codex-local-custom' | 'claude-code' | 'grok-build' | 'qwen-code' | 'gemini-cli'>; modelProvider?: 'zai' | 'deepseek' | null }) => Promise<{
+  [IPC_CHANNELS.MEMORY]: (payload: { action: 'list' | 'update' | 'delete' | 'deleteByCategory' | 'export' | 'import' | 'getStats' | 'add' | 'getLearningInsights' | 'lightList' | 'lightRead' | 'lightDelete' | 'lightStats' | 'lightHealth' | 'lightRebuildIndex' | 'memoryAudit' | 'memoryInboxResolve' | 'memoryEntries' | 'memoryRebuildMirror' | 'memoryEntryCreate' | 'memoryEntryUpdate' | 'memoryEntryDelete' | 'memoryEntryJournal' | 'memoryEntryResumeInjection' | 'memoryEntryFlagInjection' | 'memoryEntryClearInjectionFlag' | 'memoryEntryBatchReview' | 'memoryPack' | 'memoryExportV2' | 'memoryImportV2DryRun' | 'memoryImportV2Apply' | 'memoryHarnessImportDryRun' | 'memoryHarnessImportApply' | 'memoryHarnessImportConfirmDirective'; category?: MemoryCategory; id?: string; content?: string; data?: MemoryExport; bundle?: MemoryExportV2Bundle; allowConflicts?: boolean; query?: string; request?: MemoryPackRequest; item?: Partial<MemoryItem>; filename?: string; candidateId?: string; candidateIds?: string[]; instructionId?: string; decision?: 'approve' | 'reject'; title?: string; source?: string; reason?: string; kind?: string; projectPath?: string | null; sessionId?: string | null; limit?: number; entryId?: string; entryIds?: string[]; flag?: 'wrong' | 'outdated'; adapterIds?: Array<'codex-local-custom' | 'claude-code' | 'grok-build' | 'qwen-code' | 'gemini-cli'>; modelProvider?: 'zai' | 'deepseek' | null }) => Promise<{
 
     success: boolean;
     data?: MemoryItem[] | MemoryStatsNew | MemoryExport | MemoryExportV2Bundle | MemoryEntryListResult | MemoryMirrorRebuildResult | MemoryEntryUpdateResult | MemoryEntryDeleteResult | MemoryEntryBatchReviewResult | MemoryImportDryRunResult | MemoryImportApplyResult | MemoryImportDirectiveConfirmResult | MemoryImportV2DryRunResult | MemoryImportV2ApplyResult | MemoryPackResult | { deleted: number } | { imported: number; skipped: number } | MemoryItem | unknown;
@@ -442,6 +442,7 @@ export interface IpcInvokeHandlers {
   // Background (后台任务)
   [IPC_CHANNELS.BACKGROUND_MOVE_TO_BACKGROUND]: (sessionId: string) => Promise<boolean>;
   [IPC_CHANNELS.BACKGROUND_MOVE_TO_FOREGROUND]: (sessionId: string) => Promise<BackgroundSessionInfo | null>;
+  [IPC_CHANNELS.BACKGROUND_DISMISS_TERMINAL]: (sessionId: string) => Promise<boolean>;
   [IPC_CHANNELS.BACKGROUND_GET_TASKS]: () => Promise<BackgroundSessionInfo[]>;
   [IPC_CHANNELS.BACKGROUND_GET_COUNT]: () => Promise<number>;
 
@@ -637,6 +638,10 @@ export interface NotificationShowEvent {
   urgent?: boolean;
   /** 仅任务失败：聚焦时 renderer 额外补应用内错误 toast。needs-input 虽 urgent 但不是失败，不带此标。 */
   failure?: boolean;
+  /** needs-input 通知的去重键（审批请求 id）。审批裁决后 host 按它广播 retract 撤回。 */
+  dedupeKey?: string;
+  /** 撤回事件：按 dedupeKey 撤掉 renderer 侧「离开期间的提醒」队列里那条 needs-input；不弹任何 OS 通知。 */
+  retract?: boolean;
 }
 
 export type MCPEventType = 'connection_errors' | 'server_connected' | 'server_disconnected' | 'capabilities_changed';

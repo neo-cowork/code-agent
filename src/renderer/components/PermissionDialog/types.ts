@@ -3,7 +3,13 @@
 // ============================================================================
 
 import type { ReactNode } from 'react';
-import type { FileTargetKind, PermissionBoundaryRef, PermissionDecision, PermissionRequestReason } from '@shared/contract';
+import type {
+  FileTargetKind,
+  PermissionBoundaryRef,
+  PermissionDecision,
+  PermissionRequest as ContractPermissionRequest,
+  PermissionRequestReason,
+} from '@shared/contract';
 
 // 权限类型
 export type PermissionType =
@@ -14,11 +20,15 @@ export type PermissionType =
   | 'command'
   | 'dangerous_command'
   | 'network'
-  | 'mcp';
+  | 'mcp'
+  /** request_directory：申请访问工作区外的文件夹（与 shared/contract 同口径）。 */
+  | 'directory_access';
 
 // 审批级别
 export type ApprovalLevel =
   | 'once'      // 允许一次
+  | 'run'       // 到这轮任务结束
+  | '24h'       // 24 小时内允许
   | 'deny'      // 拒绝
   | 'session'   // 本次会话允许
   | 'always'    // 始终允许
@@ -41,14 +51,24 @@ export interface PermissionRequestDetails {
   changes?: string;
   server?: string;
   toolName?: string;
+  connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+  purpose?: string;
+  userRequest?: { text: string; truncated: boolean };
+  startedByAutomation?: boolean;
+  startedByFirstWake?: boolean;
+  scheduledTaskName?: string;
   commandRiskLevel?: 'safe' | 'unknown' | 'low' | 'medium' | 'high' | 'critical';
   commandSecurityFlags?: string[];
   affectedPath?: string;
   affectedFileCount?: number;
+  /** Host-owned：details.path 按真实上传 / 临时根分类的结论。 */
+  pathDisplay?: { path: string; kind: 'upload' | 'temp'; rest: string };
   /** Host 对写入目标的 stat 结论；渲染层只消费，缺省按 regular。 */
   targetKind?: FileTargetKind;
   /** B4：external 工具的授权 target 精确串（收件人/频道 id）；有值时审批卡点一行去向。 */
   standingGrantTarget?: string;
+    /** Host-only action + exact origin; null means one-time permission only. */
+    browserSessionGrant?: { target: string | null; previousOrigins: string[] };
   /** computer_use 目标应用。有值且非 forceConfirm 时，审批卡按应用给三个选项。 */
   targetApp?: { bundleId?: string; name: string };
   /** ADR-067 D3：host 透传的 peer 消息触发标注；渲染层只消费，缺省不显示。 */
@@ -58,6 +78,19 @@ export interface PermissionRequestDetails {
   body?: string;
   connectorTokenAttached?: boolean;
   path?: string; // 兼容旧版 API
+  /** Browser 上传审批：host 只给「.../<文件名>」的展示串，卡面只取文件名。 */
+  file?: string;
+  /** calendar 读取卡的时间窗与日历名（host 原参数透传，缺省走默认窗口）。 */
+  from_ms?: unknown;
+  to_ms?: unknown;
+  calendar?: unknown;
+  /** request_directory 申请的访问档位（read_only / read_write）；旧形状可能写成 access。 */
+  requestedAccess?: ContractPermissionRequest['details']['requestedAccess'];
+  access?: string;
+  /** set_role_proactivity：目标角色与改前/改后配置（宿主结构化数据，卡片按界面语言拼行）。 */
+  roleId?: string;
+  before?: unknown;
+  after?: unknown;
   // E2: 确认门控预览
   preview?: {
     type: 'diff' | 'command' | 'network' | 'generic';
@@ -76,12 +109,24 @@ export interface PermissionRequestDetails {
   deniedPath?: string;
   /** 沙盒写放宽动作：sandbox_escalate_once 或 sandbox_escalate_dir_once。 */
   action?: string;
+  /** ADR-088 敏感步骤交回（来源 @shared/contract）；有值时渲染交回卡。 */
+  sensitiveStep?: {
+    kind: 'password' | 'verification_code' | 'payment';
+    elementLabel?: string;
+    appName?: string;
+  };
+  /** 审批卡一句话摘要所需的对象字段（非可编辑工具不背整份 rawArgs，只透传安全对象名） */
+  title?: string;
+  subject?: string;
+  to?: unknown;
+  name?: string;
 }
 
 // 权限请求
 export interface PermissionRequest {
   id: string;
   sessionId?: string;
+  agentId?: string;
   forceConfirm?: boolean;
   tool: string;
   type: PermissionType;
@@ -107,7 +152,6 @@ export interface PermissionRequest {
 // 权限配置
 export interface PermissionConfig {
   icon: ReactNode;
-  title: string;
   color: string;
   bgColor: string;
   borderColor: string;

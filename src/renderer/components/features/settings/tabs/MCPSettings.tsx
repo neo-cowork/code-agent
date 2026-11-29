@@ -52,6 +52,11 @@ import {
   getWorkbenchCapabilityStatusPresentation,
   getWorkbenchCapabilityTitle,
 } from '../../../../utils/workbenchPresentation';
+import {
+  countConnectedMcpServers,
+  isConnectorCardConnected,
+  getConnectorCardPresentation,
+} from '../../../../utils/connectorCardPresentation';
 import type { WorkbenchMcpRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import {
   findWorkbenchCapabilityHistoryItem,
@@ -157,9 +162,10 @@ export const MCPSettings: React.FC = () => {
     () => activeSheetTarget ? findWorkbenchCapabilityHistoryItem(history, activeSheetTarget) : null,
     [activeSheetTarget, history],
   );
+  const installingServerIds = useMemo(() => new Set(
+    Object.keys(serverInstallStates).filter((serverId) => serverInstallStates[serverId] === 'installing'),
+  ), [serverInstallStates]);
   const serverSummary = useMemo(() => {
-    const connectedCount = mcpStatus?.connectedServers.length
-      ?? mcpServers.filter((server) => server.lifecycle.connectionState === 'connected').length;
     const toolCount = mcpStatus?.toolCount
       ?? mcpServers.reduce((sum, server) => sum + server.toolCount, 0);
     const resourceCount = mcpStatus?.resourceCount
@@ -171,13 +177,13 @@ export const MCPSettings: React.FC = () => {
 
     return {
       total: mcpServers.length,
-      connected: connectedCount,
+      connected: countConnectedMcpServers(mcpServers, installingServerIds),
       enabled: mcpServers.filter((server) => server.enabled).length,
       attention: attentionCount,
       tools: toolCount,
       resources: resourceCount,
     };
-  }, [mcpServers, mcpStatus]);
+  }, [installingServerIds, mcpServers, mcpStatus]);
   const visibleMcpServers = useMemo(() => {
     // cua-driver 是当前桌面操作底座；argus 仅在 cua-driver 未注册时作为旧底座回退。
     // 两者在主网格表达同一个用户能力，管理员诊断表仍保留全部真实服务。
@@ -188,6 +194,10 @@ export const MCPSettings: React.FC = () => {
       && (!COMPUTER_USE_SERVER_IDS.has(server.id) || server.id === computerUseServer?.id)
     ));
   }, [mcpServers]);
+  const visibleServerSummary = useMemo(() => ({
+    total: visibleMcpServers.length,
+    connected: countConnectedMcpServers(visibleMcpServers, installingServerIds),
+  }), [installingServerIds, visibleMcpServers]);
   const localMcpServers = useMemo(
     () => visibleMcpServers.filter((server) => LOCAL_MCP_SERVER_IDS.has(server.id)),
     [visibleMcpServers],
@@ -362,11 +372,11 @@ export const MCPSettings: React.FC = () => {
 
   const renderMcpServerCard = (server: WorkbenchMcpRegistryItem) => {
     const catalogEntry = mcpCatalog.servers.find((entry) => entry.id === server.id);
-    const serverStatus = getWorkbenchCapabilityStatusPresentation(server, { locale: language });
     const installing = serverInstallStates[server.id] === 'installing';
     const connectionState = installing ? 'connecting' : server.lifecycle.connectionState;
-    const statusClass = getStatusBadgeClass(connectionState);
-    const dotClass = connectionState === 'connected'
+    const connected = isConnectorCardConnected(server, connectionState);
+    const statusClass = getStatusBadgeClass(connected || connectionState !== 'connected' ? connectionState : 'disconnected');
+    const dotClass = connected
       ? 'bg-mark-success'
       : connectionState === 'connecting'
         ? 'animate-pulse bg-amber-400'
@@ -376,6 +386,7 @@ export const MCPSettings: React.FC = () => {
     const isComputerUse = COMPUTER_USE_SERVER_IDS.has(server.id);
     const riskTier = getMcpRiskTier(server.id);
     const displayName = isComputerUse ? mcpText.grid.sections.local.computerUseTitle : server.label;
+    const cardPresentation = getConnectorCardPresentation(server, mcpText.grid.cardStatus, { connectionState, displayName });
 
     return (
       <div
@@ -390,7 +401,7 @@ export const MCPSettings: React.FC = () => {
           if (event.key === 'Enter' || event.key === ' ') openCapabilitySheet(server);
         }}
         className="min-h-36 cursor-pointer rounded-xl border border-zinc-700 bg-zinc-900/60 p-4 transition-colors hover:border-zinc-600"
-        title={getWorkbenchCapabilityTitle(server, { locale: language })}
+        title={cardPresentation.title}
         data-testid={`mcp-connector-card-${server.id}`}
       >
         <div className="flex items-start justify-between gap-3">
@@ -418,7 +429,7 @@ export const MCPSettings: React.FC = () => {
                 />
                 <span className="truncate text-sm font-medium text-zinc-100">{displayName}</span>
                 <span className={`rounded border px-1.5 py-0.5 text-[10px] ${statusClass}`}>
-                  {connectionState === 'connecting' ? mcpText.management.installing : serverStatus.label}
+                  {cardPresentation.statusLabel}
                 </span>
                 {riskTier && (
                   <span
@@ -432,7 +443,7 @@ export const MCPSettings: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2" data-card-actions>
-            {connectionState === 'connected' ? (
+            {connected ? (
               <button /* ds-allow:button: 卡片右上角紧凑断开动作位 */
                 type="button"
                 aria-label={`${mcpText.management.disconnect} ${displayName}`}
@@ -457,10 +468,10 @@ export const MCPSettings: React.FC = () => {
             />
           </div>
         </div>
-        <p className="mt-3 line-clamp-3 text-xs leading-relaxed text-zinc-400">
-          {getWorkbenchCapabilityTitle(server, { locale: language })}
-        </p>
-        {connectionState === 'connected' && (
+        {cardPresentation.description && (
+          <p className="mt-3 line-clamp-3 text-xs leading-relaxed text-zinc-400">{cardPresentation.description}</p>
+        )}
+        {connected && (
           <Button
             size="sm"
             variant="primary"
@@ -471,9 +482,6 @@ export const MCPSettings: React.FC = () => {
             {mcpText.management.useInChat}
           </Button>
         )}
-        <div className="mt-3 text-[11px] text-zinc-500">
-          {connectionState === 'connecting' ? mcpText.management.installing : serverStatus.label}
-        </div>
       </div>
     );
   };
@@ -555,7 +563,8 @@ export const MCPSettings: React.FC = () => {
         ) : undefined}
       >
         <div className="text-xs text-zinc-500">
-          {serverSummary.connected}/{serverSummary.total}{mcpText.grid.connectedSummarySuffix}
+          {mcpText.grid.connectedSummaryPrefix}{visibleServerSummary.connected}
+          {mcpText.grid.connectedSummaryMiddle}{visibleServerSummary.total}{mcpText.grid.connectedSummarySuffix}
         </div>
 
         {message && (
@@ -765,11 +774,14 @@ export const MCPSettings: React.FC = () => {
                 ) : (
                   mcpServers.map((server) => {
                     const serverStatus = getWorkbenchCapabilityStatusPresentation(server, { locale: language });
-                    const statusClass = getStatusBadgeClass(server.lifecycle.connectionState);
+                    const connectionState = server.lifecycle.connectionState;
+                    const connected = isConnectorCardConnected(server, connectionState);
+                    const statusState = connected || connectionState !== 'connected' ? connectionState : 'disconnected';
+                    const statusClass = getStatusBadgeClass(statusState);
                     const requiresReauthorization = isMcpAuthenticationFailure(server);
                     const isOAuthServer = server.authMode === 'oauth';
                     // 计数只在真正加载过（connected）后展示；未连接/懒加载未触发时没有计数这回事
-                    const hasLoadedCounts = server.lifecycle.connectionState === 'connected'
+                    const hasLoadedCounts = connected
                       && Number.isFinite(server.toolCount)
                       && Number.isFinite(server.resourceCount);
 
@@ -785,9 +797,9 @@ export const MCPSettings: React.FC = () => {
                             <span
                               data-testid={`mcp-diagnostic-status-dot-${server.id}`}
                               aria-hidden="true"
-                              className={`h-2 w-2 flex-shrink-0 rounded-full ${server.lifecycle.connectionState === 'connected' ? 'bg-mark-success' : 'bg-zinc-600'}`}
+                              className={`h-2 w-2 flex-shrink-0 rounded-full ${connected ? 'bg-mark-success' : 'bg-zinc-600'}`}
                             />
-                            {getStatusIcon(server.lifecycle.connectionState)}
+                            {getStatusIcon(statusState)}
                             <div className="min-w-0">
                               <div className="truncate text-sm font-medium text-zinc-200">{server.label}</div>
                               <div className="mt-0.5 truncate text-[11px] text-zinc-500">{server.id}</div>

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildOverviewRunHeaderModel } from '../../../src/renderer/utils/overviewRunHeader';
 import type { TraceProjection } from '../../../src/shared/contract/trace';
 import {
   buildLoopDecisionViews,
@@ -107,6 +108,50 @@ const projection: TraceProjection = {
 };
 
 describe('runWorkbenchProjection', () => {
+  it.each([undefined, null, 'idle', 'queued', 'running'])(
+    'never completes a just-sent null turn with session status %s', (sessionStatus) => {
+      const run = buildRunUiState({
+        projection: { sessionId: 'session-new', turns: [], activeTurnIndex: -1 },
+        sessionId: 'session-new',
+        sessionStatus,
+      });
+      expect(run.identity.turnId).toBeNull();
+      expect(run.status).toBe(sessionStatus === 'running' ? 'running' : 'planning');
+      expect(run.completionSignal).toBeUndefined();
+      expect(buildOverviewRunHeaderModel({ run, now: 100 })).toBeNull();
+    },
+  );
+
+  it('用户指令带隐藏 <appshot> 块时，run 标题（任务面板副标题）只取可见文字', () => {
+    const withAppshot: TraceProjection = {
+      ...projection,
+      turns: [{
+        ...projection.turns[0],
+        nodes: [
+          { id: 'user-1', type: 'user', content: '<appshot app="" name="图片批注" captured="2026-11-24T00:00:00.000Z">\n区域 1：单位不对\n</appshot>\n\n我在图片上框出了 1 处', timestamp: 100 },
+          ...projection.turns[0].nodes.slice(1),
+        ],
+      }],
+    };
+    const run = buildRunUiState({ projection: withAppshot, sessionId: 'session-1' });
+    expect(run.title).toBe('我在图片上框出了 1 处');
+    expect(run.title).not.toContain('appshot');
+  });
+
+  it('requires positive completion evidence and preserves running precedence', () => {
+    const emptyProjection: TraceProjection = { sessionId: 'session-new', turns: [], activeTurnIndex: -1 };
+    expect(buildRunUiState({
+      projection: emptyProjection, sessionId: 'session-new',
+      taskProgress: { turnId: 'turn-new', phase: 'completed' },
+    }).status).toBe('completed');
+    const completedProjection: TraceProjection = {
+      ...emptyProjection,
+      turns: [{ turnId: 'turn-new', turnNumber: 1, startTime: 100, status: 'completed', nodes: [] }],
+    };
+    expect(buildRunUiState({ projection: completedProjection, sessionId: 'session-new' }).status).toBe('completed');
+    expect(buildRunUiState({ projection: completedProjection, sessionId: 'session-new', sessionStatus: 'running' }).status).toBe('running');
+  });
+
   it('derives blocked run state from current turn capability warnings', () => {
     const run = buildRunUiState({
       projection,
@@ -118,6 +163,34 @@ describe('runWorkbenchProjection', () => {
     expect(run.title).toBe('帮我继续这个任务');
     expect(run.blockedReason).toBe('Skill not mounted for this turn');
     expect(run.completionSignal).toBe('1 个产物');
+  });
+
+  it('reports failed tool steps (success===false) so the terminal word cannot say plain Done', () => {
+    const failedProjection: TraceProjection = {
+      sessionId: 'session-fail',
+      activeTurnIndex: -1,
+      turns: [{
+        turnNumber: 1,
+        turnId: 'turn-fail',
+        status: 'completed',
+        startTime: 100,
+        endTime: 200,
+        nodes: [
+          { id: 'u', type: 'user', content: '复制文件', timestamp: 100 },
+          {
+            id: 't1',
+            type: 'tool_call',
+            content: '',
+            timestamp: 110,
+            toolCall: { id: 'c1', name: 'bash', arguments: {}, success: false, result: 'No such directory' },
+          },
+        ],
+      }],
+    } as never;
+
+    const run = buildRunUiState({ projection: failedProjection, sessionId: 'session-fail', sessionStatus: 'idle' });
+    expect(run.status).toBe('completed');
+    expect(run.toolStepOutcome).toEqual({ failed: 1, total: 1 });
   });
 
   it('keeps cancelled run state after the runtime returns to idle', () => {
@@ -818,6 +891,51 @@ describe('runWorkbenchProjection', () => {
       });
       expect(run.blockedReason).toBe('Skill not mounted for this turn');
       expect(run.blockedReasonCategory).toBe('unknown');
+    });
+  });
+
+  describe('进度行不外露工具 id 与阶段词（N-FIX-PROGRESS-STEP-RAW-TOOL-NAME）', () => {
+    const emptyProjection: TraceProjection = { sessionId: 's', turns: [], activeTurnIndex: -1 };
+    const phaseOf = (taskProgress: Parameters<typeof buildRunUiState>[0]['taskProgress'], language: 'zh' | 'en' = 'zh') =>
+      buildRunUiState({ projection: emptyProjection, sessionId: 's', taskProgress, language }).phase;
+    const hintOf = (taskProgress: NonNullable<Parameters<typeof buildRunUiState>[0]['taskProgress']>, language: 'zh' | 'en' = 'zh') =>
+      buildSessionTaskRecord({
+        sessionId: 's', runId: 'turn-1', runStatus: 'using_tools', language, taskProgress,
+        todos: [{ content: 'x', activeForm: 'x', status: 'in_progress' }],
+      })?.resumeHint;
+
+    it.each([
+      ['zh', '正在查看日历'],
+      ['en', 'Checking Calendar'],
+    ] as const)('旧式 step「执行 calendar」在 %s 下换成人话，无 calendar / tool_running', (language, expected) => {
+      const progress = { turnId: 't', phase: 'tool_running', step: '执行 calendar', tool: 'calendar' } as const;
+      expect(phaseOf(progress, language)).toBe(expected);
+      expect(hintOf(progress, language)).toBe(expected);
+      for (const text of [phaseOf(progress, language), hintOf(progress, language)]) {
+        expect(text).not.toMatch(/calendar|tool_running/);
+      }
+    });
+
+    it('step 是阶段枚举词或缺失时用工具人话；未知工具说「正在执行操作」', () => {
+      expect(phaseOf({ turnId: 't', phase: 'tool_running', step: 'tool_running', tool: 'calendar_create_event' })).toBe('正在创建日程');
+      expect(phaseOf({ turnId: 't', phase: 'tool_pending', tool: 'mystery_tool' })).toBe('正在执行操作');
+      expect(phaseOf({ turnId: 't', phase: 'tool_running', tool: 'mystery_tool' }, 'en')).toBe('Working on it');
+    });
+
+    it('多工具时的计数按界面语言，不带「工具」也不混入另一种语言', () => {
+      const progress = { turnId: 't', phase: 'tool_running', step: '正在同时执行 2 项操作', tool: 'calendar', toolIndex: 0, toolTotal: 2 } as const;
+      const zh = hintOf(progress, 'zh');
+      const en = hintOf({ ...progress, step: 'Running 2 actions at once' }, 'en');
+      expect(zh).toBe('正在同时执行 2 项操作 · 第 1/2 项操作');
+      expect(zh).not.toContain('工具');
+      expect(en).toBe('Running 2 actions at once · Action 1 of 2');
+      expect(en).not.toMatch(/[\u4e00-\u9fff]/);
+    });
+
+    it('非工具阶段的 step 与已是人话的 step 原样返回', () => {
+      expect(phaseOf({ turnId: 't', phase: 'generating', step: '回复完成', tool: 'calendar' })).toBe('回复完成');
+      expect(phaseOf({ turnId: 't', phase: 'tool_running', step: '正在修复网页预览', tool: 'write' })).toBe('正在修复网页预览');
+      expect(hintOf({ turnId: 't', phase: 'generating', step: '回复完成' })).toBe('回复完成');
     });
   });
 });

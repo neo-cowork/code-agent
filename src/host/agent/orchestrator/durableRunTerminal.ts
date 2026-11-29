@@ -1,3 +1,5 @@
+import { getSpawnGuard } from '../spawnGuard';
+import { peekEnvBlockedNote, clearEnvBlockedNote } from '../runtime/envBlockedTurn';
 // ============================================================================
 // durableRunTerminal — orchestrator 一侧的 durable run 终态收口
 //
@@ -12,6 +14,7 @@ import type { RunRegistry } from '../../runtime/runRegistry';
 import type { RunHandle } from '../../runtime/runContext';
 import { isNativeRecoveryDescriptor } from '../../runtime/nativeRecoveryHost';
 import { clearQuotaWaitNote, peekQuotaWaitDueAt } from '../runtime/contextAssembly/quotaWaitTurn';
+import { clearParkedCallApprovals } from '../../permissions/parkedCallApproval';
 import { createLogger } from '../../services/infra/logger';
 import type { AgentEvent } from '../../../shared/contract';
 import { isTerminalAgentError } from '../../../shared/utils/agentErrorClassification';
@@ -76,20 +79,28 @@ export async function finalizeOrParkDurableRun(
   input: DurableRunTerminalInput,
   terminal: (input: DurableRunTerminalInput) => Promise<void> = finalizeDurableRun,
 ): Promise<void> {
+  const envBlocked = peekEnvBlockedNote(input.runId);
   const dueAt = peekQuotaWaitDueAt(input.runId);
-  const parkable = dueAt !== undefined
+  if (input.sessionId) {
+    getSpawnGuard().settleParentRun(input.sessionId, input.runId, Boolean(input.cancelled) && dueAt === undefined && envBlocked === undefined);
+  }
+  const parkable = envBlocked !== undefined || dueAt !== undefined
     ? canParkResumableUserStop({ ...input, cancelled: true })
     : canParkResumableUserStop(input);
   if (parkable) {
     try {
       await input.registry.parkDurable(
         input.runId,
-        dueAt !== undefined ? { reason: 'quota_wait', dueAt } : { reason: 'user_stop' },
+        envBlocked ? { reason: 'env_blocked', envBlocked }
+          : dueAt !== undefined ? { reason: 'quota_wait', dueAt } : { reason: 'user_stop' },
         input.handle,
       );
+      clearEnvBlockedNote(input.runId);
       clearQuotaWaitNote(input.runId);
     } catch (error) {
+      clearEnvBlockedNote(input.runId);
       clearQuotaWaitNote(input.runId);
+      clearParkedCallApprovals(input.runId);
       logger.error('Failed to park durable run on user stop; falling back to terminal cancelled', error);
       await terminal(input);
       return;
@@ -98,6 +109,8 @@ export async function finalizeOrParkDurableRun(
     input.registry.unregister(input.runId, input.handle);
     return;
   }
+  clearEnvBlockedNote(input.runId);
+  clearParkedCallApprovals(input.runId);
   if (dueAt !== undefined) clearQuotaWaitNote(input.runId);
   await terminal(input);
 }

@@ -15,9 +15,13 @@ import {
   type ImportHistoryKeptReason,
   type ImportHistoryUndone,
 } from '../../shared/contract/importHistory';
-import { getSkillsDir } from '../config';
+import { getMcpScopedConfigPaths, getSkillsDir } from '../config';
+import { archiveMemoryFile, readMemoryFile } from '../lightMemory/lightMemoryIpc';
+import type { MCPServerConfig } from '../mcp/types';
+import { rebuildMemoryMirrorFromLightFiles } from '../memory/memoryEntryRuntime';
+import { contentHash } from '../memory/importers/markdown';
 import { createLogger } from '../services/infra/logger';
-import { listImportHistory, updateImportHistoryEntry } from './importHistory';
+import { hashMcpConfig, listImportHistory, updateImportHistoryEntry } from './importHistory';
 import { digestSkillDir } from './skillDirDigest';
 
 const logger = createLogger('ExternalImportUndo');
@@ -61,6 +65,79 @@ async function undoSkill(item: ImportHistoryItem): Promise<Outcome> {
   return { removed: true };
 }
 
+async function undoInstruction(item: ImportHistoryItem): Promise<Outcome> {
+  const current = await readMemoryFile(item.memoryFilename as string);
+  if (!current || current.status === 'archived') return { removed: false, reason: 'missing' };
+  if (contentHash(current.content) !== item.contentHash) return { removed: false, reason: 'edited' };
+  const archived = await archiveMemoryFile(item.memoryFilename as string);
+  return archived ? { removed: true } : { removed: false, reason: 'missing' };
+}
+
+function matchesImportedMcpConfig(item: ImportHistoryItem, current: object): boolean {
+  // A dedup-only history entry cannot establish whether the server was edited.
+  return item.mcpConfigHash !== undefined && hashMcpConfig(current) === item.mcpConfigHash;
+}
+
+async function undoMcp(item: ImportHistoryItem): Promise<Outcome> {
+  const userMcpPath = getMcpScopedConfigPaths().user;
+  let parsed: Record<string, unknown>;
+  try {
+    const json: unknown = JSON.parse(await fs.readFile(userMcpPath, 'utf8'));
+    if (!json || typeof json !== 'object' || Array.isArray(json)) {
+      return { removed: false, reason: 'missing' };
+    }
+    parsed = json as Record<string, unknown>;
+  } catch {
+    return { removed: false, reason: 'missing' };
+  }
+
+  let removedFromFile = false;
+  if (Array.isArray(parsed.servers)) {
+    const servers = parsed.servers as MCPServerConfig[];
+    const index = servers.findIndex((server) => server && typeof server === 'object' && server.name === item.label);
+    if (index >= 0) {
+      if (!matchesImportedMcpConfig(item, servers[index])) {
+        return { removed: false, reason: 'edited' };
+      }
+      parsed.servers = servers.filter((_, idx) => idx !== index);
+      removedFromFile = true;
+    }
+  }
+
+  if (!removedFromFile && parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)) {
+    const mcpServers = parsed.mcpServers as Record<string, unknown>;
+    const entry = mcpServers[item.label];
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      if (!matchesImportedMcpConfig(item, { name: item.label, ...entry })) {
+        return { removed: false, reason: 'edited' };
+      }
+      delete mcpServers[item.label];
+      removedFromFile = true;
+    }
+  }
+
+  if (!removedFromFile) {
+    return { removed: false, reason: 'missing' };
+  }
+
+  await fs.writeFile(userMcpPath, JSON.stringify(parsed, null, 2), 'utf8');
+  try {
+    const { getMCPClient } = await import('../mcp/mcpClient');
+    await getMCPClient().removeServer(item.label);
+  } catch (error) {
+    logger.warn('mcp server removed from config but client removal failed', {
+      name: item.label,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return { removed: true };
+}
+
+async function refreshInstructionMirror(): Promise<void> {
+  const { getDatabase } = await import('../services/core/databaseService');
+  await rebuildMemoryMirrorFromLightFiles(getDatabase(), { journal: { actor: 'import' } });
+}
+
 async function refreshSkillDiscovery(): Promise<void> {
   try {
     const { getSkillDiscoveryService } = await import('../services/skills/skillDiscoveryService');
@@ -86,7 +163,13 @@ export async function undoImportHistoryEntry(entryId: string): Promise<ImportHis
     if (!isUndoableImportItem(entry, item)) continue;
     let outcome: Outcome;
     try {
-      outcome = entry.category === 'chats' ? await undoChat(entry, item) : await undoSkill(item);
+      outcome = entry.category === 'chats'
+        ? await undoChat(entry, item)
+        : entry.category === 'skills'
+          ? await undoSkill(item)
+          : entry.category === 'mcp'
+            ? await undoMcp(item)
+            : await undoInstruction(item);
     } catch (error) {
       logger.warn('import undo item failed; keeping it', {
         category: entry.category,
@@ -103,6 +186,7 @@ export async function undoImportHistoryEntry(entryId: string): Promise<ImportHis
     }
   }
   if (entry.category === 'skills' && removed > 0) await refreshSkillDiscovery();
+  if (entry.category === 'instructions' && removed > 0) await refreshInstructionMirror();
 
   const undone: ImportHistoryUndone = { at: Date.now(), removed, kept };
   const updated = await updateImportHistoryEntry(entryId, (current) => ({ ...current, undone }));

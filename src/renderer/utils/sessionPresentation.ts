@@ -1,11 +1,18 @@
+import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
+import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { localizeCronSessionTitle, parseCronSessionTitle } from '@shared/cronSessionTitle';
 import type { SessionStatus } from '@shared/contract/session';
 import type { SessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import type { SessionRuntimeSummary } from '@shared/ipc';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
+import { stripPastedContentTitle } from '@shared/pastedContentTitle';
+import { localizeAppshotSessionTitle } from '@shared/sessionTitlePlaceholder';
 import type { SessionWithMeta } from '../stores/sessionStore';
 import type { SessionStatusFilter } from '../stores/sessionUIStore';
 import type { SessionState as TaskSessionState } from '../stores/taskStore';
+import { languages, type Language } from '../i18n';
+import { getSessionTitlePlaceholder } from './sessionTitlePlaceholder';
 
 export type SessionStatusKind = 'background' | 'live' | 'approval' | 'paused' | 'error' | 'done' | 'incomplete' | 'idle';
 
@@ -70,29 +77,57 @@ export function matchesSessionStatusFilter(
   }
 }
 
-export function getDisplaySessionTitle(title?: string | null): string {
-  const rawTitle = title?.trim() ?? '';
-  const stripped = stripAppshotBlocks(rawTitle);
-  if (stripped && !stripped.trim().startsWith('<appshot')) {
-    return stripped;
-  }
-  if (rawTitle.startsWith('<appshot')) {
-    return 'Appshot 会话';
-  }
-  return rawTitle || '未命名会话';
+export function getDisplaySessionTitle(title?: string | null, language: Language = 'zh'): string {
+  const cleanTitle = humanizeInternalText(stripPastedContentTitle(title ?? ''), language, { omitIds: true }).text;
+  // Expert threads are titled with the roleId; show the localized nickname. Display only: never write this back.
+  const roleTitle = cleanTitle.trim();
+  return localizeDisplaySessionTitle(localizeBuiltinRole(roleTitle, { name: roleTitle }, language).name, language);
 }
 
-// cron/heartbeat 会话标题的档位前缀，形状与 host 侧 formatCronAgentSessionTitle
-// （src/host/cron/cronNormalizers.ts）一致：[Schedule] / [Heartbeat]，历史 [Cron]。
-// renderer 不能 import host，侧栏行排版时按这个前缀把标题拆成两段。
-const CRON_SESSION_TITLE_PREFIX_PATTERN = /^(\[(?:Cron|Schedule|Heartbeat)\])\s+/i;
+function localizeDisplaySessionTitle(title: string, language: Language): string {
+  const rawTitle = title?.trim() ?? '';
+  const placeholder = getSessionTitlePlaceholder(rawTitle, language);
+  if (placeholder !== null) return placeholder;
+  const stripped = stripAppshotBlocks(rawTitle);
+  if (stripped && !stripped.trim().startsWith('<appshot')) {
+    // [Channel] 档沿用 #3218 的渲染（本地化渠道前缀 + 剥离尾部群聊 UUID）；
+    // Schedule/Heartbeat/Cron 走共享 localizer。
+    const channelMatch = /^\[Channel\]\s*(.*)$/i.exec(stripped);
+    if (channelMatch) {
+      const t = languages[language];
+      const name = channelMatch[1]
+        .replace(/\s*·\s*(?:[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|(?:oc|ou|chat|ch)_[\w-]+|(?=[a-z\d_-]*\d)[a-z\d_-]{24,}|\d{8,})$/i, '')
+        .trim();
+      return name ? `${t.automationPresentation.channel} · ${name}` : t.automationPresentation.channel;
+    }
+    return localizeCronSessionTitle(
+      localizeAppshotSessionTitle(stripped, language), language, languages[language].sidebar.cronTitlePrefixes,
+    );
+  }
+  if (rawTitle.startsWith('<appshot')) {
+    return languages[language].sidebar.appshotSessionTitle;
+  }
+  return localizeCronSessionTitle(rawTitle, language, languages[language].sidebar.cronTitlePrefixes) || languages[language].sidebar.unnamedSessionTitle;
+}
 
-/** 把「[Schedule] 周报」拆成 prefix + name；没有档位前缀或前缀后没有名字时返回 null。 */
+/** Split the display prefix from the truncatable task name in either locale. */
 export function splitCronSessionTitleParts(title: string): { prefix: string; name: string } | null {
-  const match = CRON_SESSION_TITLE_PREFIX_PATTERN.exec(title);
-  if (!match) return null;
-  const name = title.slice(match[0].length);
-  return name ? { prefix: match[1], name } : null;
+  const parts = parseCronSessionTitle(title);
+  return parts?.name ? { prefix: parts.prefix, name: parts.name } : null;
+}
+
+/** Display only: editing and stored-prefix detection must keep using the raw title. */
+export function getLocalizedSessionTitle(title?: string | null, language: Language = 'zh'): string {
+  const displayTitle = getDisplaySessionTitle(title, language);
+  const parts = splitCronSessionTitleParts(displayTitle);
+  if (!parts || language === 'en') return displayTitle;
+  const labels = languages[language].sidebar;
+  // 本地化后的 zh 前缀是 [心跳]，英文章节只认 [heartbeat]：两种写法都要认出心跳类
+  const isHeartbeat = parts.prefix.toLowerCase() === '[heartbeat]'
+    || parts.prefix === labels.heartbeatSessionPrefix;
+  const prefix = isHeartbeat
+    ? labels.heartbeatSessionPrefix : labels.scheduleSessionPrefix;
+  return `${prefix} ${parts.name}`;
 }
 
 /**
@@ -164,6 +199,9 @@ export function getSessionStatusPresentation(args: {
   if (sessionStatus === 'completed') {
     return PRESENTATION.done;
   }
+  if (sessionStatus === 'cancelled') {
+    return PRESENTATION.idle;
+  }
 
   // P3: messageCount fallback for sessions without explicit status
   const hasHistory = typeof messageCount === 'number' && messageCount > 0;
@@ -188,12 +226,14 @@ export function getSessionStatusPresentation(args: {
 
 export function buildSessionSearchText(args: {
   session: SessionWithMeta;
+  language?: Language;
   snapshot?: SessionWorkbenchSnapshot;
   status: SessionStatusPresentation;
 }): string {
   const { session, snapshot, status } = args;
   return [
-    getDisplaySessionTitle(session.title),
+    session.title,
+    getDisplaySessionTitle(session.title, args.language),
     session.type,
     session.origin?.name,
     session.workingDirectory,

@@ -19,7 +19,10 @@ import type { PermissionDeliveryOutcome, PermissionResponse } from '../../shared
 import { AgentOrchestrator } from '../agent/agentOrchestrator';
 import type { AgentRunOptions } from '../research/types';
 import type { ConfigService } from '../services/core/configService';
+import { TaskManagerReadiness } from './taskManagerReadiness';
 import type { PlanningService } from '../planning';
+import { getPermissionModeManager } from '../permissions/modes';
+import { settleCrossRunSiblingApprovals } from '../permissions/runGrantScope';
 import { Semaphore } from './Semaphore';
 import { createLogger } from '../services/infra/logger';
 import { getDatabase } from '../services/core/databaseService';
@@ -30,17 +33,24 @@ import type { ConversationModelSpec } from '../../shared/contract/conversationEn
 import type { SessionStatus as PersistedSessionStatus } from '../../shared/contract/session';
 import type { WorkspaceScope } from '../../shared/contract/project';
 import { getModelSessionState } from '../session/modelSessionState';
-import type { RunRegistry } from '../runtime/runRegistry';
+import { RunSessionConflictError, type RunRegistry } from '../runtime/runRegistry';
 import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
+import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
+import { executingBackgroundPrimaryRunId, withBackgroundPrimaryRun } from '../session/backgroundSettlementHold';
+import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { MULTIAGENT_TOOL_NAMES } from '../../shared/constants/tools';
 import { SESSION_COMMAND_CENTER_TOOL_NAMES } from '../../shared/constants/sessionCommandCenter';
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
+import { stopSessionBackgroundWork } from './sessionBackgroundStop';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
+import { auxiliaryRunSystemContext, resolveBackgroundRunTerminal } from './backgroundRunOutcome';
+import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import {
   DEFAULT_CONFIG,
+  SESSION_STOP_REQUESTED_EVENT,
   type BackgroundTaskRun,
   type BackgroundTaskRunStatus,
   type OrchestratorWrapper,
@@ -59,14 +69,16 @@ export type {
 } from './taskManagerTypes';
 
 const logger = createLogger('TaskManager');
-const AUXILIARY_RUN_SYSTEM_CONTEXT = [
-  '你已经在一个独立后台任务槽里，必须亲自执行这件任务。',
-  '禁止调用、搜索或建议 Task、TaskManager、spawn_agent、AgentSpawn、delegate_task、steer_task、cancel_task、task_status 等任务拆分或指挥台工具；上层已经完成任务拆分。',
-  'AskUserQuestion 是已经加载的核心工具。用户要求它时，第一步直接调用；不得先用 ToolSearch 查它或任何任务拆分工具，也不要把工具名或 JSON 当文字输出。',
-].join('\n');
 
 function isInferenceHistoryMessage(message: Message): boolean {
   return !message.isMeta && message.visibility !== 'rewound';
+}
+
+function isBackgroundApprovalDetached(sessionId: string): boolean {
+  if (hasInteractiveUi()) return false;
+  const modes = getPermissionModeManager();
+  return !(modes.isUnattendedSession(sessionId) || modes.isLiveVoiceSession(sessionId)
+    || modes.isUnattendedApprovalTerminal(sessionId) || modes.isUnattendedApprovalDegrade(sessionId));
 }
 
 // ============================================================================
@@ -117,6 +129,7 @@ export class TaskManager extends EventEmitter {
 
   // 依赖注入
   private configService: ConfigService | null = null;
+  private readonly readiness = new TaskManagerReadiness();
   private planningService: PlanningService | undefined;
   private onAgentEvent: ((sessionId: string, event: AgentEvent) => void) | null = null;
   /**
@@ -160,7 +173,12 @@ export class TaskManager extends EventEmitter {
     this.planningService = deps.planningService;
     this.runRegistry = deps.runRegistry;
     this.onAgentEvent = deps.onAgentEvent;
+    this.readiness.markReady();
     logger.info('TaskManager dependencies initialized');
+  }
+
+  waitUntilReady(timeoutMs: number): Promise<boolean> {
+    return this.readiness.wait(timeoutMs);
   }
 
   /**
@@ -202,6 +220,10 @@ export class TaskManager extends EventEmitter {
       throw new Error('TaskManager not initialized. Call initialize() first.');
     }
 
+    if (this.hasActivePrimaryRun(sessionId)) {
+      throw new RunSessionConflictError(sessionId, this.runRegistry?.getBySessionId(sessionId)?.context.runId);
+    }
+
     // 检查是否已经在运行或排队
     const currentState = this.sessionStates.get(sessionId);
     if (
@@ -213,6 +235,9 @@ export class TaskManager extends EventEmitter {
       logger.warn(`Session ${sessionId} is already ${currentState.status}`);
       throw new Error(`Session ${sessionId} is already ${currentState.status}`);
     }
+
+    // 新一轮在前台起跑：该会话遗留的后台终态行已过期，清掉，否则本轮的完成通知会被后台分支吞掉
+    getBackgroundTaskManager().dismissTerminal(sessionId);
 
     // 尝试获取信号量
     if (this.semaphore.tryAcquire()) {
@@ -229,7 +254,17 @@ export class TaskManager extends EventEmitter {
    * history is installed verbatim and the existing runId is adopted by the live
    * orchestrator; this path never creates a new user turn.
    */
-  async resumeExistingDurableRun(sessionId: string, runId: string, messages: Message[], options?: AgentRunOptions, messageMetadata?: MessageMetadata, clientMessageId?: string): Promise<void> {
+  async resumeExistingDurableRun(
+    sessionId: string,
+    runId: string,
+    messages: Message[],
+    options?: AgentRunOptions & {
+      recoveredWorkingDirectory?: string;
+      onRecoveredRunStart?: () => Promise<void>;
+    },
+    messageMetadata?: MessageMetadata,
+    clientMessageId?: string,
+  ): Promise<void> {
     if (!this.configService || !this.onAgentEvent) throw new Error('TaskManager not initialized. Call initialize() first.');
     if (!this.runRegistry?.hasDurableOwner(runId)) throw new Error(`Durable run ${runId} is not claimed for resume`);
     const existingHandle = this.runRegistry.get(runId);
@@ -244,11 +279,18 @@ export class TaskManager extends EventEmitter {
     const wrapper = this.getOrCreateOrchestrator(sessionId);
     wrapper.orchestrator.setMessages(inferenceMessages);
     try {
-      await wrapper.orchestrator.resumeExistingDurableRun(
+      const { recoveredWorkingDirectory, onRecoveredRunStart, ...runOptions } = options ?? {};
+      if (recoveredWorkingDirectory) {
+        // Native recovery has revalidated this directory. Keep the same cwd while
+        // the live orchestrator re-evaluates the session's current authority.
+        wrapper.orchestrator.setWorkingDirectory(recoveredWorkingDirectory, { syncWorkspaceServices: false });
+      }
+      await onRecoveredRunStart?.();
+      await withBackgroundPrimaryRun(sessionId, runId, () => wrapper.orchestrator.resumeExistingDurableRun(
         source.content,
         source.attachments,
         {
-          ...options,
+          ...runOptions,
           mode: options?.mode ?? 'normal',
           runId,
           resumeExistingDurableRun: true,
@@ -256,7 +298,7 @@ export class TaskManager extends EventEmitter {
         },
         messageMetadata ?? source.metadata,
         clientMessageId ?? source.id,
-      );
+      ));
       if (this.cancellingSessions.has(sessionId)) {
         const currentHandle = this.runRegistry?.get(runId); if (currentHandle && this.runRegistry?.hasDurableOwner(runId)) await this.runRegistry.parkDurable(runId, { reason: 'user_stop' }, currentHandle);
         this.finishCancelledSession(sessionId, { clearMarker: true });
@@ -271,7 +313,7 @@ export class TaskManager extends EventEmitter {
       }
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
-      this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); settleBackgroundRunOnRejection(sessionId, errorMessage);
+      this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); await settleBackgroundRunOnRejection(sessionId, errorMessage, runId);
       this.emitEvent('task_error', sessionId, {
         runId,
         error: errorMessage,
@@ -311,6 +353,7 @@ export class TaskManager extends EventEmitter {
     // workspaceScope 仍可缺省：无项目后台 run 可以继续执行读任务，但不会获得写边界。
     if (workspaceScope) orchestrator.setWorkspaceScopeAuthority(workspaceScope);
 
+    const inheritedMessageIds = new Set(session?.messages.map((message) => message.id));
     if (session?.messages.length) orchestrator.setMessages(session.messages);
     if (session?.workingDirectory) {
       orchestrator.setWorkingDirectory(session.workingDirectory, { syncWorkspaceServices: false });
@@ -336,7 +379,7 @@ export class TaskManager extends EventEmitter {
           deniedToolNames,
           turnSystemContext: [
             ...(options?.turnSystemContext ?? []),
-            AUXILIARY_RUN_SYSTEM_CONTEXT,
+            auxiliaryRunSystemContext(resolveSessionTaskResultLocale()),
           ],
         },
         messageMetadata,
@@ -346,18 +389,31 @@ export class TaskManager extends EventEmitter {
         this.emitEvent('task_cancelled', sessionId, { taskId });
       } else {
         const messages = typeof orchestrator.getMessages === 'function'
-          ? orchestrator.getMessages()
+          ? orchestrator.getMessages().filter((message) => !inheritedMessageIds.has(message.id))
           : [];
         const finalMessage = [...messages]
           .reverse()
           .find((message) => message.role === 'assistant' && message.content?.trim());
+        const seenArtifactLocations = new Set<string>();
         const artifacts = messages.flatMap((message) => (
           (message.toolResults ?? []).flatMap((result) => collectToolArtifactsFromMetadata(result.metadata))
-        )).filter((artifact) => isDeliverableArtifact(artifact) && Boolean(artifact.path || artifact.url));
-        this.emitEvent('task_completed', sessionId, {
+        )).filter((artifact) => {
+          const location = artifact.path ?? artifact.url;
+          if (!isDeliverableArtifact(artifact) || !location || seenArtifactLocations.has(location)) return false;
+          seenArtifactLocations.add(location);
+          return true;
+        });
+        const terminal = resolveBackgroundRunTerminal({
+          messages,
+          finalText: finalMessage?.content,
+          artifactCount: artifacts.length,
+          workingDirectory: session?.workingDirectory,
+          locale: resolveSessionTaskResultLocale(),
+        });
+        this.emitEvent(terminal.type, sessionId, {
           taskId,
-          conclusion: finalMessage?.content?.trim(),
-          ...(artifacts.length ? { artifacts } : {}),
+          ...terminal.data,
+          ...(terminal.type !== 'task_cancelled' && artifacts.length ? { artifacts } : {}),
         });
       }
     } catch (error) {
@@ -381,11 +437,11 @@ export class TaskManager extends EventEmitter {
     }
   }
 
-  async cancelBackgroundTask(taskId: string): Promise<boolean> {
+  async cancelBackgroundTask(taskId: string, reason?: 'idle-reaped'): Promise<boolean> {
     const run = this.backgroundRuns.get(taskId);
     if (!run) return false;
     run.status = 'cancelling';
-    await run.orchestrator.cancel();
+    await run.orchestrator.cancel(reason);
     return true;
   }
 
@@ -423,7 +479,7 @@ export class TaskManager extends EventEmitter {
         deniedToolNames,
         turnSystemContext: [
           ...(options?.turnSystemContext ?? []),
-          AUXILIARY_RUN_SYSTEM_CONTEXT,
+          auxiliaryRunSystemContext(resolveSessionTaskResultLocale()),
         ],
       },
       messageMetadata,
@@ -450,7 +506,7 @@ export class TaskManager extends EventEmitter {
     const state = this.getSessionState(sessionId);
 
     if (state.status === 'queued') {
-      await this.cancelTask(sessionId);
+      await this.cancelTask(sessionId, { keepBackground: true });
       await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
       return { outcome: 'steered' };
     }
@@ -531,7 +587,35 @@ export class TaskManager extends EventEmitter {
    *
    * @param sessionId - 会话 ID
    */
-  async cancelTask(sessionId: string): Promise<void> {
+  async cancelTask(sessionId: string, options?: { keepBackground?: boolean; persistUserStop?: boolean }): Promise<void> {
+    // 后台级联必须先于下面所有按前台状态的 early-return：前台 idle（委派后的常态）时也要停后台。
+    // keepBackground：只想摘掉前台（排队中被改道、切会话、进程收尾）的内部调用不是用户 Stop，不动后台。
+    const backgroundSettled = options?.keepBackground
+      ? Promise.resolve()
+      : this.cancelSessionBackgroundWork(sessionId, options?.persistUserStop);
+    try {
+      await this.cancelForegroundTask(sessionId);
+    } finally {
+      await backgroundSettled;
+    }
+  }
+
+  /**
+   * 用户 Stop 的后台级联：同步 abort 该会话全部运行中后台任务（指挥台委派任务 +
+   * run_in_background 子代理），返回的 promise 限时等待收线（永不 reject）。
+   * 无前台 orchestrator 的入口（web /api/cancel 的 idle 会话）直接调用本方法。
+   */
+  cancelSessionBackgroundWork(sessionId: string, persistUserStop = true): Promise<void> {
+    this.emit(SESSION_STOP_REQUESTED_EVENT, { type: SESSION_STOP_REQUESTED_EVENT, sessionId });
+    return stopSessionBackgroundWork({
+      sessionId,
+      backgroundRuns: this.backgroundRuns,
+      persistUserStop,
+      cancelBackgroundTask: (taskId) => this.cancelBackgroundTask(taskId),
+    });
+  }
+
+  private async cancelForegroundTask(sessionId: string): Promise<void> {
     const state = this.sessionStates.get(sessionId);
     if (!state) {
       logger.warn(`Session ${sessionId} not found`);
@@ -638,6 +722,11 @@ export class TaskManager extends EventEmitter {
     return this.runRegistry?.hasSession(sessionId) ?? false;
   }
 
+  /** 有 run 从 registry 退场（含前台轮结束）时回调；无 registry 时是空操作。 */
+  onRunIdle(listener: () => void): () => void {
+    return this.runRegistry?.onIdleTransition(listener) ?? (() => undefined);
+  }
+
   /**
    * 获取统计信息
    */
@@ -730,12 +819,44 @@ export class TaskManager extends EventEmitter {
     return this.activeOrchestrators.get(id)?.orchestrator;
   }
 
+  private readonly inflightEventHandlers = new Map<string, Set<Promise<void>>>();
+
+  private trackEventHandling(sessionId: string, handling: Promise<void>): Promise<void> {
+    const set = this.inflightEventHandlers.get(sessionId) ?? new Set<Promise<void>>();
+    this.inflightEventHandlers.set(sessionId, set);
+    set.add(handling);
+    void handling.finally(() => {
+      set.delete(handling);
+      if (set.size === 0 && this.inflightEventHandlers.get(sessionId) === set) this.inflightEventHandlers.delete(sessionId);
+    }).catch(() => undefined);
+    return handling;
+  }
+
+  /** orchestrator 不 await onEvent：run 返回时 task_complete 的落库/收口链可能还在跑，等它们排空。 */
+  async whenAgentEventsSettled(sessionId: string): Promise<void> {
+    for (let pending = this.inflightEventHandlers.get(sessionId); pending?.size; pending = this.inflightEventHandlers.get(sessionId)) {
+      await Promise.allSettled([...pending]);
+    }
+  }
+
   /**
    * 向会话事件流注入一个 AgentEvent（走与 orchestrator onEvent 相同的广播链）。
    * 供不经 orchestrator 的路径（如外部引擎分支）发观测事件，例如
    * routing_resolved 降级信号。
    */
   emitAgentEventForSession(sessionId: string, event: AgentEvent): void {
+    if (!this.onAgentEvent) {
+      // N-FIX-FLAKY-TERMINAL-RESULT-PROJECTION-LATE-SETTLE：initialize() 之前的迟到
+      // emit（如后台停止说明经投影重试在宿主未起/已拆窗口补投）不能走 handleAgentEvent
+      // —— 里面的 this.onAgentEvent! 抛 TypeError，又因上面的 void 无人接，变成
+      // unhandled rejection 把整轮 vitest 假红。这里安静丢弃并留一条可区分的 warn。
+      logger.warn('Agent event emitted before TaskManager initialize(); event dropped', {
+        reason: 'emit_agent_event_before_initialize',
+        sessionId,
+        eventType: event.type,
+      });
+      return;
+    }
     void this.handleAgentEvent(sessionId, event);
   }
 
@@ -798,18 +919,20 @@ export class TaskManager extends EventEmitter {
     const backgroundTaskId = this.backgroundPermissionOwners.get(requestId);
     if (backgroundTaskId) {
       const background = this.backgroundRuns.get(backgroundTaskId);
-      if (background?.sessionId !== sessionId) return 'no_orchestrator';
-      // 后台 lane 的审批应答路由留痕（N-SANDBOX-ESCALATE-CHMOD-SHAPE-FU1）：应答进了
-      // lane 的 orchestrator 还是前台会话的，此前只能从下游日志反推。
+      if (!background) return 'no_orchestrator';
+      // 属主以 requestId 为准（FB-1408：调用方会话 id 可能缺省或是 web「最后触碰会话」兜底），不一致只留痕不拒收；同时留应答路由痕迹。
+      if (background.sessionId !== sessionId) logger.warn('Background permission response session mismatch; routing by requestId owner', { requestId, callerSessionId: sessionId, ownerSessionId: background.sessionId });
       logger.info('Permission response routed to background task orchestrator', {
         requestId,
         backgroundTaskId,
-        sessionId,
+        sessionId: background.sessionId,
       });
+      const answered = response === 'allow_run' ? background.orchestrator.getPendingPermissionRequests().find((request) => request.id === requestId) : undefined;
       const outcome = background.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
       // 'storage_unavailable' 是台账瞬时写失败、可重试：跟 'unknown_request' 一样不能
       // 丢掉属主映射，否则用户再点一次就找不到这条后台 run，审批彻底不可裁决。
       if (outcome !== 'unknown_request' && outcome !== 'storage_unavailable') this.backgroundPermissionOwners.delete(requestId);
+      if (outcome === 'delivered' && answered) settleCrossRunSiblingApprovals({ sessionId: background.sessionId, answered, source: background.orchestrator, primary: this.activeOrchestrators.get(background.sessionId)?.orchestrator, backgrounds: this.backgroundRuns.values(), backgroundPermissionOwners: this.backgroundPermissionOwners });
       return outcome;
     }
     const wrapper = this.activeOrchestrators.get(sessionId);
@@ -825,7 +948,10 @@ export class TaskManager extends EventEmitter {
       });
       return 'no_orchestrator';
     }
-    return wrapper.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
+    const answered = response === 'allow_run' ? wrapper.orchestrator.getPendingPermissionRequests().find((request) => request.id === requestId) : undefined;
+    const outcome = wrapper.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
+    if (outcome === 'delivered' && answered) settleCrossRunSiblingApprovals({ sessionId, answered, source: wrapper.orchestrator, primary: wrapper.orchestrator, backgrounds: this.backgroundRuns.values(), backgroundPermissionOwners: this.backgroundPermissionOwners });
+    return outcome;
   }
 
   /**
@@ -879,12 +1005,12 @@ export class TaskManager extends EventEmitter {
 
     // 取消所有排队任务
     for (const sessionId of [...this.waitingQueue]) {
-      await this.cancelTask(sessionId);
+      await this.cancelTask(sessionId, { keepBackground: true });
     }
 
     // 取消所有运行中任务
     for (const sessionId of this.activeOrchestrators.keys()) {
-      await this.cancelTask(sessionId);
+      await this.cancelTask(sessionId, { keepBackground: true });
     }
 
     // 清理信号量等待
@@ -908,6 +1034,9 @@ export class TaskManager extends EventEmitter {
     messageMetadata?: MessageMetadata,
     clientMessageId?: string,
   ): Promise<void> {
+    // Preflight can reject before the orchestrator registers its handle. Give that
+    // rejection and the later native loop the same primary identity.
+    const runId = options?.runId?.trim() || `run-${generateMessageId()}`;
     logger.info(`Executing task for session ${sessionId}`);
 
     const requestedModelSpec = options?.modelSpec;
@@ -931,7 +1060,8 @@ export class TaskManager extends EventEmitter {
     const wrapper = this.getOrCreateOrchestrator(sessionId);
 
     try {
-      await wrapper.orchestrator.sendMessage(message, attachments, options, messageMetadata, clientMessageId);
+      await withBackgroundPrimaryRun(sessionId, runId, () =>
+        wrapper.orchestrator.sendMessage(message, attachments, options, messageMetadata, clientMessageId));
 
       if (this.cancellingSessions.has(sessionId)) {
         this.finishCancelledSession(sessionId, { clearMarker: true });
@@ -956,7 +1086,7 @@ export class TaskManager extends EventEmitter {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       // 结构化失败标记：message 已被归一成字符串，能救回来的原因只剩生产者带的字段。
       const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
-      this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); settleBackgroundRunOnRejection(sessionId, errorMessage);
+      this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); await settleBackgroundRunOnRejection(sessionId, errorMessage, runId);
       this.emitEvent('task_error', sessionId, {
         error: errorMessage,
         ...(failure ? { failure } : {}),
@@ -1119,7 +1249,11 @@ export class TaskManager extends EventEmitter {
       planningService: this.planningService,
       runRegistry: this.runRegistry,
       hasApprovalUi: () => hasInteractiveUi(),
-      onEvent: async (event: AgentEvent) => this.handleAgentEvent(sessionId, event, eventKey),
+      // 后台 lane 没有页面时审批停车进收件箱（degrade），不再 60s 自动拒绝。
+      // cron/heartbeat/channel/语音会话保持它们自己的停车模式，这里恒 false。
+      ...(eventKey !== sessionId ? { isDetachedRun: () => isBackgroundApprovalDetached(sessionId) } : {}),
+      backgroundTaskLane: eventKey !== sessionId,
+      onEvent: async (event: AgentEvent) => this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
       getHomeDir: () => app.getPath('home'),
       broadcastDAGEvent: (event) => {
         for (const win of AppWindow.getAllWindows()) {
@@ -1178,6 +1312,9 @@ export class TaskManager extends EventEmitter {
       backgroundPermissionOwners: this.backgroundPermissionOwners,
       backgroundRunTerminalErrors: this.backgroundRunTerminalErrors,
       messageDeltaAccumulator: this.messageDeltaAccumulator,
+      primaryRunId: executingBackgroundPrimaryRunId(sessionId) ?? this.runRegistry?.getBySessionId(sessionId)?.context.runId,
+      getRunContext: (runId) => this.runRegistry?.get(runId)?.context,
+      isPrimaryRunActive: () => this.getSessionState(sessionId).status === 'running' || this.hasActivePrimaryRun(sessionId),
     }, sessionId, event, snapshot, eventKey);
   }
 

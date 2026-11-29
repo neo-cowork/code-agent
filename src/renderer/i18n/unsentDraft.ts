@@ -1,0 +1,41 @@
+// 未发送输入框草稿恢复条（文本 + 附件 + 超上限未保存文件名）词条。独立文件避免 chatInput.ts 触碰 max-lines。
+
+export const unsentDraftCopyZh = {
+  unsentDraftNotice: '上次输入框里还有一段内容：「{preview}」',
+  unsentDraftNoticeWithOneAttachment: '上次输入框里还有一段内容：「{preview}」，另有 1 个附件：{names}',
+  unsentDraftNoticeWithAttachments: '上次输入框里还有一段内容：「{preview}」，另有 {count} 个附件：{names}',
+  unsentDraftOneAttachmentOnly: '上次输入框里还有 1 个未发送附件：{names}',
+  unsentDraftAttachmentsOnly: '上次输入框里还有 {count} 个未发送附件：{names}',
+  unsentDraftOneDroppedOnly: '上次添加的附件没能保存或恢复：{dropped}',
+  unsentDraftDroppedOnly: '上次添加的附件没能保存或恢复：{dropped}',
+  unsentDraftDroppedSuffix: '（没能保存或恢复：{dropped}）',
+  unsentDraftNameSeparator: '、',
+  unsentDraftPutBack: '放回输入框',
+  unsentDraftDiscard: '丢弃',
+  offlineSendWaiting: '网络断开，这条消息还没发出去，连接恢复后会自动发送',
+  offlineSendReplaying: '连接已恢复，正在发送…',
+  offlineSendCancelAuto: '不自动发送',
+  offlineSendReplayFailed: '连接恢复后这条消息还是没发出去，点发送再试一次',
+  offlineSendAttachmentsNotSent: '网络断开，这条带附件的消息没发出去，连接恢复后请再点发送',
+  offlineSendRetryFailedCard: '连接恢复后这条消息还是没发出去，请重试。',
+};
+
+export const unsentDraftCopyEn: typeof unsentDraftCopyZh = {
+  unsentDraftNotice: 'There is still text from the input box: "{preview}"',
+  unsentDraftNoticeWithOneAttachment: 'There is still text from the input box: "{preview}", plus 1 attachment: {names}',
+  unsentDraftNoticeWithAttachments: 'There is still text from the input box: "{preview}", plus {count} attachments: {names}',
+  unsentDraftOneAttachmentOnly: 'There is still 1 unsent attachment: {names}',
+  unsentDraftAttachmentsOnly: 'There are still {count} unsent attachments: {names}',
+  unsentDraftOneDroppedOnly: 'Attachment could not be saved or restored: {dropped}',
+  unsentDraftDroppedOnly: 'Attachments could not be saved or restored: {dropped}',
+  unsentDraftDroppedSuffix: ' (could not be saved or restored: {dropped})',
+  unsentDraftNameSeparator: ', ',
+  unsentDraftPutBack: 'Put it back in the input',
+  unsentDraftDiscard: 'Discard',
+  offlineSendWaiting: "Connection lost. This message wasn't sent yet and will be sent automatically when the connection returns.",
+  offlineSendReplaying: 'Connection restored. Sending…',
+  offlineSendCancelAuto: "Don't send automatically",
+  offlineSendReplayFailed: "This message still couldn't be sent after reconnecting. Press Send to try again.",
+  offlineSendAttachmentsNotSent: "Connection lost. This message with attachments wasn't sent — press Send again once reconnected.",
+  offlineSendRetryFailedCard: "This message still couldn't be sent after reconnecting. Please try again.",
+};

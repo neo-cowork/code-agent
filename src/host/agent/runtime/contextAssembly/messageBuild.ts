@@ -4,6 +4,7 @@ import { ACTIVE_TOOL_RESULT_PRUNE, CONTEXT_LEDGER } from '../../../../shared/con
 import { resolveContextWindow, resolveModelMaxOutputTokens } from '../../../model/modelLimits';
 import { resolveToolResultBudget } from '../../../context/layers/toolResultBudget';
 import { resolveTriggerTokens } from '../../../context/triggerTokens';
+import { withTelemetryRecoveryNoticeForModel } from '../../../../shared/telemetryRecovery';
 import type { ModelMessage } from '../../../agent/loopTypes';
 import { formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
 import {
@@ -153,6 +154,7 @@ export function buildDynamicPromptCacheKey(
   return [
     ctx.runtime.sessionId,
     ctx.runtime.agentId || '',
+    ctx.runtime.systemPrompt || '',
     ctx.runtime.workingDirectory || '',
     String(ctx.runtime.isDefaultWorkingDirectory),
     String(ctx.runtime.turn.isSimpleTaskMode),
@@ -246,7 +248,8 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
       bytes: projectSystemPrompt.custom.length,
     });
   } else {
-    systemPrompt = getPromptForTask();
+    // Keep the entry point's existing identity/routing instructions when rebuilding requests.
+    systemPrompt = ctx.runtime.systemPrompt || getPromptForTask();
   }
 
   // provider 变体（roadmap 2.4）：按 provider 家族追加纪律段落
@@ -397,7 +400,7 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
 
 ${deferredToolsSummary}
 
-用法：调用 ToolSearch 时传入 JSON 参数，例如 {"query":"browser"} 搜索浏览器工具，或 {"query":"select:Browser"} 直接加载。
+用法：ToolSearch JSON 参数，例如 {"query":"browser"} 搜索浏览器工具，或 {"query":"select:Browser"} 直接加载。
 [mcp:*] 分组下是外部 MCP 服务器提供的工具（命名格式 mcp__<server>__<tool>），同样通过 ToolSearch 加载后才能调用，例如 {"query":"select:mcp__github__search_code"}。
 </deferred-tools>`;
       systemPrompt = appendPromptBlockWithinBudget(
@@ -824,12 +827,13 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   // 当前 run 的模型面 user 内容只投影进最终请求，历史/落库仍保留展示面原话。
   // 不能直接改 ctx.messages：telemetry backfill、renderer、checkpoint 都依赖原话语义。
   const modelFacingUserMessage = ctx.runtime.turn.modelFacingUserMessage;
-  const transcriptMessages = modelFacingUserMessage
+  // 由运行记录还原的 user 消息正文不带免责声明（界面干净），模型侧在此补回。
+  const transcriptMessages = withTelemetryRecoveryNoticeForModel(modelFacingUserMessage
     ? ctx.runtime.messages.map((message) =>
         message.id === modelFacingUserMessage.sourceMessageId && message.role === 'user'
           ? { ...message, content: modelFacingUserMessage.content }
           : message)
-    : ctx.runtime.messages;
+    : ctx.runtime.messages);
   const transcriptEntries = ctx.buildContextTranscriptEntries(transcriptMessages);
   const transcriptInterventions = ctx.mapInterventionsToTranscriptEntries(
     effectiveInterventions,

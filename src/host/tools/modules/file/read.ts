@@ -11,7 +11,8 @@
 //   * file_path 内嵌参数兼容（"file offset=N limit=N" / "file lines 7-9" 等）
 //   * 每行 6 位对齐行号（cat -n 风格），超长行截断到 2000 字符
 //   * endLine < 总行数时 fail-loud：已读行数、未读行数、下一次 offset，并以 "... (N more lines)" 收尾
-//   * 二进制格式（xlsx/xls/docx/pdf/pptx）重定向到专用工具
+//   * 二进制格式：xlsx/docx/pdf 重定向到专用工具；图片/压缩包/音视频/wasm/
+//     数据库/原生库返回短拒绝（见 binaryNotText.ts，不解码）
 //   * fileReadTracker.recordRead 记录（mtime + size，供 Edit 做外改检测）
 //   * dataFingerprintStore.recordFact 提取文件指纹
 //   * ENOENT 明确错误码
@@ -29,25 +30,18 @@ import type {
 } from '../../../protocol/tools';
 import { makeEvidenceRef } from '../../../../shared/contract/evidence';
 import { computeContentDigest, fileReadTracker } from '../../fileReadTracker';
-import { confineEvalPath, isChatUploadPath } from '../../file/pathUtils';
-import { parseEmbeddedParams, resolveInputPath } from '../../utils/resolveInputPath';
+import { buildExpiredChatUploadResult, confineEvalPath, isChatUploadPath } from '../../file/pathUtils';
+import { guardUnattendedInputPath, parseEmbeddedParams, resolveInputPath } from '../../utils/resolveInputPath';
 import { getFileMutationActorId } from './fileMutationIdentity';
 import { extractFileFacts, dataFingerprintStore } from '../../dataFingerprint';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
 import { readSchema as schema } from './read.schema';
+import { binaryRefusalForExtension, guardBinaryNotText } from './binaryNotText';
 import { decodeGb18030, decodeUtf8, TextDecodeError } from '../../../utils/decodeText';
 
 /** 默认按 UTF-8 读；坏字节显示为 U+FFFD 时在结果顶部告知，由模型决定是否用 encoding: 'gbk' 重读（不做编码猜测） */
 const invalidUtf8ReadNotice = (count: number): string =>
   `[此文件有 ${count} 处不是合法 UTF-8 的字节（已显示为 \uFFFD）。如果它是 GBK/GB18030 编码（如国内 Excel 导出的 CSV、旧 Windows 文本），请用 encoding: 'gbk' 重新读取。]\n`;
-
-const BINARY_REDIRECTS: Record<string, string> = {
-  '.xlsx': 'read_xlsx',
-  '.xls': 'read_xlsx',
-  '.docx': 'read_docx',
-  '.pdf': 'read_pdf',
-  '.pptx': 'read_file 不支持此格式',
-};
 
 const DEFAULT_OFFSET = 1;
 const DEFAULT_LIMIT = 2000;
@@ -111,6 +105,9 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
       return { ok: false, error: "encoding must be 'utf-8' or 'gbk'", code: 'INVALID_ARGS' };
     }
 
+    const noWorkingFolder = guardUnattendedInputPath(parsed.inputPath, ctx);
+    if (noWorkingFolder) return noWorkingFolder;
+
     const permit = await canUseTool(schema.name, args);
     if (!permit.allow) {
       return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
@@ -127,15 +124,22 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
     onProgress?.({ stage: 'starting', detail: `read ${path.basename(filePath)}` });
 
     // 二进制/结构化格式拦截 — 防止读到乱码后幻觉
-    const ext = path.extname(filePath).toLowerCase();
-    if (BINARY_REDIRECTS[ext]) {
-      const hint = BINARY_REDIRECTS[ext];
-      return {
-        ok: false,
-        error: `Cannot read ${ext} file as text — binary content will be garbled. Use ${hint} tool instead.\nPath: ${filePath}`,
-        code: 'INVALID_ARGS',
-      };
+    const refusal = binaryRefusalForExtension(filePath, undefined, '', ctx.requestToolNames);
+    if (refusal) {
+      if (isChatUploadPath(filePath)) {
+        try {
+          await fs.access(filePath);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+            return buildExpiredChatUploadResult(filePath);
+          }
+        }
+      }
+      return refusal;
     }
+    // 无后缀/改名的图片、PDF：魔数兜底
+    const sniffed = await guardBinaryNotText(filePath, '', ctx.requestToolNames);
+    if (sniffed) return sniffed;
 
     try {
       const stats = await fs.stat(filePath);
@@ -150,7 +154,7 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
           return {
             ok: false,
             error: `Cannot read ${filePath} as GBK: ${err.message}. Try without encoding, or the file may be binary.`,
-            code: 'INVALID_ARGS',
+            code: 'BINARY_FILE_NOT_TEXT',
           };
         }
       } else {
@@ -233,13 +237,14 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
     } catch (err) {
       const e = err as NodeJS.ErrnoException;
       if (e.code === 'ENOENT') {
-        // 聊天上传的临时副本随 webServer 启动/关停整体清空（cleanupUploadDirs）。
-        // 命中上传目录却 ENOENT 时给模型一句人话，让它转告用户重新上传，
-        // 而不是回一句「文件不存在」把对话卡死。
-        const uploadNote = isChatUploadPath(filePath)
-          ? '（该文件是聊天上传的临时副本，应用重启后会被清理——请直接告诉用户：上传已过期，请重新上传该文件）'
-          : '';
-        return { ok: false, error: `File not found: ${filePath}${uploadNote}`, code: 'ENOENT' };
+        if (isChatUploadPath(filePath)) {
+          return buildExpiredChatUploadResult(filePath);
+        }
+        return {
+          ok: false,
+          error: `File not found: ${filePath}`,
+          code: 'ENOENT',
+        };
       }
       return {
         ok: false,

@@ -1,14 +1,18 @@
 import React from 'react';
-import type { CronJobDefinition, CronJobExecution } from '@shared/contract';
+import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
+import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedMarker } from '@shared/contract';
 import { useI18n } from '../../../hooks/useI18n';
 import {
   formatDuration,
   formatRunCostUsd,
   formatRunListTime,
-  getExecutionStatusMeta,
+  getLatestExecutionStatus,
+  isPermissionDeniedExecution,
 } from './types';
 import { wakeSkipSentence } from './wakeSkipSentence';
+import { wakeDecisionOf } from './wakeDecision';
 import { CronRunsOnPill } from './CronRunsOnSelector';
+import { awaitingApprovalLabel } from './awaitingApprovalLabel';
 
 interface CronExecutionListProps {
   executions: CronJobExecution[];
@@ -16,18 +20,20 @@ interface CronExecutionListProps {
   onSelectExecution: (executionId: string) => void;
   /** 跨任务执行流（运行记录 tab）时传入：加一列任务名 */
   jobNameById?: Record<string, string>;
+  /** Complete catalog has loaded; otherwise a missing entry is not evidence of deletion. */
+  jobNamesLoaded?: boolean;
   /** Immutable execution location keyed by job id. */
   runsOnByJobId?: Record<string, CronJobDefinition['runsOn']>;
   /** jobId → 等批准运行（N-CRON-UNATTENDED-BASH-PARK-STUCK）：running 行状态格换 amber 徽章。 */
-  awaitingByJobId?: Map<string, unknown>;
+  awaitingByJobId?: Map<string, Pick<AwaitingApprovalRun, 'tool' | 'commandPreview'>>;
 }
 
 const thClass = 'whitespace-nowrap px-1 py-2';
 const tdClass = 'px-1 py-2';
 
 function executionColumnCount(hasJob: boolean, hasLocation: boolean): number {
-  // 状态、计划、开始、耗时、成本、重试、退出码，外加可选的任务名与位置。
-  return 7 + (hasJob ? 1 : 0) + (hasLocation ? 1 : 0);
+  // 状态、计划、开始、耗时、成本，外加可选的任务名与位置。
+  return 5 + (hasJob ? 1 : 0) + (hasLocation ? 1 : 0);
 }
 
 export const CronExecutionList: React.FC<CronExecutionListProps> = ({
@@ -35,10 +41,11 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
   selectedExecutionId,
   onSelectExecution,
   jobNameById,
+  jobNamesLoaded = true,
   runsOnByJobId,
   awaitingByJobId,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const cc = t.cronCenter;
   if (executions.length === 0) {
     return (
@@ -65,19 +72,39 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
             <th className={thClass}>{cc.colStartedAt}</th>
             <th className={thClass}>{cc.colDuration}</th>
             <th className={thClass}>{cc.colCost}</th>
-            <th className={thClass}>{cc.colRetry}</th>
-            <th className={thClass}>{cc.colExitCode}</th>
           </tr>
         </thead>
         <tbody>
           {executions.map((execution) => {
-            const statusMeta = getExecutionStatusMeta(execution.status);
+            const statusMeta = getLatestExecutionStatus(execution, cc, t.cronWakeCadence);
+            // 需处理（N-CRON-RUN-COMPLETED-BUT-DENIED）：被拒且无产出的完成运行换琥珀徽章。
+            const permissionDenied = isPermissionDeniedExecution(execution);
             const wakeSkipText = wakeSkipSentence(execution, {
               silentLevel: cc.wakeSkipSilentLevel,
               dailyBudget: cc.wakeSkipDailyBudget,
               quietHours: cc.wakeSkipQuietHours,
+              connectorLost: t.cronWakeCadence.connectorLost,
+              nameLanguage: language,
+              generic: t.cronWakeCadence.skipGeneric,
             });
+            const wakeDecision = wakeDecisionOf(execution);
+            const deniedMarker = permissionDenied
+              ? (execution.result as { permissionDenied: CronPermissionDeniedMarker }).permissionDenied
+              : undefined;
+            const deniedReasons = {
+              user: cc.permissionDeniedReasonUser,
+              timeout: cc.permissionDeniedReasonTimeout,
+              cancelled: cc.permissionDeniedReasonCancelled,
+              other: cc.permissionDeniedReasonOther,
+            };
+            const deniedSentence = deniedMarker
+              ? [...new Set(deniedMarker.steps.map((step) => step.reason))]
+                .map((reason) => cc.permissionDeniedListSentence.replace('{reason}', deniedReasons[reason]))
+                .join(' ')
+              : undefined;
+            const rowReason = deniedSentence ?? wakeSkipText;
             const costRunsOn = execution.runsOn ?? runsOnByJobId?.[execution.jobId];
+            const awaitingLabel = awaitingApprovalLabel(cc, awaitingByJobId?.get(execution.jobId));
             const isSelected = execution.id === selectedExecutionId;
             const rowTone = isSelected ? 'bg-zinc-800/80' : 'bg-zinc-900/40 hover:bg-zinc-800/50';
             return (
@@ -88,20 +115,33 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
                 >
                   {jobNameById && (
                     <td className={`max-w-[200px] truncate text-zinc-200 ${tdClass}`}>
-                      {jobNameById[execution.jobId] || execution.jobId}
+                      {jobNameById[execution.jobId] ?? (jobNamesLoaded ? cc.deletedTask : cc.jobNameUnavailable)}
                     </td>
                   )}
                   <td className={`whitespace-nowrap ${tdClass}`}>
                     {execution.status === 'running' && (awaitingByJobId?.has(execution.jobId) ?? false) ? (
                       <span
-                        className="rounded-full border border-badge-warning/40 bg-amber-500/15 px-2 py-1 text-xs text-badge-warning"
+                        className="inline-block max-w-[180px] overflow-hidden text-ellipsis whitespace-nowrap rounded-full border border-badge-warning/40 bg-amber-500/15 px-2 py-1 align-middle text-xs text-badge-warning"
                         data-testid="cron-exec-awaiting-approval"
+                        title={awaitingLabel ?? undefined}
                       >
-                        {cc.awaitingApprovalBadge}
+                        {awaitingLabel ?? cc.awaitingApprovalBadge}
+                      </span>
+                    ) : permissionDenied ? (
+                      <span
+                        className="shrink-0 whitespace-nowrap rounded-full px-2 py-1 text-xs text-badge-warning bg-amber-500/10"
+                        data-testid="cron-execution-permission-denied"
+                      >
+                        {statusMeta.label}
                       </span>
                     ) : (
-                      <span className={`rounded-full px-2 py-1 text-xs ${statusMeta.className}`}>
-                        {cc.status[execution.status]}
+                      <span className={`shrink-0 whitespace-nowrap rounded-full px-2 py-1 text-xs ${statusMeta.className}`}>
+                        {statusMeta.label}
+                      </span>
+                    )}
+                    {wakeDecision && (
+                      <span className="mt-0.5 block max-w-[120px] truncate text-xs text-zinc-300" title={t.cronWakeCadence.decision[wakeDecision]} data-testid="cron-wake-decision">
+                        {t.cronWakeCadence.decision[wakeDecision]}
                       </span>
                     )}
                   </td>
@@ -116,14 +156,10 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
                   )}
                   <td className={`whitespace-nowrap text-zinc-300 tabular-nums ${tdClass}`}>{formatRunListTime(execution.scheduledAt)}</td>
                   <td className={`whitespace-nowrap text-zinc-400 tabular-nums ${tdClass}`}>{formatRunListTime(execution.startedAt)}</td>
-                  <td className={`whitespace-nowrap text-zinc-300 ${tdClass}`}>{formatDuration(execution.duration)}</td>
-                  <td className={`whitespace-nowrap text-zinc-300 tabular-nums ${tdClass}`} data-testid="cron-execution-cost-cell">{formatRunCostUsd(execution.cost, costRunsOn)}</td>
-                  <td className={`whitespace-nowrap text-zinc-300 ${tdClass}`}>{execution.retryAttempt}</td>
-                  <td className={`whitespace-nowrap text-zinc-300 ${tdClass}`}>
-                    {execution.exitCode != null ? execution.exitCode : '—'}
-                  </td>
+                  <td className={`whitespace-nowrap text-zinc-300 ${tdClass}`}>{formatDuration(execution.duration, language)}</td>
+                  <td className={`whitespace-nowrap text-zinc-300 tabular-nums ${tdClass}`} data-testid="cron-execution-cost-cell">{formatRunCostUsd(execution.cost, costRunsOn, execution.flatFee ? cc.costFlatFee : undefined)}</td>
                 </tr>
-                {wakeSkipText && (
+                {rowReason && (
                   <tr
                     className={`cursor-pointer transition-colors ${rowTone}`}
                     onClick={() => onSelectExecution(execution.id)}
@@ -132,9 +168,9 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
                     <td
                       colSpan={columnCount}
                       className="px-2 pb-2 text-xs text-zinc-500"
-                      data-testid="cron-wake-skip-reason"
+                      data-testid={deniedSentence ? 'cron-execution-permission-denied-reason' : 'cron-wake-skip-reason'}
                     >
-                      {wakeSkipText}
+                      {rowReason}
                     </td>
                   </tr>
                 )}

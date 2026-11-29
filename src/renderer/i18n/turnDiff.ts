@@ -1,5 +1,5 @@
 export const turnDiffZh = {
-  filesEdited: '已编辑 {count} 个文件',
+  filesEdited: { one: '已编辑 {count} 个文件', other: '已编辑 {count} 个文件' },
   undo: '撤销',
   undone: '已撤销',
   undoFailed: '撤销失败',
@@ -8,7 +8,7 @@ export const turnDiffZh = {
   noCheckpoint: '无可用 checkpoint',
   undoToastFailed: '撤销文件变更失败：{message}',
   confirmTitle: '撤销本轮文件变更？',
-  confirmMessage: '将回滚本轮对 {count} 个文件的全部修改，当前内容会被 checkpoint 覆盖。',
+  confirmMessage: { one: '将回滚本轮对 {count} 个文件的全部修改，当前内容会被 checkpoint 覆盖。', other: '将回滚本轮对 {count} 个文件的全部修改，当前内容会被 checkpoint 覆盖。' },
   confirmAction: '撤销变更',
   newFileBadge: '新建',
   missingTitle: '这几个文件没有写到磁盘',
@@ -39,7 +39,7 @@ export const turnDiffZh = {
 };
 
 export const turnDiffEn: typeof turnDiffZh = {
-  filesEdited: 'Edited {count} file(s)',
+  filesEdited: { one: 'Edited {count} file', other: 'Edited {count} files' },
   undo: 'Undo',
   undone: 'Undone',
   undoFailed: 'Undo failed',
@@ -48,7 +48,7 @@ export const turnDiffEn: typeof turnDiffZh = {
   noCheckpoint: 'No checkpoint available',
   undoToastFailed: 'Failed to undo file changes: {message}',
   confirmTitle: 'Undo this turn’s file changes?',
-  confirmMessage: 'This rolls back all changes to {count} files from this turn; current contents will be overwritten by the checkpoint.',
+  confirmMessage: { one: 'This rolls back all changes to {count} file from this turn; current contents will be overwritten by the checkpoint.', other: 'This rolls back all changes to {count} files from this turn; current contents will be overwritten by the checkpoint.' },
   confirmAction: 'Undo changes',
   newFileBadge: 'new',
   missingTitle: 'These files were not written',

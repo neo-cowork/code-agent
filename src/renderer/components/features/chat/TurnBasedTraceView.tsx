@@ -3,27 +3,31 @@
 // Uses react-virtuoso for virtual scrolling to handle 100+ turn sessions
 // ============================================================================
 
+import { useRoleLabels } from '../../../stores/roleLabelsStore';
 import React, { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { Virtuoso, type ListRange, type VirtuosoHandle } from 'react-virtuoso';
 import type { TraceProjection, TraceTurn } from '@shared/contract/trace';
 import type { SearchMatch } from './ChatSearchBar';
 import { TurnCard } from './TurnCard';
+import { getActiveConversationTurnIndex, getLastConversationTurnIndex } from '../../../utils/conversationTurns';
 import { TurnRail } from './TurnRail';
+import { useTurnRailJump } from './useTurnRailJump';
 import { startSearchMatchSettlement } from './searchMatchSettlement';
-import { isScrollerNearBottom, scheduleAfterLayout, startBottomSettlement, useSessionEntryScroll } from './useSessionEntryScroll';
+import { isScrollerNearBottom, revealTurnEnd, scheduleAfterLayout, startBottomSettlement, isContentHiddenBelow, useListResizeFollow, useScrollGeometryChange, useSessionEntryScroll, useToastReserveBottomKeep } from './useSessionEntryScroll';
 export { isScrollerNearBottom } from './useSessionEntryScroll';
 import { useAppStore } from '../../../stores/appStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useTaskStore } from '../../../stores/taskStore';
 import { recordStreamingPerformanceCounter } from '../../../utils/streamingPerformanceMetrics';
-import { useI18n } from '../../../hooks/useI18n';
+import { I18nKeyCacheProvider, useI18n } from '../../../hooks/useI18n';
 import { useScrollEdgeFade } from '../../../hooks/useScrollEdgeFade';
 import { SessionModelsContext } from './sessionModelsContext';
 import { hasIncompleteStreamSnapshot } from '../../../utils/streamingStatePresentation';
 import { isTurnVisibleInRange } from '../../../utils/turnVisibility';
 import { useWorkDetailPolicy } from '../../../utils/workDetailPolicy';
-import { buildTurnRailItems } from '../../../utils/turnRailItems';
+import { buildTurnRailItems, TURN_RAIL_MIN_TURNS } from '../../../utils/turnRailItems';
 import {
   ConversationTurnTailSlot,
   ConversationTurnTailSlotHost,
@@ -39,10 +43,14 @@ interface TurnBasedTraceViewProps {
   onRewindUserPrompt?: (messageId: string, content: string) => void;
   /** 注入到第一条 turn 用户消息上方（分叉子会话的来源提示） */
   beforeFirstUserMessage?: React.ReactNode;
+  /** 注入到第一条 turn 用户消息下方（定时任务运行记录的状态行） */
+  afterFirstUserMessage?: React.ReactNode;
   /** Virtuoso 可见范围是否覆盖流式中断所在 turn，供追赶条做视口双门。 */
   onInterruptionPointVisibilityChange?: (visible: boolean) => void;
   /** ChatView 的发送阶段占位可见时，活动 turn 不再另画一条忙信号。 */
   suppressActiveBusySignal?: boolean;
+  /** 用户这次点发送的时刻（ChatView 发送反馈的 startedAt）；每变一次就立刻落底。 */
+  userSendAt?: number | null;
 }
 
 export const ACTIVE_DISPLAY_SCROLL_INTERVAL_MS = 80;
@@ -56,13 +64,9 @@ export const USER_SCROLL_FOLLOW_REENGAGE_PAUSE_MS = 800;
 
 export function getFocusedTurnIndex(projection: TraceProjection): number {
   if (projection.turns.length === 0) return -1;
-  if (
-    projection.activeTurnIndex >= 0 &&
-    projection.activeTurnIndex < projection.turns.length
-  ) {
-    return projection.activeTurnIndex;
-  }
-  return projection.turns.length - 1;
+  const activeIndex = getActiveConversationTurnIndex(projection);
+  if (activeIndex >= 0) return activeIndex;
+  return getLastConversationTurnIndex(projection.turns);
 }
 
 export function isProgrammaticScrollSuppressed(suppressionUntil: number, now: number): boolean {
@@ -111,15 +115,11 @@ export function getOutputFollowTurnIndex(
   followedTurnId: string | null,
   keepOutputVisible: boolean,
 ): number {
-  if (
-    projection.activeTurnIndex >= 0 &&
-    projection.activeTurnIndex < projection.turns.length
-  ) {
-    return projection.activeTurnIndex;
-  }
+  const activeIndex = getActiveConversationTurnIndex(projection);
+  if (activeIndex >= 0) return activeIndex;
 
   if (!keepOutputVisible || !followedTurnId) return -1;
-  return projection.turns.findIndex((turn) => turn.turnId === followedTurnId);
+  return projection.turns.findIndex((turn) => !turn.standalone && turn.turnId === followedTurnId);
 }
 
 export interface TurnOutputRevisionOptions {
@@ -276,15 +276,19 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   activeMatchIndex = 0,
   onRewindUserPrompt,
   beforeFirstUserMessage,
+  afterFirstUserMessage,
   onInterruptionPointVisibilityChange,
   suppressActiveBusySignal,
+  userSendAt = null,
 }) => {
   const { t } = useI18n();
   const workDetailPolicy = useWorkDetailPolicy();
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const scrollerElementRef = useRef<HTMLElement | null>(null);
   const [scrollerElement, setScrollerElement] = useState<HTMLElement | null>(null);
-  const prevActiveMatchRef = useRef(-1);
+  const prevActiveMatchRef = useRef('');
+  // 在途命中滚动 settlement 的取消函数；清空搜索时按所有权取消在途滚动（见下方 effect）。
+  const searchSettlementCancelRef = useRef<(() => void) | null>(null);
   const prevFocusedTurnRef = useRef<string | null>(null);
   const prevAssistantAnchorRef = useRef<string | null>(null);
   // 进入落点由 Virtuoso 初始定位与 useSessionEntryScroll 测量结算共同负责；
@@ -313,11 +317,16 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   const followedOutputTurnIdRef = useRef<string | null>(null);
   const [followedOutputTurnId, setFollowedOutputTurnId] = useState<string | null>(null);
   // 用户上滚离开底部时浮出「回到底部」按钮（贴底时隐藏）
-  const [isAtBottom, setIsAtBottom] = useState(true);
+  // 「回到底部」只用一个状态：Virtuoso 的在底部（96px 阈值）与末尾是否真被挡取并集。
+  // 两路各自建状态会各多一次 React commit（perf-journey 棘轮），所以在底部只记 ref、并集才进状态。
+  const isAtBottomRef = useRef(true);
+  const entryHiddenRef = useRef(false);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const sessionEntrySettlingRef = useRef(false);
   // 轮次导航（N-TURNRAIL）：当前轮 = 视口顶部那一轮，由 Virtuoso 的可见范围回报驱动；
   // 宽/窄两态由容器查询（外层 @container）切换。历史整段加载，跳转直接 scrollToIndex。
-  const railItems = useMemo(() => buildTurnRailItems(projection.turns), [projection.turns]);
+  const roleLabels = useRoleLabels();
+  const railItems = useMemo(() => buildTurnRailItems(projection.turns, t.roleEditReceipt.userPrompt, roleLabels), [projection.turns, t.roleEditReceipt.userPrompt, roleLabels]);
   const [railActiveTurnId, setRailActiveTurnId] = useState<string | null>(null);
   // Virtuoso 的可见范围含预渲染余量（overscan / increaseViewportBy），顶部那项不等于视口里最上面那轮；
   // 有真实布局时以 DOM 位置为准（滚动监听里顺手算），范围回报只在 DOM 还没判过时兜底（jsdom）。
@@ -341,9 +350,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   const focusedTurnIndex = getFocusedTurnIndex(projection);
   const focusedTurnId =
     focusedTurnIndex >= 0 ? projection.turns[focusedTurnIndex]?.turnId : undefined;
-  const activeTurn = projection.activeTurnIndex >= 0
-    ? projection.turns[projection.activeTurnIndex]
-    : undefined;
+  const activeTurn = projection.turns[getActiveConversationTurnIndex(projection)];
   const outputFollowTurnIndex = getOutputFollowTurnIndex(
     projection,
     followedOutputTurnId,
@@ -357,7 +364,19 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   // 两路 scrollToIndex 在该窗口内禁用，避免多驱动交替抢滚动造成上移-回弹抖动。
   const outputFollowStreamingRef = useRef(false);
   outputFollowStreamingRef.current = outputFollowTurn?.status === 'streaming';
-  const noteSessionEntryRange = useSessionEntryScroll({
+  // 流式贴底跟随、入场结算期间差距是暂时的，不据此出「回到底部」。
+  const syncJumpToBottom = useCallback(() => {
+    const scroller = scrollerElementRef.current;
+    const paused = sessionEntrySettlingRef.current || entryHiddenRef.current
+      || (outputFollowStreamingRef.current && keepActiveOutputVisibleRef.current);
+    const hiddenBelow = !paused && Boolean(scroller && isContentHiddenBelow(scroller));
+    setShowJumpToBottom(!isAtBottomRef.current || hiddenBelow);
+  }, []);
+  const setIsAtBottom = useCallback<Dispatch<SetStateAction<boolean>>>((value) => {
+    isAtBottomRef.current = typeof value === 'function' ? value(isAtBottomRef.current) : value;
+    syncJumpToBottom();
+  }, [syncJumpToBottom]);
+  const { noteRange: noteSessionEntryRange, entryHidden } = useSessionEntryScroll({
     sessionId: projection.sessionId,
     turns: projection.turns,
     projectionTurnsRef,
@@ -370,6 +389,9 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     userScrollLastInteractionAtRef,
     setIsAtBottom,
   });
+  entryHiddenRef.current = entryHidden;
+  useScrollGeometryChange(scrollerElement, syncJumpToBottom);
+  useEffect(syncJumpToBottom, [entryHidden, outputFollowTurn?.status, syncJumpToBottom]);
   const outputFollowRevision = useMemo(
     () => getTurnOutputRevision(outputFollowTurn, {
       includeAssistantContentLength: outputFollowTurn?.status !== 'streaming',
@@ -406,7 +428,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   const visibleRangeRef = useRef<ListRange | null>(null);
   const reportVisibleRange = useCallback((range: ListRange) => {
     visibleRangeRef.current = range;
-    const topTurnId = projectionTurnsRef.current[range.startIndex - firstItemIndex]?.turnId ?? null;
+    const topTurnId = projectionTurnsRef.current.slice(range.startIndex - firstItemIndex).find((turn) => !turn.standalone)?.turnId ?? null;
     if (topTurnId && !railActiveFromDomRef.current && !sessionEntrySettlingRef.current) {
       setRailActiveTurnId((current) => (current === topTurnId ? current : topTurnId));
     }
@@ -568,7 +590,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       // 轮次导航的当前轮 = 最后一个「顶边已越过视口顶边」的轮（文档大纲的定式；同一次扫描，不另起观察器）。
       // 容差盖住列表顶部内边距：顶对齐跳转后目标轮顶边在顶边下方 12px，上一轮不能因为露出这 12px 被算成当前轮。
       // rect 全 0 是 jsdom，跳过；视口顶部之上没有任何轮时取第一轮。
-      const laidOutTurns = measuredTurns.filter(({ rect }) => rect.height > 0);
+      const laidOutTurns = measuredTurns.filter(({ rect, element }) => rect.height > 0 && !projectionTurnsRef.current.find((turn) => turn.turnId === element.dataset.traceTurnId)?.standalone);
       const railTurnId = (
         [...laidOutTurns].reverse().find(({ rect }) => rect.top <= scrollerRect.top + RAIL_ACTIVE_EDGE_PX)
         ?? laidOutTurns[0]
@@ -658,7 +680,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       const turnId = turnElement?.dataset.traceTurnId;
       if (!turnId) return;
 
-      const latestTurn = projection.turns[projection.turns.length - 1];
+      const latestTurn = projection.turns[getLastConversationTurnIndex(projection.turns)];
       if (turnId !== latestTurn?.turnId && turnId !== followedOutputTurnIdRef.current) return;
 
       keepActiveOutputVisibleRef.current = true;
@@ -670,24 +692,35 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   }, [projection.turns, scrollerElement, updateFollowedOutputTurnId]);
 
   // Scroll to active search match when it changes.
-  // Clearing the match list resets the cursor: the same index must scroll again
+  // 以命中「位置」而非下标判重：搜索栏带词打开时会用同一位置的新数组回写，
+  // 不能因此取消在途 settlement（也不能重发——位置没变）。取消只发生在
+  // 位置变了（activeDisplayScrollCancelRef 先取消旧的）或组件卸载时。
+  // Clearing the match list resets the cursor: the same match must scroll again
   // after search is re-armed, instead of being swallowed as a duplicate.
   useEffect(() => {
     if (searchMatches.length === 0) {
-      prevActiveMatchRef.current = -1;
+      prevActiveMatchRef.current = '';
+      // 清空/关闭搜索时取消仍在途的命中滚动，否则用户移开视线会被拉回命中轮（90 帧窗口内）。
+      // 滚动槽已换主人（跳底/rail/跟随输出）时不动它。
+      if (activeDisplayScrollCancelRef.current === searchSettlementCancelRef.current) {
+        activeDisplayScrollCancelRef.current?.();
+        activeDisplayScrollCancelRef.current = null;
+      }
+      searchSettlementCancelRef.current = null;
       return;
     }
     const activeMatch = searchMatches[activeMatchIndex];
     if (!activeMatch) return;
-    if (activeMatchIndex === prevActiveMatchRef.current) return;
-    prevActiveMatchRef.current = activeMatchIndex;
+    const activeKey = `${activeMatch.turnIndex}:${activeMatch.nodeIndex}:${activeMatch.offset}`;
+    if (activeKey === prevActiveMatchRef.current) return;
+    prevActiveMatchRef.current = activeKey;
     keepActiveOutputVisibleRef.current = false;
     activeDisplayScrollCancelRef.current?.();
     activeDisplayScrollCancelRef.current = null;
 
     // N-MEM-JOURNAL-SOURCEJUMP r3：落点滚动用 settlement（跨帧重发，见
     // searchMatchSettlement 的头注释与真跑证据），不再是一次性 scrollToIndex。
-    return startSearchMatchSettlement({
+    searchSettlementCancelRef.current = startSearchMatchSettlement({
       activeMatch,
       turns: projectionTurnsRef.current,
       readTurns: () => projectionTurnsRef.current,
@@ -699,6 +732,11 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         scroller.querySelector<HTMLElement>(getTraceTurnSelector(turnId)),
     });
   }, [activeMatchIndex, searchMatches]);
+
+  useEffect(() => () => {
+    activeDisplayScrollCancelRef.current?.();
+    activeDisplayScrollCancelRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (focusedTurnIndex < 0 || !focusedTurnId) return;
@@ -839,11 +877,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
 
     return scheduleAfterLayout(() => {
       if (isUserScrollSuppressed()) return;
-      virtuosoRef.current?.scrollToIndex({
-        index: outputFollowTurnIndex,
-        align: 'end',
-        behavior: 'auto',
-      });
+      revealTurnEnd(virtuosoRef.current, scrollerElementRef.current, outputFollowTurnIndex, projectionTurnsRef.current.length);
     });
   }, [isUserScrollSuppressed, outputFollowRevision, outputFollowTurn?.status, outputFollowTurnIndex]);
 
@@ -870,11 +904,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         if (turnIndex !== outputFollowTurnIndex) return;
         activeDisplayScrollLastAtRef.current = Date.now();
         recordStreamingPerformanceCounter('stream.active_display_scroll');
-        virtuosoRef.current?.scrollToIndex({
-          index: turnIndex,
-          align: 'end',
-          behavior: 'auto',
-        });
+        revealTurnEnd(virtuosoRef.current, scrollerElementRef.current, turnIndex, projectionTurnsRef.current.length);
       },
       delay,
     );
@@ -886,11 +916,13 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     if (!scroller || !turnId || outputFollowTurnIndex < 0) return;
     if (typeof ResizeObserver !== 'function') return;
 
-    // 只观察跟随中的活动 turn：其他已挂载 turn 的 resize 不应触发吸底调度
-    const target = scroller.querySelector<HTMLElement>(getTraceTurnSelector(turnId));
-    if (!target) return;
-
-    let lastHeight = target.getBoundingClientRect().height;
+    // 只观察跟随中的活动 turn：其他已挂载 turn 的 resize 不应触发吸底调度。
+    // 新追加的 turn 在本 effect 运行时 Virtuoso 还没把它渲染出来（先测量后挂载），滚出再滚回
+    // 也会换成新元素——只查一次会让观察器整轮挂不上，停车后才长出来的授权卡按钮、错误卡、
+    // 停住行就没人跟，下半截落在输入框后面（N-FIX-CHAT-BOTTOM-CARD-HIDDEN-UNDER-COMPOSER）。
+    // 所以列表子项一变就重新对准当前那个元素。
+    let target: HTMLElement | null = null;
+    let lastHeight = 0;
     const observer = new ResizeObserver((entries) => {
       const nextHeight = entries[0]?.contentRect.height;
       if (nextHeight === undefined || nextHeight === lastHeight) return;
@@ -903,10 +935,49 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       }
       scheduleActiveDisplayScroll(outputFollowTurnIndex);
     });
-
-    observer.observe(target);
-    return () => observer.disconnect();
+    const attach = () => {
+      const next = scroller.querySelector<HTMLElement>(getTraceTurnSelector(turnId));
+      if (next === target) return;
+      if (target) observer.unobserve(target);
+      target = next;
+      if (!target) return;
+      lastHeight = target.getBoundingClientRect().height;
+      observer.observe(target);
+    };
+    attach();
+    const itemList = scroller.querySelector('[data-testid="virtuoso-item-list"]');
+    const remount = new MutationObserver(attach);
+    if (itemList) remount.observe(itemList, { childList: true });
+    return () => {
+      remount.disconnect();
+      observer.disconnect();
+    };
   }, [isFollowReengageSuppressed, outputFollowTurn?.turnId, outputFollowTurnIndex, scheduleActiveDisplayScroll, scrollerElement]);
+
+  useListResizeFollow({
+    scroller: scrollerElement, virtuosoRef, projectionTurnsRef, keepActiveOutputVisibleRef,
+    outputFollowStreamingRef, sessionEntrySettlingRef, historyPrependInProgressRef, isUserScrollSuppressed,
+  });
+  // toast 让位带长出时贴底列表同帧钉底（Virtuoso 不会因 Footer 变高自己滚），见该钩子注释。
+  useToastReserveBottomKeep(scrollerElement);
+
+  // 输入框变高（多行草稿、附件条、待决卡槽）会把消息区压矮：原本贴底的就重新落到底，
+  // 末张卡不被吃掉；用户已上滚阅读（离底超出阈值+压缩量）时不动。
+  useEffect(() => {
+    const scroller = scrollerElement;
+    if (!scroller || typeof ResizeObserver !== 'function') return;
+    let lastHeight = scroller.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const shrink = lastHeight - scroller.clientHeight;
+      lastHeight = scroller.clientHeight;
+      if (shrink <= 0 || !keepActiveOutputVisibleRef.current || isUserScrollSuppressed()) return;
+      if (sessionEntrySettlingRef.current || historyPrependInProgressRef.current) return;
+      if (!isScrollerNearBottom(scroller, 96 + shrink)) return;
+      scroller.scrollTop = scroller.scrollHeight;
+    });
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [isUserScrollSuppressed, scrollerElement]);
 
   // F3：活动流式 turn 的只增 min-height 锁。流式 overlay 的 live 节点在工具边界
   // 换 id 重挂载，turn 内部高度瞬时塌陷 → virtuoso 重测量把列表总高压到视口高、
@@ -977,24 +1048,29 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     });
   }, [projection.turns]);
 
-  // 导航格点击：与搜索跳转同一套——停止跟随，按数组下标顶对齐、无动画（长距离虚拟跳转带动画会丢）
-  const handleRailJump = useCallback((turnId: string) => {
-    const index = projectionTurnsRef.current.findIndex((turn) => turn.turnId === turnId);
-    if (index < 0) return;
-    keepActiveOutputVisibleRef.current = false;
-    activeDisplayScrollCancelRef.current?.();
-    activeDisplayScrollCancelRef.current = null;
-    virtuosoRef.current?.scrollToIndex({ index, align: 'start', behavior: 'auto' });
-  }, []);
+  // 用户点发送：不管停在哪、会话是否刚打开，都立刻落底，让刚发的消息和「正在发送」行可见。
+  // 用户消息要等后端接收才进投影（停车中再发、发送卡住时会晚很久），下面 latestUserNodeId
+  // 的顶置管不到发送这一刻（N-FIX-CHAT-BOTTOM-CARD-HIDDEN-UNDER-COMPOSER 真机返修）。
+  const lastUserSendAtRef = useRef(userSendAt);
+  useEffect(() => {
+    if (userSendAt === null || userSendAt === lastUserSendAtRef.current) return;
+    lastUserSendAtRef.current = userSendAt;
+    handleJumpToBottom();
+  }, [handleJumpToBottom, userSendAt]);
 
-  // Render individual turn card
+  const { handleRailJump, handleRailNodeJump, expansionRequest } = useTurnRailJump({
+    sessionId: projection.sessionId, turnsRef: projectionTurnsRef, virtuosoRef,
+    scrollerRef: scrollerElementRef, followRef: keepActiveOutputVisibleRef,
+    cancelRef: activeDisplayScrollCancelRef, nodeSelector: getTraceNodeSelector,
+  });
+
   const itemContent = useCallback(
     (virtuosoIndex: number, turn: TraceTurn) => {
       const index = virtuosoIndex - firstItemIndex;
       if (!turn) return null;
 
-      const isLast = index === projection.turns.length - 1;
-      const isStreaming = index === projection.activeTurnIndex;
+      const isLast = index === getLastConversationTurnIndex(projection.turns);
+      const isStreaming = !turn.standalone && index === projection.activeTurnIndex;
       const shouldFollowOutput = index === outputFollowTurnIndex;
       const hasSearchMatch = searchMatches.some(m => m.turnIndex === index);
       const activeMatch = searchMatches.length > 0 ? searchMatches[activeMatchIndex] : undefined;
@@ -1011,29 +1087,31 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
               sessionId={projection.sessionId}
               defaultExpanded={isStreaming || (isLast && workDetailPolicy.keepLastTurnOpen)}
               forceExpanded={hasSearchMatch}
+              expandRequest={expansionRequest?.turnId === turn.turnId ? expansionRequest : undefined}
               highlightActive={isActiveMatchTurn}
               isActiveTurn={isStreaming}
               isLastTurn={isLast}
               sessionStatus={exposesSessionRuntime ? sessionStatus : null}
               isSessionProcessing={exposesSessionRuntime ? isProjectionSessionProcessing : false}
               streamSnapshot={projectionStreamSnapshot}
-              showSeparator={shouldShowTurnTimeSeparator(previousTurn, turn)}
+              showSeparator={!turn.standalone && shouldShowTurnTimeSeparator(previousTurn, turn)}
               onStreamingDisplayUpdate={
                 shouldFollowOutput ? () => scheduleActiveDisplayScroll(index) : undefined
               }
               onRewindUserPrompt={onRewindUserPrompt}
               beforeUserMessage={index === 0 ? beforeFirstUserMessage : undefined}
+              afterUserMessage={index === 0 ? afterFirstUserMessage : undefined}
               suppressBusySignal={isStreaming && suppressActiveBusySignal}
             />
-            <ConversationTurnTailSlot
+            {!turn.standalone && <ConversationTurnTailSlot
               sessionId={projection.sessionId}
               turnId={turn.turnId}
-            />
+            />}
           </div>
         </div>
       );
     },
-    [activeMatchIndex, beforeFirstUserMessage, firstItemIndex, isProjectionSessionProcessing, onRewindUserPrompt, outputFollowTurnIndex, projection.activeTurnIndex, projection.sessionId, projection.turns, projectionStreamSnapshot, scheduleActiveDisplayScroll, searchMatches, sessionStatus, suppressActiveBusySignal, workDetailPolicy],
+    [activeMatchIndex, afterFirstUserMessage, beforeFirstUserMessage, expansionRequest, firstItemIndex, isProjectionSessionProcessing, onRewindUserPrompt, outputFollowTurnIndex, projection.activeTurnIndex, projection.sessionId, projection.turns, projectionStreamSnapshot, scheduleActiveDisplayScroll, searchMatches, sessionStatus, suppressActiveBusySignal, workDetailPolicy],
   );
 
   // Header: load-older indicator
@@ -1047,12 +1125,14 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   }, [hasOlderMessages, isLoadingOlder, t]);
 
   // Footer 只保留呼吸间距；待决权限在 DecisionSlot，已决结果归属到对应工具步骤旁。
+  // 高度另吃 --toast-reserve（ToastContainer 发布，无 toast 时 0px）：toast 显示期间
+  // 把末条消息的操作行顶到 toast 上缘之上，不被底部居中的全局 toast 盖住。
   const Footer = useCallback(() => (
-    <div className="h-6" aria-hidden="true" />
+    <div aria-hidden="true" style={{ height: 'calc(1.5rem + var(--toast-reserve, 0px))' }} />
   ), []);
 
   return (
-    <SessionModelsContext.Provider value={sessionModels}>
+    <I18nKeyCacheProvider enabled={projection.turns.length >= 40}><SessionModelsContext.Provider value={sessionModels}>
     <ConversationTurnTailSlotHost />
     <div className="relative h-full min-h-0 @container" data-virtuoso-first-item-index={firstItemIndex}>
       <Virtuoso
@@ -1062,7 +1142,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         role="log"
         aria-live="polite"
         aria-label={t.traceView.conversationLog}
-        className="h-full min-h-0 pt-3 pb-0 overflow-x-hidden chat-scroll-fade"
+        className={`h-full min-h-0 pt-3 pb-0 overflow-x-hidden chat-scroll-fade${railItems.length >= TURN_RAIL_MIN_TURNS ? ' @min-[640px]:[scrollbar-width:none] @min-[640px]:[&::-webkit-scrollbar]:hidden' : ''}${entryHidden ? ' invisible' : ' [&_[data-testid="virtuoso-item-list"]]:!visible'}`}
         scrollerRef={handleScrollerRef}
         data={projection.turns}
         firstItemIndex={firstItemIndex}
@@ -1077,7 +1157,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
           if (!sessionEntrySettlingRef.current) setIsAtBottom(atBottomOrFits);
           if (atBottom && !historyPrependInProgressRef.current && !isUserScrollSuppressed()) {
             keepActiveOutputVisibleRef.current = true;
-            const turnId = outputFollowTurn?.turnId ?? projection.turns[projection.turns.length - 1]?.turnId;
+            const turnId = outputFollowTurn?.turnId ?? projection.turns[getLastConversationTurnIndex(projection.turns)]?.turnId;
             if (turnId && !sessionEntrySettlingRef.current) updateFollowedOutputTurnId(turnId);
           }
         }}
@@ -1100,7 +1180,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
           Footer,
         }}
       />
-      {!isAtBottom && projection.turns.length > 0 && (
+      {showJumpToBottom && projection.turns.length > 0 && (
         <button
           type="button"
           onClick={handleJumpToBottom}
@@ -1110,8 +1190,8 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
           <ArrowDown className="w-4 h-4" />
         </button>
       )}
-      <TurnRail items={railItems} activeTurnId={railActiveTurnId} onJump={handleRailJump} />
+      <TurnRail items={railItems} activeTurnId={railActiveTurnId} onJump={handleRailJump} onJumpToNode={handleRailNodeJump} />
     </div>
-    </SessionModelsContext.Provider>
+    </SessionModelsContext.Provider></I18nKeyCacheProvider>
   );
 };

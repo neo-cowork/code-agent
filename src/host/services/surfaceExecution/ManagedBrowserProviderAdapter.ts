@@ -1,23 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { takeHostDomSnapshot } from '../infra/browser/domSnapshotHandoff';
+import { withManagedBrowserActivity } from '../infra/browser/managedBrowserActivity';
 import type { ToolContext, ToolExecutionResult } from '../../tools/types';
+import { browserPool, getBrowserService } from '../infra/browserPool';
+import type { BrowserDomSnapshot, BrowserService } from '../infra/browserService';
+import type { ManagedBrowserProfileMode, ManagedBrowserSessionState } from '../../../shared/contract/desktop';
 import {
-  browserPool,
-  getBrowserService,
-} from '../infra/browserPool';
-import type {
-  BrowserDomSnapshot,
-  BrowserService,
-} from '../infra/browserService';
-import type {
-  ManagedBrowserProfileMode,
-  ManagedBrowserSessionState,
-} from '../../../shared/contract/desktop';
-import type {
-  SurfaceExecutionErrorV1,
-  SurfaceObservationV1,
-  SurfaceTargetRefV1,
+  SURFACE_USER_BROWSER_AGENT_ID,
+  type SurfaceExecutionErrorV1,
+  type SurfaceObservationV1,
+  type SurfaceTargetRefV1,
 } from '../../../shared/contract/surfaceExecution';
-import { SURFACE_USER_BROWSER_AGENT_ID } from '../../../shared/contract/surfaceExecution';
 import { createLogger } from '../infra/logger';
 
 const organicNavLogger = createLogger('ManagedBrowserOrganicNav');
@@ -28,18 +21,21 @@ import {
 } from './SurfaceExecutionRuntime';
 import { SurfaceExecutionRuntimeError } from './SurfaceExecutionRuntimeError';
 import { waitForBrowserHumanTakeoverRelease } from './browserHumanTakeoverWait';
-import {
-  SecureBrowserResumeStateStore,
-  type BrowserResumeStateStore,
-} from './BrowserResumeStateStore';
+import { SecureBrowserResumeStateStore, type BrowserResumeStateStore } from './BrowserResumeStateStore';
+import { SecureBrowserLastPageStore, type BrowserLastPageStore } from './browserLastPageStore';
+import { BrowserResumeStateError, installManagedBrowserLaunchResume } from './browserLaunchResume';
 import { importBrowserStorageStateForOrigin } from './CronBrowserLoginState';
 import { MANAGED_BROWSER_DEFAULT_LEASE_TTL_MS } from '../infra/browser/managedBrowserHelpers';
+import { getKeptBrowserRegistry, type KeptBrowserRegistry } from './keptBrowserRegistry';
+import { captureKeptResultSnapshot } from './keptResultSnapshot';
+import { releaseManagedBrowserWindow, withTakeoverHandoffNote } from './managedBrowserWindowLifecycle';
+import { compactSurfaceExecutionMetadata } from '../../../shared/utils/surfaceExecutionProjection';
 
 const DEFAULT_PROVIDER = 'system-chrome-cdp';
 const SURFACE_PROFILE_TTL_MS = 30 * 60_000;
 const CRON_LOGIN_STATE_EXPORT_LEASE_OWNER = 'cron-login-state-export';
-
 interface BrowserResumeLogger {
+  info?(message: string, metadata?: unknown): void;
   warn?(message: string, metadata?: unknown): void;
   error(message: string, metadata?: unknown): void;
 }
@@ -65,17 +61,8 @@ interface ManagedBrowserBinding {
   predecessorStateId: string;
   target: Extract<SurfaceTargetRefV1, { kind: 'browser' }>;
   abortShutdown?: Promise<void>;
-}
-
-type BrowserResumeFailureCode =
-  | 'BROWSER_RESUME_STATE_EXPORT_FAILED'
-  | 'BROWSER_RESUME_STATE_IMPORT_FAILED';
-
-class BrowserResumeStateError extends Error {
-  constructor(readonly code: BrowserResumeFailureCode, message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'BrowserResumeStateError';
-  }
+  /** 本 binding 认领了 takeover 停靠窗：首个动作结果附 get_dom_snapshot 提示（一次性）。 */
+  claimedTakeoverPark?: boolean;
 }
 
 export interface ManagedBrowserActionInput {
@@ -151,8 +138,11 @@ function artifactRefsFromResult(result: ToolExecutionResult): string[] {
 }
 
 function domSnapshotFromResult(result: ToolExecutionResult): BrowserDomSnapshot | null {
-  const candidate = result.metadata?.domSnapshot;
-  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
+  const raw = result.metadata?.domSnapshot;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  // browser_action keeps only a summary in metadata; the full record is parked host-side by snapshotId.
+  const summaryId = (raw as { snapshotId?: unknown }).snapshotId;
+  const candidate = (typeof summaryId === 'string' ? takeHostDomSnapshot(summaryId) : null) ?? raw;
   const snapshot = candidate as Partial<BrowserDomSnapshot>;
   if (typeof snapshot.snapshotId !== 'string'
     || typeof snapshot.tabId !== 'string'
@@ -233,9 +223,29 @@ export class ManagedBrowserProviderAdapter {
     ),
     private readonly resumeStateStore: BrowserResumeStateStore = new SecureBrowserResumeStateStore(),
     private readonly resumeLogger: BrowserResumeLogger = createLogger('ManagedBrowserResume'),
-  ) {}
+    private readonly keptRegistry: KeptBrowserRegistry = getKeptBrowserRegistry(),
+    private readonly lastPageStore: BrowserLastPageStore = new SecureBrowserLastPageStore({
+      ephemeral: !(resumeStateStore instanceof SecureBrowserResumeStateStore),
+    }),
+  ) {
+    installManagedBrowserLaunchResume({
+      resumeStateStore,
+      lastPageStore,
+      logger: resumeLogger,
+    });
+  }
 
   getBrowserService(identity: SurfaceRuntimeIdentityV1): BrowserService {
+    // N-FIX-FIX-BROWSER-SECRETREF-HARDEN: when this run's action will run on a
+    // window whose pool key differs from the identity's own key (a takeover-park
+    // claim, in either direction), hand out THAT service — callers that probe or
+    // gate on "the browser for this run" must see the window the action will use.
+    const binding = this.bindings.get(this.ownerKey(identity));
+    if (binding?.browserService.isRunning()) return binding.browserService;
+    if (!isUserBrowserSurfaceIdentity(identity)) {
+      const kept = this.keptRegistry.getAlive(identity.conversationId);
+      if (kept?.reason === 'takeover') return this.acquireBrowser(kept.serviceKey);
+    }
     const key = managedBrowserServiceKey(identity);
     // Default pool key is acquired via null so BrowserService keeps unsuffixed personal profile.
     return this.acquireBrowser(key === MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY ? null : key);
@@ -246,12 +256,13 @@ export class ManagedBrowserProviderAdapter {
     return binding ? { ...binding, identity: { ...binding.identity }, target: { ...binding.target } } : null;
   }
 
-  async clearConversationResumeState(conversationId: string): Promise<void> {
-    await this.resumeStateStore.clearConversation(conversationId);
+  async clearConversationResumeState(conversationId: string, opts: { keepLastPage?: boolean } = {}): Promise<void> {
+    await Promise.all([this.resumeStateStore.clearConversation(conversationId), opts.keepLastPage ? undefined : this.lastPageStore.clearConversation(conversationId)]);
   }
 
   activateConversationResumeState(conversationId: string): void {
     this.resumeStateStore.activateConversation(conversationId);
+    this.lastPageStore.activateConversation(conversationId);
   }
 
   /**
@@ -300,6 +311,10 @@ export class ManagedBrowserProviderAdapter {
   async execute(input: ManagedBrowserActionInput): Promise<ToolExecutionResult> {
     try {
       const binding = await this.ensureBinding(input.identity);
+      const takeoverHandoffNote = binding.claimedTakeoverPark === true;
+      if (takeoverHandoffNote && input.action !== 'get_dom_snapshot') {
+        return withTakeoverHandoffNote({ success: false }, true);
+      }
       const descriptor = this.runtime.capabilities.resolve(
         'browser_action',
         input.action,
@@ -331,11 +346,12 @@ export class ManagedBrowserProviderAdapter {
           userSummary: `Observed managed browser after ${input.action}`,
           ...(providerSnapshot ? { snapshot: providerSnapshot } : {}),
         });
-        return this.attachSurfaceMetadata(result, binding, {
+        if (result.success && providerSnapshot) binding.claimedTakeoverPark = false;
+        return withTakeoverHandoffNote(this.attachSurfaceMetadata(result, binding, {
           observation: observation.observation,
           events: observation.events,
           session: observation.session,
-        });
+        }), takeoverHandoffNote);
       }
 
       // 观测默认 30s TTL，而一扇窗的 binding 跟着整个 conversation 长活。对**不依赖上一帧
@@ -423,16 +439,17 @@ export class ManagedBrowserProviderAdapter {
           };
         }
       }
-      return this.attachSurfaceMetadata(providerResult, binding, {
+      return withTakeoverHandoffNote(this.attachSurfaceMetadata(providerResult, binding, {
         actionResult: wrapped.surfaceResult,
         events: wrapped.events,
         session,
-      });
+      }), takeoverHandoffNote);
     } catch (error) {
       return this.failure(error);
     }
   }
 
+  /** 认领停靠后的首个动作结果附 get_dom_snapshot 提示（成功挂 output、失败挂 error 尾部）。 */
   private async ensureBinding(identity: SurfaceRuntimeIdentityV1): Promise<ManagedBrowserBinding> {
     const key = this.ownerKey(identity);
     const existing = this.bindings.get(key);
@@ -453,141 +470,177 @@ export class ManagedBrowserProviderAdapter {
       && binding.browserService.isRunning()
       && Boolean(binding.browserService.getActiveTab())
     ));
-    const serviceKey = shared?.serviceKey || managedBrowserServiceKey(identity);
+    // N-BROWSER-KEEP-RESULT-PAGE: a user run claims (adopts) the conversation's
+    // kept result window WITHOUT navigating. Stale entries (window died
+    // without a close event) flip to closed and the user path continues.
+    // N-FIX-FIX-BROWSER-SECRETREF-HARDEN: an agent run claims only a takeover
+    // park (secretRef handover) or the wait_for_user parked window; an explicit
+    // keep_result_page stays user-only.
+    let keptService: BrowserService | null = null;
+    let keptServiceKey: string | null = null;
+    let claimedTakeoverPark = false;
+    if (!shared) {
+      const kept = isUserRun(identity)
+        ? this.keptRegistry.getAlive(identity.conversationId)
+        : (this.keptRegistry.getTakeoverParkAlive(identity.conversationId)
+          ?? this.keptRegistry.getParkedAlive(identity.conversationId));
+      if (kept) {
+        const candidate = this.acquireBrowser(kept.serviceKey);
+        if (candidate.isProcessAlive() && candidate.getActiveTab()) {
+          keptService = candidate;
+          keptServiceKey = kept.serviceKey;
+          if (!isUserRun(identity) && kept.reason === 'takeover') {
+            claimedTakeoverPark = true;
+          } else if (!isUserRun(identity)) {
+            this.keptRegistry.unpark(identity.conversationId);
+          }
+        } else {
+          this.keptRegistry.markClosed(identity.conversationId, kept.serviceKey);
+        }
+      }
+    }
+    const serviceKey = shared?.serviceKey || keptServiceKey || managedBrowserServiceKey(identity);
     const profileMode = shared?.profileMode || managedBrowserProfileModeForIdentity(identity);
     const browserService = shared?.browserService
+      || keptService
       || this.acquireBrowser(
         serviceKey === MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY ? null : serviceKey,
       );
     const leaseOwner = isUserRun(identity)
       ? 'user-personal-browser'
       : `surface:${identity.runId}`;
-    // Do not force profileMode when reusing a live shared window — switching while
-    // running throws in BrowserService.launch.
-    await browserService.ensureSession('about:blank', {
-      ...(shared ? {} : { profileMode }),
-      leaseOwner,
-      leaseTtlMs: SURFACE_PROFILE_TTL_MS,
-    });
-    const loginGatedSiteOrigin = await cronLoginGatedSiteOrigin(identity, this.resumeLogger);
-    if (loginGatedSiteOrigin && !isUserRun(identity)) {
-      const personalBrowser = this.acquireBrowser(null);
-      const personalBrowserWasRunning = personalBrowser.isRunning();
+    const passConversation = !isUserRun(identity)
+      && serviceKey !== MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY;
+    return withManagedBrowserActivity(browserService, async () => {
+      // Do not force profileMode when reusing a live shared window — switching while
+      // running throws in BrowserService.launch.
       try {
-        // Export an already-running personal profile in place so we do not
-        // renew the user's lease under a different owner. If it is stopped,
-        // use a hidden/headless lease for the one export and release it below.
-        if (!personalBrowserWasRunning) {
-          await personalBrowser.ensureSession('about:blank', {
-            mode: 'headless',
-            profileMode: 'persistent',
-            leaseOwner: CRON_LOGIN_STATE_EXPORT_LEASE_OWNER,
-            leaseTtlMs: MANAGED_BROWSER_DEFAULT_LEASE_TTL_MS,
+        await browserService.ensureSession('about:blank', {
+          ...((shared || keptService) ? {} : { profileMode }),
+          leaseOwner,
+          leaseTtlMs: SURFACE_PROFILE_TTL_MS,
+          ...(passConversation ? { conversationId: identity.conversationId } : {}),
+        });
+      } catch (error) {
+        if (error instanceof BrowserResumeStateError && !shared) {
+          this.resumeLogger.error('Failed to restore managed browser login state', {
+            conversationIdHash: hashIdentity([identity.conversationId]),
+            error: error.message,
+          });
+          await browserService.close().catch((closeError) => {
+            this.resumeLogger.error('Failed to close managed browser after resume import failure', {
+              error: closeError instanceof Error ? closeError.message : String(closeError),
+            });
+          });
+          await this.releaseBrowser(serviceKey).catch((releaseError) => {
+            this.resumeLogger.error('Failed to release managed browser after resume import failure', {
+              error: releaseError instanceof Error ? releaseError.message : String(releaseError),
+            });
           });
         }
-        await importBrowserStorageStateForOrigin(
-          personalBrowser,
-          browserService,
-          loginGatedSiteOrigin,
-        );
-      } catch (error) {
-        this.resumeLogger.error('Failed to pass through cron site login state', {
-          conversationIdHash: hashIdentity([identity.conversationId]),
-          siteOrigin: loginGatedSiteOrigin,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      } finally {
-        if (!personalBrowserWasRunning) {
-          // A user can open the personal browser while the export is in flight.
-          // Only close the session while our temporary lease is still active;
-          // a different owner means the browser was taken over and must remain open.
-          const lease = personalBrowser.getSessionState().lease;
-          if (lease?.status === 'active' && lease.owner === CRON_LOGIN_STATE_EXPORT_LEASE_OWNER) {
-            await personalBrowser.close().catch((error) => {
-              this.resumeLogger.error('Failed to close personal browser after cron login state export', {
-                error: error instanceof Error ? error.message : String(error),
+        throw error;
+      }
+      const loginGatedSiteOrigin = await cronLoginGatedSiteOrigin(identity, this.resumeLogger);
+      if (loginGatedSiteOrigin && !isUserRun(identity)) {
+        const personalBrowser = this.acquireBrowser(null);
+        await withManagedBrowserActivity(personalBrowser, async () => {
+          const personalBrowserWasRunning = personalBrowser.isRunning();
+          try {
+            // Export an already-running personal profile in place so we do not
+            // renew the user's lease under a different owner. If it is stopped,
+            // use a hidden/headless lease for the one export and release it below.
+            if (!personalBrowserWasRunning) {
+              await personalBrowser.ensureSession('about:blank', {
+                mode: 'headless',
+                profileMode: 'persistent',
+                leaseOwner: CRON_LOGIN_STATE_EXPORT_LEASE_OWNER,
+                leaseTtlMs: MANAGED_BROWSER_DEFAULT_LEASE_TTL_MS,
               });
-            });
-          }
-          await this.releaseBrowser(MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY).catch((error) => {
-            this.resumeLogger.error('Failed to release personal browser after cron login state export', {
+            }
+            await importBrowserStorageStateForOrigin(
+              personalBrowser,
+              browserService,
+              loginGatedSiteOrigin,
+            );
+          } catch (error) {
+            this.resumeLogger.error('Failed to pass through cron site login state', {
+              conversationIdHash: hashIdentity([identity.conversationId]),
+              siteOrigin: loginGatedSiteOrigin,
               error: error instanceof Error ? error.message : String(error),
             });
-          });
-        }
-      }
-    }
-    try {
-      await this.resumeStateStore.importForConversation(identity.conversationId, browserService);
-    } catch (error) {
-      this.resumeLogger.error('Failed to restore managed browser login state', {
-        conversationIdHash: hashIdentity([identity.conversationId]),
-        error: error instanceof Error ? error.message : String(error),
-      });
-      if (!shared) {
-        await browserService.close().catch((closeError) => {
-          this.resumeLogger.error('Failed to close managed browser after resume import failure', {
-            error: closeError instanceof Error ? closeError.message : String(closeError),
-          });
+          } finally {
+            if (!personalBrowserWasRunning) {
+              // A user can open the personal browser while the export is in flight.
+              // Only close the session while our temporary lease is still active;
+              // a different owner means the browser was taken over and must remain open.
+              const lease = personalBrowser.getSessionState().lease;
+              if (lease?.status === 'active' && lease.owner === CRON_LOGIN_STATE_EXPORT_LEASE_OWNER) {
+                await personalBrowser.close().catch((error) => {
+                  this.resumeLogger.error('Failed to close personal browser after cron login state export', {
+                    error: error instanceof Error ? error.message : String(error),
+                  });
+                });
+              }
+              await this.releaseBrowser(MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY).catch((error) => {
+                this.resumeLogger.error('Failed to release personal browser after cron login state export', {
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              });
+            }
+          }
         });
-        await this.releaseBrowser(serviceKey).catch((releaseError) => {
-          this.resumeLogger.error('Failed to release managed browser after resume import failure', {
-            error: releaseError instanceof Error ? releaseError.message : String(releaseError),
-          });
-        });
       }
-      throw new BrowserResumeStateError(
-        'BROWSER_RESUME_STATE_IMPORT_FAILED',
-        'Browser login state could not be restored. The browser started without the previous login state.',
-        { cause: error },
-      );
-    }
-    const state = browserService.getSessionState();
-    const provider = state.provider || DEFAULT_PROVIDER;
-    const prepared = this.runtime.prepareBrowserSession({ identity, provider });
-    const binding: ManagedBrowserBinding = {
-      identity: { ...identity },
-      serviceKey,
-      profileMode: (state.profileMode as ManagedBrowserProfileMode | undefined) || profileMode,
-      browserService,
-      provider,
-      providerGeneration: `managed-generation:${hashIdentity([
-        state.sessionId,
-        state.profileId,
+      const state = browserService.getSessionState();
+      const provider = state.provider || DEFAULT_PROVIDER;
+      const prepared = this.runtime.prepareBrowserSession({ identity, provider });
+      const binding: ManagedBrowserBinding = {
+        identity: { ...identity },
+        serviceKey,
+        profileMode: (state.profileMode as ManagedBrowserProfileMode | undefined) || profileMode,
+        browserService,
         provider,
-      ])}`,
-      surfaceSessionId: prepared.session.sessionId,
-      predecessorStateId: '',
-      target: {
-        kind: 'browser',
-        browserInstanceId: `managed-browser:${hashIdentity([serviceKey, state.sessionId])}`,
-        windowRef: `managed-window:${hashIdentity([serviceKey])}`,
-        tabRef: browserService.getActiveTab()?.id || 'unbound',
-        documentRevision: 'unobserved',
-      },
-    };
-    this.bindings.set(key, binding);
-    if (binding.serviceKey !== MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY) {
-      browserPool.setInUse(binding.serviceKey, true);
-    }
-    // Lease expiry is independent of the pool: pin it for every key, personal included.
-    browserService.setLeaseInUse(true);
-    this.ensureOrganicNavHook(browserService);
-    try {
-      const observed = await this.captureObservation(binding, {
-        userSummary: binding.profileMode === 'persistent'
-          ? 'Prepared a personal managed Browser Surface session'
-          : 'Prepared an isolated managed Browser Surface session',
-      });
-      this.runtime.registerCleanup(prepared.subject, async () => {
-        await this.releaseBinding(key, binding);
-      });
-      binding.predecessorStateId = observed.observation.stateId;
-      return binding;
-    } catch (error) {
-      await this.releaseBinding(key, binding).catch(() => undefined);
-      throw error;
-    }
+        providerGeneration: `managed-generation:${hashIdentity([
+          state.sessionId,
+          state.profileId,
+          provider,
+        ])}`,
+        surfaceSessionId: prepared.session.sessionId,
+        predecessorStateId: '',
+        target: {
+          kind: 'browser',
+          browserInstanceId: `managed-browser:${hashIdentity([serviceKey, state.sessionId])}`,
+          windowRef: `managed-window:${hashIdentity([serviceKey])}`,
+          tabRef: browserService.getActiveTab()?.id || 'unbound',
+          documentRevision: 'unobserved',
+        },
+      };
+      const sharedPark = shared && this.keptRegistry.getAlive(identity.conversationId);
+      binding.claimedTakeoverPark = claimedTakeoverPark || Boolean(
+        !isUserRun(identity) && sharedPark?.reason === 'takeover' && sharedPark.serviceKey === serviceKey);
+      this.bindings.set(key, binding);
+      if (binding.claimedTakeoverPark) this.keptRegistry.consumeTakeoverPark(identity.conversationId, serviceKey);
+      if (binding.serviceKey !== MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY) {
+        browserPool.setInUse(binding.serviceKey, true);
+      }
+      // Lease expiry is independent of the pool: pin it for every key, personal included.
+      browserService.setLeaseInUse(true);
+      this.ensureOrganicNavHook(browserService);
+      try {
+        const observed = await this.captureObservation(binding, {
+          userSummary: binding.profileMode === 'persistent'
+            ? 'Prepared a personal managed Browser Surface session'
+            : 'Prepared an isolated managed Browser Surface session',
+        });
+        this.runtime.registerCleanup(prepared.subject, async () => {
+          await this.releaseBinding(key, binding);
+        });
+        binding.predecessorStateId = observed.observation.stateId;
+        return binding;
+      } catch (error) {
+        await this.releaseBinding(key, binding).catch(() => undefined);
+        throw error;
+      }
+    });
   }
 
   /**
@@ -649,12 +702,59 @@ export class ManagedBrowserProviderAdapter {
       && candidate.browserService === binding.browserService
     ));
     if (!stillShared) binding.browserService.setLeaseInUse(false);
-    // Personal/default pool entry is never released here — login state must survive
-    // surface cleanup and app-visible session ends (BrowserPool no-ops default key).
-    if (!stillShared && binding.serviceKey !== MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY) {
-      await this.releaseBrowser(binding.serviceKey);
-    }
+    await this.exportResumeStateOnNormalRelease(binding);
+    await releaseManagedBrowserWindow({
+      binding,
+      stillShared,
+      parkForTakeover: this.runtime.interrupts.shouldParkAfterRunEnd(this.subject(binding)),
+      personalServiceKey: MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY,
+      keptRegistry: this.keptRegistry,
+      releaseBrowser: this.releaseBrowser,
+      lastPageStore: this.lastPageStore,
+      onLastPageRecordError: (error) => this.resumeLogger.warn?.('Failed to record managed browser last page', {
+        reason: 'last_page_record_failed', conversationIdHash: hashIdentity([binding.identity.conversationId]), error: error instanceof Error ? error.message : String(error),
+      }),
+    });
     if (abortShutdownError) throw abortShutdownError;
+  }
+
+  /**
+   * N-BROWSER-KEEP-RESULT-PAGE: 模型显式把当前 binding 的活跃页标记为会话的
+   * kept 结果页（keep_result_page 动作处理器调用）。
+   * 个人档案（与用户共用 __default__ 的 run）没有「留给用户的结果窗」语义，拒绝。
+   */
+  markResultPageKept(
+    identity: SurfaceRuntimeIdentityV1,
+    target: { url: string; title: string },
+  ): { ok: true; serviceKey: string } | { ok: false; reason: string } {
+    const binding = this.bindings.get(this.ownerKey(identity));
+    if (!binding) {
+      return {
+        ok: false,
+        reason: 'No managed browser session is bound to this run. Open the result page with browser_action first.',
+      };
+    }
+    if (binding.serviceKey === MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY) {
+      return {
+        ok: false,
+        reason: 'This run shares the personal browser profile, so its window cannot be kept as a result page. Finish the task and give the user the result URL instead.',
+      };
+    }
+    this.keptRegistry.register({
+      conversationId: identity.conversationId,
+      serviceKey: binding.serviceKey,
+      url: target.url,
+      title: target.title,
+      browserService: binding.browserService,
+    });
+    void captureKeptResultSnapshot({
+      registry: this.keptRegistry,
+      conversationId: identity.conversationId,
+      serviceKey: binding.serviceKey,
+      getPageHTML: () => binding.browserService.getPageHTML(),
+      phase: 'keep',
+    });
+    return { ok: true, serviceKey: binding.serviceKey };
   }
 
   private async captureObservation(
@@ -746,6 +846,27 @@ export class ManagedBrowserProviderAdapter {
     }
   }
 
+  /**
+   * Normal run end saves login state through the same store as the abort path, so the
+   * next turn of this conversation is still signed in. Same exclusions as the last page
+   * record: personal-profile and user-browser runs never write conversation state. An
+   * aborted run already exported and closed its window (not running here), so it is skipped.
+   */
+  private async exportResumeStateOnNormalRelease(binding: ManagedBrowserBinding): Promise<void> {
+    const { identity, serviceKey, browserService } = binding;
+    if (identity.agentId === SURFACE_USER_BROWSER_AGENT_ID || serviceKey === MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY) return;
+    if (!browserService.isRunning()) return;
+    try {
+      await this.resumeStateStore.exportForConversation(identity.conversationId, browserService);
+    } catch (error) {
+      this.resumeLogger.warn?.('Failed to save managed browser login state at run end; next turn starts signed out', {
+        reason: 'resume_state_export_on_release_failed',
+        conversationIdHash: hashIdentity([identity.conversationId]),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   private async exportResumeStateAndClose(binding: ManagedBrowserBinding): Promise<void> {
     let exportError: unknown;
     try {
@@ -791,19 +912,20 @@ export class ManagedBrowserProviderAdapter {
       actionResult?: unknown;
     },
   ): ToolExecutionResult {
+    const metadata = compactSurfaceExecutionMetadata({
+      ...(result.metadata || {}),
+      provider: binding.provider,
+      engine: 'managed',
+      surfaceSessionId: binding.surfaceSessionId,
+      surfaceExecutionSessionV1: surface.session,
+      ...(surface.observation ? { surfaceObservationV1: surface.observation } : {}),
+      ...(surface.actionResult ? { surfaceExecutionActionResultV1: surface.actionResult } : {}),
+      surfaceExecutionEventsV1: surface.events,
+      managedProfileMode: binding.profileMode,
+    });
     return {
       ...result,
-      metadata: {
-        ...(result.metadata || {}),
-        provider: binding.provider,
-        engine: 'managed',
-        surfaceSessionId: binding.surfaceSessionId,
-        surfaceExecutionSessionV1: surface.session,
-        ...(surface.observation ? { surfaceObservationV1: surface.observation } : {}),
-        ...(surface.actionResult ? { surfaceExecutionActionResultV1: surface.actionResult } : {}),
-        surfaceExecutionEventsV1: surface.events,
-        managedProfileMode: binding.profileMode,
-      },
+      metadata,
     };
   }
 

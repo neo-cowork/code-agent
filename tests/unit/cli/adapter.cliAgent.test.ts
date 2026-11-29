@@ -136,6 +136,8 @@ function makeSessionManager(overrides: Record<string, unknown> = {}) {
   return {
     getOrCreateCurrentSession: vi.fn().mockResolvedValue({ id: 'sess-1' }),
     getSession: vi.fn().mockResolvedValue({ id: 'sess-1', metadata: undefined }),
+    getSessionMetadata: vi.fn().mockReturnValue(undefined),
+    getSessionTitle: vi.fn().mockReturnValue(undefined),
     addMessage: vi.fn().mockResolvedValue(undefined),
     restoreSession: vi.fn(),
     updateSession: vi.fn().mockResolvedValue(undefined),
@@ -194,6 +196,7 @@ describe('CLIAgent', () => {
     });
     mocks.getConfigService.mockReturnValue({
       getApiKey: vi.fn().mockReturnValue('resolved-key'),
+      getSettings: () => ({}),
     });
     mocks.addSwarmEventListener.mockReturnValue(() => {});
     mocks.resolveExplicitAgentOverride.mockReturnValue(null);
@@ -504,9 +507,8 @@ describe('CLIAgent', () => {
       systemPrompt: '专家提示词',
       deniedToolNames: [],
     };
-    sessionManager.getSession.mockResolvedValue({
-      id: 'sess-1',
-      metadata: { expertThread: { roleId: '牧之', setAt: 42 } },
+    sessionManager.getSessionMetadata.mockReturnValue({
+      expertThread: { roleId: '牧之', setAt: 42 },
     });
     mocks.resolveExplicitAgentOverride.mockReturnValue(override);
     installLoop(async (ctl) => {
@@ -529,6 +531,19 @@ describe('CLIAgent', () => {
       expect.objectContaining({ sessionId: 'sess-1' }),
       expect.objectContaining({ sessionId: 'sess-1' }),
     );
+    expect(sessionManager.getSessionMetadata).toHaveBeenCalledExactlyOnceWith('sess-1');
+    expect(sessionManager.getSession).not.toHaveBeenCalled();
+  });
+
+  it('reads the terminal title through the read-only accessor', async () => {
+    const agent = new CLIAgent();
+    await agent.initSession();
+    sessionManager.getSessionTitle.mockReturnValue('Persisted title');
+
+    await expect(agent.getSessionTitle()).resolves.toBe('Persisted title');
+
+    expect(sessionManager.getSessionTitle).toHaveBeenCalledExactlyOnceWith('sess-1');
+    expect(sessionManager.getSession).not.toHaveBeenCalled();
   });
 
   it('error event before agent_complete marks run failed and keeps error message', async () => {
@@ -757,14 +772,33 @@ describe('CLIAgent', () => {
     expect(agent.getConfig().modelConfig.apiKey).toBe('resolved-key');
   });
 
-  it('setModel keeps existing key when config service throws', () => {
+  it('setModel resolves transport settings and clears them on an unconfigured switch', () => {
+    mocks.getConfigService.mockReturnValue({
+      getApiKey: (provider: string) => provider === 'zhipu' ? 'zhipu-test-key' : undefined,
+      getSettings: () => ({ models: { providers: {
+        zhipu: { baseUrl: 'http://127.0.0.1:9988/v4', protocol: 'openai' },
+      } } }),
+    });
+    const agent = new CLIAgent();
+    agent.setModel('zhipu', 'glm-5.3');
+    expect(agent.getConfig().modelConfig).toMatchObject({
+      apiKey: 'zhipu-test-key', baseUrl: 'http://127.0.0.1:9988/v4', protocol: 'openai',
+    });
+    agent.setModel('deepseek', 'deepseek-chat');
+    expect(agent.getConfig().modelConfig.apiKey).toBeUndefined();
+    expect(agent.getConfig().modelConfig.baseUrl).toBeUndefined();
+    expect(agent.getConfig().modelConfig.protocol).toBeUndefined();
+  });
+
+  it('setModel clears previous credentials when config service throws', () => {
     mocks.getConfigService.mockImplementation(() => {
       throw new Error('not ready');
     });
     const agent = new CLIAgent();
-    const before = agent.getConfig().modelConfig.apiKey;
     agent.setModel('openai', 'gpt-x');
-    expect(agent.getConfig().modelConfig.apiKey).toBe(before);
+    expect(agent.getConfig().modelConfig.apiKey).toBeUndefined();
+    expect(agent.getConfig().modelConfig.baseUrl).toBeUndefined();
+    expect(agent.getConfig().modelConfig.protocol).toBeUndefined();
     expect(agent.getConfig().modelConfig.model).toBe('gpt-x');
   });
 

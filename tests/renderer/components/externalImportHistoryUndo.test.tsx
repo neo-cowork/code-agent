@@ -75,7 +75,8 @@ describe('ExternalImportHistory undo', () => {
     const confirm = screen.getByTestId('external-import-history-undo-confirm-undoable').textContent ?? '';
     expect(confirm).toContain('2 个聊天');
     expect(confirm).toContain('0 个技能');
-    expect(confirm).toContain('不会再被自动导入');
+    expect(confirm).toContain('0 条说明');
+    expect(confirm).toContain('不会被同步带回');
 
     fireEvent.click(screen.getByText('确认撤销'));
     const undone = await screen.findByTestId('external-import-history-undone-undoable');
@@ -104,6 +105,35 @@ describe('ExternalImportHistory undo', () => {
     render(<ExternalImportHistory />);
     fireEvent.click(await screen.findByText('Undo this import'));
     expect(screen.getByTestId('external-import-history-undo-confirm-undoable').textContent)
-      .toBe('Remove 2 chats and 0 skills. Chats you already continued and skills you edited are kept. Undone chats will not be auto-imported again.');
+      .toBe('Remove 2 chats, 0 skills, and 0 instructions. Continued chats and edited skills or instructions are kept. Undone items do not come back through sync.');
+  });
+
+  it('renders and undoes an MCP import history entry in zh and en', async () => {
+    const mcpEntry: ImportHistoryEntry = {
+      id: 'mcp-entry-1',
+      at: Date.now(),
+      trigger: 'confirm',
+      category: 'mcp',
+      source: 'cursor',
+      count: 1,
+      items: [{ label: 'nonce-srv', outcome: 'imported', mcpDedupKeyHash: 'abc123' }],
+    };
+    invokeDomain.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'listImportHistory') return [mcpEntry];
+      return { ...mcpEntry, undone: { at: 1, removed: 1, kept: [] } };
+    });
+
+    render(<ExternalImportHistory />);
+    const row = await screen.findByTestId('external-import-history-row-mcp-entry-1');
+    expect(row.textContent).toContain('Cursor');
+    expect(row.textContent).toContain('MCP 服务器');
+
+    fireEvent.click(screen.getByText('撤销这次导入'));
+    expect(screen.getByTestId('external-import-history-undo-confirm-mcp-entry-1').textContent)
+      .toContain('1 个 MCP 服务器');
+
+    fireEvent.click(screen.getByText('确认撤销'));
+    await screen.findByTestId('external-import-history-undone-mcp-entry-1');
+    expect(invokeDomain).toHaveBeenCalledWith(IPC_DOMAINS.AGENT_ENGINE, 'undoImportHistory', { entryId: 'mcp-entry-1' });
   });
 });

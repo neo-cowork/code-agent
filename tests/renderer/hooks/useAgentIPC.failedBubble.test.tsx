@@ -71,6 +71,31 @@ describe('useAgentIPC 失败气泡保留 + clientMessageId 幂等', () => {
     });
   });
 
+  // N-FIX-SIGNED-OUT-SEND-500-RAW-HTML-REDESIGN：旧项目 Source 快照缺失的 422 带
+  // 稳定码——错误气泡正文是信任确认句，metadata.sendFailureCode 供「确认并重发」入口。
+  it('PROJECT_SOURCE_TRUST 失败：错误消息带 sendFailureCode 与信任确认句', async () => {
+    invokeMock.mockRejectedValueOnce(
+      Object.assign(new Error('Neo 暂时没能完成这次请求，请稍后再试。'), {
+        status: 422,
+        code: 'PROJECT_SOURCE_TRUST',
+      }),
+    );
+    const hook = renderSendHook();
+
+    await act(async () => {
+      await hook.result.current.sendMessage(envelope);
+    });
+
+    const assistant = useSessionStore.getState().messages.find((message) => message.role === 'assistant');
+    expect(assistant?.content).toBe('这个项目文件夹需要你确认后 Neo 才能使用。');
+    expect(assistant?.metadata).toMatchObject({
+      sendFailureCode: 'PROJECT_SOURCE_TRUST',
+      retryClientMessageId: 'client-msg-keep',
+    });
+    expect(assistant?.content).not.toContain('Error:');
+    expect(assistant?.content).not.toContain('422');
+  });
+
   it('发送失败后原用户消息留在时间线并标记 sendFailed', async () => {
     invokeMock.mockRejectedValueOnce(new Error('network down'));
     const hook = renderSendHook();
@@ -91,6 +116,7 @@ describe('useAgentIPC 失败气泡保留 + clientMessageId 幂等', () => {
       retryPrompt: '一段很长的需求说明，失败后必须还能看见',
       retryClientMessageId: 'client-msg-keep',
       retrySessionId: 'session-failed-bubble',
+      sendFailureCode: 'SEND_REJECTED',
     });
   });
 
@@ -290,5 +316,33 @@ describe('useAgentIPC 失败气泡保留 + clientMessageId 幂等', () => {
       content: '改过的需求 B',
     });
     expect(users[0]?.metadata?.sendFailed).toBeUndefined();
+  });
+
+  // N-FIX-SEND-HANGS-WHEN-PARKED-RUN-SUPERSEDE-FAILS：/run 撞 409 改走 /interrupt，后者也起跑失败
+  // （会话被旧 run 占着）时，必须给失败气泡 + 带重试锚点的错误卡，正文说清楚旧任务占着和怎么办。
+  it('撞 409 改走 interrupt 也失败：用户气泡标失败、错误卡带重试锚点和「旧任务占着」提示', async () => {
+    invokeMock.mockRejectedValueOnce(Object.assign(new Error('409'), { status: 409, code: 'RUN_SESSION_CONFLICT' }));
+    const conflictCopy = '这条消息没发出去：这个会话里还有一个在等你确认的旧任务。点「重试」会先结束旧任务，再把你的消息重新发送。';
+    // transport 已把 409 + RUN_SESSION_CONFLICT 的域信封换成人话（domainFailureMessage）。
+    invokeDomainMock.mockRejectedValueOnce(Object.assign(new Error(conflictCopy), { code: 'RUN_SESSION_CONFLICT' }));
+    const hook = renderSendHook();
+
+    let delivery: unknown;
+    await act(async () => {
+      delivery = await hook.result.current.sendMessage(envelope);
+    });
+
+    expect(delivery).toEqual({ outcome: 'failed' });
+    const users = userMessages();
+    expect(users).toHaveLength(1);
+    expect(users[0]).toMatchObject({ id: 'client-msg-keep', metadata: { sendFailed: true } });
+    const errorCard = useSessionStore.getState().messages.find((message) => message.role === 'assistant');
+    expect(errorCard?.content).toBe(conflictCopy);
+    expect(errorCard?.metadata).toMatchObject({
+      retryPrompt: envelope.content,
+      retryClientMessageId: 'client-msg-keep',
+      retrySessionId: 'session-failed-bubble',
+      sendFailureCode: 'RUN_SESSION_CONFLICT',
+    });
   });
 });

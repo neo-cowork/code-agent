@@ -2,30 +2,60 @@
 // 原生系统通知（渲染端出口）
 //
 // 主进程（webServer sidecar）经 SSE 推 NOTIFICATION_SHOW，由这里在渲染端真正发出：
-//   - Tauri 模式：用 @tauri-apps/plugin-notification，原生通知自动带 app（Agent Neo）
-//     图标与身份，点击经 onAction 跳到对应会话——替代旧 osascript（无图标、点击不回调）。
+//   - Tauri 模式：macOS app bundle 先走 UNUserNotificationCenter，非 bundle/非 macOS
+//     才回落 @tauri-apps/plugin-notification；UNC 点击经 notification-clicked 按 id 路由。
 //   - Web 模式：回落浏览器 Notification API（best-effort，无权限/headless 时静默）。
 // ============================================================================
 
 import { isTauriMode } from './platform';
 import { IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
-import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable } from '../services/nativeDesktop';
-import { toast } from '../hooks/useToast';
+import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable, openNativeDesktopSystemSettings } from '../services/nativeDesktop';
+import { invokeNativeCommandAction, type NativeSystemNotificationResult } from '../services/nativeCommandFacade';
+import { toast, useToastStore } from '../hooks/useToast';
+import { notificationToastText } from './notificationToastText';
+import { OS_NOTIFICATION_TIMEOUTS } from '@shared/constants';
+import { languages } from '../i18n';
+import { useAppStore } from '../stores/appStore';
 
 const FOREGROUND_FAILURE_TOAST_MS = 10_000;
+let lastFallbackToastId: string | undefined;
+/** 「系统通知已关闭」提示的 toast id。非 undefined = 自上次 UNC 成功发送起已提示过
+ *  （含用户手动关掉后），再被拒不重复唠叨；只有 UNC 成功发送才复位。 */
+let deniedNoticeToastId: string | undefined;
+/** In-flight postOsNotification promises keyed by notification id so retract waits for send completion. */
+const inflightPostsById = new Map<string, Promise<void>>();
+
+/** UNC 授权被拒（macOS 侧关了通知，或包未被系统授权）。超时等其它失败不算：
+ *  那不是用户能在系统设置里打开的，引导过去也白去。 */
+function isUncAuthorizationDenied(reason: string): boolean {
+  return (
+    reason.startsWith('UNUserNotificationCenter authorization request failed')
+    || reason === 'UNUserNotificationCenter authorization denied'
+  );
+}
 
 type NotifModule = typeof import('@tauri-apps/plugin-notification');
 type OsNotificationPermission = 'granted' | 'denied' | 'unknown';
 type OsNotificationPermissionSnapshot = {
   permission: OsNotificationPermission;
   platform: string | null;
+  permissionReadTimedOut?: true;
 };
 
 export async function getOsNotificationPermissionSnapshot(): Promise<OsNotificationPermissionSnapshot> {
   if (!isNativeDesktopAvailable()) return { permission: 'unknown', platform: null };
   try {
-    const snapshot = await getNativeDesktopPermissionStatus();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), OS_NOTIFICATION_TIMEOUTS.PERMISSION_READ_MS);
+    });
+    const raced = await Promise.race([getNativeDesktopPermissionStatus(), timeout]).finally(() => clearTimeout(timer));
+    if (raced === 'timeout') {
+      console.warn('[osNotification] 读取系统通知权限超时，按 unknown 继续发送');
+      return { permission: 'unknown', platform: null, permissionReadTimedOut: true };
+    }
+    const snapshot = raced;
     const status = snapshot.permissions.find((permission) => permission.kind === 'notifications')?.status;
     return {
       permission: status === 'granted' || status === 'denied' ? status : 'unknown',
@@ -41,6 +71,11 @@ export async function getOsNotificationPermission(): Promise<OsNotificationPermi
 }
 
 /** 把原生通知投递结果回报主进程（落日志，便于诊断「没弹」）。fire-and-forget。 */
+/** 供 hook 在未走 postOsNotification 的早退分支里留痕。 */
+export function reportNotificationHandled(report: Record<string, unknown>): void {
+  reportDelivery(report);
+}
+
 function reportDelivery(report: Record<string, unknown>): void {
   try {
     void ipcService.invokeDomain(IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery', report);
@@ -55,26 +90,6 @@ function loadModule(): Promise<NotifModule> {
   return modulePromise;
 }
 
-async function ensureTauriPermission(mod: NotifModule): Promise<boolean> {
-  let granted = await mod.isPermissionGranted();
-  if (!granted) {
-    granted = (await mod.requestPermission()) === 'granted';
-  }
-  return granted;
-}
-
-/** 主动请求系统通知授权。用于设置页或测试通知这类明确用户动作，不在 app 启动时预先弹权限。 */
-export async function requestOsNotificationPermission(): Promise<boolean> {
-  if (!isTauriMode()) return false;
-  try {
-    const mod = await loadModule();
-    return await ensureTauriPermission(mod);
-  } catch (err) {
-    console.warn('[osNotification] 主动请求通知授权失败', err);
-    return false;
-  }
-}
-
 /**
  * 焦点门控：窗口聚焦且页面可见时，用户正盯着 app，OS 弹窗与应用内反馈（侧栏
  * 未读红点/会话内提示）重复，只打扰不传信 —— 抑制。失焦或页面不可见才放行。
@@ -83,10 +98,82 @@ export function shouldSuppressOsNotification(hasFocus: boolean, visible: boolean
   return hasFocus && visible;
 }
 
+/** 用户此刻是否「不在看 Neo」：失焦或页面不可见（与 OS 通知焦点门同一定义）。 */
+export function isWindowAway(): boolean {
+  if (typeof document === 'undefined') return false;
+  return !shouldSuppressOsNotification(document.hasFocus(), !document.hidden);
+}
+
 /** 发一条原生系统通知。Tauri 下自动带 Agent Neo 图标/身份；web 回落浏览器通知。 */
 export async function postOsNotification(
   opts: { title: string; body: string },
-  flags: { urgent?: boolean; failure?: boolean; viewingSession?: boolean; onOpen?: () => void; openLabel?: string } = {},
+  flags: PostFlags = {},
+): Promise<void> {
+  // 每次调用恰好一条回报：任何抛错都兜底成一条带 error 的回报。
+  let reported = false;
+  const report = (r: Record<string, unknown>): void => {
+    reported = true;
+    reportDelivery(r);
+  };
+  const task = (async () => {
+    try {
+      await postOsNotificationInner(opts, flags, report);
+    } catch (err) {
+      console.warn('[osNotification] postOsNotification 异常', err);
+      if (!reported) {
+        report({ mode: isTauriMode() ? 'tauri' : 'web', error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  })();
+  const postId = flags.id;
+  if (postId) {
+    inflightPostsById.set(postId, task);
+  }
+  try {
+    await task;
+  } finally {
+    if (postId && inflightPostsById.get(postId) === task) {
+      inflightPostsById.delete(postId);
+    }
+  }
+}
+
+/** Retract a delivered native OS notification by its notification id (no-op in web mode). */
+export async function retractOsNotification(id: string): Promise<void> {
+  if (!id || !isTauriMode()) return;
+  const inflight = inflightPostsById.get(id);
+  if (inflight) {
+    await inflight;
+  }
+  let result: NativeSystemNotificationResult;
+  try {
+    result = await invokeNativeCommandAction('retractSystemNotification', { id });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn('[osNotification] retract_system_notification invoke failed', reason);
+    return;
+  }
+  if (result.backend === 'legacy-needed') {
+    console.warn(
+      '[osNotification] retract_system_notification unsupported on legacy backend (legacy-needed)',
+      result.reason ?? 'legacy-needed',
+    );
+    return;
+  }
+  if (!result.ok) {
+    console.warn(
+      '[osNotification] retract_system_notification failed',
+      result.reason ?? 'UNUserNotificationCenter retract failed',
+    );
+  }
+}
+
+type PostFlags = { id?: string; urgent?: boolean; failure?: boolean; viewingSession?: boolean; onOpen?: () => void; openLabel?: string };
+
+async function postOsNotificationInner(
+  opts: { title: string; body: string },
+  flags: PostFlags,
+  reportDelivery: (r: Record<string, unknown>) => void,
 ): Promise<void> {
   const urgent = flags.urgent === true;
   const hasFocus = typeof document !== 'undefined' && document.hasFocus();
@@ -102,7 +189,7 @@ export async function postOsNotification(
     reportDelivery({ mode: 'suppressed-viewing', dispatched: false });
     return;
   }
-  // macOS 在 app 为 key window 时会藏起原生横幅：urgent 失败在前台补一条应用内 toast。
+  // urgent 失败在前台补一条应用内 toast；UNC 委托同时允许横幅，因此会出现 toast + 横幅双提醒。
   // 仅失败：needs-input 同为 urgent，但不是失败，不能弹红色错误 toast。
   const toastShown = urgent && flags.failure === true && hasFocus && visible;
   if (toastShown) {
@@ -115,25 +202,106 @@ export async function postOsNotification(
   }
   const toastFlag = toastShown ? { toastShown: true } : {};
   if (isTauriMode()) {
+    let result: NativeSystemNotificationResult;
     try {
-      const permission = await getOsNotificationPermission();
-      if (permission === 'denied') {
-        reportDelivery({ mode: 'tauri', granted: false, dispatched: false, ...(urgent ? { urgent } : {}), ...toastFlag });
-        return;
+      result = await invokeNativeCommandAction('postSystemNotification', {
+        title: opts.title,
+        body: opts.body,
+        ...(flags.id !== undefined ? { id: flags.id } : {}),
+      });
+    } catch (err) {
+      // Older shells do not know the command (or the ACL rejects it). The command
+      // was never entered, so the legacy plugin remains a safe fallback and is kept
+      // behind the same legacy-needed branch as non-bundle/non-macOS runtimes.
+      const reason = err instanceof Error ? err.message : String(err);
+      console.warn('[osNotification] post_system_notification 调用失败，回落 legacy 通知', reason);
+      result = { backend: 'legacy-needed', ok: false, reason };
+    }
+
+    if (result.backend === 'legacy-needed') {
+      try {
+        // Permission gate only here: the snapshot reads native desktop status, not UNC.
+        const { permission, permissionReadTimedOut } = await getOsNotificationPermissionSnapshot();
+        const timeoutFlag = permissionReadTimedOut ? { permissionReadTimedOut: true } : {};
+        if (permission === 'denied') {
+          reportDelivery({
+            mode: 'tauri',
+            backend: 'legacy',
+            granted: false,
+            dispatched: false,
+            ...(urgent ? { urgent } : {}),
+            ...toastFlag,
+          });
+          return;
+        }
+        const mod = await loadModule();
+        mod.sendNotification({ title: opts.title, body: opts.body });
+        reportDelivery({
+          mode: 'tauri',
+          backend: 'legacy',
+          ...(permission === 'granted' ? { granted: true } : { permission: 'unknown' }),
+          dispatched: true,
+          ...timeoutFlag,
+          ...(urgent ? { urgent } : {}),
+          ...toastFlag,
+        });
+      } catch (err) {
+        console.warn('[osNotification] legacy notification fallback 失败', err);
+        reportDelivery({ mode: 'tauri', backend: 'legacy', error: err instanceof Error ? err.message : String(err) });
       }
-      const mod = await loadModule();
-      // dispatched = OS API accepted the call; macOS gives no callback, so display is not confirmed.
-      mod.sendNotification({ title: opts.title, body: opts.body });
+      return;
+    }
+
+    if (result.ok) {
+      // 授权恢复了（如用户去系统设置打开后成功发出）：撤下还开着的「系统通知已关闭」提示，
+      // 并允许下次被拒时再提示。
+      if (deniedNoticeToastId !== undefined) {
+        useToastStore.getState().removeToast(deniedNoticeToastId);
+        deniedNoticeToastId = undefined;
+      }
       reportDelivery({
         mode: 'tauri',
-        ...(permission === 'granted' ? { granted: true } : { permission: 'unknown' }),
+        backend: 'unc',
         dispatched: true,
         ...(urgent ? { urgent } : {}),
         ...toastFlag,
       });
-    } catch (err) {
-      console.warn('[osNotification] Tauri sendNotification 失败', err);
-      reportDelivery({ mode: 'tauri', error: err instanceof Error ? err.message : String(err) });
+    } else {
+      const reason = result.reason ?? 'UNUserNotificationCenter notification failed';
+      console.warn('[osNotification] UNUserNotificationCenter 发送失败', reason);
+      // 系统通知发不出（如 Dev 包非 Apple 签名被拒授权）时不静默：补一条应用内 toast，用户回到窗口能看到。
+      // 离开窗口时的 urgent 提醒由 useCronOsNotification 回到前台合成一条（flushMissed），这里不再补，免得一件事两条
+      const fallbackToast = !toastShown && (!urgent || (hasFocus && visible));
+      if (fallbackToast) {
+        const { onOpen, openLabel } = flags;
+        const action = onOpen && openLabel ? { label: openLabel, onClick: onOpen } : undefined;
+        // 常驻到用户关掉（多半是离开窗口时触发，定时消失就白发了）；只留最新一条，循环任务不会堆满屏
+        const store = useToastStore.getState();
+        if (lastFallbackToastId) store.removeToast(lastFallbackToastId);
+        lastFallbackToastId = store.addToast(flags.failure === true ? 'error' : 'info', notificationToastText(opts.title, opts.body), 0, action);
+      }
+      // 授权被拒 = 系统通知整体哑掉：每件事自己的 toast 还在，但没人告诉用户根因。
+      // 补一条常驻红提示 + 「去开启」直达系统设置；自上次成功发送起至多一条，不随焦点/前台变化。
+      if (isUncAuthorizationDenied(reason) && deniedNoticeToastId === undefined) {
+        const notice = languages[useAppStore.getState().language].settings.general.notifications;
+        const noticeId = useToastStore.getState().addToast('error', notice.deniedNotice, 0, {
+          label: notice.deniedNoticeAction,
+          onClick: () => {
+            openNativeDesktopSystemSettings('notifications').catch((err) => {
+              console.warn('[osNotification] 打开系统设置的「通知」页失败', err);
+            });
+            useToastStore.getState().removeToast(noticeId);
+          },
+        });
+        deniedNoticeToastId = noticeId;
+      }
+      reportDelivery({
+        mode: 'tauri',
+        backend: 'unc',
+        error: reason,
+        ...(fallbackToast ? { fallbackToast: true } : {}),
+        ...toastFlag,
+      });
     }
     return;
   }

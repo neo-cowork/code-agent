@@ -232,7 +232,8 @@ describe('①③ 同因失败去重后告警：单次告警 + 冷却窗', () => 
     // 最终停用通知不受冷却约束，且带出路
     expect(disableAlerts).toHaveLength(1);
     expect(disableAlerts[0]).toContain('自动化中心');
-    expect(disableAlerts[0]).toContain('provider 502: upstream broken');
+    expect(disableAlerts[0]).toContain('最后错误：运行失败。');
+    expect(disableAlerts[0]).not.toContain('provider 502: upstream broken');
     await service.shutdown();
   });
 
@@ -448,7 +449,12 @@ describe('② permanent 错误：重试无用，首次即停用并告知', () =>
     const summaries = notifyState.notifyTaskComplete.mock.calls.map((call) => String(call[0]?.summary));
     const disableAlerts = summaries.filter((s) => s.includes('停用'));
     expect(disableAlerts).toHaveLength(1);
-    expect(disableAlerts[0]).toContain('重试无效');
+    if (error.message.includes('budget limit')) {
+      expect(disableAlerts[0]).toContain('单次预算上限');
+      expect(disableAlerts[0]).toContain('调高');
+    } else {
+      expect(disableAlerts[0]).toContain('重试无效');
+    }
     expect(disableAlerts[0]).toContain('自动化中心');
     await service.shutdown();
   });

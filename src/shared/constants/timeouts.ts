@@ -19,6 +19,8 @@ export const INFERENCE_TIMEOUTS = {
 export const MCP_TIMEOUTS = {
   /** SSE 连接超时 */
   SSE_CONNECT: 30_000,
+  /** 文字前台开跑前等用户 MCP 预连接的上限（超时后连接继续，工具下一轮/首次调用时可用） */
+  FOREGROUND_PRECONNECT: 5_000,
   /** stdio 连接超时 */
   STDIO_CONNECT: 120_000,
   /** 首次运行超时（需要安装依赖等） */
@@ -66,20 +68,10 @@ export const DAG_SCHEDULER = {
   DEFAULT_MAX_RETRIES: 0,
 } as const;
 
-/** 编排器超时配置 */
-export const ORCHESTRATOR_TIMEOUTS = {
-  /** 本地执行超时 */
-  LOCAL_EXECUTOR: 120_000,
-  /** 云端执行超时 */
-  CLOUD_EXECUTOR: 180_000,
-  /** Agent 委托超时 */
-  AGENT_DELEGATION: 60_000,
-  /** Agent 执行器超时 */
-  AGENT_EXECUTOR: 180_000,
-  /** 统一编排器默认超时 */
-  UNIFIED_DEFAULT: 120_000,
-  /** 统一编排器扩展超时 */
-  UNIFIED_EXTENDED: 180_000,
+/** 账号会话校验超时 */
+export const AUTH_TIMEOUTS = {
+  /** 拉取 supabase session 的超时（启动后台校验与按需重校验共用） */
+  SESSION_FETCH_MS: 5_000,
 } as const;
 
 /** 服务初始化超时 */
@@ -96,6 +88,14 @@ export const SERVICE_TIMEOUTS = {
 
 export const NOTIFICATION_BUDGET = {
   WINDOW_MS: 15 * 60_000,
+  /** 窗口内暂存队列的落盘文件名（位于 userData 目录），重启后补发一条汇总。 */
+  HELD_FILE_NAME: 'held-notifications.json',
+} as const;
+
+/** Shell-absent needs-input banners: fold a burst, then wait for resolution or quiet. */
+export const NEEDS_INPUT_NATIVE_FALLBACK = {
+  FOLD_WINDOW_MS: 3_000,
+  QUIET_PERIOD_MS: 600_000,
 } as const;
 
 /** 用户交互超时 */
@@ -104,6 +104,8 @@ export const INTERACTION_TIMEOUTS = {
   USER_QUESTION: 300_000,
   /** 确认操作超时 */
   CONFIRM_ACTION: 60_000,
+  /** 空闲会话补发消息（/interrupt 无活跃轮）等新一轮登记起跑的上限；超了按发送失败回给界面 */
+  FOREGROUND_TURN_START: 30_000,
   /** 权限请求超时 */
   PERMISSION: 60_000,
   /** SaaS 连接器知情确认等待超时 */
@@ -113,6 +115,10 @@ export const INTERACTION_TIMEOUTS = {
    * 等待用户，等待期间由 beginHumanWait/endHumanWait 暂停该会话的工具计时。
    */
   PARKED_APPROVAL: 86_400_000,
+  /** cron/heartbeat 及断线续跑的停车审批无人应答降级期限（30 分钟）；channel/voice 仍走 24h 兜底。 */
+  UNATTENDED_PARKED_APPROVAL_DEGRADE: 1_800_000,
+  /** Pending mail drafts remain available for seven days from creation. */
+  OUTBOUND_DRAFT_RETENTION: 7 * 24 * 60 * 60 * 1000,
   /** MCP Elicitation 用户输入超时 */
   MCP_ELICITATION: 60_000,
   /**
@@ -120,6 +126,15 @@ export const INTERACTION_TIMEOUTS = {
    * 总超时 = USER_QUESTION（用户思考）+ 本值 × 生成张数（串行出图），避免慢付费撞死工具。
    */
   CANVAS_PROPOSAL_GEN_BUDGET: 90_000,
+} as const;
+
+/**
+ * 工具授权两档时长（N-PERM-GRANT-TIERS）。run 档随 run 结束即失效（无固定时长，
+ * 不在此表）；24h 档 expiresAt = grantedAt + TIER_24H_MS，重启不破坏承诺。
+ */
+export const TOOL_GRANT_TIERS = {
+  /** 24 小时档的有效期 */
+  TIER_24H_MS: 86_400_000,
 } as const;
 
 /**
@@ -134,34 +149,6 @@ export const AUTO_MODE_RATE_LIMIT = {
   WINDOW_COUNT: 20,
   /** 滑动窗口长度（10 分钟） */
   WINDOW_MS: 10 * 60_000,
-} as const;
-
-/** 锁和资源管理超时 */
-export const LOCK_TIMEOUTS = {
-  /** 锁默认超时 */
-  DEFAULT: 300_000,
-  /** 锁清理间隔 */
-  CLEANUP_INTERVAL: 30_000,
-  /** Agent Bus 超时 */
-  AGENT_BUS: 300_000,
-  /** Agent Bus 清理间隔 */
-  AGENT_BUS_CLEANUP: 30_000,
-} as const;
-
-/** 性能阈值（毫秒） */
-export const PERFORMANCE_THRESHOLDS = {
-  /** 快速响应阈值 */
-  FAST_RESPONSE: 60_000,
-  /** 慢响应阈值 */
-  SLOW_RESPONSE: 120_000,
-  /** 策略优化阈值 */
-  STRATEGY_OPTIMIZATION: 300_000,
-  /** 模型请求超时 */
-  MODEL_REQUEST: 300_000,
-  /** 任务队列超时 */
-  TASK_QUEUE: 300_000,
-  /** 网络重试最大延迟 */
-  NETWORK_RETRY_MAX_DELAY: 30_000,
 } as const;
 
 /** 数据源路由超时配置 */
@@ -254,10 +241,27 @@ export const LIBRARY_TIMEOUTS = {
 
 /** 浏览器操作超时 */
 export const BROWSER_TIMEOUTS = {
+  /** Minimum age before crash-leftover isolated profiles may be reclaimed. */
+  ISOLATED_PROFILE_SWEEP_GRACE: 10 * 60_000,
+  /** Longer grace for pre-marker (no owner file) profiles, whose liveness can only be inferred. */
+  ISOLATED_PROFILE_SWEEP_LEGACY_GRACE: 7 * 24 * 60 * 60_000,
+  /** Bound the `ps` probe call. */
+  ISOLATED_PROFILE_SWEEP_PROBE_TIMEOUT: 5_000,
+  /** Cap on `ps` output accepted by the legacy-profile process probe. */
+  ISOLATED_PROFILE_SWEEP_PROBE_MAX_BYTES: 32 * 1024 * 1024,
+  /** Bound size accounting across one sweep; incomplete profiles are kept. */
+  ISOLATED_PROFILE_SWEEP_MAX_ENTRIES: 10_000,
+  /** Reject oversized or malformed owner metadata without an unbounded read. */
+  ISOLATED_PROFILE_SWEEP_OWNER_MAX_BYTES: 1_024,
+  ISOLATED_PROFILE_SWEEP_WALK_BUDGET: 2_000,
+  /** Minimum idle age before an empty, login-free managed-browser-profile-surface-* dir is reclaimed. */
+  SURFACE_PROFILE_SWEEP_RETENTION: 7 * 24 * 60 * 60_000,
   /** 浏览器操作默认超时 */
   ACTION_DEFAULT: 30_000,
   /** 等待选择器超时 */
   WAIT_SELECTOR: 5_000,
+  /** 选择器填写（page.fill）快速失败超时 */
+  FILL_SELECTOR: 5_000,
   /** 等待超时 */
   WAIT_DEFAULT: 1_000,
   /** Computer Use 等待超时 */
@@ -272,6 +276,15 @@ export const BROWSER_TIMEOUTS = {
    * 防止进程崩溃后 binding 永不释放而租约永远不过期。
    */
   LEASE_IN_USE_CEILING: 4 * 60 * 60_000,
+  /** Chrome 父进程看门狗：探测 Neo 服务进程是否还活着的间隔（秒，传给 sh sleep） */
+  PARENT_WATCHDOG_POLL_SEC: 2,
+  /** Chrome 父进程看门狗：SIGTERM 之后到 SIGKILL 残留进程的宽限（秒） */
+  PARENT_WATCHDOG_KILL_GRACE_SEC: 2,
+  /**
+   * 保留结果页读取 page.content() 的上限。
+   * 回收路径在放回池子之前要等这次读取；页面主线程卡住时不能把清理挂死。
+   */
+  KEPT_RESULT_SNAPSHOT_CAPTURE: 5_000,
 } as const;
 
 /** artifact_runnable 断言家族超时（浏览器类走 GAME_VALIDATION_TIMEOUTS / ARTIFACT_PREVIEW_HEALTH） */
@@ -290,6 +303,8 @@ export const MEMORY_TIMEOUTS = {
   TRIGGER: 5_000,
   /** 用户规则写入确认弹窗等待上限 */
   DIRECTIVE_CONFIRM: 120_000,
+  /** 自动全局记忆写入前，对照手写记忆的语义分类调用超时 */
+  MANUAL_RECONCILE_CLASSIFY: 20_000,
 } as const;
 
 /** 测试运行器超时 */
@@ -304,37 +319,13 @@ export const TEST_TIMEOUTS = {
   TIMEOUT_TRACE_GRACE: 5_000,
 } as const;
 
-/** 资源锁超时 */
-export const RESOURCE_LOCK_TIMEOUTS = {
-  /** 锁获取超时 */
-  ACQUIRE: 300_000,
-  /** 等待超时 */
-  WAIT: 30_000,
-} as const;
-
-/** 认证服务超时 */
-export const AUTH_TIMEOUTS = {
-  /** 会话获取超时 */
-  SESSION_FETCH: 5_000,
-  /** 配置文件获取超时 */
-  PROFILE_FETCH: 5_000,
-} as const;
-
-/** 状态检查超时 */
-export const STATUS_TIMEOUTS = {
-  /** API 健康检查超时 */
-  API_HEALTH_CHECK: 5_000,
-} as const;
-
 /** Startup gates must not remain blocked forever when the renderer signal is lost. */
 export const STARTUP_TIMEOUTS = {
+  /** Replace unchanged send/startup feedback with an honest, static slow-start notice. */
+  SLOW_START_NOTICE_MS: 10_000,
+  /** Warn once when an accepted send has not dispatched its first main-model request. */
+  FIRST_MODEL_REQUEST_WARN_MS: 30_000,
   RENDERER_WINDOW_READY: 5_000,
-} as const;
-
-/** 任务输出超时 */
-export const TASK_OUTPUT_TIMEOUTS = {
-  /** 默认超时 */
-  DEFAULT: 30_000,
 } as const;
 
 /**
@@ -354,24 +345,24 @@ export const TASK_QUEUE_TIMEOUTS = {
   POLL_INTERVAL_MS: 250,
 } as const;
 
-/** 后台任务超时 */
-export const BACKGROUND_TASK_TIMEOUTS = {
-  /** 默认超时 */
-  DEFAULT: 30_000,
-} as const;
-
-/** Skill 服务超时 */
-export const SKILL_TIMEOUTS = {
-  /** 安装超时 */
-  INSTALL: 30_000,
-} as const;
-
 /** LSP 服务超时 */
 export const LSP_TIMEOUTS = {
   /** npm 安装 LSP server 超时（ts-server/pyright 首次拉包） */
   INSTALL: 180_000,
   /** PATH 命令探测超时 */
   COMMAND_CHECK: 5_000,
+} as const;
+
+/** 事件循环卡顿诊断（watchdog）与 SkillWatcher 项目级目录轮询 */
+export const EVENT_LOOP_DIAG_TIMEOUTS = {
+  /** 单次事件循环停顿超过这个值就打 stall 警告（env CODE_AGENT_LOOP_WATCHDOG_MS 覆盖） */
+  STALL_THRESHOLD: 1_000,
+  /** 每个统计窗口的长度（env CODE_AGENT_LOOP_WATCHDOG_WINDOW_MS 覆盖） */
+  WINDOW: 5_000,
+  /** 事件循环延迟采样分辨率 */
+  SAMPLE_RESOLUTION: 20,
+  /** SkillWatcher 项目级 skills 目录的异步轮询间隔（取代 FSEvents 目录监听） */
+  SKILL_PROJECT_POLL_INTERVAL: 2_000,
 } as const;
 
 /** Live Preview dev server 管理超时 */
@@ -473,7 +464,28 @@ export function getToolExecutionTimeoutMs(toolName: string): number | undefined 
 export const BROWSER_HUMAN_TAKEOVER_WAIT = {
   POLL_INTERVAL_MS: 100,
   CAP_MS: 100_000,
+  /** Computer takeover wait is booked as human time (beginApprovalWait), so its per-call cap matches the 5-minute takeover timer. */
+  COMPUTER_CAP_MS: 5 * 60_000,
+  /** Takeover control timer: how long the user may hold the view before the session stops. */
+  TIMER_MS: 5 * 60_000,
 } as const;
+
+/**
+ * How long a model-requested `wait_for_user` browser action waits for the user to
+ * press Done. Defaults to the existing 5-minute human-takeover timer. The wait is
+ * booked as human time (approval-wait accounting), so it is not bounded by the
+ * 120s tool inactivity budget. `CODE_AGENT_BROWSER_WAIT_FOR_USER_MS` is a harness
+ * override for tests and real-run drills only, not a user setting.
+ */
+const BROWSER_WAIT_FOR_USER = {
+  LIMIT_MS: BROWSER_HUMAN_TAKEOVER_WAIT.TIMER_MS,
+  LIMIT_ENV: 'CODE_AGENT_BROWSER_WAIT_FOR_USER_MS',
+} as const;
+
+export function getBrowserWaitForUserLimitMs(): number {
+  const override = Number(process.env[BROWSER_WAIT_FOR_USER.LIMIT_ENV]);
+  return Number.isFinite(override) && override > 0 ? override : BROWSER_WAIT_FOR_USER.LIMIT_MS;
+}
 
 // 有不可重放副作用的原生工具：多数只在启动前查一次 abortSignal，外层 inactivity 超时
 // 触发时副作用可能已经完成。这类工具的超时结果必须标 outcome-unknown（模型先核实状态
@@ -516,6 +528,11 @@ export const CANCELLATION_TIMEOUTS = {
   ROUTE_SETTLE_WAIT: 15_000,
   /** `/api/cancel` 终态轮询间隔 */
   ROUTE_SETTLE_POLL: 50,
+  /**
+   * 用户 Stop 时等待会话后台任务收线的上限（须小于验收口径的 3 s）。
+   * 超时只 warn 未收线的任务 id，不阻塞前台取消返回。
+   */
+  SESSION_BACKGROUND_SETTLE_WAIT: 2_500,
 } as const;
 
 /** Subagent 执行生命周期预算。 */
@@ -524,6 +541,8 @@ export const SUBAGENT_EXECUTION_TIMEOUTS = {
   FOREGROUND_TO_BACKGROUND_BUDGET: 600_000,
   /** 子 agent role execution timeout 下限，必须大于前台转后台预算。 */
   ROLE_EXECUTION_MINIMUM: 900_000,
+  /** 后台子代理完成后，等 worktree 清理结果并入完成通知的上限。 */
+  BACKGROUND_WORKTREE_NOTE_WAIT: 15_000,
 } as const;
 
 /** 后台/子 agent 完成提醒预算。 */
@@ -542,8 +561,12 @@ export const SUBAGENT_COMPLETION_NOTIFICATIONS = {
  * 后端不可达时间隔从 BASE 翻倍到 MAX，避免空闲猛打 + 日志刷屏。
  */
 export const RENDERER_POLLING = {
+  /** Kept browser windows: reflect close/reclaim in chat and the workbench. */
+  KEPT_BROWSER_STATE: 30_000,
   /** loop:list 状态轮询基础间隔 */
   LOOP_BASE: 2_000,
+  /** 「记这场会」进行中时拉会议状态（静音提醒、自动结束要及时反映到录制条） */
+  MEETING_STATUS: 5_000,
   /** 后台任务（listTasks + drainNotifications）轮询基础间隔 */
   BACKGROUND_TASK_BASE: 3_000,
   /** native bridge 收到后台任务失效推送后的兜底轮询间隔 */
@@ -556,6 +579,8 @@ export const RENDERER_POLLING = {
    * 退避重试到这个次数仍失败，才认定状态确实读不出来。
    */
   BACKGROUND_TASK_READ_FAILURE_THRESHOLD: 3,
+  /** 已交接后台的调用出现后，等后台任务进入渲染端台账的最长时间；超时仍无任务则放回通用信号 */
+  HANDOFF_LEDGER_GRACE: 5_000,
   /** 任务状态同步轮询基础间隔 */
   TASK_SYNC_BASE: 5_000,
   /** 本地桥接健康检查轮询基础间隔 */
@@ -566,6 +591,11 @@ export const RENDERER_POLLING = {
   BACKOFF_FACTOR: 2,
   /** 传输层连接错误日志节流窗口：同一通道在此窗口内最多打一条，防后端不可达时刷屏 */
   TRANSPORT_ERROR_LOG_THROTTLE: 10_000,
+  /**
+   * 页面启动时 host 推来的审批快照（snapshot:true）先于 agent:event 监听器注册到达，
+   * 在此窗口内注册的新监听器补发一次（N-FIX-BGPANEL-STOP-TERMINAL-FU1-FU1-FU1）。
+   */
+  SSE_PERMISSION_SNAPSHOT_REPLAY_WINDOW: 10_000,
 } as const;
 
 /** 工具执行超时警告阈值 (ms)，按工具名或前缀匹配 */
@@ -588,6 +618,8 @@ export const TOOL_TIMEOUT_THRESHOLDS: Record<string, number> = {
  * 失败处置分档：transient → 指数退避重试 → 连败停用；permanent → 首次即停用并告知用户。
  */
 export const CRON_GUARDRAILS = {
+  /** 启动期 agent 运行时（TaskManager.initialize）就绪的最长等待 (ms)；超时按「Neo 仍在启动」失败。 */
+  RUNTIME_READY_WAIT_MS: 60_000,
   /** 跨 webServer 进程重新读取 cron_jobs 的周期；只对账，不创建第二套调度器。 */
   JOB_RECONCILE_TICK_MS: 5_000,
   /**
@@ -626,6 +658,11 @@ export const CRON_GUARDRAILS = {
    * 存量值视为未设置，走指数退避；新代码显式写下的其它值不受影响。
    */
   LEGACY_DEFAULT_RETRY_DELAY_MS: 5_000,
+  /**
+   * timeout 的旧版默认值：旧保存路径把未设置写成 `|| 60000`，存量 agent 任务读回都是 60000。
+   * agent 分支把它与未设置同等对待（不限时），否则存量任务会在 60s 被误杀；shell 分支不受影响。
+   */
+  LEGACY_DEFAULT_TIMEOUT_MS: 60_000,
 } as const;
 
 /**
@@ -661,6 +698,13 @@ export const WEB_SERVER_SHUTDOWN_TIMEOUTS = {
    * `min(STEP_MS, 总预算剩余)`，给关库留下至少 1s（N-DSH-STOP2，2026-08-14）。
    */
   PRE_DB_BUDGET_MS: 2_000,
+  /**
+   * computer-use helper 守护进程回收（cua reap）的保底窗口 (ms)。stop 意图下取消在跑 run 的
+   * 等待会先吃掉 PRE_DB_BUDGET_MS，runShutdownFinalizers 拿到 capMs=0，reap 被 0ms 定时器
+   * 抢先、随后 process.exit 把它半截杀掉，helper 成孤儿（2026-11-15 真机）。reap 因此不再
+   * 依赖关库前剩余预算，至少有这么长；远小于关库预留的 1s（实测真实耗时见 webShutdownFinalizers 测试）。
+   */
+  CUA_REAP_MIN_WINDOW_MS: 400,
 } as const;
 
 /**
@@ -690,4 +734,40 @@ export const CLI_DURABLE_TERMINAL = {
 export const JEV_HOSTED_TIMEOUTS = {
   /** 持续性服务故障（401/404/5xx/网络/超时）后短退避：避免每次判官调用都先付一次云端往返再降级 */
   SERVICE_FAILURE_BACKOFF: 5 * 60_000,
+} as const;
+
+/** 自动化页「待过目」收件箱的后台刷新（N-CRON-REVIEW-COUNT-LIVE） */
+export const CRON_REVIEW_INBOX_TIMEOUTS = {
+  /** 页面可见时的轮询间隔：定时任务在页面停着时跑完，数字无需切页就更新 */
+  POLL_INTERVAL: 10_000,
+} as const;
+
+/** 渲染端系统通知投递超时 */
+export const OS_NOTIFICATION_TIMEOUTS = {
+  /** 读取系统通知权限（聚合 native 探测）的上限，超时按 unknown 继续发送 */
+  PERMISSION_READ_MS: 3_000,
+} as const;
+
+/** 首轮任务目录命名：最多等待小模型 3 秒，再用规则名继续。 */
+export const SESSION_WORK_DIRECTORY_TIMEOUTS = {
+  TITLE_WAIT_MS: 3_000,
+} as const;
+
+/** Image loading and reply budgets for isolated HTML artifact screenshots. */
+export const ARTIFACT_PREVIEW_CAPTURE_TIMEOUTS = {
+  IMAGE: 15_000,
+  RESPONSE: 30_000,
+} as const;
+
+/** Wait for the renderer to prepare and display an attended schedule draft. */
+export const SCHEDULE_DRAFT_ACK_TIMEOUT_MS = 90_000;
+
+/**
+ * Background task terminal notification title wait budget.
+ * Holds only the OS banner until an in-flight auto-title job settles, so a
+ * fast failure does not freeze a truncated draft title on the immutable banner.
+ */
+export const BACKGROUND_NOTIFICATION_TIMEOUTS = {
+  /** Max wait for an in-flight session auto-title job before notifying. */
+  TITLE_WAIT_MS: 20_000,
 } as const;

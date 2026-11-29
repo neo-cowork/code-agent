@@ -4,6 +4,7 @@
 
 import type BetterSqlite3 from 'better-sqlite3';
 import { MEMORY } from '../../../../shared/constants';
+import { memoryUsageGain } from '../../../../shared/memoryUsageGain';
 import { normalizeFtsMatchQuery, runMemoriesFtsBackfill } from '../../../../shared/memoriesFts.sql';
 import { isFtsDisabled, isFtsSearchDegraded, markFtsTableAvailable, repairFtsTableIfCorrupt } from '../database/ftsRepair';
 import { isSqliteCorruptionError } from '../database/sqliteErrors';
@@ -39,7 +40,7 @@ function parseJsonRecord(value: unknown): Record<string, unknown> {
 const journalLogger = createLogger('MemoryRepository');
 
 /** 记忆变更日志（N-MEM-JOURNAL-SOURCEJUMP）：before/after 快照 = {summary,status,content} 的截断 JSON */
-function journalSnapshot(record: MemoryRecord): string {
+function journalSnapshot(record: Pick<MemoryRecord, 'summary' | 'status' | 'content'>): string {
   const snapshot = JSON.stringify({
     summary: record.summary ?? null,
     status: record.status ?? 'active',
@@ -56,6 +57,12 @@ function journalEntryId(metadata: Record<string, unknown>): string | null {
     return memoryEntry.id;
   }
   return null;
+}
+
+/** 注入负反馈（不对/过时）只动 metadata 不动正文（N-MEM-SOURCE-WRONG-FEEDBACK）：快照判重
+ *  看不见它，单独比对让标记/撤销也落一行日志（面板历史与审计口径一致）。 */
+function injectionFeedbackSnapshot(record: Pick<MemoryRecord, 'metadata'>): string {
+  return JSON.stringify(record.metadata?.injectionFeedback ?? null);
 }
 
 function memoryStatusCondition(
@@ -183,6 +190,33 @@ export class MemoryRepository {
     return rows.map(row => this.rowToMemoryRecord(row));
   }
 
+  /**
+   * N-MEM-SOURCE-WRONG-FEEDBACK r2：按 entryId 直查行，不依赖「updated_at 最新 N 行」扫描窗口。
+   * `db:<rowId>` 走主键；其余（light:/mem_entry_*）按 metadata.memoryEntry.id 匹配。
+   */
+  findMemoryByEntryId(entryId: string): MemoryRecord | null {
+    if (entryId.startsWith('db:')) {
+      return this.getMemory(entryId.slice(3));
+    }
+    const row = this.db.prepare(
+      `SELECT * FROM memories WHERE json_extract(metadata, '$.memoryEntry.id') = ? LIMIT 1`,
+    ).get(entryId) as SQLiteRow | undefined;
+    return row ? this.rowToMemoryRecord(row) : null;
+  }
+
+  /**
+   * N-MEM-SOURCE-WRONG-FEEDBACK r2：全量取带注入负反馈 metadata 的行（kind 或 count 任一在场），
+   * 窗口外也可见——暂停扫描 / 标记计数 / 整理点名不得被最新 N 行窗口挤出。
+   */
+  listMemoriesWithInjectionFeedback(): MemoryRecord[] {
+    const rows = this.db.prepare(
+      `SELECT * FROM memories`
+      + ` WHERE json_extract(metadata, '$.injectionFeedback.kind') IS NOT NULL`
+      + ` OR json_extract(metadata, '$.injectionFeedback.count') > 0`,
+    ).all() as SQLiteRow[];
+    return rows.map((row) => this.rowToMemoryRecord(row));
+  }
+
   updateMemory(id: string, updates: Partial<MemoryRecord>, journal?: MemoryChangeJournalContext): MemoryRecord | null {
     const before = this.getMemory(id);
 
@@ -233,8 +267,11 @@ export class MemoryRepository {
     if (before && after) {
       // 只记真实变更（rework r2 ①③）：快照（summary/status/content）无差异的写入
       // 不追加日志行——否则镜像重建等批量回写会给每条 no-op 记一行，淹没历史并
-      // 抹掉列表上真实的「后台写入」标记。显式 evict 恒记（清退要留痕）。
-      const changed = journal?.operation === 'evict' || journalSnapshot(before) !== journalSnapshot(after);
+      // 抹掉列表上真实的「后台写入」标记。显式 evict 恒记（清退要留痕）；注入负反馈
+      // 的 metadata 变化单独比对（标记/撤销必须留痕，见 injectionFeedbackSnapshot）。
+      const changed = journal?.operation === 'evict'
+        || journalSnapshot(before) !== journalSnapshot(after)
+        || injectionFeedbackSnapshot(before) !== injectionFeedbackSnapshot(after);
       if (changed) {
         this.appendJournal(journal?.operation ?? 'update', after, before, after, journal);
       }
@@ -301,8 +338,10 @@ export class MemoryRepository {
    * 关键词检索。BM25（memories_fts）召回优先——相关性排序、零外部依赖；
    * 以下情形退回 LIKE 全扫（保持旧行为）：查询 <3 字符（trigram 下限）、
    * raw FTS 语法错误、FTS 零命中（历史数据缺口兜底）。
-   * 读时 decay 在两条通道之上统一应用。排序：衰减置信度降序 → accessCount 降序
-   * → (lastAccessedAt || updatedAt) 降序——高频使用的记忆在置信度打平时先被召回。
+   * 读时 decay 在两条通道之上统一应用。排序键 = 衰减置信度 × 使用增益
+   * （1 + ALPHA*log1p(accessCount) + BETA*freshness，freshness 在 WINDOW 天内线性降到 0；
+   * 无使用数据时增益恒为 1，与旧序一致），其后依次 accessCount 降序 →
+   * (lastAccessedAt || updatedAt) 降序。返回的 confidence 仍是衰减值，不是加权分。
    */
   searchMemories(query: string, options: { type?: string; category?: string; limit?: number; applyDecay?: boolean; includeArchived?: boolean; includeCandidates?: boolean; now?: number } = {}): MemoryRecord[] {
     // Fetch more rows than needed so decay filtering still returns enough
@@ -325,14 +364,17 @@ export class MemoryRepository {
           const lastTouch = r.lastAccessedAt || r.updatedAt;
           const ageMs = now - lastTouch;
           const decayFactor = Math.pow(0.5, ageMs / halfLifeMs);
-          return { ...r, confidence: r.confidence * decayFactor };
+          const confidence = r.confidence * decayFactor;
+          const gain = memoryUsageGain(r, now);
+          return { record: { ...r, confidence }, score: confidence * gain };
         })
-        .filter(r => r.confidence >= MEMORY.RECORD_MIN_CONFIDENCE)
+        .filter(x => x.record.confidence >= MEMORY.RECORD_MIN_CONFIDENCE)
         .sort((a, b) =>
-          b.confidence - a.confidence ||
-          b.accessCount - a.accessCount ||
-          (b.lastAccessedAt || b.updatedAt) - (a.lastAccessedAt || a.updatedAt)
-        );
+          b.score - a.score ||
+          b.record.accessCount - a.record.accessCount ||
+          (b.record.lastAccessedAt || b.record.updatedAt) - (a.record.lastAccessedAt || a.record.updatedAt)
+        )
+        .map(x => x.record);
     }
 
     return records.slice(0, requestedLimit);
@@ -516,6 +558,26 @@ export class MemoryRepository {
     }));
   }
 
+  /** File-based entries keep their external key without creating a memories-table mirror. */
+  appendFileMemoryJournal(input: {
+    entryId: string;
+    before: Pick<MemoryRecord, 'summary' | 'status' | 'content'> | null;
+    after: Pick<MemoryRecord, 'summary' | 'status' | 'content'>;
+    journal: MemoryChangeJournalContext;
+    timestamp?: number;
+  }): void {
+    this.insertJournalRow({
+      timestamp: input.timestamp ?? Date.now(),
+      operation: input.before === null ? 'create' : 'update',
+      memoryId: input.entryId,
+      entryId: input.entryId,
+      actor: input.journal.actor,
+      beforeContent: input.before ? journalSnapshot(input.before) : null,
+      afterContent: journalSnapshot(input.after),
+      sessionId: input.journal.sessionId ?? null,
+    });
+  }
+
   /**
    * 追加一行变更日志。fail-safe：日志写失败只 warn，绝不拦记忆写入本身
    * （与 trace finalizer 同款纪律）。
@@ -533,25 +595,32 @@ export class MemoryRepository {
       ?? before?.sessionId
       ?? null;
     const entryId = journalEntryId(after?.metadata ?? anchor.metadata ?? {});
+    this.insertJournalRow({
+      timestamp: Date.now(),
+      operation,
+      memoryId: anchor.id,
+      entryId,
+      actor: journal?.actor ?? 'unknown',
+      beforeContent: before ? journalSnapshot(before) : null,
+      afterContent: after ? journalSnapshot(after) : null,
+      sessionId,
+    });
+  }
+
+  private insertJournalRow(row: Omit<MemoryChangeJournalRow, 'id'>): void {
     try {
       this.db.prepare(`
         INSERT INTO memory_change_journal (timestamp, operation, memory_id, entry_id, actor, before_content, after_content, session_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        Date.now(),
-        operation,
-        anchor.id,
-        entryId,
-        journal?.actor ?? 'unknown',
-        before ? journalSnapshot(before) : null,
-        after ? journalSnapshot(after) : null,
-        sessionId,
+        row.timestamp, row.operation, row.memoryId, row.entryId, row.actor,
+        row.beforeContent, row.afterContent, row.sessionId,
       );
     } catch (error) {
       journalLogger.warn('Memory change journal append failed (memory write kept)', {
-        memoryId: anchor.id,
-        operation,
-        actor: journal?.actor ?? 'unknown',
+        memoryId: row.memoryId,
+        operation: row.operation,
+        actor: row.actor,
         error: error instanceof Error ? error.message : String(error),
       });
     }

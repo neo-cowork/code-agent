@@ -27,6 +27,7 @@ export const MANAGED_BROWSER_PERSISTENT_PROFILE_ID = 'managed-browser-profile';
 export const MANAGED_BROWSER_ARTIFACT_DIR = 'screenshots';
 export const MANAGED_BROWSER_ARTIFACT_ROOT_DIR = 'managed-browser-artifacts';
 export const MANAGED_BROWSER_ISOLATED_PROFILE_PREFIX = 'code-agent-managed-browser-';
+export const MANAGED_BROWSER_ISOLATED_OWNER_FILE = 'neo-isolated-owner.json';
 export const BROWSER_TARGET_REF_TTL_MS = 60_000;
 export const MANAGED_BROWSER_DEFAULT_LEASE_TTL_MS = 30 * 60_000;
 export const MANAGED_BROWSER_MIN_LEASE_TTL_MS = 5_000;
@@ -261,6 +262,10 @@ export function resolveManagedBrowserProfile(args: {
   fs.mkdirSync(isolatedRootDir, { recursive: true });
   const makeTempDir = args.makeTempDir || fs.mkdtempSync;
   const profileDir = makeTempDir(path.join(isolatedRootDir, `${profileId}-`));
+  // Record ownership before either Chrome provider can start (including lockless headless shell).
+  fs.writeFileSync(path.join(profileDir, MANAGED_BROWSER_ISOLATED_OWNER_FILE), JSON.stringify({
+    host: os.hostname(), pid: process.pid, processStartedAt: performance.timeOrigin,
+  }), { flag: 'wx', mode: 0o600 });
 
   return {
     sessionId,
@@ -280,37 +285,6 @@ export function shouldCleanupManagedBrowserProfile(profile: Pick<ManagedBrowserP
     && Boolean(profile.isolatedRootDir)
     && isPathInsideRoot(profile.profileDir, profile.isolatedRootDir || '');
 }
-
-/**
- * List leftover personal-profile-looking dirs created when surface identities used
- * persistent mode with a surface-hashed agent suffix (`managed-browser-profile-surface-*`).
- * Strategy: list only — never silently delete (user may still want cookies/history).
- */
-export function listOrphanManagedBrowserSurfaceProfileDirs(
-  userDataDir: string,
-  deps: { readdirSync?: (dir: string) => string[]; existsSync?: (path: string) => boolean } = {},
-): string[] {
-  const existsSync = deps.existsSync ?? fs.existsSync;
-  const readdirSync = deps.readdirSync ?? ((dir: string) => fs.readdirSync(dir));
-  if (!existsSync(userDataDir)) return [];
-  const prefix = `${MANAGED_BROWSER_PERSISTENT_PROFILE_ID}-surface-`;
-  try {
-    return readdirSync(userDataDir)
-      .filter((name) => name.startsWith(prefix))
-      .map((name) => path.join(userDataDir, name))
-      .sort();
-  } catch {
-    return [];
-  }
-}
-
-/** Orphan surface-profile cleanup policy (explicit; no auto-delete). */
-export const ORPHAN_MANAGED_BROWSER_SURFACE_PROFILE_POLICY = {
-  matchPrefix: `${MANAGED_BROWSER_PERSISTENT_PROFILE_ID}-surface-`,
-  action: 'list-only' as const,
-  rationale:
-    'Surface-hashed personal profile dirs may still hold user cookies/history; list for operator review, never silent rm.',
-};
 
 function normalizeProxyBypass(value: string[] | string | null | undefined): string[] {
   const items = Array.isArray(value)
@@ -519,7 +493,7 @@ export function sanitizeManagedBrowserId(value: string): string {
   return safe || 'workspace';
 }
 
-function isPathInsideRoot(targetPath: string, rootPath: string): boolean {
+export function isPathInsideRoot(targetPath: string, rootPath: string): boolean {
   const target = path.resolve(targetPath);
   const root = path.resolve(rootPath);
   return target !== root && isPathWithinRoot(target, root);

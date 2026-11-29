@@ -204,6 +204,8 @@ export interface AgentRunOptions {
   goalRecoverySnapshot?: import('../agent/goalModeController').GoalRecoverySnapshot;
   /** 本轮迭代数硬上限（角色主动性醒来等预算受限场景；不传用 AgentLoop 默认值） */
   maxIterations?: number;
+  /** Completion delivery only: one text response, with no further tool work. */
+  completionReportOnly?: boolean;
   /** Neo Tag approved work card runtime context. */
   neoTag?: import('../../shared/contract/tag').NeoTagRunContext;
   /** Optional source text persisted for this run; the current model turn still receives the raw task input. */
@@ -218,6 +220,8 @@ export interface AgentRunOptions {
   parentRunId?: string;
   /** 已由上层分配独立执行槽时，禁止分析器再次进入 AutoAgent 扇出。 */
   disableAutoAgent?: boolean;
+  /** 唤醒等辅助轮截取终态 error 事件：命中时走此回调并抑制向会话前端广播通用失败卡。 */
+  terminalErrorSink?: (data: unknown) => void;
 }
 
 // ============================================================================

@@ -9,8 +9,9 @@
 //    （目录没有回落 id），详情页可停用（enabled=false）/删除。
 // 「停用后不再触发」的 host 侧行为在 tests/unit/cron/cronEventTrigger.test.ts。
 // ============================================================================
+import { ConfirmPromptHost } from '../../../src/renderer/components/ConfirmPromptHost';
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { ChannelAccount } from '../../../src/shared/contract/channel';
 import { validateEventScheduleConstraints } from '../../../src/shared/cronEventValidation';
@@ -144,7 +145,7 @@ async function fillEventJob(options: { chat?: 'group' | 'manual' | 'none'; budge
 
   fireEvent.click(screen.getByText('执行动作'));
   fireEvent.change(controlForLabel('Agent 类型'), { target: { value: 'default' } });
-  fireEvent.change(controlForLabel('Prompt'), { target: { value: '处理新消息' } });
+  fireEvent.change(controlForLabel('任务指令'), { target: { value: '处理新消息' } });
 
   // 回到基本设置页：事件字段与内联护栏提示挂在这里（tab 卸载式渲染）。
   fireEvent.click(screen.getByText('基本设置'));
@@ -186,6 +187,8 @@ describe('① 手动配置创建事件任务', () => {
     await fillEventJob({ chat: 'group' });
 
     fireEvent.click(screen.getByText('创建任务'));
+    // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
+    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
 
     const createJob = useCronStore.getState().createJob as Mock;
     await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
@@ -208,6 +211,8 @@ describe('① 手动配置创建事件任务', () => {
     await fillEventJob({ chat: 'none' });
 
     fireEvent.click(screen.getByText('创建任务'));
+    // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
+    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
 
     const createJob = useCronStore.getState().createJob as Mock;
     await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
@@ -225,6 +230,8 @@ describe('① 手动配置创建事件任务', () => {
     await fillEventJob({ chat: 'manual' });
 
     fireEvent.click(screen.getByText('创建任务'));
+    // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
+    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
 
     const createJob = useCronStore.getState().createJob as Mock;
     await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
@@ -360,7 +367,6 @@ describe('② 列表/详情可见 + 停用/删除', () => {
   });
 
   it('详情页摘要显示账号名/群名；停用走 updateJob(enabled=false)，删除走 deleteJob', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     useCronStore.setState({
       jobs: [makeEventJob()],
       loadExecutions: vi.fn(),
@@ -370,7 +376,7 @@ describe('② 列表/详情可见 + 停用/删除', () => {
       updateJob: vi.fn(async () => null),
       deleteJob: vi.fn(async () => true),
     });
-    render(<CronJobDetail job={makeEventJob()} />);
+    render(<><CronJobDetail job={makeEventJob()} /><ConfirmPromptHost /></>);
 
     expect(screen.getByText('盯群消息')).toBeTruthy();
     await waitFor(() => expect(screen.getByText('通道消息 · 工作飞书 · 林晨, 苏三')).toBeTruthy());
@@ -380,8 +386,9 @@ describe('② 列表/详情可见 + 停用/删除', () => {
       expect(useCronStore.getState().updateJob).toHaveBeenCalledWith('job-event', { enabled: false }));
 
     fireEvent.click(screen.getByText('删除'));
+    const dialog = await screen.findByRole('dialog', { name: '删除定时任务' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }));
     await waitFor(() => expect(useCronStore.getState().deleteJob).toHaveBeenCalledWith('job-event'));
-    expect(confirmSpy).toHaveBeenCalled();
   });
 });
 
@@ -517,6 +524,8 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     expect((controlForLabel('调度类型') as HTMLSelectElement).value).toBe('event-webhook');
 
     fireEvent.click(screen.getByText('保存修改'));
+    // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
+    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
     const updateJob = useCronStore.getState().updateJob as Mock;
     await waitFor(() => expect(updateJob).toHaveBeenCalledTimes(1));
     expect(updateJob).toHaveBeenCalledWith('job-hook', expect.objectContaining({
@@ -541,6 +550,8 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     fireEvent.change(controlForLabel('调度类型'), { target: { value: 'event' } });
     fireEvent.change(await screen.findByLabelText(/^触发账号/), { target: { value: feishuAccount.id } });
     fireEvent.click(screen.getByText('保存修改'));
+    // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
+    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
 
     const updateJob = useCronStore.getState().updateJob as Mock;
     await waitFor(() => expect(updateJob).toHaveBeenCalledTimes(1));
@@ -579,6 +590,8 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
 
     fireEvent.change(accountSelect, { target: { value: 'gmail' } });
     fireEvent.click(screen.getByText('保存修改'));
+    // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
+    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
 
     const updateJob = useCronStore.getState().updateJob as Mock;
     await waitFor(() => expect(updateJob).toHaveBeenCalledTimes(1));
@@ -617,9 +630,11 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     // Agent 动作参数与通道 event 流同一道（动作类型已被护栏钉成 Agent）。
     fireEvent.click(screen.getByText('执行动作'));
     fireEvent.change(controlForLabel('Agent 类型'), { target: { value: 'default' } });
-    fireEvent.change(controlForLabel('Prompt'), { target: { value: '处理新邮件' } });
+    fireEvent.change(controlForLabel('任务指令'), { target: { value: '处理新邮件' } });
     fireEvent.click(screen.getByText('基本设置'));
     fireEvent.click(screen.getByText('创建任务'));
+    // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
+    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
 
     const createJob = useCronStore.getState().createJob as Mock;
     await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));
@@ -692,5 +707,21 @@ describe('② 列表/详情（formatScheduleSummary 档）', () => {
     expect(formatScheduleSummary(makeEventJob(), 'zh')).toBe('通道消息 · account-feishu · oc_group');
     const anyChat = makeEventJob({ schedule: { type: 'event', source: 'channel', accountId: 'a1', eventName: 'message' } });
     expect(formatScheduleSummary(anyChat, 'en', { accountName: 'A1' })).toBe('Channel message · A1 · any chat');
+  });
+
+  it('formatScheduleSummary 的邮件档：中文界面把系统邮箱说成中文，自建文件夹和英文界面保持原名', () => {
+    const mailJob = (mailbox?: string) => makeEventJob({
+      schedule: {
+        type: 'event', source: 'connector', connector: 'mail', accountId: '163', eventName: 'message',
+        ...(mailbox ? { mailbox } : {}),
+      },
+    });
+    expect(formatScheduleSummary(mailJob('Junk'), 'zh')).toBe('邮件消息 · 163 · 垃圾邮件');
+    expect(formatScheduleSummary(mailJob('Deleted Messages'), 'zh')).toBe('邮件消息 · 163 · 已删除');
+    expect(formatScheduleSummary(mailJob(), 'zh')).toBe('邮件消息 · 163 · 收件箱');
+    expect(formatScheduleSummary(mailJob('Receipts'), 'zh')).toBe('邮件消息 · 163 · Receipts');
+    expect(formatScheduleSummary(mailJob('广告邮件'), 'zh')).toBe('邮件消息 · 163 · 广告邮件');
+    expect(formatScheduleSummary(mailJob('Junk'), 'en')).toBe('Mail message · 163 · Junk');
+    expect(formatScheduleSummary(mailJob(), 'en')).toBe('Mail message · 163 · INBOX');
   });
 });

@@ -1,8 +1,9 @@
+import { foregroundBrainCapCases } from './foregroundBrainCap.cases';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import express from 'express';
 import http from 'http';
 import { mkdtemp, rm } from 'fs/promises';
-import { join } from 'path';
+import { basename, join } from 'path';
 import { tmpdir } from 'os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
@@ -10,11 +11,17 @@ import Database from 'better-sqlite3';
 import type BetterSqlite3 from 'better-sqlite3';
 import { getPromptCommandService } from '../../../src/host/services/commands/promptCommandService';
 import { createCLIAgent } from '../../../src/cli/adapter';
+import { CLIDatabaseService } from '../../../src/cli/database';
+import { CLISessionManager } from '../../../src/cli/session';
 import { buildQueuedAgentRunBody, createAgentRouter } from '../../../src/web/routes/agent';
+import { handleServerError } from '../../../src/web/middleware/serverErrors';
+import { ProjectSourceTrustError } from '../../../src/host/services/project/projectSourceTrustError';
+import { getAuthService } from '../../../src/host/services/auth/authService';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { HostReasonCode, type Message } from '../../../src/shared/contract';
+import { getModelAuthFailureMarker } from '../../../src/host/model/errorClassifier';
 import type { PendingOperation, RunCheckpoint, RunEngineRef, RunOwnerLease } from '../../../src/shared/contract/durableRun';
-import type { DurableCheckpointInput, PrepareOperationInput, PrepareToolOperationInput } from '../../../src/host/runtime/durableRunKernel';
+import type { DurableCheckpointInput, PrepareOperationInput } from '../../../src/host/runtime/durableRunKernel';
 import {
   markPersistenceDegraded,
   getPersistenceHealth,
@@ -25,7 +32,7 @@ import {
   seedSessionMessagesFromPersisted,
   sessionMessagesProjection as sessionMessages,
 } from '../../../src/web/helpers/webSessionStore';
-import { RunRegistry } from '../../../src/host/runtime/runRegistry';
+import { RunRegistry, RunSessionConflictError } from '../../../src/host/runtime/runRegistry';
 import { SteerRejectedError } from '../../../src/host/agent/runtime/conversationRuntime';
 import { QueuedInputRepository } from '../../../src/host/services/core/repositories/QueuedInputRepository';
 import { applySessionDelegationsSchema } from '../../../src/host/services/core/database/schemaSessionDelegations';
@@ -34,6 +41,7 @@ import { setBrowserWindowInteractionProbe } from '../../../src/host/platform';
 import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
 import { DurableRunRepository } from '../../../src/host/services/core/repositories/DurableRunRepository';
 
+let finishRun: (() => void) | undefined;
 const mockRun = vi.fn();
 const mockCancel = vi.fn();
 const mockSteer = vi.fn();
@@ -68,6 +76,8 @@ const agentEngineMocks = vi.hoisted(() => ({
 }));
 const projectServiceMocks = vi.hoisted(() => ({
   getWorkspaceScope: vi.fn(),
+  getProjectForWorkspace: vi.fn(),
+  findProjectForWorkspace: vi.fn(),
 }));
 const forkContextBuilderMocks = vi.hoisted(() => ({
   buildValidatedExternalForkContextHandoff: vi.fn(),
@@ -85,6 +95,7 @@ const mockDb = vi.hoisted(() => ({
   getMessages: vi.fn(() => []),
   getRecentMessages: vi.fn(() => []),
   getTodos: vi.fn(() => []),
+  listRecordedWorkingDirectories: vi.fn(() => []),
   getSessionForkLineage: vi.fn<() => unknown>(() => null),
   getSessionForkContextSource: vi.fn<() => unknown>(() => null),
   getSessionForkContextHandoff: vi.fn<() => unknown>(() => null),
@@ -104,6 +115,8 @@ const cloudRunLedgerStub = {
 };
 const mockQueuedInputEnqueue = vi.spyOn(QueuedInputRepository.prototype, 'enqueue')
   .mockImplementation(() => undefined);
+
+vi.mock('../../../src/host/model/quickModel', () => ({ isQuickModelAvailable: () => false, quickTask: vi.fn() }));
 
 vi.mock('../../../src/cli/adapter', () => ({
   createCLIAgent: vi.fn(async () => ({
@@ -222,6 +235,8 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
 vi.mock('../../../src/host/services/project/projectService', () => ({
   getProjectService: () => ({
     getWorkspaceScope: projectServiceMocks.getWorkspaceScope,
+    getProjectForWorkspace: projectServiceMocks.getProjectForWorkspace,
+    findProjectForWorkspace: projectServiceMocks.findProjectForWorkspace,
   }),
 }));
 
@@ -350,6 +365,8 @@ async function startAgentApi(deps: {
     publishCompanionEvent: deps.publishCompanionEvent,
     hasCompanionApprovalUi: deps.hasCompanionApprovalUi,
   } as Parameters<typeof createAgentRouter>[0]));
+  // 终端错误处理按 createApp 的真实挂载顺序补上（拒绝的 async handler 统一 JSON 应答）。
+  app.use(handleServerError(logger));
 
   server = await new Promise<http.Server>((resolve) => {
     const nextServer = app.listen(0, '127.0.0.1', () => resolve(nextServer));
@@ -359,6 +376,30 @@ async function startAgentApi(deps: {
     throw new Error('Expected TCP test server address');
   }
   baseUrl = `http://127.0.0.1:${address.port}`;
+}
+
+const disconnectedRunIds = new Set<string>();
+
+async function disconnectAndStop(controller: AbortController): Promise<void> {
+  if (controller.signal.aborted) return;
+  controller.abort();
+  let runId = '';
+  await waitForAssertion(() => {
+    const line = logger.info.mock.calls
+      .map((call) => String(call[0]))
+      .find((entry) => {
+        const match = entry.match(/run (\S+) continues detached/);
+        return Boolean(match && !disconnectedRunIds.has(match[1]));
+      });
+    expect(line).toBeDefined();
+    runId = line!.match(/run (\S+) continues detached/)![1];
+  });
+  disconnectedRunIds.add(runId);
+  const response = await fetch(`${baseUrl}/api/cancel`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ runId }),
+  });
+  expect(response.ok).toBe(true);
 }
 
 async function closeServer() {
@@ -459,6 +500,34 @@ function externalForkContextSource(
 }
 
 describe('createAgentRouter', () => {
+  foregroundBrainCapCases(async ({ prompt, history = [], requestedCap, goal }) => {
+    await closeServer();
+    sessionMessages.delete('cap-session');
+    const logStart = logger.info.mock.calls.length;
+    await startAgentApi({ tryGetSessionManager: async () => ({
+      getSession: async () => ({ id: 'cap-session', workingDirectory: '/tmp/cap-test' }),
+      getMessages: async () => history,
+      addMessageToSession: async () => undefined,
+    }) });
+    const base = await createCLIAgent({});
+    vi.mocked(createCLIAgent).mockResolvedValueOnce({
+      ...base, getConfig: () => ({ ...base.getConfig(), maxIterations: requestedCap }),
+    } as unknown as typeof base);
+    mockRun.mockResolvedValueOnce(undefined);
+    const response = await fetch(`${baseUrl}/api/run`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt, sessionId: 'cap-session',
+        ...(goal ? { goal: { review: 'check result' } } : {}) }),
+    });
+    expect(response.ok).toBe(true);
+    await response.text();
+    return {
+      cap: mockCreateAgentLoop.mock.calls.at(-1)?.[0].maxIterations,
+      logs: logger.info.mock.calls.slice(logStart).map(([message]) => String(message))
+        .filter(message => message.startsWith('Foreground brain budget')),
+    };
+  });
+
   it('restores queued modelSpec into the explicit web run body', () => {
     expect(buildQueuedAgentRunBody({
       content: 'queued follow-up',
@@ -477,6 +546,7 @@ describe('createAgentRouter', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     runRegistry.clear();
+    disconnectedRunIds.clear();
     sseClients.clear();
     runRegistry.configureDurableKernel(testRunKernel);
     inMemorySessions.clear();
@@ -501,6 +571,8 @@ describe('createAgentRouter', () => {
     agentEngineMocks.ledgerQueueNotification.mockReset();
     agentEngineMocks.enqueueReviewSession.mockReset();
     projectServiceMocks.getWorkspaceScope.mockReset();
+    projectServiceMocks.getProjectForWorkspace.mockReset();
+    projectServiceMocks.findProjectForWorkspace.mockReset();
     forkContextBuilderMocks.buildValidatedExternalForkContextHandoff.mockClear();
     mockDb.getSession.mockReturnValue({
       id: 'session-existing',
@@ -509,6 +581,7 @@ describe('createAgentRouter', () => {
     mockDb.getMessages.mockReturnValue([]);
     mockDb.getRecentMessages.mockReturnValue([]);
     mockDb.getTodos.mockReturnValue([]);
+    mockDb.listRecordedWorkingDirectories.mockReturnValue([]);
     mockDb.getDb.mockReturnValue({});
     mockDb.getSessionForkLineage.mockReturnValue(null);
     mockDb.getSessionForkContextSource.mockReturnValue(null);
@@ -519,6 +592,7 @@ describe('createAgentRouter', () => {
     let releaseRun: (() => void) | null = null;
     mockRun.mockImplementation(() => new Promise<void>((resolve) => {
       releaseRun = resolve;
+      finishRun = resolve;
     }));
     mockCancel.mockImplementation(() => {
       releaseRun?.();
@@ -548,6 +622,7 @@ describe('createAgentRouter', () => {
       process.env.CODE_AGENT_DATA_DIR = originalCodeAgentDataDir;
     }
     runRegistry.clear();
+    disconnectedRunIds.clear();
     sseClients.clear();
     inMemorySessions.clear();
     sessionMessages.clear();
@@ -593,6 +668,93 @@ describe('createAgentRouter', () => {
     expect(errors[0][2]).toMatchObject({ event: { code: 'RUN_FAILED', failure } });
   });
 
+  // N-QUOTA-429-PLAIN-NOTICE-FU1：runFinalizer 失败先发终态 error 再抛出，路由 catch 又无条件
+  // 补发一条 → 同一轮 renderer 渲染两张同款红卡（父单 web 构建假供应商实测）。钉两条失败出口：
+  // ① 引擎已发终态 error：流上只许一条 error，保留引擎那条（带 failure 标记 + 真跑模型）；
+  // ② 引擎没发过（直接抛）：catch 补发的一条是唯一一条，派生标记（401 → MODEL_AUTH）不丢。
+  // 两出口手机侧 RUN_FAILED 仍恰好一条、失败终态仍落库（③，刷新后 AgentErrorCard 不丢）。
+  describe('/api/run 失败轮 error 事件去重（N-QUOTA-429-PLAIN-NOTICE-FU1）', () => {
+    function collectSSEEvents(raw: string, eventName: string): Record<string, unknown>[] {
+      const frames: Record<string, unknown>[] = [];
+      const lines = raw.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].trim() !== `event: ${eventName}`) continue;
+        const dataLine = lines.slice(i + 1).find((line) => line.trim().startsWith('data:'));
+        if (dataLine) frames.push(JSON.parse(dataLine.trim().slice(5).trim()) as Record<string, unknown>);
+      }
+      return frames;
+    }
+
+    async function runFailingTurn(
+      sessionId: string,
+      engine: (onEvent: (event: { type: string; data?: unknown }) => void) => Promise<void>,
+      publish: NonNullable<Parameters<typeof createAgentRouter>[0]['publishCompanionEvent']>,
+    ): Promise<string> {
+      mockCreateAgentLoop.mockImplementationOnce((_config, onEvent: (event: { type: string; data?: unknown }) => void) => ({
+        run: vi.fn(() => engine(onEvent)),
+        cancel: mockCancel,
+      }));
+      await startAgentApi({ publishCompanionEvent: publish });
+      const response = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: '去重验证', sessionId }),
+      });
+      expect(response.ok).toBe(true);
+      // 失败轮 catch/finally 走完会 endResponseIfOpen，text() 在流收线时返回
+      return await response.text();
+    }
+
+    const failedAssistantMessage = (sessionId: string) =>
+      (sessionMessages.get(sessionId) ?? []).find((message) => message.role === 'assistant'
+        && (message.metadata as { agentError?: { category?: string } } | undefined)?.agentError);
+
+    it('① 引擎发终态 error 后抛出：SSE 流恰好一条 error，保留引擎那条带 failure 的（修前两条）', async () => {
+      await closeServer();
+      const publish = vi.fn();
+      const thrown = Object.assign(new Error('401 Unauthorized API key'), { statusCode: 401 });
+      // 前提自证：401 真能派生标记（与 runFinalizer 同一条链）
+      const marker = getModelAuthFailureMarker(thrown);
+      expect(marker).toMatchObject({ code: 'MODEL_AUTH' });
+      const engineFailure = { ...marker, provider: marker?.provider ?? 'glm-coding', model: marker?.model ?? 'glm-5.3' };
+      const raw = await runFailingTurn('dedup-engine-emitted', async (onEvent) => {
+        // 镜像 runFinalizer 失败分支：先发带标记、带这一轮真跑模型的终态 error，再抛出
+        onEvent({ type: 'error', data: { message: thrown.message, code: 'RUN_FAILED', details: { provider: 'glm-coding', model: 'glm-5.3' }, failure: engineFailure } });
+        throw thrown;
+      }, publish);
+
+      const errors = collectSSEEvents(raw, 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({ failure: { code: 'MODEL_AUTH', provider: 'glm-coding', model: 'glm-5.3' } });
+
+      const companionErrors = publish.mock.calls.filter(([, kind]) => kind === 'error');
+      expect(companionErrors).toHaveLength(1);
+      expect(companionErrors[0][2]).toMatchObject({ event: { code: 'RUN_FAILED', failure: engineFailure } });
+
+      expect(failedAssistantMessage('dedup-engine-emitted')?.metadata).toMatchObject({
+        agentError: expect.objectContaining({ category: 'auth' }),
+      });
+    });
+
+    it('② 引擎未发终态 error 直接抛：SSE 流恰好一条 error，catch 派生标记仍在', async () => {
+      await closeServer();
+      const publish = vi.fn();
+      const raw = await runFailingTurn('dedup-direct-throw', async () => {
+        throw Object.assign(new Error('401 Unauthorized API key'), { statusCode: 401 });
+      }, publish);
+
+      const errors = collectSSEEvents(raw, 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({ message: '401 Unauthorized API key', failure: { code: 'MODEL_AUTH' } });
+
+      const companionErrors = publish.mock.calls.filter(([, kind]) => kind === 'error');
+      expect(companionErrors).toHaveLength(1);
+      expect(companionErrors[0][2]).toMatchObject({ event: { code: 'RUN_FAILED', failure: { code: 'MODEL_AUTH' } } });
+
+      expect(failedAssistantMessage('dedup-direct-throw')).toBeTruthy();
+    });
+  });
+
   // N-MOBILE-SOURCE-CONTEXT：手机发起的轮次模型要知道用户在手机上；桌面发起的不能带
   it('companion runs carry the mobile source context into the model-facing prompt; desktop runs do not', async () => {
     await closeServer();
@@ -626,7 +788,7 @@ describe('createAgentRouter', () => {
       // 前提自证：桌面这轮确实拼了 turnSystemContext（不是因为没包装才「没有」）
       expect(lastUserContent()).toContain('<user_request>\n桌面上的问题');
       expect(lastUserContent()).not.toContain(SOURCE_LINE);
-    } finally { controller.abort(); }
+    } finally { await disconnectAndStop(controller); }
   });
 
   // 爸 2026-09-16 真机：回复早已显示，手机执行条还挂 3 秒——agent_complete 排在执行后的云端同步之后，
@@ -806,7 +968,7 @@ describe('createAgentRouter', () => {
         if (!chunk || chunk.done) break;
         buffer += decoder.decode(chunk.value, { stream: true });
       }
-      await reader.cancel().catch(() => {});
+      reader.releaseLock();
       return buffer;
     }
 
@@ -843,7 +1005,7 @@ describe('createAgentRouter', () => {
       expect(config.agentOverride?.id).toBe('explore');
       expect(config.requestedAgentId).toBe('explore');
 
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalledWith('user');
       });
@@ -875,7 +1037,7 @@ describe('createAgentRouter', () => {
       expect(config.agentOverride?.id).toBe('explore');
       expect(config.requestedAgentId).toBe('explore');
 
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => expect(mockCancel).toHaveBeenCalledWith('user'));
     });
 
@@ -913,7 +1075,7 @@ describe('createAgentRouter', () => {
       expect(config.agentOverride).toBeUndefined();
       expect(config.requestedAgentId).toBe('__ghost_agent__');
 
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalledWith('user');
       });
@@ -942,7 +1104,7 @@ describe('createAgentRouter', () => {
         fallbackToDefault: false,
       });
 
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalledWith('user');
       });
@@ -968,7 +1130,7 @@ describe('createAgentRouter', () => {
       const raw = await readSSEUntil(response, 'task_start', 500);
       expect(raw).not.toContain('event: routing_resolved');
 
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalledWith('user');
       });
@@ -995,14 +1157,14 @@ describe('createAgentRouter', () => {
       const config = mockCreateAgentLoop.mock.calls.at(-1)![0] as { originKind?: string };
       expect(config.originKind).toBeUndefined();
 
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalledWith('user');
       });
     });
   });
 
-  it('cancels the active agent loop when the /api/run SSE client disconnects', async () => {
+  it('detaches the active agent loop on /api/run SSE close and completes through broadcast', async () => {
     const controller = new AbortController();
     const response = await fetch(`${baseUrl}/api/run`, {
       method: 'POST',
@@ -1019,11 +1181,57 @@ describe('createAgentRouter', () => {
       expect(runRegistry.hasSession('session-disconnect')).toBe(true);
     });
 
+    const runId = runRegistry.getBySessionId('session-disconnect')!.context.runId;
     controller.abort();
+    await waitForAssertion(() => expect(logger.info).toHaveBeenCalledWith(
+      `[AgentRouter] SSE client disconnected, run ${runId} continues detached`,
+    ));
+    expect(mockCancel).not.toHaveBeenCalled();
+    expect(runRegistry.hasSession('session-disconnect')).toBe(true);
+    // Complete the actual route's pending loop, without a cancellation event.
+    finishRun?.();
 
     await waitForAssertion(() => {
-      expect(mockCancel).toHaveBeenCalledWith('user');
+      expect(runRegistry.hasSession('session-disconnect')).toBe(false);
+      expect(mockBroadcastSSE).toHaveBeenCalledWith('agent:event', expect.objectContaining({
+        type: 'agent_complete', sessionId: 'session-disconnect',
+      }));
     });
+  });
+
+  it('continues an accepted request when its page closes during preflight before SSE headers', async () => {
+    await closeServer();
+    let releasePreflight!: () => void;
+    let enteredPreflight!: () => void;
+    const entered = new Promise<void>((resolve) => { enteredPreflight = resolve; });
+    const released = new Promise<void>((resolve) => { releasePreflight = resolve; });
+    await startAgentApi({ tryGetSessionManager: async () => ({
+      getSession: async () => {
+        enteredPreflight();
+        await released;
+        return { id: 'preflight-detach', title: 'Weekly report', workingDirectory: '/tmp/preflight-detach' };
+      },
+      updateSession: vi.fn(async () => undefined),
+    }) });
+    const controller = new AbortController();
+    const response = fetch(`${baseUrl}/api/run`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Summarize the weekly notes', sessionId: 'preflight-detach' }),
+      signal: controller.signal,
+    }).catch(() => undefined);
+    await entered;
+    controller.abort();
+    await response;
+    releasePreflight();
+    await waitForAssertion(() => expect(mockRun).toHaveBeenCalled());
+    expect(mockCancel).not.toHaveBeenCalled();
+    expect(runRegistry.hasSession('preflight-detach')).toBe(true);
+    expect(logger.info.mock.calls.flat().join(' ')).toContain('continues detached');
+    finishRun?.();
+    await waitForAssertion(() => expect(runRegistry.hasSession('preflight-detach')).toBe(false));
+    expect(mockBroadcastSSE).toHaveBeenCalledWith('agent:event', expect.objectContaining({
+      type: 'agent_complete', sessionId: 'preflight-detach',
+    }));
   });
 
   it('binds the session Project WorkspaceScope onto the durable native run', async () => {
@@ -1074,13 +1282,232 @@ describe('createAgentRouter', () => {
       expect(runRegistry.getBySessionId('session-project-scope')?.context.workspaceScope?.projectId)
         .toBe('project-native-run');
 
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalledWith('user');
       });
       await response.text().catch(() => undefined);
     } finally {
       projectServiceMocks.getWorkspaceScope.mockReset();
+      await rm(workspaceRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('repairs a removed project cwd from the trusted replacement Source on resend and the next turn', async () => {
+    await closeServer();
+    const root = await mkdtemp(join(tmpdir(), 'agent-repicked-source-'));
+    const replacement = join(root, 'replacement-notes');
+    mkdirSync(replacement);
+    const removed = join(root, 'removed-notes');
+    const scope = Object.freeze({
+      projectId: 'project-repicked', primaryRoot: replacement,
+      roots: Object.freeze([Object.freeze({ sourceId: 'replacement-source', path: replacement,
+        role: 'primary' as const, access: 'read_write' as const })]),
+      version: 'repicked-scope-v1',
+    });
+    const session = { id: 'session-repicked', title: 'Meeting notes',
+      projectId: scope.projectId, workingDirectory: removed };
+    const updateSession = vi.fn(async (_id: string, updates: { workingDirectory?: string }) => {
+      if (updates.workingDirectory) session.workingDirectory = updates.workingDirectory;
+    });
+    projectServiceMocks.getWorkspaceScope.mockReturnValue(scope);
+    try {
+      await startAgentApi({ tryGetSessionManager: async () => ({
+        getSession: async () => ({ ...session }), updateSession,
+      }) });
+      for (const clientMessageId of ['original-failed-message', 'next-message']) {
+        mockCreateAgentLoop.mockImplementationOnce(() => ({
+          run: vi.fn(async () => undefined), cancel: mockCancel,
+        }));
+        const response = await fetch(`${baseUrl}/api/run`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: 'Read the updated meeting notes in notes.txt',
+            sessionId: session.id, clientMessageId, context: { workingDirectory: removed } }),
+        });
+        expect(response.status).toBe(200);
+        await response.text();
+        expect(createCLIAgent).toHaveBeenLastCalledWith(expect.objectContaining({ project: replacement }));
+        expect(mockCreateRunToolExecutor.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+          workspace: replacement, workspaceScope: scope,
+        }));
+        expect(session.workingDirectory).toBe(replacement);
+        expect(existsSync(removed)).toBe(false);
+      }
+      expect(updateSession).toHaveBeenCalledWith(session.id, expect.objectContaining({ workingDirectory: replacement }));
+    } finally {
+      projectServiceMocks.getWorkspaceScope.mockReset();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // N-FIX-SIGNED-OUT-SEND-500-RAW-HTML-REDESIGN：trusted Source 的 identity 快照缺失时
+  // getWorkspaceScope 抛 ProjectSourceTrustError——此前经 Express 默认 handler 出整页
+  // HTML 500。现在写 SSE 之前收口成 422 + 稳定码；且 run 未注册，第二次发送拿到同一
+  // 个 422（不是「另一条 run 正在跑」的 409）。
+  it('answers a ProjectSourceTrustError from workspace-scope resolution with 422 PROJECT_SOURCE_TRUST, on repeat sends too', async () => {
+    await closeServer();
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'agent-trust-reject-'));
+    const getSession = vi.fn(async () => ({
+      id: 'session-trust-reject',
+      title: 'Trust reject',
+      projectId: 'project-trust-reject',
+      workingDirectory: workspaceRoot,
+    }));
+    projectServiceMocks.getWorkspaceScope.mockImplementation(() => {
+      throw new ProjectSourceTrustError('identity_changed', workspaceRoot);
+    });
+
+    try {
+      await startAgentApi({
+        tryGetSessionManager: async () => ({ getSession, updateSession: vi.fn(async () => undefined) }),
+      });
+      const post = () => fetch(`${baseUrl}/api/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          prompt: '帮我把下载文件夹里的照片按日期改名',
+          sessionId: 'session-trust-reject',
+          context: { workingDirectory: workspaceRoot },
+        }),
+      });
+      const first = await post();
+      expect(await first.json()).toEqual({
+        error: 'Project folder needs trust confirmation',
+        code: 'PROJECT_SOURCE_TRUST',
+        kind: 'identity_changed',
+        folderName: basename(workspaceRoot),
+      });
+      expect(first.status).toBe(422);
+      // 第二次发送：run 未注册，拿到同一个 422（不是「另一条 run 正在跑」的 409）
+      const second = await post();
+      expect(second.status).toBe(422);
+      expect(await second.json()).toEqual({
+        error: 'Project folder needs trust confirmation',
+        code: 'PROJECT_SOURCE_TRUST',
+        kind: 'identity_changed',
+        folderName: basename(workspaceRoot),
+      });
+      expect(runRegistry.getBySessionId('session-trust-reject')).toBeUndefined();
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[AgentRouter] run rejected by Project Source trust gate',
+        expect.objectContaining({ sessionId: 'session-trust-reject', kind: 'identity_changed' }),
+      );
+      // ③ 变体：登录态（ownerUserId 非空）同一份坏 Source 表现一致——信任门与会话
+      // 归属人无关，signed-in 不放宽也不收窄。
+      const auth = getAuthService();
+      const currentUser = vi.spyOn(auth, 'getCurrentUser').mockReturnValue({
+        id: 'user-signed-in', email: 'signed-in@example.com',
+      } as ReturnType<typeof auth.getCurrentUser>);
+      try {
+        const signedIn = await post();
+        expect(signedIn.status).toBe(422);
+        expect(await signedIn.json()).toEqual({
+          error: 'Project folder needs trust confirmation',
+          code: 'PROJECT_SOURCE_TRUST',
+          kind: 'identity_changed',
+          folderName: basename(workspaceRoot),
+        });
+      } finally {
+        currentUser.mockRestore();
+      }
+    } finally {
+      projectServiceMocks.getWorkspaceScope.mockReset();
+      await rm(workspaceRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('answers source_missing with 422 kind and the folder basename, not the full path', async () => {
+    await closeServer();
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'agent-source-missing-'));
+    const missingPath = join(workspaceRoot, 'weekly-notes');
+    const getSession = vi.fn(async () => ({
+      id: 'session-source-missing',
+      title: 'Missing folder',
+      projectId: 'project-source-missing',
+      workingDirectory: missingPath,
+    }));
+    projectServiceMocks.getWorkspaceScope.mockImplementation(() => {
+      throw new ProjectSourceTrustError('source_missing', missingPath);
+    });
+
+    try {
+      await startAgentApi({
+        tryGetSessionManager: async () => ({ getSession, updateSession: vi.fn(async () => undefined) }),
+      });
+      const response = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          prompt: '请只回复：收到',
+          sessionId: 'session-source-missing',
+          context: { workingDirectory: missingPath },
+        }),
+      });
+      const body = await response.json();
+      expect(response.status).toBe(422);
+      expect(body).toEqual({
+        error: 'Project folder needs trust confirmation',
+        code: 'PROJECT_SOURCE_TRUST',
+        kind: 'source_missing',
+        folderName: 'weekly-notes',
+      });
+      expect(JSON.stringify(body)).not.toContain(workspaceRoot);
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[AgentRouter] run rejected by Project Source trust gate',
+        expect.objectContaining({ sessionId: 'session-source-missing', kind: 'source_missing', sourcePath: missingPath }),
+      );
+    } finally {
+      projectServiceMocks.getWorkspaceScope.mockReset();
+      await rm(workspaceRoot, { recursive: true, force: true });
+    }
+  });
+
+  // ④ 终端错误处理：scope 预检抛普通 Error（如两个 Source 根重叠）时不许再出 HTML——
+  // 统一 JSON 500 + INTERNAL_SERVER_ERROR，并留一条 method/route/status/reason 日志。
+  it('answers an unexpected pre-SSE failure with JSON INTERNAL_SERVER_ERROR and logs it', async () => {
+    await closeServer();
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'agent-overlap-500-'));
+    const getSession = vi.fn(async () => ({
+      id: 'session-overlap-500',
+      title: 'Overlap',
+      projectId: 'project-overlap-500',
+      workingDirectory: workspaceRoot,
+    }));
+    projectServiceMocks.getWorkspaceScope.mockImplementation(() => {
+      throw new Error(`Project sources overlap: ${workspaceRoot} and ${workspaceRoot}/sub`);
+    });
+    logger.error.mockClear();
+
+    try {
+      await startAgentApi({
+        tryGetSessionManager: async () => ({ getSession, updateSession: vi.fn(async () => undefined) }),
+      });
+      const response = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          prompt: '帮我把下载文件夹里的照片按日期改名',
+          sessionId: 'session-overlap-500',
+          context: { workingDirectory: workspaceRoot },
+        }),
+      });
+      const rawBody = await response.text();
+      expect(response.status).toBe(500);
+      expect(response.headers.get('content-type')).toContain('application/json');
+      expect(rawBody).not.toMatch(/<html|<!DOCTYPE/i);
+      expect(JSON.parse(rawBody)).toEqual({
+        error: 'Local server request failed',
+        code: 'INTERNAL_SERVER_ERROR',
+      });
+      expect(logger.error).toHaveBeenCalledWith('Local server request failed', {
+        method: 'POST',
+        route: '/api/run',
+        status: 500,
+        reason: expect.stringContaining('Project sources overlap'),
+      });
+    } finally {
+      projectServiceMocks.getWorkspaceScope.mockReset();
+      logger.error.mockClear();
       await rm(workspaceRoot, { recursive: true, force: true });
     }
   });
@@ -1127,7 +1554,7 @@ describe('createAgentRouter', () => {
       expect(liveRunId).not.toBe(`run-parked-${cause}`);
       expect(await repository.get(liveRunId!)).toMatchObject({ status: 'running', sessionId });
 
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => expect(mockCancel).toHaveBeenCalledWith('user'));
       await response.text().catch(() => undefined);
     } finally {
@@ -1263,7 +1690,7 @@ describe('createAgentRouter', () => {
       },
     });
 
-    controller.abort();
+    await disconnectAndStop(controller);
     await waitForAssertion(() => expect(cancelPriorRun).toHaveBeenCalledWith('user'), 3000);
     await vi.waitFor(() => {
       expect(new QueuedInputRepository(queuedInputTestDb!).getById('drained-user')).toMatchObject({
@@ -1385,7 +1812,7 @@ describe('createAgentRouter', () => {
     });
     await steerPersistenceStarted;
 
-    controller.abort();
+    await disconnectAndStop(controller);
     await waitForAssertion(() => expect(cancelActiveRun).toHaveBeenCalledWith('user'), 3000);
     releaseSteerPersistence?.();
 
@@ -1417,29 +1844,38 @@ describe('createAgentRouter', () => {
         expect(messages).toContainEqual(expect.objectContaining({
           role: 'user', metadata: expect.objectContaining({ workbench: { memoryTainted: true } }),
         }));
-      } finally { controller.abort(); }
+      } finally { await disconnectAndStop(controller); }
       await waitForAssertion(() => expect(mockCancel).toHaveBeenCalled());
     });
 
     describe('slash prompt command expansion on the desktop /run route (FB-523)', () => {
-      const postRun = async (prompt: string, sessionId: string) => {
+      const postRun = async (prompt: string, sessionId: string, workingDirectory?: string) => {
         const controller = new AbortController();
         mockRun.mockClear();
         mockCreateAgentLoop.mockClear();
         try {
           const response = await fetch(`${baseUrl}/api/run`, {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ prompt, sessionId }), signal: controller.signal,
+            body: JSON.stringify({
+              prompt,
+              sessionId,
+              ...(workingDirectory ? { context: { workingDirectory } } : {}),
+            }),
+            signal: controller.signal,
           });
           expect(response.ok).toBe(true);
           await waitForAssertion(() => expect(mockRun).toHaveBeenCalled());
           const messages = mockCreateAgentLoop.mock.calls.at(-1)![2] as Message[];
           return { runArgs: mockRun.mock.calls.at(-1)!, messages };
-        } finally { controller.abort(); }
+        } finally { await disconnectAndStop(controller); }
       };
 
-      it('/init-memory 展开为内置模板送模型，展示/持久化仍是字面量', async () => {
-        const { runArgs, messages } = await postRun('/init-memory', 'session-init-memory-expand');
+      it('/init-memory 在已选目录展开为内置模板送模型，展示/持久化仍是字面量', async () => {
+        const { runArgs, messages } = await postRun(
+          '/init-memory',
+          'session-init-memory-expand',
+          '/tmp/init-memory-selected-project',
+        );
         expect(String(runArgs[0])).toContain('为当前工作目录起草项目记忆');
         expect(runArgs[1]).toBe('/init-memory');
         const lastUser = messages.filter(m => m.role === 'user').at(-1)!;
@@ -1468,6 +1904,34 @@ describe('createAgentRouter', () => {
       });
     });
 
+    describe('missing-attachment turn context on the desktop /run route (N-FIX-ATTACHMENT-NOT-IN-WORKDIR-FU1)', () => {
+      const postRun = async (prompt: string, sessionId: string) => {
+        const controller = new AbortController();
+        mockRun.mockClear();
+        try {
+          const response = await fetch(`${baseUrl}/api/run`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ prompt, sessionId, attachments: [] }), signal: controller.signal,
+          });
+          expect(response.ok).toBe(true);
+          await waitForAssertion(() => expect(mockRun).toHaveBeenCalled());
+          return String(mockRun.mock.calls.at(-1)![0]);
+        } finally { controller.abort(); }
+      };
+      const LINE = '本轮未收到任何上传附件';
+
+      it('空附件 + "分析这张销售表" → 模型面提示词恰含一次缺附件行', async () => {
+        const modelPrompt = await postRun('分析这张销售表', 'session-missing-att-route-pos');
+        expect(modelPrompt.split(LINE)).toHaveLength(2);
+        expect(modelPrompt).toContain('分析这张销售表');
+      });
+
+      it('"帮我写一首关于春天的短诗" 不含缺附件行', async () => {
+        const modelPrompt = await postRun('帮我写一首关于春天的短诗', 'session-missing-att-route-neg');
+        expect(modelPrompt).not.toContain(LINE);
+      });
+    });
+
     it('连接器 chip 进入 AgentLoop toolScope，不只停在提示词和消息 metadata', async () => {
       const controller = new AbortController();
       const response = await fetch(`${baseUrl}/api/run`, {
@@ -1491,7 +1955,7 @@ describe('createAgentRouter', () => {
         toolScope?: { allowedConnectorIds?: string[] };
       };
       expect(config.toolScope).toEqual({ allowedConnectorIds: ['tmeet'] });
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalled();
       });
@@ -1514,7 +1978,7 @@ describe('createAgentRouter', () => {
       };
       expect(config.taskManagerToolsEnabled).not.toBe(true);
       expect(config.goalContract?.allowSwarm).toBe(false);
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => expect(mockCancel).toHaveBeenCalled());
     });
 
@@ -1544,7 +2008,7 @@ describe('createAgentRouter', () => {
       expect(config.allowedToolNames).toEqual(expect.arrayContaining(['Read', 'Edit', 'Write']));
       expect(config.allowedToolNames).not.toEqual(expect.arrayContaining(['Append', 'Bash']));
       expect(config.maxIterations).toBe(8);
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalled();
       });
@@ -1576,7 +2040,53 @@ describe('createAgentRouter', () => {
       expect(config.systemPrompt).toContain('<morning_brief_save_draft>');
       expect(config.systemPrompt).toContain('已经存过');
       expect(config.systemPrompt).toContain('没有开邮件权限');
-      controller.abort();
+      await disconnectAndStop(controller);
+      await waitForAssertion(() => {
+        expect(mockCancel).toHaveBeenCalled();
+      });
+    });
+
+    // FU1 rework r2：config.systemPrompt 那份规则块在 contextAssembly 重建系统消息时被丢
+    // （ctx.systemPrompt 不进请求；2026-11-11 真机抓包 + turn_snapshots 层台账实证）。
+    // 模型面必须经 turn 脚手架（wrapWithTurnSystemContext）送达，与桌面 envelope 路
+    // （withSessionCommandCenterBrain → turnSystemContext）同源同形。
+    it('存草稿轮次：规则块进模型面用户消息（turn 脚手架）；普通轮不进', async () => {
+      const controller = new AbortController();
+      const response = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'save draft 1', sessionId: 'session-save-draft-model-face' }),
+        signal: controller.signal,
+      });
+      expect(response.ok).toBe(true);
+      await waitForAssertion(() => {
+        expect(mockCreateAgentLoop).toHaveBeenCalled();
+      });
+      const messages = mockCreateAgentLoop.mock.calls.at(-1)![2] as Message[];
+      const lastUserContent = String(messages.filter((m) => m.role === 'user').at(-1)!.content);
+      expect(lastUserContent).toContain('<user_request>');
+      expect(lastUserContent).toContain('save draft 1');
+      expect(lastUserContent).toContain('<morning_brief_save_draft>');
+      await disconnectAndStop(controller);
+      await waitForAssertion(() => {
+        expect(mockCancel).toHaveBeenCalled();
+      });
+
+      // 普通轮不携带：回合级规则块只在存草稿判据命中时出现（前缀缓存/上下文零膨胀）
+      mockCreateAgentLoop.mockClear();
+      const controller2 = new AbortController();
+      const response2 = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: '今天有什么安排', sessionId: 'session-plain-turn-model-face' }),
+        signal: controller2.signal,
+      });
+      expect(response2.ok).toBe(true);
+      await waitForAssertion(() => {
+        expect(mockCreateAgentLoop).toHaveBeenCalled();
+      });
+      const messages2 = mockCreateAgentLoop.mock.calls.at(-1)![2] as Message[];
+      const lastUser2 = String(messages2.filter((m) => m.role === 'user').at(-1)!.content);
+      expect(lastUser2).not.toContain('<morning_brief_save_draft>');
+      await disconnectAndStop(controller2);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalled();
       });
@@ -1617,7 +2127,7 @@ describe('createAgentRouter', () => {
         expect(response.ok).toBe(true);
         await waitForAssertion(() => expect(mockCreateAgentLoop).toHaveBeenCalled());
         const config = mockCreateAgentLoop.mock.calls.at(-1)![0] as { allowedToolNames?: string[] };
-        controller.abort();
+        await disconnectAndStop(controller);
         await waitForAssertion(() => expect(mockCancel).toHaveBeenCalled());
         return config.allowedToolNames;
       }
@@ -1665,7 +2175,7 @@ describe('createAgentRouter', () => {
       expect(config.allowedToolNames).not.toContain('mail_draft');
       expect(config.systemPrompt).toContain('<session_command_center>');
       expect(config.systemPrompt).not.toContain('<morning_brief_save_draft>');
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalled();
       });
@@ -1694,7 +2204,7 @@ describe('createAgentRouter', () => {
       };
       expect(config.thinkingEnabled).toBe(false);
       expect(config.effortLevel).toBe('low');
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalled();
       });
@@ -1722,7 +2232,7 @@ describe('createAgentRouter', () => {
       expect(config.deniedToolNames).toEqual(expect.arrayContaining([
         'Task', 'spawn_agent', 'AgentSpawn', 'teammate', 'workflow', 'workflow_orchestrate',
       ]));
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalled();
       });
@@ -1747,7 +2257,7 @@ describe('createAgentRouter', () => {
         deniedToolNames?: string[];
       };
       expect(config.deniedToolNames ?? []).not.toEqual(expect.arrayContaining(['spawn_agent', 'Task']));
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalled();
       });
@@ -1774,7 +2284,7 @@ describe('createAgentRouter', () => {
         'session-meta-prepersist',
         expect.objectContaining({ role: 'user', isMeta: true }),
       );
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalled();
       });
@@ -1801,7 +2311,7 @@ describe('createAgentRouter', () => {
       };
       expect(config.thinkingEnabled).toBe(true);
       expect(config.effortLevel).toBeUndefined();
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => {
         expect(mockCancel).toHaveBeenCalled();
       });
@@ -1875,7 +2385,7 @@ describe('createAgentRouter', () => {
         attempt: 1,
       });
 
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => expect(runRegistry.hasSession('session-s2-conflict')).toBe(false), 3000);
     });
 
@@ -1912,8 +2422,8 @@ describe('createAgentRouter', () => {
       expect(new Set(handles.map((handle) => handle.context.sessionId)).size).toBe(2);
       expect(handles.every((handle) => handle.context.sessionId.startsWith('web-session-'))).toBe(true);
 
-      controllerA.abort();
-      controllerB.abort();
+      await disconnectAndStop(controllerA);
+      await disconnectAndStop(controllerB);
       loopA.release();
       loopB.release();
       await waitForAssertion(() => expect(runRegistry.size).toBe(0), 3000);
@@ -1999,7 +2509,7 @@ describe('createAgentRouter', () => {
       await waitForAssertion(() => expect(runRegistry.size).toBe(0), 3000);
     });
 
-    it('disconnecting one concurrent response cancels only its captured RunHandle', async () => {
+    it('disconnecting one concurrent response leaves both captured RunHandles running', async () => {
       const loopA = createPendingLoop();
       const loopB = createPendingLoop();
       mockCreateAgentLoop.mockImplementation((...args: unknown[]) => (
@@ -2027,8 +2537,13 @@ describe('createAgentRouter', () => {
         waitForAttached('session-s2-disconnect-b'),
       ]);
 
+      const runId = runRegistry.getBySessionId('session-s2-disconnect-a')!.context.runId;
       controllerA.abort();
-      await waitForAssertion(() => expect(loopA.cancel).toHaveBeenCalledOnce(), 3000);
+      await waitForAssertion(() => expect(logger.info).toHaveBeenCalledWith(
+        `[AgentRouter] SSE client disconnected, run ${runId} continues detached`,
+      ));
+      expect(loopA.cancel).not.toHaveBeenCalled();
+      expect(runRegistry.hasSession('session-s2-disconnect-a')).toBe(true);
       expect(loopB.cancel).not.toHaveBeenCalled();
       expect(runRegistry.hasSession('session-s2-disconnect-b')).toBe(true);
 
@@ -2121,7 +2636,7 @@ describe('createAgentRouter', () => {
     });
 
     const drainRuns = async (opened: Array<{ controller: AbortController }>) => {
-      for (const o of opened) o.controller.abort();
+      for (const o of opened) await disconnectAndStop(o.controller);
       // 反复排空：run promise 可能在 abort 之后才被 handler 创建（异步 setup 竞态），
       // 单次 splice 会漏掉迟到的 release。
       const deadline = Date.now() + 3000;
@@ -2180,10 +2695,9 @@ describe('createAgentRouter', () => {
         }
         await Promise.all(opened.map((o) => o.responsePromise));
 
-        opened[0].controller.abort(); // 断线其中一条
-        await waitForAssertion(() => {
-          expect(mockCancel).toHaveBeenCalled();
-        });
+        opened[0].controller.abort(); // 只断线，不停止 run
+        await waitForAssertion(() => expect(logger.info.mock.calls.flat().join(' ')).toContain('continues detached'));
+        expect(mockCancel).not.toHaveBeenCalled();
 
         // 槽位释放后，新连接应被接受（重试等待释放传播）
         let accepted = false;
@@ -2191,10 +2705,11 @@ describe('createAgentRouter', () => {
         while (!accepted && Date.now() < deadline) {
           const retry = openRun(`session-rel-new-${Date.now()}`, 'tok-rel');
           const res = await retry.responsePromise;
-          retry.controller.abort();
           if (res.status === 200) {
+            await disconnectAndStop(retry.controller);
             accepted = true;
           } else {
+            retry.controller.abort();
             await new Promise((resolve) => setTimeout(resolve, 50));
           }
         }
@@ -2236,9 +2751,57 @@ describe('createAgentRouter', () => {
     const body = await response.json();
 
     expect(response.status).toBe(400);
-    expect(body).toEqual({ error: 'Missing prompt' });
+    expect(body).toEqual({ error: 'Invalid request', code: 'REQUEST_INVALID' });
     expect(mockCreateAgentLoop).not.toHaveBeenCalled();
     expect(createCLIAgent).not.toHaveBeenCalled();
+  });
+
+  it('rejects an empty or whitespace prompt without attachments with the stable PROMPT_REQUIRED code', async () => {
+    for (const prompt of ['', '   ', undefined]) {
+      const response = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt, sessionId: 'session-empty-prompt' }),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Missing prompt', code: 'PROMPT_REQUIRED' });
+    }
+    expect(mockCreateAgentLoop).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-prompt body failure with REQUEST_INVALID, not the prompt-missing code', async () => {
+    for (const body of [{ prompt: 'Prepare a weekly report', sessionId: 42 }, { prompt: 42 }]) {
+      const response = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Invalid request', code: 'REQUEST_INVALID' });
+    }
+    expect(mockCreateAgentLoop).not.toHaveBeenCalled();
+  });
+
+  it('accepts an empty prompt when attachments are present', async () => {
+    mockRun.mockResolvedValueOnce(undefined);
+    const attachment = {
+      id: 'att-only-1',
+      type: 'file',
+      category: 'text',
+      name: 'notes.txt',
+      size: 5,
+      mimeType: 'text/plain',
+      data: 'hello',
+    };
+    const response = await fetch(`${baseUrl}/api/run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: '', attachments: [attachment], sessionId: 'session-attachment-only' }),
+    });
+    await response.text();
+
+    expect(response.status).toBe(200);
+    expect(mockCreateAgentLoop).toHaveBeenCalled();
   });
 
   it('uses clientMessageId as the persisted user message id for /api/run', async () => {
@@ -2511,6 +3074,107 @@ describe('createAgentRouter', () => {
     ]);
   });
 
+  // N-RUN-CONCURRENT-PERSIST-FAIL-FU1：新会话的 kickoff running 写必须落在建行之后。
+  // 原实现 opening 处写 status，而新会话行要到 try 内 prePersistUserMessage 才建，
+  // assertAccessibleSession 必抛 Session not found ⇒ 真机每个新会话一条
+  // 「Failed to persist session status running」WARN。这里钉两件事：
+  // ① 新会话全程无这条 WARN；② running 写确实发生在建行之后且终态照旧收线。
+  it('new session defers the kickoff running write until the row exists (no failed-persist warn)', async () => {
+    const rows = new Map<string, Record<string, unknown>>();
+    const writeOrder: string[] = [];
+    const fakeSessionManager = {
+      getSession: vi.fn(async (id: string) => rows.get(id) ?? null),
+      updateSession: vi.fn(async (id: string, updates: Record<string, unknown>) => {
+        if (typeof updates.status === 'string') writeOrder.push(`update:${updates.status}`);
+        rows.set(id, { ...(rows.get(id) ?? {}), ...updates });
+      }),
+      addMessageToSession: vi.fn(async (id: string) => {
+        writeOrder.push('insertRow');
+        if (!rows.has(id)) rows.set(id, { id });
+      }),
+      getMessages: vi.fn(async () => []),
+    };
+    await closeServer();
+    await startAgentApi({ tryGetSessionManager: async () => fakeSessionManager });
+    setDbAvailable(true);
+
+    // 阻住 agentLoop，在建行后、终态前观察中间态
+    let releaseRun: (() => void) | undefined;
+    mockCreateAgentLoop.mockImplementationOnce(() => ({
+      run: vi.fn(() => new Promise<void>((resolve) => { releaseRun = resolve; })),
+      cancel: mockCancel,
+    }));
+
+    const sessionId = 'session-new-running-after-row';
+    const response = await fetch(`${baseUrl}/api/run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: '新会话 running 补写', sessionId }),
+    });
+    expect(response.ok).toBe(true);
+
+    try {
+      // 行建好后 running 才写进去（补写发生在 pre-persist 建行之后）
+      await vi.waitFor(() => expect(writeOrder).toContain('update:running'));
+      expect(writeOrder.indexOf('insertRow')).toBeLessThan(writeOrder.indexOf('update:running'));
+      expect(rows.get(sessionId)).toMatchObject({ status: 'running' });
+
+      // opening 的失败持久化 WARN 一条都不能有（真机基线：每新会话一条）
+      expect(logger.warn.mock.calls.flat().join('\n')).not.toContain('Failed to persist session status');
+      // 'session:updated' 广播在状态真的写进去之后照常发
+      expect(mockBroadcastSSE.mock.calls).toContainEqual([
+        'session:updated',
+        expect.objectContaining({ sessionId, updates: expect.objectContaining({ status: 'running' }) }),
+      ]);
+    } finally {
+      releaseRun?.();
+    }
+    await response.text();
+
+    await vi.waitFor(() => expect(rows.get(sessionId)).toMatchObject({ status: 'completed' }));
+    expect(writeOrder.filter((entry) => entry === 'update:running')).toHaveLength(1);
+    expect(logger.warn.mock.calls.flat().join('\n')).not.toContain('Failed to persist session status');
+  });
+
+  // 老会话（行已存在）的 kickoff running 必须维持在 opening 原地写（与今天同一点），
+  // 且不产生第二笔补写。
+  it('existing session still writes running at the opening, before pre-persist inserts the user message', async () => {
+    const rows = new Map<string, Record<string, unknown>>();
+    const writeOrder: string[] = [];
+    const fakeSessionManager = {
+      getSession: vi.fn(async (id: string) => rows.get(id) ?? null),
+      updateSession: vi.fn(async (id: string, updates: Record<string, unknown>) => {
+        if (typeof updates.status === 'string') writeOrder.push(`update:${updates.status}`);
+        rows.set(id, { ...(rows.get(id) ?? {}), ...updates });
+      }),
+      addMessageToSession: vi.fn(async (id: string) => {
+        writeOrder.push('insertRow');
+        if (!rows.has(id)) rows.set(id, { id });
+      }),
+      getMessages: vi.fn(async () => []),
+    };
+    rows.set('session-existing-running-opening', { id: 'session-existing-running-opening', title: 'Existing' });
+    await closeServer();
+    await startAgentApi({ tryGetSessionManager: async () => fakeSessionManager });
+    setDbAvailable(true);
+    mockRun.mockResolvedValueOnce(undefined);
+
+    const response = await fetch(`${baseUrl}/api/run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: '老会话原地写 running', sessionId: 'session-existing-running-opening' }),
+    });
+    expect(response.ok).toBe(true);
+    await response.text();
+
+    await vi.waitFor(() => expect(rows.get('session-existing-running-opening')).toMatchObject({ status: 'completed' }));
+    // running 在 opening 写（早于 pre-persist 的 user 消息落库），且只有这一笔
+    expect(writeOrder.indexOf('update:running')).toBeGreaterThanOrEqual(0);
+    expect(writeOrder.indexOf('update:running')).toBeLessThan(writeOrder.indexOf('insertRow'));
+    expect(writeOrder.filter((entry) => entry === 'update:running')).toHaveLength(1);
+    expect(logger.warn.mock.calls.flat().join('\n')).not.toContain('Failed to persist session status');
+  });
+
   // 工单行为不变清单 #5：路由缓存 push 保留 thinking/contentParts/artifacts/metadata，user attachments 也保留。
   it('keeps rich assistant fields and user attachments in the SSE-backed cache push', async () => {
     const attachment = {
@@ -2685,6 +3349,7 @@ describe('createAgentRouter', () => {
     const sessionEq = vi.fn(async () => ({ error: null }));
     const sessionsTable = {
       upsert: vi.fn(async () => ({ error: null })),
+      select: vi.fn(() => ({ eq: vi.fn(async () => ({ data: [{ title: '云同步问题' }], error: null })) })),
       update: vi.fn(() => ({ eq: sessionEq })),
     };
     const messagesTable = {
@@ -2718,9 +3383,13 @@ describe('createAgentRouter', () => {
       expect.objectContaining({ role: 'assistant', content: '云同步回答' }),
     ]);
     expect(sessionsTable.upsert).toHaveBeenCalledTimes(2);
-    expect(sessionsTable.update).toHaveBeenCalledWith(expect.objectContaining({
-      title: '云同步问题',
-    }));
+    // 首轮标题只在 upsert（insert-if-absent）写入；after-run update 不得再带截断标题，
+    // 否则会把已回写云端的智能标题顶回去（N-FIX-SESSION-TITLE-REVERTS-TO-RAW-MESSAGE-FU1）。
+    expect(sessionsTable.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '云同步问题' }),
+      expect.objectContaining({ ignoreDuplicates: true }),
+    );
+    for (const call of sessionsTable.update.mock.calls as unknown[][]) expect(call[0]).not.toHaveProperty('title');
   });
 
   it('does not overwrite the Supabase session title on later turns', async () => {
@@ -3073,6 +3742,29 @@ describe('createAgentRouter', () => {
     const messages = mockCreateAgentLoop.mock.calls[0]?.[2] as Array<{ role: string; content: string }>;
     expect(messages.at(-1)).toMatchObject({ role: 'user', content: '补一句' });
     expect(mockSteer).not.toHaveBeenCalled();
+  });
+
+  // N-FIX-SEND-HANGS-WHEN-PARKED-RUN-SUPERSEDE-FAILS：空闲会话补发的新一轮起跑失败（会话被旧 run 占着）
+  // 必须回给发送方，不能先答 steered 再只写日志——那样界面永远停在「正在发送消息…」。
+  it('returns the start failure of an idle-session foreground turn instead of acknowledging it', async () => {
+    const conflict = () => { throw new RunSessionConflictError('session-held-by-parked-run'); };
+    const startSpy = vi.spyOn(runRegistry, 'start').mockImplementationOnce(conflict);
+    const startDurableSpy = vi.spyOn(runRegistry, 'startDurable').mockImplementationOnce(async () => conflict());
+    try {
+      const response = await fetch(`${baseUrl}/api/interrupt`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ content: '再看一下大后天的日程', sessionId: 'session-held-by-parked-run' }),
+      });
+      const body = await response.json();
+
+      expect(response.status).toBe(409);
+      expect(body).toEqual({ success: false, error: { code: 'RUN_SESSION_CONFLICT' } });
+      expect(mockCreateAgentLoop).not.toHaveBeenCalled();
+    } finally {
+      startSpy.mockRestore();
+      startDurableSpy.mockRestore();
+    }
   });
 
   it('rejects invalid /api/tool-result bodies before resolving local tool results', async () => {
@@ -4429,7 +5121,7 @@ describe('createAgentRouter', () => {
     //（ui.language=zh 档；无标题 → 首条用户消息第一个分句）
     const now = new Date();
     const mmdd = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-    const expectedDir = `${tempDataDir}-work/任务_${mmdd}_帮我出一份季度总结`;
+    const expectedDir = `${tempDataDir}-work/任务_${mmdd}_出一份季度总结`;
     expect(createCLIAgent).toHaveBeenCalledWith(expect.objectContaining({
       project: expectedDir,
     }));
@@ -4602,7 +5294,7 @@ describe('createAgentRouter', () => {
     const now = new Date();
     const mmdd = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
     // 首轮按分句规划、已回写、还没落盘；第二轮智能标题已就位
-    const plannedFromClause = `${tempDataDir}-work/任务_${mmdd}_帮我出一份季度总结`;
+    const plannedFromClause = `${tempDataDir}-work/任务_${mmdd}_出一份季度总结`;
     const replanned = `${tempDataDir}-work/任务_${mmdd}_季度总结报告`;
     const updateSession = vi.fn(async () => undefined);
     await startAgentApi({
@@ -4647,7 +5339,7 @@ describe('createAgentRouter', () => {
 
     const now = new Date();
     const mmdd = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-    const materializedFolder = `${tempDataDir}-work/任务_${mmdd}_帮我出一份季度总结`;
+    const materializedFolder = `${tempDataDir}-work/任务_${mmdd}_出一份季度总结`;
     mkdirSync(materializedFolder, { recursive: true });
     writeFileSync(join(materializedFolder, '既有产物.md'), 'keep');
     const updateSession = vi.fn(async (_sessionId: string, _updates: Record<string, unknown>) => undefined);
@@ -4786,7 +5478,7 @@ describe('createAgentRouter', () => {
 
     const now = new Date();
     const mmdd = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-    const expectedDir = `${tempDataDir}-work/任务_${mmdd}_帮我出一份季度总结`;
+    const expectedDir = `${tempDataDir}-work/任务_${mmdd}_出一份季度总结`;
     // 首轮目录回写到已存在的会话行（缺这步 → 第二轮行里没目录、有消息 → 扁平默认，同会话产物分裂）
     expect(sessionRows.get(sessionId)?.workingDirectory).toBe(expectedDir);
     // 两轮都跑在同一个按会话目录里；两轮都是纯对话（loop 被 mock、无写工具），
@@ -4942,7 +5634,7 @@ describe('createAgentRouter', () => {
     await response.text();
     const now = new Date();
     const mmdd = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-    const expectedDir = `${tempDataDir}-work/任务_${mmdd}_帮我出一份季度总结`;
+    const expectedDir = `${tempDataDir}-work/任务_${mmdd}_出一份季度总结`;
     expect(createCLIAgent).toHaveBeenCalledWith(expect.objectContaining({ project: expectedDir }));
     // 懒开：只规划不落盘
     expect(existsSync(expectedDir)).toBe(false);
@@ -5017,7 +5709,7 @@ describe('createAgentRouter', () => {
     await response.text();
     const now = new Date();
     const mmdd = `${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-    const expectedDir = `${tempDataDir}-work/任务_${mmdd}_帮我出一份季度总结`;
+    const expectedDir = `${tempDataDir}-work/任务_${mmdd}_出一份季度总结`;
     expect(createCLIAgent).toHaveBeenCalledWith(expect.objectContaining({ project: expectedDir }));
     // 懒开：只规划不落盘（loop 被 mock、无写工具，本轮不该有任何目录出现）
     expect(existsSync(expectedDir)).toBe(false);
@@ -5534,8 +6226,87 @@ describe('createAgentRouter', () => {
       expect(parseSSEData(taskStartRaw, 'task_start')?.sessionId).toBe('session-env-protocol-ok');
       await waitForAssertion(() => expect(mockCreateAgentLoop).toHaveBeenCalledTimes(1));
 
-      controller.abort();
+      await disconnectAndStop(controller);
       await waitForAssertion(() => expect(runRegistry.hasSession('session-env-protocol-ok')).toBe(false), 3000);
+    });
+  });
+  describe('/api/run 建行时写入 project_id（N-FIX-API-RUN-SESSION-PROJECT-ID-NULL）', () => {
+    async function runWithRealCliSessionManager(sessionId: string, project: string) {
+      mockRun.mockResolvedValue(undefined);
+      const cliDb = new CLIDatabaseService();
+      await cliDb.initialize();
+      const cliSessionManager = new CLISessionManager();
+      Object.assign(cliSessionManager as unknown as Record<string, unknown>, { _db: cliDb, _dbChecked: true });
+      await closeServer();
+      await startAgentApi({ tryGetSessionManager: async () => cliSessionManager });
+      setDbAvailable(true);
+      const post = async () => {
+        const response = await fetch(`${baseUrl}/api/run`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: '总结 notes.txt', sessionId, project }),
+        });
+        await response.text();
+      };
+      await post();
+      return { cliDb, cliSessionManager, post };
+    }
+
+    it('注册过的项目目录：会话行带 project_id，第二轮 CLI getSession 读得到', async () => {
+      const projectDir = await mkdtemp(join(tmpdir(), 'run-project-'));
+      projectServiceMocks.getProjectForWorkspace.mockImplementation((dir: string) =>
+        dir === projectDir ? { id: 'project-registered-1' } : undefined);
+      const { cliDb, cliSessionManager, post } = await runWithRealCliSessionManager('session-project-bound', projectDir);
+      try {
+        expect(cliDb.getSession('session-project-bound')?.projectId).toBe('project-registered-1');
+        const raw = new Database(join(tempDataDir!, 'code-agent.db'), { readonly: true });
+        try {
+          expect(raw.prepare('SELECT project_id FROM sessions WHERE id = ?').get('session-project-bound'))
+            .toEqual({ project_id: 'project-registered-1' });
+        } finally { raw.close(); }
+        // 第二轮：路由读到的 persistedSession 带 projectId，喂给 getWorkspaceScope 的项目闸
+        await waitForAssertion(() => expect(runRegistry.hasSession('session-project-bound')).toBe(false), 3000);
+        projectServiceMocks.getWorkspaceScope.mockClear();
+        await post();
+        expect((await cliSessionManager.getSession('session-project-bound'))?.projectId).toBe('project-registered-1');
+        expect(projectServiceMocks.getWorkspaceScope).toHaveBeenCalledWith('project-registered-1');
+      } finally {
+        cliDb.close();
+        await rm(projectDir, { recursive: true, force: true });
+      }
+    });
+
+    it('未注册目录：project_id 为空，并留下 no-registered-project 日志', async () => {
+      const projectDir = await mkdtemp(join(tmpdir(), 'run-unregistered-'));
+      projectServiceMocks.getProjectForWorkspace.mockReturnValue(undefined);
+      projectServiceMocks.findProjectForWorkspace.mockReturnValue(undefined);
+      const { cliDb } = await runWithRealCliSessionManager('session-project-unbound', projectDir);
+      try {
+        expect(cliDb.getSession('session-project-unbound')).toBeTruthy();
+        expect(cliDb.getSession('session-project-unbound')?.projectId).toBeUndefined();
+        expect(logger.info).toHaveBeenCalledWith(
+          expect.stringContaining('session-project-unbound created without project_id: no-registered-project'),
+        );
+      } finally {
+        cliDb.close();
+        await rm(projectDir, { recursive: true, force: true });
+      }
+    });
+
+    it('项目查询抛错：project_id 为空，并留下 lookup-failed 日志（带原始错误）', async () => {
+      const projectDir = await mkdtemp(join(tmpdir(), 'run-lookup-fail-'));
+      projectServiceMocks.getProjectForWorkspace.mockImplementation(() => { throw new Error('project db locked'); });
+      const { cliDb } = await runWithRealCliSessionManager('session-project-lookup-failed', projectDir);
+      try {
+        expect(cliDb.getSession('session-project-lookup-failed')?.projectId).toBeUndefined();
+        expect(logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('session-project-lookup-failed created without project_id: lookup-failed'),
+          'project db locked',
+        );
+      } finally {
+        cliDb.close();
+        await rm(projectDir, { recursive: true, force: true });
+      }
     });
   });
 });

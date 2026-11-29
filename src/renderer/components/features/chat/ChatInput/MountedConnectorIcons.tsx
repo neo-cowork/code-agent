@@ -20,6 +20,7 @@ import { findRecommendedMcpServer } from '@shared/constants/mcpCatalog';
 import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCapabilityRegistry';
 import { useConnectorOAuthStatuses } from '../../../../hooks/useConnectorOAuthStatuses';
 import { useI18n } from '../../../../hooks/useI18n';
+import { useLocalizeRole } from '../../../../hooks/useLocalizeRole';
 import { useAppStore } from '../../../../stores/appStore';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useAgentRegistryStore } from '../../../../stores/agentRegistryStore';
@@ -33,6 +34,7 @@ import { removeCapability } from './SelectedCapabilityChips';
 import { ConnectorLogo } from '../../connectors/ConnectorLogo';
 import { RoleIcon } from '../../shared/RoleIcon';
 import { CapabilitySourceHover } from './CapabilitySourceHover';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 
 /** 和框内技能胶囊同一条溢出规则，只是底栏更窄所以上限更小 */
 const MAX_VISIBLE_MANUAL = 4;
@@ -46,6 +48,7 @@ const STATUS_DOT: Record<ExpertConnectorStatus, string> = {
 
 export const MountedConnectorIcons: React.FC = () => {
   const { t } = useI18n();
+  const localizeRole = useLocalizeRole();
   const text = t.chatInput.connectorSource;
   const hubText = t.expert.roleSkills;
   // MCP 状态看注册表的 mcpServers——它是**全量**（withMissingMcpServers 补齐了没进
@@ -131,7 +134,7 @@ export const MountedConnectorIcons: React.FC = () => {
 
   const visibleManual = manualExpanded ? manual : manual.slice(0, MAX_VISIBLE_MANUAL);
   const overflowCount = manual.length - Math.min(manual.length, MAX_VISIBLE_MANUAL);
-  const expertName = expert?.name || expert?.id || '';
+  const expertName = expert ? localizeRole(expert.id, { name: expert.displayName || expert.name || expert.id }).name : '';
 
   const statusLine = (item: Pick<ExpertConnectorSourceItem, 'status'>) => (
     <p className="mt-0.5 flex items-center gap-1 text-[11px] text-zinc-400">
@@ -311,9 +314,7 @@ export const MountedConnectorIcons: React.FC = () => {
           {/* 专家带的那颗：灰一档、无移除键——要关去能力中心，会话里只选不配 */}
           <div
             data-testid="expert-connector-badge"
-            aria-label={text.expertGroupAria
-              .replace('{expert}', expertName)
-              .replace('{count}', String(expertSource.items.length))}
+            aria-label={interpolatePlural(text.expertGroupAria, expertSource.items.length, { expert: expertName })}
             className={`relative inline-flex h-[24px] shrink-0 items-center gap-1 rounded-full border border-zinc-700/70 bg-zinc-800/40 px-1.5 text-xs text-zinc-400 ${
               expertSource.sessionOverridden ? 'opacity-60' : ''
             }`}

@@ -1,3 +1,6 @@
+import { CalendarDeleteUndo, canUndoCalendarDelete } from './MessageBubble/ToolCallDisplay/CalendarDeleteUndo';
+import { backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
+import { readHelperOutcomes } from '../../../utils/helperOutcomeCopy';
 import { getToolPreflightKind, toolPreflightCopy } from '../../../utils/toolPreflightPresentation';
 // ============================================================================
 // ToolStepGroup - 把相邻的工具调用折成一行 "Explored 2 files, 2 lists"
@@ -19,6 +22,8 @@ import {
   classifyToolName,
   humanizeToolGroupLabel,
   humanizeToolStep,
+  classifyToolCall,
+  parseDelegateSessionReceipt,
   isInternalStreamTool,
 } from '../../../utils/humanizeToolStep';
 import {
@@ -33,15 +38,24 @@ import { findPendingPlanApproval, getPlanApprovalRecord } from '../../../utils/p
 import { PlanApprovalEvidence } from '../../PlanApprovalCard';
 import { isDelegationTool } from '../../../utils/agentActivity';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
+import { buildToolStatusLineCopy, envWaitingStepText } from '../../../utils/toolStatusLinePresentation';
+import { resolveStreamInterruptionOutcomeKey } from '../../../i18n/outcomeWords';
 import { useAppStore } from '../../../stores/appStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { Button } from '../../primitives/Button';
 import { redactCredentialText } from '@shared/security/secretPatterns';
-import { isToolCallAwaitingApproval } from '../../../utils/sessionNeedsInput';
+import { foldSessionTaskStatus } from '../../../utils/foldSessionTaskStatus';
+import { useToolCallTerminalResolver } from '../../../hooks/useToolCallTerminalResolver';
+import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
+import { useEnvParkedStep } from '../../../hooks/useEnvParkedTarget';
+import { supersededEnvParkedCalls } from '../../../utils/envParkedTurn';
+import { interpolatePlural } from '../../../i18n/interpolate';
 
 interface ToolStepGroupProps {
   nodes: TraceNode[];
+  /** Full turn context: a permission card or assistant text can separate continuation groups. */
+  turnNodes?: TraceNode[];
   sessionId?: string;
   /** Streaming turn: default expanded so user sees live progress */
   defaultExpanded?: boolean;
@@ -54,17 +68,9 @@ interface ToolStepGroupProps {
 
 const EMPTY_RESOLVED_PERMISSION_REQUESTS: PermissionRequest[] = [];
 
-function resolveTraceToolStepStatus(
-  toolCall: NonNullable<TraceNode['toolCall']>,
-  awaitingApproval: boolean,
-): ToolStepStatus {
-  if (awaitingApproval) return 'pending-approval';
-  if (toolCall.result === undefined) return 'running';
-  return toolCall.success === false ? 'failed' : 'completed';
-}
-
 export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   nodes: sourceNodes,
+  turnNodes = sourceNodes,
   sessionId,
   defaultExpanded = false,
   isStreamingTurn = false,
@@ -72,45 +78,63 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   receiptTimestamp,
 }) => {
   const { t } = useI18n();
-  const nodes = useMemo(() => sourceNodes.map((node) => {
+  const supersededCalls = useMemo(() => isStreamingTurn ? new Set<string>() : supersededEnvParkedCalls(turnNodes), [turnNodes, isStreamingTurn]);
+  const nodes = useMemo(() => sourceNodes.filter(node => !supersededCalls.has(node.toolCall?.id ?? '')).map((node) => {
     const tc = node.toolCall;
     if (!tc || getToolPreflightKind({ name: tc.name, result: tc.result === undefined ? undefined : {
       toolCallId: tc.id, success: tc.success ?? true, output: tc.result, metadata: tc.metadata,
     } }) !== 'question') return node;
     return { ...node, toolCall: { ...tc, success: false } };
-  }), [sourceNodes]);
+  }), [sourceNodes, supersededCalls]);
   const sendPrompt = useMessageActionStore((state) => state.sendPrompt);
   const resolvedPermissionRequests = useAppStore((state) => (
     sessionId ? state.resolvedPermissionRequests?.[sessionId] : undefined
   )) ?? EMPTY_RESOLVED_PERMISSION_REQUESTS;
-  const pendingPermissionRequest = useAppStore((state) => state.pendingPermissionRequest);
-  const pendingPermissionSessionId = useAppStore((state) => state.pendingPermissionSessionId);
-  const queuedPermissionRequests = useAppStore((state) => state.queuedPermissionRequests);
-  const permissionState = useMemo(() => ({
-    pendingPermissionRequest,
-    pendingPermissionSessionId,
-    queuedPermissionRequests,
-  }), [pendingPermissionRequest, pendingPermissionSessionId, queuedPermissionRequests]);
+  const terminalCalls = useMemo(() => nodes.flatMap(node => node.toolCall
+    ? [{ node, toolCall: traceTerminalToolCall(node.toolCall), agentId: node.metadata?.agentTeam?.agentId }] : []), [nodes]);
+  const resolveToolCallTerminalState = useToolCallTerminalResolver(sessionId, terminalCalls);
+  const terminalById = useMemo(() => new Map(terminalCalls.map(({ node, toolCall, agentId }) => [toolCall.id,
+    resolveToolCallTerminalState(toolCall, node.metadata?.streamInterruptionReason ?? (node.metadata?.streamRecovery ? 'app-restart' : undefined),
+      agentId, isStreamingTurn ? true : undefined)] as const)), [terminalCalls, resolveToolCallTerminalState, isStreamingTurn]);
   // 主流可见节点：过滤 ToolSearch 等纯内部动作（仍可在混合组的展开明细里看到）
   const streamVisibleNodes = useMemo(
     () => nodes.filter((n) => {
       const name = n.toolCall?.name;
-      return !name || !isInternalStreamTool(name);
+      return (!name || !isInternalStreamTool(name)) && terminalById.get(n.toolCall?.id ?? '')?.state !== 'hidden';
     }),
-    [nodes],
+    [nodes, terminalById],
   );
+  const envParkedStep = useEnvParkedStep(sessionId);
   const label = useMemo(() => {
     if (streamVisibleNodes.length === 0) return '';
     if (streamVisibleNodes.length === 1) {
       const tc = streamVisibleNodes[0].toolCall;
       if (tc) {
         const connectorId = findConnectorIdForToolName(tc.name);
-        const stepStatus = resolveTraceToolStepStatus(
-          tc,
-          isToolCallAwaitingApproval(tc.id, sessionId, permissionState),
-        );
+        const terminal = terminalById.get(tc.id);
+        if (!terminal) return '';
+        // 陈旧未完成（会话已离线）：与展开行同一句中断文案（buildToolStatusLineCopy
+        // 就是 ToolHeader 渲染 interrupted 态用的那个装配器），不进进行时词表。
+        // 中断行自带动作（连接器名已在动作里），不再另加连接器前缀——否则成了
+        // 「日历 · 已中断 · 日历 · 查询日程未成功」（N-FIX-STEP-HEADER-AND-STOPPED-ROW-REPEAT）。
+        if (terminal.state === 'interrupted') {
+          return buildToolStatusLineCopy({
+            status: 'interrupted',
+            toolCall: {
+              name: tc.name,
+              arguments: tc.args,
+              shortDescription: tc.shortDescription,
+              stepLabel: tc.stepLabel,
+            },
+            envWaitingTarget: envParkedStep?.toolCallId === tc.id ? envParkedStep.target : undefined,
+            envWaitingLogin: envParkedStep?.toolCallId === tc.id ? envParkedStep.login : undefined,
+            envWaitingRuntime: envParkedStep?.toolCallId === tc.id ? envParkedStep.isRuntime : undefined,
+          }, t).line;
+        }
+        const stepStatus = terminal.stepStatus;
         const preflight = toolPreflightCopy({ name: tc.name, arguments: tc.args, result: tc.result === undefined ? undefined : {
-          toolCallId: tc.id, success: tc.success ?? true, error: tc.success === false ? tc.result : undefined, output: tc.result, metadata: tc.metadata,
+          toolCallId: tc.id, success: tc.success ?? true, error: tc.success === false ? tc.result : undefined, output: tc.result,
+          metadata: tc.recovered ? { ...tc.metadata, recovered: true } : tc.metadata,
         } }, t);
         const step = preflight?.action ?? humanizeToolStep(
           tc.name,
@@ -119,7 +143,8 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           tc.shortDescription,
           stepStatus,
           tc.stepLabel,
-          { connectorPrefixRendered: Boolean(connectorId) },
+          { notRun: terminal.notRun, skipped: terminal.skipped, handedOff: terminal.handedOff, helperOutcomes: readHelperOutcomes(tc.metadata), connectorPrefixRendered: Boolean(connectorId), delegationReceipt: tc.name === 'delegate_session'
+            ? parseDelegateSessionReceipt({ success: tc.success, output: tc.result }) : undefined },
         );
         if (!connectorId) return step;
         const connector = getHumanToolLabel({
@@ -139,6 +164,10 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     const byStatus = new Map<ToolStepStatus, string[]>();
     let blockedCommands = 0;
     let blockedSteps = 0;
+    let skippedBash = 0;
+    let staleUnfinished = 0;
+    const notRunNames: string[] = [];
+    let envWaiting: { target: string; login: boolean; isRuntime: boolean } | undefined;
     for (const node of streamVisibleNodes) {
       const tc = node.toolCall;
       if (!tc) continue;
@@ -148,7 +177,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       //  · 仍要计数——直接 continue 会让「WebSearch 失败 → WebFetch 失败 → 模型给出答案」
       //    这种整组都被过滤的情形 label 变成空串，撞上下面 `!label` 的守卫，整个工具组
       //    从时间线上消失，用户连「搜索发生过」都不知道。
-      const benign = isAutoLoadedRetry(tc.metadata) || tc.recovered;
+      const benign = isAutoLoadedRetry(tc.metadata) || (tc.recovered && !terminalById.get(tc.id)?.handedOff);
       const preflight = benign ? null : getToolPreflightKind({ name: tc.name, result: tc.result === undefined ? undefined : {
         toolCallId: tc.id, success: tc.success ?? true, error: tc.success === false ? tc.result : undefined, output: tc.result, metadata: tc.metadata,
       } });
@@ -157,17 +186,39 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         else blockedSteps += 1;
         continue;
       }
+      // 陈旧未完成（会话已离线）：不进进行时/未成功词表，统一用展开行同源的
+      // 中断结局词收口（多步组没有逐条人话行，只报结局词，明细展开可看）。
+      if (terminalById.get(tc.id)?.state === 'interrupted') {
+        if (envParkedStep?.toolCallId === tc.id) envWaiting = { target: envParkedStep.target, login: envParkedStep.login, isRuntime: envParkedStep.isRuntime };
+        else staleUnfinished += 1;
+        continue;
+      }
+      if (terminalById.get(tc.id)?.skipped) {
+        skippedBash += 1;
+        continue;
+      }
       const stepStatus = benign
         ? 'completed'
-        : resolveTraceToolStepStatus(tc, isToolCallAwaitingApproval(tc.id, sessionId, permissionState));
+        : terminalById.get(tc.id)?.stepStatus ?? 'completed';
       byStatus.set(stepStatus, [...(byStatus.get(stepStatus) ?? []), tc.name]);
+      if (!benign && terminalById.get(tc.id)?.notRun) notRunNames.push(tc.name);
     }
+    if (skippedBash && !byStatus.has('completed')) byStatus.set('completed', []);
     return [
-      ...Array.from(byStatus, ([stepStatus, names]) => humanizeToolGroupLabel(names, t, stepStatus)),
-      blockedCommands ? t.deliveryExperience.blockedCommands.replace('{count}', String(blockedCommands)) : '',
-      blockedSteps ? t.deliveryExperience.blockedSteps.replace('{count}', String(blockedSteps)) : '',
+      ...Array.from(byStatus, ([stepStatus, names]) => {
+        if (stepStatus === 'completed') return humanizeToolGroupLabel(names, t, stepStatus, false, skippedBash);
+        if (stepStatus !== 'failed' || notRunNames.length === 0) return humanizeToolGroupLabel(names, t, stepStatus);
+        const rest = [...names];
+        for (const name of notRunNames) rest.splice(rest.indexOf(name), 1);
+        return [humanizeToolGroupLabel(notRunNames, t, 'failed', true), humanizeToolGroupLabel(rest, t, 'failed')]
+          .filter(Boolean).join(t.deliveryExperience.labelSeparator);
+      }),
+      staleUnfinished ? t.outcomeWords[resolveStreamInterruptionOutcomeKey(undefined)].timeline.label : '',
+      envWaiting ? (envWaiting.isRuntime ? t.durableStopped.envPreparingStep.replace('{target}', envWaiting.target) : envWaitingStepText(t, envWaiting.target, envWaiting.login)) : '',
+      blockedCommands ? interpolatePlural(t.deliveryExperience.blockedCommands, blockedCommands) : '',
+      blockedSteps ? interpolatePlural(t.deliveryExperience.blockedSteps, blockedSteps) : '',
     ].filter(Boolean).join(t.deliveryExperience.labelSeparator);
-  }, [permissionState, sessionId, streamVisibleNodes, t]);
+  }, [terminalById, streamVisibleNodes, t, envParkedStep]);
 
   const status = useMemo<'pending-approval' | 'streaming' | 'partial' | 'error' | 'ok'>(() => {
     let hasError = false;
@@ -178,58 +229,43 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       if (!tc) continue;
       // 自动加载重试 + 已恢复的失败都是良性/已收尾状态，不参与组状态判定
       // （否则组会卡 error/partial、顶红、一直展开，把成功的一轮演成翻车）。
-      if (isAutoLoadedRetry(tc.metadata) || tc.recovered) continue;
-      if (tc.result === undefined && isToolCallAwaitingApproval(tc.id, sessionId, permissionState)) {
-        return 'pending-approval';
-      }
-      if (tc.result === undefined) {
-        hasRunning = true;
-        continue;
-      }
-      if (tc.success === false) hasError = true;
-      if (tc.success === true || (tc.result !== undefined && tc.success !== false)) {
-        hasSuccess = true;
-      }
+      const terminal = terminalById.get(tc.id);
+      if (isAutoLoadedRetry(tc.metadata) || (tc.recovered && !terminal?.handedOff)) continue;
+      if (!terminal) continue;
+      if (terminal.stepStatus === 'pending-approval') return 'pending-approval';
+      if (terminal.state === 'running') hasRunning = true;
+      if (terminal.state === 'failed') hasError = true;
+      if (terminal.state === 'completed' || terminal.state === 'hidden') hasSuccess = true;
     }
     if (hasError && (hasSuccess || hasRunning)) return 'partial';
     if (hasError) return 'error';
     return hasRunning ? 'streaming' : 'ok';
-  }, [nodes, permissionState, sessionId]);
+  }, [nodes, terminalById]);
 
   // 构造 ToolCallDisplay 需要的 ToolCall 对象
   const toolCalls = useMemo<ToolCall[]>(() => {
     return nodes
       .map((n) => {
         if (!n.toolCall) return null;
-        const tc = n.toolCall;
-        return {
-          id: tc.id,
-          name: tc.name,
-          arguments: tc.args,
-          _streaming: tc._streaming,
-          shortDescription: tc.shortDescription,
-          stepLabel: tc.stepLabel,
-          targetContext: tc.targetContext,
-          expectedOutcome: tc.expectedOutcome,
-          liveOutput: tc.liveOutput,
-          result:
-            tc.result !== undefined
-              ? {
-                  toolCallId: tc.id,
-                  success: tc.success ?? true,
-                  output: tc.success !== false ? tc.result : undefined,
-                  error: tc.success === false ? tc.result : undefined,
-                  duration: tc.duration,
-                  outputPath: tc.outputPath,
-                  metadata: tc.recovered
-                    ? { ...(tc.metadata || {}), recovered: true }
-                    : tc.metadata,
-                }
-              : undefined,
-        } as ToolCall;
+        if (terminalById.get(n.toolCall.id)?.state === 'hidden') return null;
+        return traceTerminalToolCall(n.toolCall);
       })
       .filter((x): x is ToolCall => !!x);
-  }, [nodes]);
+  }, [nodes, terminalById]);
+  const toolCallGroups = useMemo(() => {
+    const groups: ReturnType<typeof foldSessionTaskStatus> = [];
+    let visible: ToolCall[] = [];
+    for (const { toolCall } of terminalCalls) {
+      if (terminalById.get(toolCall.id)?.state === 'hidden') {
+        groups.push(...foldSessionTaskStatus(visible));
+        visible = [];
+      } else {
+        visible.push(toolCall);
+      }
+    }
+    groups.push(...foldSessionTaskStatus(visible));
+    return groups;
+  }, [terminalCalls, terminalById]);
   const receiptCacheRef = useRef(new Map<string, ToolReceiptPresentation>());
   const receiptByToolCallId = (() => {
     const liveToolCallIds = new Set(toolCalls.map((toolCall) => toolCall.id));
@@ -268,6 +304,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     const p = t.decisionCard.permission;
     const requestDetails = request.details as Record<string, unknown>;
     const denied = request.decision === 'deny' || request.decision === 'never';
+    const deniedOnce = request.decision === 'deny';
     const timedOut = request.decision === 'timeout';
     const superseded = request.decision === 'superseded';
     const statusLabel = superseded
@@ -293,8 +330,20 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         : humanizedStep;
     const details = redactCredentialText(JSON.stringify(request.details, null, 2));
 
-    return [{ request, statusLabel, stepLabel, details, timedOut, denied }];
+    const allowed = !denied && !timedOut && !superseded;
+    return [{ request, statusLabel, stepLabel, details, timedOut, denied, deniedOnce, nodeIndex: nodes.indexOf(node), foldKey: allowed && request.tool === 'ExcelAutomate' ? `${request.tool}:${classifyToolCall(request.tool, requestDetails)}` : null }];
   }), [nodes, resolvedPermissionRequests, t]);
+  // 连续、同工具同步骤类的「你已允许」折成一行带次数；拒绝 / 超时 / 被顶替从不折叠。
+  const permissionEvidenceRows = useMemo(() => permissionEvidence.reduce<Array<typeof permissionEvidence[number] & { count: number }>>((rows, item) => {
+    const last = rows[rows.length - 1];
+    if (last && item.foldKey && last.foldKey === item.foldKey && last.nodeIndex + last.count === item.nodeIndex) {
+      last.count += 1;
+      last.details = `${last.details}\n${item.details}`;
+      return rows;
+    }
+    rows.push({ ...item, count: 1 });
+    return rows;
+  }, []), [permissionEvidence]);
   // 来自本组里一条已解析的 PermissionRequest——真的「有人/有界面做了这个决定」。
   // 只有它才可以抢在 failureReason 之前：仅凭 metadata.failureCode 的那种猜测（很可能是
   // CLI auto 档 fail-closed、从没到过人眼）由 humanizeToolFailureReason / preflight
@@ -302,11 +351,15 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   // （原先还挂了一档 toolFailureCode 兜底，已删：它不可达——那一行只在 status 为
   //   partial/error 时渲染，而那两种状态成立就必然存在 success===false 的 toolCall，
   //   failureReason 于是必非空，永远轮不到那一档。）
-  const permissionRequestOutcome = permissionEvidence.some(({ denied }) => denied)
-    ? t.outcomeWords['failed-approval-denied'].timeline
-    : permissionEvidence.some(({ timedOut }) => timedOut)
-      ? t.outcomeWords['failed-timeout'].timeline
-      : null;
+  const permissionRequestReason = permissionEvidence.some(({ deniedOnce }) => deniedOnce)
+    ? t.decisionCard.permission.deniedReasonWithNextStep
+      .replace('{reason}', t.outcomeWords['failed-approval-denied'].timeline.reason)
+      .replace('{nextStep}', t.decisionCard.permission.deniedNextStep)
+    : permissionEvidence.some(({ denied }) => denied)
+      ? t.outcomeWords['failed-approval-denied'].timeline.reason
+      : permissionEvidence.some(({ timedOut }) => timedOut)
+        ? t.outcomeWords['failed-timeout'].timeline.reason
+        : null;
   const planApproval = useMemo(
     () => toolCalls.map(getPlanApprovalRecord).find((record) => record !== null) ?? null,
     [toolCalls],
@@ -344,13 +397,13 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   // 不是 tc._streaming 参数流标记——同一工具参数流完时 result 仍未到位也算在跑）。
   const runningToolCall = useMemo<ToolCall | null>(() => {
     for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
-      if (toolCalls[i].result === undefined) return toolCalls[i];
+      if (terminalById.get(toolCalls[i].id)?.state === 'running') return toolCalls[i];
     }
     return null;
-  }, [toolCalls]);
+  }, [toolCalls, terminalById]);
   const completedStepsCount = useMemo(
-    () => toolCalls.filter((tc) => tc.result !== undefined).length,
-    [toolCalls],
+    () => toolCalls.filter((tc) => terminalById.get(tc.id)?.state === 'completed').length,
+    [toolCalls, terminalById],
   );
   const isFailureStatus = status === 'error' || status === 'partial';
   const needsUserActionShell = isFailureStatus && hasEscalatedError;
@@ -375,19 +428,27 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   const failureReason = useMemo(() => {
     // 与组头 label 同口径：已恢复/自动重试的失败不算数，否则会出现 label 说「1 条未成功」、
     // 原因行说「2 失败」这种自相矛盾。
-    const failedCalls = toolCalls.filter((toolCall) => toolCall.result?.success === false
+    // 已交给后台任务的调用不是它自己的失败：任务失败时读任务的人话原因，其余情况不报失败。
+    const handedOffFailure = toolCalls.map((toolCall) => terminalById.get(toolCall.id))
+      .find((terminal) => terminal?.handedOffOutcome === 'failed' && terminal.handoffTask);
+    const unsettled = toolCalls.filter((toolCall) => toolCall.result?.success === false
+      && !terminalById.get(toolCall.id)?.handedOff
       && !isAutoLoadedRetry(toolCall.result?.metadata) && toolCall.result?.metadata?.recovered !== true);
-    if (failedCalls.length === 0) return null;
+    // 从未执行的作废步不是失败：不进失败计数；全是作废步时只读第一条「未执行 · 原因」。
+    const failedCalls = unsettled.filter((toolCall) => !terminalById.get(toolCall.id)?.notRun);
+    if (failedCalls.length === 0 && handedOffFailure?.handoffTask) return backgroundTaskFailureCopy(handedOffFailure.handoffTask, t);
+    if (failedCalls.length === 0) return unsettled.length > 0 ? humanizeToolFailureReason(unsettled[0], t) : null;
     if (failedCalls.length === 1) return humanizeToolFailureReason(failedCalls[0], t);
     return t.toolGroup.summaryFailed.replace('{count}', String(failedCalls.length));
-  }, [t, toolCalls]);
+  }, [t, toolCalls, terminalById]);
   const outputCount = useMemo(() => {
     return toolCalls.filter((toolCall) => hasToolOutputArtifact(toolCall)).length;
   }, [toolCalls]);
   // 结局优先：这组里有多少次失败已被后续成功恢复——只用于安静地标个「已恢复」，不顶红。
+  // skipped（从未执行）的行虽会被投影层降级成 recovered，但不是「失败后恢复」，不计入。
   const recoveredCount = useMemo(
-    () => nodes.filter((n) => n.toolCall?.recovered).length,
-    [nodes],
+    () => nodes.filter((n) => n.toolCall?.recovered && !terminalById.get(n.toolCall.id)?.skipped && !terminalById.get(n.toolCall.id)?.handedOff).length,
+    [nodes, terminalById],
   );
   const totalDuration = useMemo(() => {
     const total = toolCalls.reduce((sum, toolCall) => sum + (toolCall.result?.duration ?? 0), 0);
@@ -408,27 +469,30 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   if (streamVisibleNodes.length === 0 || !label) {
     return null;
   }
-  if (toolCalls.length === 1 && interruptedNode) {
+  // 单步中断（含陈旧未完成、等环境授权）只出一行：不再套一层组头，组头和展开行就不会逐字重复。
+  if (toolCalls.length === 1 && (interruptedNode || terminalById.get(toolCalls[0].id)?.state === 'interrupted')) {
     const toolCall = toolCalls[0];
     return (
       <div className="my-0.5">
         <ToolCallDisplay
+          sessionLive={isStreamingTurn || undefined}
+          agentId={nodes.find(node => node.toolCall?.id === toolCall.id)?.metadata?.agentTeam?.agentId}
           toolCall={toolCall}
           index={0}
           total={1}
           compact
-          statusOverride="interrupted"
-          interruptionReason={interruptedNode.metadata?.streamInterruptionReason ?? 'app-restart'}
+          interruptionReason={interruptedNode ? interruptedNode.metadata?.streamInterruptionReason ?? 'app-restart' : undefined}
           mediaContext={{
             sessionId,
-            messageId: interruptedNode.messageId || toolCall.id,
+            messageId: interruptedNode?.messageId || nodes.find((node) => node.toolCall?.id === toolCall.id)?.messageId || toolCall.id,
           }}
         />
       </div>
     );
   }
 
-  if (toolCalls.length === 1 && isDelegationTool(toolCalls[0].name)) {
+  if ((nodes.length === 1 && toolCalls.length === 1 && isDelegationTool(toolCalls[0].name))
+    || (nodes.length === toolCalls.length && toolCallGroups.length === 1 && toolCallGroups[0].count > 1)) {
     const toolCall = toolCalls[0];
     return (
       <div
@@ -437,7 +501,10 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         style={!isStreamingTurn ? getDeferredContentStyle('toolCard') : undefined}
       >
         <ToolCallDisplay
+          sessionLive={isStreamingTurn || undefined}
+          agentId={nodes.find(node => node.toolCall?.id === toolCall.id)?.metadata?.agentTeam?.agentId}
           toolCall={toolCall}
+          statusCheckCount={toolCallGroups[0].count}
           index={0}
           total={1}
           compact
@@ -496,8 +563,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           <span data-testid="tool-group-head-label" className="block break-words text-xs leading-5">{status === 'pending-approval' ? <span data-testid="tool-group-head-status">{`${t.toolStepHumanize.pendingApprovalStatus} · `}</span> : status === 'streaming' ? <span data-testid="tool-group-head-status">{`${t.toolGroup.statusRunning} · `}</span> : ''}{label}</span>
           {(status === 'partial' || status === 'error') && (
             <span className={`mt-0.5 block whitespace-normal break-words text-xs leading-5 ${hasEscalatedError ? 'text-badge-danger' : 'text-zinc-400'}`}>
-              {status === 'partial' ? `${t.toolGroup.statusPartial} · ` : ''}
-              {permissionRequestOutcome?.reason ?? failureReason ?? t.toolStepHumanize.failureReasonMissing}
+              {permissionRequestReason ?? failureReason ?? t.toolStepHumanize.failureReasonMissing}
             </span>
           )}
         </span>
@@ -510,7 +576,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           </span>
         )}
         {status !== 'ok' && outputCount > 0 && (
-          <span className="flex-shrink-0 rounded bg-white/[0.03] px-1.5 py-0.5 text-[10px] text-zinc-500">{t.toolGroup.outputCount.replace('{count}', String(outputCount))}</span>
+          <span className="flex-shrink-0 rounded bg-white/[0.03] px-1.5 py-0.5 text-[10px] text-zinc-500">{interpolatePlural(t.toolGroup.outputCount, outputCount)}</span>
         )}
         {totalDuration && (
           <span
@@ -522,7 +588,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         )}
       </button>
 
-      {permissionEvidence.map(({ request, statusLabel, stepLabel, details, timedOut, denied }) => (
+      {permissionEvidenceRows.map(({ request, statusLabel, stepLabel, details, timedOut, denied, deniedOnce, count }) => (
         <div
           key={request.id}
           className="ml-4 flex items-start gap-2 pl-3 text-[11px] leading-5 text-zinc-500"
@@ -534,8 +600,16 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
                 ? `${t.outcomeWords['failed-approval-denied'].timeline.label} · ${t.outcomeWords['failed-approval-denied'].timeline.reason} · ${stepLabel}`
                 : timedOut
                   ? `${t.outcomeWords['failed-timeout'].timeline.label} · ${t.outcomeWords['failed-timeout'].timeline.reason} · ${stepLabel}`
-                  : `${statusLabel} · ${stepLabel}`}
+                  : `${statusLabel} · ${stepLabel}${count > 1 ? ` · ${t.decisionCard.permission.settledAllowedFolded.replace('{count}', String(count))}` : ''}`}
             </summary>
+            {deniedOnce && (
+              <p
+                className="mt-1 whitespace-normal break-words text-[11px] leading-4 text-zinc-400"
+                data-testid="permission-decision-denied-next-step"
+              >
+                {t.decisionCard.permission.deniedNextStep}
+              </p>
+            )}
             <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border-subtle bg-surface-primary px-2 py-1.5 text-[10px] leading-4 text-zinc-500">
               {details}
             </pre>
@@ -554,10 +628,18 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         </div>
       ))}
 
+      {/* 删一条日程后的「撤销」挂在组这一层：步骤组默认收起，挂在展开后的步骤里用户找不到（真机第四轮） */}
+      {toolCalls.filter(canUndoCalendarDelete).map((toolCall) => (
+        <div key={`undo-${toolCall.id}`} className="ml-4 pl-3">
+          <CalendarDeleteUndo toolCall={toolCall} sessionId={sessionId ?? undefined} />
+        </div>
+      ))}
+
       {tier === 'truncated' && (
         <div className="ml-4 mt-1 space-y-1 pl-3">
           {truncatedRunningToolCall && (
             <ToolCallDisplay
+                sessionLive={isStreamingTurn || undefined}
               toolCall={truncatedRunningToolCall}
               index={0}
               total={1}
@@ -572,7 +654,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           )}
           {completedStepsCount > 0 && (
             <div className="pl-1 text-[10px] text-zinc-600">
-              {t.toolGroup.completedSteps.replace('{count}', String(completedStepsCount))}
+              {interpolatePlural(t.toolGroup.completedSteps, completedStepsCount)}
             </div>
           )}
         </div>
@@ -580,15 +662,18 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
 
       {tier === 'expanded' && (
         <div className="ml-4 mt-1 space-y-1 border-l border-zinc-800 pl-3">
-          {toolCalls.map((tc, i) => (
+          {toolCallGroups.map(({ toolCall: tc, count }, i) => (
             <div
               key={tc.id}
               data-trace-id={typeof tc.result?.metadata?.traceId === 'string' ? tc.result.metadata.traceId : undefined}
             >
               <ToolCallDisplay
+              sessionLive={isStreamingTurn || undefined}
+                agentId={nodes.find(node => node.toolCall?.id === tc.id)?.metadata?.agentTeam?.agentId}
                 toolCall={tc}
+                statusCheckCount={count}
                 index={i}
-                total={toolCalls.length}
+                total={toolCallGroups.length}
                 compact
                 mediaContext={{
                   sessionId,
@@ -625,6 +710,7 @@ function isReadOrSearchTool(name: string): boolean {
     'Glob',
     'LS',
     'list_directory',
+    'ListDirectory',
   ].includes(name);
 }
 

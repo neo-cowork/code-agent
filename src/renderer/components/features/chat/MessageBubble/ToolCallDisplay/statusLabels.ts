@@ -7,9 +7,10 @@
 import type { ToolStatus } from './styles';
 import type { ToolCall } from '@shared/contract';
 import type { Translations } from '../../../../../i18n';
-import { humanizeToolFailureReason, resolveToolTerminalOutcomeKey } from '../../../../../utils/toolExecutionPresentation';
+import { humanizeToolFailureReason, resolveParkedApprovalClosureCopy, resolveToolTerminalOutcomeKey } from '../../../../../utils/toolExecutionPresentation';
 import { resolveStreamInterruptionOutcomeKey } from '../../../../../i18n/outcomeWords';
 import type { StreamInterruptionReason } from '@shared/contract';
+import { interpolatePlural } from '../../../../../i18n/interpolate';
 
 type StatusLabels = Pick<Translations['toolStatus']['default'], 'preparing' | 'running'>;
 
@@ -44,7 +45,15 @@ export function getToolStatusLabel(
       return toolCall._streaming ? labels.preparing : labels.running;
     case 'success':
       if (toolCall.name === 'spawn_agent') {
-        const background = toolCall.result?.output?.includes('spawned in background')
+        const metadata = toolCall.result?.metadata;
+        // 已改写成人话的回执（toDelegationDisplayToolCall）里找不到英文标记；
+        // 结构化的派发事实（后台标记 / 派发时状态 running）才是判据，别因改写退成「已完成」。
+        const background = metadata?.transferredToBackground === true
+          || metadata?.background === true
+          || (metadata?.result as { background?: unknown } | undefined)?.background === true
+          || (metadata?.action === 'spawn' && metadata?.status === 'running')
+          || toolCall.result?.output?.includes('exceeded foreground budget and continues in background')
+          || toolCall.result?.output?.includes('spawned in background')
           || toolCall.result?.output?.includes('Status: running');
         return background
           ? t.chat.delegationReceipt.dispatched
@@ -52,6 +61,8 @@ export function getToolStatusLabel(
       }
       return enrichCompletedLabel(toolCall, t);
     case 'error': {
+      const notRun = resolveParkedApprovalClosureCopy(toolCall, t);
+      if (notRun) return notRun;
       const outcome = t.outcomeWords[resolveToolTerminalOutcomeKey(toolCall)].timeline;
       const reason = humanizeToolFailureReason(toolCall, t);
       if (reason === outcome.label || reason === `${outcome.label} · ${outcome.reason}`) return reason;
@@ -95,19 +106,19 @@ function enrichCompletedLabel(toolCall: ToolCall, t: Translations): string | nul
 
   if (name === 'Grep') {
     const match = output.match(/(\d+)\s*match/i);
-    if (match) return t.toolStatus.grepMatches.replace('{count}', match[1]);
+    if (match) return interpolatePlural(t.toolStatus.grepMatches, Number(match[1]));
     if (isEmptyMatchForStatusLine(toolCall)) return t.toolStatus.grepNoMatches;
   }
 
   if (name === 'Glob') {
     const match = output.match(/(\d+)\s*file/i);
-    if (match) return t.toolStatus.globFiles.replace('{count}', match[1]);
+    if (match) return interpolatePlural(t.toolStatus.globFiles, Number(match[1]));
     if (isEmptyMatchForStatusLine(toolCall)) return t.toolStatus.grepNoMatches;
   }
 
   if (name === 'Read') {
     const match = output.match(/(\d+)\s*lines?\b/i);
-    if (match) return t.toolStatus.readLines.replace('{count}', match[1]);
+    if (match) return interpolatePlural(t.toolStatus.readLines, Number(match[1]));
   }
 
   if (name === 'Bash' || name === 'bash') {

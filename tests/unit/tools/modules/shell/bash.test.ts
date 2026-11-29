@@ -3,11 +3,12 @@
 // ============================================================================
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { dirname, join, parse, resolve } from 'path';
 import { resetPolicyEngine, getPolicyEngine } from '../../../../../src/host/permissions/policyEngine';
 import { getPolicyEnforcer, resetPolicyEnforcer } from '../../../../../src/host/security/policyEnforcer';
+import { classifyEnvBlocker } from '../../../../../src/host/permissions/envAssist/classify';
 import type {
   ToolContext,
   CanUseToolFn,
@@ -53,7 +54,7 @@ const handoverTimedOutCommandMock = vi.fn();
 const createPtySessionMock = vi.fn();
 const getPtySessionOutputMock = vi.fn();
 
-vi.mock('../../../../../src/host/tools/shell/backgroundTasks', () => ({
+vi.mock('../../../../../src/host/tools/shell/backgroundTasks', async (importOriginal) => ({ ...await importOriginal<typeof import('../../../../../src/host/tools/shell/backgroundTasks')>(),
   startBackgroundTask: (...args: unknown[]) => startBackgroundTaskMock(...args),
 }));
 
@@ -117,6 +118,10 @@ import { getSandboxManager } from '../../../../../src/host/sandbox';
 import { resolveCanonicalRunPath } from '../../../../../src/host/runtime/runContext';
 import { BASH } from '../../../../../src/shared/constants';
 import { resolveToolResultBudget } from '../../../../../src/host/context/layers/toolResultBudget';
+import type { ToolCall } from '../../../../../src/shared/contract';
+import { readModule } from '../../../../../src/host/tools/modules/file/read';
+import { zh, en } from '../../../../../src/renderer/i18n';
+import { humanizeToolError, humanizeToolFailureReason } from '../../../../../src/renderer/utils/toolExecutionPresentation';
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -316,7 +321,7 @@ describe('bashModule (native)', () => {
       }
     });
 
-    it('returns non-zero exit as FS_ERROR with stderr/stdout merged into meta.output', async () => {
+    it('returns non-zero exit as COMMAND_FAILED with stderr/stdout merged into meta.output', async () => {
       const handler = await bashModule.createHandler();
       const result = await handler.execute(
         { command: 'exit 1' },
@@ -326,7 +331,7 @@ describe('bashModule (native)', () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error).toBeDefined();
-        expect(result.code).toBe('FS_ERROR');
+        expect(result.code).toBe('COMMAND_FAILED');
         expect(result.meta?.shellPath).toBeDefined();
       }
     });
@@ -765,7 +770,7 @@ describe('bashModule (native)', () => {
       }
     });
 
-    it('returns FS_ERROR when startBackgroundTask fails', async () => {
+    it('returns COMMAND_FAILED when startBackgroundTask fails', async () => {
       startBackgroundTaskMock.mockReturnValue({
         success: false,
         error: 'too many tasks',
@@ -778,7 +783,7 @@ describe('bashModule (native)', () => {
       );
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.code).toBe('FS_ERROR');
+        expect(result.code).toBe('COMMAND_FAILED');
         expect(result.error).toContain('too many tasks');
       }
     });
@@ -796,7 +801,7 @@ describe('bashModule (native)', () => {
       );
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.code).toBe('FS_ERROR');
+        expect(result.code).toBe('COMMAND_FAILED');
         expect(result.error).toContain('spawn npx ENOENT');
         expect(result.error).toContain('依赖');
         expect(result.error).toContain('npx');
@@ -852,7 +857,7 @@ describe('bashModule (native)', () => {
       }
     });
 
-    it('wait_for_completion failure path returns FS_ERROR with exit code', async () => {
+    it('wait_for_completion failure path returns COMMAND_FAILED with exit code', async () => {
       createPtySessionMock.mockReturnValue({
         success: true,
         sessionId: 'pty-3',
@@ -872,12 +877,12 @@ describe('bashModule (native)', () => {
       );
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.code).toBe('FS_ERROR');
+        expect(result.code).toBe('COMMAND_FAILED');
         expect(result.error).toContain('exited with code 2');
       }
     });
 
-    it('createPtySession failure surfaces as FS_ERROR', async () => {
+    it('createPtySession failure surfaces as COMMAND_FAILED', async () => {
       createPtySessionMock.mockReturnValue({
         success: false,
         error: 'pty unavailable',
@@ -890,7 +895,7 @@ describe('bashModule (native)', () => {
       );
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.code).toBe('FS_ERROR');
+        expect(result.code).toBe('COMMAND_FAILED');
         expect(result.error).toContain('pty unavailable');
       }
     });
@@ -959,7 +964,7 @@ describe('bash failure diagnostics', () => {
       sandboxed: true,
       workingDirectory: '/tmp/project',
     });
-    expect(denied).toContain('沙盒拒绝：/Users/tester/x（沙盒只允许写 /tmp/project 与临时目录）');
+    expect(denied).toContain('沙盒拒绝：/Users/tester/x（沙盒只允许写 /tmp/project 与临时目录）。原文件内容没有被改动。下一步：请用户在对话里确认要写入这个位置（或写明「输出目录：路径」），也可以先把文件写到工作目录内再交付。');
 
     expect(diagnoseBashFailure({
       command: 'touch ~/x',
@@ -999,10 +1004,117 @@ describe('bashModule failure diagnostics wiring', () => {
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.code).toBe('FS_ERROR');
+      expect(result.code).toBe('COMMAND_FAILED');
       expect(result.error).toContain('可能');
       expect(result.error).toContain('kill');
     }
+  });
+
+  it.skipIf(process.platform !== 'darwin').each([
+    ['screencapture', 'could not create image from display', '屏幕录制'],
+    ['osascript', 'execution error: Not authorized to send Apple events to "Finder". (-1743)', '自动化'],
+    ['osascript', 'execution error: System Events got an error: osascript is not allowed assistive access. (-1719)', '辅助功能'],
+  ])('foreground exit 1 with macOS privacy refusal %s %s names the System Settings page', async (tool, stderr, page) => {
+    vi.stubEnv('SSH_CONNECTION', '');
+    vi.stubEnv('SSH_TTY', '');
+    vi.stubEnv('SSH_CLIENT', '');
+    try {
+      const handler = await bashModule.createHandler();
+      const result = await handler.execute(
+        { command: `${tool}() { printf '%s\\n' '${stderr}' >&2; return 1; }; ${tool} -x out.png` },
+        makeCtx(),
+        allowAll,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toContain(`诊断：`);
+        expect(result.error).toContain(`隐私与安全性 > ${page}」打开 Neo`);
+        // No new card: Bash never feeds the env-assist classifier a notice.
+        expect(classifyEnvBlocker({ toolName: 'Bash', result, sessionId: 's', runId: 'r' })).toBeNull();
+        expect((result as { meta?: Record<string, unknown> }).meta?.envAssist).toBeUndefined();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.skipIf(process.platform !== 'darwin')('foreground exit 1 from an unrelated command quoting a refusal gets no privacy line', async () => {
+    vi.stubEnv('SSH_CONNECTION', '');
+    vi.stubEnv('SSH_TTY', '');
+    vi.stubEnv('SSH_CLIENT', '');
+    try {
+      const handler = await bashModule.createHandler();
+      const result = await handler.execute(
+        { command: `printf '%s\\n' 'could not create image from display' >&2; exit 1` },
+        makeCtx(),
+        allowAll,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).not.toContain('隐私与安全性');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  describe('foreground exit 0 with macOS privacy refusal', () => {
+    const SC = 'could not create image from display';
+    const AUTO = 'execution error: Not authorized to send Apple events to "Finder". (-1743)';
+    const run = async (command: string) => {
+      const handler = await bashModule.createHandler();
+      return handler.execute({ command }, makeCtx(), allowAll);
+    };
+    const noSsh = () => {
+      vi.stubEnv('SSH_CONNECTION', '');
+      vi.stubEnv('SSH_TTY', '');
+      vi.stubEnv('SSH_CLIENT', '');
+    };
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.skipIf(process.platform !== 'darwin').each([
+      ['stderr + echo', `screencapture() { printf '%s\\n' '${SC}' >&2; return 1; }; screencapture -x f.png; echo "exit=$?"`, '屏幕录制'],
+      ['2>&1', `screencapture() { printf '%s\\n' '${SC}' >&2; return 1; }; screencapture -x f.png 2>&1; echo "exit=$?"`, '屏幕录制'],
+      ['osascript -1743 ; true', `osascript() { printf '%s\\n' '${AUTO}' >&2; return 1; }; osascript -e 'x'; true`, '自动化'],
+      ['assistive access', `osascript() { printf '%s\\n' 'osascript is not allowed assistive access.' >&2; return 1; }; osascript -e 'x' || true`, '辅助功能'],
+      ['-25211', `osascript() { printf '%s\\n' 'AXError -25211' >&2; return 1; }; osascript -e 'x'; true`, '辅助功能'],
+    ])('names the System Settings page: %s', async (_n, command, page) => {
+      noSsh();
+      const result = await run(command);
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.output).toContain(`隐私与安全性 > ${page}」打开 Neo`);
+        expect(result.output).toContain('诊断：');
+      }
+    });
+
+    it.skipIf(process.platform !== 'darwin')('adds no line for ordinary screencapture output or a denial string without the tool tokens', async () => {
+      noSsh();
+      const ok = await run(`screencapture() { echo captured; }; screencapture -x f.png; echo "exit=$?"`);
+      expect(ok.ok).toBe(true);
+      if (ok.ok) expect(ok.output).not.toContain('诊断：');
+      const other = await run(`printf '%s\\n' '${SC}' >&2; true`);
+      expect(other.ok).toBe(true);
+      if (other.ok) expect(other.output).not.toContain('诊断：');
+    });
+
+    it.skipIf(process.platform !== 'darwin')('adds no line over SSH', async () => {
+      vi.stubEnv('SSH_CONNECTION', '1.2.3.4 1 5.6.7.8 22');
+      const result = await run(`screencapture() { printf '%s\\n' '${SC}' >&2; }; screencapture -x f.png; true`);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.output).not.toContain('隐私与安全性');
+    });
+
+    it('adds no line on non-darwin hosts', async () => {
+      noSsh();
+      const real = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      try {
+        const result = await run(`screencapture() { printf '%s\\n' '${SC}' >&2; }; screencapture -x f.png; true`);
+        expect(result.ok).toBe(true);
+        if (result.ok) expect(result.output).not.toContain('隐私与安全性');
+      } finally {
+        Object.defineProperty(process, 'platform', real);
+      }
+    });
   });
 
   it('appends OOM diagnostics on foreground non-zero exit 137', async () => {
@@ -1014,7 +1126,7 @@ describe('bashModule failure diagnostics wiring', () => {
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.code).toBe('FS_ERROR');
+      expect(result.code).toBe('COMMAND_FAILED');
       expect(result.error).toContain('exit 137');
       expect(result.error).toMatch(/OOM|内存/);
     }
@@ -1030,7 +1142,7 @@ describe('bashModule failure diagnostics wiring', () => {
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.code).toBe('FS_ERROR');
+      expect(result.code).toBe('COMMAND_FAILED');
       expect(result.error).toContain('ENOENT');
       expect(result.error).toContain('依赖');
       expect(result.error).toContain('npx');
@@ -1434,6 +1546,51 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
     expect(cleanupMock).toHaveBeenCalledOnce();
   });
 
+  it('bypassPermissions 档：PTY 无 description 时透传未包装 displayCommand，账本保留真实命令', async () => {
+    modeMgr.setMode('bypassPermissions', true);
+    wrapMock.mockImplementation((cmd: unknown) => ({
+      command: `sandbox-exec -f /tmp/profile.sb /bin/sh -c "${String(cmd)}"`,
+      cleanup: cleanupMock,
+    }));
+    const actualPty = await vi.importActual<typeof import('../../../../../src/host/tools/shell/ptyExecutor')>(
+      '../../../../../src/host/tools/shell/ptyExecutor',
+    );
+    const { BackgroundTaskLedger } = await import('../../../../../src/host/task/backgroundTaskLedger');
+    const { syncPtySessionSnapshotToLedger } = await import(
+      '../../../../../src/host/task/backgroundTaskSnapshotAdapters'
+    );
+    createPtySessionMock.mockImplementation((opts: Parameters<typeof actualPty.createPtySession>[0]) =>
+      actualPty.createPtySession(opts),
+    );
+    const handler = await bashModule.createHandler();
+    let sessionId = '';
+    try {
+      const result = await handler.execute(
+        { command: 'npm run dev', pty: true, run_in_background: true },
+        makeCtx(),
+        allowAll,
+      );
+      expect(result.ok).toBe(true);
+      sessionId = result.ok && typeof result.meta?.sessionId === 'string' ? result.meta.sessionId : '';
+      const session = actualPty.getAllPtySessions().find((item) => item.sessionId === sessionId);
+      expect(session).toMatchObject({
+        displayCommand: 'npm run dev',
+        displayName: 'npm',
+      });
+      const ledger = new BackgroundTaskLedger();
+      syncPtySessionSnapshotToLedger(session!, ledger);
+      expect(ledger.getTask(`pty:${sessionId}`)).toMatchObject({
+        title: 'npm',
+        command: 'npm run dev',
+      });
+    } finally {
+      const state = sessionId ? actualPty.getPtySession(sessionId) : undefined;
+      if (state?.timeout) clearTimeout(state.timeout);
+      state?.outputStream?.end();
+      actualPty.stopPtyCleanupTimer();
+    }
+  });
+
   it('bypassPermissions 档：PTY 等待失败会把沙盒拒绝路径追加到模型输出', async () => {
     modeMgr.setMode('bypassPermissions', true);
     createPtySessionMock.mockReturnValue({ success: true, sessionId: 'sandbox-pty' });
@@ -1496,7 +1653,7 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       allowAll,
     );
 
-    expect(background).toMatchObject({ ok: false, code: 'FS_ERROR' });
+    expect(background).toMatchObject({ ok: false, code: 'COMMAND_FAILED' });
     expect(cleanupMock).toHaveBeenCalledTimes(1);
 
     createPtySessionMock.mockImplementation(() => {
@@ -1508,7 +1665,7 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       allowAll,
     );
 
-    expect(pty).toMatchObject({ ok: false, code: 'FS_ERROR' });
+    expect(pty).toMatchObject({ ok: false, code: 'COMMAND_FAILED' });
     expect(cleanupMock).toHaveBeenCalledTimes(2);
   });
 
@@ -1699,9 +1856,9 @@ describe('bashModule sandbox escalation', () => {
     }
   });
 
-  it('does not open a second card when the approved retry fails', async () => {
+  it('does not label a generic approved escalation as an rm-specific failure', async () => {
     const deniedPath = resolveCanonicalRunPath(`/tmp/sandbox-escalation-retry-${process.pid}`);
-    const denial = `printf '%s\\n' "EPERM: operation not permitted, open '${deniedPath}'" >&2; exit 1`;
+    const denial = `printf '%s\\n' "cp: ${deniedPath}: Operation not permitted" >&2; exit 1`;
     wrapMock
       .mockReturnValueOnce({ command: denial, cleanup: cleanupMock })
       .mockReturnValueOnce({ command: denial, cleanup: cleanupMock });
@@ -1709,11 +1866,29 @@ describe('bashModule sandbox escalation', () => {
       .mockResolvedValueOnce({ allow: true as const })
       .mockResolvedValueOnce({ allow: true as const });
     const handler = await bashModule.createHandler();
-    const result = await handler.execute({ command: `printf x > ${deniedPath}` }, makeCtx(), canUse);
+    const result = await handler.execute({ command: `cp /tmp/sandbox-escalation-source ${deniedPath}` }, makeCtx(), canUse);
     expect(result.ok).toBe(false);
     expect(wrapMock).toHaveBeenCalledTimes(2);
     expect(canUse).toHaveBeenCalledTimes(2);
-    if (!result.ok) expect(result.meta?.sandboxEscalation).toEqual({ path: deniedPath, decision: 'approved' });
+    if (!result.ok) {
+      expect(result.meta?.sandboxEscalation).toEqual({ path: deniedPath, decision: 'approved' });
+      expect(result.meta?.failureCode).toBeUndefined();
+      expect(result.error).not.toContain('删除');
+    }
+  });
+
+  it('keeps the rm-specific failure code for an approved single-file rm grant', async () => {
+    const deniedPath = resolveCanonicalRunPath(`/tmp/sandbox-escalation-approved-rm-${process.pid}`);
+    const denial = `printf '%s\\n' "rm: ${deniedPath}: Operation not permitted" >&2; exit 1`;
+    wrapMock.mockReturnValueOnce({ command: denial, cleanup: cleanupMock });
+    const handler = await bashModule.createHandler();
+    const result = await handler.execute(
+      { command: `rm ${deniedPath}` },
+      makeCtx({ approvedSandboxWriteFile: deniedPath, policyEnforcer: undefined }),
+      allowAll,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.meta?.failureCode).toBe('sandbox-approved-rm-still-denied');
   });
 
   it('does not remember an approval across invocations', async () => {
@@ -2733,5 +2908,132 @@ describe('bashModule env secret sentinel (ADR-066 knife-2)', () => {
     const env = lastBgEnv();
     expect(env).toHaveProperty('NEO_UT_SENTINEL_TOKEN', 'secureref:env.NEO_UT_SENTINEL_TOKEN');
     expect(Object.values(env)).not.toContain('tok-sentinel');
+  });
+});
+
+// 命令失败的人话走 COMMAND_FAILED。结果必须来自生产入口 createHandler()，
+// 再按 toolResolver 的形状（metadata.code = result.code）交给渲染函数。
+describe('COMMAND_FAILED is a command result, not a file lock', () => {
+  const ZH_SENTENCE = '命令运行失败，可展开查看输出';
+  const EN_SENTENCE = 'The command failed to run; expand to see its output';
+  const FILE_LOCK_ZH = '文件读写失败，请确认文件没被占用且有权限';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    wrapMock.mockImplementation((cmd: unknown) => ({ command: cmd, cleanup: cleanupMock }));
+    createPtySessionMock.mockReset();
+    getPtySessionOutputMock.mockReset();
+  });
+
+  function presentedCall(
+    name: string,
+    args: Record<string, unknown>,
+    failure: { error: string; code?: string; meta?: Record<string, unknown> },
+  ): ToolCall {
+    return {
+      id: 'cmd-failed-1',
+      name,
+      arguments: args,
+      result: {
+        toolCallId: 'cmd-failed-1',
+        success: false,
+        error: failure.error,
+        metadata: { code: failure.code, ...(failure.meta ?? {}) },
+      },
+    };
+  }
+
+  it('foreground exit 3 returns COMMAND_FAILED and the folded row plus amber box use the command sentence', async () => {
+    const handler = await bashModule.createHandler();
+    const result = await handler.execute({ command: 'exit 3' }, makeCtx(), allowAll);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('COMMAND_FAILED');
+
+    const call = presentedCall('Bash', { command: 'exit 3' }, result);
+    expect(humanizeToolFailureReason(call, zh)).toBe(ZH_SENTENCE);
+    expect(humanizeToolFailureReason(call, en)).toBe(EN_SENTENCE);
+
+    const amberZh = humanizeToolError(result.error, 'Bash', zh, call.result?.metadata);
+    const amberEn = humanizeToolError(result.error, 'Bash', en, call.result?.metadata);
+    expect(amberZh?.detail).toBe(ZH_SENTENCE);
+    expect(amberEn?.detail).toBe(EN_SENTENCE);
+
+    const zhCopy = `${humanizeToolFailureReason(call, zh)}\n${amberZh?.summary ?? ''}\n${amberZh?.detail ?? ''}`;
+    const enCopy = `${humanizeToolFailureReason(call, en)}\n${amberEn?.summary ?? ''}\n${amberEn?.detail ?? ''}`;
+    expect(zhCopy).not.toContain('文件读写');
+    expect(zhCopy).not.toContain('被占用');
+    expect(zhCopy).not.toContain('file');
+    expect(enCopy).not.toContain('文件读写');
+    expect(enCopy).not.toContain('被占用');
+    expect(enCopy).not.toContain('file');
+    expect(zhCopy).not.toBe(FILE_LOCK_ZH);
+
+    // Linux CI 的真实结果自带 OS_SANDBOX_DEGRADED。这里在生产结果上再盖一层，macOS 也能钉住同一条。
+    const withHostReason = (code: string, modelText: string): ToolCall => presentedCall('Bash', { command: 'exit 3' }, {
+      error: result.error,
+      code: result.code,
+      meta: { ...(result.meta ?? {}), hostReason: { code, modelText } },
+    });
+    const degraded = withHostReason('OS_SANDBOX_DEGRADED', 'OS sandbox degraded');
+    expect(humanizeToolFailureReason(degraded, zh)).toBe(ZH_SENTENCE);
+    expect(humanizeToolFailureReason(degraded, en)).toBe(EN_SENTENCE);
+    expect(humanizeToolError(result.error, 'Bash', zh, degraded.result?.metadata)?.detail).toBe(ZH_SENTENCE);
+    expect(humanizeToolError(result.error, 'Bash', en, degraded.result?.metadata)?.detail).toBe(EN_SENTENCE);
+    const refused = withHostReason('OS_SANDBOX_UNAVAILABLE', 'OS sandbox is required but unavailable');
+    expect(humanizeToolFailureReason(refused, zh)).toBe('操作系统沙箱不可用，已拒绝执行');
+    expect(humanizeToolFailureReason(refused, en)).toBe('The OS sandbox is unavailable, so the command was refused');
+  });
+
+  it('pty wait_for_completion non-zero exit returns COMMAND_FAILED', async () => {
+    createPtySessionMock.mockReturnValue({
+      success: true,
+      sessionId: 'pty-exit-3',
+      outputFile: '/tmp/pty-exit-3.log',
+    });
+    getPtySessionOutputMock.mockResolvedValue({
+      status: 'failed',
+      output: 'missing: brief.pdf\nmissing: logo.png',
+      exitCode: 3,
+      duration: 12,
+    });
+    const handler = await bashModule.createHandler();
+    const result = await handler.execute(
+      { command: 'sh check.sh', pty: true, wait_for_completion: true },
+      makeCtx(),
+      allowAll,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('COMMAND_FAILED');
+    expect(result.error).toContain('exited with code 3');
+    expect(result.error).toContain('missing: brief.pdf');
+  });
+
+  it('Read of an unreadable path stays FS_ERROR and keeps the file sentence', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'read-unreadable-'));
+    const blocked = join(dir, 'notes.txt');
+    writeFileSync(blocked, 'client notes');
+    chmodSync(blocked, 0);
+    try {
+      const handler = await readModule.createHandler();
+      const result = await handler.execute(
+        { file_path: blocked },
+        makeCtx({ workingDir: dir, agentId: 'read-lock-probe' }),
+        allowAll,
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.code).toBe('FS_ERROR');
+      const call = presentedCall('Read', { file_path: blocked }, result);
+      expect(humanizeToolFailureReason(call, zh)).toBe(FILE_LOCK_ZH);
+      expect(humanizeToolFailureReason(call, en)).toBe(
+        'Reading or writing the file failed; make sure it is not in use and you have access',
+      );
+      expect(humanizeToolFailureReason(call, zh)).not.toBe(ZH_SENTENCE);
+    } finally {
+      chmodSync(blocked, 0o644);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

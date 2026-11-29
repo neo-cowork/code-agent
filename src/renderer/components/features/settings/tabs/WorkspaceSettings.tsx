@@ -8,7 +8,7 @@
 // settings.workspace.recentDirectories（main 侧 setCurrent/selectDirectory 走
 // configService.addRecentDirectory），表格行的"移除"调用 removeRecent。
 // ============================================================================
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Clock,
@@ -31,6 +31,7 @@ import type {
   ConfigWriteRecommendation,
 } from '@shared/contract/configScope';
 import { Button } from '../../../primitives';
+import { useAppStore } from '../../../../stores/appStore';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useWorkbenchBrowserSession } from '../../../../hooks/useWorkbenchBrowserSession';
 import {
@@ -39,8 +40,10 @@ import {
 } from '../../../../utils/workbenchPresentation';
 import { useI18n } from '../../../../hooks/useI18n';
 import { getDesktopShellLabel, isWebMode } from '../../../../utils/platform';
+import { formatPathForDisplay } from '../../../../utils/formatPathForDisplay';
 import { WebModeBanner } from '../WebModeBanner';
 import { SettingsPage, SettingsSection } from '../SettingsLayout';
+import { MissingWorkspaceDirectoryNotice } from './MissingWorkspaceDirectoryNotice';
 import { WorkspaceDirectorySummaryCard } from './WorkspaceDirectorySummaryCard';
 import {
   BROWSER_OPTIONS,
@@ -66,6 +69,7 @@ import type {
 } from './workspaceSettingsFormatters';
 import { createLogger } from '../../../../utils/logger';
 import ipcService from '../../../../services/ipcService';
+import { pickWorkingDirectory } from '../../../../services/workingDirectoryPicker';
 
 // 历史公开导出留在原路径（N-MAXLINES-MINEFIELD-2 拆出，消费方无需改 import）。
 export { buildConfigScopeTiles };
@@ -76,9 +80,13 @@ export const WorkspaceSettings: React.FC = () => {
   const workspaceText = t.settings.workspace;
   const browserSessionMode = useComposerStore((s) => s.browserSessionMode);
   const setBrowserSessionMode = useComposerStore((s) => s.setBrowserSessionMode);
+  const workingDirectory = useAppStore((s) => s.workingDirectory);
+  const setWorkingDirectory = useAppStore((s) => s.setWorkingDirectory);
   const browserSession = useWorkbenchBrowserSession();
 
   const [currentDir, setCurrentDir] = useState<string | null>(null);
+  const pickAttempt = useRef(0);
+  const [pickFeedback, setPickFeedback] = useState<{ dir: string | null; kind: 'nothingChosen' | 'failed' } | null>(null);
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDetail, setSelectedDetail] = useState<RecentDirRow | null>(null);
@@ -146,7 +154,12 @@ export const WorkspaceSettings: React.FC = () => {
     };
   }, [selectedDetail]);
 
-  const rows = useMemo(() => buildRecentRows(currentDir, recentDirs), [currentDir, recentDirs]);
+  const displayedCurrentDir = currentDir ?? workingDirectory;
+  useEffect(() => {
+    pickAttempt.current += 1;
+    setPickFeedback(null);
+  }, [displayedCurrentDir]);
+  const rows = useMemo(() => buildRecentRows(displayedCurrentDir, recentDirs), [displayedCurrentDir, recentDirs]);
   const configScopeTiles = useMemo(() => buildConfigScopeTiles(configScope), [configScope]);
   const browserOptions = useMemo(
     () => BROWSER_OPTIONS.map((option) => ({
@@ -174,25 +187,34 @@ export const WorkspaceSettings: React.FC = () => {
   }, []);
 
   const handlePickDirectory = useCallback(async () => {
+    const attempt = ++pickAttempt.current;
+    setPickFeedback(null);
     try {
-      const next = await ipcService.invokeDomain<string | null>(IPC_DOMAINS.WORKSPACE, 'selectDirectory');
-      if (next) {
-        setCurrentDir(next);
-        await load();
+      const next = await pickWorkingDirectory(workspaceText.actions.chooseDirectory);
+      if (!next) {
+        if (attempt === pickAttempt.current) setPickFeedback({ dir: displayedCurrentDir, kind: 'nothingChosen' });
+        return;
       }
+      setPickFeedback(null);
+      setCurrentDir(next);
+      setWorkingDirectory(next);
+      await load();
     } catch (error) {
       logger.error('Failed to pick directory', error);
+      if (attempt === pickAttempt.current) setPickFeedback({ dir: displayedCurrentDir, kind: 'failed' });
     }
-  }, [load]);
+  }, [displayedCurrentDir, load, setWorkingDirectory, workspaceText.actions.chooseDirectory]);
 
   const handleSwitchTo = useCallback(async (path: string) => {
     try {
       await ipcService.invokeDomain<string | null>(IPC_DOMAINS.WORKSPACE, 'setCurrent', { dir: path });
+      setCurrentDir(path);
+      setWorkingDirectory(path);
       await load();
     } catch (error) {
       logger.error('Failed to switch workspace', error);
     }
-  }, [load]);
+  }, [load, setWorkingDirectory]);
 
   const handleRemoveRecent = useCallback(async (path: string) => {
     try {
@@ -234,7 +256,7 @@ export const WorkspaceSettings: React.FC = () => {
 
   const handlePickPinnedDirectory = useCallback(async () => {
     try {
-      const next = await ipcService.invokeDomain<string | null>(IPC_DOMAINS.WORKSPACE, 'selectDirectory');
+      const next = await pickWorkingDirectory(workspaceText.actions.chooseDirectory);
       if (next) {
         setPinnedDirectoryState(next);
         await persistWorkspacePreference({ pinnedDirectory: next });
@@ -242,7 +264,7 @@ export const WorkspaceSettings: React.FC = () => {
     } catch (error) {
       logger.error('Failed to pick pinned directory', error);
     }
-  }, [persistWorkspacePreference]);
+  }, [persistWorkspacePreference, workspaceText.actions.chooseDirectory]);
 
   const handleClearPinnedDirectory = useCallback(async () => {
     setPinnedDirectoryState(null);
@@ -274,7 +296,7 @@ export const WorkspaceSettings: React.FC = () => {
         <div className="rounded-lg border border-zinc-700/70 bg-zinc-900/60">
           <div className="grid grid-cols-2 gap-px border-b border-zinc-700/60 bg-zinc-800/80 lg:grid-cols-4">
             {[
-              [workspaceText.summary.currentCwd, currentDir ?? workspaceText.values.notSet, workspaceText.summary.currentCwdCaption],
+              [workspaceText.summary.currentCwd, displayedCurrentDir ? formatPathForDisplay(displayedCurrentDir) : workspaceText.values.notSet, workspaceText.summary.currentCwdCaption],
               [workspaceText.summary.defaultOpenTarget, describeOpenTarget(defaultOpenTarget, workspaceText.openTargets), workspaceText.summary.defaultOpenTargetCaption],
               [workspaceText.summary.localBridge, getDesktopShellLabel(), isWebMode() ? workspaceText.summary.localBridgeWebCaption : workspaceText.summary.localBridgeIpcCaption],
               [workspaceText.summary.recentCount, String(rows.length), workspaceText.summary.recentCountCaption],
@@ -286,20 +308,27 @@ export const WorkspaceSettings: React.FC = () => {
               </div>
             ))}
           </div>
-          {currentDir && (
-            <div className="flex items-center gap-2 px-3 py-2 text-xs text-zinc-400">
-              <Folder className="h-3.5 w-3.5 text-zinc-500" />
-              <span className="flex-1 truncate font-mono" title={currentDir}>{currentDir}</span>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={isWebMode()}
-                onClick={() => handleReveal(currentDir)}
-                leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
-              >
-                {workspaceText.actions.revealInFinder}
-              </Button>
-            </div>
+          {displayedCurrentDir && (
+            <>
+              <div className="flex items-center gap-2 px-3 py-2 text-xs text-zinc-400">
+                <Folder className="h-3.5 w-3.5 text-zinc-500" />
+                <span className="flex-1 truncate font-mono" title={formatPathForDisplay(displayedCurrentDir)}>{formatPathForDisplay(displayedCurrentDir)}</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={isWebMode()}
+                  onClick={() => handleReveal(displayedCurrentDir)}
+                  leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
+                >
+                  {workspaceText.actions.revealInFinder}
+                </Button>
+              </div>
+              <MissingWorkspaceDirectoryNotice
+                dir={displayedCurrentDir}
+                pickFeedback={pickFeedback?.dir === displayedCurrentDir ? pickFeedback.kind : null}
+                onReselect={() => { void handlePickDirectory(); }}
+              />
+            </>
           )}
 
           <div className="border-t border-zinc-700/60 px-3 py-3">
@@ -575,8 +604,8 @@ export const WorkspaceSettings: React.FC = () => {
                           </span>
                           <div className="min-w-0">
                             <div className="text-sm font-medium text-zinc-200">{row.label}</div>
-                            <div className="mt-0.5 truncate font-mono text-[11px] text-zinc-500" title={row.path}>
-                              {row.path}
+                            <div className="mt-0.5 truncate font-mono text-[11px] text-zinc-500" title={formatPathForDisplay(row.path)}>
+                              {formatPathForDisplay(row.path)}
                             </div>
                           </div>
                         </button>
@@ -654,7 +683,7 @@ export const WorkspaceSettings: React.FC = () => {
             <div className="mb-4 flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-sm font-medium text-zinc-100">{selectedDetail.label}</div>
-                <div className="mt-1 break-all font-mono text-[11px] text-zinc-500">{selectedDetail.path}</div>
+                <div className="mt-1 break-all font-mono text-[11px] text-zinc-500">{formatPathForDisplay(selectedDetail.path)}</div>
               </div>
               <button
                 type="button"
@@ -878,8 +907,8 @@ const ConfigScopeLayerBlock: React.FC<{
                     </div>
                   </td>
                   <td className="px-3 py-2 align-top">
-                    <code className="block truncate text-[11px] text-zinc-300" title={item.path}>
-                      {item.path}
+                    <code className="block truncate text-[11px] text-zinc-300" title={formatPathForDisplay(item.path)}>
+                      {formatPathForDisplay(item.path)}
                     </code>
                     {item.detail && (
                       <div className="mt-1 text-[11px] text-zinc-500">{item.detail}</div>
