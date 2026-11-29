@@ -408,6 +408,31 @@ describe('SessionAgentsPanel', () => {
     expect(screen.getByTestId('agents-panel-status-task-1').textContent).toBe('工作中');
   });
 
+  // 助手自报 failed、宿主又已有更具体的判决（等不到批准）：成员栏行保留宿主那一句，
+  // 不被「补上缺少的内容后再试」的通用句盖掉。
+  it.each([
+    ['zh', '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。'],
+    ['en', 'The background task could not finish: an action that needed your approval was never approved, so it stopped.'],
+  ] as const)('助手自报失败但宿主已有更具体的判决：%s 成员栏行保留宿主那一句', async (lang, sentence) => {
+    language = lang;
+    useBackgroundTaskStore.setState({ tasks: [
+      backgroundTask({
+        status: 'failed',
+        failure: {
+          message: sentence, reason: 'session_command_task_failed',
+          outcome: { status: 'failed', reason: '没批准' }, verdict: 'approval_timeout',
+        },
+      }),
+    ] });
+
+    render(<SessionAgentsPanel />);
+    const status = (await screen.findByTestId('agents-panel-status-task-1')).textContent ?? '';
+    expect(status).toContain(sentence);
+    expect(status).not.toMatch(/补上缺少的内容|Add what is missing/);
+    // 助手的 reason 是中文，en 界面的行里一个字都不能带出来
+    if (lang === 'en') expect(status).not.toMatch(/[一-鿿]/);
+  });
+
   it('「清除已结束」按钮：有终态后台任务行才出现，zh/en 文案都渲染；运行中任务不触发', async () => {
     useBackgroundTaskStore.setState({ tasks: [backgroundTask({})] });
     const { unmount } = render(<SessionAgentsPanel />);
