@@ -157,7 +157,11 @@ describe('protocol-native SubagentExecutionContext', () => {
   });
 
   it('omits the origin key when the request carries none (no invented provenance)', async () => {
-    const canUseTool = vi.fn(async () => ({ allow: true as const }));
+    let capturedHint: Record<string, unknown> | undefined;
+    const canUseTool = vi.fn(async (...args: unknown[]) => {
+      capturedHint = args[3] as Record<string, unknown> | undefined;
+      return { allow: true as const };
+    });
     const context = createProtocolSubagentExecutionContext(makeProtocolContext(), canUseTool);
 
     await context.permission.request({
@@ -167,7 +171,7 @@ describe('protocol-native SubagentExecutionContext', () => {
       details: { path: '/tmp/x' },
     });
 
-    const hint = canUseTool.mock.calls[0][3] as Record<string, unknown>;
-    expect('origin' in hint).toBe(false);
+    expect(capturedHint).toBeDefined();
+    expect('origin' in capturedHint!).toBe(false);
   });
 });

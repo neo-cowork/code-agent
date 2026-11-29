@@ -8,6 +8,11 @@ const toolExecutorState = vi.hoisted(() => ({
       type: 'file_read' | 'file_write' | 'file_edit' | 'command' | 'network' | 'dangerous_command';
       tool: string;
       details: Record<string, unknown>;
+      reasonCode?: string;
+      origin?: {
+        ledgerOrigin?: string;
+        skillBoundary?: { skillName: string; allowedTools: string[]; strict?: boolean };
+      };
     }) => Promise<boolean>;
     telemetryCollector?: unknown;
   },

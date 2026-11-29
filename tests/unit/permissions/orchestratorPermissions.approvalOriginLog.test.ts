@@ -28,6 +28,7 @@ vi.mock('../../../src/host/services/infra/notificationService', () => ({
 }));
 
 import type { AppSettings } from '../../../src/shared/contract';
+import type { DecisionLayer } from '../../../src/shared/contract/decisionTrace';
 import type { PermissionRequest, PermissionRequestOrigin } from '../../../src/shared/contract/permission';
 import { PermissionRequestReason } from '../../../src/shared/contract/permission';
 import type { ToolApprovalPayload } from '../../../src/shared/contract/pendingApproval';
@@ -38,11 +39,12 @@ import { getPermissionModeManager, resetPermissionModeManager } from '../../../s
 const SECRET_TOKEN = 'sk-proj-TESTSECRET0123456789abcdef';
 const SECRET_COMMAND = `curl -sS -H "Authorization: Bearer ${SECRET_TOKEN}" https://api.example.com/v1/data`;
 
-const settings = (): AppSettings => ({
+const settings = (overrides: Partial<AppSettings['permissions']> = {}): AppSettings => ({
   permissions: {
     autoApprove: { read: false, write: false, execute: false, network: false },
     blockedCommands: [],
     devModeAutoApprove: false,
+    ...overrides,
   },
 } as AppSettings);
 
@@ -76,7 +78,7 @@ function approvalRaisedLog(): Record<string, unknown> {
 
 /** 10 步 decisionTrace（证明 decisionRuleIds 截 8）。 */
 function tenStepTrace(): NonNullable<PermissionRequest['decisionTrace']> {
-  const step = (layer: string, rule: string, index: number) => ({
+  const step = (layer: DecisionLayer, rule: string, index: number) => ({
     layer,
     rule,
     result: 'ask' as const,
