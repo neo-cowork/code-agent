@@ -561,7 +561,10 @@ describe('attended foreground approval stale-reminder retraction (real SQLite + 
       const [notifyA, , notifyB] = notificationPayloads;
 
       const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
-      useSessionStore.setState({ currentSessionId: 'other-foreground-session', sessions: [session] });
+      useSessionStore.setState({
+        currentSessionId: 'other-foreground-session',
+        sessions: [{ ...session, messageCount: 2, turnCount: 1 }],
+      });
       const openSession = vi.fn();
       const openCronCenterRuns = vi.spyOn(useAppStore.getState(), 'openCronCenterRuns');
 
