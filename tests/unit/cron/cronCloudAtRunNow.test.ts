@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { RecordAutomationEventInput } from '../../../src/host/services/sessionAutomation/sessionAutomationService';
 
 const dbState = vi.hoisted(() => ({
   cronRows: [] as Record<string, unknown>[],
@@ -16,7 +17,7 @@ const channelState = vi.hoisted(() => ({
 
 const automationState = vi.hoisted(() => ({
   recordCreated: vi.fn(async () => undefined),
-  recordEvent: vi.fn(async () => undefined),
+  recordEvent: vi.fn(async (_event: RecordAutomationEventInput) => undefined),
   getBySourceRef: vi.fn(() => null),
   upsert: vi.fn(() => undefined),
 }));
@@ -358,7 +359,7 @@ describe('Cloud one-time (at) job manual Run now', () => {
         expect(executions[0]?.error).not.toContain(reason);
 
         expect(automationState.recordEvent).toHaveBeenCalledTimes(1);
-        const recorded = automationState.recordEvent.mock.calls[0]?.[0] as Record<string, unknown>;
+        const recorded = automationState.recordEvent.mock.calls[0]?.[0];
         expect(recorded).toMatchObject({
           event: 'cancelled',
           status: 'cancelled',
@@ -366,7 +367,7 @@ describe('Cloud one-time (at) job manual Run now', () => {
           summary: '任务在运行中被关闭，这次没有跑完。',
           error: undefined,
         });
-        expect(recorded.summary).not.toBe('定时任务已完成。');
+        expect(recorded?.summary).not.toBe('定时任务已完成。');
         const serializedEvent = JSON.stringify(recorded);
         expect(serializedEvent).not.toContain(CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR);
         expect(serializedEvent).not.toContain(reason);
