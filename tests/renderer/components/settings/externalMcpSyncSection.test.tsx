@@ -6,7 +6,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { McpSyncConfirmResult, McpSyncState } from '../../../../src/shared/contract/externalImport';
+import type { McpSyncConfirmResult, McpSyncMode, McpSyncState } from '../../../../src/shared/contract/externalImport';
 import { IPC_DOMAINS } from '../../../../src/shared/ipc/domains';
 
 const invokeDomain = vi.hoisted(() => vi.fn());
@@ -79,10 +79,10 @@ describe('ExternalMcpSyncSection', () => {
   });
 
   it('② turning switch off transitions to paused state', async () => {
-    invokeDomain.mockImplementation(async (_domain: string, action: string, payload?: { mode?: string }) => {
+    invokeDomain.mockImplementation(async (_domain: string, action: string, payload?: { mode?: McpSyncMode }) => {
       if (action === 'getMcpSync') return pendingState({ pending: [] });
       if (action === 'setMcpSync') {
-        return { mode: payload?.mode, available: true, pending: [] } satisfies McpSyncState;
+        return { mode: payload?.mode ?? 'off', available: true, pending: [] } satisfies McpSyncState;
       }
       return [];
     });
