@@ -203,6 +203,34 @@ describe('TaskManager message event persistence', () => {
     expect(orchestratorMocks.setMessages).not.toHaveBeenCalled();
   });
 
+  it('queued 会话打开仍灌历史（treatQueuedAsIdle），预启动预约方维持拒绝', async () => {
+    // 预审 Important 的回归钉：排队中的会话没有活跑可毁，用户打开（loadSession 带
+    // treatQueuedAsIdle）必须照旧灌历史，排队任务随后用得上；neoTag 预启动预约
+    // （不带选项）维持拒绝，不在排队窗口灌上下文。
+    vi.useFakeTimers();
+    try {
+      const manager = new TaskManager({ maxConcurrentTasks: 1 });
+      manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
+      sessionManagerState.getSession.mockResolvedValue({ messages: [], workingDirectory: '/tmp/project' });
+      orchestratorMocks.sendMessage.mockImplementation(() => new Promise<void>(() => {}));
+      void manager.startTask('q-busy', 'hold the only slot').catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(manager.getSessionState('q-busy')?.status).toBe('running');
+      void manager.startTask('q-open', 'second').catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(manager.getSessionState('q-open')?.status).toBe('queued');
+
+      const history: Message[] = [{ id: 'q-hist-1', role: 'user', content: 'earlier turn', timestamp: 1 }];
+      orchestratorMocks.setMessages.mockClear();
+      expect(manager.setSessionContextIfIdle('q-open', history, { treatQueuedAsIdle: true })).toBe(true);
+      expect(orchestratorMocks.setMessages).toHaveBeenCalledWith(history);
+      expect(manager.setSessionContextIfIdle('q-open', history)).toBe(false);
+      expect(orchestratorMocks.setMessages).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('runs two auxiliary tasks in one session and cancels only the addressed task', async () => {
     const manager = new TaskManager({ maxConcurrentTasks: 1 });
     manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
