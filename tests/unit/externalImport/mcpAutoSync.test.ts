@@ -395,7 +395,8 @@ describe('mcpAutoSync + agentEngine IPC + undo', () => {
     const userMcpPath = getMcpScopedConfigPaths().user;
     const servers = await readUserMcpServers();
     const index = servers.findIndex((server) => server.name === name);
-    const { name: _name, ...edited } = { ...servers[index], ...changes };
+    const { name: _name, ...original } = servers[index];
+    const edited = { ...original, ...changes };
     if (format === 'mcpServers') servers.splice(index, 1);
     else servers[index] = { name, ...edited };
     const config = format === 'mcpServers' ? { servers, mcpServers: { [name]: edited } } : { servers };
