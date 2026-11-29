@@ -141,7 +141,7 @@ describe('POST /api/run attachment-only folder naming', () => {
 
   it('uses the cleaned rule summary when the prompt is long and attachments are also present', async () => {
     await run('Summarize this budget, please', [attachment]);
-    expect(session.workingDirectory).toMatch(/_Summarize this$/);
+    expect(session.workingDirectory).toMatch(/_Summarize this budget$/);
   });
 });
 
