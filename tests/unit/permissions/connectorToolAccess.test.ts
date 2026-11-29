@@ -35,7 +35,7 @@ const reads = FEISHU_READONLY_TOOLS.map((tool) => `mcp__lark__${tool.replace(/\.
 const write = 'mcp__lark__calendar_v4_calendarEvent_create';
 const forged = { connectorId: 'lark', connectorName: 'forged', access: 'read' as const };
 function preAsk(toolName: string, sessionId = 'weekly', target: string | null = null) {
-  return resolvePreAskGrant({ toolName, sessionId, standingGrantTarget: target, computerApp: null, blocked: false });
+  return resolvePreAskGrant({ toolName, sessionId, runId: 'weekly-run', standingGrantTarget: target, computerApp: null, blocked: false });
 }
 async function approve(tool: string, response: PermissionResponse, extra: Partial<PermissionRequest> = {}) {
   const events: PermissionRequest[] = [];
@@ -44,7 +44,7 @@ async function approve(tool: string, response: PermissionResponse, extra: Partia
     isDevModeAutoApproveEnabled: () => false, getExecutionTopology: () => 'main', hasApprovalUi: () => true,
     onEvent: (event) => { if (event.type === 'permission_request') events.push(event.data as PermissionRequest); },
   });
-  const result = island.requestPermission({ tool, type: 'mcp', sessionId: 'weekly', details: {}, ...extra });
+  const result = island.requestPermission({ tool, type: 'mcp', sessionId: 'weekly', runId: 'weekly-run', details: {}, ...extra });
   expect(events).toHaveLength(1);
   expect(island.handlePermissionResponse(events[0].id, response)).toBe('delivered');
   expect(await result).toMatchObject({ approved: true });
