@@ -4,6 +4,7 @@ import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
 import { deriveSessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { createLogger } from '../utils/logger';
+import { invokeDomain } from '../services/ipcService';
 import { useAppStore } from './appStore';
 import { useAppshotsStore } from './appshotsStore';
 import { useComposerStore } from './composerStore';
@@ -256,6 +257,11 @@ export async function executeCreateSession(
               error,
             });
           }
+        }
+        try {
+          await invokeDomain(IPC_DOMAINS.AGENT, 'applyNewTaskPermissionModeToDraft', { sessionId: reusableSession.id });
+        } catch (error) {
+          logger.warn('Failed to apply permission mode to reused draft', { sessionId: reusableSession.id, error });
         }
         set((state) => ({
           isLoading: false,
