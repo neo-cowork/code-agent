@@ -15,12 +15,15 @@ import {
   type ImportHistoryKeptReason,
   type ImportHistoryUndone,
 } from '../../shared/contract/importHistory';
-import { getSkillsDir } from '../config';
+import { getMcpScopedConfigPaths, getSkillsDir } from '../config';
 import { archiveMemoryFile, readMemoryFile } from '../lightMemory/lightMemoryIpc';
+import type { MCPServerConfig } from '../mcp/types';
 import { rebuildMemoryMirrorFromLightFiles } from '../memory/memoryEntryRuntime';
 import { contentHash } from '../memory/importers/markdown';
 import { createLogger } from '../services/infra/logger';
 import { listImportHistory, updateImportHistoryEntry } from './importHistory';
+import { configDedupKey } from './mcpServersImport';
+import { hashMcpDedupKey } from './mcpSyncPreference';
 import { digestSkillDir } from './skillDirDigest';
 
 const logger = createLogger('ExternalImportUndo');
@@ -72,6 +75,80 @@ async function undoInstruction(item: ImportHistoryItem): Promise<Outcome> {
   return archived ? { removed: true } : { removed: false, reason: 'missing' };
 }
 
+function dedupKeyFromRawMcpEntry(name: string, raw: Record<string, unknown>): string | null {
+  if (typeof raw.command === 'string' && raw.command.length > 0) {
+    const args = Array.isArray(raw.args)
+      ? raw.args.filter((a): a is string => typeof a === 'string')
+      : [];
+    return JSON.stringify([raw.command, ...args]);
+  }
+  const url = typeof raw.serverUrl === 'string' && raw.serverUrl.length > 0
+    ? raw.serverUrl
+    : typeof raw.url === 'string' && raw.url.length > 0
+      ? raw.url
+      : null;
+  if (url) return url;
+  if (raw.type === 'in-process') return `in-process:${name}`;
+  return null;
+}
+
+async function undoMcp(item: ImportHistoryItem): Promise<Outcome> {
+  const userMcpPath = getMcpScopedConfigPaths().user;
+  let parsed: Record<string, unknown>;
+  try {
+    const json: unknown = JSON.parse(await fs.readFile(userMcpPath, 'utf8'));
+    if (!json || typeof json !== 'object' || Array.isArray(json)) {
+      return { removed: false, reason: 'missing' };
+    }
+    parsed = json as Record<string, unknown>;
+  } catch {
+    return { removed: false, reason: 'missing' };
+  }
+
+  let removedFromFile = false;
+  if (Array.isArray(parsed.servers)) {
+    const servers = parsed.servers as MCPServerConfig[];
+    const index = servers.findIndex((server) => server && typeof server === 'object' && server.name === item.label);
+    if (index >= 0) {
+      const current = servers[index];
+      if (hashMcpDedupKey(configDedupKey(current)) !== item.mcpDedupKeyHash) {
+        return { removed: false, reason: 'edited' };
+      }
+      parsed.servers = servers.filter((_, idx) => idx !== index);
+      removedFromFile = true;
+    }
+  }
+
+  if (!removedFromFile && parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)) {
+    const mcpServers = parsed.mcpServers as Record<string, unknown>;
+    const entry = mcpServers[item.label];
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const key = dedupKeyFromRawMcpEntry(item.label, entry as Record<string, unknown>);
+      if (!key || hashMcpDedupKey(key) !== item.mcpDedupKeyHash) {
+        return { removed: false, reason: 'edited' };
+      }
+      delete mcpServers[item.label];
+      removedFromFile = true;
+    }
+  }
+
+  if (!removedFromFile) {
+    return { removed: false, reason: 'missing' };
+  }
+
+  await fs.writeFile(userMcpPath, JSON.stringify(parsed, null, 2), 'utf8');
+  try {
+    const { getMCPClient } = await import('../mcp/mcpClient');
+    await getMCPClient().removeServer(item.label);
+  } catch (error) {
+    logger.warn('mcp server removed from config but client removal failed', {
+      name: item.label,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return { removed: true };
+}
+
 async function refreshInstructionMirror(): Promise<void> {
   const { getDatabase } = await import('../services/core/databaseService');
   await rebuildMemoryMirrorFromLightFiles(getDatabase(), { journal: { actor: 'import' } });
@@ -106,7 +183,9 @@ export async function undoImportHistoryEntry(entryId: string): Promise<ImportHis
         ? await undoChat(entry, item)
         : entry.category === 'skills'
           ? await undoSkill(item)
-          : await undoInstruction(item);
+          : entry.category === 'mcp'
+            ? await undoMcp(item)
+            : await undoInstruction(item);
     } catch (error) {
       logger.warn('import undo item failed; keeping it', {
         category: entry.category,

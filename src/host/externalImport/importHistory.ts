@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { RecentExternalChatImportResult } from '../../shared/contract/agentEngine';
-import type { ExternalSkillsApplyResultItem } from '../../shared/contract/externalImport';
+import type {
+  ExternalMcpConfigSourceId,
+  ExternalSkillsApplyResultItem,
+} from '../../shared/contract/externalImport';
 import type { MemoryEntry } from '../../shared/contract/memory';
 import type {
   ImportHistoryEntry,
@@ -36,7 +39,7 @@ function isEntry(value: unknown): value is ImportHistoryEntry {
     && typeof entry.at === 'number'
     && Number.isFinite(entry.at)
     && (entry.trigger === 'manual' || entry.trigger === 'auto' || entry.trigger === 'confirm')
-    && (entry.category === 'chats' || entry.category === 'skills' || entry.category === 'instructions')
+    && (entry.category === 'chats' || entry.category === 'skills' || entry.category === 'instructions' || entry.category === 'mcp')
     && typeof entry.source === 'string'
     && typeof entry.count === 'number'
     && Array.isArray(entry.items)
@@ -46,6 +49,10 @@ function isEntry(value: unknown): value is ImportHistoryEntry {
         return item.outcome === 'imported'
           && typeof item.memoryFilename === 'string'
           && typeof item.contentHash === 'string';
+      }
+      if (entry.category === 'mcp') {
+        return item.outcome === 'imported'
+          && typeof item.mcpDedupKeyHash === 'string';
       }
       return true;
     });
@@ -161,6 +168,27 @@ export async function recordInstructionImportHistory(
       outcome: 'imported',
       memoryFilename,
       contentHash: sourceHash,
+    }],
+  }], options);
+}
+
+export async function recordMcpImportHistory(
+  item: {
+    sourceId: ExternalMcpConfigSourceId;
+    name: string;
+    dedupKeyHash: string;
+  },
+  options: RecordOptions & { trigger: 'confirm' },
+): Promise<void> {
+  await appendEntries([{
+    trigger: 'confirm',
+    category: 'mcp',
+    source: item.sourceId,
+    count: 1,
+    items: [{
+      label: item.name,
+      outcome: 'imported',
+      mcpDedupKeyHash: item.dedupKeyHash,
     }],
   }], options);
 }
