@@ -31,6 +31,14 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('EnvAssistCard', () => {
+  it.each([['zh', '已按你刚才的确认保存草稿。'], ['en', 'Saved the draft as you confirmed a moment ago.']])('shows the reused-confirmation line in plain words (%s)', (language, line) => {
+    mocks.language = language;
+    const reused: EnvAssistNotice = { ...notice, id: 'run|parked_reuse|c', target: { id: 'mail', labelKey: 'env.target.mail' }, phase: 'resolved', sentenceKey: 'env.reused.mail', action: undefined };
+    const { container } = render(<EnvAssistCard notice={reused} />);
+    expect(container.textContent).toBe(line);
+    expect(container.textContent).not.toMatch(/mail_draft|env\.|run\|/);
+  });
+
   it.each(['zh', 'en'])('renders one sentence and one button without diagnostics even in developer mode (%s)', async (language) => {
     mocks.language = language;
     useAppStore.setState({ developerMode: true });
@@ -138,5 +146,105 @@ describe('EnvAssistCard', () => {
     useSessionStore.setState({ sessions: [] });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalled());
   });
+  it.each(['zh', 'en'] as const)('runtime_missing card shows preparing progress (no button) → resolved, and offline retry works without desktop settings (%s)', async (language) => {
+    mocks.language = language;
+    const t = language === 'zh' ? zh : en;
+    mocks.invoke.mockImplementation(async (_domain, action) => (
+      action === 'getAvailability' ? { available: false }
+        : action === 'act' ? { status: 'checked', notice: { ...runtimePreparing, phase: 'fixing', progress: { percent: 5 }, sentenceParams: { percent: 5 }, updatedAt: 4 } }
+          : { status: 'checked' }
+    ));
+    const runtimePreparing: EnvAssistNotice = {
+      id: 'run|runtime_missing|libreoffice', sessionId: 'session', runId: 'run', class: 'runtime_missing',
+      target: { id: 'libreoffice', labelKey: 'env.target.libreoffice' }, phase: 'fixing',
+      sentenceKey: 'env.sentence.libreofficePreparing', sentenceParams: { percent: 42 }, progress: { percent: 42 },
+      resume: { mode: 'auto' }, parkedToolCallId: 'call-1', updatedAt: 1,
+    };
+    const parked = { runId: 'run', mode: 'continue', interruptCause: 'env_blocked', autoResumeCount: 0, maxAutoResumeCount: 3, canContinue: true,
+      envBlocked: { class: 'runtime_missing', target: 'libreoffice', toolCallId: 'call-1' } };
+    useSessionStore.setState({ sessions: [{ id: 'session', title: 't', createdAt: 1, updatedAt: 1, durableResume: parked }] as never });
+    const { container } = render(<EnvAssistCard notice={runtimePreparing} />);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'recheck', { noticeId: runtimePreparing.id }));
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(container.querySelector('progress')?.getAttribute('value')).toBe('42');
+    expect(screen.getByTestId('env-assist-card').textContent).toContain(t.env.sentence.libreofficePreparing.replace('{percent}', '42'));
+    expect(screen.getByTestId('env-assist-card').textContent).toContain(t.env.autoResumeRuntime.trim());
+    expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.autoResume);
+
+    // Offline failure shows plain copy + one Retry install button even when desktop settings availability is false.
+    const offlineNotice: EnvAssistNotice = {
+      ...runtimePreparing, phase: 'needs_user', sentenceKey: 'env.sentence.libreofficeOffline',
+      sentenceParams: undefined, progress: undefined, action: { kind: 'recheck', labelKey: 'env.retry.libreoffice' }, updatedAt: 2,
+    };
+    act(() => useEnvAssistStore.getState().report(offlineNotice));
+    const retryBtn = await screen.findByRole('button', { name: t.env.retry.libreoffice });
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByTestId('env-assist-card').textContent).toContain(t.env.sentence.libreofficeOffline);
+    expect(screen.getByTestId('env-assist-card').textContent).not.toContain(t.env.autoResumeRuntime.trim());
+    expect(screen.getByTestId('env-assist-card').textContent).not.toMatch(/ENOENT|LIBREOFFICE_RUNTIME|Error:|soffice/i);
+
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'act', { noticeId: offlineNotice.id, actionKind: 'recheck', payload: undefined }));
+    await waitFor(() => expect(screen.queryByRole('button')).toBeNull());
+    expect(container.querySelector('progress')?.getAttribute('value')).toBe('5');
+
+    // Resolved card turns into the plain ready copy with no button or progress bar.
+    act(() => useEnvAssistStore.getState().report({
+      ...runtimePreparing, phase: 'resolved', sentenceKey: 'env.sentence.libreofficeReady', doneKey: 'env.done.libreoffice',
+      sentenceParams: undefined, progress: undefined, action: undefined, updatedAt: 5,
+    }));
+    await waitFor(() => expect(screen.getByTestId('env-assist-card').textContent).toBe(t.env.done.libreoffice));
+    expect(container.querySelector('progress')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    useSessionStore.setState({ sessions: [] });
+  });
+  it('an offline runtime card asks the host again on mount, when the computer comes back online and on focus; a stalled one does not', async () => {
+    mocks.invoke.mockImplementation(async (_domain, action) => (action === 'getAvailability' ? { available: false } : { status: 'checked' }));
+    const offline: EnvAssistNotice = {
+      id: 'run|runtime_missing|libreoffice', sessionId: 'session', runId: 'run', class: 'runtime_missing',
+      target: { id: 'libreoffice', labelKey: 'env.target.libreoffice' }, phase: 'needs_user', sentenceKey: 'env.sentence.libreofficeOffline',
+      action: { kind: 'recheck', labelKey: 'env.retry.libreoffice' }, resume: { mode: 'auto' }, parkedToolCallId: 'call-1', updatedAt: 1,
+    };
+    const { unmount } = render(<EnvAssistCard notice={offline} />);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'recheck', { noticeId: offline.id }));
+    mocks.invoke.mockClear();
+    window.dispatchEvent(new Event('online'));
+    expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'recheck', { noticeId: offline.id });
+    mocks.invoke.mockClear();
+    window.dispatchEvent(new Event('focus'));
+    expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'recheck', { noticeId: offline.id });
+    unmount();
+
+    // Only the offline failure is retried by itself: a stalled download keeps the button only.
+    mocks.invoke.mockClear();
+    render(<EnvAssistCard notice={{ ...offline, id: 'run2|runtime_missing|libreoffice', sentenceKey: 'env.sentence.libreofficeStalled' }} />);
+    await screen.findByRole('button');
+    window.dispatchEvent(new Event('online'));
+    expect(mocks.invoke).not.toHaveBeenCalledWith('domain:envAssist', 'recheck', expect.anything());
+  });
 });
 
+
+describe('offline environment card', () => {
+  it.each([['zh', zh], ['en', en]] as const)('offers just one manual recheck after the deadline (%s)', async (language, locale) => {
+    mocks.language = language;
+    const offline: EnvAssistNotice = {
+      id: 'run|offline|network', sessionId: 'session', runId: 'run', class: 'offline', phase: 'fixing',
+      sentenceKey: 'env.offline.waiting', resume: { mode: 'auto', deadlineAt: Date.now() + 100_000 }, updatedAt: 1,
+    };
+    const view = render(<EnvAssistCard notice={offline} />);
+    expect(screen.getByText(locale.env.offline.waiting)).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+
+    const expired = { ...offline, resume: { ...offline.resume, deadlineAt: Date.now() - 1 } };
+    view.rerender(<EnvAssistCard notice={expired} />);
+    expect(await screen.findByText(locale.env.offline.timedOut)).toBeTruthy();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    mocks.invoke.mockResolvedValueOnce({ status: 'checked', notice: { ...expired, phase: 'resolved', updatedAt: 2 } });
+    fireEvent.click(screen.getByRole('button', { name: locale.env.offline.continue }));
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('domain:envAssist', 'recheckOffline', { noticeId: offline.id });
+    expect(await screen.findByText(locale.env.offline.resolved)).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+});

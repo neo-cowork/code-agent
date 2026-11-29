@@ -35,7 +35,7 @@
 ## 流程卡
 
 ### F01 — 新建日程（自然语言 + 写入审批）
-- **Preconditions**: surface shell；已授权系统日历；已配置模型；新会话。
+- **Preconditions**: surface shell；已授权系统日历；挂靠脚本模式（`--slot`）另需专属日历（环境变量 `NEO_E2E_CALENDAR`）且完全访问授权，事件标题带本次运行标记（`E2E-<6 hex>`）；已配置模型；新会话。
 - **Steps**: 1. 在输入框说「明天下午三点帮我约个评审会」并发送。2. 出现审批卡，核对时间 / 标题。3. 点「创建」。
 - **Selectors**: `testid:chat-composer-textarea` @ `src/renderer/components/features/chat/ChatInput/InputArea.tsx`；`testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「创建」「取消」见 `src/renderer/i18n/decisionCard.ts`（`optionCreateItem` / `optionDenyCreate`）。
 - **Expected UI**: 审批卡标题是日程语义（不是「执行工具」），点「创建」后卡片收起，回复里说明已创建及时间。
@@ -44,7 +44,7 @@
 - **Proof**: 原生 EventKit 只在壳里，Web 构建跑不了；靠 hermetic 审批卡形状测试 + 真机批。
 
 ### F02 — 修改日程
-- **Preconditions**: surface shell；日历里已有 F01 创建的事件。
+- **Preconditions**: surface shell；专属日历（`NEO_E2E_CALENDAR`）已完全访问授权，事件标题带本次运行标记（`E2E-<6 hex>`）；日历里已有带本次标记的评审会事件（挂靠脚本经同一聊天 + 审批路径先创建）。
 - **Steps**: 1. 说「把评审会改到四点」。2. 审批卡点「更新」。
 - **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案见 `src/renderer/i18n/decisionCard.ts`（`optionUpdate`）。
 - **Expected UI**: 卡片展示改前 / 改后时间；确认后回复写明新时间。
@@ -53,7 +53,7 @@
 - **Proof**: 真机批（EventKit）。
 
 ### F03 — 删除日程并撤销
-- **Preconditions**: surface shell；日历里有一个事件。
+- **Preconditions**: surface shell；专属日历（`NEO_E2E_CALENDAR`）已完全访问授权；日历里有一个带本次运行标记（`E2E-<6 hex>`）的事件（挂靠脚本经同一聊天 + 审批路径先创建）。
 - **Steps**: 1. 说「把明天的评审会删了」。2. 审批卡点「删除」。3. 回复里出现「撤销」按钮，点它。
 - **Selectors**: `testid:calendar-delete-undo` @ `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/CalendarDeleteUndo.tsx`；`testid:calendar-delete-undone` @ `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/CalendarDeleteUndo.tsx`；`testid:calendar-delete-undo-failed` @ `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/CalendarDeleteUndo.tsx`。
 - **Expected UI**: 删除后出现撤销入口；点后变为已撤销状态；日历里事件回来。
@@ -62,7 +62,7 @@
 - **Proof**: 撤销组件单测（hermetic）+ 真机批。
 
 ### F04 — 查看日程
-- **Preconditions**: surface shell；已授权日历；本周有若干事件。
+- **Preconditions**: surface shell；专属日历（`NEO_E2E_CALENDAR`）已完全访问授权；已配置模型；本周有若干事件。
 - **Steps**: 1. 说「我这周日程怎么样」。
 - **Selectors**: `testid:chat-composer-textarea` @ `src/renderer/components/features/chat/ChatInput/InputArea.tsx`；`testid:turn-run-header` @ `src/renderer/components/features/chat/TurnCard.tsx`。
 - **Expected UI**: 不弹审批（只读）；回复按天列出事件，数量与系统日历一致。
@@ -72,8 +72,8 @@
 
 ### F05 — 审批卡：允许一次
 - **Preconditions**: surface web；任一需审批的操作（shell 命令、写全局文件）；新会话。
-- **Steps**: 1. 让 Neo 执行一个需审批的命令。2. 审批卡出现，核对命令正文只出现一次。3. 点「允许一次」。
-- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；`testid:permission-args-preview` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「允许一次」见 `src/renderer/i18n/decisionCard.ts`（`optionOnce`）。
+- **Steps**: 1. 让 Neo 执行一个需审批的命令。2. 审批卡出现，核对命令正文只出现一次。3. 点「允许」。
+- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；`testid:permission-args-preview` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；卡面默认只有一句话和「允许 / 暂不」两个按钮，命令正文在「更多选项与详情」里；按钮文案见 `src/renderer/i18n/decisionCard.ts`（`allow`、`notNow`、`moreOptionsDetails`）。
 - **Expected UI**: 点后卡片消失，该工具继续执行，回合正常收尾。
 - **Observable**: `permission_decisions` 新增行 `final_outcome='allow'`、`history_outcome='ask-approved'`、`reason='user'`；随后 `tool_execution_events` 同工具 complete success。
 - **Failure looks like**: 点了没反应卡片还在；工具没继续跑；同一命令再问第二次。
@@ -81,8 +81,8 @@
 
 ### F06 — 审批卡：拒绝
 - **Preconditions**: 同 F05。
-- **Steps**: 1. 触发审批卡。2. 点「拒绝」。
-- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「拒绝」见 `src/renderer/i18n/decisionCard.ts`（`optionDeny`）。
+- **Steps**: 1. 触发审批卡。2. 点「暂不」。
+- **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「暂不」见 `src/renderer/i18n/decisionCard.ts`（`notNow`）。
 - **Expected UI**: 卡片收起；回复说明没有执行，且不是报「失败」；不再重试同一动作。
 - **Observable**: `permission_decisions` 行 `final_outcome='deny'`；无该工具的 `complete success` 事件。
 - **Failure looks like**: 拒绝后仍然执行；回复把拒绝说成「出错了」；任务被记为失败。
@@ -90,7 +90,7 @@
 
 ### F07 — 审批卡：本次任务内允许
 - **Preconditions**: 同 F05，且任务会连续多次调用同类工具。
-- **Steps**: 1. 触发审批卡。2. 点「本次任务内允许」。3. 任务继续，后续同类操作不再弹卡。
+- **Steps**: 1. 触发审批卡。2. 展开「更多选项与详情」，点「本次任务内允许」。3. 任务继续，后续同类操作不再弹卡。
 - **Selectors**: `testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「本次任务内允许」见 `src/renderer/i18n/decisionCard.ts`（`optionRun`）。
 - **Expected UI**: 之后同会话同类操作直接执行；换新会话仍会再问。
 - **Observable**: `permission_decisions` 首行 `ask-approved`，后续同工具行 `history_outcome='auto-approve'`（授权记忆命中）。
@@ -153,12 +153,12 @@
 
 ### F14 — 记忆写入并在新会话召回
 - **Preconditions**: surface web；记忆开启（默认自动）。
-- **Steps**: 1. 说「记住：周报用本周进展 / 风险 / 下周计划三段式，数字用万」。2. 先出现第一个弹窗「确认用户规则」（不是审批卡），点「确认保存规则」；2 分钟内不点会自动关闭、本次不写入。3. 确认之后不再出现第二个确认，也不再出现「写入项目目录外」审批卡；助手回复已记住。4. 新开一个会话说「帮我起草这周周报」。
+- **Steps**: 1. 说「记住：周报用本周进展 / 风险 / 下周计划三段式，数字用万」。2. 先出现第一个弹窗「确认用户规则」（不是审批卡），点「确认保存规则」；2 分钟内不点会自动关闭、本次不写入。3. 紧接着出现第二个确认：普通审批卡（`permission-card`，同 F05），因为记忆文件写在项目目录外；点「允许」。两个都点了才会写入。4. 新开一个会话说「帮我起草这周周报」。
 - **Selectors**: 确认弹窗是 `src/renderer/components/features/memory/MemoryConfirmModal.tsx`，**没有 data-testid**，用可见文字定位：标题「确认用户规则」、按钮「确认保存规则」（文案在 `src/renderer/i18n/zh.ts` 的 `memory.confirmDirectiveTitle` / `confirmDirectiveSave`）；超时常量 `MEMORY_TIMEOUTS.DIRECTIVE_CONFIRM` = 120000 毫秒（`src/shared/constants/timeouts.ts`）；`testid:sidebar-new-task` @ `src/renderer/components/features/sidebar/SidebarNewTaskRow.tsx`；`testid:memory-settings-tab` @ `src/renderer/components/features/settings/tabs/MemoryTab.tsx`；`testid:memory-entry-row` @ `src/renderer/components/features/settings/tabs/MemoryEntriesManager.tsx`。
 - **Expected UI**: 第一轮明确说「已记住」；设置里记忆列表多一条；第二个会话的草稿直接用三段式。
-- **Observable**: 成功：`<home>/.code-agent/memory/` 下出现新的 .md 文件，`INDEX.md` 里有它的指针行（由宿主自动补，模型不再自己写索引），`Write` 的 `tool_execution_events` 为 complete success；整个过程 `memory:confirm-request` 只有 1 次，`permission_decisions` 没有 `W3: outside_project` 行；第二个会话的工具事件里有对该文件的 `Read`。「确认用户规则」弹窗本身不写 `permission_decisions`。失败（第一个弹窗没点或超时）：`Write` 工具结果带错误码 `DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED`，文案含「确认窗口等了 2 分钟没有等到响应，已自动关闭，这次没有写入」，目录里没有新文件，也没有 `Write` 的 `permission_decisions` 行。
-- **Failure looks like**: 说「记住了」但没落盘；每次新会话都忘；写入被拦了却不告诉用户；点了确认后又冒出第二个确认或「写入项目目录外」审批卡；INDEX.md 没有新文件的指针。
-- **Proof**: （改前历史：当时需要两次确认；现已取消第二个确认）本单真跑闭环成功（`realrun3`）：脚本在 `/api/events` 收到 `memory:confirm-request` 后向 `/api/memory/confirm-response` 回 `confirmed:true`（`confirm-responses.jsonl` t=1794931748146，等价于点「确认保存规则」）；随后同一次 `Write` 又走普通权限分类，`realrun3/db-3.json:522` `"history_outcome": "ask-approved"`、`:525` `"wait_ms": 301590`、`:528` trace 含 `W3: outside_project`；`realrun3/approvals.jsonl:1` `"tool":"Write","response":"allow"`、`"source":"foreground-permission-island"`（由 `--auto-approve` 客户端代答第二个卡）。之后新会话先 `Read` 该文件再按三段式起草。两个点击都不是浏览器真点，标 partial。不回应第一个弹窗的失败形态见 `realrun2/db-4.json:875`。
+- **Observable**: 成功：`<home>/.code-agent/memory/` 下出现新的 .md 文件，`Write` 的 `tool_execution_events` 为 complete success；`permission_decisions` 有一行 `tool_name='Write'`、`final_outcome='allow'`、`history_outcome='ask-approved'`，`trace_json` 里规则为 `W3: outside_project`（「写入项目目录外」，由第二个审批卡产生）；第二个会话的工具事件里有对该文件的 `Read`。「确认用户规则」弹窗本身不写 `permission_decisions`，那一行只来自第二个审批卡。失败（第一个弹窗没点或超时）：`Write` 工具结果带错误码 `DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED`，文案含「确认窗口等了 2 分钟没有等到响应，已自动关闭，这次没有写入」，目录里没有新文件，也没有 `Write` 的 `permission_decisions` 行。
+- **Failure looks like**: 说「记住了」但没落盘；每次新会话都忘；写入被拦了却不告诉用户；第一个弹窗点了但第二个审批卡没人答，`Write` 被拒或超时（`permission_decisions` 为 `deny`），文件不存在；用户只知道点了一次确认却不知道还有第二个。
+- **Proof**: 本单真跑闭环成功（`realrun3`）：脚本在 `/api/events` 收到 `memory:confirm-request` 后向 `/api/memory/confirm-response` 回 `confirmed:true`（`confirm-responses.jsonl` t=1794931748146，等价于点「确认保存规则」）；随后同一次 `Write` 又走普通权限分类，`realrun3/db-3.json:522` `"history_outcome": "ask-approved"`、`:525` `"wait_ms": 301590`、`:528` trace 含 `W3: outside_project`；`realrun3/approvals.jsonl:1` `"tool":"Write","response":"allow"`、`"source":"foreground-permission-island"`（由 `--auto-approve` 客户端代答第二个卡）。之后新会话先 `Read` 该文件再按三段式起草。两个点击都不是浏览器真点，标 partial。不回应第一个弹窗的失败形态见 `realrun2/db-4.json:875`。
 
 ### F15 — 定时任务创建并运行
 - **Preconditions**: surface web；已配置模型。

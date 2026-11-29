@@ -25,6 +25,7 @@ import {
   getStrictBrowserComputerActionCatalogForArgs,
   normalizeBrowserComputerCatalogToolName,
 } from '../../shared/utils/browserComputerActionCatalog';
+import type { SkillSource } from '../../shared/contract/agentSkill';
 import { classifyShellDesktopAutomation } from '../permissions/shellDesktopAutomation';
 import { isBashToolName } from './toolNames';
 import type { BrowserService } from '../services/infra/browserService';
@@ -46,14 +47,17 @@ function probeChangesReadRoot(command: unknown, workingDirectory: string, worksp
   const auth = { workingDirectory, workspaceRoot, homeDir: os.homedir(), userTexts: [], attachmentPaths: [] };
   let directory = workingDirectory;
   let outside = false;
-  for (const { cmd } of plan.steps) {
-    if (cmd.kind === 'cd') {
-      directory = path.resolve(directory, cmd.path);
-      // Conditional cd steps may be skipped. Once a branch can leave the roots,
-      // a later syntactic cd cannot prove that every read has returned inside.
-      outside ||= authorizeProbePath(directory, auth) === null;
-    } else if (outside && ['file-read', 'file-loop', 'ls', 'xattr', 'test', 'python'].includes(cmd.kind)) {
-      return true;
+  for (const step of plan.steps) {
+    // `when` 是 `if` 的分支语句：条件本身读一次路径，分支里的命令照样要看
+    for (const cmd of step.cmd.kind === 'when' ? [step.cmd.test, step.cmd.cmd] : [step.cmd]) {
+      if (cmd.kind === 'cd') {
+        directory = path.resolve(directory, cmd.path);
+        // Conditional cd steps may be skipped. Once a branch can leave the roots,
+        // a later syntactic cd cannot prove that every read has returned inside.
+        outside ||= authorizeProbePath(directory, auth) === null;
+      } else if (outside && ['file-read', 'file-loop', 'ls', 'xattr', 'test', 'stat', 'python'].includes(cmd.kind)) {
+        return true;
+      }
     }
   }
   return false;
@@ -465,6 +469,7 @@ export function userDeniedGoalStickyError(toolName: string): HostReasonPayload {
 /**
  * 权限分类三分支解析 + 档位改写：
  * 1. policy always_confirm / skill 边界违规 → 直接 ask（跳过 classifier）；
+ *    例外（ADR-092）：完全访问档下内置 skill 的边界违规不在此 ask，落入第 2 步正常分类；
  * 2. 其余走 classifier；
  * 3. readOnly 档 / 解析不出的写目标+路径 deny：只把 classifier 的 approve 降级为 ask
  *    （deny 保持原判，危险命令不弱化）；
@@ -481,7 +486,7 @@ export async function resolveToolPermissionClassification(input: {
   params: Parameters<typeof classifyPermission>[1];
   policyForcesConfirmation: boolean;
   unresolvedWriteTargetForcesAsk?: boolean;
-  boundaryViolation: { skillName: string; allowedTools: readonly string[] } | undefined;
+  boundaryViolation: { skillName: string; allowedTools: readonly string[]; source?: SkillSource } | undefined;
   workingDirectory: string;
   workspaceRoot?: string;
   permissionLevel: ToolPermissionLevel;
@@ -530,7 +535,12 @@ export async function resolveToolPermissionClassification(input: {
       ),
     };
   }
-  if (input.boundaryViolation) {
+  // ADR-092：用户选了完全访问时，内置 skill（随包发布、清单由我们维护）漏列的工具不再弹边界卡，
+  // 落入下方正常分类——deny、完全访问档本就保留的确认（工作区外写入、peer 来源等）照常生效。
+  // 其余来源与缺省来源仍按 GAP-001 ask。
+  const fullAccessBuiltinBoundary = input.sessionPermissionMode === 'bypassPermissions'
+    && input.boundaryViolation?.source === 'builtin';
+  if (input.boundaryViolation && !fullAccessBuiltinBoundary) {
     return {
       decision: 'ask',
       reason: `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
