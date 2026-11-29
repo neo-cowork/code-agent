@@ -267,9 +267,66 @@ describe('CronCloudRuntime.reconcile', () => {
 
     await runtime.reconcile();
 
-    expect(calls).toEqual(['/api/cron/list']);
+    expect(calls).toEqual(['/api/cron/list', '/api/cron/update']);
     expect(jobs[0]?.cloudJobId).toBe('remote-9');
     expect(persisted).toEqual([{ jobId: 'local-job-1', cloudJobId: 'remote-9' }]);
+  });
+
+  it('re-pushes a matched enabled cloud job once per process and skips on subsequent reconciles', async () => {
+    const calls: Array<{ path: string; body?: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      calls.push({ path, body });
+      if (path.endsWith('/api/cron/list')) {
+        return jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1', declarationKey: 'neo:local-job-1' }] } });
+      }
+      return jsonResponse({ ok: true, result: {} });
+    });
+    const future = { ...cloudJob(), schedule: { type: 'at' as const, datetime: Date.now() + 3_600_000 } };
+    const { runtime } = buildRuntime(fetchMock as typeof fetch, [
+      { definition: future, cloudJobId: 'remote-1' },
+    ]);
+
+    await runtime.reconcile();
+    await runtime.reconcile();
+
+    expect(calls.map((c) => c.path)).toEqual(['/api/cron/list', '/api/cron/update', '/api/cron/list']);
+    const updateBody = calls[1]?.body as { id: string; patch: { payload: { toolsAllow: string[]; message: string } } };
+    expect(updateBody.id).toBe('remote-1');
+    expect(updateBody.patch.payload.toolsAllow).toEqual(['web_search', 'web_fetch']);
+    expect(updateBody.patch.payload.message).toMatch(/^Important: This task runs unattended in Neo's cloud/);
+  });
+
+  it('retries the one-time reconcile re-push on the next round if the first update fails', async () => {
+    let updateAttempts = 0;
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      calls.push(path);
+      if (path.endsWith('/api/cron/list')) {
+        return jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1', declarationKey: 'neo:local-job-1' }] } });
+      }
+      updateAttempts += 1;
+      if (updateAttempts === 1) return jsonResponse({ ok: false, error: 'gateway_unavailable' });
+      return jsonResponse({ ok: true, result: {} });
+    });
+    const future = { ...cloudJob(), schedule: { type: 'at' as const, datetime: Date.now() + 3_600_000 } };
+    const { runtime } = buildRuntime(fetchMock as typeof fetch, [
+      { definition: future, cloudJobId: 'remote-1' },
+    ]);
+
+    await runtime.reconcile();
+    await runtime.reconcile();
+    await runtime.reconcile();
+
+    expect(calls).toEqual([
+      '/api/cron/list',
+      '/api/cron/update',
+      '/api/cron/list',
+      '/api/cron/update',
+      '/api/cron/list',
+    ]);
   });
 
   // 一次性任务跑完云端会自动清除——那正是「远端没有这条」的正常形态。把它当丢失重新注册

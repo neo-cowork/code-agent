@@ -57,6 +57,7 @@ function isSpentOneShot(definition: CronJobDefinition, now: number): boolean {
 export class CronCloudRuntime {
   private readonly client: CronApiClient;
   private reconcileTimer?: ReturnType<typeof setInterval>;
+  private readonly pushedDefinitionJobIds = new Set<string>();
 
   constructor(
     getConfig: () => CronApiConfig | undefined,
@@ -122,6 +123,12 @@ export class CronCloudRuntime {
           job.cloudJobId = match.id;
           await this.deps.persistJob(job.definition, match.id);
         }
+        if (!this.pushedDefinitionJobIds.has(job.definition.id)) {
+          console.warn(
+            `[CronService] Re-pushing cloud job ${job.definition.id} definition once per process during reconcile.`,
+          );
+          await this.updateJob(job.definition);
+        }
         continue;
       }
       if (isSpentOneShot(job.definition, now)) continue;
@@ -136,6 +143,7 @@ export class CronCloudRuntime {
   ): Promise<string | undefined> {
     try {
       const remoteJobId = await this.client.addJob(buildCronApiAddParams(definition));
+      this.pushedDefinitionJobIds.add(definition.id);
       const active = [...this.deps.getJobs()].find((job) => job.definition.id === definition.id);
       if (active) active.cloudJobId = remoteJobId;
       await this.deps.persistJob(definition, remoteJobId);
@@ -156,6 +164,7 @@ export class CronCloudRuntime {
     }
     try {
       await this.client.updateJob(buildCronApiUpdateParams(definition, remoteJobId));
+      this.pushedDefinitionJobIds.add(definition.id);
     } catch (error) {
       await this.recordFailure(definition, error);
     }
@@ -169,8 +178,12 @@ export class CronCloudRuntime {
       const declarationKey = cloudDeclarationKey(definition.id);
       const remoteJobId = (await this.client.listJobs())
         .find((job) => job.id === knownRemoteJobId || job.declarationKey === declarationKey)?.id;
-      if (!remoteJobId) return true;
+      if (!remoteJobId) {
+        this.pushedDefinitionJobIds.delete(definition.id);
+        return true;
+      }
       await this.client.removeJob(remoteJobId);
+      this.pushedDefinitionJobIds.delete(definition.id);
       return true;
     } catch (error) {
       await this.recordFailure(definition, error);
