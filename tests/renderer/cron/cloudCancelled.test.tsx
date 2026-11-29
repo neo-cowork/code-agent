@@ -49,4 +49,28 @@ describe('CronExecutionDetail cloud operator cancellation copy', () => {
     expect(screen.queryByText(/Cron job disabled by operator/i)).toBeNull();
     expect(screen.queryByTestId('cron-failure-plain')).toBeNull();
   });
+
+  it('renders cloud run summary text instead of no-text fallback', () => {
+    useAppStore.setState({ language: 'en' });
+    render(
+      <CronExecutionDetail
+        execution={{
+          id: 'exec-cloud-ok-1',
+          jobId: 'job-cloud-at-1',
+          runsOn: 'cloud',
+          status: 'completed',
+          scheduledAt: 1795880186707,
+          startedAt: 1795880186707,
+          completedAt: 1795880193913,
+          duration: 7206,
+          result: { summary: 'Stand-up at 10. Design review at 3. Ship notes by 6.' },
+          retryAttempt: 0,
+        }}
+        jobName="Morning Team Note"
+        runsOn="cloud"
+      />,
+    );
+
+    expect(screen.getByTestId('cron-result-summary').textContent).toContain('Stand-up at 10.');
+  });
 });

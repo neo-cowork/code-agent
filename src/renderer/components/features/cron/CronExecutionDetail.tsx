@@ -5,6 +5,7 @@ import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedReason } 
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '@shared/constants/cronErrors';
 import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
+import { readableCronRunText } from '@shared/cronRunMessage';
 import { classifyCronFailure, type CronFailurePresentationKind } from '@shared/utils/cronFailureClassification';
 import { ExternalLink, MessageSquareText } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
@@ -123,6 +124,11 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   }
 
   const resultView = cronRunResultView(execution.result);
+  const cloudSummaryText = !resultView.summaryText
+    && typeof execution.result === 'object' && execution.result !== null
+    && typeof (execution.result as { summary?: unknown }).summary === 'string'
+    ? readableCronRunText((execution.result as { summary: string }).summary) || undefined
+    : undefined;
   const fallbackResultText = resultView.isAgentResult
     ? execution.sessionId ? cc.resultNoSummary : cc.resultNoSummaryNoSession
     : cc.resultNoText;
@@ -445,7 +451,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           </span>
         )}
         <p className="whitespace-pre-wrap break-words text-sm text-zinc-100" data-testid="cron-result-summary">
-          {resultView.summaryText ?? fallbackResultText}
+          {resultView.summaryText ?? cloudSummaryText ?? fallbackResultText}
         </p>
         {resultView.artifacts.length > 0 && (
           <div className="mt-3" data-testid="cron-result-artifacts">
