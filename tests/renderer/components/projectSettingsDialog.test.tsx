@@ -264,7 +264,7 @@ describe('ProjectSettingsDialog', () => {
         base.sources[0],
         {
           ...base.sources[0], id: 'source-docs', path: '/repo/docs', canonicalPath: '/repo/docs',
-          role: 'additional', access: 'read_only', trustState: 'untrusted',
+          role: 'additional', access: 'read_only', trustState: 'blocked',
         },
       ],
     });
