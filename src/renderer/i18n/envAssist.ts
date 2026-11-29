@@ -27,6 +27,7 @@ export const envAssistZh = {
   done: { calendar: '已允许 Neo 访问「日历」。', mail: '已允许 Neo 控制「邮件」。', reminders: '已允许 Neo 控制「提醒事项」。', screen: '已允许 Neo 录制屏幕。', computer: '已允许 Neo 使用辅助功能。', files: '已允许 Neo 访问「文件和文件夹」。', helperScreen: '已允许电脑控制助手录制屏幕。', helperComputer: '已允许电脑控制助手使用辅助功能。', libreoffice: 'PPT 转换组件已就绪。' },
   autoResume: '允许后会自动接着做。',
   autoResumeRuntime: '准备好后会自动接着做。',
+  helperScreenRestartHint: '如果系统提示需要重启才能生效，请重新打开电脑控制助手后再说「继续」。',
   reused: '已按你刚才的确认保存草稿。',
   target: { calendar: '日历', mail: '邮件', reminders: '提醒事项', screen: '屏幕', computer: '电脑', files: '文件和文件夹', helperScreen: '屏幕', helperComputer: '电脑', feishu: '飞书', tmeet: '腾讯会议', libreoffice: 'PPT 转换组件' },
   login: {
@@ -71,6 +72,7 @@ export const envAssistEn: typeof envAssistZh = {
   done: { calendar: 'Neo can now access Calendar.', mail: 'Neo can now control Mail.', reminders: 'Neo can now control Reminders.', screen: 'Neo can now record your screen.', computer: 'Neo can now use accessibility features.', files: 'Neo can now access Files and Folders.', helperScreen: 'The computer-control helper can now record your screen.', helperComputer: 'The computer-control helper can now use accessibility features.', libreoffice: 'The PPT conversion component is ready.' },
   autoResume: 'Neo picks the task back up once you allow it.',
   autoResumeRuntime: ' Neo picks the task back up once it is ready.',
+  helperScreenRestartHint: 'If macOS asks for a restart, reopen the computer-control helper and say "Continue".',
   reused: 'Saved the draft as you confirmed a moment ago.',
   target: { calendar: 'Calendar', mail: 'Mail', reminders: 'Reminders', screen: 'Screen', computer: 'Computer', files: 'Files and Folders', helperScreen: 'Screen', helperComputer: 'Computer', feishu: 'Feishu', tmeet: 'Tencent Meeting', libreoffice: 'PPT conversion component' },
   login: {

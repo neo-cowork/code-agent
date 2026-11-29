@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { clearParkedCallApprovals } from '../../../../src/host/permissions/parkedCallApproval';
+import { clearHelperBlockerParks } from '../../../../src/host/agent/runtime/helperEnvBlock';
 import { applySchema } from '../../../../src/host/services/core/database/schema';
 import { applySessionsMigrations } from '../../../../src/host/services/core/database/migrations';
 import { applyIndexes } from '../../../../src/host/services/core/database/indexes';
@@ -34,8 +35,21 @@ export const databasePorts: { current: Record<string, unknown> } = { current: {}
 
 export const MAIL_DRAFT_ARGS = { subject: 'Rollback plan 3', to: ['a@example.com'], content: 'Steps to roll back.' };
 
+export interface CuaHarnessOptions {
+  toolName: `mcp__cua-driver__${string}`;
+  args?: Record<string, unknown>;
+}
+
 /** mail: the real mail_draft tool over a fake Mail connector that refuses (-1743) until green(), then saves one draft. */
-export async function harness(workspace: string, file = ':memory:', sideEffect = false, calendar = false, mail = false, beforeResumedTurn?: () => Promise<void>) {
+export async function harness(
+  workspace: string,
+  file = ':memory:',
+  sideEffect = false,
+  calendar = false,
+  mail = false,
+  beforeResumedTurn?: () => Promise<void>,
+  cua?: CuaHarnessOptions,
+) {
   const db = new Database(file);
   const logger = createLogger('EnvResumeFixture');
   applySchema(db, logger);
@@ -48,11 +62,13 @@ export async function harness(workspace: string, file = ':memory:', sideEffect =
   registry.configureDurableKernel(new DurableRunKernel({ stores: repository, ownerId: 'env-host', processInstanceId: `env-process-${process.pid}`, leaseDurationMs: 120_000 }));
   const sessionId = 'env-session', runId = 'env-run', sourceId = 'env-source', toolCallId = 'env-call';
   // calendar: the real tool name, failing the way the native connector does (not_authorized), so the resolver decides to park.
-  const name = mail ? 'mail_draft' : calendar ? 'calendar' : sideEffect ? 'env_fixture_write' : 'env_fixture_read';
+  const name = cua ? cua.toolName : mail ? 'mail_draft' : calendar ? 'calendar' : sideEffect ? 'env_fixture_write' : 'env_fixture_read';
   const protocol = getProtocolRegistry();
   let blocked = true, executions = 0, resumes = 0;
   const seenCalls: string[] = [], seenRuns: string[] = [];
-  const callArgs: Record<string, unknown> = mail ? MAIL_DRAFT_ARGS : {};
+  const callArgs: Record<string, unknown> = cua ? (cua.args ?? {}) : mail ? MAIL_DRAFT_ARGS : {};
+  const resumedEvents: AgentEvent[] = [];
+  const resumedResults: Array<{ toolCallId: string; success: boolean; output?: string; error?: string }> = [];
   /** mail only: how the resumed model turn re-issues the draft (default: identical arguments, same run, once). */
   const reissue: { args?: Record<string, unknown>; runId?: string; twice?: boolean; tool?: string; force?: boolean; preapproveInitial?: boolean } = {};
   const schema: ToolSchema = { name, description: 'Environment recovery fixture', inputSchema: { type: 'object', properties: {} }, outputSchema: { type: 'string' }, category: 'network', permissionLevel: sideEffect ? 'write' : 'read', readOnly: !sideEffect, requiresPermission: false };
@@ -73,7 +89,7 @@ export async function harness(workspace: string, file = ':memory:', sideEffect =
   const registeredMailSend = mail && !protocol.has('mail_send');
   if (registeredMailSend) protocol.register(mailSendSchema, async () => (await import('../../../../src/host/tools/modules/connectors/mailSend')).mailSendModule);
   if (mail) getConnectorRegistry().register(mailConnector);
-  else protocol.register(schema, async () => ({ schema, createHandler: () => ({ schema, execute: async (_args, context) => {
+  else if (!cua) protocol.register(schema, async () => ({ schema, createHandler: () => ({ schema, execute: async (_args, context) => {
     executions++; seenCalls.push(context.currentToolCallId!); seenRuns.push(context.runId!);
     if (blocked && calendar) return { ok: false, error: 'Calendar not authorized', code: 'not_authorized' };
     if (blocked) throw new EnvBlockedError('perm_automation', 'mail', context.currentToolCallId!);
@@ -95,6 +111,20 @@ export async function harness(workspace: string, file = ':memory:', sideEffect =
       sessions.updateSession(sessionId, { status: 'running' });
       const handle = registry.adoptRecoveredRun({ runId, sessionId, workspace, cwd: workspace });
       await beforeResumedTurn?.();
+      if (cua) {
+        sessions.addMessage(sessionId, { id: 'env-assistant-2', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [{ id: 'env-call-2', name, arguments: callArgs }] });
+        const { ctx, engine } = makeEngine(executor().execute.bind(executor()) as never);
+        Object.assign(ctx, { workingDirectory: workspace, runId, sessionId, messages: messages(), onEvent: (event: AgentEvent) => { resumedEvents.push(event); } });
+        const again = await engine.executeToolsWithHooks([{ id: 'env-call-2', name, arguments: callArgs }]);
+        for (const r of again) resumedResults.push({ toolCallId: r.toolCallId, success: r.success, output: r.output, error: r.error });
+        if (again.length > 0) {
+          sessions.addMessage(sessionId, { id: 'env-tool-2', role: 'tool', content: '', timestamp: Date.now(), toolResults: again });
+        }
+        await finalizeOrParkDurableRun({ registry, runId, handle, sessionId, completed: !ctx.control.isCancelled, cancelled: ctx.control.isCancelled });
+        registry.unregister(runId, handle);
+        sessions.updateSession(sessionId, { status: 'idle' });
+        return;
+      }
       if (mail) {
         // The model's next turn: it reads the recorded "not run" result and issues mail_draft again, once, through the production executor.
         sessions.addMessage(sessionId, { id: 'env-assistant-2', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [{ id: 'env-call-2', name, arguments: callArgs }] });
@@ -140,6 +170,7 @@ export async function harness(workspace: string, file = ':memory:', sideEffect =
   const continueRun = () => continueParkedDurableRun({ sessionId, runRegistry: registry, taskManager: tasks, getMessages: async () => messages(), envRecoveryPorts: ports });
   return { db, registry, repository, sessions, messages, tasks, ports, continueRun, reissue,
     counts: () => ({ executions, resumes, seenCalls, seenRuns }),
+    resumedOutcome: () => ({ events: [...resumedEvents], results: [...resumedResults] }),
     mailSaved: () => ({ attempts: mailAttempts.length, saved }),
     mailSubjects: () => [...mailAttempts],
     approvalCards: () => [...approvalCards],
@@ -148,6 +179,32 @@ export async function harness(workspace: string, file = ':memory:', sideEffect =
     wire: (probe: ReturnType<EnvResumeProbeFactory>) => {
       // Exercise the production route registration; wrap only TaskManager's model sink.
       registerAgentContinueRoute({ post: () => {} } as unknown as Router, registry, () => tasks, async () => messages(), () => probe);
+    },
+    wireFactory: (probeFactory: EnvResumeProbeFactory) => {
+      registerAgentContinueRoute({ post: () => {} } as unknown as Router, registry, () => tasks, async () => messages(), probeFactory);
+    },
+    runUnparkable: async (options?: { registration?: 'auxiliary' }) => {
+      sessions.createSessionWithId(sessionId, { title: 'Environment fixture', modelConfig: { provider: 'openai', model: 'fixture' }, workingDirectory: workspace });
+      sessions.addMessage(sessionId, { id: sourceId, role: 'user', content: 'Look at the screen', timestamp: 1 });
+      sessions.addMessage(sessionId, { id: 'env-assistant', role: 'assistant', content: '', timestamp: 2, toolCalls: [{ id: toolCallId, name, arguments: callArgs }] });
+      let parentHandle: Awaited<ReturnType<typeof registry.startDurable>> | undefined;
+      let childHandle: Awaited<ReturnType<typeof registry.startAuxiliaryDurableChild>> | undefined;
+      let activeRunId = runId;
+      if (options?.registration === 'auxiliary') {
+        parentHandle = await registry.startDurable({ runId: 'env-parent-run', sessionId, workspace, cwd: workspace });
+        activeRunId = 'env-child-run';
+        childHandle = await registry.startAuxiliaryDurableChild({ runId: activeRunId, sessionId, workspace, cwd: workspace }, 'env-parent-run');
+      }
+      try {
+        const { ctx, engine } = makeEngine(executor().execute.bind(executor()) as never);
+        Object.assign(ctx, { workingDirectory: workspace, runId: activeRunId, sessionId, messages: messages() });
+        const emitted: AgentEvent[] = []; Object.assign(ctx, { onEvent: (event: AgentEvent) => { emitted.push(event); } });
+        const results = await engine.executeToolsWithHooks([{ id: toolCallId, name, arguments: callArgs }]);
+        return { ctx, emitted, results };
+      } finally {
+        if (childHandle) registry.unregister(activeRunId, childHandle);
+        if (parentHandle) registry.unregister('env-parent-run', parentHandle);
+      }
     },
     park: async () => {
       sessions.createSessionWithId(sessionId, { title: 'Environment fixture', modelConfig: { provider: 'openai', model: 'fixture' }, workingDirectory: workspace });
@@ -170,6 +227,6 @@ export async function harness(workspace: string, file = ':memory:', sideEffect =
       out('TOOL_EVENTS', db.prepare('SELECT * FROM tool_execution_events').all());
       out('COUNTS', { executions, resumes, seenCalls, seenRuns });
     },
-    close: () => { clearParkedCallApprovals(runId); registry.clear(); db.close(); if (mail) getConnectorRegistry().unregister('mail'); if (registeredMailSend) protocol.unregister('mail_send'); if (!mail || registeredMailDraft) protocol.unregister(name); },
+    close: () => { clearParkedCallApprovals(runId); clearHelperBlockerParks(runId); registry.clear(); db.close(); if (mail) getConnectorRegistry().unregister('mail'); if (registeredMailSend) protocol.unregister('mail_send'); if (!cua && (!mail || registeredMailDraft)) protocol.unregister(name); },
   };
 }
