@@ -271,7 +271,7 @@ describe('auth_user_blank 把 getCurrentUser 读空的后台任务收口', () =>
     const resultRows = rows.filter((row) => row.id.startsWith('session-task-result-'));
     expect(resultRows).toHaveLength(1);
     expect(resultRows[0].id).toBe(`session-task-result-${taskId}`);
-    expect(resultRows[0].content).toBe('[任务结果] 周报｜已完成｜周报已写好');
+    expect(resultRows[0].content).toBe('[任务结果] 周报｜已完成｜周报已写好\n本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。');
     expect((resultRows[0].metadata as { backgroundTaskResult?: { status?: string } }).backgroundTaskResult?.status).toBe('completed');
     const wakeRows = rows.filter((row) => row.role === 'assistant' && row.id.startsWith('wake-reply-'));
     expect(wakeRows).toHaveLength(1);

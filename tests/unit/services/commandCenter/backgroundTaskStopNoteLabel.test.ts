@@ -104,7 +104,7 @@ describe('停止行标题：完整任务名，词边界截断，中文界面不�
     expect(notes[0].content).toBe('「抓取 GUI 文档」：这个后台任务已取消。');
     // [任务结果] 行不在本单范围：引用键原样保留。
     const resultRow = harness.messages.find((row) => row.id === 'session-task-result-task-1');
-    expect(resultRow?.content).toBe('[任务结果] 抓gui｜已取消｜结果说明');
+    expect(resultRow?.content).toBe('[任务结果] 抓gui｜已取消｜结果说明\n本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。');
   });
 
   it('中英混排标题（stopped 投影）：提前停止的说明行同样用完整标题', async () => {

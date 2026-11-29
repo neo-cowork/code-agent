@@ -85,7 +85,7 @@ describe('background task result handback', () => {
     expect(Array.from(conclusion).length).toBeGreaterThan(2000);
     const { message, settled, done } = await settleWith(conclusion);
     try {
-      expect(message.content).toBe(`[任务结果] 读页面｜已完成｜${conclusion}`);
+      expect(message.content).toBe(`[任务结果] 读页面｜已完成｜${conclusion}\n本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。`);
       expect(message.content).not.toContain('truncated');
       expect(settled?.resultText).toBe(conclusion);
       expect(settled?.resultText?.split('\n')).toHaveLength(3);
