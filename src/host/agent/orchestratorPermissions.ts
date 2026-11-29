@@ -74,6 +74,12 @@ function isApproveResponse(response: PermissionResponse): boolean {
   return isApprovePermissionResponse(response);
 }
 
+/** decisionTrace.steps → `<layer>:<rule>` 规则 id 列表；截 8 条，无 trace 时为空数组
+ * （N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1 的「Approval request raised」取证件）。 */
+function decisionRuleIdsFromTrace(trace: PermissionRequest['decisionTrace']): string[] {
+  return (trace?.steps ?? []).slice(0, 8).map((step) => `${step.layer}:${step.rule}`);
+}
+
 /**
  * 审批应答 → 富结果。走到这里的 'deny' 有两种来源：真人点了拒绝，或
  * `drainPendingPermissions`（取消/新消息）统一解除。后者是机器做的判断，
@@ -486,6 +492,12 @@ export class OrchestratorPermissionIsland {
       timestamp: Date.now(),
     };
 
+    // 执行侧溯源（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：host 内部字段，只喂
+    // 「Approval request raised」日志。fullRequest 是本方法新建的副本，在这里摘掉 origin，
+    // 下面所有 emit（permission_request 事件）与落库（pending_approvals 载荷）就都带不走它。
+    const origin = fullRequest.origin;
+    delete fullRequest.origin;
+
     // 目录访问是信任边界扩权（新增一整个 Project Source），不受 devMode/autoApprove-by-level
     // 影响（那些开关是为读/写/执行类日常操作设的，不该顺带放行扩权决定）；也不论 attended/
     // unattended 一律走 B2 停车挂起——60s 内联对话框对"要不要新增一个目录的访问权"这种
@@ -555,6 +567,13 @@ export class OrchestratorPermissionIsland {
       // boundary-only 形态，真跑日志必须能直接核这三元组（Rework r3 证据要求）。
       forceConfirmBoundaryOnly: request.forceConfirmBoundaryOnly === true,
       reasonCode: request.reasonCode ?? null,
+      // Full Access 仍弹卡的取证（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：
+      // 一行日志点破「谁在问」——问了什么（脱敏命令摘要）、哪条规则（decisionTrace 的
+      // <layer>:<rule>，截 8 条）、哪个 skill 边界、哪个执行器来源（desktop/subagent/...）。
+      commandSummary: buildParkedArgsPreview(fullRequest) ?? null,
+      decisionRuleIds: decisionRuleIdsFromTrace(fullRequest.decisionTrace),
+      skillBoundary: origin?.skillBoundary ?? null,
+      ledgerOrigin: origin?.ledgerOrigin ?? null,
       unattended,
       voice,
       approvalTerminal,

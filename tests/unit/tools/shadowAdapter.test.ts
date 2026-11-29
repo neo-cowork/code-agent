@@ -546,6 +546,51 @@ describe('protocolAdapter — buildCanUseToolFromLegacy', () => {
     }));
   });
 
+  // N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1：hint 里的 reasonCode 与 host 内部溯源
+  // （origin）必须透传进 legacy 权限请求——reasonCode 丢在适配层 = 子代理审批日志里原因码恒 null。
+  it('passes reasonCode and the host-internal origin from the hint into the legacy request', async () => {
+    const requestPermission = vi.fn(async () => true);
+    const ctx = {
+      workingDirectory: '/tmp',
+      requestPermission,
+    } as unknown as LegacyToolContext;
+    const canUseTool = buildCanUseToolFromLegacy(ctx, 'Bash');
+    const origin = {
+      ledgerOrigin: 'subagent' as const,
+      skillBoundary: { skillName: 'deploy-helper', allowedTools: ['Read'] },
+    };
+
+    await canUseTool('Bash', { command: 'echo hi' }, 'Execute shell command', {
+      type: 'command',
+      tool: 'Bash',
+      reason: 'Execute shell command',
+      reasonCode: 'shell_high_risk',
+      origin,
+    });
+
+    expect(requestPermission).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      reasonCode: 'shell_high_risk',
+      origin,
+    }));
+    const built = requestPermission.mock.calls[0][0] as { origin?: { skillBoundary?: Record<string, unknown> } };
+    expect('source' in (built.origin?.skillBoundary ?? {})).toBe(false);
+  });
+
+  it('omits origin and reasonCode keys when the hint has none (fail-closed over invented fields)', async () => {
+    const requestPermission = vi.fn(async () => true);
+    const ctx = {
+      workingDirectory: '/tmp',
+      requestPermission,
+    } as unknown as LegacyToolContext;
+    const canUseTool = buildCanUseToolFromLegacy(ctx, 'Read');
+
+    await canUseTool('Read', { file_path: '/tmp/x' });
+
+    const built = requestPermission.mock.calls[0][0] as Record<string, unknown>;
+    expect('origin' in built).toBe(false);
+    expect('reasonCode' in built).toBe(false);
+  });
+
   it('input 含 url → type=network', async () => {
     let captured: { type?: string } | null = null;
     const ctx = {

@@ -2460,6 +2460,20 @@ export class ToolExecutor {
 
       permissionRequest.decisionTrace = traceBuilder.build('ask');
 
+      // 执行侧溯源随请求上抛（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：orchestratorPermissions
+      // 记进「Approval request raised」日志后剥掉——不进 permission_request 事件/停车 payload。
+      // skillBoundary 只抄 SkillToolBoundary 上存在的字段（skillName/allowedTools/strict），不发明 source。
+      permissionRequest.origin = {
+        ledgerOrigin: this.ledgerOrigin,
+        ...(boundaryViolation ? {
+          skillBoundary: {
+            skillName: boundaryViolation.skillName,
+            allowedTools: [...boundaryViolation.allowedTools],
+            ...(boundaryViolation.strict ? { strict: true } : {}),
+          },
+        } : {}),
+      };
+
       // E2: 确认门控 - 为高风险写操作附加预览并强制确认
       if (executionToolName === 'Process' && exactCommandTarget) permissionRequest.details.preview = { type: 'command', summary: exactCommandTarget };
       else if (confirmationPreview && executionToolName !== 'terminal_write') {

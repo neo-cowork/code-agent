@@ -129,4 +129,45 @@ describe('protocol-native SubagentExecutionContext', () => {
     expect(context.allowedToolNames).toBeUndefined();
     expect(context.deniedToolNames).toEqual(['cancel_task']);
   });
+
+  // N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1：mapper 必须把 host 内部溯源（origin）
+  // 原样带进 CanUseToolRequestHint——丢了它，审批日志就不知道是哪个执行器 / 哪个 skill 边界在问。
+  it('forwards the host-internal origin (ledgerOrigin + skill boundary) into the request hint', async () => {
+    const canUseTool = vi.fn(async () => ({ allow: true as const }));
+    const context = createProtocolSubagentExecutionContext(makeProtocolContext(), canUseTool);
+    const origin = {
+      ledgerOrigin: 'subagent' as const,
+      skillBoundary: { skillName: 'deploy-helper', allowedTools: ['Read', 'Grep'], strict: true },
+    };
+
+    await context.permission.request({
+      sessionId: 'session-a',
+      type: 'command',
+      tool: 'Bash',
+      details: { command: 'echo hi' },
+      origin,
+    });
+
+    expect(canUseTool).toHaveBeenCalledWith(
+      'Bash',
+      { command: 'echo hi' },
+      undefined,
+      expect.objectContaining({ origin }),
+    );
+  });
+
+  it('omits the origin key when the request carries none (no invented provenance)', async () => {
+    const canUseTool = vi.fn(async () => ({ allow: true as const }));
+    const context = createProtocolSubagentExecutionContext(makeProtocolContext(), canUseTool);
+
+    await context.permission.request({
+      sessionId: 'session-a',
+      type: 'file_write',
+      tool: 'Write',
+      details: { path: '/tmp/x' },
+    });
+
+    const hint = canUseTool.mock.calls[0][3] as Record<string, unknown>;
+    expect('origin' in hint).toBe(false);
+  });
 });
