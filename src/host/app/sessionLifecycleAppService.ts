@@ -128,8 +128,11 @@ export class SessionLifecycleAppService {
 
     const taskManager = this.deps.getTaskManager();
     taskManager.setCurrentSessionId(sessionId);
-    if (session.messages && session.messages.length > 0) {
-      taskManager.setSessionContext(sessionId, session.messages);
+    if (session.messages && session.messages.length > 0
+      && !taskManager.setSessionContextIfIdle(sessionId, session.messages)) {
+      // 打开一个正在跑的 cron/automation 会话：不能把活跑的历史数组换掉，
+      // 否则 run 收尾从 orchestrator.getMessages() 读到旧快照，digest 丢成空 artifacts。
+      logger.info('Session context hydration skipped: live run', { sessionId });
     }
 
     const orchestrator = taskManager.getOrCreateCurrentOrchestrator(sessionId);

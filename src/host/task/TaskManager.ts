@@ -815,6 +815,8 @@ export class TaskManager extends EventEmitter {
       || this.hasActivePrimaryRun(sessionId)) {
       return false;
     }
+    // cron/automation 会话不在 sessionStates：resident orchestrator 正在跑同样算活跑（与 foregroundWake 的 isProcessing 门同信号）。
+    if (this.activeOrchestrators.get(sessionId)?.orchestrator.isProcessing()) return false;
     if (messages.length > 0) {
       this.setSessionContext(sessionId, messages);
     }
