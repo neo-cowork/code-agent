@@ -444,7 +444,7 @@ describe('delegate_task overflow choice in host', () => {
     expect(first.ok ? first.output : '').toContain('后台任务「GitHub Issues」已开始');
     expect(second.ok ? second.output : '').toContain('后台任务「Pricing Notes」已开始');
 
-    const cancelHandler = cancelTaskModule.createHandler();
+    const cancelHandler = await cancelTaskModule.createHandler();
     const ambiguous = await cancelHandler.execute({ target: 'notes' }, toolContext(session), allow);
     expect(ambiguous.ok ? ambiguous.output : '').toContain('目标不唯一');
     expect(ambiguous.ok ? ambiguous.output : '').toContain('第1个「GitHub Issues」、第2个「Pricing Notes」');
