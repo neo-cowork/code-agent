@@ -10,6 +10,7 @@ import path from 'path';
 import readline from 'readline';
 import type { AgentEngineKind, RecentExternalChatImportResult } from '../../../shared/contract/agentEngine';
 import { CODEX_SESSION } from '../../../shared/constants';
+import { stripPastedContentTitle } from '../../../shared/pastedContentTitle';
 import {
   parseClaudeSession,
   type ClaudeContentBlock,
@@ -424,7 +425,7 @@ export class AgentEngineHistoryImportService {
       engineKind: 'codex_cli',
       externalSessionId: parsed.metadata.sessionId || deriveCodexExternalSessionId(source.sourcePath),
       sourcePath: source.sourcePath,
-      title: makeTitle(scan.firstUserText, parsed.assistantMessages[0], parsed.metadata.sessionId),
+      title: makeTitle(scan.firstUserText, parsed.assistantMessages[0]),
       messageCount,
       updatedAt: source.updatedAt,
       ...(cwd ? { cwd, workingDirectory: cwd } : {}),
@@ -458,7 +459,7 @@ export class AgentEngineHistoryImportService {
       engineKind: 'claude_code',
       externalSessionId: parsed.metadata.sessionId || path.basename(source.sourcePath, '.jsonl'),
       sourcePath: source.sourcePath,
-      title: makeTitle(parsed.metadata.firstPrompt, firstClaudeMessageText(parsed), parsed.metadata.sessionId),
+      title: makeTitle(parsed.messages.find((m): m is ClaudeMessage & { content: string } => m.role === 'user' && typeof m.content === 'string')?.content ?? parsed.metadata.firstPrompt, firstClaudeMessageText(parsed)),
       messageCount,
       updatedAt,
       ...(cwd ? { cwd } : {}),
@@ -787,14 +788,14 @@ function deriveCodexExternalSessionId(sourcePath: string): string {
 function makeTitle(...candidates: Array<string | undefined>): string {
   for (const candidate of candidates) {
     if (!candidate) continue;
-    const title = candidate.replace(/\s+/g, ' ').trim();
+    const title = stripPastedContentTitle(candidate).replace(/\s+/g, ' ').trim();
     if (title) return title.slice(0, 120);
   }
   return 'Untitled history session';
 }
 function firstClaudeMessageText(parsed: ParsedClaudeSession): string | undefined {
   const first = parsed.messages.find((message) => message.role === 'user' || message.role === 'assistant');
-  return first ? textFromClaudeContent(first.content) : undefined;
+  return first ? (typeof first.content === 'string' ? first.content : first.content.map(textFromClaudeBlock).filter(Boolean).join('\n')) : undefined;
 }
 function normalizeParagraphText(value: string): string {
   return normalizeLineEndings(value).trim();

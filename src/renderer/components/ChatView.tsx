@@ -5,6 +5,7 @@
 import React, { useCallback, useRef, useState, useEffect } from 'react';
 import { useShallow } from 'zustand/shallow';
 import { useAppStore } from '../stores/appStore';
+import { useAuthStore } from '../stores/authStore';
 import { useProjectChatSeedConsumption } from './features/chat/useProjectChatSeed';
 import { useComposerStore } from '../stores/composerStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -694,9 +695,8 @@ export const ChatView: React.FC = () => {
             }
             return dispatchToAgent(offlinePreflightError());
           }
-          if (localModelState === 'ready') {
-            return (await sendConfiguredMessage()) === true;
-          }
+          if (localModelState === 'ready') return (await sendConfiguredMessage()) === true;
+          if (useAuthStore.getState().signInSkipped && await checkModelForSend(feedbackSessionId) === 'unconfigured') return false;
           return (await requireAuthAsync(sendConfiguredMessage)) === true;
         }
         return (await requireAuthAsync(sendConfiguredMessage)) === true;
@@ -852,9 +852,7 @@ export const ChatView: React.FC = () => {
       setMessages(result.activeMessages);
       setPendingPromptRewind(null);
       setRewindRefreshToken((token) => token + 1);
-      const summary = result.state === 'success'
-        ? t.chat.turnCheckoutSuccess
-        : t.chat.turnCheckoutPartial;
+      const summary = result.state === 'success' ? t.chat.turnCheckoutSuccess : t.chat.turnCheckoutPartial;
       const message = `${summary} ${t.chat.turnCheckoutExternalEffects}`;
       if (result.state === 'success') toast.success(message);
       else toast.warning(message);
@@ -868,6 +866,7 @@ export const ChatView: React.FC = () => {
   return (
     <div
         ref={globalDropZoneRef}
+        data-current-session-id={currentSessionId ?? undefined}
         data-composer-popover-boundary
         className="flex-1 min-h-0 flex overflow-hidden relative"
         onDragEnter={handleGlobalDragEnter}
