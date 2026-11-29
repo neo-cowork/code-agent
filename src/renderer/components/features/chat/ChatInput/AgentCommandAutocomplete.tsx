@@ -4,6 +4,7 @@ import { RoleInitialAvatar } from '../../expert/RoleInitialAvatar';
 import { startCreateRoleChat } from '../../../../utils/startCreateRoleChat';
 import { useI18n } from '../../../../hooks/useI18n';
 import { useLocalizeRole } from '../../../../hooks/useLocalizeRole';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import type { AgentCommandOption } from './agentCommand';
 import { interpolatePlural } from '../../../../i18n/interpolate';
 import { useComposerPopoverMaxHeight } from './useComposerPopoverMaxHeight';
@@ -22,7 +23,7 @@ export function AgentCommandAutocomplete({
   onSelect: (index: number) => void;
   onDraftCleared: () => void;
 }): React.ReactElement {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const localizeRole = useLocalizeRole();
   const popoverRef = useRef<HTMLDivElement>(null);
   const popoverMaxHeight = useComposerPopoverMaxHeight(popoverRef, 240);
@@ -75,7 +76,7 @@ export function AgentCommandAutocomplete({
                   </span>
                 </div>
                 <div className="mt-0.5 line-clamp-2 text-[11px] text-zinc-500">
-                  {option.description}
+                  {localizeBuiltinRoleCopy(option.id ?? '', { description: option.description }, language).description}
                 </div>
               </div>
             </div>
