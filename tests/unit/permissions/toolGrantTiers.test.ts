@@ -337,6 +337,15 @@ describe('审批岛 ②④ 交互与停车路径铸权', () => {
     expect(matchToolGrant('chat-edit-1', 'mail_send', null, Date.now())).toBe(null);
   });
 
+  it('ADR-093: allow_run without a run identity approves once and mints no session-wide grant', async () => {
+    const { island, ask } = makeIsland({ sessionId: 'chat-no-run' });
+    const { promise, id } = ask({ details: { command: 'echo hi' } });
+    expect(island.handlePermissionResponse(id, 'allow_run')).toBe('delivered');
+    expect(await promise).toEqual({ approved: true, approvalSource: 'user' });
+    expect(preAsk('chat-no-run', 'Bash')).toBeNull();
+    expect(listToolGrants()).toEqual([]);
+  });
+
   it('allow_run 无 sessionId（重启恢复等无会话应答）→ 不铸造任何 run 档（fail-safe，rework r2 nit）', async () => {
     const { island, ask } = makeIsland({ sessionId: 'chat-nosession-1' });
     const { promise, id } = ask({ sessionId: undefined, details: { command: 'echo hi' } });
