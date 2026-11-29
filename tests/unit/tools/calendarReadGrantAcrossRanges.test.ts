@@ -213,12 +213,12 @@ describe('读日程授权跨日期范围只问一次（FB-2424）', () => {
     const today = await executor.execute(
       'calendar',
       { action: 'list_events', from_local: '2026-11-21 00:00', to_local: '2026-11-21 23:59' },
-      { sessionId: 'sess-a' },
+      { sessionId: 'sess-a', turnOrigin: [{ sessionId: 'sess-a', senderKind: 'user', runId: 'calendar-turn' }] },
     );
     const tomorrow = await executor.execute(
       'calendar',
       { action: 'list_events', from_local: '2026-11-22 00:00', to_local: '2026-11-22 23:59' },
-      { sessionId: 'sess-a' },
+      { sessionId: 'sess-a', turnOrigin: [{ sessionId: 'sess-a', senderKind: 'user', runId: 'calendar-turn' }] },
     );
     expect(today.success).toBe(true);
     expect(tomorrow.success).toBe(true);
