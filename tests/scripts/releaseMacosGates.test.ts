@@ -341,6 +341,8 @@ describe('macOS release fail-closed gates', () => {
       const run = steps[manifestIndex]?.run ?? '';
       const buildRun = steps[buildIndex]?.run ?? '';
       expect(run).toContain(testCase.overlay);
+      expect(steps[manifestIndex]?.env?.TAURI_UPDATER_PUBKEY, `${testCase.path} ${testCase.job} overlay step must receive the updater pubkey`)
+        .toBeTruthy();
       expect(buildRun).toContain(testCase.build);
       expect(run, `${testCase.path} ${testCase.job} must generate the native manifest`).toContain(testCase.writer);
       expect(run.indexOf(testCase.writer), `${testCase.path} ${testCase.job} writer follows overlay`)
