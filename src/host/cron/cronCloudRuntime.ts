@@ -135,6 +135,7 @@ export class CronCloudRuntime {
           await this.deps.persistJob(job.definition, match.id);
           if (![...this.deps.getJobs()].includes(job) || !job.definition.enabled) continue;
         }
+        if (isSpentOneShot(job.definition, now)) continue;
         if (!this.pushedDefinitionJobIds.has(jobId)) {
           console.warn(
             `[CronService] Re-pushing cloud job ${jobId} definition once per process during reconcile.`,

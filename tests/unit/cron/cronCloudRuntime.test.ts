@@ -307,7 +307,10 @@ describe('CronCloudRuntime.reconcile', () => {
       if (path.endsWith('/api/cron/list')) return list.promise;
       return jsonResponse({ ok: true, result: {} });
     });
-    const { runtime } = buildRuntime(fetchMock as typeof fetch);
+    const future = { ...cloudJob(), schedule: { type: 'at' as const, datetime: Date.now() + 3_600_000 } };
+    const { runtime } = buildRuntime(fetchMock as typeof fetch, [
+      { definition: future, cloudJobId: 'remote-1' },
+    ]);
     const first = runtime.reconcile();
     const second = runtime.reconcile();
     list.resolve(jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1' }] } }));
@@ -320,14 +323,32 @@ describe('CronCloudRuntime.reconcile', () => {
   it('skips a job disabled while the remote list is loading', async () => {
     const list = Promise.withResolvers<Response>();
     const fetchMock = vi.fn(async () => list.promise);
-    const { runtime, jobs } = buildRuntime(fetchMock as typeof fetch);
+    const future = { ...cloudJob(), schedule: { type: 'at' as const, datetime: Date.now() + 3_600_000 } };
+    const { runtime, jobs } = buildRuntime(fetchMock as typeof fetch, [
+      { definition: future, cloudJobId: 'remote-1' },
+    ]);
     const reconcile = runtime.reconcile();
-    jobs[0] = { definition: { ...cloudJob(), enabled: false }, cloudJobId: 'remote-1' };
+    jobs[0] = { definition: { ...future, enabled: false }, cloudJobId: 'remote-1' };
     list.resolve(jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1' }] } }));
 
     await reconcile;
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // 已过触发时刻的一次性任务即使远端仍留着记录（例如失败停用或未清理），对账也不许重推 enabled:true
+  // 过去时刻的 at schedule，否则每次重启都可能把它重新启用并再执行一遍。
+  it('does not re-push a matched one-shot job whose fire time has passed', async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      calls.push(new URL(String(url)).pathname);
+      return jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1', declarationKey: 'neo:local-job-1' }] } });
+    });
+    const { runtime } = buildRuntime(fetchMock as typeof fetch);
+
+    await runtime.reconcile();
+
+    expect(calls).toEqual(['/api/cron/list']);
   });
 
   it('retries the one-time reconcile re-push on the next round if the first update fails', async () => {
