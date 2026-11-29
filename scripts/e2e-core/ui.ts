@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
-import type { Page } from 'playwright';
+import type { Locator, Page } from 'playwright';
+import { sidebarZh } from '../../src/renderer/i18n/sidebar';
 
 const POLL_MS = 500;
 const TURN_START_TIMEOUT_MS = 45_000;
@@ -197,11 +198,42 @@ export async function pageText(page: Page): Promise<string> {
   return page.locator('body').innerText();
 }
 
+const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const SHOW_ALL_ZH_PATTERN = sidebarZh.sidebarProject.expandAll.split('{count}').map(escapeRegex).join('\\d+');
+const SHOW_ALL_TOGGLE_RE = new RegExp(`^(?:${SHOW_ALL_ZH_PATTERN}|Show all \\d+)$`);
+
+/**
+ * 侧栏每组默认只平铺前 5 条（失败会话排在空闲会话之前）：目标会话被折进「展开全部 N 条 / Show all N」时，
+ * 像用户一样点开折叠按钮再等目标行出现；本来可见则直接返回，两者都没出现时仍抛原 Playwright 超时。
+ */
+export async function revealSidebarRow(
+  page: Page,
+  row: Locator,
+  timeoutMs: number,
+  note?: (text: string) => void,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  const toggles = page.getByRole('button', { name: SHOW_ALL_TOGGLE_RE }).filter({ visible: true });
+  await row.or(toggles).first().waitFor({ state: 'visible', timeout: timeoutMs });
+  if (await row.isVisible()) return;
+  const count = await toggles.count();
+  for (let i = count - 1; i >= 0; i -= 1) {
+    await toggles.nth(i).click({ timeout: Math.max(1_000, deadline - Date.now()) });
+  }
+  if (count > 0) {
+    note?.('会话在侧栏被 5 条上限折叠，已点「Show all / 展开全部」展开');
+  }
+  await row.waitFor({ state: 'visible', timeout: Math.max(1_000, deadline - Date.now()) });
+}
+
 /**
  * 网页版没有原生选文件夹框，新任务的文件夹是服务自己建的空目录。像用户把项目文件夹交给 Neo 那样：
  * 先以共享工作目录建会话（POST /api/sessions），再在侧栏里点开它。
  */
-export async function openFolderSession(env: { page: Page; server: { port: number; token: string; workspace: string } }, title: string): Promise<string> {
+export async function openFolderSession(
+  env: { page: Page; server: { port: number; token: string; workspace: string }; note?: (text: string) => void },
+  title: string,
+): Promise<string> {
   const { page, server } = env;
   const origin = `http://127.0.0.1:${server.port}`;
   const res = await fetch(`${origin}/api/sessions`, {
@@ -217,7 +249,7 @@ export async function openFolderSession(env: { page: Page; server: { port: numbe
   await page.getByTestId('sidebar-new-task').waitFor({ timeout: 30_000 });
   await dismissFirstRunLayers(page);
   const item = page.locator(`[data-session-id="${id}"]`).first();
-  await item.waitFor({ state: 'visible', timeout: 20_000 });
+  await revealSidebarRow(page, item, 20_000, env.note);
   await item.click();
   await page.locator(`[data-session-id="${id}"][aria-current="true"]`).first().waitFor({ timeout: 15_000 });
   return id;
