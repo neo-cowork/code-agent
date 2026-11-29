@@ -8,8 +8,9 @@ import {
   type HelperEnvBlockerTarget,
 } from '../../permissions/envAssist/EnvBlockedError';
 import { publishEnvAssistToolNotice } from '../../permissions/envAssist/toolNotice';
+import type { RunRegistry } from '../../runtime/runRegistry';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
-import { peekEnvBlockedNote } from './envBlockedNotes';
+import { envBlockedNotes, peekEnvBlockedNote } from './envBlockedNotes';
 
 const parkedHelperBlockers = new Map<string, Set<string>>();
 
@@ -42,33 +43,28 @@ export function clearHelperBlockerParks(runId: string): void {
   parkedHelperBlockers.delete(runId);
 }
 
-/**
- * ToolExecutor already closed its durable checkpoint as 'failed' before returning the CUA refusal.
- * Re-open the operation as 'dispatched' before parking so cancellation closures leave it open and
- * NativeRecoveryHost materializes the "not run" result on continuation.
- */
-async function reopenFailedPendingToolOperation(runId: string, toolCallId: string): Promise<void> {
-  const registry = getConfiguredApplicationRunRegistry();
-  if (!registry?.hasDurableOwner(runId)) return;
-  const envelope = registry.getDurableEnvelope(runId);
-  const operationId = `tool:${toolCallId}`;
-  const pendingOperations = envelope?.pendingOperations;
-  const existing = pendingOperations?.find((operation) => operation.operationId === operationId);
-  if (!envelope || !pendingOperations || existing?.status !== 'failed') return;
-  const { resultRef: _resultRef, ...withoutResultRef } = existing;
-  const now = Date.now();
-  await registry.checkpointDurable(runId, {
-    now,
-    status: 'running',
-    state: registry.getDurableCheckpointState(runId),
-    engineCursor: envelope.cursor.engineCursor,
-    pendingOperations: pendingOperations.map((operation) => (
-      operation.operationId === operationId
-        ? { ...withoutResultRef, status: 'dispatched' as const, updatedAt: now }
-        : operation
-    )),
-    childRuns: envelope.childRuns,
-    events: [{ type: 'native_tool_operation', payload: { operationId, status: 'dispatched' }, recordedAt: now }],
+/** Reopen the chosen denial using the latest operations inside the registry's mutation lock. */
+function reopenFailedToolOperation(registry: RunRegistry, runId: string, toolCallId: string) {
+  return registry.checkpointDurable(runId, () => {
+    const envelope = registry.getDurableEnvelope(runId);
+    const operationId = `tool:${toolCallId}`;
+    const operations = envelope?.pendingOperations;
+    if (!registry.hasDurableOwner(runId) || envelope?.status !== 'running'
+      || !operations?.some((op) => op.operationId === operationId && op.status === 'failed')) return;
+    const now = Date.now();
+    return {
+      now,
+      status: 'running',
+      state: registry.getDurableCheckpointState(runId),
+      engineCursor: envelope.cursor.engineCursor,
+      pendingOperations: operations.map((op) => {
+        if (op.operationId !== operationId) return op;
+        const { resultRef: _resultRef, ...pending } = op;
+        return { ...pending, status: 'dispatched', updatedAt: now };
+      }),
+      childRuns: envelope.childRuns,
+      events: [{ type: 'native_tool_operation', payload: { operationId, status: 'dispatched' }, recordedAt: now }],
+    };
   });
 }
 
@@ -96,15 +92,31 @@ export async function publishToolEnvAssistNoticeOrPark(input: {
   onEvent: (event: AgentEvent) => void;
   signal?: AbortSignal;
 }): Promise<void> {
-  let parkBlocker: { class: HelperEnvBlockerClass; target: HelperEnvBlockerTarget } | null = null;
+  const parking: { error?: EnvBlockedError } = {};
   const runId = input.runId;
-  const shouldParkNotice = (notice: EnvAssistNotice): boolean => {
-    if (!runId || !isQuotaWaitParkableRun(getConfiguredApplicationRunRegistry(), runId)) return false;
+  const prepareParkedToolCallId = async (notice: EnvAssistNotice): Promise<string | undefined> => {
+    const registry = getConfiguredApplicationRunRegistry();
     const candidate = { class: notice.class, target: notice.target?.id };
-    if (!isHelperEnvBlocker(candidate)) return false;
-    if (hasParkedHelperBlocker(runId, candidate.class, candidate.target)) return false;
-    parkBlocker = candidate;
-    return true;
+    if (!runId || !registry || !isHelperEnvBlocker(candidate)
+      || !isQuotaWaitParkableRun(registry, runId)) return;
+    const pending = peekEnvBlockedNote(runId);
+    if (pending) {
+      // A concurrent refusal of the same blocker shares the first call's card.
+      if (pending.class === candidate.class && pending.target === candidate.target) return pending.toolCallId;
+      return;
+    }
+    if (hasParkedHelperBlocker(runId, candidate.class, candidate.target)) return;
+    const note = { ...candidate, toolCallId: input.toolCallId };
+    envBlockedNotes.set(runId, note);
+    try {
+      if (await reopenFailedToolOperation(registry, runId, input.toolCallId)) {
+        recordHelperBlockerPark(runId, candidate.class, candidate.target);
+        parking.error = new EnvBlockedError(candidate.class, candidate.target, input.toolCallId);
+        return input.toolCallId;
+      }
+    } finally {
+      if (!parking.error && envBlockedNotes.get(runId) === note) envBlockedNotes.delete(runId);
+    }
   };
   const allowGrantedCuaFallback = runId
     ? (pane: 'screenCapture' | 'accessibility'): boolean => {
@@ -113,26 +125,25 @@ export async function publishToolEnvAssistNoticeOrPark(input: {
     }
     : undefined;
 
-  await publishEnvAssistToolNotice({
-    toolName: input.toolName,
-    toolCallId: input.toolCallId,
-    result: input.result,
-    modelResult: input.modelResult,
-    sessionId: input.sessionId,
-    runId,
-    onEvent: input.onEvent,
-    signal: input.signal,
-    shouldParkNotice,
-    allowGrantedCuaFallback,
-  });
-
-  if (!parkBlocker || !runId) return;
-  const blocker = parkBlocker as { class: HelperEnvBlockerClass; target: HelperEnvBlockerTarget };
-  recordHelperBlockerPark(runId, blocker.class, blocker.target);
-  await reopenFailedPendingToolOperation(runId, input.toolCallId);
-  const error = new EnvBlockedError(blocker.class, blocker.target, input.toolCallId);
-  error.noticePublished = true;
-  throw error;
+  try {
+    await publishEnvAssistToolNotice({
+      toolName: input.toolName,
+      result: input.result,
+      modelResult: input.modelResult,
+      sessionId: input.sessionId,
+      runId,
+      onEvent: input.onEvent,
+      signal: input.signal,
+      prepareParkedToolCallId,
+      allowGrantedCuaFallback,
+    });
+  } catch (error) {
+    throw parking.error ?? error;
+  }
+  if (parking.error) {
+    parking.error.noticePublished = true;
+    throw parking.error;
+  }
 }
 
 /** Catch-branch notice publisher for parked runs; skips when the helper park hook already published the card. */

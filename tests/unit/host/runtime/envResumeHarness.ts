@@ -206,16 +206,18 @@ export async function harness(
         if (parentHandle) registry.unregister('env-parent-run', parentHandle);
       }
     },
-    park: async () => {
+    park: async (siblingToolCallId?: string) => {
+      const toolCalls = [toolCallId, ...(siblingToolCallId ? [siblingToolCallId] : [])]
+        .map((id) => ({ id, name, arguments: callArgs }));
       sessions.createSessionWithId(sessionId, { title: 'Environment fixture', modelConfig: { provider: 'openai', model: 'fixture' }, workingDirectory: workspace });
       sessions.addMessage(sessionId, { id: sourceId, role: 'user', content: 'Read the email', timestamp: 1 });
-      sessions.addMessage(sessionId, { id: 'env-assistant', role: 'assistant', content: '', timestamp: 2, toolCalls: [{ id: toolCallId, name, arguments: callArgs }] });
+      sessions.addMessage(sessionId, { id: 'env-assistant', role: 'assistant', content: '', timestamp: 2, toolCalls });
       const handle = await registry.startDurable({ runId, sessionId, workspace, cwd: workspace });
       const { ctx, engine } = makeEngine(executor().execute.bind(executor()) as never);
       Object.assign(ctx, { workingDirectory: workspace, runId, sessionId, messages: messages() });
       if (reissue.preapproveInitial) ctx.control.preApprovedTools.add('mail_draft');
       const emitted: AgentEvent[] = []; Object.assign(ctx, { onEvent: (event: AgentEvent) => { emitted.push(event); } });
-      await engine.executeToolsWithHooks([{ id: toolCallId, name, arguments: callArgs }]);
+      await engine.executeToolsWithHooks(toolCalls);
       if (!ctx.control.isCancelled) throw new Error(`Engine did not cancel: ${JSON.stringify(emitted)}`);
       await finalizeOrParkDurableRun({ registry, runId, handle, sessionId, completed: false, cancelled: ctx.control.isCancelled });
       out('PARK_ENVELOPE', db.prepare('SELECT envelope_json FROM durable_runs').all());

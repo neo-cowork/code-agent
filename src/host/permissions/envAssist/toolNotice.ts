@@ -18,9 +18,8 @@ import { queueNoticeWrite } from './noticeWriteQueue';
 export async function publishEnvAssistToolNotice(input: {
   toolName: string; result: Pick<ToolResult, 'success' | 'error' | 'output' | 'metadata'>; sessionId: string; runId?: string;
   modelResult?: Pick<ToolResult, 'success' | 'error' | 'output' | 'metadata'>;
-  toolCallId?: string;
   parkedToolCallId?: string;
-  shouldParkNotice?: (notice: EnvAssistNotice) => boolean;
+  prepareParkedToolCallId?: (notice: EnvAssistNotice) => Promise<string | undefined>;
   allowGrantedCuaFallback?: (pane: 'screenCapture' | 'accessibility') => boolean;
   onEvent: (event: AgentEvent) => void;
   /** The call's own abort signal: a run that waits for a runtime install stops waiting when it fires. */
@@ -52,7 +51,7 @@ export async function publishEnvAssistToolNotice(input: {
     }
     : classifyEnvBlocker({ ...input, runId: input.runId, cuaPermissions, allowGrantedCuaFallback: input.allowGrantedCuaFallback });
   if (!notice) return null;
-  const parkedToolCallId = input.parkedToolCallId ?? (input.toolCallId && input.shouldParkNotice?.(notice) ? input.toolCallId : undefined);
+  const parkedToolCallId = input.parkedToolCallId ?? await input.prepareParkedToolCallId?.(notice);
   if (parkedToolCallId) notice.parkedToolCallId = parkedToolCallId;
   // Diagnostics remain in the connector's host log. Neither events nor model input get the raw error.
   const needsSettingsPane = Boolean(notice.action?.payload && 'pane' in notice.action.payload);

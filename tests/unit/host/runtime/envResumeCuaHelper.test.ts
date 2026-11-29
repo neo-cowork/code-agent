@@ -389,3 +389,31 @@ describe('⑥ non-parkable / auxiliary sub-agent runs keep ordinary failure + ca
     expect(fixture.db.prepare("SELECT * FROM durable_run_events WHERE event_type='run_interrupted'").all()).toHaveLength(0);
   });
 });
+
+it('parks one call from concurrent helper denials and does not replay either original call', async () => {
+  store.accessibility = true;
+  store.screenRecording = false;
+  store.denialText = 'Screen Recording permission not granted.';
+
+  const f = await setupCua('mcp__cua-driver__get_desktop_state');
+  const { emitted } = await f.park('env-sibling');
+  expect(store.actionHistory.map(({ toolCallId }) => toolCallId).sort()).toEqual(['env-call', 'env-sibling']);
+
+  const envelope = await f.repository.get('env-run');
+  const parkedId = envelope?.envBlocked?.toolCallId;
+  expect(parkedId).toBeDefined();
+  expect(envelope?.pendingOperations?.filter((op) => op.status === 'dispatched').map((op) => op.operationId))
+    .toEqual([`tool:${parkedId}`]);
+  expect(envelope?.pendingOperations?.filter((op) => op.status === 'failed')).toHaveLength(1);
+  expect(emitted.filter((event) => event.type === 'env_assist_notice').map((event) => event.data))
+    .toEqual([expect.objectContaining({ parkedToolCallId: parkedId })]);
+
+  store.screenRecording = true;
+  store.denyAction = false;
+  await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
+  await waitSettled(f);
+  expect(store.actionHistory.map(({ toolCallId }) => toolCallId).sort())
+    .toEqual(['env-call', 'env-call-2', 'env-sibling']);
+  expect(toolResults(f).find((result) => result.toolCallId === parkedId)?.error).toContain('not run:');
+  expect((await f.repository.get('env-run'))?.status).toBe('completed');
+});
