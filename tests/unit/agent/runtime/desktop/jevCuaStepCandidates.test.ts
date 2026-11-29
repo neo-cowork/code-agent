@@ -247,3 +247,43 @@ describe('sensitive-element filtering (via prepareCuJevCandidates)', () => {
     expect(normal.sensitiveFieldsPresent).toBe(false);
   });
 });
+
+describe('native control target disambiguation', () => {
+  it('distinguishes window controls from menubar items in target criteria and ranks single-digit buttons ahead of menu noise', () => {
+    const elements: ComputerUseElementViewV1[] = [
+      element({ ref: 'e1', role: 'AXWindow', label: 'Calculator', depth: 0 }),
+      element({ ref: 'e15', role: 'AXButton', label: '2', depth: 2, parentRef: 'e1' }),
+      element({ ref: 'e28', role: 'AXMenuBar', label: '', depth: 0 }),
+      element({ ref: 'e62', role: 'AXMenuItem', label: '2026 Roadmap.pptx', depth: 5, parentRef: 'e28' }),
+      element({ ref: 'e151', role: 'AXMenuItem', label: '2', depth: 5, parentRef: 'e28' }),
+    ];
+    const prepared = prepareCuJevCandidates(
+      elements,
+      'In Calculator, click the button labeled 2 once.',
+    );
+    expect(prepared.labels.e15).toBe('window AXButton "2" (in "Calculator")');
+    expect(prepared.labels.e151).toBe('menubar AXMenuItem "2"');
+    expect(prepared.labels.e15).not.toBe(prepared.labels.e151);
+    // Window AXButton "2" ranks ahead of menubar AXMenuItem "2" and "2026 Roadmap.pptx"
+    const refs = prepared.candidates.map((candidate) => candidate.ref);
+    expect(refs.indexOf('e15')).toBeLessThan(refs.indexOf('e151'));
+    expect(refs.indexOf('e15')).toBeLessThan(refs.indexOf('e62'));
+  });
+
+  it('marks populated editable controls in target criteria without exposing raw value', () => {
+    const elements: ComputerUseElementViewV1[] = [
+      element({ ref: 'e1', role: 'AXWindow', label: 'notes.txt', depth: 0 }),
+      element({
+        ref: 'e2',
+        role: 'AXTextArea',
+        label: 'Design sync',
+        value: 'Hidden raw body value',
+        depth: 1,
+        parentRef: 'e1',
+      }),
+    ];
+    const prepared = prepareCuJevCandidates(elements, 'append follow-up line to notes.txt');
+    expect(prepared.labels.e2).toBe('window AXTextArea (populated) "Design sync" (in "notes.txt")');
+    expect(JSON.stringify(prepared.labels)).not.toContain('Hidden raw body value');
+  });
+});
