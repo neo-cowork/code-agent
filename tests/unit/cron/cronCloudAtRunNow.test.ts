@@ -273,6 +273,12 @@ describe('Cloud one-time (at) job manual Run now', () => {
     // Completion side effects fired exactly once at terminal frame
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(automationState.recordEvent).toHaveBeenCalledTimes(1);
+    expect(automationState.recordEvent).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'completed',
+      status: 'completed',
+      recordStatus: 'active',
+      nextRunAt: Date.parse(scheduledAtIso),
+    }));
     expect(channelState.sendMessage).toHaveBeenCalledTimes(1);
     expect(wakeState.onJobCompleted).toHaveBeenCalledTimes(1);
 
@@ -329,6 +335,8 @@ describe('Cloud one-time (at) job manual Run now', () => {
           ts: 1795880186707,
           runAtMs: 1795880186707,
         });
+        await service.updateJob(job.id, { enabled: false });
+        automationState.recordEvent.mockClear();
         await pushRun({
           jobId: 'remote-job-1',
           action: 'finished',
@@ -348,6 +356,20 @@ describe('Cloud one-time (at) job manual Run now', () => {
           error: CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR,
         });
         expect(executions[0]?.error).not.toContain(reason);
+
+        expect(automationState.recordEvent).toHaveBeenCalledTimes(1);
+        const recorded = automationState.recordEvent.mock.calls[0]?.[0] as Record<string, unknown>;
+        expect(recorded).toMatchObject({
+          event: 'cancelled',
+          status: 'cancelled',
+          recordStatus: 'paused',
+          summary: '任务在运行中被关闭，这次没有跑完。',
+          error: undefined,
+        });
+        expect(recorded.summary).not.toBe('定时任务已完成。');
+        const serializedEvent = JSON.stringify(recorded);
+        expect(serializedEvent).not.toContain(CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR);
+        expect(serializedEvent).not.toContain(reason);
 
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn.mock.calls[0]?.join(' ')).toContain(reason);
@@ -453,5 +475,11 @@ describe('Cloud one-time (at) job manual Run now', () => {
     expect(execution?.status).toBe('completed');
     expect(service.getJob(localJob.id)?.enabled).toBe(false);
     expect(executeAction).toHaveBeenCalledTimes(1);
+    expect(automationState.recordEvent).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'completed',
+      status: 'completed',
+      recordStatus: 'completed',
+      nextRunAt: undefined,
+    }));
   });
 });

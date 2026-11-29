@@ -157,6 +157,8 @@ export class CronService implements Disposable {
       unavailableMessage: () => getConfigService().getSettings().ui?.language === 'en'
         ? CRON_CLOUD_UNAVAILABLE_MESSAGE_EN : CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH,
       onCompleted: async (definition, execution, summary) => {
+        await settleCronRunLimit(definition.id, execution, false, {
+          getDefinition: (jobId) => this.jobs.get(jobId)?.definition, updateJob: (jobId, updates) => this.updateJob(jobId, updates) });
         await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime);
         if (execution.status === 'completed') await this.deliverCronResult(definition, summary, execution.id);
         notifyCronAgentExecution(definition, execution, this.failureNoticeGate);

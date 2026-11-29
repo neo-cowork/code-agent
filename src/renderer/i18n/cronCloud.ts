@@ -1,3 +1,5 @@
+import { CRON_CLOUD_RUN_CANCELLED_SUMMARY } from '../../shared/i18n/cronCloudRunCancelled';
+
 // Cloud creation guidance and scheduler settings, shared by automation and chat entries.
 export const cronCloudZh = {
   cloudCreate: {
@@ -20,7 +22,7 @@ export const cronCloudZh = {
     note: '令牌只保存在本机的安全存储里，不会写进设置文件。',
   },
   cloudRunCancelledHeading: '原因',
-  cloudRunCancelledByOperator: '任务在运行中被关闭，这次没有跑完。',
+  cloudRunCancelledByOperator: CRON_CLOUD_RUN_CANCELLED_SUMMARY.zh,
 };
 
 export const cronCloudEn: typeof cronCloudZh = {
@@ -44,5 +46,5 @@ export const cronCloudEn: typeof cronCloudZh = {
     note: 'The token is kept in this device\'s secure storage and is never written to the settings file.',
   },
   cloudRunCancelledHeading: 'Reason',
-  cloudRunCancelledByOperator: 'The task was turned off while running, so this run did not finish.',
+  cloudRunCancelledByOperator: CRON_CLOUD_RUN_CANCELLED_SUMMARY.en,
 };
