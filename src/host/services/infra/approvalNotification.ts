@@ -1,5 +1,6 @@
 import { permissionNotice } from '../../../shared/utils/toolUserLabel';
 import { isPlaceholderSessionTitle } from '../../../shared/sessionTitlePlaceholder';
+import { localizeCronSessionTitle } from '../../../shared/cronSessionTitle';
 import { getAuthService } from '../auth/authService';
 import { getDatabase } from '../core/databaseService';
 import { sanitizeNotificationText } from './notificationPolicy';
@@ -17,16 +18,16 @@ export function buildApprovalNotification(
   } catch {
     // A missing settings service must not interrupt the approval request.
   }
-  return permissionNotice(tool, locale, context, sessionId ? readApprovalTaskName(sessionId) : undefined);
+  return permissionNotice(tool, locale, context, sessionId ? readApprovalTaskName(sessionId, locale) : undefined);
 }
 
-function readApprovalTaskName(sessionId: string): string | undefined {
+function readApprovalTaskName(sessionId: string, locale: 'zh' | 'en'): string | undefined {
   try {
     const userId = getAuthService().getCurrentUser()?.id ?? null;
     // Local row only. Keep the lookup synchronous so a retract cannot overtake notification dedupe.
     const rawTitle = getDatabase().getSession(sessionId, { userId })?.title;
     if (isPlaceholderSessionTitle(rawTitle)) return undefined;
-    const title = sanitizeNotificationText(rawTitle, 120, { omitIds: true }).trim();
+    const title = sanitizeNotificationText(localizeCronSessionTitle(rawTitle ?? '', locale), 120, { omitIds: true }).trim();
     const characters = Array.from(title);
     return characters.length > 40 ? `${characters.slice(0, 39).join('').trimEnd()}…` : title;
   } catch {

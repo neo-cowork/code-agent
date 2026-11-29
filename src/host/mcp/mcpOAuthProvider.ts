@@ -10,8 +10,11 @@ import { applyMcpScopeUpgradeHint } from './mcpScopeUpgrade';
 import { getSecureStorage, type SecureStorageService } from '../services/core/secureStorage';
 import type { MCPHttpStreamableServerConfig } from './types';
 import { getMcpOAuthCoordinator, type McpOAuthCoordinator, type McpOAuthFlow } from './mcpOAuthCoordinator';
+import { MCP_OAUTH_CLIENT_METADATA_URL } from '../../shared/constants';
+import { createLogger } from '../services/infra/logger';
 
 const PRODUCT_CLIENT_NAME = 'Agent Neo';
+const logger = createLogger('McpOAuthProvider', { lane: 'mcp' });
 
 type McpOAuthStorageKind = 'tokens' | 'client-info' | 'code-verifier' | 'discovery';
 type McpOAuthStorageKey = `mcp-oauth:${string}:${string}`;
@@ -69,6 +72,10 @@ export class McpOAuthProvider implements OAuthClientProvider {
     };
   }
 
+  get clientMetadataUrl(): string {
+    return MCP_OAUTH_CLIENT_METADATA_URL;
+  }
+
   state(): string | Promise<string> {
     return this.stateResolver();
   }
@@ -85,6 +92,13 @@ export class McpOAuthProvider implements OAuthClientProvider {
     if (!issuer) {
       throw new Error('MCP OAuth authorization server issuer is not available');
     }
+    const registration =
+      clientInformation.client_id === this.clientMetadataUrl
+        ? 'client-metadata-document'
+        : this.readClientInformation() !== undefined
+          ? 'stored-reused'
+          : 'dynamic-registration';
+    logger.info('Saving MCP OAuth client information', { issuer, registration });
     this.secureStorage.set(this.clientInformationKey(issuer), JSON.stringify(clientInformation));
   }
 
