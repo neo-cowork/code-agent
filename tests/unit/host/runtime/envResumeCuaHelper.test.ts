@@ -257,7 +257,7 @@ describe('② & ⑤ helperScreen parks, never replays in place even when read-on
     expect(parkedResult).toBeDefined();
     expect(parkedResult?.success).toBe(false);
     expect(parkedResult?.error).toContain('not run: Screen Recording permission for the computer-control helper was missing');
-    expect(parkedResult?.error).toContain('Call this tool again once with the same arguments');
+    expect(parkedResult?.error).toContain('Once the permission is effective, call this tool again once with the same arguments');
     expect(results.filter((r) => r.toolCallId === 'env-call-2' && r.success)).toHaveLength(1);
     // 1 denied initial call on env-call + 1 re-issued call on env-call-2; env-call was NEVER replayed in place.
     expect(store.actionHistory).toEqual([
