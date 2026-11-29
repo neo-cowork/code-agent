@@ -94,6 +94,26 @@ interface SuggestionRunIdentity {
   auxiliaryRun: boolean;
 }
 
+/**
+ * 每个会话里还在等快模型的建议调用。同一会话有 run 以用户拒绝收尾时，把它们全标成过时：
+ * 它们算的是拒绝之前的对话，晚几秒回来会盖掉拒绝后的三条（F06 实测：主 run 的「把文件发给我」
+ * 比后台 run 的拒绝建议晚到 2 秒）。调用结束即移除，不留常驻状态。
+ */
+const inFlightQuickCalls = new Map<string, Set<{ stale: boolean }>>();
+
+/** 登记一次在途的快模型调用；end 在调用结束（含抛错）时把它移除。没有会话身份的调用不登记。 */
+function beginQuickCall(sessionId: string | undefined): { stale: boolean; end: () => void } {
+  const call = { stale: false, end: () => {} };
+  if (!sessionId) return call;
+  const calls = inFlightQuickCalls.get(sessionId) ?? new Set<{ stale: boolean }>();
+  inFlightQuickCalls.set(sessionId, calls.add(call));
+  call.end = () => {
+    calls.delete(call);
+    if (calls.size === 0) inFlightQuickCalls.delete(sessionId);
+  };
+  return call;
+}
+
 /** task_status / delegate_task 回执里的后台任务：因用户拒绝而停下时，detail 就是那句固定的拒绝说明。 */
 function reportsUserDeniedTask(sessionTask: unknown): boolean {
   const tasks = (sessionTask as { tasks?: unknown } | undefined)?.tasks;
@@ -141,6 +161,7 @@ export async function generateContextSuggestions(
       auxiliaryRun: run?.auxiliaryRun,
     });
     if (terminalKind === 'user_denied') {
+      for (const call of (run && inFlightQuickCalls.get(run.sessionId)) || []) call.stale = true;
       // 用户自己在确认卡上拒绝的，不是故障：不让快模型去猜「检查网络 / 重新执行」，直接给三条固定的下一步。
       return Object.values(USER_DENIED_SUGGESTION_IDS).map((id) => ({ id, text: '', source: USER_DENIED_SUGGESTION_SOURCE }));
     }
@@ -181,7 +202,15 @@ ${recentMessages}
       rule: `Write every suggestion in ${LANGUAGE_NAME[language]}.`,
     });
 
-    const result = await quickTask(prompt);
+    const call = beginQuickCall(run?.sessionId);
+    const result = await quickTask(prompt).finally(call.end);
+    if (call.stale) {
+      logger.info('Follow-up suggestions dropped: a later run in this session ended on a user deny', {
+        sessionId: run?.sessionId,
+        runId: run?.runId,
+      });
+      return [];
+    }
     if (!result.success || !result.content) return [];
 
     const lines = result.content

@@ -405,6 +405,52 @@ describe('generateContextSuggestions: run that ended on a user deny', () => {
     expect(quickTask).not.toHaveBeenCalled();
   });
 
+  it('a quick-model answer started before a later deny in the same session is dropped (it no longer covers the deny)', async () => {
+    let answerMainRun: (value: { success: boolean; content: string }) => void = () => {};
+    quickTask.mockImplementationOnce(() => new Promise((resolve) => { answerMainRun = resolve; }));
+    const session = 'session_race_main_then_background';
+    // 主 run 先收尾（交给后台），快模型还在算；随后后台 run 以用户拒绝收尾
+    const mainRun = generateContextSuggestions(
+      [USER_ASK, { role: 'assistant', content: '抓取已在后台开始跑，跑完我把文件给你。' }],
+      { sessionId: session, runId: 'run-main', auxiliaryRun: false },
+    );
+    await vi.waitFor(() => expect(quickTask).toHaveBeenCalledTimes(1));
+    const backgroundRun = await generateContextSuggestions(
+      [{ role: 'user', content: '用 curl 抓取 https://example.org' }, ...deniedBash()],
+      { sessionId: session, runId: 'session-work-1', auxiliaryRun: true },
+    );
+    answerMainRun({ success: true, content: '把文件发给我\n换个办法获取\n检查网页内容' });
+
+    expect(backgroundRun).toEqual(DENIED_CHIPS);
+    expect(await mainRun).toEqual([]);
+    expect(log.info).toHaveBeenCalledWith('Follow-up suggestions dropped: a later run in this session ended on a user deny', {
+      sessionId: session,
+      runId: 'run-main',
+    });
+
+    // 拒绝之后才开算的调用照常出建议（登记随调用结束清掉，不会把以后的建议也当过时）
+    reply('换个网站试试');
+    const later = await generateContextSuggestions(
+      [{ role: 'user', content: '那换个网站' }, { role: 'assistant', content: '好的' }],
+      { sessionId: session, runId: 'run-later', auxiliaryRun: false },
+    );
+    expect(later.map((s) => s.text)).toEqual(['换个网站试试']);
+  });
+
+  it('a deny in another session does not drop this session\'s in-flight answer', async () => {
+    let answer: (value: { success: boolean; content: string }) => void = () => {};
+    quickTask.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const pending = generateContextSuggestions(
+      [{ role: 'user', content: '总结会议纪要' }, { role: 'assistant', content: '这是三个要点' }],
+      { sessionId: 'session_a', runId: 'run-a', auxiliaryRun: false },
+    );
+    await vi.waitFor(() => expect(quickTask).toHaveBeenCalledTimes(1));
+    await generateContextSuggestions([USER_ASK, ...deniedBash()], { sessionId: 'session_b', runId: 'run-b', auxiliaryRun: false });
+    answer({ success: true, content: '列出三个要点' });
+
+    expect((await pending).map((s) => s.text)).toEqual(['列出三个要点']);
+  });
+
   it('logs one classification line per call with the identity of the run that is finishing', async () => {
     reply('把网页内容发给我');
     const run = { sessionId: 'session_1795794097366_5484cc76', runId: 'session-work-1795794113376-1xjz3s', auxiliaryRun: true };
