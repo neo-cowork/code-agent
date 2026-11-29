@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "smoke": "tool-cancel",
-  "generatedAt": "2026-11-28T23:56:28.511Z",
-  "gitHead": "808070a5308abea08045a3357ac77234f9da59e8",
+  "generatedAt": "2026-11-29T05:56:26.175Z",
+  "gitHead": "9c9aad4813f0d633e920ccb40a3d0a66936b9db1",
   "passed": true,
   "scenarios": {
     "Bash": {
@@ -12,7 +12,7 @@
     },
     "http_request": {
       "passed": true,
-      "durationMs": 4,
+      "durationMs": 3,
       "terminalCleanup": true
     }
   }

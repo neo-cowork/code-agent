@@ -92,7 +92,9 @@ export function resolvePromptInputsHash(root: string, scope: PromptChangePaths):
   for (const relativePath of files.sort()) {
     hash.update(relativePath);
     hash.update('\0');
-    hash.update(fs.readFileSync(path.join(root, relativePath)));
+    // Windows 检出默认 core.autocrlf=true，同一份提交在 CRLF 下字节不同：按 LF 归一后再算，
+    // 否则 macOS 生成的证据在 Windows 发版腿上永远对不上（v0.34.0 run 46209008981）。latin1 往返不改其他字节。
+    hash.update(fs.readFileSync(path.join(root, relativePath)).toString('latin1').replace(/\r\n/g, '\n'), 'latin1');
     hash.update('\0');
   }
   hash.update('CODE_AGENT_BROWSER_JEV_STEP');

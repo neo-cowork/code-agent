@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-28T23:57:08.517Z",
+  "generatedAt": "2026-11-29T05:14:52.534Z",
   "environment": {
-    "gitHead": "808070a5308abea08045a3357ac77234f9da59e8",
+    "gitHead": "ad03d9d25861b25c8980273b88b9fbe69147fe58",
     "node": "v24.22.3",
     "platform": "darwin/arm64",
     "cpu": "Apple M1",
@@ -29,17 +29,17 @@
   },
   "scenarios": {
     "turns500": {
-      "interactiveMs": 197,
+      "interactiveMs": 94.9,
       "renderedTurns": 500
     },
     "turns1000": {
-      "updateMs": 374.7,
+      "updateMs": 131.1,
       "renderedTurns": 1000
     },
     "denseCodeStreaming": {
       "codeBlocks": 100,
       "updates": 20,
-      "durationMs": 1174.7
+      "durationMs": 1063.6
     },
     "historyPrepend": {
       "prependedTurns": 30,
@@ -57,7 +57,7 @@
     },
     "streamingFollow": {
       "resumedAtBottom": true,
-      "distanceFromBottomPx": 8
+      "distanceFromBottomPx": 0
     },
     "search": {
       "targetTurnIndex": 120,
@@ -65,21 +65,21 @@
       "targetVisible": true
     },
     "uiStateSimulation": {
-      "convergenceMs": 33.1,
+      "convergenceMs": 32.5,
       "terminal": true
     }
   },
   "mainThread": {
     "longTaskCount": 7,
-    "longTaskMaxMs": 131,
-    "longTaskTotalMs": 584,
+    "longTaskMaxMs": 146,
+    "longTaskTotalMs": 604,
     "over500ms": 0
   },
   "memory": {
     "supported": true,
-    "baselineBytes": 45663656,
-    "peakBytes": 81321971,
-    "deltaBytes": 35658315
+    "baselineBytes": 45654426,
+    "peakBytes": 97368461,
+    "deltaBytes": 51714035
   },
   "gates": {
     "turns500Interactive": true,
