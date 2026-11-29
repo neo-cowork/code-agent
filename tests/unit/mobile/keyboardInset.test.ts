@@ -28,7 +28,7 @@ describe('applyKeyboardInset', () => {
     document.body.append(root);
 
     applyKeyboardInset(area, 0, 336);
-    expect(area.style.transform).toBe('translate3d(0, -336px, 0)');
+    expect(area.style.transform).toBe('translate3d(0px, -336px, 0px)');
     expect(area.style.transition).toContain(`${KEYBOARD_ANIMATION_MS}ms`);
     expect(area.hasAttribute('data-keyboard-inset')).toBe(true);
     expect(document.documentElement.style.getPropertyValue('--keyboard-duration')).toBe(`${KEYBOARD_ANIMATION_MS}ms`);
@@ -37,7 +37,7 @@ describe('applyKeyboardInset', () => {
 
     applyKeyboardInset(area, 336, 370);
     expect(area.style.transition).toBe('none');
-    expect(area.style.transform).toBe('translate3d(0, -370px, 0)');
+    expect(area.style.transform).toBe('translate3d(0px, -370px, 0px)');
 
     applyKeyboardInset(area, 370, 0);
     expect(area.style.transform).toBe('none');
