@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, type Browser } from 'playwright';
 import { parseArgs } from './args';
 import { pickSlotFlows } from './calendarFlows';
+import { family, providerRefusal } from './db';
 import { CORE_FLOWS, CORE_FLOW_IDS } from './flows';
 import { buildAttempt, buildFlowResult, buildResult, exitCodeFor, formatFailure, type AttemptResult, type FlowResult } from './result';
 import { assertRealrunBin, cancelSessions, captureEvents, dumpDb, quiesceServer, startServer, stopServer } from './server';
@@ -90,12 +91,29 @@ async function runAttempt(flow: FlowDef, n: number, ctx: { browser: Browser; ser
   let screenshot: string | null = path.join(shots, `${tag}-${failedStep ? 'fail' : 'pass'}.png`);
   await page.screenshot({ path: screenshot }).catch(() => { screenshot = null; });
   stopCapture();
-  if (!lastDb) { try { await env.readDb(); } catch { /* 快照失败不掩盖原失败 */ } }
+  let refusal: ReturnType<typeof providerRefusal> = null;
+  if (failedStep) {
+    try {
+      const { data } = await env.readDb();
+      refusal = providerRefusal(data, family(data, env.sessionIds));
+    } catch { /* 快照失败不掩盖原失败 */ }
+  } else if (!lastDb) {
+    try { await env.readDb(); } catch { /* 快照失败不掩盖原失败 */ }
+  }
   await cancelSessions(server, env.sessionIds);
   await context.close();
-  const reasonText = [reason && `${reason}`, ...notes].filter(Boolean).join('；');
+  const statusLabel = refusal?.httpStatus !== null && refusal?.httpStatus !== undefined ? String(refusal.httpStatus) : 'unknown';
+  const refusalPrefix = refusal
+    ? `model service refused the request (${refusal.category}, HTTP ${statusLabel}); this attempt did not evaluate the flow`
+    : '';
+  const thrownReason = refusal
+    ? reason.replace(/\s*(?:（[^）]*模型分支[^）]*）|\([^)]*模型分支[^)]*\))/g, '').trim()
+    : reason;
+  const keptNotes = refusal ? notes.filter((t) => !t.includes('模型分支')) : notes;
+  const reasonText = [refusalPrefix, thrownReason, ...keptNotes].filter(Boolean).join('；');
+  const infra = Boolean(refusal) || /Target page, context or browser has been closed|Browser has been closed/.test(reason);
   return buildAttempt({
-    n, infra: /Target page, context or browser has been closed|Browser has been closed/.test(reason), failedStep, durationMs: Date.now() - started, screenshot, sse: sseFile, db: lastDb, reason: failedStep ? reasonText : notes.join('；'),
+    n, infra, failedStep, durationMs: Date.now() - started, screenshot, sse: sseFile, db: lastDb, reason: failedStep ? reasonText : notes.join('；'),
   });
 }
 
