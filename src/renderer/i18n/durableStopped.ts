@@ -12,6 +12,8 @@ export const durableStoppedZh = {
     loginWaiting: '等你重新登录「{target}」 · 登录后自动继续',
     loginWaitingStep: '等你重新登录「{target}」',
     loginTargetFallback: '该账号',
+    envPreparing: '正在准备{target} · 准备好后自动继续',
+    envPreparingStep: '正在准备{target}',
     envTargetFallback: '所需权限',
   },
 };
@@ -27,6 +29,8 @@ export const durableStoppedEn: typeof durableStoppedZh = {
     loginWaiting: 'Waiting for you to sign in to {target} · it continues by itself once signed in',
     loginWaitingStep: 'Waiting for you to sign in to {target}',
     loginTargetFallback: 'the account',
+    envPreparing: 'Preparing {target} · it continues by itself once ready',
+    envPreparingStep: 'Preparing {target}',
     envTargetFallback: 'the needed access',
   },
 };

@@ -47,6 +47,8 @@ export interface ToolStatusLineInput {
   envWaitingTarget?: string;
   /** 停车原因是登录过期（login_expired）：终态说「等你重新登录」，不说「允许」。 */
   envWaitingLogin?: boolean;
+  /** 停在等运行时准备（runtime_missing），文案说「正在准备…」而非「等你允许…」。 */
+  envWaitingRuntime?: boolean;
 }
 
 export interface ToolStatusLineCopy {
@@ -130,7 +132,7 @@ export function buildToolStatusLineCopy(
   t: Translations,
 ): ToolStatusLineCopy {
   if (input.status === 'interrupted' && input.envWaitingTarget) {
-    const terminal = envWaitingStepText(t, input.envWaitingTarget, input.envWaitingLogin);
+    const terminal = input.envWaitingRuntime ? t.durableStopped.envPreparingStep.replace('{target}', input.envWaitingTarget) : envWaitingStepText(t, input.envWaitingTarget, input.envWaitingLogin);
     const action = humanizeInterruptedToolAction(input.toolCall, t, { connectorPrefixRendered: true });
     return { terminalKey: 'env-waiting', terminal, action, line: `${terminal} · ${action}` };
   }

@@ -125,7 +125,7 @@ export const DurableParkedNotice: React.FC<{ interruptCause?: string; envBlocked
   const text = interruptCause === 'env_blocked'
     ? (envBlocked?.class === 'login_expired'
       ? s.loginWaiting.replace('{target}', target ?? s.loginTargetFallback)
-      : s.envWaiting.replace('{target}', target ?? s.envTargetFallback))
+      : (envBlocked?.class === 'runtime_missing' ? s.envPreparing : s.envWaiting).replace('{target}', target ?? s.envTargetFallback))
     : interruptCause === 'user_stop' ? s.userStop
       : interruptCause === 'budget_exhausted' ? s.budgetExhausted
         : interruptCause === 'guard_halt' ? s.guardHalt

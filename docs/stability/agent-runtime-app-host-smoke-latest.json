@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
   "smoke": "agent-runtime-app-host",
-  "generatedAt": "2026-11-25T00:47:03.694Z",
-  "gitHead": "e36d858089d95cb76513545420cb50076ed08109",
+  "generatedAt": "2026-11-28T23:56:55.753Z",
+  "gitHead": "808070a5308abea08045a3357ac77234f9da59e8",
   "passed": true,
   "scenarios": {
     "RunRegistry": {
       "passed": true,
-      "durationMs": 254,
+      "durationMs": 42,
       "terminalCleanup": true
     },
     "rendererStop": {
       "passed": true,
-      "durationMs": 256,
+      "durationMs": 111,
       "terminalCleanup": true
     }
   }

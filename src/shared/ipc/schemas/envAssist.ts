@@ -26,6 +26,11 @@ export const EnvAssistSchemas = {
       actionKind: z.literal('skip_step'),
       payload: z.object({ serverName: z.string().min(1) }).strict().optional(),
     }).strict(),
+    z.object({
+      noticeId: z.string().min(1),
+      actionKind: z.literal('recheck'),
+      payload: z.object({ pane: z.enum(['automation', 'calendars', 'accessibility', 'screenCapture', 'inputMonitoring', 'filesAndFolders']) }).strict().optional(),
+    }).strict(),
   ]),
   recheck: z.object({ noticeId: z.string().min(1) }).strict(),
   /** Whitelist: only settings that are gated by a permission grant. */

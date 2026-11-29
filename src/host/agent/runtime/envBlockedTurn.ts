@@ -9,10 +9,10 @@ import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunReg
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
 import { recordParkedCallApproval } from '../../permissions/parkedCallApproval';
 import { createLogger } from '../../services/infra/logger';
-import { hasEnvBlockedNote, setEnvBlockedNote } from './envBlockedNotes';
+import { envBlockedNotes as notes } from './envBlockedNotes';
 
-const logger = createLogger('EnvBlockedTurn');
 export { peekEnvBlockedNote, clearEnvBlockedNote } from './envBlockedNotes';
+const logger = createLogger('EnvBlockedTurn');
 
 export function settleEnvBlockedTool(error: unknown, input: {
   runId?: string; toolCallId: string; markCancelled: () => void; toolName?: string; args?: unknown; sessionId?: string;
@@ -24,7 +24,7 @@ export function settleEnvBlockedTool(error: unknown, input: {
     return false;
   }
   // A parallel batch can encounter several blockers; the first owns this park.
-  if (!hasEnvBlockedNote(input.runId)) setEnvBlockedNote(input.runId, {
+  if (!notes.has(input.runId)) notes.set(input.runId, {
     class: error.class, target: error.target, toolCallId: error.toolCallId,
   });
   // The user already confirmed this call and it never ran: keep a one-shot credential for the resumed run (parkedCallApproval.ts).
@@ -47,7 +47,7 @@ export async function settleOfflineInference(error: unknown, input: {
   if (await probeOfflineNetwork(target) || input.shouldStop()) return false;
   const now = Date.now();
   const deadlineAt = now + OFFLINE_RESUME_TIMEOUT_MS;
-  setEnvBlockedNote(runId, { class: 'offline', target: 'network', ...target, deadlineAt });
+  notes.set(runId, { class: 'offline', target: 'network', ...target, deadlineAt });
   input.markCancelled();
   logger.info('Network unavailable; parking model inference', { runId, sessionId });
   try {
@@ -64,7 +64,7 @@ export async function settleOfflineInference(error: unknown, input: {
 
 /** Keep dispatched operations open for native recovery; close only unstarted calls. */
 export function envBlockedCancelledClosures(runId: string | undefined, toolCalls: ToolCall[]): ToolCall[] {
-  if (!runId || !hasEnvBlockedNote(runId)) return toolCalls;
+  if (!runId || !notes.has(runId)) return toolCalls;
   const operations = getConfiguredApplicationRunRegistry()?.getDurableEnvelope(runId)?.pendingOperations ?? [];
   return toolCalls.filter((call) => !operations.some((op) => op.operationId === `tool:${call.id}`
     && !['succeeded', 'failed', 'abandoned'].includes(op.status)));

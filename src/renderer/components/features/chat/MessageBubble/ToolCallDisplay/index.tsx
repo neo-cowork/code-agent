@@ -353,6 +353,7 @@ export function ToolCallDisplay({
               interruptionReason={interruptionReason}
               envWaitingTarget={envWaiting?.target}
               envWaitingLogin={envWaiting?.login}
+              envWaitingRuntime={envWaiting?.isRuntime}
               showDetailName={canExpand && expanded}
               hideStatusLabel={Boolean(receipt) || status === 'error'}
             />}
