@@ -4,7 +4,31 @@
 // ============================================================================
 
 import { stripAppshotBlocks } from './contract/appshot';
+import leakPatterns from './internalTextLeakPatterns.json';
 import { isTelemetryRecoveryNoticeResidue, stripTelemetryRecoveryNoticeOrResidue } from './telemetryRecovery';
+
+const INTERNAL_TOOL_SET: ReadonlySet<string> = new Set(leakPatterns.internalToolNames);
+const ZH_LEADING_TOOL_DIRECTIVE =
+  /^(?:请你帮我|请帮我|请你|请|帮我|麻烦你|麻烦)?\s*(?:让[^\s，,（(]{1,8}\s*)?(?:先)?(?:用|使用|调用|通过|以)\s*[`'"]?([A-Za-z][A-Za-z0-9_-]*)[`'"]?(?:\s*(?:工具|方法))?(?:\s*(?:（[^）]*）|\([^)]*\)))?[，,、:：;；\s]*/u;
+const EN_LEADING_TOOL_DIRECTIVE =
+  /^(?:(?:please|can you|could you|would you|help me(?:\s+to)?)\s+)*(?:(?:have|ask|let)\s+(?:a\s+|an\s+|the\s+)?[a-z-]+\s+)?(?:use|using|call|calling|invoke|invoking|via|with)\s+[`'"]?([A-Za-z][A-Za-z0-9_-]*)[`'"]?(?:\s+(?:tool|function))?(?:\s+(?:with|in)\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*[:=]\s*[^\s,;)）]+|\s+(?:true|false)))?(?:\s*(?:\([^)]*\)|（[^）]*）))?(?:\s+to\b|[，,、:：;；\s])*/i;
+const TOOL_CONSTRAINT_PAREN =
+  /\s*(?:（[^）]*(?:\b[A-Za-z_][A-Za-z0-9_]*\s*[:=]|\b(?:Read|Write|Edit|Bash|Glob|Grep|WebFetch|WebSearch|shell)\b)[^）]*）|\([^)]*(?:\b[A-Za-z_][A-Za-z0-9_]*\s*[:=]|\b(?:Read|Write|Edit|Bash|Glob|Grep|WebFetch|WebSearch|shell)\b)[^)]*\))/g;
+
+function isInternalToolToken(token: string): boolean {
+  return INTERNAL_TOOL_SET.has(token) || /^mcp__[A-Za-z0-9_-]+(?:__[A-Za-z0-9_-]+)*$/.test(token);
+}
+
+function stripLeadingInternalToolDirective(input: string): string {
+  const trimmed = input.trimStart();
+  const match = ZH_LEADING_TOOL_DIRECTIVE.exec(trimmed) ?? EN_LEADING_TOOL_DIRECTIVE.exec(trimmed);
+  if (!match || !isInternalToolToken(match[1] ?? '')) return input;
+  const rest = trimmed.slice(match[0].length);
+  const newlineIdx = rest.indexOf('\n');
+  const firstLine = (newlineIdx >= 0 ? rest.slice(0, newlineIdx) : rest).replace(TOOL_CONSTRAINT_PAREN, '');
+  const rebuilt = newlineIdx >= 0 ? `${firstLine}${rest.slice(newlineIdx)}` : firstLine;
+  return rebuilt.replace(/^[，,、:：;；\s]+/u, '');
+}
 
 /** 纯 appshot 会话的固定名（按语言）。存量行里的中文名在展示层经 localizeAppshotSessionTitle 转换。 */
 const APPSHOT_SESSION_TITLE = { zh: 'Appshot 会话', en: 'Appshot conversation' } as const;
@@ -52,7 +76,8 @@ export function isPlaceholderSessionTitle(title: string | null | undefined): boo
 
 /** 首轮草稿标题与后台通知共用可见正文和截断规则。 */
 export function buildSessionTitle(prompt: string, attachmentName?: string): string {
-  const source = stripAppshotBlocks(prompt).trim() || attachmentName || prompt;
+  const strippedAppshot = stripAppshotBlocks(prompt).trim();
+  const source = stripLeadingInternalToolDirective(strippedAppshot).trim() || attachmentName || strippedAppshot || prompt;
   return source.length > 30 ? source.substring(0, 30) + '...' : source;
 }
 
@@ -62,8 +87,8 @@ export function buildSessionTitle(prompt: string, attachmentName?: string): stri
  */
 export function sessionTitleSource(sourceText: string, language: TitleLanguage = 'zh'): string {
   const cleaned = stripTelemetryRecoveryNoticeOrResidue(sourceText);
-  const visibleMessage = stripAppshotBlocks(cleaned);
-  return visibleMessage || (cleaned.trim().startsWith('<appshot') ? APPSHOT_SESSION_TITLE[language] : cleaned);
+  const visibleMessage = stripLeadingInternalToolDirective(stripAppshotBlocks(cleaned)).trim();
+  return visibleMessage || (cleaned.trim().startsWith('<appshot') ? APPSHOT_SESSION_TITLE[language] : '');
 }
 
 /**
@@ -80,12 +105,14 @@ export function isProvisionalAutoTitle(title: string | null | undefined, sourceT
   // 但以提示开头的标题必是自动产物而非用户命名，仍按未定档处理，好让干净标题顶上。
   if (named && isTelemetryRecoveryNoticeResidue(named)) return true;
   // web 预写层对 <=30 字的 prompt 整句写入、不带 `...`：与首行相同同样是自动产物。
+  const strippedSource = stripLeadingInternalToolDirective(sourceText);
+  const candidates = strippedSource === sourceText ? [sourceText] : [sourceText, strippedSource];
   const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
-  if (named && flat(named) === flat(sourceText.trimStart().split('\n')[0] ?? '')) return true;
+  if (named && candidates.some((src) => flat(named) === flat(src.trimStart().split('\n')[0] ?? ''))) return true;
   if (!named.endsWith('...')) return false;
   const slice = named.slice(0, -3);
   if (!slice) return false;
-  return sourceText.startsWith(slice) || sourceText.trimStart().startsWith(slice);
+  return candidates.some((src) => src.startsWith(slice) || src.trimStart().startsWith(slice));
 }
 
 /**

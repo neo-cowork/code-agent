@@ -371,6 +371,7 @@ export function ToolCallDisplay({
               awaitingApproval={awaitingApproval}
               interruptionReason={interruptionReason}
               envWaitingTarget={envWaiting?.target}
+              envWaitingLogin={envWaiting?.login}
               envWaitingRuntime={envWaiting?.isRuntime}
               showDetailName={canExpand && isExpanded}
               hideStatusLabel={Boolean(receipt) || status === 'error'}

@@ -28,7 +28,18 @@ export const envAssistZh = {
   autoResume: '允许后会自动接着做。',
   autoResumeRuntime: '准备好后会自动接着做。',
   reused: '已按你刚才的确认保存草稿。',
-  target: { calendar: '日历', mail: '邮件', reminders: '提醒事项', screen: '屏幕', computer: '电脑', files: '文件和文件夹', helperScreen: '屏幕', helperComputer: '电脑', libreoffice: 'PPT 转换组件' },
+  target: { calendar: '日历', mail: '邮件', reminders: '提醒事项', screen: '屏幕', computer: '电脑', files: '文件和文件夹', helperScreen: '屏幕', helperComputer: '电脑', feishu: '飞书', tmeet: '腾讯会议', libreoffice: 'PPT 转换组件' },
+  login: {
+    expired: '「{name}」登录过期了，重新登录后我会继续。',
+    expiredRetry: '「{name}」登录过期了，重新登录后再试一次。',
+    verifying: '正在等待「{name}」完成登录…',
+    done: '已重新登录「{name}」。',
+    unconfirmed: '「{name}」还没登录成功。你可以再试一次，或者这次先不用它。',
+    skipped: '好的，这次先不用「{name}」。',
+    signInAgain: '重新登录',
+    tryAgain: '再试一次',
+    skip: '这次先跳过',
+  },
 };
 
 export const envAssistEn: typeof envAssistZh = {
@@ -61,5 +72,16 @@ export const envAssistEn: typeof envAssistZh = {
   autoResume: 'Neo picks the task back up once you allow it.',
   autoResumeRuntime: ' Neo picks the task back up once it is ready.',
   reused: 'Saved the draft as you confirmed a moment ago.',
-  target: { calendar: 'Calendar', mail: 'Mail', reminders: 'Reminders', screen: 'Screen', computer: 'Computer', files: 'Files and Folders', helperScreen: 'Screen', helperComputer: 'Computer', libreoffice: 'PPT conversion component' },
+  target: { calendar: 'Calendar', mail: 'Mail', reminders: 'Reminders', screen: 'Screen', computer: 'Computer', files: 'Files and Folders', helperScreen: 'Screen', helperComputer: 'Computer', feishu: 'Feishu', tmeet: 'Tencent Meeting', libreoffice: 'PPT conversion component' },
+  login: {
+    expired: '{name} sign-in expired — sign in and I will continue.',
+    expiredRetry: '{name} sign-in expired — sign in again and try again.',
+    verifying: 'Waiting for {name} sign-in…',
+    done: 'Signed in to {name} again.',
+    unconfirmed: '{name} is not signed in yet. You can try again, or skip it this time.',
+    skipped: 'Okay, skipping {name} this time.',
+    signInAgain: 'Sign in again',
+    tryAgain: 'Try again',
+    skip: 'Skip this time',
+  },
 };
