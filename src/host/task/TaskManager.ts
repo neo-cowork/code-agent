@@ -22,6 +22,7 @@ import type { ConfigService } from '../services/core/configService';
 import { TaskManagerReadiness } from './taskManagerReadiness';
 import type { PlanningService } from '../planning';
 import { getPermissionModeManager } from '../permissions/modes';
+import { settleCrossRunSiblingApprovals } from '../permissions/runGrantScope';
 import { Semaphore } from './Semaphore';
 import { createLogger } from '../services/infra/logger';
 import { getDatabase } from '../services/core/databaseService';
@@ -940,10 +941,12 @@ export class TaskManager extends EventEmitter {
         backgroundTaskId,
         sessionId: background.sessionId,
       });
+      const answered = response === 'allow_run' ? background.orchestrator.getPendingPermissionRequests().find((request) => request.id === requestId) : undefined;
       const outcome = background.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
       // 'storage_unavailable' 是台账瞬时写失败、可重试：跟 'unknown_request' 一样不能
       // 丢掉属主映射，否则用户再点一次就找不到这条后台 run，审批彻底不可裁决。
       if (outcome !== 'unknown_request' && outcome !== 'storage_unavailable') this.backgroundPermissionOwners.delete(requestId);
+      if (outcome === 'delivered' && answered) settleCrossRunSiblingApprovals({ sessionId: background.sessionId, answered, source: background.orchestrator, primary: this.activeOrchestrators.get(background.sessionId)?.orchestrator, backgrounds: this.backgroundRuns.values(), backgroundPermissionOwners: this.backgroundPermissionOwners });
       return outcome;
     }
     const wrapper = this.activeOrchestrators.get(sessionId);
@@ -959,7 +962,10 @@ export class TaskManager extends EventEmitter {
       });
       return 'no_orchestrator';
     }
-    return wrapper.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
+    const answered = response === 'allow_run' ? wrapper.orchestrator.getPendingPermissionRequests().find((request) => request.id === requestId) : undefined;
+    const outcome = wrapper.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
+    if (outcome === 'delivered' && answered) settleCrossRunSiblingApprovals({ sessionId, answered, source: wrapper.orchestrator, primary: wrapper.orchestrator, backgrounds: this.backgroundRuns.values(), backgroundPermissionOwners: this.backgroundPermissionOwners });
+    return outcome;
   }
 
   /**

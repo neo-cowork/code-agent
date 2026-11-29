@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-11-29
+
+> 面向用户的发版说明见 [docs/releases/v0.34.1.md](docs/releases/v0.34.1.md)（v0.34.1）。
+
+补发 Windows 安装包：v0.34.0 的 Windows 构建因 ink 兼容插件的路径过滤器只认正斜杠而失败，只发布了 macOS 版本。
+
+### Fixed
+
+- **Windows 构建**（#4150）：`esbuild.config.ts` 的 ink-cjs-compat 插件 onLoad 过滤器改为同时匹配 `/` 和 `\`，cli 目标在 Windows 上不再残留 ink 的 top-level await。
+
 ## [0.34.0] - 2026-11-29
 
 > 面向用户的发版说明见 [docs/releases/v0.34.0.md](docs/releases/v0.34.0.md)（v0.34.0）。
