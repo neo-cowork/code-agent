@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "c3768504d6025dcb625cc1257367e8d7dae35d2bbfbfde657fcbd3cbf0dab358",
+      "contentHash": "bb47d4ad152ed3bf84642a7c273e3ac770f0e5e15f0d785303a9c3e51ecab696",
       "reason": "system_prompt_fallback"
     },
     {
@@ -11,7 +11,7 @@
       "messageId": "msg-01"
     }
   ],
-  "toolSchemaHash": "0b7825fa859c856bab880aa9469d1fd1cfe20fd70e918ed7749a353523f2f64c",
+  "toolSchemaHash": "8e6aba107b7b55903ddaeb1f02d3b2c62cb1d0548d239e710932bca776ce918f",
   "toolNames": [
     "AskUserQuestion",
     "Bash",
@@ -37,7 +37,7 @@
   },
   "actualProvider": "acceptance",
   "actualModel": "e2e-local-agent-model",
-  "appVersion": "0.33.0",
+  "appVersion": "0.34.2",
   "adapterDefaults": {
     "engine": "legacy",
     "temperature": null,

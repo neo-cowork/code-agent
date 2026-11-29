@@ -35,6 +35,8 @@ import { EnvAssistCard } from './EnvAssistCard';
 import { AgentErrorPresentation } from './AgentErrorCard';
 import { ProjectTrustConfirmCard } from './ProjectTrustConfirmCard';
 import { SessionConflictCard } from './SessionConflictCard';
+import { OfflineSendCard } from './OfflineSendCard';
+import { OFFLINE_SEND_FAILED_CODE, OFFLINE_SEND_PENDING_CODE } from '../../../utils/offlineSend';
 import { VoiceCallSummaryCard } from '../voice/VoiceCallSummaryCard';
 import { useSmoothStreamingText } from '../../../hooks/useSmoothStreamingText';
 import { Archive, AudioLines, ChevronDown, ChevronRight, AlertTriangle, Copy, Check, RefreshCw, RotateCcw } from 'lucide-react';
@@ -44,7 +46,7 @@ import { humanizeToolError } from '../../../utils/toolExecutionPresentation';
 import { useI18n } from '../../../hooks/useI18n';
 import { getRoleToolCapabilities } from '../../../utils/roleToolCapabilities';
 import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPrompt';
-import { interpolate } from '../../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { getStreamInterruptionReasonLabel } from '../../../utils/streamInterruptionPresentation';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { useAppStore } from '../../../stores/appStore';
@@ -455,6 +457,8 @@ const AssistantTextNode: React.FC<{
     || node.metadata?.turnQuality
     || node.metadata?.agentError
     || node.metadata?.envAssist
+    || node.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
+    || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE
     // ADR-068 刀 4：B2 续答段刚起头时正文还空，一次性续接说明先于首字渲染
     || resumeNote
     || resumeSignal,
@@ -621,6 +625,12 @@ const AssistantTextNode: React.FC<{
         <SessionConflictCard node={node} sessionId={sessionId} />
       )}
 
+      {/* 离线发送挂起与自动重放失败卡片 */}
+      {(node.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
+        || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE) && (
+        <OfflineSendCard node={node} sessionId={sessionId} />
+      )}
+
       {wakeFields ? <WakeRationaleNote fields={wakeFields} /> : null}
       {reply.technicalDetails && (
         <details className="mt-2 text-xs text-zinc-500" data-testid="reply-technical-details">
@@ -783,7 +793,7 @@ const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, s
       <div className="mx-3 my-1.5 rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2 text-xs text-zinc-400">
         <div className="font-medium text-zinc-300">{title}</div>
         <div className="mt-1">
-          {t.chat.turnCheckoutNoteChanged.replace('{count}', String(checkoutNote.changedFileCount))}
+          {interpolatePlural(t.chat.turnCheckoutNoteChanged, checkoutNote.changedFileCount)}
         </div>
         {[...skipped, ...otherFailures].map((line) => <div key={line} className="mt-1">{line}</div>)}
         <div className="mt-1 text-zinc-500">{t.chat.turnCheckoutExternalEffects}</div>

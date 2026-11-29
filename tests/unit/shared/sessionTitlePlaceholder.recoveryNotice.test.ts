@@ -6,9 +6,11 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  buildSessionTitle,
   deriveFallbackSessionTitle,
   deriveRuleSummaryTitle,
   isProvisionalAutoTitle,
+  resolveSessionTitle,
   sessionTitleSource,
 } from '../../../src/shared/sessionTitlePlaceholder';
 
@@ -52,7 +54,7 @@ describe('deriveFallbackSessionTitle ignores the recovery notice', () => {
 
 describe('deriveRuleSummaryTitle ignores the recovery notice', () => {
   it('summarises the real text after the prefix', () => {
-    expect(deriveRuleSummaryTitle(NOTICE_PREFIXED)).toBe('把三页会议纪要整理成一份周报发给团队');
+    expect(deriveRuleSummaryTitle(NOTICE_PREFIXED)).toBe('三页会议纪要整理成一份周报发给团队');
     expect(deriveRuleSummaryTitle(NOTICE_PREFIXED)).not.toMatch(LEAK);
   });
 
@@ -73,5 +75,38 @@ describe('isProvisionalAutoTitle still recognises titles pre-written from the ra
 
   it('a real user-named title is still not provisional', () => {
     expect(isProvisionalAutoTitle('周报整理', '帮我把三页会议纪要整理成一份周报发给团队')).toBe(false);
+  });
+});
+
+describe('sessionTitlePlaceholder strips leading internal-tool directives (FB-1794)', () => {
+  const zhPrompt = '请用 spawn_agent 创建一个后台助手（run_in_background=true，只用 Read，不用 shell），读取 orders_oct.csv 和 orders_nov.csv 两份订单表，汇总各品类 10 月到 11 月的销售额变化。';
+  const enPrompt = 'Please use spawn_agent to create a background helper (run_in_background=true, only Read, no shell), read orders_oct.csv and orders_nov.csv, and summarize monthly category sales changes.';
+
+  it('lands resolveSessionTitle rule-summary fallback and buildSessionTitle on the goal clause without tool names', async () => {
+    const noopLog = { info: () => undefined, warn: () => undefined };
+    const zhTitle = await resolveSessionTitle(
+      sessionTitleSource(zhPrompt, 'zh'),
+      'zh',
+      async () => ({ title: null, unavailable: true }),
+      noopLog,
+    );
+    const enTitle = await resolveSessionTitle(
+      sessionTitleSource(enPrompt, 'en'),
+      'en',
+      async () => ({ title: null, unavailable: true }),
+      noopLog,
+    );
+    expect(zhTitle).toBe('创建一个后台助手');
+    expect(enTitle.length).toBeGreaterThan(0);
+    for (const value of [zhTitle, enTitle, buildSessionTitle(zhPrompt), buildSessionTitle(enPrompt)]) {
+      expect(value).not.toMatch(/spawn_agent|run_in_background/);
+    }
+    expect(isProvisionalAutoTitle(buildSessionTitle(zhPrompt), sessionTitleSource(zhPrompt, 'zh'))).toBe(true);
+    expect(isProvisionalAutoTitle(buildSessionTitle(zhPrompt), zhPrompt)).toBe(true);
+  });
+
+  it('preserves ordinary user tool nouns like Excel or Python', () => {
+    expect(deriveRuleSummaryTitle('请用 Excel 汇总季度销售表')).toBe('用 Excel 汇总季度销售表');
+    expect(deriveRuleSummaryTitle('Please use Python to clean the CSV', 'en')).toBe('use Python to clean');
   });
 });

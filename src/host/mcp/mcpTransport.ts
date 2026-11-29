@@ -408,7 +408,10 @@ export function createTransport(
   } else {
     // Stdio 本地服务器 (默认)
     const stdioConfig = config as MCPStdioServerConfig;
-    logger.info(`Using Stdio transport for ${config.name}: ${stdioConfig.command} ${(stdioConfig.args || []).join(' ')}`);
+    logger.info(`Using Stdio transport for ${config.name}`, {
+      command: stdioConfig.command,
+      argsCount: (stdioConfig.args || []).length,
+    });
 
     const transport = new StdioClientTransport({
       command: stdioConfig.command,

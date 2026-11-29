@@ -285,6 +285,7 @@ describe('PermissionGrantList registered tool titles', () => {
   const expectedOverlaps = {
     zh: {},
     en: {
+      Append: 'Append to file',
       Edit: 'Edit file',
       Process: 'Manage terminal processes',
       Read: 'Read file',
