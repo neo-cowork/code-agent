@@ -181,7 +181,7 @@ const DYNAMIC_PROBES = [
 // 成功标记打印后，进程须在此窗口内退出（盯的是「打印完还挂着」这种形态）
 const EXIT_AFTER_MARKER_MS = 60_000;
 
-describe.sequential('acceptance 入口成功路径退出（动态探针，零成本）', () => {
+describe('acceptance 入口成功路径退出（动态探针，零成本）', { concurrent: false }, () => {
   for (const { entry, marker, budgetMs } of DYNAMIC_PROBES) {
     it(
       `${entry} 打印成功标记后时限内 exit 0`,
