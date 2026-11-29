@@ -58,9 +58,12 @@ function createFakeCoordinator(serverIdentity: string) {
   return coordinator;
 }
 
-function findProviderRegistrationLogs(spy: ReturnType<typeof vi.spyOn>) {
-  return spy.mock.calls.filter(
-    (call) => typeof call[0] === 'string' && call[0].includes('[McpOAuthProvider]') && call[0].includes('Saving MCP OAuth client information'),
+function findProviderRegistrationLogs(calls: readonly unknown[][]): readonly unknown[][] {
+  return calls.filter(
+    (call) =>
+      typeof call[0] === 'string' &&
+      call[0].includes('[McpOAuthProvider]') &&
+      call[0].includes('Saving MCP OAuth client information'),
   );
 }
 
@@ -106,14 +109,14 @@ describe('MCP OAuth Client ID Metadata Document (CIMD)', () => {
     expect(fakeServer.registerCount).toBe(0);
     expect(provider.clientMetadataUrl).toBe(MCP_OAUTH_CLIENT_METADATA_URL);
 
-    const logs = findProviderRegistrationLogs(consoleErrorSpy);
+    const logs = findProviderRegistrationLogs(consoleErrorSpy.mock.calls);
     expect(logs).toHaveLength(1);
     expect(logs[0][1]).toEqual({
       issuer: fakeServer.issuer,
       registration: 'client-metadata-document',
     });
     recordEvidence(
-      `case(a): authorizeClientIds=${JSON.stringify(fakeServer.authorizeClientIds)} registerCount=${fakeServer.registerCount} log=${logs[0][0]} ${JSON.stringify(logs[0][1])}`,
+      `case(a): authorizeClientIds=${JSON.stringify(fakeServer.authorizeClientIds)} registerCount=${fakeServer.registerCount} log=${String(logs[0][0])} ${JSON.stringify(logs[0][1])}`,
     );
   });
 
@@ -133,14 +136,14 @@ describe('MCP OAuth Client ID Metadata Document (CIMD)', () => {
     expect(fakeServer.registerCount).toBe(1);
     expect(fakeServer.authorizeClientIds).toEqual(['fake-client']);
 
-    const logs = findProviderRegistrationLogs(consoleErrorSpy);
+    const logs = findProviderRegistrationLogs(consoleErrorSpy.mock.calls);
     expect(logs).toHaveLength(1);
     expect(logs[0][1]).toEqual({
       issuer: fakeServer.issuer,
       registration: 'dynamic-registration',
     });
     recordEvidence(
-      `case(b): authorizeClientIds=${JSON.stringify(fakeServer.authorizeClientIds)} registerCount=${fakeServer.registerCount} log=${logs[0][0]} ${JSON.stringify(logs[0][1])}`,
+      `case(b): authorizeClientIds=${JSON.stringify(fakeServer.authorizeClientIds)} registerCount=${fakeServer.registerCount} log=${String(logs[0][0])} ${JSON.stringify(logs[0][1])}`,
     );
   });
 
@@ -177,7 +180,7 @@ describe('MCP OAuth Client ID Metadata Document (CIMD)', () => {
       token_type: 'Bearer',
     });
 
-    const logs = findProviderRegistrationLogs(consoleErrorSpy);
+    const logs = findProviderRegistrationLogs(consoleErrorSpy.mock.calls);
     expect(logs).toHaveLength(1);
     expect(logs[0][1]).toEqual({
       issuer: fakeServer.issuer,
@@ -186,7 +189,7 @@ describe('MCP OAuth Client ID Metadata Document (CIMD)', () => {
     expect(JSON.stringify(logs[0])).not.toContain('legacy-dcr-secret');
     expect(JSON.stringify(logs[0])).not.toContain('stored-dcr-access-token');
     recordEvidence(
-      `case(c): authorizeClientIds=${JSON.stringify(fakeServer.authorizeClientIds)} registerCount=${fakeServer.registerCount} tokensKeyPresent=${secureStorageState.values.has(tokensKey)} tokensKey=${tokensKey} log=${logs[0][0]} ${JSON.stringify(logs[0][1])}`,
+      `case(c): authorizeClientIds=${JSON.stringify(fakeServer.authorizeClientIds)} registerCount=${fakeServer.registerCount} tokensKeyPresent=${secureStorageState.values.has(tokensKey)} tokensKey=${tokensKey} log=${String(logs[0][0])} ${JSON.stringify(logs[0][1])}`,
     );
   });
 
