@@ -321,7 +321,7 @@ describe('③ probe stays denied (helper restart needed) or unavailable: stops w
 });
 
 describe('④ loop guard: probe true but re-issued action refused again does not park a second time', () => {
-  it('returns an ordinary failed result + card on the second refusal and keeps park count at 1', async () => {
+  it.each([true, false])('returns an ordinary failed result + card on the second refusal (accessibility=%s)', async (accessibility) => {
     store.accessibility = true;
     store.screenRecording = false;
     store.denyAction = true;
@@ -332,6 +332,7 @@ describe('④ loop guard: probe true but re-issued action refused again does not
 
     // Probe reports true (macOS TCC flipped) while the running helper still fails until restarted.
     store.screenRecording = true;
+    store.accessibility = accessibility;
     store.denyAction = true;
     await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
     await waitSettled(f);

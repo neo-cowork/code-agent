@@ -59,8 +59,8 @@ function cuaPane(
   if (state?.status !== 'known') return hint;
   const denied = [state.screenRecording === false && 'screenCapture', state.accessibility === false && 'accessibility']
     .filter((pane): pane is 'screenCapture' | 'accessibility' => pane !== false);
-  if (denied.length > 0) return hint && denied.includes(hint) ? hint : denied[0];
-  return hint && allowGrantedFallback?.(hint) ? hint : null;
+  if (hint && (denied.includes(hint) || allowGrantedFallback?.(hint))) return hint;
+  return denied[0] ?? null;
 }
 
 /** Only S1's three permission classes are actionable; other failures remain with their owners. */

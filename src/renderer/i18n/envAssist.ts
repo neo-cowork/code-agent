@@ -70,7 +70,7 @@ export const envAssistEn: typeof envAssistZh = {
   allow: { calendar: 'Allow Calendar', mail: 'Allow Mail', reminders: 'Allow Reminders', screen: 'Allow screen recording', computer: 'Allow accessibility', files: 'Open Files and Folders settings', helperScreen: 'Allow screen recording', helperComputer: 'Allow accessibility' },
   retry: { libreoffice: 'Retry install' },
   done: { calendar: 'Neo can now access Calendar.', mail: 'Neo can now control Mail.', reminders: 'Neo can now control Reminders.', screen: 'Neo can now record your screen.', computer: 'Neo can now use accessibility features.', files: 'Neo can now access Files and Folders.', helperScreen: 'The computer-control helper can now record your screen.', helperComputer: 'The computer-control helper can now use accessibility features.', libreoffice: 'The PPT conversion component is ready.' },
-  autoResume: 'Neo picks the task back up once you allow it.',
+  autoResume: ' Neo picks the task back up once you allow it.',
   autoResumeRuntime: ' Neo picks the task back up once it is ready.',
   helperScreenRestartHint: 'If macOS asks for a restart, reopen the computer-control helper and say "Continue".',
   reused: 'Saved the draft as you confirmed a moment ago.',

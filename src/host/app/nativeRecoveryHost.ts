@@ -49,7 +49,7 @@ const MAIL_PERMISSION_REFUSED_NOT_RUN =
   + 'The permission is now granted. Call this tool again once with the same arguments.';
 const HELPER_PERMISSION_REFUSED_NOT_RUN = (target: HelperEnvBlockerTarget) =>
   `not run: ${target === 'helperScreen' ? 'Screen Recording' : 'Accessibility'} permission for the computer-control helper was missing when this call was made, so nothing ran. `
-  + 'The permission is now granted. Call this tool again once with the same arguments.';
+  + 'Once the permission is effective, call this tool again once with the same arguments.';
 /** Model-visible text for a skipped login call (S7): honest "not run", no user copy. */
 const LOGIN_SKIPPED_NOT_RUN = (target: string) =>
   `skipped: The user chose to skip signing in to ${target} for now, so this call did not run. `
