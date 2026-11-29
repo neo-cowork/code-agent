@@ -282,6 +282,21 @@ describe('agent.ipc 会话档读写 + 广播（单一真源）', () => {
     await expectMode('default', (await createTask({ origin: { kind } })).id);
   });
 
+  it('keeps model-created, headless, retry, nested and read-only tasks on the Settings default', async () => {
+    const original = await createTask();
+    await pickMode(original.id, 'bypassPermissions', true);
+    const excludedTasks: Array<Partial<SessionCreateOptions>> = [
+      { origin: { kind: 'agent_session_manager' } },
+      { origin: { kind: 'headless' } },
+      { retryOfSessionId: original.id },
+      { parentSessionId: original.id },
+      { readOnly: true },
+    ];
+    for (const options of excludedTasks) {
+      await expectMode('default', (await createTask(options)).id);
+    }
+  });
+
   it('uses a manual return to Ask every time for later tasks', async () => {
     const original = await createTask();
     await pickMode(original.id, 'bypassPermissions', true);

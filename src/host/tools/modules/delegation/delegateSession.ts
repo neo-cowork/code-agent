@@ -452,6 +452,7 @@ async function executeNewDelegation(
       title: delegatedTitle || 'Delegated session',
       modelConfig,
       workingDirectory: ctx.workspaceScope?.primaryRoot ?? ctx.workspace,
+      origin: { kind: 'agent_session_manager' },
       commit: (write) => { committed = commitDelegation(db, input, write); },
     });
   } else {

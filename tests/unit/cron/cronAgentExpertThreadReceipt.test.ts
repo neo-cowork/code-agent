@@ -196,6 +196,7 @@ describe('named cron agent expert-thread receipt', () => {
     expect(state.created[1]).toMatchObject({
       title: '牧之',
       workingDirectory: undefined,
+      origin: { kind: 'headless' },
     });
     expect(sessionManager.patchSessionMetadata).toHaveBeenCalledOnce();
     expect(sessionManager.patchSessionMetadata).toHaveBeenCalledWith('created-expert-thread', {

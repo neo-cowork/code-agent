@@ -46,7 +46,7 @@ export class SessionLifecycleAppService {
     getManagedBrowserProviderAdapter().activateConversationResumeState(nextSessionId);
   }
 
-  async createSession(config?: CreateSessionConfig): Promise<Session> {
+  async createSession(config?: CreateSessionConfig, origin?: Session['origin']): Promise<Session> {
     if (!this.deps.getConfigService()) throw new Error('Services not initialized');
 
     const sessionManager = getSessionManager();
@@ -71,6 +71,7 @@ export class SessionLifecycleAppService {
       engine: config?.engine ? requestedEngine : undefined,
       metadata: config?.metadata,
       memoryMode: config?.memoryMode,
+      ...(origin ? { origin } : {}),
     });
 
     const expertRoleId = config?.expertRoleId?.trim();
