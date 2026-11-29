@@ -17,6 +17,7 @@ import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCa
 import type { WorkbenchCapabilityRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import { useI18n } from '../../../../hooks/useI18n';
 import { useLocalizeRole } from '../../../../hooks/useLocalizeRole';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable } from '../../../../services/nativeDesktop';
 import { useMeetingSessionStore } from '../../../../stores/meetingSessionStore';
 import {
@@ -45,7 +46,7 @@ export const InputAddMenu: React.FC<Props> = ({
   onFileSelect,
   onSelectCapability,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const localizeRole = useLocalizeRole();
   const [open, setOpen] = useState(false);
   const [submenu, setSubmenu] = useState<SubmenuKind | null>(null);
@@ -254,7 +255,7 @@ export const InputAddMenu: React.FC<Props> = ({
       id: entry.id,
       label: localized.name,
       sublabel: localized.profession,
-      description: entry.description,
+      description: localizeBuiltinRoleCopy(entry.id, { description: entry.description }, language).description,
       selected: entry.id === activeAgentId,
     };
   });
