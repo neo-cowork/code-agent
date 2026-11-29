@@ -156,7 +156,7 @@ export const SuggestionBar: React.FC<SuggestionBarProps> = ({ suggestions, onSel
           key={s.id}
           type="button"
           onClick={() => onSelect(s.text)}
-          className="px-3 py-1.5 text-xs bg-surface-subtle text-text-secondary rounded-full hover:bg-surface-hover transition-colors truncate max-w-[200px] border border-border-default"
+          className="px-3 py-1.5 text-xs bg-surface-subtle text-text-secondary rounded-full hover:bg-surface-hover transition-colors truncate max-w-[260px] border border-border-default"
         >
           {s.text}
         </button>
