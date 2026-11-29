@@ -70,5 +70,11 @@ it('renders every streaming prefix without exposing completed bold markers', asy
     const prefix = reply.slice(0, length);
     rerender(<MarkdownRenderer content={prefix} components={components} isStreaming />);
     expect(container.textContent, JSON.stringify(prefix)).not.toMatch(/\*\*[^*\n]+\*\*/);
+    // Every closed pair, plus an open pair that already has text (remend closes it), is real bold.
+    const parts = prefix.split('**');
+    const openWithText = parts.length % 2 === 0 && parts[parts.length - 1].trim() !== '' ? 1 : 0;
+    expect(container.querySelectorAll('ol strong'), JSON.stringify(prefix)).toHaveLength(
+      Math.floor((parts.length - 1) / 2) + openWithText,
+    );
   }
 });
