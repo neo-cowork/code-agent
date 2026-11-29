@@ -1,4 +1,5 @@
 import { projectAgentErrorRuns } from '../utils/agentErrorRuns';
+import { isOfflineSendFailureCode } from '../utils/offlineSend';
 // ============================================================================
 // useTurnProjection - Project messages[] into TraceTurns
 // Pure derivation via useMemo, no new state or store
@@ -15,7 +16,7 @@ import type { NeoWorkCardDetail } from '@shared/contract/tag';
 import type { TraceProjection, TraceTurn, TraceNode } from '@shared/contract/trace';
 import type { SwarmLaunchRequest } from '@shared/contract/swarm';
 import type { TurnArtifactOwnershipItem } from '@shared/contract/turnTimeline';
-import { isSkillStatusContent } from '../components/features/chat/MessageBubble/SkillStatusMessage';
+import { isSkillStatusMessage } from '../components/features/chat/MessageBubble/SkillStatusMessage';
 import { isGoalNoticeContent } from '../components/features/chat/goalNotice';
 import { isModelFallbackNoticeContent } from '../components/features/chat/fallbackNotice';
 import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
@@ -226,7 +227,7 @@ export function projectTurns(
   const lastFailureId = messages.findLast(msg => msg.role === 'assistant' && msg.metadata?.agentError)?.id ?? null;
 
   for (const msg of messages) {
-    if (msg.source === 'skill' && isSkillStatusContent(msg.content)) {
+    if (isSkillStatusMessage(msg)) {
       const node: TraceNode = {
         id: msg.id,
         type: 'system',
@@ -535,7 +536,11 @@ export function projectTurns(
       const hasToolCalls = msg.toolCalls && msg.toolCalls.length > 0;
       // 运行失败的结构化错误挂在 metadata 上（AgentErrorCard），content 可能为空——
       // 不能按"空消息"跳过，否则错误卡片投不出来。
-      const hasAgentError = Boolean(msg.metadata?.agentError || msg.metadata?.envAssist);
+      const hasAgentError = Boolean(
+        msg.metadata?.agentError
+        || msg.metadata?.envAssist
+        || (typeof msg.metadata?.sendFailureCode === 'string' && isOfflineSendFailureCode(msg.metadata.sendFailureCode)),
+      );
 
       // Skip empty assistant messages
       if (!hasContent && !hasReasoning && !hasToolCalls && !hasAgentError) continue;
