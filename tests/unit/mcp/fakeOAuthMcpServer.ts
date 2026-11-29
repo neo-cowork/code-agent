@@ -4,20 +4,32 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+interface FakeOAuthMcpServerOptions {
+  clientIdMetadataDocumentSupported?: boolean;
+}
+
 export interface FakeOAuthMcpServer {
   url: string;
+  issuer: string;
   authorizeScopes: string[];
+  authorizeClientIds: string[];
+  readonly registerCount: number;
   toolCallStatuses: number[];
   /** 服务端丢弃所有已签发 token：此后带旧 token 的请求回 401（过期与撤销在线上不可区分）。 */
   revokeAllTokens(): void;
   close(): Promise<void>;
 }
 
-export async function startFakeOAuthMcpServer(port = 0): Promise<FakeOAuthMcpServer> {
+export async function startFakeOAuthMcpServer(
+  port = 0,
+  options: FakeOAuthMcpServerOptions = {},
+): Promise<FakeOAuthMcpServer> {
   const codes = new Map<string, string>();
   const tokens = new Map<string, string>();
   const authorizeScopes: string[] = [];
+  const authorizeClientIds: string[] = [];
   const toolCallStatuses: number[] = [];
+  let registerCount = 0;
   let base = '';
 
   const readBody = (req: http.IncomingMessage) => new Promise<string>((resolve) => {
@@ -45,15 +57,20 @@ export async function startFakeOAuthMcpServer(port = 0): Promise<FakeOAuthMcpSer
         grant_types_supported: ['authorization_code'],
         code_challenge_methods_supported: ['S256'],
         token_endpoint_auth_methods_supported: ['none'],
+        ...(options.clientIdMetadataDocumentSupported
+          ? { client_id_metadata_document_supported: true }
+          : {}),
       });
     }
     if (url.pathname === '/register') {
+      registerCount += 1;
       const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
       return json(res, 201, { ...body, client_id: 'fake-client' });
     }
     if (url.pathname === '/authorize') {
       const scope = url.searchParams.get('scope') ?? '';
       authorizeScopes.push(scope);
+      authorizeClientIds.push(url.searchParams.get('client_id') ?? '');
       const code = `code-${authorizeScopes.length}`;
       codes.set(code, scope);
       const redirect = new URL(url.searchParams.get('redirect_uri') ?? '');
@@ -102,7 +119,10 @@ export async function startFakeOAuthMcpServer(port = 0): Promise<FakeOAuthMcpSer
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     url: `${base}/mcp`,
+    issuer: base,
     authorizeScopes,
+    authorizeClientIds,
+    get registerCount() { return registerCount; },
     toolCallStatuses,
     revokeAllTokens: () => { tokens.clear(); },
     close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
