@@ -4,6 +4,7 @@ import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../s
 import { settleBackgroundOnTaskComplete } from '../../task/backgroundTaskTerminal';
 import { resolveBackgroundRunSettlement } from '../../session/backgroundRunSettlement';
 import { backgroundChildAdmitted, backgroundChildSettled, backgroundParentOwnsChildNotice } from '../../session/backgroundSettlementHold';
+import { registerBackgroundRunGrantScope, releaseRunGrantScope } from '../../permissions/runGrantScope';
 import { notificationService } from '../infra/notificationService';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
@@ -285,6 +286,7 @@ export class SessionCommandCenter {
     };
     this.tasks(input.sessionId).set(id, task);
     backgroundChildAdmitted(task);
+    registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId);
     this.projectTask(task);
     if (admission.outcome === 'started') this.launch(task);
     return { outcome: admission.outcome, task: { ...task } };
@@ -879,6 +881,7 @@ export class SessionCommandCenter {
     this.approvalWaitStartedAtByTask.delete(task.id);
     this.lastUrlByTask.delete(task.id);
     this.stepCapHitTasks.delete(task.id);
+    releaseRunGrantScope(task.sessionId, task.id);
     task.status = status;
     task.detail = detail;
     task.summary = compactSummary(
