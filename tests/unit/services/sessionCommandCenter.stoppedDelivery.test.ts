@@ -263,13 +263,27 @@ describe('background stop delivery through SessionCommandCenter + TaskManager pe
   });
 
   it('a user-declined task carries its wrap-up reply in the cancelled stop note', async () => {
-    h.deniedReply = '抓取 example.org 的 curl 命令被拒绝，未执行，文件也没有生成。';
+    h.deniedReply = '__NEO_TASK_OUTCOME__{"status":"failed","reason":"用户拒绝"}\n抓取 example.org 的 curl 命令被拒绝，未执行，文件也没有生成。';
     const messages = await stop('denied', false);
     const notes = messages.filter((m) => m.metadata?.backgroundTaskStopped);
     expect(notes).toHaveLength(1);
     expect(notes[0].content).toBe('「百科摘要」：抓取 example.org 的 curl 命令被拒绝，未执行，文件也没有生成。');
     expect(notes[0].metadata?.backgroundTaskStopped).toMatchObject({ kind: 'cancelled' });
     expect(messages.find((m) => m.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult).toMatchObject({ status: 'cancelled' });
+  });
+
+  it.each([
+    ['self-reported done marker', '__NEO_TASK_OUTCOME__{"status":"done"}\n只看了权限，任务算完成。'],
+    ['unmarked completion prose', '只看了权限，任务算完成。'],
+  ])('falls back to the fixed declined sentence when a declined wrap-up contradicts cancellation (%s)', async (_label, reply) => {
+    h.deniedReply = reply;
+    const messages = await stop('denied', false);
+    const notes = messages.filter((m) => m.metadata?.backgroundTaskStopped);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].content).toBe('「百科摘要」：你拒绝了这一步，任务已停止。');
+    expect(notes[0].content).not.toContain('只看了权限');
+    expect(notes[0].content).not.toContain('任务算完成');
+    expect(notes[0].metadata?.backgroundTaskStopped).toMatchObject({ kind: 'cancelled' });
   });
 
   it('strips __NEO_TASK_OUTCOME__ marker, tool-call markup, and markdown from a declined wrap-up', async () => {

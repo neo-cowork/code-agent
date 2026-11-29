@@ -67,5 +67,25 @@ describe('background run marker parsing (via the terminal resolver)', () => {
       type: 'task_cancelled',
       data: { detail: '你拒绝了这一步，任务已停止。' },
     });
+
+    const claimedDone = resolveBackgroundRunTerminal({
+      messages: deniedMessages,
+      finalText: `${M}{"status":"done"}\n只看了权限，任务算完成。`,
+      artifactCount: 0, workingDirectory: undefined, locale: 'zh',
+    });
+    expect(claimedDone).toEqual({
+      type: 'task_cancelled',
+      data: { detail: '你拒绝了这一步，任务已停止。' },
+    });
+
+    const unmarked = resolveBackgroundRunTerminal({
+      messages: deniedMessages,
+      finalText: '只看了权限，任务算完成。',
+      artifactCount: 0, workingDirectory: undefined, locale: 'zh',
+    });
+    expect(unmarked).toEqual({
+      type: 'task_cancelled',
+      data: { detail: '你拒绝了这一步，任务已停止。' },
+    });
   });
 });

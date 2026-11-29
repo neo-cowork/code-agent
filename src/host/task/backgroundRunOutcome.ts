@@ -78,9 +78,12 @@ export function resolveBackgroundRunTerminal(input: {
   const { text, outcome } = extractTaskOutcome(input.finalText);
   const deliveryFailure = getTaskDeliveryFailure(messages, input.artifactCount);
   if (deliveryFailure === 'user_denied') {
+    // Only forward the worker's wrap-up when its structured marker agrees the task did not finish;
+    // unmarked or self-reported "done" prose must not contradict the cancelled card (#3711).
+    const declinedConclusion = outcome && outcome.status !== 'done' && text ? text : undefined;
     return {
       type: 'task_cancelled',
-      data: { detail: formatSessionTaskUserDenied(locale), ...(text ? { conclusion: text } : {}) },
+      data: { detail: formatSessionTaskUserDenied(locale), ...(declinedConclusion ? { conclusion: declinedConclusion } : {}) },
     };
   }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
