@@ -626,15 +626,17 @@ const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
   );
 });
 
-export const MarkdownRenderer = memo(function markdownRenderer({
-  content,
-  components,
-  isStreaming = false,
-}: {
+type MarkdownRendererProps = {
   content: string;
   components: Components;
   isStreaming?: boolean;
-}) {
+};
+
+function MarkdownContent({
+  content,
+  components,
+  isStreaming = false,
+}: MarkdownRendererProps) {
   const MarkdownCore = useMarkdownCore(content);
   const renderStartedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
     ? performance.now()
@@ -661,31 +663,34 @@ export const MarkdownRenderer = memo(function markdownRenderer({
     recordStreamingPerformanceTiming('stream.markdown.render_ms', now - renderStartedAt);
   });
 
-  const fallback = <PlainTextMarkdownCoreFallback content={content} />;
-  if (!MarkdownCore) return fallback;
+  if (!MarkdownCore) return <PlainTextMarkdownCoreFallback content={content} />;
 
+  return blocks
+    ? blocks.map((block) => (
+        <MemoizedMarkdownBlock
+          key={block.key}
+          markdownCore={MarkdownCore}
+          content={block.content}
+          components={components}
+          sourceOffset={block.sourceOffset}
+        />
+      ))
+    : (
+        <MarkdownCore
+          content={content}
+          gfm
+          math
+          breaks
+          allowSchemes={NEO_URL_SCHEMES}
+          components={components}
+        />
+      );
+}
+
+export const MarkdownRenderer = memo(function markdownRenderer(props: MarkdownRendererProps) {
   return (
-    <Suspense fallback={fallback}>
-      {blocks
-        ? blocks.map((block) => (
-            <MemoizedMarkdownBlock
-              key={block.key}
-              markdownCore={MarkdownCore}
-              content={block.content}
-              components={components}
-              sourceOffset={block.sourceOffset}
-            />
-          ))
-        : (
-            <MarkdownCore
-              content={content}
-              gfm
-              math
-              breaks
-              allowSchemes={NEO_URL_SCHEMES}
-              components={components}
-            />
-          )}
+    <Suspense fallback={<PlainTextMarkdownCoreFallback content={props.content} />}>
+      <MarkdownContent {...props} />
     </Suspense>
   );
 });
