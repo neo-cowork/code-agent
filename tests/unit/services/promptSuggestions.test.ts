@@ -16,7 +16,6 @@ import { generateContextSuggestions } from '../../../src/host/services/core/prom
 import { createHostReason, HostReasonCode } from '../../../src/shared/contract/permission';
 import { formatSessionTaskUserDenied } from '../../../src/shared/constants/sessionCommandCenter';
 import { USER_DENIED_SUGGESTION_IDS } from '../../../src/shared/constants/followUpSuggestions';
-import { createRunTraceContext, withRunTraceContext } from '../../../src/host/telemetry/runTraceContext';
 
 const reply = (content: string) => quickTask.mockResolvedValue({ success: true, content });
 
@@ -406,26 +405,15 @@ describe('generateContextSuggestions: run that ended on a user deny', () => {
     expect(quickTask).not.toHaveBeenCalled();
   });
 
-  it('logs one classification line per call with the run identity (sessionId / runId / parentRunId)', async () => {
-    const childRun = createRunTraceContext({
-      runId: 'session-work-1795794113376-1xjz3s',
-      sessionId: 'session_1795794097366_5484cc76',
-      parentRunId: 'run-main-1',
-      attempt: 1,
-      ownerEpoch: 0,
-      engine: 'native',
-      processInstanceId: 'process-test',
-    });
-    await withRunTraceContext(childRun, () => generateContextSuggestions([USER_ASK, ...deniedBash()]));
+  it('logs one classification line per call with the identity of the run that is finishing', async () => {
+    reply('把网页内容发给我');
+    const run = { sessionId: 'session_1795794097366_5484cc76', runId: 'session-work-1795794113376-1xjz3s', auxiliaryRun: true };
+    await generateContextSuggestions([USER_ASK, ...deniedBash()], run);
+    await generateContextSuggestions([USER_ASK, { role: 'assistant', content: '已交给后台' }], { ...run, runId: 'run-main-1', auxiliaryRun: false });
     const lines = log.info.mock.calls.filter(([message]) => message === 'Follow-up suggestions: run terminal kind');
-    expect(lines).toEqual([[
-      'Follow-up suggestions: run terminal kind',
-      {
-        terminalKind: 'user_denied',
-        sessionId: 'session_1795794097366_5484cc76',
-        runId: 'session-work-1795794113376-1xjz3s',
-        parentRunId: 'run-main-1',
-      },
-    ]]);
+    expect(lines).toEqual([
+      ['Follow-up suggestions: run terminal kind', { terminalKind: 'user_denied', ...run }],
+      ['Follow-up suggestions: run terminal kind', { terminalKind: 'default', ...run, runId: 'run-main-1', auxiliaryRun: false }],
+    ]);
   });
 });

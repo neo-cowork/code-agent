@@ -9,7 +9,6 @@ import { HostReasonCode } from '../../../shared/contract/permission';
 import { isSessionTaskUserDeniedDetail } from '../../../shared/constants/sessionCommandCenter';
 import { USER_DENIED_SUGGESTION_IDS, USER_DENIED_SUGGESTION_SOURCE } from '../../../shared/constants/followUpSuggestions';
 import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
-import { getActiveRunTraceContext } from '../../telemetry/runTraceContext';
 
 const logger = createLogger('PromptSuggestions');
 
@@ -85,6 +84,16 @@ interface SuggestionSourceMessage {
 
 type RunTerminalKind = 'user_denied' | 'default';
 
+/**
+ * 记日志用：哪个 run 收的尾。后台任务的 run 和前台主 run 共用会话 id，而且后台 run 跑在主 run
+ * 那次 delegate_task 调用的追踪上下文里（环境里的 runId 是主 run 的），只有 finalizer 自己的 runId / auxiliaryRun 分得开。
+ */
+interface SuggestionRunIdentity {
+  sessionId: string;
+  runId?: string;
+  auxiliaryRun: boolean;
+}
+
 /** task_status / delegate_task 回执里的后台任务：因用户拒绝而停下时，detail 就是那句固定的拒绝说明。 */
 function reportsUserDeniedTask(sessionTask: unknown): boolean {
   const tasks = (sessionTask as { tasks?: unknown } | undefined)?.tasks;
@@ -121,15 +130,15 @@ function classifyRunTerminal(messages: readonly SuggestionSourceMessage[]): RunT
  */
 export async function generateContextSuggestions(
   messages: readonly SuggestionSourceMessage[],
+  run?: SuggestionRunIdentity,
 ): Promise<PromptSuggestion[]> {
   try {
     const terminalKind = classifyRunTerminal(messages);
-    const run = getActiveRunTraceContext();
     logger.info('Follow-up suggestions: run terminal kind', {
       terminalKind,
       sessionId: run?.sessionId,
       runId: run?.runId,
-      parentRunId: run?.parentRunId,
+      auxiliaryRun: run?.auxiliaryRun,
     });
     if (terminalKind === 'user_denied') {
       // 用户自己在确认卡上拒绝的，不是故障：不让快模型去猜「检查网络 / 重新执行」，直接给三条固定的下一步。
