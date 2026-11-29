@@ -414,7 +414,8 @@ describe('Cloud one-time (at) job manual Run now', () => {
       });
 
       const triggered = await service.triggerJob(job.id);
-      expect(triggered?.status).toBe('running');
+      expect(triggered?.status).toBe('completed');
+      expect(triggered?.result).toEqual({ ok: true, enqueued: true });
       expect(client.updateJob).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledTimes(1);
 

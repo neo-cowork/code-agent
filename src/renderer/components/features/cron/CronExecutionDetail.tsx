@@ -164,6 +164,8 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const loginWall = cronLoginWallCopy(execution.error, { error: cc.loginWallError });
   const timeLimitSeconds = execution.error?.match(TIME_LIMIT)?.[1];
   const budgetMatch = execution.error?.match(BUDGET_LIMIT);
+  const isOperatorCancelled = execution.status === 'cancelled'
+    && execution.error === CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR;
   const preservedError = loginWall?.message
     ?? (execution.error === 'unsupported_action' ? cc.unsupportedAction
       : execution.error === CLOUD_NOT_WIRED ? cc.cloudExecutionNotWired
@@ -362,7 +364,9 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
       {preservedError && (
         <section className="mt-4">
           <div className="mb-2 flex items-center justify-between gap-2">
-            <h5 className="text-xs font-medium uppercase tracking-wide text-badge-danger">{cc.execError}</h5>
+            <h5 className={`text-xs font-medium uppercase tracking-wide ${isOperatorCancelled ? 'text-zinc-400' : 'text-badge-danger'}`}>
+              {isOperatorCancelled ? cc.cloudRunCancelledHeading : cc.execError}
+            </h5>
             {loginWall && (
               <div className="flex items-center gap-2">
                 <button /* ds-allow:button: 错误区标题旁紧凑警示色链接按钮（px-2 py-1 text-xs），primitive 无警示色 variant 且最小 sm 内边距更大 */
@@ -387,7 +391,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
               </div>
             )}
           </div>
-          <pre className="max-h-40 overflow-auto rounded-lg border border-red-500/20 bg-red-500/10 p-3 text-xs text-badge-danger whitespace-pre-wrap">
+          <pre className={`max-h-40 overflow-auto rounded-lg border p-3 text-xs whitespace-pre-wrap ${isOperatorCancelled ? 'border-zinc-800 bg-zinc-900/70 text-zinc-200' : 'border-red-500/20 bg-red-500/10 text-badge-danger'}`}>
             {preservedError}
           </pre>
         </section>

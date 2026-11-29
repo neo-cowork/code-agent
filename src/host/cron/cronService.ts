@@ -899,7 +899,9 @@ export class CronService implements Disposable {
     try {
       if (definition.runsOn === 'cloud') {
         const receipt = await this.cloudRuntime.runJob(definition);
-        this.cloudRuntime.trackManualRun?.(definition.id, execution.id, receipt);
+        if (this.cloudRuntime.trackManualRun && !this.cloudRuntime.trackManualRun(definition.id, execution.id, receipt)) {
+          execution.result = receipt; execution.status = 'completed';
+        }
       } else {
         const result = await this.executeAction(definition, definition.action, definition.timeout ?? undefined, execution.id, eventPayloadBlock, trigger);
         if (isCronAgentActionResult(result)) {

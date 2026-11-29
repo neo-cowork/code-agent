@@ -229,11 +229,7 @@ export class CronCloudRuntime {
     await this.deps.onFailureRecorded?.(definition, execution);
   }
 
-  /**
-   * 登记手动触发的云端运行回执：后续同 remoteJobId 的 started（无 runId）或同 runId 的
-   * 终态帧都覆盖这条本地 execution id，避免拆出第二条记录。
-   */
-  trackManualRun(localJobId: string, localExecutionId: string, receipt: unknown): void {
+  trackManualRun(localJobId: string, localExecutionId: string, receipt: unknown): boolean {
     const remoteJobId = [...this.deps.getJobs()]
       .find((job) => job.definition.id === localJobId)?.cloudJobId;
     const runId = receipt && typeof receipt === 'object' && 'runId' in receipt
@@ -244,9 +240,10 @@ export class CronCloudRuntime {
       console.warn(
         `[CronService] Cloud manual run receipt for ${localJobId} missing runId; falling back to default run projection.`,
       );
-      return;
+      return false;
     }
     this.pendingManualRuns.set(remoteJobId, { localExecutionId, runId });
+    return true;
   }
 
   private rememberSettledManualRun(runId: string, localExecutionId: string): void {
