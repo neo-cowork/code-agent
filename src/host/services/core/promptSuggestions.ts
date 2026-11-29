@@ -79,7 +79,6 @@ interface SuggestionSourceMessage {
   role: string;
   content?: string;
   toolResults?: ReadonlyArray<{ success: boolean; metadata?: Record<string, unknown> }>;
-  metadata?: { backgroundTaskResult?: { status: string; summary: string } };
 }
 
 type RunTerminalKind = 'user_denied' | 'default';
@@ -97,7 +96,8 @@ interface SuggestionRunIdentity {
 /**
  * 每个会话里还在等快模型的建议调用。同一会话有 run 以用户拒绝收尾时，把它们全标成过时：
  * 它们算的是拒绝之前的对话，晚几秒回来会盖掉拒绝后的三条（F06 实测：主 run 的「把文件发给我」
- * 比后台 run 的拒绝建议晚到 2 秒）。调用结束即移除，不留常驻状态。
+ * 比后台 run 的拒绝建议晚到 2 秒）。调用结束即移除，不留常驻状态（quickTask 走 fetch，挂住的请求
+ * 也会被 undici 的默认超时结束）。
  */
 const inFlightQuickCalls = new Map<string, Set<{ stale: boolean }>>();
 
@@ -114,32 +114,55 @@ function beginQuickCall(sessionId: string | undefined): { stale: boolean; end: (
   return call;
 }
 
-/** task_status / delegate_task 回执里的后台任务：因用户拒绝而停下时，detail 就是那句固定的拒绝说明。 */
-function reportsUserDeniedTask(sessionTask: unknown): boolean {
-  const tasks = (sessionTask as { tasks?: unknown } | undefined)?.tasks;
-  return Array.isArray(tasks) && tasks.some((task: { status?: unknown; detail?: unknown } | null) => (
-    task?.status === 'cancelled' && typeof task.detail === 'string' && isSessionTaskUserDeniedDetail(task.detail)
-  ));
+type ResultLike = { success: boolean; metadata?: Record<string, unknown> };
+type SessionTaskRow = { shortName?: unknown; status?: unknown; detail?: unknown } | null;
+
+/** delegate_task / task_status 的回执（metadata.sessionTask）；delegate_task 的 outcome 是 accepted / queued / reused。 */
+function sessionTaskReceipt(result: ResultLike): { delegated: boolean; tasks: SessionTaskRow[] } | undefined {
+  const receipt = result.metadata?.sessionTask as { outcome?: unknown; tasks?: unknown } | undefined;
+  if (!receipt || !Array.isArray(receipt.tasks)) return undefined;
+  return { delegated: receipt.outcome !== 'status', tasks: receipt.tasks as SessionTaskRow[] };
 }
 
-function isUserDeniedResult(result: { success: boolean; metadata?: Record<string, unknown> }): boolean {
-  if (result.success) return reportsUserDeniedTask(result.metadata?.sessionTask);
+/**
+ * 本 run 自己派出去的后台任务，在回执里显示为「用户拒绝 → 已停」。task_status 列的是整个会话的任务
+ * （按创建先后，更早轮次被拒的也在里面），所以只认本 run 用 delegate_task 派出的短名，同名取最后一行。
+ */
+function reportsOwnTaskDenied(result: ResultLike, ownTasks: ReadonlySet<string>): boolean {
+  const receipt = sessionTaskReceipt(result);
+  if (!receipt) return false;
+  const latest = new Map<string, SessionTaskRow>();
+  for (const task of receipt.tasks) if (typeof task?.shortName === 'string') latest.set(task.shortName, task);
+  return [...ownTasks].some((name) => {
+    const task = latest.get(name);
+    return task?.status === 'cancelled' && typeof task.detail === 'string' && isSessionTaskUserDeniedDetail(task.detail);
+  });
+}
+
+function isUserDeniedResult(result: ResultLike, ownTasks: ReadonlySet<string>): boolean {
+  if (result.success) return reportsOwnTaskDenied(result, ownTasks);
   return (result.metadata?.hostReason as { code?: unknown } | undefined)?.code === HostReasonCode.PermissionDeniedByUser;
 }
 
 /**
  * 本 run 怎么收的尾：只看最后一条 user 消息之后（本 run 自己的消息），更早轮次的拒绝不算。
- * 最后一批工具结果里有用户拒绝（同批并发的调用算一起），或本 run 读到「用户拒绝 → 后台任务已停」的终态 → user_denied；
+ * 最后一批工具结果里有用户拒绝（同批并发的调用算一起），或本 run 派出的后台任务回报「用户拒绝 → 已停」→ user_denied；
  * 之后又有任何别的工具结果（成功或别的失败）就不再算。
  */
 function classifyRunTerminal(messages: readonly SuggestionSourceMessage[]): RunTerminalKind {
   let start = messages.length;
   while (start > 0 && messages[start - 1].role !== 'user') start--;
+  const ownTasks = new Set<string>();
   let denied = false;
   for (const message of messages.slice(start)) {
-    if (message.toolResults?.length) denied = message.toolResults.some(isUserDeniedResult);
-    const taskResult = message.metadata?.backgroundTaskResult;
-    if (taskResult?.status === 'cancelled' && isSessionTaskUserDeniedDetail(taskResult.summary)) denied = true;
+    const results = message.toolResults ?? [];
+    if (!results.length) continue;
+    for (const result of results) {
+      const receipt = sessionTaskReceipt(result);
+      if (!receipt?.delegated) continue;
+      for (const task of receipt.tasks) if (typeof task?.shortName === 'string') ownTasks.add(task.shortName);
+    }
+    denied = results.some((result) => isUserDeniedResult(result, ownTasks));
   }
   return denied ? 'user_denied' : 'default';
 }

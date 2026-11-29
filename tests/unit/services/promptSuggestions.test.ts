@@ -272,6 +272,18 @@ const deniedBash = (callId = 'call_bash') => toolStep(callId, 'Bash', {
   metadata: { failureCode: 'permission-denied', hostReason: createHostReason(HostReasonCode.PermissionDeniedByUser, DENY_TEXT, { toolName: 'Bash' }) },
 });
 
+// delegate_task 回执（注册的 delegate_task 带 taskId）与 task_status 回执（整个会话的任务、按创建先后）的真实形状
+const delegated = (shortName: string) => toolStep(`call_delegate_${shortName}`, 'delegate_task', {
+  success: true,
+  output: `后台任务「${shortName}」已开始，尚未完成；完成后会在这里告诉你结果。`,
+  metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId: `session-work-${shortName}`, shortName, status: 'running' }] } },
+});
+const taskStatus = (tasks: Array<{ shortName: string; status: string; detail: string }>) => toolStep('call_status', 'task_status', {
+  success: true,
+  output: tasks.map((task) => `- ${task.shortName}：${task.detail}`).join('\n'),
+  metadata: { sessionTask: { outcome: 'status', tasks } },
+});
+
 function terminalKindLogged(): unknown {
   const call = log.info.mock.calls.find(([message]) => message === 'Follow-up suggestions: run terminal kind');
   return (call?.[1] as { terminalKind?: unknown } | undefined)?.terminalKind;
@@ -337,40 +349,49 @@ describe('generateContextSuggestions: run that ended on a user deny', () => {
     expect(terminalKindLogged()).toBe('default');
   });
 
-  it('(e) a user-denied background-task terminal detail -> user_denied (task_status receipt and [任务结果] line)', async () => {
-    const polled = await generateContextSuggestions([
-      USER_ASK,
-      ...toolStep('call_status', 'task_status', {
-        success: true,
-        output: '「抓取」已取消',
-        metadata: { sessionTask: { outcome: 'status', tasks: [{ shortName: '抓取', status: 'cancelled', detail: formatSessionTaskUserDenied('zh') }] } },
-      }),
-      { role: 'assistant', content: '后台的抓取被你拒绝了，已经停下。' },
-    ]);
-    // 与 buildSessionTaskResultMessage 写出的 [任务结果] 行同形
-    const taskResultLine = {
-      role: 'system',
-      content: `[任务结果] fetch｜已取消｜${formatSessionTaskUserDenied('en')}`,
-      metadata: { backgroundTaskResult: { source: 'agent-result', taskId: 'session-work-1', shortName: 'fetch', status: 'cancelled', summary: formatSessionTaskUserDenied('en') } },
-    };
-    const projected = await generateContextSuggestions([
-      USER_ASK,
-      { role: 'assistant', content: 'The fetch is running in the background.' },
-      taskResultLine,
-    ]);
-    expect(polled).toEqual(DENIED_CHIPS);
-    expect(projected).toEqual(DENIED_CHIPS);
+  it('(e) a user-denied background-task terminal detail -> user_denied (this run delegated the task, then task_status reports it declined)', async () => {
+    const zh = await generateContextSuggestions([USER_ASK, ...delegated('抓取'), ...taskStatus([{ shortName: '抓取', status: 'cancelled', detail: formatSessionTaskUserDenied('zh') }])]);
+    const en = await generateContextSuggestions([USER_ASK, ...delegated('fetch'), ...taskStatus([{ shortName: 'fetch', status: 'cancelled', detail: formatSessionTaskUserDenied('en') }])]);
+    expect(zh).toEqual(DENIED_CHIPS);
+    expect(en).toEqual(DENIED_CHIPS);
     expect(quickTask).not.toHaveBeenCalled();
+  });
+
+  it('task_status also lists older tasks: a task declined in an earlier turn does not make this run user_denied', async () => {
+    reply('把整理好的周报发给我');
+    // 这一轮只查了状态、没派任务；列表里那个被拒的「抓取」是上一轮的
+    await generateContextSuggestions([
+      { role: 'user', content: '后台那些任务现在怎么样了？' },
+      ...taskStatus([
+        { shortName: '抓取', status: 'cancelled', detail: formatSessionTaskUserDenied('zh') },
+        { shortName: '周报', status: 'completed', detail: '周报已整理好。' },
+      ]),
+      { role: 'assistant', content: '周报已经整理好了；抓取那个之前被你拒绝了。' },
+    ]);
+    expect(quickTask).toHaveBeenCalledTimes(1);
+    expect(terminalKindLogged()).toBe('default');
+  });
+
+  it('same short name: the newest row is this run\'s task, an older declined one with that name does not count', async () => {
+    reply('把文件发给我');
+    await generateContextSuggestions([
+      USER_ASK,
+      ...delegated('抓取'),
+      ...taskStatus([
+        { shortName: '抓取', status: 'cancelled', detail: formatSessionTaskUserDenied('zh') },
+        { shortName: '抓取', status: 'completed', detail: '已保存 example-org.html。' },
+      ]),
+      { role: 'assistant', content: '抓好了，存成了 example-org.html。' },
+    ]);
+    expect(quickTask).toHaveBeenCalledTimes(1);
   });
 
   it('a background task the user stopped (not a deny) keeps the quick-model path', async () => {
     reply('重新开始抓取');
     await generateContextSuggestions([
       USER_ASK,
-      ...toolStep('call_status', 'task_status', {
-        success: true,
-        metadata: { sessionTask: { outcome: 'status', tasks: [{ shortName: '抓取', status: 'cancelled', detail: '任务已取消。' }] } },
-      }),
+      ...delegated('抓取'),
+      ...taskStatus([{ shortName: '抓取', status: 'cancelled', detail: '任务已取消。' }]),
       { role: 'assistant', content: '后台抓取已取消。' },
     ]);
     expect(quickTask).toHaveBeenCalledTimes(1);
