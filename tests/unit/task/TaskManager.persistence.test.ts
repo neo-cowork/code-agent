@@ -26,6 +26,7 @@ const orchestratorMocks = vi.hoisted(() => ({
   setSessionId: vi.fn(),
   setPlanningService: vi.fn(),
   setMessages: vi.fn(),
+  isProcessing: vi.fn(() => false),
   setWorkingDirectory: vi.fn(),
   setWorkspaceScopeAuthority: vi.fn(),
   handlePermissionResponse: vi.fn(),
@@ -56,6 +57,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
     setSessionId = (...args: unknown[]) => orchestratorMocks.setSessionId(...args);
     setPlanningService = (...args: unknown[]) => orchestratorMocks.setPlanningService(...args);
     setMessages = (...args: unknown[]) => orchestratorMocks.setMessages(...args);
+    isProcessing = () => orchestratorMocks.isProcessing();
     setWorkingDirectory = (...args: unknown[]) => orchestratorMocks.setWorkingDirectory(...args);
     setWorkspaceScopeAuthority = (...args: unknown[]) => orchestratorMocks.setWorkspaceScopeAuthority(...args);
     handlePermissionResponse = (...args: unknown[]) => orchestratorMocks.handlePermissionResponse(...args);
