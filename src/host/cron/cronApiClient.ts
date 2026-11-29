@@ -65,8 +65,8 @@ const CLOUD_AGENT_TOOLS_ALLOW = ['web_search', 'web_fetch'] as const;
 
 const CLOUD_AGENT_UNATTENDED_GUARD_RULE = [
   "Important: This task runs unattended in Neo's cloud where nobody can approve anything.",
-  "Do not write or change files, run commands, install software, send messages, or take any other action that needs the user's confirmation.",
-  "If the task needs any such action, skip it and end with a short summary naming the step that needs approval and saying it should run on the user's computer.",
+  "Do not write or change files, run shell commands, install software, send messages, or take any other action that needs the user's confirmation.",
+  "If the task asks for any such action, do not perform or work around it — skip it and end with a short summary naming the step that needs approval and saying it should run on the user's computer.",
 ].join(' ');
 
 function prependCloudUnattendedGuard(message: string): string {
