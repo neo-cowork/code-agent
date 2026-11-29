@@ -1,8 +1,7 @@
 // MarkdownCore — 唯一静态 import react-markdown 及其插件家族的地方。
 // 同 mermaidLoader.ts 的设计动机：react-markdown/remark-gfm(vendor-markdown) 与
-// katex/remark-math/rehype-katex(vendor-katex) 体积不小，此前被多处静态 import 钉进
-// 首屏 modulepreload。所有调用方一律 React.lazy(() => import('./MarkdownCore')) 懒加载，
-// 具体启用哪些插件由 props 决定（调用方不再直接 import 插件本身，避免绕开懒加载边界）。
+// katex/remark-math/rehype-katex(vendor-katex) 由调用方动态 import，移出首屏 modulepreload。
+// 聊天通过 markdownCoreLoader 在首屏渲染后预热，具体启用哪些插件由 props 决定。
 
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
