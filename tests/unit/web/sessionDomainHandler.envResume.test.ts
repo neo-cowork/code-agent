@@ -30,6 +30,9 @@ vi.mock('../../../src/host/task', () => ({
   getTaskManager: () => ({
     setCurrentSessionId: vi.fn(),
     setSessionContext: vi.fn(),
+    // loadSession 现在走 setSessionContextIfIdle（N-FIX-CRON-RUN-OPEN-SESSION-DIGEST-LOST）：
+    // 桩镜像真接口，这里会话不在跑，按闲置放行。
+    setSessionContextIfIdle: vi.fn(() => true),
     getOrCreateCurrentOrchestrator: () => null,
   }),
 }));
