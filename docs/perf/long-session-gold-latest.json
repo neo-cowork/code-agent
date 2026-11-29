@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-08-19T09:24:23.300Z",
+  "generatedAt": "2026-11-29T00:38:30.458Z",
   "environment": {
-    "gitHead": "5716f0462fdff225846e14c3d87c1a5e39eec090",
-    "node": "v24.15.0",
+    "gitHead": "f6c1101bbe4794e017b2a315d244ea7bee0f6608",
+    "node": "v24.22.3",
     "platform": "darwin/arm64",
     "cpu": "Apple M1",
     "cpuCount": 8,
     "totalMemoryBytes": 17179869184,
-    "browser": "151.0.7922.138",
+    "browser": "158.0.8127.38",
     "viewport": {
       "width": 1440,
       "height": 900
@@ -29,17 +29,17 @@
   },
   "scenarios": {
     "turns500": {
-      "interactiveMs": 36.1,
+      "interactiveMs": 104.6,
       "renderedTurns": 500
     },
     "turns1000": {
-      "updateMs": 60.5,
+      "updateMs": 149.8,
       "renderedTurns": 1000
     },
     "denseCodeStreaming": {
       "codeBlocks": 100,
       "updates": 20,
-      "durationMs": 906.1
+      "durationMs": 1161.9
     },
     "historyPrepend": {
       "prependedTurns": 30,
@@ -53,7 +53,7 @@
     },
     "userScroll": {
       "retainedPosition": true,
-      "distanceFromBottomPx": 93391
+      "distanceFromBottomPx": 129
     },
     "streamingFollow": {
       "resumedAtBottom": true,
@@ -65,21 +65,21 @@
       "targetVisible": true
     },
     "uiStateSimulation": {
-      "convergenceMs": 33.2,
+      "convergenceMs": 33.3,
       "terminal": true
     }
   },
   "mainThread": {
-    "longTaskCount": 5,
-    "longTaskMaxMs": 111,
-    "longTaskTotalMs": 437,
+    "longTaskCount": 9,
+    "longTaskMaxMs": 130,
+    "longTaskTotalMs": 712,
     "over500ms": 0
   },
   "memory": {
     "supported": true,
-    "baselineBytes": 35332761,
-    "peakBytes": 96867941,
-    "deltaBytes": 61535180
+    "baselineBytes": 45738721,
+    "peakBytes": 95325052,
+    "deltaBytes": 49586331
   },
   "gates": {
     "turns500Interactive": true,
