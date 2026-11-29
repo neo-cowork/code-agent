@@ -795,12 +795,17 @@ export class TaskManager extends EventEmitter {
    * The synchronous check and set prevent a competing startTask call from
    * having its live orchestrator history replaced after it has begun.
    */
-  setSessionContextIfIdle(sessionId: string, messages: Message[]): boolean {
+  setSessionContextIfIdle(sessionId: string, messages: Message[], options?: { treatQueuedAsIdle?: boolean }): boolean {
     const status = this.sessionStates.get(sessionId)?.status;
-    if (status === 'running' || status === 'paused' || status === 'queued' || status === 'cancelling'
+    // treatQueuedAsIdle（loadSession 视角）：排队中的 run 还没开跑、没有活历史可毁，
+    // 打开会话照旧灌历史，排队任务随后照常用到它；预启动预约方（neoTag）不带此选项，维持拒绝。
+    if (status === 'running' || status === 'paused' || status === 'cancelling'
+      || (status === 'queued' && !options?.treatQueuedAsIdle)
       || this.hasActivePrimaryRun(sessionId)) {
       return false;
     }
+    // cron/automation 会话不在 sessionStates：resident orchestrator 正在跑同样算活跑（与 foregroundWake 的 isProcessing 门同信号）。
+    if (this.activeOrchestrators.get(sessionId)?.orchestrator.isProcessing()) return false;
     if (messages.length > 0) {
       this.setSessionContext(sessionId, messages);
     }

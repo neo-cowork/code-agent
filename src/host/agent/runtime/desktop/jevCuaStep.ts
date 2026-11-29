@@ -167,6 +167,16 @@ function noulAnswer(answer: JevAnswers[string] | undefined): JevNoulAnswer | nul
   return isUnitInterval(noul) ? { noul } : null;
 }
 
+type CuJevLowConfidenceReason = 'low_mutation_confidence' | 'low_target_confidence';
+
+interface CuJevDecisionLog {
+  mutationChoice: string | null;
+  mutationConfidence: number | null;
+  targetRef: string | null;
+  targetConfidence: number | null;
+  doneNoul: number | null;
+}
+
 type AppliedCuJevAnswers =
   | {
     ok: true;
@@ -176,7 +186,7 @@ type AppliedCuJevAnswers =
     doneNoul: number;
     riskNoul: number;
   }
-  | { ok: false; reason: 'low_confidence' | 'bad_shape' | 'incompatible_target' };
+  | { ok: false; reason: CuJevLowConfidenceReason | 'bad_shape' | 'incompatible_target' };
 
 function applyCuJevAnswers(args: {
   answers: JevAnswers;
@@ -187,18 +197,18 @@ function applyCuJevAnswers(args: {
   const done = noulAnswer(args.answers.done);
   const risk = noulAnswer(args.answers.risk);
   if (!mutation || !target || !done || !risk) {
-    return { ok: false, reason: 'bad_shape', };
+    return { ok: false, reason: 'bad_shape' };
   }
   if (!Object.hasOwn(CU_STEP_OPERATIONS, mutation.choice)) {
     return { ok: false, reason: 'bad_shape' };
   }
   const operation = mutation.choice as CuStepOperation;
   if (mutation.confidence < CU_STEP_THRESHOLDS.minChoiceConfidence) {
-    return { ok: false, reason: 'low_confidence' };
+    return { ok: false, reason: 'low_mutation_confidence' };
   }
   const needsElement = CUA_ELEMENT_OPERATIONS.has(operation);
   if (needsElement && target.confidence < CU_STEP_THRESHOLDS.minChoiceConfidence) {
-    return { ok: false, reason: 'low_confidence' };
+    return { ok: false, reason: 'low_target_confidence' };
   }
   if (target.choice === CU_TARGET_NONE) {
     if (needsElement) return { ok: false, reason: 'incompatible_target' };
@@ -370,6 +380,7 @@ async function runCuaJevStepLoop(
   let jevChars = 0;
   let steps = 0;
   let doneSignals = 0;
+  let lastDecision: CuJevDecisionLog | undefined;
   const recentSteps: Array<{ op: string; target_name: string; result: string }> = [];
 
   const finish = (
@@ -377,7 +388,17 @@ async function runCuaJevStepLoop(
     reason: string | undefined,
     handback: CuaJevStepHandback = {},
   ): CuaJevStepResult => {
-    if (status === 'fallback') markSticky(key);
+    if (status === 'fallback') {
+      markSticky(key);
+      context.logger.info('cua jev step fallback handback', {
+        reason: reason ?? null,
+        mutationChoice: lastDecision?.mutationChoice ?? null,
+        mutationConfidence: lastDecision?.mutationConfidence ?? null,
+        targetRef: lastDecision?.targetRef ?? null,
+        targetConfidence: lastDecision?.targetConfidence ?? null,
+        ...(lastDecision?.doneNoul != null ? { doneNoul: lastDecision.doneNoul } : {}),
+      });
+    }
     return {
       status,
       fallback: status === 'fallback',
@@ -480,6 +501,7 @@ async function runCuaJevStepLoop(
       return finish('fallback', 'budget', { state, imageBase64: stateImage });
     }
 
+    lastDecision = undefined;
     let answers: JevAnswers;
     try {
       answers = await deps.systemOne(jevState, questions, { signal: context.abortSignal });
@@ -502,9 +524,28 @@ async function runCuaJevStepLoop(
       source: 'unknown',
     });
 
+    const candidateRefs = new Set(prepared.candidates.map((candidate) => candidate.ref));
+    const parsedMutation = choiceAnswer(answers.mutation);
+    const parsedTarget = choiceAnswer(answers.target);
+    const parsedDone = noulAnswer(answers.done);
+    lastDecision = {
+      mutationChoice:
+        parsedMutation && Object.hasOwn(CU_STEP_OPERATIONS, parsedMutation.choice)
+          ? parsedMutation.choice
+          : null,
+      mutationConfidence: parsedMutation ? parsedMutation.confidence : null,
+      targetRef:
+        parsedTarget
+        && (parsedTarget.choice === CU_TARGET_NONE || candidateRefs.has(parsedTarget.choice))
+          ? parsedTarget.choice
+          : null,
+      targetConfidence: parsedTarget ? parsedTarget.confidence : null,
+      doneNoul: parsedDone ? parsedDone.noul : null,
+    };
+
     const applied = applyCuJevAnswers({
       answers,
-      refs: new Set(prepared.candidates.map((candidate) => candidate.ref)),
+      refs: candidateRefs,
     });
     if (!applied.ok) {
       return finish('fallback', applied.reason, { state, imageBase64: stateImage });
