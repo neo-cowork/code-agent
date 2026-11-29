@@ -7,6 +7,7 @@ import {
   isPrimaryGameCanvasUndersizedForViewport,
   runBrowserVisualSmoke,
 } from '../../../../../src/host/agent/runtime/browser/visualSmoke';
+import type { BrowserVisualSmokeOptions } from '../../../../../src/host/agent/runtime/browser/types';
 
 async function writeTempHtml(content: string, fileName: string): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), 'code-agent-visual-smoke-'));
@@ -105,13 +106,34 @@ describe('browser visual smoke layout heuristics', () => {
 });
 
 describe('runBrowserVisualSmoke canvas pixel sampling', () => {
+  // 并发真浏览器测试共用本机 Chrome 启动链：findAvailablePort 存在 TOCTOU 竞态
+  // （bind port 0 → close → Chrome 稍后才 bind），多个 vitest worker 并行起 Chrome
+  // 时可能拿到同一个 CDP 端口，waitForCdpEndpoint 在自家 Chrome 的退出被检测到之前
+  // 就可能连上对方的实例，随后采样读到别的测试的页面 → 假红/假绿（负载高时约 1/6
+  // 概率，调查见证据档 flake 节）。生产根因（src/host/services/infra/browserProvider.ts
+  // 的 findAvailablePort）超出本单范围，测试侧用有限重试兜底：真回归（采样退化）
+  // 每次尝试都同样红，重试不会掩盖。
+  async function runVisualSmokeUntil(
+    filePath: string,
+    options: BrowserVisualSmokeOptions,
+    expect: (smoke: Awaited<ReturnType<typeof runBrowserVisualSmoke>>) => boolean,
+  ): Promise<Awaited<ReturnType<typeof runBrowserVisualSmoke>>> {
+    let smoke: Awaited<ReturnType<typeof runBrowserVisualSmoke>> | undefined;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      smoke = await runBrowserVisualSmoke(filePath, options);
+      if (smoke.skipped || expect(smoke)) return smoke;
+    }
+    return smoke!;
+  }
+
   it('does not judge a 1px-gap grid game blank (probe + nonblankCanvasMin step)', async () => {
     const filePath = await writeTempHtml(GAP_GRID_GAME, 'gap-grid.html');
 
-    const smoke = await runBrowserVisualSmoke(filePath, {
-      timeoutMs: 15000,
-      interactions: [NONBLANK_MIN_STEP],
-    });
+    const smoke = await runVisualSmokeUntil(
+      filePath,
+      { timeoutMs: 15000, interactions: [NONBLANK_MIN_STEP] },
+      (sample) => sample.passed,
+    );
 
     if (smoke.skipped) return; // 无浏览器环境按 skipped 放过，与既有真实浏览器测试口径一致
     expect(smoke.attempted).toBe(true);
@@ -127,10 +149,12 @@ describe('runBrowserVisualSmoke canvas pixel sampling', () => {
   it('still judges a truly blank (opaque black) canvas blank', async () => {
     const filePath = await writeTempHtml(OPAQUE_BLANK_CANVAS_GAME, 'opaque-blank.html');
 
-    const smoke = await runBrowserVisualSmoke(filePath, {
-      timeoutMs: 15000,
-      interactions: [NONBLANK_MIN_STEP],
-    });
+    const smoke = await runVisualSmokeUntil(
+      filePath,
+      { timeoutMs: 15000, interactions: [NONBLANK_MIN_STEP] },
+      (sample) => !sample.passed && sample.failures.some((failure) =>
+        failure.includes('visual smoke sampled canvas pixels but found no nonblank rendered content')),
+    );
 
     if (smoke.skipped) return;
     expect(smoke.attempted).toBe(true);

@@ -184,10 +184,34 @@ describe('validateGameArtifact light contract + playability smoke', () => {
 });
 
 describe('runLightPlayabilitySmoke canvas sampling (1px gap grids)', () => {
+  // 并发真浏览器测试共用本机 Chrome 启动链：findAvailablePort 存在 TOCTOU 竞态
+  // （bind port 0 → close → Chrome 稍后才 bind），多个 vitest worker 并行起 Chrome
+  // 时可能拿到同一个 CDP 端口，waitForCdpEndpoint 在自家 Chrome 的退出被检测到之前
+  // 就可能连上对方的实例，随后采样读到别的测试的空白页面 → 假 "canvas stayed blank"
+  // （负载高时约 1/6 概率，调查见证据档 flake 节）。生产根因
+  // （src/host/services/infra/browserProvider.ts 的 findAvailablePort）超出本单范围，
+  // 测试侧用有限重试兜底：真回归（采样退化）每次尝试都同样红，重试不会掩盖。
+  async function runLightSmokeUntil(
+    filePath: string,
+    timeoutMs: number,
+    expect: (smoke: Awaited<ReturnType<typeof runLightPlayabilitySmoke>>) => boolean,
+  ): Promise<Awaited<ReturnType<typeof runLightPlayabilitySmoke>>> {
+    let smoke: Awaited<ReturnType<typeof runLightPlayabilitySmoke>> | undefined;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      smoke = await runLightPlayabilitySmoke(filePath, timeoutMs);
+      if (smoke.skipped || expect(smoke)) return smoke;
+    }
+    return smoke!;
+  }
+
   it('does not judge a gap-separated grid game blank after load and input', async () => {
     const filePath = await writeTempHtml(GAP_GRID_GAME, 'gap-grid.html');
 
-    const smoke = await runLightPlayabilitySmoke(filePath, GAME_VALIDATION_TIMEOUTS.LIGHT_PLAYABILITY_SMOKE_MS);
+    const smoke = await runLightSmokeUntil(
+      filePath,
+      GAME_VALIDATION_TIMEOUTS.LIGHT_PLAYABILITY_SMOKE_MS,
+      (sample) => sample.passed,
+    );
 
     if (smoke.skipped) return; // Playwright 不可用的环境按 skipped 放过，与生产语义一致
     expect(smoke.attempted).toBe(true);
@@ -199,7 +223,12 @@ describe('runLightPlayabilitySmoke canvas sampling (1px gap grids)', () => {
   it('still judges an opaque-black-only canvas blank', async () => {
     const filePath = await writeTempHtml(OPAQUE_BLANK_CANVAS_PAGE, 'opaque-blank.html');
 
-    const smoke = await runLightPlayabilitySmoke(filePath, GAME_VALIDATION_TIMEOUTS.LIGHT_PLAYABILITY_SMOKE_MS);
+    const smoke = await runLightSmokeUntil(
+      filePath,
+      GAME_VALIDATION_TIMEOUTS.LIGHT_PLAYABILITY_SMOKE_MS,
+      (sample) => !sample.passed && sample.failures.some((failure) =>
+        failure.includes('canvas stayed blank after load and keyboard input')),
+    );
 
     if (smoke.skipped) return;
     expect(smoke.attempted).toBe(true);
