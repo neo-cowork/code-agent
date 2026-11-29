@@ -484,6 +484,7 @@ export class OrchestratorPermissionIsland {
       details,
       id: generatePermissionRequestId(),
       timestamp: Date.now(),
+      ...(this.backgroundTaskLane ? { backgroundLane: true as const } : {}),
     };
 
     // 目录访问是信任边界扩权（新增一整个 Project Source），不受 devMode/autoApprove-by-level
