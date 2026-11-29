@@ -8,6 +8,7 @@ import { getSessionAutomationService } from '../services/sessionAutomation/sessi
 import { matchAppGrant } from './appGrantStore';
 import { appGrantKey, type ComputerTargetApp } from './computerAppTarget';
 import { connectorToolGrantIdentity } from './connectorToolAccess';
+import { resolveRunGrantScopeForLookup } from './runGrantScope';
 import { matchToolGrant } from './toolGrantStore';
 
 export function resolvePreAskGrant(input: {
@@ -51,9 +52,12 @@ export function resolvePreAskGrant(input: {
   if (input.browserSessionTarget === null) return null;
   const identity = connectorToolGrantIdentity(input.toolName, input.browserSessionTarget ?? input.standingGrantTarget);
   if (!identity) return null;
+  const scopeKey = input.browserSessionTarget ? undefined : resolveRunGrantScopeForLookup(input);
   const toolGrantTier = input.commandGrantTarget
-    ? matchToolGrant(input.sessionId, identity.tool, identity.target, undefined, input.commandGrantTarget)
-    : matchToolGrant(input.sessionId, identity.tool, identity.target);
+    ? matchToolGrant(input.sessionId, identity.tool, identity.target, undefined, input.commandGrantTarget, scopeKey)
+    : scopeKey !== undefined
+      ? matchToolGrant(input.sessionId, identity.tool, identity.target, undefined, undefined, scopeKey)
+      : matchToolGrant(input.sessionId, identity.tool, identity.target);
   if (toolGrantTier) {
     return {
       ledgerReason: `tool_grant:${toolGrantTier}`,

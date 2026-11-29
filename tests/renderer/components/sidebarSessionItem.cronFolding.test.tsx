@@ -551,7 +551,7 @@ it('empty cron heading follows UI language without changing the stored title', (
 });
 
 describe('hover titles never expose absolute local paths', () => {
-  it('shortens every workspace path in the real project group header title', () => {
+  it('shows only distinct workspace folder names in the real project group header title', () => {
     const view = renderGroup({
       group: {
         key: 'project:p1', name: 'code-agent', path: '/workspace/projects/project-one',
@@ -560,7 +560,7 @@ describe('hover titles never expose absolute local paths', () => {
       },
     });
     const header = view.container.querySelector('[data-sidebar-group-phase]')?.firstElementChild;
-    expect(header?.getAttribute('title')).toBe('code-agent · …/projects/project-one · …/projects/project-two');
+    expect(header?.getAttribute('title')).toBe('code-agent · project-one · project-two');
     expect(header?.textContent).toContain('code-agent');
   });
 
