@@ -34,6 +34,7 @@ const WAKE_LAST_WORK_PATTERN = new RegExp(`^(\\S+) ${ROLE_PROACTIVITY.WAKE_SESSI
 /**
  * Role wake titles (`<roleId> · <wake word> [MM-DD HH:MM]`) and the role card last-work line
  * (`<date> <wake word>`) are stored with the Chinese wake word that history filters match on.
+ * An expert thread is titled with the bare roleId, shown as the expert's English name (same as the sidebar).
  * Display only: the stored value and the constant never change; zh returns the input as is.
  */
 export function localizeRoleWakeTitle(title: string, language: 'zh' | 'en'): string {
@@ -44,7 +45,7 @@ export function localizeRoleWakeTitle(title: string, language: 'zh' | 'en'): str
     return `${name} · ${WAKE_WORD_EN}${wake[2] ?? ''}`;
   }
   const lastWork = WAKE_LAST_WORK_PATTERN.exec(title);
-  return lastWork ? `${lastWork[1]} ${WAKE_WORD_EN}` : title;
+  return lastWork ? `${lastWork[1]} ${WAKE_WORD_EN}` : localizeBuiltinRole(title, { name: title }, 'en').name;
 }
 
 export function localizeCronSessionTitle(title: string, language: 'zh' | 'en', labels = cronSessionTitlePrefixes[language]): string {

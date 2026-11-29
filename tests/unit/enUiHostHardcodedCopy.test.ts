@@ -7,13 +7,18 @@ import { ROLE_PROACTIVITY, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../src/share
 import { BackgroundTaskManager } from '../../src/host/session/backgroundTaskManager';
 import { isSyntheticWakeTask } from '../../src/host/services/roleAssets/roleWriteBack';
 import { lastWakeDateFromHistory } from '../../src/host/services/roleAssets/roleWakeFindWork';
+import { buildApprovalNotification } from '../../src/host/services/infra/approvalNotification';
 
 const HAN = /\p{Script=Han}/u;
 const { sessionManager, notifyTaskComplete, settings } = vi.hoisted(() => ({
   sessionManager: { getSession: vi.fn(), getSessionTitle: vi.fn(), getMessages: vi.fn() },
   notifyTaskComplete: vi.fn(),
-  settings: { language: 'en' as 'en' | 'zh' },
+  settings: { language: 'en' as 'en' | 'zh', storedTitle: '' },
 }));
+vi.mock('../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({ getSession: () => ({ title: settings.storedTitle }) }),
+}));
+vi.mock('../../src/host/services/auth/authService', () => ({ getAuthService: () => ({ getCurrentUser: () => null }) }));
 vi.mock('../../src/host/services', () => ({
   getSessionManager: () => sessionManager,
   notificationService: { notifyTaskComplete },
@@ -77,6 +82,7 @@ describe('role wake titles', () => {
     [`牧之 · ${WAKE}`, 'Muzhi · Proactive check'],
     [`我的专家 · ${WAKE} 11-25 09:00`, '我的专家 · Proactive check 11-25 09:00'],
     [`2026-11-25 ${WAKE}`, '2026-11-25 Proactive check'],
+    ['牧之', 'Muzhi'], // an expert thread is titled with the bare roleId
   ])('renders %s in English and keeps zh', (stored, en) => {
     expect(localizeRoleWakeTitle(stored, 'en')).toBe(en);
     expect(localizeCronSessionTitle(stored, 'en')).toBe(en);
@@ -94,6 +100,20 @@ describe('role wake titles', () => {
     settings.language = 'en';
     expect(isSyntheticWakeTask(`${WAKE}（cadence 触发）`)).toBe(true);
     expect(lastWakeDateFromHistory([`- 2026-11-20 | ${WAKE}(cadence) | - | 摘要`])).toBeDefined();
+  });
+});
+
+describe('approval notification title for a role wake session and an expert thread', () => {
+  it.each([
+    [`牧之 · ${WAKE} 11-25 09:00`, 'Approval needed: Muzhi · Proactive check 11-25 09:00'],
+    ['牧之', 'Approval needed: Muzhi'],
+    ['我的周报', 'Approval needed: 我的周报'], // a title the user wrote is shown as is
+  ])('stored %s', (stored, en) => {
+    settings.storedTitle = stored;
+    settings.language = 'en';
+    expect(buildApprovalNotification('Write', 'approval', 's-1').title).toBe(en);
+    settings.language = 'zh';
+    expect(buildApprovalNotification('Write', 'approval', 's-1').title).toContain(stored);
   });
 });
 
