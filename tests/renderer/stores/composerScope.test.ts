@@ -18,6 +18,12 @@ import {
 } from '../../../src/renderer/stores/composerScopeModel';
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { toast } from '../../../src/renderer/hooks/useToast';
+import { zh } from '../../../src/renderer/i18n/zh';
+
+vi.mock('../../../src/renderer/hooks/useToast', () => ({
+  toast: { show: vi.fn(), warning: vi.fn(), info: vi.fn(), error: vi.fn(), success: vi.fn() },
+}));
 
 const setSessionPinMock = vi.fn(async (sessionId: string, itemIds: string[]) => ({
   sessionId,
@@ -258,5 +264,29 @@ describe('composerStore handoffActiveScopeToSession', () => {
       selectedTeamRecipeId: null,
       pendingCommand: null,
     });
+  });
+
+  it('FB-2140: handoffs draft/space pin intent even after an intervening activateScope switched to session slot', async () => {
+    const store = useComposerStore.getState();
+    store.setPendingPinItemIds(['draft-pin-after-switch']);
+    // 模拟复用空白草稿或关闭空间二级页抢先触发 hydrateFromSession -> activateScope('session:...')
+    store.activateScope(sessionScopeKey('reused-blank'));
+    expect(useComposerStore.getState().activeScopeKey).toBe('session:reused-blank');
+
+    await useComposerStore.getState().handoffActiveScopeToSession('reused-blank', DRAFT_SCOPE_KEY);
+
+    expect(setSessionPinMock).toHaveBeenCalledWith('reused-blank', ['draft-pin-after-switch']);
+    expect(useComposerStore.getState().slots[DRAFT_SCOPE_KEY]).toEqual(emptyComposerSlot());
+  });
+
+  it('FB-2140: surfaces visible toast error when handoff pin file is unreadable', async () => {
+    vi.mocked(toast.error).mockClear();
+    setSessionPinMock.mockRejectedValueOnce(new Error('LIBRARY_FILE_UNREADABLE'));
+    const store = useComposerStore.getState();
+    store.setPendingPinItemIds(['missing-file-pin']);
+
+    await store.handoffActiveScopeToSession('sess-unreadable');
+
+    expect(toast.error).toHaveBeenCalledWith(zh.library.pinFileUnreadable);
   });
 });

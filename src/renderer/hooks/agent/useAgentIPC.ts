@@ -31,6 +31,7 @@ import {
 import { readInstalledVoiceCall } from '../useVoiceLiveRuntime';
 import { useTurnExecutionStore } from '../../stores/turnExecutionStore';
 import ipcService from '../../services/ipcService';
+import { flushPendingSessionPins } from '../../services/sessionPinQueue';
 import { typedInvokeDomain } from '../../services/typedInvoke';
 import { useI18n } from '../useI18n';
 import { interpolate } from '../../i18n/interpolate';
@@ -306,6 +307,7 @@ export function useAgentIPC({
           return created;
         },
       });
+      await flushPendingSessionPins(effectiveSessionId);
 
       const clientMessageId = envelope.clientMessageId ?? generateMessageId();
       const outboundEnvelope: ConversationEnvelope = {

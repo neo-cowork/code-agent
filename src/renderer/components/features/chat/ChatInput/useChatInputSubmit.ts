@@ -26,6 +26,7 @@ import { CRON_CLOUD_NOT_CONFIGURED } from '@shared/constants/cronErrors';
 import { cronClient } from '../../../../services/cronClient';
 import { buildPendingScheduleDraft, type ScheduleDraftController } from './useScheduleDraft';
 import { loopClient } from '../../../../services/loopClient';
+import { flushPendingSessionPins } from '../../../../services/sessionPinQueue';
 import ipcService, { invoke, DomainInvokeError } from '../../../../services/ipcService';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useTeamRecipeStore } from '../../../../stores/teamRecipeStore';
@@ -416,6 +417,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     closeGoalConfirm();
     const resetSentSelection = captureSuccessfulSendReset();
     try {
+      await flushPendingSessionPins(currentSessionId);
       const sent = await onSend(goalEnvelope);
       if (sent === false) {
         onComposerDraftSendSettled?.('failure');
@@ -768,6 +770,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       };
 
       const submitEnvelope = async (envelope: ConversationEnvelope): Promise<boolean | typeof SEND_TIMED_OUT> => {
+        await flushPendingSessionPins(currentSessionId);
         const clientMessageId = consumePendingClientMessageId(
           envelope.clientMessageId,
           pendingResendClientMessageIdRef ?? { current: null },

@@ -18,7 +18,13 @@ import {
 } from '@shared/contract/workbenchPreset';
 import { useAppStore, type LivePreviewSelectedElement } from './appStore';
 import type { PendingCommandSelection } from '../components/features/chat/ChatInput/pendingCommand';
-import { setSessionPin } from '../services/libraryClient';
+import { getSessionPin, setSessionPin } from '../services/libraryClient';
+import {
+  enqueueSessionPinTask,
+  resolveLibraryPinErrorMessage,
+} from '../services/sessionPinQueue';
+import { toast } from '../hooks/useToast';
+import { languages } from '../i18n';
 import { notifyLibraryPinChanged } from '../components/features/knowledge/libraryPinEvents';
 import {
   DRAFT_SCOPE_KEY,
@@ -150,7 +156,7 @@ interface ComposerState extends ComposerSlotSnapshot {
    * 从草稿/空间发起新会话：把发起槽全部选择移交给 session 槽，
    * pin 物化到 host，专家 bind 到新会话；发起槽清空。
    */
-  handoffActiveScopeToSession: (newSessionId: string) => Promise<void>;
+  handoffActiveScopeToSession: (newSessionId: string, sourceScopeKey?: ComposerScopeKey) => Promise<void>;
   setPendingPinItemIds: (ids: string[]) => void;
   togglePendingPinItemId: (itemId: string) => void;
   hydrateFromSession: (sessionId: string | null, workingDirectory: string | null) => void;
@@ -260,21 +266,31 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
     syncAgentForScope(key, incoming);
   },
 
-  handoffActiveScopeToSession: async (newSessionId) => {
+  handoffActiveScopeToSession: async (newSessionId, explicitSourceKey) => {
     const state = get();
     if (!newSessionId) return;
 
+    const sourceKey = explicitSourceKey ?? state.activeScopeKey;
     // 仅草稿/空间发起需要移交；已在会话里 create 新会话不抄技能/pin
-    if (!isDraftOrSpaceScopeKey(state.activeScopeKey)) {
+    if (!isDraftOrSpaceScopeKey(sourceKey)) {
       get().activateScope(sessionScopeKey(newSessionId));
       return;
     }
 
-    const live = withAgentIntentForSnapshot(state.activeScopeKey, readLiveSlot(state));
+    // 若二级页关闭或空白会话切换已抢先触发 activateScope，源槽快照已存入 state.slots[sourceKey]
+    const slotsWithCurrentSaved = state.activeScopeKey !== sourceKey
+      ? {
+          ...state.slots,
+          [state.activeScopeKey]: withAgentIntentForSnapshot(state.activeScopeKey, readLiveSlot(state)),
+        }
+      : state.slots;
+    const sourceLive = state.activeScopeKey === sourceKey
+      ? withAgentIntentForSnapshot(sourceKey, readLiveSlot(state))
+      : snapshotComposerSlot(slotsWithCurrentSaved[sourceKey] ?? emptyComposerSlot());
     const plan = planScopeHandoffToSession({
-      slots: state.slots,
-      sourceKey: state.activeScopeKey,
-      sourceLive: live,
+      slots: slotsWithCurrentSaved,
+      sourceKey,
+      sourceLive,
       newSessionId,
     });
 
@@ -295,10 +311,23 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
 
     if (plan.pinItemIds.length > 0) {
       try {
-        await setSessionPin(newSessionId, plan.pinItemIds);
+        await enqueueSessionPinTask(newSessionId, async () => {
+          let currentIds: string[] = [];
+          try {
+            const current = await getSessionPin(newSessionId);
+            if (Array.isArray(current?.itemIds)) currentIds = current.itemIds;
+          } catch {
+            currentIds = [];
+          }
+          const merged = currentIds.length > 0
+            ? dedupeWorkbenchIds([...currentIds, ...plan.pinItemIds])
+            : plan.pinItemIds;
+          await setSessionPin(newSessionId, merged);
+        });
         notifyLibraryPinChanged(newSessionId);
-      } catch {
-        // pin 物化失败不阻断发会话；槽内已无 pending，用户可在会话里重 pin
+      } catch (error) {
+        const copy = languages[useAppStore.getState().language]?.library ?? languages.zh.library;
+        toast.error(resolveLibraryPinErrorMessage(error, copy));
       }
     }
   },

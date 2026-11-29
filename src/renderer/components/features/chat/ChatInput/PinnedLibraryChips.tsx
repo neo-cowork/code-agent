@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { LibraryItem } from '@shared/contract/library';
 import { getSessionPin, listLibraryItems, setSessionPin } from '../../../../services/libraryClient';
+import { enqueueSessionPinTask } from '../../../../services/sessionPinQueue';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useI18n } from '../../../../hooks/useI18n';
 import { toast } from '../../../../hooks/useToast';
@@ -72,7 +73,7 @@ export function usePinnedLibraryItems(currentSessionId: string | null): {
     if (currentSessionId) {
       setPinnedItems((prev) => {
         const next = prev.filter((item) => item.id !== itemId);
-        setSessionPin(currentSessionId, next.map((item) => item.id)).catch(() => {
+        enqueueSessionPinTask(currentSessionId, () => setSessionPin(currentSessionId, next.map((item) => item.id))).catch(() => {
           setPinnedItems(prev);
           toast.error(t.library.pinFailed);
         });

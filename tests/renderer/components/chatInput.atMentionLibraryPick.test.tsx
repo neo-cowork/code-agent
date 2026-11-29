@@ -35,6 +35,7 @@ vi.mock('../../../src/renderer/services/projectClient', () => ({
 }));
 
 import { ChatInput } from '../../../src/renderer/components/features/chat/ChatInput';
+import { toast } from '../../../src/renderer/hooks/useToast';
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -234,5 +235,112 @@ describe('资料库 @ 选中关闭面板且下一次 Enter 发送', () => {
     });
     await waitFor(() => expect(plainText()).not.toMatch(/@|xyz|^z$/));
     expect(libraryChips()).toHaveLength(1);
+  });
+
+  it('FB-2140：选中 @ 资料库行后立即发送，onSend 必须等 setSessionPin 落库完成后才触发', async () => {
+    let resolveSetPin: (() => void) | null = null;
+    mocks.setSessionPin.mockImplementation(async (sessionId: string, itemIds: string[]) => {
+      await new Promise<void>((resolve) => {
+        resolveSetPin = resolve;
+      });
+      pinnedIds = [...itemIds];
+      notifyLibraryPinChanged(sessionId);
+      return { sessionId, itemIds: [...pinnedIds] };
+    });
+
+    const pinnedAtSendTime: string[][] = [];
+    const onSend = vi.fn(async () => {
+      pinnedAtSendTime.push([...pinnedIds]);
+      return true;
+    });
+
+    render(<ChatInput onSend={onSend} />);
+    typeAtCaret('list the action items in the file I referenced @xyz');
+    await waitFor(() => {
+      expect(document.querySelector('[data-at-mention-popover]')).toBeTruthy();
+    });
+
+    // Enter #1 选中资料库行（setSessionPin 尚在在途），紧接着 Enter #2 发送消息
+    await act(async () => {
+      fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+    });
+    await waitFor(() => expect(resolveSetPin).not.toBeNull());
+
+    let sendDone = false;
+    act(() => {
+      fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+    });
+    void Promise.resolve().then(() => {
+      sendDone = onSend.mock.calls.length > 0;
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(sendDone).toBe(false);
+    expect(onSend).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveSetPin?.();
+    });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(pinnedAtSendTime).toEqual([[LIB_ID]]);
+  });
+
+  it('FB-2140：新会话正在创建（getPendingSessionCreate 非空）时选中 @ 资料库行，pin 写到新会话而非旧会话', async () => {
+    let resolveCreate: ((s: SessionWithMeta | null) => void) | null = null;
+    const pendingCreatePromise = new Promise<SessionWithMeta | null>((resolve) => {
+      resolveCreate = resolve;
+    });
+    const newSession = { ...SESSION, id: 'session-new-target' } as SessionWithMeta;
+    const origGetPending = useSessionStore.getState().getPendingSessionCreate;
+    useSessionStore.setState({
+      getPendingSessionCreate: () => pendingCreatePromise,
+    } as Partial<ReturnType<typeof useSessionStore.getState>>);
+
+    try {
+      const onSend = vi.fn(async () => true);
+      render(<ChatInput onSend={onSend} />);
+      await openLibraryRow();
+
+      await act(async () => {
+        fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+      });
+
+      expect(mocks.setSessionPin).not.toHaveBeenCalledWith(SESSION_ID, expect.anything());
+
+      useSessionStore.setState({
+        currentSessionId: newSession.id,
+        sessions: [newSession, SESSION],
+        getPendingSessionCreate: origGetPending,
+      } as Partial<ReturnType<typeof useSessionStore.getState>>);
+
+      await act(async () => {
+        resolveCreate?.(newSession);
+      });
+
+      await waitFor(() => {
+        expect(mocks.setSessionPin).toHaveBeenCalledWith('session-new-target', [LIB_ID]);
+      });
+    } finally {
+      useSessionStore.setState({
+        getPendingSessionCreate: origGetPending,
+      } as Partial<ReturnType<typeof useSessionStore.getState>>);
+    }
+  });
+
+  it('FB-2140：所引用的资料文件无法读取时向用户弹出明确错误提示', async () => {
+    vi.mocked(toast.error).mockClear();
+    mocks.setSessionPin.mockRejectedValueOnce(new Error('LIBRARY_FILE_UNREADABLE'));
+    render(<ChatInput onSend={vi.fn(async () => true)} />);
+    await openLibraryRow();
+
+    await act(async () => {
+      fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+    });
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(zh.library.pinFileUnreadable);
+    });
   });
 });

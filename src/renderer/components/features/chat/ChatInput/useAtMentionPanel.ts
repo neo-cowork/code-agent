@@ -17,6 +17,11 @@ import type { Message } from '@shared/contract/message';
 import type { ProjectArtifact } from '@shared/contract/project';
 import type { Session } from '@shared/contract/session';
 import { getSessionPin, listLibraryItems, setSessionPin } from '../../../../services/libraryClient';
+import {
+  enqueueSessionPinTask,
+  resolveLibraryPinErrorMessage,
+  trackPendingCreatePin,
+} from '../../../../services/sessionPinQueue';
 import { getProjectArtifacts, listProjects } from '../../../../services/projectClient';
 import { useAppStore } from '../../../../stores/appStore';
 import { useComposerStore } from '../../../../stores/composerStore';
@@ -258,32 +263,71 @@ export function useAtMentionPanel(params: UseAtMentionPanelParams) {
 
   // 选中只保证钉上，绝不取消。取消只走 chip ×（removePin）。已钉住时不再写一遍。
   const ensurePinned = useCallback((itemId: string) => {
+    const persistPinOnSession = (targetSessionId: string): Promise<string[]> =>
+      enqueueSessionPinTask(targetSessionId, async () => {
+        const fresh = await getSessionPin(targetSessionId);
+        if (fresh.itemIds.includes(itemId)) return fresh.itemIds;
+        const next = [...fresh.itemIds, itemId];
+        await setSessionPin(targetSessionId, next);
+        return next;
+      });
+
+    const pendingCreate = useSessionStore.getState().getPendingSessionCreate?.() ?? null;
     if (!sessionId) {
       const store = useComposerStore.getState();
-      if (store.pendingPinItemIds.includes(itemId)) return;
-      store.setPendingPinItemIds([...store.pendingPinItemIds, itemId]);
+      if (!store.pendingPinItemIds.includes(itemId)) {
+        store.setPendingPinItemIds([...store.pendingPinItemIds, itemId]);
+      }
+      if (pendingCreate) {
+        trackPendingCreatePin(
+          pendingCreate.then(async (created) => {
+            if (!created?.id) return;
+            const liveStore = useComposerStore.getState();
+            if (liveStore.pendingPinItemIds.includes(itemId)) {
+              liveStore.setPendingPinItemIds(liveStore.pendingPinItemIds.filter((id) => id !== itemId));
+            }
+            try {
+              await persistPinOnSession(created.id);
+              notifyLibraryPinChanged(created.id);
+            } catch (error) {
+              toast.error(resolveLibraryPinErrorMessage(error, t.library));
+            }
+          }),
+        );
+      }
       return;
     }
+
+    if (pendingCreate) {
+      trackPendingCreatePin(
+        pendingCreate.then(async (created) => {
+          const targetId = created?.id ?? sessionId;
+          try {
+            await persistPinOnSession(targetId);
+            notifyLibraryPinChanged(targetId);
+          } catch (error) {
+            toast.error(resolveLibraryPinErrorMessage(error, t.library));
+          }
+        }),
+      );
+      return;
+    }
+
     // 面板内的 pin 集合可能过期（chip × 在面板开着时取消过），以 host 现状为准再决定写不写。
     const prev = sessionPinnedIds;
     if (!prev.has(itemId)) {
-      setSessionPinnedIds(new Set(prev).add(itemId));
-      notifyLibraryPinChanged(sessionId);
+      setSessionPinnedIds((cur) => (cur.has(itemId) ? cur : new Set(cur).add(itemId)));
     }
-    void (async () => {
-      try {
-        const fresh = await getSessionPin(sessionId);
-        if (fresh.itemIds.includes(itemId)) return;
-        const next = [...fresh.itemIds, itemId];
-        await setSessionPin(sessionId, next);
+    void persistPinOnSession(sessionId)
+      .then((next) => {
         setSessionPinnedIds(new Set(next));
         notifyLibraryPinChanged(sessionId);
-      } catch {
+      })
+      .catch((error) => {
         setSessionPinnedIds(prev);
         notifyLibraryPinChanged(sessionId);
-        toast.error(t.library.pinFailed);
-      }
-    })();
+        toast.error(resolveLibraryPinErrorMessage(error, t.library));
+      });
   }, [sessionPinnedIds, sessionId, t]);
 
   const groupLimit = groupLimitForTab(activeTab);

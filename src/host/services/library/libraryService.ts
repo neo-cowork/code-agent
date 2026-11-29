@@ -370,8 +370,20 @@ export class LibraryService {
   }
 
   setPinnedItems(sessionId: string, itemIds: string[], now: number = Date.now()): SessionContextPin {
-    // 只保留真实存在的条目，去重保序
-    const valid = this.repo.listItemsByIds([...new Set(itemIds)]).map((item) => item.id);
+    const existingIds = new Set(this.getPin(sessionId).itemIds);
+    // 只保留真实存在的条目，去重保序；新增本地资料文件须可读，否则明确失败给前端提示
+    const items = this.repo.listItemsByIds([...new Set(itemIds)]);
+    for (const item of items) {
+      if (existingIds.has(item.id)) continue;
+      if ((item.kind === 'upload' || item.kind === 'artifact') && !/^[a-z][a-z\d+.-]*:\/\//i.test(item.pathOrUri)) {
+        try {
+          fs.accessSync(item.pathOrUri, fs.constants.R_OK);
+        } catch {
+          throw new Error('LIBRARY_FILE_UNREADABLE');
+        }
+      }
+    }
+    const valid = items.map((item) => item.id);
     const pin: SessionContextPin = { sessionId, itemIds: valid, addedAt: now };
     this.repo.setPin(pin);
     return pin;
