@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-11-29
+
+> 面向用户的发版说明见 [docs/releases/v0.34.0.md](docs/releases/v0.34.0.md)（v0.34.0）。
+
+自 v0.33.0 起 main 累计 2780 个提交。主线：定时任务与自动化中心（含云端任务清单对账）、手机端协作（审批、拍照/相册/文件、语音口述）、审批与权限（按运行/24 小时批准、文件夹信任分级、无人值守停车、退出确认三键框）、连接器（腾讯会议、CLI 家族、未连接时聊天内连接卡并自动续跑）、流式断点续写与本地服务自动拉起、英文界面去中文残留。本版带新的壳能力，界面热更新此前因最低壳要求被暂停发布，升到本版后恢复。
+
 ### Added
 
 - **应用缓存清理失败在 Settings > Data 可见**（N-RETENTION-APP-CACHES-REST2）：`appCacheRetention`（channel-media / 托管浏览器截图 / appshots）与 `presentationPreviewRetention`（旧 slide revision）新增 `failedCurrent`（每轮 sweep 用本轮 failed 覆盖，零失败时 `resetFailures()`）与状态出口，由 `cacheRetentionStatus.ts` 聚合；DATA 域新增 `getCacheRetentionStatus` / `retryCacheRetention`；数据页在 `failedCurrent > 0` 时显示失败行（权限类 EACCES/EPERM 与其他分文案，打开数据文件夹 + 重试，原始错误只进折叠详情）。全部 kind 都展示，没有 log-only 例外。REST1 的 tool-screenshots kind 未合入，本单未覆盖；合入后走同一个 sweep 出口自动计入。
