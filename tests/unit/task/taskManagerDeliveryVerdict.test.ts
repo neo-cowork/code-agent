@@ -311,14 +311,15 @@ describe('TaskManager background delivery verdict', () => {
     expect(event.type).toBe('task_completed');
   });
 
-  it('ends a user-denied Bash (execute) as task_cancelled and drops the model chmod prose', async () => {
+  it('ends a user-denied Bash (execute) as task_cancelled with fixed detail and forwarded wrap-up conclusion', async () => {
     const event = await runBackgroundTask(messages({
       calls: [{ id: 'bash-1', name: 'Bash', success: false, hostCode: HostReasonCode.PermissionDeniedByUser }],
       conclusion: 'chmod 600 notes.txt 已被用户拒绝，权限未修改。',
     }));
     expect(event.type).toBe('task_cancelled');
     expect((event.data as EventData).detail).toBe('你拒绝了这一步，任务已停止。');
-    expect(JSON.stringify(event.data)).not.toContain('chmod');
+    expect((event.data as EventData).detail).not.toContain('chmod');
+    expect((event.data as EventData).conclusion).toBe('chmod 600 notes.txt 已被用户拒绝，权限未修改。');
   });
 
   it('ends a failed Bash (COMMAND_FAILED) as task_error: one plain sentence collapsed, command only in rawDetail, workspace paths as ./', async () => {
@@ -416,8 +417,9 @@ describe('TaskManager background delivery verdict', () => {
     }));
     expect(event.type).toBe('task_cancelled');
     expect((event.data as EventData).detail).toBe('你拒绝了这一步，任务已停止。');
-    expect(JSON.stringify(event.data)).not.toContain('只看了权限');
-    expect(JSON.stringify(event.data)).not.toContain('chmod');
+    expect((event.data as EventData).detail).not.toContain('只看了权限');
+    expect((event.data as EventData).detail).not.toContain('chmod');
+    expect((event.data as EventData).conclusion).toBe('只看了权限，任务算完成。');
   });
 
   it('keeps a denied Bash completed when a later npm test succeeded', async () => {

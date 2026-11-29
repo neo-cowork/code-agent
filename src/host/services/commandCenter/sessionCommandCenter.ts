@@ -81,7 +81,7 @@ export interface SessionCommandTask {
   createdAt: number;
   updatedAt: number;
   detail?: string;
-  outcome?: TaskOutcome; rawDetail?: string; verdict?: TaskFailure['verdict']; // 助手自报结局；原始说明只进展开详情；宿主判决码
+  outcome?: TaskOutcome; rawDetail?: string; verdict?: TaskFailure['verdict']; conclusion?: string; // 助手自报结局；原始说明只进展开详情；宿主判决码；收尾说明
   leftoverPaths?: string[];
   summary?: string;
   /** 模型侧结果文本：detail 规范化后按 SESSION_COMMAND_TASK_RESULT_MODEL_MAX_CHARS 封顶（超限带截断标记）；UI/账本仍读 240 字 summary。 */
@@ -613,6 +613,7 @@ export class SessionCommandCenter {
       return;
     }
     if (event.type === 'task_cancelled') {
+      if (!TERMINAL.has(task.status) && typeof data?.conclusion === 'string' && data.conclusion.trim()) task.conclusion = data.conclusion;
       await this.settle(task, 'cancelled', typeof data?.detail === 'string' ? data.detail : '任务已取消。');
     }
   }
