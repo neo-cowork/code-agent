@@ -49,7 +49,7 @@ describe('authStore auth 事件 → 会话重载的主体判定', () => {
         }),
       },
     };
-    useAuthStore.setState({ user: null, isAuthenticated: false });
+    useAuthStore.setState({ user: null, isAuthenticated: false, signInSkipped: false });
     await initializeAuthStore();
   });
 
@@ -65,6 +65,31 @@ describe('authStore auth 事件 → 会话重载的主体判定', () => {
     await flushMicrotasks();
     expect(mockReload).toHaveBeenLastCalledWith({ principalChanged: false });
   });
+
+  it('clears the skip after an asynchronous signed-in event', () => {
+    useAuthStore.getState().setSignInSkipped(true);
+    listeners.get(IPC_CHANNELS.AUTH_EVENT)!({ type: 'signed_in', user: makeUser('u1') });
+
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, signInSkipped: false });
+  });
+
+  it.each([
+    ['email sign-in', () => useAuthStore.getState().signInWithEmail('u1@test.dev', 'test-password')],
+    ['email sign-up', () => useAuthStore.getState().signUpWithEmail('u1@test.dev', 'test-password')],
+    ['token sign-in', () => useAuthStore.getState().signInWithToken('test-token')],
+  ] as const)(
+    'clears the skip after successful %s',
+    async (_method, signIn) => {
+      vi.mocked(window.domainAPI.invoke).mockResolvedValue({
+        success: true,
+        data: { success: true, user: makeUser('u1') },
+      });
+      useAuthStore.getState().setSignInSkipped(true);
+
+      expect(await signIn()).toBe(true);
+      expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, signInSkipped: false });
+    },
+  );
 
   it('换账号（userA→userB）按主体变化处理', async () => {
     const authHandler = listeners.get(IPC_CHANNELS.AUTH_EVENT)!;

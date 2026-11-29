@@ -355,6 +355,40 @@ describe('Offline send auto-replay (Surface A + Surface B)', { timeout: 60_000 }
     expect(runPayloads).toHaveLength(0);
   });
 
+  it('reopens Model settings on each signed-out send after skipping sign-in', async () => {
+    transportMode = 'signed-out-unconfigured';
+    useAuthStore.getState().setSignInSkipped(true);
+    render(<ChatView />);
+    await screen.findByTestId('chat-composer-textarea');
+    const editor = typeIntoComposer('Turn the meeting notes into a short checklist');
+
+    for (const attempt of [1, 2]) {
+      await act(async () => {
+        fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' });
+      });
+      expect(useAuthStore.getState().showAuthModal, `send ${attempt}`).toBe(false);
+      expect(useAppStore.getState()).toMatchObject({ showSettings: true, settingsInitialTab: 'model' });
+      act(() => useAppStore.getState().closeSettings());
+      expect(useAppStore.getState().showSettings).toBe(false);
+    }
+    expect(runPayloads).toHaveLength(0);
+  });
+
+  it('opens sign-in for a signed-out send with no model when sign-in was never skipped', async () => {
+    transportMode = 'signed-out-unconfigured';
+    render(<ChatView />);
+    await screen.findByTestId('chat-composer-textarea');
+    const editor = typeIntoComposer('Turn the meeting notes into a short checklist');
+
+    await act(async () => {
+      fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' });
+    });
+
+    expect(useAuthStore.getState().showAuthModal).toBe(true);
+    expect(useAppStore.getState().showSettings).toBe(false);
+    expect(runPayloads).toHaveLength(0);
+  });
+
   it('(c) clientMessageId already in restored history -> no send (Surface A & Surface B)', async () => {
     const sessionId = 'sess-reconcile';
     const composerKey = composerDraftStorageKey(sessionId, false)!;

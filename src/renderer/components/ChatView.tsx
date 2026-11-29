@@ -5,6 +5,7 @@
 import React, { useCallback, useRef, useState, useEffect } from 'react';
 import { useShallow } from 'zustand/shallow';
 import { useAppStore } from '../stores/appStore';
+import { useAuthStore } from '../stores/authStore';
 import { useProjectChatSeedConsumption } from './features/chat/useProjectChatSeed';
 import { useComposerStore } from '../stores/composerStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -694,7 +695,7 @@ export const ChatView: React.FC = () => {
             }
             return dispatchToAgent(offlinePreflightError());
           }
-          if (localModelState === 'ready') {
+          if (localModelState === 'ready' || useAuthStore.getState().signInSkipped) {
             return (await sendConfiguredMessage()) === true;
           }
           return (await requireAuthAsync(sendConfiguredMessage)) === true;
