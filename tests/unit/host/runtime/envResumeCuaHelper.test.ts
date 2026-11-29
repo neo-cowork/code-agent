@@ -47,25 +47,27 @@ vi.mock('../../../../src/host/services/infra/logger', async (importOriginal) => 
   createLogger: () => ({ debug: vi.fn(), info: infoLog, error: vi.fn(), warn: warnLog }),
 }));
 
-const CUA_TOOL_DEFS: ToolDefinition[] = [
+const CUA_TOOL_DEFS: Array<ToolDefinition & { metadata?: { annotations?: { readOnlyHint?: boolean } } }> = [
   {
     name: 'mcp__cua-driver__get_accessibility_tree',
     description: 'Inspect desktop accessibility tree',
     inputSchema: { type: 'object', properties: {} },
+    outputSchema: { type: 'string' },
     requiresPermission: false,
     permissionLevel: 'read',
     readOnly: true,
     metadata: { annotations: { readOnlyHint: true } },
-  } as ToolDefinition,
+  },
   {
     name: 'mcp__cua-driver__get_desktop_state',
     description: 'Capture desktop screen state',
     inputSchema: { type: 'object', properties: {} },
+    outputSchema: { type: 'string' },
     requiresPermission: false,
     permissionLevel: 'read',
     readOnly: true,
     metadata: { annotations: { readOnlyHint: true } },
-  } as ToolDefinition,
+  },
 ];
 
 vi.mock('../../../../src/host/mcp/mcpClient', () => ({
