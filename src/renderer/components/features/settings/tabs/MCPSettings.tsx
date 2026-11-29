@@ -31,7 +31,7 @@ import { createLogger } from '../../../../utils/logger';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { WebModeBanner } from '../WebModeBanner';
 import { LocalBridgeSection } from '../sections/localBridge';
-import { NativeConnectorsSection, SaaSConnectorsSection } from '../sections';
+import { MailboxConnectorCard, NativeConnectorsSection, SaaSConnectorsSection } from '../sections';
 import {
   McpServerEditor,
   type McpServerConfig,
@@ -632,6 +632,7 @@ export const MCPSettings: React.FC = () => {
             className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
           >
             <NativeConnectorsSection presentation="grid" />
+            <MailboxConnectorCard />
             {localMcpServers.map(renderMcpServerCard)}
           </div>
         </SettingsSection>
