@@ -14,7 +14,6 @@ const STOP_SETTLE_TIMEOUT_MS = 120_000;
 const ASSISTANT_BODY = '[data-trace-turn-id] [data-trace-node-type="assistant_text"] .select-text';
 const OUTPUT_PREFIX_CHARS = 40;
 const DELEGATION_ROW = '[data-testid="tool-call-row-delegate_task"]';
-const DELEGATION_NODE = '[data-trace-node-type="tool_call"]';
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const HANDOFF_PROMISE = new RegExp(`^(?:${Object.values(BACKGROUND_TASK_PREANNOUNCE)
   .flatMap(({ generic, named }) => [
@@ -26,6 +25,11 @@ const CANCELLED_ROW = new RegExp([outcomeWordsZh, outcomeWordsEn].flatMap(({ out
   const [, headlineSuffix] = assistant.label.split('{name}');
   return [`^${escapeRegExp(timeline.label)}\\s*·`, `${escapeRegExp(headlineSuffix)}$`];
 }).join('|'), 'u');
+
+function delegationRowSelector(turnId: string): string {
+  const escaped = turnId.replace(/["\\]/g, '\\$&');
+  return `[data-trace-turn-id="${escaped}"] ${DELEGATION_ROW}`;
+}
 
 /** /api/events 抓的原始 SSE 里属于某个会话的事件（data 行 JSON）。 */
 function sessionEvents(sseFile: string, sessionId: string): Array<Record<string, unknown>> {
@@ -62,6 +66,7 @@ export const f09: FlowDef = {
           const card = env.page.getByTestId('permission-card').first();
           if (await card.isVisible().catch(() => false)) await approveCard(env.page);
           let handoffPromise: string | undefined;
+          let handoffTurnId: string | undefined;
           for (const body of await env.page.locator(ASSISTANT_BODY).all()) {
             if (!await body.isVisible()) continue;
             // 只取正文：去掉生成中才有的 sr-only「正在生成」；按 hasText 的口径压空白，取前缀（流式还会往后长）
@@ -73,16 +78,16 @@ export const f09: FlowDef = {
             const promise = text.match(HANDOFF_PROMISE)?.[0];
             const output = promise ? text.slice(promise.length).trimStart() : text;
             if (output) { env.scratch.visibleOutput = output.slice(0, OUTPUT_PREFIX_CHARS); return true; }
-            handoffPromise ??= promise;
+            if (promise && !handoffTurnId) {
+              handoffPromise = promise;
+              handoffTurnId = await body.evaluate((el) => el.closest<HTMLElement>('[data-trace-turn-id]')?.dataset.traceTurnId);
+            }
           }
-          if (handoffPromise) {
-            for (const row of await env.page.locator(`[data-trace-turn-id] ${DELEGATION_NODE} ${DELEGATION_ROW}`).all()) {
-              if (!await row.isVisible()) continue;
-              // 消息从流式转成已保存时 msg.id 会变；投影节点的 -tc-<toolCallId> 后缀不变。
-              const callSuffix = await row.evaluate((el) =>
-                el.closest('[data-trace-node-type="tool_call"]')?.getAttribute('data-trace-node-id')?.match(/-tc-(?!.*-tc-).+$/)?.[0]);
-              if (!callSuffix) continue;
-              env.scratch.delegationCallSuffix = callSuffix;
+          if (handoffPromise && handoffTurnId) {
+            // ToolStepGroup 的独立委派行没有调用 ID，按承诺所在轮唯一可匹配的委派行定位。
+            const row = env.page.locator(delegationRowSelector(handoffTurnId));
+            if (await row.count() === 1 && await row.isVisible()) {
+              env.scratch.delegationTurnId = handoffTurnId;
               env.scratch.handoffPromise = handoffPromise;
               env.note('模型分支：委派后台任务');
               return true;
@@ -166,14 +171,13 @@ export const f09: FlowDef = {
         const events = sessionEvents(env.sseFile, env.sessionIds[0]);
         const errors = events.filter((e) => e.type === 'error');
         if (errors.length) throw new Error(`停止收尾时事件流里有 error 事件（应为非 error 的回合终止）：${JSON.stringify(errors[0]).slice(0, 200)}`);
-        const { delegationCallSuffix, handoffPromise } = env.scratch;
-        if (typeof delegationCallSuffix === 'string' && typeof handoffPromise === 'string') {
-          const callSuffix = delegationCallSuffix.replace(/["\\]/g, '\\$&');
-          const cancelled = env.page.locator(`${DELEGATION_NODE}[data-trace-node-id$="${callSuffix}"] ${DELEGATION_ROW}`)
-            .filter({ hasText: CANCELLED_ROW, visible: true });
+        const { delegationTurnId, handoffPromise } = env.scratch;
+        if (typeof delegationTurnId === 'string' && typeof handoffPromise === 'string') {
+          const row = env.page.locator(delegationRowSelector(delegationTurnId));
+          const cancelled = row.filter({ hasText: CANCELLED_ROW });
           const promise = env.page.locator(ASSISTANT_BODY).filter({ hasText: handoffPromise, visible: true });
           await waitFor('同一委派行可见且已取消，交付承诺已撤回', async () =>
-            await cancelled.first().isVisible() && !await promise.first().isVisible(), 20_000);
+            await row.count() === 1 && await cancelled.isVisible() && !await promise.first().isVisible(), 20_000);
         } else {
           // 等消息列表重新渲染，并核对停止前实际看到的助手正文仍在。
           const output = env.scratch.visibleOutput;

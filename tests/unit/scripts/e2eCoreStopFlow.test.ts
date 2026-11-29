@@ -45,6 +45,7 @@ function locator(selector: string, { hasText, visible: onlyVisible }: { hasText?
   });
   const loc = {
     all: async () => els().map(handle),
+    count: async () => els().length,
     first: () => loc,
     filter: (opts: { hasText?: string | RegExp; visible?: boolean }) => locator(selector, opts),
     isVisible: async () => els().some(visible),
@@ -73,8 +74,7 @@ const bodyNode = (paragraphs: string[], streaming: boolean, hidden = false) =>
   + `<div class="select-text"><div class="prose">${paragraphs.map((p) => `<p>${p}</p>`).join('\n')}</div>`
   + `${streaming ? '<span class="sr-only">正在生成</span>' : ''}</div></div></div>`;
 const turn = (...nodes: string[]) => `<div data-trace-turn-id="t1">${PROMPT_HTML}${nodes.join('')}</div>`;
-const delegationRow = (message: string, label: string, call = 'call_delegate') =>
-  `<div data-trace-node-type="tool_call" data-trace-node-id="${message}-tc-${call}">+<div data-testid="tool-call-row-delegate_task">${label}</div></div>`;
+const delegationRow = (label: string) => `<div data-testid="tool-call-row-delegate_task">${label}</div>`;
 
 let tmpDir = '';
 
@@ -157,7 +157,7 @@ describe('e2e-core F09 stopFlow', () => {
     const output = '这里是助手已经输出的正文。'.repeat(5);
     document.body.innerHTML = STOP_HTML + turn(
       bodyNode([BACKGROUND_TASK_PREANNOUNCE.zh.generic, output], true),
-      delegationRow('streaming', '正在派出后台任务'),
+      delegationRow('正在派出后台任务'),
     );
     const env = createEnv();
     env.sessionIds = [];
@@ -174,9 +174,9 @@ describe('e2e-core F09 stopFlow', () => {
   ])('passes after the same delegation becomes cancelled and the promise is retracted (%s)', async (promise, cancelled) => {
     const env = createEnv();
     env.sessionIds = [];
-    document.body.innerHTML = STOP_HTML + turn(bodyNode([promise], true), delegationRow('streaming', '正在派出后台任务'));
+    document.body.innerHTML = STOP_HTML + turn(bodyNode([promise], true), delegationRow('正在派出后台任务'));
     await f09.steps[0].run(env);
-    document.body.innerHTML = COMPOSER_HTML + turn(delegationRow('persisted', cancelled));
+    document.body.innerHTML = COMPOSER_HTML + turn(delegationRow(cancelled));
     await expect(f09.steps[2].run(env)).resolves.toBeUndefined();
     expect(env.scratch.visibleOutput).toBeUndefined();
     expect(env.note).toHaveBeenCalledWith('模型分支：委派后台任务');
@@ -184,15 +184,15 @@ describe('e2e-core F09 stopFlow', () => {
   });
 
   it.each([
-    ['the recorded row is gone', delegationRow('persisted', '已取消 · 派出后台任务', 'another_call')],
-    ['the recorded row is still running', delegationRow('persisted', '正在派出后台任务')],
-    ['the promise is still visible', delegationRow('persisted', '已取消 · 派出后台任务') + bodyNode([BACKGROUND_TASK_PREANNOUNCE.zh.generic], false)],
+    ['the recorded row is gone', turn() + `<div data-trace-turn-id="t2">${delegationRow('已取消 · 派出后台任务')}</div>`],
+    ['the recorded row is still running', turn(delegationRow('正在派出后台任务'))],
+    ['the promise is still visible', turn(delegationRow('已取消 · 派出后台任务'), bodyNode([BACKGROUND_TASK_PREANNOUNCE.zh.generic], false))],
   ])('fails the delegation check when %s', async (_reason, stoppedHtml) => {
     const env = createEnv();
     env.sessionIds = [];
-    document.body.innerHTML = STOP_HTML + turn(bodyNode([BACKGROUND_TASK_PREANNOUNCE.zh.generic], true), delegationRow('streaming', '正在派出后台任务'));
+    document.body.innerHTML = STOP_HTML + turn(bodyNode([BACKGROUND_TASK_PREANNOUNCE.zh.generic], true), delegationRow('正在派出后台任务'));
     await f09.steps[0].run(env);
-    document.body.innerHTML = COMPOSER_HTML + turn(stoppedHtml);
+    document.body.innerHTML = COMPOSER_HTML + stoppedHtml;
     await expect(f09.steps[2].run(env)).rejects.toThrow('同一委派行可见且已取消，交付承诺已撤回');
     expect(sendMessageMock).toHaveBeenCalledTimes(1);
   });
