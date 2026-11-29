@@ -2,6 +2,7 @@ import type { Message } from '../../shared/contract';
 import type { RunEnvelope } from '../../shared/contract/durableRun';
 import { getRunInterruptCause } from '../../shared/contract/durableRun';
 import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
+import { OAUTH_FLOW_TIMEOUT_MS } from '../connectors/oauth/oauthCoordinator';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { createLogger } from '../services/infra/logger';
 import type { RunRegistry } from './runRegistry';
@@ -57,7 +58,7 @@ export function armEnvResumeOnPark(input: { runId: string; sessionId: string; en
   // A permission wait is bounded by one fixed window; a runtime install only by lack of progress (re-armed below on each change).
   const armDeadline = () => {
     if (loop.deadline) clearTimeout(loop.deadline);
-    const window = offline ? offline.deadlineAt - Date.now() : stalled ? ENV_RESUME_RUNTIME_STALL_MS : ENV_RESUME_TIMEOUT_MS;
+    const window = offline ? offline.deadlineAt - Date.now() : stalled ? ENV_RESUME_RUNTIME_STALL_MS : input.envBlocked.class === 'login_expired' ? OAUTH_FLOW_TIMEOUT_MS : ENV_RESUME_TIMEOUT_MS;
     loop.deadline = setTimeout(() => stop(stalled ? 'stalled' : 'timeout'), window);
     loop.deadline.unref?.();
   };
