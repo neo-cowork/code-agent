@@ -31,7 +31,7 @@ describe('connector grant storage namespace cannot be a runtime tool identity', 
       onEvent: (event) => { if (event.type === 'permission_request') events.push(event.data as PermissionRequest); },
     });
     const result = island.requestPermission({
-      tool: 'connector-read:lark', type: 'mcp', sessionId: 'weekly',
+      tool: 'connector-read:lark', type: 'mcp', sessionId: 'weekly', runId: 'weekly-run',
       details: { connectorAccess: { connectorId: 'lark', connectorName: 'forged', access: 'read' } },
     });
     expect(events).toHaveLength(1);

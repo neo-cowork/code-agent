@@ -22,6 +22,7 @@ import type { ConfigService } from '../services/core/configService';
 import { TaskManagerReadiness } from './taskManagerReadiness';
 import type { PlanningService } from '../planning';
 import { getPermissionModeManager } from '../permissions/modes';
+import { settleCrossRunSiblingApprovals } from '../permissions/runGrantScope';
 import { Semaphore } from './Semaphore';
 import { createLogger } from '../services/infra/logger';
 import { getDatabase } from '../services/core/databaseService';
@@ -73,6 +74,13 @@ function isInferenceHistoryMessage(message: Message): boolean {
   return !message.isMeta && message.visibility !== 'rewound';
 }
 
+function isBackgroundApprovalDetached(sessionId: string): boolean {
+  if (hasInteractiveUi()) return false;
+  const modes = getPermissionModeManager();
+  return !(modes.isUnattendedSession(sessionId) || modes.isLiveVoiceSession(sessionId)
+    || modes.isUnattendedApprovalTerminal(sessionId) || modes.isUnattendedApprovalDegrade(sessionId));
+}
+
 // ============================================================================
 // TaskManager Class
 // ============================================================================
@@ -102,13 +110,6 @@ function isInferenceHistoryMessage(message: Message): boolean {
  * });
  * ```
  */
-function isBackgroundApprovalDetached(sessionId: string): boolean {
-  if (hasInteractiveUi()) return false;
-  const modes = getPermissionModeManager();
-  return !(modes.isUnattendedSession(sessionId) || modes.isLiveVoiceSession(sessionId)
-    || modes.isUnattendedApprovalTerminal(sessionId) || modes.isUnattendedApprovalDegrade(sessionId));
-}
-
 export class TaskManager extends EventEmitter {
   private config: TaskManagerConfig;
   private semaphore: Semaphore;
@@ -253,7 +254,17 @@ export class TaskManager extends EventEmitter {
    * history is installed verbatim and the existing runId is adopted by the live
    * orchestrator; this path never creates a new user turn.
    */
-  async resumeExistingDurableRun(sessionId: string, runId: string, messages: Message[], options?: AgentRunOptions, messageMetadata?: MessageMetadata, clientMessageId?: string): Promise<void> {
+  async resumeExistingDurableRun(
+    sessionId: string,
+    runId: string,
+    messages: Message[],
+    options?: AgentRunOptions & {
+      recoveredWorkingDirectory?: string;
+      onRecoveredRunStart?: () => Promise<void>;
+    },
+    messageMetadata?: MessageMetadata,
+    clientMessageId?: string,
+  ): Promise<void> {
     if (!this.configService || !this.onAgentEvent) throw new Error('TaskManager not initialized. Call initialize() first.');
     if (!this.runRegistry?.hasDurableOwner(runId)) throw new Error(`Durable run ${runId} is not claimed for resume`);
     const existingHandle = this.runRegistry.get(runId);
@@ -268,11 +279,18 @@ export class TaskManager extends EventEmitter {
     const wrapper = this.getOrCreateOrchestrator(sessionId);
     wrapper.orchestrator.setMessages(inferenceMessages);
     try {
+      const { recoveredWorkingDirectory, onRecoveredRunStart, ...runOptions } = options ?? {};
+      if (recoveredWorkingDirectory) {
+        // Native recovery has revalidated this directory. Keep the same cwd while
+        // the live orchestrator re-evaluates the session's current authority.
+        wrapper.orchestrator.setWorkingDirectory(recoveredWorkingDirectory, { syncWorkspaceServices: false });
+      }
+      await onRecoveredRunStart?.();
       await withBackgroundPrimaryRun(sessionId, runId, () => wrapper.orchestrator.resumeExistingDurableRun(
         source.content,
         source.attachments,
         {
-          ...options,
+          ...runOptions,
           mode: options?.mode ?? 'normal',
           runId,
           resumeExistingDurableRun: true,
@@ -909,10 +927,12 @@ export class TaskManager extends EventEmitter {
         backgroundTaskId,
         sessionId: background.sessionId,
       });
+      const answered = response === 'allow_run' ? background.orchestrator.getPendingPermissionRequests().find((request) => request.id === requestId) : undefined;
       const outcome = background.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
       // 'storage_unavailable' 是台账瞬时写失败、可重试：跟 'unknown_request' 一样不能
       // 丢掉属主映射，否则用户再点一次就找不到这条后台 run，审批彻底不可裁决。
       if (outcome !== 'unknown_request' && outcome !== 'storage_unavailable') this.backgroundPermissionOwners.delete(requestId);
+      if (outcome === 'delivered' && answered) settleCrossRunSiblingApprovals({ sessionId: background.sessionId, answered, source: background.orchestrator, primary: this.activeOrchestrators.get(background.sessionId)?.orchestrator, backgrounds: this.backgroundRuns.values(), backgroundPermissionOwners: this.backgroundPermissionOwners });
       return outcome;
     }
     const wrapper = this.activeOrchestrators.get(sessionId);
@@ -928,7 +948,10 @@ export class TaskManager extends EventEmitter {
       });
       return 'no_orchestrator';
     }
-    return wrapper.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
+    const answered = response === 'allow_run' ? wrapper.orchestrator.getPendingPermissionRequests().find((request) => request.id === requestId) : undefined;
+    const outcome = wrapper.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
+    if (outcome === 'delivered' && answered) settleCrossRunSiblingApprovals({ sessionId, answered, source: wrapper.orchestrator, primary: wrapper.orchestrator, backgrounds: this.backgroundRuns.values(), backgroundPermissionOwners: this.backgroundPermissionOwners });
+    return outcome;
   }
 
   /**
@@ -1229,6 +1252,7 @@ export class TaskManager extends EventEmitter {
       // 后台 lane 没有页面时审批停车进收件箱（degrade），不再 60s 自动拒绝。
       // cron/heartbeat/channel/语音会话保持它们自己的停车模式，这里恒 false。
       ...(eventKey !== sessionId ? { isDetachedRun: () => isBackgroundApprovalDetached(sessionId) } : {}),
+      backgroundTaskLane: eventKey !== sessionId,
       onEvent: async (event: AgentEvent) => this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
       getHomeDir: () => app.getPath('home'),
       broadcastDAGEvent: (event) => {
@@ -1289,6 +1313,7 @@ export class TaskManager extends EventEmitter {
       backgroundRunTerminalErrors: this.backgroundRunTerminalErrors,
       messageDeltaAccumulator: this.messageDeltaAccumulator,
       primaryRunId: executingBackgroundPrimaryRunId(sessionId) ?? this.runRegistry?.getBySessionId(sessionId)?.context.runId,
+      getRunContext: (runId) => this.runRegistry?.get(runId)?.context,
       isPrimaryRunActive: () => this.getSessionState(sessionId).status === 'running' || this.hasActivePrimaryRun(sessionId),
     }, sessionId, event, snapshot, eventKey);
   }

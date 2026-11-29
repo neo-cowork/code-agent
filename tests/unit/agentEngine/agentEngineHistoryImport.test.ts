@@ -289,6 +289,113 @@ describe('AgentEngineHistoryImportService', () => {
       },
     ]);
   });
+
+  it('strips Claude Code pasted_content blocks from listRecentHistory and mapHistoryForImport titles without falling through to sessionId', async () => {
+    const roots = await createHistoryRoots();
+    const projectDir = path.join(roots.claude, '-Users-demo-notes');
+    await fs.mkdir(projectDir, { recursive: true });
+
+    const pastedBlock = [
+      '<pasted_content id="ab4a">',
+      '',
+      'Q4 Product Sync Notes',
+      '- Onboarding completion rose from 61% to 68% after removing step 3.',
+      '- Enterprise trial team asked for CSV export by Friday.',
+      '- Renewal cohort analysis scheduled for next Tuesday.',
+      '</pasted_content id="ab4a">',
+    ].join('\n');
+
+    const withFollowupPath = path.join(projectDir, 'claude-followup.jsonl');
+    await fs.writeFile(withFollowupPath, [
+      JSON.stringify({
+        type: 'user',
+        uuid: 'u-followup',
+        parentUuid: null,
+        sessionId: 'claude-followup-id',
+        timestamp: '2026-05-16T11:00:00.000Z',
+        cwd: '/synthetic/workspace',
+        message: { content: `${pastedBlock}\nSummarize the notes above into 3 bullet points` },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-followup',
+        parentUuid: 'u-followup',
+        sessionId: 'claude-followup-id',
+        timestamp: '2026-05-16T11:00:02.000Z',
+        message: { model: 'claude-sonnet', content: [{ type: 'text', text: 'Three bullets ready.' }] },
+      }),
+    ].join('\n'));
+
+    const onlyPastedPath = path.join(projectDir, 'claude-only-pasted.jsonl');
+    await fs.writeFile(onlyPastedPath, [
+      JSON.stringify({
+        type: 'user',
+        uuid: 'u-only',
+        parentUuid: null,
+        sessionId: 'claude-only-pasted-id',
+        timestamp: '2026-05-16T11:05:00.000Z',
+        cwd: '/synthetic/workspace',
+        message: { content: pastedBlock },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-only',
+        parentUuid: 'u-only',
+        sessionId: 'claude-only-pasted-id',
+        timestamp: '2026-05-16T11:05:02.000Z',
+        message: { model: 'claude-sonnet', content: [{ type: 'text', text: 'Reviewed.' }] },
+      }),
+    ].join('\n'));
+
+    const emptyPastedPath = path.join(projectDir, 'claude-empty-pasted.jsonl');
+    await fs.writeFile(emptyPastedPath, JSON.stringify({
+      type: 'user',
+      uuid: 'u-empty',
+      parentUuid: null,
+      sessionId: 'claude-raw-session-uuid-9999',
+      timestamp: '2026-05-16T11:10:00.000Z',
+      cwd: '/synthetic/workspace',
+      message: { content: '<pasted_content id="ab4a">   \n  </pasted_content id="ab4a">' },
+    }));
+
+    const service = new AgentEngineHistoryImportService({
+      roots: { codexSessionsRoot: roots.codex, claudeProjectsRoot: roots.claude },
+    });
+
+    const recent = await service.listRecentHistory({ limit: 10 });
+    const byId = new Map(recent.map((item) => [item.externalSessionId, item.title]));
+    expect(byId.get('claude-followup')).toBe('Summarize the notes above into 3 bullet points');
+    expect(byId.get('claude-only-pasted')).toBe('Q4 Product Sync Notes');
+    expect(byId.get('claude-empty-pasted')).toBe('Untitled history session');
+    for (const item of recent) {
+      expect(item.title).not.toContain('<pasted_content');
+      expect(item.title).not.toBe(item.externalSessionId);
+    }
+
+    const mappedFollowup = await service.mapHistoryForImport({
+      engine: 'claude_code',
+      sourcePath: withFollowupPath,
+      ownerScopeId: 'synthetic-owner',
+      projectId: 'synthetic-project',
+    });
+    const decodedFollowup = decodeSessionExportEnvelopeV2(JSON.stringify(mappedFollowup.envelope), {
+      ownerScopeId: 'synthetic-owner',
+      projectId: 'synthetic-project',
+    });
+    expect(decodedFollowup.sessions[0].title).toBe('Summarize the notes above into 3 bullet points');
+
+    const mappedOnly = await service.mapHistoryForImport({
+      engine: 'claude_code',
+      sourcePath: onlyPastedPath,
+      ownerScopeId: 'synthetic-owner',
+      projectId: 'synthetic-project',
+    });
+    const decodedOnly = decodeSessionExportEnvelopeV2(JSON.stringify(mappedOnly.envelope), {
+      ownerScopeId: 'synthetic-owner',
+      projectId: 'synthetic-project',
+    });
+    expect(decodedOnly.sessions[0].title).toBe('Q4 Product Sync Notes');
+  });
 });
 
 async function createHistoryRoots(): Promise<{ codex: string; claude: string }> {

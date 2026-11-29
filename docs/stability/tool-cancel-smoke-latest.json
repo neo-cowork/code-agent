@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "smoke": "tool-cancel",
-  "generatedAt": "2026-11-25T00:46:27.831Z",
-  "gitHead": "e36d858089d95cb76513545420cb50076ed08109",
+  "generatedAt": "2026-11-29T08:05:00.160Z",
+  "gitHead": "f770ac16f319984e3b2bb71bf97925debb09333c",
   "passed": true,
   "scenarios": {
     "Bash": {
