@@ -21,9 +21,7 @@ import type { MCPServerConfig } from '../mcp/types';
 import { rebuildMemoryMirrorFromLightFiles } from '../memory/memoryEntryRuntime';
 import { contentHash } from '../memory/importers/markdown';
 import { createLogger } from '../services/infra/logger';
-import { listImportHistory, updateImportHistoryEntry } from './importHistory';
-import { configDedupKey } from './mcpServersImport';
-import { hashMcpDedupKey } from './mcpSyncPreference';
+import { hashMcpConfig, listImportHistory, updateImportHistoryEntry } from './importHistory';
 import { digestSkillDir } from './skillDirDigest';
 
 const logger = createLogger('ExternalImportUndo');
@@ -75,21 +73,9 @@ async function undoInstruction(item: ImportHistoryItem): Promise<Outcome> {
   return archived ? { removed: true } : { removed: false, reason: 'missing' };
 }
 
-function dedupKeyFromRawMcpEntry(name: string, raw: Record<string, unknown>): string | null {
-  if (typeof raw.command === 'string' && raw.command.length > 0) {
-    const args = Array.isArray(raw.args)
-      ? raw.args.filter((a): a is string => typeof a === 'string')
-      : [];
-    return JSON.stringify([raw.command, ...args]);
-  }
-  const url = typeof raw.serverUrl === 'string' && raw.serverUrl.length > 0
-    ? raw.serverUrl
-    : typeof raw.url === 'string' && raw.url.length > 0
-      ? raw.url
-      : null;
-  if (url) return url;
-  if (raw.type === 'in-process') return `in-process:${name}`;
-  return null;
+function matchesImportedMcpConfig(item: ImportHistoryItem, current: object): boolean {
+  // A dedup-only history entry cannot establish whether the server was edited.
+  return item.mcpConfigHash !== undefined && hashMcpConfig(current) === item.mcpConfigHash;
 }
 
 async function undoMcp(item: ImportHistoryItem): Promise<Outcome> {
@@ -110,8 +96,7 @@ async function undoMcp(item: ImportHistoryItem): Promise<Outcome> {
     const servers = parsed.servers as MCPServerConfig[];
     const index = servers.findIndex((server) => server && typeof server === 'object' && server.name === item.label);
     if (index >= 0) {
-      const current = servers[index];
-      if (hashMcpDedupKey(configDedupKey(current)) !== item.mcpDedupKeyHash) {
+      if (!matchesImportedMcpConfig(item, servers[index])) {
         return { removed: false, reason: 'edited' };
       }
       parsed.servers = servers.filter((_, idx) => idx !== index);
@@ -123,8 +108,7 @@ async function undoMcp(item: ImportHistoryItem): Promise<Outcome> {
     const mcpServers = parsed.mcpServers as Record<string, unknown>;
     const entry = mcpServers[item.label];
     if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-      const key = dedupKeyFromRawMcpEntry(item.label, entry as Record<string, unknown>);
-      if (!key || hashMcpDedupKey(key) !== item.mcpDedupKeyHash) {
+      if (!matchesImportedMcpConfig(item, { name: item.label, ...entry })) {
         return { removed: false, reason: 'edited' };
       }
       delete mcpServers[item.label];

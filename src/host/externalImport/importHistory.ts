@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { RecentExternalChatImportResult } from '../../shared/contract/agentEngine';
@@ -52,7 +52,8 @@ function isEntry(value: unknown): value is ImportHistoryEntry {
       }
       if (entry.category === 'mcp') {
         return item.outcome === 'imported'
-          && typeof item.mcpDedupKeyHash === 'string';
+          && typeof item.mcpDedupKeyHash === 'string'
+          && (item.mcpConfigHash === undefined || typeof item.mcpConfigHash === 'string');
       }
       return true;
     });
@@ -172,11 +173,22 @@ export async function recordInstructionImportHistory(
   }], options);
 }
 
+/** Hash the persisted JSON fields. Object key order is immaterial; array order is significant. */
+export function hashMcpConfig(config: object): string {
+  const serialized = JSON.stringify(config, (_key, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const record = value as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]));
+  });
+  return createHash('sha256').update(serialized).digest('hex');
+}
+
 export async function recordMcpImportHistory(
   item: {
     sourceId: ExternalMcpConfigSourceId;
     name: string;
     dedupKeyHash: string;
+    configHash: string;
   },
   options: RecordOptions & { trigger: 'confirm' },
 ): Promise<void> {
@@ -189,6 +201,7 @@ export async function recordMcpImportHistory(
       label: item.name,
       outcome: 'imported',
       mcpDedupKeyHash: item.dedupKeyHash,
+      mcpConfigHash: item.configHash,
     }],
   }], options);
 }

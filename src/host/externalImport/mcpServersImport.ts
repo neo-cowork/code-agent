@@ -637,7 +637,7 @@ function dedupeNeeded(needed: string[]): string[] {
   return [...new Set(needed)].sort();
 }
 
-export function configDedupKey(config: MCPServerConfig): string {
+function configDedupKey(config: MCPServerConfig): string {
   if (config.type === 'sse' || config.type === 'http-streamable') return config.serverUrl;
   if (config.type === 'in-process') return `in-process:${config.name}`;
   return JSON.stringify([config.command, ...(config.args ?? [])]);

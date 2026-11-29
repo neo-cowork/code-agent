@@ -18,7 +18,7 @@ import type {
 } from '../../shared/contract/externalImport';
 import type { MCPServerConfig } from '../mcp/types';
 import { createLogger } from '../services/infra/logger';
-import { recordMcpImportHistory } from './importHistory';
+import { hashMcpConfig, recordMcpImportHistory } from './importHistory';
 import {
   buildExternalMcpPlan,
   persistExternalMcpServer,
@@ -245,6 +245,7 @@ export async function confirmMcpSyncItem(
     scope: 'user',
   };
   const persist = options.persistServer ?? persistExternalMcpServer;
+  const configHash = hashMcpConfig(serverConfig);
 
   try {
     await persist(serverConfig);
@@ -267,6 +268,7 @@ export async function confirmMcpSyncItem(
       sourceId: pending.sourceId,
       name: pending.name,
       dedupKeyHash: pending.itemId,
+      configHash,
     },
     { trigger: 'confirm', now: options.now },
   );

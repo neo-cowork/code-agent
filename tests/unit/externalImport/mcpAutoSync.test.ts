@@ -291,7 +291,7 @@ describe('mcpAutoSync + agentEngine IPC + undo', () => {
 
     await writeCursorMcp({
       preexisting: { command: 'node', args: ['pre.mjs'] },
-      'to-undo': { command: 'node', args: ['undo.mjs'] },
+      'to-undo': { command: 'node', args: ['undo.mjs'], env: { LANG: 'en_US', TZ: 'UTC' } },
       'to-edit': { command: 'node', args: ['edit.mjs'] },
       'to-dismiss': { command: 'node', args: ['dismiss.mjs'] },
     });
@@ -317,11 +317,23 @@ describe('mcpAutoSync + agentEngine IPC + undo', () => {
       trigger: 'confirm',
       source: 'cursor',
       count: 1,
-      items: [{ label: 'to-undo', outcome: 'imported', mcpDedupKeyHash: undoItem.itemId }],
+      items: [{
+        label: 'to-undo',
+        outcome: 'imported',
+        mcpDedupKeyHash: undoItem.itemId,
+        mcpConfigHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      }],
     });
     expect(history.some((e) => e.items[0]?.label === 'to-dismiss')).toBe(false);
 
-    // Undo `to-undo` removes it from user mcp.json and MCPClient
+    // Reordering JSON fields leaves the imported config eligible for undo.
+    const userMcpPath = getMcpScopedConfigPaths().user;
+    const servers = (await readUserMcpServers()).map((server) => server.name === 'to-undo'
+      ? { env: { TZ: 'UTC', LANG: 'en_US' }, ...Object.fromEntries(
+        Object.entries(server).filter(([key]) => key !== 'env').reverse(),
+      ) }
+      : server);
+    await fs.writeFile(userMcpPath, JSON.stringify({ servers }), 'utf8');
     const undoneRes = await callAgentEngine('undoImportHistory', { entryId: undoEntry.id });
     expect(undoneRes.success).toBe(true);
     expect((undoneRes.data as ImportHistoryEntry).undone).toMatchObject({ removed: 1, kept: [] });
@@ -329,7 +341,6 @@ describe('mcpAutoSync + agentEngine IPC + undo', () => {
     expect((await readUserMcpServers()).some((s) => s.name === 'to-undo')).toBe(false);
 
     // Edit `to-edit` in Neo mcp.json before undoing -> kept with reason 'edited'
-    const userMcpPath = getMcpScopedConfigPaths().user;
     const raw = JSON.parse(await fs.readFile(userMcpPath, 'utf-8')) as { servers: Array<Record<string, unknown>> };
     const target = raw.servers.find((s) => s.name === 'to-edit')!;
     target.args = ['edited-by-user.mjs'];
@@ -347,5 +358,85 @@ describe('mcpAutoSync + agentEngine IPC + undo', () => {
     const afterRestart = (await callAgentEngine('getMcpSync')).data as McpSyncState;
     expect(afterRestart.pending).toEqual([]);
     expect(afterRestart.lastRun?.pending).toBe(0);
+  });
+
+  it.each([
+    {
+      format: 'servers',
+      edit: 'env',
+      source: { command: 'node', env: { PROBE_API_TOKEN: PLANTED_SECRET } },
+      changes: { env: { PROBE_API_TOKEN: 'user-supplied-fixture' } },
+    },
+    {
+      format: 'mcpServers',
+      edit: 'headers',
+      source: { url: 'https://example.test/mcp' },
+      changes: { headers: { Authorization: 'user-supplied-fixture' } },
+    },
+    {
+      format: 'servers',
+      edit: 'enabled',
+      source: { command: 'node' },
+      changes: { enabled: false },
+    },
+  ])('keeps $format entries when only $edit changed after import', async ({ format, source, changes }) => {
+    await writeCursorMcp({ preexisting: { command: 'node', args: ['pre.mjs'] } });
+    await applyExternalMcpImport();
+    await callAgentEngine('setMcpSync', { mode: 'on' });
+
+    const name = 'edited-settings';
+    await writeCursorMcp({ [name]: source });
+    const state = (await callAgentEngine('getMcpSync')).data as McpSyncState;
+    const confirmed = await callAgentEngine('confirmMcpSyncItem', { itemId: state.pending[0].itemId });
+    expect(confirmed.data).toMatchObject({ added: true });
+    const history = (await callAgentEngine('listImportHistory')).data as ImportHistoryEntry[];
+    const entry = history.find((item) => item.items[0]?.label === name)!;
+
+    const userMcpPath = getMcpScopedConfigPaths().user;
+    const servers = await readUserMcpServers();
+    const index = servers.findIndex((server) => server.name === name);
+    const { name: _name, ...edited } = { ...servers[index], ...changes };
+    if (format === 'mcpServers') servers.splice(index, 1);
+    else servers[index] = { name, ...edited };
+    const config = format === 'mcpServers' ? { servers, mcpServers: { [name]: edited } } : { servers };
+    const contents = JSON.stringify(config, null, 2);
+    await fs.writeFile(userMcpPath, contents);
+
+    const undone = await callAgentEngine('undoImportHistory', { entryId: entry.id });
+    expect(undone.data).toMatchObject({
+      undone: { removed: 0, kept: [{ label: name, reason: 'edited' }] },
+    });
+    expect(await fs.readFile(userMcpPath, 'utf8')).toBe(contents);
+    expect(runtimeRemoveServer).not.toHaveBeenCalled();
+  });
+
+  it('keeps a server when its history only recorded the dedup hash', async () => {
+    const name = 'old-import';
+    await writeCursorMcp({ [name]: { command: 'node' } });
+    await applyExternalMcpImport();
+    const entry: ImportHistoryEntry = {
+      id: 'old-history-entry',
+      at: 1,
+      category: 'mcp',
+      source: 'cursor',
+      trigger: 'confirm',
+      count: 1,
+      items: [{
+        label: name,
+        outcome: 'imported',
+        mcpDedupKeyHash: hashMcpDedupKey(JSON.stringify(['node'])),
+      }],
+    };
+    await fs.writeFile(path.join(getUserConfigDir(), 'external-import-history.json'), JSON.stringify({
+      version: 1,
+      entries: [entry],
+    }));
+
+    const undone = await callAgentEngine('undoImportHistory', { entryId: entry.id });
+    expect(undone.data).toMatchObject({
+      undone: { removed: 0, kept: [{ label: name, reason: 'edited' }] },
+    });
+    expect((await readUserMcpServers()).some((server) => server.name === name)).toBe(true);
+    expect(runtimeRemoveServer).not.toHaveBeenCalled();
   });
 });

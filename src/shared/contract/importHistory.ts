@@ -26,8 +26,10 @@ export interface ImportHistoryItem {
   memoryFilename?: string;
   /** 说明：确认时的规则内容摘要，撤销时用于保护用户编辑。 */
   contentHash?: string;
-  /** MCP：确认导入时的配置去重键 sha256 哈希（不含原始命令/参数），撤销时用于保护用户编辑。 */
+  /** MCP：确认导入时的配置去重键 SHA-256 哈希。 */
   mcpDedupKeyHash?: string;
+  /** MCP：落盘配置的完整 SHA-256 摘要，撤销时用于保护用户编辑。 */
+  mcpConfigHash?: string;
 }
 
 export type ImportHistoryKeptReason = 'continued' | 'edited' | 'missing';
