@@ -62,7 +62,7 @@ const initialSession = useSessionStore.getState();
 const initialServer = useServerConnectionStore.getState();
 const initialTask = useTaskStore.getState();
 
-type TransportMode = 'online' | 'offline' | 'settings-offline' | 'signed-out-unconfigured' | 'run-500';
+type TransportMode = 'online' | 'offline' | 'settings-offline' | 'signed-out-unconfigured' | 'cloud-managed' | 'run-500';
 let transportMode: TransportMode = 'online';
 let runPayloads: Array<{ prompt?: string; clientMessageId?: string; sessionId?: string }> = [];
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -145,6 +145,14 @@ describe('Offline send auto-replay (Surface A + Surface B)', { timeout: 60_000 }
       if (url.includes('/api/domain/settings/get')) {
         if (transportMode === 'settings-offline') throw new TypeError('Failed to fetch');
         if (transportMode === 'signed-out-unconfigured') return jsonOk({ models: { providers: {} } });
+        if (transportMode === 'cloud-managed') {
+          return jsonOk({
+            models: {
+              default: 'custom-team-model',
+              providers: { 'custom-team-model': { enabled: true, managedByCloud: true, apiKeyConfigured: true } },
+            },
+          });
+        }
         return jsonOk({
           models: {
             default: 'xiaomi',
@@ -376,6 +384,22 @@ describe('Offline send auto-replay (Surface A + Surface B)', { timeout: 60_000 }
 
   it('opens sign-in for a signed-out send with no model when sign-in was never skipped', async () => {
     transportMode = 'signed-out-unconfigured';
+    render(<ChatView />);
+    await screen.findByTestId('chat-composer-textarea');
+    const editor = typeIntoComposer('Turn the meeting notes into a short checklist');
+
+    await act(async () => {
+      fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' });
+    });
+
+    expect(useAuthStore.getState().showAuthModal).toBe(true);
+    expect(useAppStore.getState().showSettings).toBe(false);
+    expect(runPayloads).toHaveLength(0);
+  });
+
+  it('still requires sign-in when the only configured model is cloud-managed', async () => {
+    transportMode = 'cloud-managed';
+    useAuthStore.getState().setSignInSkipped(true);
     render(<ChatView />);
     await screen.findByTestId('chat-composer-textarea');
     const editor = typeIntoComposer('Turn the meeting notes into a short checklist');

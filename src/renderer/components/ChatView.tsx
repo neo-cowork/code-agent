@@ -695,9 +695,8 @@ export const ChatView: React.FC = () => {
             }
             return dispatchToAgent(offlinePreflightError());
           }
-          if (localModelState === 'ready' || useAuthStore.getState().signInSkipped) {
-            return (await sendConfiguredMessage()) === true;
-          }
+          if (localModelState === 'ready') return (await sendConfiguredMessage()) === true;
+          if (useAuthStore.getState().signInSkipped && await checkModelForSend(feedbackSessionId) === 'unconfigured') return false;
           return (await requireAuthAsync(sendConfiguredMessage)) === true;
         }
         return (await requireAuthAsync(sendConfiguredMessage)) === true;
