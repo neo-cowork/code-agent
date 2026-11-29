@@ -300,6 +300,46 @@ describe('Cloud one-time (at) job manual Run now', () => {
     expect(wakeState.onJobCompleted).toHaveBeenCalledTimes(1);
   });
 
+  it('marks the automation completed when a cloud one-time job runs at its scheduled time', async () => {
+    const service = new CronService();
+    const { client, pushRun } = installCloudClient(service);
+    const scheduledAt = Date.now() + 60_000;
+    const job = await service.createJob({
+      name: 'Scheduled morning note',
+      runsOn: 'cloud',
+      scheduleType: 'at',
+      schedule: { type: 'at', datetime: scheduledAt },
+      action: { type: 'agent', agentType: 'default', prompt: 'Write a morning note.' },
+      enabled: true,
+    });
+
+    const completedAt = scheduledAt + 1_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(completedAt);
+    try {
+      await pushRun({
+        jobId: 'remote-job-1',
+        action: 'finished',
+        ts: completedAt,
+        runAtMs: scheduledAt,
+        durationMs: 1_000,
+        status: 'ok',
+        summary: 'Morning note.',
+      });
+    } finally {
+      clock.mockRestore();
+    }
+
+    expect(client.runJob).not.toHaveBeenCalled();
+    expect(service.getJobExecutions(job.id)[0]?.status).toBe('completed');
+    expect(automationState.recordEvent).toHaveBeenCalledTimes(1);
+    expect(automationState.recordEvent).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'completed',
+      status: 'completed',
+      recordStatus: 'completed',
+      nextRunAt: undefined,
+    }));
+  });
+
   it('maps OpenClaw operator-cancel errors to cancelled + stable code and logs raw reason once', async () => {
     const reasons = [
       'Cron job disabled by operator.',

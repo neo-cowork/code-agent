@@ -274,12 +274,13 @@ export async function recordCronAutomationExecution(
   definition: CronJobDefinition,
   execution: CronJobExecution,
   resolveRuntime: ResolveRuntimeDefinition,
+  manualCloudRun = false,
 ): Promise<void> {
   const sourceSessionId = readCronSourceSessionId(definition) ?? null;
   try {
     const service = getSessionAutomationService();
     const withRuntimeState = resolveRuntime(definition);
-    const nextRunAt = resolveNextRunAt(withRuntimeState);
+    const nextRunAt = manualCloudRun ? resolveNextRunAt(withRuntimeState) : withRuntimeState.nextRunAt;
     const existing = service.getBySourceRef(getCronAutomationType(definition), definition.id);
     if (!existing) {
       service.upsert({
@@ -306,7 +307,7 @@ export async function recordCronAutomationExecution(
         : execution.status === 'failed'
           ? 'failed'
           : 'completed';
-    const keepActive = withRuntimeState.enabled && (withRuntimeState.scheduleType !== 'at' || withRuntimeState.runsOn === 'cloud');
+    const keepActive = withRuntimeState.enabled && (withRuntimeState.scheduleType !== 'at' || manualCloudRun);
     // 成功且有结果会话的 agent 运行进入「待过目」：一次性任务状态落 pending_review；
     // recurring 记录保持 active，用 config.pendingReview 标记最近一次待审运行。
     const reviewable = !skipped && execution.status === 'completed'

@@ -156,10 +156,10 @@ export class CronService implements Disposable {
       loadExecutionStatus: loadCronExecutionStatus,
       unavailableMessage: () => getConfigService().getSettings().ui?.language === 'en'
         ? CRON_CLOUD_UNAVAILABLE_MESSAGE_EN : CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH,
-      onCompleted: async (definition, execution, summary) => {
+      onCompleted: async (definition, execution, manualCloudRun, summary) => {
         await settleCronRunLimit(definition.id, execution, false, {
           getDefinition: (jobId) => this.jobs.get(jobId)?.definition, updateJob: (jobId, updates) => this.updateJob(jobId, updates) });
-        await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime);
+        await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime, manualCloudRun);
         if (execution.status === 'completed') await this.deliverCronResult(definition, summary, execution.id);
         notifyCronAgentExecution(definition, execution, this.failureNoticeGate);
         void this.notifyWakeOnJobCompleted(definition, execution);
@@ -952,7 +952,7 @@ export class CronService implements Disposable {
         execution.completedAt = Date.now();
         execution.duration = execution.completedAt - execution.startedAt!;
         await saveCronExecution(execution);
-        await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime);
+        await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime, definition.runsOn === 'cloud');
 
         // 失败停用分档（N-CRON-RESILIENCE）：permanent 首次即停用（重试无用）；
         // transient 连败达到阈值（退避重试已烧尽）后最终停用。两条路都发带出处的通知。

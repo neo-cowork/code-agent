@@ -31,6 +31,7 @@ interface CronCloudRuntimeDeps {
   onCompleted: (
     definition: CronJobDefinition,
     execution: CronJobExecution,
+    manualCloudRun: boolean,
     summary?: string,
   ) => Promise<void>;
   /**
@@ -283,7 +284,7 @@ export class CronCloudRuntime {
     }
     await this.deps.persistExecution(execution);
     if (run.action === 'finished') {
-      await this.deps.onCompleted(active.definition, execution, run.summary);
+      await this.deps.onCompleted(active.definition, execution, matchesPending, run.summary);
     }
   }
 }
