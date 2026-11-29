@@ -803,12 +803,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     const unsubscribe = ipcService.on('agent:event', (event: { type: string; data: unknown; sessionId?: string }) => {
       // 芯片属于事件里的那个会话。agent:event 是全局广播（收线后补播、镜像轮、别的窗口的轮都
       // 走它），停在别的会话上的输入框不能收：点了就把与当前会话无关的指令发了出去。
+      // 收线前发出的（拒绝后的固定建议不等快模型）走直连响应流，数组载荷被包成 { items, sessionId, seq }。
+      const items = Array.isArray(event.data) ? event.data : (event.data as { items?: unknown } | null)?.items;
       if (
         event.type === 'suggestions_update'
-        && Array.isArray(event.data)
+        && Array.isArray(items)
         && isAgentEventForCurrentSession(event, sessionless ? null : useSessionStore.getState().currentSessionId)
       ) {
-        setSuggestions(keepRenderableSuggestions(event.data as Array<{ id: string; text: string; source: string }>));
+        setSuggestions(keepRenderableSuggestions(items as Array<{ id: string; text: string; source: string }>));
       }
       // Combo Skill suggestion from backend
       if (event.type === 'combo_skill_suggestion' && event.data) {

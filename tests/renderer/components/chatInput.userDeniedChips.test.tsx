@@ -103,6 +103,16 @@ describe('拒绝审批后的三条固定建议芯片', () => {
     expect(chipButtons()).toHaveLength(3);
   });
 
+  it('also takes the run-stream shape: a deny inside the foreground run sends the chips before the stream closes, wrapped as { items }', () => {
+    render(<ChatInput onSend={() => true} />);
+
+    // 直连轮响应流（attachSessionIdToAgentEventData）：数组载荷包成 { items, streamEpoch, sessionId, seq }
+    pushSuggestions({ items: DENIED_EVENT_DATA, streamEpoch: 'http:test-epoch', sessionId: SESSION, seq: 12 });
+
+    for (const text of ZH_COPY) expect(screen.getByText(text)).toBeTruthy();
+    expect(chipButtons()).toHaveLength(3);
+  });
+
   it('clicking a chip fills the composer with that sentence (as the user\'s own words)', () => {
     render(<ChatInput onSend={() => true} />);
     pushSuggestions(DENIED_EVENT_DATA);
