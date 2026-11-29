@@ -44,10 +44,6 @@ const INCLUDE = 'dependencies,unlisted,unresolved';
 const NPM_CACHE = '/tmp/code-agent-npm-cache';
 
 const RUNTIME_EXTERNAL_CONSUMERS = {
-  '@ui-tars/sdk': {
-    consumer: 'src/host/tools/vision/guiAgent.ts',
-    reason: 'GUIAgent 运行时动态加载，且在 NATIVE_EXTERNALS 中',
-  },
   'better-sqlite3': {
     consumer: 'src/host/services/core/database/nativeLoader.ts',
     reason: 'nativeLoader 经 runtimeRequire 加载 Node-API 模块',

@@ -116,7 +116,7 @@ beforeAll(async () => {
   for (const file of ['.last-db-backup', '.last-integrity-check', '.last-vacuum']) writeFileSync(path.join(data, file), String(Date.now()));
   const bundle = path.join(output, 'webServer.cjs');
   await build({ entryPoints: [path.join(root, 'src/web/webServer.ts')], bundle: true, platform: 'node', format: 'cjs', target: 'node24', outfile: bundle, logLevel: 'silent',
-    external: ['better-sqlite3', 'keytar', 'playwright', 'playwright-core', 'chromium-bidi', 'sharp', 'node-pty', '@ui-tars/sdk', 'onnxruntime-node'],
+    external: ['better-sqlite3', 'keytar', 'playwright', 'playwright-core', 'chromium-bidi', 'sharp', 'node-pty', 'onnxruntime-node'],
     alias: { electron: path.join(root, 'src/web/electronMock.ts'), pdfkit: 'pdfkit/js/pdfkit.standalone.js' },
   });
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CODE_AGENT_HOME: home, CODE_AGENT_DATA_DIR: data, CODE_AGENT_WORKING_DIR: workspace,

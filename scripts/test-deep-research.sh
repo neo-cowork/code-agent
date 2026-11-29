@@ -24,7 +24,7 @@ ENTRY="scripts/_test-research-entry.ts"
 EXTERNALS=(
   electron better-sqlite3 keytar isolated-vm
   playwright playwright-core
-  pptxgenjs mammoth exceljs qrcode pdfkit sharp docx node-pty @ui-tars/sdk
+  pptxgenjs mammoth exceljs qrcode pdfkit sharp docx node-pty
 )
 
 build_external_flags() {

@@ -43,7 +43,7 @@ export default defineConfig({
     //（见证据档；bundle gitignore，跑前重建）。
     command: `cd ../.. && npx esbuild tests/e2e/fakeMailWebServer.ts --bundle --platform=node --format=cjs --target=node24`
       + ` --external:better-sqlite3 --external:keytar --external:playwright --external:playwright-core`
-      + ` --external:chromium-bidi --external:sharp --external:node-pty --external:@ui-tars/sdk --external:onnxruntime-node`
+      + ` --external:chromium-bidi --external:sharp --external:node-pty --external:onnxruntime-node`
       + ` --alias:electron=./src/web/electronMock.ts --alias:pdfkit=pdfkit/js/pdfkit.standalone.js`
       + ` --outfile=dist/web/fakeMailWebServer.cjs`
       + ` && WEB_HOST=127.0.0.1 WEB_PORT=${webPort} NEO_FAKE_MAIL_STATE=${state} node dist/web/fakeMailWebServer.cjs`,
