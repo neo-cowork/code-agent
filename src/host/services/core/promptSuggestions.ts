@@ -5,7 +5,11 @@
 import { createLogger } from '../infra/logger';
 import { stripTelemetryRecoveryNotice } from '../../../shared/telemetryRecovery';
 import { LANGUAGE_NAME, type SessionTitleLanguage } from '../../../shared/sessionTitlePrompt';
+import { HostReasonCode } from '../../../shared/contract/permission';
+import { isSessionTaskUserDeniedDetail } from '../../../shared/constants/sessionCommandCenter';
+import { USER_DENIED_SUGGESTION_IDS, USER_DENIED_SUGGESTION_SOURCE } from '../../../shared/constants/followUpSuggestions';
 import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
+import { getActiveRunTraceContext } from '../../telemetry/runTraceContext';
 
 const logger = createLogger('PromptSuggestions');
 
@@ -65,10 +69,50 @@ function mentionsTerm(text: string, term: string): boolean {
 export interface PromptSuggestion {
   id: string;
   text: string;
-  source: 'context' | 'git' | 'history' | 'files';
+  source: 'context' | 'git' | 'history' | 'files' | 'user_denied';
   category?: 'plan_step' | 'desktop_task' | 'workspace_signal';
   timestampMs?: number;
   priority?: 'high' | 'medium' | 'low';
+}
+
+/** finalizer 传的是本 run 的完整 Message[]；这里只声明判终态要读的字段。 */
+interface SuggestionSourceMessage {
+  role: string;
+  content?: string;
+  toolResults?: ReadonlyArray<{ success: boolean; metadata?: Record<string, unknown> }>;
+  metadata?: { backgroundTaskResult?: { status: string; summary: string } };
+}
+
+type RunTerminalKind = 'user_denied' | 'default';
+
+/** task_status / delegate_task 回执里的后台任务：因用户拒绝而停下时，detail 就是那句固定的拒绝说明。 */
+function reportsUserDeniedTask(sessionTask: unknown): boolean {
+  const tasks = (sessionTask as { tasks?: unknown } | undefined)?.tasks;
+  return Array.isArray(tasks) && tasks.some((task: { status?: unknown; detail?: unknown } | null) => (
+    task?.status === 'cancelled' && typeof task.detail === 'string' && isSessionTaskUserDeniedDetail(task.detail)
+  ));
+}
+
+function isUserDeniedResult(result: { success: boolean; metadata?: Record<string, unknown> }): boolean {
+  if (result.success) return reportsUserDeniedTask(result.metadata?.sessionTask);
+  return (result.metadata?.hostReason as { code?: unknown } | undefined)?.code === HostReasonCode.PermissionDeniedByUser;
+}
+
+/**
+ * 本 run 怎么收的尾：只看最后一条 user 消息之后（本 run 自己的消息），更早轮次的拒绝不算。
+ * 最后一批工具结果里有用户拒绝（同批并发的调用算一起），或本 run 读到「用户拒绝 → 后台任务已停」的终态 → user_denied；
+ * 之后又有任何别的工具结果（成功或别的失败）就不再算。
+ */
+function classifyRunTerminal(messages: readonly SuggestionSourceMessage[]): RunTerminalKind {
+  let start = messages.length;
+  while (start > 0 && messages[start - 1].role !== 'user') start--;
+  let denied = false;
+  for (const message of messages.slice(start)) {
+    if (message.toolResults?.length) denied = message.toolResults.some(isUserDeniedResult);
+    const taskResult = message.metadata?.backgroundTaskResult;
+    if (taskResult?.status === 'cancelled' && isSessionTaskUserDeniedDetail(taskResult.summary)) denied = true;
+  }
+  return denied ? 'user_denied' : 'default';
 }
 
 /**
@@ -76,9 +120,22 @@ export interface PromptSuggestion {
  * Called after each assistant turn completes
  */
 export async function generateContextSuggestions(
-  messages: Array<{ role: string; content?: string }>,
+  messages: readonly SuggestionSourceMessage[],
 ): Promise<PromptSuggestion[]> {
   try {
+    const terminalKind = classifyRunTerminal(messages);
+    const run = getActiveRunTraceContext();
+    logger.info('Follow-up suggestions: run terminal kind', {
+      terminalKind,
+      sessionId: run?.sessionId,
+      runId: run?.runId,
+      parentRunId: run?.parentRunId,
+    });
+    if (terminalKind === 'user_denied') {
+      // 用户自己在确认卡上拒绝的，不是故障：不让快模型去猜「检查网络 / 重新执行」，直接给三条固定的下一步。
+      return Object.values(USER_DENIED_SUGGESTION_IDS).map((id) => ({ id, text: '', source: USER_DENIED_SUGGESTION_SOURCE }));
+    }
+
     const language = readUiLanguage();
     const labels = TRANSCRIPT_LABEL[language];
     // Extract recent conversation context

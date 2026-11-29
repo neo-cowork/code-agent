@@ -24,7 +24,7 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import { InputArea, InputAreaRef } from './InputArea';
 import { ComposerSlot, SlotEntry } from './ComposerSlot';
 import { InputAddMenu } from './InputAddMenu';
-import { SuggestionBar } from './SuggestionBar';
+import { SuggestionBar, keepRenderableSuggestions } from './SuggestionBar';
 import { ComposerCoreActions, type ComposerCoreAction } from './ComposerCoreActions';
 import { BackgroundHandoffButton } from './BackgroundHandoffButton';
 import { DraftingStopButton } from './DraftingStopButton';
@@ -808,7 +808,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         && Array.isArray(event.data)
         && isAgentEventForCurrentSession(event, sessionless ? null : useSessionStore.getState().currentSessionId)
       ) {
-        setSuggestions(event.data as Array<{ id: string; text: string; source: string }>);
+        setSuggestions(keepRenderableSuggestions(event.data as Array<{ id: string; text: string; source: string }>));
       }
       // Combo Skill suggestion from backend
       if (event.type === 'combo_skill_suggestion' && event.data) {

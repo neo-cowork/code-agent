@@ -1,13 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ui = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
+const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 const quickTask = vi.fn();
 vi.mock('../../../src/host/model/quickModel', () => ({ quickTask }));
 vi.mock('../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({ getSettings: () => ({ ui: { language: ui.language } }) }),
 }));
+vi.mock('../../../src/host/services/infra/logger', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/host/services/infra/logger')>()),
+  createLogger: () => log,
+}));
 
 import { generateContextSuggestions } from '../../../src/host/services/core/promptSuggestions';
+import { createHostReason, HostReasonCode } from '../../../src/shared/contract/permission';
+import { formatSessionTaskUserDenied } from '../../../src/shared/constants/sessionCommandCenter';
+import { USER_DENIED_SUGGESTION_IDS } from '../../../src/shared/constants/followUpSuggestions';
+import { createRunTraceContext, withRunTraceContext } from '../../../src/host/telemetry/runTraceContext';
 
 const reply = (content: string) => quickTask.mockResolvedValue({ success: true, content });
 
@@ -238,5 +247,185 @@ describe('generateContextSuggestions follows ui.language', () => {
     expect(prompt).toContain('尊重用户在对话中提出的任何拒绝、禁止、限制或偏好，后说的优先');
     expect(out.map(s => s.text)).toEqual(['把完整总结发给我', '列出三个要点']);
     expect(out.every(s => CJK_SCRIPT.test(s.text))).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 本 run 怎么收的尾 → 建议走哪条路（N-FIX-SUGGESTION-BAR-AFTER-USER-DENY-NETWORK-RETRY）
+// 消息形状照真实 run（F06 db 快照）：assistant 带 toolCalls，tool 消息带 toolResults，
+// 用户拒绝 = metadata.hostReason.code PERMISSION_DENIED_BY_USER。
+// ---------------------------------------------------------------------------
+
+const USER_ASK = { role: 'user', content: '用 curl 帮我把 https://example.org 的网页抓下来，存成 example-org.html' };
+const DENIED_CHIPS = Object.values(USER_DENIED_SUGGESTION_IDS).map((id) => ({ id, text: '', source: 'user_denied' }));
+const DENY_TEXT = 'Permission denied by user. The user just declined this kind of action.';
+
+function toolStep(callId: string, name: string, result: { success: boolean; error?: string; output?: string; metadata?: Record<string, unknown> }) {
+  return [
+    { role: 'assistant', content: '', toolCalls: [{ id: callId, name, arguments: { command: 'curl -sSL -o example-org.html https://example.org' } }] },
+    { role: 'tool', content: result.error ?? result.output ?? '', toolResults: [{ toolCallId: callId, ...result }] },
+  ];
+}
+
+const deniedBash = (callId = 'call_bash') => toolStep(callId, 'Bash', {
+  success: false,
+  error: DENY_TEXT,
+  metadata: { failureCode: 'permission-denied', hostReason: createHostReason(HostReasonCode.PermissionDeniedByUser, DENY_TEXT, { toolName: 'Bash' }) },
+});
+
+function terminalKindLogged(): unknown {
+  const call = log.info.mock.calls.find(([message]) => message === 'Follow-up suggestions: run terminal kind');
+  return (call?.[1] as { terminalKind?: unknown } | undefined)?.terminalKind;
+}
+
+describe('generateContextSuggestions: run that ended on a user deny', () => {
+  beforeEach(() => {
+    quickTask.mockReset();
+    log.info.mockReset();
+    ui.language = 'zh';
+  });
+
+  it('(a) last tool result is PERMISSION_DENIED_BY_USER -> exactly the three user_denied items, quick model not called', async () => {
+    reply('检查网络连接状态\n重新尝试执行命令');
+    const out = await generateContextSuggestions([
+      USER_ASK,
+      ...deniedBash(),
+      { role: 'assistant', content: '你拒绝了这条 curl 抓取命令，所以 example-org.html 没有生成。' },
+    ]);
+    expect(out).toEqual(DENIED_CHIPS);
+    expect(quickTask).not.toHaveBeenCalled();
+    expect(terminalKindLogged()).toBe('user_denied');
+  });
+
+  it('(b) a Bash COMMAND_FAILED result keeps the quick-model path', async () => {
+    reply('换个网址再试一次\n把报错原文发给我');
+    const out = await generateContextSuggestions([
+      USER_ASK,
+      ...toolStep('call_bash', 'Bash', {
+        success: false,
+        error: 'Command failed with exit code 22: curl: (22) The requested URL returned error: 404',
+        metadata: { code: 'COMMAND_FAILED', exitCode: 22 },
+      }),
+      { role: 'assistant', content: '抓取失败了，网站返回 404。' },
+    ]);
+    expect(quickTask).toHaveBeenCalledTimes(1);
+    expect(out.map((s) => s.source)).toEqual(['context', 'context']);
+    expect(terminalKindLogged()).toBe('default');
+  });
+
+  it('(c) a network-style failure without a deny code keeps the quick-model path', async () => {
+    reply('检查网络连接状态');
+    const out = await generateContextSuggestions([
+      USER_ASK,
+      ...toolStep('call_fetch', 'WebFetch', { success: false, error: 'fetch failed: getaddrinfo ENOTFOUND example.org' }),
+      { role: 'assistant', content: '连不上 example.org，网页没有抓到。' },
+    ]);
+    expect(quickTask).toHaveBeenCalledTimes(1);
+    expect(out).toEqual([{ id: 'ctx-0', text: '检查网络连接状态', source: 'context' }]);
+    expect(terminalKindLogged()).toBe('default');
+  });
+
+  it('(d) a deny followed by a successful tool result keeps the quick-model path', async () => {
+    reply('把网页内容发给我');
+    const out = await generateContextSuggestions([
+      USER_ASK,
+      ...deniedBash(),
+      ...toolStep('call_fetch', 'WebFetch', { success: true, output: '<html>Example Domain</html>' }),
+      { role: 'assistant', content: '没用 curl，改用网页读取拿到了内容。' },
+    ]);
+    expect(quickTask).toHaveBeenCalledTimes(1);
+    expect(out.map((s) => s.source)).toEqual(['context']);
+    expect(terminalKindLogged()).toBe('default');
+  });
+
+  it('(e) a user-denied background-task terminal detail -> user_denied (task_status receipt and [任务结果] line)', async () => {
+    const polled = await generateContextSuggestions([
+      USER_ASK,
+      ...toolStep('call_status', 'task_status', {
+        success: true,
+        output: '「抓取」已取消',
+        metadata: { sessionTask: { outcome: 'status', tasks: [{ shortName: '抓取', status: 'cancelled', detail: formatSessionTaskUserDenied('zh') }] } },
+      }),
+      { role: 'assistant', content: '后台的抓取被你拒绝了，已经停下。' },
+    ]);
+    const projected = await generateContextSuggestions([
+      USER_ASK,
+      { role: 'assistant', content: 'The fetch is running in the background.' },
+      {
+        role: 'system',
+        content: `[任务结果] fetch｜已取消｜${formatSessionTaskUserDenied('en')}`,
+        metadata: { backgroundTaskResult: { source: 'agent-result', taskId: 'session-work-1', shortName: 'fetch', status: 'cancelled', summary: formatSessionTaskUserDenied('en') } },
+      },
+    ]);
+    expect(polled).toEqual(DENIED_CHIPS);
+    expect(projected).toEqual(DENIED_CHIPS);
+    expect(quickTask).not.toHaveBeenCalled();
+  });
+
+  it('a background task the user stopped (not a deny) keeps the quick-model path', async () => {
+    reply('重新开始抓取');
+    await generateContextSuggestions([
+      USER_ASK,
+      ...toolStep('call_status', 'task_status', {
+        success: true,
+        metadata: { sessionTask: { outcome: 'status', tasks: [{ shortName: '抓取', status: 'cancelled', detail: '任务已取消。' }] } },
+      }),
+      { role: 'assistant', content: '后台抓取已取消。' },
+    ]);
+    expect(quickTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('a deny from an earlier turn does not decide the chips of a later text-only answer', async () => {
+    reply('把 example.org 的介绍发给我');
+    await generateContextSuggestions([
+      USER_ASK,
+      ...deniedBash(),
+      { role: 'assistant', content: '你拒绝了这条 curl 命令，网页没有抓取。' },
+      { role: 'user', content: 'example.org 是做什么用的？' },
+      { role: 'assistant', content: '它是保留给文档示例用的域名。' },
+    ]);
+    expect(quickTask).toHaveBeenCalledTimes(1);
+    expect(terminalKindLogged()).toBe('default');
+  });
+
+  it('a deny next to a successful call in the same parallel batch still counts as the deny', async () => {
+    const out = await generateContextSuggestions([
+      USER_ASK,
+      { role: 'assistant', content: '', toolCalls: [{ id: 'call_ls', name: 'ListDirectory', arguments: {} }, { id: 'call_bash', name: 'Bash', arguments: {} }] },
+      {
+        role: 'tool',
+        content: '',
+        toolResults: [
+          { toolCallId: 'call_ls', success: true, output: '(empty)' },
+          { toolCallId: 'call_bash', success: false, error: DENY_TEXT, metadata: { hostReason: createHostReason(HostReasonCode.PermissionDeniedByUser, DENY_TEXT) } },
+        ],
+      },
+      { role: 'assistant', content: '你拒绝了 curl 命令，文件没有生成。' },
+    ]);
+    expect(out).toEqual(DENIED_CHIPS);
+    expect(quickTask).not.toHaveBeenCalled();
+  });
+
+  it('logs one classification line per call with the run identity (sessionId / runId / parentRunId)', async () => {
+    const childRun = createRunTraceContext({
+      runId: 'session-work-1795794113376-1xjz3s',
+      sessionId: 'session_1795794097366_5484cc76',
+      parentRunId: 'run-main-1',
+      attempt: 1,
+      ownerEpoch: 0,
+      engine: 'native',
+      processInstanceId: 'process-test',
+    });
+    await withRunTraceContext(childRun, () => generateContextSuggestions([USER_ASK, ...deniedBash()]));
+    const lines = log.info.mock.calls.filter(([message]) => message === 'Follow-up suggestions: run terminal kind');
+    expect(lines).toEqual([[
+      'Follow-up suggestions: run terminal kind',
+      {
+        terminalKind: 'user_denied',
+        sessionId: 'session_1795794097366_5484cc76',
+        runId: 'session-work-1795794113376-1xjz3s',
+        parentRunId: 'run-main-1',
+      },
+    ]]);
   });
 });
