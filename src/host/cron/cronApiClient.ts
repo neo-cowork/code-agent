@@ -57,6 +57,22 @@ type CronApiFetch = typeof fetch;
 
 const CLOUD_DECLARATION_PREFIX = 'neo:';
 
+/**
+ * ADR-082 方案 B 过渡护栏：云端 agentTurn 无人值守、没有审批面，硬收窄到只读联网工具，
+ * 并在提示前追加英文硬规则块（不给 read：云端机器没有用户文件，只有网关配置）。
+ */
+const CLOUD_AGENT_TOOLS_ALLOW = ['web_search', 'web_fetch'] as const;
+
+const CLOUD_AGENT_UNATTENDED_GUARD_RULE = [
+  "Important: This task runs unattended in Neo's cloud where nobody can approve anything.",
+  "Do not write or change files, run shell commands, install software, send messages, or take any other action that needs the user's confirmation.",
+  "If the task asks for any such action, do not perform or work around it — skip it and end with a short summary naming the step that needs approval and saying it should run on the user's computer.",
+].join(' ');
+
+function prependCloudUnattendedGuard(message: string): string {
+  return `${CLOUD_AGENT_UNATTENDED_GUARD_RULE}\n\n${message}`;
+}
+
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '');
 }
@@ -108,7 +124,8 @@ function actionToCronApiPayload(definition: CronJobDefinition): Record<string, u
     case 'agent':
       return {
         kind: 'agentTurn',
-        message: action.prompt,
+        message: prependCloudUnattendedGuard(action.prompt),
+        toolsAllow: [...CLOUD_AGENT_TOOLS_ALLOW],
         ...(timeoutSeconds == null ? {} : { timeoutSeconds }),
       };
     case 'shell':
@@ -142,11 +159,12 @@ function actionToCronApiPayload(definition: CronJobDefinition): Record<string, u
     case 'tool':
       return {
         kind: 'agentTurn',
-        message: [
+        message: prependCloudUnattendedGuard([
           `Call the ${action.toolName} tool exactly once with these JSON arguments:`,
           JSON.stringify(action.parameters),
           'Return the tool result.',
-        ].join('\n'),
+        ].join('\n')),
+        toolsAllow: [...CLOUD_AGENT_TOOLS_ALLOW],
         ...(timeoutSeconds == null ? {} : { timeoutSeconds }),
       };
     case 'role-wake': {
