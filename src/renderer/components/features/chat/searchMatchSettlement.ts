@@ -94,6 +94,10 @@ export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () 
         cancel();
         return;
       }
+    } else {
+      // 居中后又被虚拟化卸载：从头计静止，并重发滚动把目标轮拉回来。
+      stillFrames = 0;
+      lastTarget = null;
     }
     // 已居中且静止时只等它再静止几帧，不重发滚动。
     if (stillFrames === 0 && revealEl) {
