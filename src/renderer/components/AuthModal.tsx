@@ -32,6 +32,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     error,
     showAuthModal,
     setShowAuthModal,
+    setSignInSkipped,
     setError,
   } = useAuthStore();
 
@@ -318,6 +319,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             )}
           </form>
           <Button variant="secondary" fullWidth className="mt-4" onClick={() => {
+            setSignInSkipped(true);
             onClose();
             void ensureModelConfigured(t, language, { openSettingsWhenReady: true });
           }}>
