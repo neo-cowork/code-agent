@@ -37,6 +37,7 @@ import {
 import { resolveBrowserSessionGrant, stripBrowserGrantFields } from '../permissions/browserSessionGrant';
 import { commandGrantKey, commandGrantTarget } from '../permissions/commandGrantTarget';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
+import { consumeRunScopedApproval } from '../permissions/runGrantScope';
 import { publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite } from './fileWriteClassification';
 import { classifyToolPath } from './utils/toolPathKind';
@@ -1346,7 +1347,7 @@ export class ToolExecutor {
       requestPermission: async (rawRequest) => {
         // 工具体内直发 requestPermission 的调用方（browserRiskGate 等）不带 sessionId，
         // 补上本次执行的 effectiveSessionId：无人值守停车、用户原话引用、stall 时钟都靠它认会话。
-        // 已带值的不覆盖也不换对象——permissionAskResults 是 WeakMap，shadowAdapter 用同一引用回查。
+        // 转发时可以补字段，permissionAskResults 仍用调用者原对象作键，供 shadowAdapter 回查。
         const sessionId = rawRequest.sessionId || effectiveSessionId;
         // runId 不补：它在审批链上是「后台 lane 身份」（hasBackgroundRunIdentity 凭它停车
         // backgroundExactFile、收线 drain 跳过、停车行标 backgroundLane），只由 lane 边界
@@ -1354,8 +1355,13 @@ export class ToolExecutor {
         // 的请求带上它，哪个 lane 都受害：main 的前台 upload_file 从当场确认被改判停车、
         // cron 自己的停车行标了 backgroundLane 躲过放弃清理成死卡。
         const request = sessionId === rawRequest.sessionId
+          && (rawRequest.turnOrigin || !options.turnOrigin)
           ? rawRequest
-          : { ...rawRequest, sessionId };
+          : {
+            ...rawRequest,
+            sessionId,
+            ...(options.turnOrigin && !rawRequest.turnOrigin ? { turnOrigin: options.turnOrigin } : {}),
+          };
         if (browserApprovedAction && browserApprovedAction === request.tool && request.details?.action === params.action && request.forceConfirm !== true) return true;
         // 工具体内的开头授权（shadowAdapter 标 grantEligible）先消费已记住的工具级授权：
         // 此前这条路直接弹卡，点了「本次任务内允许」下一次照问（11-17 真机：读日程连弹三张）。
@@ -1371,7 +1377,7 @@ export class ToolExecutor {
           });
           if (hit) {
             const ask = { approved: true, approvalSource: 'session-allowlist' as const, denialSource: undefined };
-            context.permissionAskResults?.set(request, ask);
+            context.permissionAskResults?.set(rawRequest, ask);
             if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(request, ask, grantStartedAt, effectiveSessionId, this.ledgerOrigin, 0);
             return true;
           }
@@ -1383,7 +1389,7 @@ export class ToolExecutor {
             sessionId: effectiveSessionId, sourceMessageId: options.sourceMessageId, runId: effectiveRunId, request,
             ask: async () => normalizePermissionAskResult(await this.requestPermission(request)),
           });
-          context.permissionAskResults?.set(request, ask);
+          context.permissionAskResults?.set(rawRequest, ask);
           if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(
             request, ask, askStartedAt, effectiveSessionId, this.ledgerOrigin,
             getApprovalWaitMs(options.currentToolCallId, Date.now()),
@@ -1581,7 +1587,7 @@ export class ToolExecutor {
     const policyForcesConfirmation = subagentForcesConfirmation || (policyEnforcer?.requiresConfirmation(executionToolName) ?? false);
 
     // GAP-001: Skill allowed-tools 限权边界 — 边界外的工具调用强制用户审批。
-    // 对所有 skill 来源生效（user/project skill 不能扩权，但它声明的边界必须被尊重）。
+    // 对所有 skill 来源生效（user/project skill 不能扩权，但它声明的边界必须被尊重）；完全访问档下内置 skill 的越界调用由分类层落回正常分类（ADR-092）。
     // 只约束 requiresPermission 的工具（只读工具不受限）。
     const boundaryViolation = options.skillToolBoundary
       && toolDef.requiresPermission
@@ -2604,15 +2610,20 @@ export class ToolExecutor {
       // 沙箱临时路径（open/mv/cp/xxd/tesseract + /var/folders/.../code-agent-eval-*）。
       // 机器批准必须显式自报（见 PermissionApprovalSource），缺省一律不学；
       // 评测账本来源无论自报什么都不学——评测跑动不许改用户的常驻放行策略。
+      const wasRunScopedApproval = isBashToolName(policyToolName) && typeof params.command === 'string'
+        ? consumeRunScopedApproval(effectiveSessionId, params.command, options.currentToolCallId)
+        : false;
       if (
         approved
         && ask.approvalSource === 'user'
+        && !wasRunScopedApproval
         && this.ledgerOrigin !== 'eval'
         && isBashToolName(policyToolName)
         && params.command
       ) {
         try {
           // 'user-ui'（N-PERM-POLICYVERSION）：真人审批卡放行，学到的 allow 立即生效。
+          // ADR-093：allow_run（「本次任务内允许」）不写入持久化 exec-policy 规则，避免跨句/跨会话放行。
           getExecPolicyStore().learnFromApproval(params.command as string, 'user-ui');
         } catch {
           // exec policy not initialized, skip
