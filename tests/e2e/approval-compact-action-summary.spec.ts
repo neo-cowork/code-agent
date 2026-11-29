@@ -86,10 +86,11 @@ async function createCleanSession(page: Page): Promise<string> {
   await newTask.click();
   await expect(page.locator('[data-chat-input]')).toBeVisible({ timeout: 10_000 });
   // 首载可能先自动建一条会话、点「新任务」后又切到另一条：当前会话 id 连续两次读数一致才算落定。
-  const activeSession = page.locator('[data-session-id][aria-current="true"]').first();
+  // 空白新会话不进侧栏（#3940），当前会话 id 从聊天区读。
+  const activeSession = page.locator('[data-current-session-id]').first();
   let sessionId: string | null = null;
   await expect.poll(async () => {
-    const current = await activeSession.getAttribute('data-session-id', { timeout: 2_000 }).catch(() => null);
+    const current = await activeSession.getAttribute('data-current-session-id', { timeout: 2_000 }).catch(() => null);
     const settled = current !== null && current === sessionId;
     sessionId = current;
     return settled;
@@ -109,9 +110,13 @@ function tomorrowLocal(hour: number): string {
  * 旁听 /api/events，把宿主广播的 permission_request 原样记下来（证据：卡上渲染的正是宿主发出的载荷）。
  * 只读订阅，不改页面。
  */
-function recordHostPermissionBroadcasts(baseURL: string, token: string): { lines: string[]; stop: () => void } {
+function recordHostPermissionBroadcasts(
+  baseURL: string,
+  token: string,
+): { lines: string[]; isConnected: () => boolean; stop: () => void } {
   const lines: string[] = [];
   let buffer = '';
+  let connected = false;
   const req = http.get(new URL('/api/events', baseURL), {
     headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
   }, (res) => {
@@ -122,13 +127,14 @@ function recordHostPermissionBroadcasts(baseURL: string, token: string): { lines
       while (boundary >= 0) {
         const frame = buffer.slice(0, boundary);
         buffer = buffer.slice(boundary + 2);
+        if (frame.includes('"channel":"connected"')) connected = true;
         if (frame.includes('"permission_request"')) lines.push(frame);
         boundary = buffer.indexOf('\n\n');
       }
     });
   });
   req.on('error', () => {});
-  return { lines, stop: () => req.destroy() };
+  return { lines, isConnected: () => connected, stop: () => req.destroy() };
 }
 
 interface HostToolCall {
@@ -224,6 +230,8 @@ for (const language of ['zh', 'en'] as const) {
     await expect(page.getByText(copy.narration)).toBeVisible({ timeout: 15_000 });
 
     const broadcasts = recordHostPermissionBroadcasts(baseURL!, token);
+    // dev 路由的待审请求不进新连接的待审快照：旁听收到 connected 帧（服务端已登记）之后再发第一条，否则可能漏记第一条广播。
+    await expect.poll(() => broadcasts.isConnected(), { message: 'host /api/events tap connected', timeout: 10_000 }).toBe(true);
     const card = page.getByTestId('permission-card');
 
     // 一条一条发起，保证到达顺序确定（提醒 → 邮件草稿 → 日程），队列计数逐步涨到 2。
