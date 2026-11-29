@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
+import { ConfirmPromptHost } from '../../../src/renderer/components/ConfirmPromptHost';
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectDetail } from '../../../src/shared/contract/project';
 import { en } from '../../../src/renderer/i18n/en';
@@ -104,11 +105,10 @@ describe('ProjectSettingsDialog', () => {
     mocks.invokeDomain.mockImplementation(async (_domain, action) => (
       action === 'setCurrent' ? '/repo/docs' : { state: 'trusted' }
     ));
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
   });
 
   it('renders English copy and adds an Additional Source as read-only by default', async () => {
-    render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
+    render(<><ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} /><ConfirmPromptHost /></>);
 
     const dialog = await screen.findByRole('dialog', { name: 'Edit project' });
     expect(dialog.parentElement).toBe(document.body);
@@ -121,12 +121,15 @@ describe('ProjectSettingsDialog', () => {
       title: 'Add folder',
     });
     expect(mocks.invokeDomain).toHaveBeenCalledWith(expect.anything(), 'setCurrent', { dir: '/repo/docs' });
-    const access = screen.getByLabelText('Source access /repo/docs') as HTMLSelectElement;
+    const access = screen.getByLabelText('Folder access /repo/docs') as HTMLSelectElement;
     expect(access.value).toBe('read_only');
 
     fireEvent.change(access, { target: { value: 'read_write' } });
-    expect(window.confirm).toHaveBeenCalledWith('Allow Agent Neo to write to this Source?\n/repo/docs');
-    expect(access.value).toBe('read_write');
+    const confirmation = await screen.findByRole('dialog', { name: 'Allow writing' });
+    expect(confirmation.textContent).toContain('Allow Agent Neo to write to this folder?\n/repo/docs');
+    expect(access.value).toBe('read_only');
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Allow writing' }));
+    await waitFor(() => expect(access.value).toBe('read_write'));
   });
 
   async function failSave(rejection: unknown) {
@@ -163,8 +166,10 @@ describe('ProjectSettingsDialog', () => {
       const fullPath = i === 0 ? longPath : `${longPath}-docs`;
       expect(row.className).toContain('grid-cols-1');
       expect(row.className).toContain('min-w-0');
-      const span = row.querySelector(`span[title="${fullPath}"]`) as HTMLElement;
-      expect(span.textContent).toBe(fullPath);
+      const shown = fullPath.replace('/Users/leo', '~');
+      const span = row.querySelector(`span[title="${shown}"]`) as HTMLElement;
+      expect(span.textContent).toBe(shown);
+      expect(row.innerHTML).not.toContain('/Users/');
       expect(span.className).toContain('truncate');
       expect(span.className).toContain('min-w-0');
       expect(span.parentElement!.className).toContain('min-w-0');
@@ -223,15 +228,74 @@ describe('ProjectSettingsDialog', () => {
     render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
     await screen.findByRole('dialog', { name: 'Edit project' });
 
-    fireEvent.change(screen.getByLabelText('Source folder path'), {
+    fireEvent.change(screen.getByLabelText('Folder path'), {
       target: { value: '/repo/web-docs' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
 
     await waitFor(() => expect(screen.getAllByTestId('project-source-row')).toHaveLength(2));
-    expect((screen.getByLabelText('Source access /repo/web-docs') as HTMLSelectElement).value).toBe('read_only');
+    expect((screen.getByLabelText('Folder access /repo/web-docs') as HTMLSelectElement).value).toBe('read_only');
     expect(mocks.invokeDomain).toHaveBeenCalledWith(expect.anything(), 'set', expect.objectContaining({
       workingDirectory: '/repo/web-docs',
     }));
+  });
+
+  it.each(['en', 'zh'] as const)('localizes the primary source badge (%s)', async (lang) => {
+    mocks.language.value = lang;
+    mocks.getProjectDetail.mockResolvedValue(detail());
+    render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
+
+    const rows = await screen.findAllByTestId('project-source-row');
+    expect(rows).toHaveLength(1);
+    const copy = (lang === 'zh' ? zh : en).sidebarProject.settings;
+    const badge = within(rows[0]).getByText(copy.primaryBadge);
+    expect(badge.textContent).toBe(copy.primaryBadge);
+    if (lang === 'zh') {
+      expect(rows[0].textContent).not.toContain('Primary');
+    }
+  });
+
+  it.each(['zh', 'en'] as const)('shows no internal jargon in the dialog or its confirmations (%s)', async (lang) => {
+    mocks.language.value = lang;
+    const base = detail();
+    mocks.getProjectDetail.mockResolvedValue({
+      ...base,
+      sources: [
+        base.sources[0],
+        {
+          ...base.sources[0], id: 'source-docs', path: '/repo/docs', canonicalPath: '/repo/docs',
+          role: 'additional', access: 'read_only', trustState: 'blocked',
+        },
+      ],
+    });
+    mocks.getProjectSourceGitStates.mockResolvedValue([
+      { sourceId: 'source-docs', isRepository: true, dirtyFiles: ['notes.md'] },
+    ]);
+    const jargon = /Source|Primary|Additional|Folder Trust|\bRun\b|Hooks|MCP|Skills|Commands/;
+    const t = lang === 'zh' ? zh : en;
+    const copy = t.sidebarProject.settings;
+    render(<><ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} /><ConfirmPromptHost /></>);
+
+    const dialog = await screen.findByRole('dialog', { name: copy.title });
+    await waitFor(() => expect(screen.getAllByTestId('project-source-row')).toHaveLength(2));
+    expect(dialog.textContent).not.toMatch(jargon);
+    if (lang === 'zh') {
+      expect(dialog.textContent).toContain('主文件夹');
+      expect(dialog.textContent).toContain('还没确认信任');
+    }
+
+    fireEvent.change(screen.getByLabelText(copy.sourceAccessAria.replace('{path}', '/repo/docs')), { target: { value: 'read_write' } });
+    const allow = await screen.findByRole('dialog', { name: t.confirmPrompts.allowWriting });
+    expect(allow.textContent).not.toMatch(jargon);
+    expect(allow.textContent).toContain(copy.promoteConfirm.replace('{path}', '/repo/docs'));
+    fireEvent.click(within(allow).getByRole('button', { name: t.confirmPrompts.allowWriting }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: t.confirmPrompts.allowWriting })).toBeNull());
+
+    fireEvent.click(within(screen.getAllByTestId('project-source-row')[1]).getByRole('button', { name: copy.remove }));
+    const removal = await screen.findByRole('dialog', { name: t.confirmPrompts.removeSource });
+    expect(removal.textContent).not.toMatch(jargon);
+    expect(removal.textContent).toContain(copy.removeDirtyConfirm.replace('{path}', '/repo/docs'));
+    fireEvent.click(within(removal).getByRole('button', { name: t.confirmPrompts.remove }));
+    await waitFor(() => expect(screen.getAllByTestId('project-source-row')).toHaveLength(1));
   });
 });

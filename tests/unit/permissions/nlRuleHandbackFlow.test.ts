@@ -44,6 +44,7 @@ vi.mock('../../../src/host/services/infra/notificationService', () => ({
 
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import type { ToolExecutionResult } from '../../../src/host/tools/types';
+import { mintUserTurnOrigin } from '../../../src/host/agent/messageOrigin';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
 import { beginRunPolicy, endRunPolicy } from '../../../src/host/permissions/runPolicySnapshot';
@@ -274,6 +275,7 @@ describe('① 有人值守 handback：绕过 devModeAutoApprove 强制真人两�
       nlRules: [{ behavior: 'handback', rule: TRANSFER_TOOL }],
     });
     beginRunPolicy(RUN_ID, SESSION, { roleId: undefined, initiatingText: '打款' });
+    const repo = makeMemoryRepo();
     const events: Array<{ type: string; data: Record<string, unknown> }> = [];
     const island = new OrchestratorPermissionIsland({
       getSettings: settings,
@@ -281,11 +283,14 @@ describe('① 有人值守 handback：绕过 devModeAutoApprove 强制真人两�
       getExecutionTopology: () => 'main',
       hasApprovalUi: () => false,
       onEvent: (event) => events.push(event as unknown as { type: string; data: Record<string, unknown> }),
-      injectedPendingApprovalRepo: makeMemoryRepo(),
+      injectedPendingApprovalRepo: repo,
     });
     const executor = makeExecutor(island);
 
-    const resultPromise = executor.execute(TRANSFER_TOOL, { amount: 100 }, { sessionId: SESSION, runId: RUN_ID });
+    const resultPromise = executor.execute(TRANSFER_TOOL, { amount: 100 }, {
+      sessionId: SESSION, runId: RUN_ID, currentToolCallId: 'attended-handback-call',
+      turnOrigin: mintUserTurnOrigin({ sessionId: SESSION, runId: RUN_ID }),
+    });
     const request = await new Promise<Record<string, unknown>>((resolve, reject) => {
       const startedAt = Date.now();
       const timer = setInterval(() => {
@@ -302,6 +307,14 @@ describe('① 有人值守 handback：绕过 devModeAutoApprove 强制真人两�
     expect(await isStillPending(resultPromise)).toBe(true);
     expect(request.handback).toBe(true);
     expect(request.forceConfirm).toBe(true);
+    const id = await waitForPendingRequest(island);
+    expect(repo.rows.get(id)?.payload).toMatchObject({
+      handback: true, nativeRunId: RUN_ID, argsRef: { sessionId: SESSION, toolCallId: 'attended-handback-call' },
+    });
+    expect(island.handlePermissionResponse(id, 'user_did_it')).toBe('delivered');
+    expect(await resultPromise).toMatchObject({ success: true, output: NL_RULE_K2_TEXT.handbackDoneModelText(TRANSFER_TOOL) });
+    expect(repo.rows.get(id)).toMatchObject({ status: 'rejected', feedback: 'user did it themselves' });
+    expect(resolverState.execute).not.toHaveBeenCalled();
   });
 });
 

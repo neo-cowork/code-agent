@@ -22,6 +22,7 @@ import type { ConfigService } from '../services/core/configService';
 import { TaskManagerReadiness } from './taskManagerReadiness';
 import type { PlanningService } from '../planning';
 import { getPermissionModeManager } from '../permissions/modes';
+import { settleCrossRunSiblingApprovals } from '../permissions/runGrantScope';
 import { Semaphore } from './Semaphore';
 import { createLogger } from '../services/infra/logger';
 import { getDatabase } from '../services/core/databaseService';
@@ -39,9 +40,7 @@ import { executingBackgroundPrimaryRunId, withBackgroundPrimaryRun } from '../se
 import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
-import { MULTIAGENT_TOOL_NAMES } from '../../shared/constants/tools';
 import {
-  SESSION_COMMAND_CENTER_TOOL_NAMES,
   formatSessionTaskDeliveryFailure,
   formatSessionTaskUserDenied,
 } from '../../shared/constants/sessionCommandCenter';
@@ -52,6 +51,7 @@ import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersi
 import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
+import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
 import {
   DEFAULT_CONFIG,
   SESSION_STOP_REQUESTED_EVENT,
@@ -73,14 +73,16 @@ export type {
 } from './taskManagerTypes';
 
 const logger = createLogger('TaskManager');
-const AUXILIARY_RUN_SYSTEM_CONTEXT = [
-  '你已经在一个独立后台任务槽里，必须亲自执行这件任务。',
-  '禁止调用、搜索或建议 Task、TaskManager、spawn_agent、AgentSpawn、delegate_task、steer_task、cancel_task、task_status 等任务拆分或指挥台工具；上层已经完成任务拆分。',
-  'AskUserQuestion 是已经加载的核心工具。用户要求它时，第一步直接调用；不得先用 ToolSearch 查它或任何任务拆分工具，也不要把工具名或 JSON 当文字输出。',
-].join('\n');
 
 function isInferenceHistoryMessage(message: Message): boolean {
   return !message.isMeta && message.visibility !== 'rewound';
+}
+
+function isBackgroundApprovalDetached(sessionId: string): boolean {
+  if (hasInteractiveUi()) return false;
+  const modes = getPermissionModeManager();
+  return !(modes.isUnattendedSession(sessionId) || modes.isLiveVoiceSession(sessionId)
+    || modes.isUnattendedApprovalTerminal(sessionId) || modes.isUnattendedApprovalDegrade(sessionId));
 }
 
 // ============================================================================
@@ -112,13 +114,6 @@ function isInferenceHistoryMessage(message: Message): boolean {
  * });
  * ```
  */
-function isBackgroundApprovalDetached(sessionId: string): boolean {
-  if (hasInteractiveUi()) return false;
-  const modes = getPermissionModeManager();
-  return !(modes.isUnattendedSession(sessionId) || modes.isLiveVoiceSession(sessionId)
-    || modes.isUnattendedApprovalTerminal(sessionId) || modes.isUnattendedApprovalDegrade(sessionId));
-}
-
 export class TaskManager extends EventEmitter {
   private config: TaskManagerConfig;
   private semaphore: Semaphore;
@@ -375,28 +370,10 @@ export class TaskManager extends EventEmitter {
     });
     this.emitEvent('task_started', sessionId, { taskId });
     try {
-      const deniedToolNames = Array.from(new Set([
-        ...(options?.deniedToolNames ?? []),
-        ...MULTIAGENT_TOOL_NAMES,
-        ...SESSION_COMMAND_CENTER_TOOL_NAMES,
-      ]));
       await orchestrator.sendMessage(
         message,
         attachments,
-        {
-          ...options,
-          mode: options?.mode ?? 'normal',
-          runRegistration: 'auxiliary',
-          historyVisibility: 'meta',
-          delegatedUserRuleContext: delegatedContext,
-          ...(delegatedContext ? { runId: taskId } : {}),
-          disableAutoAgent: true,
-          deniedToolNames,
-          turnSystemContext: [
-            ...(options?.turnSystemContext ?? []),
-            AUXILIARY_RUN_SYSTEM_CONTEXT,
-          ],
-        },
+        backgroundTaskRunOptions(options, delegatedContext, delegatedContext ? taskId : undefined),
         messageMetadata,
       );
       const live = this.backgroundRuns.get(taskId);
@@ -482,27 +459,10 @@ export class TaskManager extends EventEmitter {
   ): Promise<SteerOrQueueOutcome | null> {
     const run = this.backgroundRuns.get(taskId);
     if (run?.status !== 'running') return null;
-    const deniedToolNames = Array.from(new Set([
-      ...(options?.deniedToolNames ?? []),
-      ...MULTIAGENT_TOOL_NAMES,
-      ...SESSION_COMMAND_CENTER_TOOL_NAMES,
-    ]));
     return run.orchestrator.interruptAndContinue(
       message,
       attachments,
-      {
-        ...options,
-        mode: options?.mode ?? 'normal',
-        runRegistration: 'auxiliary',
-        historyVisibility: 'meta',
-        delegatedUserRuleContext: run.delegatedRole,
-        disableAutoAgent: true,
-        deniedToolNames,
-        turnSystemContext: [
-          ...(options?.turnSystemContext ?? []),
-          AUXILIARY_RUN_SYSTEM_CONTEXT,
-        ],
-      },
+      backgroundTaskRunOptions(options, run.delegatedRole),
       messageMetadata,
     );
   }
@@ -948,10 +908,12 @@ export class TaskManager extends EventEmitter {
         backgroundTaskId,
         sessionId: background.sessionId,
       });
+      const answered = response === 'allow_run' ? background.orchestrator.getPendingPermissionRequests().find((request) => request.id === requestId) : undefined;
       const outcome = background.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
       // 'storage_unavailable' 是台账瞬时写失败、可重试：跟 'unknown_request' 一样不能
       // 丢掉属主映射，否则用户再点一次就找不到这条后台 run，审批彻底不可裁决。
       if (outcome !== 'unknown_request' && outcome !== 'storage_unavailable') this.backgroundPermissionOwners.delete(requestId);
+      if (outcome === 'delivered' && answered) settleCrossRunSiblingApprovals({ sessionId: background.sessionId, answered, source: background.orchestrator, primary: this.activeOrchestrators.get(background.sessionId)?.orchestrator, backgrounds: this.backgroundRuns.values(), backgroundPermissionOwners: this.backgroundPermissionOwners });
       return outcome;
     }
     const wrapper = this.activeOrchestrators.get(sessionId);
@@ -967,7 +929,10 @@ export class TaskManager extends EventEmitter {
       });
       return 'no_orchestrator';
     }
-    return wrapper.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
+    const answered = response === 'allow_run' ? wrapper.orchestrator.getPendingPermissionRequests().find((request) => request.id === requestId) : undefined;
+    const outcome = wrapper.orchestrator.handlePermissionResponse(requestId, response, updatedArgs);
+    if (outcome === 'delivered' && answered) settleCrossRunSiblingApprovals({ sessionId, answered, source: wrapper.orchestrator, primary: wrapper.orchestrator, backgrounds: this.backgroundRuns.values(), backgroundPermissionOwners: this.backgroundPermissionOwners });
+    return outcome;
   }
 
   /**
@@ -1268,6 +1233,7 @@ export class TaskManager extends EventEmitter {
       // 后台 lane 没有页面时审批停车进收件箱（degrade），不再 60s 自动拒绝。
       // cron/heartbeat/channel/语音会话保持它们自己的停车模式，这里恒 false。
       ...(eventKey !== sessionId ? { isDetachedRun: () => isBackgroundApprovalDetached(sessionId) } : {}),
+      backgroundTaskLane: eventKey !== sessionId,
       onEvent: async (event: AgentEvent) => this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
       getHomeDir: () => app.getPath('home'),
       broadcastDAGEvent: (event) => {
@@ -1328,6 +1294,7 @@ export class TaskManager extends EventEmitter {
       backgroundRunTerminalErrors: this.backgroundRunTerminalErrors,
       messageDeltaAccumulator: this.messageDeltaAccumulator,
       primaryRunId: executingBackgroundPrimaryRunId(sessionId) ?? this.runRegistry?.getBySessionId(sessionId)?.context.runId,
+      getRunContext: (runId) => this.runRegistry?.get(runId)?.context,
       isPrimaryRunActive: () => this.getSessionState(sessionId).status === 'running' || this.hasActivePrimaryRun(sessionId),
     }, sessionId, event, snapshot, eventKey);
   }

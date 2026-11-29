@@ -620,3 +620,18 @@ describe('Blob — 文件查看族专句', () => {
     }
   });
 });
+
+describe('Append step row', () => {
+  it.each([
+    ['pending-approval', '请求追加到 notes.md', '请求追加到文件', 'Request to append to notes.md', 'Request to append to a file'],
+    ['running', '正在追加到 notes.md', '正在追加到文件', 'Appending to notes.md', 'Appending to a file'],
+    ['completed', '已追加到 notes.md', '已追加到文件', 'Appended to notes.md', 'Appended to a file'],
+    ['failed', '追加到 notes.md 未成功', '追加到文件未成功', 'Could not append to notes.md', 'Could not append to a file'],
+  ] as const)('uses localized %s copy with and without file_path', (status, targetZh, fallbackZh, targetEn, fallbackEn) => {
+    const args = { file_path: '/project/meeting/notes.md' };
+    expect(humanizeToolStep('Append', args, zh, undefined, status)).toBe(targetZh);
+    expect(humanizeToolStep('Append', {}, zh, undefined, status)).toBe(fallbackZh);
+    expect(humanizeToolStep('Append', args, en, undefined, status)).toBe(targetEn);
+    expect(humanizeToolStep('Append', {}, en, undefined, status)).toBe(fallbackEn);
+  });
+});

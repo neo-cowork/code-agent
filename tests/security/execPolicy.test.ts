@@ -3,9 +3,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import {
+  BANNED_PREFIXES,
   ExecPolicyStore,
   getExecPolicyStore,
+  learnedRuleCovers,
   resetExecPolicyStore,
+  resolvePolicyDecision,
+  type PrefixRule,
 } from '../../src/host/security/execPolicy';
 
 describe('ExecPolicyStore', () => {
@@ -158,6 +162,66 @@ describe('ExecPolicyStore', () => {
     it('builtin rules are not subject to the learned-prefix guard', () => {
       store.addRule(['find', '.'], 'allow', 'builtin');
       expect(store.match('find . -delete')).toBe('allow');
+      store.addRule(['rm', '-v'], 'allow', 'builtin');
+      expect(store.match('rm -v /tmp/demo.txt')).toBe('allow');
+    });
+
+    it('rejects previously persisted user allow rules for deletion programs on reload', () => {
+      const dir = path.join(tmpDir, '.code-agent');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'exec-policy.json'), JSON.stringify({
+        version: 1,
+        rules: [
+          { pattern: ['rm', '-v'], decision: 'allow', createdAt: 1, source: 'user' },
+          { pattern: ['rm', '-rfv'], decision: 'allow', createdAt: 2, source: 'user' },
+          { pattern: ['rm', '-r'], decision: 'allow', createdAt: 3, source: 'user' },
+          { pattern: ['rm', '-rf'], decision: 'allow', createdAt: 4 },
+          { pattern: ['rmdir', '-p'], decision: 'allow', createdAt: 5, source: 'user' },
+          { pattern: ['unlink'], decision: 'allow', createdAt: 6, source: 'user' },
+          { pattern: ['shred', '-u'], decision: 'allow', createdAt: 7, source: 'user' },
+        ],
+      }));
+
+      const loaded = new ExecPolicyStore(tmpDir);
+      expect(loaded.match('rm -v old-notes.txt')).toBeNull();
+      expect(loaded.match('rm -v -rf /Users/u/dir')).toBeNull();
+      expect(loaded.match('rm -rfv /Users/u/dir')).toBeNull();
+      expect(loaded.match('rm -r drafts')).toBeNull();
+      expect(loaded.match('rm -rf drafts')).toBeNull();
+      expect(loaded.match('rmdir -p empty-dir')).toBeNull();
+      expect(loaded.match('unlink old-notes.txt')).toBeNull();
+      expect(loaded.match('shred -u secret.txt')).toBeNull();
+    });
+
+    it('blocks higher-risk escalations under a learned non-deletion prefix while keeping same-risk commands allowed', () => {
+      const rules: PrefixRule[] = [
+        { pattern: ['git', 'push'], decision: 'allow', createdAt: 1, source: 'user' },
+        { pattern: ['git', 'reset'], decision: 'allow', createdAt: 2, source: 'user' },
+        { pattern: ['git', 'clean'], decision: 'allow', createdAt: 3, source: 'user' },
+        { pattern: ['chmod', '-R'], decision: 'allow', createdAt: 4, source: 'user' },
+      ];
+
+      expect(resolvePolicyDecision(rules, 'git push origin main')).toBe('allow');
+      expect(resolvePolicyDecision(rules, 'git push --force origin main')).toBeNull();
+      expect(resolvePolicyDecision(rules, 'git push -f origin main')).toBeNull();
+      expect(learnedRuleCovers(rules[0], 'git push --force origin main')).toBe(false);
+
+      expect(resolvePolicyDecision(rules, 'git reset HEAD~1')).toBe('allow');
+      expect(resolvePolicyDecision(rules, 'git reset --hard HEAD~1')).toBeNull();
+
+      expect(resolvePolicyDecision(rules, 'git clean -n')).toBe('allow');
+      expect(resolvePolicyDecision(rules, 'git clean -fd')).toBeNull();
+
+      expect(resolvePolicyDecision(rules, 'chmod -R 777 ./dir')).toBeNull();
+      expect(resolvePolicyDecision(rules, 'chmod -R 755 ./dir')).toBeNull();
+    });
+
+    it('keeps BANNED_PREFIXES and forbidden rules intact', () => {
+      expect(BANNED_PREFIXES.has('bash')).toBe(true);
+      expect(BANNED_PREFIXES.has('sudo')).toBe(true);
+      expect(BANNED_PREFIXES.has('rm')).toBe(false);
+      store.addRule(['rm', '-rf'], 'forbidden');
+      expect(store.match('rm -rf /Users/u/dir')).toBe('forbidden');
     });
   });
 
@@ -277,6 +341,35 @@ describe('ExecPolicyStore', () => {
     it('does not learn a prefix from a compound command approval', () => {
       expect(store.learnFromApproval('npm install && npm publish')).toBe(false);
       expect(store.getRules()).toEqual([]);
+    });
+
+    it.each([
+      'rm -v old-notes.txt',
+      'rm -v /tmp/old-notes.txt',
+      'rm -rfv drafts',
+      'rm -r drafts',
+      'rmdir empty-dir',
+      'unlink old-notes.txt',
+      'shred -u secret.txt',
+    ])('never learns a permanent allow prefix for deletion command: %s', (command) => {
+      expect(store.learnFromApproval(command)).toBe(false);
+      expect(store.getRules()).toEqual([]);
+      expect(store.match('rm -v -rf /Users/u/dir')).toBeNull();
+      expect(store.match('rm -rfv /Users/u/dir')).toBeNull();
+    });
+
+    it('does not learn prefixes whose risk is lower than the approved command', () => {
+      expect(store.learnFromApproval('git push --force origin main')).toBe(false);
+      expect(store.learnFromApproval('git reset --hard HEAD~1')).toBe(false);
+      expect(store.learnFromApproval('git clean -fd')).toBe(false);
+      expect(store.learnFromApproval('chmod -R 777 ./dir')).toBe(false);
+      expect(store.getRules()).toEqual([]);
+    });
+
+    it('learns git push from a normal push without allowing force push later', () => {
+      expect(store.learnFromApproval('git push origin main')).toBe(true);
+      expect(store.match('git push origin main')).toBe('allow');
+      expect(store.match('git push --force origin main')).toBeNull();
     });
   });
 
