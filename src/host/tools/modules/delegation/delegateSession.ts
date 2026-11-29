@@ -23,6 +23,7 @@ import { evaluateClarifyAnswer, evaluateClarifyGuard, type ClarifyGuardRule } fr
 import { askUserQuestionAnswerMark, askUserQuestionAnswersSince } from '../planning/askUserQuestionReplay';
 import { getDelegationCandidateSecret, getDelegationToolRuntime, readOriginUserMessage, workspaceWithinRoots } from '../../../services/delegation/delegationToolRuntime';
 import { isCrossSessionDelegationEnabled } from '../../../services/delegation/crossSessionDelegationFlag';
+import { withSettingsPermissionDefault } from '../../../permissions/modes';
 import { createLogger } from '../../../services/infra/logger';
 import { trackNode } from '../../../observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../../shared/observability/posthog-events';
@@ -447,14 +448,13 @@ async function executeNewDelegation(
     const manager = runtime.getSessionManager();
     const modelConfig = modelConfigOf(ctx.modelConfig);
     if (!modelConfig) return rejection('invalid_call', 'create_new requires a host model configuration');
-    await manager.createSession({
+    await manager.createSession(withSettingsPermissionDefault({
       id: targetId,
       title: delegatedTitle || 'Delegated session',
       modelConfig,
       workingDirectory: ctx.workspaceScope?.primaryRoot ?? ctx.workspace,
-      origin: { kind: 'agent_session_manager' },
-      commit: (write) => { committed = commitDelegation(db, input, write); },
-    });
+      commit: (write: () => void) => { committed = commitDelegation(db, input, write); },
+    }));
   } else {
     committed = commitDelegation(db, input);
   }

@@ -771,6 +771,11 @@ export class PermissionModeManager {
 
 let permissionModeManagerInstance: PermissionModeManager | null = null;
 
+/** Host-created tasks outside the local composer use the Settings default. */
+export function withSettingsPermissionDefault<T extends object>(options: T): T & { useSettingsPermissionDefault: true } {
+  return { ...options, useSettingsPermissionDefault: true };
+}
+
 /**
  * 启动灌回持久化的全局权限档（调用方：ConfigService.initialize）。
  * PERMISSION_SET_MODE 落盘时承诺「重启/重装后恢复」，但 manager 构造默认 default——

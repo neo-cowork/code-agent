@@ -98,6 +98,7 @@ vi.mock('../../../src/host/services/core/budgetService', () => ({
 import {
   getPermissionModeManager,
   resetPermissionModeManager,
+  withSettingsPermissionDefault,
 } from '../../../src/host/permissions/modes';
 import { registerAgentHandlers } from '../../../src/host/ipc/agent.ipc';
 import { registerSettingsHandlers } from '../../../src/host/ipc/settings.ipc';
@@ -286,6 +287,7 @@ describe('agent.ipc 会话档读写 + 广播（单一真源）', () => {
     const original = await createTask();
     await pickMode(original.id, 'bypassPermissions', true);
     const excludedTasks: Array<Partial<SessionCreateOptions>> = [
+      withSettingsPermissionDefault({ title: 'Delegated meeting review' }),
       { origin: { kind: 'agent_session_manager' } },
       { origin: { kind: 'headless' } },
       { retryOfSessionId: original.id },
