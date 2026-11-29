@@ -13,6 +13,7 @@ import {
   resetBackgroundTaskLedgerForTest,
 } from '../../../../src/host/task/backgroundTaskLedger';
 import {
+  cancelTaskModule,
   delegateTaskModule,
   executeCancelTask,
   executeDelegateTask,
@@ -426,5 +427,26 @@ describe('delegate_task overflow choice in host', () => {
     const active = getSessionCommandCenter().active(session);
     expect(cancelled.ok ? cancelled.output : '').toContain('同名');
     expect(active.map((t) => t.title)).toEqual(['后台任务 2']);
+  });
+
+  it('keeps readable English short_names in receipts and cancel_task ambiguity lists', async () => {
+    const session = 'session-readable-en';
+    const first = await executeDelegateTask(
+      taskArgs(1, { short_name: 'GitHub Issues', title: 'Summarize GitHub issues notes' }),
+      toolContext(session),
+      allow,
+    );
+    const second = await executeDelegateTask(
+      taskArgs(2, { short_name: 'Pricing Notes', title: 'Summarize pricing notes' }),
+      toolContext(session),
+      allow,
+    );
+    expect(first.ok ? first.output : '').toContain('后台任务「GitHub Issues」已开始');
+    expect(second.ok ? second.output : '').toContain('后台任务「Pricing Notes」已开始');
+
+    const cancelHandler = cancelTaskModule.createHandler();
+    const ambiguous = await cancelHandler.execute({ target: 'notes' }, toolContext(session), allow);
+    expect(ambiguous.ok ? ambiguous.output : '').toContain('目标不唯一');
+    expect(ambiguous.ok ? ambiguous.output : '').toContain('第1个「GitHub Issues」、第2个「Pricing Notes」');
   });
 });
