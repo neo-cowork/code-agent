@@ -73,7 +73,11 @@ export function usePinnedLibraryItems(currentSessionId: string | null): {
     if (currentSessionId) {
       setPinnedItems((prev) => {
         const next = prev.filter((item) => item.id !== itemId);
-        enqueueSessionPinTask(currentSessionId, () => setSessionPin(currentSessionId, next.map((item) => item.id))).catch(() => {
+        // 队列里按 host 最新 pin 删这一条：渲染态列表可能落后于排在前面的「新增」写入，直接写绝对列表会把它覆盖掉
+        enqueueSessionPinTask(currentSessionId, async () => {
+          const fresh = await getSessionPin(currentSessionId);
+          await setSessionPin(currentSessionId, fresh.itemIds.filter((id) => id !== itemId));
+        }).catch(() => {
           setPinnedItems(prev);
           toast.error(t.library.pinFailed);
         });

@@ -343,4 +343,75 @@ describe('资料库 @ 选中关闭面板且下一次 Enter 发送', () => {
       expect(toast.error).toHaveBeenCalledWith(zh.library.pinFileUnreadable);
     });
   });
+  it('FB-2140：选中新资料后、写入返回前点掉已钉的另一颗 chip，新引用不被旧列表覆盖', async () => {
+    const OTHER_ID = 'lib-other';
+    pinnedIds = [OTHER_ID];
+    mocks.listLibraryItems.mockResolvedValue([
+      libraryItem(),
+      { ...libraryItem(), id: OTHER_ID, title: 'other notes', pathOrUri: '/lib/other.md' },
+    ]);
+    let releaseFirstWrite: (() => void) | null = null;
+    mocks.setSessionPin.mockImplementationOnce(async (sessionId: string, itemIds: string[]) => {
+      await new Promise<void>((resolve) => {
+        releaseFirstWrite = resolve;
+      });
+      pinnedIds = [...itemIds];
+      notifyLibraryPinChanged(sessionId);
+      return { sessionId, itemIds: [...pinnedIds] };
+    });
+
+    render(<ChatInput onSend={vi.fn(async () => true)} />);
+    await waitFor(() => expect(libraryChips()).toHaveLength(1));
+    await openLibraryRow();
+    await act(async () => {
+      fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+    });
+    await waitFor(() => expect(releaseFirstWrite).not.toBeNull());
+
+    // 新增写入还在途时，用户点掉旧的那颗 chip
+    fireEvent.click(screen.getByRole('button', { name: zh.library.pinnedChipRemoveAria.replace('{title}', 'other notes') }));
+    await act(async () => {
+      releaseFirstWrite?.();
+    });
+
+    await waitFor(() => expect(pinnedIds).toEqual([LIB_ID]));
+  });
+  it('FB-2140：pin 写入迟迟不返回时，等待计入 15 秒发送窗口，超时后不发送，pin 之后落库也不补发', async () => {
+    let releasePin: (() => void) | null = null;
+    mocks.setSessionPin.mockImplementation(async (sessionId: string, itemIds: string[]) => {
+      await new Promise<void>((resolve) => {
+        releasePin = resolve;
+      });
+      pinnedIds = [...itemIds];
+      return { sessionId, itemIds: [...pinnedIds] };
+    });
+    const onSend = vi.fn(async () => true);
+    render(<ChatInput onSend={onSend} />);
+    typeAtCaret('list the action items in the file I referenced @xyz');
+    await waitFor(() => expect(document.querySelector('[data-at-mention-popover]')).toBeTruthy());
+    await act(async () => {
+      fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+    });
+    await waitFor(() => expect(releasePin).not.toBeNull());
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+      });
+      expect(onSend).not.toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(15_001);
+      });
+      await act(async () => {
+        releasePin?.();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(onSend).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

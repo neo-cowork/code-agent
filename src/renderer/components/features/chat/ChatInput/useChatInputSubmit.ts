@@ -417,8 +417,9 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     closeGoalConfirm();
     const resetSentSelection = captureSuccessfulSendReset();
     try {
+      // 目标发送没有 15 秒回滚：pin 等待只给同样的上限，超时照常发（不让输入框空着又发不出去）
       const pinFlush = flushPendingSessionPins(currentSessionId);
-      if (pinFlush) await pinFlush;
+      if (pinFlush) await settleSendWithinTimeout(pinFlush.then(() => true));
       const sent = await onSend(goalEnvelope);
       if (sent === false) {
         onComposerDraftSendSettled?.('failure');
@@ -771,8 +772,6 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       };
 
       const submitEnvelope = async (envelope: ConversationEnvelope): Promise<boolean | typeof SEND_TIMED_OUT> => {
-        const pinFlush = flushPendingSessionPins(currentSessionId);
-        if (pinFlush) await pinFlush;
         const clientMessageId = consumePendingClientMessageId(
           envelope.clientMessageId,
           pendingResendClientMessageIdRef ?? { current: null },
@@ -879,7 +878,17 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           if (outcome?.outcome === 'queued') onQueuedInputChanged?.();
           return outcome !== undefined;
         }
-        return settleSendWithinTimeout(onSend(stamped));
+        // 发送前等 @ 引用的 pin 落库；等待也算在 15 秒发送窗口内，pin 迟迟不返回时走同一条超时回滚。
+        // 超时后放弃这次发送，避免 pin 之后落库又把已回滚的消息补发出去
+        let abandoned = false;
+        const sendAfterPins = async (): Promise<boolean> => {
+          const pinFlush = flushPendingSessionPins(currentSessionId);
+          if (pinFlush) await pinFlush;
+          return abandoned ? false : onSend(stamped);
+        };
+        const settled = await settleSendWithinTimeout(sendAfterPins());
+        if (settled === SEND_TIMED_OUT) abandoned = true;
+        return settled;
       };
 
       const settleComposerSend = async (envelope: ConversationEnvelope): Promise<boolean> => {

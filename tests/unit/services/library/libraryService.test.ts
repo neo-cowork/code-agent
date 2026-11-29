@@ -193,6 +193,11 @@ describe('LibraryService', () => {
 
     expect(() => service.setPinnedItems('sess_unreadable', [uploaded.id], 2000)).toThrow('LIBRARY_FILE_UNREADABLE');
 
+    // 同一批里有可读文件时，可读的照常落库，坏的不钉（不能因为一个坏文件丢掉整批引用）
+    const good = await service.importFile({ sourcePath: writeSource('good.txt', 'fine') }, 1002);
+    expect(() => service.setPinnedItems('sess_mixed', [good.id, uploaded.id], 2001)).toThrow('LIBRARY_FILE_UNREADABLE');
+    expect(service.getPin('sess_mixed').itemIds).toEqual([good.id]);
+
     // 若文件是在已钉之后才被外部删掉，用户点 × 取消 pin 不得报错卡死
     const ok = await service.importFile({ sourcePath: writeSource('still-here.txt', 'world') }, 1001);
     service.setPinnedItems('sess_remove', [ok.id], 2001);
