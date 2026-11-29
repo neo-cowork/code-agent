@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "c25ce7bc26b93ab9ad2b20cce58c07fedb38dd08246604ac9ec9a4dade489cd4",
+      "contentHash": "d1dc2b8c0854b437d44a721418636615ee8eeb4e74075d23caf0ebbc5c1285f4",
       "reason": "system_prompt_fallback"
     },
     {
@@ -37,7 +37,7 @@
   },
   "actualProvider": "acceptance",
   "actualModel": "e2e-local-agent-model",
-  "appVersion": "0.33.0",
+  "appVersion": "0.34.0",
   "adapterDefaults": {
     "engine": "legacy",
     "temperature": null,
