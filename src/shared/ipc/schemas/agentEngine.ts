@@ -12,10 +12,13 @@ import { channelSchema } from './core';
 const AgentEngineDomainRequestSchema = z.object({
   action: z.enum([
     'confirmInstructionsSyncItem',
+    'confirmMcpSyncItem',
     'detect',
+    'dismissMcpSyncItem',
     'get',
     'getChatsSync',
     'getInstructionsSync',
+    'getMcpSync',
     'getSkillsSync',
     'importHistory',
     'importRecentChats',
@@ -29,6 +32,7 @@ const AgentEngineDomainRequestSchema = z.object({
     'selectModel',
     'setChatsSync',
     'setInstructionsSync',
+    'setMcpSync',
     'setSkillsSync',
     'undoImportHistory',
   ]),
