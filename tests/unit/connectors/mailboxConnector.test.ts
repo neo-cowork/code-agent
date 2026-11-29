@@ -1,0 +1,427 @@
+import fs from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { MAILBOX_ATTACHMENT_MAX_BYTES } from '../../../src/shared/constants';
+import { getConnectorRegistry } from '../../../src/host/connectors';
+import { createMailboxConnector } from '../../../src/host/connectors/mailbox/mailboxConnector';
+import type { MailboxStore } from '../../../src/host/connectors/mailbox/store';
+import type { MailboxConnectionSettings } from '../../../src/shared/contract/settings';
+import { mailModule } from '../../../src/host/tools/modules/connectors/mail';
+import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools';
+
+const USER = 'self@example.com';
+const CODE = 'hermetic-auth-code';
+
+interface FakeMessage {
+  uid: number;
+  subject: string;
+  seen: boolean;
+  raw?: string;
+}
+
+interface FakeImap {
+  port: number;
+  commands: string[];
+  close: () => Promise<void>;
+}
+
+function quotedStrings(line: string): string[] {
+  const out: string[] = [];
+  const re = /"((?:\\.|[^"\\])*)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(line))) out.push(match[1].replace(/\\(.)/g, '$1'));
+  return out;
+}
+
+function commandName(line: string): string {
+  const rest = line.replace(/^\S+\s+/, '');
+  const parts = rest.split(/\s+/);
+  if (parts[0]?.toUpperCase() === 'UID' && parts[1]) return `UID ${parts[1].toUpperCase()}`;
+  return (parts[0] || '').toUpperCase();
+}
+
+function envelope(message: FakeMessage): string {
+  return `("01-Jan-2026 00:00:00 +0000" "${message.subject}" (("Ada" NIL "ada" "example.com")) (("Ada" NIL "ada" "example.com")) (("Ada" NIL "ada" "example.com")) ((NIL NIL "ada" "example.com")) NIL NIL NIL "<${message.uid}@example.com>")`;
+}
+
+function startFakeImap(options: {
+  uidValidity?: number;
+  messages?: FakeMessage[];
+  select?: 'ok' | 'unsafe-without-id' | 'imap-disabled';
+  acceptLogin?: boolean;
+}): Promise<FakeImap> {
+  const commands: string[] = [];
+  const messages = options.messages ?? [];
+  const uidValidity = options.uidValidity ?? 100;
+  const select = options.select ?? 'ok';
+  const server = net.createServer((socket) => {
+    socket.setEncoding('utf8');
+    let pending = '';
+    let idSeen = false;
+    const write = (line: string) => socket.write(`${line}\r\n`);
+    const ok = (tag: string, text: string) => write(`${tag} OK ${text}`);
+    const handle = (line: string) => {
+      const tag = line.split(/\s+/, 1)[0] || 'A';
+      const name = commandName(line);
+      commands.push(name);
+      if (name === 'CAPABILITY') {
+        write('* CAPABILITY IMAP4rev1 ID NAMESPACE');
+        ok(tag, 'CAPABILITY completed');
+        return;
+      }
+      if (name === 'ID') {
+        idSeen = true;
+        write('* ID ("name" "fake" "vendor" "hermetic")');
+        ok(tag, 'ID completed');
+        return;
+      }
+      if (name === 'LOGIN') {
+        const quoted = quotedStrings(line);
+        const accepted = options.acceptLogin !== false && quoted[0] === USER && quoted[1] === CODE;
+        if (!accepted) {
+          write(`${tag} NO [AUTHENTICATIONFAILED] Authentication failed`);
+          return;
+        }
+        ok(tag, 'LOGIN completed');
+        return;
+      }
+      if (name === 'NAMESPACE') {
+        write('* NAMESPACE (("" "/")) NIL NIL');
+        ok(tag, 'NAMESPACE completed');
+        return;
+      }
+      if (name === 'SELECT' || name === 'EXAMINE') {
+        if (select === 'unsafe-without-id' && !idSeen) {
+          write(`${tag} NO Unsafe Login. Please contact kefu@188.com for help`);
+          return;
+        }
+        if (select === 'imap-disabled') {
+          write(`${tag} NO IMAP is disabled`);
+          return;
+        }
+        write(`* FLAGS (\\Seen)`);
+        write(`* OK [UIDVALIDITY ${uidValidity}] UIDs valid`);
+        write(`* ${messages.length} EXISTS`);
+        write('* 0 RECENT');
+        ok(tag, '[READ-WRITE] SELECT completed');
+        return;
+      }
+      if (name === 'UID SEARCH') {
+        write(`* SEARCH ${messages.map((message) => message.uid).join(' ')}`.trim());
+        ok(tag, 'SEARCH completed');
+        return;
+      }
+      if (name === 'UID FETCH') {
+        const parts = line.split(/\s+/);
+        const fetchAt = parts.findIndex((part) => part.toUpperCase() === 'FETCH');
+        const range = (fetchAt >= 0 ? parts[fetchAt + 1] : '') || '';
+        const wanted = new Set(range.split(/[,:]/).map((item) => Number(item)).filter((uid) => uid > 0));
+        let sequence = 1;
+        for (const message of messages) {
+          if (wanted.size > 0 && !wanted.has(message.uid)) continue;
+          const flags = message.seen ? 'FLAGS (\\Seen)' : 'FLAGS ()';
+          if (line.includes('BODY')) {
+            const raw = message.raw || `Subject: ${message.subject}\r\n\r\nbody\r\n`;
+            const bytes = Buffer.byteLength(raw);
+            socket.write(`* ${sequence} FETCH (UID ${message.uid} BODY[] {${bytes}}\r\n${raw} ${flags})\r\n`);
+          } else {
+            write(`* ${sequence} FETCH (UID ${message.uid} ${flags} ENVELOPE ${envelope(message)})`);
+          }
+          sequence += 1;
+        }
+        ok(tag, 'FETCH completed');
+        return;
+      }
+      if (name === 'LOGOUT') {
+        write('* BYE');
+        ok(tag, 'LOGOUT completed');
+        socket.end();
+        return;
+      }
+      ok(tag, 'completed');
+    };
+    socket.on('data', (chunk: string) => {
+      pending += chunk;
+      let newline = pending.indexOf('\n');
+      while (newline >= 0) {
+        let line = pending.slice(0, newline);
+        pending = pending.slice(newline + 1);
+        if (line.endsWith('\r')) line = line.slice(0, -1);
+        if (line) handle(line);
+        newline = pending.indexOf('\n');
+      }
+    });
+    write('* OK IMAP4rev1 ready');
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        reject(new Error('fake imap did not bind'));
+        return;
+      }
+      resolve({
+        port: address.port,
+        commands,
+        close: () => new Promise((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+function memoryStore(account: MailboxConnectionSettings | null, code: string | null): MailboxStore {
+  let current = account;
+  let secret = code;
+  return {
+    loadAccount: () => current,
+    loadAuthCode: () => secret,
+    async saveConnection(next, authCode) {
+      current = next;
+      secret = authCode;
+    },
+    async markNeedsReconnect() {
+      if (current) current = { ...current, needsReconnect: true };
+    },
+    async clear() {
+      current = null;
+      secret = null;
+    },
+  };
+}
+
+function accountFor(port: number): MailboxConnectionSettings {
+  return {
+    address: USER,
+    imapHost: '127.0.0.1',
+    imapPort: port,
+    smtpHost: '127.0.0.1',
+    smtpPort: 2525,
+    authCodeRef: 'secureref:mailbox.authCode',
+    needsReconnect: false,
+  };
+}
+
+function useConnector(store: MailboxStore) {
+  const connector = createMailboxConnector(store);
+  getConnectorRegistry().register(connector);
+  return getConnectorRegistry().get('mailbox')!;
+}
+
+const allowAll: CanUseToolFn = async () => ({ allow: true });
+
+function toolCtx(workingDir: string): ToolContext {
+  return {
+    sessionId: 'mailbox-test',
+    workingDir,
+    abortSignal: new AbortController().signal,
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    emit: () => undefined,
+  } as unknown as ToolContext;
+}
+
+async function loginWithoutId(port: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1');
+    let buf = '';
+    let step = 0;
+    socket.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      if (step === 0 && buf.includes('* OK')) {
+        step = 1;
+        buf = '';
+        socket.write(`A1 LOGIN "${USER}" "${CODE}"\r\n`);
+        return;
+      }
+      if (step === 1 && buf.includes('A1 ')) {
+        step = 2;
+        buf = '';
+        socket.write('A2 SELECT INBOX\r\n');
+        return;
+      }
+      if (step === 2 && buf.includes('A2 ')) {
+        socket.end();
+        resolve(buf);
+      }
+    });
+    socket.setTimeout(5000, () => {
+      socket.destroy();
+      reject(new Error('loginWithoutId timed out'));
+    });
+    socket.on('error', reject);
+  });
+}
+
+describe('mailbox connector over a fake IMAP server', () => {
+  const open: FakeImap[] = [];
+
+  afterEach(async () => {
+    getConnectorRegistry().unregister('mailbox');
+    getConnectorRegistry().unregister('mail');
+    await Promise.all(open.splice(0).map((server) => server.close()));
+  });
+
+  it('counts as connected only after SELECT, and only when ID was sent first', async () => {
+    const server = await startFakeImap({
+      select: 'unsafe-without-id',
+      messages: [
+        { uid: 1, subject: 'Older', seen: true },
+        { uid: 2, subject: 'Newer', seen: false },
+      ],
+    });
+    open.push(server);
+    const refused = await loginWithoutId(server.port);
+    expect(refused).toContain('Unsafe Login');
+
+    server.commands.length = 0;
+    const connector = useConnector(memoryStore(null, null));
+    const result = await connector.execute('test_connection', {
+      address: USER,
+      authCode: CODE,
+      imapHost: '127.0.0.1',
+      imapPort: server.port,
+    });
+    const data = result.data as { messageCount: number };
+    const idAt = server.commands.indexOf('ID');
+    const selectAt = server.commands.indexOf('SELECT');
+    expect(idAt).toBeGreaterThanOrEqual(0);
+    expect(selectAt).toBeGreaterThan(idAt);
+    expect(data.messageCount).toBe(2);
+    expect(JSON.stringify(result)).not.toContain(CODE);
+  });
+
+  it('reports auth_failed, imap_disabled, and network', async () => {
+    const authServer = await startFakeImap({ acceptLogin: false });
+    const disabledServer = await startFakeImap({ select: 'imap-disabled' });
+    open.push(authServer, disabledServer);
+    const connector = useConnector(memoryStore(null, null));
+
+    await expect(connector.execute('test_connection', {
+      address: USER,
+      authCode: 'wrong-code',
+      imapHost: '127.0.0.1',
+      imapPort: authServer.port,
+    })).rejects.toMatchObject({ code: 'auth_failed' });
+
+    await expect(connector.execute('test_connection', {
+      address: USER,
+      authCode: CODE,
+      imapHost: '127.0.0.1',
+      imapPort: disabledServer.port,
+    })).rejects.toMatchObject({ code: 'imap_disabled' });
+
+    const closed = net.createServer();
+    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', () => resolve()));
+    const closedPort = (closed.address() as net.AddressInfo).port;
+    await new Promise<void>((resolve) => closed.close(() => resolve()));
+    await expect(connector.execute('test_connection', {
+      address: USER,
+      authCode: CODE,
+      imapHost: '127.0.0.1',
+      imapPort: closedPort,
+    })).rejects.toMatchObject({ code: 'network' });
+  });
+
+  it('lists only UIDs above sinceUid, and reports a UIDVALIDITY change', async () => {
+    const server = await startFakeImap({
+      uidValidity: 9,
+      messages: [
+        { uid: 1, subject: 'One', seen: true },
+        { uid: 2, subject: 'Two', seen: false },
+        { uid: 5, subject: 'Five', seen: false },
+      ],
+    });
+    open.push(server);
+    const store = memoryStore(accountFor(server.port), CODE);
+    const connector = useConnector(store);
+    const incremental = await connector.execute('list_messages', { limit: 10, uidValidity: 9, sinceUid: 2 });
+    const incrementalData = incremental.data as { messages: Array<{ uid: number }>; uidValidityChanged: boolean };
+    expect(incrementalData.uidValidityChanged).toBe(false);
+    expect(incrementalData.messages.map((message) => message.uid)).toEqual([5]);
+
+    const changed = await connector.execute('list_messages', { limit: 10, uidValidity: 1, sinceUid: 2 });
+    const changedData = changed.data as { uidValidity: number; uidValidityChanged: boolean; messages: Array<{ uid: number }> };
+    expect(changedData.uidValidityChanged).toBe(true);
+    expect(changedData.uidValidity).toBe(9);
+    expect(changedData.messages.map((message) => message.uid)).toEqual([5, 2, 1]);
+  });
+
+  it('saves a sanitized attachment inside the given directory and skips one past the size cap', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-attach-'));
+    const outside = path.join(dir, '..');
+    const small = Buffer.from('%PDF-1.1 hermetic');
+    const tooBig = Buffer.alloc(MAILBOX_ATTACHMENT_MAX_BYTES + 1, 1);
+    const raw = [
+      'From: Ada <ada@example.com>',
+      'Subject: With files',
+      'Date: Thu, 01 Jan 2026 00:00:00 +0000',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="b"',
+      '',
+      '--b',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'The weekly note is inside.',
+      '--b',
+      'Content-Type: application/pdf',
+      'Content-Disposition: attachment; filename="../evil.pdf"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      small.toString('base64'),
+      '--b',
+      'Content-Type: application/octet-stream',
+      'Content-Disposition: attachment; filename="huge.bin"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      tooBig.toString('base64'),
+      '--b--',
+      '',
+    ].join('\r\n');
+    const server = await startFakeImap({
+      messages: [{ uid: 7, subject: 'With files', seen: false, raw }],
+    });
+    open.push(server);
+    const connector = useConnector(memoryStore(accountFor(server.port), CODE));
+    const result = await connector.execute('read_message', { uid: 7, attachmentDir: dir });
+    const data = result.data as {
+      text: string;
+      attachments: Array<{ name: string; path: string }>;
+      skipped: Array<{ name: string; code: string }>;
+    };
+    expect(data.text).toContain('The weekly note is inside.');
+    expect(data.attachments.map((item) => item.name)).toEqual(['evil.pdf']);
+    expect(data.skipped).toEqual([{ name: 'huge.bin', code: 'attachment_too_large' }]);
+    const saved = data.attachments[0]?.path;
+    expect(saved && path.resolve(saved).startsWith(path.resolve(dir) + path.sep)).toBe(true);
+    expect(path.basename(saved || '')).toBe('evil.pdf');
+    const outsideEntries = await fs.readdir(outside);
+    expect(outsideEntries).not.toContain('evil.pdf');
+    await fs.rm(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it('routes mail list_accounts and list_messages to the registered mailbox', async () => {
+    const server = await startFakeImap({
+      messages: [{ uid: 4, subject: 'Routed', seen: false }],
+    });
+    open.push(server);
+    useConnector(memoryStore(accountFor(server.port), CODE));
+    const handler = await mailModule.createHandler();
+    const ctx = toolCtx(os.tmpdir());
+    const accounts = await handler.execute({ action: 'list_accounts' }, ctx, allowAll);
+    expect(accounts.ok).toBe(true);
+    if (accounts.ok) expect(accounts.output).toContain(USER);
+    const listed = await handler.execute({
+      action: 'list_messages',
+      account: USER,
+      limit: 5,
+    }, ctx, allowAll);
+    expect(listed.ok).toBe(true);
+    if (listed.ok) {
+      expect(listed.output).toContain('Routed');
+      expect(listed.meta).toMatchObject({ connector: 'mailbox', account: USER });
+    }
+    expect(JSON.stringify(listed)).not.toContain(CODE);
+  });
+});
