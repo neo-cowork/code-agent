@@ -18,12 +18,15 @@ import { queueNoticeWrite } from './noticeWriteQueue';
 export async function publishEnvAssistToolNotice(input: {
   toolName: string; result: Pick<ToolResult, 'success' | 'error' | 'output' | 'metadata'>; sessionId: string; runId?: string;
   modelResult?: Pick<ToolResult, 'success' | 'error' | 'output' | 'metadata'>;
+  toolCallId?: string;
   parkedToolCallId?: string;
+  shouldParkNotice?: (notice: EnvAssistNotice) => boolean;
+  allowGrantedCuaFallback?: (pane: 'screenCapture' | 'accessibility') => boolean;
   onEvent: (event: AgentEvent) => void;
   /** The call's own abort signal: a run that waits for a runtime install stops waiting when it fires. */
   signal?: AbortSignal;
-}): Promise<void> {
-  if (!input.runId) return;
+}): Promise<EnvAssistNotice | null> {
+  if (!input.runId) return null;
   // A cua denial is attributed to the helper app's identity, so ask the helper (passively) which pane it lacks.
   const cuaTool = parseCuaToolName(input.toolName);
   const cuaPermissions = !input.result.success && cuaTool !== null && cuaTool !== 'check_permissions'
@@ -47,9 +50,10 @@ export async function publishEnvAssistToolNotice(input: {
       resume: { mode: 'auto' },
       updatedAt: Date.now(),
     }
-    : classifyEnvBlocker({ ...input, runId: input.runId, cuaPermissions });
-  if (!notice) return;
-  if (input.parkedToolCallId) notice.parkedToolCallId = input.parkedToolCallId;
+    : classifyEnvBlocker({ ...input, runId: input.runId, cuaPermissions, allowGrantedCuaFallback: input.allowGrantedCuaFallback });
+  if (!notice) return null;
+  const parkedToolCallId = input.parkedToolCallId ?? (input.toolCallId && input.shouldParkNotice?.(notice) ? input.toolCallId : undefined);
+  if (parkedToolCallId) notice.parkedToolCallId = parkedToolCallId;
   // Diagnostics remain in the connector's host log. Neither events nor model input get the raw error.
   const needsSettingsPane = Boolean(notice.action?.payload && 'pane' in notice.action.payload);
   if (needsSettingsPane && !canOpenEnvSettings()) { notice.phase = 'unsupported'; delete notice.action; }
@@ -89,6 +93,7 @@ export async function publishEnvAssistToolNotice(input: {
       if (input.modelResult) Object.assign(input.modelResult, { error: guidance });
     }
   }
+  return notice;
 }
 
 export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (event: AgentEvent) => void): Promise<void> {
@@ -117,7 +122,7 @@ export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (
       metadata: { ...persisted?.metadata, envAssist: notice },
     };
     await manager.addMessageToSession(notice.sessionId, message);
-    if (!persisted || notice.class === 'offline' || (live && notice.id !== computedId)) {
+    if (!persisted || notice.class === 'offline' || (live && (notice.id !== computedId || live.metadata?.envAssist?.parkedToolCallId !== notice.parkedToolCallId))) {
       onEvent({ type: 'env_assist_notice', data: notice });
     }
     if (!persisted) onEvent({ type: 'message', data: message });

@@ -30,6 +30,8 @@ import { materializeRunWorkDirectoryOnce } from '../agent/runtime/workDirectoryM
 import type { TurnCostEstimateInput } from '../../shared/contract/turnCost';
 import type { GoalRecoverySnapshot } from '../agent/goalModeController';
 import { INTERRUPTED_TOOL_CALL_PLACEHOLDER } from '../agent/runtime/cancelledToolCallClosure';
+import { parseCuaToolName } from '../permissions/cuaAppTarget';
+import { isHelperEnvBlocker, type HelperEnvBlockerTarget } from '../permissions/envAssist/EnvBlockedError';
 import {
   consumeSkippedLoginToolCall,
   isSkippedLoginToolCall,
@@ -44,6 +46,9 @@ import {
 
 const MAIL_PERMISSION_REFUSED_NOT_RUN =
   'not run: Mail automation permission was missing when this call was made, so nothing was saved or sent. '
+  + 'The permission is now granted. Call this tool again once with the same arguments.';
+const HELPER_PERMISSION_REFUSED_NOT_RUN = (target: HelperEnvBlockerTarget) =>
+  `not run: ${target === 'helperScreen' ? 'Screen Recording' : 'Accessibility'} permission for the computer-control helper was missing when this call was made, so nothing ran. `
   + 'The permission is now granted. Call this tool again once with the same arguments.';
 /** Model-visible text for a skipped login call (S7): honest "not run", no user copy. */
 const LOGIN_SKIPPED_NOT_RUN = (target: string) =>
@@ -517,6 +522,10 @@ export function createApplicationNativeRecoveryPorts(
         if (persisted && isSkippedLoginToolCall(input.plan.envelope.runId, persisted.toolCall.id)) {
           return { stored: 'forbidden', current: 'forbidden' };
         }
+        const envNote = input.plan.envelope.envBlocked;
+        if (persisted && envNote?.toolCallId === persisted.toolCall.id && isHelperEnvBlocker(envNote)) {
+          return { stored: 'forbidden', current: 'forbidden' };
+        }
         return {
           stored: storedToolReplaySafety(
             input.plan.envelope.sessionId,
@@ -598,11 +607,14 @@ export function createApplicationNativeRecoveryPorts(
         const parkedHere = envNote?.toolCallId === persisted.toolCall.id ? envNote : undefined;
         const refusedMail = parkedHere && persisted.toolCall.name === 'mail_draft'
           && parkedHere.class === 'perm_automation' && parkedHere.target === 'mail';
+        const refusedHelper = parkedHere && parseCuaToolName(persisted.toolCall.name) !== null
+          && isHelperEnvBlocker(parkedHere);
         const runtimeReady = parkedHere && persisted.toolCall.name === 'Bash'
           && parkedHere.class === 'runtime_missing' && parkedHere.target === 'libreoffice';
         const loginBlocked = parkedHere?.class === 'login_expired';
         const loginSkipped = loginBlocked && consumeSkippedLoginToolCall(input.plan.envelope.runId, persisted.toolCall.id);
         const errorText = refusedMail ? MAIL_PERMISSION_REFUSED_NOT_RUN
+          : refusedHelper ? HELPER_PERMISSION_REFUSED_NOT_RUN(parkedHere.target)
           : runtimeReady ? RUNTIME_READY_NOT_RUN
           : loginSkipped ? LOGIN_SKIPPED_NOT_RUN(parkedHere.target)
           : loginBlocked ? LOGIN_RECOVERED_NOT_RUN(parkedHere.target)

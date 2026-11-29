@@ -4,6 +4,7 @@ import type { EnvBlockerClass } from '../../../shared/contract/envAssist';
 export class EnvBlockedError extends Error {
   readonly class: Exclude<EnvBlockerClass, 'offline'>;
   approvedCallArgs?: unknown;
+  noticePublished?: boolean;
   constructor(
     blockerClass: Exclude<EnvBlockerClass, 'offline'>,
     readonly target: string,
@@ -13,4 +14,14 @@ export class EnvBlockedError extends Error {
     this.name = 'EnvBlockedError';
     this.class = blockerClass;
   }
+}
+
+export type HelperEnvBlockerClass = 'perm_accessibility' | 'perm_screen_recording';
+export type HelperEnvBlockerTarget = 'helperComputer' | 'helperScreen';
+
+export function isHelperEnvBlocker(
+  block: { class: string; target?: string } | undefined,
+): block is { class: HelperEnvBlockerClass; target: HelperEnvBlockerTarget } {
+  return (block?.class === 'perm_accessibility' && block.target === 'helperComputer')
+    || (block?.class === 'perm_screen_recording' && block.target === 'helperScreen');
 }
