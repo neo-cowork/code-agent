@@ -347,14 +347,16 @@ describe('generateContextSuggestions: run that ended on a user deny', () => {
       }),
       { role: 'assistant', content: '后台的抓取被你拒绝了，已经停下。' },
     ]);
+    // 与 buildSessionTaskResultMessage 写出的 [任务结果] 行同形
+    const taskResultLine = {
+      role: 'system',
+      content: `[任务结果] fetch｜已取消｜${formatSessionTaskUserDenied('en')}`,
+      metadata: { backgroundTaskResult: { source: 'agent-result', taskId: 'session-work-1', shortName: 'fetch', status: 'cancelled', summary: formatSessionTaskUserDenied('en') } },
+    };
     const projected = await generateContextSuggestions([
       USER_ASK,
       { role: 'assistant', content: 'The fetch is running in the background.' },
-      {
-        role: 'system',
-        content: `[任务结果] fetch｜已取消｜${formatSessionTaskUserDenied('en')}`,
-        metadata: { backgroundTaskResult: { source: 'agent-result', taskId: 'session-work-1', shortName: 'fetch', status: 'cancelled', summary: formatSessionTaskUserDenied('en') } },
-      },
+      taskResultLine,
     ]);
     expect(polled).toEqual(DENIED_CHIPS);
     expect(projected).toEqual(DENIED_CHIPS);
@@ -388,17 +390,19 @@ describe('generateContextSuggestions: run that ended on a user deny', () => {
   });
 
   it('a deny next to a successful call in the same parallel batch still counts as the deny', async () => {
+    const parallelCalls = { role: 'assistant', content: '', toolCalls: [{ id: 'call_ls', name: 'ListDirectory', arguments: {} }, { id: 'call_bash', name: 'Bash', arguments: {} }] };
+    const parallelResults = {
+      role: 'tool',
+      content: '',
+      toolResults: [
+        { toolCallId: 'call_ls', success: true, output: '(empty)' },
+        { toolCallId: 'call_bash', success: false, error: DENY_TEXT, metadata: { hostReason: createHostReason(HostReasonCode.PermissionDeniedByUser, DENY_TEXT) } },
+      ],
+    };
     const out = await generateContextSuggestions([
       USER_ASK,
-      { role: 'assistant', content: '', toolCalls: [{ id: 'call_ls', name: 'ListDirectory', arguments: {} }, { id: 'call_bash', name: 'Bash', arguments: {} }] },
-      {
-        role: 'tool',
-        content: '',
-        toolResults: [
-          { toolCallId: 'call_ls', success: true, output: '(empty)' },
-          { toolCallId: 'call_bash', success: false, error: DENY_TEXT, metadata: { hostReason: createHostReason(HostReasonCode.PermissionDeniedByUser, DENY_TEXT) } },
-        ],
-      },
+      parallelCalls,
+      parallelResults,
       { role: 'assistant', content: '你拒绝了 curl 命令，文件没有生成。' },
     ]);
     expect(out).toEqual(DENIED_CHIPS);
