@@ -1,6 +1,7 @@
 // 并发弹出的同类卡：在一张上点「本次任务内允许」，其余被授权覆盖的卡自动放行（11-17 真机：连弹三张查看日程）。
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings } from '../../../src/shared/contract';
+import { PermissionRequestReason } from '../../../src/shared/contract/permission';
 
 vi.mock('../../../src/host/services/infra/logger', () => {
   const fake = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -96,15 +97,18 @@ describe('授权覆盖同时弹出的兄弟卡', () => {
     const onEvent = vi.fn();
     const i = island(onEvent);
     const sameScopeFirst = i.requestPermission({
-      type: 'command', tool: 'Bash', details: { grantEligible: true, command: 'curl https://example.com' },
+      type: 'command', tool: 'Bash', reasonCode: PermissionRequestReason.ShellHighRisk,
+      details: { grantEligible: true, command: 'curl https://example.com' },
       sessionId: 's1', runId: bg1.task.id, turnOrigin: [{ senderKind: 'orchestrator', sessionId: 's1', runId: bg1.task.id }],
     } as never);
     const sameScopeSibling = i.requestPermission({
-      type: 'command', tool: 'Bash', details: { grantEligible: true, command: 'curl https://example.org' },
+      type: 'command', tool: 'Bash', reasonCode: PermissionRequestReason.ShellHighRisk,
+      details: { grantEligible: true, command: 'curl https://example.org' },
       sessionId: 's1', runId: bg2.task.id, turnOrigin: [{ senderKind: 'orchestrator', sessionId: 's1', runId: bg2.task.id }],
     } as never);
     const otherSentence = i.requestPermission({
-      type: 'command', tool: 'Bash', details: { grantEligible: true, command: 'curl https://example.net' },
+      type: 'command', tool: 'Bash', reasonCode: PermissionRequestReason.ShellHighRisk,
+      details: { grantEligible: true, command: 'curl https://example.net' },
       sessionId: 's1', runId: 'fg-sent-2', turnOrigin: [{ senderKind: 'user', sessionId: 's1', runId: 'fg-sent-2' }],
     } as never);
     await tick();

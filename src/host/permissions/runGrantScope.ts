@@ -9,7 +9,7 @@
 // only itself; the scope's run-tier grants clear once zero member runs remain.
 
 import type { Message } from '../../shared/contract';
-import type { PermissionRequest } from '../../shared/contract/permission';
+import type { PermissionRequest, PermissionResponse } from '../../shared/contract/permission';
 import type { AgentRunOptions } from '../research/types';
 import { createLogger } from '../services/infra/logger';
 import { clearToolRunGrants, registerToolGrantResetListener } from './toolGrantStore';
@@ -247,4 +247,31 @@ export function consumeRunScopedApproval(
   if (count <= 1) runScopedApprovalSuppression.delete(key);
   else runScopedApprovalSuppression.set(key, count - 1);
   return true;
+}
+
+interface SiblingSettleHost {
+  settlePendingSiblingsCoveredByGrant?(answered: Pick<PermissionRequest, 'id' | 'sessionId'>): string[];
+}
+
+/** Notify peer orchestrators in the same session when a grant-minting response lands, settling covered sibling cards. */
+export function settleCrossRunSiblingApprovals(input: {
+  sessionId: string;
+  answeredRequestId: string;
+  response: PermissionResponse;
+  source: SiblingSettleHost;
+  primary?: SiblingSettleHost;
+  backgrounds: Iterable<{ sessionId: string; orchestrator: SiblingSettleHost }>;
+  backgroundPermissionOwners: Map<string, string>;
+}): void {
+  if (input.response !== 'allow_run' && input.response !== 'allow_24h' && input.response !== 'allow_session') return;
+  const answered = { id: input.answeredRequestId, sessionId: input.sessionId };
+  if (input.primary && input.primary !== input.source) {
+    input.primary.settlePendingSiblingsCoveredByGrant?.(answered);
+  }
+  for (const bg of input.backgrounds) {
+    if (bg.sessionId !== input.sessionId || bg.orchestrator === input.source) continue;
+    for (const settledId of bg.orchestrator.settlePendingSiblingsCoveredByGrant?.(answered) ?? []) {
+      input.backgroundPermissionOwners.delete(settledId);
+    }
+  }
 }

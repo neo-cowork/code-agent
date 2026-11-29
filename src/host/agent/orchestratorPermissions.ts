@@ -4,7 +4,7 @@
 
 import type { AgentEvent, AppSettings, PermissionRequest, PermissionResponse } from '../../shared/contract';
 import type { PermissionAskResult, PermissionDeliveryOutcome, PermissionDenialSource } from '../../shared/contract/permission';
-import { isApprovePermissionResponse } from '../../shared/contract/permission';
+import { isApprovePermissionResponse, PermissionRequestReason } from '../../shared/contract/permission';
 import type { PendingApprovalKind } from '../../shared/contract/pendingApproval';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
 import { OUTBOUND_APPROVAL_DEGRADE } from '../../shared/constants/pendingApproval';
@@ -225,12 +225,15 @@ export class OrchestratorPermissionIsland {
    * 只放行 host 标过 grantEligible（询问时无任何强制确认）且现在确能命中授权的同会话请求，
    * 按一次性 allow 结、不再铸权，并告诉界面这张已在别处裁决。
    */
-  private settleSiblingsCoveredByGrant(answered: PermissionRequest): void {
+  settleSiblingsCoveredByGrant(answered: Pick<PermissionRequest, 'id' | 'sessionId'>): string[] {
     const sessionId = answered.sessionId;
-    if (!sessionId) return;
+    if (!sessionId) return [];
+    const settledIds: string[] = [];
     for (const [id, sibling] of [...this.pendingPermissions]) {
       const req = sibling.request;
-      if (sibling.parked || req?.sessionId !== sessionId || req.details?.grantEligible !== true || req.forceConfirm || req.reasonCode) continue;
+      const blockedReason = req?.reasonCode === PermissionRequestReason.SensitiveStepHandback
+        || req?.reasonCode === PermissionRequestReason.UncertainWriteTargetWithPathDeny;
+      if (sibling.parked || req?.sessionId !== sessionId || req.details?.grantEligible !== true || req.forceConfirm || blockedReason) continue;
       const identity = connectorToolGrantIdentity(req.tool, req.details?.standingGrantTarget ?? null);
       if (!identity) continue;
       const commandTarget = commandGrantKey(req.tool, req.details?.commandGrantTarget, sessionId, req.details);
@@ -243,6 +246,7 @@ export class OrchestratorPermissionIsland {
       if (getDenialRegistry().refuseIfGoalDenied(req, { log: false })) continue;
       logger.info('Pending approval settled by a grant answered on a sibling card', { requestId: id, tool: req.tool, via: answered.id });
       this.pendingPermissions.delete(id);
+      settledIds.push(id);
       try {
         notificationService.retractNeedsInput(id);
       } catch (err) {
@@ -252,6 +256,7 @@ export class OrchestratorPermissionIsland {
       if (tier === 'run') noteRunScopedApproval(req);
       sibling.resolve('allow');
     }
+    return settledIds;
   }
 
   /**
