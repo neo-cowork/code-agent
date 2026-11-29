@@ -298,6 +298,38 @@ describe('CronCloudRuntime.reconcile', () => {
     expect(updateBody.patch.payload.message).toMatch(/^Important: This task runs unattended in Neo's cloud/);
   });
 
+  it('shares an in-flight reconcile across overlapping ticks', async () => {
+    const list = Promise.withResolvers<Response>();
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      calls.push(path);
+      if (path.endsWith('/api/cron/list')) return list.promise;
+      return jsonResponse({ ok: true, result: {} });
+    });
+    const { runtime } = buildRuntime(fetchMock as typeof fetch);
+    const first = runtime.reconcile();
+    const second = runtime.reconcile();
+    list.resolve(jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1' }] } }));
+
+    await Promise.all([first, second]);
+
+    expect(calls).toEqual(['/api/cron/list', '/api/cron/update']);
+  });
+
+  it('skips a job disabled while the remote list is loading', async () => {
+    const list = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn(async () => list.promise);
+    const { runtime, jobs } = buildRuntime(fetchMock as typeof fetch);
+    const reconcile = runtime.reconcile();
+    jobs[0] = { definition: { ...cloudJob(), enabled: false }, cloudJobId: 'remote-1' };
+    list.resolve(jsonResponse({ ok: true, result: { jobs: [{ id: 'remote-1' }] } }));
+
+    await reconcile;
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('retries the one-time reconcile re-push on the next round if the first update fails', async () => {
     let updateAttempts = 0;
     const calls: string[] = [];
