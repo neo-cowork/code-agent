@@ -307,7 +307,8 @@ export function useAgentIPC({
           return created;
         },
       });
-      await flushPendingSessionPins(effectiveSessionId);
+      const pinFlush = flushPendingSessionPins(effectiveSessionId);
+      if (pinFlush) await pinFlush;
 
       const clientMessageId = envelope.clientMessageId ?? generateMessageId();
       const outboundEnvelope: ConversationEnvelope = {

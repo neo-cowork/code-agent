@@ -417,7 +417,8 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     closeGoalConfirm();
     const resetSentSelection = captureSuccessfulSendReset();
     try {
-      await flushPendingSessionPins(currentSessionId);
+      const pinFlush = flushPendingSessionPins(currentSessionId);
+      if (pinFlush) await pinFlush;
       const sent = await onSend(goalEnvelope);
       if (sent === false) {
         onComposerDraftSendSettled?.('failure');
@@ -770,7 +771,8 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       };
 
       const submitEnvelope = async (envelope: ConversationEnvelope): Promise<boolean | typeof SEND_TIMED_OUT> => {
-        await flushPendingSessionPins(currentSessionId);
+        const pinFlush = flushPendingSessionPins(currentSessionId);
+        if (pinFlush) await pinFlush;
         const clientMessageId = consumePendingClientMessageId(
           envelope.clientMessageId,
           pendingResendClientMessageIdRef ?? { current: null },

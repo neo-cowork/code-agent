@@ -41,9 +41,10 @@ export function trackPendingCreatePin(promise: Promise<unknown>): void {
   pendingCreateTasks.add(tracked);
 }
 
-export function flushPendingSessionPins(sessionId: string | null | undefined): Promise<void> {
+// 无待落库的 pin 时返回 null，调用方据此跳过 await，避免发送路径平白多让出一个微任务
+export function flushPendingSessionPins(sessionId: string | null | undefined): Promise<void> | null {
   if (pendingCreateTasks.size === 0 && (!sessionId || !inFlightBySession.has(sessionId))) {
-    return Promise.resolve();
+    return null;
   }
   return (async () => {
     while (pendingCreateTasks.size > 0) {
