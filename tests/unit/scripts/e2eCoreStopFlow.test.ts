@@ -74,7 +74,8 @@ const bodyNode = (paragraphs: string[], streaming: boolean, hidden = false) =>
   + `<div class="select-text"><div class="prose">${paragraphs.map((p) => `<p>${p}</p>`).join('\n')}</div>`
   + `${streaming ? '<span class="sr-only">正在生成</span>' : ''}</div></div></div>`;
 const turn = (...nodes: string[]) => `<div data-trace-turn-id="t1">${PROMPT_HTML}${nodes.join('')}</div>`;
-const delegationRow = (label: string) => `<div data-testid="tool-call-row-delegate_task">${label}</div>`;
+const delegationRow = (content: string) => `<div data-testid="tool-call-row-delegate_task">${content}</div>`;
+const cancelledRow = delegationRow('<span>⊘</span><div><span>已取消 ·</span><span title="已取消 · 派出后台任务">派出后台任务</span></div>');
 
 let tmpDir = '';
 
@@ -167,16 +168,16 @@ describe('e2e-core F09 stopFlow', () => {
   });
 
   it.each([
-    [BACKGROUND_TASK_PREANNOUNCE.zh.generic, '已取消 · 派出后台任务'],
-    [BACKGROUND_TASK_PREANNOUNCE.zh.named.replace('{title}', '汇总 (Q4).'), '汇总 · 已取消'],
-    [BACKGROUND_TASK_PREANNOUNCE.en.generic, 'Cancelled · Started a background task'],
-    [BACKGROUND_TASK_PREANNOUNCE.en.named.replace('{title}', 'Summarize (Q4).'), 'Summarize · was cancelled'],
+    [BACKGROUND_TASK_PREANNOUNCE.zh.generic, cancelledRow],
+    [BACKGROUND_TASK_PREANNOUNCE.zh.named.replace('{title}', '汇总 (Q4).'), delegationRow('<span>●</span><div><span title="汇总">汇总</span><span> · 已取消</span></div>')],
+    [BACKGROUND_TASK_PREANNOUNCE.en.generic, delegationRow('<span>⊘</span><div><span>Cancelled ·</span><span title="Started a background task">Started a background task</span></div>')],
+    [BACKGROUND_TASK_PREANNOUNCE.en.named.replace('{title}', 'Summarize (Q4).'), delegationRow('<span>●</span><div><span title="Summarize">Summarize</span><span> · was cancelled</span></div>')],
   ])('passes after the same delegation becomes cancelled and the promise is retracted (%s)', async (promise, cancelled) => {
     const env = createEnv();
     env.sessionIds = [];
     document.body.innerHTML = STOP_HTML + turn(bodyNode([promise], true), delegationRow('正在派出后台任务'));
     await f09.steps[0].run(env);
-    document.body.innerHTML = COMPOSER_HTML + turn(delegationRow(cancelled));
+    document.body.innerHTML = COMPOSER_HTML + turn(cancelled);
     await expect(f09.steps[2].run(env)).resolves.toBeUndefined();
     expect(env.scratch.visibleOutput).toBeUndefined();
     expect(env.note).toHaveBeenCalledWith('模型分支：委派后台任务');
@@ -184,9 +185,9 @@ describe('e2e-core F09 stopFlow', () => {
   });
 
   it.each([
-    ['the recorded row is gone', turn() + `<div data-trace-turn-id="t2">${delegationRow('已取消 · 派出后台任务')}</div>`],
-    ['the recorded row is still running', turn(delegationRow('正在派出后台任务'))],
-    ['the promise is still visible', turn(delegationRow('已取消 · 派出后台任务'), bodyNode([BACKGROUND_TASK_PREANNOUNCE.zh.generic], false))],
+    ['the recorded row is gone', turn() + `<div data-trace-turn-id="t2">${cancelledRow}</div>`],
+    ['the recorded row is still running', turn(delegationRow('<span>正在派出后台任务</span><span title="已取消 ·">已取消 ·</span>'))],
+    ['the promise is still visible', turn(cancelledRow, bodyNode([BACKGROUND_TASK_PREANNOUNCE.zh.generic], false))],
   ])('fails the delegation check when %s', async (_reason, stoppedHtml) => {
     const env = createEnv();
     env.sessionIds = [];

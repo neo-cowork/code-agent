@@ -20,11 +20,11 @@ const HANDOFF_PROMISE = new RegExp(`^(?:${Object.values(BACKGROUND_TASK_PREANNOU
     escapeRegExp(generic),
     named.split('{title}').map(escapeRegExp).join('.+?'),
   ]).join('|')})`, 'u');
-const CANCELLED_ROW = new RegExp([outcomeWordsZh, outcomeWordsEn].flatMap(({ outcomeWords }) => {
+const CANCELLED_STATUS = new RegExp(`^\\s*(?:${[outcomeWordsZh, outcomeWordsEn].flatMap(({ outcomeWords }) => {
   const { timeline, assistant } = outcomeWords['cancelled-by-user'];
   const [, headlineSuffix] = assistant.label.split('{name}');
-  return [`^${escapeRegExp(timeline.label)}\\s*·`, `${escapeRegExp(headlineSuffix)}$`];
-}).join('|'), 'u');
+  return [`${escapeRegExp(timeline.label)}\\s*·`, escapeRegExp(headlineSuffix.trim())];
+}).join('|')})\\s*$`, 'u');
 
 function delegationRowSelector(turnId: string): string {
   const escaped = turnId.replace(/["\\]/g, '\\$&');
@@ -173,11 +173,14 @@ export const f09: FlowDef = {
         if (errors.length) throw new Error(`停止收尾时事件流里有 error 事件（应为非 error 的回合终止）：${JSON.stringify(errors[0]).slice(0, 200)}`);
         const { delegationTurnId, handoffPromise } = env.scratch;
         if (typeof delegationTurnId === 'string' && typeof handoffPromise === 'string') {
-          const row = env.page.locator(delegationRowSelector(delegationTurnId));
-          const cancelled = row.filter({ hasText: CANCELLED_ROW });
+          const rowSelector = delegationRowSelector(delegationTurnId);
+          const row = env.page.locator(rowSelector);
+          // 中断行在状态词前另有图标；只匹配状态词的 span，不把图标或任务标题算进去。
+          const cancelled = env.page.locator(`${rowSelector} span:not([title])`).filter({ hasText: CANCELLED_STATUS, visible: true });
           const promise = env.page.locator(ASSISTANT_BODY).filter({ hasText: handoffPromise, visible: true });
           await waitFor('同一委派行可见且已取消，交付承诺已撤回', async () =>
-            await row.count() === 1 && await cancelled.isVisible() && !await promise.first().isVisible(), 20_000);
+            await row.count() === 1 && await row.isVisible() && await cancelled.first().isVisible()
+            && !await promise.first().isVisible(), 20_000);
         } else {
           // 等消息列表重新渲染，并核对停止前实际看到的助手正文仍在。
           const output = env.scratch.visibleOutput;
