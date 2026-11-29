@@ -24,6 +24,17 @@ function render(draft: Record<string, unknown>): string {
   );
 }
 
+function getElementByTestId(html: string, testId: string): { text: string; titleAttr: string | null } | null {
+  const match = html.match(new RegExp(`<[^>]+data-testid="${testId}"([^>]*)>([^<]*)</[^>]+>`));
+  if (!match) return null;
+  const attrs = match[1] ?? '';
+  const titleMatch = attrs.match(/\btitle="([^"]*)"/);
+  return {
+    text: match[2] ?? '',
+    titleAttr: titleMatch ? titleMatch[1] : null,
+  };
+}
+
 describe('SkillDraftCard', () => {
   it('LLM 自沉淀草稿：显示 AI 自沉淀 badge + 描述副标题（不显示成功次数）', () => {
     const html = render({
@@ -62,5 +73,101 @@ describe('SkillDraftCard', () => {
       occurrences: 2,
     });
     expect(html).toContain('经验蒸馏');
+  });
+
+  it('标题取描述首分句且卡片全文与属性均不出现截断 kebab 内部名', () => {
+    const fullDesc = '用于制作或整理采购比价表并送财务审核的任务，覆盖统一含税价口径、标注付款账期与质保差异、给出推荐供应商理由等固定流程。';
+    const html = render({
+      id: 'd4',
+      name: 'preparing-procurement-comparison-for-finance-rev',
+      description: fullDesc,
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+    });
+    const titleEl = getElementByTestId(html, 'skill-draft-title');
+    const subtitleEl = getElementByTestId(html, 'skill-draft-subtitle');
+
+    expect(titleEl).not.toBeNull();
+    expect(titleEl?.text).toBe('用于制作或整理采购比价表并送财务审核的任务');
+    expect(titleEl?.titleAttr).toBe(fullDesc);
+    expect(subtitleEl?.text).toBe('覆盖统一含税价口径、标注付款账期与质保差异、给出推荐供应商理由等固定流程。');
+    expect(html).not.toContain('preparing-procurement-comparison-for-finance-rev');
+  });
+
+  it('超长英文描述在词边界截断并加省略号，不出现残词', () => {
+    const descBoundary = 'Preparing procurement comparison tables for finance review covering tax-inclusive prices and payment terms';
+    const htmlBoundary = render({
+      id: 'd5',
+      name: 'preparing-procurement-comparison-for-finance-rev',
+      description: descBoundary,
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+    });
+    const titleBoundary = getElementByTestId(htmlBoundary, 'skill-draft-title');
+    expect(titleBoundary?.text).toBe('Preparing procurement comparison tables…');
+    expect(titleBoundary?.titleAttr).toBe(descBoundary);
+    expect(htmlBoundary).not.toContain('preparing-procurement-comparison-for-finance-rev');
+
+    const descMidWord = 'Preparing procurement comparison summaries for finance review covering payment terms';
+    const htmlMidWord = render({
+      id: 'd6',
+      name: 'preparing-procurement-comparison-summaries-for-f',
+      description: descMidWord,
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+    });
+    const titleMidWord = getElementByTestId(htmlMidWord, 'skill-draft-title');
+    expect(titleMidWord?.text).toBe('Preparing procurement comparison…');
+    expect(titleMidWord?.text.endsWith('…')).toBe(true);
+    expect(descMidWord.startsWith(titleMidWord!.text.slice(0, -1) + ' ')).toBe(true);
+    expect(getElementByTestId(htmlMidWord, 'skill-draft-subtitle')?.text).toBe(
+      'summaries for finance review covering payment terms',
+    );
+  });
+
+  it('单句短描述省略副标题，空描述回退到未命名技能草稿且不泄露 kebab 名', () => {
+    const singleHtml = render({
+      id: 'd7',
+      name: 'deploy-tauri-macos',
+      description: '部署 Tauri 桌面应用的标准流程。',
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+    });
+    expect(getElementByTestId(singleHtml, 'skill-draft-title')?.text).toBe('部署 Tauri 桌面应用的标准流程');
+    expect(getElementByTestId(singleHtml, 'skill-draft-subtitle')).toBeNull();
+    expect(singleHtml).not.toContain('deploy-tauri-macos');
+
+    const emptyHtml = render({
+      id: 'd8',
+      name: 'legacy-unnamed-skill-draft-id',
+      description: '   ',
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+    });
+    expect(getElementByTestId(emptyHtml, 'skill-draft-title')?.text).toBe('未命名技能草稿');
+    expect(getElementByTestId(emptyHtml, 'skill-draft-subtitle')).toBeNull();
+    expect(emptyHtml).not.toContain('legacy-unnamed-skill-draft-id');
+  });
+
+  it('无标点超长中文描述按字截断并附省略号', () => {
+    const longCjk = '用于制作或整理采购比价表并送财务审核并统一含税价口径以及标注付款账期与质保差异并给出推荐供应商理由';
+    const html = render({
+      id: 'd9',
+      name: 'long-cjk-procurement-comparison',
+      description: longCjk,
+      toolSequence: [],
+      occurrences: 0,
+      origin: 'llm-review',
+    });
+    const titleEl = getElementByTestId(html, 'skill-draft-title');
+    expect(titleEl?.text.endsWith('…')).toBe(true);
+    expect(titleEl?.text.length).toBeLessThanOrEqual(40);
+    expect(titleEl?.titleAttr).toBe(longCjk);
+    expect(html).not.toContain('long-cjk-procurement-comparison');
   });
 });
