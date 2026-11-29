@@ -139,7 +139,15 @@ export class CronCloudRuntime {
           console.warn(
             `[CronService] Re-pushing cloud job ${jobId} definition once per process during reconcile.`,
           );
-          await this.updateJob(job.definition);
+          try {
+            await this.updateJob(job.definition, false);
+          } catch (error) {
+            // 对账重推失败只记日志、下轮再试：远端任务仍在跑，不走 recordFailure 避免每分钟刷假失败与通知。
+            console.warn(
+              `[CronService] Cloud job ${jobId} reconcile re-push skipped:`,
+              error instanceof Error ? error.message : String(error),
+            );
+          }
         }
         continue;
       }
@@ -167,17 +175,21 @@ export class CronCloudRuntime {
     }
   }
 
-  async updateJob(definition: CronJobDefinition): Promise<void> {
+  async updateJob(
+    definition: CronJobDefinition,
+    recordFailure = true,
+  ): Promise<void> {
     const remoteJobId = [...this.deps.getJobs()]
       .find((job) => job.definition.id === definition.id)?.cloudJobId;
     if (!remoteJobId) {
-      await this.addJob(definition);
+      await this.addJob(definition, recordFailure);
       return;
     }
     try {
       await this.client.updateJob(buildCronApiUpdateParams(definition, remoteJobId));
       this.pushedDefinitionJobIds.add(definition.id);
     } catch (error) {
+      if (!recordFailure) throw error;
       await this.recordFailure(definition, error);
     }
   }
