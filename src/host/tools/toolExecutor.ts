@@ -1587,7 +1587,7 @@ export class ToolExecutor {
     const policyForcesConfirmation = subagentForcesConfirmation || (policyEnforcer?.requiresConfirmation(executionToolName) ?? false);
 
     // GAP-001: Skill allowed-tools 限权边界 — 边界外的工具调用强制用户审批。
-    // 对所有 skill 来源生效（user/project skill 不能扩权，但它声明的边界必须被尊重）。
+    // 对所有 skill 来源生效（user/project skill 不能扩权，但它声明的边界必须被尊重）；完全访问档下内置 skill 的越界调用由分类层落回正常分类（ADR-092）。
     // 只约束 requiresPermission 的工具（只读工具不受限）。
     const boundaryViolation = options.skillToolBoundary
       && toolDef.requiresPermission
@@ -2623,7 +2623,7 @@ export class ToolExecutor {
       ) {
         try {
           // 'user-ui'（N-PERM-POLICYVERSION）：真人审批卡放行，学到的 allow 立即生效。
-          // ADR-092：allow_run（「本次任务内允许」）不写入持久化 exec-policy 规则，避免跨句/跨会话放行。
+          // ADR-093：allow_run（「本次任务内允许」）不写入持久化 exec-policy 规则，避免跨句/跨会话放行。
           getExecPolicyStore().learnFromApproval(params.command as string, 'user-ui');
         } catch {
           // exec policy not initialized, skip

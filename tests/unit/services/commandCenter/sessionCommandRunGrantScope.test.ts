@@ -1,5 +1,5 @@
 // ============================================================================
-// SessionCommandCenter 准入与未启动取消释放 run 档指令作用域（ADR-092）
+// SessionCommandCenter 准入与未启动取消释放 run 档指令作用域（ADR-093）
 // ============================================================================
 
 import { EventEmitter } from 'node:events';
@@ -21,7 +21,7 @@ class FakeTaskManager extends EventEmitter {
   hasActivePrimaryRun = vi.fn(() => false);
 }
 
-describe('SessionCommandCenter run 档指令作用域生命周期（ADR-092）', () => {
+describe('SessionCommandCenter run 档指令作用域生命周期（ADR-093）', () => {
   let manager: FakeTaskManager;
   let center: SessionCommandCenter;
 

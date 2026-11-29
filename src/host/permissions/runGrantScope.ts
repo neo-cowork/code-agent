@@ -1,5 +1,5 @@
 // ============================================================================
-// Run-tier tool grant instruction scope (ADR-092)
+// Run-tier tool grant instruction scope (ADR-093)
 // ============================================================================
 // One user instruction ("Allow for this task") covers the root run and every
 // background run spawned from it via SessionCommandCenter (including queued

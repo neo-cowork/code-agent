@@ -235,7 +235,7 @@ describe('统一授权台账', () => {
     expect(schemas.filter((schema) => forbidden.some((name) => JSON.stringify(schema).includes(name))).map((schema) => schema.name)).toEqual([]);
   });
 
-  it('ADR-092 ④：同会话多作用域的同类 run 档合并为一行且 id 不变，撤销一次清除全部作用域', () => {
+  it('ADR-093 ④：同会话多作用域的同类 run 档合并为一行且 id 不变，撤销一次清除全部作用域', () => {
     recordHumanGrant('allow_run', {
       id: 'req-s1-r1',
       sessionId: 'conv-multi',

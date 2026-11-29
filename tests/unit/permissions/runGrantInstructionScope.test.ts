@@ -1,5 +1,5 @@
 // ============================================================================
-// ADR-092 验收 ②(a)-(g)：run 档工具授权按整句用户指令作用域流转
+// ADR-093 验收 ②(a)-(g)：run 档工具授权按整句用户指令作用域流转
 // 通过生产入口（recordHumanGrant / resolvePreAskGrant / SessionCommandCenter.spawn
 // / RunFinalizer.finalizeRun）端到端闭环验证，无手工替身。
 // ============================================================================
@@ -150,7 +150,7 @@ async function finalizeRun(sessionId: string, runId: string): Promise<void> {
   );
 }
 
-describe('ADR-092 run 档工具授权指令作用域（验收 ②）', () => {
+describe('ADR-093 run 档工具授权指令作用域（验收 ②）', () => {
   let center: SessionCommandCenter;
   let manager: FakeTaskManager;
 

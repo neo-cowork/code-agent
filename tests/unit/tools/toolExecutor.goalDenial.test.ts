@@ -312,7 +312,7 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
   });
 
   it.each(['run', '24h'] as const)(
-    'prior %s tool grant yields to same-message family denial; 24h resumes on new sourceMessageId while run stays scoped to its instruction (ADR-092)',
+    'prior %s tool grant yields to same-message family denial; 24h resumes on new sourceMessageId while run stays scoped to its instruction (ADR-093)',
     async (tier) => {
       if (tier === 'run') {
         mintToolRunGrant('goal-session', 'Bash', null, undefined, 'message:user-1');
@@ -355,7 +355,7 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
           { outcome: 'auto-approve', reason: 'tool_grant:24h' },
         ]);
       } else {
-        // ADR-092: run-tier grant for message:user-1 never crosses into message:user-2; new sentence asks again.
+        // ADR-093: run-tier grant for message:user-1 never crosses into message:user-2; new sentence asks again.
         expect(nextTurn.success).toBe(false);
         expect(getHumanPrompts()).toBe(2);
         const decisions = decisionRepo.getBySession('goal-session');

@@ -1,5 +1,5 @@
 // ============================================================================
-// ADR-092 回归钉子：点「本次任务内允许」(allow_run) 不得写入持久化 exec-policy 前缀规则
+// ADR-093 回归钉子：点「本次任务内允许」(allow_run) 不得写入持久化 exec-policy 前缀规则
 // 通过生产入口（ToolExecutor + OrchestratorPermissionIsland + ExecPolicyStore）验证：
 //   1. allow_run 放行 `curl -o a.html https://example.com` 后，getExecPolicyStore().getRules() 无新增规则；
 //   2. 同一条用户消息作用域内同工具再次调用命中 tool_grant:run；
@@ -90,7 +90,7 @@ afterAll(() => {
   fs.rmSync(tempRoot, { recursive: true, force: true });
 });
 
-describe('ADR-092 allow_run 不得学出持久化 exec-policy 前缀规则', () => {
+describe('ADR-093 allow_run 不得学出持久化 exec-policy 前缀规则', () => {
   it('allow_run 放行 curl -o 后 exec-policy 无新规则；同句命中 run 档，下一句与另一会话均重新询问', async () => {
     freshDataDir('allow-run-case');
     const { executor, getCardCount } = makeHarness((idx) => (idx === 0 ? 'allow_run' : 'allow'));

@@ -46,7 +46,7 @@ export function recordHumanGrant(
     return;
   }
   if (updatedArgs && response !== 'allow') return;
-  // ADR-092: allow_run ("Allow for this task") must never persist an exec-policy prefix rule across sentences/sessions.
+  // ADR-093: allow_run ("Allow for this task") must never persist an exec-policy prefix rule across sentences/sessions.
   if (response === 'allow_run') noteRunScopedApproval(request);
   // 与聊天卡 hideStandingGrants 等价的收口：可编辑写回工具 / forceConfirm / 无 target 的 external
   // 只能一次性放行，两档工具授权（run/24h）一律不铸，避免收件箱点击放大成全局免审。

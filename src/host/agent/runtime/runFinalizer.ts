@@ -337,7 +337,7 @@ export class RunFinalizer {
     // runId 缺省时退化为 session 级整清（评测/旧路径无 runId，缓存本就随 run 生灭）。
     clearAskUserQuestionReplay(this.ctx.sessionId, this.ctx.runId?.trim() || undefined);
 
-    // 「到这次做完为止」run 档工具授权按指令作用域释放（ADR-092）：仅摘除本 run，
+    // 「到这次做完为止」run 档工具授权按指令作用域释放（ADR-093）：仅摘除本 run，
     // 同一句话派出的全部运行都结束时才清空；缺失 runId 时 fail-closed 整会话清空并留 warn。
     finalizeRunGrantScope(this.ctx.sessionId, this.ctx.runId);
 

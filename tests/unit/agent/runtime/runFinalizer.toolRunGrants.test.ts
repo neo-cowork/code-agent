@@ -1,5 +1,5 @@
 // ============================================================================
-// 「本次任务内允许」run 档按用户指令作用域释放（ADR-092）
+// 「本次任务内允许」run 档按用户指令作用域释放（ADR-093）
 // ============================================================================
 // finalizeRun 仅摘除本 run；同一句话派出的其他运行仍在时授权保留，
 // 全部成员结束后清空该作用域。缺失 runId 时 fail-closed 退回整会话清空并留 warn。
@@ -126,7 +126,7 @@ async function runFinalize(finalizer: RunFinalizer): Promise<void> {
   );
 }
 
-describe('RunFinalizer 按指令作用域释放 run 档工具授权（ADR-092）', () => {
+describe('RunFinalizer 按指令作用域释放 run 档工具授权（ADR-093）', () => {
   beforeEach(() => {
     loggerWarn.mockReset();
     bindToolGrantDatabase(null, true);
@@ -134,7 +134,7 @@ describe('RunFinalizer 按指令作用域释放 run 档工具授权（ADR-092）
     resetBackgroundTaskLedgerForTest();
   });
 
-  it('ADR-092：前台 run 结束不清空同句仍在跑的后台 run 授权，最后一个成员结束后才清空', async () => {
+  it('ADR-093：前台 run 结束不清空同句仍在跑的后台 run 授权，最后一个成员结束后才清空', async () => {
     const manager = new FakeTaskManager();
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {
       projectTerminalResult: vi.fn().mockResolvedValue(undefined),
@@ -215,7 +215,7 @@ describe('RunFinalizer 按指令作用域释放 run 档工具授权（ADR-092）
     center.dispose();
   });
 
-  it('ADR-092：缺少 runId 时按 fail-closed 整会话清空并记录带独立 reason 的 warn，其他会话不受影响', async () => {
+  it('ADR-093：缺少 runId 时按 fail-closed 整会话清空并记录带独立 reason 的 warn，其他会话不受影响', async () => {
     mintToolRunGrant('session-no-runid', 'Write', null, 1);
     mintToolRunGrant('session-other', 'Write', null, 1);
     expect(matchToolGrant('session-no-runid', 'Write', null, 2)).toBe('run');

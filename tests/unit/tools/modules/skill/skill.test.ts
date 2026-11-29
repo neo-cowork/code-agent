@@ -466,6 +466,24 @@ describe('skillModule (native)', () => {
       }
     });
 
+    it.each(['builtin', 'user'] as const)(
+      'tool boundary carries the %s skill source (ADR-092: full access lifts only builtin boundaries)',
+      async (source) => {
+        getSkillMock.mockReturnValue(makeSkill({ name: 'demo', source, allowedTools: ['Read'] }));
+        const result = await run({ command: 'demo' });
+        expect(result.ok).toBe(true);
+        if (result.ok) {
+          const meta = result.meta as { skillResult: { contextModifier: { toolBoundary?: unknown } } };
+          expect(meta.skillResult.contextModifier.toolBoundary).toEqual({
+            skillName: 'demo',
+            allowedTools: ['Read'],
+            source,
+            strict: false,
+          });
+        }
+      },
+    );
+
     it('does NOT pre-approve tools for user skills (security boundary)', async () => {
       getSkillMock.mockReturnValue(
         makeSkill({ name: 'demo', source: 'user', allowedTools: ['Read', 'Write'] }),

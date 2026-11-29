@@ -69,7 +69,7 @@ describe('授权覆盖同时弹出的兄弟卡', () => {
     await sibling;
   });
 
-  it('ADR-092 ③：同指令作用域的兄弟卡自动放行，另一句用户指令的挂起卡保持等待', async () => {
+  it('ADR-093 ③：同指令作用域的兄弟卡自动放行，另一句用户指令的挂起卡保持等待', async () => {
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
     const manager = new (class extends EventEmitter {
