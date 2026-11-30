@@ -23,26 +23,32 @@ const PIN_FLUSH_MAX_WAIT_MS = 20_000;
 const inFlightBySession = new Map<string, Promise<void>>();
 const pendingCreateTasks = new Set<Promise<void>>();
 
-/** 任务结束或占位到上限（留 warn）都算让位；永不 reject。计时从调用时（任务真正开始时）算。 */
+/** 占位到上限被让位时，调用方收到的失败（各调用方都有失败提示，不让它们永远等下去）。 */
+const PIN_TASK_TIMEOUT = 'PIN_TASK_TIMEOUT';
+
+/**
+ * 任务结束（true）或占位到上限（false，留 warn）都算让位；永不 reject。
+ * 计时从调用时（任务真正开始时）算。
+ */
 function settleWithinMaxWait(
   task: Promise<unknown>,
   kind: 'session-pin' | 'pending-create-pin',
   sessionId: string | null,
-): Promise<void> {
+): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const capped = new Promise<void>((resolve) => {
+  const capped = new Promise<boolean>((resolve) => {
     timer = setTimeout(() => {
       logger.warn('Pin task exceeded max wait, evicting it from the send barrier', {
         kind,
         sessionId,
         maxWaitMs: PIN_FLUSH_MAX_WAIT_MS,
       });
-      resolve();
+      resolve(false);
     }, PIN_FLUSH_MAX_WAIT_MS);
   });
   const done = task.then(
-    () => undefined,
-    () => undefined,
+    () => true,
+    () => true,
   );
   return Promise.race([done, capped]).finally(() => {
     if (timer) clearTimeout(timer);
@@ -66,7 +72,11 @@ export function enqueueSessionPinTask<T>(
     }
   });
   inFlightBySession.set(sessionId, tracked);
-  return run;
+  // 让位时调用方也要拿到结果：草稿移交在建会话里 await 这里，永远等下去会把建会话（进而所有会话的发送）一起挂住
+  const evicted = settled.then((finished) => (
+    finished ? new Promise<never>(() => {}) : Promise.reject(new Error(PIN_TASK_TIMEOUT))
+  ));
+  return Promise.race([run, evicted]);
 }
 
 export function trackPendingCreatePin(promise: Promise<unknown>): void {

@@ -41,7 +41,10 @@ describe('flushPendingSessionPins', () => {
 
   it('写入一直不返回时，屏障到上限就放行', async () => {
     vi.useFakeTimers();
-    void enqueueSessionPinTask('sess-hang', () => new Promise<void>(() => {}));
+    let hungError: unknown;
+    void enqueueSessionPinTask('sess-hang', () => new Promise<void>(() => {})).catch((error: unknown) => {
+      hungError = error;
+    });
     let released = false;
     const flushed = flushPendingSessionPins('sess-hang')!.then(() => { released = true; });
     await vi.advanceTimersByTimeAsync(19_000);
@@ -49,6 +52,9 @@ describe('flushPendingSessionPins', () => {
     await vi.advanceTimersByTimeAsync(2_000);
     await flushed;
     expect(released).toBe(true);
+    await flushMicrotasks();
+    // 让位时调用方拿到明确失败，而不是永远等
+    expect((hungError as Error | undefined)?.message).toBe('PIN_TASK_TIMEOUT');
   });
 });
 
@@ -56,7 +62,10 @@ describe('flushPendingSessionPins', () => {
 describe('永不返回的 pin 任务不能一直占位（I1）', () => {
   it('会话 pin 写入一直不返回：到上限后让位，后面排队的写入照常开始，之后的发送不再等它', async () => {
     vi.useFakeTimers();
-    void enqueueSessionPinTask('sess-stuck', () => new Promise<void>(() => {}));
+    let stuckError: unknown;
+    void enqueueSessionPinTask('sess-stuck', () => new Promise<void>(() => {})).catch((error: unknown) => {
+      stuckError = error;
+    });
     let secondStarted = false;
     void enqueueSessionPinTask('sess-stuck', async () => {
       secondStarted = true;
@@ -70,6 +79,7 @@ describe('永不返回的 pin 任务不能一直占位（I1）', () => {
     await flushMicrotasks();
     expect(secondStarted).toBe(true);
     expect(flushPendingSessionPins('sess-stuck')).toBeNull();
+    expect((stuckError as Error | undefined)?.message).toBe('PIN_TASK_TIMEOUT');
   });
 
   it('建会话期间的 pin 任务一直不返回：到上限后让位，其他会话的发送不再被它挡住', async () => {

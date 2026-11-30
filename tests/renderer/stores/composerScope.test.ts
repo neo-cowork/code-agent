@@ -317,4 +317,30 @@ describe('composerStore handoffActiveScopeToSession', () => {
       vi.mocked(getSessionPin).mockReset();
     }
   });
+
+  it('FB-2140 (I1): a handoff pin write that never returns gives up at the max wait instead of hanging session creation', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(toast.error).mockClear();
+      setSessionPinMock.mockImplementationOnce(() => new Promise<never>(() => {}));
+      const store = useComposerStore.getState();
+      store.setPendingPinItemIds(['pin-write-hangs']);
+
+      let finished = false;
+      const handoff = store.handoffActiveScopeToSession('sess-hang-handoff').then(() => {
+        finished = true;
+      });
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(finished).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      // 移交（建会话里 await 它）在上限处结束，并提示这次资料没带进去
+      expect(finished).toBe(true);
+      await handoff;
+      expect(toast.error).toHaveBeenCalledWith(zh.library.pinFailed);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -447,6 +447,7 @@ describe('资料库 @ 选中关闭面板且下一次 Enter 发送', () => {
 
   // 放在最后：修复前这条永不返回的 pin 会一直占住 SESSION_ID 的队列，放前面会连累后面的用例
   it('FB-2140 (I1)：pin 写入一直不返回时，第一次发送超时回滚；占位到上限让位后，再发送不再被同一条卡住', async () => {
+    vi.mocked(toast.error).mockClear();
     mocks.setSessionPin.mockImplementation(() => new Promise<never>(() => {}));
     const onSend = vi.fn(async () => true);
     render(<ChatInput onSend={onSend} />);
@@ -472,11 +473,13 @@ describe('资料库 @ 选中关闭面板且下一次 Enter 发送', () => {
       expect(onSend).not.toHaveBeenCalled();
       expect(plainText()).toContain('list the action items in the file I referenced');
 
-      // pin 占位到上限（从写入开始 20 秒）后让位
+      // pin 占位到上限（从写入开始 20 秒）后让位，并明确告诉用户这次没带进去
+      expect(toast.error).not.toHaveBeenCalled();
       await act(async () => {
         vi.advanceTimersByTime(5_000);
       });
       expect(onSend).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith(zh.library.pinFailed);
 
       // 用户再按一次发送：不再等那条永不返回的写入，立刻发出
       await act(async () => {
