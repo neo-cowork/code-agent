@@ -306,7 +306,7 @@ describe('generateFromPrompt：回复撞 max_tokens 截断', () => {
     expect(keyOf(request(1))).not.toBe(keyOf(request(0)));
     expect(truncatedWarns()).toEqual([[
       'Schedule draft reply truncated',
-      { reason: 'truncated', attempt: 1, provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL, outputCap: MODEL_MAX_TOKENS.COMPACT, contentLength: truncated.content.length },
+      { reason: 'truncated', attempt: 1, provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL, outputCap: MODEL_MAX_TOKENS.COMPACT, contentLength: truncated.content.length, jsonComplete: false },
     ]]);
     // 日志只带长度，不带用户原话或回复原文；真实日志脱敏也不能吞掉字段（键名含 token 会被打成 ***REDACTED***）
     expect(JSON.stringify(h.logWarn.mock.calls)).not.toContain('未读邮件');
@@ -325,6 +325,13 @@ describe('generateFromPrompt：回复撞 max_tokens 截断', () => {
       ['truncated', 2, MODEL_MAX_TOKENS.DEFAULT],
     ]);
     expect(warnsOf('Schedule draft reply unparsable')).toEqual([]);
+  });
+
+  it('撞上限但 JSON 对象已经完整（只截掉后面的多余文字）→ 直接用这份草案，不重试；warn 记 jsonComplete', async () => {
+    h.chat.mockResolvedValueOnce({ content: `${complete.content}\n\n以上配置会在每周一上午九点`, finishReason: 'length' });
+    expect(await call('generateFromPrompt', { prompt })).toEqual({ success: true, data: completeDraft });
+    expect(h.chat).toHaveBeenCalledTimes(1);
+    expect(truncatedWarns().map(([, data]) => [data.attempt, data.jsonComplete])).toEqual([[1, true]]);
   });
 
   it('(c) 完整回复但没写 JSON / JSON 不合法 / at 时间换算失败 → PARSE_ERROR 不重试，warn 记 parse_failed 并分开 detail', async () => {

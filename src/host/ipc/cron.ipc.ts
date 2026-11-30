@@ -236,6 +236,17 @@ function restatementHasCjk(raw: string): boolean {
   }
 }
 
+/** 回复里能抠出完整可解析的 JSON 对象（与下游 PARSE 步骤同一取法）；撞上限时只被截掉了对象之后的多余文字也算完整。 */
+function hasCompleteJsonObject(raw: string): boolean {
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) return false;
+  try {
+    return isRecord(JSON.parse(match[0]));
+  } catch {
+    return false;
+  }
+}
+
 const CRON_RESTATEMENT_ENGLISH_RETRY_NOTE =
   '\nYour previous answer wrote restatement.what or restatement.notifyWhen in Chinese. Rewrite both sentences in English only.';
 
@@ -459,8 +470,11 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
       });
       const content = reply.content || '';
       if (reply.finishReason !== 'length' && reply.finishReason !== 'max_tokens') return content;
+      // JSON 对象已经完整、只截掉了后面的多余文字：照常用，不重试也不丢草案。
+      const jsonComplete = hasCompleteJsonObject(content);
       // 上限字段不能叫 maxTokens：日志脱敏会把键名含 token 的值一律打成 ***REDACTED***。
-      logger.warn('Schedule draft reply truncated', { reason: 'truncated', attempt, provider, model, outputCap: maxTokens, contentLength: content.length });
+      logger.warn('Schedule draft reply truncated', { reason: 'truncated', attempt, provider, model, outputCap: maxTokens, contentLength: content.length, jsonComplete });
+      if (jsonComplete) return content;
       if (truncatedRetryNote) return null;
       maxTokens = retryMaxTokens;
       truncatedRetryNote = CRON_TRUNCATED_RETRY_NOTE;
