@@ -56,7 +56,8 @@ interface CommitDelegationSupersede {
 export type CommitDelegationResult =
   | { kind: 'created'; delegationId: string; queuedInputId: string }
   | { kind: 'reused'; delegationId: string; queuedInputId: string }
-  | { kind: 'idempotency_conflict'; delegationId: string; queuedInputId: string };
+  | { kind: 'idempotency_conflict'; delegationId: string; queuedInputId: string }
+  | { kind: 'supersede_inactive'; delegationId: string; queuedInputId: string };
 
 /**
  * 单事务提交边界（D5.1）：先判幂等键写入 session_delegations 行（带
@@ -85,6 +86,11 @@ export function commitDelegation(
 
   const run = db.transaction((): CommitDelegationResult => {
     const delegations = new SessionDelegationRepository(db);
+    // Distinct corrections have distinct keys, but only one can supersede an active row.
+    if (supersede && !delegations.getBySubmissionKey(input.submissionKey)
+      && !delegations.markSuperseded(supersede.supersededDelegationId, input.now)) {
+      return { kind: 'supersede_inactive', delegationId: supersede.supersededDelegationId, queuedInputId };
+    }
     const inserted = delegations.insertOrGet({
       delegationId: input.delegationId,
       originSessionId: input.originSessionId,
@@ -108,13 +114,10 @@ export function commitDelegation(
       if (supersede?.retractQueuedInputId) {
         new QueuedInputRepository(db).retract(supersede.retractQueuedInputId, input.now);
       }
-      if (supersede) {
-        delegations.markSuperseded(supersede.supersededDelegationId, input.now);
-      }
     }
     return { kind: inserted.kind, delegationId: inserted.record.delegationId, queuedInputId };
   });
-  return run();
+  return run.immediate();
 }
 
 // ---------------------------------------------------------------------------
