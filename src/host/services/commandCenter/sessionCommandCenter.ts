@@ -13,6 +13,7 @@ import { BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from
 import { getMaxIterations } from '../cloud/featureFlagService';
 import { resolveStoppedTaskOutcome } from './sessionTaskStopConclusion';
 import type { AgentEvent, Message, MessageAttachment, TaskProgressData, ToolProgressData } from '../../../shared/contract';
+import { AgentFailureCode } from '../../../shared/contract/agentFailure';
 import type { TaskFailure, TaskOutcome, TaskProgress } from '../../../shared/contract/backgroundTask';
 import type { ToolCall, ToolResult } from '../../../shared/contract/tool';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
@@ -989,6 +990,9 @@ export class SessionCommandCenter {
 
   private projectTask(task: SessionCommandTask): void {
     try {
+      let reason = 'session_command_task_failed';
+      if (task.leftoverPaths) reason = BACKGROUND_TASK_DELETE_INCOMPLETE;
+      else if (task.stopped?.kind === 'step_cap') reason = AgentFailureCode.StepCapReached;
       getBackgroundTaskLedger().upsertTask({
         id: task.id,
         kind: 'session_command_task',
@@ -1007,7 +1011,7 @@ export class SessionCommandCenter {
         progress: task.progress,
         ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths } : {}),
         ...(task.status === 'failed' && task.detail
-          ? { failure: { message: task.detail, reason: task.leftoverPaths ? BACKGROUND_TASK_DELETE_INCOMPLETE : 'session_command_task_failed', ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
+          ? { failure: { message: task.detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
           : {}),
         metadata: {
           shortName: task.shortName,

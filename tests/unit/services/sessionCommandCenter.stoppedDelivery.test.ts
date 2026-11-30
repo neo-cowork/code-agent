@@ -76,7 +76,8 @@ import { BackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSu
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
-import { resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
+import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
+import { SqliteBackgroundTaskStore } from '../../../src/host/task/backgroundTaskStore';
 
 function rows(): Message[] {
   return h.repository.getMessages('session-stop');
@@ -97,6 +98,7 @@ beforeEach(() => {
   h.pageOutput = 'URL: https://baike.baidu.com/item/%E9%B9%88%E9%B9%95\nTitle: 鹈鹕_百度百科';
   resetSessionTaskConcurrencyPoolForTest();
   resetBackgroundTaskLedgerForTest();
+  getBackgroundTaskLedger().setStore(new SqliteBackgroundTaskStore(h.db));
   manager = new TaskManager();
   h.manager = manager;
   manager.initialize({ configService: {} as ConfigService, onAgentEvent: (_sessionId, event) => { h.events.push(event); } });
@@ -130,6 +132,20 @@ async function stop(variant: typeof h.variant, replay = true) {
 }
 
 describe('background stop delivery through SessionCommandCenter + TaskManager persistence', () => {
+  it.each([
+    ['step_cap', 'step-cap-reached'],
+    ['no_conclusion', 'session_command_task_failed'],
+    ['error', 'session_command_task_failed'],
+  ] as const)('%s persists the failure reason in the terminal task ledger', async (kind, reason) => {
+    await stop(kind, false);
+    expect(new SqliteBackgroundTaskStore(h.db).loadTerminalTasks({ sessionId: 'session-stop' })).toEqual([
+      expect.objectContaining({
+        kind: 'session_command_task', source: 'session_command_center', status: 'failed',
+        failure: expect.objectContaining({ reason }),
+      }),
+    ]);
+  });
+
   it.each(['step_cap', 'error', 'no_conclusion'] as const)('%s persists one info note without overwriting an in-flight foreground reply', async (kind) => {
     const messages = await stop(kind);
     if (kind === 'error') {
