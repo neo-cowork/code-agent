@@ -12,6 +12,8 @@ interface CronDeniedReplayCopy {
   stepRead: string;
   stepSearch: string;
   stepToolTarget: string;
+  stepCompound: string;
+  checkBeforeApprove: string;
   actionButton: string;
   stateRunning: string;
   stateDone: string;
@@ -38,6 +40,8 @@ export const cronDeniedReplayZh: { cronDeniedReplay: CronDeniedReplayCopy } = {
     stepRead: '读取文件「{name}」',
     stepSearch: '在「{name}」里查找内容',
     stepToolTarget: '{tool}「{name}」',
+    stepCompound: '运行一组连在一起的命令，批准前可展开核对',
+    checkBeforeApprove: '批准前核对要补跑的内容',
     actionButton: '批准后补跑这一步',
     stateRunning: '正在补跑…',
     stateDone: '补跑完成',
@@ -65,6 +69,8 @@ export const cronDeniedReplayEn: { cronDeniedReplay: CronDeniedReplayCopy } = {
     stepRead: 'Read file “{name}”',
     stepSearch: 'Search in “{name}”',
     stepToolTarget: '{tool} “{name}”',
+    stepCompound: 'Run several chained commands; expand to check before approving',
+    checkBeforeApprove: 'Check what will re-run before approving',
     actionButton: 'Approve and re-run this step',
     stateRunning: 'Re-running…',
     stateDone: 'Re-run done',

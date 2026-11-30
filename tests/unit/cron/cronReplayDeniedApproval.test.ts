@@ -414,6 +414,24 @@ describe('replayDeniedApproval — unattended timeout denial → approve and re-
     expect(state.repo!.getById(seeded.approvalId)?.status).toBe('rejected');
   });
 
+  it('④ an approval that is not one of this run\'s denials is refused without executing', async () => {
+    const seeded = await runRealTimeoutDenial();
+    const stored = loadCronExecutionById(seeded.executionId)!;
+    const { unattendedApprovalDenials: _dropped, ...resultWithoutDenials } = stored.result as Record<string, unknown>;
+    updateCronExecutionResult(seeded.executionId, resultWithoutDenials);
+    const { executeTool, ports } = makePorts();
+
+    const outcome = await replayDeniedApproval({
+      executionId: seeded.executionId,
+      approvalId: seeded.approvalId,
+      ports,
+    });
+
+    expect(outcome).toEqual({ status: 'unavailable', reason: 'not_found' });
+    expect(executeTool).not.toHaveBeenCalled();
+    expect(state.repo!.getById(seeded.approvalId)?.status).toBe('rejected');
+  });
+
   it('④ mail_send is excluded from denied approval replay', async () => {
     const seeded = await runRealTimeoutDenial({
       tool: 'mail_send',

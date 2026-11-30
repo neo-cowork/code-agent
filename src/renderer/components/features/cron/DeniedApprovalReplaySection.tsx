@@ -117,6 +117,12 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                     <p className="text-xs text-zinc-200" data-testid="denied-approval-replay-step">
                       {stepText}
                     </p>
+                    {denial.argsPreview && (
+                      <details className="mt-1 text-[11px] text-zinc-400" data-testid="denied-approval-replay-preview">
+                        <summary className="cursor-pointer">{copy.checkBeforeApprove}</summary>
+                        <div className="mt-1 whitespace-pre-wrap break-words">{denial.argsPreview}</div>
+                      </details>
+                    )}
                     {isUnavailable && (
                       <p className="mt-1 text-xs text-zinc-400" data-testid="denied-approval-replay-unavailable">
                         {copy.unavailable}

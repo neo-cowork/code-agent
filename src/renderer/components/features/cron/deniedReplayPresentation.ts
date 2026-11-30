@@ -23,6 +23,8 @@ const COMMAND_KINDS: Record<string, StepKind> = {
 const BASH_TOOLS = new Set(['bash', 'process', 'terminal_write']);
 const UNSAFE_NAME = /[$`*?{}<>|;&]/;
 const SHELL_SYNTAX = /[\n|&;<>$`]|\s-{1,2}\w/;
+// 整条命令里有串联、管道、重定向或命令替换时只给通用句：只点名第一段会让用户以为批准的只是那一段。
+const COMPOUND_SHELL = /[\n|&;<>`·]|\$\(/;
 const LONG_LISTING_LINE = /^[-dlcbps][-rwxsStT]{9}[@+.]?\s+\d+\s+\S+\s+\S+\s+[\d,]+\s+\S+\s+\S+\s+\S+\s+(.+)$/;
 const LISTING_TOTAL_LINE = /^total\s+\d+$/i;
 
@@ -41,10 +43,11 @@ function baseName(path: string): string | undefined {
   return name && !UNSAFE_NAME.test(name) ? name : undefined;
 }
 
-function parseCommand(preview: string | undefined): { kind: StepKind; target?: string } | undefined {
-  const first = preview?.split(/[|;&\n]/)[0]?.trim();
-  if (!first) return undefined;
-  const words = first.split(/\s+/).map(unquote);
+function parseCommand(preview: string | undefined): { kind: StepKind; target?: string } | 'compound' | undefined {
+  const command = preview?.trim();
+  if (!command) return undefined;
+  if (command.endsWith('…') || COMPOUND_SHELL.test(command)) return 'compound';
+  const words = command.split(/\s+/).map(unquote);
   const kind = COMMAND_KINDS[(words[0] ?? '').replace(/^.*[\\/]/, '').toLowerCase()];
   if (!kind) return undefined;
   const positional = words.slice(1).filter((word) => !word.startsWith('-'));
@@ -54,7 +57,8 @@ function parseCommand(preview: string | undefined): { kind: StepKind; target?: s
 
 export function deniedStepKind(denial: UnattendedApprovalDenial | undefined): StepKind | undefined {
   if (!denial || !BASH_TOOLS.has(denial.tool.trim().toLowerCase())) return undefined;
-  return parseCommand(denial.argsPreview)?.kind;
+  const parsed = parseCommand(denial.argsPreview);
+  return parsed && parsed !== 'compound' ? parsed.kind : undefined;
 }
 
 /** 一句点名步骤的人话（≤80 字），不含命令行、绝对路径或工具内部名。 */
@@ -67,6 +71,7 @@ export function describeDeniedStep(
   const preview = denial.argsPreview?.trim();
   if (BASH_TOOLS.has(denial.tool.trim().toLowerCase())) {
     const parsed = parseCommand(preview);
+    if (parsed === 'compound') return clamp(copy.stepCompound);
     if (parsed?.kind === 'list') {
       return clamp(parsed.target ? copy.stepList.replace('{name}', parsed.target) : copy.stepListHere);
     }

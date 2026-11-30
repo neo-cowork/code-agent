@@ -258,7 +258,7 @@ export async function replayDeniedApproval(input: {
   }
 
   const denials = readUnattendedApprovalDenials(execution.result);
-  if (denials.length > 0 && !denials.some((denial) => denial.approvalId === approvalId)) {
+  if (!denials.some((denial) => denial.approvalId === approvalId)) {
     return { status: 'unavailable', reason: 'not_found' };
   }
 
