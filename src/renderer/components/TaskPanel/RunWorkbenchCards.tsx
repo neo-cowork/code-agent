@@ -24,7 +24,6 @@ import {
 } from 'lucide-react';
 import { EmptyState } from '../primitives';
 import { Button } from '../primitives/Button';
-import { WorkbenchPill } from '../workbench/WorkbenchPrimitives';
 import type {
   MemoryActivityEvent,
   RunWorkbenchModel,
@@ -465,9 +464,12 @@ const TaskRecordRow = ({
       )}
 
       {/* 后台任务失败：原因下面给一句下一步；原始报错默认不渲染，点开才出现 */}
-      {rail.mode !== 'checklist' && task.failureCategory && (
+      {rail.mode !== 'checklist' && (task.failureNextStep || task.failureCategory) && (
         <div className="mt-1 text-[11px] text-zinc-400" data-testid="task-record-next-step">
-          {t.backgroundPanel.failureNextStepLine.replace('{step}', t.backgroundPanel.failureNextStep[task.failureCategory])}
+          {t.backgroundPanel.failureNextStepLine.replace(
+            '{step}',
+            () => task.failureNextStep ?? t.backgroundPanel.failureNextStep[task.failureCategory ?? 'unknown'],
+          )}
         </div>
       )}
       {rail.mode !== 'checklist' && task.failureDetail && (
