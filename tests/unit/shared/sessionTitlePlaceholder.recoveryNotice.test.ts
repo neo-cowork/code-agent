@@ -92,6 +92,7 @@ describe('session titles omit shell commands (FB-2007)', () => {
   it.each([
     ['ls -la | head -n 5', ''],
     ['ls -la|head -n 5&&cat -n orders.csv', ''],
+    ['请跑 ls -la | head -n 5 看看表格', '请看看表格'],
     ['find -L .; summarize', 'summarize'],
     ['List spreadsheets: find -L .; summarize', 'List spreadsheets: summarize'],
     ['Check inventory; ls -la', 'Check inventory'],

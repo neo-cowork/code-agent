@@ -53,12 +53,15 @@ function stripShellCommandFragments(input: string): string {
     const start = match.index;
     const left = input.slice(end, start);
     const before = left.replace(SHELL_RUN_VERB, '').replace(/[ \t]+$/, '');
+    // Reconsider a gap inserted before an adjacent command using the text after the chain.
+    const continuesChain = !before && result.endsWith(' ');
+    if (continuesChain) result = result.slice(0, -1);
     end = start + match[0].length;
     result += before;
     const spacing = input.slice(end).match(SHELL_TRAILING_CONNECTOR)?.[0] ?? '';
     end += spacing.length;
     const next = input[end] ?? '';
-    if ((spacing || /[ \t]$/.test(left)) && /\S$/.test(result)
+    if ((continuesChain || spacing || /[ \t]$/.test(left)) && /\S$/.test(result)
       && /[\p{L}\p{N}_]/u.test(next) && (/[\w:;,]$/.test(result) || /\w/.test(next))) {
       result += ' ';
     }
