@@ -575,6 +575,7 @@ export class SessionCommandCenter {
       task.updatedAt = Date.now();
       return;
     }
+    const stepCap = this.stepCapHitTasks.has(task.id) ? { max: task.options?.maxIterations ?? getMaxIterations() } : undefined;
     if (event.type === 'task_completed') {
       const conclusion = typeof data?.conclusion === 'string' ? data.conclusion : undefined;
       const artifacts = Array.isArray(data?.artifacts)
@@ -595,9 +596,7 @@ export class SessionCommandCenter {
         status: 'completed',
         detail: conclusion,
         lastUrl: this.lastUrlByTask.get(task.id),
-        ...(this.stepCapHitTasks.has(task.id)
-          ? { stepCap: { max: task.options?.maxIterations ?? getMaxIterations() } }
-          : {}),
+        stepCap,
       });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
@@ -606,9 +605,11 @@ export class SessionCommandCenter {
     }
     if (event.type === 'task_error') {
       const rawError = typeof data?.error === 'string' ? data.error : '执行失败';
-      const stopped = resolveStoppedTaskOutcome({
-        status: 'failed', detail: rawError, lastUrl: this.lastUrlByTask.get(task.id), hostWritten: Boolean(task.outcome || task.rawDetail),
-      });
+      const lastUrl = this.lastUrlByTask.get(task.id);
+      // The model can report unfinished work in its final turn after the host reaches the step cap.
+      const stopped = stepCap && task.outcome && task.outcome.status !== 'done' && !task.verdict
+        ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap })
+        : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.outcome || task.rawDetail) });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, 'failed', rawError);
       return;
