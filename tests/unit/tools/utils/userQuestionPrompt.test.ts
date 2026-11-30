@@ -27,10 +27,11 @@ vi.mock('../../../../src/host/services/infra/notificationService', () => ({
   notificationService: { notifyNeedsInput: vi.fn() },
 }));
 
-import { promptUserInChat } from '../../../../src/host/tools/utils/userQuestionPrompt';
+import { listPendingUserQuestions, promptUserInChat } from '../../../../src/host/tools/utils/userQuestionPrompt';
 import { endHumanWait, isHumanWaitActive } from '../../../../src/host/services/infra/timeoutController';
 import { askUserQuestionModule } from '../../../../src/host/tools/modules/planning/askUserQuestion';
 import { confirmGenerationCost } from '../../../../src/host/tools/modules/design/generationCostConfirm';
+import { INTERACTION_TIMEOUTS } from '../../../../src/shared/constants';
 import { IPC_CHANNELS } from '../../../../src/shared/ipc';
 import type { UserQuestion, UserQuestionResponse } from '../../../../src/shared/contract';
 import type { CanUseToolFn, Logger, ToolContext } from '../../../../src/host/protocol/tools';
@@ -151,6 +152,7 @@ describe('promptUserInChat', () => {
     expect(payload.sessionId).toBe('prompt-session');
     expect(typeof payload.timestamp).toBe('number');
     expect(payload.questions).toEqual(Q);
+    expect(listPendingUserQuestions()).toEqual([payload]);
 
     // 注册了 response handler（once-guard 单例，用持久 ref 捕获）
     expect(responseHandlerRef.fn).toBeDefined();
@@ -161,6 +163,36 @@ describe('promptUserInChat', () => {
     const r = await promise;
     expect(r.status).toBe('answered');
     expect(r.response?.answers).toEqual({ 确认: '继续' });
+    expect(listPendingUserQuestions()).toEqual([]);
+  });
+
+  it('removes a live question from the snapshot when its wait is aborted', async () => {
+    getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
+    hasInteractiveRendererMock.mockReturnValue(true);
+
+    const controller = new AbortController();
+    const promise = promptUserInChat(Q, { abortSignal: controller.signal });
+    await vi.waitFor(() => expect(sendMock).toHaveBeenCalledOnce());
+    expect(listPendingUserQuestions()).toEqual([sendMock.mock.calls[0][1]]);
+
+    controller.abort();
+    await expect(promise).resolves.toMatchObject({ status: 'aborted' });
+    expect(listPendingUserQuestions()).toEqual([]);
+  });
+
+  it('removes a live question from the snapshot when its interactive wait expires', async () => {
+    vi.useFakeTimers();
+    getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
+    hasInteractiveRendererMock.mockReturnValue(true);
+
+    const promise = promptUserInChat(Q);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendMock).toHaveBeenCalledOnce();
+    expect(listPendingUserQuestions()).toEqual([sendMock.mock.calls[0][1]]);
+
+    await vi.advanceTimersByTimeAsync(INTERACTION_TIMEOUTS.PARKED_APPROVAL);
+    await expect(promise).resolves.toMatchObject({ status: 'timeout' });
+    expect(listPendingUserQuestions()).toEqual([]);
   });
 
   it('renderer 回传 declined → 立即解析为 status=declined', async () => {

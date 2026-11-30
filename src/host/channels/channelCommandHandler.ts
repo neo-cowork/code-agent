@@ -1,12 +1,17 @@
 import type { ChannelMessage } from '../../shared/contract/channel';
+import { createLogger } from '../services/infra/logger';
 import type { ChannelCommandName } from './channelCommand';
 import { channelCommandText, formatChannelStatus } from './channelCommandI18n';
 import type { InboundAccessLocale } from './inboundAccessI18n';
 
 const STOP_RECEIPT_TIMEOUT_MS = 3_000;
+const logger = createLogger('ChannelCommand');
+
+type ChannelCommandReply = string | { text: string; afterCancel: Promise<boolean> };
 
 interface ChannelCommandOrchestrator {
   isProcessing(): boolean;
+  canStop(): boolean;
   cancel(reason: 'user'): Promise<void>;
 }
 
@@ -33,7 +38,7 @@ export async function handleChannelCommand(
   deps: ChannelCommandDeps,
   message: ChannelMessage,
   command: ChannelCommandName,
-): Promise<string> {
+): Promise<ChannelCommandReply> {
   switch (command) {
     case 'stop':
       return stopChannelRun(deps, message);
@@ -44,11 +49,14 @@ export async function handleChannelCommand(
   }
 }
 
-async function stopChannelRun(deps: ChannelCommandDeps, message: ChannelMessage): Promise<string> {
+async function stopChannelRun(deps: ChannelCommandDeps, message: ChannelMessage): Promise<ChannelCommandReply> {
   const sessionId = deps.lookupSessionId(message);
   if (!sessionId) return channelCommandText(deps.locale, 'nothingRunning');
   const orchestrator = deps.getOrchestrator(sessionId);
-  if (orchestrator?.isProcessing()) return cancelWithReceipt(deps, sessionId, orchestrator);
+  if (orchestrator?.isProcessing()) {
+    if (!orchestrator.canStop()) return channelCommandText(deps.locale, 'nothingRunning');
+    return cancelWithReceipt(deps, sessionId, orchestrator);
+  }
   if (deps.findRecoveredWaitingRun(sessionId) || deps.hasUnstoppableRun(sessionId, orchestrator != null)) {
     return channelCommandText(deps.locale, 'cannotStop');
   }
@@ -59,17 +67,19 @@ async function cancelWithReceipt(
   deps: ChannelCommandDeps,
   sessionId: string,
   orchestrator: ChannelCommandOrchestrator,
-): Promise<string> {
+): Promise<ChannelCommandReply> {
   // The in-flight turn observes this before cancel unwinds into its filler reply.
   deps.markRunStopped(sessionId);
-  let finished = false;
-  const cancelPromise = orchestrator.cancel('user').then(() => {
-    finished = true;
-  }, () => {
-    finished = false;
+  const afterCancel = orchestrator.cancel('user').then(() => true, (error: unknown) => {
+    logger.warn('Channel run cancellation failed', {
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
   });
-  await Promise.race([cancelPromise, deps.sleep(STOP_RECEIPT_TIMEOUT_MS)]);
-  return channelCommandText(deps.locale, finished ? 'stopped' : 'windingDown');
+  const stopped = await Promise.race([afterCancel, deps.sleep(STOP_RECEIPT_TIMEOUT_MS)]);
+  if (stopped) return channelCommandText(deps.locale, 'stopped');
+  return { text: channelCommandText(deps.locale, 'windingDown'), afterCancel };
 }
 
 async function startNewChannelSession(deps: ChannelCommandDeps, message: ChannelMessage): Promise<string> {

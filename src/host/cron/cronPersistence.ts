@@ -161,11 +161,11 @@ export async function deleteCronJob(jobId: string): Promise<void> {
   }
 }
 
-export async function saveCronExecution(execution: CronJobExecution): Promise<void> {
+export async function saveCronExecution(execution: CronJobExecution, cloudManualRunId?: string): Promise<void> {
   try {
     const db = getDatabase().getDb();
     if (!db) return;
-    db.prepare(`
+    const writeExecution = () => db.prepare(`
       INSERT OR REPLACE INTO cron_executions
       (id, job_id, session_id, status, scheduled_at, started_at, completed_at, duration, result, error, retry_attempt, exit_code, trigger_json, cost_usd, flat_fee, push_note)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -181,6 +181,15 @@ export async function saveCronExecution(execution: CronJobExecution): Promise<vo
       execution.flatFee ? 1 : null,
       execution.pushNote ?? null,
     );
+    if (cloudManualRunId) {
+      db.transaction(() => {
+        writeExecution();
+        db.prepare('INSERT OR REPLACE INTO cron_cloud_manual_runs (job_id, run_id, execution_id) VALUES (?, ?, ?)')
+          .run(execution.jobId, cloudManualRunId, execution.id);
+      })();
+    } else {
+      writeExecution();
+    }
   } catch (error) {
     console.error('[CronService] Failed to save execution to database:', error);
   }
@@ -289,6 +298,22 @@ export function loadRecentCronExecutions(limit: number): CronJobExecution[] {
   }
 }
 
+export function loadCloudManualExecutionId(jobId: string, runId: string): string | undefined {
+  try {
+    const db = getDatabase().getDb();
+    if (!db) return undefined;
+    const row = db.prepare(`
+      SELECT m.execution_id FROM cron_cloud_manual_runs m
+      JOIN cron_executions e ON e.id = m.execution_id AND e.job_id = m.job_id
+      WHERE m.job_id = ? AND m.run_id = ?
+    `).get(jobId, runId) as { execution_id: string } | undefined;
+    return row?.execution_id;
+  } catch (error) {
+    console.error('[CronService] Failed to look up cloud manual execution:', error);
+    return undefined;
+  }
+}
+
 export function loadCronExecutionStatus(
   executionId: string,
 ): CronJobExecution['status'] | undefined {
@@ -302,6 +327,38 @@ export function loadCronExecutionStatus(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * 云端运行幽灵 started 行清算（N-FIX-CLOUD-RUN-DUPLICATE-EXECUTION-STUCK-RUNNING）：
+ * 无 runId 的 started 帧写 `cloud:<jobId>:<runAtMs>`，带 runId 的 finished 帧写 `cloud:<runId>`——
+ * 旧版本同一次云端运行落两行，started 行永远停在 running（重启后变 interrupted）。
+ * 启动时删掉「同 job_id、同 started_at、已有终态兄弟行」的 cloud: running/interrupted 残留；
+ * 没有终态兄弟的孤行留给 markInterruptedCronExecutions 处理。
+ */
+export function deleteSettledCloudGhostExecutions(): Promise<void> {
+  try {
+    const db = getDatabase().getDb();
+    if (!db) return Promise.resolve();
+    const result = db.prepare(`
+        DELETE FROM cron_executions
+        WHERE id LIKE 'cloud:%'
+          AND status IN ('running', 'interrupted')
+          AND EXISTS (
+            SELECT 1 FROM cron_executions sibling
+            WHERE sibling.job_id = cron_executions.job_id
+              AND sibling.started_at IS cron_executions.started_at
+              AND sibling.id != cron_executions.id
+              AND sibling.status IN ('completed', 'failed', 'cancelled')
+          )
+      `).run();
+    if (result.changes > 0) {
+      console.error(`[CronService] Deleted ${result.changes} superseded cloud execution ghost row(s)`);
+    }
+  } catch (error) {
+    console.error('[CronService] Failed to delete superseded cloud execution ghosts:', error);
+  }
+  return Promise.resolve();
 }
 
 /**

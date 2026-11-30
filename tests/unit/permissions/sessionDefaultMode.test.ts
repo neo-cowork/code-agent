@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as nodePath from 'path';
 import { IPC_CHANNELS, IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
+import type { Session } from '../../../src/shared/contract';
 
 // 会话档持久化（B1 审出 MED 修复）落 CODE_AGENT_DATA_DIR：测试指到临时目录，
 // 不污染真实用户目录；每个用例前清掉持久化文件，避免跨用例泄漏。
@@ -27,6 +28,8 @@ afterAll(() => {
 const env = vi.hoisted(() => ({
   broadcasts: [] as Array<{ channel: string; data: unknown }>,
   updateSettings: vi.fn(async () => {}),
+  sessions: new Map<string, Session>(),
+  messageCounts: new Map<string, number>(),
   // 模拟 admin 门：null=admin 放行；非 null=非 admin，返回 FORBIDDEN IPC error
   adminIpcError: null as { success: false; error: { code: string; message: string } } | null,
 }));
@@ -39,7 +42,7 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 
 vi.mock('../../../src/host/platform', () => ({
   app: { getVersion: () => '0.0.0-test' },
-  AppWindow: { getFocusedWindow: () => null },
+  AppWindow: { getFocusedWindow: () => null, getAllWindows: () => [] },
   broadcastToRenderer: (channel: string, data: unknown) => {
     env.broadcasts.push({ channel, data });
   },
@@ -47,10 +50,28 @@ vi.mock('../../../src/host/platform', () => ({
 
 // settings.ipc 模块级依赖
 vi.mock('../../../src/host/ipc/adminGuard', () => ({
-  isCurrentUserAdmin: () => true,
+  isCurrentUserAdmin: () => env.adminIpcError === null,
   getAdminAccessIpcError: () => env.adminIpcError,
   ensureAdminAccessIpcError: async () => env.adminIpcError,
   assertAdminAccess: vi.fn(),
+}));
+vi.mock('../../../src/host/services/auth/authService', () => ({
+  getAuthService: () => ({ getCurrentUser: () => null }),
+}));
+vi.mock('../../../src/host/services/infra/explicitSessionProject', () => ({
+  applySessionProjectOnCreate: async () => {},
+}));
+vi.mock('../../../src/host/services/core/databaseService', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/services/core/databaseService')>(),
+  getDatabase: () => ({
+    createSession: (session: Session) => env.sessions.set(session.id, session),
+    getSession: (sessionId: string, options?: { userId?: string | null }) => {
+      const session = env.sessions.get(sessionId);
+      return session && (options?.userId === undefined || session.userId === options.userId) ? session : null;
+    },
+    getMessageCount: (sessionId: string) => env.messageCounts.get(sessionId) ?? 0,
+    logAuditEvent: vi.fn(),
+  }),
 }));
 vi.mock('../../../src/host/model/providerConnectionTest', () => ({
   resolveConnectionTestModel: () => 'test-model',
@@ -77,9 +98,11 @@ vi.mock('../../../src/host/services/core/budgetService', () => ({
 import {
   getPermissionModeManager,
   resetPermissionModeManager,
+  withSettingsPermissionDefault,
 } from '../../../src/host/permissions/modes';
 import { registerAgentHandlers } from '../../../src/host/ipc/agent.ipc';
 import { registerSettingsHandlers } from '../../../src/host/ipc/settings.ipc';
+import { SessionManager, type SessionCreateOptions } from '../../../src/host/services/infra/sessionManager';
 
 type DomainHandler = (event: unknown, request: IPCRequest) => Promise<IPCResponse>;
 type ChannelHandler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
@@ -178,23 +201,143 @@ describe('PermissionModeManager 会话档语义', () => {
 
 describe('agent.ipc 会话档读写 + 广播（单一真源）', () => {
   let handlers: Map<string, ChannelHandler>;
+  let sessions: SessionManager;
 
   beforeEach(() => {
     resetPermissionModeManager();
     env.broadcasts.length = 0;
     env.adminIpcError = null;
+    env.sessions.clear();
+    env.messageCounts.clear();
+    sessions = new SessionManager();
     const cap = captureHandlers();
     handlers = cap.handlers;
     registerAgentHandlers(cap.ipcMain, () => null);
+    registerSettingsHandlers(cap.ipcMain, () => ({
+      getSettings: () => ({}),
+      updateSettings: env.updateSettings,
+    }) as never);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await sessions.dispose();
     env.adminIpcError = null;
     resetPermissionModeManager();
   });
 
   const callAgent = (action: string, payload?: unknown) =>
     (handlers.get(IPC_DOMAINS.AGENT) as DomainHandler)(null, { action, payload } as IPCRequest);
+
+  const createTask = (options?: Partial<SessionCreateOptions>) => sessions.createSession({
+    title: 'Weekly meeting notes',
+    modelConfig: { provider: 'openai', model: 'test-model' },
+    ...options,
+  });
+  const expectMode = async (mode: string, sessionId?: string) => {
+    expect(await callAgent('getSessionPermissionMode', { sessionId })).toMatchObject({
+      success: true, data: { mode },
+    });
+  };
+  const pickMode = async (sessionId: string, mode: string, approved = false) => {
+    expect(await callAgent('setSessionPermissionMode', { sessionId, mode, approved })).toMatchObject({
+      success: true, data: { changed: true, mode },
+    });
+  };
+
+  it('inherits confirmed Full access in the draft composer and in two new user tasks', async () => {
+    const original = await createTask();
+    await expectMode('default', original.id);
+    await pickMode(original.id, 'bypassPermissions', true);
+    await expectMode('bypassPermissions');
+    await expectMode('bypassPermissions', (await createTask()).id);
+    await expectMode('bypassPermissions', (await createTask({ origin: { kind: 'manual' } })).id);
+  });
+
+  it('refreshes a reused empty draft and broadcasts its tier, preserving explicit picks and rejecting ineligible drafts', async () => {
+    const blank = await createTask();
+    const explicit = await createTask();
+    await pickMode(explicit.id, 'readOnly');
+    const used = await createTask();
+    env.messageCounts.set(used.id, 1);
+    const cron = await createTask({ origin: { kind: 'cron' } });
+    const otherOwner = await createTask({ userId: 'other-user' });
+    await pickMode((await createTask()).id, 'bypassPermissions', true);
+    env.broadcasts.length = 0;
+
+    const reuse = (sessionId: string) => callAgent('applyNewTaskPermissionModeToDraft', { sessionId });
+    expect(await reuse(blank.id)).toMatchObject({ success: true });
+    await expectMode('bypassPermissions', blank.id);
+    expect(await reuse(explicit.id)).toMatchObject({ success: true });
+    await expectMode('readOnly', explicit.id);
+    for (const session of [used, cron, otherOwner]) {
+      expect(await reuse(session.id)).toMatchObject({ success: false, error: { code: 'INELIGIBLE_PERMISSION_DRAFT' } });
+    }
+    expect(env.broadcasts).toEqual([{
+      channel: IPC_CHANNELS.PERMISSION_MODE_CHANGED,
+      data: { scope: 'session', sessionId: blank.id, mode: 'bypassPermissions' },
+    }]);
+  });
+
+  it.each(['cron', 'heartbeat', 'channel'] as const)('keeps %s tasks on the Settings default', async (kind) => {
+    await pickMode((await createTask()).id, 'bypassPermissions', true);
+    await expectMode('default', (await createTask({ origin: { kind } })).id);
+  });
+
+  it('keeps model-created, headless, retry, nested and read-only tasks on the Settings default', async () => {
+    const original = await createTask();
+    await pickMode(original.id, 'bypassPermissions', true);
+    const excludedTasks: Array<Partial<SessionCreateOptions>> = [
+      withSettingsPermissionDefault({ title: 'Delegated meeting review' }),
+      { origin: { kind: 'agent_session_manager' } },
+      { origin: { kind: 'headless' } },
+      { retryOfSessionId: original.id },
+      { parentSessionId: original.id },
+      { readOnly: true },
+    ];
+    for (const options of excludedTasks) {
+      await expectMode('default', (await createTask(options)).id);
+    }
+  });
+
+  it('uses a manual return to Ask every time for later tasks', async () => {
+    const original = await createTask();
+    await pickMode(original.id, 'bypassPermissions', true);
+    await pickMode(original.id, 'default');
+    await expectMode('default', (await createTask()).id);
+    await expectMode('default');
+  });
+
+  it('clears the remembered pick after a successful Settings change', async () => {
+    const original = await createTask();
+    await pickMode(original.id, 'bypassPermissions', true);
+    expect(await handlers.get(IPC_CHANNELS.PERMISSION_SET_MODE)!(null, 'acceptEdits')).toBe(true);
+    await expectMode('acceptEdits');
+    await expectMode('acceptEdits', (await createTask()).id);
+    await expectMode('bypassPermissions', original.id);
+  });
+
+  it('starts on the default after restart with the original explicit pick still on disk', async () => {
+    const original = await createTask();
+    await pickMode(original.id, 'bypassPermissions', true);
+    const inherited = await createTask();
+    const file = nodePath.join(tmpDataDir, 'session-permission-modes.json');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ [original.id]: 'bypassPermissions' });
+
+    resetPermissionModeManager();
+    await expectMode('bypassPermissions', original.id);
+    await expectMode('default', inherited.id);
+    await expectMode('default', (await createTask()).id);
+  });
+
+  it('falls back to the Settings default in new and reused tasks after admin access is lost', async () => {
+    const blank = await createTask();
+    await pickMode((await createTask()).id, 'bypassPermissions', true);
+    env.adminIpcError = { success: false, error: { code: 'FORBIDDEN', message: 'Admin permission required' } };
+    await expectMode('default');
+    await expectMode('default', (await createTask()).id);
+    expect(await callAgent('applyNewTaskPermissionModeToDraft', { sessionId: blank.id })).toMatchObject({ success: true });
+    await expectMode('default', blank.id);
+  });
 
   it('setSessionPermissionMode 写入真源并广播，getSessionPermissionMode 读回同值', async () => {
     const setRes = await callAgent('setSessionPermissionMode', { sessionId: 's1', mode: 'readOnly' });
