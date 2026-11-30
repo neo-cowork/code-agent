@@ -11,6 +11,7 @@ import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels';
 export const chatTranscriptZh = {
   ...turnRailZh,
 chat: {
+  previewFile: '预览文件',
   thinking: '正在思考…',
   waitingModel: '信号传输中，正在等待模型回响…',
   waitingApproval: `${WAITING_ON_USER_LABELS.zh.approval}，请处理审批卡…`,
@@ -511,6 +512,7 @@ toolDisplay: {
 export const chatTranscriptEn: typeof chatTranscriptZh = {
   ...turnRailEn,
 chat: {
+  previewFile: 'Preview file',
   thinking: 'Thinking…',
   // Echo signal (waiting on the model)
   waitingModel: 'Signal sent, awaiting model echo…',

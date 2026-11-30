@@ -1,0 +1,96 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { MessageContent } from '../../../src/renderer/components/features/chat/MessageBubble/MessageContent';
+import { zh } from '../../../src/renderer/i18n';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+
+vi.mock('../../../src/renderer/hooks/useI18n', () => ({ useI18n: () => ({ t: zh, language: 'zh' }) }));
+afterEach(cleanup);
+
+beforeAll(async () => {
+  const view = render(<MessageContent content="**Markdown ready**" isUser={false} />);
+  await waitFor(() => expect(view.container.querySelector('strong')?.textContent).toBe('Markdown ready'));
+  view.unmount();
+});
+
+function renderHtml(content: string): string {
+  return renderToStaticMarkup(<MessageContent content={content} isUser={false} />);
+}
+
+describe('MessageContent file actions', () => {
+  it.each([
+    ['!open:a.html', '打开文件'],
+    ['!open?path=a.html', '打开文件'],
+    ['!preview:a.html', '预览文件'],
+    ['!preview?path=a.html', '预览文件'],
+  ])('renders %s as one file action button', (href, title) => {
+    const html = renderHtml('[a.html](' + href + ')');
+    expect(html.match(/<button\b/g)).toHaveLength(1);
+    expect(html).toContain('title="' + title + '"');
+    expect(html).toContain('a.html</button>');
+    expect(html).not.toMatch(/!open|!preview/);
+  });
+
+  it.each([
+    ['!open:sub/quarter%20one.html', '打开文件', 'sub/quarter one.html'],
+    ['!open?path=sub%2Fa%2Bb.html', '打开文件', 'sub/a+b.html'],
+    ['!preview:report%20draft.html', '预览文件', 'report draft.html'],
+    ['!preview?unused=wrong&path=report%2Bdraft.html', '预览文件', 'report+draft.html'],
+    ['!preview:raw%ZZ.html', '预览文件', 'raw%ZZ.html'],
+    ['!open:', '打开文件', 'label.html'],
+    ['!preview?path=', '预览文件', 'label.html'],
+    ['!preview?other=ignored.html', '预览文件', 'label.html'],
+    ['!open', '打开文件', 'label.html'],
+    ['!preview', '预览文件', 'label.html'],
+  ])('uses the right target when clicking %s', async (href, title, target) => {
+    const { openPreview, workingDirectory } = useAppStore.getState();
+    const preview = vi.fn();
+    useAppStore.setState({ openPreview: preview, workingDirectory: '' });
+    try {
+      const view = render(<MessageContent content={'[label.html](' + href + ')'} isUser={false} />);
+      const button = await view.findByRole('button', { name: 'label.html' });
+      expect(button.getAttribute('title')).toBe(title);
+      expect(preview).not.toHaveBeenCalled();
+      fireEvent.click(button);
+      await waitFor(() => expect(preview).toHaveBeenCalledExactlyOnceWith(target));
+    } finally {
+      useAppStore.setState({ openPreview, workingDirectory });
+    }
+  });
+
+  it('repairs the stored dogfood sentence without leaking the open target', () => {
+    const html = renderHtml('抓好了，`example.html`(!open:example.html) 已保存在当前任务文件夹里，577 字节。');
+    expect(html).not.toMatch(/\(!open|!open:/);
+    expect(html.match(/<button\b/g)).toHaveLength(1);
+    expect(html).toContain('example.html</button>');
+    expect(html).toContain('已保存在当前任务文件夹里，577 字节。');
+  });
+
+  it.each([
+    ['`example.html`(!open)', 'example.html'],
+    ['`example.html`(!open?path=example.html)', 'example.html'],
+    ['`report.html`(!preview:report(v2).html)', 'report.html'],
+    ['``report_[v2].html``(!preview?path=report.html)', 'report_[v2].html'],
+    ['`report.html`(!preview)', 'report.html'],
+  ])('repairs %s while preserving the literal label', (content, label) => {
+    const html = renderHtml(content);
+    expect(html.match(/<button\b/g)).toHaveLength(1);
+    expect(html).toContain(label + '</button>');
+    expect(html).not.toMatch(/!open|!preview/);
+  });
+
+  it.each([
+    ['```text\n', '\n```'],
+    ['~~~~text\n', '\n~~~~'],
+    ['> ```text\n> ', '\n> ```'],
+    ['`` ', ' ``'],
+  ])('keeps the example inside %j as literal code', (before, after) => {
+    const literal = '`example.html`(!open:example.html)';
+    const html = renderHtml(before + literal + after);
+    expect(html).toContain(literal);
+    expect(html).not.toContain('title="打开文件"');
+  });
+});

@@ -12,6 +12,8 @@ import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { wrapFilePathsInBackticks, wrapTicketsAsLinks } from './filePathProcessor';
 import { parseRunHref } from './runHref';
+import { parseFileActionHref } from './fileActionHref';
+import { normalizeFileActionLinks } from './normalizeFileActionLinks';
 import { RunCommandCard } from './RunCommandCard';
 import { dedupeCodeCopyLinks } from './dedupeCodeCopyLinks';
 import { parseLeadingTriggerToken } from './triggerTokenHighlight';
@@ -179,7 +181,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   const prepareSlice = useCallback((raw: string) => {
     const cleaned = filterSystemTags(raw);
     const noRawHtml = stripRawHtmlOutsideCode(cleaned);
-    const withTickets = wrapTicketsAsLinks(noRawHtml);
+    const withTickets = wrapTicketsAsLinks(normalizeFileActionLinks(noRawHtml));
     return dedupeCodeCopyLinks(wrapFilePathsInBackticks(withTickets));
   }, []);
   const preparedContent = useMemo(() => prepareSlice(markdownSource), [markdownSource, prepareSlice]);
@@ -439,12 +441,13 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         }
 
         // IACT: [filepath](!open) — click to open file in editor/Finder
-        if (href === '!open') {
-          const text = plainText(children);
+        const fileAction = parseFileActionHref(href);
+        if (fileAction?.action === 'open') {
+          const target = fileAction.target || plainText(children);
           return (
             <button
               type="button"
-              onClick={() => void handleOpenFile(text)}
+              onClick={() => void handleOpenFile(target)}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-blue-500/10 text-badge-info hover:bg-blue-500/20 hover:text-badge-info border border-badge-info/20 hover:border-badge-info/40 transition-all cursor-pointer text-sm font-medium"
               title={t.deliverable.openFile}
             >
@@ -455,16 +458,16 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         }
 
         // IACT: [filepath](!preview) — click to preview in PreviewPanel
-        if (href === '!preview') {
-          const text = plainText(children);
+        if (fileAction?.action === 'preview') {
+          const target = fileAction.target || plainText(children);
           return (
             <button
               type="button"
               onClick={() => {
-                useAppStore.getState().openPreview(text);
+                useAppStore.getState().openPreview(target);
               }}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-violet-500/10 text-badge-accent hover:bg-violet-500/20 hover:text-badge-accent border border-badge-accent/20 hover:border-badge-accent/40 transition-all cursor-pointer text-sm font-medium"
-              title="预览文件"
+              title={t.chat.previewFile}
             >
               <Eye className="w-3 h-3 opacity-60" />
               {children}
