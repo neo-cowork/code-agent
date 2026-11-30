@@ -68,10 +68,11 @@ import { useWorkDetailPolicy } from '../../../utils/workDetailPolicy';
 import { useVoiceLiveRuntime } from '../../../hooks/useVoiceLiveRuntime';
 import { hasPendingPermissionForSession, hasQueuedPermissionForSession } from '../../../utils/sessionNeedsInput';
 import { useSessionTurnActive } from '../../../hooks/useSessionTurnActive';
-import { resolveBusySignal } from '../../../utils/turnBusySignal';
+import { useBusySignal } from '../../../hooks/useBusySignal';
 import { useTurnCardExpansion } from './useTurnCardExpansion';
 import { hasFoldHiddenMiddle, isNodeSkippedInMiddle } from './turnFoldVisibility';
 import { getObservedCronRunStatusForSession, hasParkedApprovalClosure, isLiveCronRunStatusKind, subscribeObservedCronRunStatus } from './cronRunSessionStatus';
+import { interpolatePlural } from '../../../i18n/interpolate';
 interface TurnCardProps {
   turn: TraceTurn;
   sessionId?: string;
@@ -191,7 +192,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   const lastIndex = displayNodes.length - 1;
   const lastDisplay = displayNodes[lastIndex];
   const lastDisplayNode = lastDisplay && lastDisplay.kind !== 'tool_group' ? lastDisplay.node : null;
-  const busySignal = resolveBusySignal(turn);
+  const busySignal = useBusySignal(turn, sessionId);
   const lastNodeIsStreamingText =
     busySignal === 'text-caret' &&
     !!lastDisplayNode &&
@@ -865,11 +866,11 @@ function getTurnCompletionSignal(turn: TraceTurn, t: Translations): string | nul
   const artifacts = turn.nodes.find((node) => node.turnTimeline?.kind === 'artifact_ownership')?.turnTimeline?.artifactOwnership;
   const deliverableArtifacts = artifacts?.filter((item) => !isReadOnlyArtifactOwnershipItem(item)) ?? [];
   if (deliverableArtifacts.length && turn.status !== 'completed') {
-    return t.turnRun.outputsSignal.replace('{count}', String(deliverableArtifacts.length));
+    return interpolatePlural(t.turnRun.outputsSignal, deliverableArtifacts.length);
   }
   const toolCount = turn.nodes.filter((node) => node.type === 'tool_call').length;
   if (toolCount > 0 && turn.status !== 'completed') {
-    return t.turnRun.toolsSignal.replace('{count}', String(toolCount));
+    return interpolatePlural(t.turnRun.toolsSignal, toolCount);
   }
   return null;
 }

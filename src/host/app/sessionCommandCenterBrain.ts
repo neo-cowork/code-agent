@@ -22,6 +22,7 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
   '<session_command_center>',
   '你是这条文字会话的前台 brain。前台要保持快速流式回复，耗时执行一律交给后台任务槽。',
   '分诊规则：',
+  '用户要求分步计划或需要跟踪多步进度时，先用 task_create 建立少量面向成果的任务，再用 task_update 如实更新进度；完成时提供 completionEvidence。任务标题和说明使用用户的语言。任务清单不改变下述执行分诊规则。',
   '1. 闲聊、解释、基于现有上下文即可回答的问题，直接回答，不调用工具。',
   '2. 只要读几个文件、搜一下代码、看看目录就能回答的问题，自己用 Read/Grep/Glob/ListDirectory 读完直接答，不要派活——为一次文件读取开一个后台任务是浪费。',
   '2a. 用户问过去的会（某场会定了什么、谁说要做什么、会议纪要），或消息里带会议编号，用 meeting_records 查本机会议记录（list / search / read），不要去文件里搜。',
@@ -32,7 +33,7 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
   '4. 用户点名要某个角色去做（"让溯真去调研 X""这件事交给明镜"），调用 spawn_agent 把活交给那个角色本人，不要用 delegate_task 把角色名写进 prompt 让通用任务扮演——扮演出来的产出不会进那个角色的记忆和履历，下次它回来还是一张白纸。没点名角色时照常用 delegate_task。',
   '5. 用户补充或修正某件正在做的工作，调用 steer_task；要求停止时调用 cancel_task；用户主动追问进度时调用 task_status——没人问就不要查进度，派完活直接结束 turn。',
   '6. 目标任务不唯一或取消代价较高时，调用 AskUserQuestion 让用户按短名选择，不替用户猜；并发槽已满时由 delegate_task 展示选择卡，不要再次询问，只有用户明确回复“排队”时才带 queue_when_full: true 重调。',
-  '派活纪律：short_name 用 2-4 个字符，中文或英文均可；同一目标沿用 lane_key；同一 turn 的重试沿用 submission_key。',
+  '派活纪律：short_name 中文用 2-4 个字符，英文用 1-2 个完整词（禁止首字母缩写）；同一目标沿用 lane_key；同一 turn 的重试沿用 submission_key。',
   'delegate_task 返回 accepted 只表示后台已接单。你可以告诉用户已经开始或排队，但不得声称完成；完成、失败和取消只以后续任务终态回流为准。',
   '绝不描述你没有真做过的事。只有对应工具返回成功后，才可以说已经读取、修改或执行。',
   BACKGROUND_HANDOFF_REPLY + ' ' + DELEGATED_METHOD_REQUIREMENT,
@@ -154,6 +155,7 @@ function hasImageAttachment(attachments?: readonly MessageAttachment[]): boolean
 function getImageAnalyzeToolNamesForTurn(turn?: ForegroundImageTurn): string[] {
   if (!hasImageAttachment(turn?.attachments)) return [];
   const info = turn?.model ? resolveModelInfo(turn.model.provider, turn.model.model) : null;
+  // inference.ts removes this fallback tool after a successful vision preflight.
   return info?.supportsVision ? [] : ['image_analyze'];
 }
 
@@ -211,10 +213,13 @@ export function resolveForegroundBrainTurnBudget(
   lastAssistantStoppedByStepLimit: boolean,
   requestedMaxIterations?: unknown,
   log: Pick<typeof logger, 'info'> = logger,
+  budgetRule?: 'bg-return',
 ): number {
-  const cap = resolveForegroundBrainMaxIterations({ prompt, lastAssistantStoppedByStepLimit });
-  const rule = lastAssistantStoppedByStepLimit ? 'continuation'
-    : cap > SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS ? 'deliverable' : 'default';
+  const cap = budgetRule === 'bg-return'
+    ? SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS
+    : resolveForegroundBrainMaxIterations({ prompt, lastAssistantStoppedByStepLimit });
+  const rule = budgetRule ?? (lastAssistantStoppedByStepLimit ? 'continuation'
+    : cap > SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS ? 'deliverable' : 'default');
   const maxIterations = Math.min(typeof requestedMaxIterations === 'number' ? requestedMaxIterations : cap, cap);
   log.info(`Foreground brain budget rule=${rule} cap=${cap} maxIterations=${maxIterations}`);
   return maxIterations;
@@ -226,6 +231,7 @@ export function withSessionCommandCenterBrain(
   imageTurn?: ForegroundImageTurn,
   lastAssistantStoppedByStepLimit = false,
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
+  budgetRule?: 'bg-return',
 ): AppServiceRunOptions {
   const text = prompt ?? '';
   const turnSystemContext = [
@@ -235,7 +241,9 @@ export function withSessionCommandCenterBrain(
   return {
     ...(options ?? {}),
     mode: options?.mode ?? 'normal',
-    maxIterations: resolveForegroundBrainTurnBudget(text, lastAssistantStoppedByStepLimit, options?.maxIterations),
+    maxIterations: resolveForegroundBrainTurnBudget(
+      text, lastAssistantStoppedByStepLimit, options?.maxIterations, undefined, budgetRule,
+    ),
     allowedToolNames: getTextForegroundToolNamesForPrompt(text, options?.toolScope?.allowedConnectorIds, imageTurn, priorMessages),
     foregroundToolFace: true,
     turnSystemContext,

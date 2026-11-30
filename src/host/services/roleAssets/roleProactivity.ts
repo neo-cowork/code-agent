@@ -19,6 +19,7 @@ import {
   stripWakeMarkup,
   topicExcludeHits,
 } from './wakeRationale';
+import { recordWakeDecision, WAKE_LEDGER_PROMPT } from './roleWakeLedger';
 import { withRoleWakeAutomation } from './roleWakeAutomation';
 import { assertUnattendedBudgetAvailable } from './unattendedBudgetGate';
 import { getKnownToolNames } from '../../tools/knownToolNames';
@@ -136,6 +137,7 @@ export function buildWakePrompt(
     '5. 若决策是 report 或 suggest，末尾还必须带：',
     '   <rationale>为什么现在值得打扰用户，最多两句。必须来自你实际检查到的履历或产物，不许事后编。</rationale>',
     '   <evidence>依据：会话 / 文件 / 记忆条目的引用；没有就留空</evidence>',
+    ...WAKE_LEDGER_PROMPT,
     '',
     `预算约束：你最多有 ${ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS} 轮工具调用，超出会被强制结束，重要的事先做。`,
   ];
@@ -273,27 +275,6 @@ export async function wakeRole(
     return { roleId, trigger, status: 'skipped', skipReason: 'quiet_hours' };
   }
 
-  // ---- 步骤 2：空产物守卫（成本闸）+ 外部增量巡检 ----
-  // cadence 醒来的输入是"自己经手过的产物"；履历里没有任何产物条目（排除醒来记录本身）
-  // 就没有东西可巡检，确定性静默，不烧模型 token。event 触发不受此限（run 总结的输入是 runSummary）。
-  let externalDelta: Awaited<ReturnType<typeof resolveWakeExternalDelta>> | undefined;
-  if (trigger === 'cadence') {
-    const allHistory = await loadRoleHistory(roleId, Number.MAX_SAFE_INTEGER);
-    const productEntries = allHistory.filter((l) => !l.includes(ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX));
-    externalDelta = await resolveWakeExternalDelta({ roleId, hasProducts: productEntries.length > 0, lastWakeDate: lastWakeDateFromHistory(allHistory), config });
-    if (productEntries.length === 0 && externalDelta.sourceNames.length === 0) {
-      logger.info('Wake resolved to silence: no products in history', { roleId, trigger });
-      await appendRoleHistory(roleId, {
-        date: new Date().toISOString().slice(0, 10),
-        artifactLabel: wakeHistoryLabel(trigger),
-        artifactRef: '-',
-        summary: '巡检无需行动（履历中没有产物）',
-      });
-      return { roleId, trigger, status: 'completed', decision: 'silence', summary: '履历中没有产物，无需巡检' };
-    }
-  }
-
-  // ---- 步骤 3：实例化（带记忆；非持久化角色在这里抛错）----
   const { getSessionManager } = await import('../infra/sessionManager');
   const { getConfigService } = await import('../core/configService');
   const { resolveSessionDefaultModelConfig } = await import('../core/sessionDefaults');
@@ -312,13 +293,45 @@ export async function wakeRole(
     ?? settings.workspace?.recentDirectories?.[0]
     ?? settings.workspace?.defaultDirectory;
 
+  const now = new Date();
+  const recordDecision = (input: Parameters<typeof recordWakeDecision>[4]) =>
+    recordWakeDecision(roleId, trigger, workspacePath, now.getTime(), input);
+
+  // ---- 步骤 2：空产物守卫（成本闸）+ 外部增量巡检 ----
+  // cadence 醒来的输入是"自己经手过的产物"；履历里没有任何产物条目（排除醒来记录本身）
+  // 就没有东西可巡检，确定性静默，不烧模型 token。event 触发不受此限（run 总结的输入是 runSummary）。
+  let externalDelta: Awaited<ReturnType<typeof resolveWakeExternalDelta>> | undefined;
+  if (trigger === 'cadence') {
+    const allHistory = await loadRoleHistory(roleId, Number.MAX_SAFE_INTEGER);
+    const productEntries = allHistory.filter((l) => !l.includes(ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX));
+    const { allowedToolNames: declaredWakeTools } = await resolveWakeRunToolScope(roleId);
+    externalDelta = await resolveWakeExternalDelta({
+      roleId,
+      hasProducts: productEntries.length > 0,
+      lastWakeDate: lastWakeDateFromHistory(allHistory),
+      config,
+      ...(declaredWakeTools ? { roleToolNames: declaredWakeTools } : {}),
+    });
+    if (productEntries.length === 0 && externalDelta.sourceNames.length === 0) {
+      logger.info('Wake resolved to silence: no products in history', { roleId, trigger });
+      await appendRoleHistory(roleId, {
+        date: new Date().toISOString().slice(0, 10),
+        artifactLabel: wakeHistoryLabel(trigger),
+        artifactRef: '-',
+        summary: '巡检无需行动（履历中没有产物）',
+      });
+      const decision = await recordDecision({ decision: 'silence', silenceReason: 'no_products' });
+      return { roleId, trigger, status: 'completed', decision, summary: '履历中没有产物，无需巡检' };
+    }
+  }
+
+  // ---- 步骤 3：实例化（带记忆）----
   const instantiation = await instantiateRole(roleId, trigger, {
     task: `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}（${trigger}）`,
     workspacePath,
   });
 
   // ---- 步骤 4：创建醒来会话（origin 标记 role-cadence，防 event 递归触发）----
-  const now = new Date();
   const titleStamp = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   const session = await sessionManager.createSession({
     title: `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX} ${titleStamp}`,
@@ -449,6 +462,14 @@ export async function wakeRole(
       }
     }
 
+    const committedDecision = await recordDecision({
+      decision, finalOutput, rationale: parsedRationale.rationale, summary,
+      preserveReport: parsedDecision === 'silence',
+      ...(excluded ? { silenceReason: 'excluded_topic' } : {}),
+    });
+    if (committedDecision !== decision) summary = '';
+    decision = committedDecision;
+
     // ---- 步骤 7：沉默处理（归档会话，不打扰用户）----
     if (decision === 'silence') {
       await sessionManager.archiveSession(session.id);
@@ -460,7 +481,7 @@ export async function wakeRole(
         notificationService.notifyRoleWakeOutput({
           sessionId: session.id,
           title: `${roleId} · ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`,
-          body: summary || `角色 ${roleId} 醒来产出了新内容`,
+          body: summary, roleId,
         });
       }
       logger.info('Wake completed with output', { roleId, trigger, decision, sessionId: session.id });

@@ -24,6 +24,7 @@ import {
   getStrictBrowserComputerActionCatalogForArgs,
   normalizeBrowserComputerCatalogToolName,
 } from '../../shared/utils/browserComputerActionCatalog';
+import type { SkillSource } from '../../shared/contract/agentSkill';
 import { classifyShellDesktopAutomation } from '../permissions/shellDesktopAutomation';
 import { isBashToolName } from './toolNames';
 import type { BrowserService } from '../services/infra/browserService';
@@ -45,14 +46,17 @@ function probeChangesReadRoot(command: unknown, workingDirectory: string, worksp
   const auth = { workingDirectory, workspaceRoot, homeDir: os.homedir(), userTexts: [], attachmentPaths: [] };
   let directory = workingDirectory;
   let outside = false;
-  for (const { cmd } of plan.steps) {
-    if (cmd.kind === 'cd') {
-      directory = path.resolve(directory, cmd.path);
-      // Conditional cd steps may be skipped. Once a branch can leave the roots,
-      // a later syntactic cd cannot prove that every read has returned inside.
-      outside ||= authorizeProbePath(directory, auth) === null;
-    } else if (outside && ['file-read', 'file-loop', 'ls', 'xattr', 'test', 'python'].includes(cmd.kind)) {
-      return true;
+  for (const step of plan.steps) {
+    // `when` 是 `if` 的分支语句：条件本身读一次路径，分支里的命令照样要看
+    for (const cmd of step.cmd.kind === 'when' ? [step.cmd.test, step.cmd.cmd] : [step.cmd]) {
+      if (cmd.kind === 'cd') {
+        directory = path.resolve(directory, cmd.path);
+        // Conditional cd steps may be skipped. Once a branch can leave the roots,
+        // a later syntactic cd cannot prove that every read has returned inside.
+        outside ||= authorizeProbePath(directory, auth) === null;
+      } else if (outside && ['file-read', 'file-loop', 'ls', 'xattr', 'test', 'stat', 'python'].includes(cmd.kind)) {
+        return true;
+      }
     }
   }
   return false;
@@ -463,11 +467,17 @@ export function userDeniedGoalStickyError(toolName: string): HostReasonPayload {
 
 /**
  * 权限分类三分支解析 + 档位改写：
- * 1. policy always_confirm / skill 边界违规 → 直接 ask（跳过 classifier）；
- * 2. 其余走 classifier；
- * 3. readOnly 档 / 解析不出的写目标+路径 deny：只把 classifier 的 approve 降级为 ask
+ * 1. policy always_confirm → 直接 ask（跳过 classifier，同形缺口另行立项）；
+ * 2. 走 classifier（shell-desktop-automation → browser/computer consequence → classifyPermission）：
+ *    硬 deny（危险命令 / deny 规则）保持原判——skill 边界不能把 deny 洗成可批卡
+ *    （与 toolExecutor 的「Protected write means "cannot auto-approve", not "skip the
+ *    classifier"」同一不变量）；
+ * 3. 非 deny 且 skill 边界违规 → 边界 ask 在档位改写之前直接返回（例外 ADR-092：
+ *    完全访问档下内置 skill 的边界违规不 ask，落入第 2 步正常分类的其余档位改写），
+ *    档位免确认因此无法把边界 ask 升回 approve；
+ * 4. readOnly 档 / 解析不出的写目标+路径 deny：只把 classifier 的 approve 降级为 ask
  *    （deny 保持原判，危险命令不弱化）；
- * 4. B1 档位免确认（审出 MED：bypass/acceptEdits 曾在主判定链零消费、纯虚标）：
+ * 5. B1 档位免确认（审出 MED：bypass/acceptEdits 曾在主判定链零消费、纯虚标）：
  *    bypassPermissions=写入+执行免确认，acceptEdits=仅文件编辑类写入免确认（出站/进程类仍 ask）——只把 ask 升级为
  *    approve，deny / exec-policy forbidden / policy always_confirm / skill 边界 /
  *    前置 validateCommand 硬毙全部照常生效。
@@ -480,7 +490,7 @@ export async function resolveToolPermissionClassification(input: {
   params: Parameters<typeof classifyPermission>[1];
   policyForcesConfirmation: boolean;
   unresolvedWriteTargetForcesAsk?: boolean;
-  boundaryViolation: { skillName: string; allowedTools: readonly string[] } | undefined;
+  boundaryViolation: { skillName: string; allowedTools: readonly string[]; source?: SkillSource } | undefined;
   workingDirectory: string;
   workspaceRoot?: string;
   permissionLevel: ToolPermissionLevel;
@@ -527,27 +537,13 @@ export async function resolveToolPermissionClassification(input: {
       ),
     };
   }
-  if (input.boundaryViolation) {
-    return {
-      decision: 'ask',
-      reason: `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
-      hostReason: createHostReason(
-        HostReasonCode.PermissionSkillBoundaryConfirmationRequired,
-        `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
-        { toolName: input.executionToolName },
-      ),
-      confidence: 1,
-      cached: false,
-      external,
-      traceStep: createTraceStep(
-        'permission_classifier',
-        'skill.allowed-tools-boundary',
-        'ask',
-        `Outside skill "${input.boundaryViolation.skillName}" tool boundary`,
-        input.permStartTime,
-      ),
-    };
-  }
+  // ADR-092：用户选了完全访问时，内置 skill（随包发布、清单由我们维护）漏列的工具不再弹边界卡，
+  // 落入下方正常分类——deny、完全访问档本就保留的确认（工作区外写入、peer 来源等）照常生效。
+  // 其余来源与缺省来源仍按 GAP-001 ask。
+  const fullAccessBuiltinBoundary = input.sessionPermissionMode === 'bypassPermissions'
+    && input.boundaryViolation?.source === 'builtin';
+  // 先跑 classifier 再看边界：把边界 ask 提前会让 classifier 的硬 deny（危险命令 / deny 规则）
+  // 藏在一张用户可批的卡后面——「不可自动放行」不等于「跳过 classifier」（#1727 同一不变量）。
   const shellDesktopAutomation = isBashToolName(input.policyToolName)
     ? classifyShellDesktopAutomation(input.params.command)
     : null;
@@ -587,6 +583,30 @@ export async function resolveToolPermissionClassification(input: {
       permissionLevel,
       workingDirectoryFromToolCall: true,
     });
+  }
+  if (classification.decision !== 'deny' && input.boundaryViolation && !fullAccessBuiltinBoundary) {
+    // 非 deny 且边界违规 → 档位改写之前直接返回边界 ask：permissionModeAutoApproves
+    // （bypass/acceptEdits）不得把它升回 approve。deny 不进此分支，保持原判落下方链路
+    // （后续改写只碰 approve/ask，危险命令不会变成可批卡）。
+    return {
+      decision: 'ask',
+      reason: `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
+      hostReason: createHostReason(
+        HostReasonCode.PermissionSkillBoundaryConfirmationRequired,
+        `Tool "${input.executionToolName}" is outside skill "${input.boundaryViolation.skillName}" allowed-tools boundary (${input.boundaryViolation.allowedTools.join(', ')})`,
+        { toolName: input.executionToolName },
+      ),
+      confidence: 1,
+      cached: false,
+      external,
+      traceStep: createTraceStep(
+        'permission_classifier',
+        'skill.allowed-tools-boundary',
+        'ask',
+        `Outside skill "${input.boundaryViolation.skillName}" tool boundary`,
+        input.permStartTime,
+      ),
+    };
   }
   if (input.readOnlyForcesConfirmation && !excelRead && classification.decision === 'approve') {
     const opLabel = input.permissionLevel === 'write' ? '写入'

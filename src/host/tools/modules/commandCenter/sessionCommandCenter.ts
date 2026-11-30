@@ -1,4 +1,5 @@
-import { buildDelegatedTaskPrompt, isDelegatedTaskPrompt } from '../../../services/commandCenter/delegationGuidance';
+import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt } from '../../../services/commandCenter/delegationGuidance';
+import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
 import type {
   CanUseToolFn,
   ToolContext,
@@ -34,7 +35,9 @@ import {
 } from './sessionCommandCenter.schema';
 
 import { getSessionManager } from '../../../services/infra/sessionManager';
-import { sessionTaskStatusLabel } from '../../../../shared/i18n/sessionTaskStatus';
+import { formatDelegateTaskReceipt, sessionTaskStatusLabel } from '../../../../shared/i18n/sessionTaskStatus';
+import type { SessionTaskResultStatusWordLocale } from '../../../../shared/constants/sessionCommandCenter';
+import { resolveSessionTaskResultLocale } from '../../../services/commandCenter/sessionTaskResultLocale';
 
 const WORKSPACE_REQUIRED_MESSAGE = '没有可写的项目根，请先选择项目或添加目录。';
 const OVERFLOW_QUESTION_HEADER = '任务已满';
@@ -46,19 +49,31 @@ function stringArg(args: Record<string, unknown>, key: string): string {
   return typeof args[key] === 'string' ? args[key].trim() : '';
 }
 
-/** Keep the UI/reference key compact even when a provider emits an English phrase. */
+const MAX_LATIN_SHORT_NAME_LENGTH = 24;
+
+/** Keep the UI/reference key compact and readable (2-4 CJK chars, or 1-2 Latin words up to 24 chars). */
 export function normalizeSessionTaskShortName(value: string, title: string): string {
   const compact = value.replace(/\s+/g, '').trim();
-  const chars = Array.from(compact);
+  let chars = Array.from(compact);
   if (chars.length >= 2 && chars.length <= 4) return compact;
 
   if (chars.length > 4) {
-    const words = compact.match(/[A-Z][a-z0-9]*|[a-z0-9]+/g);
-    if (words && words.length >= 2) {
-      const initials = words.map((word) => Array.from(word)[0]).join('').toUpperCase();
-      if (Array.from(initials).length >= 2 && Array.from(initials).length <= 4) return initials;
+    // Kana shares modifier letters across scripts. Also retain its two combining voicing marks.
+    const cjkChars = compact.match(
+      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3099\u309A]|(?=\p{Modifier_Letter})[\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]/gu,
+    );
+    if (cjkChars) {
+      if (cjkChars.length >= 2) return cjkChars.slice(0, 4).join('');
+      chars = cjkChars;
+    } else {
+      const words = value.match(/[\p{L}\p{N}]+/gu);
+      if (words && words.length > 0) {
+        const joined = words.slice(0, 2).join(' ');
+        if (Array.from(joined).length <= MAX_LATIN_SHORT_NAME_LENGTH) return joined;
+        return Array.from(words[0]).slice(0, MAX_LATIN_SHORT_NAME_LENGTH).join('');
+      }
+      chars = [];
     }
-    return chars.slice(0, 4).join('');
   }
 
   const titleChars = Array.from(title.replace(/\s+/g, '').trim());
@@ -91,18 +106,19 @@ async function permit(
     : { ok: false, error: `permission denied: ${decision.reason}`, code: 'PERMISSION_DENIED' };
 }
 
-export function describeDelegateTaskResult(result: Exclude<SpawnSessionTaskResult, { outcome: 'requires_choice' }>): string {
+export function describeDelegateTaskResult(
+  result: Exclude<SpawnSessionTaskResult, { outcome: 'requires_choice' }>,
+  locale: SessionTaskResultStatusWordLocale = resolveSessionTaskResultLocale(),
+): string {
   const { task } = result;
-  const retryContext = task.retryOf
-    ? `这是第 ${task.attempt} 次尝试；上一次${sessionTaskStatusLabel(task.retryOf.status)}${task.retryOf.detail ? `：${task.retryOf.detail}` : '。'}`
-    : '';
-  if (result.outcome === 'reused') {
-    return `继续跟踪「${task.shortName}」，当前${sessionTaskStatusLabel(task.status)}${task.detail ? `：${task.detail}` : '。'}${task.attempt > 1 ? `这是第 ${task.attempt} 次尝试。` : ''}`;
-  }
-  if (result.outcome === 'queued') {
-    return `已把「${task.shortName}」加入排队，空闲后自动开始。${retryContext}`;
-  }
-  return `后台任务「${task.shortName}」已开始，尚未完成；完成后会在这里告诉你结果。${retryContext}`;
+  return formatDelegateTaskReceipt(locale, {
+    outcome: result.outcome,
+    shortName: task.shortName,
+    status: task.status,
+    detail: task.detail,
+    attempt: task.attempt,
+    retryOf: task.retryOf,
+  });
 }
 
 function sessionTaskMeta(
@@ -170,7 +186,12 @@ export async function executeDelegateTask(
   if (ctx.sourceMessageId) {
     try {
       const source = (await getSessionManager().getMessages(session)).find((message) => message.id === ctx.sourceMessageId);
-      if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') originalRequest = source.content;
+      if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') {
+        // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
+        // 只剩提示残留时当没有原文（不以免责声明充数）。
+        const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
+        if (cleanedSource.trim()) originalRequest = cleanedSource;
+      }
     } catch (error) {
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
     }
@@ -188,6 +209,7 @@ export async function executeDelegateTask(
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
     options: {
       mode: 'normal',
+      displayContent: delegatedPlanText(prompt),
       toolScope: ctx.toolScope,
       executionIntent: ctx.executionIntent,
     },

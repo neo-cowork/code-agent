@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ConfirmPromptHost } from '../../../src/renderer/components/ConfirmPromptHost';
 import React from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,6 +54,7 @@ vi.mock('../../../src/renderer/utils/osNotification', () => ({
 
 vi.mock('../../../src/renderer/services/sessionAutomationClient', () => ({
   sessionAutomationClient: {
+    listOutboundDrafts: async () => [],
     listParkedApprovals: vi.fn().mockResolvedValue([]),
     listPendingReview: vi.fn().mockResolvedValue([]),
     countPendingReview: vi.fn().mockResolvedValue(0),
@@ -207,8 +209,7 @@ describe('CronCenterPanel visible-list detail invariant (FB-1428)', () => {
   });
 
   it('deleting the only matching task clears detail without jumping to hidden tasks, and clearing search restores default selection', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
-    render(<CronCenterPanel onClose={() => undefined} />);
+    render(<><CronCenterPanel onClose={() => undefined} /><ConfirmPromptHost /></>);
 
     await screen.findByTestId('cron-job-detail');
     await waitFor(() => expect(useCronStore.getState().isLoading).toBe(false));
@@ -229,6 +230,8 @@ describe('CronCenterPanel visible-list detail invariant (FB-1428)', () => {
       fireEvent.click(within(matchedDetail).getByRole('button', { name: '删除' }));
     });
 
+    const dialog = await screen.findByRole('dialog', { name: '删除定时任务' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }));
     await waitFor(() => expect(cronClient.deleteJob).toHaveBeenCalledWith('job-water'));
     await waitFor(() => expect(useCronStore.getState().isLoading).toBe(false));
 
@@ -375,5 +378,21 @@ describe('CronCenterPanel visible-list detail invariant (FB-1428)', () => {
     // 详情必须是通知对应任务，而不是挂载回写把选中清成 null 后回落到的列表第一个任务。
     expect(within(screen.getByTestId('cron-job-detail')).getByRole('heading', { name: '喝水提醒' })).toBeTruthy();
     expect(useCronStore.getState().selectedJobId).toBe('job-water');
+  });
+});
+
+describe('CronCenterPanel 内置维护任务不自动选中', () => {
+  it('全新安装只有内置维护任务：列表显示「还没有自动化任务」，详情为空态，不自动选中', async () => {
+    jobsInBackend = [makeJob({
+      id: 'job-builtin',
+      name: '[Maintenance] Light Memory consolidation',
+      tags: ['light-memory-consolidation'],
+    })];
+    render(<CronCenterPanel onClose={() => undefined} />);
+
+    expect(await screen.findByText('还没有自动化任务')).toBeTruthy();
+    expect(screen.getByTestId('cron-builtin-group-toggle').textContent).toBe('系统自动维护（1）');
+    expectEmptyDetailWithoutActions();
+    expect(useCronStore.getState().selectedJobId).toBeNull();
   });
 });

@@ -18,6 +18,7 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { RENDERER_POLLING } from '../../shared/constants';
 import { createFolderBatchUpload } from './folderBatchUpload';
 import { createPermissionSnapshotRetention } from './permissionSnapshotRetention';
+import { createSSEEventDelivery } from './sseEventDelivery';
 import { getLocalBridgeClient } from '../services/localBridge';
 import { useLocalBridgeStore } from '../stores/localBridgeStore';
 import { localToolAbortRegistry } from './localToolAbortRegistry';
@@ -26,7 +27,7 @@ import {
   getServerReconnectingMessage,
   reportServerUnreachable,
 } from '../utils/serverConnectionMonitor';
-import { getServerConnectionStatus } from '../stores/serverConnectionStore';
+import { getServerConnectionStatus, useServerConnectionStore } from '../stores/serverConnectionStore';
 import { logPermissionClickExit } from '../services/permissionClickLog';
 import { useAppStore } from '../stores/appStore';
 import { domainFailureMessage, httpFailureMessage, readProjectSourceTrustHttpFields, readRetryAfterSeconds, UploadFailureError, uploadFailureMessage } from '../utils/httpFailureMessage';
@@ -80,22 +81,6 @@ type ExtractExcelTextResult = Awaited<ReturnType<CommandBridgeAPI['extractExcelT
 type ExtractExcelJsonResult = Awaited<ReturnType<CommandBridgeAPI['extractExcelJson']>>;
 type ExtractDocxHtmlResult = Awaited<ReturnType<CommandBridgeAPI['extractDocxHtml']>>;
 type TranscribeSpeechResult = Awaited<ReturnType<CommandBridgeAPI['transcribeSpeech']>>;
-
-function dispatchSSEPayload(
-  channel: string,
-  args: unknown,
-  callbacks: Set<EventCallback> | undefined,
-): void {
-  if (!callbacks) return;
-
-  if (channel === IPC_CHANNELS.AGENT_EVENT_BATCH) {
-    callbacks.forEach((cb) => cb(args));
-    return;
-  }
-
-  const eventArgs: unknown[] = Array.isArray(args) ? args as unknown[] : [args];
-  callbacks.forEach((cb) => cb(...eventArgs));
-}
 
 function isRecord(data: unknown): data is Record<string, unknown> {
   return typeof data === 'object' && data !== null && !Array.isArray(data);
@@ -189,12 +174,6 @@ function normalizeIpcTransportFailure(channel: string, status: number | null, me
   };
 }
 
-function normalizeStringArray(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === 'string')
-    : [];
-}
-
 function normalizeUnknownRows(value: unknown): unknown[][] {
   return Array.isArray(value)
     ? value.filter((row): row is unknown[] => Array.isArray(row)).map((row) => [...row])
@@ -246,10 +225,13 @@ function normalizeExcelJsonResult(value: unknown): ExtractExcelJsonResult {
       const rangeStart = normalizeSheetRangeStart(sheet.rangeStart);
       return {
         name: getStringField(sheet, 'name') ?? '',
-        headers: normalizeStringArray(sheet.headers),
+        headers: Array.isArray(sheet.headers)
+          ? sheet.headers.filter((item): item is string => typeof item === 'string')
+          : [],
         rows,
         rowCount: getNumberField(sheet, 'rowCount') ?? rows.length,
         ...(rangeStart ? { rangeStart } : {}),
+        ...(typeof sheet.headerless === 'boolean' ? { headerless: sheet.headerless } : {}),
       };
     });
 
@@ -371,6 +353,56 @@ function parseHttpErrorCode(errorBody: string): string | undefined {
   return isRecord(parsed.error) && typeof parsed.error.code === 'string'
     ? parsed.error.code
     : undefined;
+}
+
+/**
+ * 附件正文抽取失败（pdf/excel 通道共用）：非 2xx、fetch 异常或 200 但正文
+ * 解不出来都落成它，code 是给上层与测试的稳定判别位。不许像旧实现一样吞成
+ * 空对象成功——损坏文件会因此伪装成空正文附件混进 composer。
+ */
+class AttachmentExtractError extends Error {
+  readonly code = 'ATTACHMENT_EXTRACT_FAILED';
+}
+
+function toAttachmentExtractError(error: unknown, label: string): Error {
+  if (error instanceof UploadFailureError || error instanceof AttachmentExtractError) {
+    return error;
+  }
+  const detail = error instanceof Error ? error.message : String(error);
+  return new AttachmentExtractError(`${label} failed: ${detail}`, { cause: error });
+}
+
+/**
+ * 附件抽取通道共用请求：非 2xx / fetch 异常 / 200 但正文解不出 → 抛错
+ * （auth 过期走 UploadFailureError，其余 ATTACHMENT_EXTRACT_FAILED）。
+ */
+async function callExtractApi<T>(
+  baseUrl: string, endpoint: string, filePath: string, label: string,
+  normalize: (value: unknown) => T,
+): Promise<T> {
+  try {
+    const res = await fetch(`${baseUrl}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ filePath }),
+    });
+    if (res.ok) {
+      const result = normalize(await readJsonResponse(res));
+      if (!result) {
+        throw new AttachmentExtractError(`${label} failed: unparsable response body`);
+      }
+      return result;
+    }
+    const errorBody = await res.text();
+    const errorMessage = parseHttpErrorMessage(errorBody);
+    const authError = getRecoverableAuthTokenError(res.status, errorMessage);
+    if (authError) {
+      throw new UploadFailureError(authError.message);
+    }
+    throw new AttachmentExtractError(`${label} failed (HTTP ${res.status})${errorMessage ? `: ${errorMessage}` : ''}`);
+  } catch (error) {
+    throw toAttachmentExtractError(error, label);
+  }
 }
 
 function getRecoverableAuthTokenError(status: number, errorMessage: string): AuthTokenRecovery | null {
@@ -511,6 +543,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
   let lastSeenEventId = -1;
   let lastSeenStreamEpoch: string | undefined;
   const permissionSnapshots = createPermissionSnapshotRetention();
+  const eventDelivery = createSSEEventDelivery(listeners);
 
   /**
    * 初始化 SSE 连接，接收后端推送事件
@@ -526,6 +559,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
     const query = params.toString();
     const sseUrl = query ? `${baseUrl}/api/events?${query}` : `${baseUrl}/api/events`;
     eventSource = new EventSource(sseUrl);
+    eventSource.onopen = () => useServerConnectionStore.getState().markEventStreamConnected();
 
     eventSource.onmessage = (event) => {
       // EventSource 从 `id:` 行解析出的 lastEventId 是字符串。broadcastSSE 用单调
@@ -550,7 +584,8 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
             lastSeenStreamEpoch = streamEpoch;
             if (epochChanged || payload.args.requiresSnapshot === true) {
               lastSeenEventId = watermark;
-              dispatchSSEPayload(
+              eventDelivery.clearUndeliveredQuestions();
+              eventDelivery.dispatch(
                 IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED,
                 {
                   transport: 'http-sse',
@@ -560,7 +595,6 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
                     ? 'epoch_changed'
                     : getStringField(payload.args, 'reason') ?? 'initial_snapshot',
                 },
-                listeners.get(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED),
               );
             } else if (watermark > lastSeenEventId) {
               lastSeenEventId = watermark;
@@ -569,7 +603,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           return;
         }
         if (payload.channel === IPC_CHANNELS.AGENT_EVENT) permissionSnapshots.observe(payload.args);
-        dispatchSSEPayload(payload.channel, payload.args, listeners.get(payload.channel));
+        eventDelivery.dispatch(payload.channel, payload.args);
       }
     };
 
@@ -670,10 +704,13 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           // 网络层失败（无 HTTP 响应）：服务可能已死，交给连接监视器；
           // 横幅已在（!= ok）时把 WebKit 的裸 `TypeError: Load failed` 换成人话。
           reportServerUnreachable();
-          if (getServerConnectionStatus() !== 'ok') {
-            throw new Error(getServerReconnectingMessage(), { cause: err });
+          const networkError = getServerConnectionStatus() !== 'ok'
+            ? new Error(getServerReconnectingMessage(), { cause: err })
+            : err;
+          if (networkError instanceof Error && !('code' in networkError)) {
+            Object.assign(networkError, { code: 'NETWORK_ERROR' });
           }
-          throw err;
+          throw networkError;
         }
 
         // 非 2xx 响应：读取错误体并抛出，避免当 SSE 流解析
@@ -964,11 +1001,11 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
       channel: K & string,
       callback: IpcEventHandlers[K]
     ): (() => void) => {
-      if (!listeners.has(channel)) {
-        listeners.set(channel, new Set());
-      }
-      listeners.get(channel)!.add(callback as EventCallback);
+      const callbacks = listeners.get(channel) ?? new Set<EventCallback>();
+      callbacks.add(callback as EventCallback);
+      listeners.set(channel, callbacks);
       if (channel === IPC_CHANNELS.AGENT_EVENT) permissionSnapshots.replayTo(callback as EventCallback);
+      if (channel === IPC_CHANNELS.USER_QUESTION_ASK) eventDelivery.deliverUndeliveredQuestions(callback as EventCallback);
 
       // 有监听器时确保 SSE 连接存在
       ensureSSE();
@@ -1042,53 +1079,14 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
       return uploadedPath;
     },
 
-    extractPdfText: async (_filePath: string) => {
-      try {
-        const res = await fetch(`${baseUrl}/api/extract/pdf`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-          body: JSON.stringify({ filePath: _filePath }),
-        });
-        if (res.ok) {
-          return normalizePdfResult(await readJsonResponse(res));
-        }
-        const errorBody = await res.text();
-        getRecoverableAuthTokenError(res.status, parseHttpErrorMessage(errorBody));
-      } catch { /* fallthrough */ }
-      return { text: '', pageCount: 0 };
-    },
+    extractPdfText: async (_filePath: string) =>
+      callExtractApi(baseUrl, '/api/extract/pdf', _filePath, 'extract pdf', normalizePdfResult),
 
-    extractExcelText: async (_filePath: string) => {
-      try {
-        const res = await fetch(`${baseUrl}/api/extract/excel`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-          body: JSON.stringify({ filePath: _filePath }),
-        });
-        if (res.ok) {
-          return normalizeExcelTextResult(await readJsonResponse(res));
-        }
-        const errorBody = await res.text();
-        getRecoverableAuthTokenError(res.status, parseHttpErrorMessage(errorBody));
-      } catch { /* fallthrough */ }
-      return { text: '', sheetCount: 0, rowCount: 0 };
-    },
+    extractExcelText: async (_filePath: string) =>
+      callExtractApi(baseUrl, '/api/extract/excel', _filePath, 'extract excel', normalizeExcelTextResult),
 
-    extractExcelJson: async (_filePath: string) => {
-      try {
-        const res = await fetch(`${baseUrl}/api/extract/excel-json`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-          body: JSON.stringify({ filePath: _filePath }),
-        });
-        if (res.ok) {
-          return normalizeExcelJsonResult(await readJsonResponse(res));
-        }
-        const errorBody = await res.text();
-        getRecoverableAuthTokenError(res.status, parseHttpErrorMessage(errorBody));
-      } catch { /* fallthrough */ }
-      return null;
-    },
+    extractExcelJson: async (_filePath: string) =>
+      callExtractApi(baseUrl, '/api/extract/excel-json', _filePath, 'extract excel-json', normalizeExcelJsonResult),
 
     extractDocxHtml: async (_filePath: string) => {
       try {

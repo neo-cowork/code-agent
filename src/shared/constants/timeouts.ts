@@ -56,6 +56,10 @@ export const MCP_TIMEOUTS = {
   RATE_LIMIT_MAX_RETRIES: 2,
 } as const;
 
+export const CUA_APP_NAME_TIMEOUTS = {
+  PLIST_READ_MS: 1_000,
+} as const;
+
 /** DAG 调度器配置 */
 export const DAG_SCHEDULER = {
   /** 默认超时 */
@@ -100,6 +104,8 @@ export const NEEDS_INPUT_NATIVE_FALLBACK = {
 
 /** 用户交互超时 */
 export const INTERACTION_TIMEOUTS = {
+  /** Grace period for recognizing a pointer gesture that activated the window. */
+  ACTIVATION_CLICK_GUARD: 600,
   /** 无交互 renderer 时的用户问题等待超时 */
   USER_QUESTION: 300_000,
   /** 确认操作超时 */
@@ -117,6 +123,8 @@ export const INTERACTION_TIMEOUTS = {
   PARKED_APPROVAL: 86_400_000,
   /** cron/heartbeat 及断线续跑的停车审批无人应答降级期限（30 分钟）；channel/voice 仍走 24h 兜底。 */
   UNATTENDED_PARKED_APPROVAL_DEGRADE: 1_800_000,
+  /** Pending mail drafts remain available for seven days from creation. */
+  OUTBOUND_DRAFT_RETENTION: 7 * 24 * 60 * 60 * 1000,
   /** MCP Elicitation 用户输入超时 */
   MCP_ELICITATION: 60_000,
   /**
@@ -252,6 +260,8 @@ export const BROWSER_TIMEOUTS = {
   /** Reject oversized or malformed owner metadata without an unbounded read. */
   ISOLATED_PROFILE_SWEEP_OWNER_MAX_BYTES: 1_024,
   ISOLATED_PROFILE_SWEEP_WALK_BUDGET: 2_000,
+  /** Minimum idle age before an empty, login-free managed-browser-profile-surface-* dir is reclaimed. */
+  SURFACE_PROFILE_SWEEP_RETENTION: 7 * 24 * 60 * 60_000,
   /** 浏览器操作默认超时 */
   ACTION_DEFAULT: 30_000,
   /** 等待选择器超时 */
@@ -276,6 +286,11 @@ export const BROWSER_TIMEOUTS = {
   PARENT_WATCHDOG_POLL_SEC: 2,
   /** Chrome 父进程看门狗：SIGTERM 之后到 SIGKILL 残留进程的宽限（秒） */
   PARENT_WATCHDOG_KILL_GRACE_SEC: 2,
+  /**
+   * 保留结果页读取 page.content() 的上限。
+   * 回收路径在放回池子之前要等这次读取；页面主线程卡住时不能把清理挂死。
+   */
+  KEPT_RESULT_SNAPSHOT_CAPTURE: 5_000,
 } as const;
 
 /** artifact_runnable 断言家族超时（浏览器类走 GAME_VALIDATION_TIMEOUTS / ARTIFACT_PREVIEW_HEALTH） */
@@ -294,6 +309,8 @@ export const MEMORY_TIMEOUTS = {
   TRIGGER: 5_000,
   /** 用户规则写入确认弹窗等待上限 */
   DIRECTIVE_CONFIRM: 120_000,
+  /** 自动全局记忆写入前，对照手写记忆的语义分类调用超时 */
+  MANUAL_RECONCILE_CLASSIFY: 20_000,
 } as const;
 
 /** 测试运行器超时 */
@@ -340,6 +357,18 @@ export const LSP_TIMEOUTS = {
   INSTALL: 180_000,
   /** PATH 命令探测超时 */
   COMMAND_CHECK: 5_000,
+} as const;
+
+/** 事件循环卡顿诊断（watchdog）与 SkillWatcher 项目级目录轮询 */
+export const EVENT_LOOP_DIAG_TIMEOUTS = {
+  /** 单次事件循环停顿超过这个值就打 stall 警告（env CODE_AGENT_LOOP_WATCHDOG_MS 覆盖） */
+  STALL_THRESHOLD: 1_000,
+  /** 每个统计窗口的长度（env CODE_AGENT_LOOP_WATCHDOG_WINDOW_MS 覆盖） */
+  WINDOW: 5_000,
+  /** 事件循环延迟采样分辨率 */
+  SAMPLE_RESOLUTION: 20,
+  /** SkillWatcher 项目级 skills 目录的异步轮询间隔（取代 FSEvents 目录监听） */
+  SKILL_PROJECT_POLL_INTERVAL: 2_000,
 } as const;
 
 /** Live Preview dev server 管理超时 */
@@ -556,6 +585,8 @@ export const RENDERER_POLLING = {
    * 退避重试到这个次数仍失败，才认定状态确实读不出来。
    */
   BACKGROUND_TASK_READ_FAILURE_THRESHOLD: 3,
+  /** 已交接后台的调用出现后，等后台任务进入渲染端台账的最长时间；超时仍无任务则放回通用信号 */
+  HANDOFF_LEDGER_GRACE: 5_000,
   /** 任务状态同步轮询基础间隔 */
   TASK_SYNC_BASE: 5_000,
   /** 本地桥接健康检查轮询基础间隔 */
@@ -726,4 +757,23 @@ export const OS_NOTIFICATION_TIMEOUTS = {
 /** 首轮任务目录命名：最多等待小模型 3 秒，再用规则名继续。 */
 export const SESSION_WORK_DIRECTORY_TIMEOUTS = {
   TITLE_WAIT_MS: 3_000,
+} as const;
+
+/** Image loading and reply budgets for isolated HTML artifact screenshots. */
+export const ARTIFACT_PREVIEW_CAPTURE_TIMEOUTS = {
+  IMAGE: 15_000,
+  RESPONSE: 30_000,
+} as const;
+
+/** Wait for the renderer to prepare and display an attended schedule draft. */
+export const SCHEDULE_DRAFT_ACK_TIMEOUT_MS = 90_000;
+
+/**
+ * Background task terminal notification title wait budget.
+ * Holds only the OS banner until an in-flight auto-title job settles, so a
+ * fast failure does not freeze a truncated draft title on the immutable banner.
+ */
+export const BACKGROUND_NOTIFICATION_TIMEOUTS = {
+  /** Max wait for an in-flight session auto-title job before notifying. */
+  TITLE_WAIT_MS: 20_000,
 } as const;

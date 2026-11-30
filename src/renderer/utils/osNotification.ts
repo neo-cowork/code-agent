@@ -10,14 +10,30 @@
 import { isTauriMode } from './platform';
 import { IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
-import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable } from '../services/nativeDesktop';
+import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable, openNativeDesktopSystemSettings } from '../services/nativeDesktop';
 import { invokeNativeCommandAction, type NativeSystemNotificationResult } from '../services/nativeCommandFacade';
 import { toast, useToastStore } from '../hooks/useToast';
 import { notificationToastText } from './notificationToastText';
 import { OS_NOTIFICATION_TIMEOUTS } from '@shared/constants';
+import { languages } from '../i18n';
+import { useAppStore } from '../stores/appStore';
 
 const FOREGROUND_FAILURE_TOAST_MS = 10_000;
 let lastFallbackToastId: string | undefined;
+/** 「系统通知已关闭」提示的 toast id。非 undefined = 自上次 UNC 成功发送起已提示过
+ *  （含用户手动关掉后），再被拒不重复唠叨；只有 UNC 成功发送才复位。 */
+let deniedNoticeToastId: string | undefined;
+/** In-flight postOsNotification promises keyed by notification id so retract waits for send completion. */
+const inflightPostsById = new Map<string, Promise<void>>();
+
+/** UNC 授权被拒（macOS 侧关了通知，或包未被系统授权）。超时等其它失败不算：
+ *  那不是用户能在系统设置里打开的，引导过去也白去。 */
+function isUncAuthorizationDenied(reason: string): boolean {
+  return (
+    reason.startsWith('UNUserNotificationCenter authorization request failed')
+    || reason === 'UNUserNotificationCenter authorization denied'
+  );
+}
 
 type NotifModule = typeof import('@tauri-apps/plugin-notification');
 type OsNotificationPermission = 'granted' | 'denied' | 'unknown';
@@ -99,13 +115,56 @@ export async function postOsNotification(
     reported = true;
     reportDelivery(r);
   };
-  try {
-    await postOsNotificationInner(opts, flags, report);
-  } catch (err) {
-    console.warn('[osNotification] postOsNotification 异常', err);
-    if (!reported) {
-      report({ mode: isTauriMode() ? 'tauri' : 'web', error: err instanceof Error ? err.message : String(err) });
+  const task = (async () => {
+    try {
+      await postOsNotificationInner(opts, flags, report);
+    } catch (err) {
+      console.warn('[osNotification] postOsNotification 异常', err);
+      if (!reported) {
+        report({ mode: isTauriMode() ? 'tauri' : 'web', error: err instanceof Error ? err.message : String(err) });
+      }
     }
+  })();
+  const postId = flags.id;
+  if (postId) {
+    inflightPostsById.set(postId, task);
+  }
+  try {
+    await task;
+  } finally {
+    if (postId && inflightPostsById.get(postId) === task) {
+      inflightPostsById.delete(postId);
+    }
+  }
+}
+
+/** Retract a delivered native OS notification by its notification id (no-op in web mode). */
+export async function retractOsNotification(id: string): Promise<void> {
+  if (!id || !isTauriMode()) return;
+  const inflight = inflightPostsById.get(id);
+  if (inflight) {
+    await inflight;
+  }
+  let result: NativeSystemNotificationResult;
+  try {
+    result = await invokeNativeCommandAction('retractSystemNotification', { id });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn('[osNotification] retract_system_notification invoke failed', reason);
+    return;
+  }
+  if (result.backend === 'legacy-needed') {
+    console.warn(
+      '[osNotification] retract_system_notification unsupported on legacy backend (legacy-needed)',
+      result.reason ?? 'legacy-needed',
+    );
+    return;
+  }
+  if (!result.ok) {
+    console.warn(
+      '[osNotification] retract_system_notification failed',
+      result.reason ?? 'UNUserNotificationCenter retract failed',
+    );
   }
 }
 
@@ -194,6 +253,12 @@ async function postOsNotificationInner(
     }
 
     if (result.ok) {
+      // 授权恢复了（如用户去系统设置打开后成功发出）：撤下还开着的「系统通知已关闭」提示，
+      // 并允许下次被拒时再提示。
+      if (deniedNoticeToastId !== undefined) {
+        useToastStore.getState().removeToast(deniedNoticeToastId);
+        deniedNoticeToastId = undefined;
+      }
       reportDelivery({
         mode: 'tauri',
         backend: 'unc',
@@ -214,6 +279,21 @@ async function postOsNotificationInner(
         const store = useToastStore.getState();
         if (lastFallbackToastId) store.removeToast(lastFallbackToastId);
         lastFallbackToastId = store.addToast(flags.failure === true ? 'error' : 'info', notificationToastText(opts.title, opts.body), 0, action);
+      }
+      // 授权被拒 = 系统通知整体哑掉：每件事自己的 toast 还在，但没人告诉用户根因。
+      // 补一条常驻红提示 + 「去开启」直达系统设置；自上次成功发送起至多一条，不随焦点/前台变化。
+      if (isUncAuthorizationDenied(reason) && deniedNoticeToastId === undefined) {
+        const notice = languages[useAppStore.getState().language].settings.general.notifications;
+        const noticeId = useToastStore.getState().addToast('error', notice.deniedNotice, 0, {
+          label: notice.deniedNoticeAction,
+          onClick: () => {
+            openNativeDesktopSystemSettings('notifications').catch((err) => {
+              console.warn('[osNotification] 打开系统设置的「通知」页失败', err);
+            });
+            useToastStore.getState().removeToast(noticeId);
+          },
+        });
+        deniedNoticeToastId = noticeId;
       }
       reportDelivery({
         mode: 'tauri',

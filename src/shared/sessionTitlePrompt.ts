@@ -89,7 +89,7 @@ const LENGTH_HINT: Record<SessionTitleLanguage, string> = {
   en: '3-8 English words',
 };
 
-const LANGUAGE_NAME: Record<SessionTitleLanguage, string> = {
+export const LANGUAGE_NAME: Record<SessionTitleLanguage, string> = {
   zh: 'Chinese',
   en: 'English',
 };
@@ -108,6 +108,7 @@ export function buildSessionTitlePrompt(message: string, uiLanguage: SessionTitl
     languageRule,
     `Length: ${LENGTH_HINT[language]}. No quotation marks and no trailing punctuation. Output only the title.`,
     'Summarize the topic as a short noun phrase. Never copy or truncate the user\'s wording, and do not start with 请 / 帮我 / please.',
+    'Do not put shell commands, tool or function identifiers, or file paths in the title; name the goal.',
     'Examples: "请帮我分析这个 sales.csv，按地区汇总金额" -> 销售数据按地区汇总; "Can you help me draft a weekly report about the release" -> Weekly release report draft',
     ...(strict ? [STRICT_RETRY_RULE] : []),
     '',

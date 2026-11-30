@@ -15,6 +15,7 @@ import { Input } from '../../primitives/Input';
 import { useI18n } from '../../../hooks/useI18n';
 import { pickNativeDirectory } from '../../../services/tauriPluginFacade';
 import { isTauriMode } from '../../../utils/platform';
+import { foldHomePrefixForDisplay, formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 
 /** 路径最后一段，用作展示名（完整路径放 tooltip）。 */
 export function cronFolderDisplayName(folder: string): string {
@@ -36,16 +37,31 @@ function withCronWorkingDirectory(
 
 interface CronWorkingFolderRowProps {
   runsOn: CronRunsOn;
+  /** 运行位置已锁定（编辑已有任务）：不显示「切回本机」提示。 */
+  locationLocked?: boolean;
   metadata: Record<string, unknown> | undefined;
   onMetadataChange: (metadata: Record<string, unknown> | undefined) => void;
 }
 
-export const CronWorkingFolderRow: React.FC<CronWorkingFolderRowProps> = ({ runsOn, metadata, onMetadataChange }) => {
+export const CronWorkingFolderRow: React.FC<CronWorkingFolderRowProps> = ({ runsOn, locationLocked, metadata, onMetadataChange }) => {
   const copy = useI18n().t.cronWorkingFolder;
-  if (runsOn !== 'local') return null;
-
+  // 聚焦时展示并编辑原文；离开本地模式时清除焦点状态。
+  const [folderInputFocused, setFolderInputFocused] = React.useState(false);
+  if (runsOn !== 'local' && folderInputFocused) setFolderInputFocused(false);
   const folder = cronWorkingDirectoryFromMetadata(metadata);
+  if (runsOn !== 'local') {
+    if (runsOn !== 'cloud' || !folder || locationLocked) return null;
+    return (
+      <FormField label={copy.label}>
+        <p className="text-sm text-zinc-400" data-testid="cron-working-folder-cloud-notice">
+          {copy.cloudNotCarried.replace('{name}', cronFolderDisplayName(folder))}
+        </p>
+      </FormField>
+    );
+  }
+
   const rawFolder = metadata?.[CRON_WORKING_DIRECTORY_METADATA_KEY];
+  const storedFolder = typeof rawFolder === 'string' ? rawFolder : '';
   const setFolder = (next: string | undefined) => onMetadataChange(withCronWorkingDirectory(metadata, next));
   const handlePick = async () => {
     try {
@@ -63,7 +79,7 @@ export const CronWorkingFolderRow: React.FC<CronWorkingFolderRowProps> = ({ runs
           <FolderOpen className="h-4 w-4 shrink-0 text-zinc-500" />
           <span
             className={`min-w-0 flex-1 truncate text-sm ${folder ? 'text-zinc-200' : 'text-zinc-500'}`}
-            title={folder}
+            title={folder ? formatPathForDisplay(folder) : undefined}
             data-testid="cron-working-folder-name"
           >
             {folder ? cronFolderDisplayName(folder) : copy.notSelected}
@@ -80,11 +96,16 @@ export const CronWorkingFolderRow: React.FC<CronWorkingFolderRowProps> = ({ runs
       ) : (
         <Input
           data-testid="cron-working-folder-input"
-          value={typeof rawFolder === 'string' ? rawFolder : ''}
+          value={folderInputFocused ? storedFolder : foldHomePrefixForDisplay(storedFolder)}
           // 输入中保留原文（含空格，如「My Notes」）；只在失焦时去首尾空白提交，
           // 空白串等于没选（保存载荷在 buildCronJobInput 里再规整一次）。
+          // 失焦瞬间 DOM 仍是聚焦时的原文，trim 提交的是它，不是折出来的 ~。
           onChange={(event) => setFolder(event.target.value || undefined)}
-          onBlur={(event) => setFolder(event.target.value.trim() || undefined)}
+          onFocus={() => setFolderInputFocused(true)}
+          onBlur={(event) => {
+            setFolderInputFocused(false);
+            setFolder(event.target.value.trim() || undefined);
+          }}
           placeholder={copy.pathPlaceholder}
         />
       )}

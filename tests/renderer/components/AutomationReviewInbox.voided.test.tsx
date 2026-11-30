@@ -14,6 +14,7 @@ vi.mock('../../../src/renderer/services/sessionAutomationClient', () => ({
   sessionAutomationClient: {
     listPendingReview: async () => [],
     countPendingReview: async () => 0,
+    listOutboundDrafts: async () => [],
     listParkedApprovals: async () => state.rows,
   },
 }));
@@ -130,5 +131,20 @@ describe('channel approval task title parity', () => {
       expect(title.textContent).toBe('新建 weekly');
       expect(title.textContent).not.toMatch(/session_|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|oc_|\[Channel\]/i);
     }
+  });
+});
+
+describe('parked Append titles through the production inbox', () => {
+  it.each([
+    ['zh', 'Append', '追加到文件'],
+    ['zh', '重启前发起 · Append', '重启前发起 · 追加到文件'],
+    ['en', 'Append', 'Append to file'],
+    ['en', '重启前发起 · Append', 'Started before restart · Append to file'],
+  ] as const)('renders the localized %s title for %s', async (language, displayTool, expected) => {
+    state.language = language;
+    state.rows = [{ ...row('Append'), displayTool, status: 'pending' }];
+    render(<AutomationReviewInbox />);
+    const card = await screen.findByTestId('parked-approval-item');
+    expect(within(card).getByText(expected, { exact: true })).toBeTruthy();
   });
 });

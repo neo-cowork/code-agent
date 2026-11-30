@@ -44,9 +44,14 @@ export const MEMORY_OFF_NOTICE =
 /** session 收尾 LLM 判断（runFinalizer → conversationJudge） */
 export const SESSION_JUDGE = {
   /** quick model max_tokens：需要容纳判断结果与少量长期事实正文 */
-  MAX_TOKENS: 768,
-  /** quick model 调用超时（ms）。收尾异步执行，不阻塞会话，给比 intent 分类宽松的窗口 */
-  TIMEOUT_MS: 8000,
+  MAX_TOKENS: 1024,
+  RETRY_MAX_TOKENS: 2048,
+  /**
+   * quick model 调用超时（ms）。收尾异步执行，不阻塞会话，给比 intent 分类宽松的窗口。
+   * 8000→20000：dogfood 模型关思考后判官典型 4–5s，但实测会有 14s 的尾延迟，8s 线上会整段降级成
+   * 「一条长期记忆也写不出」；仍须小于 SKILL_REVIEW.TIMEOUT_MS（conversationReview 单测钉着）。
+   */
+  TIMEOUT_MS: 20000,
   /** 参与判断的最近用户轮数（多轮会话取最近 N 轮即可锁定当前主题） */
   RECENT_USER_TURNS: 8,
   /** 单轮最多沉淀的长期事实条数 */
@@ -70,16 +75,30 @@ export const SESSION_JUDGE = {
   DURABLE_FACT_SUPERSEDES_LIST_MAX: 60,
 } as const;
 
+/** 自动全局记忆写入前对照手写记忆的语义分类（manualMemoryClassifier） */
+export const MANUAL_RECONCILE = {
+  /** quick model max_tokens：只返回一个小 JSON */
+  MAX_TOKENS: 128,
+  /** 参与对照的手写记忆条数上限（最新优先） */
+  MAX_ENTRIES: 40,
+  /** 每条手写记忆正文截断字符数 */
+  ENTRY_CONTENT_CHARS: 400,
+  /** 待写入新内容截断字符数 */
+  CANDIDATE_CONTENT_CHARS: 1200,
+} as const;
+
 /**
  * SKILL_REVIEW — 运行时 skill 自沉淀的 LLM 语义复盘链（借鉴 Hermes background_review）。
  * 与 telemetry n-gram 蒸馏并联：n-gram 只看工具序列，这条链让 quick model 读对话内容，
  * 提炼"这一类任务怎么做"的 class-level skill 草稿（仍进 skill-drafts 队列，由用户确认入库）。
  */
 export const SKILL_REVIEW = {
-  /** quick model max_tokens：需返回含 skill 正文的 JSON，给足余量 */
-  MAX_TOKENS: 1024,
-  /** LLM 复盘调用超时（ms）。收尾异步执行，不阻塞会话；Mimo 等 reasoning 模型关闭思考后仍可能需要 20s+ 输出 skill 正文 */
-  TIMEOUT_MS: 45000,
+  /** quick model max_tokens：需返回含 skill 正文的 JSON，并给仍吐 reasoning_content 的模型留足余量 */
+  MAX_TOKENS: 3072,
+  /** 首轮因截断或空回复重试时的更大 max_tokens 预算 */
+  RETRY_MAX_TOKENS: 6144,
+  /** LLM 复盘调用超时（ms）。收尾异步执行，不阻塞会话；预算提至 3072/6144 后实测 mimo-v2.6-flash 单轮非流式生成可超 45s，放宽至 90s */
+  TIMEOUT_MS: 90000,
   /** 参与复盘的最近用户轮数 */
   RECENT_USER_TURNS: 10,
   /** 助手最后回复纳入复盘时的截断字符数 */
@@ -210,6 +229,7 @@ export const ROLE_ASSETS = {
   FIRST_WAKE_FILENAME: 'first-wake.json',
   /** 每日醒来外部增量提议：roles/<roleId>/wake-proposals.json */
   WAKE_PROPOSALS_FILENAME: 'wake-proposals.json',
+  WAKE_LEDGER_FILENAME: 'wake-ledger.jsonl',
   /** 首次醒来的工具调用轮数预算（独立于巡检醒来：提示词要求 ≤3 次只读探查后作答，
    *  6 = 探查 + 多步读取余量，掐掉长探查拖慢首次醒来。不许挪用 ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS，
    *  那是按「逐个检查产物」多步工作流设计的 15 轮预算，砍它会把巡检醒来掐断在半途）。 */
@@ -277,6 +297,14 @@ export const ROLE_PROACTIVITY = {
   RATIONALE_MAX_CHARS: 240,
   /** 提取不到决策标记时的保守兜底决策 */
   FALLBACK_DECISION: 'report',
+  BASIS_TAG_PATTERN: /<basis>\s*([^<>]*?)\s*<\/basis>/i,
+  WAKE_LEDGER_MAX_ROWS: 256,
+  WAKE_LEDGER_DEDUP_DAYS: 30,
+  WAKE_LEDGER_FUNNEL_DAYS: 7,
+  /** 记录页「最近唤醒」一次带回的决策行数。 */
+  WAKE_LEDGER_RECENT_ROWS: 20,
+  /** 账本行与定时执行记录对齐的窗口：账本 at 落在 [startedAt, startedAt + 该值]。 */
+  WAKE_LEDGER_EXECUTION_MATCH_MS: 30 * 60 * 1000,
   /** 醒来履历条目的产出摘要截断字符数（why 是独立字段，不挤进这个预算） */
   HISTORY_SUMMARY_MAX_CHARS: 200,
   /** 醒来 run 返回后等待 task_complete 收口链排空的上限（防泄漏兜底，非时序依赖） */

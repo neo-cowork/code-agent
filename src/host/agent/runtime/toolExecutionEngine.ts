@@ -37,6 +37,7 @@ import { isAbsolute, resolve as resolvePath } from 'node:path';
 // Import refactored modules
 import type { AgentLoopConfig } from '../../agent/loopTypes';
 import { classifyToolCalls, executeOrderedSegments, toolBatchLabel } from '../../agent/toolExecution/parallelStrategy';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { cleanXmlResidues } from '../../agent/antiPattern/cleanXml';
 import { trimIdentifierArgs } from '../../tools/trimIdentifierArgs';
 import { validateToolArgs, formatSchemaForModel } from './toolArgsValidator';
@@ -265,13 +266,12 @@ export class ToolExecutionEngine {
         getToolSearchService().markToolCalled(entry.toolCall.name, this.ctx.sessionId);
         const parallel = batchSize > 1;
         this.runFinalizer.emitTaskProgress('tool_running', toolBatchLabel(
-          entry.toolCall.name,
-          batchSize,
-          this.ctx.turn.researchModeActive,
+          entry.toolCall.name, batchSize, this.ctx.turn.researchModeActive, getHostUiLocale(),
         ), {
           tool: entry.toolCall.name,
           toolIndex: entry.index,
           toolTotal: toolCalls.length,
+          toolCallId: entry.toolCall.id,
           target: computerUseObservedTarget(entry.toolCall.name, entry.toolCall.arguments, {
             sessionId: this.ctx.sessionId,
             turnId: this.ctx.turn.currentTurnId,
@@ -842,7 +842,7 @@ export class ToolExecutionEngine {
           abortSignal: toolAbortController.signal,
           forceFinalResponse: this.ctx.control.forceFinalResponse.bind(this.ctx.control),
           deniedToolNames: this.ctx.deniedToolNames,
-          allowedToolNames: this.ctx.allowedToolNames, foregroundToolFace: this.ctx.foregroundToolFace,
+          allowedToolNames: this.ctx.allowedToolNames, foregroundToolFace: this.ctx.foregroundToolFace, requestToolNames: this.ctx.turn.requestToolNames,
           // strict skill 流程面透传：让执行层兜底闸与组装层同一语义（FB-327），
           // 边界内工具（如 propose_role）不被前台白名单在派发时二次拦截。
           skillBoundaryAllowedTools: canonicalStrictBoundaryToolNames(this.ctx.turn.skillToolBoundary),
@@ -895,8 +895,8 @@ export class ToolExecutionEngine {
       const toolResult: ToolResult = {
         toolCallId: toolCall.id,
         success: normalizedResult.success,
-        output: normalizedResult.output,
-        error: normalizedResult.error,
+        output: normalizedResult.output, error: normalizedResult.error,
+        ...(normalizedResult.userMessage !== undefined ? { userMessage: normalizedResult.userMessage } : {}),
         outputPath: normalizedResult.outputPath,
         duration: Date.now() - startTime,
         metadata: { ...normalizedResult.metadata, fromCache: normalizedResult.fromCache ?? false },
@@ -908,7 +908,7 @@ export class ToolExecutionEngine {
 
       // Awaited: the Jev advisory scan inside must settle before the result is
       // emitted (tool_call_end) or persisted, so its metadata is deterministic.
-      await publishEnvAssistToolNotice({ toolName: toolCall.name, result: toolResult, modelResult: normalizedResult, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent });
+      await publishEnvAssistToolNotice({ toolName: toolCall.name, result: toolResult, modelResult: normalizedResult, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent, signal: toolAbortController.signal });
       await handleToolResultBookkeeping({
         ctx: this.ctx,
         contextAssembly: this.contextAssembly,
@@ -1175,9 +1175,9 @@ export class ToolExecutionEngine {
       return preservedToolResult;
     } catch (error) {
       watchdog.stop();
-      if (settleEnvBlockedTool(error, { runId: this.ctx.runId, toolCallId: toolCall.id, markCancelled: () => this.ctx.control.markCancelled() })) {
+      if (settleEnvBlockedTool(error, { runId: this.ctx.runId, toolCallId: toolCall.id, markCancelled: () => this.ctx.control.markCancelled(), toolName: toolCall.name, args: toolCall.arguments, sessionId: this.ctx.sessionId })) {
         // The run parks with no tool result, so the card is the only thing the user sees: publish it from the blocker.
-        // ponytail: synthetic not_authorized result — only Apple-events blockers park today (envBlockForToolFailure).
+        // ponytail: synthetic not_authorized result — calendar and mail_draft park today (envBlockForToolFailure); the card target comes from the blocker.
         await publishEnvAssistToolNotice({ toolName: toolCall.name, result: { success: false, metadata: { code: 'not_authorized' } }, sessionId: this.ctx.sessionId, runId: this.ctx.runId, parkedToolCallId: peekEnvBlockedNote(this.ctx.runId)?.toolCallId, onEvent: this.ctx.onEvent })
           .catch((cardError: unknown) => logger.warn('Env-assist card for a parked run failed to publish', { toolCallId: toolCall.id, error: cardError instanceof Error ? cardError.message : String(cardError) }));
       }

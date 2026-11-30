@@ -135,6 +135,41 @@ describe('isSessionCommandCenterTurn', () => {
 });
 
 describe('ADR-059 声明式文字前台边界', () => {
+  it.each([
+    'Rename the 6 photos in this folder by date and write a changelog.md, plan it step by step first, then do it',
+    '把这个文件夹里的六张照片按日期重命名，并写一份 changelog.md，先分步计划再执行',
+  ])('keeps task_create and task_update after foreground preload and run-policy narrowing: %s', async (prompt) => {
+    const { getCoreToolDefinitions, getLoadedDeferredToolDefinitions } = await import('../../../src/host/tools/dispatch/toolDefinitions');
+    const { resetToolSearchService } = await import('../../../src/host/services/toolSearch');
+    const { preloadDeferredToolsForTurn } = await import('../../../src/host/agent/runtime/contextAssembly/deferredToolPreload');
+    const { filterToolsByRunPolicy } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+    const { TurnState } = await import('../../../src/host/agent/runtime/turnState');
+    type RuntimeContext = import('../../../src/host/agent/runtime/runtimeContext').RuntimeContext;
+
+    resetToolSearchService();
+    const allowedToolNames = getTextForegroundToolNamesForPrompt(prompt);
+    const runtime = {
+      allowedToolNames,
+      foregroundToolFace: true,
+      enableToolDeferredLoading: true,
+      messages: [{ id: 'planning', role: 'user', content: prompt, timestamp: 1 }],
+      turn: TurnState.forTest(),
+    } as RuntimeContext;
+    const loaded = preloadDeferredToolsForTurn(runtime);
+    expect(loaded).toEqual(expect.arrayContaining(['task_create', 'task_update']));
+    const surface = filterToolsByRunPolicy(
+      [...getCoreToolDefinitions({}), ...getLoadedDeferredToolDefinitions()], runtime,
+    ).map((tool) => tool.name);
+
+    expect(allowedToolNames).toEqual(expect.arrayContaining(['task_create', 'task_update']));
+    expect(surface).toEqual(expect.arrayContaining([
+      'task_create', 'task_update', 'Read', 'Write', 'Edit', 'AskUserQuestion', 'delegate_task',
+    ]));
+    for (const name of ['task_list', 'TaskManager', 'ToolSearch', 'Bash', 'Append', 'WebSearch']) {
+      expect(surface).not.toContain(name);
+    }
+  });
+
   it('带上只读工具（用户问文件内容不该被逼着派活）', () => {
     const names = getTextForegroundToolNames();
     for (const name of ['Read', 'Grep', 'Glob', 'ListDirectory']) {
@@ -174,12 +209,29 @@ describe('ADR-059 声明式文字前台边界', () => {
 });
 
 describe('withSessionCommandCenterBrain', () => {
-  it.each([false, true])('no-file-noun budget uses only the previous stop marker: %s', stopped => {
+  it.each([
+    ['How are you?', false, 'default', 8],
+    ['Create a PPTX', false, 'deliverable', 30],
+    ['按这个大纲出三张样张', false, 'default', 8],
+    ['按这个大纲出三张样张', true, 'continuation', 30],
+  ] as const)('logs the ordinary foreground rule for %s (previous stop=%s): %s', (prompt, stopped, rule, cap) => {
     const info = vi.fn();
-    const cap = stopped ? 30 : 8;
-    expect(resolveForegroundBrainTurnBudget('按这个大纲出三张样张', stopped, undefined, { info })).toBe(cap);
+    expect(resolveForegroundBrainTurnBudget(prompt, stopped, undefined, { info })).toBe(cap);
     expect(info).toHaveBeenCalledExactlyOnceWith(
-      `Foreground brain budget rule=${stopped ? 'continuation' : 'default'} cap=${cap} maxIterations=${cap}`,
+      `Foreground brain budget rule=${rule} cap=${cap} maxIterations=${cap}`,
+    );
+  });
+
+  it.each([
+    ['', false, 30, 8],
+    ['Create a PPTX', false, 30, 8],
+    ['Continue', true, 30, 8],
+    ['', false, 3, 3],
+  ] as const)('uses the bg-return marker for %j (previous stop=%s), clamping %i to %i', (prompt, stopped, requested, expected) => {
+    const info = vi.fn();
+    expect(resolveForegroundBrainTurnBudget(prompt, stopped, requested, { info }, 'bg-return')).toBe(expected);
+    expect(info).toHaveBeenCalledExactlyOnceWith(
+      `Foreground brain budget rule=bg-return cap=8 maxIterations=${expected}`,
     );
   });
 
@@ -489,6 +541,17 @@ describe.skipIf(!darwinForConnectors)('getTextForegroundToolNamesForPrompt — �
     for (const name of ['Read', 'Write', 'Edit', 'AskUserQuestion']) {
       expect(mail).toContain(name);
     }
+  });
+
+  it.each([
+    '提醒我明天早上九点给阳台的花浇水。',
+    '帮我加个待办，明早九点给阳台的花浇水。',
+    'Remind me tomorrow at 9 AM to water the balcony flowers.',
+  ])('exposes direct reminder creation for %s', (prompt) => {
+    connectorMocks.enabledNative = ['reminders'];
+    getConnectorRegistry().configure(['reminders']);
+
+    expect(getTextForegroundToolNamesForPrompt(prompt)).toContain('reminders_create');
   });
 
   it('withSessionCommandCenterBrain 带 prompt 时把连接器工具写进 allowlist（桌面路）', () => {

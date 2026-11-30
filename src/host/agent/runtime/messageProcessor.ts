@@ -1,4 +1,6 @@
+import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
 import { peekEnvBlockedNote, envBlockedCancelledClosures } from './envBlockedTurn';
+import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
 import type { TraceEventDataMap } from './turnTrace';
 import { checkDocumentEvidenceClaims } from './documentEvidenceBoundary';
 import { hasUntrustedMemoryInput } from '../../memory/automaticMemoryPolicy';
@@ -32,6 +34,7 @@ import type { RunFinalizer } from './runFinalizer';
 import type { ToolExecutionEngine } from './toolExecutionEngine';
 import { generateMessageId } from '../../../shared/utils/id';
 import { getAttachmentId } from '../../../shared/utils/messageAttachments';
+import { hasDesktopAppshotBlock } from '../../../shared/contract/appshot';
 import { getSessionManager } from '../../services';
 import { extractArtifacts } from '../artifactExtractor';
 import { applyDeclareDeliverablesOutcome, recordDeclareDeliverables } from './declareDeliverablesGate';
@@ -51,11 +54,14 @@ import { maybeClearCompletedArtifactRepairGuardBeforeAdmission } from './artifac
 import { ANTI_SCRAPING_HINT_MARKER } from '../../tools/modules/network/antiScrapingDetector';
 import { applyGroundTruthGate } from './groundTruthGate';
 import { applyDesktopActionClaimGate, collectRecentUserTexts } from './desktopActionClaimGate';
+import { applyBrowserKeepClaimGate, collectBrowserEngines } from './browserKeepClaimGate';
 import { isLikelyIncompleteStopText } from './incompleteStopDetector';
 import { finishHiddenWakeNoop, isTerminalWakeNoop as isTerminalWakeNoopCall } from './hiddenWakeNoop';
 import { extractArtifactFilePathFromMessages } from './artifactPathExtractor';
 import { getHandoffProposalService } from '../../handoff/handoffProposalService';
 import { extractHandoffProposalTail } from '../../handoff/handoffTail';
+import { collectProposedRoleIds, stripRoleOpenLinkTail } from './roleOpenLinkStrip';
+import { attachGuiTakeoverDisclosures } from './guiTakeoverDisclosure';
 import {
   buildSteerModelContent, buildForcedFinalAssistantContent,
   hasOnlySoftValidationFailures,
@@ -77,6 +83,8 @@ import { persistCancelledToolCallClosures } from './cancelledToolCallClosure';
 import { settleSteerDuringToolExecution } from './staleIntentSteer';
 import { emitArtifactRepairStopError } from './artifactRepairStopError';
 import { ensureUniqueToolCallIds } from './toolCallIdUniqueness';
+import { getHostUiLocale } from '../../config/hostUiLocale';
+import { userFacingMessage } from './narrationSuppression';
 const logger = createLogger('MessageProcessor');
 type LangfuseSpanFacade = { endSpan(spanId: string, output?: unknown, level?: 'DEBUG' | 'DEFAULT' | 'WARNING' | 'ERROR', statusMessage?: string): void };
 
@@ -93,6 +101,7 @@ export class MessageProcessor {
     toolCallRetryCount: 0,
     deliveryCriticBlockCount: 0,
     deliverableRepairCount: 0,
+    browserKeepClaimRetryCount: 0,
     artifactRenderRepairCount: 0,
     _consecutiveTruncations: 0,
   };
@@ -212,11 +221,8 @@ export class MessageProcessor {
     const isForcedFinalTextPass = Boolean(this.ctx.control.forceFinalResponseReason);
 
     // Research mode: indicate report generation phase
-    if (this.ctx.turn.researchModeActive) {
-      this.runFinalizer.emitTaskProgress('generating', '正在生成报告...');
-    } else {
-      this.runFinalizer.emitTaskProgress('generating', '生成回复中...');
-    }
+    const progress = getHostTurnProgress(getHostUiLocale());
+    this.runFinalizer.emitTaskProgress('generating', this.ctx.turn.researchModeActive ? progress.report : progress.generating);
 
     // User-configurable Stop hook (GAP-006: 完成闸 + 重试安全阀)
     if (!isForcedFinalTextPass && this.ctx.hookManager && !isSimpleTask) {
@@ -266,7 +272,7 @@ export class MessageProcessor {
       const modifiedFiles = Array.from(this.ctx.nudgeManager.getModifiedFiles());
       if (modifiedFiles.length >= DELIVERY_CRITIC.FILE_THRESHOLD) {
         try {
-          this.runFinalizer.emitTaskProgress('generating', '交付前自动审查中...');
+          this.runFinalizer.emitTaskProgress('generating', getHostTurnProgress(getHostUiLocale()).deliveryReview);
           const userFirstMessage = this.ctx.messages.find((m) => m.role === 'user')?.content;
           const verificationOutcome = this.ctx.nudgeManager.getVerificationOutcome();
           const criticResult = await runDeliveryCritic(
@@ -401,7 +407,7 @@ export class MessageProcessor {
 
       this.runFinalizer.emitTaskProgress(
         'generating',
-        stopLooksIncomplete ? '回复疑似未完，继续生成剩余内容...' : '输出过长，继续生成剩余内容...',
+        stopLooksIncomplete ? progress.incomplete : progress.truncated,
       );
       return 'continue';
     }
@@ -414,6 +420,7 @@ export class MessageProcessor {
       const nudgeTriggered = this.ctx.nudgeManager.runNudgeChecks({
         toolsUsedInTurn: this.ctx.turn.toolsUsedInTurn,
         isSimpleTaskMode: this.ctx.turn.isSimpleTaskMode,
+        foregroundToolFace: this.ctx.foregroundToolFace,
         sessionId: this.ctx.sessionId,
         iterations,
         workingDirectory: this.ctx.workingDirectory,
@@ -439,12 +446,14 @@ export class MessageProcessor {
 
     const strippedRawContent = this.contextAssembly.stripInternalFormatMimicry(response.content || '');
     const handoffTail = extractHandoffProposalTail(strippedRawContent);
-    const strippedContent = handoffTail.cleanedContent;
+    const roleOpenStrip = stripRoleOpenLinkTail(handoffTail.cleanedContent, collectProposedRoleIds(this.ctx.messages));
+    const strippedContent = roleOpenStrip.content;
+    if (roleOpenStrip.removedLine) logger.info('[RoleOpenLinkStrip] dropped stray open-link tail line', { roleId: roleOpenStrip.roleId, length: roleOpenStrip.removedLine.length, sessionId: this.ctx.sessionId });
     const latestUserMessage = [...this.ctx.messages].reverse()
       .find((message) => message.role === 'user' && message.visibility !== 'rewound');
     const latestUserContent = latestUserMessage?.content;
     const hasAppshotEvidence =
-      (typeof latestUserContent === 'string' && latestUserContent.includes('<appshot')) ||
+      (typeof latestUserContent === 'string' && hasDesktopAppshotBlock(latestUserContent)) ||
       // 缺 id 的历史附件（持久化/回放脏数据，后台槽会继承主会话历史）必须走
       // getAttachmentId 兜底——裸 `attachment.id.startsWith` 曾让一条脏附件炸穿
       // 整轮纯文本收尾（2026-08-07 converter.ts 同型事故；realrun20 07/08 占位
@@ -467,6 +476,24 @@ export class MessageProcessor {
       return 'continue';
     }
 
+    const browserKeepGate = await applyBrowserKeepClaimGate({
+      sessionId: this.ctx.sessionId,
+      recentUserMessages: collectRecentUserTexts(this.ctx.messages),
+      assistantContent: desktopClaimGate.content,
+      usedBrowserTool: this.ctx.turn.toolsUsedInTurn.some((name) => name === 'Browser' || name === 'browser_action'),
+      browserEngines: collectBrowserEngines(this.ctx.messages),
+      retriesDone: this.guardState.browserKeepClaimRetryCount,
+    });
+    if (browserKeepGate.action === 'retry') {
+      this.guardState.browserKeepClaimRetryCount += 1;
+      logger.warn('[BrowserKeepClaimGate] retrying: window-kept claim without a kept entry', { reason: browserKeepGate.reason, sessionId: this.ctx.sessionId });
+      this.contextAssembly.injectSystemMessage(browserKeepGate.repairPrompt, 'browser-keep-claim-guard');
+      return 'continue';
+    }
+    if (browserKeepGate.action === 'warn') {
+      logger.warn('[BrowserKeepClaimGate] warning prepended: window-kept claim without a kept entry', { reason: browserKeepGate.reason, sessionId: this.ctx.sessionId });
+    }
+
     // === Ground-truth gate ===
     // 如果用户首条消息含 URL 且本 run 命中反爬阈值，给"成功输出"加 disclaimer。
     // 不替换内容，只 prefix 提示——让用户看到"反爬限制下未必准确"。
@@ -474,7 +501,7 @@ export class MessageProcessor {
     const gated = applyGroundTruthGate(
       typeof userFirstMessage === 'string' ? userFirstMessage : undefined,
       this.guardState.antiScrapingHitsInRun,
-      desktopClaimGate.content,
+      browserKeepGate.content,
     );
     if (gated.applied) {
       logger.warn(
@@ -506,7 +533,7 @@ export class MessageProcessor {
       });
       if (gate.action === 'repair') {
         if (gate.kind === 'disk') this.guardState.deliverableRepairCount += 1; else this.guardState.artifactRenderRepairCount += 1;
-        logger.warn(gate.logMessage, { sessionId: this.ctx.sessionId, ...(gate.missing ? { missing: gate.missing } : {}) });
+        logger.warn(gate.logMessage, { sessionId: this.ctx.sessionId, ...(gate.missing ? { missing: gate.missing } : {}), ...(gate.items ? { items: gate.items } : {}) });
         this.contextAssembly.injectSystemMessage(gate.prompt, gate.tag);
         return 'continue';
       }
@@ -526,7 +553,7 @@ export class MessageProcessor {
     // extractHandoffProposalTail，而 transcriptReplayBuilder 无条件优先用 contentParts，
     // 原样落库会把 <handoff-proposal>{...}</handoff-proposal> 里的 JSON 当正文显示给用户，
     // survivorManifest 还会把它拼进压缩 manifest 回灌模型。
-    if (handoffTail.found && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
+    if ((handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: finalContent }];
 
     // forced-final 落盘正文为空（原文仅内部格式标记，被 stripInternalFormatMimicry 清掉）
     // 不算交付（ai-review R2 #2005）：不落空消息、不清 reason，保持循环尾部
@@ -594,7 +621,7 @@ export class MessageProcessor {
 
     langfuse.endSpan(this.ctx.turn.currentIterationSpanId, { type: 'text_response' });
 
-    this.runFinalizer.emitTaskProgress('completed', '回复完成');
+    this.runFinalizer.emitTaskProgress('completed', progress.completed);
     this.runFinalizer.emitTaskComplete();
 
     // Telemetry: record turn end (text response)
@@ -711,7 +738,7 @@ export class MessageProcessor {
     // 推进目标文件。noProgressTurns 只在目标真被成功改动时清零（markTargetPatched）。
 
     this.ctx.stats.addToolCalls(toolCalls.length);
-    this.runFinalizer.emitTaskProgress('tool_pending', `准备执行 ${toolCalls.length} 个工具`, {
+    this.runFinalizer.emitTaskProgress('tool_pending', getHostUiLocale() === 'en' ? `Preparing ${toolCalls.length} actions` : `正在准备 ${toolCalls.length} 项操作`, {
       toolTotal: toolCalls.length,
     });
 
@@ -741,6 +768,10 @@ export class MessageProcessor {
     // 清理模型输出中模仿内部格式的文本
     const cleanedContent = this.contextAssembly.stripInternalFormatMimicry(response.content || '');
 
+    // 本 run 首次直接驱动某 app 界面的调用：host 派发前先挂结构化披露（先于下方
+    // assistant 消息落库与 tool_call_start，审批卡在 executor 里照旧随后弹）。
+    await attachGuiTakeoverDisclosures(this.ctx, toolCalls);
+
     const isTerminalWakeNoop = isTerminalWakeNoopCall(toolCalls, this.ctx.allowedToolNames);
     const assistantMessage: Message = {
       ...this.buildAssistantMessageFromResponse(response, cleanedContent, 'tool_prelude'),
@@ -759,7 +790,7 @@ export class MessageProcessor {
     await this.contextAssembly.addAndPersistMessage(assistantMessage);
 
     logger.debug('[AgentLoop] Emitting message event for tool calls');
-    this.ctx.onEvent({ type: 'message', data: assistantMessage });
+    this.ctx.onEvent({ type: 'message', data: userFacingMessage(assistantMessage) });
 
     // Execute tools
     logger.debug('[AgentLoop] Starting executeToolsWithHooks...');
@@ -773,7 +804,7 @@ export class MessageProcessor {
         const historyResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls);
         await this.contextAssembly.addAndPersistMessage({
           id: `${assistantMessage.id}:env-blocked-results`, role: 'tool', timestamp: Date.now(),
-          content: JSON.stringify(historyResults), toolResults: historyResults,
+          content: serializeToolResultsForModel(historyResults), toolResults: historyResults,
         });
       }
       await persistCancelledToolCallClosures({
@@ -848,7 +879,7 @@ export class MessageProcessor {
     const toolMessage: Message = {
       id: this.contextAssembly.generateId(),
       role: 'tool',
-      content: JSON.stringify(artifactRepairResults),
+      content: serializeToolResultsForModel(artifactRepairResults),
       timestamp: Date.now(),
       toolResults: artifactRepairResults,
       ...(isTerminalWakeNoop ? { isMeta: true } : {}),

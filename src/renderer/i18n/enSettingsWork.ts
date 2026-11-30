@@ -2,6 +2,8 @@ import { hooksLoadStateEn } from './hooksLoadState';
 // Settings namespace translations (en/Work) — 纯平移拆分（债务门）
 import { enAppshotsSettingsBase } from './appshotsSettingsBase';
 import { permissionGrantsEn } from './permissionGrants';
+import { memoryInjectionPauseEn } from './memoryInjectionPause';
+import { enSettingsScreenMemory } from './enSettingsScreenMemory';
 export const enSettingsWork = {
     workspace: {
       description: 'Manage the current working directory, recent directories, local bridge status, and default browser-tool behavior.',
@@ -9,6 +11,9 @@ export const enSettingsWork = {
       saving: 'Saving...',
       actions: {
         chooseDirectory: 'Choose directory',
+        reselectWebHint: "A browser tab can't choose a folder on this computer. Re-select it in the desktop app.",
+        pickDirectoryNothingChosen: 'No folder was chosen. The workspace is unchanged.',
+        pickDirectoryFailed: 'Could not choose a folder. Please try again.',
         revealInFinder: 'Reveal in Finder',
         change: 'Change',
         clear: 'Clear',
@@ -104,7 +109,7 @@ export const enSettingsWork = {
       },
       recentDirectories: {
         title: 'Recent directories',
-        description: 'Workspaces opened in the past. Click one to switch directly; retention is controlled by settings.workspace.',
+        description: 'Workspaces opened in the past. Click one to switch directly.',
         columns: {
           directory: 'Directory',
           status: 'Status',
@@ -383,7 +388,7 @@ export const enSettingsWork = {
       },
     },
     roles: {
-      description: 'Persistent roles combine a role definition, role memory, and work history. Memory and history accumulate across instances and stay yours. Any custom agent becomes persistent by creating a matching directory under ~/.code-agent/roles/.',
+      description: 'Put <name>.md in ~/.code-agent/agents/ and the expert will appear under Mine.',
       listTitlePrefix: 'Persistent roles (',
       listTitleSuffix: ')',
       categoryCountPrefix: ' (',
@@ -438,7 +443,7 @@ export const enSettingsWork = {
           },
           daily: {
             label: 'Daily brief',
-            hint: 'Wakes at 09:00 every day to inspect artifacts and creates a brief when there is progress',
+            hint: 'Wakes at {time} every day to inspect artifacts and creates a brief when there is progress',
           },
           realtime: {
             label: 'Real-time involvement',
@@ -519,6 +524,7 @@ export const enSettingsWork = {
         user: 'User',
         feedback: 'Feedback',
         project: 'Project',
+        people: 'People & organizations',
         reference: 'Reference',
         unknown: 'Uncategorized',
       },
@@ -630,14 +636,7 @@ export const enSettingsWork = {
         loadFailed: 'Failed to load unified memory',
         updateSuccess: 'Memory updated',
         updateFailed: 'Update failed',
-        injectionPaused: {
-          badge: 'Auto-include paused',
-          neverUsed: 'This memory was never used, so since {date} it is no longer added to conversations automatically. It is still saved and can be searched and read.',
-          staleUsed: 'This memory has not been used for a long time, so since {date} it is no longer added to conversations automatically. It is still saved and can be searched and read.',
-          resume: 'Resume auto-include',
-          resumeSuccess: 'Resumed. Future conversations will include this memory again.',
-          resumeFailed: 'Resume failed',
-        },
+        injectionPaused: memoryInjectionPauseEn,
         deleteSuccess: 'Memory deleted',
         deleteFailed: 'Delete failed',
         statusLabels: {
@@ -647,15 +646,7 @@ export const enSettingsWork = {
           stale: 'Stale',
           archived: 'Archived',
         },
-        kindLabels: {
-          directive: 'User directive',
-          user: 'User',
-          feedback: 'Feedback',
-          project: 'Project',
-          reference: 'Reference',
-          session: 'Session',
-          pattern: 'Pattern',
-        },
+        kindLabels: { directive: 'User directive', user: 'User', feedback: 'Feedback', project: 'Project', people: 'People & organizations', reference: 'Reference', session: 'Session', pattern: 'Pattern' },
         stats: {
           total: 'Total',
           currentMatched: 'Current matches',
@@ -689,7 +680,7 @@ export const enSettingsWork = {
           summary: 'Summary',
           content: 'Body',
           projectPath: 'Bound project path',
-          projectPathPlaceholder: 'Confirm the canonical workspace path before approval',
+          projectPathPlaceholder: 'Confirm the project folder to activate',
         },
         save: 'Save',
         activate: 'Activate',
@@ -700,7 +691,7 @@ export const enSettingsWork = {
         confirmDelete: 'Confirm delete',
         delete: 'Delete',
         evidence: 'Evidence',
-        noEvidence: 'No evidence records', evidenceCount: '{count} source record(s)',
+        noEvidence: 'No evidence records', evidenceCount: { one: '{count} source record', other: '{count} source records' },
         sourceSession: {
           open: 'Open source session',
           missing: 'Source session no longer exists',
@@ -731,7 +722,7 @@ export const enSettingsWork = {
           selection: 'Selection',
           selectVisible: 'Select visible candidates ({count})',
           selectEntry: 'Select {title}',
-          approve: 'Approve {count}',
+          approve: 'Confirm {count}',
           reject: 'Reject {count}',
           result: 'Updated {updated}; skipped {skipped}',
           skippedDetailPrefix: '. Skipped: ',
@@ -741,112 +732,12 @@ export const enSettingsWork = {
             'directive-requires-explicit-confirmation': 'directive entry, requires one-by-one confirmation',
             'project-binding-required': 'requires a bound project path first',
           },
-          directiveNeedsConfirmation: 'Directive entries require one-by-one confirmation and cannot be batch-approved',
+          directiveNeedsConfirmation: 'Directive entries must be confirmed one by one',
           failed: 'Batch review failed',
         },
       },
     },
-    openchronicle: {
-      operationFailed: 'Operation failed',
-      webUnavailable: 'Screen memory is only available in the macOS desktop app because it needs a local background daemon to monitor system activity.',
-      refresh: 'Refresh',
-      stateLabels: {
-        running: 'Running',
-        starting: 'Starting...',
-        stopping: 'Stopping...',
-        stopped: 'Stopped',
-        error: 'Error',
-      },
-      header: {
-        introPrefix: 'Use the external ',
-        introMiddle: ' daemon to ',
-        introSuffix: 'capture cross-app work activity (macOS AX Tree), so Agent Neo knows what you were just doing when a new chat starts.',
-        warning: 'Once enabled, OpenChronicle runs in the background 24/7, even after Agent Neo closes, until you turn it off here.',
-      },
-      control: {
-        enableScreenMemory: 'Enable screen memory',
-        description: 'ON: start the OC daemon + register the MCP server · OFF: fully quit the daemon',
-      },
-      status: {
-        daemon: 'Daemon status',
-        mcpEndpoint: 'MCP endpoint',
-        connected: '✓ Connected',
-        disconnected: '— Not connected',
-        dataDirPrefix: 'Data directory: ',
-      },
-      autoInject: {
-        title: 'Automatically inject context into chats',
-        description: 'On the first turn of a new session, inject "which app you were just using and what you were viewing" as a system message (limited to 500 tokens).',
-      },
-      blacklist: {
-        title: 'Privacy blacklist',
-        description: 'Blacklisted apps or URLs are not injected into chat context. The OC daemon may still capture them, but Agent Neo filters them out.',
-        appsLabel: 'Blacklisted apps (one per line)',
-        appsPlaceholder: '1Password\nBitwarden\nWeChat',
-        urlPatternsLabel: 'Blacklisted URL patterns (glob, one per line)',
-      },
-      screenMemory: {
-        refresh: 'Refresh',
-        webDescription: 'Web mode cannot directly control local screen memory. Configure it in the desktop app.',
-        webBody: 'The unified entry remains available, but the OpenChronicle daemon and Native Desktop provider both require desktop shell capabilities.',
-        pageDescription: 'Configure screen memory capture, injection, and privacy boundaries. Preview and desktop activity controls stay in the diagnostics area by default.',
-        providerStateLabels: {
-          running: 'Running',
-          starting: 'Starting',
-          stopping: 'Stopping',
-          stopped: 'Stopped',
-          available: 'Available',
-          unavailable: 'Unavailable',
-          error: 'Error',
-        },
-        status: {
-          currentRuntime: 'Current runtime',
-          webFallback: 'Web fallback',
-          automaticScreenMemory: 'Automatic screen memory',
-          openchronicleConfigurable: 'OpenChronicle configurable',
-          desktopAvailable: 'Desktop app available',
-          manualDesktopActivity: 'Manual desktop activity',
-          nativeDesktopAvailable: 'Native Desktop available',
-          tauriOnly: 'Tauri only',
-        },
-        activityContext: {
-          empty: {
-            recentContextSummary: 'Reading recent screen context.',
-            agentInjectionPreview: 'Reading the content that will be injected into the agent.',
-          },
-          error: {
-            recentContextUnavailable: 'ActivityContext is temporarily unavailable.',
-            agentInjectionUnavailable: 'This turn will not inject extra context from screen memory.',
-          },
-          capturedAt: {
-            none: 'No time yet',
-          },
-          title: 'ActivityContext preview',
-          degraded: 'Degraded',
-          noSources: 'No sources yet',
-          recentContextPreview: 'Recent context preview',
-          agentInjectionPreview: 'Agent injection preview',
-          evidenceFallback: 'Evidence preview only shows summaries. Local screenshot paths and file paths are not expanded here.',
-        },
-        nativeUnavailable: {
-          title: 'This desktop shell has no Tauri Native Desktop provider',
-          description: 'The entry point and capability notes remain visible; manual desktop activity capture, screenshots, and recording controls only run in the Tauri desktop app.',
-        },
-        captureSection: {
-          title: 'Capture and injection settings',
-          openchronicleTitle: 'Automatic screen memory / external OpenChronicle provider',
-          openchronicleDescription: 'Configure the OpenChronicle daemon through the Agent Neo bridge without changing the capture core or background lifecycle.',
-        },
-        diagnostics: {
-          title: 'Diagnostics and preview',
-          description: 'ActivityContext preview and manual desktop activity controls help troubleshoot the capture path and are collapsed by default.',
-          activityTitle: 'Unified ActivityContext preview',
-          activityDescription: 'Preview recent screen context and the summary that will be injected into the agent, without showing local screenshot paths.',
-          nativeDesktopTitle: 'Manual desktop activity / Tauri Native Desktop provider',
-          nativeDesktopDescription: 'The Tauri desktop app can directly view and control local desktop activity capture; other desktop shells only show capability boundaries.',
-        },
-      },
-    },
+    openchronicle: enSettingsScreenMemory,
     privacy: {
       webDescription: 'The local PII guard redacts named entities such as names, addresses, and medical IDs before collaboration content goes to a cloud LLM.',
       pageDescription: 'Overview of permissions and data boundaries. Local-first by default; cloud paths, channel credentials, and diagnostic packages are shown separately.',

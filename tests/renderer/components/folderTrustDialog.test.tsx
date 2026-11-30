@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FolderTrustDialog, needsFolderTrustDecision } from '../../../src/renderer/components/FolderTrustDialog';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
+import { interpolatePlural } from '../../../src/renderer/i18n/interpolate';
 
 const noop = () => {};
 
@@ -62,8 +63,9 @@ describe('FolderTrustDialog', () => {
     );
 
     expect(html).toContain(zh.folderTrust.title);
-    expect(html).toContain('/real/project');
-    expect(html).toContain('.code-agent/hooks/hooks.json');
+    expect(html).toContain(zh.folderTrust.locationDiffers);
+    expect(html).not.toContain('/real/project');
+    expect(html).not.toContain('.code-agent/hooks/hooks.json');
     expect(html).toContain(zh.folderTrust.identityChanged);
     expect(html).toContain(zh.folderTrust.risks.execution);
     expect(html).toContain(zh.folderTrust.risks.mcp);
@@ -204,8 +206,8 @@ describe('FolderTrustDialog', () => {
       />,
     );
 
-    expect(html).toContain(zh.folderTrust.items['project-hooks'].replace('{count}', '3'));
-    expect(html).toContain(zh.folderTrust.items['project-mcp'].replace('{count}', '1'));
+    expect(html).toContain(interpolatePlural(zh.folderTrust.items['project-hooks'], 3));
+    expect(html).toContain(interpolatePlural(zh.folderTrust.items['project-mcp'], 1));
     expect(html).toContain(zh.folderTrust.costNote);
     expect(html).toContain(zh.folderTrust.contentChanged);
     // 不拦的项不进清单（它们本来就会加载，问了也没有可决定的东西）
@@ -272,7 +274,6 @@ describe('FolderTrustDialog', () => {
     expect(container.innerHTML).toContain('max-h-56');
     expect(container.innerHTML).toContain('overflow-y-scroll');
     expect(container.innerHTML).toContain('scrollbar-band');
-    expect(container.innerHTML).toContain('.project/config-4.json');
     await waitFor(() => expect(screen.getByTestId('folder-trust-more-hint')).toBeTruthy());
 
     const scroll = screen.getByTestId('folder-trust-danger-scroll');

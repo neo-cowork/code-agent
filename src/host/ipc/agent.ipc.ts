@@ -21,6 +21,8 @@ import type {
   AgentTreeRequest,
   AgentWorktreeReviewRequest,
 } from '../../shared/contract/agentTree';
+import { getBackgroundSubagentRegistry } from '../agent/backgroundSubagentRegistry';
+import { getSubagentContextStore } from '../context/subagentContextStore';
 import { getAgentTreeSnapshot } from '../agent/agentTreeService';
 import { getAgentWorktreeReview } from '../agent/agentWorktree';
 import { getSpawnGuard } from '../agent/spawnGuard';
@@ -33,7 +35,9 @@ import {
   type PermissionMode,
 } from '../permissions/modes';
 import { broadcastToRenderer } from '../platform';
-import { ensureAdminAccessIpcError } from './adminGuard';
+import { ensureAdminAccessIpcError, isCurrentUserAdmin } from './adminGuard';
+import { getAuthService } from '../services/auth/authService';
+import { getConfiguredApplicationRunRegistry } from '../app/applicationRunRegistry';
 import type { SteerOrQueueOutcome } from '../runtime/steerQueueFence';
 
 // ----------------------------------------------------------------------------
@@ -91,7 +95,10 @@ async function handleCancel(
 ): Promise<void> {
   const appService = getAppService();
   if (!appService) throw new Error('Agent not initialized');
-  await appService.cancel(payload?.sessionId, undefined, { abandonParked: payload?.abandonParked === true });
+  await appService.cancel(payload?.sessionId, undefined, {
+    abandonParked: payload?.abandonParked === true,
+    ...(payload?.abandonParked && payload.runId ? { runId: payload.runId } : {}),
+  });
 }
 
 async function handlePermissionResponse(
@@ -188,10 +195,45 @@ const agentHandlers: RawDomainRouteHandlers<AgentDomainRequest, AgentRouteCtx> =
     return { success: true, data: { changed, mode } };
   },
   getSessionPermissionMode: async (_getAppService, payload) => {
-    const sessionId = (payload as { sessionId?: string } | undefined)?.sessionId;
+    const sessionId = (payload as { sessionId?: string | null } | undefined)?.sessionId;
+    const manager = getPermissionModeManager();
     return {
       success: true,
-      data: { mode: getPermissionModeManager().getModeForSession(sessionId) },
+      data: { mode: sessionId ? manager.getModeForSession(sessionId) : manager.getNewTaskMode(isCurrentUserAdmin) },
+    };
+  },
+  applyNewTaskPermissionModeToDraft: async (_getAppService, payload) => {
+    const sessionId = (payload as { sessionId?: unknown } | undefined)?.sessionId;
+    if (typeof sessionId !== 'string' || !sessionId) {
+      return {
+        success: false,
+        error: { code: 'INVALID_SESSION_ID', message: 'A sessionId is required' },
+      };
+    }
+    const { getDatabase } = await import('../services/core/databaseService');
+    const db = getDatabase();
+    const session = db.getSession(sessionId, { userId: getAuthService().getCurrentUser()?.id ?? null });
+    const originKind = session?.origin?.kind;
+    if (!session || session.parentSessionId || session.retryOfSessionId || session.readOnly || session.isArchived
+      || (originKind !== undefined && originKind !== 'manual')
+      || getConfiguredApplicationRunRegistry()?.hasSession(sessionId)
+      || db.getMessageCount(sessionId, { includeRewound: true }) !== 0) {
+      return {
+        success: false,
+        error: { code: 'INELIGIBLE_PERMISSION_DRAFT', message: 'An empty user task is required' },
+      };
+    }
+    const manager = getPermissionModeManager();
+    if (manager.applyNewTaskModeToEmptyDraft(sessionId, isCurrentUserAdmin)) {
+      broadcastToRenderer(IPC_CHANNELS.PERMISSION_MODE_CHANGED, {
+        scope: 'session',
+        sessionId,
+        mode: manager.getModeForSession(sessionId),
+      });
+    }
+    return {
+      success: true,
+      data: null,
     };
   },
   setSessionPermissionMode: async (_getAppService, payload) => {
@@ -259,6 +301,12 @@ const agentHandlers: RawDomainRouteHandlers<AgentDomainRequest, AgentRouteCtx> =
       agentId,
       sessionId ? { sessionId } : undefined,
     );
+    if (cancelled) {
+      const backgroundAgentId = sessionId
+        ? getSubagentContextStore().get(sessionId, agentId)?.lifecycle?.backgroundAgentId
+        : undefined;
+      await getBackgroundSubagentRegistry().persistAgentUserStop(backgroundAgentId ?? agentId, sessionId);
+    }
     return { success: true, data: { cancelled } };
   },
   sendMemberInput: async (_getAppService, payload) => {

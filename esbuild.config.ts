@@ -172,9 +172,25 @@ function writeControlPlanePublicKeysFile(): void {
   console.log(`  ✓ Control plane public keys → dist/web/control-plane-public-keys.json (${Object.keys(keys).length} key(s))`);
 }
 
-function writeWebServerArtifacts(): void {
+// Dev 测试包专用故障注入：独立入口、不并入 webServer.bundle.cjs；只经 tauri.dev.conf.json 进 Dev 包。
+function buildDevFaultModule(isDev: boolean): void {
+  esbuild.buildSync({
+    entryPoints: ['src/web/devFaultInject.ts'],
+    outfile: 'dist/web/dev-fault-inject.cjs',
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    minify: !isDev,
+    logLevel: 'error',
+  });
+}
+
+function writeWebServerArtifacts(isDev: boolean): void {
   copyFileSync('src/web/webServerBootstrap.cjs', 'dist/web/webServer.cjs');
+  buildDevFaultModule(isDev);
   writeControlPlanePublicKeysFile();
+  // 生产产物里出现 Dev 故障注入入口 → 构建失败（脚本非 0 退出会抛）
+  execFileSync(process.execPath, ['scripts/ci/check-no-dev-fault-in-release.mjs'], { stdio: 'inherit' });
 }
 
 function runGameSkillContentCodegen(): void {
@@ -208,14 +224,15 @@ const inkCjsCompatPlugin: esbuild.Plugin = {
     buildApi.onResolve({ filter: /^yoga-layout\/dist\// }, (args) => ({
       path: path.resolve('node_modules', args.path),
     }));
-    buildApi.onLoad({ filter: /node_modules\/ink\/build\/reconciler\.js$/ }, (args) => ({
+    // onLoad 的 path 是本机绝对路径：Windows 是反斜杠，分隔符必须写 [\\/]（v0.34.0 run 46221783809 的 Windows 腿因此挂在 TLA）
+    buildApi.onLoad({ filter: /node_modules[\\/]ink[\\/]build[\\/]reconciler\.js$/ }, (args) => ({
       contents: readFileSync(args.path, 'utf8').replaceAll("process.env['DEV'] === 'true'", 'false'),
       loader: 'js',
     }));
     // marked-terminal 顶层静态 import cli-highlight（拖入 highlight.js + parse5，
     // MB 级），P1 代码块不高亮：源码层剔除 import 并把调用点改成 markdown 样式
     // 函数直出（与其 catch 分支行为一致）；后续要做高亮时移除此 onLoad 即可
-    buildApi.onLoad({ filter: /node_modules\/marked-terminal\/index\.js$/ }, (args) => ({
+    buildApi.onLoad({ filter: /node_modules[\\/]marked-terminal[\\/]index\.js$/ }, (args) => ({
       contents: readFileSync(args.path, 'utf8')
         .replace("import { highlight as highlightCli } from 'cli-highlight';", '')
         .replace(
@@ -276,7 +293,7 @@ function defineTargets(isDev: boolean): Record<string, BuildTarget> {
       alias: BUILD_ALIAS,
       minify: !isDev,
       sourcemap: isDev,
-      postBuild: writeWebServerArtifacts,
+      postBuild: () => writeWebServerArtifacts(isDev),
     },
     mcp: {
       name: 'MCP Server',

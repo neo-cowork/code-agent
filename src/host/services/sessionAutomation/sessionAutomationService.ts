@@ -1,10 +1,13 @@
+import { RunSessionConflictError } from '../../runtime/runRegistry';
 // ============================================================================
 // SessionAutomationService — 会话级自动化状态与回流消息
 // ============================================================================
 
+import { isAttendedApprovalLive } from '../../agent/attendedLiveApprovals';
 import { UNATTENDED_APPROVAL_TIMEOUT } from '../../agent/unattendedApprovalTerminal';
 import { randomUUID } from 'node:crypto';
 import { approvalTaskTitle } from './parkedApprovalTaskTitle';
+import { listPendingLaunchInboxItems } from './parkedLaunchInboxItems';
 import type BetterSqlite3 from 'better-sqlite3';
 import type {
   Message,
@@ -226,7 +229,7 @@ function buildEventMessage(record: SessionAutomationRecord, input: RecordAutomat
     lines.push(`下一步：已发送交接提示词${nextStage?.title ? `「${nextStage.title}」` : ''}`);
   }
   const nextRun = formatTimestamp(input.nextRunAt ?? record.nextRunAt);
-  if (nextRun && ACTIVE_STATUSES.has(input.status ?? record.status)) {
+  if (nextRun && (input.recordStatus === 'active' || ACTIVE_STATUSES.has(input.status ?? record.status))) {
     lines.push(`下次运行：${nextRun}`);
   }
   return lines.join('\n');
@@ -540,10 +543,10 @@ export class SessionAutomationService {
       return [];
     }
     const rows = [
-      ...repo.listByKindAndStatus('tool_approval', 'pending'),
+      ...repo.listByKindAndStatus('tool_approval', 'pending').filter((row) => !isAttendedApprovalLive(row.id)),
       ...repo.listByKindAndStatus('tool_approval', 'orphaned'),
       // directory_access（request_directory 工具）复用同一套 ToolApprovalPayload 形状与收件箱 UI。
-      ...repo.listByKindAndStatus('directory_access', 'pending'),
+      ...repo.listByKindAndStatus('directory_access', 'pending').filter((row) => !isAttendedApprovalLive(row.id)),
       ...repo.listByKindAndStatus('directory_access', 'orphaned'),
       ...repo.listByKindAndStatus('channel_pairing', 'pending'),
       ...repo.listByKindAndStatus('channel_pairing', 'orphaned'),
@@ -586,7 +589,7 @@ export class SessionAutomationService {
         id: row.id,
         kind: row.kind === 'directory_access' ? 'directory_access' : 'tool_approval',
         sessionId: payload.sessionId ?? row.coordinatorId,
-        sessionTitle: resolveApprovalSessionTitle(payload.sessionId ?? row.coordinatorId, row.id),
+        ...resolveApprovalSessionPresentation(payload.sessionId ?? row.coordinatorId, row.id, payload),
         taskTitle: approvalTaskTitle(payload.sessionId ?? row.coordinatorId, payload),
         ...((payload.toolCallId ?? payload.argsRef?.toolCallId) ? { toolCallId: payload.toolCallId ?? payload.argsRef?.toolCallId } : {}),
         tool: payload.tool ?? '',
@@ -599,11 +602,10 @@ export class SessionAutomationService {
         riskClass: payload.riskClass ?? null,
         standingGrantTarget: payload.standingGrantTarget ?? null,
         ...(payload.forceConfirm === true ? { forceConfirm: true } : {}),
-        ...pickApprovalOrigin(payload),
         ...(row.status !== 'orphaned' && payload.writeGrantFolder ? { writeGrantFolder: payload.writeGrantFolder } : {}),
         sensitiveStep: payload.sensitiveStep,
       };
-    }), ...voided];
+    }), ...listPendingLaunchInboxItems(repo, resolveApprovalSessionPresentation), ...voided];
   }
 
   getRoleWakeRun(sessionId: string): RoleWakeRunStatus | null {
@@ -837,8 +839,12 @@ export class SessionAutomationService {
       const taskManager = getTaskManager();
       const state = taskManager.getSessionState(record.sourceSessionId);
       if (state.status === 'idle' || state.status === 'error') {
-        await taskManager.startTask(record.sourceSessionId, prompt, undefined, undefined, messageMetadata, clientMessageId);
-        return;
+        try {
+          await taskManager.startTask(record.sourceSessionId, prompt, undefined, undefined, messageMetadata, clientMessageId);
+          return;
+        } catch (error) {
+          if (!(error instanceof RunSessionConflictError)) throw error;
+        }
       }
       // 源会话正忙：不打断用户当前任务（旧实现走 interruptAndContinue 属敌意行为），
       // 把交接提示词留成可见的待办提示，等空闲后由用户手动发送。
@@ -897,16 +903,20 @@ function parseVoidedFeedback(feedback: string | null): VoidedFeedback | null {
 const describeVoided = (voided: VoidedFeedback): string =>
   describeParkedApprovalClosure(voided.reason, voided.workingDirectoryUnavailable ? 'working_directory_unavailable' : undefined);
 
-function resolveApprovalSessionTitle(sessionId: string | null, requestId: string): string | undefined {
+function resolveApprovalSessionPresentation(sessionId: string | null, requestId: string, payload: Partial<ToolApprovalPayload>) {
   let sessionTitle: string | undefined;
+  let isFirstWake = false;
   try {
+    const session = sessionId ? getDatabase().getSession(sessionId) : undefined;
+    // Older first-meeting approvals were stored with the generic automation flag.
+    isFirstWake = session?.origin?.metadata?.trigger === 'first_wake';
     // N-FIX-PARKED-APPROVAL-VOIDED-CARD-INDISTINGUISHABLE-FU1：用超集前缀剥离，[Schedule]/[Cron]/[Heartbeat] 一并去掉。
-    const title = sessionId ? stripSystemTitlePrefix(getDatabase().getSession(sessionId)?.title ?? '') : undefined;
+    const title = stripSystemTitlePrefix(session?.title ?? '');
     if (title && !/^(?:session_|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)/i.test(title)) sessionTitle = title;
   } catch {
     logger.warn('Approval session title unavailable', { requestId });
   }
-  return sessionTitle;
+  return { sessionTitle, ...pickApprovalOrigin(isFirstWake ? { startedByFirstWake: true } : payload) };
 }
 
 /** 重启后被自动作废的 tool_approval 行 → 收件箱只读留痕；超出保留期或原因码认不出的行返回 null。 */
@@ -930,10 +940,9 @@ function toVoidedInboxItem(
     id: row.id,
     kind: 'tool_approval',
     sessionId,
-    sessionTitle: resolveApprovalSessionTitle(sessionId, row.id),
+    ...resolveApprovalSessionPresentation(sessionId, row.id, payload),
     taskTitle: approvalTaskTitle(sessionId, payload),
     argsPreview: toUserFacingArgsPreview(payload.argsPreview),
-    ...pickApprovalOrigin(payload),
     tool: payload.tool ?? '',
     displayTool: payload.displayTool,
     requestedAt: payload.requestedAt ?? row.submittedAt,

@@ -6,6 +6,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
 import type { ToolCall } from '../../../src/shared/contract';
 import { en } from '../../../src/renderer/i18n/en';
@@ -124,6 +125,23 @@ function backgroundTask(overrides: Partial<Task>): Task {
 }
 
 describe('SessionAgentsPanel', () => {
+  it.each([
+    ['zh', '未完成', '完成', '删除没有成功，文件还在'],
+    ['en', 'Incomplete', 'Done', 'The files are still there because the deletion did not succeed'],
+  ] as const)('shows incomplete and its reason on the %s task badge, and keeps the success badge', async (lang, incomplete, done, reason) => {
+    language = lang;
+    useBackgroundTaskStore.setState({ tasks: [
+      backgroundTask({ id: 'delete-failed', status: 'failed', failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE, message: 'rm output' } }),
+      backgroundTask({ id: 'delete-done', status: 'completed' }),
+    ] });
+    render(<SessionAgentsPanel />);
+    const failed = (await screen.findByTestId('agents-panel-status-delete-failed')).textContent ?? '';
+    expect(failed).toContain(incomplete);
+    expect(failed).toContain(reason);
+    expect(failed.replace(incomplete, '')).not.toMatch(/完成|completed|\bdone\b/i);
+    expect(screen.getByTestId('agents-panel-status-delete-done').textContent).toBe(done);
+  });
+
   beforeEach(() => {
     language = 'zh';
     invokeMock.mockReset();
@@ -388,6 +406,31 @@ describe('SessionAgentsPanel', () => {
     expect(row.textContent).toContain('核对发布清单');
     expect(row.textContent).toContain('后台');
     expect(screen.getByTestId('agents-panel-status-task-1').textContent).toBe('工作中');
+  });
+
+  // 助手自报 failed、宿主又已有更具体的判决（等不到批准）：成员栏行保留宿主那一句，
+  // 不被「补上缺少的内容后再试」的通用句盖掉。
+  it.each([
+    ['zh', '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。'],
+    ['en', 'The background task could not finish: an action that needed your approval was never approved, so it stopped.'],
+  ] as const)('助手自报失败但宿主已有更具体的判决：%s 成员栏行保留宿主那一句', async (lang, sentence) => {
+    language = lang;
+    useBackgroundTaskStore.setState({ tasks: [
+      backgroundTask({
+        status: 'failed',
+        failure: {
+          message: sentence, reason: 'session_command_task_failed',
+          outcome: { status: 'failed', reason: '没批准' }, verdict: 'approval_timeout',
+        },
+      }),
+    ] });
+
+    render(<SessionAgentsPanel />);
+    const status = (await screen.findByTestId('agents-panel-status-task-1')).textContent ?? '';
+    expect(status).toContain(sentence);
+    expect(status).not.toMatch(/补上缺少的内容|Add what is missing/);
+    // 助手的 reason 是中文，en 界面的行里一个字都不能带出来
+    if (lang === 'en') expect(status).not.toMatch(/[一-鿿]/);
   });
 
   it('「清除已结束」按钮：有终态后台任务行才出现，zh/en 文案都渲染；运行中任务不触发', async () => {
@@ -806,6 +849,75 @@ describe('SessionAgentsPanel', () => {
       expect(screen.queryByTestId('agents-panel-quiet-researcher')).toBeNull();
       await tick(15_000); // 放行后约 130s
       expect(screen.getByTestId('agents-panel-quiet-researcher').textContent).toContain('暂无进展');
+    });
+  });
+  // N-WF-STALL-SPAWN-AGENT-REST1：10 分钟「很久没动静」档，替换 quiet（不叠加），Stop 同时醒目。
+  describe('很久没动静（long 档）', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('节点行静默 601s：只出 long 不出 quiet，Stop 变危险色，点击走 closeAgent 且行变已停止', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      let snapshot = snapshotOf([treeNode({ updatedAt: Date.now() - 119_000 })]);
+      invokeDomainMock.mockImplementation((domain: unknown, action: unknown) => {
+        if (domain === IPC_DOMAINS.AGENT && action === 'getTree') return Promise.resolve(snapshot);
+        if (action === 'closeAgent') return Promise.resolve({ cancelled: true });
+        return Promise.resolve(null);
+      });
+      render(<SessionAgentsPanel />);
+      const tick = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms); }); };
+      await screen.findByTestId('agents-panel-row-agent-9');
+      expect(screen.queryByTestId('agents-panel-quiet-agent-9')).toBeNull();
+      expect(screen.queryByTestId('agents-panel-long-agent-9')).toBeNull();
+
+      await tick(10_000); // 129s
+      expect(screen.getByTestId('agents-panel-quiet-agent-9').textContent).toContain('暂无进展');
+      expect(screen.queryByTestId('agents-panel-long-agent-9')).toBeNull();
+      expect(screen.getByTestId('agents-panel-stop-agent-9').classList.contains('text-badge-danger')).toBe(false);
+
+      for (let i = 0; i < 48; i += 1) await tick(10_000); // 609s
+      expect(screen.getByTestId('agents-panel-long-agent-9').textContent).toContain('很久没动静');
+      expect(screen.queryByTestId('agents-panel-quiet-agent-9')).toBeNull();
+      const stop = screen.getByTestId('agents-panel-stop-agent-9');
+      expect(stop.classList.contains('text-badge-danger')).toBe(true);
+
+      snapshot = snapshotOf([treeNode({ status: 'cancelled', statusLabel: '已取消', updatedAt: Date.now() })]);
+      fireEvent.click(stop);
+      await tick(0);
+      expect(invokeDomainMock).toHaveBeenCalledWith(IPC_DOMAINS.AGENT, 'closeAgent', {
+        agentId: 'agent-9',
+        sessionId: 'session-1',
+      });
+      await tick(10_000);
+      expect(screen.queryByTestId('agents-panel-long-agent-9')).toBeNull();
+      expect(screen.queryByTestId('agents-panel-stop-agent-9')).toBeNull();
+      expect(screen.getByTestId('agents-panel-status-agent-9').textContent).not.toBe('工作中');
+    });
+
+    it('专家行活锚点静默 601s：出 long，Stop 走 SWARM_CANCEL_AGENT', async () => {
+      invokeMock.mockReset();
+      mockLedger(
+        [record({ status: 'running', endTime: null, durationMs: null, startTime: Date.now() - 900_000 })],
+        { status: 'running' },
+      );
+      const base = invokeMock.getMockImplementation()!;
+      invokeMock.mockImplementation((channel: string, ...rest: unknown[]) => (
+        channel === IPC_CHANNELS.SWARM_CANCEL_AGENT ? Promise.resolve(true) : base(channel, ...rest)
+      ));
+      useSwarmStore.setState({
+        activeRunId: 'logical-run-1',
+        agents: [liveAgentState({ contextSnapshot: liveSnapshot(Date.now() - 601_000) })],
+      });
+
+      render(<SessionAgentsPanel />);
+      expect((await screen.findByTestId('agents-panel-long-researcher')).textContent).toContain('很久没动静');
+      expect(screen.queryByTestId('agents-panel-quiet-researcher')).toBeNull();
+      const stop = screen.getByTestId('agents-panel-stop-researcher');
+      expect(stop.classList.contains('text-badge-danger')).toBe(true);
+      fireEvent.click(stop);
+      await waitFor(() => expect(invokeMock).toHaveBeenCalledWith(
+        IPC_CHANNELS.SWARM_CANCEL_AGENT,
+        { sessionId: 'session-1', runId: 'logical-run-1', agentId: 'researcher' },
+      ));
     });
   });
 });

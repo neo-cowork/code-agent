@@ -1,8 +1,18 @@
 import table from './settingsTerms.json';
 import { getProviderInfo } from '@shared/constants';
+import { formatDynamicCustomProviderFallback, isDynamicCustomProviderId } from '@shared/modelRuntime';
 import type { ModelProvider } from '@shared/contract';
 
 type SettingsLanguage = 'zh' | 'en';
+
+export function formatLocalizedCustomProviderFallback(id: string, language: SettingsLanguage): string {
+  const genericMatch = /^custom-provider(?:-(\d+))?$/i.exec(id.trim());
+  if (genericMatch) {
+    const base = language === 'zh' ? `自定义${getSettingsVocabulary(language).provider}` : 'Custom provider';
+    return genericMatch[1] ? `${base} ${genericMatch[1]}` : base;
+  }
+  return formatDynamicCustomProviderFallback(id);
+}
 
 function word(id: string, language: SettingsLanguage): string {
   const entry = table.terms.find((term) => term.id === id);
@@ -28,6 +38,17 @@ export function getProviderDisplayName(
   fallbackName: string,
   language: SettingsLanguage,
 ): string {
+  if (isDynamicCustomProviderId(id)) {
+    const normalizedId = id.trim().toLowerCase();
+    const trimmedConfigured = configuredName?.trim();
+    if (trimmedConfigured && trimmedConfigured.toLowerCase() !== normalizedId) return trimmedConfigured;
+    const sharedFallback = formatDynamicCustomProviderFallback(id);
+    const trimmedFallback = fallbackName.trim();
+    if (trimmedFallback && trimmedFallback.toLowerCase() !== normalizedId && trimmedFallback !== sharedFallback) {
+      return trimmedFallback;
+    }
+    return formatLocalizedCustomProviderFallback(id, language);
+  }
   const defaultName = getProviderInfo(id)?.displayName;
   if (language === 'en') return configuredName || fallbackName || defaultName || id;
   if (configuredName && configuredName !== defaultName) return configuredName;

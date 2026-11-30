@@ -86,7 +86,9 @@ import { getComboRecorder } from '../services/skills/comboRecorder';
 import { recordCapabilityGapTurn } from './capabilityGapTurnRecorder';
 import { mergeTurnSystemContext } from './turnScaffold';
 import { beginWorkDirectoryRun, endWorkDirectoryRun } from './runtime/workDirectoryMaterializer';
+import { registerRunGrantScopeForTurn, releaseRunGrantScope } from '../permissions/runGrantScope';
 import { withTaskOutputDirectory } from '../permissions/taskOutputDirectory';
+import { resetGuiTakeoverDisclosureState } from './runtime/guiTakeoverDisclosure';
 
 export class AgentLoop {
   private ctx: RuntimeContext;
@@ -340,9 +342,27 @@ export class AgentLoop {
   async run(userMessage: string, displayPrompt?: string): Promise<void> {
     const source = this.ctx.messages.at(-1);
     const userText = displayPrompt ?? userMessage;
+    const { sessionId, runId } = this.ctx;
+    // The web and CLI entries construct AgentLoop directly. A run created by
+    // AgentOrchestrator or admitted by SessionCommandCenter already has its scope.
+    if (sessionId && runId) {
+      const visibleUserSource = source?.role === 'user'
+        && (source.content === userText || source.content === userMessage)
+        && this.ctx.publishContextHealth !== false
+        && !this.ctx.delegationOrigin;
+      registerRunGrantScopeForTurn({
+        sessionId, runId, messages: visibleUserSource ? [source] : [],
+        options: {
+          historyVisibility: this.ctx.historyVisibility,
+          unattended: this.ctx.unattendedTurn,
+          resumeExistingDurableRun: Boolean(this.ctx.goalRecoverySnapshot) || (this.ctx.runTraceContext?.attempt ?? 1) > 1,
+        },
+      });
+    }
     await withTaskOutputDirectory({
       sessionId: this.ctx.sessionId, userText, metadata: source?.metadata,
       inherit: this.ctx.publishContextHealth === false && !this.ctx.delegationOrigin,
+      unattended: this.ctx.unattendedTurn === true,
       // A new visible user message is the authority. Recovery, hidden and relayed
       // runs cannot regain a grant by replaying a prompt from conversation history.
       internal: source?.role !== 'user' || source.content !== userText || source.isMeta === true
@@ -350,7 +370,8 @@ export class AgentLoop {
         || this.ctx.publishContextHealth === false
         || Boolean(this.ctx.delegationOrigin || this.ctx.goalRecoverySnapshot)
         || (this.ctx.runTraceContext?.attempt ?? 1) > 1,
-    }, () => this.runInTaskScope(userMessage, displayPrompt));
+    }, () => this.runInTaskScope(userMessage, displayPrompt))
+      .finally(() => releaseRunGrantScope(sessionId, runId));
   }
 
   private async runInTaskScope(userMessage: string, displayPrompt?: string): Promise<void> {
@@ -385,6 +406,8 @@ export class AgentLoop {
         : undefined);
       // 每条 user 消息开新的工具 repair 失败统计窗口（Kimi 借鉴 #1）
       this.toolEngine.resetRepairGate();
+      // GUI 接管披露账本同窗口清零：新一条 user 消息是新 run，首个 GUI 动作要重新说一句。
+      resetGuiTakeoverDisclosureState(this.ctx);
       // 一轮的边界在这里，所以录制器的开轮也在这里（displayPrompt 才是用户原话，
       // userMessage 可能已被拼上 turnSystemContext 脚手架）。
       this.beginComboTurn(displayPrompt ?? userMessage);
@@ -515,6 +538,19 @@ export class AgentLoop {
    */
   whenSessionEndMemoryWorkSettled(): Promise<void> {
     return this.runFinalizer.whenSessionEndMemoryWorkSettled();
+  }
+
+  /**
+   * 等本轮终局事件之后的后台收尾落完。产线不用（不该堵住终局事件）；
+   * 调用方在拆掉运行时之前用它排空，避免收尾日志晚于生命周期。
+   */
+  whenPostTerminalWorkSettled(): Promise<void> {
+    return this.runFinalizer.whenPostTerminalWorkSettled();
+  }
+
+  canStop(): boolean {
+    // A stop can join an existing cancellation while the loop unwinds.
+    return this.ctx.control.isCancelled || !this.ctx.control.isSettled;
   }
 
   async cancel(reason?: RunCancelReason): Promise<void> {

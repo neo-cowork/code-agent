@@ -77,6 +77,10 @@ export interface TaskRecord {
   id: string;
   scope: 'session' | 'global' | 'scheduled';
   title: string;
+  /** 后台任务账本来源；渲染层据此决定标题是否需要折叠成本地化兜底名 */
+  source?: import('@shared/contract/backgroundTask').Task['source'];
+  /** 已按会话账本全集编号的展示名（助手 1/2）；缺省时渲染层按 source+title 现算 */
+  displayTitle?: string;
   status: 'pending' | 'in_progress' | 'completed' | 'blocked' | 'cancelled' | 'needs_decision' | 'user_action';
   steps: Array<{
     title: string;
@@ -95,6 +99,10 @@ export interface TaskRecord {
   outputRefs?: TaskRecordOutputRef[];
   /** 终态失败（后台任务 failed/expired/orphaned）：status 仍为 blocked，面板标签显示「失败」 */
   failed?: boolean;
+  /** 后台任务失败原因的类别；渲染层据此给出「下一步」一句 */
+  failureCategory?: TaskBlockedCategory;
+  /** 失败的原始报错全文；行上默认不显示，点开「查看原始报错」才渲染 */
+  failureDetail?: string;
 }
 
 export interface TaskRecordOutputRef {

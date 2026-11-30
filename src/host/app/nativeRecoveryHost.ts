@@ -31,12 +31,35 @@ import type { TurnCostEstimateInput } from '../../shared/contract/turnCost';
 import type { GoalRecoverySnapshot } from '../agent/goalModeController';
 import { INTERRUPTED_TOOL_CALL_PLACEHOLDER } from '../agent/runtime/cancelledToolCallClosure';
 import {
+  consumeSkippedLoginToolCall,
+  isSkippedLoginToolCall,
+} from '../permissions/envAssist/loginRecovery';
+import {
   buildRecoveredToolMessage,
   dispatchLedgerToolApproval,
   persistedToolCall,
   rejectLedgerToolApproval,
   toolResultEvidence as ledgerToolResultEvidence,
 } from '../runtime/ledgerToolExecution';
+
+const MAIL_PERMISSION_REFUSED_NOT_RUN =
+  'not run: Mail automation permission was missing when this call was made, so nothing was saved or sent. '
+  + 'The permission is now granted. Call this tool again once with the same arguments.';
+/** Model-visible text for a skipped login call (S7): honest "not run", no user copy. */
+const LOGIN_SKIPPED_NOT_RUN = (target: string) =>
+  `skipped: The user chose to skip signing in to ${target} for now, so this call did not run. `
+  + 'Continue with whatever you can do without it, and briefly note what was skipped.';
+/** Model-visible text after the same run re-authorized (S7): the parked call replays once. */
+const LOGIN_RECOVERED_NOT_RUN = (target: string) =>
+  `not run: Sign-in for ${target} had expired when this call was made, so nothing ran. `
+  + 'Sign-in is now complete. Call this tool again once with the same arguments.';
+
+// A shell command held back until a runtime finished installing never started either. The wording is also what the
+// renderer recognises as "no result of this call exists" (toolExecutionPresentation.isToolInterruptionPlaceholder).
+const RUNTIME_READY_NOT_RUN =
+  'not run: the component this command needs was still being prepared when this call was made, so nothing was executed '
+  + 'and no result was recorded. It should be ready now. Call this same command again once, naming the program plainly (soffice) '
+  + 'rather than a fixed application path; if it still reports the component is being prepared, wait for the card to say it is ready.';
 
 interface NativeModelContinuationSessions {
   getMessages(sessionId: string, limit?: number): Promise<Message[]>;
@@ -53,6 +76,7 @@ interface NativeModelContinuationTasks {
       modelSpec?: { provider: string; model: string };
       disableAutoAgent?: boolean;
       goalRecoverySnapshot?: GoalRecoverySnapshot;
+      recoveredWorkingDirectory?: string;
     },
     messageMetadata?: Message['metadata'],
     clientMessageId?: string,
@@ -310,6 +334,9 @@ export function createApplicationNativeRecoveryPorts(
           : {}),
         disableAutoAgent: true,
         ...(input.descriptor.goalState ? { goalRecoverySnapshot: input.descriptor.goalState } : {}),
+        ...(input.descriptor.envResumePending?.class === 'offline'
+          ? { recoveredWorkingDirectory: input.descriptor.workspace.cwd }
+          : {}),
       },
       source.metadata,
       source.id,
@@ -409,6 +436,9 @@ export function createApplicationNativeRecoveryPorts(
             // auto-agent routing would replay a larger graph instead of this operation.
             disableAutoAgent: true,
             ...(input.descriptor.goalState ? { goalRecoverySnapshot: input.descriptor.goalState } : {}),
+            ...(input.descriptor.envResumePending?.class === 'offline'
+              ? { recoveredWorkingDirectory: input.descriptor.workspace.cwd }
+              : {}),
           },
           {
             ...source.metadata,
@@ -484,6 +514,9 @@ export function createApplicationNativeRecoveryPorts(
         const messages = await sessions.getMessages(input.plan.envelope.sessionId, MODEL_RECOVERY_MESSAGE_LIMIT);
         const persisted = persistedToolCall(messages, input.descriptor.logicalOperationId);
         const toolName = persisted?.toolCall.name ?? input.descriptor.model;
+        if (persisted && isSkippedLoginToolCall(input.plan.envelope.runId, persisted.toolCall.id)) {
+          return { stored: 'forbidden', current: 'forbidden' };
+        }
         return {
           stored: storedToolReplaySafety(
             input.plan.envelope.sessionId,
@@ -529,6 +562,7 @@ export function createApplicationNativeRecoveryPorts(
           success: result.success,
           ...(result.output !== undefined ? { output: result.output } : {}),
           ...(result.error !== undefined ? { error: result.error } : {}),
+          ...(result.userMessage !== undefined ? { userMessage: result.userMessage } : {}),
           duration: 0,
           ...(result.metadata ? { metadata: result.metadata } : {}),
         };
@@ -557,11 +591,27 @@ export function createApplicationNativeRecoveryPorts(
         if (existing) return existing;
         const persisted = persistedToolCall(messages, input.descriptor.logicalOperationId);
         if (!persisted) throw new Error('native interrupted tool payload is unavailable');
+        // A permission-refused Mail write (the first Apple event was refused) and a shell command held for a runtime
+        // install are the interrupted calls whose outcome is known: nothing ran. Keyed on the stored env-blocked note
+        // (the tool name only picks the wording).
+        const envNote = input.plan.envelope.envBlocked;
+        const parkedHere = envNote?.toolCallId === persisted.toolCall.id ? envNote : undefined;
+        const refusedMail = parkedHere && persisted.toolCall.name === 'mail_draft'
+          && parkedHere.class === 'perm_automation' && parkedHere.target === 'mail';
+        const runtimeReady = parkedHere && persisted.toolCall.name === 'Bash'
+          && parkedHere.class === 'runtime_missing' && parkedHere.target === 'libreoffice';
+        const loginBlocked = parkedHere?.class === 'login_expired';
+        const loginSkipped = loginBlocked && consumeSkippedLoginToolCall(input.plan.envelope.runId, persisted.toolCall.id);
+        const errorText = refusedMail ? MAIL_PERMISSION_REFUSED_NOT_RUN
+          : runtimeReady ? RUNTIME_READY_NOT_RUN
+          : loginSkipped ? LOGIN_SKIPPED_NOT_RUN(parkedHere.target)
+          : loginBlocked ? LOGIN_RECOVERED_NOT_RUN(parkedHere.target)
+          : INTERRUPTED_TOOL_CALL_PLACEHOLDER;
         const toolResult: ToolResult = {
           toolCallId: persisted.toolCall.id,
           success: false,
           // 存储型自动操作来自账本，必然有 begin 事件 → 恒为 OUTCOME_UNKNOWN 档
-          error: INTERRUPTED_TOOL_CALL_PLACEHOLDER,
+          error: errorText,
           duration: 0,
         };
         const message = buildRecoveredToolMessage({

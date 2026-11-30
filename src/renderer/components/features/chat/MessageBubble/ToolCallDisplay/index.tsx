@@ -24,6 +24,7 @@ import {
   humanizeToolError,
   humanizeToolFailureReason,
   isEscalatedToolError,
+  localizeToolUserMessage,
 } from '../../../../../utils/toolExecutionPresentation';
 import { hasCompletenessIssues, replaceCompletenessWarningInOutput } from '../../../../../utils/toolOutputCompletenessWarning';
 import type { Translations } from '../../../../../i18n';
@@ -40,6 +41,7 @@ import { useBackgroundTaskStore } from '../../../../../stores/backgroundTaskStor
 import { useDurableSwarmRunDetail } from '../../../../../hooks/useDurableSwarmRunDetail';
 import { useAgentTreeSnapshot } from '../../../../../hooks/useAgentTreeSnapshot';
 import { isDelegationTool } from '../../../../../utils/agentActivity';
+import { backgroundTaskFailureCopy } from '../../../../../utils/agentFailureCopy';
 import { DelegationHeader, DelegationReceipt } from './DelegationReceipt';
 import { projectSupersededDelegationFailures } from './delegationFailureRuns';
 import {
@@ -47,9 +49,11 @@ import {
   resolveAgentActivityTarget,
   toDelegationDisplayToolCall,
 } from './delegationPresentation';
-import { humanizeToolStep } from '../../../../../utils/humanizeToolStep';
+import { classifyToolName, humanizeToolStep } from '../../../../../utils/humanizeToolStep';
 import { getHumanToolLabel } from '../../../../../utils/toolHumanLabel';
 import { useEnvParkedTarget } from '../../../../../hooks/useEnvParkedTarget';
+import { interpolatePlural } from '../../../../../i18n/interpolate';
+import { finalizeSessionTaskStatus } from '../../../../../utils/sessionTaskStatusFinalize';
 
 // ============================================================================
 // StatusIndicator - Braille spinner for pending, symbols for final states
@@ -157,7 +161,7 @@ export function ToolCallDisplay({
   agentId,
   sessionLive,
 }: ToolCallDisplayProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const toolCall = useMemo(() => getToolPreflightKind(originalToolCall) === 'question' && originalToolCall.result
     ? { ...originalToolCall, result: { ...originalToolCall.result, success: false, error: originalToolCall.result.error ?? originalToolCall.result.output } }
     : originalToolCall, [originalToolCall]);
@@ -168,7 +172,7 @@ export function ToolCallDisplay({
   const backgroundTasks = useBackgroundTaskStore((state) => state.tasks);
   const sessionId = mediaContext?.sessionId || currentSessionId;
   const parkedToolCallIdsBySession = useParkedToolCallIds(sessionId, toolCall.result === undefined);
-  const envWaitingTarget = useEnvParkedTarget(sessionId, toolCall.id);
+  const envWaiting = useEnvParkedTarget(sessionId, toolCall.id);
   const awaitingApproval = toolCall.result === undefined
     && isToolCallAwaitingApproval(toolCall.id, sessionId, {
       pendingPermissionRequest,
@@ -212,9 +216,14 @@ export function ToolCallDisplay({
     ).has(toolCall.id);
   }, [delegationPresentation?.state, sessionMessages, sessionId, currentSessionId, backgroundTasks, t, toolCall.id]);
 
+  const taskStatusMessages = toolCall.name === 'task_status' && sessionId && sessionId === currentSessionId
+    ? sessionMessages
+    : undefined;
   const displayToolCall = useMemo(
-    () => toDelegationDisplayToolCall(toolCall, t, delegationPresentation),
-    [toolCall, t, delegationPresentation],
+    () => taskStatusMessages
+      ? finalizeSessionTaskStatus(toolCall, taskStatusMessages)
+      : toDelegationDisplayToolCall(toolCall, t, delegationPresentation),
+    [toolCall, taskStatusMessages, t, delegationPresentation],
   );
 
   const resolveToolCallTerminalState = useToolCallTerminalResolver(sessionId, [{ toolCall, agentId }]);
@@ -241,6 +250,12 @@ export function ToolCallDisplay({
   // 不是需要用户关注的错误——安静展示，跟成功行视觉权重接近。真正需要用户介入的错误
   // （鉴权失效/额度耗尽/限流）保留醒目红色样式。
   const quietError = status === 'error' && !delegationPresentation && !isEscalatedToolError(toolCall);
+  const result = toolCall.result;
+  const backgroundShellLaunch = isBashTool(toolCall) && result?.success === true
+    && (result.metadata?.background === true
+      || (result.metadata?.pty === true && typeof result.metadata.outputFile === 'string'));
+  const isQuestion = classifyToolName(toolCall.name) === 'askUser';
+  const canExpand = status !== 'interrupted' && !backgroundShellLaunch && !isQuestion;
 
   // 工具行默认折叠（含 error）：失败回合常常一连十几条同样的报错，全展开会糊成
   // 一面墙（2026-06-25 dogfood：工件修复死锁 trace 不可读）。折叠态仍保留红左边框 +
@@ -249,8 +264,8 @@ export function ToolCallDisplay({
   // Track if user manually toggled
   const [userToggled, setUserToggled] = useState(false);
   const actionPreview = useMemo(
-    () => buildBrowserComputerActionPreview(toolCall),
-    [toolCall],
+    () => buildBrowserComputerActionPreview(toolCall, language),
+    [toolCall, language],
   );
   const workflowStagePreview = useMemo(
     () => buildWorkflowStagePreview(toolCall),
@@ -285,6 +300,7 @@ export function ToolCallDisplay({
   };
 
   if (terminal.state === 'hidden') return null;
+  const disclosedApp = toolCall.guiTakeoverDisclosure?.app;
 
   return (
     <div
@@ -296,20 +312,30 @@ export function ToolCallDisplay({
       data-testid={status === 'interrupted' ? 'interrupt-timeline-step' : undefined}
       style={{ animationDelay: `${index * 30}ms` }}
     >
+      {/* GUI 接管披露：host 在本 run 首次直接驱动该 app 界面前挂的话，卡前常驻
+          （直播与历史重放同渲染），与模型是否开口无关。 */}
+      {disclosedApp && (
+        <div
+          className="mb-0.5 ml-4 whitespace-normal break-words text-xs leading-5 text-zinc-400"
+          data-testid="gui-takeover-disclosure"
+        >
+          {t.guiTakeover.disclosure.replace('{app}', () => disclosedApp)}
+        </div>
+      )}
       {/* Main row: [StatusIndicator] [ToolName bold] [params muted] [inline file badge for Write] */}
       <div
         data-testid={`tool-call-row-${toolCall.name}`}
-        role={status === 'interrupted' ? undefined : 'button'}
-        tabIndex={status === 'interrupted' ? -1 : 0}
-        aria-expanded={status === 'interrupted' ? undefined : expanded}
+        role={canExpand ? 'button' : undefined}
+        tabIndex={canExpand ? 0 : -1}
+        aria-expanded={canExpand ? expanded : undefined}
         className={`group/row flex items-center gap-1.5 rounded px-1 py-0.5 transition-colors ${
           status === 'interrupted'
             ? 'cursor-default text-xs text-zinc-500'
-            : 'cursor-pointer hover:bg-zinc-800'
+            : canExpand ? 'cursor-pointer hover:bg-zinc-800' : ''
         }`}
-        onClick={status === 'interrupted' ? undefined : toggleExpanded}
+        onClick={canExpand ? toggleExpanded : undefined}
         onKeyDown={(event) => {
-          if (status === 'interrupted') return;
+          if (!canExpand) return;
           if (event.target !== event.currentTarget) return;
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
@@ -317,7 +343,7 @@ export function ToolCallDisplay({
           }
         }}
       >
-        <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaitingTarget)} />
+        <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaiting)} />
         {delegationPresentation
           ? <DelegationHeader presentation={delegationPresentation} />
           : <ToolHeader
@@ -325,40 +351,46 @@ export function ToolCallDisplay({
               status={status}
               awaitingApproval={awaitingApproval}
               interruptionReason={interruptionReason}
-              envWaitingTarget={envWaitingTarget}
-              showDetailName={expanded}
+              envWaitingTarget={envWaiting?.target}
+              envWaitingLogin={envWaiting?.login}
+              envWaitingRuntime={envWaiting?.isRuntime}
+              showDetailName={canExpand && expanded}
               hideStatusLabel={Boolean(receipt) || status === 'error'}
             />}
         {receipt && (
           <ToolReceiptMeta receipt={receipt} />
         )}
-        {!receipt && status !== 'error' && toolCall.result && toolCall.result.metadata?.recovered !== true && !delegationPresentation && !(delegationTool && displayToolCall.result?.output === '') && toolCall.name !== 'list_session_candidates' && !expanded && !isBashTool(toolCall) && status !== 'interrupted' && (
+        {!receipt && !isQuestion && !askUserRecord && status !== 'error' && toolCall.result && toolCall.result.metadata?.recovered !== true && !delegationPresentation && !(delegationTool && displayToolCall.result?.output === '') && toolCall.name !== 'list_session_candidates' && !expanded && !isBashTool(toolCall) && status !== 'interrupted' && (
           <span className="min-w-0 max-w-[220px] shrink truncate text-xs text-zinc-500">
             <ResultSummary toolCall={displayToolCall} inline />
           </span>
         )}
         {statusCheckCount > 1 && (
           <span className="shrink-0 text-xs text-zinc-500" data-testid="task-status-check-count">
-            {t.sessionTaskPresentation.checkedTimes.replace('{count}', String(statusCheckCount))}
+            {interpolatePlural(t.sessionTaskPresentation.checkedTimes, statusCheckCount)}
           </span>
         )}
       </div>
 
-      {status === 'error' && !delegationPresentation && (
+      {terminal.handedOff && terminal.handedOffOutcome === 'failed' && terminal.handoffTask && (
+        <div className="ml-6 mt-1 whitespace-normal break-words text-xs leading-5 text-badge-danger" data-testid="handoff-task-failure">
+          {backgroundTaskFailureCopy(terminal.handoffTask, t)}
+        </div>
+      )}
+      {status === 'error' && !terminal.handedOff && (toolCall.result?.userMessage === undefined || !expanded) && !delegationPresentation && (
         <div className="ml-6 mt-1 whitespace-normal break-words text-xs leading-5 text-zinc-400">
           {/* 直接用 humanizeToolFailureReason：它内部已经把顺序排好了（hostReason 登记表 →
               preflight → 其余结构化来源）。这里若先调 toolPreflightCopy 就等于把那个顺序绕过去，
               用户亲手点的拒绝会被渲染成「未能自动批准」，而同一屏上方的组头（走
               humanizeToolFailureReason）显示「审批被拒绝」——同一件事两处自相矛盾。 */}
           {humanizeToolFailureReason(toolCall, t)}
-          {toolCall.result?.metadata?.recovered === true && <span className="ml-2 text-badge-success">{t.deliveryExperience.recovered}</span>}
+          {toolCall.result?.metadata?.recovered === true && toolCall.result.metadata.bounced !== true && !terminal.handedOff && /^(edit|edit_file)$/i.test(toolCall.name) && <span className="ml-2 text-badge-success">{t.deliveryExperience.recovered}</span>}
         </div>
       )}
 
-      {/* 已恢复的失败行（recovered ⇒ 非 error）的安静脚注：替代上面那条失败原因行，
-          告诉用户这次失败已被后续成功收尾，不再顶红。skipped（从未执行，只是被系统
-          关卡拦下后降级）的行不是「失败后恢复」，不挂这条脚注。 */}
-      {status !== 'error' && toolCall.result?.metadata?.recovered === true && !terminal.skipped && !delegationPresentation && (
+      {/* 已恢复的 Edit 失败行（recovered ⇒ 非 error）的安静脚注：只有后续同一处编辑真成功时才展示；
+          检索重试与系统关卡封口（bounced / skipped）虽降级为 recovered，但不是「后续修改已成功」。 */}
+      {status !== 'error' && toolCall.result?.metadata?.recovered === true && toolCall.result.metadata.bounced !== true && !terminal.skipped && !terminal.handedOff && !delegationPresentation && /^(edit|edit_file)$/i.test(toolCall.name) && (
         <div className="ml-6 mt-1 text-xs leading-5 text-badge-success" data-testid="tool-call-recovered-note">
           {t.deliveryExperience.recovered}
         </div>
@@ -389,15 +421,18 @@ export function ToolCallDisplay({
       )}
 
       {/* Bash inline output - when collapsed, show command output preview */}
-      {!expanded && isBashTool(toolCall) && toolCall.result && (
+      {backgroundShellLaunch && (
+        <div className="ml-6 text-xs text-zinc-500">{t.backgroundPanel.shellTaskStarted}</div>
+      )}
+      {!backgroundShellLaunch && !expanded && isBashTool(toolCall) && toolCall.result && (
         <BashOutputPreview toolCall={displayToolCall} status={status} quietError={quietError} />
       )}
 
       {/* Expanded details - indented under tool name */}
-      {expanded && receipt && (
+      {!backgroundShellLaunch && expanded && receipt && (
         <ReceiptDetail receipt={receipt} toolCall={displayToolCall} />
       )}
-      {expanded && !receipt && (
+      {!backgroundShellLaunch && !isQuestion && expanded && !receipt && (
         <div className="ml-6 animate-fadeIn">
           <ToolDetails
             toolCall={displayToolCall}
@@ -437,7 +472,9 @@ function ToolReceiptMeta({ receipt }: { receipt: ToolReceiptPresentation }) {
 
 function ReceiptDetail({ receipt, toolCall }: { receipt: ToolReceiptPresentation; toolCall: ToolCall }) {
   const { t } = useI18n();
-  const raw = receipt.detail || toolCall.result?.output || toolCall.result?.error;
+  const raw = toolCall.result?.userMessage === undefined
+    ? receipt.detail || toolCall.result?.output || toolCall.result?.error
+    : localizeToolUserMessage(toolCall.result.userMessage, t);
   const hideCreatedFilePrefix = toolCall.name === 'Write'
     && toolCall.result?.success === true
     && hasCompletenessIssues(toolCall.result.metadata);
@@ -582,16 +619,18 @@ const WorkflowStageError: React.FC<{ error: string }> = ({ error }) => {
     <div className="ml-9 break-words text-badge-danger">
       <div>{humanError?.summary ?? copy.errorSummary}</div>
       <div className="text-[10px] text-badge-danger/70">{humanError?.detail ?? copy.errorDetail}</div>
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="sm"
         aria-expanded={expanded}
         onClick={() => setExpanded((value) => !value)}
-        className="mt-0.5 text-[10px] text-zinc-500 hover:text-zinc-300"
+        className="mt-0.5 h-auto px-1 py-0.5 text-[10px] font-normal text-zinc-300 hover:text-zinc-100"
       >
         {expanded ? t.systemError.hideDetails : copy.viewRawError}
-      </button>
+      </Button>
       {expanded && (
-        <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words text-[10px] text-zinc-500">
+        <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md border border-zinc-700/60 bg-surface p-2 text-[10px] text-zinc-200">
           {error}
         </pre>
       )}
@@ -612,7 +651,7 @@ const WorkflowStagePreview: React.FC<{ preview: WorkflowStagePreviewData }> = ({
       {showSummary && (
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className={failed > 0 ? 'text-badge-warning' : 'text-zinc-400'}>
-            {copy.agents.replace('{count}', String(total))}
+            {interpolatePlural(copy.agents, total)}
           </span>
           <span>{copy.completed.replace('{completed}', String(completed)).replace('{total}', String(total))}</span>
           {failed > 0 && (

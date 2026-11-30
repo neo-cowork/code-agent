@@ -1,6 +1,12 @@
 export type ImportHistoryTrigger = 'manual' | 'auto' | 'confirm';
-type ImportHistoryCategory = 'chats' | 'skills' | 'instructions';
-export type ImportHistorySource = 'claude_code' | 'codex_cli' | 'codex' | 'cursor';
+type ImportHistoryCategory = 'chats' | 'skills' | 'instructions' | 'mcp';
+export type ImportHistorySource =
+  | 'claude_code'
+  | 'codex_cli'
+  | 'codex'
+  | 'cursor'
+  | 'claude-code'
+  | 'claude-desktop';
 export type ImportHistoryOutcome =
   | 'imported'
   | 'already_imported'
@@ -20,6 +26,10 @@ export interface ImportHistoryItem {
   memoryFilename?: string;
   /** 说明：确认时的规则内容摘要，撤销时用于保护用户编辑。 */
   contentHash?: string;
+  /** MCP：确认导入时的配置去重键 SHA-256 哈希。 */
+  mcpDedupKeyHash?: string;
+  /** MCP：落盘配置的完整 SHA-256 摘要，撤销时用于保护用户编辑。 */
+  mcpConfigHash?: string;
 }
 
 export type ImportHistoryKeptReason = 'continued' | 'edited' | 'missing';
@@ -44,5 +54,6 @@ export interface ImportHistoryEntry {
 export function isUndoableImportItem(entry: Pick<ImportHistoryEntry, 'category'>, item: ImportHistoryItem): boolean {
   if (entry.category === 'chats') return item.outcome === 'imported' && !!item.sourceSessionId;
   if (entry.category === 'skills') return item.outcome === 'copied' && !!item.digest;
+  if (entry.category === 'mcp') return item.outcome === 'imported' && !!item.mcpDedupKeyHash;
   return item.outcome === 'imported' && !!item.memoryFilename && !!item.contentHash;
 }

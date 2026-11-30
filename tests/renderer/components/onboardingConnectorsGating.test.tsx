@@ -2,7 +2,7 @@
 // N-ONBOARD-CONNECTOR-STEP：既有首启 gating 不因新连接器步改变——
 // 模型已配置（checkApiKeyConfigured=true）时 onboarding modal（含连接器步）整个不出现。
 import React from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../src/renderer/utils/platform', () => ({
@@ -97,14 +97,17 @@ beforeEach(() => {
   authState.setShowAuthModal.mockReset();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem('code-agent-model-onboarding-skipped');
+});
 
-function stubApiKeyConfigured(configured: boolean) {
+function stubApiKeyConfigured(configured: boolean, settings = {}) {
   // 未知的 domain action 一律 reject，与真实 ipcService 在 jsdom（无 bridge）下的行为一致：
   // resolve undefined 会让调用方的 .then(data => data.x) 走进成功分支然后崩树。
   invokeDomain.mockImplementation((_domain: string, action: string) => {
     if (action === 'checkApiKeyConfigured') return Promise.resolve(configured);
-    if (action === 'get') return Promise.resolve({});
+    if (action === 'get') return Promise.resolve(settings);
     return Promise.reject(new Error(`no bridge for ${_domain}:${action}`));
   });
 }
@@ -140,5 +143,46 @@ describe('first-run onboarding gating', () => {
       timeout: 8_000,
       interval: 150,
     });
+  });
+});
+
+describe('first-run model setup skip', () => {
+  it('keeps one wizard across reloads and leaves only the setup banner', async () => {
+    stubApiKeyConfigured(false);
+    const first = render(<App />);
+    await screen.findByTestId('onboarding-stepper', {}, { timeout: 8_000 });
+    fireEvent.click(screen.getByRole('button', { name: /跳过|Skip for now/ }));
+    expect(screen.queryByTestId('onboarding-stepper')).toBeNull();
+    first.unmount();
+    invokeDomain.mockClear();
+    render(<App />);
+    await waitForOnboardingCheck();
+    expect(screen.queryByTestId('onboarding-stepper')).toBeNull();
+    expect(screen.getAllByText(/还没接入模型|No model connected yet/)).toHaveLength(1);
+  }, 15_000);
+});
+
+describe('App startup font size', () => {
+  it.each([
+    { ui: { fontSize: 16 }, expected: '16px' },
+    { ui: { fontSize: 13 }, expected: '13px' },
+    { ui: { fontSize: 14 }, expected: '' },
+    { ui: { fontSize: 99 }, expected: '' },
+    { ui: {}, expected: '' },
+  ])('restores the CSS font size from $ui', async ({ ui, expected }) => {
+    const style = document.documentElement.style;
+    style.setProperty('--font-size-base', '20px');
+    const consoleError = vi.spyOn(console, 'error');
+    stubApiKeyConfigured(true, { ui });
+
+    try {
+      render(<App />);
+      await waitFor(() => expect(style.getPropertyValue('--font-size-base')).toBe(expected));
+      expect(consoleError.mock.calls.some(([message]) =>
+        String(message).includes('[App] Failed to load settings'))).toBe(false);
+    } finally {
+      consoleError.mockRestore();
+      style.removeProperty('--font-size-base');
+    }
   });
 });

@@ -36,6 +36,7 @@ const FOREGROUND_WAKE_CONTRACT = [
   '不要写“收到”“好的”等承接语，不要把后台结果当成用户消息引用。',
   '只有存在对用户有信息量的交付物、结论，或失败后需要用户决定时，才输出文字；直接给结论。',
   '这一轮可以用 Read/Grep/ListDirectory 这类只读工具查看已有结果，再把结论汇报给用户。',
+  '本轮没有审批次数统计，后台任务自身也看不到是否弹过确认卡（结果摘要里若有审批相关说法切勿采信）；除结果已明确写出的停止原因外，严禁声称或猜测是否请求过审批、是否获批或由谁批准，即使原消息问及审批也只汇报实际完成的动作与产出。',
   '默认只汇报结果；后续步骤需要用户决定时，用一句普通话说明并询问，等待用户下一条消息。即使原请求包含后续步骤，也不要从这一轮开始新的工作或派发任务。',
   `没有值得告知用户的内容时，只调用 ${WAKE_NOOP_TOOL_NAME}，不要输出任何文字。`,
   '</background_task_hidden_wake>',
@@ -226,7 +227,8 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
   const supplement = task.userInputCount ? `期间用户直接给它补了 ${task.userInputCount} 句。` : '';
   // resultText 优先：240 字 summary 会截断「改走 Bash curl 审批」这类可执行提示（FB-577）
   const resultText = task.resultText ?? task.summary ?? task.detail ?? '无摘要';
-  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${supplement}汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
+  const approvalRule = '本通知不提供审批统计，子任务自身也看不到是否弹过确认卡（摘要里若有审批说法切勿采信）；除结果已明确写出的停止原因外，汇报时不要对是否请求过审批、是否获批或由谁批准做任何说法，即使原消息问及审批也只汇报实际动作与产出。';
+  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${supplement}${approvalRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
 }
 
 export function createForegroundWake(
@@ -565,7 +567,7 @@ export function createForegroundWake(
         inputHistoryVisibility: 'meta',
         runRegistration: 'auxiliary',
         maxIterations: SESSION_COMMAND_CENTER_WAKE_MAX_ITERATIONS,
-      });
+      }, undefined, undefined, false, undefined, 'bg-return');
       let capturedError: string | null = null;
       let capturedFailure: unknown;
       const options = {

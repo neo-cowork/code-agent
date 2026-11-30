@@ -198,6 +198,7 @@ export interface AppState {
   projectCollaborationPageProjectId: string | null;
   /** 项目列表页 + 项目协作空间页（批P）：页内 list/space 视图切换不进 store */
   showProjectSpacePage: boolean;
+  projectSpaceCreateRequested: boolean;
   showActivityPanel: boolean;
   showCapabilityHub: boolean;
   capabilityHubTab: CapabilityHubTab;
@@ -306,6 +307,8 @@ export interface AppState {
 
   // Workspace State
   workingDirectory: string | null;
+  /** 宿主真实家目录（由 settings:get 启动载荷注入；审批面仅对该前缀折 `~`，未知时不折）。 */
+  hostHomeDir: string | null;
 
   // Context Health State (上下文健康度)
   contextHealth: ContextHealthState | null;
@@ -358,6 +361,8 @@ export interface AppState {
   openProjectCollaborationPage: (projectId?: string | null) => void;
   closeProjectCollaborationPage: () => void;
   openProjectSpacePage: () => void;
+  openProjectSpaceCreate: () => void;
+  consumeProjectSpaceCreate: () => void;
   closeProjectSpacePage: () => void;
   setPendingInAppValidationRequest: (
     request: import('@shared/contract/browserInteraction').InAppValidationRequest | null,

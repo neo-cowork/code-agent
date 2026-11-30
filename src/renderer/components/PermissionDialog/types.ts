@@ -55,11 +55,14 @@ export interface PermissionRequestDetails {
   purpose?: string;
   userRequest?: { text: string; truncated: boolean };
   startedByAutomation?: boolean;
+  startedByFirstWake?: boolean;
   scheduledTaskName?: string;
   commandRiskLevel?: 'safe' | 'unknown' | 'low' | 'medium' | 'high' | 'critical';
   commandSecurityFlags?: string[];
   affectedPath?: string;
   affectedFileCount?: number;
+  /** Host-owned：details.path 按真实上传 / 临时根分类的结论。 */
+  pathDisplay?: { path: string; kind: 'upload' | 'temp'; rest: string };
   /** Host 对写入目标的 stat 结论；渲染层只消费，缺省按 regular。 */
   targetKind?: FileTargetKind;
   /** B4：external 工具的授权 target 精确串（收件人/频道 id）；有值时审批卡点一行去向。 */
@@ -112,12 +115,18 @@ export interface PermissionRequestDetails {
     elementLabel?: string;
     appName?: string;
   };
+  /** 审批卡一句话摘要所需的对象字段（非可编辑工具不背整份 rawArgs，只透传安全对象名） */
+  title?: string;
+  subject?: string;
+  to?: unknown;
+  name?: string;
 }
 
 // 权限请求
 export interface PermissionRequest {
   id: string;
   sessionId?: string;
+  agentId?: string;
   forceConfirm?: boolean;
   tool: string;
   type: PermissionType;

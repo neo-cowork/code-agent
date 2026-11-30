@@ -1,7 +1,9 @@
-import { reconcileAgentNodeLifecycle } from './agentNodeLifecycle';
-import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from './agentRoleLabel';
-import { agentFailureCopy, backgroundTaskFailureCopy } from './agentFailureCopy';
-import { languages, type Translations } from '../i18n';
+import { isStandaloneSpawnTrace, reconcileAgentNodeLifecycle } from './agentNodeLifecycle';
+import { parseSwarmTraceStorageId } from '@shared/contract/swarm';
+import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel, backgroundTaskLabels } from './agentRoleLabel';
+import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { agentFailureCopy, backgroundTaskFailureCopy, deleteIncompleteFileNames, isShellBackgroundTask, notDoneOutcome } from './agentFailureCopy';
+import { languages } from '../i18n';
 import { resolveAgentNodeOutcomeKey, type OutcomeKey } from '../i18n/outcomeWords';
 import { agentFailureHostPhrases } from '../i18n/agentFailureHostPhrases';
 import { useAppStore } from '../stores/appStore';
@@ -50,7 +52,7 @@ export interface MemberRowSource {
   error?: string | null;
   failureCategory?: string | null;
   agent?: { error?: string | null };
-  record?: { error?: string | null; failureCategory?: string | null };
+  record?: { runId?: string; error?: string | null; failureCategory?: string | null };
 }
 
 export interface AgentRow {
@@ -71,6 +73,7 @@ export interface AgentRow {
    */
   hold?: 'approval';
   failureReason?: string;
+  failureCode?: AgentFailureCode;
   stoppable: boolean;
   tokens?: number;
   /** Swarm 账本记录的改动文件；只读 explore 为 []。 */
@@ -142,12 +145,11 @@ function inferPersistedMemberFailureCode(rawError: string, rawCategory: string):
   });
 }
 
-function memberFailureReason(member: MemberRowSource, t: Translations): string | undefined {
+function memberFailureCode(member: MemberRowSource): AgentFailureCode | undefined {
   if (member.status !== 'failed' && member.status !== 'cancelled') return undefined;
   const rawError = (member.error ?? member.record?.error ?? member.agent?.error ?? '').trim();
   const rawCategory = (member.failureCategory ?? member.record?.failureCategory ?? '').trim();
-  const code = inferPersistedMemberFailureCode(rawError, rawCategory);
-  return code ? agentFailureCopy(code, t) ?? undefined : undefined;
+  return inferPersistedMemberFailureCode(rawError, rawCategory);
 }
 
 /** delegate_task 后台任务与 agentTree 节点的关联键：id / runId / metadata.childRunId 任一相等即同一个代理。 */
@@ -163,15 +165,19 @@ export function buildAgentRows(input: {
   members: MemberRowSource[];
   nodes: AgentTreeNode[];
   tasks: Task[];
+  /** 调用方传会话账本全集算出的名字，避免子集序号与其他视图错位 */
+  taskLabels?: ReadonlyMap<string, string>;
 }): AgentRow[] {
   const { members, nodes, tasks } = input;
   const t = languages[useAppStore.getState().language] ?? languages.zh;
+  const taskLabels = input.taskLabels ?? backgroundTaskLabels(tasks, t);
   const rows: AgentRow[] = [];
   const memberById = new Map(members.map((member) => [member.key, member]));
 
   for (const member of members) {
     const name = member.status !== 'standby' && member.name === member.roleId
       ? agentRoleLabel(member.roleId, t.agentRoleLabels) : member.name;
+    const failureCode = memberFailureCode(member);
     rows.push({
       key: member.key,
       kind: 'expert',
@@ -183,7 +189,8 @@ export function buildAgentRows(input: {
       icon: member.icon,
       isLead: member.isLead,
       status: memberRowStatus(member.status),
-      failureReason: memberFailureReason(member, t),
+      failureReason: failureCode ? agentFailureCopy(failureCode, t) ?? undefined : undefined,
+      failureCode,
       stoppable: member.status === 'running',
       filesChanged: member.filesChanged,
       member,
@@ -202,7 +209,10 @@ export function buildAgentRows(input: {
       if (row) {
         row.node = candidate;
         row.outcomeKey = outcome;
-        if (node.background && t === languages.en) {
+        const traceId = member.record?.runId;
+        const legacyUnnamed = t === languages.en && member.name === member.roleId
+          && !parseSwarmTraceStorageId(traceId ?? '');
+        if (node.background && (isStandaloneSpawnTrace(member.key, traceId) || legacyUnnamed)) {
           row.name = agentNodeLabel(node, t.agentRoleLabels);
           row.displayName = undefined;
         }
@@ -212,6 +222,7 @@ export function buildAgentRows(input: {
         if (typeof node.budgetSummary.tokensUsed === 'number') row.tokens = node.budgetSummary.tokensUsed;
         if (row.status !== 'failed' && row.status !== 'cancelled') {
           row.failureReason = undefined;
+          row.failureCode = undefined;
         } else {
           const liveFailureReason = node.failureCode || node.failureReason
             ? agentFailureCopy(node.failureCode, t, node.failureReason) ?? undefined
@@ -219,6 +230,7 @@ export function buildAgentRows(input: {
           row.failureReason = liveFailureReason
             ?? row.failureReason
             ?? (agentFailureCopy(node.failureCode, t, node.failureReason) ?? undefined);
+          row.failureCode = node.failureCode ?? row.failureCode;
         }
       }
       continue;
@@ -233,6 +245,7 @@ export function buildAgentRows(input: {
       isLead: false,
       status,
       failureReason: agentFailureCopy(node.failureCode, t, node.failureReason) ?? undefined,
+      failureCode: status === 'failed' || status === 'cancelled' ? node.failureCode : undefined,
       stoppable: status === 'working',
       tokens: node.budgetSummary.tokensUsed,
       node: candidate,
@@ -240,31 +253,48 @@ export function buildAgentRows(input: {
     });
   }
 
+  // 助手自报没做完时，它名下的 Bash 行（shell Task.toolCallId = 助手 progress.bashSteps[].callId）不能显示成「完成」；
+  // 行自己的退出码照实保留，只是状态词不报完成。
+  const notDoneBashCalls = new Set(tasks.filter(notDoneOutcome).flatMap((task) => (
+    task.progress?.bashSteps?.flatMap((step) => (step.callId ? [step.callId] : [])) ?? [])));
   for (const task of tasks) {
-    const status = agentRowStatus(task.status);
+    const masked = isShellBackgroundTask(task) && task.status === 'completed'
+      && !!task.toolCallId && notDoneBashCalls.has(task.toolCallId);
+    const status = masked ? 'failed' : agentRowStatus(task.status);
+    const incomplete = task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE;
     const linkedNodeId = taskLinkedNodeId(task, nodeIds);
     if (linkedNodeId) {
       // 同一个代理在 agentTree 与 Task 两边都有：只留节点行，把 Task 挂上去供成员视图取产出
       const row = rows.find((candidate) => candidate.key === linkedNodeId);
-      if (row) row.task = task;
+      if (row) {
+        row.task = task;
+        if (incomplete) {
+          row.displayName = deleteIncompleteFileNames(task.leftoverPaths) ?? row.displayName;
+          row.status = 'failed';
+          row.outcomeKey = 'delete-incomplete';
+          row.failureReason = backgroundTaskFailureCopy(task, t) ?? undefined;
+          row.stoppable = false;
+        } else if (notDoneOutcome(task)) {
+          row.status = 'failed';
+          row.failureReason = backgroundTaskFailureCopy(task, t) ?? undefined;
+          row.stoppable = false;
+        }
+      }
       continue;
     }
     rows.push({
       key: task.id,
       kind: 'task',
-      name: backgroundTaskLabel(task, t),
+      name: (incomplete ? deleteIncompleteFileNames(task.leftoverPaths) : undefined)
+        ?? taskLabels.get(task.id) ?? backgroundTaskLabel(task, t),
       isLead: false,
       status,
-      failureReason: backgroundTaskFailureCopy(task, t) ?? undefined,
+      failureReason: masked ? t.backgroundPanel.shellOfNotDoneTask : backgroundTaskFailureCopy(task, t) ?? undefined,
+      outcomeKey: incomplete ? 'delete-incomplete' : undefined,
       stoppable: status === 'working',
       task,
     });
   }
-
-  // 多个任务都折叠成同一个兜底名时加序号，否则面板/chip 里分不清哪个失败、该停哪个
-  const fallback = t.agentRoleLabels.roles.background;
-  const folded = rows.filter((row) => row.kind === 'task' && row.name === fallback);
-  if (folded.length > 1) folded.forEach((row, index) => { row.name = `${fallback} ${index + 1}`; });
 
   return rows;
 }

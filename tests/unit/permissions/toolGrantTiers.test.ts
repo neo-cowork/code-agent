@@ -257,12 +257,12 @@ describe('审批岛 ②④ 交互与停车路径铸权', () => {
 
   it('② 交互卡 allow_run：本次 run 内同会话免询问，放行语义 = 用户批准', async () => {
     const { island, ask } = makeIsland({ sessionId: 'chat-run-1' });
-    const { promise, id } = ask({ details: { command: 'echo hi' } });
+    const { promise, id } = ask({ runId: 'run-1', details: { command: 'echo hi' } });
     expect(island.handlePermissionResponse(id, 'allow_run')).toBe('delivered');
     const result = (await promise) as PermissionAskResult;
     expect(result).toEqual({ approved: true, approvalSource: 'user' });
-    expect(matchToolGrant('chat-run-1', 'Bash', null, Date.now())).toBe('run');
-    expect(preAsk('chat-run-1', 'Bash')?.ledgerReason).toBe('tool_grant:run');
+    expect(matchToolGrant('chat-run-1', 'Bash', null, Date.now(), undefined, 'run:run-1')).toBe('run');
+    expect(resolvePreAskGrant({ toolName: 'Bash', sessionId: 'chat-run-1', runId: 'run-1', standingGrantTarget: null, computerApp: null, blocked: false })?.ledgerReason).toBe('tool_grant:run');
     expect(preAsk('chat-run-2', 'Bash')).toBe(null);
   });
 
@@ -281,14 +281,15 @@ describe('审批岛 ②④ 交互与停车路径铸权', () => {
     const { promise, id } = ask({
       tool: 'mcp__slack__send_message',
       type: 'mcp',
+      runId: 'cron-9',
       details: { command: undefined, standingGrantTarget: 'team@example.com' },
     });
     expect(island.handlePermissionResponse(id, 'allow_run')).toBe('delivered');
     expect(await promise).toMatchObject({ approved: true, approvalSource: 'user' });
     // 只在这个运行会话里、对同一 target 免询问；别的 target / 下一次 cron 运行（新会话）都问。
-    expect(matchToolGrant('cron-run-9', 'mcp__slack__send_message', 'team@example.com', Date.now())).toBe('run');
-    expect(matchToolGrant('cron-run-10', 'mcp__slack__send_message', 'team@example.com', Date.now())).toBe(null);
-    expect(matchToolGrant('cron-run-9', 'mcp__slack__send_message', 'someone@example.com', Date.now())).toBe(null);
+    expect(matchToolGrant('cron-run-9', 'mcp__slack__send_message', 'team@example.com', Date.now(), undefined, 'run:cron-9')).toBe('run');
+    expect(matchToolGrant('cron-run-10', 'mcp__slack__send_message', 'team@example.com', Date.now(), undefined, 'run:cron-9')).toBe(null);
+    expect(matchToolGrant('cron-run-9', 'mcp__slack__send_message', 'someone@example.com', Date.now(), undefined, 'run:cron-9')).toBe(null);
   });
 
   it('④ 停车审批 allow_24h 同样铸权（target 从透传字段取）', async () => {
@@ -334,6 +335,15 @@ describe('审批岛 ②④ 交互与停车路径铸权', () => {
     island.handlePermissionResponse(run.id, 'allow_run', { to: ['b@x.com'] });
     expect(await run.promise).toMatchObject({ approved: false, denialSource: 'fail-closed' });
     expect(matchToolGrant('chat-edit-1', 'mail_send', null, Date.now())).toBe(null);
+  });
+
+  it('ADR-093: allow_run without a run identity approves once and mints no session-wide grant', async () => {
+    const { island, ask } = makeIsland({ sessionId: 'chat-no-run' });
+    const { promise, id } = ask({ details: { command: 'echo hi' } });
+    expect(island.handlePermissionResponse(id, 'allow_run')).toBe('delivered');
+    expect(await promise).toEqual({ approved: true, approvalSource: 'user' });
+    expect(preAsk('chat-no-run', 'Bash')).toBeNull();
+    expect(listToolGrants()).toEqual([]);
   });
 
   it('allow_run 无 sessionId（重启恢复等无会话应答）→ 不铸造任何 run 档（fail-safe，rework r2 nit）', async () => {

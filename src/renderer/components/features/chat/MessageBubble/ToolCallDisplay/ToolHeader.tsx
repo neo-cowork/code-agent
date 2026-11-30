@@ -20,6 +20,7 @@ import {
   isInternalStreamTool,
   toolNameForDetail,
 } from '../../../../../utils/humanizeToolStep';
+import { readHelperOutcomes } from '../../../../../utils/helperOutcomeCopy';
 import { resolveToolCallTerminalState } from '../../../../../utils/toolCallTerminalState';
 import { TargetContextIcon } from './TargetContextIcon';
 import { useI18n } from '../../../../../hooks/useI18n';
@@ -40,6 +41,9 @@ interface Props {
   hideStatusLabel?: boolean;
   /** 这一步停在等环境授权上：人话授权目标（「日历」），状态说在等什么而不是「已中断」。 */
   envWaitingTarget?: string;
+  envWaitingLogin?: boolean;
+  /** 停在等运行时准备（runtime_missing）。 */
+  envWaitingRuntime?: boolean;
 }
 
 /**
@@ -83,6 +87,8 @@ export function ToolHeader({
   showDetailName = false,
   hideStatusLabel = false,
   envWaitingTarget,
+  envWaitingLogin,
+  envWaitingRuntime,
 }: Props) {
   const { t, language } = useI18n();
   const openPreview = useAppStore((s) => s.openPreview);
@@ -91,7 +97,7 @@ export function ToolHeader({
   // 而不是裸露 "Read"/"Bash" 这类工具名——两条路径都已经是完整句子，不再需要
   // 单独的 params 副标题（避免语义重复）。
   const assembled = status === 'interrupted'
-    ? buildToolStatusLineCopy({ status, interruptionReason, toolCall, envWaitingTarget }, t)
+    ? buildToolStatusLineCopy({ status, interruptionReason, toolCall, envWaitingTarget, envWaitingLogin, envWaitingRuntime }, t)
     : null;
   const preflight = toolPreflightCopy(toolCall, t);
   const rawArgs = toolCall.arguments as Record<string, unknown> | undefined;
@@ -99,6 +105,7 @@ export function ToolHeader({
     ? (toolCall.targetContext?.kind === 'app' ? toolCall.targetContext.label : undefined)
     : undefined;
   const labelArgs = computerLabelArgs(rawArgs, leasedApp);
+  const terminal = resolveToolCallTerminalState({ toolCall });
   const displayName = preflight?.action ?? (assembled
     ? assembled.action
     : humanizeToolStep(
@@ -114,7 +121,13 @@ export function ToolHeader({
               ? 'failed'
               : 'completed',
         toolCall.stepLabel,
-        { notRun: resolveToolCallTerminalState({ toolCall }).notRun, delegationReceipt: toolCall.name === 'delegate_session' ? parseDelegateSessionReceipt(toolCall.result) : undefined },
+        {
+          notRun: terminal.notRun,
+          skipped: toolCall.result?.userMessage !== undefined && terminal.skipped,
+          handedOff: terminal.handedOff,
+          helperOutcomes: readHelperOutcomes(toolCall.result?.metadata),
+          delegationReceipt: toolCall.name === 'delegate_session' ? parseDelegateSessionReceipt(toolCall.result) : undefined,
+        },
       ));
   const statusLabel = assembled
     ? assembled.terminal
@@ -146,6 +159,10 @@ export function ToolHeader({
     resolveStreamInterruptionOutcomeKey(interruptionReason)
   ].timeline;
   const title = humanizeInternalText(buildToolHeaderTitle(toolCall, displayName, assembled?.terminalKey === 'env-waiting' ? assembled.terminal : interruptionOutcome.label), language).text;
+  // aria-label 与 tooltip 同口径：普通路径 humanizeInternalText 原样放行（不改行为），
+  // 只有上传副本这类 /private/var/folders 临时路径被整体改写，屏幕阅读器不再读到
+  // 绝对路径（N-FIX-HUMANIZE-TEMP-PATH-PRIVATE-PREFIX-LEFTOVER）。
+  const humanizedFilePath = filePath ? humanizeInternalText(filePath, language).text : '';
   const pluginOriginDisplayName = getPluginOriginDisplayName(toolCall);
 
   return (
@@ -174,7 +191,7 @@ export function ToolHeader({
           data-testid="tool-header-open-preview"
           className={`${status === 'interrupted' ? 'text-zinc-500 font-normal hover:text-zinc-300' : 'text-zinc-200 font-semibold hover:text-zinc-100'} truncate min-w-0 text-left hover:underline underline-offset-2`}
           title={title}
-          aria-label={t.toolStepHumanize.openPreviewAria.replace('{path}', filePath)}
+          aria-label={t.toolStepHumanize.openPreviewAria.replace('{path}', humanizedFilePath)}
           onClick={handleOpenPreview}
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === ' ') {

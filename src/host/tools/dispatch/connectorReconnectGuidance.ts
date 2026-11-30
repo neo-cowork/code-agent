@@ -1,51 +1,121 @@
 import type { ToolResult } from '../../protocol/tools';
 import { findConnectorIdForToolName } from '../../../shared/contract/workbenchTools';
+import { CONNECTOR_EXIT_PREFIX, getConnectorReconnectCopy, getSpecificConnectorStatusCopy } from '../../../shared/i18n/connectorReconnect';
+import type { NativeConnectorDetailCode } from '../../../shared/ipc/types';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../../services/infra/logger';
 
 const logger = createLogger('ConnectorAvailability');
 // 真实入口：连接器页在「能力中心」里的「连接器」tab（renderer capabilityHub.ts title/tabConnectors）。
-const ENTRY_ZH = '能力中心 > 连接器';
 const ENTRY_EN = 'Capability Hub > Connectors';
-// 幂等标记：已带入口的结果不再改写（Settings > Connectors 是 mcpErrors 旧句，同样视为已带出口）。
+// 幂等标记：已带入口或出口前缀的结果不再改写（Settings > Connectors 是 mcpErrors 旧句，同样视为已带出口）。
 const ENTRY_MARKERS = [ENTRY_EN, 'Settings > Connectors'];
-const hasEntry = (text: string): boolean => ENTRY_MARKERS.some((m) => text.includes(m));
+const hasGuidance = (text: string): boolean => text.includes(CONNECTOR_EXIT_PREFIX) || ENTRY_MARKERS.some((m) => text.includes(m));
 
-const RECONNECT_EXIT = 'The complete user-facing answer is exactly this single everyday sentence: '
-  + `“这次还没读到所需数据，请在${ENTRY_ZH}重新连接后再试。” Translate only that sentence for another user language (navigation: ${ENTRY_EN}). `
-  + 'Keep diagnostic details in the existing structured metadata, outside that sentence. Wait for the user to reconnect before trying again; connector authorization cannot be replaced with shell commands or background execution.';
+interface ConnectorExit {
+  error: string;
+  userMessage: string;
+}
 
-// 连接器根本没开/没注册时，通用「没读到数据」句不告诉用户日历是关着的，模型也容易转而
-// 用别处数据答「今天没有日程」。这种情形换成点名连接器的版本，并禁止拿别处数据或声称「没有」。
-const NOT_CONNECTED_NAMES: Record<string, { name: string; data: string; empty: string }> = {
-  calendar: { name: '日历', data: '日程', empty: 'events' },
-  mail: { name: '邮件', data: '邮件', empty: 'emails' },
-  reminders: { name: '提醒事项', data: '提醒事项', empty: 'reminders' },
-};
+type ReconnectCopy = ReturnType<typeof getConnectorReconnectCopy>;
 
-function notConnectedExit(connectorId: string): string {
-  const copy = NOT_CONNECTED_NAMES[connectorId];
-  if (!copy) return RECONNECT_EXIT;
-  return 'The complete user-facing answer is exactly this single everyday sentence: '
-    + `“${copy.name}还没有连接，所以这次看不到你的${copy.data}，请在${ENTRY_ZH}打开后再试。” Translate only that sentence for another user language (navigation: ${ENTRY_EN}). `
-    + `Do not answer this question from other sources (for example meeting records or files), and never state that there are no ${copy.empty}. `
-    + 'Wait for the user to connect it before trying again; connector authorization cannot be replaced with shell commands or background execution.';
+function reconnectExit(userMessage: string): ConnectorExit {
+  return {
+    userMessage,
+    error: `${CONNECTOR_EXIT_PREFIX}${userMessage}” Translate only that sentence for another user language (navigation: ${ENTRY_EN}). `
+      + 'Keep diagnostic details in the existing structured metadata, outside that sentence. Wait for the user to reconnect before trying again; connector authorization cannot be replaced with shell commands or background execution.',
+  };
+}
+
+function remindersAccessExit(reason: 'status-unchecked' | 'access-probe-denied', copy: ReconnectCopy): ConnectorExit {
+  const userMessage = reason === 'status-unchecked' ? copy.remindersUnchecked : copy.remindersDenied;
+  return {
+    userMessage,
+    error: `${CONNECTOR_EXIT_PREFIX}${userMessage}” Translate only that sentence for another user language (navigation: ${ENTRY_EN}, action: Check and authorize when prompted). `
+      + 'Keep diagnostic details in the existing structured metadata, outside that sentence. Wait for the user to authorize access before trying again; connector authorization cannot be replaced with shell commands or background execution.',
+  };
+}
+
+// A disabled connector is unavailable data, rather than an empty calendar or mailbox.
+const EMPTY_NOUN = { calendar: 'events', mail: 'emails', reminders: 'reminders' } as const;
+
+function notConnectedExit(connectorId: string, copy: ReconnectCopy): ConnectorExit {
+  if (connectorId !== 'calendar' && connectorId !== 'mail' && connectorId !== 'reminders') {
+    return reconnectExit(copy.reconnect);
+  }
+  const userMessage = copy[connectorId];
+  return {
+    userMessage,
+    error: `${CONNECTOR_EXIT_PREFIX}${userMessage}” Translate only that sentence for another user language (navigation: ${ENTRY_EN}). `
+      + `Do not answer this question from other sources (for example meeting records or files), and never state that there are no ${EMPTY_NOUN[connectorId]}. `
+      + 'Wait for the user to connect it before trying again; connector authorization cannot be replaced with shell commands or background execution.',
+  };
+}
+
+function isPlatformDetailCode(code: NativeConnectorDetailCode | undefined): boolean {
+  return code === 'platform_unsupported' || code === 'calendar_desktop_only';
+}
+
+function platformUnsupportedExit(connectorId: string, locale: 'en' | 'zh'): ConnectorExit {
+  const detailCode: NativeConnectorDetailCode = connectorId === 'calendar' ? 'calendar_desktop_only' : 'platform_unsupported';
+  const userMessage = getSpecificConnectorStatusCopy(detailCode)?.[locale] ?? '';
+  const emptyGuard = connectorId === 'calendar' || connectorId === 'mail' || connectorId === 'reminders'
+    ? ` Do not answer this question from other sources (for example meeting records or files), and never state that there are no ${EMPTY_NOUN[connectorId]}.`
+    : '';
+  return {
+    userMessage,
+    error: `${CONNECTOR_EXIT_PREFIX}${userMessage}” Translate only that sentence for another user language. `
+      + 'This is not a connection problem and reconnecting will not help; do not send the user to the Connectors page. '
+      + 'This connector works only in the Agent Neo desktop app on macOS.'
+      + `${emptyGuard} `
+      + 'Keep diagnostic details in the existing structured metadata, outside that sentence; this cannot be replaced with shell commands or background execution.',
+  };
 }
 
 /** Both protocol dispatch paths preserve the failure and add its missing exit. */
 export function withConnectorReconnectGuidance<T>(toolName: string, result: ToolResult<T>): ToolResult<T> {
   const connectorId = findConnectorIdForToolName(toolName);
   if (!connectorId) return result;
-  const status = result.meta?.status as { connected?: boolean; unavailable?: boolean } | undefined;
-  const reason = !result.ok && result.code === 'NOT_INITIALIZED' ? 'not-enabled-or-registered'
+  const status = result.meta?.status as { connected?: boolean; unavailable?: boolean; readiness?: string; detailCode?: NativeConnectorDetailCode } | undefined;
+  const existing = result.meta?.modelGuidance;
+  // The status formatter already supplies the appropriate output, preview and model guidance.
+  if (result.ok && status?.connected === false && typeof existing === 'string' && getSpecificConnectorStatusCopy(status.detailCode)) {
+    return result;
+  }
+  const remindersRead = toolName === 'reminders';
+  const nonDarwin = process.platform !== 'darwin';
+  const isPlatformUnsupported = (!result.ok && result.code === 'unavailable')
+    || (status?.connected === false && isPlatformDetailCode(status.detailCode))
+    || (nonDarwin && (
+      (!result.ok && result.code === 'NOT_INITIALIZED')
+      || (status?.connected === false && status.unavailable === true)
+    ));
+  const reason = isPlatformUnsupported ? 'platform-unsupported'
+    : !result.ok && result.code === 'NOT_INITIALIZED' ? 'not-enabled-or-registered'
+    : remindersRead && !result.ok && result.code === 'not_authorized' && result.meta?.accessProbeDenied === true ? 'access-probe-denied'
     : !result.ok && result.code === 'not_authorized' ? 'not-authorized'
+    : remindersRead && status?.connected === false && !status.unavailable && status.readiness === 'unchecked' ? 'status-unchecked'
     : status?.connected === false ? 'status-not-connected' : undefined;
   if (!reason) return result;
-  logger.warn('Connector call needs reconnection', { connectorId, toolName, reason });
+  logger.warn(
+    reason === 'platform-unsupported' ? 'Connector call unsupported on current platform' : 'Connector call needs reconnection',
+    { connectorId, toolName, reason },
+  );
+  const locale = getHostUiLocale();
   const notConnected = reason === 'not-enabled-or-registered' || (reason === 'status-not-connected' && status?.unavailable === true);
-  const exit = notConnected ? notConnectedExit(connectorId) : RECONNECT_EXIT;
+  const copy = getConnectorReconnectCopy(locale);
+  const exit = reason === 'platform-unsupported' ? platformUnsupportedExit(connectorId, locale)
+    : reason === 'status-unchecked' || reason === 'access-probe-denied' ? remindersAccessExit(reason, copy)
+    : notConnected ? notConnectedExit(connectorId, copy) : reconnectExit(copy.reconnect);
   if (result.ok) {
-    if (typeof result.output !== 'string' || hasEntry(result.output)) return result;
-    return { ...result, output: exit as T };
+    // 输出只留事实；给模型的指引放 meta.modelGuidance（经 serializeToolResultsForModel 仍进模型 JSON）。
+    if (typeof result.output !== 'string' || (typeof existing === 'string' && hasGuidance(existing))) return result;
+    // exit.error 自称「完整答复」：模型侧用它代替事实句（与旧行为一致），界面侧 output 仍只有事实。
+    const artifact = result.meta?.artifact;
+    const updatedArtifact = artifact && typeof artifact === 'object' && 'preview' in artifact
+      ? { ...artifact, preview: exit.userMessage, contentLength: exit.userMessage.length }
+      : artifact;
+    return { ...result, output: exit.userMessage as T, meta: { ...result.meta, ...(updatedArtifact ? { artifact: updatedArtifact } : {}), modelGuidance: exit.error, modelGuidanceReplacesOutput: true } };
   }
-  return hasEntry(result.error) ? result : { ...result, error: exit };
+  return hasGuidance(result.error) ? result : { ...result, ...exit };
 }

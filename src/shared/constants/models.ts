@@ -229,8 +229,20 @@ const MODEL_LABELS: Record<string, string> = {
   ...RUNTIME_ONLY_MODEL_LABELS,
 };
 
+/**
+ * 未登记 id 的可读名回落：按 `-`/`_` 切词、丢弃空段、每词首字母大写、空格连接。
+ * my-custom-model-v2 → My Custom Model V2；空串 → 空串（保持原行为）。
+ */
+function readableModelIdFallback(modelId: string): string {
+  return modelId
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
 export function getModelDisplayLabel(modelId: string): string {
-  return MODEL_LABELS[modelId] ?? modelId;
+  return MODEL_LABELS[modelId] ?? readableModelIdFallback(modelId);
 }
 
 /** 模型 id → 能力档（catalog 标注的唯一消费入口，未标注 = standard） */
@@ -386,6 +398,26 @@ export const MODEL_FEATURES: Record<string, ('tool' | 'vision' | 'reasoning')[]>
  * quick 默认档 glm-5.3-flash 不在此列，请求体保持原样（逐字节不变）。
  */
 export const QUICK_LANE_LOW_REASONING_EFFORT_MODELS: readonly string[] = ['glm-5.3'];
+
+/**
+ * 实际会思考、但 MODEL_FEATURES 没标 reasoning 的 quick 车道模型：同样发 thinking:{type:'disabled'}。
+ * 不去改 MODEL_FEATURES：那会牵动模型切换器的力度选项与能力矩阵。
+ * neohorse-1.5-flash-preview 不关思考时，会话判官（768 token / 8s）实测 1500 个 token 全是推理、
+ * 正文为空且耗时 16s+；关掉后同一提示词约 4.5s、441 token、JSON 完整。
+ */
+export const QUICK_LANE_THINKING_OFF_MODELS: readonly string[] = ['neohorse-1.5-flash-preview'];
+
+/** Xiaomi quick models verified to honor reasoning_effort:'none' for literal text. */
+export const QUICK_LANE_NO_REASONING_EFFORT_MODELS: readonly string[] = ['neohorse-1.5-flash-preview'];
+
+/**
+ * 默认引擎（buildVendorCompatSettings）对「不能关思考」的模型发 reasoning_effort:'low'。
+ * 精确 id 匹配，只含 glm-5.3；glm-5.3-flash 不在此列，请求体保持原样。
+ * 该模型只接受 max/high/low，省略该字段时推理会吃光输出预算
+ * （平台游戏提示实测 omit 0/4 写完文件，low 4/4）。effort 滑块不转发，固定 low。
+ * quick 车道用上面那份名单，这里不复用，两条车道各自维护。
+ */
+export const DEFAULT_ENGINE_LOW_REASONING_EFFORT_MODELS: readonly string[] = ['glm-5.3'];
 
 /**
  * 模型缩写 — 状态栏 ModelIndicator 显示用。

@@ -1,4 +1,5 @@
 import { statSync } from 'fs';
+import { BACKGROUND_COMMAND_TITLE, resolveBackgroundTaskTitle } from '../../shared/backgroundTaskTitle';
 import { looksSandboxWrapped } from '../sandbox/wrapperMarkers';
 import type {
   Task,
@@ -23,7 +24,10 @@ import {
 } from '../tools/modules/shell/backgroundTaskSources';
 import { type BackgroundTaskLedger, getBackgroundTaskLedger } from './backgroundTaskLedger';
 import { buildBackgroundTaskRecoveryPlan } from './backgroundTaskRecoveryPlan';
-import { isLikelyUnansweredMacOsAutomationPrompt } from './macosAutomationPrompt';
+import {
+  commandMayAwaitSystemPrompt,
+  isLikelyUnansweredMacOsAutomationPrompt,
+} from './macosAutomationPrompt';
 import { getConfigService } from '../services/core/configService';
 import { createLogger } from '../services/infra/logger';
 
@@ -58,6 +62,7 @@ function buildFailure(
       : 'Process failed',
     exitCode,
     category: 'command_failed',
+    reason: 'shell_command_failed',
   };
 }
 
@@ -96,7 +101,6 @@ function buildTerminalMessage(args: {
   label: string;
   status: TaskStatus;
   durationMs?: number;
-  exitCode?: number;
   automationPromptLikely?: boolean;
   locale?: SessionTaskSlotLocale;
 }): string {
@@ -107,9 +111,8 @@ function buildTerminalMessage(args: {
   if (args.status === 'cancelled') {
     return `${args.label} 已停止${duration}`;
   }
-  const exitCode = args.exitCode != null && args.exitCode !== 0 ? `，退出码 ${args.exitCode}` : '';
   return withAutomationPromptTimeoutHint(
-    `${args.label} 失败${exitCode}${duration}`,
+    `${args.label} 失败${duration}`,
     args.locale ?? 'zh',
     args.automationPromptLikely,
   );
@@ -136,6 +139,7 @@ function queueTerminalNotification(args: {
     return;
   }
 
+  const language = args.locale ?? getAutomationPromptLocale(args.sessionId);
   args.ledger.queueNotification({
     id: `${args.taskId}:terminal:${args.status}`,
     taskId: args.taskId,
@@ -151,10 +155,9 @@ function queueTerminalNotification(args: {
         ? '任务已停止'
         : '后台任务失败',
     message: buildTerminalMessage({
-      label: args.title,
+      label: resolveBackgroundTaskTitle(args, language, BACKGROUND_COMMAND_TITLE[language]),
       status: args.status,
       durationMs: args.durationMs,
-      exitCode: args.exitCode,
       automationPromptLikely: args.automationPromptLikely,
       locale: args.locale,
     }),
@@ -162,9 +165,11 @@ function queueTerminalNotification(args: {
       taskId: args.taskId,
       source: args.source,
       status: args.status,
+      label: args.title,
       outputFile: args.outputFile,
       exitCode: args.exitCode,
       durationMs: args.durationMs,
+      ...(args.automationPromptLikely ? { automationPromptLikely: true } : {}),
       ...(args.timedOut && args.status === 'failed'
         ? { reason: 'timeout', maxRuntimeMs: args.maxRuntimeMs }
         : {}),
@@ -206,6 +211,7 @@ export function syncShellTaskSnapshotToLedger(
   );
   const previous = ledger.getTask(taskId);
   const recoveryStatus = status === 'running' ? 'running-live' : status;
+  const mayAwaitSystemPrompt = commandMayAwaitSystemPrompt(task.displayCommand ?? task.command);
   const automationPromptLikely = isLikelyUnansweredMacOsAutomationPrompt({
     command: task.command,
     status,
@@ -233,8 +239,11 @@ export function syncShellTaskSnapshotToLedger(
     metadata: {
       createdBy: 'neo',
       originalTaskId: task.taskId,
+      ...(task.ownerAgentId ? { ownerAgentId: task.ownerAgentId } : {}),
+      ...(mayAwaitSystemPrompt ? { mayAwaitSystemPrompt: true } : {}),
       exitCode: task.exitCode,
       recoveryStatus,
+      ...(automationPromptLikely ? { automationPromptLikely: true } : {}),
       recoveryPlan: buildBackgroundTaskRecoveryPlan({
         status,
         recoveryStatus,

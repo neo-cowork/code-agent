@@ -83,7 +83,7 @@ const MCP_STATUS_LABELS_ZH: Record<WorkbenchMcpCapability['status'], string> = {
   connecting: '连接中',
   disconnected: '未连接',
   error: '错误',
-  lazy: '懒加载',
+  lazy: '需要时自动连接',
 };
 
 function buildWorkbenchCapabilityAssessment(args: {
@@ -180,7 +180,7 @@ function buildConnectorBlockedReason(connector: WorkbenchConnectorCapability): W
   if (connector.readiness === 'failed') {
     return {
       code: 'connector_auth_failed',
-      detail: `Connector ${connector.label} 授权/可用性检查失败，本轮不会调用。${connector.error ? ` ${connector.error}` : ''}`,
+      detail: `Connector ${connector.label} 授权/可用性检查失败，本轮不会调用。`,
       hint: '打开本地应用确认登录和系统授权后，再点"检查/授权"。',
       severity: 'error',
     };
@@ -195,6 +195,15 @@ function buildConnectorBlockedReason(connector: WorkbenchConnectorCapability): W
 }
 
 function buildMcpBlockedReason(server: WorkbenchMcpCapability): WorkbenchCapabilityBlockedState | undefined {
+  if (server.enabled === false) {
+    return {
+      code: 'mcp_disconnected',
+      detail: `${server.label} 已停用，本轮不会调用。`,
+      hint: '在连接器页重新启用后再试。',
+      severity: 'warning',
+    };
+  }
+
   if (server.status === 'connected') {
     return undefined;
   }
@@ -205,6 +214,15 @@ function buildMcpBlockedReason(server: WorkbenchMcpCapability): WorkbenchCapabil
       detail: `MCP ${server.label} 当前状态为 error，本轮不会调用。`,
       hint: '去 MCP Settings 查看报错并修复后重试。',
       severity: 'error',
+    };
+  }
+
+  if (server.status === 'lazy') {
+    return {
+      code: 'mcp_disconnected',
+      detail: `${server.label} 需要时自动连接，目前还没连上。`,
+      hint: '去 MCP Settings 检查服务状态后再试。',
+      severity: 'warning',
     };
   }
 

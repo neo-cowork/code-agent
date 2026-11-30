@@ -35,6 +35,7 @@ import {
   archiveMemoryFile,
   updateLightMemoryIndexPointers,
 } from '../../../src/host/lightMemory/lightMemoryIpc';
+import * as recentConversationsModule from '../../../src/host/lightMemory/recentConversations';
 
 describe('lightMemoryIpc', () => {
   let tmpDir: string;
@@ -269,6 +270,93 @@ ${body}
     });
   });
 
+  // --------------------------------------------------------------------------
+  // Frontmatter value round-trip（半角冒号不许被改写）
+  // parseFrontmatter 按第一个冒号切 key/value，值里再带冒号应原样往返。
+  // --------------------------------------------------------------------------
+
+  describe('frontmatter value round-trip', () => {
+    function frontmatterKeys(raw: string): string[] {
+      const block = raw.match(/^---\n([\s\S]*?)\n---/);
+      if (!block) return [];
+      return block[1].split('\n').map((line) => {
+        const idx = line.indexOf(':');
+        return idx > 0 ? line.slice(0, idx) : line;
+      });
+    }
+
+    it('keeps half-width colons in name, description and source verbatim through write and read', async () => {
+      const written = await writeLightMemoryFile({
+        filename: 'Colon Memory.md',
+        name: 'Weekly sync: 08:30 to 09:45, ratio 1:2 and 3:4',
+        description: '临时测试：时间 08:30，结束 09:45。',
+        type: 'project',
+        content: 'Sync notes: starts at 08:30, ends at 09:45.',
+        entryId: 'mem_entry_colon',
+        status: 'active',
+        source: 'https://example.com/a:b?x=1',
+        schemaVersion: 2,
+      });
+
+      expect(written.name).toBe('Weekly sync: 08:30 to 09:45, ratio 1:2 and 3:4');
+      expect(written.description).toBe('临时测试：时间 08:30，结束 09:45。');
+      expect(written.source).toBe('https://example.com/a:b?x=1');
+      expect(written.content).toBe('Sync notes: starts at 08:30, ends at 09:45.');
+
+      const read = await readMemoryFile(written.filename);
+      expect(read).not.toBeNull();
+      expect(read!.name).toBe('Weekly sync: 08:30 to 09:45, ratio 1:2 and 3:4');
+      expect(read!.description).toBe('临时测试：时间 08:30，结束 09:45。');
+      expect(read!.source).toBe('https://example.com/a:b?x=1');
+      expect(read!.content).toBe('Sync notes: starts at 08:30, ends at 09:45.');
+
+      const listed = (await listMemoryFiles()).find((file) => file.filename === written.filename);
+      expect(listed).toBeDefined();
+      expect(listed!.name).toBe('Weekly sync: 08:30 to 09:45, ratio 1:2 and 3:4');
+      expect(listed!.description).toBe('临时测试：时间 08:30，结束 09:45。');
+      expect(listed!.source).toBe('https://example.com/a:b?x=1');
+      expect(listed!.content).toBe('Sync notes: starts at 08:30, ends at 09:45.');
+    });
+
+    it('collapses an embedded newline to a single space while keeping colons and keys', async () => {
+      const written = await writeLightMemoryFile({
+        filename: 'newline-colon.md',
+        name: 'line one\nline two: 08:30',
+        description: 'desc a\ndesc b: 09:45',
+        type: 'project',
+        content: 'body',
+      });
+
+      expect(written.name).toBe('line one line two: 08:30');
+      expect(written.description).toBe('desc a desc b: 09:45');
+
+      const raw = await fs.readFile(path.join(memDir, written.filename), 'utf-8');
+      // 换行折叠为空格后每个字段仍占一行，没有把值的后半截拆成新的 frontmatter 行
+      expect(frontmatterKeys(raw)).toEqual(['name', 'description', 'type']);
+
+      const read = await readMemoryFile(written.filename);
+      expect(read!.name).toBe('line one line two: 08:30');
+      expect(read!.description).toBe('desc a desc b: 09:45');
+    });
+
+    it('writes exactly the intended frontmatter keys and keeps "note: see later" as a value', async () => {
+      const written = await writeLightMemoryFile({
+        filename: 'note-see-later.md',
+        name: 'Plain Name',
+        description: 'note: see later',
+        type: 'project',
+        content: 'body',
+      });
+
+      const raw = await fs.readFile(path.join(memDir, written.filename), 'utf-8');
+      expect(frontmatterKeys(raw)).toEqual(['name', 'description', 'type']);
+      expect(raw).toContain('description: note: see later');
+
+      const read = await readMemoryFile(written.filename);
+      expect(read!.description).toBe('note: see later');
+    });
+  });
+
   describe('archiveMemoryFile', () => {
     it('keeps original content while removing the entry from rebuilt INDEX', async () => {
       await writeLightMemoryFile({
@@ -355,6 +443,60 @@ ${body}
       expect(stats.recentConversations.length).toBe(2);
       expect(stats.recentConversations[0]).toContain('Chatbot dev');
       expect(stats.recentConversations[1]).toContain('Testing');
+    });
+
+    it('preserves canonical and project-scoped recent conversation rows with exact equality', async () => {
+      const conversations = `# Recent Conversations
+
+- **2026-03-18**: "Chatbot dev" — prompt engineering, tool use
+- **2026-03-19** [project:proj_abc]: "Testing" — vitest, coverage
+`;
+      await fs.writeFile(path.join(memDir, 'recent-conversations.md'), conversations, 'utf-8');
+
+      const stats = await getLightMemoryStats();
+      expect(stats.recentConversations).toEqual([
+        '- **2026-03-18**: "Chatbot dev" — prompt engineering, tool use',
+        '- **2026-03-19** [project:proj_abc]: "Testing" — vitest, coverage',
+      ]);
+    });
+
+    it('cleans legacy recovery-notice residue and drops empty, loop-automation, and non-canonical rows without append', async () => {
+      const summaryFile = path.join(memDir, 'recent-conversations.md');
+      const dirtyPrefix =
+        '【历史恢复提示】原始 user 消息缺失；以下内容由脱敏后的 telemetry 重建，不是用户原话...';
+      const fixture = [
+        '# Recent Conversations',
+        '',
+        '- **2026-03-18**: "整理季度周报" — 汇总指标, 导出表格',
+        '- **2026-03-19** [project:proj_abc]: "核对预算表" — 对比差异, 生成摘要',
+        `- **2026-03-20**: "${dirtyPrefix}" — 梳理客户访谈纪要, 提炼行动项`,
+        `- **2026-03-21**: "${dirtyPrefix}" — `,
+        '- **2026-03-22**: "【循环模式 · 第 2 轮】巡检任务队列" — 检查状态',
+        '- **x** note',
+        '',
+      ].join('\n');
+      await fs.writeFile(summaryFile, fixture, 'utf-8');
+
+      const appendSpy = vi.spyOn(recentConversationsModule, 'appendConversationSummary');
+      try {
+        const stats = await getLightMemoryStats();
+
+        expect(appendSpy).not.toHaveBeenCalled();
+        expect(stats.recentConversations).toEqual([
+          '- **2026-03-18**: "整理季度周报" — 汇总指标, 导出表格',
+          '- **2026-03-19** [project:proj_abc]: "核对预算表" — 对比差异, 生成摘要',
+          '- **2026-03-20**: "梳理客户访谈纪要" — 提炼行动项',
+        ]);
+        for (const entry of stats.recentConversations) {
+          expect(entry).not.toMatch(/历史恢复提示|telemetry|循环模式/);
+        }
+        expect(stats.recentConversations.some((entry) => entry.includes('2026-03-21'))).toBe(false);
+        expect(stats.recentConversations.some((entry) => entry.includes('2026-03-22'))).toBe(false);
+        expect(stats.recentConversations.some((entry) => entry.includes('- **x** note'))).toBe(false);
+        expect(await fs.readFile(summaryFile, 'utf-8')).toBe(fixture);
+      } finally {
+        appendSpy.mockRestore();
+      }
     });
   });
 

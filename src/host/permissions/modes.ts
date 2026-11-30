@@ -220,6 +220,7 @@ export const MODE_CONFIGS: Record<PermissionMode, ModeConfig> = {
  */
 export class PermissionModeManager {
   private currentMode: PermissionMode = 'default';
+  private lastUserChosenMode: PermissionMode | null = null;
   private parentMode: PermissionMode | null = null;
   private modeHistory: Array<{ mode: PermissionMode; timestamp: number }> = [];
   private customOverrides: Map<string, PermissionAction> = new Map();
@@ -233,6 +234,7 @@ export class PermissionModeManager {
   private sessionModesLoaded = false;
   // 无人值守会话（cron/heartbeat 等 automation 来源）：权限档读取时强制钳到不高于 acceptEdits。
   private unattendedSessions: Set<string> = new Set();
+  private firstWakeSessions: Set<string> = new Set();
   /**
    * 兼容旧的显式 60s 终态调用。cron/heartbeat 不再登记到这里，统一走 PARKED_APPROVAL
    * 的 24h 停车等人；channel 也继续只进 unattendedSessions。
@@ -314,6 +316,7 @@ export class PermissionModeManager {
 
     const previousMode = this.currentMode;
     this.currentMode = mode;
+    if (source === 'user-ui') this.lastUserChosenMode = null;
     this.recordModeChange(mode);
     recordPolicyMutation({ source, kind: 'mode', id: 'global' });
 
@@ -445,6 +448,15 @@ export class PermissionModeManager {
     this.unattendedSessions.add(sessionId);
   }
 
+  /** 新专家首次醒来的后台会话：停车通知要指回创建专家的对话，而不是运行记录。 */
+  markFirstWakeSession(sessionId: string): void {
+    this.firstWakeSessions.add(sessionId);
+  }
+
+  isFirstWakeSession(sessionId?: string): boolean {
+    return !!sessionId && this.firstWakeSessions.has(sessionId);
+  }
+
   /** cron/heartbeat 会话：停车审批 30 分钟无人应答则降级拒绝（与 60s 旧终态互不相干）。 */
   markUnattendedApprovalDegrade(sessionId: string): void {
     this.approvalDegradeSessions.add(sessionId);
@@ -482,15 +494,45 @@ export class PermissionModeManager {
     return !!sessionId && this.unattendedSessions.has(sessionId);
   }
 
-  /**
-   * 会话创建收口（B1 ②）：新会话按「新会话默认权限档」（全局 currentMode，
-   * 由 settings.permissions.permissionMode 持久化）快照建档。之后修改默认档
-   * 只影响新会话；当前会话档由会话内切换器（setSessionMode）管理。
-   */
-  initSessionMode(sessionId: string): void {
+  getNewTaskMode(isAdmin: () => boolean): PermissionMode {
+    return this.resolveNewTaskMode(isAdmin).mode;
+  }
+
+  private resolveNewTaskMode(isAdmin: () => boolean): {
+    mode: PermissionMode;
+    from: 'lastUserChosen' | 'default';
+  } {
+    const mode = this.lastUserChosenMode ?? this.currentMode;
+    if (MODE_CONFIGS[mode].requiresApproval && !isAdmin()) {
+      logger.warn('New task permission inheritance requires admin access', { mode });
+      return { mode: this.currentMode, from: 'default' };
+    }
+    return { mode, from: this.lastUserChosenMode === null ? 'default' : 'lastUserChosen' };
+  }
+
+  /** Initial snapshots stay in memory for the life of this process. */
+  initSessionMode(sessionId: string, options?: { userTask: true; isAdmin: () => boolean }): void {
     this.ensureSessionModesLoaded();
     if (this.sessionModes.has(sessionId)) return;
-    this.sessionModes.set(sessionId, this.currentMode);
+    if (options?.userTask) {
+      this.snapshotNewTaskMode(sessionId, options.isAdmin);
+    } else {
+      this.sessionModes.set(sessionId, this.currentMode);
+    }
+  }
+
+  /** The host must verify the draft's eligibility and emptiness before refreshing its snapshot. */
+  applyNewTaskModeToEmptyDraft(sessionId: string, isAdmin: () => boolean): boolean {
+    this.ensureSessionModesLoaded();
+    if (this.explicitSessionModes.has(sessionId)) return false;
+    this.snapshotNewTaskMode(sessionId, isAdmin);
+    return true;
+  }
+
+  private snapshotNewTaskMode(sessionId: string, isAdmin: () => boolean): void {
+    const decision = this.resolveNewTaskMode(isAdmin);
+    this.sessionModes.set(sessionId, decision.mode);
+    logger.info('New task inherits permission mode', { sessionId, ...decision });
   }
 
   /**
@@ -514,6 +556,7 @@ export class PermissionModeManager {
     this.explicitSessionModes.set(sessionId, mode);
     this.persistSessionModes();
     recordPolicyMutation({ source, kind: 'mode', id: sessionId });
+    if (source === 'user-ui') this.lastUserChosenMode = mode;
     logger.info('Session permission mode changed', { sessionId, mode, riskLevel: config.riskLevel });
     return true;
   }
@@ -727,6 +770,11 @@ export class PermissionModeManager {
 // ----------------------------------------------------------------------------
 
 let permissionModeManagerInstance: PermissionModeManager | null = null;
+
+/** Host-created tasks outside the local composer use the Settings default. */
+export function withSettingsPermissionDefault<T extends object>(options: T): T & { useSettingsPermissionDefault: true } {
+  return { ...options, useSettingsPermissionDefault: true };
+}
 
 /**
  * 启动灌回持久化的全局权限档（调用方：ConfigService.initialize）。

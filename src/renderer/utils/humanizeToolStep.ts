@@ -1,4 +1,6 @@
 import { EXCEL_READ_ACTIONS, EXCEL_WRITE_ACTIONS } from '@shared/constants/excelActions';
+import { ASK_USER_QUESTION_TOOL_NAMES } from '@shared/constants/tools';
+import { describeHelperOutcomes, type HelperOutcome } from './helperOutcomeCopy';
 import { resolveSkillName } from '@shared/resolveSkillName';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
@@ -15,6 +17,7 @@ import type { Translations } from '../i18n';
 import type { OfficeToolKind } from '../i18n/toolStepVerbs';
 import type { ToolCallTargetContext, ToolStepLabelKey, ToolStepStatus } from '@shared/contract';
 import { getHumanToolLabel } from './toolHumanLabel';
+import { isComputerUseMcpServer, parseMcpToolName, shouldHideMcpServerSlug } from './mcpServerLabel';
 import {
   extractWorkbenchReferenceFromToolCall,
   findConnectorToolMetadata,
@@ -30,7 +33,7 @@ function takePreview(value: unknown): string {
 }
 
 /** 路径专用：不走 takePreview 尾部截断，交给 formatDisplayPath 做中段省略 */
-function firstPath(args: Record<string, unknown>, keys: string[]): string {
+function firstPath(args: Record<string, unknown>, keys: string[], basenameOnly = false): string {
   for (const key of keys) {
     const value = args[key];
     if (typeof value !== 'string') continue;
@@ -40,7 +43,7 @@ function firstPath(args: Record<string, unknown>, keys: string[]): string {
     const cleaned = trimmed.includes(' offset=') || trimmed.includes(' limit=')
       ? trimmed.split(' ')[0]
       : trimmed;
-    return formatDisplayPath(cleaned);
+    return formatDisplayPath(basenameOnly ? cleaned.split(/[\\/]/).filter(Boolean).pop() ?? '' : cleaned);
   }
   return '';
 }
@@ -78,27 +81,13 @@ export function getToolFilePath(
   return null;
 }
 
-// mcp 工具命名：现行 mcp__server__tool（双下划线），历史遗留 mcp_server_tool（单下划线），
-// 与 ToolCallDisplay/utils.ts 的 formatMcpServerName 同款解析口径。
-function parseMcpName(name: string): { server: string; tool: string } | null {
-  if (name.startsWith('mcp__')) {
-    const rest = name.slice('mcp__'.length);
-    const idx = rest.indexOf('__');
-    if (idx > 0) return { server: rest.slice(0, idx), tool: rest.slice(idx + 2) };
-    return null;
-  }
-  const legacy = name.match(/^mcp_([^_]+)_(.+)$/);
-  if (legacy) return { server: legacy[1], tool: legacy[2] };
-  return null;
-}
-
 /**
  * 未声明工具写盘披露（undeclared-tool:<name>）的展示名：mcp__server__tool →
  * 「server / tool」，解不动（无 server/tool 段、非 mcp 前缀）原样展示。
  * 消费方：RewindPanel 与 TraceNodeRenderer 的回退披露行（turnCheckoutNoteUndeclaredTool）。
  */
 export function undeclaredToolDisplayName(name: string): string {
-  const parsed = parseMcpName(name);
+  const parsed = parseMcpToolName(name);
   return parsed && parsed.tool !== '' ? `${parsed.server} / ${parsed.tool}` : name;
 }
 
@@ -113,7 +102,7 @@ function isMessagingMcpTool(server: string, tool: string): boolean {
 }
 
 type ToolCategory =
-  | 'read' | 'write' | 'edit' | 'bash' | 'search' | 'listDir' | 'office' | 'fileStat'
+  | 'read' | 'write' | 'append' | 'edit' | 'bash' | 'search' | 'listDir' | 'office' | 'fileStat'
   | 'webSearch' | 'webFetch' | 'mcpChannel' | 'mcp'
   | 'subagentSpawn' | 'subagentMessage' | 'agentConversation' | 'todo' | 'planUpdate' | 'planRead'
   | 'delegateSession' | 'listSessionCandidates' | 'delegateTask' | 'taskStatus' | 'steerTask' | 'cancelTask'
@@ -159,7 +148,7 @@ const SKILL_TOOLS = new Set(['skill', 'Skill']);
 const SCREENSHOT_TOOLS = new Set(['screenshot']);
 const COMPUTER_TOOLS = new Set(['computer_use']);
 const BROWSER_TOOLS = new Set(['browser_action']);
-const ASK_USER_TOOLS = new Set(['AskUserQuestion']);
+const ASK_USER_TOOLS = new Set<string>(ASK_USER_QUESTION_TOOL_NAMES);
 const MEMORY_STORE_TOOLS = new Set(['memory_store']);
 const MEMORY_SEARCH_TOOLS = new Set(['memory_search']);
 // ToolSearch：工具目录检索，对用户零意义的纯内部动作，不进主流聚合行
@@ -195,6 +184,7 @@ function officeFileName(args: Record<string, unknown>): string {
 export function classifyToolName(name: string): ToolCategory {
   if (READ_TOOLS.has(name)) return 'read';
   if (WRITE_TOOLS.has(name)) return 'write';
+  if (name === 'Append') return 'append';
   if (EDIT_TOOLS.has(name)) return 'edit';
   if (BASH_TOOLS.has(name)) return 'bash';
   if (SEARCH_TOOLS.has(name)) return 'search';
@@ -223,7 +213,7 @@ export function classifyToolName(name: string): ToolCategory {
   if (MEMORY_STORE_TOOLS.has(name)) return 'memoryStore';
   if (MEMORY_SEARCH_TOOLS.has(name)) return 'memorySearch';
   if (TOOL_SEARCH_TOOLS.has(name)) return 'toolSearch';
-  const mcp = parseMcpName(name);
+  const mcp = parseMcpToolName(name);
   if (mcp) return isMessagingMcpTool(mcp.server, mcp.tool) ? 'mcpChannel' : 'mcp';
   return 'unknown';
 }
@@ -515,9 +505,10 @@ export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): str
   // 被自动收口、从未执行的步骤：用「请求…」词表加「未执行 ·」前缀，不走任何 failed 词表。
   const notRun = args[4] === 'failed' && args[6]?.notRun === true;
   const skippedBash = args[6]?.skipped === true && classifyToolName(args[0]) === 'bash';
-  const skippedDescription = skippedBash ? usableBashDescription(args[0], args[1], t) : undefined;
-  const step = skippedBash
-    ? (skippedDescription ? `${t.toolStepHumanize.notRunPrefix} · ${skippedDescription}` : t.toolStepHumanize.skippedCommands.one)
+  const step = args[6]?.handedOff === true
+    ? t.toolStepHumanize.handedOffStep
+    : skippedBash
+    ? t.toolStepHumanize.skippedCommands.one
     : notRun
     ? `${t.toolStepHumanize.notRunPrefix} · ${buildToolStep(args[0], args[1], t, args[3], 'pending-approval', args[5], args[6])}`
     : buildToolStep(...args);
@@ -531,8 +522,10 @@ function buildToolStep(
   shortDescription?: string,
   status: ToolStepStatus = 'completed',
   stepLabel?: ToolStepLabelKey,
-  renderContext: { notRun?: boolean; skipped?: boolean; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt> } = {},
+  renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt> } = {},
 ): string {
+  // Both an observed reply and a sent reply can complete this step.
+  if (name === 'reply_to_event') return t.toolStepHumanize.eventReply[status];
   // ponytail: 只认 pattern 恰好是单个 U+FFFD（替换字符）这一种形状——搜「文档里有没有乱码」
   // 是目前唯一会这么调的用法，写成规则集反而要先编出一批还不存在的用法。天花板：出现第二种
   // 「按字符类排查」的搜索（控制字符、零宽空格）时，换成一张 pattern → 文案的小表。
@@ -605,6 +598,10 @@ function buildToolStep(
       const target = name === 'ExcelAutomate' ? excelFileName(a) : firstPath(a, ['file_path', 'path']);
       return target ? (name === 'ExcelAutomate' && status === 'completed' ? t.toolStepHumanize.excelWrite : h.write).replace('{target}', target) : h.writeFallback;
     }
+    case 'append': {
+      const target = firstPath(a, ['file_path'], true);
+      return target ? h.append.replace('{target}', target) : h.appendFallback;
+    }
     case 'edit': {
       const target = firstPath(a, ['file_path', 'path']);
       return target ? h.edit.replace('{target}', target) : h.editFallback;
@@ -643,19 +640,32 @@ function buildToolStep(
       return target ? h.webFetch.replace('{target}', target) : h.webFetchFallback;
     }
     case 'mcpChannel': {
-      const mcp = parseMcpName(name);
+      const mcp = parseMcpToolName(name);
       if (!mcp) return h.fallbackNeutral;
       const channel = t.toolStepHumanize.channelNames[mcp.server] || mcp.server;
       return h.channelMessage.replace('{channel}', channel);
     }
     case 'mcp': {
-      const mcp = parseMcpName(name);
+      const mcp = parseMcpToolName(name);
       if (!mcp) return h.fallbackNeutral;
       const catalogPhrase = catalogConnectorStepPhrase(name, status, CJK_PATTERN.test(h.writeFallback) ? 'zh' : 'en');
       if (catalogPhrase) return catalogPhrase;
+      // cua-driver 是 Computer Use 后端：整套复用 computer 域既有四态人话，
+      // server slug 与 mcp__ 前缀都不出现在步骤行（FB-2291）。
+      if (isComputerUseMcpServer(mcp.server)) {
+        return buildDomainActionSentence('computer', mcp.tool, status, a, t);
+      }
+      // 未知且 slug 脏（带 - / _ 或纯数字）的 server 不拼进句子，走通用工具句；
+      // 已知友好 server（exa / github…）与频道名照旧走 mcp 句式。
+      if (shouldHideMcpServerSlug(mcp.server, t.toolStepHumanize.channelNames)) {
+        return buildDomainActionSentence('tool', mcp.tool, status, a, t);
+      }
       return buildDomainActionSentence('mcp', mcp.tool, status, a, t, mcp.server);
     }
     case 'subagentSpawn': {
+      const helperSentence = renderContext.helperOutcomes && status === 'failed'
+        ? describeHelperOutcomes(renderContext.helperOutcomes, t) : null;
+      if (helperSentence) return helperSentence;
       const parallelEntries = a.parallel === true && Array.isArray(a.agents)
         ? a.agents.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x))
         : [];
@@ -768,6 +778,7 @@ function groupBucketFor(category: ToolCategory): GroupBucket | null {
       return null;
     case 'read':
     case 'write':
+    case 'append':
     case 'edit':
     case 'listDir':
     case 'search':
@@ -893,7 +904,7 @@ function targetLabelFor(
   name: string,
   args: Record<string, unknown> | undefined,
 ): string | undefined {
-  if (kind === 'mcp_server') return parseMcpName(name)?.server;
+  if (kind === 'mcp_server') return parseMcpToolName(name)?.server;
   if (kind === 'file') {
     const path = getToolFilePath(name, args) ?? firstPath(args ?? {}, ['file_path', 'path', 'pattern']);
     if (!path) return undefined;

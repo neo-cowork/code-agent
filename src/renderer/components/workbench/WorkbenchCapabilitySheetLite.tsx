@@ -13,6 +13,7 @@ import {
   getWorkbenchCapabilityBlockedState,
   type WorkbenchCapabilityRegistryItem,
 } from '../../utils/workbenchCapabilityRegistry';
+import { isConnectorCardConnected } from '../../utils/connectorCardPresentation';
 import {
   getWorkbenchCapabilityQuickActions,
   getWorkbenchCapabilityQuickActionFeedback,
@@ -124,7 +125,7 @@ function formatLifecycleValue(value: string): string {
     case 'error':
       return '错误';
     case 'lazy':
-      return '懒加载';
+      return '需要时自动连接';
     default:
       return value;
   }
@@ -150,9 +151,11 @@ function getLifecycleRows(capability: WorkbenchCapabilityRegistryItem): Array<{ 
   if (capability.lifecycle.connectionState !== 'not_applicable') {
     rows.push({
       label: '连接',
-      value: capability.kind === 'connector' && capability.lifecycle.connectionState === 'lazy'
-        ? '待检查'
-        : formatLifecycleValue(capability.lifecycle.connectionState),
+      value: capability.kind === 'mcp' && capability.enabled === false
+        ? '已停用'
+        : capability.kind === 'connector' && capability.lifecycle.connectionState === 'lazy'
+          ? '待检查'
+          : formatLifecycleValue(capability.lifecycle.connectionState),
     });
   }
 
@@ -190,12 +193,12 @@ function renderCapabilityMeta(capability: WorkbenchCapabilityRegistryItem): Reac
   return (
     <div className="space-y-1 text-[11px] text-zinc-400">
       {capability.transport && <div>transport: {capability.transport}</div>}
-      {capability.lifecycle.connectionState === 'connected'
+      {isConnectorCardConnected(capability, capability.lifecycle.connectionState)
         && Number.isFinite(capability.toolCount)
         && Number.isFinite(capability.resourceCount) && (
         <div>tools: {capability.toolCount} · resources: {capability.resourceCount}</div>
       )}
-      <div>{capability.enabled ? '当前已启用' : '当前已禁用'}</div>
+      <div>{capability.enabled ? '当前已启用' : '当前已停用'}</div>
       <div className="leading-relaxed">{getMcpTrustSummary(capability)}</div>
       {capability.error && (
         <div className="leading-relaxed text-zinc-300">{capability.error}</div>

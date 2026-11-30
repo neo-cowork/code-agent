@@ -16,6 +16,8 @@ import { IPC_CHANNELS } from '../shared/ipc';
 import { getTaskManager } from '../host/task/TaskManager';
 import { closeDeadParkedApproval } from '../host/agent/parkedApprovalHydration';
 import { resumeSurvivingParkedApproval } from '../host/agent/parkedApprovalResume';
+import { getSwarmLaunchApprovalGate } from '../host/agent/swarmLaunchApproval';
+import { isApprovePermissionResponse } from '../shared/contract/permission';
 import { deliverForegroundPermissionResponse } from './foregroundPermissionRegistry';
 import type { PermissionDeliveryOutcome, PermissionResponse } from '../shared/contract/permission';
 import type { PendingDevPermissionRequest } from './routes/dev';
@@ -57,13 +59,123 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         };
       }
 
+      // 第 4 个参数是审批卡「改一改再确认」带回来的 updatedArgs（PermissionCard 只在
+      // 'allow' 时追加）。这条链曾静默丢掉它：卡上改过的内容进不了工具调用（FB-2606）。
+      // 非 plain object 一律拒收且不动挂起请求——它仍可被正常裁决。
+      const rawUpdatedArgs = args[3];
+      if (rawUpdatedArgs !== undefined && rawUpdatedArgs !== null
+          && (typeof rawUpdatedArgs !== 'object' || Array.isArray(rawUpdatedArgs))) {
+        logger.warn('Permission response rejected: updatedArgs is not a plain object', {
+          requestId,
+          response,
+          sessionId,
+        });
+        return {
+          success: false,
+          error: {
+            code: 'INVALID_UPDATED_ARGS',
+            message: `Permission response for ${requestId} carried an invalid updatedArgs payload`,
+          },
+        };
+      }
+      const updatedArgs = (rawUpdatedArgs ?? undefined) as Record<string, unknown> | undefined;
+
       const targetSessionId = sessionId || getCurrentSessionId();
+
+      // 团队启动审批（kind='launch'）不在权限岛 / TaskManager 的挂起表里，只活在启动闸门：
+      // 收件箱、运行记录状态条回传的应答必须先在这里认领，否则一路落到 unknown_request
+      // 被丢弃（11-27 夜跑 F15：同一 id 被丢 111 次，定时任务永远「运行中」）。
+      const launchGate = getSwarmLaunchApprovalGate();
+      const launchRequest = launchGate.getPendingRequests().find((request) => request.id === requestId);
+      if (launchRequest) {
+        if (launchRequest.sessionId !== targetSessionId) {
+          logger.warn('Team launch approval response not delivered: session mismatch (web)', {
+            requestId,
+            response,
+            sessionId: targetSessionId,
+            ownerSessionId: launchRequest.sessionId,
+          });
+          return {
+            success: false,
+            error: {
+              code: 'LAUNCH_APPROVAL_SESSION_MISMATCH',
+              message: `Team launch approval ${requestId} belongs to another session (session=${targetSessionId ?? 'none'})`,
+            },
+          };
+        }
+        if (updatedArgs) {
+          logger.warn('Team launch approval response rejected: a launch cannot be edited (web)', {
+            requestId,
+            response,
+            sessionId: targetSessionId,
+          });
+          return {
+            success: false,
+            error: {
+              code: 'LAUNCH_APPROVAL_NOT_EDITABLE',
+              message: `Team launch approval ${requestId} does not accept edited arguments`,
+            },
+          };
+        }
+        if (!launchGate.hasLiveWaiter(requestId)) {
+          // 重启后载回的行：没有人在等这个答案，改了状态也启动不了任何成员。原样留着，
+          // 等 run 恢复后用同一 id 重新发起；绝不回一个什么都没发生的 success。
+          logger.warn('Team launch approval response not delivered: no run is waiting on it (web)', {
+            requestId,
+            response,
+            sessionId: targetSessionId,
+          });
+          return {
+            success: false,
+            error: {
+              code: 'LAUNCH_APPROVAL_NO_WAITER',
+              message: `Team launch approval ${requestId} has no run waiting on it (session=${targetSessionId})`,
+            },
+          };
+        }
+        const approved = isApprovePermissionResponse(response);
+        const scope = { sessionId: launchRequest.sessionId, runId: launchRequest.runId };
+        const settled = approved
+          ? launchGate.approve(requestId, undefined, scope)
+          : launchGate.reject(requestId, 'Rejected by the user in the review inbox. Do not retry this team launch.', scope);
+        if (!settled) {
+          // 并发：别处（会话卡 / 到期计时器）先一步结算了。
+          logger.warn('Team launch approval response not delivered: already settled (web)', {
+            requestId,
+            response,
+            sessionId: targetSessionId,
+          });
+          return {
+            success: false,
+            error: {
+              code: FAILURE_CODES.unknown_request,
+              message: `Team launch approval ${requestId} was already settled (session=${targetSessionId})`,
+            },
+          };
+        }
+        logger.info('Team launch approval response delivered (web)', {
+          requestId,
+          response,
+          sessionId: targetSessionId,
+          decision: approved ? 'approved' : 'rejected',
+        });
+        return {
+          success: true,
+          data: {
+            requestId,
+            sessionId: targetSessionId,
+            source: 'team-launch-approval',
+            decision: approved ? 'approved' : 'rejected',
+          },
+        };
+      }
+
       const foregroundOutcome = targetSessionId
-        ? deliverForegroundPermissionResponse(targetSessionId, requestId, response)
+        ? deliverForegroundPermissionResponse(targetSessionId, requestId, response, updatedArgs)
         : undefined;
       if (foregroundOutcome !== undefined) {
         if (foregroundOutcome === 'delivered') {
-          logger.info('Permission response delivered (web foreground)', { requestId, response, sessionId: targetSessionId });
+          logger.info('Permission response delivered (web foreground)', { requestId, response, sessionId: targetSessionId, edited: Boolean(updatedArgs) });
           return { success: true, data: { requestId, sessionId: targetSessionId, source: 'foreground-permission-island' } };
         }
         logger.warn('Permission response not delivered (web foreground)', {
@@ -82,11 +194,11 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
       }
 
       const outcome: PermissionDeliveryOutcome = targetSessionId
-        ? getTaskManager().handlePermissionResponse(targetSessionId, requestId, response)
+        ? getTaskManager().handlePermissionResponse(targetSessionId, requestId, response, updatedArgs)
         : 'no_session';
 
       if (outcome === 'delivered') {
-        logger.info('Permission response delivered (web)', { requestId, response, sessionId: targetSessionId });
+        logger.info('Permission response delivered (web)', { requestId, response, sessionId: targetSessionId, edited: Boolean(updatedArgs) });
         return { success: true, data: { requestId, sessionId: targetSessionId, source: 'task-manager' } };
       }
 
@@ -110,7 +222,12 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
 
       // 停车审批的宿主已随进程重启消失：幸存行接手给台账单发执行器（批准执行一次 /
       // 拒绝落 denied 结果），其余照旧 fail-closed 拒绝并从待办收口。
-      const resumed = await resumeSurvivingParkedApproval({ requestId, response });
+      // 带着改过的参数来的应答绝不能走恢复：恢复路径重放的是台账里的原始 args，
+      // 用户的编辑会无声丢回原始内容（fail-open）。停车审批没有编辑口，fall through
+      // 到死行收口 / 未送达失败。
+      const resumed = updatedArgs
+        ? { handled: false as const }
+        : await resumeSurvivingParkedApproval({ requestId, response });
       if (resumed.handled) {
         logger.info('Parked approval resumed from message ledger (web)', {
           requestId,

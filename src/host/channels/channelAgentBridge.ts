@@ -20,6 +20,7 @@ import { summarizeChannelError } from './channelErrorSummary';
 import { CHANNEL_INGRESS } from '../../shared/constants';
 import { transcribeAudioFile } from '../services/media/audioTranscriptionService';
 import { sanitizeChannelText } from './privacy/channelPrivacyFirewall';
+import { stripInterruptionMarkers } from '../services/companion/projectCompanionEvent';
 import { BACKGROUND_AGENT_EVENT_FILTER } from '../protocol/events/eventFilter';
 import { getAllToolDefinitions } from '../tools/dispatch/toolDefinitions';
 import { selectGuestChannelAllowedToolNames } from './channelGuestToolPolicy';
@@ -478,11 +479,13 @@ export class ChannelAgentBridge {
       // 发送响应
       logCollector.log('agent', 'INFO', `[Channel] Sending response (length: ${fullResponse.length})`);
       await this.stopTyping(responseCallback);
-      const channelRunStopped = consumeStoppedChannelRun(this.channelSessions.get(this.getSessionKey(accountId, message)) ?? '');
+      if (consumeStoppedChannelRun(this.channelSessions.get(this.getSessionKey(accountId, message)) ?? '')) return true;
       if (fullResponse) {
-        const result = await send(fullResponse);
+        const body = stripInterruptionMarkers(fullResponse);
+        if (!body.trim()) return true;
+        const result = await send(body);
         logCollector.log('agent', 'INFO', `[Channel] Response sent: success=${result.success}, error=${result.error || 'none'}`);
-      } else if (!channelRunStopped) {
+      } else {
         const result = await send('处理完成，但没有生成响应。');
         logCollector.log('agent', 'INFO', `[Channel] Default response sent: success=${result.success}`);
       }

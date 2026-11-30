@@ -61,7 +61,8 @@ import { setChannelListenResolver } from '../channels/channelListenRegistry';
 import { getChannelManager } from '../channels/channelManager';
 import {
   deleteCronJob,
-  loadCronExecutionStatus,
+  deleteSettledCloudGhostExecutions,
+  loadCronExecutionStatus, loadCloudManualExecutionId,
   loadCronExecutionsByJob,
   loadCronLastRunAt,
   loadRecentCronExecutions,
@@ -150,15 +151,17 @@ export class CronService implements Disposable {
     {
       getJobs: () => this.jobs.values(),
       persistJob: (definition, cloudJobId) => this.persistJob(definition, cloudJobId),
-      persistExecution: async (execution) => {
-        upsertCronExecutionInMemory(this.executions, execution); await saveCronExecution(execution);
+      persistExecution: async (execution, cloudManualRunId) => {
+        upsertCronExecutionInMemory(this.executions, execution); await saveCronExecution(execution, cloudManualRunId);
       },
-      loadExecutionStatus: loadCronExecutionStatus,
+      loadExecutionStatus: loadCronExecutionStatus, loadManualExecutionId: loadCloudManualExecutionId,
       unavailableMessage: () => getConfigService().getSettings().ui?.language === 'en'
         ? CRON_CLOUD_UNAVAILABLE_MESSAGE_EN : CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH,
-      onCompleted: async (definition, execution, summary) => {
-        await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime);
-        await this.deliverCronResult(definition, summary, execution.id);
+      onCompleted: async (definition, execution, manualCloudRun, summary) => {
+        await settleCronRunLimit(definition.id, execution, false, {
+          getDefinition: (jobId) => this.jobs.get(jobId)?.definition, updateJob: (jobId, updates) => this.updateJob(jobId, updates) });
+        await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime, manualCloudRun);
+        if (execution.status === 'completed') await this.deliverCronResult(definition, summary, execution.id);
         notifyCronAgentExecution(definition, execution, this.failureNoticeGate);
         void this.notifyWakeOnJobCompleted(definition, execution);
       },
@@ -183,6 +186,7 @@ export class CronService implements Disposable {
 
     // 中断可见性（maka 护栏自查 A5-④遗留）：上次运行中途被杀掉的执行记录会永远
     // 停在 running，让用户误以为还在跑。启动时先把这些残留行标记为 interrupted。
+    await deleteSettledCloudGhostExecutions();
     await markInterruptedCronExecutions();
 
     // Load jobs from database
@@ -898,10 +902,12 @@ export class CronService implements Disposable {
 
     try {
       if (definition.runsOn === 'cloud') {
-        execution.result = await this.cloudRuntime.runJob(definition);
-        execution.status = 'completed';
+        const receipt = await this.cloudRuntime.runJob(definition);
+        if (this.cloudRuntime.trackManualRun && !this.cloudRuntime.trackManualRun(definition.id, execution.id, receipt)) {
+          execution.result = receipt; execution.status = 'completed';
+        }
       } else {
-        const result = await this.executeAction(definition, definition.action, definition.timeout ?? undefined, execution.id, eventPayloadBlock);
+        const result = await this.executeAction(definition, definition.action, definition.timeout ?? undefined, execution.id, eventPayloadBlock, trigger);
         if (isCronAgentActionResult(result)) {
           execution.sessionId = result.sessionId;
         }
@@ -940,62 +946,52 @@ export class CronService implements Disposable {
         }
       }
     } finally {
-      execution.completedAt = Date.now();
-      execution.duration = execution.completedAt - execution.startedAt!;
-
-      // For one-time jobs, disable after execution
-      if (definition.scheduleType === 'at') {
+      // For one-time jobs, disable after execution (local only; cloud one-shots keep their scheduled slot on manual run)
+      if (definition.scheduleType === 'at' && definition.runsOn !== 'cloud') {
         await this.updateJob(definition.id, { enabled: false });
       }
+      if (execution.status !== 'running') {
+        execution.completedAt = Date.now();
+        execution.duration = execution.completedAt - execution.startedAt!;
+        await saveCronExecution(execution);
+        await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime, definition.runsOn === 'cloud');
 
-      // Save execution to database
-      await saveCronExecution(execution);
-
-      await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime);
-
-      // 失败停用分档（N-CRON-RESILIENCE）：permanent 首次即停用（重试无用）；
-      // transient 连败达到阈值（退避重试已烧尽）后最终停用。两条路都发带出处的通知。
-      // ponytail: 用内存内 trailing 历史计数，重启后归零；要跨重启严格计数再改查 DB。
-      let disableNotified = false;
-      if (execution.status === 'failed' && definition.scheduleType !== 'at') {
-        const finalKind = classifyCronFailure(execution.error);
-        if (finalKind === 'permanent') {
-          console.error(
-            `[CronService] Job ${definition.id} auto-disabled after permanent failure: ${execution.error}`,
-          );
-          await this.updateJob(definition.id, { enabled: false });
-          notifyCronJobDisabled(definition, execution, cronDisableReasonForFailure(execution.error));
-          disableNotified = true;
-        } else if (finalKind !== 'login-wall' && countTrailingCronFailures(this.executions.get(definition.id) ?? []) >= CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES) {
-          console.error(
-            `[CronService] Job ${definition.id} auto-disabled after `
-            + `${CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES} consecutive failures`,
-          );
-          await this.updateJob(definition.id, { enabled: false });
-          notifyCronJobDisabled(definition, execution, 'consecutive');
-          disableNotified = true;
+        // 失败停用分档（N-CRON-RESILIENCE）：permanent 首次即停用（重试无用）；
+        // transient 连败达到阈值（退避重试已烧尽）后最终停用。两条路都发带出处的通知。
+        // ponytail: 用内存内 trailing 历史计数，重启后归零；要跨重启严格计数再改查 DB。
+        let disableNotified = false;
+        if (execution.status === 'failed' && definition.scheduleType !== 'at') {
+          const finalKind = classifyCronFailure(execution.error);
+          if (finalKind === 'permanent') {
+            console.error(`[CronService] Job ${definition.id} auto-disabled after permanent failure: ${execution.error}`);
+            await this.updateJob(definition.id, { enabled: false });
+            notifyCronJobDisabled(definition, execution, cronDisableReasonForFailure(execution.error));
+            disableNotified = true;
+          } else if (finalKind !== 'login-wall' && countTrailingCronFailures(this.executions.get(definition.id) ?? []) >= CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES) {
+            console.error(`[CronService] Job ${definition.id} auto-disabled after ${CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES} consecutive failures`);
+            await this.updateJob(definition.id, { enabled: false });
+            notifyCronJobDisabled(definition, execution, 'consecutive');
+            disableNotified = true;
+          }
         }
+
+        // 次数上限结算（N-CRON-BUDGET-EXPOSE，实现见 cronRunLimit.ts）：排在失败停用之后，同趟不重复停用；
+        // 记数走窄写且整体已兜底，抛错不会逃出 finally 卡死 in-flight（PR#2208 ai-review Important）。
+        // （hooks 压行：本文件贴 max-lines 红线，格式还原 #2208 R4 Nit-3 需要这两行额度。）
+        disableNotified = await settleCronRunLimit(definition.id, execution, disableNotified, {
+          getDefinition: (jobId) => this.jobs.get(jobId)?.definition, updateJob: (jobId, updates) => this.updateJob(jobId, updates) });
+
+        // 定时 agent 任务执行完成后发系统通知，点通知跳到生成的 session。
+        // 停用的那一趟只发停用通知（已含最后错误与出路）——同一笔失败再叠一条
+        // 失败告警就是一次失败两条通知（R2 审查 Nit-1）。
+        if (!disableNotified) notifyCronAgentExecution(definition, execution, this.failureNoticeGate);
       }
-
-      // 次数上限结算（N-CRON-BUDGET-EXPOSE，实现见 cronRunLimit.ts）：排在失败停用之后，同趟不重复停用；
-      // 记数走窄写且整体已兜底，抛错不会逃出 finally 卡死 in-flight（PR#2208 ai-review Important）。
-      // （hooks 压行：本文件贴 max-lines 红线，格式还原 #2208 R4 Nit-3 需要这两行额度。）
-      disableNotified = await settleCronRunLimit(definition.id, execution, disableNotified, {
-        getDefinition: (jobId) => this.jobs.get(jobId)?.definition, updateJob: (jobId, updates) => this.updateJob(jobId, updates) });
-
-      // 定时 agent 任务执行完成后发系统通知，点通知跳到生成的 session。
-      // 停用的那一趟只发停用通知（已含最后错误与出路）——同一笔失败再叠一条
-      // 失败告警就是一次失败两条通知（R2 审查 Nit-1）。
-      if (!disableNotified) {
-        notifyCronAgentExecution(definition, execution, this.failureNoticeGate);
-      }
-
       this.inFlightJobIds.delete(definition.id);
     }
 
     // self-wake：唤醒等这个任务的会话——wake_on 按任务 id 等，wake_on_event 按任务名字等
     // （用户和模型说得出口的是名字，不是 id）。失败不影响本次执行结果。
-    void this.notifyWakeOnJobCompleted(definition, execution);
+    if (execution.status !== 'running') void this.notifyWakeOnJobCompleted(definition, execution);
 
     return execution;
   }
@@ -1026,7 +1022,10 @@ export class CronService implements Disposable {
     action: CronJobAction,
     timeout?: number,
     executionId?: string,
-    eventPayloadBlock?: string
+    eventPayloadBlock?: string,
+    // 事件 run 的 trigger（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：agent 分支据此把
+    // host 绑定的回复目的地登记进会话；其余分支不消费。
+    eventTrigger?: CronExecutionTrigger
   ): Promise<unknown> {
     switch (action.type) {
       case 'shell': {
@@ -1048,7 +1047,7 @@ export class CronService implements Disposable {
           updateJob: (jobId, updates) => this.updateJob(jobId, updates),
           deliverCronResult: (job, result, execId, gate) => this.deliverCronResult(job, result, execId, gate),
           recordSessionId: (execId, sessionId) => this.recordExecutionSessionId(definition.id, execId, sessionId),
-        }, definition, action, executionId, eventPayloadBlock, timeout);
+        }, definition, action, executionId, eventPayloadBlock, timeout, eventTrigger);
       }
 
       case 'webhook': {
@@ -1147,7 +1146,7 @@ export class CronService implements Disposable {
     execution.startedAt = Date.now();
 
     try {
-      const result = await this.executeAction(current, current.action, current.timeout ?? undefined, execution.id, eventPayloadBlock);
+      const result = await this.executeAction(current, current.action, current.timeout ?? undefined, execution.id, eventPayloadBlock, execution.trigger);
       if (isCronAgentActionResult(result)) {
         execution.sessionId = result.sessionId;
       }

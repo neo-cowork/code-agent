@@ -11,31 +11,36 @@ import {
   Search,
   XCircle,
 } from 'lucide-react';
-import { IPC_CHANNELS } from '@shared/ipc';
 import { IPC_DOMAINS } from '@shared/ipc/domains';
 import type {
   MemoryChangeJournalResult,
   MemoryChangeJournalRow,
   MemoryEntry,
   MemoryEntryBatchReviewResult,
-  MemoryEntryCreateRequest,
   MemoryEntryCreateResult,
   MemoryEntryKind,
   MemoryEntryListResult,
   MemoryEntrySourceOfTruth,
   MemoryEntryStatus,
-  MemoryEntryUpdateRequest,
   MemoryEntryUpdateResult,
 } from '@shared/contract/memory';
-import { findSourceSessionRef, formatBatchReviewSkippedDetail, visibleCandidateEntryIds } from './MemoryEntriesManager.helpers';
+import {
+  findSourceSessionRef,
+  formatBatchReviewSkippedDetail,
+  injectionPausedBadgeLabel,
+  injectionPausedReasonLabel,
+  visibleCandidateEntryIds,
+} from './MemoryEntriesManager.helpers';
 import { journalRestoreRequest } from './memoryJournalSnapshot';
 import { MemoryEntryHistoryList } from './MemoryEntryHistoryList';
 import { MemoryEntryAddForm } from './MemoryEntryAddForm';
 import { MEMORY_ENTRY_ADD_COPY } from '../../../../i18n/memoryEntryAdd';
+import { getMemoryConfirmWords } from '../../../../i18n/memoryConfirm';
+import type { Language } from '../../../../i18n';
 import { Input } from '../../../primitives';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
 import { SettingsSection } from '../SettingsLayout';
-import { isWebMode } from '../../../../utils/platform';
+import { invokeMemoryEntryCommand } from '../../../../services/invokeMemoryEntryCommand';
 import ipcService from '../../../../services/ipcService';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useSessionUIStore } from '../../../../stores/sessionUIStore';
@@ -43,25 +48,12 @@ import { useAppStore } from '../../../../stores/appStore';
 import { useI18n } from '../../../../hooks/useI18n';
 import { localeForLanguage } from '../../../../utils/i18nTime';
 import { zh } from '../../../../i18n/zh';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 
 type EntryStatusFilter = MemoryEntryStatus | 'all';
 type EntryKindFilter = MemoryEntryKind | 'all';
 type EntrySourceFilter = MemoryEntrySourceOfTruth | 'all';
 type MemorySettingsText = typeof zh.settings.memory;
-
-type MemoryEntryCommand =
-  | { action: 'memoryEntries' }
-  | ({ action: 'memoryEntryCreate' } & MemoryEntryCreateRequest)
-  | ({ action: 'memoryEntryUpdate' } & MemoryEntryUpdateRequest)
-  | { action: 'memoryEntryBatchReview'; entryIds: string[]; decision: 'approve' | 'reject' }
-  | { action: 'memoryEntryJournal'; entryId: string; limit?: number }
-  | { action: 'memoryEntryResumeInjection'; entryId: string };
-
-interface MemoryEntryCommandResponse<T> {
-  success: boolean;
-  data?: T;
-  error?: string;
-}
 
 interface MemoryEntryDraft {
   title: string;
@@ -77,6 +69,7 @@ export interface MemoryEntryManagerRow {
   title: string;
   summary: string;
   statusLabel: string;
+  replacementHint?: string;
   /** 已暂停自动带进对话时的徽标文案（N-MEM-EVICT-NEVER-READ） */
   pausedLabel?: string;
   /** 最近一次变更是后台写入时的徽标文案（N-MEM-JOURNAL-SOURCEJUMP） */
@@ -93,7 +86,7 @@ function isBackgroundMemoryActor(actor: string): boolean {
 }
 
 const STATUS_OPTIONS: MemoryEntryStatus[] = ['candidate', 'active', 'rejected', 'stale', 'archived'];
-const KIND_OPTIONS: MemoryEntryKind[] = ['directive', 'user', 'feedback', 'project', 'reference', 'session', 'pattern'];
+const KIND_OPTIONS: MemoryEntryKind[] = ['directive', 'user', 'feedback', 'project', 'people', 'reference', 'session', 'pattern'];
 
 export function getMemoryEntryStatusLabel(
   status: MemoryEntryStatus,
@@ -139,6 +132,7 @@ export function buildMemoryEntryRows({
   sourceFilter,
   now = Date.now(),
   labels = zh.settings.memory,
+  language = 'zh',
   locale = localeForLanguage('zh'),
 }: {
   entries: MemoryEntry[];
@@ -150,9 +144,12 @@ export function buildMemoryEntryRows({
   sourceFilter: EntrySourceFilter;
   now?: number;
   labels?: MemorySettingsText;
+  language?: Language;
   locale?: string;
 }): MemoryEntryManagerRow[] {
   const query = searchQuery.trim().toLowerCase();
+  const titlesByFile = new Map(entries.map((entry) => [entry.source.filePath, entry.title]));
+  const { adoptManualReplacement } = getMemoryConfirmWords(language);
   return entries
     .filter((entry) => showArchived || entry.status !== 'archived')
     .filter((entry) => statusFilter === 'all' || entry.status === statusFilter)
@@ -170,7 +167,10 @@ export function buildMemoryEntryRows({
       title: entry.title,
       summary: entry.summary,
       statusLabel: getMemoryEntryStatusLabel(entry.status, labels.entries.statusLabels),
-      ...(entry.injectionPaused ? { pausedLabel: labels.entries.injectionPaused.badge } : {}),
+      replacementHint: entry.status === 'candidate' && entry.supersedes
+        ? adoptManualReplacement(titlesByFile.get(entry.supersedes) || entry.supersedes)
+        : undefined,
+      ...(entry.injectionPaused ? { pausedLabel: injectionPausedBadgeLabel(entry.injectionPaused, labels.entries.injectionPaused) } : {}),
       ...(entry.lastChange && isBackgroundMemoryActor(entry.lastChange.actor)
         ? { backgroundWriteLabel: labels.entries.backgroundWriteBadge }
         : {}),
@@ -179,32 +179,6 @@ export function buildMemoryEntryRows({
       updatedAtLabel: formatMemoryEntryUpdatedAt(entry.updatedAt, now, labels.relativeDate, locale),
       selected: entry.id === selectedEntryId,
     }));
-}
-
-function isCommandResponse<T>(value: unknown): value is MemoryEntryCommandResponse<T> {
-  return Boolean(value && typeof value === 'object' && 'success' in value);
-}
-
-async function invokeMemoryEntryCommand<T>(request: MemoryEntryCommand): Promise<MemoryEntryCommandResponse<T>> {
-  const commandResult = ipcService.isAvailable()
-    ? await ipcService.invoke(IPC_CHANNELS.MEMORY, request) as unknown
-    : undefined;
-  if (commandResult !== undefined) {
-    if (!isCommandResponse<T>(commandResult)) {
-      return { success: true, data: commandResult as T };
-    }
-    if (commandResult.success || !isWebMode()) return commandResult;
-  }
-
-  try {
-    const data = await ipcService.invokeDomain<T>(IPC_DOMAINS.MEMORY, request.action, request);
-    return { success: true, data };
-  } catch (error) {
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
 }
 
 function createDraft(entry: MemoryEntry): MemoryEntryDraft {
@@ -264,6 +238,7 @@ export const MemoryEntriesManager: React.FC<{
       kindFilter,
       sourceFilter,
       labels: memoryText,
+      language,
       locale: localeForLanguage(language),
     }),
     [entries, kindFilter, language, memoryText, searchQuery, selectedEntry?.id, showArchived, sourceFilter, statusFilter],
@@ -398,14 +373,20 @@ export const MemoryEntriesManager: React.FC<{
     }
   };
 
+  // 「恢复自动带上」按暂停原因分流（N-MEM-SOURCE-WRONG-FEEDBACK）：user_* 是用户负反馈，
+  // 撤销只清 metadata 标记（不记使用、不动 access_count）；用量原因照旧记一次使用。
   const resumeInjection = async () => {
     if (!selectedEntry) return;
+    const flagged = selectedEntry.injectionPaused?.reason === 'user_wrong'
+      || selectedEntry.injectionPaused?.reason === 'user_outdated';
     setBusy('save');
-    const response = await invokeMemoryEntryCommand<{ resumed: boolean }>({
-      action: 'memoryEntryResumeInjection',
-      entryId: selectedEntry.id,
-    });
-    if (response.success && response.data?.resumed) {
+    const response = await invokeMemoryEntryCommand<{ cleared?: boolean; resumed?: boolean }>(
+      flagged
+        ? { action: 'memoryEntryClearInjectionFlag', entryId: selectedEntry.id }
+        : { action: 'memoryEntryResumeInjection', entryId: selectedEntry.id },
+    );
+    const restored = response.success && Boolean(flagged ? response.data?.cleared : response.data?.resumed);
+    if (restored) {
       setMessage({ type: 'success', text: memoryText.entries.injectionPaused.resumeSuccess });
       await loadEntries();
       await onChanged?.();
@@ -629,21 +610,22 @@ export const MemoryEntriesManager: React.FC<{
               </div>
             </div>
 
-            <div className="max-h-[520px] overflow-auto">
+            <div className="max-h-[520px] overflow-auto @container">
               {busy === 'load' ? (
                 <div className="flex h-40 items-center justify-center">
                   <Loader2 className="h-5 w-5 animate-spin text-zinc-500" />
                 </div>
               ) : (
-                <table className="w-full min-w-[720px] text-left text-xs">
+                <table className="w-full table-fixed text-left text-xs">
                   <thead className="sticky top-0 border-b border-zinc-800 bg-zinc-950 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                     <tr>
-                      <th className="w-10 px-3 py-2 font-medium" aria-label={memoryText.entries.batchReview.selection} />
+                      <th className="w-9 px-2 py-2 font-medium" aria-label={memoryText.entries.batchReview.selection} />
                       <th className="px-3 py-2 font-medium">{memoryText.entries.table.entry}</th>
-                      <th className="px-3 py-2 font-medium">{memoryText.entries.table.status}</th>
-                      <th className="px-3 py-2 font-medium">{memoryText.entries.table.kind}</th>
-                      <th className="px-3 py-2 font-medium">{memoryText.entries.table.source}</th>
-                      <th className="px-3 py-2 font-medium">{memoryText.entries.table.updated}</th>
+                      <th className="w-[96px] px-2 py-2 font-medium">{memoryText.entries.table.status}</th>
+                      <th className="w-[100px] px-2 py-2 font-medium @max-[460px]:hidden">{memoryText.entries.table.kind}</th>
+                      <th className="w-[104px] px-2 py-2 font-medium @max-[420px]:hidden">
+                        {memoryText.entries.table.updated} / {memoryText.entries.table.source}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800">
@@ -654,7 +636,7 @@ export const MemoryEntriesManager: React.FC<{
                         onClick={() => setSelectedEntryId(row.id)}
                         className={`cursor-pointer ${row.selected ? 'bg-indigo-500/10' : 'bg-zinc-900/30 hover:bg-zinc-800/60'}`}
                       >
-                        <td className="px-3 py-3 align-top">
+                        <td className="px-2 py-3 align-top">
                           {(() => {
                             const entry = entries.find((item) => item.id === row.id);
                             if (entry?.status !== 'candidate') return null;
@@ -669,7 +651,6 @@ export const MemoryEntriesManager: React.FC<{
                                     disabled
                                     aria-label={memoryText.entries.batchReview.directiveNeedsConfirmation}
                                   />
-                                  {memoryText.entries.batchReview.directiveNeedsConfirmation}
                                 </span>
                               );
                             }
@@ -694,8 +675,15 @@ export const MemoryEntriesManager: React.FC<{
                         <td className="px-3 py-3 align-top">
                           <div className="max-w-[340px] truncate text-sm font-medium text-zinc-200">{row.title}</div>
                           <div className="mt-1 max-w-[380px] truncate text-zinc-500">{row.summary || row.id}</div>
+                          {row.replacementHint && <div className="mt-1 max-w-[380px] text-zinc-400">{row.replacementHint}</div>}
+                          {(() => {
+                            const entry = entries.find((item) => item.id === row.id);
+                            return entry?.status === 'candidate' && entry.kind === 'directive'
+                              ? <div className="mt-1 max-w-[380px] text-[11px] text-zinc-500">{memoryText.entries.batchReview.directiveNeedsConfirmation}</div>
+                              : null;
+                          })()}
                         </td>
-                        <td className="px-3 py-3 align-top text-zinc-300">
+                        <td className="break-words px-2 py-3 align-top text-zinc-300">
                           {row.statusLabel}
                           {entries.find((item) => item.id === row.id)?.source.kind === 'manual' && (
                             <div className="mt-1 text-[11px] text-badge-info" data-testid="memory-entry-manual-badge">{MEMORY_ENTRY_ADD_COPY[language === 'en' ? 'en' : 'zh'].addedManually}</div>
@@ -707,14 +695,18 @@ export const MemoryEntriesManager: React.FC<{
                             <div className="mt-1 text-[11px] text-badge-info" data-testid="memory-entry-background-badge" title={row.backgroundWriteLabel}>{row.backgroundWriteLabel}</div>
                           )}
                         </td>
-                        <td className="px-3 py-3 align-top text-zinc-300">{row.kindLabel}</td>
-                        <td className="px-3 py-3 align-top text-zinc-400">{entries.find((item) => item.id === row.id)?.source.kind === 'manual' ? MEMORY_ENTRY_ADD_COPY[language === 'en' ? 'en' : 'zh'].addedManually : row.sourceLabel}</td>
-                        <td className="px-3 py-3 align-top text-zinc-400">{row.updatedAtLabel}</td>
+                        <td className="break-words px-2 py-3 align-top text-zinc-300 @max-[460px]:hidden">{row.kindLabel}</td>
+                        <td className="break-words px-2 py-3 align-top text-zinc-400 @max-[420px]:hidden">
+                          <div>{row.updatedAtLabel}</div>
+                          <div className="mt-1 text-[11px] text-zinc-500">
+                            {entries.find((item) => item.id === row.id)?.source.kind === 'manual' ? MEMORY_ENTRY_ADD_COPY[language === 'en' ? 'en' : 'zh'].addedManually : row.sourceLabel}
+                          </div>
+                        </td>
                       </tr>
                     ))}
                     {rows.length === 0 && (
                       <tr>
-                        <td colSpan={6} className="px-3 py-10 text-center text-zinc-500">
+                        <td colSpan={5} className="px-3 py-10 text-center text-zinc-500">
                           {memoryText.entries.noMatches}
                         </td>
                       </tr>
@@ -738,6 +730,9 @@ export const MemoryEntriesManager: React.FC<{
                       )}
                       <span className="truncate">{selectedEntry.source.kind === 'manual' ? MEMORY_ENTRY_ADD_COPY[language === 'en' ? 'en' : 'zh'].addedManually : getMemoryEntrySourceLabel(selectedEntry.source.sourceOfTruth, memoryText.sourceLabels)}</span>
                     </div>
+                    <div className="mt-1 text-xs text-zinc-500" data-testid="memory-entry-detail-updated">
+                      {memoryText.entries.table.updated}: {formatMemoryEntryUpdatedAt(selectedEntry.updatedAt, Date.now(), memoryText.relativeDate, localeForLanguage(language))}
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -752,10 +747,8 @@ export const MemoryEntriesManager: React.FC<{
                 {selectedEntry.injectionPaused && (
                   <div className="rounded border border-zinc-700 bg-zinc-800/60 px-3 py-2 text-xs text-zinc-300" data-testid="memory-entry-paused-notice">
                     <div>
-                      {(selectedEntry.injectionPaused.reason === 'never_used'
-                        ? memoryText.entries.injectionPaused.neverUsed
-                        : memoryText.entries.injectionPaused.staleUsed
-                      ).replace('{date}', new Date(selectedEntry.injectionPaused.since).toLocaleDateString(localeForLanguage(language)))}
+                      {injectionPausedReasonLabel(selectedEntry.injectionPaused, memoryText.entries.injectionPaused)
+                        .replace('{date}', new Date(selectedEntry.injectionPaused.since).toLocaleDateString(localeForLanguage(language)))}
                     </div>
                     <button
                       type="button"
@@ -766,6 +759,11 @@ export const MemoryEntriesManager: React.FC<{
                       <RotateCcw className="h-3.5 w-3.5" />
                       {memoryText.entries.injectionPaused.resume}
                     </button>
+                  </div>
+                )}
+                {(selectedEntry.userFlagCount ?? 0) > 0 && (
+                  <div className="text-xs text-zinc-500" data-testid="memory-entry-flag-count">
+                    {memoryText.entries.injectionPaused.flagCount.replace('{count}', String(selectedEntry.userFlagCount))}
                   </div>
                 )}
 
@@ -862,7 +860,7 @@ export const MemoryEntriesManager: React.FC<{
                 <div className="rounded border border-zinc-800 bg-zinc-950/40 p-3 text-xs text-zinc-500">
                   <div className="mb-2 font-medium text-zinc-400">{memoryText.entries.evidence}</div>
                   {selectedEntry.evidence.length > 0 ? (
-                    <div>{memoryText.entries.evidenceCount.replace('{count}', String(selectedEntry.evidence.length))}</div>
+                    <div>{interpolatePlural(memoryText.entries.evidenceCount, selectedEntry.evidence.length)}</div>
                   ) : (
                     <div>{memoryText.entries.noEvidence}</div>
                   )}

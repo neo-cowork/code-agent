@@ -17,6 +17,7 @@ import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCa
 import type { WorkbenchCapabilityRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import { useI18n } from '../../../../hooks/useI18n';
 import { useLocalizeRole } from '../../../../hooks/useLocalizeRole';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable } from '../../../../services/nativeDesktop';
 import { useMeetingSessionStore } from '../../../../stores/meetingSessionStore';
 import {
@@ -28,6 +29,7 @@ import ipcService from '../../../../services/ipcService';
 import { Toggle } from '../../../primitives/Toggle';
 import { Badge } from '../../../primitives/Badge';
 import { InputAddSubmenu, type InputAddSubmenuItem } from './InputAddSubmenu';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 
 interface Props {
   onFileSelect: (files: FileList) => void;
@@ -44,13 +46,21 @@ export const InputAddMenu: React.FC<Props> = ({
   onFileSelect,
   onSelectCapability,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const localizeRole = useLocalizeRole();
   const [open, setOpen] = useState(false);
   const [submenu, setSubmenu] = useState<SubmenuKind | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // 其他入口（如「引用的资料读不到 → 改用上传」）通过 composerStore 请求打开同一个文件选择器
+  const filePickerRequestId = useComposerStore((s) => s.filePickerRequestId);
+  const seenFilePickerRequestRef = useRef(filePickerRequestId);
+  useEffect(() => {
+    if (filePickerRequestId === seenFilePickerRequestRef.current) return;
+    seenFilePickerRequestRef.current = filePickerRequestId;
+    fileInputRef.current?.click();
+  }, [filePickerRequestId]);
   const submenuCloseTimerRef = useRef<number | null>(null);
   // 五个能力行的 DOM 引用：flyout 错位修复靠指针坐标对行 rect 做几何判定（见 handleMenuMouseMove）
   const submenuRowRefs = useRef<Partial<Record<SubmenuKind, HTMLDivElement | null>>>({});
@@ -237,7 +247,7 @@ export const InputAddMenu: React.FC<Props> = ({
       : item.kind === 'connector'
         ? item.detail || item.capabilities.join(' · ')
         // MCP server：优先展示与能力中心「连接器」页同源的目录描述，没有才回退工具数
-        : item.description || item.error || (item.toolCount > 0 ? t.inputAddMenu.submenuMcpTools.replace('{count}', String(item.toolCount)) : undefined),
+        : item.description || item.error || (item.toolCount > 0 ? interpolatePlural(t.inputAddMenu.submenuMcpTools, item.toolCount) : undefined),
     selected: item.selected,
   }));
   const teamItems: InputAddSubmenuItem[] = recipes.map((recipe) => ({
@@ -253,7 +263,7 @@ export const InputAddMenu: React.FC<Props> = ({
       id: entry.id,
       label: localized.name,
       sublabel: localized.profession,
-      description: entry.description,
+      description: localizeBuiltinRoleCopy(entry.id, { description: entry.description }, language).description,
       selected: entry.id === activeAgentId,
     };
   });

@@ -24,6 +24,7 @@ import { IPC_CHANNELS } from '@shared/ipc';
 import { IPC_DOMAINS } from '@shared/ipc/domains';
 import type {
   MemoryEntrySourceOfTruth,
+  MemoryEntryStatus,
   MemoryExportV2Bundle,
   MemoryImportV2ApplyResult,
   MemoryImportV2DiffStatus,
@@ -54,6 +55,7 @@ export interface LightMemoryFile {
   type: string;
   content: string;
   updatedAt: string;
+  status?: MemoryEntryStatus;
 }
 
 export interface LightMemoryStats {
@@ -94,6 +96,7 @@ const TYPE_CONFIG: Record<string, Omit<MemoryTypeConfig, 'label'>> = {
   user: { icon: '👤', color: 'text-badge-info' },
   feedback: { icon: '💬', color: 'text-badge-warning' },
   project: { icon: '📁', color: 'text-badge-success' },
+  people: { icon: '🧑', color: 'text-badge-info' },
   reference: { icon: '🔗', color: 'text-badge-accent' },
   unknown: { icon: '📄', color: 'text-zinc-400' },
 };
@@ -303,7 +306,7 @@ export function buildMemoryManagementSummary({
   const weekAgoStr = weekAgo.toISOString().split('T')[0];
 
   return {
-    totalFiles: stats?.totalFiles ?? files.length,
+    totalFiles: files.length,
     matchedFiles: filteredFiles.length,
     typeCount: new Set(files.map((file) => file.type || 'unknown')).size,
     totalSessions: stats?.sessionStats?.totalSessions ?? 0,
@@ -383,6 +386,7 @@ export const MemoryTab: React.FC = () => {
   const [selectedFile, setSelectedFile] = useState<LightMemoryFile | null>(null);
   const [deletingFile, setDeletingFile] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [archiveMessage, setArchiveMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [importBundle, setImportBundle] = useState<MemoryExportV2Bundle | null>(null);
   const [importFileName, setImportFileName] = useState<string | null>(null);
   const [importPreview, setImportPreview] = useState<MemoryImportV2DryRunResult | null>(null);
@@ -407,7 +411,9 @@ export const MemoryTab: React.FC = () => {
         invokeLightMemory<LightMemoryStats>({ action: 'lightStats' }),
       ]);
       if (filesResult?.success && filesResult.data) {
-        setFiles(filesResult.data);
+        const visibleFiles = filesResult.data.filter((file) => file.status !== 'archived');
+        setFiles(visibleFiles);
+        setSelectedFile((prev) => (prev ? visibleFiles.find((file) => file.filename === prev.filename) ?? null : null));
       }
       if (statsResult?.success && statsResult.data) {
         setStats(statsResult.data);
@@ -430,7 +436,7 @@ export const MemoryTab: React.FC = () => {
 
     if (file) {
       setSelectedFile(file);
-      setMessage({ type: 'success', text: `${memoryText.files.focusFoundPrefix}${file.filename}` });
+      setMessage({ type: 'success', text: `${memoryText.files.focusFoundPrefix}${file.name}` });
     } else if (searchText) {
       setSelectedFile(null);
       setMessage({ type: 'error', text: `${memoryText.files.focusMissingPrefix}${searchText}` });
@@ -503,21 +509,23 @@ export const MemoryTab: React.FC = () => {
 
   // Delete file
   const handleDelete = async (filename: string) => {
+    // 归档成功提示展示人读名称；重载后列表查不到（陈旧行）时退回不带名称的前缀文案
+    const deletedName = files.find((item) => item.filename === filename)?.name;
     try {
       const result = await invokeLightMemory<boolean>({
         action: 'lightDelete',
         filename,
       });
-      if (result?.success) {
-        setMessage({ type: 'success', text: `${memoryText.files.deleteSuccessPrefix}${filename}` });
+      if (result?.success && result.data !== false) {
+        setArchiveMessage({ type: 'success', text: deletedName ? `${memoryText.files.deleteSuccessPrefix}${deletedName}` : memoryText.files.deleteSuccessPrefix.trim() });
         if (selectedFile?.filename === filename) setSelectedFile(null);
         setEntriesRefreshKey((key) => key + 1);
         await loadData();
       } else {
-        setMessage({ type: 'error', text: memoryText.files.deleteFailed });
+        setArchiveMessage({ type: 'error', text: memoryText.files.deleteFailed });
       }
     } catch {
-      setMessage({ type: 'error', text: memoryText.files.deleteFailed });
+      setArchiveMessage({ type: 'error', text: memoryText.files.deleteFailed });
     }
     setDeletingFile(null);
   };
@@ -828,7 +836,7 @@ export const MemoryTab: React.FC = () => {
           <div className="grid grid-cols-2 gap-px border-b border-zinc-700/60 bg-zinc-800/80 lg:grid-cols-4">
             {[
               [memoryText.files.stats.memoryFiles, String(memorySummary.totalFiles), `${memorySummary.matchedFiles}${memoryText.files.stats.matchSuffix}`],
-              [memoryText.files.stats.types, String(memorySummary.typeCount), `${memoryText.typeLabels.user} / ${memoryText.typeLabels.feedback} / ${memoryText.typeLabels.project} / ${memoryText.typeLabels.reference}`],
+              [memoryText.files.stats.types, String(memorySummary.typeCount), `${memoryText.typeLabels.user} / ${memoryText.typeLabels.feedback} / ${memoryText.typeLabels.project} / ${memoryText.typeLabels.people} / ${memoryText.typeLabels.reference}`],
               [memoryText.files.stats.totalSessions, String(memorySummary.totalSessions), `${memoryText.files.stats.averageDepthPrefix}${memorySummary.averageDepth}`],
               [memoryText.files.stats.active7Days, String(memorySummary.activeDays7), `${memorySummary.recentConversationCount}${memoryText.files.stats.recentSessionsSuffix}`],
             ].map(([label, value, caption]) => (
@@ -839,6 +847,20 @@ export const MemoryTab: React.FC = () => {
               </div>
             ))}
           </div>
+
+          {archiveMessage && (
+            <div
+              role="status"
+              data-testid="memory-file-archive-message"
+              className={`border-b px-3 py-2 text-xs ${
+                archiveMessage.type === 'success'
+                  ? 'border-badge-success/20 bg-emerald-500/10 text-badge-success'
+                  : 'border-red-500/20 bg-red-500/10 text-badge-danger'
+              }`}
+            >
+              <span>{archiveMessage.text}</span>
+            </div>
+          )}
 
           <div className="border-b border-zinc-800 px-3 py-3">
             <div className="relative">
@@ -881,9 +903,6 @@ export const MemoryTab: React.FC = () => {
                           <div className="flex items-center gap-2">
                             <FileText className="h-4 w-4 shrink-0 text-zinc-500" />
                             <span className="truncate text-sm font-medium text-zinc-200">{row.name}</span>
-                          </div>
-                          <div className="mt-1 max-w-[360px] truncate font-mono text-[11px] text-zinc-500" title={row.filename}>
-                            {row.filename}
                           </div>
                           <div className="mt-1 max-w-[420px] truncate text-zinc-500">
                             {row.description || memoryText.files.noDescription}
@@ -937,7 +956,7 @@ export const MemoryTab: React.FC = () => {
       {selectedFile && (
         <SettingsSection
           title={memoryText.files.detailTitle}
-          description={`${selectedFile.filename} · ${formatMemoryUpdatedAt(selectedFile.updatedAt, new Date(), memoryText.relativeDate, localeForLanguage(language))}`}
+          description={`${selectedFile.name} · ${formatMemoryUpdatedAt(selectedFile.updatedAt, new Date(), memoryText.relativeDate, localeForLanguage(language))}`}
         >
           <div className="grid gap-4 rounded-lg border border-zinc-700/70 bg-zinc-900/60 p-4 lg:grid-cols-[minmax(0,1fr)_260px]">
             <pre
@@ -1035,7 +1054,6 @@ export const MemoryTab: React.FC = () => {
         variant="warning"
         confirmText={memoryText.files.delete}
         cancelText={memoryText.files.cancel}
-        confirmDisabled={isWebMode()}
         onConfirm={() => {
           if (deletingFile) handleDelete(deletingFile);
         }}

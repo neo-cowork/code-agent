@@ -12,7 +12,8 @@
 //           tool_permission_grants 表（schemaToolGrants），重启不破坏承诺。
 //
 // 匹配 key 纪律：铸造与消费两侧的 target 都取 toolExecutor 透传的
-// standingGrantTarget（external）或 browserSessionGrant.target（浏览器），null 只匹配 null——无 target 的
+// standingGrantTarget（external）、browserSessionGrant.target（浏览器）或 commandGrantTarget（终端/进程 24h）。
+// null 只匹配 null——无 target 的
 // 工具级授权绝不放大成「对任何去向都允许」。时钟注入：match/list 的 now 参数
 // 缺省才是 Date.now()（调用边），测试注入同一判据。
 // 本模块不注册任何 agent 可调用工具（no-self-revoke），消费方见
@@ -20,6 +21,7 @@
 
 import type BetterSqlite3 from 'better-sqlite3';
 import { TOOL_GRANT_TIERS } from '../../shared/constants/timeouts';
+import { usesCommand24hGrant } from './commandGrantTarget';
 import { getDatabase } from '../services/core/databaseService';
 import { createLogger } from '../services/infra/logger';
 
@@ -80,12 +82,18 @@ function isExpired(expiresAt: number | null | undefined, now: number): boolean {
   return typeof expiresAt === 'number' && Number.isFinite(expiresAt) && now >= expiresAt;
 }
 
-/** run 档全部状态（sessionId → (toolKey → 批准时刻)），进程内。放模块级而不是
+/** run 档全部状态（sessionId → (scopeKey → (toolKey → 批准时刻))），进程内。放模块级而不是
  * 绑定对象里：db 懒绑定失败不落缓存、每次调用重试（rework r2），db 不可用期间
  * 铸的 run 档授权不跟着绑定状态一起被丢掉——run 档本就不依赖 db。 */
-const runs = new Map<string, Map<string, number>>();
+const SESSION_FALLBACK_SCOPE = '__session__';
+const runs = new Map<string, Map<string, Map<string, number>>>();
 // Session grants survive turn finalization, but never process/database replacement.
 const sessions = new Map<string, Map<string, number>>();
+const resetListeners = new Set<() => void>();
+
+export function registerToolGrantResetListener(listener: () => void): void {
+  resetListeners.add(listener);
+}
 
 let repo: ToolGrantRepository | null = null;
 let boundDb: BetterSqlite3.Database | null = null;
@@ -96,7 +104,11 @@ export function bindToolGrantDatabase(db: BetterSqlite3.Database | null, fresh =
   if (!fresh && bindAttempted && boundDb === db) return;
   // 重绑（fresh 或换 db）沿用既有语义：run 档随旧 store 一起作废。首次绑定不动——
   // 此前 db 不可用期间铸的 run 档照常活到 run 结束。
-  if (fresh || bindAttempted) { runs.clear(); sessions.clear(); }
+  if (fresh || bindAttempted) {
+    runs.clear();
+    sessions.clear();
+    for (const listener of resetListeners) listener();
+  }
   boundDb = db;
   repo = db ? new ToolGrantRepository(db) : null;
   bindAttempted = true;
@@ -122,32 +134,57 @@ function ensureRepoBound(): void {
   }
 }
 
-function mintRun(sessionId: string, tool: string, target: string | null, grantedAt: number): void {
+function mintRun(sessionId: string, tool: string, target: string | null, grantedAt: number, scopeKey?: string): void {
   if (!sessionId) return;
-  let bucket = runs.get(sessionId);
+  const scope = scopeKey || SESSION_FALLBACK_SCOPE;
+  let sessionScopes = runs.get(sessionId);
+  if (!sessionScopes) {
+    sessionScopes = new Map();
+    runs.set(sessionId, sessionScopes);
+  }
+  let bucket = sessionScopes.get(scope);
   if (!bucket) {
     bucket = new Map();
-    runs.set(sessionId, bucket);
+    sessionScopes.set(scope, bucket);
   }
   bucket.set(toolKey(tool, target), grantedAt);
 }
 
 /** run 档优先（更窄）；两档 target 都要求精确一致（null 只匹配 null）。 */
-function match(sessionId: string | null | undefined, tool: string, target: string | null, now: number): ToolGrantTier | null {
+function match(
+  sessionId: string | null | undefined,
+  tool: string,
+  target: string | null,
+  now: number,
+  commandTarget?: string | null,
+  scopeKey?: string,
+): ToolGrantTier | null {
   const key = toolKey(tool, target);
-  if (sessionId && runs.get(sessionId)?.has(key)) return 'run';
+  const scope = scopeKey || SESSION_FALLBACK_SCOPE;
+  if (sessionId && runs.get(sessionId)?.get(scope)?.has(key)) return 'run';
   if (sessionId && sessions.get(sessionId)?.has(key)) return 'session';
+  // The null-target legacy rows remain in the ledger but are no longer usable as 24h grants.
+  const timedTarget = usesCommand24hGrant(tool) ? commandTarget || undefined : target;
+  if (timedTarget === undefined) return null;
+  const timedKey = toolKey(tool, timedTarget);
   const hit = repo?.list().some(
-    (row) => row.tool_key === key && !isExpired(row.expires_at, now),
+    (row) => row.tool_key === timedKey && !isExpired(row.expires_at, now),
   );
   return hit ? '24h' : null;
 }
 
-/** 台账消费：run 档全列（活在本进程 = 本轮任务里）；24h 档未过期的才列。 */
+/** 台账消费：run 档全列（按 (sessionId, tool, target) 合并为一行）；24h 档未过期的才列。 */
 function listGrants(now: number): ToolGrantListItem[] {
   const items: ToolGrantListItem[] = [];
-  for (const [sessionId, bucket] of runs) {
-    for (const [key, grantedAt] of bucket) {
+  for (const [sessionId, sessionScopes] of runs) {
+    const mergedByToolKey = new Map<string, number>();
+    for (const bucket of sessionScopes.values()) {
+      for (const [key, grantedAt] of bucket) {
+        const prev = mergedByToolKey.get(key);
+        if (prev === undefined || grantedAt > prev) mergedByToolKey.set(key, grantedAt);
+      }
+    }
+    for (const [key, grantedAt] of mergedByToolKey) {
       const { tool, target } = splitToolKey(key);
       items.push({ tier: 'run', tool, target, sessionId, grantedAt, expiresAt: null });
     }
@@ -172,7 +209,18 @@ function listGrants(now: number): ToolGrantListItem[] {
 }
 
 function revokeRun(sessionId: string, tool: string, target: string | null): boolean {
-  return runs.get(sessionId)?.delete(toolKey(tool, target)) ?? false;
+  const sessionScopes = runs.get(sessionId);
+  if (!sessionScopes) return false;
+  const key = toolKey(tool, target);
+  let removed = false;
+  for (const [scope, bucket] of sessionScopes) {
+    if (bucket.delete(key)) {
+      removed = true;
+      if (bucket.size === 0) sessionScopes.delete(scope);
+    }
+  }
+  if (sessionScopes.size === 0) runs.delete(sessionId);
+  return removed;
 }
 
 function splitToolKey(key: string): { tool: string; target: string | null } {
@@ -181,8 +229,14 @@ function splitToolKey(key: string): { tool: string; target: string | null } {
   return { tool: key.slice(0, separator), target: key.slice(separator + 1) };
 }
 
-export function mintToolRunGrant(sessionId: string, tool: string, target: string | null = null, grantedAt: number = Date.now()): void {
-  mintRun(sessionId, tool, target, grantedAt);
+export function mintToolRunGrant(
+  sessionId: string,
+  tool: string,
+  target: string | null = null,
+  grantedAt: number = Date.now(),
+  scopeKey?: string,
+): void {
+  mintRun(sessionId, tool, target, grantedAt, scopeKey);
 }
 
 export function mintTool24hGrant(tool: string, target: string | null = null, grantedAt: number = Date.now()): void {
@@ -196,9 +250,11 @@ export function matchToolGrant(
   tool: string,
   target: string | null = null,
   now: number = Date.now(),
+  commandTarget?: string | null,
+  scopeKey?: string,
 ): ToolGrantTier | null {
   ensureRepoBound();
-  return match(sessionId, tool, target, now);
+  return match(sessionId, tool, target, now, commandTarget, scopeKey);
 }
 
 export function listToolGrants(now: number = Date.now()): ToolGrantListItem[] {
@@ -215,9 +271,16 @@ export function revokeTool24hGrant(tool: string, target: string | null = null): 
   return repo?.delete(tool, target) ?? false;
 }
 
-/** run 结束清 run 档（runFinalizer 唯一调用点）。 */
-export function clearToolRunGrants(sessionId: string): void {
-  runs.delete(sessionId);
+/** run/scope 结束清 run 档；传 scopeKey 仅清该作用域，缺省则整会话清空（fail-closed / 测试清理）。 */
+export function clearToolRunGrants(sessionId: string, scopeKey?: string): void {
+  if (!scopeKey) {
+    runs.delete(sessionId);
+    return;
+  }
+  const sessionScopes = runs.get(sessionId);
+  if (!sessionScopes) return;
+  sessionScopes.delete(scopeKey);
+  if (sessionScopes.size === 0) runs.delete(sessionId);
 }
 
 export function mintToolSessionGrant(sessionId: string, tool: string, target: string, grantedAt: number = Date.now()): void {

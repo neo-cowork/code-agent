@@ -1,17 +1,14 @@
 import { SUBAGENT_COMPLETION_NOTIFICATIONS } from '../../shared/constants';
+import { truncateAtWordBoundary } from '../utils/truncate';
 import type { MessageMetadata } from '../../shared/contract';
 import { getAgentErrorMessage } from '../../shared/utils/agentErrorClassification';
+import { RunSessionConflictError } from '../runtime/runRegistry';
 import { classifyError } from '../model/errorClassifier';
 import { createLogger } from '../services/infra/logger';
 import { formatSystemReminderForCompletions, type SubagentCompletionRecord } from './subagentCompletionNotification';
 import { isSessionNotAccessibleError } from '../services/commandCenter/sessionAccessRetry';
 
 const logger = createLogger('BackgroundSubagentIdleWake');
-
-function isRunSessionConflict(error: unknown): boolean {
-  const candidate = error as { code?: unknown; name?: unknown } | null;
-  return candidate?.code === 'RUN_SESSION_CONFLICT' || candidate?.name === 'RunSessionConflictError';
-}
 
 interface PendingWakeBatch {
   timer: ReturnType<typeof setTimeout>;
@@ -51,7 +48,8 @@ async function flushWake(sessionId: string): Promise<void> {
     idleTransitionCleanupBySession.delete(sessionId);
 
     const { getBackgroundSubagentRegistry } = await import('./backgroundSubagentRegistry');
-    const records = getBackgroundSubagentRegistry().drainCompletionNotifications({ sessionId });
+    const registry = getBackgroundSubagentRegistry();
+    const records = registry.drainCompletionNotifications({ sessionId });
     const content = formatSystemReminderForCompletions(records, { delivery: 'wake' });
     if (!content) return;
 
@@ -70,8 +68,9 @@ async function flushWake(sessionId: string): Promise<void> {
       const task = records[0];
       if (!task) return;
       const firstLine = task.title.trim().split(/\r?\n/, 1)[0].trim();
-      const characters = Array.from(firstLine);
-      const shortName = characters.length > 24 ? `${characters.slice(0, 24).join('').trimEnd()}…` : firstLine;
+      // 整词截断；预算内没有边界（一个长 token）时退回旧的硬切——这里没有固定文案可回落。
+      const shortName = truncateAtWordBoundary(firstLine, 24)
+        ?? `${Array.from(firstLine).slice(0, 24).join('').trimEnd()}…`;
       const message = getAgentErrorMessage(error) ?? (error instanceof Error ? error.message : String(error));
       try {
         // 写不进（登录恢复窗口里会话对当前 owner 不可读）时，这个包装会等登录态
@@ -117,6 +116,7 @@ async function flushWake(sessionId: string): Promise<void> {
       failureMessage = text;
       failureError = event.data;
     });
+    logger.info('Background subagent completion wake starting', { sessionId, agentIds: records.map((record) => record.agentId) });
     try {
       await taskManager.startTask(
         sessionId,
@@ -139,18 +139,21 @@ async function flushWake(sessionId: string): Promise<void> {
         messageMetadata,
         `background-subagent:${sessionId}:${Date.now()}`,
       );
+    } catch (error) {
+      if (!(error instanceof RunSessionConflictError)) throw error;
+      registry.restoreCompletionNotifications(records);
+      logger.info('Background subagent completion wake deferred: parent run won admission', { sessionId });
+      watchForIdleTransition(sessionId, runRegistry);
+      return;
     } finally {
       stopObserving();
     }
     if (failureMessage) await recordFailure(failureError ?? failureMessage);
+    else if (!reportedToUser) await recordFailure('Wake turn returned without an assistant report');
   } catch (error) {
     logger.warn('Failed to wake idle parent session for background subagent completion', {
       sessionId,
-      reason: isRunSessionConflict(error)
-        ? 'run_session_conflict'
-        : isSessionNotAccessibleError(error)
-          ? 'session_not_accessible_for_current_owner'
-          : 'wake_start_failed',
+      reason: isSessionNotAccessibleError(error) ? 'session_not_accessible_for_current_owner' : 'wake_start_failed',
       error: String(error),
     });
     await recordFailure?.(error);
@@ -178,6 +181,8 @@ function watchForIdleTransition(sessionId: string, runRegistry: { hasSession(id:
   };
   subscription.cleanup = runRegistry.onIdleTransition(onIdle);
   idleTransitionCleanupBySession.set(sessionId, subscription.cleanup);
+  // The parent can exit before a rejected startTask reaches its catch handler.
+  onIdle();
 }
 
 export function scheduleBackgroundSubagentIdleWake(record: SubagentCompletionRecord): void {

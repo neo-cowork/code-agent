@@ -17,9 +17,22 @@ import { cuaHelperProbe } from '../permissions/envAssist/probes/cuaHelperProbe';
 import { createShellPassiveBridge } from '../permissions/envAssist/probes/shellPassiveBridge';
 import type { ProbeResult, ReadOnlyProbe } from '../permissions/envAssist/probes/types';
 import { resolveShellBridgeClientFromEnv } from '../permissions/envAssist/shellBridge/client';
-import { resolveEnvAssistNotice } from '../permissions/envAssist/toolNotice';
+import {
+  markLoginNoticeDeclined,
+  markLoginNoticeUnconfirmed,
+  resolveEnvAssistNotice,
+  resolveOpenLoginNoticesForTarget,
+} from '../permissions/envAssist/toolNotice';
+import {
+  markSkippedLoginToolCall,
+  probeLoginStatus,
+  reauthorizeLoginTarget,
+} from '../permissions/envAssist/loginRecovery';
+import { isRuntimeNotice, libreOfficeResumeProbe, recheckRuntimeNotice, retryRuntimeInstall } from '../permissions/envAssist/runtimeNotice';
 import { createLogger } from '../services/infra/logger';
-import { armEnvResumeOnSessionReturn, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
+import { isAutomationDenialOverridden } from '../services/infra/devFaultLoader';
+import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
+import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { getApplicationRunRegistry } from '../app/applicationRunRegistry';
 
 const logger = createLogger('EnvAssistIpc');
@@ -48,7 +61,15 @@ interface EnvAssistDependencies {
   calendarReminderSetting?: { read: () => boolean; write: (on: boolean) => Promise<void> };
   /** A probe read calendar full access: settle every calendar card in every session (default: settleCalendarGranted). */
   calendarGranted?: (entry: string) => Promise<void>;
+  /** "Retry install" on a runtime card (default: retryRuntimeInstall). */
+  runtimeRetry?: (notice: EnvAssistNotice) => Promise<EnvAssistNotice>;
   sleep?: CalendarSettingDeps['sleep'];
+  /** S7 login_expired overrides for tests; defaults use MCP reauthorizeMcpServer / CLI connect + status probe. */
+  reauthorize?: (serverName: string, requiredScope?: string) => Promise<{ success: boolean; error?: string }>;
+  probeLogin?: (target: string) => Promise<'green' | 'red' | 'unavailable'>;
+  markUnconfirmed?: (notice: EnvAssistNotice) => Promise<EnvAssistNotice | undefined>;
+  markDeclined?: (notice: EnvAssistNotice) => Promise<EnvAssistNotice | undefined>;
+  continueAfterSkip?: (notice: EnvAssistNotice) => Promise<void>;
 }
 
 async function defaultCalendarReminderSetting(): Promise<NonNullable<EnvAssistDependencies['calendarReminderSetting']>> {
@@ -120,7 +141,11 @@ function noticeProbe(deps: EnvAssistDependencies, notice: EnvAssistNotice, pane:
   if (notice.target?.id.startsWith('helper')) {
     return pane === 'accessibility' || pane === 'screenCapture' ? cuaHelperProbe(deps.cuaHelperState ?? readCuaHelperPermissionState, pane) : null;
   }
-  return resolveGrantProbe(pane, deps.passiveBridge, automationBundleId(notice.target?.id));
+  const targetId = notice.target?.id;
+  if (pane === 'automation' && targetId && isAutomationDenialOverridden(targetId)) {
+    return async () => ({ status: 'denied' });
+  }
+  return resolveGrantProbe(pane, deps.passiveBridge, automationBundleId(targetId));
 }
 
 /** Every probe that reads granted closes the card, whether the grant came from the button or from System Settings. */
@@ -146,9 +171,9 @@ async function withResolvedNotice<T extends EnvAssistActResult>(deps: EnvAssistD
   return stored?.phase === 'resolved' ? { ...result, notice: stored } : result;
 }
 
-const defaults: EnvAssistDependencies = { available: canOpenEnvSettings, open: openEnvSettings, findNotice };
-/** A cua-helper grant notice is single-use: one click, one helper call. */
-const consumedHelperNotices = new Set<string>();
+const defaults: EnvAssistDependencies = { available: canOpenEnvSettings, open: openEnvSettings, findNotice, runtimeRetry: retryRuntimeInstall };
+/** A cua-helper card can be reused across runs, with one grant attempt per run. */
+const consumedHelperAttempts = new Set<string>();
 const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
   getAvailability: (deps: EnvAssistDependencies) => ({ available: deps.available() }),
   /** Card mount / window focus: a passive re-read, so a grant made in System Settings also closes the card. */
@@ -156,13 +181,30 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
     const parsed = EnvAssistSchemas.recheck.safeParse(payload);
     if (!parsed.success) return { status: 'rejected' };
     const notice = await deps.findNotice(parsed.data.noticeId);
+    // A runtime card asks for its current copy (no pane). The one exception is a card saying the download servers were
+    // unreachable: its mount / focus / back-online asks the host to probe them (read-only) and retry once one answers.
+    if (notice && isRuntimeNotice(notice)) return { status: 'checked', notice: await recheckRuntimeNotice(notice) };
     // Already resolved elsewhere (another card, the reminder switch, System Settings): give the card its done copy.
     if (notice?.phase === 'resolved') return { status: 'checked', outcome: { status: 'granted' }, notice };
+    if (notice?.class === 'login_expired' && (notice.phase === 'needs_user' || notice.phase === 'unconfirmed') && notice.target?.id) {
+      const status = await (deps.probeLogin ?? probeLoginStatus)(notice.target.id);
+      if (status === 'green') return settle(deps, notice, { status: 'checked', outcome: { status: 'granted' } });
+      return { status: 'checked', outcome: status === 'unavailable' ? { status: 'unavailable', reason: 'login_probe_unavailable' } : { status: 'denied' } };
+    }
     const actionPayload = notice?.action?.payload;
     if (notice?.phase !== 'needs_user' || !actionPayload || !('pane' in actionPayload)) return { status: 'rejected' };
     const probe = noticeProbe(deps, notice, actionPayload.pane);
     if (!probe) return { status: 'rejected' };
     return settle(deps, notice, { status: 'checked', outcome: await probe() });
+  },
+  recheckOffline: async (deps: EnvAssistDependencies, payload: unknown): Promise<EnvAssistActResult> => {
+    const parsed = EnvAssistSchemas.recheck.safeParse(payload);
+    if (!parsed.success) return { status: 'rejected' };
+    const notice = await deps.findNotice(parsed.data.noticeId);
+    if (notice?.class !== 'offline') return { status: 'rejected' };
+    if (notice.phase === 'resolved') return { status: 'checked', notice };
+    if (!await recheckOfflineRun(notice.sessionId, notice.runId, getApplicationRunRegistry())) return { status: 'checked' };
+    return withResolvedNotice(deps, notice.id, { status: 'checked' });
   },
   /** Settings switch off→on (the click): passive check → one-shot dialog → poll; the host writes the setting only when granted. */
   enableSettingGrant: async (deps: EnvAssistDependencies, payload: unknown): Promise<CalendarSettingResult> => {
@@ -180,17 +222,74 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
     const request = parsed.data;
     const notice = await deps.findNotice(request.noticeId);
     const action = notice?.action;
-    if (notice?.phase !== 'needs_user' || action?.kind !== request.actionKind
+    if (request.actionKind === 'reauthorize') {
+      if (notice?.class !== 'login_expired'
+        || (notice.phase !== 'needs_user' && notice.phase !== 'unconfirmed')
+        || action?.kind !== 'reauthorize'
+        || !action.payload || !('serverName' in action.payload)
+        || action.payload.serverName !== request.payload.serverName
+        || action.payload.requiredScope !== request.payload.requiredScope) {
+        return { status: 'rejected' };
+      }
+      const res = await (deps.reauthorize ?? reauthorizeLoginTarget)(request.payload.serverName, request.payload.requiredScope);
+      if (res.success) {
+        return settle(deps, notice, { status: 'checked', outcome: { status: 'granted' } });
+      }
+      clearEnvResumeWaiter(notice.runId);
+      const unconfirmed = await (deps.markUnconfirmed ?? markLoginNoticeUnconfirmed)(notice);
+      return { status: 'checked', outcome: { status: 'denied' }, ...(unconfirmed ? { notice: unconfirmed } : {}) };
+    }
+    if (request.actionKind === 'skip_step') {
+      if (notice?.class !== 'login_expired' || notice.phase !== 'unconfirmed') return { status: 'rejected' };
+      if (request.payload?.serverName && request.payload.serverName !== notice.target?.id) return { status: 'rejected' };
+      clearEnvResumeWaiter(notice.runId);
+      const declined = await (deps.markDeclined ?? markLoginNoticeDeclined)(notice);
+      if (notice.parkedToolCallId) {
+        markSkippedLoginToolCall(notice.runId, notice.parkedToolCallId);
+        const resumeAfterSkip = deps.continueAfterSkip ?? (async (currentNotice: EnvAssistNotice) => {
+          const registry = getApplicationRunRegistry();
+          if (!registry.findRecoveredWaitingRun({ sessionId: currentNotice.sessionId })) return;
+          const [{ continueParkedDurableRun }, { getTaskManager }] = await Promise.all([
+            import('../app/durableRunContinuation'),
+            import('../task/TaskManager'),
+          ]);
+          await continueParkedDurableRun({
+            sessionId: currentNotice.sessionId,
+            expectedRunId: currentNotice.runId,
+            runRegistry: registry,
+            taskManager: getTaskManager(),
+          });
+        });
+        void resumeAfterSkip(notice).catch((error: unknown) => {
+          logger.warn('Env-assist skip continuation failed', {
+            noticeId: notice.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+      return { status: 'checked', outcome: { status: 'denied' }, ...(declined ? { notice: declined } : {}) };
+    }
+    if (request.actionKind === 'recheck') {
+      // "Retry install" on a runtime card. Only that card, while it is the one asking, gets a new attempt.
+      if (notice?.phase !== 'needs_user' || !isRuntimeNotice(notice) || action?.kind !== 'recheck') return { status: 'rejected' };
+      const next = await (deps.runtimeRetry ?? retryRuntimeInstall)(notice);
+      // Re-arm the env-resume waiter (it stopped when the earlier attempt failed/stalled) so the parked run resumes once ready.
+      armEnvResumeOnSessionReturn(notice.sessionId, getApplicationRunRegistry(), 'env_assist_runtime_retry');
+      return { status: 'checked', notice: next };
+    }
+    if (notice?.phase !== 'needs_user' || action?.kind !== request.actionKind || !request.payload
       || !action?.payload || !('pane' in action.payload) || action.payload.pane !== request.payload.pane) {
       return { status: 'rejected' };
     }
     if (request.actionKind === 'request_grant' && notice.target?.id.startsWith('helper')) {
       const pane = request.payload.pane;
-      if ((pane !== 'accessibility' && pane !== 'screenCapture') || consumedHelperNotices.has(notice.id)) return { status: 'rejected' };
-      consumedHelperNotices.add(notice.id);
+      if (pane !== 'accessibility' && pane !== 'screenCapture') return { status: 'rejected' };
+      const attempt = JSON.stringify([notice.id, notice.runId]);
+      if (consumedHelperAttempts.has(attempt)) return { status: 'rejected' };
+      consumedHelperAttempts.add(attempt);
       const grant = await requestHelperGrant(mintClickToken(notice.id, deps.now), deps.cuaHelperGrantBridge ?? null, deps.now);
       const outcome = await cuaHelperProbe(deps.cuaHelperState ?? readCuaHelperPermissionState, pane)();
-      if (grant !== 'requested' && grant !== 'rejected') consumedHelperNotices.delete(notice.id);
+      if (grant === 'not_available') consumedHelperAttempts.delete(attempt);
       // Still denied after the one helper action: fall back to the settings pane.
       if (outcome.status !== 'granted' && deps.available()) {
         return { status: await deps.open(pane) ? 'opened' : 'not_available', outcome };
@@ -209,6 +308,8 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
       return settle(deps, notice, { status: 'checked', outcome: calendarOutcome(asked.access) });
     }
     if (request.actionKind === 'request_grant') {
+      // No grant API exists for files: Settings is the only route.
+      if (request.payload.pane === 'filesAndFolders') return { status: 'rejected' };
       const targetBundleId = automationBundleId(notice.target?.id);
       const probe = noticeProbe(deps, notice, request.payload.pane);
       if (!probe) return { status: 'rejected' };
@@ -222,7 +323,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         }
       }
       const token = mintClickToken(notice.id, deps.now);
-      const grant = await requestGrant(token, { ...request.payload, targetBundleId }, deps.grantBridge ?? null, deps.now);
+      const grant = await requestGrant(token, { pane: request.payload.pane, targetBundleId }, deps.grantBridge ?? null, deps.now);
       return settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome: await probe() });
     }
     if (!deps.available()) return { status: 'not_available' };
@@ -296,7 +397,24 @@ registerEnvAssistHandlers.routes = routes;
  * S3 resume probe for a parked run: the same passive (never-prompting) check the card uses.
  * Distinguishable degrade reasons are logged; 'unavailable' stops the waiter (manual Continue still works).
  */
-export const envResumeProbeFactory: EnvResumeProbeFactory = (block) => {
+export const envResumeProbeFactory: EnvResumeProbeFactory = (block, scope) => {
+  if (block.class === 'offline') return async () => await probeOfflineNetwork(block) ? 'green' : 'red';
+  if (block.class === 'login_expired') {
+    return async () => {
+      const status = await probeLoginStatus(block.target);
+      if (status === 'green') {
+        await resolveOpenLoginNoticesForTarget(block.target).catch((error: unknown) => {
+          logger.warn('Failed to settle login_expired notice after probe turned green', {
+            target: block.target,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+      return status;
+    };
+  }
+  // A runtime Neo installs itself resumes on the install state (passive, in-process).
+  if (block.class === 'runtime_missing' && block.target === 'libreoffice') return libreOfficeResumeProbe(scope);
   // Calendar runs (perm_calendars, and perm_automation runs parked before the switch) resume on the EventKit truth.
   if (block.target === 'calendar' && (block.class === 'perm_calendars' || block.class === 'perm_automation')) {
     const client = resolveShellBridgeClientFromEnv();

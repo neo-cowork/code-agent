@@ -45,6 +45,26 @@ function entry(overrides: Partial<MemoryEntry>): MemoryEntry {
 }
 
 describe('MemoryEntriesManager helpers', () => {
+  it('omits the background badge on both rows changed by a user review', () => {
+    const lastChange = { actor: 'user_manual', operation: 'update', timestamp: now } as const;
+    const original = entry({ id: 'original', status: 'archived', lastChange });
+    const adopted = entry({ id: 'adopted', status: 'active', supersedes: 'project.md', lastChange });
+    const rejected = entry({ id: 'rejected', status: 'rejected', supersedes: 'project.md', lastChange });
+    const rows = buildMemoryEntryRows({
+      entries: [original, adopted, rejected],
+      selectedEntryId: null,
+      searchQuery: '',
+      statusFilter: 'all',
+      showArchived: true,
+      kindFilter: 'all',
+      sourceFilter: 'all',
+      now,
+    });
+    expect(rows.map((row) => [row.id, row.backgroundWriteLabel])).toEqual([
+      ['original', undefined], ['adopted', undefined], ['rejected', undefined],
+    ]);
+  });
+
   it('labels entry status, kind, source, and updated time', () => {
     expect(getMemoryEntryStatusLabel('archived')).toBe('归档');
     expect(getMemoryEntryKindLabel('pattern')).toBe('经验');
@@ -241,4 +261,27 @@ describe('MemoryEntriesManager helpers', () => {
     expect(enSettingsWork.memory.files.managementDescription).not.toMatch(/Light\s+Memory/i);
   });
 
+});
+
+// N-MEM-SOURCE-WRONG-FEEDBACK：user_* 暂停原因的徽标分档（你标记为不对 / 过时了）
+describe('injectionPaused badge 按 reason 分档', () => {
+  const base = {
+    selectedEntryId: null,
+    searchQuery: '',
+    statusFilter: 'all' as const,
+    showArchived: false,
+    kindFilter: 'all' as const,
+    sourceFilter: 'all' as const,
+    now,
+  };
+
+  it('user_wrong / user_outdated 用专属徽标，用量原因沿用通用徽标', () => {
+    const wrong = entry({ id: 'mem_uw', status: 'active', injectionPaused: { reason: 'user_wrong', since: now } });
+    const outdated = entry({ id: 'mem_uo', status: 'active', injectionPaused: { reason: 'user_outdated', since: now } });
+    const stale = entry({ id: 'mem_st', status: 'active', injectionPaused: { reason: 'stale_used', since: now } });
+    const rows = buildMemoryEntryRows({ ...base, entries: [wrong, outdated, stale] });
+    expect(rows.find((row) => row.id === 'mem_uw')?.pausedLabel).toBe('你标记为不对');
+    expect(rows.find((row) => row.id === 'mem_uo')?.pausedLabel).toBe('你标记为过时了');
+    expect(rows.find((row) => row.id === 'mem_st')?.pausedLabel).toBe(zh.settings.memory.entries.injectionPaused.badge);
+  });
 });

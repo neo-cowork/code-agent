@@ -28,6 +28,7 @@ import {
 } from '../../utils/overviewRunHeader';
 import { summarizeTodoProgress } from './TaskWorkspaceOverview';
 import { GhostButton } from '../primitives';
+import { interpolatePlural } from '../../i18n/interpolate';
 
 const ELAPSED_TICK_MS = 1000;
 
@@ -69,7 +70,7 @@ export const OverviewRunHeader: React.FC = () => {
   const interrupt = useRunControlStore((state) => state.actions?.interrupt);
   const sessionTitle = useSessionStore((state) => {
     const session = state.sessions.find((item) => item.id === state.currentSessionId);
-    // 原始存储标题原样传入；本地化（[Schedule]→[定时]）在 buildOverviewRunHeaderModel 内做
+    // 原始存储标题原样传入；本地化在 buildOverviewRunHeaderModel 内做
     return session?.title ?? null;
   });
 
@@ -132,7 +133,7 @@ export const OverviewRunHeader: React.FC = () => {
                 total: model.steps.total,
               })
               : model.terminal === 'completed' || !terminalWord
-                ? formatTemplate(wt.overviewRunStepsDone, { total: model.steps.total })
+                ? interpolatePlural(wt.overviewRunStepsDone, model.steps.total, { total: model.steps.total })
                 : terminalWord.label}
           </span>
         )}

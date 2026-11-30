@@ -23,6 +23,7 @@ import {
 import ipcService from '../../../services/ipcService';
 import { gatedItemsOf, type FolderTrustEvaluationView } from '../../FolderTrustDialog';
 import { FolderTrustDangerList } from '../../FolderTrustDangerList';
+import { FolderTrustFolderInfo } from '../../FolderTrustFolderInfo';
 import { pickNativeDirectory } from '../../../services/tauriPluginFacade';
 import { toast } from '../../../hooks/useToast';
 import { deriveProjectActivityStatus, type ProjectActivityStatus } from './projectSpaceData';
@@ -34,6 +35,7 @@ import { EmptyState } from '../../primitives/EmptyState';
 import { IconButton } from '../../primitives/IconButton';
 import { Input } from '../../primitives/Input';
 import { Modal, ModalFooter } from '../../primitives/Modal';
+import { interpolatePlural } from '../../../i18n/interpolate';
 
 export interface ProjectListViewProps {
   onSelect: (projectId: string) => void;
@@ -306,7 +308,7 @@ export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectLi
               <span className="flex flex-shrink-0 items-center gap-3">
                 {project.activeTopicCount > 0 && (
                   <Badge className="border-badge-accent/30 bg-violet-500/10 text-[11px] text-badge-accent" data-testid={`project-space-topic-count-${project.id}`}>
-                    {ps.activeTopicBadge.replace('{count}', String(project.activeTopicCount))}
+                    {interpolatePlural(ps.activeTopicBadge, project.activeTopicCount)}
                   </Badge>
                 )}
                 {/* 固定宽右对齐：有无徽标时间列都对齐（爸抓的时间列不齐） */}
@@ -393,7 +395,11 @@ export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectLi
         {trustConfirm ? (
           <div className="grid gap-3" data-testid="project-space-create-trust-confirm">
             <p className="text-sm leading-6 text-zinc-400">{ps.trustConfirmHint}</p>
-            <p className="font-mono text-xs text-zinc-100 break-all">{trustConfirm.displayPath}</p>
+            <FolderTrustFolderInfo
+              displayPath={trustConfirm.displayPath}
+              canonicalRealpath={trustConfirm.canonicalRealpath}
+              files={gatedItemsOf(trustConfirm).map((item) => item.displayPath)}
+            />
             <FolderTrustDangerList items={gatedItemsOf(trustConfirm)} />
           </div>
         ) : (

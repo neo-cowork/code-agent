@@ -182,6 +182,15 @@ export function pickModelOptions(rows, name) {
   return rows.filter(exact(name.slice(i + 1).trim())).filter((r) => r.provider.includes(provider));
 }
 
+/** 状态栏触发钮的 title 里「/」后面那段是不是这一行的模型：模型 id 或显示名都算（见 select-model 里的说明）。 */
+export function titleShowsModel(title, row) {
+  const t = title ?? '';
+  if (t.includes(`/${row.modelId}`)) return true;
+  // 显示名后面必须是结尾、「 (」或「 ·」，免得「MiMo v2.6」把「MiMo v2.6 Flash」认成自己。
+  const at = t.indexOf(`/${row.label}`);
+  return at >= 0 && /^($| \(| ·)/.test(t.slice(at + 1 + row.label.length));
+}
+
 /**
  * assert-visible 几何判定：矩形完全在视口与滚动容器内，且探测点最上层命中的是目标本身/子孙。
  * probe = { rect, viewport:{width,height}, clip: rect|null, hits: [{ok, by}] }
@@ -604,10 +613,11 @@ async function probeVisibility(page, loc) {
 const ACTIONS = {
   async 'new-session'({ page }) {
     await page.getByRole('button', { name: /^(新任务|New task)$/ }).first().click();
-    const active = page.locator('[data-session-id][aria-current="true"]').first();
+    // 空白新会话没有侧栏行（侧栏只列有内容的会话），当前会话 id 从聊天视图读。
+    const active = page.locator('[data-current-session-id]').first();
     await active.waitFor({ timeout: 15_000 });
     await page.locator('[data-chat-input]').waitFor({ timeout: 15_000 });
-    return { sessionId: await active.getAttribute('data-session-id') };
+    return { sessionId: await active.getAttribute('data-current-session-id') };
   },
   async 'select-model'({ page }, step) {
     const name = step.model ?? step.arg;
@@ -645,8 +655,9 @@ const ACTIONS = {
       throw new Error(hits.length ? `「${name}」命中多个，写成「服务商/模型名」：${list}` : `模型列表里没有「${name}」；可选：${list}`);
     }
     await page.locator(`[data-model-option-index="${hits[0].index}"]`).click({ timeout: 10_000 });
-    // 状态栏触发钮的 title 带「服务商id/模型id」，以它为准确认切过去了（显示名会被规范化，不可靠）。
-    await pollUntil(async () => (await trigger.getAttribute('title'))?.includes(`/${hits[0].modelId}`), { timeoutMs: 10_000, what: `模型切到「${name}」` });
+    // 状态栏触发钮的 title 是「服务商id/模型」：模型一段有的写模型 id，有的被换成显示名（11-22 mini 真机：小米 MiMo 写的是
+    // 「xiaomi/MiMo v2.6 Flash」，只认模型 id 会在已经切成功时白等到超时），两种都认。
+    await pollUntil(async () => titleShowsModel(await trigger.getAttribute('title'), hits[0]), { timeoutMs: 10_000, what: `模型切到「${name}」` });
     return { model: name, provider: hits[0].provider, modelId: hits[0].modelId, title: await trigger.getAttribute('title') };
   },
   async reload(ctx) {
@@ -669,7 +680,7 @@ const ACTIONS = {
     await page.locator(`[data-session-id=${JSON.stringify(sessionId)}][aria-current="true"]`).first()
       .waitFor({ timeout: 15_000 })
       .catch(async () => {
-        const current = await page.locator('[data-session-id][aria-current="true"]').first().getAttribute('data-session-id').catch(() => null);
+        const current = await page.locator('[data-current-session-id]').first().getAttribute('data-current-session-id').catch(() => null);
         throw new Error(`点了会话 ${sessionId}，但当前会话是 ${current ?? '（无）'}`);
       });
     await page.locator('[data-chat-input]').waitFor({ timeout: 15_000 });

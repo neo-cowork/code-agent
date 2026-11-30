@@ -44,6 +44,7 @@ const appState = vi.hoisted(() => ({
   openWorkspacePreview: vi.fn(),
   showSettings: false,
   isProcessing: false,
+  language: 'en',
 }));
 const authState = vi.hoisted(() => ({ isAuthenticated: false, showAuthModal: false, setShowAuthModal: vi.fn() }));
 vi.mock('../../../src/renderer/stores/authStore', () => ({
@@ -63,7 +64,7 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
   useAppStore: Object.assign(() => appState, { getState: () => appState }),
 }));
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
-  useSessionStore: () => sessionState,
+  useSessionStore: Object.assign(() => sessionState, { getState: () => sessionState }),
 }));
 vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
   useMessageActionStore: { getState: () => ({ regenerateLast: vi.fn() }) },
@@ -89,6 +90,9 @@ vi.mock('../../../src/renderer/services/tauriPluginFacade', () => ({
 
 import { useKeyboardShortcuts } from '../../../src/renderer/hooks/useKeyboardShortcuts';
 import { releaseApprovalResponse } from '../../../src/renderer/utils/approvalResponseGuard';
+import { requestConfirm } from '../../../src/renderer/services/confirmPrompt';
+
+vi.mock('../../../src/renderer/services/confirmPrompt', () => ({ requestConfirm: vi.fn() }));
 
 const request: PermissionRequest = {
   id: 'permission-escape',
@@ -285,13 +289,16 @@ describe('useKeyboardShortcuts session search', () => {
       renderHook(() => useKeyboardShortcuts());
       const modifiers = platform === 'darwin' ? { metaKey: true } : { ctrlKey: true };
       const find = new KeyboardEvent('keydown', { key: 'f', ...modifiers, bubbles: true, cancelable: true });
-      await act(async () => { document.dispatchEvent(find); });
+      document.dispatchEvent(find);
       expect(openSearch).not.toHaveBeenCalled();
       expect(find.defaultPrevented).toBe(false);
       const search = new KeyboardEvent('keydown', { key: 'p', ...modifiers, bubbles: true, cancelable: true });
-      await act(async () => { document.dispatchEvent(search); });
-      expect(openSearch).toHaveBeenCalledTimes(1);
+      // 同步派发、立即断言：preventDefault 必须在 dispatchEvent 返回前就生效，
+      // 否则真实 WebView2 上的系统打印框会漏出来（异步断言会掩盖这个时序）。
+      document.dispatchEvent(search);
       expect(search.defaultPrevented).toBe(true);
+      await act(async () => {});
+      expect(openSearch).toHaveBeenCalledTimes(1);
     } finally {
       window.removeEventListener('app:openSessionSearch', openSearch);
     }
@@ -306,16 +313,59 @@ describe('useKeyboardShortcuts session search', () => {
     window.addEventListener('app:openSessionSearch', openSearch);
     try {
       renderHook(() => useKeyboardShortcuts());
-      await act(async () => {
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', metaKey: true, bubbles: true }));
-      });
+      // 重绑定后 Cmd+P 不再归搜索，默认行为（打印）不得再被拦。
+      const oldBinding = new KeyboardEvent('keydown', { key: 'p', metaKey: true, bubbles: true, cancelable: true });
+      document.dispatchEvent(oldBinding);
+      expect(oldBinding.defaultPrevented).toBe(false);
       expect(openSearch).not.toHaveBeenCalled();
-      await act(async () => {
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, shiftKey: true, bubbles: true }));
-      });
+      const rebound = new KeyboardEvent('keydown', { key: 's', metaKey: true, shiftKey: true, bubbles: true, cancelable: true });
+      document.dispatchEvent(rebound);
+      expect(rebound.defaultPrevented).toBe(true);
+      await act(async () => {});
       expect(openSearch).toHaveBeenCalledTimes(1);
     } finally {
       window.removeEventListener('app:openSessionSearch', openSearch);
     }
+  });
+});
+
+
+describe('clear conversation shortcut', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    keybindingsRuntime.keybindings.bindings['session.clear'] = { enabled: true, accelerator: 'Cmd+Shift+K' };
+  });
+
+  afterEach(() => {
+    cleanup();
+    delete keybindingsRuntime.keybindings.bindings['session.clear'];
+    sessionState.currentSessionId = 'session-current';
+  });
+
+  it.each([
+    { confirmed: false, sessionId: 'session-current', clears: false },
+    { confirmed: true, sessionId: 'session-current', clears: true },
+    { confirmed: true, sessionId: 'another-session', clears: false },
+  ])('resolves confirmed=$confirmed in $sessionId after consuming the keydown', async ({ confirmed, sessionId, clears }) => {
+    let resolve!: (value: boolean) => void;
+    vi.mocked(requestConfirm).mockReturnValueOnce(new Promise<boolean>((settle) => { resolve = settle; }));
+    renderHook(() => useKeyboardShortcuts());
+    const event = new KeyboardEvent('keydown', {
+      key: 'K', metaKey: true, shiftKey: true, bubbles: true, cancelable: true,
+    });
+    act(() => { document.dispatchEvent(event); });
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(requestConfirm).toHaveBeenCalledExactlyOnceWith({
+      title: 'Clear conversation messages',
+      message: 'Clear all messages in the current conversation?',
+      confirmText: 'Clear',
+      variant: 'danger',
+    });
+    expect(sessionState.clearCurrentSession).not.toHaveBeenCalled();
+
+    sessionState.currentSessionId = sessionId;
+    await act(async () => { resolve(confirmed); });
+    expect(sessionState.clearCurrentSession).toHaveBeenCalledTimes(clears ? 1 : 0);
   });
 });

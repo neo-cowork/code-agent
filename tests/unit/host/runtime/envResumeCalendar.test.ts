@@ -74,6 +74,7 @@ async function settled(f: NonNullable<typeof fixture>) {
   const stopped = () => warn.mock.calls.some(([message, data]) => message === 'Environment auto-continue stopped'
     && (data as { reason?: string } | undefined)?.reason !== 'timeout');
   await vi.waitFor(() => expect(f.counts().resumes > 0 || stopped()).toBe(true), { timeout: 5000 });
+  await f.resumeIdle();
 }
 
 async function parkedCalendar(plannedFolder?: string) {
@@ -161,6 +162,6 @@ describe('⑤ calendar refusal parks the run and the grant resumes it', () => {
 
   it('the production continue route is registered with the real resume probe (static wiring)', () => {
     const agentRoutes = readFileSync(path.join(__dirname, '../../../../src/web/routes/agent.ts'), 'utf8');
-    expect(agentRoutes).toContain('registerAgentContinueRoute(router, runRegistry, undefined, undefined, envResumeProbeFactory);');
+    expect(agentRoutes).toContain('registerAgentContinueRoute(router, runRegistry, undefined, undefined, envResumeProbeFactory, queuedInputDrain.handleReleasedSession);');
   });
 });

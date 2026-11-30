@@ -66,7 +66,7 @@ use native_desktop::{
     desktop_stop_audio_rec, desktop_stop_collector, desktop_stop_voice_aec,
     desktop_update_analyze_text, desktop_write_voice_aec_playback, NativeDesktopState,
 };
-use native_notification::post_system_notification;
+use native_notification::{post_system_notification, retract_system_notification};
 use agent_halo::{agent_halo_hide, agent_halo_mode, agent_halo_show, AgentHaloState};
 use pip::{pip_control, pip_controls, pip_frame, pip_hide, pip_show};
 
@@ -1759,6 +1759,21 @@ fn required_resource_failures(
         .collect()
 }
 
+fn format_required_resource_failures(resources: &[&DesktopShellResourceCheck]) -> String {
+    resources
+        .iter()
+        .map(|resource| match resource.message.as_deref() {
+            // Manifest errors already identify the resource. Generic errors still need its path.
+            Some(message) if message.contains(&resource.path) => {
+                format!("{} ({message})", resource.label)
+            }
+            Some(message) => format!("{} ({message}, {})", resource.label, resource.path),
+            None => format!("{} ({})", resource.label, resource.path),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn web_server_node_env() -> &'static str {
     if cfg!(debug_assertions) {
         "development"
@@ -2065,11 +2080,7 @@ fn spawn_web_server_recording(
     record_boot_stage(app, diagnostics, DesktopShellBootStage::ResourcePreflight);
     let required_failures = required_resource_failures(&diagnostics.resources);
     if !cfg!(debug_assertions) && !required_failures.is_empty() {
-        let details = required_failures
-            .iter()
-            .map(|resource| format!("{} ({})", resource.label, resource.path))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let details = format_required_resource_failures(&required_failures);
         return Err(format!(
             "Desktop shell resource preflight failed: missing or unusable required resource(s): {details}"
         ));
@@ -4704,6 +4715,7 @@ fn main() {
             desktop_stop_voice_aec,
             desktop_get_app_icon,
             post_system_notification,
+            retract_system_notification,
             set_shell_language,
             appshots_trigger,
             appshots_last_front_app,

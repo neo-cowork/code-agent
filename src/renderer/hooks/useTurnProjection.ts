@@ -1,4 +1,5 @@
 import { projectAgentErrorRuns } from '../utils/agentErrorRuns';
+import { isOfflineSendFailureCode } from '../utils/offlineSend';
 // ============================================================================
 // useTurnProjection - Project messages[] into TraceTurns
 // Pure derivation via useMemo, no new state or store
@@ -15,13 +16,13 @@ import type { NeoWorkCardDetail } from '@shared/contract/tag';
 import type { TraceProjection, TraceTurn, TraceNode } from '@shared/contract/trace';
 import type { SwarmLaunchRequest } from '@shared/contract/swarm';
 import type { TurnArtifactOwnershipItem } from '@shared/contract/turnTimeline';
-import { isSkillStatusContent } from '../components/features/chat/MessageBubble/SkillStatusMessage';
+import { isSkillStatusMessage } from '../components/features/chat/MessageBubble/SkillStatusMessage';
 import { isGoalNoticeContent } from '../components/features/chat/goalNotice';
 import { isModelFallbackNoticeContent } from '../components/features/chat/fallbackNotice';
 import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
 import { isToolResultEcho } from '../utils/toolResultEcho';
-import { bareInterruptionNode } from '../utils/bareInterruptionNode';
+import { bareInterruptionNode, stoppedPartialText } from '../utils/bareInterruptionNode';
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
 import {
   isPersistedStreamInterruptionMessage,
@@ -56,7 +57,7 @@ interface VoiceArtifactAnchor {
 function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): VoiceArtifactAnchor | null {
   const result = message.metadata?.backgroundTaskResult;
   if (!result?.artifacts?.length) return null;
-  const matchedTurn = findVoiceWorkTurn(turns, result.taskId);
+  const matchedTurn = findVoiceWorkTurn(turns, result.taskId) ?? findDelegatedTaskTurn(turns, result.taskId);
   if (!matchedTurn) return null;
 
   const artifactOwnership: TurnArtifactOwnershipItem[] = result.artifacts.flatMap((artifact) => (
@@ -226,7 +227,7 @@ export function projectTurns(
   const lastFailureId = messages.findLast(msg => msg.role === 'assistant' && msg.metadata?.agentError)?.id ?? null;
 
   for (const msg of messages) {
-    if (msg.source === 'skill' && isSkillStatusContent(msg.content)) {
+    if (isSkillStatusMessage(msg)) {
       const node: TraceNode = {
         id: msg.id,
         type: 'system',
@@ -535,7 +536,11 @@ export function projectTurns(
       const hasToolCalls = msg.toolCalls && msg.toolCalls.length > 0;
       // 运行失败的结构化错误挂在 metadata 上（AgentErrorCard），content 可能为空——
       // 不能按"空消息"跳过，否则错误卡片投不出来。
-      const hasAgentError = Boolean(msg.metadata?.agentError || msg.metadata?.envAssist);
+      const hasAgentError = Boolean(
+        msg.metadata?.agentError
+        || msg.metadata?.envAssist
+        || (typeof msg.metadata?.sendFailureCode === 'string' && isOfflineSendFailureCode(msg.metadata.sendFailureCode)),
+      );
 
       // Skip empty assistant messages
       if (!hasContent && !hasReasoning && !hasToolCalls && !hasAgentError) continue;
@@ -559,19 +564,21 @@ export function projectTurns(
       let reasoningAttachedForMessage = false;
 
       const pushAssistantTextNode = (content: string, index?: number, includeAgentError = false) => {
-        // 中断轮的唯一时间线信号由 recovery 工具节点承载。落库 marker 前的 partial
-        // 与 snapshot.content 是同一段流式正文，二者都继续投影会在重载后重复两遍，
-        // 也会破坏“灰字一行 + 决策槽一行”的单信号形态。
-        // ADR-068 刀 4 例外：断流续接的断点段（stream-break）不 suppression——它的
-        // 正文是真实答案的前半段（recovery 消息自己的文本仍被上方原规则压掉，不会
-        // 双渲染），只剥掉正文尾部的裸协议标记，中断语义走样式行。
+        // 保留 Stop 前的正文；同轮已有 recovery 时，继续由 recovery 承载中断信号。
         const streamBreakKeptSegment = streamInterruptionReason === 'stream-break' && !recoveryMessage;
+        let projectedContent = streamBreakKeptSegment ? stripStreamBreakMarker(content) : content;
+        let textMetadata = includeAgentError ? projectedMetadata : contentMetadata;
         if (streamInterruptionReason && !streamBreakKeptSegment && (recoveryMessage || isPersistedStreamInterruptionMessage(msg))) {
-          const bare = bareInterruptionNode(msg, messages, streamInterruptionReason);
-          if (bare) turn.nodes.push(bare);
-          return;
+          const partial = streamInterruptionReason === 'user' ? stoppedPartialText(msg, messages, content) : null;
+          if (partial === null) {
+            const bare = bareInterruptionNode(msg, messages, streamInterruptionReason);
+            if (bare) turn.nodes.push(bare);
+            return;
+          }
+          projectedContent = partial;
+          // 停止原因由输入框上方通知呈现，正文节点不参与中断信号判断。
+          textMetadata = { ...textMetadata, streamInterruptionReason: undefined };
         }
-        const projectedContent = streamBreakKeptSegment ? stripStreamBreakMarker(content) : content;
         if (streamBreakKeptSegment && !projectedContent.trim()) {
           const bare = bareInterruptionNode(msg, messages, streamInterruptionReason);
           if (bare) turn.nodes.push(bare);
@@ -612,9 +619,9 @@ export function projectTurns(
           thinking: attachReasoning ? msg.thinking : undefined,
           artifacts: msg.artifacts,
           modelDecision,
-          metadata: index && index > 1 && (includeAgentError ? projectedMetadata : contentMetadata)?.backgroundTaskPreannounce
-            ? { ...(includeAgentError ? projectedMetadata : contentMetadata), backgroundTaskPreannounce: undefined }
-            : includeAgentError ? projectedMetadata : contentMetadata,
+          metadata: index && index > 1 && textMetadata?.backgroundTaskPreannounce
+            ? { ...textMetadata, backgroundTaskPreannounce: undefined }
+            : textMetadata,
         });
       };
 
@@ -634,6 +641,7 @@ export function projectTurns(
           : contentMetadata;
         turn.nodes.push({
           id: `${msg.id}-tc-${tc.id}`,
+          messageId: msg.id,
           type: 'tool_call',
           content: '',
           timestamp: msg.timestamp,
@@ -642,6 +650,7 @@ export function projectTurns(
             name: tc.name,
             args: tc.arguments,
             result: tc.result?.output || tc.result?.error,
+            ...(tc.result?.userMessage !== undefined ? { userMessage: tc.result.userMessage } : {}),
             success: tc.result?.success,
             duration: tc.result?.duration,
             outputPath: tc.result?.outputPath,
@@ -652,6 +661,7 @@ export function projectTurns(
             stepLabel: tc.stepLabel,
             targetContext: tc.targetContext,
             expectedOutcome: tc.expectedOutcome,
+            guiTakeoverDisclosure: tc.guiTakeoverDisclosure,
           },
           metadata: nodeMetadata,
         });
@@ -832,6 +842,15 @@ export function projectTurns(
     activeTurnIndex,
   };
   });
+}
+
+/** 按 taskId 倒查发起这个后台任务的轮（delegate_task 等工具结果里的 sessionTask.tasks）。 */
+function findDelegatedTaskTurn(turns: TraceTurn[], taskId: string | undefined): TraceTurn | undefined {
+  if (!taskId) return undefined;
+  return [...turns].reverse().find((turn) => turn.nodes.some((node) => {
+    const tasks = (node.toolCall?.metadata?.sessionTask as { tasks?: Array<{ taskId?: string }> } | undefined)?.tasks;
+    return tasks?.some((task) => task.taskId === taskId);
+  }));
 }
 
 /** 按 workItemId 倒查最近的 voiceDispatch 派活轮（matched-turn 挂轮策略专用）。 */
