@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { AgentEvent, Message, ToolCall, ToolResult } from '../../../src/shared/contract';
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
+import { BACKGROUND_TASK_DELETE_INCOMPLETE, BACKGROUND_TASK_MAX_LEFTOVER_PATHS } from '../../../src/shared/constants';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
@@ -435,6 +435,20 @@ describe('a web run moved to background whose rm ended with the file still on di
     expect(row).toMatchObject({ status: 'failed', completionMessage: BACKGROUND_TASK_DELETE_INCOMPLETE, leftoverPaths: [dir, dir2] });
     await vi.waitFor(() => expect(notices).toHaveBeenCalledTimes(1));
     expect(notices.mock.calls[0]?.[0]).toMatchObject({ succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE });
+  });
+
+  // Directories get their own budget of the same size: directory operands listed first must not
+  // displace a later file operand from the record.
+  it('keeps the file operand when the refused rm fills the cap with directories first', async () => {
+    const dirs: string[] = [];
+    for (let i = 0; i < BACKGROUND_TASK_MAX_LEFTOVER_PATHS; i++) {
+      const d = join(outside, `old-report-cache-dir-cap-${i}`);
+      await mkdir(d);
+      dirs.push(d);
+    }
+    const row = await runWeb(classifierRefusal, undefined, false, `rm -rfv ${dirs.join(' ')} ${file}; echo "exit=$?"`);
+    expect(existsSync(file)).toBe(true);
+    expect(row?.leftoverPaths).toEqual([file, ...dirs.slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS - 1)]);
   });
 
   // `rm -rf dist && npm run build` recreates the directory inside one successful call; a
