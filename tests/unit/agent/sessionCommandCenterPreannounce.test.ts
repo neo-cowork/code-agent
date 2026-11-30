@@ -302,6 +302,27 @@ describe('preannounce title boundary truncation', () => {
     return response.backgroundTaskPreannounce?.title;
   }
 
+  describe('recovery notice handling', () => {
+    const legacyNotice = '【历史恢复提示】原始 user 消息缺失；以下内容由脱敏后的 telemetry 重建，不是用户原话。路径、标识符、数字和敏感值可能已被缩写或替换，不要将它们当作可直接执行的精确文件或命令目标。';
+    const newNotice = '【历史恢复提示】这条用户消息是根据 App 的运行记录还原的，措辞、路径和数字可能被缩短或写错，不要把缩短的路径当作确切目标。用户问起这条消息时，只对用户说「这条消息是根据运行记录还原的，路径可能不完整」，并请用户给出完整路径，或把文件直接发给你。不要为了找这个缩短的路径去搜索整台电脑或用户的个人文件夹。回复里不要出现 telemetry、重建、脱敏、home、shell、Glob 这些词，也不要提任何工具名。';
+    const request = '帮我把本周会议纪要整理成三条要点';
+    const residue = legacyNotice.slice(0, 40);
+
+    it.each([
+      { name: '(a) full legacy prefix', message: `${legacyNotice}\n\n${request}`, title: request },
+      { name: '(b) full new prefix', message: `${newNotice}\n\n${request}`, title: request },
+      { name: '(c) truncated residue', message: residue, title: undefined },
+      { name: '(d) wrapped truncated residue', message: `<user_request>${residue}</user_request>`, title: undefined },
+      { name: '(e) plain request', message: request, title: request },
+    ])('$name', ({ message, title }) => {
+      for (const locale of ['zh', 'en'] as const) {
+        const copy = BACKGROUND_TASK_PREANNOUNCE[locale];
+        expect(previewFor(message, locale)).toBe(title ? copy.named.replace('{title}', title) : copy.generic);
+      }
+      expect(metadataTitleFor(message)).toBe(title);
+    });
+  });
+
   /** 标题去省略号后必须是 request 的前缀，且结尾正好落在某个分词段末尾（整词）。 */
   function endsOnWordBoundary(request: string, title: string): boolean {
     const head = title.endsWith('…') ? title.slice(0, -1) : title;
