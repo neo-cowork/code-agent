@@ -17,7 +17,7 @@ export const delegateTaskSchema: ToolSchema = {
     type: 'object',
     properties: {
       title: { type: 'string', description: '用户可读的一句话任务标题。' },
-      short_name: { type: 'string', description: '2-4 个字符的任务短名，中文或英文均可，例如「周报」「RR」。超过 4 字符时系统会稳定归一化。' },
+      short_name: { type: 'string', description: '中文或英文：2-4 个字符或英1-2词，如「周报」「GitHub Issues」，禁缩写，超长归一化' },
       lane_key: { type: 'string', description: '目标或主题的稳定 lane；继续处理同一对象必须沿用。' },
       submission_key: { type: 'string', description: '当前 turn 内稳定的幂等键；同一次派发重试必须原样复用。' },
       prompt: { type: 'string', description: 'Self-contained objective, requested method, constraints and acceptance criteria from the user.' },
