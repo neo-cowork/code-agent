@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
+import { AgentLoop } from '../../../src/host/agent/agentLoop';
+import { ControlState } from '../../../src/host/agent/runtime/controlState';
 import { parseChannelCommand } from '../../../src/host/channels/channelCommand';
 import { clearStoppedChannelRuns } from '../../../src/host/channels/channelCommandRuntime';
 import { ChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
@@ -40,7 +42,7 @@ const orchestrator = vi.hoisted(() => {
   const api = {
     state,
     isProcessing: vi.fn(() => state.processing),
-    canCancel: vi.fn(() => state.processing),
+    canStop: vi.fn(() => state.processing),
     cancel: vi.fn(async () => {
       state.processing = false;
       state.release();
@@ -240,7 +242,7 @@ describe('channel slash commands', () => {
     orchestrator.state.release = () => {};
     orchestrator.state.transcript = [];
     orchestrator.isProcessing.mockClear();
-    orchestrator.canCancel.mockReset();
+    orchestrator.canStop.mockReset();
     orchestrator.cancel.mockReset();
     orchestrator.cancel.mockImplementation(async () => {
       orchestrator.state.processing = false;
@@ -431,7 +433,9 @@ describe('channel slash commands', () => {
     await startHeldRun('telegram-1', 'chat-1');
     orchestrator.state.transcript.push({ role: 'assistant', content: 'Completed answer' });
     // The loop has settled, but sendMessage and the pipeline are still finalizing.
-    orchestrator.canCancel.mockReturnValueOnce(false);
+    const control = new ControlState();
+    control.markSettled();
+    orchestrator.canStop.mockImplementationOnce(() => AgentLoop.prototype.canStop.call({ ctx: { control } }));
     orchestrator.cancel.mockResolvedValueOnce(undefined);
     await deliver('telegram-1', message({ id: 'stop-during-finalization', content }));
     orchestrator.state.release();
@@ -442,6 +446,23 @@ describe('channel slash commands', () => {
     expect(texts()).toEqual(['收到，开始处理：do the work', '没有运行中的任务', 'Completed answer']);
     expect(orchestrator.cancel).not.toHaveBeenCalled();
     expect(orchestrator.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses a partial reply when the channel stop arrives after cancellation by another surface', async () => {
+    await startHeldRun('telegram-1', 'chat-1');
+    orchestrator.state.transcript.push({ role: 'assistant', content: 'half answer\n\n[cancelled]' });
+    const control = new ControlState();
+    control.markCancelled('user');
+    control.markSettled();
+    orchestrator.canStop.mockImplementationOnce(() => AgentLoop.prototype.canStop.call({ ctx: { control } }));
+    orchestrator.cancel.mockResolvedValueOnce(undefined);
+    await deliver('telegram-1', message({ id: 'stop-after-external-cancel', content: '停' }));
+    orchestrator.state.release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(harness.getPipelineStats().activeSession).toBe(0);
+    console.info('Already-cancelled outbound:', JSON.stringify(texts()));
+    expect(texts()).toEqual(['收到，开始处理：do the work', '已停止']);
   });
 
   it.each([

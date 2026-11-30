@@ -473,8 +473,8 @@ export class AgentOrchestrator {
   }
 
   /** The native loop can still be attached while its completed turn is finalizing. */
-  canCancel(): boolean {
-    return this.agentLoop?.canCancel() ?? this.isProcessing();
+  canStop(): boolean {
+    return this.agentLoop?.canStop() ?? this.isProcessing();
   }
 
   setResearchUserSettings(settings: Partial<ResearchUserSettings>): void {
