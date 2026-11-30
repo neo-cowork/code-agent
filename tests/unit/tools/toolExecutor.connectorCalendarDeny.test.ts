@@ -27,6 +27,7 @@ const definition: ToolDefinition = {
   name: tool,
   description: 'Create a Feishu calendar event',
   inputSchema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] },
+  outputSchema: { type: 'string' },
   requiresPermission: true,
   permissionLevel: 'write',
 };
