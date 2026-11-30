@@ -222,6 +222,7 @@ describe('MCPSettings connector focus landing', () => {
       enabled: true,
       status: 'error',
       error: 'Connection closed',
+      transport: 'stdio',
       toolCount: 0,
       resourceCount: 0,
     }));
