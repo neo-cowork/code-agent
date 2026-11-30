@@ -372,6 +372,17 @@ describe('FB-3308 资料库 chip：删除走 removeLibraryPin，⌘Z 经钉住�
     await waitFor(() => expect(screen.getByRole('group', { name: LIB_ITEM_TITLE })).toBeTruthy());
     expect(chipMounts('library:')).toHaveLength(1);
   });
+
+  it('删除写入还没落库就 ⌘Z：重新钉上排在删除之后（同一条 pin 队列），最终 pin 仍在', async () => {
+    await withDraft({ library: true });
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => expect(mocks.setSessionPin).toHaveBeenLastCalledWith(SESSION_ID, [LIB_ITEM_ID]));
+    expect(mocks.setSessionPin.mock.calls.map((call) => call[1])).toEqual([[], [LIB_ITEM_ID]]);
+    expect(hostPinIds).toEqual([LIB_ITEM_ID]);
+    await waitFor(() => expect(screen.getByRole('group', { name: LIB_ITEM_TITLE })).toBeTruthy());
+  });
 });
 
 describe('FB-3308 撤销快照只留一步', () => {

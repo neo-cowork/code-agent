@@ -15,9 +15,9 @@ import type { ConversationArtifactReference, ConversationSessionReference } from
 import { UI } from '@shared/constants';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { getSessionPin, setSessionPin } from '../../../../services/libraryClient';
+import { enqueueSessionPinTask, showLibraryPinError } from '../../../../services/sessionPinQueue';
 import { notifyLibraryPinChanged } from '../../knowledge/libraryPinEvents';
 import { useI18n } from '../../../../hooks/useI18n';
-import { toast } from '../../../../hooks/useToast';
 import { mergeAttachments } from './attachmentDedupe';
 import type { InlineChipView } from './InlineComposerChip';
 import type { InlineChipsEdit } from './InputArea';
@@ -44,37 +44,39 @@ interface SelectionChipDeleteParams {
   setArtifactReferences: Dispatch<SetStateAction<ConversationArtifactReference[]>>;
 }
 
+type LibraryPinCopy = Parameters<typeof showLibraryPinError>[1];
+
 function appendMissingById<T extends { id: string }>(current: T[], restored: T[]): T[] {
   const missing = restored.filter((item) => !current.some((existing) => existing.id === item.id));
   return missing.length > 0 ? [...current, ...missing] : current;
 }
 
 // 与 @ 面板资料库行的钉住路径同口径（useAtMentionPanel 的 ensurePinned）：无会话写 composer 槽的
-// pin 意图；有会话以 host 现状为准补写缺的条目，再广播 libraryPinEvents 让内联 chip 重新拉取。
-function repinLibraryItems(sessionId: string | null, itemIds: string[], pinFailed: string): void {
+// pin 意图；有会话排进同一条 pin 写入队列（排在 chip 删除那次写入之后），以 host 现状为准补写缺的条目，
+// 再广播 libraryPinEvents 让内联 chip 重新拉取。
+function repinLibraryItems(sessionId: string | null, itemIds: string[], copy: LibraryPinCopy): void {
   if (!sessionId) {
     const store = useComposerStore.getState();
     store.setPendingPinItemIds([...store.pendingPinItemIds, ...itemIds]);
     return;
   }
-  void (async () => {
-    try {
-      const fresh = await getSessionPin(sessionId);
-      const missing = itemIds.filter((id) => !fresh.itemIds.includes(id));
-      if (missing.length > 0) await setSessionPin(sessionId, [...fresh.itemIds, ...missing]);
+  enqueueSessionPinTask(sessionId, async () => {
+    const fresh = await getSessionPin(sessionId);
+    const missing = itemIds.filter((id) => !fresh.itemIds.includes(id));
+    if (missing.length > 0) await setSessionPin(sessionId, [...fresh.itemIds, ...missing]);
+  })
+    .then(() => notifyLibraryPinChanged(sessionId))
+    .catch((error: unknown) => {
       notifyLibraryPinChanged(sessionId);
-    } catch {
-      notifyLibraryPinChanged(sessionId);
-      toast.error(pinFailed);
-    }
-  })();
+      showLibraryPinError(error, copy, () => useComposerStore.getState().requestFilePicker());
+    });
 }
 
 export function useSelectionChipDelete(params: SelectionChipDeleteParams): {
   handleInlineChipsEdited: (edit: InlineChipsEdit) => void;
   forgetDeletedChips: () => void;
 } {
-  const pinFailed = useI18n().t.library.pinFailed;
+  const libraryCopy = useI18n().t.library;
   const latestRef = useRef(params);
   latestRef.current = params;
   const snapshotRef = useRef<DeletedChipsSnapshot | null>(null);
@@ -107,9 +109,9 @@ export function useSelectionChipDelete(params: SelectionChipDeleteParams): {
       setArtifactReferences((prev) => appendMissingById(prev, snapshot.artifactReferences));
     }
     if (snapshot.libraryItemIds.length > 0) {
-      repinLibraryItems(sessionId, snapshot.libraryItemIds, pinFailed);
+      repinLibraryItems(sessionId, snapshot.libraryItemIds, libraryCopy);
     }
-  }, [pinFailed]);
+  }, [libraryCopy]);
 
   const handleInlineChipsEdited = useCallback(({ deletedBySelection, historyUndo }: InlineChipsEdit) => {
     if (historyUndo) {
