@@ -23,6 +23,7 @@ import { buildSlidesOutline } from '../../../services/design/slidesGenerator';
 import { estimateIllustrateCost } from '../../../services/design/slidesIllustrator';
 import { imageModelById, defaultImageModelId } from '../../../../shared/constants/visualModels';
 import { confirmGenerationCost } from './generationCostConfirm';
+import type { UserQuestionAnswer } from '../../../../shared/contract/askUserQuestion';
 import { readUiLanguage } from '../../../session/sessionTitleHostPrompt';
 import { proposeSlidesOpsSchema as schema } from './proposeSlidesOps.schema';
 
@@ -66,6 +67,7 @@ export async function executeProposeSlidesOps(
   // 可能多于估价页数，静默超过已确认成本。把它作为下游 maxImages 硬上限传下去，保证
   // 实际配图张数 ≤ 已确认张数 → 实际花费 ≤ 已确认花费（宁可少配，绝不超额）。
   let confirmedImageCount: number | undefined;
+  let generationCostAnswer: UserQuestionAnswer | undefined;
   if (illustrate) {
     const requested = typeof args.imageModel === 'string' ? imageModelById(args.imageModel) : undefined;
     imageModel = requested ? requested.id : defaultImageModelId();
@@ -84,11 +86,13 @@ export async function executeProposeSlidesOps(
         detail: uiLang === 'en' ? `${count} images · ${imageModel}` : `${count} 张 · ${imageModel}`,
         sessionId: ctx.sessionId,
         abortSignal: ctx.abortSignal,
+        onAnswer: (answer) => { generationCostAnswer = answer; },
       });
       if (!confirmed) {
         onProgress?.({ stage: 'completing', percent: 100 });
         return {
           ok: true,
+          ...(generationCostAnswer ? { meta: { generationCostAnswer } } : {}),
           output: `用户未确认演示稿配图成本（预估 ¥${costCny.toFixed(2)}），已取消配图。可改用免费大纲版（illustrate=false）直接生成，或确认成本后重试。`,
         };
       }
@@ -97,8 +101,9 @@ export async function executeProposeSlidesOps(
     }
   }
 
+  const answerResult = generationCostAnswer ? { meta: { generationCostAnswer } } : {};
   if (ctx.abortSignal.aborted) {
-    return { ok: false, error: 'aborted', code: 'ABORTED' };
+    return { ok: false, ...answerResult, error: 'aborted', code: 'ABORTED' };
   }
 
   // 生成 .pptx（main 侧；pptxgenjs 经 handler 内 require 懒加载）。
@@ -123,6 +128,7 @@ export async function executeProposeSlidesOps(
   } catch (error) {
     return {
       ok: false,
+      ...answerResult,
       error: error instanceof Error ? error.message : 'slides generation failed',
       code: 'DOMAIN_ERROR',
     };
@@ -147,6 +153,7 @@ export async function executeProposeSlidesOps(
   const costNote = result.costCny > 0 ? `，配图实际花费 ¥${result.costCny.toFixed(2)}` : '（纯大纲版，免费）';
   return {
     ok: true,
+    ...answerResult,
     output: `已生成 ${result.slidesCount} 页演示稿并在预览 tab 打开${costNote}。文件已保存到当前工作区：${result.filePath}`,
   };
 }
