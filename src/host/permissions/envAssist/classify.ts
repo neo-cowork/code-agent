@@ -1,11 +1,12 @@
 import { homedir } from 'node:os';
 import type { EnvAssistNotice, EnvBlockerClass } from '../../../shared/contract/envAssist';
 import { getProviderDisplayName } from '../../../shared/constants';
+import { NEAR_QUOTA_RESET_MAX_MS } from '../../../shared/constants/envResume';
 import { classifyModelErrorMessage, getModelErrorStatus } from '../../../shared/modelErrorDiagnostics';
 import { hasInsufficientBalanceSignal } from '../../../shared/utils/providerError';
 import { detectUsageLimit } from '../../../shared/utils/usageLimitDetection';
 import { getModelUnavailableMarker } from '../../model/errorClassifier';
-import { isQuotaWaitSuspendError } from '../../model/providers/quotaWaitSuspend';
+import { isQuotaSuspendWaitMs, isQuotaWaitSuspendError } from '../../model/providers/quotaWaitSuspend';
 import { classifyCuaFailure } from '../../mcp/cuaFailureStats';
 // The task requires reusing the exact proof bash.ts uses for sandbox write denials; no modules/ wrapper exports it.
 // eslint-disable-next-line no-restricted-imports
@@ -147,9 +148,6 @@ export function classifyEnvBlocker(input: {
 // Model-level quota & capability classification (ADR-090 S6)
 // ============================================================================
 
-/** A 429 usage_limit whose resetAt is within this window uses quota_wait instead of switching models. */
-const NEAR_QUOTA_RESET_MAX_MS = 15 * 60_000;
-const NEAR_QUOTA_RESET_MIN_EXCLUSIVE_MS = 60_000;
 const MODEL_CAPABILITY_PATTERN =
   /model_not_allowed|subscription plan does not include access|(?:does not|doesn't|not)\s+support\s+(?:images?|vision|tools?|function\s+calling)|unsupported\s+(?:model|capability|parameter)/i;
 
@@ -177,7 +175,7 @@ export function resolveModelNearQuotaResetDueAt(error: unknown, now = Date.now()
   const dueAt = Date.parse(usageLimit.resetAt);
   if (!Number.isFinite(dueAt)) return undefined;
   const waitMs = dueAt - now;
-  return waitMs > NEAR_QUOTA_RESET_MIN_EXCLUSIVE_MS && waitMs <= NEAR_QUOTA_RESET_MAX_MS ? dueAt : undefined;
+  return isQuotaSuspendWaitMs(waitMs) && waitMs <= NEAR_QUOTA_RESET_MAX_MS ? dueAt : undefined;
 }
 
 /**
@@ -202,7 +200,6 @@ export function classifyModelEnvBlockerClass(
   if (diagnostic?.code === 'quota_exhausted' || quotaInBody || hasInsufficientBalanceSignal(error)) {
     return 'quota_exhausted';
   }
-  if (diagnostic?.code === 'auth_failed') return null;
   if (
     diagnostic?.code === 'unsupported_temperature'
     || diagnostic?.code === 'fallback_not_configured'

@@ -539,6 +539,15 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
       error: quotaWithAuthStatus, provider: 'moonshot', sessionId, runId, candidate: null,
     })?.class).toBe('quota_exhausted');
 
+    expect(classifyModelEnvBlocker({
+      error: Object.assign(new Error('model_not_allowed'), { statusCode: 403 }),
+      provider: 'moonshot', sessionId, runId, candidate: null,
+    })?.class).toBe('model_capability');
+    expect(classifyModelEnvBlocker({
+      error: Object.assign(new Error('invalid_api_key'), { statusCode: 401 }),
+      provider: 'moonshot', sessionId, runId, candidate: null,
+    })).toBeNull();
+
     // model_capability error → model_capability notice with confirm_model_switch.
     const capEvents: AgentEvent[] = [];
     const capCtx = makeFakeCtx({ sessionId, runId, config: makeConfig(), events: capEvents });
