@@ -84,6 +84,17 @@ function createRuntimeAssetDefinitions(
       platforms: PORTABLE_NODE_PLATFORMS,
     },
     {
+      // 按需下载的 whisper.cpp 转写程序（scripts/runtime-assets/build-whisper-cli.sh 编译签名）；
+      // resourceName 让「没下载」报 missing，而不是把没有的东西算成可用。
+      id: 'whisper-cli',
+      label: 'Local transcription program',
+      kind: 'tool-binary',
+      delivery: 'optional',
+      resourceName: 'whisper-cli',
+      resourceKind: 'file',
+      platforms: DARWIN_PLATFORMS,
+    },
+    {
       id: 'sharp-image-runtime',
       label: 'Image processing components',
       kind: 'node-modules',
