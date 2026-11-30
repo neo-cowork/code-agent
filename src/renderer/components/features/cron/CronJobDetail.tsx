@@ -89,9 +89,10 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, revealLatestR
   }, [job, executionsByJobId, revealLatestRun]);
 
   const executions = job ? executionsByJobId[job.id] || [] : [];
+  const selectedId = selectedExecutionId ?? (revealLatestRun && job ? latestExecutions[job.id]?.id : undefined);
   const selectedExecution = useMemo(
-    () => executions.find((execution) => execution.id === selectedExecutionId) ?? (revealLatestRun ? executions[0] : undefined) ?? null,
-    [executions, selectedExecutionId, revealLatestRun]
+    () => executions.find((execution) => execution.id === selectedId) ?? (revealLatestRun ? executions[0] : undefined) ?? null,
+    [executions, selectedId, revealLatestRun]
   );
 
   if (!job) {

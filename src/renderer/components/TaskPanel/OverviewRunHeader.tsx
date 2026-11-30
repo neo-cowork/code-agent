@@ -69,16 +69,23 @@ export const OverviewRunHeader: React.FC = () => {
   const sessionId = useSessionStore((state) => state.currentSessionId);
   const session = useSessionStore((state) => state.sessions.find((item) => item.id === state.currentSessionId));
   const cronRun = resolveUnattendedRunIdentity(session);
-  // The chat status bar caches the execution it reads, including after chat is folded.
-  const cronFailed = useCronStore((state) => {
-    if (!sessionId || cronRun?.kind !== 'cron' || runWorkbench.run.status !== 'completed') return false;
-    return findCronExecutionForSession(state.executionsByJobId[cronRun.jobId] ?? [], {
+  const cronJobId = cronRun?.kind === 'cron' ? cronRun.jobId : undefined;
+  const looksCompleted = runWorkbench.run.status === 'completed';
+  const cronStatus = useCronStore((state) => {
+    if (!sessionId || !cronJobId || !looksCompleted) return undefined;
+    return findCronExecutionForSession(state.executionsByJobId[cronJobId] ?? [], {
       executionId: session?.sourceRunId,
       sessionId,
-    })?.status === 'failed';
+    })?.status;
   });
+  useEffect(() => {
+    // The chat status bar normally fills the cache. A focused workbench can open without it.
+    if (cronJobId && looksCompleted && (!cronStatus || cronStatus === 'running' || cronStatus === 'pending' || cronStatus === 'paused')) {
+      void useCronStore.getState().loadExecutions(cronJobId);
+    }
+  }, [cronJobId, sessionId, looksCompleted, cronStatus]);
   const sessionStatus = session?.status;
-  const primaryFailed = useSessionStore((state) => hasFailedCurrentRequest(state.messages)) || cronFailed;
+  const primaryFailed = useSessionStore((state) => hasFailedCurrentRequest(state.messages)) || cronStatus === 'failed';
   const backgroundChildren = useLiveBackgroundAgentCount(sessionId, true, sessionStatus === 'running' && !primaryFailed);
   const interrupt = useRunControlStore((state) => state.actions?.interrupt);
   const sessionTitle = session?.title ?? null;

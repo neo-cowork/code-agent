@@ -66,7 +66,10 @@ beforeEach(() => {
   h.unlisten.mockClear();
   vi.mocked(postOsNotification).mockClear();
   useCronStore.setState({ selectedJobId: null });
-  useAppStore.setState({ showCronCenter: false, cronCenterRunsRequested: false, cronCenterJobDetailRequested: null });
+  useAppStore.setState({
+    showSettings: false, settingsReturnTo: null, showCronCenter: false,
+    cronCenterRunsRequested: false, cronCenterJobDetailRequested: null,
+  });
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
 });
 afterEach(() => {
@@ -134,6 +137,7 @@ describe('notification-clicked 路由', () => {
 
   it.each(['banner', 'toast'])('project-folder failure opens its job from the %s', async (surface) => {
     await mount();
+    useAppStore.getState().openSettingsWithReturn('model', 'chat');
     h.show!({ ...ask, code: CRON_FAILURE_CODE, failure: true, failureKind: 'project_trust', jobId: 'job-trust' });
 
     if (surface === 'banner') await click(ask.id);
@@ -142,7 +146,12 @@ describe('notification-clicked 路由', () => {
     expect(open).not.toHaveBeenCalled();
     expect(useCronStore.getState().selectedJobId).toBe('job-trust');
     expect(useAppStore.getState().showCronCenter).toBe(true);
+    expect(useAppStore.getState().showSettings).toBe(false);
+    expect(useAppStore.getState().settingsReturnTo).toBeNull();
     expect(useAppStore.getState().cronCenterJobDetailRequested).toBe('job-trust');
+
+    useAppStore.getState().closeSecondaryPages();
+    expect(useAppStore.getState().cronCenterJobDetailRequested).toBeNull();
   });
 
   it.each([

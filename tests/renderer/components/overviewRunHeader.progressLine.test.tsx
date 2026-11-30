@@ -276,9 +276,11 @@ describe('OverviewRunHeader 细进度线', () => {
       sessions: [{ id: 'session-a', status: 'idle', sourceRunId: 'execution-a', origin: { kind: 'cron', id: 'job-a' } }] as never,
     });
     useCronStore.setState({ executionsByJobId: {} });
+    const loadExecutions = vi.spyOn(useCronStore.getState(), 'loadExecutions').mockResolvedValue(undefined);
     setRun(run({ status: 'completed' }), sessionTask([{ title: '整理成文', status: 'completed' }]));
     render(<OverviewRunHeader />);
     try {
+      expect(loadExecutions).toHaveBeenCalledExactlyOnceWith('job-a');
       expect(screen.getByTestId('overview-run-header-steps').textContent).toContain('已完成');
       const failed = { id: 'execution-other', jobId: 'job-a', sessionId: 'session-other', status: 'failed', scheduledAt: START, retryAttempt: 0 } as const;
       act(() => useCronStore.setState({ executionsByJobId: { 'job-a': [failed] } }));
@@ -291,6 +293,7 @@ describe('OverviewRunHeader 细进度线', () => {
       expect(screen.getByTestId('overview-run-header-dot').getAttribute('data-tone')).toBe('error');
     } finally {
       cleanup();
+      loadExecutions.mockRestore();
       useCronStore.setState({ executionsByJobId });
       useSessionStore.setState({ sessions });
     }

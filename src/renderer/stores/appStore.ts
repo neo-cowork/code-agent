@@ -408,11 +408,19 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
   setExpertPanelTab: (tab) => set({ expertPanelTab: tab }),
   closeSecondaryPages: () => set({ ...SECONDARY_PAGES_CLOSED }),
-  openCronCenterRuns: () => set({ ...SECONDARY_PAGES_CLOSED, showCronCenter: true, cronCenterRunsRequested: true, cronCenterJobDetailRequested: null }),
+  openCronCenterRuns: () => set({ ...SECONDARY_PAGES_CLOSED, showCronCenter: true, cronCenterRunsRequested: true }),
   clearCronCenterRunsRequest: () => set({ cronCenterRunsRequested: false }),
-  openCronCenterJobDetail: (jobId) => set({ ...SECONDARY_PAGES_CLOSED, showCronCenter: true, cronCenterJobDetailRequested: jobId, cronCenterRunsRequested: false }),
+  openCronCenterJobDetail: (jobId) => set({
+    ...SECONDARY_PAGES_CLOSED,
+    ...ALL_SETTINGS_FOCUS_CLEARED,
+    showSettings: false,
+    settingsReturnTo: null,
+    showCronCenter: true,
+    cronCenterJobDetailRequested: jobId,
+    cronCenterRunsRequested: false,
+  }),
   clearCronCenterJobDetailRequest: () => set({ cronCenterJobDetailRequested: null }),
-  setShowCronCenter: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showCronCenter: show }),
+  setShowCronCenter: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showCronCenter: show, cronCenterJobDetailRequested: null }),
   setShowTimeCapabilityCenter: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showTimeCapabilityCenter: show }),
   setShowFileExplorer: (show) => {
     const state = get();
