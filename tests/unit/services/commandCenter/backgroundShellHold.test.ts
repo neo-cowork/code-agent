@@ -5,7 +5,8 @@ import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskManager, TaskManagerEvent } from '../../../../src/host/task/TaskManager';
 import type { AgentEvent } from '../../../../src/shared/contract';
-import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../../src/shared/ipc';
+import { IPC_DOMAINS } from '../../../../src/shared/ipc';
+import type { IpcMain } from '../../../../src/host/platform';
 import {
   getSessionCommandCenter,
   SessionCommandCenter,
@@ -176,13 +177,20 @@ describe('SessionCommandCenter holds settle while the child own background shell
       expect(running).toMatchObject({ ok: true, output: expect.stringContaining('命令仍在运行') });
       expect(running).toMatchObject({ ok: true, output: expect.stringContaining(shellId) });
 
-      const handlers = new Map<string, (_event: unknown, request: IPCRequest) => Promise<IPCResponse>>();
-      registerTaskHandlers({ handle: (channel, handler) => handlers.set(channel, handler) } as Parameters<typeof registerTaskHandlers>[0],
-        () => null);
+      const handlers = new Map<string, Parameters<IpcMain['handle']>[1]>();
+      const ipc: IpcMain = {
+        handle: (channel, handler) => { handlers.set(channel, handler); },
+        on: vi.fn(),
+        removeHandler: vi.fn(),
+        removeAllListeners: vi.fn(),
+      };
+      registerTaskHandlers(ipc, () => null);
       const handler = handlers.get(IPC_DOMAINS.TASK);
       expect(handler).toBeDefined();
-      expect(await handler!(null, { action: 'cancelBackgroundTask', payload: { taskId: `shell:${shellId}` }, requestId: 'stop' }))
+      const ledgerId = `shell:${shellId}`;
+      expect(await handler!(null, { action: 'cancelBackgroundTask', payload: { taskId: ledgerId }, requestId: 'stop' }))
         .toMatchObject({ success: true, data: { cancelled: true } });
+      expect(getBackgroundTaskLedger().getTask(ledgerId)?.status).toBe('cancelled');
 
       await waitFor(() => h.woken.length === 1);
       const { resultText } = h.woken[0];
