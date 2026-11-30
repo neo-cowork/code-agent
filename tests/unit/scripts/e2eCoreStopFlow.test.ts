@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BACKGROUND_TASK_PREANNOUNCE } from '../../../src/shared/constants/backgroundTaskPreannounce';
 import type { AttemptEnv } from '../../../scripts/e2e-core/types';
 
 const { approveCardMock, sendMessageMock } = vi.hoisted(() => ({
@@ -31,9 +32,12 @@ const norm = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').tr
 const visible = (el: Element) => !el.closest('[hidden]');
 
 /** Playwright 定位器里 F09 用到的那几个方法，作用在 jsdom 的真实节点上（hasText 口径：压空白后子串匹配）。 */
-function locator(selector: string, hasText?: string) {
+function locator(selector: string, { hasText, visible: onlyVisible }: { hasText?: string | RegExp; visible?: boolean } = {}) {
   const els = () => [...document.querySelectorAll(selector)]
-    .filter((el) => hasText === undefined || norm(el.textContent).includes(norm(hasText)));
+    .filter((el) => onlyVisible === undefined || visible(el) === onlyVisible)
+    .filter((el) => hasText instanceof RegExp
+      ? hasText.test(norm(el.textContent))
+      : hasText === undefined || norm(el.textContent).includes(norm(hasText)));
   const handle = (el: Element) => ({
     isVisible: async () => visible(el),
     innerText: async () => el.textContent ?? '',
@@ -41,8 +45,9 @@ function locator(selector: string, hasText?: string) {
   });
   const loc = {
     all: async () => els().map(handle),
+    count: async () => els().length,
     first: () => loc,
-    filter: (opts: { hasText: string }) => locator(selector, opts.hasText),
+    filter: (opts: { hasText?: string | RegExp; visible?: boolean }) => locator(selector, opts),
     isVisible: async () => els().some(visible),
     innerText: async () => els()[0]?.textContent ?? '',
     click: async () => undefined,
@@ -69,6 +74,8 @@ const bodyNode = (paragraphs: string[], streaming: boolean, hidden = false) =>
   + `<div class="select-text"><div class="prose">${paragraphs.map((p) => `<p>${p}</p>`).join('\n')}</div>`
   + `${streaming ? '<span class="sr-only">正在生成</span>' : ''}</div></div></div>`;
 const turn = (...nodes: string[]) => `<div data-trace-turn-id="t1">${PROMPT_HTML}${nodes.join('')}</div>`;
+const delegationRow = (content: string) => `<div data-testid="tool-call-row-delegate_task">${content}</div>`;
+const cancelledRow = delegationRow('<span>⊘</span><div><span>已取消 ·</span><span title="已取消 · 派出后台任务">派出后台任务</span></div>');
 
 let tmpDir = '';
 
@@ -145,6 +152,79 @@ describe('e2e-core F09 stopFlow', () => {
     await expect(f09.steps[2].run(env)).resolves.toBeUndefined();
     expect(sendMessageMock).toHaveBeenCalledTimes(2);
     expect(sendMessageMock).toHaveBeenLastCalledWith(fakePage, '刚才抓到的第一个页面标题是什么？一句话回答');
+  });
+
+  it('step 1 prefers model text and keeps the original 40-character prefix when a handoff promise is also visible', async () => {
+    const output = '这里是助手已经输出的正文。'.repeat(5);
+    document.body.innerHTML = STOP_HTML + turn(
+      bodyNode([BACKGROUND_TASK_PREANNOUNCE.zh.generic, output], true),
+      delegationRow('正在派出后台任务'),
+    );
+    const env = createEnv();
+    env.sessionIds = [];
+    await f09.steps[0].run(env);
+    expect(env.scratch.visibleOutput).toBe(output.slice(0, 40));
+    expect(env.note).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [BACKGROUND_TASK_PREANNOUNCE.zh.generic, cancelledRow],
+    [BACKGROUND_TASK_PREANNOUNCE.zh.named.replace('{title}', '汇总 (Q4).'), delegationRow('<span>●</span><div><span title="汇总">汇总</span><span> · 已取消</span></div>')],
+    [BACKGROUND_TASK_PREANNOUNCE.en.generic, delegationRow('<span>⊘</span><div><span>Cancelled ·</span><span title="Started a background task">Started a background task</span></div>')],
+    [BACKGROUND_TASK_PREANNOUNCE.en.named.replace('{title}', 'Summarize (Q4).'), delegationRow('<span>●</span><div><span title="Summarize">Summarize</span><span> · was cancelled</span></div>')],
+  ])('passes after the same delegation becomes cancelled and the promise is retracted (%s)', async (promise, cancelled) => {
+    const env = createEnv();
+    env.sessionIds = [];
+    document.body.innerHTML = STOP_HTML + turn(bodyNode([promise], true), delegationRow('正在派出后台任务'));
+    await f09.steps[0].run(env);
+    document.body.innerHTML = COMPOSER_HTML + turn(cancelled);
+    await expect(f09.steps[2].run(env)).resolves.toBeUndefined();
+    expect(env.scratch.visibleOutput).toBeUndefined();
+    expect(env.note).toHaveBeenCalledWith('模型分支：委派后台任务');
+    expect(sendMessageMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('accepts a retained stopped preview only before tool execution (delegate executed: %s)', async (executed) => {
+    const promise = BACKGROUND_TASK_PREANNOUNCE.zh.generic;
+    const env = createEnv();
+    const replySnapshot = await env.readDb();
+    vi.mocked(env.readDb).mockResolvedValueOnce({
+      ...replySnapshot,
+      data: {
+        ...replySnapshot.data,
+        messages: [{
+          session_id: 'session-f09', role: 'assistant', content: `\n\n${promise}\n\n[cancelled]`,
+          metadata: '{"correlation":{"turnId":"turn-stop"}}', tool_calls: null, content_parts: null,
+        }],
+        toolEvents: executed ? [{ session_id: 'session-f09', tool_name: 'delegate_task', phase: 'begin' }] : [],
+      },
+    });
+    env.sessionIds = [];
+    document.body.innerHTML = STOP_HTML + turn(bodyNode([promise], true), delegationRow('正在派出后台任务'));
+    await f09.steps[0].run(env);
+    document.body.innerHTML = COMPOSER_HTML + turn(cancelledRow, bodyNode([promise], false));
+    if (executed) {
+      await expect(f09.steps[2].run(env)).rejects.toThrow('同一委派行可见且已取消，交付承诺已撤回');
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(f09.steps[2].run(env)).resolves.toBeUndefined();
+      expect(env.note).toHaveBeenCalledWith('停止发生在委派工具执行前，保留了流式预告');
+      expect(sendMessageMock).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it.each([
+    ['the recorded row is gone', turn() + `<div data-trace-turn-id="t2">${cancelledRow}</div>`],
+    ['the recorded row is still running', turn(delegationRow('<span>正在派出后台任务</span><span title="已取消 ·">已取消 ·</span>'))],
+    ['the promise is still visible', turn(cancelledRow, bodyNode([BACKGROUND_TASK_PREANNOUNCE.zh.generic], false))],
+  ])('fails the delegation check when %s', async (_reason, stoppedHtml) => {
+    const env = createEnv();
+    env.sessionIds = [];
+    document.body.innerHTML = STOP_HTML + turn(bodyNode([BACKGROUND_TASK_PREANNOUNCE.zh.generic], true), delegationRow('正在派出后台任务'));
+    await f09.steps[0].run(env);
+    document.body.innerHTML = COMPOSER_HTML + stoppedHtml;
+    await expect(f09.steps[2].run(env)).rejects.toThrow('同一委派行可见且已取消，交付承诺已撤回');
+    expect(sendMessageMock).toHaveBeenCalledTimes(1);
   });
 
   it('step 3 fails when the recorded assistant text is gone, even though the prompt URLs are still on the page', async () => {

@@ -2,6 +2,7 @@ import type { Message } from '../../../../shared/contract';
 import { formatToolCallForHistory } from '../../../agent/messageHandling/converter';
 import type { ModelMessage } from '../../../agent/loopTypes';
 import { modelVisibleToolOutput } from '../../../tools/toolResultMessageContent';
+import { modelVisibleTaskResultContent } from '../../../services/commandCenter/taskResultHandback';
 
 /**
  * Project one durable ledger message into the model-message shapes that can be
@@ -38,7 +39,7 @@ export function projectLedgerMessage(message: Message): ModelMessage[] {
 
   return [{
     role: message.role,
-    content: message.content,
+    content: modelVisibleTaskResultContent(message),
     ...(message.responsesOutput ? { responsesOutput: message.responsesOutput } : {}),
   }];
 }

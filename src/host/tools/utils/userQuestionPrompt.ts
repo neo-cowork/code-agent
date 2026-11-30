@@ -58,8 +58,12 @@ export interface PromptUserOptions {
 
 const pending = new Map<
   string,
-  { resolve: (r: UserQuestionResponse) => void; timeout: ReturnType<typeof setTimeout> }
+  { request: UserQuestionRequest; resolve: (r: UserQuestionResponse) => void; timeout: ReturnType<typeof setTimeout> }
 >();
+
+export function listPendingUserQuestions(): UserQuestionRequest[] {
+  return Array.from(pending.values(), ({ request }) => request);
+}
 
 let handlerRegistered = false;
 
@@ -144,7 +148,7 @@ export async function promptUserInChat(
             markDecisionRequestExpired(request.id, '用户问题');
             reject(new Error('timeout'));
           }, timeoutMs);
-        pending.set(request.id, { resolve, timeout });
+        pending.set(request.id, { request, resolve, timeout });
 
         if (opts.abortSignal) {
           opts.abortSignal.addEventListener(
