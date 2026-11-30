@@ -109,12 +109,22 @@ export function findChipMount(root: HTMLElement, key: string): HTMLElement | nul
   return listChipMounts(root).find((mount) => mount.getAttribute(COMPOSER_CHIP_KEY_ATTR) === key) ?? null;
 }
 
-/** 当前（非折叠）选区覆盖到的 chip 挂载点；无选区或选区折叠时为空。 */
-export function chipMountsInSelection(root: HTMLElement): HTMLElement[] {
+/**
+ * 一次原生删除会覆盖到的 chip 挂载点：当前（非折叠）选区，加上 beforeinput 的目标区间
+ * （光标折叠时删词 / 删到行首，区间来自 getTargetRanges）。
+ */
+export function chipMountsInEditRanges(root: HTMLElement, targetRanges: readonly StaticRange[]): HTMLElement[] {
+  const ranges: Range[] = [];
   const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return [];
-  const range = selection.getRangeAt(0);
-  return listChipMounts(root).filter((mount) => range.intersectsNode(mount));
+  if (selection && selection.rangeCount > 0 && !selection.isCollapsed) ranges.push(selection.getRangeAt(0));
+  for (const target of targetRanges) {
+    if (target.collapsed || !root.contains(target.startContainer) || !root.contains(target.endContainer)) continue;
+    const range = document.createRange();
+    range.setStart(target.startContainer, target.startOffset);
+    range.setEnd(target.endContainer, target.endOffset);
+    ranges.push(range);
+  }
+  return listChipMounts(root).filter((mount) => ranges.some((range) => range.intersectsNode(mount)));
 }
 
 /** 子树的纯文本长度（chip 零宽，<br> 记 1，防御浏览器可能产生的嵌套块）。 */

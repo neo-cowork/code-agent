@@ -454,3 +454,77 @@ describe('FB-3308 撤销快照只留一步', () => {
     expect(plainText()).toBe(DRAFT);
   });
 });
+
+describe('FB-3308 同类：光标折叠的删词 / 删到行首与部分选区撤销', () => {
+  /** 原生删到行首（光标折叠）：beforeinput 带 getTargetRanges（jsdom 未实现，按浏览器形状补在事件实例上）。 */
+  function nativeDeleteTarget(inputType: string, target: { start: [Node, number]; end: [Node, number] }) {
+    const root = editor();
+    const staticRange = new StaticRange({
+      startContainer: target.start[0], startOffset: target.start[1],
+      endContainer: target.end[0], endOffset: target.end[1],
+    });
+    const event = new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'getTargetRanges', { value: () => [staticRange] });
+    fireEvent(root, event);
+    const range = document.createRange();
+    range.setStart(...target.start);
+    range.setEnd(...target.end);
+    range.deleteContents();
+    fireEvent.input(root, { inputType });
+  }
+
+  function collapseCaretAtEnd() {
+    const range = document.createRange();
+    range.selectNodeContents(editor());
+    range.collapse(false);
+    select(range);
+  }
+
+  it('光标在行尾 ⌘Backspace 删到行首：目标区间覆盖的 skill chip 一起删掉，信封不挂该 skill', async () => {
+    const { onSend } = await withDraft({ skill: true });
+    collapseCaretAtEnd();
+    const root = editor();
+    nativeDeleteTarget('deleteSoftLineBackward', { start: [root, 0], end: [root, root.childNodes.length] });
+    expect(mocks.inlineChipsEdited).toHaveBeenLastCalledWith({ deletedBySelection: [SKILL_KEY], historyUndo: false });
+    await waitFor(() => expect(chipMounts('skill:')).toHaveLength(0));
+    expect(useComposerStore.getState().selectedSkillIds).toEqual([]);
+    typeText(NEW_DRAFT);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.context?.selectedSkillIds).toBeUndefined();
+  });
+
+  it('对照：目标区间只盖住文字（删一个词），skill chip 不动', async () => {
+    const { onSend } = await withDraft({ skill: true });
+    collapseCaretAtEnd();
+    const textNode = Array.from(editor().childNodes).find((node) => node.nodeType === 3 && (node as Text).data.includes(DRAFT))!;
+    nativeDeleteTarget('deleteWordBackward', { start: [textNode, 0], end: [textNode, 'Summarize '.length] });
+    expect(mocks.inlineChipsEdited).toHaveBeenLastCalledWith({ deletedBySelection: [], historyUndo: false });
+    expect(chipMounts('skill:')).toHaveLength(1);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.context?.selectedSkillIds).toEqual([SKILL_ID]);
+  });
+
+  it('部分选区只删中间那个附件，⌘Z 后信封里的附件顺序与删除前一致', async () => {
+    const files: MessageAttachment[] = ['agenda', 'minutes', 'actions'].map((name, index) => ({
+      ...FILE, id: `att-${name}`, name: `${name}.txt`, size: 10 + index, data: `${name} body`,
+    }));
+    const { onSend, ref } = renderComposer();
+    act(() => { ref.current!.addAttachments(files); });
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(3));
+    const root = editor();
+    const middle = chipMounts('file:att-minutes')[0];
+    const removed = [middle.previousSibling!, middle, middle.nextSibling!];
+    const after = middle.nextSibling!.nextSibling;
+    const range = document.createRange();
+    range.setStartBefore(removed[0]);
+    range.setEndAfter(removed[2]);
+    select(range);
+    nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(2));
+    nativeHistory('historyUndo', () => removed.forEach((node) => root.insertBefore(node, after)));
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(3));
+    typeText('Merge these into one summary');
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual(['att-agenda', 'att-minutes', 'att-actions']);
+  });
+});

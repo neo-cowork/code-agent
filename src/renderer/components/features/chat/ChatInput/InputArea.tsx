@@ -18,7 +18,7 @@ import { InlineComposerChip, type InlineChipView } from './InlineComposerChip';
 import {
   chipMountAfterCaret,
   chipMountBeforeCaret,
-  chipMountsInSelection,
+  chipMountsInEditRanges,
   chipRefFromMount,
   extractComposerPlainText,
   findChipMount,
@@ -113,7 +113,7 @@ export interface InputAreaProps {
 }
 
 export interface InlineChipsEdit {
-  /** 原生删除 / 剪切连同选区删掉的 chip（beforeinput 时在选区里、input 落定后已不在 DOM）；⌘⇧Z 重放那次删除同样计入 */
+  /** 原生删除 / 剪切连同选区删掉的 chip（beforeinput 时在选区或目标区间里、input 落定后已不在 DOM）；⌘⇧Z 重放那次删除同样计入 */
   deletedBySelection: string[];
   /** 原生撤销（⌘Z）：浏览器已把 DOM 还原 */
   historyUndo: boolean;
@@ -143,7 +143,7 @@ export function shouldBrowseHistoryOnArrowDown(value: string, selectionStart: nu
 // 稳定的空数组：props 缺省时避免每次渲染新引用触发对账 effect
 const NO_INLINE_CHIPS: InlineChipView[] = [];
 
-// FB-3308：会把选区连同 chip 一起删掉的原生编辑（Backspace / Delete / 剪切 / 删词删行）。
+// FB-3308：会把选区（或光标处的词 / 行）连同 chip 一起删掉的原生编辑（Backspace / Delete / 剪切 / 删词删行）。
 // 组字替换（deleteCompositionText）与拖放搬家的前半步（deleteByDrag）按插入类处理，chip 照旧保留。
 function isSelectionDeleteInput(inputType: string): boolean {
   return inputType.startsWith('delete') && inputType !== 'deleteCompositionText' && inputType !== 'deleteByDrag';
@@ -293,7 +293,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
       refreshEmptiness();
     }, [inlineChips, refreshEmptiness]);
 
-    // FB-3308：原生 beforeinput 先记下这次编辑会带走哪些 chip——删除类看选区覆盖，重做（重放那次删除）
+    // FB-3308：原生 beforeinput 先记下这次编辑会带走哪些 chip——删除类看选区与目标区间覆盖，重做（重放那次删除）
     // 看现有全部挂载点；插入类（打字 / 粘贴 / 拖放落下）不记，⌘A 后粘贴照旧保留 chip（#3819 / #3830）。
     // 不能在这里改 store：React 会在浏览器真正删除前的微任务里重渲染、抢先摘掉挂载点，原生 ⌘Z 就还原不回原位。
     useLayoutEffect(() => {
@@ -302,7 +302,10 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
       const handleBeforeInput = (event: InputEvent) => {
         const mounts = event.inputType === 'historyRedo'
           ? listChipMounts(root)
-          : isSelectionDeleteInput(event.inputType) ? chipMountsInSelection(root) : [];
+          : isSelectionDeleteInput(event.inputType)
+            // 没实现 getTargetRanges 的环境（jsdom）只看选区
+            ? chipMountsInEditRanges(root, (event as Partial<Pick<InputEvent, 'getTargetRanges'>>).getTargetRanges?.() ?? [])
+            : [];
         pendingChipDeleteRef.current = {
           inputType: event.inputType,
           keys: mounts.map((mount) => chipRefFromMount(mount).key),

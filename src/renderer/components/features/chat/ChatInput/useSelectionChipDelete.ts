@@ -28,6 +28,8 @@ interface DeletedChipsSnapshot {
   libraryItemIds: string[];
   sessionReferences: ConversationSessionReference[];
   artifactReferences: ConversationArtifactReference[];
+  /** 删除前各列表的先后（id），写回时按它排回原位（信封里的顺序与删除前一致） */
+  order: { attachments: string[]; skills: string[]; sessions: string[]; artifacts: string[] };
 }
 
 interface SelectionChipDeleteParams {
@@ -49,6 +51,18 @@ type LibraryPinCopy = Parameters<typeof showLibraryPinError>[1];
 function appendMissingById<T extends { id: string }>(current: T[], restored: T[]): T[] {
   const missing = restored.filter((item) => !current.some((existing) => existing.id === item.id));
   return missing.length > 0 ? [...current, ...missing] : current;
+}
+
+/** 按删除前的先后排回原位；删除后才加进来的条目排在最后、彼此先后不变。 */
+function inOriginalOrder<T>(items: T[], idOf: (item: T) => string, order: string[]): T[] {
+  const rank = (item: T, index: number) => {
+    const original = order.indexOf(idOf(item));
+    return original >= 0 ? original : order.length + index;
+  };
+  return items
+    .map((item, index) => ({ item, rank: rank(item, index) }))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ item }) => item);
 }
 
 // 与 @ 面板资料库行的钉住路径同口径（useAtMentionPanel 的 ensurePinned）：无会话写 composer 槽的
@@ -95,18 +109,22 @@ export function useSelectionChipDelete(params: SelectionChipDeleteParams): {
     snapshotRef.current = null;
     if (!snapshot) return;
     const { sessionId, setAttachments, setSessionReferences, setArtifactReferences } = latestRef.current;
+    const { order } = snapshot;
+    const byId = (item: { id: string }) => item.id;
     if (snapshot.attachments.length > 0) {
-      setAttachments((prev) => mergeAttachments(prev, snapshot.attachments, UI.MAX_ATTACHMENTS).attachments);
+      setAttachments((prev) => inOriginalOrder(
+        mergeAttachments(prev, snapshot.attachments, UI.MAX_ATTACHMENTS).attachments, byId, order.attachments,
+      ));
     }
     if (snapshot.skillIds.length > 0) {
       const store = useComposerStore.getState();
-      store.setSelectedSkillIds([...store.selectedSkillIds, ...snapshot.skillIds]);
+      store.setSelectedSkillIds(inOriginalOrder([...store.selectedSkillIds, ...snapshot.skillIds], (id) => id, order.skills));
     }
     if (snapshot.sessionReferences.length > 0) {
-      setSessionReferences((prev) => appendMissingById(prev, snapshot.sessionReferences));
+      setSessionReferences((prev) => inOriginalOrder(appendMissingById(prev, snapshot.sessionReferences), byId, order.sessions));
     }
     if (snapshot.artifactReferences.length > 0) {
-      setArtifactReferences((prev) => appendMissingById(prev, snapshot.artifactReferences));
+      setArtifactReferences((prev) => inOriginalOrder(appendMissingById(prev, snapshot.artifactReferences), byId, order.artifacts));
     }
     if (snapshot.libraryItemIds.length > 0) {
       repinLibraryItems(sessionId, snapshot.libraryItemIds, libraryCopy);
@@ -134,6 +152,12 @@ export function useSelectionChipDelete(params: SelectionChipDeleteParams): {
       libraryItemIds: idsOf('library'),
       sessionReferences: sessionReferences.filter((reference) => sessionIds.has(reference.id)),
       artifactReferences: artifactReferences.filter((reference) => artifactIds.has(reference.id)),
+      order: {
+        attachments: attachments.map((attachment) => attachment.id),
+        skills: [...useComposerStore.getState().selectedSkillIds],
+        sessions: sessionReferences.map((reference) => reference.id),
+        artifacts: artifactReferences.map((reference) => reference.id),
+      },
     };
     chips.forEach(removeInlineChip);
   }, [restoreDeletedChips]);
