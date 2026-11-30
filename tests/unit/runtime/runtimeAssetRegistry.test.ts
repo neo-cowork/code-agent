@@ -3,6 +3,7 @@ import {
   RUNTIME_ASSET_DEFINITIONS,
 } from '../../../src/host/runtime/runtimeAssetRegistry';
 import type { RuntimeAssetDefinition } from '../../../src/host/runtime/runtimeAssetRegistry';
+import { getRuntimeAssetDisplayKind } from '../../../src/shared/contract/update';
 
 /**
  * 按目标平台重载注册表。工厂函数本身不导出（只给单测 import 的导出会被生产死导出棘轮判红），
@@ -87,6 +88,25 @@ describe('runtimeAssetRegistry', () => {
       .toMatchObject({ hashKind: 'pinnedBinarySha256' });
     expect(linuxDefinitions.find((asset) => asset.id === 'rtk')?.pinnedHashes?.['linux-x64'])
       .toMatchObject({ hashKind: 'pinnedBinarySha256' });
+  });
+
+  it('registers whisper-cli as an optional on-demand tool binary on both macOS architectures', async () => {
+    for (const arch of ['arm64', 'x64']) {
+      const whisper = (await definitionsFor('darwin', arch)).find((asset) => asset.id === 'whisper-cli');
+      expect(whisper).toMatchObject({
+        kind: 'tool-binary',
+        delivery: 'optional',
+        resourceName: 'whisper-cli',
+        resourceKind: 'file',
+        platforms: ['darwin-arm64', 'darwin-x64'],
+        minDarwinRelease: '22.4',
+      });
+      expect(whisper?.pinnedHashes).toBeUndefined();
+      // 设置页按这个分组取本地化名字；认不出就会把英文 label 原样露给中文界面。
+      expect(getRuntimeAssetDisplayKind(whisper!)).toBe('localTranscription');
+    }
+    const linuxWhisper = (await definitionsFor('linux', 'x64')).find((asset) => asset.id === 'whisper-cli');
+    expect(linuxWhisper?.platforms).not.toContain('linux-x64');
   });
 
   it('marks macOS-only Swift helpers and app bundle unsupported on Linux', async () => {
