@@ -470,6 +470,7 @@ describe('delegate_session outcome telemetry (ADR-072 E6)', () => {
     try {
       const result = await executeDelegateSession({ action: 'create_new', content: 'fresh work' }, ctx, async () => ({ allow: true }));
       expect(result.ok).toBe(true);
+      expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ useSettingsPermissionDefault: true }));
       expect(trackNodeCalls).toHaveLength(1);
       expect(trackNodeCalls[0].event).toBe('delegate_session_outcome');
       expect(trackNodeCalls[0].properties).toEqual({ outcome: 'ok', code: 'ok', gate: 'none', action: 'create_new' });

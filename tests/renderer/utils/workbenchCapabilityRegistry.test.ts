@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { buildWorkbenchCapabilityRegistry } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import {
+  buildWorkbenchCapabilityRegistry,
+  buildWorkbenchMcpRegistryItem,
+  getWorkbenchCapabilityBlockedState,
+  type WorkbenchMcpRegistryItem,
+} from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import type { WorkbenchMcpCapability } from '../../../src/renderer/hooks/useWorkbenchCapabilities';
 
 describe('buildWorkbenchCapabilityRegistry', () => {
   it('maps raw skill, connector, and MCP state into one lifecycle registry', () => {
@@ -205,5 +211,68 @@ describe('buildWorkbenchCapabilityRegistry', () => {
       turnReadiness: 'blocked_high_risk',
       autoAllowed: false,
     });
+  });
+});
+
+describe('getWorkbenchCapabilityBlockedState (mcp)', () => {
+  const buildMcpItem = (overrides: Partial<WorkbenchMcpCapability>): WorkbenchMcpRegistryItem =>
+    buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id: 'github',
+      label: 'github',
+      selected: true,
+      status: 'lazy',
+      enabled: true,
+      transport: 'stdio',
+      toolCount: 0,
+      resourceCount: 0,
+      ...overrides,
+    });
+
+  it('says disabled, never lazy-loading, for enabled=false + status=lazy', () => {
+    const blocked = getWorkbenchCapabilityBlockedState(buildMcpItem({ enabled: false, status: 'lazy' }));
+
+    expect(blocked).toMatchObject({
+      code: 'mcp_disconnected',
+      detail: 'github 已停用，本轮不会调用。',
+      hint: '在连接器页重新启用后再试。',
+      severity: 'warning',
+    });
+  });
+
+  it('says disabled, never lazy-loading, for enabled=false + status=disconnected', () => {
+    const blocked = getWorkbenchCapabilityBlockedState(buildMcpItem({ enabled: false, status: 'disconnected' }));
+
+    expect(blocked).toMatchObject({
+      code: 'mcp_disconnected',
+      detail: 'github 已停用，本轮不会调用。',
+      hint: '在连接器页重新启用后再试。',
+      severity: 'warning',
+    });
+  });
+
+  it('says connects-when-needed for enabled=true + status=lazy', () => {
+    const blocked = getWorkbenchCapabilityBlockedState(buildMcpItem({ enabled: true, status: 'lazy' }));
+
+    expect(blocked).toMatchObject({
+      code: 'mcp_disconnected',
+      detail: 'github 需要时自动连接，目前还没连上。',
+      hint: '去 MCP Settings 检查服务状态后再试。',
+      severity: 'warning',
+    });
+  });
+
+  it('keeps the error copy for status=error', () => {
+    const blocked = getWorkbenchCapabilityBlockedState(buildMcpItem({ status: 'error' }));
+
+    expect(blocked).toMatchObject({
+      code: 'mcp_error',
+      detail: 'MCP github 当前状态为 error，本轮不会调用。',
+      severity: 'error',
+    });
+  });
+
+  it('returns no blocked reason for status=connected', () => {
+    expect(getWorkbenchCapabilityBlockedState(buildMcpItem({ status: 'connected' }))).toBeUndefined();
   });
 });

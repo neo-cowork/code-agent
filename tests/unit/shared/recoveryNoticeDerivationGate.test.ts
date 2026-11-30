@@ -41,6 +41,7 @@ const REQUIRED: Readonly<Record<string, string>> = {
   'src/host/agent/sessionRecovery.ts': 'stripTelemetryRecoveryNoticeOrResidue',
   'src/host/agent/runtime/conversationRuntimeContextBootstrap.ts': 'stripTelemetryRecoveryNoticeOrResidue',
   'src/host/agent/runtime/foregroundDenialHandoff.ts': 'stripTelemetryRecoveryNoticeOrResidue',
+  'src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce.ts': 'stripTelemetryRecoveryNoticeOrResidue',
   'src/host/tools/modules/commandCenter/sessionCommandCenter.ts': 'stripTelemetryRecoveryNoticeOrResidue',
   'src/host/session/completionSummaryService.ts': 'stripTelemetryRecoveryNoticeOrResidue',
   'src/host/lightMemory/conversationJudge.ts': 'stripTelemetryRecoveryNotice',
