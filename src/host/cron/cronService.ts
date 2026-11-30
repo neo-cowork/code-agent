@@ -689,8 +689,7 @@ export class CronService implements Disposable {
     const cached = this.executions.get(jobId) ?? [];
     // 条数已经盖住请求时才信缓存。任务列表的 limit=1 不能挡住角色页的 limit=20。
     if (cached.length >= limit) return cached.slice(-limit);
-    const persisted = loadCronExecutionsByJob(jobId, limit);
-    const merged = mergeCronExecutionWindow(cached, persisted, limit);
+    const merged = mergeCronExecutionWindow(cached, loadCronExecutionsByJob(jobId, limit), limit);
     if (cached.length === 0 && merged.length > 0) this.executions.set(jobId, merged);
     return merged;
   }
