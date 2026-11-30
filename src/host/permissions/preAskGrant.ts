@@ -8,6 +8,7 @@ import { getSessionAutomationService } from '../services/sessionAutomation/sessi
 import { matchAppGrant } from './appGrantStore';
 import { appGrantKey, type ComputerTargetApp } from './computerAppTarget';
 import { connectorToolGrantIdentity } from './connectorToolAccess';
+import { isCuaBundleTarget, requiresCuaBundleBoundGrant } from './cuaAppTarget';
 import { resolveRunGrantScopeForLookup } from './runGrantScope';
 import { matchToolGrant } from './toolGrantStore';
 
@@ -40,12 +41,17 @@ export function resolvePreAskGrant(input: {
   ) {
     return null;
   }
-  if (input.computerApp && matchAppGrant(input.sessionId ?? '', input.computerApp)) {
-    return {
-      ledgerReason: `app_grant:${appGrantKey(input.computerApp)}`,
-      traceRule: 'app_grant',
-      traceDetail: `app grant hit: ${input.computerApp.name}`,
-    };
+  if (input.computerApp) {
+    const app = input.computerApp;
+    const scope = requiresCuaBundleBoundGrant(app) ? 'cua-bundle-only'
+      : isCuaBundleTarget(input.toolName, app) ? 'cua-bundle' : 'legacy';
+    if (matchAppGrant(input.sessionId ?? '', app, undefined, scope)) {
+      return {
+        ledgerReason: `app_grant:${appGrantKey(app)}`,
+        traceRule: 'app_grant',
+        traceDetail: `app grant hit: ${app.name}`,
+      };
+    }
   }
   // N-PERM-GRANT-TIERS：host 侧工具授权两档。target 精确一致（null 只匹配 null），
   // run 档只在授权所属会话内命中。排在 standingGrants 之前：时间盒比永久授权窄。
