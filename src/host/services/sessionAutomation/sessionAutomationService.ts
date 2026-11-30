@@ -229,7 +229,7 @@ function buildEventMessage(record: SessionAutomationRecord, input: RecordAutomat
     lines.push(`下一步：已发送交接提示词${nextStage?.title ? `「${nextStage.title}」` : ''}`);
   }
   const nextRun = formatTimestamp(input.nextRunAt ?? record.nextRunAt);
-  if (nextRun && ACTIVE_STATUSES.has(input.status ?? record.status)) {
+  if (nextRun && (input.recordStatus === 'active' || ACTIVE_STATUSES.has(input.status ?? record.status))) {
     lines.push(`下次运行：${nextRun}`);
   }
   return lines.join('\n');
