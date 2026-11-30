@@ -187,6 +187,24 @@ describe('LibraryService', () => {
     expect(service.getPin('sess_2')).toEqual({ sessionId: 'sess_2', itemIds: [], addedAt: 0 });
   });
 
+  it('FB-2140: setPinnedItems 对已删除或不可读的本地资料文件抛 LIBRARY_FILE_UNREADABLE，但允许取消已钉条目', async () => {
+    const uploaded = await service.importFile({ sourcePath: writeSource('gone.txt', 'hello') }, 1000);
+    fs.unlinkSync(uploaded.pathOrUri);
+
+    expect(() => service.setPinnedItems('sess_unreadable', [uploaded.id], 2000)).toThrow('LIBRARY_FILE_UNREADABLE');
+
+    // 同一批里有可读文件时，可读的照常落库，坏的不钉（不能因为一个坏文件丢掉整批引用）
+    const good = await service.importFile({ sourcePath: writeSource('good.txt', 'fine') }, 1002);
+    expect(() => service.setPinnedItems('sess_mixed', [good.id, uploaded.id], 2001)).toThrow('LIBRARY_FILE_UNREADABLE');
+    expect(service.getPin('sess_mixed').itemIds).toEqual([good.id]);
+
+    // 若文件是在已钉之后才被外部删掉，用户点 × 取消 pin 不得报错卡死
+    const ok = await service.importFile({ sourcePath: writeSource('still-here.txt', 'world') }, 1001);
+    service.setPinnedItems('sess_remove', [ok.id], 2001);
+    fs.unlinkSync(ok.pathOrUri);
+    expect(service.setPinnedItems('sess_remove', [], 2002).itemIds).toEqual([]);
+  });
+
   it('不支持的格式进入 failed，重试仍保留真实原因', async () => {
     const item = await service.importFile({ sourcePath: writeSource('archive.bin', 'bytes') }, 1000);
     expect(item.learnStatus).toBe('failed');
