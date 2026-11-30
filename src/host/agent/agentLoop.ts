@@ -548,6 +548,11 @@ export class AgentLoop {
     return this.runFinalizer.whenPostTerminalWorkSettled();
   }
 
+  canStop(): boolean {
+    // A stop can join an existing cancellation while the loop unwinds.
+    return this.ctx.control.isCancelled || !this.ctx.control.isSettled;
+  }
+
   async cancel(reason?: RunCancelReason): Promise<void> {
     await this.conversationRuntime.cancel(reason);
   }
