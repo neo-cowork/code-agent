@@ -71,7 +71,7 @@ function mentionsChatSource(prompt: string): boolean {
 /** 运行会话没有工作文件夹时追加的系统提示：别在主目录/数据目录里翻找，也别说「文件夹是空的」。 */
 export const CRON_NO_WORKING_FOLDER_NOTICE =
   '本任务没有选定工作文件夹，当前运行目录不是用户的文件夹：不要到主目录、应用数据目录或其他位置翻找文件，也不要说「文件夹是空的」。'
-  + '如果任务需要读取用户的文件或文件夹，请直接告诉用户「这个任务还没有选择工作文件夹」，请他先编辑任务选一个文件夹再运行，然后停止；不需要文件的任务照常完成。';
+  + '如果任务需要读取或写入文件，不要调用工具检查当前目录或寻找文件。用用户写任务时使用的语言说明这个任务还没有选择工作文件夹，请他先编辑任务选一个文件夹再运行。在 <cron_summary> 中写明原因并另起一行写 outcome: not_done，然后停止。不需要文件的任务照常完成。';
 
 export function buildCronAgentPrompt(
   prompt: string,
@@ -117,6 +117,7 @@ export function buildCronAgentPrompt(
   const deliveryDigestInstruction =
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + `摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（${mustTodayDefinition}，can_wait = 可以稍后处理，fyi = 仅供参考）。`
+    + '如果本次没有完成任务（例如缺少必要条件、必要步骤未获同意，或没有做出任务要求的结果），请在摘要中用日常用语说明原因，并在块内另起一行写 outcome: not_done。按要求检查后确认没有新情况属于完成任务，不要写这一行。'
     + '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。';
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';
   // notifyWhen 打扰判据（N-CRON-RESTATE-HUMAN-WHEN）：设置后让模型自判本次是否

@@ -10,6 +10,8 @@
 // ============================================================================
 
 import { buildScheduledSessionTitle, type CronNotificationLocale } from '../../shared/i18n/cronNotificationTitle';
+import { CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
+import { isIncompleteCronResult, readCronDigestReason } from '../../shared/cronRunDigest';
 import { CRON_GUARDRAILS } from '../../shared/constants';
 import type { AgentAction, CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
 import { normalizeErrorMessage } from '../lightMemory/failureJournal';
@@ -336,6 +338,8 @@ export function notifyCronAgentExecution(
       : undefined;
     // 需处理标记：被拒且无产出的完成轮，通知点名第一条被拒命令与原因（Rework r2）。
     const permissionDenied = succeeded ? readCronPermissionDenied(execution.result) : undefined;
+    const incomplete = succeeded && definition.runsOn !== 'cloud' && isIncompleteCronResult(execution.result);
+    const digest = (execution.result as { digest?: unknown } | undefined)?.digest;
     notificationService.notifyTaskComplete(
       {
         sessionId: execution.sessionId ?? '',
@@ -344,7 +348,9 @@ export function notifyCronAgentExecution(
         summary: succeeded
           ? permissionDenied
             ? buildPermissionDeniedNoticeSummary(permissionDenied, locale)
-            : readCronAlertReason(execution.result) ?? copy.completed
+            : incomplete
+              ? readCronDigestReason(digest) ?? CRON_RUN_INCOMPLETE_SUMMARY[locale]
+              : readCronAlertReason(execution.result) ?? copy.completed
           : presentation
             ? `${copy.failed}${presentation.kind === 'cloud_unavailable'
               ? execution.error ?? copy.unknownError
@@ -353,6 +359,7 @@ export function notifyCronAgentExecution(
         duration: execution.duration ?? 0,
         toolsUsed: [],
         succeeded,
+        ...(incomplete ? { incomplete: true } : {}),
         ...(loginWall ? { code: CRON_LOGIN_WALL_STOP, siteOrigin: loginWall.siteOrigin } : {}),
         ...(presentation
           ? {
