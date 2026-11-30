@@ -19,6 +19,7 @@ import {
 } from './runtimeAssetResolver';
 import {
   CURRENT_RUNTIME_ASSET_PLATFORM,
+  meetsMinDarwinRelease,
   RUNTIME_ASSET_DEFINITIONS,
   type RuntimeAssetDefinition,
 } from './runtimeAssetRegistry';
@@ -117,7 +118,8 @@ export async function getRuntimeAssetsStatus(
 
   const definitions = RUNTIME_ASSET_DEFINITIONS;
   const assets = definitions.map((definition): RuntimeAssetStatusEntry => {
-    const supported = !definition.platforms || definition.platforms.includes(platform);
+    const supported = (!definition.platforms || definition.platforms.includes(platform))
+      && meetsMinDarwinRelease(definition);
     const activeRecord = active?.assets[definition.id];
     const nodeModules = (definition.nodeModules ?? []).map((name): RuntimeAssetModuleStatus => {
       const modulePath = resolveNodeModule(name, resolverOptions);
