@@ -33,7 +33,7 @@ import { getSessionSkillService } from '../../../services/skills/sessionSkillSer
 import { getSessionTodos } from '../../../agent/todoParser';
 import { getToolSearchService } from '../../../services/toolSearch';
 import type { CheckAndAutoCompressOptions, ContextAssemblyCtx } from './shared';
-import { cachedReaddirSync, logger } from './shared';
+import { cachedReaddirSync, isMainSessionCheckpointAgent, logger } from './shared';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { getCheckpointWriterService } from '../../checkpointWriterService';
 
@@ -429,7 +429,8 @@ export async function checkAndAutoCompress(
       workingDirectory: ctx.runtime.workingDirectory,
       rootDir: ctx.runtime.checkpointRootDir,
     });
-    const existingCheckpoint = !ctx.runtime.agentId
+    const isMainCheckpointAgent = isMainSessionCheckpointAgent(ctx.runtime);
+    const existingCheckpoint = isMainCheckpointAgent
       ? await readExistingCheckpointStore(paths)
       : null;
     const checkpointRebuildAvailable = Boolean(
@@ -450,7 +451,7 @@ export async function checkAndAutoCompress(
       checkpointRebuildAvailable,
       checkpointRebuildAlreadyInserted: checkpointWatermark !== undefined
         && ctx.runtime.contextHealth.checkpointRebuildLastWatermarkId === checkpointWatermark,
-      isMainAgent: !ctx.runtime.agentId,
+      isMainAgent: isMainCheckpointAgent,
       compressionEnabled: compressorConfig.enabled,
       providerConfirmedOverflow: options?.providerConfirmedOverflow,
     });

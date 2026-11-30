@@ -96,6 +96,7 @@ vi.mock('axios', async (importOriginal) => {
 });
 
 import { runCheckpointWriterAgent } from '../../../src/host/agent/checkpointWriterAgent';
+import { isMainSessionCheckpointAgent } from '../../../src/host/agent/runtime/contextAssembly/shared';
 import {
   compactModelSummarizeWithMetadata,
   resetCompactModel,
@@ -360,5 +361,12 @@ describe('user-only endpoint routing for checkpoint writer and compaction summar
       expect(url.toLowerCase()).not.toContain('moonshot');
     }
     expect(h.captured[0]?.authorization).toBe(`Bearer ${USER_API_KEY}`);
+  });
+
+  it('recognizes AgentOrchestrator main-session agentId="default" while excluding subagents and auxiliary runs', () => {
+    expect(isMainSessionCheckpointAgent({ agentId: undefined })).toBe(true);
+    expect(isMainSessionCheckpointAgent({ agentId: 'default' })).toBe(true);
+    expect(isMainSessionCheckpointAgent({ agentId: 'default', auxiliaryRun: true })).toBe(false);
+    expect(isMainSessionCheckpointAgent({ agentId: 'researcher' })).toBe(false);
   });
 });
