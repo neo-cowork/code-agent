@@ -1,0 +1,206 @@
+// @vitest-environment jsdom
+// ============================================================================
+// N-CONNECTOR-APP-CARDS-VIEW 验收④：连接器自带界面（MCP Apps）在工具步骤里的渲染。
+// 生产入口 ToolCallDisplay：工具结果 metadata.mcpApp → readAppResource → 外层沙箱 iframe → 握手。
+// - initialized 之前文字结果照常显示；之后界面卡接替，先发 tool-input 再发 tool-result
+// - size-changed 夹到上限；其余请求一律 -32601；非 iframe 来源的消息不认
+// - 握手超时 / 读取错误码 / 非 mcp-app 类型：都留在文字结果，不出框
+// ============================================================================
+import React from 'react';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ToolCall } from '../../../src/shared/contract';
+import { MCP_APP_FRAME_MAX_HEIGHT_PX, MCP_TIMEOUTS } from '../../../src/shared/constants';
+
+const ipc = vi.hoisted(() => ({ invokeDomain: vi.fn() }));
+
+vi.mock('../../../src/renderer/services/ipcService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/renderer/services/ipcService')>();
+  const ipcService = { ...actual.ipcService, invokeDomain: ipc.invokeDomain };
+  return { ...actual, ipcService, default: ipcService };
+});
+
+vi.mock('../../../src/renderer/stores/sessionStore', () => ({
+  useSessionStore: (selector: (value: { currentSessionId: string }) => unknown) =>
+    selector({ currentSessionId: 'session-1' }),
+}));
+
+import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
+import { DomainInvokeError } from '../../../src/renderer/services/ipcService';
+
+const SANDBOX_ORIGIN = 'http://127.0.0.1:47123';
+const SANDBOX_URL = `${SANDBOX_ORIGIN}/mcp-app-sandbox.html`;
+const TIME = '2026-11-29T08:30:00.000Z';
+const APP_HTML = '<!doctype html><main>clock</main>';
+
+function appToolCall(overrides: Partial<ToolCall> = {}): ToolCall {
+  return {
+    id: 'call-clock',
+    name: 'mcp__clock__get-time',
+    arguments: { city: 'Shanghai' },
+    result: {
+      toolCallId: 'call-clock',
+      success: true,
+      output: TIME,
+      metadata: {
+        mcpApp: { serverName: 'clock', resourceUri: 'ui://get-time/mcp-app.html' },
+        mcpStructuredContent: { time: TIME },
+      },
+    },
+    ...overrides,
+  };
+}
+
+function renderCall(toolCall: ToolCall) {
+  return render(<ToolCallDisplay toolCall={toolCall} index={0} total={1} />);
+}
+
+function textResultVisible(): boolean {
+  return (screen.getByTestId('tool-call-row-mcp__clock__get-time').textContent ?? '').includes(TIME);
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function frameElement(): HTMLIFrameElement {
+  return screen.getByTestId('mcp-app-frame').querySelector('iframe') as HTMLIFrameElement;
+}
+
+function fromSandbox(frame: HTMLIFrameElement, data: unknown, overrides: Partial<MessageEventInit> = {}) {
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      data,
+      origin: SANDBOX_ORIGIN,
+      source: frame.contentWindow,
+      ...overrides,
+    }));
+  });
+}
+
+beforeEach(() => {
+  ipc.invokeDomain.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe('ToolCallDisplay · MCP app frame', () => {
+  it('keeps the text result until initialized, then sends tool-input before tool-result and takes over', async () => {
+    ipc.invokeDomain.mockResolvedValue({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+    renderCall(appToolCall());
+    await flush();
+
+    expect(ipc.invokeDomain).toHaveBeenCalledWith('domain:mcp', 'readAppResource', {
+      serverName: 'clock',
+      resourceUri: 'ui://get-time/mcp-app.html',
+    });
+    const frame = frameElement();
+    expect(frame.getAttribute('src')).toBe(SANDBOX_URL);
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin');
+    expect(screen.getByTestId('mcp-app-frame').getAttribute('data-state')).toBe('loading');
+    expect(textResultVisible()).toBe(true);
+
+    const sent: unknown[] = [];
+    const targets: string[] = [];
+    vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(((message: unknown, targetOrigin: string) => {
+      sent.push(message);
+      targets.push(targetOrigin);
+    }) as typeof window.postMessage);
+
+    fromSandbox(frame, { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready', params: {} });
+    expect(sent.at(-1)).toEqual({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params: { html: APP_HTML } });
+
+    fromSandbox(frame, { jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'clock', version: '1' }, appCapabilities: {} } });
+    expect(sent.at(-1)).toMatchObject({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        protocolVersion: '2026-01-26',
+        hostInfo: { name: 'agent-neo' },
+        hostCapabilities: {},
+        hostContext: { theme: expect.stringMatching(/^(light|dark)$/), displayMode: 'inline' },
+      },
+    });
+
+    // 不是这个 iframe 发来的 initialized 不算数（同源页面、别的窗口伪造）
+    fromSandbox(frame, { jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, { source: window });
+    fromSandbox(frame, { jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, { origin: 'http://localhost:8180' });
+    expect(screen.getByTestId('mcp-app-frame').getAttribute('data-state')).toBe('loading');
+    expect(sent.map((message) => (message as { method?: string }).method)).not.toContain('ui/notifications/tool-result');
+    expect(textResultVisible()).toBe(true);
+
+    fromSandbox(frame, { jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
+    const methods = sent.map((message) => (message as { method?: string }).method);
+    expect(methods.slice(-2)).toEqual(['ui/notifications/tool-input', 'ui/notifications/tool-result']);
+    expect(sent.at(-2)).toEqual({ jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: { city: 'Shanghai' } } });
+    expect(sent.at(-1)).toEqual({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { content: [{ type: 'text', text: TIME }], structuredContent: { time: TIME }, isError: false },
+    });
+    expect(new Set(targets)).toEqual(new Set([SANDBOX_ORIGIN]));
+    expect(screen.getByTestId('mcp-app-frame').getAttribute('data-state')).toBe('ready');
+    expect(textResultVisible()).toBe(false);
+
+    fromSandbox(frame, { jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { width: 400, height: 220 } });
+    expect(frame.style.height).toBe('220px');
+    fromSandbox(frame, { jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: 99_999 } });
+    expect(frame.style.height).toBe(`${MCP_APP_FRAME_MAX_HEIGHT_PX}px`);
+
+    // 第一刀不代理界面发起的请求：tools/call、ui/open-link、ui/message、ping 一律 -32601
+    for (const [id, method] of [[2, 'tools/call'], [3, 'ui/open-link'], [4, 'ui/message'], [5, 'ping']] as const) {
+      fromSandbox(frame, { jsonrpc: '2.0', id, method, params: {} });
+      expect(sent.at(-1)).toEqual({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
+    }
+  });
+
+  it('stays on the text result when the handshake does not finish in time', async () => {
+    vi.useFakeTimers();
+    ipc.invokeDomain.mockResolvedValue({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+    renderCall(appToolCall());
+    await flush();
+    expect(screen.getByTestId('mcp-app-frame').getAttribute('data-state')).toBe('loading');
+
+    act(() => {
+      vi.advanceTimersByTime(MCP_TIMEOUTS.APP_HANDSHAKE + 1);
+    });
+
+    expect(screen.queryByTestId('mcp-app-frame')).toBeNull();
+    expect(textResultVisible()).toBe(true);
+  });
+
+  it.each(['MCP_APP_SERVER_UNAVAILABLE', 'MCP_APP_READ_FAILED', 'MCP_APP_UNSUPPORTED_CONTENT'])(
+    'stays on the text result when readAppResource answers %s (offline server / non mcp-app mimeType)',
+    async (code) => {
+      ipc.invokeDomain.mockRejectedValue(new DomainInvokeError(code, code));
+      renderCall(appToolCall());
+      await flush();
+
+      expect(screen.queryByTestId('mcp-app-frame')).toBeNull();
+      expect(textResultVisible()).toBe(true);
+    },
+  );
+
+  it('does not touch tools without a UI link or failed results', async () => {
+    renderCall(appToolCall({ result: { toolCallId: 'call-clock', success: true, output: TIME } }));
+    cleanup();
+    renderCall(appToolCall({
+      result: {
+        toolCallId: 'call-clock',
+        success: false,
+        error: 'boom',
+        metadata: { mcpApp: { serverName: 'clock', resourceUri: 'ui://get-time/mcp-app.html' } },
+      },
+    }));
+    await flush();
+
+    expect(ipc.invokeDomain).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('mcp-app-frame')).toBeNull();
+  });
+});
