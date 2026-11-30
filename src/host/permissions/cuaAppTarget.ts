@@ -29,6 +29,7 @@
 import { MCP_TIMEOUTS } from '../../shared/constants';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import type { ComputerTargetApp } from './computerAppTarget';
+import { resolveCuaAppBundleName } from './cuaAppBundleName';
 
 /** 不面向单个应用的工具：桌面/会话元数据、agent cursor、录制状态、驱动自身健康。 */
 const METADATA_CUA_TOOLS = new Set([
@@ -200,12 +201,16 @@ function parseToolRecords(
   );
 }
 
-function appFromPidAndEntry(pid: number, entry: Record<string, unknown> | undefined): ComputerTargetApp | null {
+function bundleNameEntry(entry: Record<string, unknown> | undefined) {
+  return entry && { path: cleanText(entry.launch_path), name: cleanText(entry.name) };
+}
+
+async function appFromPidAndEntry(pid: number, entry: Record<string, unknown> | undefined): Promise<ComputerTargetApp | null> {
   if (entry?.pid !== pid) return null;
   const name = cleanText(entry.name);
   const bundleId = cleanText(entry.bundle_id);
-  if (!name && !bundleId) return null;
-  return bundleId ? { name: name ?? bundleId, bundleId } : { name: name as string };
+  if (bundleId) return { name: await resolveCuaAppBundleName(bundleId, bundleNameEntry(entry)), bundleId };
+  return name ? { name } : null;
 }
 
 function appFromWindowEntry(windowId: number, entry: Record<string, unknown> | undefined): ComputerTargetApp | null {
@@ -217,7 +222,7 @@ function appFromWindowEntry(windowId: number, entry: Record<string, unknown> | u
 /**
  * 解析一次 cua-driver 原生工具调用的按应用授权目标。
  * - 非 cua-driver 工具 / metadata / desktop-read → { kind: 'none' }（不卡，不反查）
- * - launch_app → 参数 bundle_id（优先）/ name 直接构成身份
+ * - launch_app → bundle_id 优先，名称取驱动反查与应用包本地化资源；只有 name 时沿用参数
  * - 其余（app-content read + app-action）→ pid 实时反查 list_apps；
  *   只有 window_id 时反查 list_windows
  * - 反查失败 / 既无 pid 又无 window_id → { kind: 'unresolved' }：调用方不得再碰驱动
@@ -234,7 +239,11 @@ export async function resolveCuaAppTarget(
   if (tool === 'launch_app') {
     const bundleId = cleanText(params?.bundle_id);
     const name = cleanText(params?.name);
-    if (bundleId) return { kind: 'app', app: { name: name ?? bundleId, bundleId } };
+    if (bundleId) {
+      const records = parseToolRecords(await lookup('list_apps', {}), 'apps');
+      const entry = records?.find((record) => cleanText(record.bundle_id) === bundleId);
+      return { kind: 'app', app: { name: await resolveCuaAppBundleName(bundleId, bundleNameEntry(entry)), bundleId } };
+    }
     if (name) return { kind: 'app', app: { name } };
     return {
       kind: 'unresolved',
@@ -245,7 +254,7 @@ export async function resolveCuaAppTarget(
   const pid = typeof params?.pid === 'number' ? params.pid : undefined;
   if (pid !== undefined) {
     const records = parseToolRecords(await lookup('list_apps', {}), 'apps');
-    const app = appFromPidAndEntry(pid, records?.find((entry) => entry.pid === pid));
+    const app = await appFromPidAndEntry(pid, records?.find((entry) => entry.pid === pid));
     if (app) return { kind: 'app', app };
     return {
       kind: 'unresolved',
