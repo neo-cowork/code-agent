@@ -101,6 +101,7 @@ export interface TaskRecord {
   failed?: boolean;
   /** 后台任务失败原因的类别；渲染层据此给出「下一步」一句 */
   failureCategory?: TaskBlockedCategory;
+  failureNextStep?: string;
   /** 失败的原始报错全文；行上默认不显示，点开「查看原始报错」才渲染 */
   failureDetail?: string;
 }
