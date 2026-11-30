@@ -8,8 +8,9 @@ import { parseFileActionHref } from './fileActionHref';
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMathPandoc);
 const actionSuffix = /\(!(?:open|preview)(?=[:?)])/y;
 const fileActionMarkup = /\(!(?:open|preview)[:?)]/;
+const pathContinuation = /[\p{L}\p{N}\p{M}._/%~+\\()\-]/u;
 
-function readActionSuffix(source: string, start: number, limit: number) {
+function readActionSuffix(source: string, start: number, limit: number, label: string) {
   actionSuffix.lastIndex = start;
   if (!actionSuffix.test(source)) return;
 
@@ -20,16 +21,27 @@ function readActionSuffix(source: string, start: number, limit: number) {
   for (let pos = payloadStart; pos < limit; pos++) {
     const char = source[pos];
     if (/[\s<>`]/.test(char)) break;
+    if (end !== undefined && !pathContinuation.test(char)) break;
     if (char === '\\' && /[()\\]/.test(source[pos + 1] ?? '')) {
       pos++;
     } else if (char === '(') {
       depth++;
     } else if (char === ')' && --depth === 0) {
-      if (end !== undefined) literalCloses.push(end - 1);
+      if (end !== undefined) {
+        const tail = source.slice(end, pos);
+        // A bare word beside the link could be prose. Recover it only if it completes the label's path.
+        if (!/[./\\]/.test(tail) && parseFileActionHref(source.slice(start + 1, pos))?.target !== label) break;
+        literalCloses.push(end - 1);
+      } else if (parseFileActionHref(source.slice(start + 1, pos))?.target === label) {
+        // The first close already gives the exact filename. The following text is prose.
+        end = pos + 1;
+        break;
+      }
       end = pos + 1;
       // Only a contiguous path continuation with another close can turn this
       // delimiter into a literal parenthesis. Bare actions have no payload.
-      if (pos === payloadStart || !/[\p{L}\p{N}._/%~+\\-]/u.test(source[end] ?? '')) break;
+      const next = source[end];
+      if (pos === payloadStart || next === ')' || !pathContinuation.test(next ?? '')) break;
       depth = 1;
     }
   }
@@ -65,7 +77,7 @@ export function normalizeFileActionLinks(source: string): string {
         || next?.type !== 'text' || next.position?.start.offset !== end
         || source[start - 1] === '!' || /[\r\n]/.test(source.slice(start, end))) return;
 
-      const action = readActionSuffix(source, end, limit);
+      const action = readActionSuffix(source, end, limit, child.value);
       if (!action) return;
 
       // An inline code label is literal, including Markdown punctuation in the filename.

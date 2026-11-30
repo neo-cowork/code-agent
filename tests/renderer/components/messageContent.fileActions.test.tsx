@@ -76,6 +76,7 @@ describe('MessageContent file actions', () => {
   it.each([
     ['`notes)final.html`(!open:notes)final.html)', 'notes)final.html', 'notes)final.html'],
     ['`Report`(!preview?path=out/q3)final.html)', 'Report', 'out/q3)final.html'],
+    ['`notes)final`(!preview:notes)final)', 'notes)final', 'notes)final'],
   ])('repairs an unmatched closing parenthesis in %s without truncating the path', async (content, label, target) => {
     const { openPreview, workingDirectory } = useAppStore.getState();
     const preview = vi.fn();
@@ -98,6 +99,25 @@ describe('MessageContent file actions', () => {
     const view = render(<MessageContent content={content} isUser={false} />);
     expect(await view.findByRole('button', { name: 'example.html' })).toBeTruthy();
     expect(view.container.textContent).toBe(expectedText);
+  });
+
+  it.each([
+    ['`example.html`(!open:example.html)已保存。详见第1)节。', 'example.html', '已保存。详见第1)节。'],
+    ['(`Example`(!open:example.html)see appendix)', 'Example', 'see appendix)'],
+    ['`example.html`(!open:example.html)appendix.md)', 'example.html', 'appendix.md)'],
+    ['`Example`(!open:example.html)已保存。详见1.md)', 'Example', '已保存。详见1.md)'],
+  ])('preserves prose after a complete file action: %s', async (content, label, prose) => {
+    const { openPreview, workingDirectory } = useAppStore.getState();
+    const preview = vi.fn();
+    useAppStore.setState({ openPreview: preview, workingDirectory: '' });
+    try {
+      const view = render(<MessageContent content={content} isUser={false} />);
+      fireEvent.click(await view.findByRole('button', { name: label }));
+      expect.soft(view.container.textContent).toContain(prose);
+      expect.soft(preview).toHaveBeenCalledExactlyOnceWith('example.html');
+    } finally {
+      act(() => useAppStore.setState({ openPreview, workingDirectory }));
+    }
   });
 
   it.each([
