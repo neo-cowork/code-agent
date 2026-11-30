@@ -15,6 +15,10 @@ import {
 } from '../../../src/renderer/components/StatusBar/modelSwitcherTooltips';
 import { TaskStrategySettingsPanel } from '../../../src/renderer/components/features/settings/tabs/TaskStrategySettingsPanel';
 import { BuiltinModelList, type BuiltinRow } from '../../../src/renderer/components/features/settings/tabs/VisualModelsSettings';
+import { buildModelProviderIdentity } from '../../../src/host/model/modelDecision';
+import { FallbackBanner } from '../../../src/renderer/components/features/chat/MessageBubble/FallbackBanner';
+import { RouteTraceChip } from '../../../src/renderer/components/features/chat/RouteTraceChip';
+import { encodeModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -313,4 +317,80 @@ describe('customProviderLabel across switcher, tooltips, task strategy, and visu
       );
     },
   );
+});
+
+describe('custom provider labels in chat diagnostics', () => {
+  const cases = [
+    ['zh', 'custom-provider', undefined, '自定义模型服务'],
+    ['zh', 'custom-provider-2', undefined, '自定义模型服务 2'],
+    ['en', 'custom-provider', undefined, 'Custom provider'],
+    ['en', 'custom-provider-2', undefined, 'Custom provider 2'],
+    ['en', 'custom-provider', 'Company Model', 'Company Model'],
+  ] as const;
+
+  it.each(cases)('labels FallbackBanner in %s for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language });
+    const providerIdentity = buildModelProviderIdentity(provider, { [provider]: { displayName } });
+    expect(providerIdentity?.sourceLabel).toBe(displayName ?? provider);
+    const model = 'relay-model';
+    const { container } = render(
+      <FallbackBanner
+        defaultExpanded
+        content={encodeModelFallbackNotice({
+          from: `${provider}/${model}`,
+          to: 'backup/backup-model',
+          reason: 'Connection timed out',
+          fromIdentity: providerIdentity,
+          tried: [{ provider, model, providerIdentity, status: 'tried', reason: 'timeout' }],
+        })}
+      />,
+    );
+    const details = container.querySelector('[data-testid="fallback-diagnostics"]');
+    const titles = Array.from(container.querySelectorAll<HTMLElement>('[title]'), (element) => element.title).join('\n');
+    expect(container.textContent).not.toMatch(/custom-provider/i);
+    expect(titles).not.toMatch(/custom-provider/i);
+    expect(details?.textContent).toContain(label);
+    expect(titles).toContain(label);
+    if (!displayName) {
+      expect(details?.textContent).toContain(`${label}/${model}`);
+      expect(titles).toContain(`${label}/${model}`);
+    }
+  });
+
+  it.each(cases)('labels RouteTraceChip in %s for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language });
+    const providerIdentity = buildModelProviderIdentity(provider, { [provider]: { displayName } });
+    expect(providerIdentity?.sourceLabel).toBe(displayName ?? provider);
+    const model = 'relay-model';
+    const { container, getByTestId } = render(
+      <RouteTraceChip
+        defaultExpanded
+        defaultDiagnosticsExpanded
+        decision={{
+          requestedProvider: provider,
+          requestedModel: 'requested-model',
+          resolvedProvider: provider,
+          resolvedModel: model,
+          providerIdentity,
+          providerHealthSnapshot: {
+            provider,
+            status: provider === 'custom-provider-2' ? 'degraded' : 'unknown',
+            sampledAt: Date.now(),
+          },
+          reason: 'fallback-availability',
+          role: null,
+          billingMode: 'unknown',
+          fallbackFrom: null,
+        }}
+      />,
+    );
+    const titles = Array.from(container.querySelectorAll<HTMLElement>('[title]'), (element) => element.title).join('\n');
+    expect(container.textContent).not.toMatch(/custom-provider/i);
+    expect(titles).not.toMatch(/custom-provider/i);
+    expect(getByTestId('route-trace-diagnostics').textContent).toContain(`来源 ${label}`);
+    expect(titles).toContain(`${label}/requested-model -> ${label}/${model}`);
+    if (!displayName) {
+      expect(getByTestId('route-trace-diagnostics').textContent).toContain(`${label} · 最近窗口`);
+    }
+  });
 });

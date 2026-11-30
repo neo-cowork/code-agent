@@ -145,7 +145,7 @@ describe('FallbackBanner', () => {
     expect(html).toContain('已尝试');
     expect(html).toContain('已跳过');
     expect(html).toContain('已选用');
-    expect(html).toContain('openai/gpt-5.4-mini');
+    expect(html).toContain('OpenAI/gpt-5.4-mini');
     expect(html).toContain('部分工具暂不可用');
     expect(html).toContain('6 → 0');
     expect(html).toContain('读取文件, Edit, Write, Append +2');
@@ -183,7 +183,7 @@ describe('FallbackBanner', () => {
 
     expect(html).toContain('无可用项');
     expect(html).toContain('自动换用备用模型');
-    expect(html).toContain('moonshot/kimi-k2.5');
+    expect(html).toContain('Kimi/kimi-k2.5');
     expect(html).toContain('未切换');
   });
 
