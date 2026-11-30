@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { ROLE_PROACTIVITY } from '../../../src/shared/constants';
 import { CRON_CONNECTOR_LOST } from '../../../src/shared/constants/cronErrors';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
@@ -51,9 +51,9 @@ const flush = () => new Promise((r) => setTimeout(r, 20));
 const done = { id: 'a', title: 'done', body: 'ok', sessionId: 'sess-a' };
 const ask = { id: 'b', title: 'ask', body: 'approve?', sessionId: 'sess-b', urgent: true };
 
-let open: ReturnType<typeof vi.fn>;
+let open: Mock<(sessionId: string) => void>;
 const mount = async () => {
-  open = vi.fn();
+  open = vi.fn<(sessionId: string) => void>();
   renderHook(() => useCronOsNotification(languages[useAppStore.getState().language].cronCenter, open));
   await flush();
 };
@@ -214,7 +214,7 @@ describe('notification-clicked 路由', () => {
   });
 
   it('卸载时取消 notification-clicked 监听', async () => {
-    open = vi.fn();
+    open = vi.fn<(sessionId: string) => void>();
     const view = renderHook(() => useCronOsNotification({} as never, open as never));
     await flush();
     expect(h.unlisten).not.toHaveBeenCalled();
