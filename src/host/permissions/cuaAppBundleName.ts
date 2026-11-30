@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
+import { stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { CUA_APP_NAME_TIMEOUTS } from '../../shared/constants/timeouts';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('CuaAppBundleName');
-const bundleNames = new Map<string, { path: string; name: string }>();
+const bundleNames = new Map<string, { path: string; file: string; name: string; revision: string }>();
 const languageKeys = {
   zh: ['zh_CN', 'zh-Hans', 'zh_Hans', 'zh'],
   en: ['en', 'en_US', 'en-US', 'en_GB'],
@@ -38,16 +39,33 @@ function displayName(plist: unknown): string | undefined {
   return undefined;
 }
 
-async function readLocalizedName(path: string, locale: keyof typeof languageKeys): Promise<string | undefined> {
-  const resources = join(path, 'Contents', 'Resources');
-  const table = await readPlist(join(resources, 'InfoPlist.loctable'));
-  for (const key of languageKeys[locale]) {
-    const name = displayName(table?.[key]);
-    if (name) return name;
+async function plistRevision(file: string): Promise<string | undefined> {
+  try {
+    const { dev, ino, size, mtimeNs, ctimeNs } = await stat(file, { bigint: true });
+    return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+  } catch {
+    return undefined;
   }
+}
+
+async function readPlistName(file: string, keys?: string[]) {
+  const revision = await plistRevision(file);
+  const plist = await readPlist(file);
+  const names = keys ? keys.map((key) => plist?.[key]) : [plist];
+  for (const fields of names) {
+    const name = displayName(fields);
+    if (name) return { file, name, revision };
+  }
+  return undefined;
+}
+
+async function readLocalizedName(path: string, locale: keyof typeof languageKeys) {
+  const resources = join(path, 'Contents', 'Resources');
+  const fromTable = await readPlistName(join(resources, 'InfoPlist.loctable'), languageKeys[locale]);
+  if (fromTable) return fromTable;
   for (const key of languageKeys[locale]) {
-    const name = displayName(await readPlist(join(resources, `${key}.lproj`, 'InfoPlist.strings')));
-    if (name) return name;
+    const fromStrings = await readPlistName(join(resources, `${key}.lproj`, 'InfoPlist.strings'));
+    if (fromStrings) return fromStrings;
   }
   return undefined;
 }
@@ -65,12 +83,15 @@ export async function resolveCuaAppBundleName(
   const key = `${locale}:${bundleId}`;
   const path = entry?.path;
   const cached = bundleNames.get(key);
-  if (entry && cached && (!path || cached.path === path)) return cached.name;
 
   if (path && isAbsolute(path) && path.endsWith('.app')) {
-    const name = await readLocalizedName(path, locale);
-    if (name) {
-      bundleNames.set(key, { path, name });
+    if (cached?.path === path && cached.revision === await plistRevision(cached.file)) return cached.name;
+    const localized = await readLocalizedName(path, locale);
+    if (localized) {
+      const { file, name, revision } = localized;
+      if (revision && revision === await plistRevision(file)) {
+        bundleNames.set(key, { path, file, name, revision });
+      }
       return name;
     }
     logger.warn('Localized app bundle name unavailable', { bundleId, locale });

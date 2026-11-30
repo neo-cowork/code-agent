@@ -7,6 +7,9 @@
 // （structuredContent 优先 → JSON in output → list_apps 文本行），无结构化内容且无
 // 可解析文本行时 fail closed。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -130,6 +133,7 @@ function setUiLanguage(language: 'zh' | 'en') {
 
 describe('ToolExecutor cua-driver app grants', () => {
   let db: Database.Database;
+  let fixtureDir: string | undefined;
 
   beforeEach(() => {
     resetDecisionHistory();
@@ -147,17 +151,52 @@ describe('ToolExecutor cua-driver app grants', () => {
     warnMock.mockClear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     resetPermissionModeManager();
     db.close();
+    if (fixtureDir) {
+      await rm(fixtureDir, { recursive: true });
+      fixtureDir = undefined;
+    }
   });
+
+  async function calculatorBundleFixture() {
+    fixtureDir = await mkdtemp(join(tmpdir(), 'cua-app-grant-'));
+    const path = join(fixtureDir, 'Calculator.app');
+    const file = join(path, 'Contents', 'Resources', 'InfoPlist.loctable');
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, 'first revision');
+    return { path, file };
+  }
 
   function driverLookupResolves(payloadByTool: Record<string, unknown>) {
     mcpClientState.callTool.mockImplementation(
       async (_id: string, _server: string, toolName: string) =>
         payloadByTool[toolName] ?? { success: false, output: '' },
     );
+  }
+
+  function executorWithApprovalResponse(response: 'allow_session' | 'allow_standing') {
+    const cards: unknown[] = [];
+    const responses: string[] = [];
+    const island = new OrchestratorPermissionIsland({
+      getSettings: () => getConfigService().getSettings(),
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      onEvent: (event) => {
+        if (event.type !== 'permission_request' || event.data.resolved) return;
+        const { id, details } = event.data;
+        cards.push(details.targetApp);
+        queueMicrotask(() => responses.push(island.handlePermissionResponse(id, response)));
+      },
+    });
+    const executor = new ToolExecutor({
+      requestPermission: (request) => island.requestPermission(request),
+      workingDirectory: '/tmp/workbench',
+    });
+    return { executor, cards, responses };
   }
 
   it('asks with the resolved target app before a grant exists', async () => {
@@ -540,9 +579,9 @@ describe('ToolExecutor cua-driver app grants', () => {
   it('one allow_session covers later Calculator launches and clicks in the same conversation', async () => {
     setUiLanguage('zh');
     const bundleId = 'com.apple.calculator';
-    const path = '/System/Applications/Calculator.app';
+    const { path, file } = await calculatorBundleFixture();
     mockBundlePlists({
-      [`${path}/Contents/Resources/InfoPlist.loctable`]: { zh_CN: { CFBundleDisplayName: '计算器' } },
+      [file]: { zh_CN: { CFBundleDisplayName: '计算器' } },
     });
     driverLookupResolves({
       list_apps: driverListApps([
@@ -553,24 +592,7 @@ describe('ToolExecutor cua-driver app grants', () => {
       cuaActionDefinition(toolName.replace('mcp__cua-driver__', '')),
     );
 
-    const cards: unknown[] = [];
-    const responses: string[] = [];
-    const island = new OrchestratorPermissionIsland({
-      getSettings: () => getConfigService().getSettings(),
-      isDevModeAutoApproveEnabled: () => false,
-      getExecutionTopology: () => 'main',
-      hasApprovalUi: () => true,
-      onEvent: (event) => {
-        if (event.type !== 'permission_request' || event.data.resolved) return;
-        const { id, details } = event.data;
-        cards.push(details.targetApp);
-        queueMicrotask(() => responses.push(island.handlePermissionResponse(id, 'allow_session')));
-      },
-    });
-    const executor = new ToolExecutor({
-      requestPermission: (request) => island.requestPermission(request),
-      workingDirectory: '/tmp/workbench',
-    });
+    const { executor, cards, responses } = executorWithApprovalResponse('allow_session');
     const launch = { bundle_id: bundleId };
     const click = { pid: 111, x: 10, y: 20 };
     const cardCounts: number[] = [];
@@ -600,6 +622,64 @@ describe('ToolExecutor cua-driver app grants', () => {
     const afterRevoke = await executor.execute('mcp__cua-driver__click', click, { sessionId: 's1', runId: 'turn-4' });
     expect(afterRevoke.success).toBe(true);
     expect(cards).toHaveLength(3);
+  });
+
+  it('requires fresh approval when a localized bundle shares the name of an existing grant', async () => {
+    setUiLanguage('zh');
+    const bundleId = 'example.other-calculator';
+    const path = '/Applications/Other Calculator.app';
+    mockBundlePlists({
+      [`${path}/Contents/Resources/InfoPlist.loctable`]: { zh_CN: { CFBundleDisplayName: '计算器' } },
+    });
+    driverLookupResolves({
+      list_apps: driverListApps([
+        { pid: 211, name: 'Other Calculator', bundle_id: bundleId, launch_path: path },
+      ]),
+    });
+    resolverState.getDefinition.mockImplementation((toolName: string) =>
+      cuaActionDefinition(toolName.replace('mcp__cua-driver__', '')),
+    );
+    mintAppGrantSession('s1', { name: '计算器' });
+    mintAppGrantStanding({ name: '计算器', bundleId });
+    const requestPermission = vi.fn().mockResolvedValue(true);
+    const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/workbench' });
+
+    expect((await executor.execute('mcp__cua-driver__launch_app', { bundle_id: bundleId }, { sessionId: 's1' })).success).toBe(true);
+    expect((await executor.execute('mcp__cua-driver__click', { pid: 211, x: 1, y: 2 }, { sessionId: 's1' })).success).toBe(true);
+    expect(requestPermission).toHaveBeenCalledTimes(2);
+    for (const [request] of requestPermission.mock.calls) {
+      expect(request.details.targetApp).toEqual({ name: '计算器', bundleId });
+    }
+  });
+
+  it('keeps localized standing grants bundle-bound across a store restart', async () => {
+    setUiLanguage('zh');
+    const bundleId = 'example.calculator';
+    const { path, file } = await calculatorBundleFixture();
+    mockBundlePlists({
+      [file]: { zh_CN: { CFBundleDisplayName: '计算器' } },
+    });
+    driverLookupResolves({
+      list_apps: driverListApps([{ pid: 411, name: 'Example Calculator', bundle_id: bundleId, launch_path: path }]),
+      list_windows: driverListWindows([{ window_id: 55, pid: 412, app_name: '计算器' }]),
+    });
+    resolverState.getDefinition.mockImplementation((toolName: string) =>
+      cuaActionDefinition(toolName.replace('mcp__cua-driver__', '')),
+    );
+    const { executor, cards, responses } = executorWithApprovalResponse('allow_standing');
+
+    expect((await executor.execute('mcp__cua-driver__launch_app', { bundle_id: bundleId }, { sessionId: 's1' })).success).toBe(true);
+    expect(responses).toEqual(['delivered']);
+    bindAppGrantDatabase(db, true);
+    expect((await executor.execute('mcp__cua-driver__click', { pid: 411, x: 1, y: 2 }, { sessionId: 's2' })).success).toBe(true);
+    expect(cards).toEqual([{ name: '计算器', bundleId }]);
+    expect((await executor.execute('mcp__cua-driver__click', { window_id: 55, x: 1, y: 2 }, { sessionId: 's2' })).success).toBe(true);
+    expect(cards).toEqual([{ name: '计算器', bundleId }, { name: '计算器' }]);
+
+    await writeFile(file, 'changed bundle display name');
+    mockBundlePlists({ [file]: { zh_CN: { CFBundleDisplayName: '新计算器' } } });
+    expect((await executor.execute('mcp__cua-driver__launch_app', { bundle_id: bundleId }, { sessionId: 's2' })).success).toBe(true);
+    expect(cards).toEqual([{ name: '计算器', bundleId }, { name: '计算器' }, { name: '新计算器', bundleId }]);
   });
 
   it('uses the driver name if the localized bundle is unreadable and warns why', async () => {

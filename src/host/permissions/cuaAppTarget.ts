@@ -13,9 +13,9 @@
 //   app-action       —— 操控单个应用（click / type_text / launch_app / …）。
 //                       表外未知的工具名同样按 app-action 处理（fail closed）。
 //
-// 应用身份绝不采信模型自报：launch_app 取参数 bundle_id/name；带 pid 的工具用驱动
-// list_apps 实时反查（只有 window_id 时退回 list_windows 反查），不做长存活缓存
-// （pid 会被复用，cuaNarration 的 pid→app 映射是叙事增强，不是权威）。
+// launch_app 有 bundle_id 时用驱动反查和应用包名称，只有 name 时沿用参数。带 pid
+// 的工具每次实时反查 list_apps（只有 window_id 时查 list_windows）。应用包名可缓存，
+// 但 PID 与应用的绑定不可缓存（PID 会被复用）。
 // 反查失败 / 既无 pid 又无 window_id：不调驱动，返回给模型的 plain-language 错误。
 // 反查记录的读取顺序（0.14.2 实测形状）：structuredContent 优先——驱动的 JSON 记录
 // 只在 structuredContent（Neo 经 buildCuaStructuredMetadata 暴露为
@@ -69,12 +69,21 @@ const DESKTOP_READ_CUA_TOOLS = new Set([
 // 不在 METADATA / DESKTOP_READ 两表内 = fail closed。
 
 const CUA_MCP_TOOL_PREFIX = `mcp__${CUA_DRIVER_SERVER_NAME}__`;
+const needsBundleBoundGrant = new WeakSet<ComputerTargetApp>();
 
 /** 命名空间 MCP 全名 → cua-driver 裸工具名；非 cua-driver 工具返回 null。 */
 export function parseCuaToolName(executionToolName: string): string | null {
   return executionToolName.startsWith(CUA_MCP_TOOL_PREFIX)
     ? executionToolName.slice(CUA_MCP_TOOL_PREFIX.length)
     : null;
+}
+
+export function isCuaBundleTarget(executionToolName: string, app: ComputerTargetApp): boolean {
+  return Boolean(app.bundleId) && cuaToolNeedsAppGrant(executionToolName);
+}
+
+export function requiresCuaBundleBoundGrant(app: ComputerTargetApp): boolean {
+  return needsBundleBoundGrant.has(app);
 }
 
 /**
@@ -201,15 +210,29 @@ function parseToolRecords(
   );
 }
 
-function bundleNameEntry(entry: Record<string, unknown> | undefined) {
-  return entry && { path: cleanText(entry.launch_path), name: cleanText(entry.name) };
+async function appFromBundleEntry(
+  bundleId: string,
+  entry: Record<string, unknown> | undefined,
+  launching: boolean,
+): Promise<ComputerTargetApp> {
+  const driverName = cleanText(entry?.name);
+  const name = await resolveCuaAppBundleName(bundleId, entry && {
+    path: cleanText(entry.launch_path),
+    name: driverName,
+  });
+  const app = { name, bundleId };
+  // A new display name cannot make an existing name-only or V2 grant applicable.
+  if (launching || name.toLowerCase() !== (driverName ?? bundleId).toLowerCase()) {
+    needsBundleBoundGrant.add(app);
+  }
+  return app;
 }
 
 async function appFromPidAndEntry(pid: number, entry: Record<string, unknown> | undefined): Promise<ComputerTargetApp | null> {
   if (entry?.pid !== pid) return null;
-  const name = cleanText(entry.name);
   const bundleId = cleanText(entry.bundle_id);
-  if (bundleId) return { name: await resolveCuaAppBundleName(bundleId, bundleNameEntry(entry)), bundleId };
+  if (bundleId) return appFromBundleEntry(bundleId, entry, false);
+  const name = cleanText(entry.name);
   return name ? { name } : null;
 }
 
@@ -242,7 +265,7 @@ export async function resolveCuaAppTarget(
     if (bundleId) {
       const records = parseToolRecords(await lookup('list_apps', {}), 'apps');
       const entry = records?.find((record) => cleanText(record.bundle_id) === bundleId);
-      return { kind: 'app', app: { name: await resolveCuaAppBundleName(bundleId, bundleNameEntry(entry)), bundleId } };
+      return { kind: 'app', app: await appFromBundleEntry(bundleId, entry, true) };
     }
     if (name) return { kind: 'app', app: { name } };
     return {
