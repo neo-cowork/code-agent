@@ -91,13 +91,14 @@ describe('scoped swarm mutations', () => {
         agentCount: 2,
         dependencyCount: 0,
         writeAgentCount: 2,
-        tasks: [],
+        tasks: [{ id: 'writer', role: 'coder', task: 'Draft `report.md` with heading: # **Weekly report**.', tools: [], writeAccess: true }],
         voidReason,
         waitedMinutes,
         feedback: 'Auto-rejected after restart: run_ended_after_restart',
       }} />);
       expect(view.getByText(badge)).toBeTruthy();
       expect(view.getByText(reason)).toBeTruthy();
+      expect(view.getByText('Draft report.md with heading: Weekly report.')).toBeTruthy();
       expect(view.getByTestId('swarm-launch-history').textContent).not.toMatch(/run_ended_after_restart|Auto-rejected/);
       expect(view.queryAllByRole('button')).toHaveLength(0);
     } finally {

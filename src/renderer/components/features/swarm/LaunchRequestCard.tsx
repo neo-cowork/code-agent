@@ -21,6 +21,13 @@ import { DecisionCard, DecisionCollapsedBar, type DecisionOption } from '../../D
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { agentRoleLabel } from '../../../utils/agentRoleLabel';
 
+function formatTaskPreview(task: string): string {
+  return task
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/(^|[\s:：])#{1,6}\s+/g, '$1');
+}
+
 export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ request }) => {
   const { t } = useI18n();
   const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
@@ -104,6 +111,9 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
     }
     const badge = request.voidReason ? s.badgeVoided
       : request.status === 'approved' ? s.badgeApproved : s.badgeRejected;
+    const historySummary = summary ?? (request.status === 'rejected'
+      ? interpolatePlural(s.planMemberCount, request.agentCount)
+      : null);
     const badgeClass =
       request.status === 'approved'
         ? 'bg-emerald-500/15 text-badge-success'
@@ -125,9 +135,7 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
           </span>
         </div>
 
-        <div className="mt-2 text-xs leading-5 text-zinc-400">
-          {summary ?? interpolatePlural(s.planMemberCount, request.agentCount)}
-        </div>
+        {historySummary && <div className="mt-2 text-xs leading-5 text-zinc-400">{historySummary}</div>}
 
         {reason && (
           <div className="mt-2 rounded bg-zinc-900/80 px-2 py-1.5 text-xs text-zinc-400">
@@ -153,7 +161,7 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
                   >
                     {task.writeAccess ? s.taskWritable : s.taskReadOnly}
                   </span>
-                  <p className="mt-0.5 line-clamp-2 text-zinc-500">{task.task}</p>
+                  <p className="mt-0.5 line-clamp-2 text-zinc-500">{formatTaskPreview(task.task)}</p>
                 </li>
               ))}
             </ul>
