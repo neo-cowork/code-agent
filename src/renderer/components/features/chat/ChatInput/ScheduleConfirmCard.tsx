@@ -410,6 +410,11 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
             onChange={(event) => onDraftChange({ ...draft, creationErrorCode: undefined, input: { ...draft.input, runsOn: event.target.value === 'cloud' ? 'cloud' : 'local' } })}
           />
         </label>}
+        {draft.input.schedule.type !== 'event' && draft.input.runsOn === 'cloud' && (
+          <p data-testid="schedule-confirm-cloud-guard-hint" className="text-[11px] text-badge-accent/60 leading-relaxed">
+            {cc.cloudPointAutonomous}
+          </p>
+        )}
         {draft.creationErrorCode === CRON_CLOUD_NOT_CONFIGURED && <CronCloudCreateNotice
           onSettings={() => {
             useScheduleSettingsDraftStore.getState().stashDraft({ ...draft, creationErrorCode: undefined });

@@ -56,6 +56,10 @@ export const MCP_TIMEOUTS = {
   RATE_LIMIT_MAX_RETRIES: 2,
 } as const;
 
+export const CUA_APP_NAME_TIMEOUTS = {
+  PLIST_READ_MS: 1_000,
+} as const;
+
 /** DAG 调度器配置 */
 export const DAG_SCHEDULER = {
   /** 默认超时 */
@@ -100,6 +104,8 @@ export const NEEDS_INPUT_NATIVE_FALLBACK = {
 
 /** 用户交互超时 */
 export const INTERACTION_TIMEOUTS = {
+  /** Grace period for recognizing a pointer gesture that activated the window. */
+  ACTIVATION_CLICK_GUARD: 600,
   /** 无交互 renderer 时的用户问题等待超时 */
   USER_QUESTION: 300_000,
   /** 确认操作超时 */
@@ -303,6 +309,8 @@ export const MEMORY_TIMEOUTS = {
   TRIGGER: 5_000,
   /** 用户规则写入确认弹窗等待上限 */
   DIRECTIVE_CONFIRM: 120_000,
+  /** 自动全局记忆写入前，对照手写记忆的语义分类调用超时 */
+  MANUAL_RECONCILE_CLASSIFY: 20_000,
 } as const;
 
 /** 测试运行器超时 */

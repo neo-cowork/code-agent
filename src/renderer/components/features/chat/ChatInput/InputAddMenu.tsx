@@ -17,6 +17,7 @@ import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCa
 import type { WorkbenchCapabilityRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import { useI18n } from '../../../../hooks/useI18n';
 import { useLocalizeRole } from '../../../../hooks/useLocalizeRole';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable } from '../../../../services/nativeDesktop';
 import { useMeetingSessionStore } from '../../../../stores/meetingSessionStore';
 import {
@@ -45,13 +46,21 @@ export const InputAddMenu: React.FC<Props> = ({
   onFileSelect,
   onSelectCapability,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const localizeRole = useLocalizeRole();
   const [open, setOpen] = useState(false);
   const [submenu, setSubmenu] = useState<SubmenuKind | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // 其他入口（如「引用的资料读不到 → 改用上传」）通过 composerStore 请求打开同一个文件选择器
+  const filePickerRequestId = useComposerStore((s) => s.filePickerRequestId);
+  const seenFilePickerRequestRef = useRef(filePickerRequestId);
+  useEffect(() => {
+    if (filePickerRequestId === seenFilePickerRequestRef.current) return;
+    seenFilePickerRequestRef.current = filePickerRequestId;
+    fileInputRef.current?.click();
+  }, [filePickerRequestId]);
   const submenuCloseTimerRef = useRef<number | null>(null);
   // 五个能力行的 DOM 引用：flyout 错位修复靠指针坐标对行 rect 做几何判定（见 handleMenuMouseMove）
   const submenuRowRefs = useRef<Partial<Record<SubmenuKind, HTMLDivElement | null>>>({});
@@ -254,7 +263,7 @@ export const InputAddMenu: React.FC<Props> = ({
       id: entry.id,
       label: localized.name,
       sublabel: localized.profession,
-      description: entry.description,
+      description: localizeBuiltinRoleCopy(entry.id, { description: entry.description }, language).description,
       selected: entry.id === activeAgentId,
     };
   });

@@ -79,6 +79,10 @@ jobs:
           npm run release:security-scan
 
       - name: Prepare Windows overlay and native manifest
+        # overlay 在这一步把 updater pubkey 写进 tauri.win32.json：env 必须跟着这一步走，
+        # 否则配置里留着占位公钥，cargo tauri build 打完 NSIS 后签更新包时解码失败（v0.34.1 run 46234154430）。
+        env:
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
         run: |
           node scripts/tauri-platform-config.mjs win32-x64 --out "${RUNNER_TEMP}/tauri.win32.json"
           node scripts/gen-native-dep-manifest.mjs win32-x64

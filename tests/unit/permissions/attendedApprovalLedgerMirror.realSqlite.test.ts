@@ -139,6 +139,18 @@ describe('attended approval ledger mirror (real SQLite)', () => {
         backgroundLane: true,
       });
       expect(fileExists()).toBe(true);
+      // 事件上也带同一标记：渲染端靠它在前台流关闭时留住 delegate_task lane 卡（N-FIX-E2E-NIGHTLY-F06-20261129）。
+      expect(request.backgroundLane).toBe(true);
+    } finally {
+      island.drainPendingPermissions();
+      await execution;
+    }
+  });
+
+  it('(a2) a foreground raise carries no backgroundLane mark on the event', async () => {
+    const { island, execution, request } = await raiseApproval(toolCallId);
+    try {
+      expect(request.backgroundLane).toBeUndefined();
     } finally {
       island.drainPendingPermissions();
       await execution;
