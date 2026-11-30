@@ -2,6 +2,7 @@
 // N-FIX-OFFLINE-SEND-DRAFT-ONLY-NO-RESEND:
 // Real send path (ChatView -> ChatInput -> useAgentIPC -> real httpTransport), mocking only fetch.
 import React from 'react';
+import type { MessageAttachment } from '@shared/contract';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHttpCodeAgentAPI, createHttpDomainAPI } from '../../../../src/renderer/api/httpTransport';
@@ -64,7 +65,9 @@ const initialTask = useTaskStore.getState();
 
 type TransportMode = 'online' | 'offline' | 'settings-offline' | 'signed-out-unconfigured' | 'cloud-managed' | 'run-500';
 let transportMode: TransportMode = 'online';
-let runPayloads: Array<{ prompt?: string; clientMessageId?: string; sessionId?: string }> = [];
+type RunPayload = { prompt?: string; clientMessageId?: string; sessionId?: string; attachments?: MessageAttachment[] };
+let runPayloads: RunPayload[] = [];
+let attachmentMissing = false;
 let fetchMock: ReturnType<typeof vi.fn>;
 
 function jsonOk(data: unknown): Response {
@@ -136,11 +139,18 @@ describe('Offline send auto-replay (Surface A + Surface B)', { timeout: 60_000 }
   beforeEach(() => {
     transportMode = 'online';
     runPayloads = [];
+    attachmentMissing = false;
     vi.stubGlobal('EventSource', MockEventSource);
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (transportMode === 'offline') {
         throw new TypeError('Failed to fetch');
+      }
+      if (url.endsWith('/api/upload/temp')) return jsonOk({ path: '/uploads/notes.txt' });
+      if (url.includes('/api/domain/workspace/getFileMetadata')) {
+        return attachmentMissing
+          ? new Response(JSON.stringify({ error: 'ENOENT' }), { status: 404 })
+          : jsonOk({ size: 5 });
       }
       if (url.includes('/api/domain/settings/get')) {
         if (transportMode === 'settings-offline') throw new TypeError('Failed to fetch');
@@ -188,7 +198,7 @@ describe('Offline send auto-replay (Surface A + Surface B)', { timeout: 60_000 }
       }
       if (url.includes('/api/run')) {
         if (init?.body && typeof init.body === 'string') {
-          runPayloads.push(JSON.parse(init.body) as { prompt?: string; clientMessageId?: string; sessionId?: string });
+          runPayloads.push(JSON.parse(init.body) as RunPayload);
         }
         if (transportMode === 'run-500') {
           return new Response(JSON.stringify({ error: 'Internal failure' }), {
@@ -722,40 +732,102 @@ describe('Offline send auto-replay (Surface A + Surface B)', { timeout: 60_000 }
     expect(screen.getByTestId('chat-composer-textarea').textContent).toBe('Summarise this week project notes');
   });
 
-  it('Surface A with attachments while offline: no auto-send, distinct attachments_not_sent notice', async () => {
-    const sessionId = 'sess-new-project';
-    const composerKey = composerDraftStorageKey(sessionId, false)!;
-    seedBlankProjectSession(sessionId);
-
-    const view = render(<ChatView />);
-    await screen.findByTestId('chat-composer-textarea');
-    const fileInput = view.container.querySelector<HTMLInputElement>('input[type="file"]');
-    expect(fileInput).toBeTruthy();
+  async function attachNotes(container: HTMLElement) {
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
     const file = new File(['notes'], 'notes.txt', { type: 'text/plain' });
     await act(async () => {
-      Object.defineProperty(fileInput!, 'files', { value: [file], configurable: true });
-      fireEvent.change(fileInput!);
+      Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+      fireEvent.change(fileInput);
     });
-    await waitFor(() => {
-      expect(view.container.textContent).toContain('notes.txt');
-    });
-    const editor = typeIntoComposer('请整理附件内容');
+    await waitFor(() => expect(container.textContent).toContain('notes.txt'));
+  }
 
-    transportMode = 'offline';
-    await act(async () => {
-      fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' });
-    });
+  it.each(['usable', 'missing path', 'hollow image'] as const)(
+    'Surface B with attachment (%s) waits for the event stream before retry or downgrade',
+    async (kind) => {
+      seedExistingSession('sess-existing');
+      const view = render(<ChatView />);
+      await screen.findByTestId('chat-composer-textarea');
+      await attachNotes(view.container);
+      const editor = typeIntoComposer('请整理附件内容');
+      transportMode = 'offline';
+      await act(async () => fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' }));
+      expect((await screen.findByTestId('offline-send-card')).dataset.offlineCardState).toBe('waiting');
+      const original = useSessionStore.getState().messages.find((message) => message.metadata?.sendFailed)!;
+      expect(original.attachments).toHaveLength(1);
 
-    const strip = await screen.findByTestId('offline-pending-send-notice');
-    expect(strip.getAttribute('data-offline-send-state')).toBe('attachments_not_sent');
-    expect(strip.textContent).toContain('带附件');
-    expect(readOfflinePendingSend(composerKey)).toBeNull();
+      attachmentMissing = kind === 'missing path';
+      if (kind === 'hollow image') {
+        act(() => {
+          const store = useSessionStore.getState();
+          const hollow = { ...original.attachments![0]!, category: 'image' as const, type: 'image' as const, data: undefined, path: undefined };
+          store.setMessages(store.messages.map((message) => message.id === original.id
+            ? { ...message, attachments: [hollow] } : message));
+        });
+      }
+      transportMode = 'online';
+      expect(runPayloads).toHaveLength(0);
+      act(() => useServerConnectionStore.getState().markEventStreamConnected());
 
-    transportMode = 'online';
-    act(() => {
-      useServerConnectionStore.getState().markEventStreamConnected();
-    });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(runPayloads).toHaveLength(0);
-  });
+      if (kind === 'usable') {
+        await waitFor(() => expect(runPayloads).toHaveLength(1));
+        expect(runPayloads[0]?.clientMessageId).toBe(original.id);
+        expect(runPayloads[0]?.attachments).toEqual(JSON.parse(JSON.stringify(original.attachments)));
+        await waitFor(() => expect(screen.queryByTestId('offline-send-card')).toBeNull());
+      } else {
+        const card = await screen.findByText('有附件无法读取，请重新添加后再发送。');
+        expect(card.closest('[data-offline-card-state]')?.getAttribute('data-offline-card-state')).toBe('failed');
+        expect(screen.getByTestId('user-message-edit-resend')).toBeTruthy();
+      }
+      await act(async () => useServerConnectionStore.getState().markEventStreamConnected());
+      expect(runPayloads).toHaveLength(kind === 'usable' ? 1 : 0);
+    },
+  );
+
+  it.each(['same page', 'reloaded page'] as const)(
+    'Surface A with attachments while offline (%s)',
+    async (page) => {
+      const sessionId = 'sess-new-project';
+      const composerKey = composerDraftStorageKey(sessionId, false)!;
+      seedBlankProjectSession(sessionId);
+
+      const view = render(<ChatView />);
+      await screen.findByTestId('chat-composer-textarea');
+      await attachNotes(view.container);
+      const editor = typeIntoComposer('请整理附件内容');
+      transportMode = 'offline';
+      await act(async () => fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' }));
+
+      const strip = await screen.findByTestId('offline-pending-send-notice');
+      expect(strip.dataset.offlineSendState).toBe('waiting');
+      const originalId = readOfflinePendingSend(composerKey)!.clientMessageId;
+      // Copy only sessionStorage, as a page reload would. The new composer key has no memory snapshot.
+      if (page === 'reloaded page') {
+        const key = 'neo.offlinePendingSend.v1:' + composerKey;
+        const persisted = JSON.parse(sessionStorage.getItem(key)!);
+        expect(persisted).not.toHaveProperty('attachmentSnapshot');
+        view.unmount();
+        const reloadedId = 'sess-reloaded';
+        const reloadedKey = composerDraftStorageKey(reloadedId, false)!;
+        sessionStorage.setItem('neo.offlinePendingSend.v1:' + reloadedKey, JSON.stringify({ ...persisted, composerKey: reloadedKey }));
+        transportMode = 'online';
+        seedBlankProjectSession(reloadedId);
+        render(<ChatView />);
+        expect((await screen.findByTestId('offline-pending-send-notice')).dataset.offlineSendState).toBe('attachments_not_sent');
+      }
+
+      transportMode = 'online';
+      await act(async () => useServerConnectionStore.getState().markEventStreamConnected());
+      if (page === 'same page') {
+        await waitFor(() => expect(runPayloads).toHaveLength(1));
+        expect(runPayloads[0]).toMatchObject({
+          clientMessageId: originalId,
+          attachments: [{ name: 'notes.txt', path: '/uploads/notes.txt', data: 'notes' }],
+        });
+        await waitFor(() => expect(screen.queryByTestId('offline-pending-send-notice')).toBeNull());
+      }
+      await act(async () => useServerConnectionStore.getState().markEventStreamConnected());
+      expect(runPayloads).toHaveLength(page === 'same page' ? 1 : 0);
+    },
+  );
 });
