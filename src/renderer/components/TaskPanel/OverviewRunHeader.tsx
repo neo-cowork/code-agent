@@ -14,11 +14,13 @@ import { useLiveBackgroundAgentCount } from '../../hooks/useLiveBackgroundAgentC
 
 import { useRoleLabels } from '../../stores/roleLabelsStore';
 import React, { useEffect, useState } from 'react';
+import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 import { Square } from 'lucide-react';
 import { useI18n } from '../../hooks/useI18n';
 import { useRunWorkbenchModel } from '../../hooks/useRunWorkbenchModel';
 import { useRunControlStore } from '../../stores/runControlStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useCronStore } from '../../stores/cronStore';
 import {
   buildOverviewRunHeaderModel,
   hasFailedCurrentRequest,
@@ -29,6 +31,7 @@ import {
 import { summarizeTodoProgress } from './TaskWorkspaceOverview';
 import { GhostButton } from '../primitives';
 import { interpolatePlural } from '../../i18n/interpolate';
+import { findCronExecutionForSession } from '../features/chat/cronRunSessionStatus';
 
 const ELAPSED_TICK_MS = 1000;
 
@@ -64,15 +67,21 @@ export const OverviewRunHeader: React.FC = () => {
   const roleLabels = useRoleLabels();
   const runWorkbench = useRunWorkbenchModel();
   const sessionId = useSessionStore((state) => state.currentSessionId);
-  const sessionStatus = useSessionStore((state) => state.sessions.find((session) => session.id === state.currentSessionId)?.status);
-  const primaryFailed = useSessionStore((state) => hasFailedCurrentRequest(state.messages));
+  const session = useSessionStore((state) => state.sessions.find((item) => item.id === state.currentSessionId));
+  const cronRun = resolveUnattendedRunIdentity(session);
+  // The chat status bar caches the execution it reads, including after chat is folded.
+  const cronFailed = useCronStore((state) => {
+    if (!sessionId || cronRun?.kind !== 'cron' || runWorkbench.run.status !== 'completed') return false;
+    return findCronExecutionForSession(state.executionsByJobId[cronRun.jobId] ?? [], {
+      executionId: session?.sourceRunId,
+      sessionId,
+    })?.status === 'failed';
+  });
+  const sessionStatus = session?.status;
+  const primaryFailed = useSessionStore((state) => hasFailedCurrentRequest(state.messages)) || cronFailed;
   const backgroundChildren = useLiveBackgroundAgentCount(sessionId, true, sessionStatus === 'running' && !primaryFailed);
   const interrupt = useRunControlStore((state) => state.actions?.interrupt);
-  const sessionTitle = useSessionStore((state) => {
-    const session = state.sessions.find((item) => item.id === state.currentSessionId);
-    // 原始存储标题原样传入；本地化在 buildOverviewRunHeaderModel 内做
-    return session?.title ?? null;
-  });
+  const sessionTitle = session?.title ?? null;
 
   // 秒表只在活跃回合里装 interval；无 run 时 hook 照样要调用（hooks 规则），
   // 但 active=false 不会起定时器。

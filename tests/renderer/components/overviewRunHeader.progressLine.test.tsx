@@ -5,7 +5,7 @@
 // 步骤计数只在有 TODO 时出现，完成态定格「已完成 · 共 N 步」，异常态出人话结局。
 
 import React from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildOverviewRunHeaderModel,
@@ -27,6 +27,7 @@ vi.mock('../../../src/renderer/hooks/useRunWorkbenchModel', () => ({
 import { OverviewRunHeader } from '../../../src/renderer/components/TaskPanel/OverviewRunHeader';
 import { useRunControlStore } from '../../../src/renderer/stores/runControlStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useCronStore } from '../../../src/renderer/stores/cronStore';
 
 const START = 1_700_000_000_000;
 
@@ -266,6 +267,33 @@ describe('OverviewRunHeader 细进度线', () => {
     setRun(run({ status: 'completed', phase: '已完成', startedAt: START, endedAt: START + 5_000 }));
     render(<OverviewRunHeader />);
     expect(screen.queryByTestId('overview-run-header-phase')).toBeNull();
+  });
+
+  it('updates the completed-looking steps when the current cron execution reports failure', () => {
+    const { sessions } = useSessionStore.getState();
+    const { executionsByJobId } = useCronStore.getState();
+    useSessionStore.setState({
+      sessions: [{ id: 'session-a', status: 'idle', sourceRunId: 'execution-a', origin: { kind: 'cron', id: 'job-a' } }] as never,
+    });
+    useCronStore.setState({ executionsByJobId: {} });
+    setRun(run({ status: 'completed' }), sessionTask([{ title: '整理成文', status: 'completed' }]));
+    render(<OverviewRunHeader />);
+    try {
+      expect(screen.getByTestId('overview-run-header-steps').textContent).toContain('已完成');
+      const failed = { id: 'execution-other', jobId: 'job-a', sessionId: 'session-other', status: 'failed', scheduledAt: START, retryAttempt: 0 } as const;
+      act(() => useCronStore.setState({ executionsByJobId: { 'job-a': [failed] } }));
+      expect(screen.getByTestId('overview-run-header-steps').textContent).toContain('已完成');
+      act(() => useCronStore.setState({
+        executionsByJobId: { 'job-a': [failed, { ...failed, id: 'execution-a', sessionId: 'session-a' }] },
+      }));
+      expect(screen.getByTestId('overview-run-header').getAttribute('data-run-status')).toBe('blocked');
+      expect(screen.getByTestId('overview-run-header').textContent).not.toContain('已完成');
+      expect(screen.getByTestId('overview-run-header-dot').getAttribute('data-tone')).toBe('error');
+    } finally {
+      cleanup();
+      useCronStore.setState({ executionsByJobId });
+      useSessionStore.setState({ sessions });
+    }
   });
 
   it('工具阶段旧式 step「执行 calendar」渲染成人话，不外露工具 id', () => {
