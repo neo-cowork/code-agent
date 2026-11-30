@@ -772,6 +772,7 @@ export const enSettingsCore = {
       },
     },
     voiceModel: {
+      transcriptionDefaultModel: 'small-q5_1 · about 190 MB · MIT license',
       transcriptionModelLabel: 'Transcription model',
       transcriptionModelNote: 'Local whisper-cpp recognition model — only used by local transcription modes (Local first / Local only)',
     },

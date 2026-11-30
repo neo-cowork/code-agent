@@ -1,8 +1,11 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { findWhisperBinary, hasWhisperModel, whisperLanguageArgs } from '../../../../src/host/services/media/whisperBinary';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { findWhisperBinary, findWhisperModel, hasWhisperModel, whisperLanguageArgs } from '../../../../src/host/services/media/whisperBinary';
+
+import { inspectWhisperCppReadiness } from '../../../../src/host/services/media/whisperCppTranscriber';
+import { DEFAULT_SPEECH_INPUT_SETTINGS } from '../../../../src/shared/contract/speech';
 
 const exists = (present: string[]) => (p: string) => present.includes(p);
 const noWhich = () => null;
@@ -26,7 +29,32 @@ describe('本地 whisper 程序查找', () => {
 describe('whisper 模型', () => {
   const dirs: string[] = [];
   afterEach(() => {
+    vi.unstubAllEnvs();
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  it('keeps default-settings readiness and desktop capture on an existing turbo model', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-whisper-legacy-'));
+    dirs.push(home);
+    vi.stubEnv('CODE_AGENT_HOME', home);
+    const dir = path.join(home, '.cache', 'whisper');
+    const oldModel = path.join(dir, 'ggml-large-v3-turbo.bin');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(oldModel, '');
+
+    expect(await inspectWhisperCppReadiness()).toMatchObject({
+      modelAvailable: true,
+      modelFileName: path.basename(oldModel),
+    });
+    expect(findWhisperModel(DEFAULT_SPEECH_INPUT_SETTINGS.localModel)).toBe(oldModel);
+
+    const defaultModel = path.join(dir, DEFAULT_SPEECH_INPUT_SETTINGS.localModel);
+    fs.writeFileSync(defaultModel, '');
+    expect(await inspectWhisperCppReadiness(path.basename(oldModel))).toMatchObject({
+      modelAvailable: true,
+      modelFileName: path.basename(oldModel),
+    });
+    expect(findWhisperModel(DEFAULT_SPEECH_INPUT_SETTINGS.localModel)).toBe(defaultModel);
   });
 
   it('~/.cache/whisper 下有 ggml-*.bin 才算有模型', () => {

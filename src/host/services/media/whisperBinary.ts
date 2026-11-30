@@ -10,6 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { getHomeDir } from '../../config/configPaths';
+import { createLogger } from '../infra/logger';
 
 const WHISPER_BINARY_NAMES = ['whisper-cli', 'whisper-cpp'];
 const WHISPER_BIN_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
@@ -41,17 +42,30 @@ export function findWhisperBinary(
   return null;
 }
 
+const logger = createLogger('WhisperModel');
+let lastFallback: { requested: string; used: string } | undefined;
+
+export function getWhisperModelDir(homeDir: string = getHomeDir()): string {
+  return path.join(homeDir, '.cache', 'whisper');
+}
+
 /**
  * 找 whisper 模型文件，前置检查和真实转写都走这里，两边读到的永远是同一份。
  * 目录跟着 getHomeDir（设了 CODE_AGENT_HOME 就用它）；有首选文件名且存在就用它，
  * 否则用目录里任意一个 ggml-*.bin。
  */
 export function findWhisperModel(preferredName?: string, homeDir: string = getHomeDir()): string | null {
-  const dir = path.join(homeDir, '.cache', 'whisper');
+  const dir = getWhisperModelDir(homeDir);
   try {
     if (preferredName && fs.existsSync(path.join(dir, preferredName))) return path.join(dir, preferredName);
     const fallback = fs.readdirSync(dir).find((f) => f.startsWith('ggml-') && f.endsWith('.bin'));
-    return fallback ? path.join(dir, fallback) : null;
+    if (!fallback) return null;
+    if (preferredName && preferredName !== fallback
+      && (lastFallback?.requested !== preferredName || lastFallback.used !== fallback)) {
+      lastFallback = { requested: preferredName, used: fallback };
+      logger.warn('Using an installed Whisper model in place of the requested model', lastFallback);
+    }
+    return path.join(dir, fallback);
   } catch {
     return null;
   }

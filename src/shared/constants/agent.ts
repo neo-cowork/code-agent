@@ -121,7 +121,7 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v155: same ticket, next round: the style samples and the style question come from the foreground conversation; a background task only renders and reports.
 // sys-v158: integrate main's sys-v157 with native session task progress tools in text foreground turns.
 // sys-v159: integrate readable background task short names with main's task progress prompt.
-export const PROMPT_VERSION = 'sys-v159' as const;
+export const PROMPT_VERSION = 'sys-v160' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
