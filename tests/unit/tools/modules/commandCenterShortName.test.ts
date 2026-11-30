@@ -15,11 +15,19 @@ import { delegateTaskSchema } from '../../../../src/host/tools/modules/commandCe
 describe('session command center short_name normalization', () => {
   it.each([
     ['周报', '周报'],
-    ['QuarterlyReport', 'QR'],
-    ['ReactResearch', 'RR'],
-    ['research', 'rese'],
+    ['QuarterlyReport', 'QuarterlyReport'],
+    ['ReactResearch', 'ReactResearch'],
+    ['research', 'research'],
     ['竞品研究任务', '竞品研究'],
     ['R', 'R研究任'],
+    ['GitHubRepoName', 'GitHubRepoName'],
+    ['GitHub Issues', 'GitHub Issues'],
+    ['定价要点', '定价要点'],
+    ['GitHub问题清单', '问题清单'],
+    ['GitHub Issues Triage Board', 'GitHub Issues'],
+    ['ShortWord Supercalifragilisticexpialidocious', 'ShortWord'],
+    ['Supercalifragilisticexpialidocious Report', 'Supercalifragilisticexpi'],
+    ['.....', '研究任务'],
   ])('normalizes %s → %s', (input, expected) => {
     expect(normalizeSessionTaskShortName(input, '研究任务')).toBe(expected);
   });
@@ -50,8 +58,8 @@ describe('session command center short_name normalization', () => {
   it.each([
     ['PDF계약', '계약'],
     ['B超', 'B超'],
-    ['QuarterlyReport。', 'QR'],
-    ['QuarterlyReport\u0323', 'QR'],
+    ['QuarterlyReport。', 'QuarterlyReport'],
+    ['QuarterlyReport\u0323', 'QuarterlyReport'],
   ])('normalizes %s → %s', (input, expected) => {
     expect(normalizeSessionTaskShortName(input, '研究任务')).toBe(expected);
   });
