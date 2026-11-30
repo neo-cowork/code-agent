@@ -414,7 +414,9 @@ const TaskRecordRow = ({
   // 退回 taskBlockedReason[category] 类别文案，行上永不出现报错原文。
   const currentActionCopy = rail.currentAction
     ?? (rail.currentActionCategory ? t.taskPanel.taskBlockedReason[rail.currentActionCategory] : null);
-  const detailCopy = currentActionCopy ? `${detailLabel}：${currentActionCopy}` : null;
+  const detailCopy = currentActionCopy
+    ? rw.detailLine.replace('{label}', detailLabel).replace('{value}', () => currentActionCopy)
+    : null;
   const [rawErrorOpen, setRawErrorOpen] = useState(false);
 
   return (
