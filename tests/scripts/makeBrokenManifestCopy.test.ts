@@ -50,6 +50,12 @@ describe('make-broken-manifest-copy', () => {
     return root;
   }
 
+  function writeWebServer(root: string) {
+    const server = path.join(root, 'dist/web/webServer.cjs');
+    fs.mkdirSync(path.dirname(server), { recursive: true });
+    fs.writeFileSync(server, 'fixture');
+  }
+
   it.each([
     ['absent', 'Contents/Resources'],
     ['invalid', 'Contents/Resources/_up_'],
@@ -59,8 +65,7 @@ describe('make-broken-manifest-copy', () => {
     const inactiveManifest = path.join('Contents/Resources/_up_', manifestPath);
     if (state === 'absent') {
       // A leftover _up_ manifest must not take precedence over the active flat layout.
-      fs.mkdirSync(path.join(resourceRoot, 'dist/web'), { recursive: true });
-      fs.writeFileSync(path.join(resourceRoot, 'dist/web/webServer.cjs'), 'fixture');
+      writeWebServer(resourceRoot);
       fs.mkdirSync(path.dirname(path.join(app, inactiveManifest)), { recursive: true });
       fs.writeFileSync(path.join(app, inactiveManifest), JSON.stringify(manifest));
     }
@@ -99,6 +104,20 @@ describe('make-broken-manifest-copy', () => {
       broken.modules['better-sqlite3'].native = nativePath;
       expect(broken).toEqual(manifest);
     }
+  });
+
+  it('reports a missing manifest in the active layout even when another layout has one', () => {
+    writeBundle('Contents/Resources/_up_');
+    writeWebServer(path.join(app, 'Contents/Resources'));
+    const original = snapshotTree(app);
+    const result = spawnSync(process.execPath, [
+      script, '--app', app, '--state', 'invalid', '--out', tempDir,
+    ], { encoding: 'utf8' });
+    const copiedResources = path.join(tempDir, path.basename(app), 'Contents/Resources');
+    expect(result.status).toBe(1);
+    expect(result.stderr.trim()).toBe(`Native manifest not found in ${copiedResources}.`);
+    expect(snapshotTree(app)).toEqual(original);
+    expect(fs.readdirSync(tempDir)).toEqual([]);
   });
 
   it('rejects an output directory inside the source, including a symlink alias', () => {

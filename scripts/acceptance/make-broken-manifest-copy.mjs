@@ -34,9 +34,10 @@ function breakManifest(copy, state) {
   const roots = [path.join(resources, '_up_'), resources];
   const root = roots.find((candidate) => fs.existsSync(path.join(candidate, 'dist/web/webServer.cjs')))
     ?? roots.find((candidate) => fs.existsSync(path.join(candidate, MANIFEST_PATH)));
-  if (!root) throw new Error(`Native manifest not found in ${copy}.`);
-
-  const manifestPath = path.join(root, MANIFEST_PATH);
+  const manifestPath = root && path.join(root, MANIFEST_PATH);
+  if (!manifestPath || !fs.existsSync(manifestPath)) {
+    throw new Error(`Native manifest not found in ${root ?? copy}.`);
+  }
   // Verbatim symlinks may point back to the source app or outside the copy.
   if (!isInside(copy, fs.realpathSync.native(manifestPath)) || !fs.lstatSync(manifestPath).isFile()) {
     throw new Error('Native manifest must be a regular file inside the copied app.');
