@@ -5,19 +5,30 @@ import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskManager, TaskManagerEvent } from '../../../../src/host/task/TaskManager';
 import type { AgentEvent } from '../../../../src/shared/contract';
+import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../../src/shared/ipc';
 import {
+  getSessionCommandCenter,
   SessionCommandCenter,
   type SessionCommandTask,
 } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { createForegroundWake } from '../../../../src/host/services/commandCenter/foregroundWake';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
+import { installBackgroundTaskEventAdapters, resetBackgroundTaskEventAdaptersForTest } from '../../../../src/host/task/backgroundTaskSnapshotAdapters';
+import { registerTaskHandlers } from '../../../../src/host/ipc/task.ipc';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
+import { executeTaskStatus } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
+import type { ToolContext } from '../../../../src/host/protocol/tools';
 import {
   getBackgroundTask,
   killBackgroundTask,
   startBackgroundTask,
 } from '../../../../src/host/tools/shell/backgroundTasks';
+
+vi.mock('../../../../src/host/services/commandCenter/sessionCommandCenter', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/host/services/commandCenter/sessionCommandCenter')>(),
+  getSessionCommandCenter: vi.fn(),
+}));
 
 const SCOPE = createWorkspaceScope('project-hold', [{
   sourceId: 'source-hold',
@@ -145,8 +156,59 @@ describe('SessionCommandCenter holds settle while the child own background shell
     resetBackgroundTaskLedgerForTest();
   });
   afterEach(() => {
+    resetBackgroundTaskEventAdaptersForTest();
     current?.center.dispose();
     current = undefined;
+  });
+
+  it('reports a panel-stopped held shell as intentionally stopped in settlement and task_status', async () => {
+    const h = current = await harness();
+    vi.mocked(getSessionCommandCenter).mockReturnValue(h.center);
+    installBackgroundTaskEventAdapters();
+    const shellId = startShell('sleep 30');
+    try {
+      h.callBash(shellId, 'call-bg');
+      h.complete('The countdown is running.');
+      const readStatus = () => executeTaskStatus({}, { sessionId: h.task.sessionId } as ToolContext,
+        async () => ({ allow: true }));
+      expect(h.status()).toBe('running');
+      const running = await readStatus();
+      expect(running).toMatchObject({ ok: true, output: expect.stringContaining('命令仍在运行') });
+      expect(running).toMatchObject({ ok: true, output: expect.stringContaining(shellId) });
+
+      const handlers = new Map<string, (_event: unknown, request: IPCRequest) => Promise<IPCResponse>>();
+      registerTaskHandlers({ handle: (channel, handler) => handlers.set(channel, handler) } as Parameters<typeof registerTaskHandlers>[0],
+        () => null);
+      const handler = handlers.get(IPC_DOMAINS.TASK);
+      expect(handler).toBeDefined();
+      expect(await handler!(null, { action: 'cancelBackgroundTask', payload: { taskId: `shell:${shellId}` }, requestId: 'stop' }))
+        .toMatchObject({ success: true, data: { cancelled: true } });
+
+      await waitFor(() => h.woken.length === 1);
+      const { resultText } = h.woken[0];
+      expect(resultText).toContain('用户随后主动停止了该命令');
+      expect(resultText).toContain('已启动该命令并取得运行标识');
+      expect(resultText).toContain(shellId);
+      expect(resultText).not.toMatch(/没有成功完成|没启动|没拿到运行标识/);
+      const stopped = await readStatus();
+      expect(stopped).toMatchObject({ ok: true, output: expect.stringContaining('用户随后主动停止了该命令') });
+      expect(stopped).toMatchObject({ ok: true, output: expect.stringContaining(shellId) });
+      expect(stopped.ok && stopped.output).not.toMatch(/没有成功完成|没启动|没拿到运行标识/);
+      expect(stopped.ok && JSON.stringify(stopped.meta)).not.toContain(shellId);
+      expect(getBackgroundTaskLedger().getTask(h.task.id)?.summary).toBe('后台协作者启动了命令，随后按你的要求停止。');
+    } finally {
+      if (getBackgroundTask(shellId)?.status === 'running') await killBackgroundTask(shellId);
+    }
+  });
+
+  it('keeps the existing failure wording when the held shell exits non-zero on its own', async () => {
+    const h = current = await harness();
+    const shellId = startShell('sleep 0.2; exit 7');
+    h.callBash(shellId, 'call-bg');
+    h.complete('The command is running.');
+    expect(h.status()).toBe('running');
+    await waitFor(() => h.woken.length === 1);
+    expect(h.woken[0].resultText).toBe('后台命令已结束，但没有成功完成。没有输出内容。');
   });
 
   it.each(LAUNCH_SENTENCES)('defers a launch-only ending (%s) and wakes with the shell result', async (sentence) => {

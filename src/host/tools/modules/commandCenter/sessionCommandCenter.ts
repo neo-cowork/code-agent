@@ -123,7 +123,7 @@ function sessionTaskMeta(
     sessionTask: {
       outcome,
       tasks: tasks.map((task) => {
-        const detail = task.resultText ?? task.detail ?? task.summary;
+        const detail = task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary;
         return { ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
       }),
     },
@@ -364,7 +364,8 @@ export async function executeTaskStatus(
   if (denied) return denied;
   const session = requireSession(ctx);
   if (typeof session !== 'string') return session;
-  const tasks = getSessionCommandCenter().list(session);
+  const center = getSessionCommandCenter();
+  const tasks = center.list(session);
   const snapshot = getAgentTreeSnapshot({ sessionId: session });
   const backgroundSubagents = snapshot.nodes.filter((node) => node.background);
   if (tasks.length === 0 && backgroundSubagents.length === 0) {
@@ -372,10 +373,10 @@ export async function executeTaskStatus(
     return { ok: true, output: '当前会话还没有后台任务。' };
   }
   // 序号口径必须与 resolve() 一致：只有活跃任务编号（cancel_task/steer 的 target 序号），已结束的不编号
-  const activeIds = getSessionCommandCenter().active(session).map((task) => task.id);
+  const activeIds = center.active(session).map((task) => task.id);
   const taskRows = tasks.map((task) => {
     // resultText 优先：240 字 summary 会截断「改走 Bash curl 审批」这类可执行提示（FB-577）
-    const resultText = task.resultText ?? task.summary;
+    const resultText = center.heldShellStatusForModel(task.id) ?? task.resultText ?? task.summary;
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
     return `${label} ${task.shortName}：${sessionTaskStatusLabel(task.status)}${resultText ? `：${resultText}` : ''}`;

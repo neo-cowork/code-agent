@@ -58,7 +58,7 @@ export async function projectTerminalResult(
   status: TerminalResultStatus,
 ): Promise<void> {
   // 模型读 resultText，卡片读 backgroundTaskResult.summary；共用构造器负责净化。
-  const resultText = task.resultText ?? task.summary;
+  const resultText = task.resultDisplayText ?? task.resultText ?? task.summary;
     await getSessionManager().addMessageToSession(
     task.sessionId,
     buildSessionTaskResultMessage(task, status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts),
