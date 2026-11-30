@@ -107,6 +107,11 @@ describe('desktop Jev step production quick type', () => {
       warning: { message: 'cua jev step quick type failed', meta: { failureReason: 'empty_response' } },
     },
     {
+      name: 'truncated response',
+      generated: { success: false, failureReason: 'truncated_response' } satisfies QuickModelResult,
+      warning: { message: 'cua jev step quick type failed', meta: { failureReason: 'truncated_response' } },
+    },
+    {
       name: 'blank content',
       generated: { success: true, content: ' \n ' } satisfies QuickModelResult,
       warning: { message: 'cua jev step quick type returned blank content' },

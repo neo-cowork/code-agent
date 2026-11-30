@@ -29,7 +29,7 @@ import { resolveModelCapabilities } from './modelCapabilityMatrix';
 import { getMemoryModelOverride, type MemoryModelOverride } from './memoryModelOverrideScope';
 import type { ModelConfig, ModelProvider } from '../../shared/contract';
 import { applyOutboundSecretMask } from '../security/outboundSecretMask';
-import { looksLikeSse, parseSseChatCompletion } from './parseSseChatCompletion';
+import { looksLikeSse, parseSseChatCompletion, readChatCompletionFinishReason } from './parseSseChatCompletion';
 
 const logger = createLogger('QuickModel');
 
@@ -58,6 +58,7 @@ export type QuickModelFailureReason =
   | 'auth_failed'
   | 'invalid_response'
   | 'empty_response'
+  | 'truncated_response'
   | 'transport_error';
 
 export interface QuickModelAuthFailure {
@@ -157,8 +158,8 @@ function parseChatCompletionContent(payload: unknown): string | null {
 }
 
 type QuickModelResponseParseResult =
-  | { kind: 'content'; content: string }
-  | { kind: 'empty' }
+  | { kind: 'content'; content: string; finishReason?: string }
+  | { kind: 'empty'; finishReason?: string }
   | { kind: 'invalid'; error: string };
 
 async function parseQuickModelResponse(response: Response): Promise<QuickModelResponseParseResult> {
@@ -181,7 +182,8 @@ async function parseQuickModelResponse(response: Response): Promise<QuickModelRe
     return { kind: 'invalid', error: 'Quick model returned invalid JSON' };
   }
   const content = parseChatCompletionContent(payload);
-  return content ? { kind: 'content', content } : { kind: 'empty' };
+  const finishReason = readChatCompletionFinishReason(payload);
+  return content ? { kind: 'content', content, finishReason } : { kind: 'empty', finishReason };
 }
 
 function isThinkingModel(model: string): boolean {
@@ -469,6 +471,7 @@ async function executeQuickAttempt(
   prompt: string,
   effectiveMaxTokens: number,
   signal?: AbortSignal,
+  requireComplete = false,
 ): Promise<QuickModelResult> {
   const limiter = getProviderLimiter(config.provider);
 
@@ -564,6 +567,10 @@ async function executeQuickAttempt(
     quickModelAuthFailure = null;
     limiter?.onSuccess();
     const parsed = await parseQuickModelResponse(response);
+    if (requireComplete && parsed.kind !== 'invalid'
+        && (parsed.finishReason === 'length' || parsed.finishReason === 'max_tokens')) {
+      return quickFailure(config, 'truncated_response', 'Quick model reached its output token limit');
+    }
     if (parsed.kind === 'content') {
       const content = outboundMask
         ? (outboundMask.restore({ type: 'text', content: parsed.content }).content ?? parsed.content)
@@ -601,7 +608,7 @@ async function executeQuickAttempt(
  * Execute a quick task with the fast model
  *
  * @param prompt - The task prompt
- * @param options - Opt into literal text generation on verified routes
+ * @param options - Reject truncated literal text and use literal generation settings on verified routes
  * @returns The result
  */
 export async function quickTask(
@@ -635,6 +642,7 @@ export async function quickTask(
       prompt,
       effectiveMaxTokens,
       signal,
+      options?.literalText,
     );
     const withAttempts = { ...result, attempts: index + 1 };
     if (withAttempts.success) return trackQuickModelResult(withAttempts);
