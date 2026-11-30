@@ -6,6 +6,7 @@ import type {
 } from '@shared/contract/capabilityPackage';
 import { useAppStore } from '../../../../stores/appStore';
 import { useI18n } from '../../../../hooks/useI18n';
+import { getPluginDisplayName } from './pluginDisplayName';
 import { Button } from '../../../primitives';
 import { PluginCard, PluginCardPill } from '../../capabilityHub/PluginCard';
 import {
@@ -35,8 +36,8 @@ export const CapabilityPackageCard: React.FC<CapabilityPackageCardProps> = ({
   const { t } = useI18n();
   const pluginsText = t.settings.plugins;
   const capabilityText = t.capabilityPackages;
-  // 内置插件的卡片名与描述走 i18n 词条（capabilityPackages.builtinPlugins）——
-  // host manifest 的 name/description 是给模型和工具读的英文工程描述，不上卡片。
+  // 内置插件的卡片描述走 i18n 词条（capabilityPackages.builtinPlugins）——
+  // host manifest 的 description 是给模型和工具读的英文工程描述，不上卡片。
   // 用 Object.hasOwn——`in` 走原型链，toString 这类 id 会被误命中（同 connectorSources.ts）。
   // 第三方插件没有词条，回退 manifest 原文。
   const builtinText = Object.hasOwn(capabilityText.builtinPlugins, plugin.id)
@@ -76,7 +77,7 @@ export const CapabilityPackageCard: React.FC<CapabilityPackageCardProps> = ({
     <PluginCard
       testId={`capability-package-${plugin.id}`}
       icon={isInternal ? <Blocks className="h-4 w-4" /> : <PackagePlus className="h-4 w-4" />}
-      name={builtinText?.name ?? plugin.name}
+      name={getPluginDisplayName(plugin, capabilityText)}
       status={status}
       statusTone={statusTone}
       description={builtinText?.description ?? plugin.description}
