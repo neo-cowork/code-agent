@@ -4,7 +4,7 @@
 // 只剩提示的消息视为没有正文（不起标题、不落 Appshot 固定名、保留占位）。
 // ============================================================================
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildSessionTitle,
   deriveFallbackSessionTitle,
@@ -36,6 +36,67 @@ describe('sessionTitleSource strips the recovery notice', () => {
 
   it('plain messages pass through unchanged', () => {
     expect(sessionTitleSource('普通的第一条消息')).toBe('普通的第一条消息');
+  });
+});
+
+describe('session titles omit shell commands (FB-2007)', () => {
+  const prompt = '请跑 ls -la 看看 Downloads 文件夹里有哪些表格文件';
+
+  it.each([
+    [prompt, 'zh', '看看'],
+    ['please run ls -la to see which spreadsheets are in Downloads', 'en', 'see which'],
+    ['执行一下 grep --ignore-case orders data.csv汇总订单数据', 'zh', '汇总订单数据'],
+    ['execute `cat orders.csv` to summarize the orders', 'en', 'summarize'],
+    ['List spreadsheets: find -L .; summarize the results', 'en', 'List spreadsheets'],
+  ] as const)('keeps the goal of %s across deterministic titles', (input, language, goal) => {
+    const titles = [buildSessionTitle(input), deriveFallbackSessionTitle(input, language), deriveRuleSummaryTitle(input, language)];
+    for (const title of titles) {
+      expect(title).not.toMatch(/ls -la|grep --ignore-case|cat orders\.csv|find -L/);
+      expect(title).toContain(goal);
+    }
+  });
+
+  it('preserves bare command names and ordinary tool names', () => {
+    expect(buildSessionTitle('请分析 ls 的输出')).toBe('请分析 ls 的输出');
+    expect(deriveFallbackSessionTitle('请分析 ls 的输出')).toBe('请分析 ls 的输出');
+    expect(deriveRuleSummaryTitle('请分析 ls 的输出')).toBe('分析 ls 的输出');
+    for (const buildTitle of [buildSessionTitle, deriveFallbackSessionTitle, deriveRuleSummaryTitle]) {
+      expect(buildTitle('用 Python 画一个柱状图')).toBe('用 Python 画一个柱状图');
+    }
+  });
+
+  it('does not fall back to a stripped command when there is no goal text', () => {
+    expect(buildSessionTitle('ls -la')).toBe('');
+    expect(buildSessionTitle('run `ls`', 'orders.csv')).toBe('orders.csv');
+  });
+
+  it.each([prompt, '请用 Bash 跑 ls -la 看看表格', '请跑 ls -la 看看表格'])(
+    'keeps the draft provisional for %s', (input) => {
+      expect(isProvisionalAutoTitle(buildSessionTitle(input), input)).toBe(true);
+    },
+  );
+
+  it('rejects a model title with a shell command in both attempts', async () => {
+    const title = '跑 ls -la 统计 Downloads 表格';
+    const ask = vi.fn(async (_strict: boolean) => ({ title }));
+    const log = { info: vi.fn(), warn: vi.fn() };
+
+    const result = await resolveSessionTitle(prompt, 'zh', ask, log);
+
+    expect(result).not.toContain('ls -la');
+    expect(result).toContain('看看');
+    expect(ask.mock.calls).toEqual([[false], [true]]);
+    expect(log.warn.mock.calls).toEqual([
+      ['title contains shell command -> retry', { title }],
+      ['title contains shell command -> rule summary', { title }],
+    ]);
+  });
+
+  it('accepts a clean title after a retry triggered by a quoted command', async () => {
+    const ask = async (strict: boolean) => ({ title: strict ? 'Downloads 表格清单' : '用 `ls` 盘点表格' });
+    const log = { info: vi.fn(), warn: vi.fn() };
+    await expect(resolveSessionTitle(prompt, 'zh', ask, log)).resolves.toBe('Downloads 表格清单');
+    expect(log.warn).toHaveBeenCalledExactlyOnceWith('title contains shell command -> retry', { title: '用 `ls` 盘点表格' });
   });
 });
 
