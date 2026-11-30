@@ -295,7 +295,11 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
       if (!('route' in action.payload) || action.payload.route !== request.payload.route) {
         return { status: 'rejected' };
       }
-      return { status: 'opened' };
+      if (notice.class !== 'quota_exhausted' && notice.class !== 'model_capability') return { status: 'opened' };
+      const resolved = await (deps.resolve ?? resolveEnvAssistNotice)(notice, deps.now?.(), {
+        doneKey: 'env.done.modelSettingsOpened',
+      });
+      return resolved ? { status: 'opened', notice: resolved } : { status: 'opened' };
     }
     if (request.actionKind === 'confirm_model_switch') {
       if (!('provider' in action.payload) || !('model' in action.payload)

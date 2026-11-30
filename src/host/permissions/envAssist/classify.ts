@@ -191,16 +191,18 @@ export function classifyModelEnvBlockerClass(
   if (isQuotaWaitSuspendError(error)) return null;
   const { message, statusCode } = extractModelErrorTextAndStatus(error);
   const diagnostic = classifyModelErrorMessage(message, statusCode);
-  if (diagnostic?.code === 'auth_failed') return null;
-
   const usageLimit = detectUsageLimit(error);
   if (usageLimit) {
     if (resolveModelNearQuotaResetDueAt(error, now) !== undefined) return null;
     return 'quota_exhausted';
   }
-  if (diagnostic?.code === 'quota_exhausted' || hasInsufficientBalanceSignal(error)) {
+  // Some providers report a quota denial with an authorization status.
+  const quotaInBody = diagnostic?.code === 'auth_failed'
+    && classifyModelErrorMessage(message)?.code === 'quota_exhausted';
+  if (diagnostic?.code === 'quota_exhausted' || quotaInBody || hasInsufficientBalanceSignal(error)) {
     return 'quota_exhausted';
   }
+  if (diagnostic?.code === 'auth_failed') return null;
   if (
     diagnostic?.code === 'unsupported_temperature'
     || diagnostic?.code === 'fallback_not_configured'

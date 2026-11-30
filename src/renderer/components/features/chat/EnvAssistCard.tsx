@@ -67,6 +67,8 @@ function resolveModelCopy(
   if (notice.phase === 'resolved') {
     if (notice.doneKey === 'env.done.modelSwitch' && to) {
       sentence = t.env.done.modelSwitch.replace('{to}', to);
+    } else if (notice.doneKey === 'env.done.modelSettingsOpened') {
+      sentence = t.env.done.modelSettingsOpened;
     }
   } else if (notice.sentenceKey === 'env.sentence.quotaSwitch' && from && to) {
     sentence = t.env.sentence.quotaSwitch.replace('{from}', from).replace('{to}', to);

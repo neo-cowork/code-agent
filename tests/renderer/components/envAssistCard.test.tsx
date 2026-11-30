@@ -388,9 +388,9 @@ describe('EnvAssistCard', () => {
   });
 
   it.each([
-    ['zh', '现有的模型都用不了了，添加一个我就能继续。', '添加模型'],
-    ['en', 'None of your models can be used right now. Add a model so Neo can continue.', 'Add a model'],
-  ] as const)('renders Add a model button when no fallback candidate exists and opens model settings (%s)', async (language, sentence, buttonLabel) => {
+    ['zh', '现有的模型都用不了了，添加一个我就能继续。', '添加模型', '添加并选好模型后，点「继续」接着做。'],
+    ['en', 'None of your models can be used right now. Add a model so Neo can continue.', 'Add a model', 'Add and select a model, then choose Continue.'],
+  ] as const)('renders Add a model button when no fallback candidate exists and opens model settings (%s)', async (language, sentence, buttonLabel, doneText) => {
     mocks.language = language;
     const openSettingsTab = vi.fn();
     useAppStore.setState({ openSettingsTab } as never);
@@ -409,7 +409,10 @@ describe('EnvAssistCard', () => {
     };
     mocks.invoke.mockImplementation(async (_domain, action) => (
       action === 'getAvailability' ? { available: false }
-        : action === 'act' ? { status: 'opened' }
+        : action === 'act' ? {
+          status: 'opened',
+          notice: { ...noModelNotice, phase: 'resolved', action: undefined, doneKey: 'env.done.modelSettingsOpened', updatedAt: 2 },
+        }
           : { status: 'rejected' }
     ));
 
@@ -425,6 +428,8 @@ describe('EnvAssistCard', () => {
       payload: { route: 'settings/models' },
     }));
     expect(openSettingsTab).toHaveBeenCalledWith('model');
+    expect(screen.getByTestId('env-assist-card').textContent).toBe(doneText);
+    expect(screen.queryByRole('button')).toBeNull();
   });
 });
 

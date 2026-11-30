@@ -180,7 +180,7 @@ interface AvailableModelCandidate {
 /**
  * Pick one usable fallback model locally without sending any network probe.
  * Reuses PROVIDER_FALLBACK_CHAIN via getFallbackChainForRequest; checks API key,
- * provider health, per-run exhausted memory, AI SDK support, and optional capabilities.
+ * provider health, per-run exhausted memory, and optional capabilities.
  */
 export function pickAvailableModel(input: {
   currentProvider: ModelProvider;

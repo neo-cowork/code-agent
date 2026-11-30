@@ -59,6 +59,7 @@ vi.mock('../../../../../src/host/services/infra/logger', async (importOriginal) 
 }));
 
 import { runAiSdkInferenceWithProviderFallback } from '../../../../../src/host/agent/runtime/contextAssembly/inferenceProviderFallback';
+import { classifyModelEnvBlocker } from '../../../../../src/host/permissions/envAssist/classify';
 import { settleModelEnvBlockedInference } from '../../../../../src/host/agent/runtime/contextAssembly/modelEnvBlockedTurn';
 import { clearExhaustedProvidersForRun, pickAvailableModel, resolveRunModelConfig } from '../../../../../src/host/agent/orchestrator/modelConfigResolver';
 import { finalizeOrParkDurableRun } from '../../../../../src/host/agent/orchestrator/durableRunTerminal';
@@ -473,6 +474,19 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
     });
     expect((await repository.get(runId))?.status).toBe('waiting');
 
+    registerEnvAssistHandlers({
+      available: () => false,
+      open: vi.fn(async () => false),
+      findNotice: async (id) => ((mockSessionMessages.get(sessionId) ?? [])
+        .find((m) => m.id === `env-assist:${id}`)?.metadata as { envAssist?: EnvAssistNotice } | undefined)?.envAssist,
+    });
+    expect(await envAssistHandler!({} as never, {
+      action: 'act',
+      payload: { noticeId: notice.id, actionKind: 'open_app_settings', payload: { route: 'settings/models' } },
+    })).toMatchObject({ data: { status: 'opened', notice: { phase: 'resolved', doneKey: 'env.done.modelSettingsOpened' } } });
+    expect((await repository.get(runId))?.status).toBe('waiting');
+    expect(getModelSessionState().getOverride(sessionId)).toBeNull();
+
     // Case B: deepseek HAS a key now, and we check pickAvailableModel when moonshot was already marked exhausted in this run.
     mockGetApiKey.mockImplementation(() => 'configured-key');
     const pickedFromDeepseek = pickAvailableModel({
@@ -516,6 +530,14 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
     expect(peekEnvBlockedNote(runId)).toBeUndefined();
     expect(events.filter((e) => e.type === 'env_assist_notice')).toHaveLength(0);
     clearQuotaWaitNote(runId);
+
+    const quotaWithAuthStatus = Object.assign(new Error('Request rejected'), {
+      statusCode: 403,
+      responseBody: '{"error":{"code":"insufficient_quota"}}',
+    });
+    expect(classifyModelEnvBlocker({
+      error: quotaWithAuthStatus, provider: 'moonshot', sessionId, runId, candidate: null,
+    })?.class).toBe('quota_exhausted');
 
     // model_capability error → model_capability notice with confirm_model_switch.
     const capEvents: AgentEvent[] = [];
