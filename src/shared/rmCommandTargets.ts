@@ -129,7 +129,8 @@ function consumeRmArgs(tokens: string[], result: RmCommandTargets, collect: bool
         afterDoubleDash = true;
         continue;
       }
-      if (token.startsWith('-')) {
+      // A lone dash is a filename, even before the option delimiter.
+      if (token !== '-' && token.startsWith('-')) {
         markRecursiveFlag(token, result);
         continue;
       }

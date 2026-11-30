@@ -57,6 +57,7 @@ it.each(['rm --help', 'rm --version', 'rm -h', 'rm', 'rm --'])(
 
 it.each([
   ['rm a.txt', 'a.txt'],
+  ['rm -', '-'],
   ['rm -- --help', '--help'],
 ])('%s still names the file it would delete', (command, target) => {
   const request = commandRequest(command);
