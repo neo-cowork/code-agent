@@ -338,6 +338,11 @@ export const chatInputZh = {
     continueLastWork: '继续上次的工作',
     collapse: '收起',
     expand: '展开',
+    userDenied: {
+      anotherWay: '换个办法，不做刚才那一步',
+      skipStep: '跳过这一步，接着做剩下的',
+      explainWhy: '我没同意，是因为：',
+    },
   },
   scheduleTemplates: {
     dailyBriefing: {
@@ -828,6 +833,11 @@ export const chatInputEn: typeof chatInputZh = {
     continueLastWork: 'Continue previous work',
     collapse: 'Collapse',
     expand: 'Expand',
+    userDenied: {
+      anotherWay: 'Try another way without that step',
+      skipStep: 'Skip that step and do the rest',
+      explainWhy: 'I said no because: ',
+    },
   },
   scheduleTemplates: {
     dailyBriefing: {

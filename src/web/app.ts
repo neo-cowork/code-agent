@@ -38,6 +38,7 @@ import {
 import { handleServerError, observeServerErrors } from './middleware/serverErrors';
 
 // Route modules
+import { listPendingUserQuestions } from '../host/tools/utils/userQuestionPrompt';
 import { createHealthRouter } from './routes/health';
 import { createQuitGuardRouter } from './routes/quitGuard';
 import { getCronService } from '../host/cron/cronService';
@@ -272,6 +273,7 @@ export function createApp(deps: CreateAppDeps): express.Express {
       { currentShellVersion: getAppVersion() },
     )),
     getPendingPermissionRequests,
+    getPendingUserQuestions: listPendingUserQuestions,
     onRendererReady,
   }));
 
