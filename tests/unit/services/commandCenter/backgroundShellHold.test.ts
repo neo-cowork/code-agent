@@ -82,6 +82,39 @@ async function waitFor(check: () => boolean): Promise<void> {
   expect(check()).toBe(true);
 }
 
+/** The production foreground wake; `sendMessage` records the hidden wake prompt it hands the parent model. */
+function recordingForegroundWake() {
+  const sendMessage = vi.fn().mockResolvedValue(undefined);
+  const orchestrator = { isProcessing: () => false, sendMessage };
+  const wakeManager = {
+    getSessionState: () => ({ status: 'idle' }),
+    getWaitingQueue: () => [] as string[],
+    hasActivePrimaryRun: () => false,
+    getOrCreateCurrentOrchestrator: () => orchestrator,
+    setSessionContext: vi.fn(),
+    setWorkingDirectory: vi.fn(),
+    on: vi.fn(),
+    onRunIdle: vi.fn(),
+    observeAgentEvents: vi.fn(() => () => undefined),
+  };
+  const wake = createForegroundWake({
+    getTaskManager: () => wakeManager as never,
+    loadSession: vi.fn(async () => ({
+      id: 'session-hold', title: '会话', modelConfig: { provider: 'openai', model: 'test' }, type: 'chat',
+      workingDirectory: '/tmp/hold-project', createdAt: 1, updatedAt: 1,
+      messages: [{ id: 'user-1', role: 'user', content: '开始', timestamp: 1 }], todos: [], messageCount: 1,
+    }) as never),
+    hasQueuedUserInput: () => false,
+    isVoiceSession: () => false,
+    recordWakeFailureNote: vi.fn(async () => undefined),
+    recordWakeDeferredNote: vi.fn(async () => undefined),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    logger: { info: vi.fn(), warn: vi.fn() },
+  });
+  return { wake, sendMessage };
+}
+
 interface Harness {
   manager: FakeTaskManager;
   center: SessionCommandCenter;
@@ -163,7 +196,8 @@ describe('SessionCommandCenter holds settle while the child own background shell
   });
 
   it('reports a panel-stopped held shell as intentionally stopped in settlement and task_status', async () => {
-    const h = current = await harness();
+    const { wake, sendMessage } = recordingForegroundWake();
+    const h = current = await harness((task, status) => wake(task, status as 'completed'));
     vi.mocked(getSessionCommandCenter).mockReturnValue(h.center);
     installBackgroundTaskEventAdapters();
     const shellId = startShell('printf "%s\\n" "First result"; sleep 30');
@@ -200,6 +234,11 @@ describe('SessionCommandCenter holds settle while the child own background shell
       expect(resultText).toContain(shellId);
       expect(resultText).toContain('停止前的输出\nFirst result');
       expect(resultText).not.toMatch(/没有成功完成|没启动|没拿到运行标识/);
+      await waitFor(() => sendMessage.mock.calls.length === 1);
+      const wakePrompt = String(sendMessage.mock.calls[0][0]);
+      expect(wakePrompt).toContain('用户随后主动停止了该命令');
+      expect(wakePrompt).toContain(shellId);
+      expect(wakePrompt).toContain('本通知不提供审批统计，子任务自身也看不到是否弹过确认卡');
       const stopped = await readStatus();
       expect(stopped).toMatchObject({ ok: true, output: expect.stringContaining('用户随后主动停止了该命令') });
       expect(stopped).toMatchObject({ ok: true, output: expect.stringContaining(shellId) });
@@ -242,34 +281,7 @@ describe('SessionCommandCenter holds settle while the child own background shell
   });
 
   it('the first wake prompt carries the shell result, not the launch sentence alone', async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined);
-    const orchestrator = { isProcessing: () => false, sendMessage };
-    const wakeManager = {
-      getSessionState: () => ({ status: 'idle' }),
-      getWaitingQueue: () => [] as string[],
-      hasActivePrimaryRun: () => false,
-      getOrCreateCurrentOrchestrator: () => orchestrator,
-      setSessionContext: vi.fn(),
-      setWorkingDirectory: vi.fn(),
-      on: vi.fn(),
-      onRunIdle: vi.fn(),
-      observeAgentEvents: vi.fn(() => () => undefined),
-    };
-    const wake = createForegroundWake({
-      getTaskManager: () => wakeManager as never,
-      loadSession: vi.fn(async () => ({
-        id: 'session-hold', title: '会话', modelConfig: { provider: 'openai', model: 'test' }, type: 'chat',
-        workingDirectory: '/tmp/hold-project', createdAt: 1, updatedAt: 1,
-        messages: [{ id: 'user-1', role: 'user', content: '开始', timestamp: 1 }], todos: [], messageCount: 1,
-      }) as never),
-      hasQueuedUserInput: () => false,
-      isVoiceSession: () => false,
-      recordWakeFailureNote: vi.fn(async () => undefined),
-      recordWakeDeferredNote: vi.fn(async () => undefined),
-      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      logger: { info: vi.fn(), warn: vi.fn() },
-    });
+    const { wake, sendMessage } = recordingForegroundWake();
     const h = current = await harness((task, status) => wake(task, status as 'completed'));
     const shellId = startShell('sleep 1; echo BG-RR50-DONE-1');
     h.callBash(shellId, 'call-bg');
