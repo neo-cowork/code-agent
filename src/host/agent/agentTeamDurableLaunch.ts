@@ -35,7 +35,6 @@ export async function requestDurableAgentTeamLaunchApproval(input: {
     const approval = await launchGate.requestApproval({
       scope: input.scope,
       requestId: approvalId,
-      summary: `准备并行启动 ${input.tasks.length} 个 agent`,
       tasks: input.tasks.map((task) => ({
         id: task.id,
         role: task.role,
