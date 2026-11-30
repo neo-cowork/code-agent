@@ -58,6 +58,14 @@ export const InputAddMenu: React.FC<Props> = ({
   const menuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const submenuPanelRef = useRef<HTMLDivElement | null>(null);
+  // 其他入口（如「引用的资料读不到 → 改用上传」）通过 composerStore 请求打开同一个文件选择器
+  const filePickerRequestId = useComposerStore((s) => s.filePickerRequestId);
+  const seenFilePickerRequestRef = useRef(filePickerRequestId);
+  useEffect(() => {
+    if (filePickerRequestId === seenFilePickerRequestRef.current) return;
+    seenFilePickerRequestRef.current = filePickerRequestId;
+    fileInputRef.current?.click();
+  }, [filePickerRequestId]);
   const submenuCloseTimerRef = useRef<number | null>(null);
   // 五个能力行的 DOM 引用：flyout 错位修复靠指针坐标对行 rect 做几何判定（见 handleMenuMouseMove）
   const submenuRowRefs = useRef<Partial<Record<SubmenuKind, HTMLDivElement | null>>>({});

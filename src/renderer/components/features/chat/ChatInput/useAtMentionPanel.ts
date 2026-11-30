@@ -17,13 +17,17 @@ import type { Message } from '@shared/contract/message';
 import type { ProjectArtifact } from '@shared/contract/project';
 import type { Session } from '@shared/contract/session';
 import { getSessionPin, listLibraryItems, setSessionPin } from '../../../../services/libraryClient';
+import {
+  enqueueSessionPinTask,
+  showLibraryPinError,
+  trackPendingCreatePin,
+} from '../../../../services/sessionPinQueue';
 import { getProjectArtifacts, listProjects } from '../../../../services/projectClient';
 import { useAppStore } from '../../../../stores/appStore';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { notifyLibraryPinChanged } from '../../knowledge/libraryPinEvents';
 import { useI18n } from '../../../../hooks/useI18n';
-import { toast } from '../../../../hooks/useToast';
 import { getProjectDisplayName } from '../../../../utils/projectDisplayName';
 import { isImeKeyEvent, useImeCompositionRef } from './imeCompositionGuard';
 import {
@@ -107,6 +111,7 @@ export function useAtMentionPanel(params: UseAtMentionPanelParams) {
   const { t } = useI18n();
   const isComposingRef = useImeCompositionRef();
   const pendingPinItemIds = useComposerStore((s) => s.pendingPinItemIds);
+  const requestFilePicker = useComposerStore((s) => s.requestFilePicker);
   // FB-3095：会话附件候选只对「面板所在会话 = 当前会话」生效——sessionStore.messages
   // 是 currentSessionId 的消息列表，别的会话不能拿它凑候选。响应式订阅 messages：
   // 切走再切回、或新消息附件落库后行即时更新。
@@ -258,33 +263,72 @@ export function useAtMentionPanel(params: UseAtMentionPanelParams) {
 
   // 选中只保证钉上，绝不取消。取消只走 chip ×（removePin）。已钉住时不再写一遍。
   const ensurePinned = useCallback((itemId: string) => {
+    const persistPinOnSession = (targetSessionId: string): Promise<string[]> =>
+      enqueueSessionPinTask(targetSessionId, async () => {
+        const fresh = await getSessionPin(targetSessionId);
+        if (fresh.itemIds.includes(itemId)) return fresh.itemIds;
+        const next = [...fresh.itemIds, itemId];
+        await setSessionPin(targetSessionId, next);
+        return next;
+      });
+
+    const pendingCreate = useSessionStore.getState().getPendingSessionCreate?.() ?? null;
     if (!sessionId) {
       const store = useComposerStore.getState();
-      if (store.pendingPinItemIds.includes(itemId)) return;
-      store.setPendingPinItemIds([...store.pendingPinItemIds, itemId]);
+      if (!store.pendingPinItemIds.includes(itemId)) {
+        store.setPendingPinItemIds([...store.pendingPinItemIds, itemId]);
+      }
+      if (pendingCreate) {
+        trackPendingCreatePin(
+          pendingCreate.then(async (created) => {
+            if (!created?.id) return;
+            const liveStore = useComposerStore.getState();
+            if (liveStore.pendingPinItemIds.includes(itemId)) {
+              liveStore.setPendingPinItemIds(liveStore.pendingPinItemIds.filter((id) => id !== itemId));
+            }
+            try {
+              await persistPinOnSession(created.id);
+              notifyLibraryPinChanged(created.id);
+            } catch (error) {
+              showLibraryPinError(error, t.library, requestFilePicker);
+            }
+          }),
+        );
+      }
       return;
     }
+
+    if (pendingCreate) {
+      trackPendingCreatePin(
+        pendingCreate.then(async (created) => {
+          const targetId = created?.id ?? sessionId;
+          try {
+            await persistPinOnSession(targetId);
+            notifyLibraryPinChanged(targetId);
+          } catch (error) {
+            showLibraryPinError(error, t.library, requestFilePicker);
+          }
+        }),
+      );
+      return;
+    }
+
     // 面板内的 pin 集合可能过期（chip × 在面板开着时取消过），以 host 现状为准再决定写不写。
     const prev = sessionPinnedIds;
     if (!prev.has(itemId)) {
-      setSessionPinnedIds(new Set(prev).add(itemId));
-      notifyLibraryPinChanged(sessionId);
+      setSessionPinnedIds((cur) => (cur.has(itemId) ? cur : new Set(cur).add(itemId)));
     }
-    void (async () => {
-      try {
-        const fresh = await getSessionPin(sessionId);
-        if (fresh.itemIds.includes(itemId)) return;
-        const next = [...fresh.itemIds, itemId];
-        await setSessionPin(sessionId, next);
+    void persistPinOnSession(sessionId)
+      .then((next) => {
         setSessionPinnedIds(new Set(next));
         notifyLibraryPinChanged(sessionId);
-      } catch {
+      })
+      .catch((error) => {
         setSessionPinnedIds(prev);
         notifyLibraryPinChanged(sessionId);
-        toast.error(t.library.pinFailed);
-      }
-    })();
-  }, [sessionPinnedIds, sessionId, t]);
+        showLibraryPinError(error, t.library, requestFilePicker);
+      });
+  }, [sessionPinnedIds, sessionId, t, requestFilePicker]);
 
   const groupLimit = groupLimitForTab(activeTab);
   const libraryRows = useMemo(
