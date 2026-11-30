@@ -118,6 +118,7 @@ import type { InlineChipRef } from './composerRichTextModel';
 import type { InlineChipView } from './InlineComposerChip';
 import { pdfPageSentence } from './pdfPageSentence';
 import { usePinnedLibraryItems } from './PinnedLibraryChips';
+import { useSelectionChipDelete } from './useSelectionChipDelete';
 import { buildMentionAttachment } from './mentionAttachment';
 import { getAttachmentDisplayName, getCollisionHoverTitles } from './attachmentDisplayName';
 import { AgentChip } from './AgentChip';
@@ -690,6 +691,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       setChipReconcileEpoch((epoch) => epoch + 1);
     }
   }, []);
+  // FB-3308：框选删除 / 剪切连同 chip 一起删（逐类走 handleRemoveInlineChip），紧接着 ⌘Z 一步撤销
+  const selectionChipDelete = useSelectionChipDelete({
+    sessionId: currentSessionId ?? null, scopeProjectId, inlineChips, attachments, sessionReferences, artifactReferences,
+    removeInlineChip: handleRemoveInlineChip, setAttachments, setSessionReferences, setArtifactReferences,
+  });
 
   const buildEnvelope = useChatInputEnvelope({
     inputMemoryTainted,
@@ -957,6 +963,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     onArtifactSelect: handleAtArtifactSelect,
     onLibrarySelect: handleAtLibrarySelect,
   });
+  // 提交链路清草稿：@ 面板收起，删除 chip 的撤销快照作废（发送后 ⌘Z 不把旧 chip 带进新草稿）
+  const handleDraftCleared = useCallback(() => {
+    atMention.dismiss();
+    selectionChipDelete.forgetDeletedChips();
+  }, [atMention.dismiss, selectionChipDelete.forgetDeletedChips]);
   // Track input changes for @ autocomplete and / command palette
   const handleValueChange = useCallback((newValue: string) => {
     setValue(newValue);
@@ -1099,7 +1110,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     onComposerDraftOptimisticClear: composerDraft.noteOptimisticClear,
     onComposerDraftSendSettled: composerDraft.noteSendSettled,
     onOfflineSendFailed: (info) => offlineSendRef.current?.recordOfflineFailure(info),
-    onDraftCleared: atMention.dismiss,
+    onDraftCleared: handleDraftCleared,
     onQueuedInputChanged: () => setQueuedInputRevision((value) => value + 1),
     agentEntries,
     buildEnvelope,
@@ -1662,6 +1673,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             inlineChips={inlineChips}
             onRemoveInlineChip={handleRemoveInlineChip}
             onInlineChipsChanged={handleInlineChipsChanged}
+            onInlineChipsEdited={selectionChipDelete.handleInlineChipsEdited}
           />
           {/* 底部工具栏。录音中这一行**原地变成波形条**（`+` 留在最左，波形铺中间，右侧
               时长 + 停止 + 发送）——不在输入框上方另悬浮一条，也就不会出现两个发送键

@@ -109,6 +109,14 @@ export function findChipMount(root: HTMLElement, key: string): HTMLElement | nul
   return listChipMounts(root).find((mount) => mount.getAttribute(COMPOSER_CHIP_KEY_ATTR) === key) ?? null;
 }
 
+/** 当前（非折叠）选区覆盖到的 chip 挂载点；无选区或选区折叠时为空。 */
+export function chipMountsInSelection(root: HTMLElement): HTMLElement[] {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return [];
+  const range = selection.getRangeAt(0);
+  return listChipMounts(root).filter((mount) => range.intersectsNode(mount));
+}
+
 /** 子树的纯文本长度（chip 零宽，<br> 记 1，防御浏览器可能产生的嵌套块）。 */
 function plainLength(node: Node): number {
   if (node.nodeType === 3) return plainTextLength((node as Text).data);

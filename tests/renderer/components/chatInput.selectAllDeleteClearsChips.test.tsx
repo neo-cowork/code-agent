@@ -1,0 +1,440 @@
+// @vitest-environment jsdom
+// FB-3308（并入 FB-3317）：⌘A（或任何覆盖到 chip 的选区）后 Backspace / Delete / 剪切，内联附件 chip、
+// skill chip、资料库 chip 跟文字一起清掉——发送键回到不可用，下一条草稿不再带旧附件 / skill；
+// 紧接着的 ⌘Z 把文字与 chip 一起还原。⌘A + 粘贴（对照）照旧保留 chip（#3819 / #3830）；
+// 选区没覆盖到的 chip 不动。全程走真实 ChatInput。
+// jsdom 没有原生编辑与撤销栈：按浏览器顺序派发 beforeinput → 改 DOM → input；
+// ⌘Z 时把删掉的原节点放回原位（Chromium / WebKit 原生撤销的实测行为，见 FB-3308 证据档探针）。
+import React, { createRef } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MessageAttachment } from '../../../src/shared/contract';
+import type { ConversationEnvelope } from '../../../src/shared/contract/conversationEnvelope';
+import type { LibraryItem } from '../../../src/shared/contract/library';
+import type { InlineChipsEdit } from '../../../src/renderer/components/features/chat/ChatInput/InputArea';
+import { zh } from '../../../src/renderer/i18n/zh';
+
+const mocks = vi.hoisted(() => ({
+  listLibraryItems: vi.fn(),
+  getSessionPin: vi.fn(),
+  setSessionPin: vi.fn(),
+  // 路径证明：真实 ChatInput 经 InputArea.onInlineChipsEdited 回报的每次编辑
+  inlineChipsEdited: vi.fn(),
+}));
+
+vi.mock('../../../src/renderer/hooks/useToast', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/renderer/hooks/useToast')>()),
+  toast: { show: vi.fn(), warning: vi.fn(), info: vi.fn(), error: vi.fn(), success: vi.fn() },
+}));
+vi.mock('../../../src/renderer/hooks/useI18n', () => ({ useI18n: () => ({ t: zh, language: 'zh' }) }));
+vi.mock('../../../src/renderer/services/libraryClient', () => ({
+  listLibraryItems: mocks.listLibraryItems,
+  getSessionPin: mocks.getSessionPin,
+  setSessionPin: mocks.setSessionPin,
+}));
+vi.mock('../../../src/renderer/services/projectClient', () => ({
+  listProjects: vi.fn().mockResolvedValue([]),
+  getProjectArtifacts: vi.fn().mockResolvedValue([]),
+}));
+// 真实 hook 原样运行，只在它交给 InputArea 的回调上挂一个记录器
+vi.mock('../../../src/renderer/components/features/chat/ChatInput/useSelectionChipDelete', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/renderer/components/features/chat/ChatInput/useSelectionChipDelete')>();
+  return {
+    useSelectionChipDelete: (params: Parameters<typeof actual.useSelectionChipDelete>[0]) => {
+      const api = actual.useSelectionChipDelete(params);
+      return {
+        ...api,
+        handleInlineChipsEdited: (edit: InlineChipsEdit) => {
+          mocks.inlineChipsEdited(edit);
+          api.handleInlineChipsEdited(edit);
+        },
+      };
+    },
+  };
+});
+
+import { ChatInput, type ChatInputHandle } from '../../../src/renderer/components/features/chat/ChatInput';
+import { useComposerStore } from '../../../src/renderer/stores/composerStore';
+import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { IPC_DOMAINS } from '../../../src/shared/ipc';
+
+const SESSION_ID = 'session-fb3308';
+const OTHER_SESSION_ID = 'session-other';
+const FILE: MessageAttachment = {
+  id: 'att-notes', type: 'file', category: 'text', name: 'meeting-notes.txt',
+  size: 40, mimeType: 'text/plain', data: 'Ship the fix on Friday; Mia owns the QA pass.',
+};
+const FILE_KEY = `file:${FILE.id}`;
+const SKILL_ID = 'meeting-summary';
+const SKILL_KEY = `skill:${SKILL_ID}`;
+const LIB_ITEM_ID = 'lib-weekly';
+const LIB_ITEM_TITLE = '本周周报模板';
+const DRAFT = 'Summarize the attached notes into three bullets';
+const NEW_DRAFT = 'List the open action items only';
+const REMOVE_FILE = zh.chatInput.attachRemoveAria.replace('{name}', FILE.name);
+
+function session(id: string): SessionWithMeta {
+  return { id, title: '周会整理', projectId: 'proj-1', modelConfig: {}, createdAt: 1, updatedAt: 1, messageCount: 0 } as unknown as SessionWithMeta;
+}
+
+function libraryItem(id: string, title: string): LibraryItem {
+  return { id, projectId: 'proj-1', title, kind: 'upload', pathOrUri: `/lib/${id}.md`, tags: [], createdAt: 0, updatedAt: 0 };
+}
+
+let hostPinIds: string[] = [];
+
+beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+  window.localStorage.clear();
+  useSessionStore.setState({ currentSessionId: SESSION_ID, sessions: [session(SESSION_ID), session(OTHER_SESSION_ID)] });
+  useAppStore.setState({ workingDirectory: null });
+  useComposerStore.setState({
+    selectedSkillIds: [],
+    selectedConnectorIds: [],
+    selectedMcpServerIds: [],
+    turnCapabilityScopeMode: 'auto',
+    pendingPinItemIds: [],
+    pendingCommand: null,
+  });
+  mocks.inlineChipsEdited.mockReset();
+  // 资料库 pin 真源在 host：getSessionPin / setSessionPin 共用同一份状态
+  hostPinIds = [];
+  mocks.listLibraryItems.mockResolvedValue([libraryItem(LIB_ITEM_ID, LIB_ITEM_TITLE)]);
+  mocks.getSessionPin.mockReset();
+  mocks.getSessionPin.mockImplementation(async (sessionId: string) => ({ sessionId, itemIds: [...hostPinIds] }));
+  mocks.setSessionPin.mockReset();
+  mocks.setSessionPin.mockImplementation(async (sessionId: string, itemIds: string[]) => {
+    hostPinIds = [...itemIds];
+    return { sessionId, itemIds };
+  });
+  (window as { domainAPI?: unknown }).domainAPI = {
+    invoke: vi.fn().mockImplementation((domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.AGENT && action === 'getTree') {
+        return Promise.resolve({
+          success: true,
+          data: {
+            generatedAt: 0, roots: [], nodes: [],
+            summary: { total: 0, running: 0, completed: 0, failed: 0, cancelled: 0, blocked: 0, withWorktree: 0, ownershipConflicts: [] },
+          },
+        });
+      }
+      if (domain === IPC_DOMAINS.DESKTOP && action === 'getManagedBrowserSession') {
+        return Promise.resolve({ success: true, data: { running: false, sessionId: null } });
+      }
+      if (domain === IPC_DOMAINS.QUEUED_INPUT && action === 'list') {
+        return Promise.resolve({ success: true, data: [] });
+      }
+      return Promise.resolve({ success: false, error: { code: 'NOT_MOCKED', message: 'not mocked in test' } });
+    }),
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  useSessionStore.setState({ sessions: [], currentSessionId: null });
+});
+
+function editor(): HTMLElement { return screen.getByTestId('chat-composer-textarea'); }
+function chipMounts(prefix: string): HTMLElement[] {
+  return Array.from(editor().querySelectorAll<HTMLElement>(`[data-composer-chip-key^="${prefix}"]`));
+}
+function plainText(): string { return editor().getAttribute('data-plain-text') ?? ''; }
+function sendDisabled(): boolean {
+  return (screen.getByRole('button', { name: zh.chatInput.sendAria }) as HTMLButtonElement).disabled;
+}
+
+function renderComposer() {
+  const onSend = vi.fn<(envelope: ConversationEnvelope) => Promise<boolean>>().mockResolvedValue(true);
+  const ref = createRef<ChatInputHandle>();
+  render(<ChatInput ref={ref} onSend={onSend} />);
+  return { onSend, ref };
+}
+
+/** 草稿 = 文字 + 内联 chip（附件经全局拖放入口 addAttachments；skill 经 slash 面板同一 store 动作）。 */
+async function withDraft(chips: { file?: boolean; skill?: boolean; library?: boolean }) {
+  if (chips.skill) act(() => { useComposerStore.getState().setSelectedSkillIds([SKILL_ID]); });
+  if (chips.library) hostPinIds = [LIB_ITEM_ID];
+  const ctx = renderComposer();
+  if (chips.file) act(() => { ctx.ref.current!.addAttachments([FILE]); });
+  if (chips.file) await waitFor(() => expect(chipMounts('file:')).toHaveLength(1));
+  if (chips.skill) await waitFor(() => expect(chipMounts('skill:')).toHaveLength(1));
+  if (chips.library) await waitFor(() => expect(chipMounts('library:')).toHaveLength(1));
+  typeText(DRAFT, 'start');
+  expect(plainText()).toBe(DRAFT);
+  return ctx;
+}
+
+/** 模拟打字落定（文字放在开头 / 末尾），走 InputArea 的 input 事件链路。 */
+function typeText(text: string, where: 'start' | 'end' = 'end') {
+  const root = editor();
+  fireEvent(root, new InputEvent('beforeinput', { inputType: 'insertText', data: text, bubbles: true, cancelable: true }));
+  const node = document.createTextNode(text);
+  if (where === 'start') root.insertBefore(node, root.firstChild);
+  else root.appendChild(node);
+  fireEvent.input(root, { inputType: 'insertText', data: text });
+}
+
+function select(range: Range) {
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function selectAll() {
+  const range = document.createRange();
+  range.selectNodeContents(editor());
+  select(range);
+}
+
+/** 只框草稿开头那段文字（不含任何 chip）。 */
+function selectLeadingText(length: number) {
+  const textNode = Array.from(editor().childNodes).find((node) => node.nodeType === 3 && (node as Text).data.includes(DRAFT))!;
+  const range = document.createRange();
+  range.setStart(textNode, 0);
+  range.setEnd(textNode, length);
+  select(range);
+}
+
+/** 原生删除：beforeinput → 浏览器按选区删 DOM → input。返回删除前的子节点（⌘Z 时原样放回）。 */
+function nativeDelete(inputType: string): ChildNode[] {
+  const root = editor();
+  const before = Array.from(root.childNodes);
+  fireEvent(root, new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }));
+  window.getSelection()!.getRangeAt(0).deleteContents();
+  fireEvent.input(root, { inputType });
+  return before;
+}
+
+/** 原生 ⌘Z / ⌘⇧Z：beforeinput → 浏览器改 DOM → input。 */
+function nativeHistory(inputType: 'historyUndo' | 'historyRedo', mutate: () => void) {
+  const root = editor();
+  fireEvent.keyDown(root, { key: 'z', metaKey: true, shiftKey: inputType === 'historyRedo' });
+  fireEvent(root, new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }));
+  mutate();
+  fireEvent.input(root, { inputType });
+}
+
+function restoreNodes(nodes: ChildNode[]) {
+  return () => editor().replaceChildren(...nodes);
+}
+
+function paste(text: string) {
+  fireEvent.paste(editor(), {
+    clipboardData: { items: [], getData: (type: string) => (type === 'text/plain' ? text : '') },
+  });
+}
+
+async function sendAndGetEnvelope(onSend: ReturnType<typeof renderComposer>['onSend']) {
+  fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  return onSend.mock.calls[0][0];
+}
+
+describe('FB-3308 附件 chip：全选删除 / 剪切随文字一起清掉', () => {
+  it.each([
+    ['⌘A + Backspace', 'deleteContentBackward'],
+    ['⌘A + Delete', 'deleteContentForward'],
+    ['⌘A + 剪切', 'deleteByCut'],
+  ])('%s：文字与附件 chip 一起清掉，发送键不可用；再输入一句发送，信封不带该附件', async (_label, inputType) => {
+    const { onSend } = await withDraft({ file: true });
+    expect(sendDisabled()).toBe(false);
+    selectAll();
+    if (inputType === 'deleteByCut') fireEvent.cut(editor());
+    nativeDelete(inputType);
+    // 路径证明：InputArea 的 beforeinput 删除分支算出被删 chip，经新回调交给 ChatInput
+    expect(mocks.inlineChipsEdited).toHaveBeenCalledWith({ deletedBySelection: [FILE_KEY], historyUndo: false });
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(0));
+    expect(screen.queryByRole('button', { name: REMOVE_FILE })).toBeNull();
+    expect(plainText()).toBe('');
+    expect(sendDisabled()).toBe(true);
+    typeText(NEW_DRAFT);
+    await waitFor(() => expect(sendDisabled()).toBe(false));
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.content).toBe(NEW_DRAFT);
+    expect(envelope.attachments ?? []).toEqual([]);
+  });
+
+  it('部分选区（只框文字、不含 chip）+ Backspace：文字删掉一段，附件 chip 保留并随信封发出', async () => {
+    const { onSend } = await withDraft({ file: true });
+    selectLeadingText('Summarize '.length);
+    nativeDelete('deleteContentBackward');
+    expect(mocks.inlineChipsEdited).toHaveBeenLastCalledWith({ deletedBySelection: [], historyUndo: false });
+    expect(plainText()).toBe(DRAFT.slice('Summarize '.length));
+    expect(chipMounts('file:')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: REMOVE_FILE })).toBeTruthy();
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual([FILE.id]);
+  });
+
+  it('对照 ⌘A + 粘贴：文字被替换，附件 chip 保留并随信封发出', async () => {
+    const { onSend } = await withDraft({ file: true });
+    selectAll();
+    paste(NEW_DRAFT);
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(1));
+    expect(plainText()).toBe(NEW_DRAFT);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.content).toBe(NEW_DRAFT);
+    expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual([FILE.id]);
+  });
+
+  it('紧接着 ⌘Z：文字与附件 chip 回到原位（同一挂载点），发送键恢复，信封带回附件', async () => {
+    const { onSend } = await withDraft({ file: true });
+    const originalMount = chipMounts('file:')[0];
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(0));
+    nativeHistory('historyUndo', restoreNodes(removed));
+    expect(mocks.inlineChipsEdited).toHaveBeenLastCalledWith({ deletedBySelection: [], historyUndo: true });
+    await waitFor(() => expect(screen.getByRole('button', { name: REMOVE_FILE })).toBeTruthy());
+    expect(chipMounts('file:')).toEqual([originalMount]);
+    // 原位：草稿文字在前、chip 在后，与删除前一致
+    expect(editor().textContent?.indexOf(DRAFT)).toBe(0);
+    expect(plainText()).toBe(DRAFT);
+    expect(sendDisabled()).toBe(false);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.content).toBe(DRAFT);
+    expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual([FILE.id]);
+  });
+});
+
+describe('FB-3308 skill chip：全选删除 / 剪切随文字一起清掉', () => {
+  it.each([
+    ['⌘A + Backspace', 'deleteContentBackward'],
+    ['⌘A + 剪切', 'deleteByCut'],
+  ])('%s：skill chip 消失，selectedSkillIds 清空，下一条信封不挂该 skill', async (_label, inputType) => {
+    const { onSend } = await withDraft({ skill: true });
+    selectAll();
+    if (inputType === 'deleteByCut') fireEvent.cut(editor());
+    nativeDelete(inputType);
+    expect(mocks.inlineChipsEdited).toHaveBeenCalledWith({ deletedBySelection: [SKILL_KEY], historyUndo: false });
+    await waitFor(() => expect(chipMounts('skill:')).toHaveLength(0));
+    expect(screen.queryByRole('group', { name: SKILL_ID })).toBeNull();
+    expect(useComposerStore.getState().selectedSkillIds).toEqual([]);
+    expect(sendDisabled()).toBe(true);
+    typeText(NEW_DRAFT);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.content).toBe(NEW_DRAFT);
+    expect(envelope.context?.selectedSkillIds).toBeUndefined();
+  });
+
+  it('部分选区不含 skill chip：skill 保留并随信封发出', async () => {
+    const { onSend } = await withDraft({ skill: true });
+    selectLeadingText('Summarize '.length);
+    nativeDelete('deleteContentBackward');
+    expect(chipMounts('skill:')).toHaveLength(1);
+    expect(useComposerStore.getState().selectedSkillIds).toEqual([SKILL_ID]);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.context?.selectedSkillIds).toEqual([SKILL_ID]);
+  });
+
+  it('对照 ⌘A + 粘贴：skill chip 保留并随信封发出', async () => {
+    const { onSend } = await withDraft({ skill: true });
+    selectAll();
+    paste(NEW_DRAFT);
+    await waitFor(() => expect(chipMounts('skill:')).toHaveLength(1));
+    expect(useComposerStore.getState().selectedSkillIds).toEqual([SKILL_ID]);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.context?.selectedSkillIds).toEqual([SKILL_ID]);
+  });
+
+  it('紧接着 ⌘Z：skill 写回 selectedSkillIds，chip 回到原挂载点并随信封发出', async () => {
+    const { onSend } = await withDraft({ skill: true, file: true });
+    const originalMounts = [...chipMounts('skill:'), ...chipMounts('file:')];
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    expect(mocks.inlineChipsEdited).toHaveBeenCalledWith({ deletedBySelection: [SKILL_KEY, FILE_KEY], historyUndo: false });
+    await waitFor(() => expect(chipMounts('')).toHaveLength(0));
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => expect(screen.getByRole('group', { name: SKILL_ID })).toBeTruthy());
+    expect(useComposerStore.getState().selectedSkillIds).toEqual([SKILL_ID]);
+    expect([...chipMounts('skill:'), ...chipMounts('file:')]).toEqual(originalMounts);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.context?.selectedSkillIds).toEqual([SKILL_ID]);
+    expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual([FILE.id]);
+  });
+});
+
+describe('FB-3308 资料库 chip：删除走 removeLibraryPin，⌘Z 经钉住路径补回', () => {
+  it('⌘A + Backspace 移除本会话 pin；紧接着 ⌘Z 重新钉上，chip 回来', async () => {
+    await withDraft({ library: true });
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(chipMounts('library:')).toHaveLength(0));
+    await waitFor(() => expect(mocks.setSessionPin).toHaveBeenLastCalledWith(SESSION_ID, []));
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => expect(mocks.setSessionPin).toHaveBeenLastCalledWith(SESSION_ID, [LIB_ITEM_ID]));
+    await waitFor(() => expect(screen.getByRole('group', { name: LIB_ITEM_TITLE })).toBeTruthy());
+    expect(chipMounts('library:')).toHaveLength(1);
+  });
+});
+
+describe('FB-3308 撤销快照只留一步', () => {
+  it('删除后先打字再 ⌘Z：浏览器撤销的是打字，旧附件不写回', async () => {
+    const { onSend } = await withDraft({ file: true });
+    selectAll();
+    nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(0));
+    typeText('Draft A');
+    nativeHistory('historyUndo', () => {
+      editor().replaceChildren(document.createTextNode('Draft'));
+    });
+    expect(plainText()).toBe('Draft');
+    expect(chipMounts('file:')).toHaveLength(0);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.attachments ?? []).toEqual([]);
+  });
+
+  it('部分删除后直接发送，再 ⌘Z：发送已作废快照，下一条草稿不带回被删附件', async () => {
+    const { onSend } = await withDraft({ file: true });
+    typeText(' then flag blockers');
+    // 选区 = 开头草稿 + 附件 chip，不含末尾那句
+    const root = editor();
+    const tail = Array.from(root.childNodes).find((node) => node.nodeType === 3 && (node as Text).data === ' then flag blockers')!;
+    const range = document.createRange();
+    range.setStart(root, 0);
+    range.setEndBefore(tail);
+    select(range);
+    const before = Array.from(root.childNodes);
+    nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(0));
+    const first = await sendAndGetEnvelope(onSend);
+    expect(first.content).toBe('then flag blockers');
+    expect(first.attachments ?? []).toEqual([]);
+    // 发送后浏览器撤销栈里仍有那次删除：⌘Z 把旧节点塞回，但附件不能回到新草稿
+    nativeHistory('historyUndo', restoreNodes(before.filter((node) => node !== tail)));
+    await waitFor(() => expect(plainText()).toBe(DRAFT));
+    expect(screen.queryByRole('button', { name: REMOVE_FILE })).toBeNull();
+    fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend.mock.calls[1][0].attachments ?? []).toEqual([]);
+  });
+
+  it('删除后切换会话再 ⌘Z：上一会话的快照不写进新会话草稿', async () => {
+    await withDraft({ file: true, skill: true });
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(chipMounts('')).toHaveLength(0));
+    act(() => { useSessionStore.setState({ currentSessionId: OTHER_SESSION_ID }); });
+    nativeHistory('historyUndo', restoreNodes(removed));
+    expect(useComposerStore.getState().selectedSkillIds).toEqual([]);
+    expect(screen.queryByRole('button', { name: REMOVE_FILE })).toBeNull();
+    expect(screen.queryByRole('group', { name: SKILL_ID })).toBeNull();
+  });
+
+  it('⌘Z 后 ⌘⇧Z 重做：chip 再次随文字删掉；再 ⌘Z 又回来', async () => {
+    await withDraft({ file: true });
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(0));
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => expect(screen.getByRole('button', { name: REMOVE_FILE })).toBeTruthy());
+    nativeHistory('historyRedo', () => editor().replaceChildren());
+    expect(mocks.inlineChipsEdited).toHaveBeenLastCalledWith({ deletedBySelection: [FILE_KEY], historyUndo: false });
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(0));
+    expect(sendDisabled()).toBe(true);
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => expect(screen.getByRole('button', { name: REMOVE_FILE })).toBeTruthy());
+    expect(plainText()).toBe(DRAFT);
+  });
+});
