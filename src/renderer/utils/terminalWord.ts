@@ -99,6 +99,9 @@ const SCHEME_TARGET = new RegExp(`^${TARGET_SCHEME}`, 'i');
 const FILE_LIKE_TARGET = new RegExp(`^(?!${TARGET_SCHEME})(?:.*\\/)?[^/]+\\.[A-Za-z0-9]{1,8}$`, 'i');
 const PATH_STOP = /[\s"'`<>()（）「」《》，。、：；,;]/;
 
+// A read verb glued to the file name is a boundary, not a prefix: `读取合同.pdf` names `合同.pdf`.
+const DELEGATE_READ_VERBS = ['读取', '读', '打开', '查看', '阅读', '分析', '总结', '解析', '提取', '审阅'];
+
 /** Does the delegation prompt name this failed target (file name or path, same-file rules as `sameTarget`)? */
 function promptNamesTarget(prompt: string, target: string): boolean {
   const text = prompt.replace(/\\/g, '/');
@@ -112,7 +115,8 @@ function promptNamesTarget(prompt: string, target: string): boolean {
     let start = at;
     if (before === '/') {
       while (start > 0 && !PATH_STOP.test(text[start - 1])) start -= 1;
-    } else if (/[\p{L}\p{N}_.-]/u.test(before)) {
+    } else if (/[\p{L}\p{N}_.-]/u.test(before)
+      && !DELEGATE_READ_VERBS.some((verb) => text.slice(0, at).endsWith(verb))) {
       continue; // `备份合同.pdf` must not name `合同.pdf`
     }
     const candidate = text.slice(start, at + base.length).replace(/^\.\//, '');

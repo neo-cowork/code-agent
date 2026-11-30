@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TraceProjection } from '../../../src/shared/contract/trace';
 import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProjection';
 import {
+  classifyToolSteps,
   countToolSteps,
   resolveBackgroundTerminalKey,
   resolveRunTerminalKey,
@@ -153,6 +154,29 @@ describe('failed foreground read recovered by a background delegate_task', () =>
 
   it('a delegation that came before the failure recovers nothing', () => {
     expect(run([delegate('Read a.pdf'), failedRead], [task()])).toBe('completed-with-warnings');
+  });
+});
+
+describe('delegate prompt with a read verb glued to the file name', () => {
+  const delegate = (prompt: string) => ({ id: 'deleg-1', name: 'delegate_task', arguments: { prompt }, success: true });
+  const tasks = [{ toolCallId: 'deleg-1', status: 'completed' }];
+  const outcome = (steps: Array<{ id?: string; name: string; arguments: Record<string, unknown>; success: boolean }>) =>
+    resolveRunTerminalKey({ status: 'completed', toolStepOutcome: classifyToolSteps(steps, tasks) });
+
+  it('glued 读取 names and recovers the failed 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('读取合同.pdf')])).toBe('completed');
+  });
+
+  it('glued 打开 names and recovers the failed 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('打开合同.pdf')])).toBe('completed');
+  });
+
+  it('glued noun prefix 备份合同.pdf still does not name 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('备份合同.pdf')])).toBe('completed-with-warnings');
+  });
+
+  it('a verb glued to a longer name 读取备份合同.pdf does not name 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('读取备份合同.pdf')])).toBe('completed-with-warnings');
   });
 });
 
