@@ -65,6 +65,7 @@ export function backgroundTaskFailureCopy(task: Task, t: Translations): string |
     ? formatSessionTaskDeliveryFailure(task.failure.verdict, t === languages.en ? 'en' : 'zh')
     : undefined;
   if (hostVerdict) return hostVerdict;
+  if (task.failure?.reason === AgentFailureCode.StepCapReached) return agentFailureCopy(AgentFailureCode.StepCapReached, t);
   const outcome = notDoneOutcome(task);
   if (outcome) {
     const reason = pickSafeOutcomeReason(task.failure?.outcome?.reason, t === languages.en ? 'en' : 'zh');

@@ -23,6 +23,18 @@ function toolCall(output: string | undefined, questions?: unknown): ToolCall {
 }
 
 describe('buildAskUserQuestionRecord', () => {
+  it.each(['ProposeVideoOps', 'ProposeSlidesOps'])('renders the persisted cost answer for %s', (name) => {
+    const answer = { header: 'Cost confirmation', question: 'Generating this will cost ¥0.15. Continue?', answer: 'Cancel' };
+    const tc: ToolCall = {
+      id: 'cost-call',
+      name,
+      arguments: {},
+      result: { toolCallId: 'cost-call', success: true, metadata: { generationCostAnswer: answer } },
+    };
+    expect(buildAskUserQuestionRecord(tc)).toEqual({ kind: 'answered', items: [answer] });
+    expect(buildAskUserQuestionRecord({ ...tc, name: 'Read' })).toBeNull();
+  });
+
   it('非 AskUserQuestion 工具 → null', () => {
     const tc = { ...toolCall('User responses:\n[方案]: A'), name: 'Bash' } as ToolCall;
     expect(buildAskUserQuestionRecord(tc)).toBeNull();
