@@ -98,7 +98,7 @@ export function findWhisperBinary(
   return null;
 }
 
-const logger = createLogger('WhisperModel');
+const modelLogger = createLogger('WhisperModel');
 let lastFallback: { requested: string; used: string } | undefined;
 
 export function getWhisperModelDir(homeDir: string = getHomeDir()): string {
@@ -156,7 +156,7 @@ export function findWhisperModel(preferredName?: string, homeDir: string = getHo
   if (preferredName && preferredName !== chosen
     && (lastFallback?.requested !== preferredName || lastFallback.used !== chosen)) {
     lastFallback = { requested: preferredName, used: chosen };
-    logger.warn('Using an installed Whisper model in place of the requested model', lastFallback);
+    modelLogger.warn('Using an installed Whisper model in place of the requested model', lastFallback);
   }
   return path.join(dir, chosen);
 }
