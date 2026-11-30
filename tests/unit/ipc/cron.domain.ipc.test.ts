@@ -69,7 +69,8 @@ const call = (action: string, payload?: unknown) =>
 beforeEach(() => {
   vi.clearAllMocks();
   h.handlers.clear();
-  h.chat.mockImplementation(async () => ({ content: '{"name":"日报"}' }));
+  // mockReset 清掉上一条用例没消费完的 mockResolvedValueOnce 队列：一条用例失败不连坐后面的用例。
+  h.chat.mockReset().mockImplementation(async () => ({ content: '{"name":"日报"}' }));
   h.settings.models.default = '';
   h.settings.models.providers = {};
   registerCronHandlers();
