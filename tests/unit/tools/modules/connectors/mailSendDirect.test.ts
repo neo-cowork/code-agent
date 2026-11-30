@@ -1,5 +1,9 @@
+import fs from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { SMTPServer } from 'smtp-server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getConnectorRegistry } from '../../../../../src/host/connectors';
@@ -154,5 +158,39 @@ describe('mail_send through the direct mailbox', () => {
     if (directed.ok) expect(directed.meta).toMatchObject({ connector: 'mailbox' });
     expect(messages).toHaveLength(1);
     expect(mailCalls).toBe(1);
+  });
+
+  it('attaches only a local file that exists and does not fetch a url', async () => {
+    const port = await listen();
+    registerMailbox(port);
+    let hits = 0;
+    const httpServer = http.createServer((_req, res) => {
+      hits += 1;
+      res.end('FETCHED-SECRET-BODY');
+    });
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+    const httpPort = (httpServer.address() as AddressInfo).port;
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-send-'));
+    const file = path.join(dir, 'weekly.pdf');
+    const marker = 'LOCAL-WEEKLY-BYTES';
+    await fs.writeFile(file, marker);
+    try {
+      const sent = await send({
+        subject: 'With files',
+        to: [ADDRESS],
+        content: 'body',
+        attachments: [file, `http://127.0.0.1:${httpPort}/secret`, '/no/such/mailbox-attachment'],
+      }, async () => ({ allow: true }));
+      expect(sent.ok).toBe(true);
+      expect(messages).toHaveLength(1);
+      const raw = messages[0] || '';
+      expect(raw.includes(marker) || raw.includes(Buffer.from(marker).toString('base64'))).toBe(true);
+      expect(raw).not.toContain('FETCHED-SECRET-BODY');
+      expect(raw).not.toContain(`http://127.0.0.1:${httpPort}`);
+      expect(hits).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

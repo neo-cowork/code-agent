@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import nodemailer from 'nodemailer';
 import { createLogger } from '../../services/infra/logger';
 import {
@@ -41,6 +42,7 @@ export async function sendMailboxMessage(request: MailboxSendRequest): Promise<M
     greetingTimeout: MAILBOX_TIMEOUTS.greetingMs,
     socketTimeout: MAILBOX_TIMEOUTS.socketMs,
   });
+  const attachments = request.attachments.filter((filePath) => fs.existsSync(filePath));
   try {
     const info = await transport.sendMail({
       from: request.address,
@@ -49,7 +51,7 @@ export async function sendMailboxMessage(request: MailboxSendRequest): Promise<M
       bcc: request.bcc.length > 0 ? request.bcc : undefined,
       subject: request.subject,
       text: request.content,
-      attachments: request.attachments.map((filePath) => ({ path: filePath })),
+      attachments: attachments.map((filePath) => ({ path: filePath })),
     });
     const messageId = info.messageId || '';
     logger.info(`mailbox smtp sent messageId=${messageId}`);
@@ -58,7 +60,7 @@ export async function sendMailboxMessage(request: MailboxSendRequest): Promise<M
       to: request.to,
       cc: request.cc,
       bcc: request.bcc,
-      attachments: request.attachments,
+      attachments,
       sent: true,
       messageId,
     };
