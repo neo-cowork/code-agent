@@ -121,9 +121,9 @@ export const MCPSettings: React.FC = () => {
     begin: beginDiscoverAction,
     end: endDiscoverAction,
   } = useStaleGuardedLoadingSet();
-  const [activeSheetTarget, setActiveSheetTarget] = useState<WorkbenchCapabilityTarget | null>(null);
+  const [activeSheetTarget, setActiveSheetTarget] = useState<(WorkbenchCapabilityTarget & { cardDisplayName?: string }) | null>(null);
   const { runningActionKey, actionErrors, completedActions, runQuickAction, message, setMessage } =
-    useConnectorSettingsQuickAction(setActiveSheetTarget, mcpText.toast.returnToConnector);
+    useConnectorSettingsQuickAction(setActiveSheetTarget, mcpText.toast.returnToConnector, activeSheetTarget?.cardDisplayName);
   const [pendingDisconnectServerId, setPendingDisconnectServerId] = useState<string | null>(null);
   // 推荐目录：内置数据为初始值，云端下发到达后覆盖
   const [mcpCatalog, setMcpCatalog] = useState<McpCatalogPayload>(getBuiltinMcpCatalogPayload);
@@ -328,12 +328,17 @@ export const MCPSettings: React.FC = () => {
     }
   }, [handleToggleServer, beginDiscoverAction, endDiscoverAction]);
 
-  const openCapabilitySheet = useCallback((server: WorkbenchMcpRegistryItem) => {
+  const computerUseTitle = mcpText.grid.sections.local.computerUseTitle;
+  const getCardDisplayName = useCallback((server: WorkbenchMcpRegistryItem) => (
+    COMPUTER_USE_SERVER_IDS.has(server.id) ? computerUseTitle : server.label
+  ), [computerUseTitle]);
+  const openCapabilitySheet = useCallback((server: WorkbenchMcpRegistryItem, fromGrid = true) => {
     setActiveSheetTarget({
       kind: server.kind,
       id: server.id,
+      cardDisplayName: fromGrid ? getCardDisplayName(server) : undefined,
     });
-  }, []);
+  }, [getCardDisplayName]);
 
   const getStatusIcon = (status: 'connected' | 'connecting' | 'disconnected' | 'error' | 'lazy' | 'not_applicable') => {
     switch (status) {
@@ -380,7 +385,7 @@ export const MCPSettings: React.FC = () => {
           : 'bg-zinc-600';
     const isComputerUse = COMPUTER_USE_SERVER_IDS.has(server.id);
     const riskTier = getMcpRiskTier(server.id);
-    const displayName = isComputerUse ? mcpText.grid.sections.local.computerUseTitle : server.label;
+    const displayName = getCardDisplayName(server);
     const cardPresentation = getConnectorCardPresentation(server, mcpText.grid.cardStatus, { connectionState, displayName });
 
     return (
@@ -901,7 +906,7 @@ export const MCPSettings: React.FC = () => {
                             )}
                             <WorkbenchCapabilityDetailButton
                               label={server.label}
-                              onClick={() => openCapabilitySheet(server)}
+                              onClick={() => openCapabilitySheet(server, false)}
                             />
                           </div>
                         </td>
@@ -980,7 +985,7 @@ export const MCPSettings: React.FC = () => {
         runningActionKey={runningActionKey}
         actionError={activeSheetCapability ? actionErrors[activeSheetCapability.key] : null}
         completedAction={activeSheetCapability ? completedActions[activeSheetCapability.key] : null}
-        quickActionOrigin="connectorsPage"
+        quickActionOrigin={activeSheetTarget?.cardDisplayName ? 'connectorsPage' : undefined}
         onQuickAction={runQuickAction}
         onClose={() => setActiveSheetTarget(null)}
       />

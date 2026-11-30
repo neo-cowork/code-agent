@@ -12,10 +12,11 @@ import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
-const { mockInvokeDomain, mockUseInChat, mockLanguage } = vi.hoisted(() => ({
+const { mockInvokeDomain, mockUseInChat, mockLanguage, mockAdmin } = vi.hoisted(() => ({
   mockInvokeDomain: vi.fn(),
   mockUseInChat: vi.fn(),
   mockLanguage: { value: 'zh' as 'zh' | 'en' },
+  mockAdmin: { value: false },
 }));
 
 const mcpServers: WorkbenchMcpRegistryItem[] = [];
@@ -68,7 +69,7 @@ vi.mock('../../../src/renderer/hooks/useConnectorInChat', () => ({
 
 vi.mock('../../../src/renderer/stores/authStore', () => ({
   useAuthStore: (selector: (state: { user: { isAdmin: boolean } }) => unknown) => selector({
-    user: { isAdmin: false },
+    user: { isAdmin: mockAdmin.value },
   }),
 }));
 
@@ -125,6 +126,7 @@ let scrollIntoView: ReturnType<typeof createScrollSpy>;
 describe('MCPSettings connector focus landing', () => {
   beforeEach(() => {
     mockLanguage.value = 'zh';
+    mockAdmin.value = false;
     mockInvokeDomain.mockReset();
     scrollIntoView = createScrollSpy();
     window.HTMLElement.prototype.scrollIntoView = scrollIntoView;
@@ -213,11 +215,14 @@ describe('MCPSettings connector focus landing', () => {
     expect(card.classList.contains('connector-focus-ring')).toBe(false);
   });
 
-  it('lands on the failing github card and closes its detail without resend feedback', async () => {
+  it.each([
+    { id: 'github', label: 'GitHub', displayName: 'GitHub' },
+    { id: 'cua-driver', label: 'cua-driver', displayName: zh.settings.mcp.grid.sections.local.computerUseTitle },
+  ])('lands on the failing $id card and closes its detail without resend feedback', async ({ id, label, displayName }) => {
     mcpServers.push(buildWorkbenchMcpRegistryItem({
       kind: 'mcp',
-      id: 'github',
-      label: 'GitHub',
+      id,
+      label,
       selected: false,
       enabled: true,
       status: 'error',
@@ -230,24 +235,53 @@ describe('MCPSettings connector focus landing', () => {
     const openCapabilityHub = vi.spyOn(useAppStore.getState(), 'openCapabilityHub');
     try {
       render(<MCPSettings />);
-      const card = screen.getByTestId('mcp-connector-card-github');
+      const card = screen.getByTestId(`mcp-connector-card-${id}`);
       fireEvent.click(card);
-      expect(screen.getByRole('dialog', { name: 'GitHub' })).toBeTruthy();
+      expect(screen.getByRole('dialog', { name: label })).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: '打开设置' }));
 
-      const banner = await screen.findByText('已回到连接器页，GitHub 的卡片在这里。');
+      const bannerText = `已回到连接器页，${displayName} 的卡片在这里。`;
+      const banner = await screen.findByText(bannerText);
       expect(openCapabilityHub).toHaveBeenCalledWith('connectors');
       expect(useAppStore.getState()).toMatchObject({ showCapabilityHub: true, capabilityHubTab: 'connectors' });
-      expect(screen.queryByRole('dialog', { name: 'GitHub' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: label })).toBeNull();
       expect(scrollIntoView.mock.instances[0]).toBe(card);
       expect(banner.closest('[role="status"]')).toBeTruthy();
       expect(document.body.textContent).not.toMatch(/重发|resend/i);
-      process.stdout.write(`hub tab: ${useAppStore.getState().capabilityHubTab} | sheet unmounted: ${screen.queryByRole('dialog', { name: 'GitHub' }) === null} | card scrolled: ${scrollIntoView.mock.instances[0] === card} | banner: ${banner.textContent}\n`);
+      process.stdout.write(`hub tab: ${useAppStore.getState().capabilityHubTab} | sheet unmounted: ${screen.queryByRole('dialog', { name: label }) === null} | card scrolled: ${scrollIntoView.mock.instances[0] === card} | banner: ${banner.textContent}\n`);
       fireEvent.click(within(screen.getByTestId('mcp-hub-header')).getByRole('button', { name: '关闭' }));
-      expect(screen.queryByText('已回到连接器页，GitHub 的卡片在这里。')).toBeNull();
+      expect(screen.queryByText(bannerText)).toBeNull();
     } finally {
       openCapabilityHub.mockRestore();
     }
+  });
+
+  it('keeps a diagnostic-only server detail open when it has no card in the grid', async () => {
+    mockAdmin.value = true;
+    mcpServers.push(buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id: 'lark',
+      label: 'lark',
+      selected: false,
+      enabled: true,
+      status: 'error',
+      error: 'Connection closed',
+      transport: 'stdio',
+      toolCount: 0,
+      resourceCount: 0,
+    }));
+    useAppStore.getState().openCapabilityHub('connectors');
+    render(<MCPSettings />);
+    expect(screen.queryByTestId('mcp-connector-card-lark')).toBeNull();
+    fireEvent.click(screen.getByText(zh.settings.mcp.diagnostics.title));
+    fireEvent.click(screen.getByRole('button', { name: '查看 lark 详情' }));
+    const dialog = screen.getByRole('dialog', { name: 'lark' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '打开设置' }));
+
+    await within(dialog).findByText('已打开 MCP 设置，修好后重发这条消息。');
+    expect(screen.getByRole('dialog', { name: 'lark' })).toBe(dialog);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(screen.queryByText(/已回到连接器页/)).toBeNull();
   });
 
   it('keeps the detail and recovery guidance open for an authorization failure', async () => {

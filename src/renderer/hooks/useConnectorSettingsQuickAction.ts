@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { interpolate } from '../i18n/interpolate';
 import { isMcpAuthenticationFailure } from '../utils/mcpRecovery';
-import type { WorkbenchCapabilityTarget } from '../utils/workbenchCapabilitySheet';
 import {
   useWorkbenchCapabilityQuickActionRunner,
   type WorkbenchCapabilityQuickActionRunner,
@@ -13,9 +12,15 @@ interface ConnectorSettingsMessage {
   connectorId?: string;
 }
 
+function findMcpConnectorCard(connectorId: string): HTMLElement | null {
+  const cardTestId = CSS.escape(`mcp-connector-card-${connectorId}`);
+  return document.querySelector<HTMLElement>(`[data-testid="${cardTestId}"]`);
+}
+
 export function useConnectorSettingsQuickAction(
-  setActiveSheetTarget: React.Dispatch<React.SetStateAction<WorkbenchCapabilityTarget | null>>,
+  setActiveSheetTarget: (target: null) => void,
   returnToConnector: string,
+  cardDisplayName?: string,
 ) {
   const runner = useWorkbenchCapabilityQuickActionRunner();
   const { runQuickAction } = runner;
@@ -23,30 +28,30 @@ export function useConnectorSettingsQuickAction(
 
   useEffect(() => {
     if (!message?.connectorId) return;
-    const cardTestId = CSS.escape(`mcp-connector-card-${message.connectorId}`);
-    document.querySelector<HTMLElement>(`[data-testid="${cardTestId}"]`)
-      ?.scrollIntoView?.({ block: 'center' });
+    findMcpConnectorCard(message.connectorId)?.scrollIntoView?.({ block: 'center' });
   }, [message]);
 
   const runConnectorQuickAction = useCallback<WorkbenchCapabilityQuickActionRunner['runQuickAction']>(
     (capability, action) => {
       if (
-        capability.kind !== 'mcp'
+        !cardDisplayName
+        || capability.kind !== 'mcp'
         || action.kind !== 'open_mcp_settings'
         || isMcpAuthenticationFailure(capability)
       ) {
         return runQuickAction(capability, action);
       }
       return runQuickAction(capability, action, () => {
+        if (!findMcpConnectorCard(capability.id)) return;
         setActiveSheetTarget(null);
         setMessage({
           type: 'info',
-          text: interpolate(returnToConnector, { name: capability.label }),
+          text: interpolate(returnToConnector, { name: cardDisplayName }),
           connectorId: capability.id,
         });
       });
     },
-    [returnToConnector, runQuickAction, setActiveSheetTarget],
+    [cardDisplayName, returnToConnector, runQuickAction, setActiveSheetTarget],
   );
 
   return { ...runner, runQuickAction: runConnectorQuickAction, message, setMessage };
