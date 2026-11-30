@@ -131,7 +131,7 @@ describe('tools.always_confirm with the production permission classifier', () =>
 
     expect(result.success).toBe(false);
     expect(result.error).toBe('Denied: 危险命令: 危险权限变更');
-    expect(result.metadata?.hostReason?.code).toBe(HostReasonCode.PermissionClassifierDenied);
+    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionClassifierDenied });
     expect(requestPermission).not.toHaveBeenCalled();
     expect(executeTool).not.toHaveBeenCalled();
     expect(getDecisionHistory().getAll().at(-1)).toMatchObject({
