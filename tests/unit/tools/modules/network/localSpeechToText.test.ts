@@ -17,7 +17,7 @@ const { existsSyncMock, unlinkSyncMock, statSyncMock, readdirSyncMock } = vi.hoi
   existsSyncMock: vi.fn().mockReturnValue(true),
   unlinkSyncMock: vi.fn(),
   statSyncMock: vi.fn(),
-  readdirSyncMock: vi.fn(() => [] as string[]),
+  readdirSyncMock: vi.fn((..._args: unknown[]) => [] as string[]),
 }));
 
 vi.mock('fs', () => {
