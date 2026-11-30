@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { EvidenceRef } from './evidence';
+import { sessionTaskStatusLabel } from '../i18n/sessionTaskStatus';
 
 // Todo Types (for Gen 3+)
 export type TodoStatus = 'pending' | 'in_progress' | 'completed';
@@ -239,7 +240,7 @@ function unresolvedTaskWaitLabel(status: SessionTaskStatus): string {
     case 'completed':
       return '已完成';
     case 'failed':
-      return '未完成';
+      return sessionTaskStatusLabel('failed');
     case 'cancelled':
       return '已取消';
   }
