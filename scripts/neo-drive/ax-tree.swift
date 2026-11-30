@@ -112,11 +112,12 @@ func walk(pass: Int, matching action: RequestedAction?) -> AXUIElement? {
 var pass = 0
 var target = walk(pass: pass, matching: actions.first)
 var failed = false
+let lookupRetries = 2
 for (index, action) in actions.enumerated() {
-    // A first query can reach the window before WebKit exposes its remote AX subtree.
-    // Retry the lookup once before declaring a miss, without replaying an action.
-    if target == nil, settleMilliseconds > 0 {
-        print("\(clock.string(from: Date())) retry-lookup=\(String(reflecting: action.name)) settle-ms=\(settleMilliseconds)")
+    // The window and WebKit's remote AX subtree can become available on separate passes.
+    // Retry the lookup before declaring a miss, without replaying an action.
+    for attempt in 0..<lookupRetries where target == nil && settleMilliseconds > 0 {
+        print("\(clock.string(from: Date())) retry-lookup=\(String(reflecting: action.name)) attempt=\(attempt + 1) settle-ms=\(settleMilliseconds)")
         Thread.sleep(forTimeInterval: Double(settleMilliseconds) / 1_000)
         pass += 1
         target = walk(pass: pass, matching: action)
