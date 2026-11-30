@@ -11,13 +11,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { GitBranch } from 'lucide-react';
 import { IPC_CHANNELS } from '@shared/ipc';
+import { defaultLaunchSummary } from '@shared/constants/pendingApproval';
 import type { SwarmLaunchRequest } from '@shared/contract/swarm';
 import ipcService from '../../../services/ipcService';
 import { useSwarmStore } from '../../../stores/swarmStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { DecisionCard, DecisionCollapsedBar, type DecisionOption } from '../../DecisionCard';
-import { interpolatePlural } from '../../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
+import { agentRoleLabel } from '../../../utils/agentRoleLabel';
 
 export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ request }) => {
   const { t } = useI18n();
@@ -33,6 +35,7 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
   }, [request.id]);
 
   const s = t.decisionCard.swarm;
+  const summary = request.summary === defaultLaunchSummary(request.agentCount) ? null : request.summary;
 
   const handleApprove = async () => {
     if (submitting !== null) return;
@@ -91,6 +94,16 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
 
   // approved / rejected = 消息流里的紧凑历史记录（C4：resolved 后节点不消失）
   if (request.status !== 'pending') {
+    let reason = request.feedback;
+    if (request.voidReason === 'run_ended') {
+      reason = s.voidRunEnded;
+    } else if (request.voidReason === 'timeout') {
+      reason = request.waitedMinutes === undefined
+        ? s.voidTimeoutUnknown
+        : interpolate(s.voidTimeout, { count: request.waitedMinutes });
+    }
+    const badge = request.voidReason ? s.badgeVoided
+      : request.status === 'approved' ? s.badgeApproved : s.badgeRejected;
     const badgeClass =
       request.status === 'approved'
         ? 'bg-emerald-500/15 text-badge-success'
@@ -108,15 +121,17 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
               : s.historyRejected}
           </div>
           <span className={`ml-auto rounded-full px-1.5 py-0.5 text-[10px] ${badgeClass}`}>
-            {request.status === 'approved' ? s.badgeApproved : s.badgeRejected}
+            {badge}
           </span>
         </div>
 
-        <div className="mt-2 text-xs leading-5 text-zinc-400">{request.summary}</div>
+        <div className="mt-2 text-xs leading-5 text-zinc-400">
+          {summary ?? interpolatePlural(s.planMemberCount, request.agentCount)}
+        </div>
 
-        {request.feedback && (
+        {reason && (
           <div className="mt-2 rounded bg-zinc-900/80 px-2 py-1.5 text-xs text-zinc-400">
-            {request.feedback}
+            {reason}
           </div>
         )}
 
@@ -129,7 +144,9 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
             <ul className="mt-2 space-y-1">
               {request.tasks.map((task) => (
                 <li key={task.id} className="rounded bg-zinc-900/60 px-2 py-1.5 text-[11px] text-zinc-400">
-                  <span className="font-medium text-zinc-300">{task.role}</span>
+                  <span className="font-medium text-zinc-300">
+                    {Object.hasOwn(t.agentRoleLabels.roles, task.role) ? agentRoleLabel(task.role, t.agentRoleLabels) : task.role}
+                  </span>
                   <span className={`ml-2 rounded-full px-1.5 py-0.5 text-[10px] ${
                     task.writeAccess ? 'bg-amber-500/15 text-badge-warning' : 'bg-emerald-500/15 text-badge-success'
                   }`}
@@ -172,11 +189,11 @@ export const LaunchRequestCard: React.FC<{ request: SwarmLaunchRequest }> = ({ r
       icon={<GitBranch className="w-4 h-4" />}
       title={s.title}
       question={interpolatePlural(s.question, request.agentCount)}
-      details={
+      details={summary && (
         <div className="text-xs leading-5 text-zinc-400 line-clamp-2">
-          {request.summary}
+          {summary}
         </div>
-      }
+      )}
       options={options}
       selectedId={selected}
       onSelect={setSelected}
