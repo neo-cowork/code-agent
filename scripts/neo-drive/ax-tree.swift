@@ -109,9 +109,19 @@ func walk(pass: Int, matching action: RequestedAction?) -> AXUIElement? {
     return target
 }
 
-var target = walk(pass: 0, matching: actions.first)
+var pass = 0
+var target = walk(pass: pass, matching: actions.first)
 var failed = false
 for (index, action) in actions.enumerated() {
+    // A first query can reach the window before WebKit exposes its remote AX subtree.
+    // Retry the lookup once before declaring a miss, without replaying an action.
+    if target == nil, settleMilliseconds > 0 {
+        print("\(clock.string(from: Date())) retry-lookup=\(String(reflecting: action.name)) settle-ms=\(settleMilliseconds)")
+        Thread.sleep(forTimeInterval: Double(settleMilliseconds) / 1_000)
+        pass += 1
+        target = walk(pass: pass, matching: action)
+    }
+
     let status: String
     if let target {
         let result = AXUIElementPerformAction(target, action.attribute as CFString)
@@ -124,6 +134,7 @@ for (index, action) in actions.enumerated() {
     print("\(clock.string(from: Date())) action=\(action.attribute) name=\(String(reflecting: action.name)) result=\(status) settle-ms=\(settleMilliseconds)")
     Thread.sleep(forTimeInterval: Double(settleMilliseconds) / 1_000)
     let nextAction = index + 1 < actions.count ? actions[index + 1] : nil
-    target = walk(pass: index + 1, matching: nextAction)
+    pass += 1
+    target = walk(pass: pass, matching: nextAction)
 }
 if failed { exit(3) }
