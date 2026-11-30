@@ -274,7 +274,7 @@ describe('chain: in-tool approval reaches OrchestratorPermissionIsland with sess
     const sessionId = 'chain-attended-session';
     const userWords = 'open example.com in the browser and fill the contact form with my name';
     dbState.session = { title: 'attended chat' };
-    dbState.recentMessages = [{ role: 'user', content: userWords, isMeta: false }];
+    dbState.recentMessages = [{ id: 'msg-user-1', role: 'user', content: userWords, isMeta: false }];
     const repo = {
       insert: vi.fn(),
       resolve: () => 1,
@@ -298,7 +298,7 @@ describe('chain: in-tool approval reaches OrchestratorPermissionIsland with sess
       workingDirectory: '/tmp/in-tool-approval-chain-attended',
     });
     executor.setAuditEnabled(false);
-    const result = await executor.execute('probe_tool', {}, { sessionId, runId: 'run-chain-2' });
+    const result = await executor.execute('probe_tool', {}, { sessionId, runId: 'run-chain-2', sourceMessageId: 'msg-user-1' });
     expect(result.success).toBe(true);
     expect(cards).toHaveLength(1);
     expect(cards[0].sessionId).toBe(sessionId);

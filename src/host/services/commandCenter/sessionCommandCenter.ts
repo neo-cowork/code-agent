@@ -95,6 +95,11 @@ export interface SessionCommandTask {
   parentRunId?: string;
   parentTurnId?: string;
   toolCallId?: string;
+  /**
+   * 审批卡「用户原话」锚点：spawn 时捕获的发起轮用户消息 id（排队任务可能很晚才开工，
+   * 届时会话里已有更新的用户消息——必须存任务上随 launch 带走，不能开工时再查）。
+   */
+  approvalQuoteMessageId?: string;
   progress?: TaskProgress;
   /** 用户在成员视图直接给这个任务补话/改道的次数（N-SUBAGENT-INPUT）；终态唤醒摘要据此带一句。 */
   userInputCount?: number;
@@ -124,6 +129,8 @@ export interface SpawnSessionTaskInput {
   parentRunId?: string;
   parentTurnId?: string;
   toolCallId?: string;
+  /** 审批卡「用户原话」锚点：发起这次 spawn 的那一轮的用户消息 id，存入任务随 launch 带走。 */
+  approvalQuoteMessageId?: string;
 }
 
 export type SpawnSessionTaskResult =
@@ -284,6 +291,7 @@ export class SessionCommandCenter {
       parentRunId: input.parentRunId,
       parentTurnId: input.parentTurnId,
       toolCallId: input.toolCallId,
+      approvalQuoteMessageId: input.approvalQuoteMessageId,
     };
     this.tasks(input.sessionId).set(id, task);
     backgroundChildAdmitted(task);
@@ -547,6 +555,7 @@ export class SessionCommandCenter {
           runRegistration: 'auxiliary',
           runId: task.id,
           parentRunId: task.parentRunId,
+          approvalQuoteMessageId: task.approvalQuoteMessageId,
         },
         undefined,
         task.workspaceScope,

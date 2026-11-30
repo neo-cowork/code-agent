@@ -173,6 +173,7 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
   agentId: z.string().optional(),
   runId: z.string().optional(),
   parentToolUseId: z.string().optional(),
+  sourceMessageId: z.string().optional(),
   forceConfirm: z.boolean().optional(),
   type: z.enum(['file_read', 'file_write', 'file_edit', 'file_delete', 'command', 'dangerous_command', 'network', 'mcp', 'directory_access']),
   tool: z.string(),

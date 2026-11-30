@@ -1112,6 +1112,9 @@
         "parentToolUseId": {
           "type": "string"
         },
+        "sourceMessageId": {
+          "type": "string"
+        },
         "forceConfirm": {
           "type": "boolean"
         },

@@ -34,10 +34,18 @@ function scheduledTaskName(origin: { id?: string; name?: string }): string | und
  * Host-owned quote of what the user actually typed. Any incoming
  * quote or origin fields (model or renderer supplied) are discarded first.
  * Scheduled/background sessions have no human typing, so they get a flag instead of a quote.
+ *
+ * The quote is anchored to `anchorMessageId` — the user message of the turn that
+ * started this call — never the newest user row in the session (a later turn may
+ * already be saved before an earlier turn's card is built). No anchor → no quote.
+ * A meta/telemetry anchor (background brief, synthetic confirm) walks BACKWARD from
+ * the anchor to the nearest earlier human user row. Anchor outside the lookback
+ * window → no quote.
  */
 export function withUserRequestQuote(
   sessionId: string | undefined,
   incoming: PermissionRequest['details'],
+  anchorMessageId?: string,
 ): PermissionRequest['details'] {
   const details = { ...incoming };
   delete details.userRequest;
@@ -64,17 +72,24 @@ export function withUserRequestQuote(
     }
     // Child-agent sessions: their user rows are briefs written by a model, never the human's words.
     if (originKind && MODEL_DRIVEN_ORIGIN_KINDS.has(originKind)) return details;
+    if (!anchorMessageId) return details;
     const recent = db.getRecentMessages(sessionId, APPROVAL_USER_REQUEST_LOOKBACK_MESSAGES);
-    for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const anchorIndex = recent.findIndex((message) => message.id === anchorMessageId);
+    if (anchorIndex === -1) return details;
+    for (let i = anchorIndex; i >= 0; i -= 1) {
       const message = recent[i];
       // isMeta user rows are host/model-injected (e.g. a delegated-task brief the model wrote), not the human's words.
       if (message.role !== 'user' || message.isMeta || isTelemetryRecoveredMessage(message)) continue;
       if (typeof message.content !== 'string') continue;
       const visible = stripInlineAttachmentBlocks(message.content);
       const text = stripAppshotBlocks(visible).replace(/\s+/g, ' ').trim();
-      // 最新一条只有截图块、没有用户文字：不引用更早的话（用户会按错的原话批准/拒绝），卡片不带引用。
+      // 命中的那条只有截图块、没有用户文字：不引用更早的话（用户会按错的原话批准/拒绝），卡片不带引用。
       if (!text && visible.includes('<appshot')) return details;
-      if (!text) continue;
+      if (!text) {
+        // 锚点本身就是没有文字的用户行（只贴了附件等）：同上，不借更早一轮的话。
+        if (i === anchorIndex) return details;
+        continue;
+      }
       const chars = Array.from(text);
       const truncated = chars.length > APPROVAL_USER_REQUEST_MAX_CHARS;
       details.userRequest = {
