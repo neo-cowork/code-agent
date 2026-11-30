@@ -54,7 +54,6 @@ import { discardCronEditorDraft } from '../components/features/cron/cronEditorDr
 import { buildContentPreviewState } from './contentPreviewState';
 import { buildPermissionDecisionState, buildPermissionDismissState, buildForegroundRunEndState, buildBackgroundRunEndState } from './permissionDecisionState';
 import { useBackgroundTaskStore } from './backgroundTaskStore';
-import { isTerminalTaskStatus } from '@shared/contract/backgroundTask';
 import { installedBundledCapabilityIds } from './bundledCapabilityStore';
 
 // V2-A: 关 tab 时 fire-and-forget 调 stopDevServer。lazy import 避免
@@ -230,6 +229,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   // Initial Workspace State
   workingDirectory: null,
+  hostHomeDir: null,
 
   // Initial Context Health State
   contextHealth: null,
@@ -820,9 +820,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       state,
       sessionId,
       GLOBAL_PERMISSION_REQUEST_SESSION_ID,
-      (runId) => useBackgroundTaskStore.getState().tasks.some(
-        (task) => (task.id === runId || task.runId === runId) && !isTerminalTaskStatus(task.status),
-      ),
+      (runId) => useBackgroundTaskStore.getState().tasks.find((task) => task.id === runId || task.runId === runId)?.status,
     )),
 
   // 后台任务自己的 run 收线（subagent_run_end）：该 lane 未裁决的卡成死卡，按身份收走。

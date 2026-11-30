@@ -173,7 +173,9 @@ describe('buildLedgerTaskRecords', () => {
     const [record] = buildLedgerTaskRecords([task], 'session-1', language);
     expect(record.resumeHint).toBe(reason);
     expect(record.outputRefs).toEqual([expect.objectContaining({ id: 'log', label: t.taskStatusPanels.runWorkbench.viewLog })]);
-    expect(JSON.stringify(record)).not.toMatch(/Process exited|退出码|copy\.log/);
+    // 原文只留在点开才渲染的 failureDetail；默认可见的字段一个都不带
+    expect(record.failureDetail).toBe(raw);
+    expect(JSON.stringify({ ...record, failureDetail: undefined })).not.toMatch(/Process exited|退出码|copy\.log/);
   });
 
   it('projects only current-session agent engine ledger status and output refs for TaskPanel', () => {
@@ -260,9 +262,12 @@ describe('buildLedgerTaskRecords', () => {
       '12s',
     ]);
 
+    // 中文界面里的英文原因不上行：类别文案兜底，原文留给「查看原始报错」
     expect(tasks[2]).toMatchObject({
       status: 'blocked',
-      resumeHint: 'Codex CLI exited with code 1',
+      resumeHint: undefined,
+      resumeHintCategory: 'unknown',
+      failureDetail: 'Codex CLI exited with code 1',
     });
     expect(tasks[3]).toMatchObject({
       status: 'cancelled',
@@ -510,8 +515,9 @@ describe('buildLedgerTaskRecords — 失败原因语义化清洗（FB-746）', (
     expect(records[0].status).toBe('blocked');
     expect(records[0].resumeHint).toBeUndefined();
     expect(records[0].resumeHintCategory).toBe('unknown');
-    // 行数据任何字段都不携带报错原文
-    expect(JSON.stringify(records[0])).not.toContain('Cannot read properties');
+    // 默认可见的字段都不携带报错原文；原文只在点开才渲染的 failureDetail 里
+    expect(records[0].failureDetail).toBe("TypeError: Cannot read properties of undefined (reading 'x')");
+    expect(JSON.stringify({ ...records[0], failureDetail: undefined })).not.toContain('Cannot read properties');
   });
 
   it('机内租约文案同样清洗为空 + 类别兜底', () => {
@@ -526,7 +532,8 @@ describe('buildLedgerTaskRecords — 失败原因语义化清洗（FB-746）', (
     ], 'session-1');
     expect(record.resumeHint).toBeUndefined();
     expect(record.resumeHintCategory).toBe('unknown');
-    expect(JSON.stringify(record)).not.toContain('owner lease');
+    expect(record.failureDetail).toBe('Durable Run run-77 has no live owner lease');
+    expect(JSON.stringify({ ...record, failureDetail: undefined })).not.toContain('owner lease');
   });
 
   it('人话失败原因原样保留，不误伤', () => {
@@ -541,5 +548,28 @@ describe('buildLedgerTaskRecords — 失败原因语义化清洗（FB-746）', (
     ], 'session-1');
     expect(record.resumeHint).toBe('目标网站拒绝了这次登录，需要重新授权后再试');
     expect(record.resumeHintCategory).toBeUndefined();
+  });
+
+  // 助手自报 failed、宿主又已有更具体的判决（等不到批准）：右侧概览提示保留宿主那一句，
+  // 不被「补上缺少的内容后再试」的通用句盖掉（用户要做的是去批准）。
+  it.each([
+    ['zh', '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。'],
+    ['en', 'The background task could not finish: an action that needed your approval was never approved, so it stopped.'],
+  ] as const)('助手自报失败但宿主已有更具体的判决：%s 概览提示保留宿主那一句', (language, sentence) => {
+    const task = makeLedgerTask({
+      id: 'task-1', source: 'session_command_center', sessionId: 'session-1', status: 'failed',
+      title: '把报告复制到归档文件夹',
+      failure: {
+        message: sentence, reason: 'session_command_task_failed',
+        outcome: { status: 'failed', reason: '没批准' }, verdict: 'approval_timeout',
+      },
+    });
+    const [record] = buildLedgerTaskRecords([task], 'session-1', language);
+    expect(record.status).toBe('blocked');
+    expect(record.resumeHint).toBe(sentence);
+    expect(record.resumeHintCategory).toBeUndefined();
+    expect(record.resumeHint).not.toMatch(/补上缺少的内容|Add what is missing/);
+    // 助手的 reason 是中文，en 界面的提示里一个字都不能带出来
+    if (language === 'en') expect(record.resumeHint).not.toMatch(/[一-鿿]/);
   });
 });

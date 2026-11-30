@@ -15,10 +15,11 @@ const h = vi.hoisted(() => ({
   manager: undefined as unknown,
   db: undefined as unknown as Database.Database,
   repository: undefined as unknown as SessionRepository,
-  variant: 'step_cap' as 'step_cap' | 'error' | 'no_conclusion' | 'completed' | 'markup_only' | 'hang' | 'denied',
+  variant: 'step_cap' as 'step_cap' | 'step_cap_partial' | 'error' | 'no_conclusion' | 'completed' | 'markup_only' | 'hang' | 'denied',
   events: [] as AgentEvent[],
   pageOutput: '',
   conclusion: '',
+  deniedReply: '',
   release: undefined as undefined | (() => void),
 }));
 const storage = {
@@ -50,9 +51,10 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
         { id: 't-res', role: 'tool', content: '', timestamp: 2, toolResults: [{
           toolCallId: 'w1', success: false, error: 'denied', metadata: { hostReason: { code: HostReasonCode.PermissionDeniedByUser } },
         }] },
-        { id: 'a-final', role: 'assistant', content: '写入被拒绝。', timestamp: 3 },
+        { id: 'a-final', role: 'assistant', content: h.deniedReply, timestamp: 3 },
       ];
       if (h.variant === 'markup_only') return [{ role: 'assistant', content: h.conclusion }];
+      if (h.variant === 'step_cap_partial') return [{ role: 'assistant', content: '__NEO_TASK_OUTCOME__{"status":"partial","reason":"只核对了首页"}\n其余页面还未核对。' }];
       return [{ role: 'assistant', content: '已查看首页。' }];
     }
     async sendMessage() {
@@ -65,7 +67,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
         toolCallId: 'browser-1', success: true, output: h.pageOutput,
       } });
       if (h.variant === 'error') throw new Error('inference provider returned 429');
-      if (h.variant === 'step_cap') await this.options.onEvent({ type: 'error', data: {
+      if (h.variant === 'step_cap' || h.variant === 'step_cap_partial') await this.options.onEvent({ type: 'error', data: {
         code: RUN_ERROR_CODE_MAX_ITERATIONS, message: 'cap reached',
       } } as AgentEvent);
     }
@@ -76,7 +78,8 @@ import { BackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSu
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
-import { resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
+import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
+import { SqliteBackgroundTaskStore } from '../../../src/host/task/backgroundTaskStore';
 
 function rows(): Message[] {
   return h.repository.getMessages('session-stop');
@@ -94,9 +97,11 @@ beforeEach(() => {
     createdAt: 1, updatedAt: 1,
   });
   h.events = [];
+  h.deniedReply = '';
   h.pageOutput = 'URL: https://baike.baidu.com/item/%E9%B9%88%E9%B9%95\nTitle: 鹈鹕_百度百科';
   resetSessionTaskConcurrencyPoolForTest();
   resetBackgroundTaskLedgerForTest();
+  getBackgroundTaskLedger().setStore(new SqliteBackgroundTaskStore(h.db));
   manager = new TaskManager();
   h.manager = manager;
   manager.initialize({ configService: {} as ConfigService, onAgentEvent: (_sessionId, event) => { h.events.push(event); } });
@@ -130,6 +135,27 @@ async function stop(variant: typeof h.variant, replay = true) {
 }
 
 describe('background stop delivery through SessionCommandCenter + TaskManager persistence', () => {
+  it.each([
+    ['step_cap', 'step-cap-reached'],
+    ['step_cap_partial', 'step-cap-reached'],
+    ['no_conclusion', 'session_command_task_failed'],
+    ['error', 'session_command_task_failed'],
+  ] as const)('%s persists the failure reason in the terminal task ledger', async (kind, reason) => {
+    const messages = await stop(kind, false);
+    expect(new SqliteBackgroundTaskStore(h.db).loadTerminalTasks({ sessionId: 'session-stop' })).toEqual([
+      expect.objectContaining({
+        kind: 'session_command_task', source: 'session_command_center', status: 'failed',
+        failure: expect.objectContaining({ reason }),
+      }),
+    ]);
+    if (reason === 'step-cap-reached') {
+      expect(messages.filter((message) => message.metadata?.backgroundTaskStopped)).toEqual([
+        expect.objectContaining({ metadata: { backgroundTaskStopped: expect.objectContaining({ kind: 'step_cap' }) } }),
+      ]);
+      expect(wakeForegroundBrain).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['step_cap', 'error', 'no_conclusion'] as const)('%s persists one info note without overwriting an in-flight foreground reply', async (kind) => {
     const messages = await stop(kind);
     if (kind === 'error') {
@@ -258,6 +284,54 @@ describe('background stop delivery through SessionCommandCenter + TaskManager pe
     expect(notes[0].metadata?.backgroundTaskStopped).toMatchObject({ kind: 'cancelled' });
     expect(messages.find((m) => m.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult).toMatchObject({ status: 'cancelled' });
     console.log(`declined: ${JSON.stringify(notes[0])}`);
+  });
+
+  it('a user-declined task carries its wrap-up reply in the cancelled stop note', async () => {
+    h.deniedReply = '__NEO_TASK_OUTCOME__{"status":"failed","reason":"用户拒绝"}\n抓取 example.org 的 curl 命令被拒绝，未执行，文件也没有生成。';
+    const messages = await stop('denied', false);
+    const notes = messages.filter((m) => m.metadata?.backgroundTaskStopped);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].content).toBe('「百科摘要」：抓取 example.org 的 curl 命令被拒绝，未执行，文件也没有生成。');
+    expect(notes[0].metadata?.backgroundTaskStopped).toMatchObject({ kind: 'cancelled' });
+    expect(messages.find((m) => m.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult).toMatchObject({ status: 'cancelled' });
+  });
+
+  it.each([
+    ['self-reported done marker', '__NEO_TASK_OUTCOME__{"status":"done"}\n只看了权限，任务算完成。'],
+    ['unmarked completion prose', '只看了权限，任务算完成。'],
+  ])('falls back to the fixed declined sentence when a declined wrap-up contradicts cancellation (%s)', async (_label, reply) => {
+    h.deniedReply = reply;
+    const messages = await stop('denied', false);
+    const notes = messages.filter((m) => m.metadata?.backgroundTaskStopped);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].content).toBe('「百科摘要」：你拒绝了这一步，任务已停止。');
+    expect(notes[0].content).not.toContain('只看了权限');
+    expect(notes[0].content).not.toContain('任务算完成');
+    expect(notes[0].metadata?.backgroundTaskStopped).toMatchObject({ kind: 'cancelled' });
+  });
+
+  it('strips __NEO_TASK_OUTCOME__ marker, tool-call markup, and markdown from a declined wrap-up', async () => {
+    h.deniedReply = [
+      '__NEO_TASK_OUTCOME__{"status":"failed","reason":"用户拒绝"}',
+      '<think>internal</think><tool_call><function=Bash></function></tool_call>',
+      '- **操作未执行**：`curl` 命令被拒绝，未生成 [example_org.html](https://example.org)。',
+      '第二行说明不应进入单行收尾。',
+    ].join('\n');
+    const messages = await stop('denied', false);
+    const notes = messages.filter((m) => m.metadata?.backgroundTaskStopped);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].content).toBe('「百科摘要」：操作未执行：curl 命令被拒绝，未生成 example_org.html。');
+    expect(notes[0].content).not.toContain('__NEO_TASK_OUTCOME__');
+    expect(notes[0].content).not.toContain('第二行');
+  });
+
+  it('falls back to the fixed declined sentence when the declined wrap-up only has marker or markup', async () => {
+    h.deniedReply = '__NEO_TASK_OUTCOME__{"status":"failed","reason":"用户拒绝"}\n<tool_call><function=Bash></function></tool_call>';
+    const messages = await stop('denied', false);
+    const notes = messages.filter((m) => m.metadata?.backgroundTaskStopped);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].content).toBe('「百科摘要」：你拒绝了这一步，任务已停止。');
+    expect(notes[0].metadata?.backgroundTaskStopped).toMatchObject({ kind: 'cancelled' });
   });
 
   it('does not announce a normal completion as stopped', async () => {

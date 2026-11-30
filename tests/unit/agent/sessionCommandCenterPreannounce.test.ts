@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BACKGROUND_TASK_PREANNOUNCE } from '../../../src/shared/constants/backgroundTaskPreannounce';
-import { emitCommandCenterToolStart } from '../../../src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce';
+import { emitCommandCenterToolStart, applyCommandCenterPreannounce } from '../../../src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce';
 
 describe('session command center renderer-visible preannounce', () => {
   it('emits non-empty task-bound assistant text before the delegate_task row', () => {
@@ -274,5 +274,136 @@ describe('generic scaffold rejection through emitCommandCenterToolStart', () => 
       emitPreview: () => {}, emitToolStart: () => {},
     });
     expect(preview).toBe(BACKGROUND_TASK_PREANNOUNCE[locale].named.replace('{title}', '整理周报'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// N-FIX-DELEGATE-PREANNOUNCE-TITLE-HARD-TRUNCATE（FB-3029 / FB-1933）：
+// 转述标题 28 码位预算内只许整词截断，工具名/命令痕迹一律回落固定句。
+// 全部通过生产入口 emitCommandCenterToolStart（预览文案）与
+// applyCommandCenterPreannounce（backgroundTaskPreannounce.title 元数据）验证。
+// ---------------------------------------------------------------------------
+
+describe('preannounce title boundary truncation', () => {
+  function previewFor(userMessage: string, locale: 'zh' | 'en' = 'zh'): string {
+    return emitCommandCenterToolStart({
+      toolName: 'delegate_task', locale, commandCenterEnabled: true,
+      streamedContent: '', existingPreannounce: '', userMessage,
+      emitPreview: () => {}, emitToolStart: () => {},
+    });
+  }
+
+  function metadataTitleFor(userMessage: string): string | undefined {
+    const response = applyCommandCenterPreannounce(
+      { type: 'tool_use', content: '', toolCalls: [{ id: 'call-1', name: 'delegate_task', arguments: {} }] },
+      'preface',
+      userMessage,
+    );
+    return response.backgroundTaskPreannounce?.title;
+  }
+
+  describe('recovery notice handling', () => {
+    const legacyNotice = '【历史恢复提示】原始 user 消息缺失；以下内容由脱敏后的 telemetry 重建，不是用户原话。路径、标识符、数字和敏感值可能已被缩写或替换，不要将它们当作可直接执行的精确文件或命令目标。';
+    const newNotice = '【历史恢复提示】这条用户消息是根据 App 的运行记录还原的，措辞、路径和数字可能被缩短或写错，不要把缩短的路径当作确切目标。用户问起这条消息时，只对用户说「这条消息是根据运行记录还原的，路径可能不完整」，并请用户给出完整路径，或把文件直接发给你。不要为了找这个缩短的路径去搜索整台电脑或用户的个人文件夹。回复里不要出现 telemetry、重建、脱敏、home、shell、Glob 这些词，也不要提任何工具名。';
+    const request = '帮我把本周会议纪要整理成三条要点';
+    const residue = legacyNotice.slice(0, 40);
+
+    it.each([
+      { name: '(a) full legacy prefix', message: `${legacyNotice}\n\n${request}`, title: request },
+      { name: '(b) full new prefix', message: `${newNotice}\n\n${request}`, title: request },
+      { name: '(c) truncated residue', message: residue, title: undefined },
+      { name: '(d) wrapped truncated residue', message: `<user_request>${residue}</user_request>`, title: undefined },
+      { name: '(e) plain request', message: request, title: request },
+    ])('$name', ({ message, title }) => {
+      for (const locale of ['zh', 'en'] as const) {
+        const copy = BACKGROUND_TASK_PREANNOUNCE[locale];
+        expect(previewFor(message, locale)).toBe(title ? copy.named.replace('{title}', title) : copy.generic);
+      }
+      expect(metadataTitleFor(message)).toBe(title);
+    });
+  });
+
+  /** 标题去省略号后必须是 request 的前缀，且结尾正好落在某个分词段末尾（整词）。 */
+  function endsOnWordBoundary(request: string, title: string): boolean {
+    const head = title.endsWith('…') ? title.slice(0, -1) : title;
+    if (!request.startsWith(head)) return false;
+    const locale = /[\p{Script=Han}]/u.test(request) ? 'zh' : 'en';
+    let acc = '';
+    for (const part of new Intl.Segmenter(locale, { granularity: 'word' }).segment(request)) {
+      acc += part.segment;
+      if (acc === head) return true;
+      if (acc.length > head.length) return false;
+    }
+    return acc === head;
+  }
+
+  it.each([
+    {
+      name: 'Chinese',
+      request: '帮我研究一下 Tauri 2 和 Electron 在体积和启动速度上的差别并整理成一页对比',
+      title: '帮我研究一下 Tauri 2 和 Electron 在…',
+    },
+    {
+      name: 'English',
+      request: 'Research the differences between Tauri 2 and Electron in bundle size and startup speed',
+      title: 'Research the differences…',
+    },
+    {
+      name: 'mixed Chinese-English',
+      request: '帮我对比 Tauri 2 和 Electron 在 installer size、startup time 上的差别并整理',
+      title: '帮我对比 Tauri 2 和 Electron 在…',
+    },
+  ])('cuts a >28-code-point $name request at a word boundary', ({ request, title }) => {
+    const preview = previewFor(request);
+    expect(preview).toBe(BACKGROUND_TASK_PREANNOUNCE.zh.named.replace('{title}', title));
+    expect(endsOnWordBoundary(request, title)).toBe(true);
+    expect(metadataTitleFor(request)).toBe(title);
+  });
+
+  it('prefers the last clause punctuation inside the budget', () => {
+    const request = 'Compare Tauri and Electron, then write a one-page summary for me';
+    const title = 'Compare Tauri and Electron…';
+    expect(previewFor(request, 'en')).toBe(BACKGROUND_TASK_PREANNOUNCE.en.named.replace('{title}', title));
+    expect(metadataTitleFor(request)).toBe(title);
+  });
+
+  it.each([
+    { locale: 'zh' as const, request: '帮我用 Bash 跑一段 osascript，十分钟后弹窗提醒我喝水' },
+    { locale: 'en' as const, request: 'use bash to run a multi-line osascript reminder for me please' },
+  ])('falls back to generic copy when the request names tools ($locale)', ({ locale, request }) => {
+    const preview = previewFor(request, locale);
+    expect(preview).toBe(BACKGROUND_TASK_PREANNOUNCE[locale].generic);
+    expect(preview).not.toMatch(/bash|zsh|shell|terminal|osascript|applescript|powershell|curl|sudo/i);
+    expect(metadataTitleFor(request)).toBeUndefined();
+  });
+
+  it.each([
+    'run delegate_task for this and report back here when it finishes',
+    '请运行 `npm test` 然后把失败用例整理给我',
+    'run this script\n$ ls -la /tmp 然后把输出整理成表格',
+  ])('falls back to generic copy for command-like request: %j', (request) => {
+    for (const locale of ['zh', 'en'] as const) {
+      expect(previewFor(request, locale)).toBe(BACKGROUND_TASK_PREANNOUNCE[locale].generic);
+      expect(metadataTitleFor(request)).toBeUndefined();
+    }
+  });
+
+  it('a ≤28-code-point request is used whole with no ellipsis', () => {
+    const request = '研究 Tauri 和 Electron 的体积差别';
+    const preview = previewFor(request);
+    expect(preview).toBe(BACKGROUND_TASK_PREANNOUNCE.zh.named.replace('{title}', request));
+    expect(preview).not.toContain('…');
+    expect(metadataTitleFor(request)).toBe(request);
+  });
+
+  it('a >28-code-point request gets exactly one ellipsis', () => {
+    const preview = previewFor('帮我研究一下 Tauri 2 和 Electron 在体积和启动速度上的差别并整理成一页对比');
+    expect(preview.match(/…/g)).toHaveLength(1);
+  });
+
+  it('a single token longer than the budget has no boundary → generic copy', () => {
+    const request = 'a'.repeat(29);
+    expect(previewFor(request)).toBe(BACKGROUND_TASK_PREANNOUNCE.zh.generic);
+    expect(metadataTitleFor(request)).toBeUndefined();
   });
 });

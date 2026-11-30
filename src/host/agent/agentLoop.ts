@@ -86,6 +86,7 @@ import { getComboRecorder } from '../services/skills/comboRecorder';
 import { recordCapabilityGapTurn } from './capabilityGapTurnRecorder';
 import { mergeTurnSystemContext } from './turnScaffold';
 import { beginWorkDirectoryRun, endWorkDirectoryRun } from './runtime/workDirectoryMaterializer';
+import { registerRunGrantScopeForTurn, releaseRunGrantScope } from '../permissions/runGrantScope';
 import { withTaskOutputDirectory } from '../permissions/taskOutputDirectory';
 import { resetGuiTakeoverDisclosureState } from './runtime/guiTakeoverDisclosure';
 
@@ -341,6 +342,23 @@ export class AgentLoop {
   async run(userMessage: string, displayPrompt?: string): Promise<void> {
     const source = this.ctx.messages.at(-1);
     const userText = displayPrompt ?? userMessage;
+    const { sessionId, runId } = this.ctx;
+    // The web and CLI entries construct AgentLoop directly. A run created by
+    // AgentOrchestrator or admitted by SessionCommandCenter already has its scope.
+    if (sessionId && runId) {
+      const visibleUserSource = source?.role === 'user'
+        && (source.content === userText || source.content === userMessage)
+        && this.ctx.publishContextHealth !== false
+        && !this.ctx.delegationOrigin;
+      registerRunGrantScopeForTurn({
+        sessionId, runId, messages: visibleUserSource ? [source] : [],
+        options: {
+          historyVisibility: this.ctx.historyVisibility,
+          unattended: this.ctx.unattendedTurn,
+          resumeExistingDurableRun: Boolean(this.ctx.goalRecoverySnapshot) || (this.ctx.runTraceContext?.attempt ?? 1) > 1,
+        },
+      });
+    }
     await withTaskOutputDirectory({
       sessionId: this.ctx.sessionId, userText, metadata: source?.metadata,
       inherit: this.ctx.publishContextHealth === false && !this.ctx.delegationOrigin,
@@ -352,7 +370,8 @@ export class AgentLoop {
         || this.ctx.publishContextHealth === false
         || Boolean(this.ctx.delegationOrigin || this.ctx.goalRecoverySnapshot)
         || (this.ctx.runTraceContext?.attempt ?? 1) > 1,
-    }, () => this.runInTaskScope(userMessage, displayPrompt));
+    }, () => this.runInTaskScope(userMessage, displayPrompt))
+      .finally(() => releaseRunGrantScope(sessionId, runId));
   }
 
   private async runInTaskScope(userMessage: string, displayPrompt?: string): Promise<void> {
@@ -527,6 +546,11 @@ export class AgentLoop {
    */
   whenPostTerminalWorkSettled(): Promise<void> {
     return this.runFinalizer.whenPostTerminalWorkSettled();
+  }
+
+  canStop(): boolean {
+    // A stop can join an existing cancellation while the loop unwinds.
+    return this.ctx.control.isCancelled || !this.ctx.control.isSettled;
   }
 
   async cancel(reason?: RunCancelReason): Promise<void> {

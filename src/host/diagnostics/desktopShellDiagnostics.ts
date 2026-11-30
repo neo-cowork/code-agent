@@ -225,14 +225,15 @@ function checkManifestNativeResource(root: string, definition: ResourceDefinitio
     kind: definition.kind,
     required: definition.required,
   };
-  const manifestPath = path.join(root, 'dist', 'native', 'manifest.json');
+  const manifestPath = path.resolve(root, 'dist', 'native', 'manifest.json');
+  const unusable = `native manifest ${manifestPath} unusable:`;
   const loaded = readNativeDepManifestAt(root);
   if ('reason' in loaded) {
     return {
       ...base,
       path: manifestPath,
       status: 'missing',
-      message: `native manifest dist/native/manifest.json unusable: ${loaded.reason}`,
+      message: `${unusable} ${loaded.reason}`,
     };
   }
   const native = loaded.manifest.modules[moduleId]?.native;
@@ -241,7 +242,7 @@ function checkManifestNativeResource(root: string, definition: ResourceDefinitio
       ...base,
       path: manifestPath,
       status: 'missing',
-      message: `native manifest dist/native/manifest.json declares no native file for '${moduleId}'`,
+      message: `${unusable} declares no native file for '${moduleId}'`,
     };
   }
   const targetPath = path.join(root, native);
@@ -250,7 +251,9 @@ function checkManifestNativeResource(root: string, definition: ResourceDefinitio
     ...base,
     path: targetPath,
     status,
-    ...(status === 'missing' ? { message: 'resource missing from packaged bundle' } : {}),
+    ...(status === 'missing'
+      ? { message: `native file ${path.resolve(targetPath)} declared by native manifest ${manifestPath} is missing from the bundle` }
+      : {}),
   };
 }
 

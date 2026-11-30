@@ -38,6 +38,10 @@ const CU_FILE_LABEL = /^(?:choose\s+files?|select\s+files?|选取?文件|浏览�
 
 /** role 属于按钮/文本/菜单项等可交互控件时压缩优先（设计稿 ①：任务词 → role → AX 原序）。 */
 const CU_INTERACTIVE_ROLE = /button|text|menu|link|tab|checkbox|radio|switch|combobox|pop|search|slider/i;
+const CU_MENUBAR_ROLE = /^axmenubar$/i;
+const CU_WINDOW_ROLE = /^axwindow$/i;
+
+type CuControlSurface = 'window' | 'menubar';
 
 /** 风险升级关键词（标签命中 delete/pay/authorize/upload/captcha/system-settings 语义）。 */
 export const CU_RISK_KEYWORD = /pay|payment|purchase|checkout|购买|支付|delete|删除|移除|erase|authorize|authorisation|authorization|oauth|授权|grant(?:ing)?\s+access|upload|上传|captcha|验证码|system\s+settings?|系统设置|系统偏好|preferences?|keychain|钥匙串/i;
@@ -83,21 +87,62 @@ function guardLabel(label: string | null | undefined): string {
   return guarded.slice(0, CUA_JEV_LABEL_CHARS);
 }
 
-/** 任务词表：小写、按非字母数字切、丢单字符（拉丁）/单字（CJK 由子串覆盖）。 */
+/** 任务词表：小写、按非字母数字切；保留单个数字（如计算器键 1/2），其余丢单字符。 */
 function cuTaskTokens(task: string): string[] {
   return task
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
-    .filter((token) => token.length >= 2);
+    .filter((token) => token.length >= 2 || /^\p{N}$/u.test(token));
 }
 
 function taskOverlapScore(label: string, role: string, taskTokens: string[]): number {
   const haystack = `${label} ${role}`.toLowerCase();
+  const labelWords = new Set(
+    label
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter(Boolean),
+  );
   let score = 0;
   for (const token of taskTokens) {
-    if (haystack.includes(token)) score += 1;
+    if (token.length === 1) {
+      if (labelWords.has(token)) score += 2;
+    } else if (haystack.includes(token)) {
+      score += 1;
+    }
   }
   return score;
+}
+
+function resolveControlSurface(
+  element: ComputerUseElementViewV1,
+  byRef: ReadonlyMap<string, ComputerUseElementViewV1>,
+): CuControlSurface | undefined {
+  let cursor: ComputerUseElementViewV1 | undefined = element;
+  let hops = 0;
+  while (cursor && hops < 32) {
+    if (CU_MENUBAR_ROLE.test(cursor.role)) return 'menubar';
+    if (CU_WINDOW_ROLE.test(cursor.role)) return 'window';
+    cursor = cursor.parentRef ? byRef.get(cursor.parentRef) : undefined;
+    hops += 1;
+  }
+  return undefined;
+}
+
+function formatCuTargetCriterion(args: {
+  candidate: CuJevCandidate;
+  surface: CuControlSurface | undefined;
+  parentLabel?: string;
+}): string {
+  const { candidate, surface, parentLabel } = args;
+  const prefix = surface ? `${surface} ${candidate.role}` : candidate.role;
+  const populatedTag = candidate.hasValue ? ' (populated)' : '';
+  const ownLabel = candidate.label ? ` "${candidate.label}"` : '';
+  const parentContext =
+    parentLabel && parentLabel !== candidate.label
+      ? ` (in "${parentLabel.slice(0, 40)}")`
+      : '';
+  return `${prefix}${populatedTag}${ownLabel}${parentContext}`;
 }
 
 /**
@@ -111,19 +156,40 @@ export function prepareCuJevCandidates(
 ): PreparedCuJevCandidates {
   const tokens = cuTaskTokens(task);
   let sensitiveFieldsPresent = false;
-  const kept: Array<{ element: ComputerUseElementViewV1; score: number; roleRank: number; index: number }> = [];
-  elements.forEach((element, index) => {
+  const safeElements: ComputerUseElementViewV1[] = [];
+  const safeByRef = new Map<string, ComputerUseElementViewV1>();
+  elements.forEach((element) => {
     if (isCuSensitiveElement(element)) {
       sensitiveFieldsPresent = true;
       return;
     }
+    safeElements.push(element);
+    safeByRef.set(element.ref, element);
+  });
+
+  const surfaceByRef = new Map<string, CuControlSurface | undefined>();
+  const guardedLabelByRef = new Map<string, string>();
+  const kept: Array<{
+    element: ComputerUseElementViewV1;
+    score: number;
+    roleRank: number;
+    index: number;
+  }> = [];
+
+  safeElements.forEach((element, index) => {
+    const surface = resolveControlSurface(element, safeByRef);
+    surfaceByRef.set(element.ref, surface);
+    guardedLabelByRef.set(element.ref, guardLabel(element.label));
+    const interactive = CU_INTERACTIVE_ROLE.test(element.role);
+    const roleRank = !interactive ? 0 : surface === 'menubar' ? 1 : 2;
     kept.push({
       element,
       index,
       score: taskOverlapScore(element.label ?? '', element.role, tokens),
-      roleRank: CU_INTERACTIVE_ROLE.test(element.role) ? 1 : 0,
+      roleRank,
     });
   });
+
   kept.sort((a, b) =>
     b.score - a.score
     || b.roleRank - a.roleRank
@@ -132,14 +198,21 @@ export function prepareCuJevCandidates(
   const candidates: CuJevCandidate[] = selected.map(({ element }) => ({
     ref: element.ref,
     role: element.role,
-    label: guardLabel(element.label),
+    label: guardedLabelByRef.get(element.ref) ?? '',
     depth: typeof element.depth === 'number' ? element.depth : null,
     ...(element.parentRef ? { parentRef: element.parentRef } : {}),
     hasValue: typeof element.value === 'string' && element.value.length > 0,
   }));
   const labels: Record<string, string> = {};
   for (const candidate of candidates) {
-    labels[candidate.ref] = candidate.label || candidate.role;
+    const parentLabel = candidate.parentRef
+      ? guardedLabelByRef.get(candidate.parentRef)
+      : undefined;
+    labels[candidate.ref] = formatCuTargetCriterion({
+      candidate,
+      surface: surfaceByRef.get(candidate.ref),
+      parentLabel,
+    });
   }
   return {
     candidates,

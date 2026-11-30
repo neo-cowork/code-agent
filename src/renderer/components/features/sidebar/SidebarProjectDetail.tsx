@@ -24,6 +24,7 @@ import type {
 } from '../../../utils/sidebarProjectSummary';
 import { useI18n } from '../../../hooks/useI18n';
 import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import type { Translations } from '../../../i18n';
 import ipcService from '../../../services/ipcService';
 import {
@@ -526,7 +527,7 @@ export const SidebarProjectDetail: React.FC<SidebarProjectDetailProps> = ({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[11px] text-zinc-300">{localizeRole(role.roleId, { name: role.roleId }).name}</span>
                       {role.description?.trim() && (
-                        <span className="block truncate text-[10px] text-zinc-600">{role.description}</span>
+                        <span className="block truncate text-[10px] text-zinc-600">{localizeBuiltinRoleCopy(role.roleId, { description: role.description }, language).description}</span>
                       )}
                     </span>
                   </button>

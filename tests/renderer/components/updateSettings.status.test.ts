@@ -22,7 +22,9 @@ import {
   shouldDisableUpdateActions,
   shouldAutoReloadRendererBundle,
 } from '../../../src/renderer/components/features/settings/tabs/UpdateSettings';
+import { buildRuntimeCapabilityRows } from '../../../src/renderer/components/features/settings/tabs/RuntimeAssetRow';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { en } from '../../../src/renderer/i18n/en';
 
 const updateText = zh.settings.update;
 
@@ -166,7 +168,7 @@ describe('UpdateSettings status visibility', () => {
         nodeModules: [],
       }],
       summary: { installed: 0, bundledFallback: 1, missing: 0, unsupported: 0 },
-    }, updateText.runtimeAssets)).toBe(updateText.runtimeAssets.summary.imageReady);
+    }, updateText.runtimeAssets)).toBe(updateText.runtimeAssets.summary.allReady);
     expect(getRuntimeAssetsSummaryText({
       runtimeBaseDir: '/tmp/runtime',
       activeManifestPath: '/tmp/runtime/active.json',
@@ -196,7 +198,9 @@ describe('UpdateSettings status visibility', () => {
         nodeModules: [],
       }],
       summary: { installed: 0, bundledFallback: 1, missing: 1, unsupported: 0 },
-    }, updateText.runtimeAssets)).toBe(updateText.runtimeAssets.summary.optionalWithBundled);
+    }, updateText.runtimeAssets)).toBe(
+      `${updateText.runtimeAssets.displayNames.browserAutomation}${updateText.runtimeAssets.summary.firstUseDownloadSuffix}`,
+    );
     expect(getRuntimeAssetsSummaryText({
       runtimeBaseDir: '/tmp/runtime',
       activeManifestPath: '/tmp/runtime/active.json',
@@ -211,6 +215,119 @@ describe('UpdateSettings status visibility', () => {
     }, updateText.runtimeAssets)).toBe(
       `${updateText.runtimeAssets.displayNames.imageUnderstanding}${updateText.runtimeAssets.summary.unavailableSuffix}`,
     );
+  });
+
+  it('keeps summary and capability row badges consistent when bundled and optional assets mix (zh + en)', () => {
+    for (const text of [zh.settings.update.runtimeAssets, en.settings.update.runtimeAssets]) {
+      // FB-3165 state: system-audio-capture (bundled) missing while onnxruntime-vad (optional) is bundledFallback,
+      // plus vision-ocr/vision-tagger missing while sharp-image-runtime is bundledFallback.
+      const fb3165Status = {
+        runtimeBaseDir: '/tmp/runtime',
+        activeManifestPath: '/tmp/runtime/active.json',
+        assets: [
+          { id: 'onnxruntime-vad', label: 'Local audio capability components', delivery: 'optional' as const, state: 'bundledFallback' as const, nodeModules: [] },
+          { id: 'playwright-browser-runtime', label: 'Browser automation components', delivery: 'optional' as const, state: 'bundledFallback' as const, nodeModules: [] },
+          { id: 'sharp-image-runtime', label: 'Image processing components', delivery: 'bundled' as const, state: 'bundledFallback' as const, nodeModules: [] },
+          { id: 'system-audio-capture', label: 'System audio capture helper', delivery: 'bundled' as const, state: 'missing' as const, nodeModules: [] },
+          { id: 'vision-ocr', label: 'Vision OCR helper', delivery: 'bundled' as const, state: 'missing' as const, nodeModules: [] },
+          { id: 'vision-tagger', label: 'Vision tagger helper', delivery: 'bundled' as const, state: 'missing' as const, nodeModules: [] },
+          { id: 'computer-use-app', label: 'Agent Neo Computer Use app', delivery: 'bundled' as const, state: 'missing' as const, nodeModules: [] },
+          { id: 'uv', label: 'uv sidecar binary', delivery: 'bundled' as const, state: 'bundledFallback' as const, nodeModules: [] },
+          { id: 'rtk', label: 'rtk sidecar binary', delivery: 'bundled' as const, state: 'bundledFallback' as const, nodeModules: [] },
+          { id: 'python-env', label: 'Python data runtime', delivery: 'optional' as const, state: 'missing' as const, nodeModules: [] },
+          { id: 'libreoffice', label: 'LibreOffice document renderer', delivery: 'optional' as const, state: 'installed' as const, nodeModules: [] },
+        ],
+        summary: { installed: 1, bundledFallback: 5, missing: 5, unsupported: 0 },
+      };
+
+      const rows = buildRuntimeCapabilityRows(fb3165Status, text, false);
+      const summary = getRuntimeAssetsSummaryText(fb3165Status, text);
+      expect(summary).toBe(
+        `${[text.displayNames.imageUnderstanding, text.displayNames.systemAudio, text.displayNames.computerUse].join(text.listSeparator)}${text.summary.unavailableSuffix}`,
+      );
+      expect(summary).not.toContain(text.displayNames.audioInput);
+
+      const byName = new Map(rows.map((row) => [row.displayName, row]));
+      expect(byName.get(text.displayNames.audioInput)?.statusText).toBe(text.status.available);
+      expect(byName.get(text.displayNames.browserAutomation)?.statusText).toBe(text.status.available);
+      expect(byName.get(text.displayNames.imageUnderstanding)?.statusText).toBe(text.status.missing);
+      expect(byName.get(text.displayNames.systemAudio)?.statusText).toBe(text.status.missing);
+      expect(byName.get(text.displayNames.computerUse)?.statusText).toBe(text.status.missing);
+      expect(byName.get(text.displayNames.pythonEnv)?.statusText).toBe(text.status.firstUseDownload);
+      expect(byName.get(text.displayNames.pythonEnv)?.actionableAsset?.id).toBe('python-env');
+      expect(byName.get(text.displayNames.libreOffice)?.statusText).toBe(text.status.available);
+      // Bundled ready assets (uv, rtk) stay hidden outside developer mode and appear in developer mode.
+      expect(byName.has(text.displayNames.uv)).toBe(false);
+      expect(byName.has(text.displayNames.rtk)).toBe(false);
+      const devRows = buildRuntimeCapabilityRows(fb3165Status, text, true);
+      expect(devRows.some((row) => row.displayName === text.displayNames.uv)).toBe(true);
+      expect(devRows.some((row) => row.displayName === text.displayNames.rtk)).toBe(true);
+
+      // Same-display-name contradiction guard: an optional asset is installed while a bundled asset
+      // sharing the exact same display name is missing -> single row shows unavailable (not available),
+      // matching the summary.
+      const sharedNameStatus = {
+        runtimeBaseDir: '/tmp/runtime',
+        activeManifestPath: '/tmp/runtime/active.json',
+        assets: [
+          { id: 'onnxruntime-vad', label: 'Local audio capability components', delivery: 'optional' as const, state: 'installed' as const, nodeModules: [] },
+          { id: 'audio-vad-helper', label: 'Audio helper binary', delivery: 'bundled' as const, state: 'missing' as const, nodeModules: [] },
+        ],
+        summary: { installed: 1, bundledFallback: 0, missing: 1, unsupported: 0 },
+      };
+      const sharedRows = buildRuntimeCapabilityRows(sharedNameStatus, text, false);
+      const sharedSummary = getRuntimeAssetsSummaryText(sharedNameStatus, text);
+      expect(sharedRows).toHaveLength(1);
+      expect(sharedRows[0].displayName).toBe(text.displayNames.audioInput);
+      expect(sharedRows[0].state).toBe('missing');
+      expect(sharedRows[0].statusText).toBe(text.status.missing);
+      expect(sharedSummary).toBe(`${text.displayNames.audioInput}${text.summary.unavailableSuffix}`);
+    }
+  });
+
+  it('names only Python in summary when only python-env is pending download (zh + en)', () => {
+    for (const text of [zh.settings.update.runtimeAssets, en.settings.update.runtimeAssets]) {
+      const onlyPythonPending = {
+        runtimeBaseDir: '/tmp/runtime',
+        activeManifestPath: '/tmp/runtime/active.json',
+        assets: [
+          { id: 'onnxruntime-vad', label: 'Local audio capability components', delivery: 'optional' as const, state: 'bundledFallback' as const, nodeModules: [] },
+          { id: 'playwright-browser-runtime', label: 'Browser automation components', delivery: 'optional' as const, state: 'bundledFallback' as const, nodeModules: [] },
+          { id: 'sharp-image-runtime', label: 'Image processing components', delivery: 'bundled' as const, state: 'bundledFallback' as const, nodeModules: [] },
+          { id: 'python-env', label: 'Python data runtime', delivery: 'optional' as const, state: 'missing' as const, nodeModules: [] },
+          { id: 'libreoffice', label: 'LibreOffice document renderer', delivery: 'optional' as const, state: 'installed' as const, nodeModules: [] },
+        ],
+        summary: { installed: 1, bundledFallback: 3, missing: 1, unsupported: 0 },
+      };
+      const summary = getRuntimeAssetsSummaryText(onlyPythonPending, text);
+      expect(summary).toBe(`${text.displayNames.pythonEnv}${text.summary.firstUseDownloadSuffix}`);
+      expect(summary).not.toContain(text.displayNames.audioInput);
+      expect(summary).not.toContain(text.displayNames.browserAutomation);
+    }
+  });
+
+  it('resolves group worst state as missing > firstUseDownload > available > all-unsupported', () => {
+    const text = zh.settings.update.runtimeAssets;
+    const status = {
+      runtimeBaseDir: '/tmp/runtime',
+      activeManifestPath: '/tmp/runtime/active.json',
+      assets: [
+        // mixed unsupported + available -> available
+        { id: 'sharp-image-runtime', label: 'Image processing components', delivery: 'bundled' as const, state: 'bundledFallback' as const, nodeModules: [] },
+        { id: 'vision-ocr', label: 'Vision OCR helper', delivery: 'bundled' as const, state: 'unsupported' as const, nodeModules: [] },
+        // all unsupported -> unsupported
+        { id: 'computer-use-app', label: 'Agent Neo Computer Use app', delivery: 'bundled' as const, state: 'unsupported' as const, nodeModules: [] },
+        // firstUseDownload + available -> firstUseDownload
+        { id: 'onnxruntime-vad', label: 'Local audio capability components', delivery: 'optional' as const, state: 'missing' as const, nodeModules: [] },
+        { id: 'audio-extra', label: 'Audio extra', delivery: 'bundled' as const, state: 'installed' as const, nodeModules: [] },
+      ],
+      summary: { installed: 1, bundledFallback: 1, missing: 1, unsupported: 2 },
+    };
+    const devRows = buildRuntimeCapabilityRows(status, text, true);
+    const byName = new Map(devRows.map((row) => [row.displayName, row]));
+    expect(byName.get(text.displayNames.imageUnderstanding)?.state).toBe('available');
+    expect(byName.get(text.displayNames.computerUse)?.state).toBe('unsupported');
+    expect(byName.get(text.displayNames.audioInput)?.state).toBe('firstUseDownload');
   });
 
   it('labels bundled Sharp fallback separately from optional runtime downloads', () => {
@@ -235,6 +352,13 @@ describe('UpdateSettings status visibility', () => {
       state: 'unsupported',
       nodeModules: [],
     }, updateText.runtimeAssets.status)).toBe(updateText.runtimeAssets.status.unsupported);
+    expect(getRuntimeAssetStatusText({
+      id: 'system-audio-capture',
+      label: 'System audio capture helper',
+      delivery: 'bundled',
+      state: 'missing',
+      nodeModules: [],
+    }, updateText.runtimeAssets.status)).toBe(updateText.runtimeAssets.status.missing);
   });
 
   it('uses user-facing runtime capability names instead of package labels', () => {
@@ -245,6 +369,13 @@ describe('UpdateSettings status visibility', () => {
       state: 'missing',
       nodeModules: [],
     }, updateText.runtimeAssets.displayNames)).toBe(updateText.runtimeAssets.displayNames.audioInput);
+    expect(getRuntimeAssetDisplayName({
+      id: 'system-audio-capture',
+      label: 'System audio capture helper',
+      delivery: 'bundled',
+      state: 'missing',
+      nodeModules: [],
+    }, updateText.runtimeAssets.displayNames)).toBe(updateText.runtimeAssets.displayNames.systemAudio);
     expect(getRuntimeAssetDisplayName({
       id: 'playwright-browser-runtime',
       label: 'Browser automation components',

@@ -15,11 +15,19 @@ import { delegateTaskSchema } from '../../../../src/host/tools/modules/commandCe
 describe('session command center short_name normalization', () => {
   it.each([
     ['周报', '周报'],
-    ['QuarterlyReport', 'QR'],
-    ['ReactResearch', 'RR'],
-    ['research', 'rese'],
+    ['QuarterlyReport', 'QuarterlyReport'],
+    ['ReactResearch', 'ReactResearch'],
+    ['research', 'research'],
     ['竞品研究任务', '竞品研究'],
     ['R', 'R研究任'],
+    ['GitHubRepoName', 'GitHubRepoName'],
+    ['GitHub Issues', 'GitHub Issues'],
+    ['定价要点', '定价要点'],
+    ['GitHub问题清单', '问题清单'],
+    ['GitHub Issues Triage Board', 'GitHub Issues'],
+    ['ShortWord Supercalifragilisticexpialidocious', 'ShortWord'],
+    ['Supercalifragilisticexpialidocious Report', 'Supercalifragilisticexpi'],
+    ['.....', '研究任务'],
   ])('normalizes %s → %s', (input, expected) => {
     expect(normalizeSessionTaskShortName(input, '研究任务')).toBe(expected);
   });
@@ -50,8 +58,8 @@ describe('session command center short_name normalization', () => {
   it.each([
     ['PDF계약', '계약'],
     ['B超', 'B超'],
-    ['QuarterlyReport。', 'QR'],
-    ['QuarterlyReport\u0323', 'QR'],
+    ['QuarterlyReport。', 'QuarterlyReport'],
+    ['QuarterlyReport\u0323', 'QuarterlyReport'],
   ])('normalizes %s → %s', (input, expected) => {
     expect(normalizeSessionTaskShortName(input, '研究任务')).toBe(expected);
   });
@@ -130,5 +138,23 @@ describe('session command center mixed-script task names', () => {
       outcome: 'resolved',
       task: { title: 'Update configuration', shortName: 'サーバー' },
     });
+  });
+});
+
+describe('delegate_task receipt follows the UI language', () => {
+  const baseTask = { shortName: 'Archive', status: 'running', attempt: 1 };
+  it('en output has no Chinese for started / queued / reused / retry', () => {
+    for (const outcome of ['started', 'queued', 'reused'] as const) {
+      const text = describeDelegateTaskResult(
+        { outcome, task: { ...baseTask, attempt: 2, retryOf: { taskId: 't0', status: 'failed', detail: 'timeout' }, detail: 'working' } } as never,
+        'en',
+      );
+      expect(text).not.toMatch(/[一-鿿]/);
+      expect(text).toContain('Archive');
+    }
+  });
+  it('zh output keeps the established wording', () => {
+    expect(describeDelegateTaskResult({ outcome: 'started', task: { ...baseTask, shortName: '合同' } } as never, 'zh'))
+      .toBe('后台任务「合同」已开始，尚未完成；完成后会在这里告诉你结果。');
   });
 });

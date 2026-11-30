@@ -125,9 +125,11 @@ export type RuntimeAssetDisplayKind =
   | 'computerUse'
   | 'uv'
   | 'rtk'
+  | 'systemAudio'
   | 'audioInput'
   | 'browserAutomation'
   | 'imageUnderstanding'
+  | 'localTranscription'
   | 'pythonEnv'
   | 'libreOffice';
 
@@ -140,6 +142,8 @@ export function getRuntimeAssetDisplayKind(
   if (value.includes('computer-use')) return 'computerUse';
   if (value === 'uv uv sidecar binary' || value.includes('uv sidecar')) return 'uv';
   if (value === 'rtk rtk sidecar binary' || value.includes('rtk sidecar')) return 'rtk';
+  if (value.includes('whisper') || value.includes('transcription')) return 'localTranscription';
+  if (value.includes('system-audio') || value.includes('system audio')) return 'systemAudio';
   if (value.includes('audio') || value.includes('vad')) return 'audioInput';
   if (value.includes('browser') || value.includes('playwright')) return 'browserAutomation';
   if (value.includes('image') || value.includes('sharp') || value.includes('vision')) return 'imageUnderstanding';

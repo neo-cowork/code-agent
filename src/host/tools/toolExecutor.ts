@@ -10,15 +10,12 @@ import { getLocale } from '../platform/appPaths';
 // ============================================================================
 
 import type { ToolContext, ToolExecutionResult, PermissionRequestData } from './types';
-import { permissionRequestTypeForLevel } from './permissionRequestType';
-import { buildTerminalApprovalPreview } from './modules/terminal/terminalApprovalPreview';
 import * as nodePath from 'path';
 import * as nodeOs from 'node:os';
 import * as nodeFs from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { AgentFailureCode, type ToolDefinition } from '../../shared/contract';
 import type { PermissionBoundaryId } from '../../shared/contract/permissionBoundary';
-import { aggregateEditArgsText } from '../../shared/utils/editToolArgs';
 import {
   createHostReason,
   hostReasonModelText,
@@ -37,6 +34,7 @@ import {
 import { resolveBrowserSessionGrant, stripBrowserGrantFields } from '../permissions/browserSessionGrant';
 import { commandGrantKey, commandGrantTarget } from '../permissions/commandGrantTarget';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
+import { consumeRunScopedApproval } from '../permissions/runGrantScope';
 import { publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite } from './fileWriteClassification';
 import { classifyToolPath } from './utils/toolPathKind';
@@ -101,7 +99,7 @@ import { appendUserEditedArgsNote } from './userEditedArgsNote';
 import { interceptObserveModeToolCall } from './observeModeGate';
 import { EXTERNAL_SIDE_EFFECT_TRACE_RULE, EXTERNAL_SIDE_EFFECT_TRACE_REASON, isExternalSideEffectTool, extractStandingGrantTarget } from './externalSideEffect';
 import { maskMailSendOutboundParams, omitMailBodyFromDiagnostics, OUTBOUND_MASK_REASON_LINE } from './outboundGuard';
-import { isRunPathInsideWorkspace, resolveCanonicalRunPath, type RunContext } from '../runtime/runContext';
+import { resolveCanonicalRunPath, type RunContext } from '../runtime/runContext';
 import { isUnattendedRoleOwnMemoryWrite, ROLE_OWN_MEMORY_UNATTENDED_REASON } from './roleOwnMemoryAllow';
 import { writeFenceObligationRoot } from '../sandbox/writeFence';
 import { getSandboxManager } from '../sandbox';
@@ -112,7 +110,7 @@ import {
 import { resolveBackgroundWorkspaceAuthority } from '../runtime/workspaceAuthority';
 import { resolveWorkspacePath } from '../runtime/workspaceScope';
 import { skillBoundaryAllowsTool } from './skillBoundaryScope';
-import { isDangerousCommand, sanitizeToolParams, toolMatchesPatternSet, truncateToolOutput } from './toolExecutorHelpers';
+import { sanitizeToolParams, toolMatchesPatternSet, truncateToolOutput } from './toolExecutorHelpers';
 import { prepareNativeToolCheckpoint } from './nativeToolCheckpoint';
 import { observeInToolApproval } from './inToolApprovalObserve';
 import { annotateToolExecution, beginApprovalWait, endApprovalWait, getApprovalWaitMs, reportUndeclaredToolParams, requestPermissionWithTelemetry } from './toolExecutionTelemetry';
@@ -121,9 +119,13 @@ import { recordCachedToolReplay } from './cachedToolReplay';
 import { createToolExecutionLedger } from './toolExecutionLedger';
 import { classifyToolReplaySafety } from './toolReplaySafety';
 import { type ExecutionTopology } from '../permissions';
-import { boundaryIdForRequestType } from './permissionBoundaryMapping';
-import { connectorWritePermissionRequest, findConnectorTokenWrite } from './connectorTokenWrite';
-import { eventReplyPermissionRequest } from './eventReplySession';
+import { findConnectorTokenWrite } from './connectorTokenWrite';
+import {
+  buildPermissionRequest,
+  fileWriteReasonCode,
+  getFileBoundaryId,
+  type PermissionRequestBuilderContext,
+} from './permissionRequestBuilder';
 import { evaluateGuardFabricGate } from './guardFabricGate';
 import { getPolicyEngine } from '../permissions/policyEngine';
 import { askInsteadOfApprove, readOnlyLookupMustAsk } from './readOnlyLookupAsk';
@@ -1346,7 +1348,7 @@ export class ToolExecutor {
       requestPermission: async (rawRequest) => {
         // 工具体内直发 requestPermission 的调用方（browserRiskGate 等）不带 sessionId，
         // 补上本次执行的 effectiveSessionId：无人值守停车、用户原话引用、stall 时钟都靠它认会话。
-        // 已带值的不覆盖也不换对象——permissionAskResults 是 WeakMap，shadowAdapter 用同一引用回查。
+        // 转发时可以补字段，permissionAskResults 仍用调用者原对象作键，供 shadowAdapter 回查。
         const sessionId = rawRequest.sessionId || effectiveSessionId;
         // runId 不补：它在审批链上是「后台 lane 身份」（hasBackgroundRunIdentity 凭它停车
         // backgroundExactFile、收线 drain 跳过、停车行标 backgroundLane），只由 lane 边界
@@ -1354,8 +1356,13 @@ export class ToolExecutor {
         // 的请求带上它，哪个 lane 都受害：main 的前台 upload_file 从当场确认被改判停车、
         // cron 自己的停车行标了 backgroundLane 躲过放弃清理成死卡。
         const request = sessionId === rawRequest.sessionId
+          && (rawRequest.turnOrigin || !options.turnOrigin)
           ? rawRequest
-          : { ...rawRequest, sessionId };
+          : {
+            ...rawRequest,
+            sessionId,
+            ...(options.turnOrigin && !rawRequest.turnOrigin ? { turnOrigin: options.turnOrigin } : {}),
+          };
         if (browserApprovedAction && browserApprovedAction === request.tool && request.details?.action === params.action && request.forceConfirm !== true) return true;
         // 工具体内的开头授权（shadowAdapter 标 grantEligible）先消费已记住的工具级授权：
         // 此前这条路直接弹卡，点了「本次任务内允许」下一次照问（11-17 真机：读日程连弹三张）。
@@ -1371,7 +1378,7 @@ export class ToolExecutor {
           });
           if (hit) {
             const ask = { approved: true, approvalSource: 'session-allowlist' as const, denialSource: undefined };
-            context.permissionAskResults?.set(request, ask);
+            context.permissionAskResults?.set(rawRequest, ask);
             if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(request, ask, grantStartedAt, effectiveSessionId, this.ledgerOrigin, 0);
             return true;
           }
@@ -1383,7 +1390,7 @@ export class ToolExecutor {
             sessionId: effectiveSessionId, sourceMessageId: options.sourceMessageId, runId: effectiveRunId, request,
             ask: async () => normalizePermissionAskResult(await this.requestPermission(request)),
           });
-          context.permissionAskResults?.set(request, ask);
+          context.permissionAskResults?.set(rawRequest, ask);
           if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(
             request, ask, askStartedAt, effectiveSessionId, this.ledgerOrigin,
             getApprovalWaitMs(options.currentToolCallId, Date.now()),
@@ -1581,7 +1588,7 @@ export class ToolExecutor {
     const policyForcesConfirmation = subagentForcesConfirmation || (policyEnforcer?.requiresConfirmation(executionToolName) ?? false);
 
     // GAP-001: Skill allowed-tools 限权边界 — 边界外的工具调用强制用户审批。
-    // 对所有 skill 来源生效（user/project skill 不能扩权，但它声明的边界必须被尊重）。
+    // 对所有 skill 来源生效（user/project skill 不能扩权，但它声明的边界必须被尊重）；完全访问档下内置 skill 的越界调用由分类层落回正常分类（ADR-092）。
     // 只约束 requiresPermission 的工具（只读工具不受限）。
     const boundaryViolation = options.skillToolBoundary
       && toolDef.requiresPermission
@@ -2604,15 +2611,20 @@ export class ToolExecutor {
       // 沙箱临时路径（open/mv/cp/xxd/tesseract + /var/folders/.../code-agent-eval-*）。
       // 机器批准必须显式自报（见 PermissionApprovalSource），缺省一律不学；
       // 评测账本来源无论自报什么都不学——评测跑动不许改用户的常驻放行策略。
+      const wasRunScopedApproval = isBashToolName(policyToolName) && typeof params.command === 'string'
+        ? consumeRunScopedApproval(effectiveSessionId, params.command, options.currentToolCallId)
+        : false;
       if (
         approved
         && ask.approvalSource === 'user'
+        && !wasRunScopedApproval
         && this.ledgerOrigin !== 'eval'
         && isBashToolName(policyToolName)
         && params.command
       ) {
         try {
           // 'user-ui'（N-PERM-POLICYVERSION）：真人审批卡放行，学到的 allow 立即生效。
+          // ADR-093：allow_run（「本次任务内允许」）不写入持久化 exec-policy 规则，避免跨句/跨会话放行。
           getExecPolicyStore().learnFromApproval(params.command as string, 'user-ui');
         } catch {
           // exec policy not initialized, skip
@@ -2951,6 +2963,14 @@ export class ToolExecutor {
     }
   }
 
+  private get permissionRequestBuilderContext(): PermissionRequestBuilderContext {
+    return {
+      runContext: this.runContext,
+      executionCwd: this.executionCwd,
+      runtimeWorkspace: this.runtimeWorkspace,
+    };
+  }
+
   private buildPermissionRequest(
     tool: ToolDefinition,
     params: Record<string, unknown>,
@@ -2958,177 +2978,14 @@ export class ToolExecutor {
     commandRiskOverride?: ValidationResult['riskLevel'] | 'unknown',
     sessionId?: string,
   ): PermissionRequestData {
-    const sourceAttribution = (rawPath?: unknown): Record<string, unknown> => {
-      const workspaceScope = this.runContext?.workspaceScope;
-      if (!workspaceScope) return {};
-      const candidate = typeof rawPath === 'string' && rawPath.trim()
-        ? (nodePath.isAbsolute(rawPath)
-          ? nodePath.resolve(rawPath)
-          : nodePath.resolve(this.executionCwd, rawPath))
-        : this.executionCwd;
-      const match = resolveWorkspacePath(workspaceScope, candidate, 'read');
-      if (!match) return { workspaceScopeVersion: workspaceScope.version };
-      return {
-        projectId: workspaceScope.projectId,
-        sourceId: match.root.sourceId,
-        sourceRole: match.root.role,
-        sourceAccess: match.root.access,
-        relativePathWithinSource: match.relativePath,
-        workspaceScopeVersion: workspaceScope.version,
-      };
-    };
-    switch (tool.name) {
-      case 'bash':
-      case 'Bash':
-        return {
-          type: isDangerousCommand(params.command as string)
-            ? 'dangerous_command'
-            : 'command',
-          tool: tool.name,
-          details: {
-            command: params.command,
-            commandRiskLevel: commandRiskOverride ?? commandValidation?.riskLevel,
-            commandSecurityFlags: commandValidation?.securityFlags,
-            ...sourceAttribution(params.working_directory),
-          },
-          reason: commandValidation?.reason ?? 'Execute shell command',
-          reasonCode: PermissionRequestReason.ShellHighRisk,
-          boundary: {
-            id: 'command.shell',
-            reason: '本次命令会在当前工作区的 shell 环境执行。',
-          },
-        };
-
-      case 'read_file':
-      case 'Read':
-        return {
-          type: 'file_read',
-          tool: tool.name,
-          details: { path: params.file_path, ...sourceAttribution(params.file_path) },
-          boundary: {
-            id: this.getFileBoundaryId(params.file_path, false),
-            reason: '读取文件内容用于完成当前任务。',
-          },
-        };
-
-      case 'write_file':
-      case 'Write':
-        return {
-          type: 'file_write',
-          tool: tool.name,
-          details: {
-            path: params.file_path,
-            contentLength: (params.content as string)?.length || 0,
-            ...sourceAttribution(params.file_path),
-          },
-          reasonCode: this.fileWriteReasonCode(params.file_path),
-          boundary: {
-            id: this.getFileBoundaryId(params.file_path, true),
-            reason: '写入文件内容会修改目标路径。',
-          },
-        };
-
-      case 'append_file':
-      case 'Append':
-        return {
-          type: 'file_write',
-          tool: tool.name,
-          details: {
-            path: params.file_path,
-            contentLength: (params.content as string)?.length || 0,
-            final: params.final === true,
-            ...sourceAttribution(params.file_path),
-          },
-          reasonCode: this.fileWriteReasonCode(params.file_path),
-          boundary: {
-            id: this.getFileBoundaryId(params.file_path, true),
-            reason: '追加内容会修改目标路径。',
-          },
-        };
-
-      case 'edit_file':
-      case 'Edit': {
-        // 注册的 Edit 形状是 edits[]（multiEdit.schema.ts），归一后聚合取文；
-        // legacy 平铺形状输出不变。
-        const editText = aggregateEditArgsText(params);
-        return {
-          type: 'file_edit',
-          tool: tool.name,
-          details: {
-            path: params.file_path,
-            oldString: editText.oldText || undefined,
-            newString: editText.newText || undefined,
-            ...sourceAttribution(params.file_path),
-          },
-          reasonCode: this.fileWriteReasonCode(params.file_path),
-          boundary: {
-            id: this.getFileBoundaryId(params.file_path, true),
-            reason: '编辑操作会修改目标文件内容。',
-          },
-        };
-      }
-
-      case 'web_fetch':
-      case 'WebFetch':
-      case 'web_search':
-      case 'WebSearch':
-        return {
-          type: 'network',
-          tool: tool.name,
-          details: { url: params.url, query: params.query },
-          reasonCode: PermissionRequestReason.NetworkEgress,
-          boundary: {
-            id: 'network.web_request',
-            reason: '本次工具会访问外部网络资源。',
-          },
-        };
-
-      case 'mcp':
-      case 'MCPUnified':
-      case 'mcp_read_resource':
-        return {
-          type: 'network',
-          tool: tool.name,
-          details: {
-            server: params.server,
-            tool: params.tool,
-            toolName: params.tool,
-            uri: params.uri,
-          },
-          reason: `调用 MCP 服务器 ${params.server}`,
-          reasonCode: PermissionRequestReason.McpTool,
-          boundary: {
-            id: 'mcp.server_tool',
-            reason: `调用 MCP 服务器 ${params.server}`,
-          },
-        };
-
-      default: {
-        // 连接器写回与 http_request 令牌写共用 connector.external_write 边界（构造见 connectorTokenWrite.ts）。
-        const connectorRequest = connectorWritePermissionRequest(tool, params);
-        if (connectorRequest) return connectorRequest;
-        // 事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：卡上点名宿主绑定的目的地与回复正文（构造见 eventReplySession.ts）。
-        const eventReplyRequest = eventReplyPermissionRequest(tool, params, sessionId);
-        if (eventReplyRequest) return eventReplyRequest;
-        // Map permission level to permission request type
-        const requestType = permissionRequestTypeForLevel(tool.permissionLevel);
-        return {
-          type: requestType,
-          tool: tool.name,
-          details: {
-            ...params,
-            ...(tool.name === 'terminal_write' && typeof params.input === 'string'
-              ? { preview: buildTerminalApprovalPreview(params.input) }
-              : {}),
-          },
-          reasonCode: PermissionRequestReason.Unknown,
-          boundary: {
-            id: boundaryIdForRequestType(requestType),
-            reason: '根据工具权限级别推断的数据边界。',
-          },
-        };
-      }
-    }
+    return buildPermissionRequest(
+      this.permissionRequestBuilderContext,
+      tool,
+      params,
+      commandValidation,
+      commandRiskOverride,
+      sessionId,
+    );
   }
 
   /**
@@ -3136,28 +2993,11 @@ export class ToolExecutor {
    * 工作区内写入返回 undefined（boundary 文案已足够，避免误标“工作区外”）。
    */
   private fileWriteReasonCode(rawPath: unknown): PermissionRequestReason | undefined {
-    return this.getFileBoundaryId(rawPath, true) === 'file.external_write'
-      ? PermissionRequestReason.FileWriteOutsideWorkspace
-      : undefined;
+    return fileWriteReasonCode(this.permissionRequestBuilderContext, rawPath);
   }
 
   private getFileBoundaryId(rawPath: unknown, isWrite: boolean): PermissionBoundaryId {
-    const filePath = typeof rawPath === 'string' ? rawPath : '';
-    if (!filePath) return isWrite ? 'file.project_write' : 'file.project_read';
-
-    const workspace = this.runtimeWorkspace;
-    const resolvedPath = nodePath.isAbsolute(filePath)
-      ? nodePath.resolve(filePath)
-      : nodePath.resolve(this.executionCwd, filePath);
-    const match = this.runContext?.workspaceScope
-      ? resolveWorkspacePath(this.runContext.workspaceScope, resolvedPath, isWrite ? 'read_write' : 'read')
-      : undefined;
-    const inWorkspace = this.runContext
-      ? Boolean(match)
-      : isRunPathInsideWorkspace(resolvedPath, workspace);
-
-    if (inWorkspace) return isWrite ? 'file.project_write' : 'file.project_read';
-    return isWrite ? 'file.external_write' : 'file.external_read';
+    return getFileBoundaryId(this.permissionRequestBuilderContext, rawPath, isWrite);
   }
 
   private get executionCwd(): string {

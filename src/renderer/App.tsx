@@ -34,6 +34,7 @@ import { NativeDesktopSection } from './components/features/settings/sections/Na
 import { ToolCreateConfirmModal, type ToolCreateRequest } from './components/ConfirmModal';
 import { useDoctorStore, DOCTOR_STARTUP_CHECK_DELAY_MS } from './stores/doctorStore';
 import { ModelOnboardingModal } from './components/onboarding/ModelOnboardingModal';
+import { warmMarkdownCore } from './components/features/chat/MessageBubble/markdownCoreLoader';
 import { ConfirmActionModal } from './components/ConfirmActionModal';
 import { useDisclosure } from './hooks/useDisclosure';
 import { useMemoryEvents } from './hooks/useMemoryEvents';
@@ -94,6 +95,7 @@ import { useI18n } from './hooks/useI18n';
 import { useCronOsNotification } from './hooks/useCronOsNotification';
 import { isSecondaryPageActive } from './utils/secondaryPageActive';
 import { InternalFeatureWorkspaceRegistration, PluginUiActivationPolicyBootstrap, ShellOverlaySlotHost, WorkspacePageSlotHost } from './slots/productSlotHosts';
+import { ConfirmPromptHost } from './components/ConfirmPromptHost';
 
 const logger = createLogger('App');
 const SIDEBAR_AUTO_COLLAPSE_WIDTH = 1180;
@@ -375,6 +377,10 @@ export const App: React.FC = () => {
     initializeStatusStore().catch((error) => {
       logger.error('Failed to hydrate today cost', error);
     });
+  }, []);
+
+  useEffect(() => {
+    warmMarkdownCore();
   }, []);
 
   // Load settings from backend on mount
@@ -964,6 +970,7 @@ export const App: React.FC = () => {
       {/* skill 安装 caution 确认面（拖拽 ZIP / /plugins install 共用）与 shell overlay
           同属全局宿主，同行只为守住 App.tsx 的 max-lines 预算 */}
       <ShellOverlaySlotHost /><SkillCautionPromptHost />
+      <ConfirmPromptHost />
 
       {/* Capture Panel - 知识库采集面板 */}
       {useAppStore((s) => s.showCapturePanel) && (
