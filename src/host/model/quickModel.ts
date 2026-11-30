@@ -9,7 +9,16 @@
 // ============================================================================
 
 import { createLogger } from '../services/infra/logger';
-import { DEFAULT_MODELS, DEFAULT_PROVIDER, MODEL_API_ENDPOINTS, MODEL_FEATURES, QUICK_LANE_LOW_REASONING_EFFORT_MODELS, QUICK_LANE_THINKING_OFF_MODELS, QUICK_MODEL_AUTH_BLACKLIST_MS } from '../../shared/constants';
+import {
+  DEFAULT_MODELS,
+  DEFAULT_PROVIDER,
+  MODEL_API_ENDPOINTS,
+  MODEL_FEATURES,
+  QUICK_LANE_LOW_REASONING_EFFORT_MODELS,
+  QUICK_LANE_NO_REASONING_EFFORT_MODELS,
+  QUICK_LANE_THINKING_OFF_MODELS,
+  QUICK_MODEL_AUTH_BLACKLIST_MS,
+} from '../../shared/constants';
 import { getConfigService } from '../services/core/configService';
 import { normalizeApiKey } from '../services/core/configHelpers';
 import { getProviderLimiter } from './concurrencyLimiter';
@@ -20,7 +29,7 @@ import { resolveModelCapabilities } from './modelCapabilityMatrix';
 import { getMemoryModelOverride, type MemoryModelOverride } from './memoryModelOverrideScope';
 import type { ModelConfig, ModelProvider } from '../../shared/contract';
 import { applyOutboundSecretMask } from '../security/outboundSecretMask';
-import { looksLikeSse, parseSseChatCompletion } from './parseSseChatCompletion';
+import { looksLikeSse, parseSseChatCompletion, readChatCompletionFinishReason } from './parseSseChatCompletion';
 
 const logger = createLogger('QuickModel');
 
@@ -49,6 +58,7 @@ export type QuickModelFailureReason =
   | 'auth_failed'
   | 'invalid_response'
   | 'empty_response'
+  | 'truncated_response'
   | 'transport_error';
 
 export interface QuickModelAuthFailure {
@@ -84,7 +94,8 @@ interface QuickModelConfig {
   /** thinking 模型（如 mimo）当 quick model 时需关闭思考，否则短输出额度被 reasoning 吃光返回空 */
   disableThinking: boolean;
   /** 不能关思考的推理模型（如 glm-5.3，见 QUICK_LANE_LOW_REASONING_EFFORT_MODELS）改发低推理档 */
-  reasoningEffort?: 'low';
+  reasoningEffort?: 'low' | 'none';
+  temperature?: number;
   routeSource: 'memory' | 'fast' | 'code' | 'default' | 'env';
 }
 
@@ -147,8 +158,8 @@ function parseChatCompletionContent(payload: unknown): string | null {
 }
 
 type QuickModelResponseParseResult =
-  | { kind: 'content'; content: string }
-  | { kind: 'empty' }
+  | { kind: 'content'; content: string; finishReason?: string }
+  | { kind: 'empty'; finishReason?: string }
   | { kind: 'invalid'; error: string };
 
 async function parseQuickModelResponse(response: Response): Promise<QuickModelResponseParseResult> {
@@ -171,7 +182,8 @@ async function parseQuickModelResponse(response: Response): Promise<QuickModelRe
     return { kind: 'invalid', error: 'Quick model returned invalid JSON' };
   }
   const content = parseChatCompletionContent(payload);
-  return content ? { kind: 'content', content } : { kind: 'empty' };
+  const finishReason = readChatCompletionFinishReason(payload);
+  return content ? { kind: 'content', content, finishReason } : { kind: 'empty', finishReason };
 }
 
 function isThinkingModel(model: string): boolean {
@@ -459,6 +471,7 @@ async function executeQuickAttempt(
   prompt: string,
   effectiveMaxTokens: number,
   signal?: AbortSignal,
+  requireComplete = false,
 ): Promise<QuickModelResult> {
   const limiter = getProviderLimiter(config.provider);
 
@@ -484,7 +497,7 @@ async function executeQuickAttempt(
       model: config.model,
       messages: outboundMask?.messages ?? [{ role: 'user', content: prompt }],
       max_tokens: effectiveMaxTokens,
-      temperature: 0.1,
+      temperature: config.temperature ?? 0.1,
       stream: false,
     };
     if (config.disableThinking) {
@@ -554,6 +567,10 @@ async function executeQuickAttempt(
     quickModelAuthFailure = null;
     limiter?.onSuccess();
     const parsed = await parseQuickModelResponse(response);
+    if (requireComplete && parsed.kind !== 'invalid'
+        && (parsed.finishReason === 'length' || parsed.finishReason === 'max_tokens')) {
+      return quickFailure(config, 'truncated_response', 'Quick model reached its output token limit');
+    }
     if (parsed.kind === 'content') {
       const content = outboundMask
         ? (outboundMask.restore({ type: 'text', content: parsed.content }).content ?? parsed.content)
@@ -591,12 +608,14 @@ async function executeQuickAttempt(
  * Execute a quick task with the fast model
  *
  * @param prompt - The task prompt
+ * @param options - Reject truncated literal text and use literal generation settings on verified routes
  * @returns The result
  */
 export async function quickTask(
   prompt: string,
   maxTokens?: number,
   signal?: AbortSignal,
+  options?: { literalText?: boolean },
 ): Promise<QuickModelResult> {
   const candidates = initializeQuickModelCandidates();
   const [primary] = candidates;
@@ -613,7 +632,18 @@ export async function quickTask(
   // fast 过载/服务端异常时切 routing.code；只有一个候选时经同一 limiter/backoff 再试一次。
   const attempts = candidates.length > 1 ? candidates.slice(0, 2) : [primary, primary];
   for (const [index, config] of attempts.entries()) {
-    const result = await executeQuickAttempt(config, prompt, effectiveMaxTokens, signal);
+    // The Xiaomi route can exhaust short completions even with thinking disabled.
+    // At the default temperature it also sometimes returned the old field value.
+    const literalText = options?.literalText
+      && config.provider === 'xiaomi'
+      && QUICK_LANE_NO_REASONING_EFFORT_MODELS.includes(config.model);
+    const result = await executeQuickAttempt(
+      literalText ? { ...config, reasoningEffort: 'none', temperature: 0 } : config,
+      prompt,
+      effectiveMaxTokens,
+      signal,
+      options?.literalText,
+    );
     const withAttempts = { ...result, attempts: index + 1 };
     if (withAttempts.success) return trackQuickModelResult(withAttempts);
     if (withAttempts.failureReason !== 'rate_limited' && withAttempts.failureReason !== 'server_error') {
