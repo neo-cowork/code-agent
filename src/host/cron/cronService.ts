@@ -411,7 +411,7 @@ export class CronService implements Disposable {
       siteOrigin,
       (job) => this.persistJob(job),
     );
-    return active.definition;
+    return this.withRuntimeScheduleState(active);
   }
 
   /**
@@ -422,7 +422,7 @@ export class CronService implements Disposable {
     return grantCronWriteScope(jobId, {
       loadActiveJob: (id) => this.jobs.get(id),
       persistJob: (job) => this.persistJob(job),
-    });
+    }).then((updated) => updated && this.getJob(jobId));
   }
 
   /** 审批卡一键授权：只认 requestId，文件夹由 cronWriteGrant 从停车载荷重新推导。 */
@@ -437,7 +437,7 @@ export class CronService implements Disposable {
     return revokeCronWriteScope(jobId, {
       loadActiveJob: (id) => this.jobs.get(id),
       persistJob: (job) => this.persistJob(job),
-    });
+    }).then((updated) => updated && this.getJob(jobId));
   }
 
   /** 只能由专用授权 IPC 写入的同意类 metadata 字段；updateJob 对它们只保留存量、绝不新建/改值。 */
@@ -670,7 +670,7 @@ export class CronService implements Disposable {
       persistJob: (job) => this.persistJob(job),
       applyDefinition: (job) => { active.definition = job; },
       notifyJobsChanged: () => this.notifyJobsChanged(),
-    });
+    }).then((updated) => updated && this.getJob(jobId));
   }
 
   /** 事件自动化最近 limit 条逐事件决策（新的在前）。 */

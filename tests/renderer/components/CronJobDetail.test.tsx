@@ -28,7 +28,7 @@ import { ChannelModal } from '../../../src/renderer/components/features/settings
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
-import { ipcService } from '../../../src/renderer/services/ipcService';
+import { DomainInvokeError, ipcService } from '../../../src/renderer/services/ipcService';
 
 function makeJob(overrides: Partial<CronJobDefinition>): CronJobDefinition {
   return {
@@ -55,6 +55,7 @@ describe('CronJobDetail', () => {
   it('shows the lost Mail state and opens Automation settings with visible errors', async () => {
     const openSettings = vi.spyOn(ipcService, 'invokeDomain')
       .mockRejectedValueOnce(new Error('System Settings did not respond'))
+      .mockRejectedValueOnce(new DomainInvokeError('INTERNAL_ERROR', `${IPC_DOMAINS.CONNECTOR}:openAutomationSettings failed`))
       .mockResolvedValueOnce({ opened: true });
     const job = makeJob({
       scheduleType: 'event',
@@ -69,6 +70,8 @@ describe('CronJobDetail', () => {
       fireEvent.click(button);
       expect(openSettings).toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'openAutomationSettings');
       expect((await screen.findByRole('alert')).textContent).toBe('System Settings did not respond');
+      fireEvent.click(button);
+      expect((await screen.findByRole('alert')).textContent).toBe('无法打开系统设置。');
       fireEvent.click(button);
       await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
       rerender(<CronJobDetail job={{ ...job, enabled: false }} />);

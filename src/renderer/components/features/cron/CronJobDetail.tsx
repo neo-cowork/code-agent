@@ -40,7 +40,7 @@ import { CronJobWorkingFolderStatus } from './CronWorkingFolderStatus';
 import { formatDetailDuration } from './formatDetailDuration';
 import { requestConfirm } from '../../../services/confirmPrompt';
 import { IPC_DOMAINS } from '@shared/ipc';
-import { ipcService } from '../../../services/ipcService';
+import { DomainInvokeError, ipcService } from '../../../services/ipcService';
 import { Button } from '../../primitives/Button';
 
 interface CronJobDetailProps {
@@ -378,16 +378,20 @@ const InfoCard: React.FC<{ label: string; value: string; testId?: string }> = ({
 function MailAccessRecovery() {
   const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
+  const action = 'openAutomationSettings';
 
   const openSettings = async () => {
     setError(null);
     try {
       const { opened } = await ipcService.invokeDomain<{ opened: boolean }>(
-        IPC_DOMAINS.CONNECTOR, 'openAutomationSettings',
+        IPC_DOMAINS.CONNECTOR, action,
       );
       if (!opened) setError(t.cronMailAccess.settingsUnavailable);
     } catch (error) {
-      setError(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      setError(error instanceof DomainInvokeError && message === `${IPC_DOMAINS.CONNECTOR}:${action} failed`
+        ? t.cronMailAccess.settingsUnavailable
+        : message);
     }
   };
 

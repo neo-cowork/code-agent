@@ -34,13 +34,15 @@ vi.mock('../../../src/host/services/core/configService', () => ({
 vi.mock('../../../src/host/services/sessionAutomation', () => ({
   getSessionAutomationService: () => ({
     recordCreated: vi.fn(async () => undefined),
-    recordEvent: vi.fn(async () => undefined),
+    recordEvent: vi.fn(async () => ({ id: 'recorded-event' })),
     getBySourceRef: vi.fn(() => null),
     upsert: vi.fn(() => undefined),
   }),
 }));
 
 import { CronService } from '../../../src/host/cron/cronService';
+import { getConnectorRegistry } from '../../../src/host/connectors/registry';
+import { CRON_EVENT_TRIGGER } from '../../../src/shared/constants/cronEventTrigger';
 
 function shellJob(name: string) {
   return {
@@ -58,6 +60,48 @@ afterEach(() => {
 });
 
 describe('CronService.onJobsChanged（schedule-keepalive 通知合同）', () => {
+  it('returns the active Mail issue after changing a saved job’s execution mode and write scope', async () => {
+    vi.useFakeTimers();
+    const service = new CronService();
+    const registry = getConnectorRegistry();
+    const status = { connected: true, readiness: 'ready' as const, capabilities: [] };
+    registry.register({
+      id: 'mail', label: 'Mail', capabilities: [],
+      getCachedStatus: () => status,
+      getStatus: async () => status,
+      execute: async () => { throw new Error('Not authorized to send Apple events to Mail. (-1743)'); },
+    });
+    try {
+      await service.initialize();
+      const job = await service.createJob({
+        name: 'Summarize new inbox mail',
+        enabled: true,
+        scheduleType: 'event',
+        schedule: { type: 'event', source: 'connector', connector: 'mail', accountId: 'iCloud', eventName: 'message' },
+        action: { type: 'agent', agentType: 'default', prompt: 'Summarize new inbox mail' },
+        metadata: { workingDirectory: '/tmp/inbox-summaries' },
+        maxRunBudget: 1,
+      });
+      dbState.cronRows = [{
+        id: job.id, name: job.name, schedule_type: 'event', schedule: JSON.stringify(job.schedule),
+        action: JSON.stringify(job.action), runs_on: 'local', enabled: 1, max_run_budget: 1,
+        metadata: JSON.stringify(job.metadata), created_at: job.createdAt, updated_at: job.updatedAt,
+      }];
+      await vi.advanceTimersByTimeAsync(CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS);
+      expect(service.getJob(job.id)?.mailSourceIssue).toBe('not-authorized');
+      await expect(service.setEventActionMode(job.id, 'auto'))
+        .resolves.toMatchObject({ actionMode: 'auto', enabled: true, mailSourceIssue: 'not-authorized' });
+      await expect(service.grantWriteScope(job.id))
+        .resolves.toMatchObject({ metadata: { writeGrantRoot: '/tmp/inbox-summaries' }, mailSourceIssue: 'not-authorized' });
+      await expect(service.revokeWriteScope(job.id))
+        .resolves.toMatchObject({ enabled: true, mailSourceIssue: 'not-authorized' });
+    } finally {
+      await service.shutdown();
+      registry.unregister('mail');
+      vi.useRealTimers();
+    }
+  });
+
   it('ignores caller-supplied Mail access state on create and update', async () => {
     const service = new CronService();
     const mailSourceIssue = 'not-authorized' as const;
