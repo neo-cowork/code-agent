@@ -17,7 +17,10 @@ import { estimateImageTokens } from '../../../context/tokenEstimator';
 import { assessContextPressure } from '../../../context/contextPressureController';
 import { resolveContextWindow, resolveModelMaxOutputTokens } from '../../../model/modelLimits';
 import { applyToolResultBudget, resolveToolResultBudget } from '../../../context/layers/toolResultBudget';
-import { tryInsertCheckpointRebuildBoundary } from '../../../context/checkpoint/runtimeBoundary';
+import {
+  isMainSessionCheckpointAgent,
+  tryInsertCheckpointRebuildBoundary,
+} from '../../../context/checkpoint/runtimeBoundary';
 import { readExistingCheckpointStore, resolveCheckpointStorePaths } from '../../../context/checkpoint/store';
 import { validateCheckpointDocument } from '../../../context/checkpoint/validator';
 import { logCollector } from '../../../mcp/logCollector.js';
@@ -33,7 +36,7 @@ import { getSessionSkillService } from '../../../services/skills/sessionSkillSer
 import { getSessionTodos } from '../../../agent/todoParser';
 import { getToolSearchService } from '../../../services/toolSearch';
 import type { CheckAndAutoCompressOptions, ContextAssemblyCtx } from './shared';
-import { cachedReaddirSync, isMainSessionCheckpointAgent, logger } from './shared';
+import { cachedReaddirSync, logger } from './shared';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { getCheckpointWriterService } from '../../checkpointWriterService';
 

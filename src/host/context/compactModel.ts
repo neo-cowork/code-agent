@@ -204,7 +204,7 @@ function initializeCompactSummaryModel(): ResolvedSummaryModel | null {
     const configService = getConfigService();
     const settings = configService.getSettings();
 
-    // Get base config from user settings (models.default 优先，兼容旧 settings.model，未配置回落 DEFAULT_PROVIDER)
+    // Get base config from user settings (兼容存量 settings.model，缺省读 models.default，未配置回落 DEFAULT_PROVIDER)
     const { provider, model } = resolveUserMainModel(settings);
     const baseConfig: ModelConfig = {
       provider,

@@ -194,12 +194,4 @@ export interface ContextAssemblyCtx {
   ): string;
 }
 
-export function isMainSessionCheckpointAgent(runtime: {
-  agentId?: string;
-  auxiliaryRun?: boolean;
-}): boolean {
-  if (runtime.auxiliaryRun === true) return false;
-  return !runtime.agentId || runtime.agentId === 'default';
-}
-
 export type { AgentLoopConfig };

@@ -9,9 +9,16 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings, Message } from '../../../src/shared/contract';
 import { DEFAULT_SETTINGS } from '../../../src/host/services/core/configDefaults';
+import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
+import { CompressionState } from '../../../src/host/context/compressionState';
 import {
   createCheckpointTemplate,
+  ensureCheckpointStore,
   replaceSectionBody,
+  resolveCheckpointStorePaths,
+  tryInsertCheckpointRebuildBoundary,
+  writeCheckpointFile,
+  isMainSessionCheckpointAgent,
 } from '../../../src/host/context/checkpoint';
 
 interface CapturedOutboundRequest {
@@ -96,7 +103,6 @@ vi.mock('axios', async (importOriginal) => {
 });
 
 import { runCheckpointWriterAgent } from '../../../src/host/agent/checkpointWriterAgent';
-import { isMainSessionCheckpointAgent } from '../../../src/host/agent/runtime/contextAssembly/shared';
 import {
   compactModelSummarizeWithMetadata,
   resetCompactModel,
@@ -363,10 +369,71 @@ describe('user-only endpoint routing for checkpoint writer and compaction summar
     expect(h.captured[0]?.authorization).toBe(`Bearer ${USER_API_KEY}`);
   });
 
-  it('recognizes AgentOrchestrator main-session agentId="default" while excluding subagents and auxiliary runs', () => {
+  it('isMainSessionCheckpointAgent recognizes AgentOrchestrator default agentId and excludes subagents and auxiliary runs', () => {
     expect(isMainSessionCheckpointAgent({ agentId: undefined })).toBe(true);
     expect(isMainSessionCheckpointAgent({ agentId: 'default' })).toBe(true);
     expect(isMainSessionCheckpointAgent({ agentId: 'default', auxiliaryRun: true })).toBe(false);
     expect(isMainSessionCheckpointAgent({ agentId: 'researcher' })).toBe(false);
+  });
+
+  it('tryInsertCheckpointRebuildBoundary inserts boundary for agentId="default" and rejects subagents and auxiliary runs', async () => {
+    const sessionId = 'session-boundary-default';
+    const workingDirectory = path.join(rootDir, 'workspace');
+    const paths = resolveCheckpointStorePaths({ sessionId, workingDirectory, rootDir });
+    await ensureCheckpointStore(paths);
+    let checkpointDoc = createCheckpointTemplate();
+    checkpointDoc = replaceSectionBody(checkpointDoc, 1, '> "Draft plan.md for Hangzhou trip"');
+    await writeCheckpointFile(paths.checkpointPath, checkpointDoc);
+
+    const makeMessages = () => [
+      message('u1', 'user', 'Draft plan.md for Hangzhou trip'),
+      message('a1', 'assistant', 'Drafted Day 1-3 itinerary'),
+      message('u2', 'user', 'Add budget table'),
+      message('a2', 'assistant', 'Added budget table ' + 'budget detail '.repeat(8_000)),
+      message('u3', 'user', 'Move museum to day 2'),
+      message('a3', 'assistant', 'Moved museum to day 2 ' + 'museum detail '.repeat(8_000)),
+      message('u4', 'user', 'Add rainy-day backup'),
+      message('a4', 'assistant', 'Added rainy-day backup'),
+      message('u5', 'user', 'Summarize in 5 bullets'),
+    ];
+
+    const subagentAttempt = await tryInsertCheckpointRebuildBoundary({
+      sessionId,
+      agentId: 'researcher',
+      workingDirectory,
+      messages: makeMessages(),
+      onEvent: vi.fn(),
+      persistMessage: vi.fn().mockResolvedValue(undefined),
+      contextHealth: ContextHealthState.forTest({ compressionState: new CompressionState() }),
+      checkpointRootDir: rootDir,
+    });
+    expect(subagentAttempt).toEqual({ inserted: false, reason: 'subagent-runtime' });
+
+    const auxiliaryAttempt = await tryInsertCheckpointRebuildBoundary({
+      sessionId,
+      agentId: 'default',
+      auxiliaryRun: true,
+      workingDirectory,
+      messages: makeMessages(),
+      onEvent: vi.fn(),
+      persistMessage: vi.fn().mockResolvedValue(undefined),
+      contextHealth: ContextHealthState.forTest({ compressionState: new CompressionState() }),
+      checkpointRootDir: rootDir,
+    });
+    expect(auxiliaryAttempt).toEqual({ inserted: false, reason: 'subagent-runtime' });
+
+    const mainMessages = makeMessages();
+    const mainAttempt = await tryInsertCheckpointRebuildBoundary({
+      sessionId,
+      agentId: 'default',
+      workingDirectory,
+      messages: mainMessages,
+      onEvent: vi.fn(),
+      persistMessage: vi.fn().mockResolvedValue(undefined),
+      contextHealth: ContextHealthState.forTest({ compressionState: new CompressionState() }),
+      checkpointRootDir: rootDir,
+    });
+    expect(mainAttempt).toMatchObject({ inserted: true });
+    expect(mainMessages[0]?.content).toContain('<checkpoint-rebuild>');
   });
 });
