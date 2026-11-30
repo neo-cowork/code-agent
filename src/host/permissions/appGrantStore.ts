@@ -36,7 +36,10 @@ interface GrantRow {
   app_name: string;
   granted_at: number;
   expires_at: number | null;
+  cua_bundle_bound: number;
 }
+
+type AppGrantMatchScope = 'legacy' | 'cua-bundle' | 'cua-bundle-only';
 
 class AppGrantRepository {
   private readonly upsertStmt: BetterSqlite3.Statement;
@@ -45,21 +48,22 @@ class AppGrantRepository {
 
   constructor(db: BetterSqlite3.Database) {
     this.upsertStmt = db.prepare(`
-      INSERT INTO app_permission_grants (app_key, bundle_id, app_name, granted_at, expires_at)
-      VALUES (@appKey, @bundleId, @name, @grantedAt, @expiresAt)
+      INSERT INTO app_permission_grants (app_key, bundle_id, app_name, granted_at, expires_at, cua_bundle_bound)
+      VALUES (@appKey, @bundleId, @name, @grantedAt, @expiresAt, @cuaBundleBound)
       ON CONFLICT(app_key) DO UPDATE SET
         bundle_id = excluded.bundle_id,
         app_name = excluded.app_name,
         granted_at = excluded.granted_at,
-        expires_at = excluded.expires_at
+        expires_at = excluded.expires_at,
+        cua_bundle_bound = excluded.cua_bundle_bound
     `);
     this.deleteStmt = db.prepare('DELETE FROM app_permission_grants WHERE app_key = ?');
     this.listStmt = db.prepare(
-      'SELECT app_key, bundle_id, app_name, granted_at, expires_at FROM app_permission_grants ORDER BY granted_at ASC',
+      'SELECT app_key, bundle_id, app_name, granted_at, expires_at, cua_bundle_bound FROM app_permission_grants ORDER BY granted_at ASC',
     );
   }
 
-  upsert(app: ComputerTargetApp, grantedAt: number, expiresAt: number | null): void {
+  upsert(app: ComputerTargetApp, grantedAt: number, expiresAt: number | null, cuaBundleBound: boolean): void {
     const bundleId = app.bundleId?.trim() || null;
     this.upsertStmt.run({
       appKey: appGrantKey(app),
@@ -67,6 +71,7 @@ class AppGrantRepository {
       name: app.name.trim(),
       grantedAt,
       expiresAt,
+      cuaBundleBound: Number(cuaBundleBound),
     });
   }
 
@@ -75,14 +80,17 @@ class AppGrantRepository {
     return result.changes > 0;
   }
 
-  list(): AppGrantListItem[] {
+  list(): Array<{ app: AppGrantListItem; cuaBundleBound: boolean }> {
     const rows = this.listStmt.all() as GrantRow[];
     return rows.map((row) => ({
-      appKey: row.app_key,
-      ...(row.bundle_id ? { bundleId: row.bundle_id } : {}),
-      name: row.app_name,
-      grantedAt: row.granted_at,
-      expiresAt: row.expires_at,
+      app: {
+        appKey: row.app_key,
+        ...(row.bundle_id ? { bundleId: row.bundle_id } : {}),
+        name: row.app_name,
+        grantedAt: row.granted_at,
+        expiresAt: row.expires_at,
+      },
+      cuaBundleBound: row.cua_bundle_bound === 1,
     }));
   }
 }
@@ -91,6 +99,20 @@ class AppGrantRepository {
 interface StoredSessionGrant {
   app: ComputerTargetApp;
   grantedAt: number;
+  cuaBundleBound: boolean;
+}
+
+function grantMatches(
+  stored: ComputerTargetApp,
+  cuaBundleBound: boolean,
+  requested: ComputerTargetApp,
+  scope: AppGrantMatchScope,
+): boolean {
+  if (cuaBundleBound && (scope === 'legacy' || !stored.bundleId || stored.bundleId !== requested.bundleId)) {
+    return false;
+  }
+  if (!cuaBundleBound && scope === 'cua-bundle-only') return false;
+  return computerAppsMatch(stored, requested);
 }
 
 function isExpired(expiresAt: number | null | undefined, now: number): boolean {
@@ -103,7 +125,7 @@ class AppGrantStore {
 
   constructor(private readonly repo: AppGrantRepository) {}
 
-  mintSession(sessionId: string, app: ComputerTargetApp, grantedAt: number): void {
+  mintSession(sessionId: string, app: ComputerTargetApp, grantedAt: number, cuaBundleBound: boolean): void {
     const stored = normalizeApp(app);
     if (!stored) return;
     let bucket = this.sessions.get(sessionId);
@@ -111,30 +133,31 @@ class AppGrantStore {
       bucket = new Map();
       this.sessions.set(sessionId, bucket);
     }
-    bucket.set(appGrantKey(stored), { app: stored, grantedAt });
+    bucket.set(appGrantKey(stored), { app: stored, grantedAt, cuaBundleBound });
   }
 
-  mintStanding(app: ComputerTargetApp, grantedAt: number, expiresAt?: number | null): void {
+  mintStanding(app: ComputerTargetApp, grantedAt: number, expiresAt: number | null, cuaBundleBound: boolean): void {
     const stored = normalizeApp(app);
     if (!stored) return;
-    this.repo.upsert(stored, grantedAt, expiresAt ?? null);
+    this.repo.upsert(stored, grantedAt, expiresAt, cuaBundleBound);
   }
 
-  match(sessionId: string, app: ComputerTargetApp, now: number): boolean {
+  match(sessionId: string, app: ComputerTargetApp, now: number, scope: AppGrantMatchScope): boolean {
     const bucket = this.sessions.get(sessionId);
     if (bucket) {
       for (const stored of bucket.values()) {
-        if (computerAppsMatch(stored.app, app)) return true;
+        if (grantMatches(stored.app, stored.cuaBundleBound, app, scope)) return true;
       }
     }
-    return this.repo.list().some((row) => !isExpired(row.expiresAt, now) && computerAppsMatch(
-      { name: row.name, ...(row.bundleId ? { bundleId: row.bundleId } : {}) },
-      app,
+    return this.repo.list().some((row) => !isExpired(row.app.expiresAt, now) && grantMatches(
+      row.app, row.cuaBundleBound, app, scope,
     ));
   }
 
   list(now: number): AppGrantListItem[] {
-    return this.repo.list().filter((row) => !isExpired(row.expiresAt, now));
+    return this.repo.list()
+      .map((row) => row.app)
+      .filter((app) => !isExpired(app.expiresAt, now));
   }
 
   listSessions(): AppGrantSessionItem[] {
@@ -195,16 +218,16 @@ function currentStore(): AppGrantStore | null {
   }
 }
 
-export function mintAppGrantSession(sessionId: string, app: ComputerTargetApp, grantedAt = Date.now()): void {
-  currentStore()?.mintSession(sessionId, app, grantedAt);
+export function mintAppGrantSession(sessionId: string, app: ComputerTargetApp, grantedAt = Date.now(), cuaBundleBound = false): void {
+  currentStore()?.mintSession(sessionId, app, grantedAt, cuaBundleBound);
 }
 
-export function mintAppGrantStanding(app: ComputerTargetApp, grantedAt = Date.now(), expiresAt?: number | null): void {
-  currentStore()?.mintStanding(app, grantedAt, expiresAt);
+export function mintAppGrantStanding(app: ComputerTargetApp, grantedAt = Date.now(), expiresAt?: number | null, cuaBundleBound = false): void {
+  currentStore()?.mintStanding(app, grantedAt, expiresAt ?? null, cuaBundleBound);
 }
 
-export function matchAppGrant(sessionId: string, app: ComputerTargetApp, now = Date.now()): boolean {
-  return currentStore()?.match(sessionId, app, now) ?? false;
+export function matchAppGrant(sessionId: string, app: ComputerTargetApp, now = Date.now(), scope: AppGrantMatchScope = 'legacy'): boolean {
+  return currentStore()?.match(sessionId, app, now, scope) ?? false;
 }
 
 export function listAppGrants(now = Date.now()): AppGrantListItem[] {
