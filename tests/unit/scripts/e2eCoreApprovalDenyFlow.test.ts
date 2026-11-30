@@ -12,9 +12,10 @@ interface FakeLocator {
   count: () => Promise<number>;
   isVisible: () => Promise<boolean>;
   innerText: () => Promise<string>;
+  allInnerTexts: () => Promise<string[]>;
   click: () => Promise<void>;
   evaluateAll: <T>(fn: (els: Element[]) => T) => Promise<T>;
-  filter: (opts: { has?: FakeLocator; hasText?: string }) => FakeLocator;
+  filter: (opts: { has?: FakeLocator; hasText?: string; visible?: boolean }) => FakeLocator;
   locator: (selector: string) => FakeLocator;
   getByTestId: (id: string) => FakeLocator;
   getByRole: (role: string, opts?: { name?: string; exact?: boolean }) => FakeLocator;
@@ -45,6 +46,7 @@ function makeLocator(getEls: () => Element[]): FakeLocator {
     count: async () => getEls().length,
     isVisible: async () => getEls().some(isVisible),
     innerText: async () => getEls()[0]?.textContent ?? '',
+    allInnerTexts: async () => getEls().map((el) => el.textContent ?? ''),
     click: async () => {
       const target = getEls().find(isVisible) ?? getEls()[0];
       if (!target) throw new Error('FakeLocator click: element not found');
@@ -52,6 +54,7 @@ function makeLocator(getEls: () => Element[]): FakeLocator {
     },
     evaluateAll: async <T>(fn: (els: Element[]) => T) => fn(getEls()),
     filter: (opts) => makeLocator(() => getEls().filter((el) => {
+      if (opts.visible !== undefined && isVisible(el) !== opts.visible) return false;
       if (opts.has && !opts.has._els().some((child) => el.contains(child))) return false;
       if (opts.hasText !== undefined && !norm(el.textContent).includes(norm(opts.hasText))) return false;
       return true;
@@ -78,6 +81,9 @@ function makeLocator(getEls: () => Element[]): FakeLocator {
 const fakePage = {
   locator: (selector: string) => makeLocator(() => queryWithin([document], selector)),
   getByTestId: (id: string) => makeLocator(() => queryWithin([document], `[data-testid="${id}"]`)),
+  getByLabel: (label: RegExp) => makeLocator(() =>
+    queryWithin([document], '[aria-label]').filter((el) => label.test(el.getAttribute('aria-label') ?? '')),
+  ),
   getByRole: (role: string, opts?: { name?: string; exact?: boolean }) =>
     makeLocator(() => queryWithin([document], roleSelector(role)).filter((el) => {
       if (opts?.name === undefined) return true;
@@ -215,11 +221,23 @@ describe('e2e-core F06 approval deny flow', () => {
     expect((err as Error).message).toMatch(/拒绝后 Bash 又发起了需确认的审批/);
   });
 
-  it('passes step 3 when only the initial deny row exists and the wrap-up reply states non-execution', async () => {
-    const env = createEnv();
-    const runPromise = f06.steps[2].run(env);
-    const outcome = runPromise.then(() => null, (err: unknown) => err);
-    await vi.runAllTimersAsync();
-    expect(await outcome).toBeNull();
+  it('passes step 3 when the visible delegated wrap-up states non-execution', async () => {
+    document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
+      + '<div data-testid="background-task-stopped-note">命令被拒绝，未执行，文件也没有生成。</div>';
+    await expect(f06.steps[2].run(createEnv({ messages: [] }))).resolves.toBeUndefined();
+  });
+
+  it('fails step 3 when only the database and handoff reply mention the denial', async () => {
+    document.body.innerHTML = '<div data-testid="delegation-headline">抓取网页 · 已取消</div>'
+      + '<div data-testid="background-task-stopped-note" hidden>命令被拒绝，未执行。</div>'
+      + '<div aria-label="助手消息">如果拒绝，命令就不会执行。</div>';
+    await expect(f06.steps[2].run(createEnv())).rejects.toThrow('聊天页面没有显示拒绝后的回复');
+  });
+
+  it('checks the last visible assistant message for a non-delegated denial', async () => {
+    document.body.innerHTML = '<div aria-label="助手消息">我会抓取网页。</div>'
+      + '<div aria-label="助手消息">命令被拒绝，未执行。</div>'
+      + '<div aria-label="助手消息" hidden>抓取失败。</div>';
+    await expect(f06.steps[2].run(createEnv({ messages: [] }))).resolves.toBeUndefined();
   });
 });
