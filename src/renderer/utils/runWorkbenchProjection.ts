@@ -169,7 +169,15 @@ function toolStepOutcome(turn: TraceTurn | null, tasks?: readonly DelegationLedg
   const steps = latestUserTurnItems(turn.nodes, (item) => item.type === 'user').flatMap((node) => {
     const call = node.toolCall;
     if (!call || call._streaming || call.result === undefined) return [];
-    return [{ id: call.id, name: call.name, arguments: call.args, success: call.success }];
+    const metadata = call.metadata;
+    return [{
+      id: call.id,
+      name: call.name,
+      arguments: call.args,
+      success: call.success,
+      ...(metadata?.skipped === true ? { skipped: true } : {}),
+      ...(metadata?.executed === true ? { executed: true } : {}),
+    }];
   });
   return classifyToolSteps(steps, tasks);
 }

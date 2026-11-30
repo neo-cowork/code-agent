@@ -531,7 +531,7 @@ describe('foreground narrowing gate', () => {
   });
 
   it('a follow-up handoff of the same deliverable does not start a second background task', async () => {
-    const firstPrompt = '把资料/门店销售-2026Q3.xlsx做成一份10页pptx，请用 Bash 写到工作区';
+    const firstPrompt = '生成10页门店销售汇报PPT。写成 门店销售汇报-2026Q3.pptx，请用 Bash 写到工作区';
     const ctx1 = prepare(firstPrompt);
     const deps1 = buildDeps(ctx1);
     const bash = { id: 'bash-ppt-1', name: 'Bash', arguments: { command: 'python3 build_ppt.py' } };
@@ -546,7 +546,7 @@ describe('foreground narrowing gate', () => {
     expect(first).toBe('break');
     expect(getSessionCommandCenter().list(ctx1.sessionId)).toHaveLength(1);
 
-    const secondPrompt = '直接把资料/门店销售-2026Q3.xlsx生成10页pptx，请用 Bash';
+    const secondPrompt = '生成10页门店销售汇报PPT。再写一次 门店销售汇报-2026Q3.pptx，请用 Bash';
     const ctx2 = prepare(secondPrompt, { sessionId: ctx1.sessionId }, 'turn-2');
     const deps2 = buildDeps(ctx2);
     const bash2 = { id: 'bash-ppt-2', name: 'Bash', arguments: { command: 'python3 build_deck.py' } };

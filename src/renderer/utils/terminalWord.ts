@@ -16,7 +16,15 @@ function resolveCompletedKey(steps: ToolStepOutcome | undefined): OutcomeKey {
 
 type ToolStepOutcome = NonNullable<RunUiState['toolStepOutcome']>;
 
-type FinishedToolStep = { id?: string; name?: string; arguments?: unknown; success?: boolean };
+type FinishedToolStep = {
+  id?: string;
+  name?: string;
+  arguments?: unknown;
+  success?: boolean;
+  /** Host sealed the call before it ran (metadata.skipped, and not metadata.executed). */
+  skipped?: boolean;
+  executed?: boolean;
+};
 
 /** Ledger task fields the delegation matching reads (a structural subset of the background `Task`). */
 export type DelegationLedgerTask = {
@@ -166,6 +174,8 @@ export function classifyToolSteps(
       if (delegated) delegatedPrompts.push(delegated);
       for (const target of targets) successfulTargets.add(target);
       if (!targets.size && step.name) successfulUntargetedCalls.add(callKey(step));
+    } else if (step.skipped === true && step.executed !== true) {
+      // Sealed before it ran. The deliverable's outcome is the steps that actually ran.
     } else {
       const recovered = targets.size
         ? [...targets].some((target) => [...successfulTargets].some((done) => sameTarget(target, done)))
@@ -189,11 +199,15 @@ export function countToolSteps(
   messages: ReadonlyArray<{
     toolCalls?: ReadonlyArray<{
       id?: string; name?: string; arguments?: unknown; _streaming?: boolean;
-      result?: { success?: boolean };
+      result?: { success?: boolean; metadata?: { skipped?: boolean; executed?: boolean } };
     }>;
-    toolResults?: ReadonlyArray<{ toolCallId?: string; success?: boolean }>;
+    toolResults?: ReadonlyArray<{ toolCallId?: string; success?: boolean; metadata?: { skipped?: boolean; executed?: boolean } }>;
   }>,
 ): ToolStepOutcome | undefined {
+  const seal = (metadata?: { skipped?: boolean; executed?: boolean }): Pick<FinishedToolStep, 'skipped' | 'executed'> => ({
+    ...(metadata?.skipped === true ? { skipped: true } : {}),
+    ...(metadata?.executed === true ? { executed: true } : {}),
+  });
   const calls = new Map<string | symbol, FinishedToolStep & { finished?: boolean; streaming?: boolean }>();
   for (const message of messages) {
     for (const call of message.toolCalls ?? []) {
@@ -201,12 +215,12 @@ export function countToolSteps(
       const previous = calls.get(id);
       calls.set(id, {
         ...previous, name: call.name, arguments: call.arguments, streaming: call._streaming,
-        ...(call.result ? { finished: true, success: call.result.success } : {}),
+        ...(call.result ? { finished: true, success: call.result.success, ...seal(call.result.metadata) } : {}),
       });
     }
     for (const result of message.toolResults ?? []) {
       const id = result.toolCallId ?? Symbol();
-      calls.set(id, { ...calls.get(id), finished: true, success: result.success });
+      calls.set(id, { ...calls.get(id), finished: true, success: result.success, ...seal(result.metadata) });
     }
   }
   return classifyToolSteps([...calls.values()].filter((call) => call.finished && !call.streaming));

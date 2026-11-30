@@ -93,19 +93,19 @@ describe('session-work handoff closes the planning row and refuses a second copy
     sessions.add(sessionId);
     const first = await executeDelegateTask(pptArgs(
       'fg-handoff:session-same-pptx:turn-1',
-      '把资料/门店销售-2026Q3.xlsx做成一份',
-      '把资料/门店销售-2026Q3.xlsx做成一份10页销售汇报pptx，保存在工作区。',
+      '生成10页门店销售汇报PPT',
+      '输出 门店销售汇报-2026Q3.pptx，数据来自 资料/门店销售-2026Q3.xlsx。',
     ), toolContext(sessionId), allow);
     const planning = createTask(sessionId, {
       subject: '生成10页门店销售汇报PPT',
-      description: '输出文件 门店销售-2026Q3-汇报.pptx，数据来自 资料/门店销售-2026Q3.xlsx。',
+      description: '输出文件 门店销售汇报-2026Q3.pptx，数据来自 资料/门店销售-2026Q3.xlsx。',
       activeForm: '正在后台生成销售汇报PPT',
     });
     updateTask(sessionId, planning.id, { status: 'in_progress', activeForm: '正在后台生成销售汇报PPT' });
     const second = await executeDelegateTask(pptArgs(
       'ppt-sales-2026q3',
-      '生成10页门店销售汇报PPT',
-      '输出文件 门店销售-2026Q3-汇报.pptx，数据来自 资料/门店销售-2026Q3.xlsx，必须是 pptx。',
+      '确认生成10页门店销售汇报PPT',
+      '再写一次 门店销售汇报-2026Q3.pptx，数据来自 资料/门店销售-2026Q3.xlsx。',
     ), toolContext(sessionId), allow);
 
     expect(first.ok).toBe(true);
@@ -124,6 +124,45 @@ describe('session-work handoff closes the planning row and refuses a second copy
     await vi.waitFor(() => {
       expect(getTask(sessionId, planning.id)?.status).toBe('completed');
     });
+  });
+
+  it('still starts another deck from the same sheet when the output file and title differ', async () => {
+    const sessionId = 'session-two-decks';
+    sessions.add(sessionId);
+    const full = await executeDelegateTask(pptArgs(
+      'lane-full-deck',
+      '生成10页门店销售汇报PPT',
+      '把资料/门店销售-2026Q3.xlsx做成 门店销售汇报-2026Q3.pptx。',
+    ), toolContext(sessionId), allow);
+    const boss = await executeDelegateTask(pptArgs(
+      'lane-boss-deck',
+      '做一份给老板的3页门店销售简报',
+      '同一张 资料/门店销售-2026Q3.xlsx，另做 门店销售-给老板-3页.pptx，只要3页。',
+    ), toolContext(sessionId), allow);
+
+    expect(full.ok).toBe(true);
+    expect(boss.ok).toBe(true);
+    expect(getSessionCommandCenter().list(sessionId)).toHaveLength(2);
+    expect(boss.ok && boss.output).not.toContain('还在做');
+  });
+
+  it('still starts a Xiaomi deck while an Apple deck is running', async () => {
+    const sessionId = 'session-two-brands';
+    sessions.add(sessionId);
+    await executeDelegateTask(pptArgs(
+      'lane-apple',
+      'Apple 品牌汇报 PPT',
+      '做一份 Apple 品牌汇报 PPT。',
+    ), toolContext(sessionId), allow);
+    const xiaomi = await executeDelegateTask(pptArgs(
+      'lane-xiaomi',
+      'Xiaomi 品牌汇报 PPT',
+      '做一份 Xiaomi 品牌汇报 PPT。',
+    ), toolContext(sessionId), allow);
+
+    expect(xiaomi.ok).toBe(true);
+    expect(getSessionCommandCenter().list(sessionId)).toHaveLength(2);
+    expect(xiaomi.ok && xiaomi.output).not.toContain('还在做');
   });
 
   it('still starts a different deliverable in the same session', async () => {

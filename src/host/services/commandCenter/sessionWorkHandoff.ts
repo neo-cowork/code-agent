@@ -19,21 +19,11 @@ export interface SessionWorkHandoff {
 
 const OPEN_HANDOFF_STATUSES = new Set(['running', 'queued']);
 const FILE_PATTERN_SOURCE = String.raw`([^\s/\\"'「」]+?\.(?:pptx|ppt|docx|pdf|html|htm|md|csv|xlsx|xls|txt))`;
-const OUTPUT_KIND_BY_EXT: Record<string, string> = {
-  pptx: 'pptx',
-  ppt: 'pptx',
-  docx: 'docx',
-  pdf: 'pdf',
-  html: 'html',
-  htm: 'html',
-  md: 'md',
-};
+const OUTPUT_EXTENSIONS = new Set(['pptx', 'ppt', 'docx', 'pdf', 'html', 'htm', 'md']);
 
 interface DeliverableFingerprint {
   title: string;
   outputBasenames: Set<string>;
-  fileBasenames: Set<string>;
-  outputKinds: Set<string>;
 }
 
 function normalizedTitle(title: string): string {
@@ -44,37 +34,19 @@ function titlesMatch(left: string, right: string): boolean {
   const a = normalizedTitle(left);
   const b = normalizedTitle(right);
   if (a.length < 4 || b.length < 4) return false;
-  return a === b || a.includes(b) || b.includes(a);
-}
-
-function titleFragments(title: string): string[] {
-  return normalizedTitle(title).match(/[\p{Script=Han}]{4,}|[a-z0-9]{4,}/gu) ?? [];
-}
-
-function sharesTitleFragment(left: string, right: string): boolean {
-  const rightParts = titleFragments(right);
-  if (rightParts.length === 0) return false;
-  return titleFragments(left).some((part) => rightParts.some((other) => (
-    part === other || part.includes(other) || other.includes(part)
-  )));
+  return a === b;
 }
 
 function fingerprint(title: string, body: string): DeliverableFingerprint {
   const outputBasenames = new Set<string>();
-  const fileBasenames = new Set<string>();
-  const outputKinds = new Set<string>();
   const text = `${title}\n${body}`;
   for (const match of text.matchAll(new RegExp(FILE_PATTERN_SOURCE, 'gi'))) {
     const basename = match[1].toLocaleLowerCase();
-    fileBasenames.add(basename);
     const extension = basename.slice(basename.lastIndexOf('.') + 1);
-    const kind = OUTPUT_KIND_BY_EXT[extension];
-    if (!kind) continue;
+    if (!OUTPUT_EXTENSIONS.has(extension)) continue;
     outputBasenames.add(basename);
-    outputKinds.add(kind);
   }
-  if (/(?:pptx|ppt|幻灯)/i.test(text)) outputKinds.add('pptx');
-  return { title, outputBasenames, fileBasenames, outputKinds };
+  return { title, outputBasenames };
 }
 
 function setsShare<T>(left: Set<T>, right: Set<T>): boolean {
@@ -84,13 +56,10 @@ function setsShare<T>(left: Set<T>, right: Set<T>): boolean {
   return false;
 }
 
-/** 同一份要交出去的东西：同名产物，或同一种产物且（同一份文件或标题对得上）。 */
+/** 同一份要交出去的东西：标题完全相同，或输出文件名相同。同一份源文件、同一种产物、标题里的片段不算同一份。 */
 function sameDeliverable(left: DeliverableFingerprint, right: DeliverableFingerprint): boolean {
   if (titlesMatch(left.title, right.title)) return true;
-  if (setsShare(left.outputBasenames, right.outputBasenames)) return true;
-  if (!setsShare(left.outputKinds, right.outputKinds)) return false;
-  return setsShare(left.fileBasenames, right.fileBasenames)
-    || sharesTitleFragment(left.title, right.title);
+  return setsShare(left.outputBasenames, right.outputBasenames);
 }
 
 function handoffFingerprint(handoff: Pick<SessionWorkHandoff, 'title' | 'prompt'>): DeliverableFingerprint {
