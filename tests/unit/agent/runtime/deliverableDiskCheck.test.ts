@@ -525,6 +525,32 @@ describe('repair prompt and undelivered note (via runDeliverableDiskCheckGate)',
     expect(result.missing[0]).toMatchObject({ kind: 'none_produced', requestedFormat: 'xlsx' });
   });
 
+  it('a deck that mentions chart PNG and already has the pptx does not add an undelivered note', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    writeFileSync(path.join(workRoot, '门店销售汇报.pptx'), 'pptx-bytes');
+    const userContent = [
+      '生成一份 10 页的门店销售汇报 PPTX，保存到工作区。',
+      '输出文件：门店销售汇报.pptx。',
+      '图表优先用原生 chart；不便实现时用 matplotlib 生成 PNG 再插入。',
+    ].join('\n');
+    const result = await requestedFileGate(userContent, scriptOnlyWrite(), 1);
+    expect(result.action).toBe('pass');
+    if (result.action !== 'pass') return;
+    expect(result.content).toBe('已处理本轮请求。');
+    expect(result.content).not.toContain('本轮实际未交付');
+    expect(result.content).not.toContain('image 文件没有生成');
+    expect(result.check.missing).toEqual([]);
+  });
+
+  it('a requested image that was never written still notes after the repair budget', async () => {
+    const result = await requestedFileGate('请生成一张 PNG 图片文件', scriptOnlyWrite(), 1);
+    expect(result.action).toBe('pass');
+    if (result.action !== 'pass') return;
+    expect(result.content).toContain('本轮实际未交付');
+    expect(result.content).toContain('image 文件没有生成');
+    expect(result.check.missing).toMatchObject([{ kind: 'none_produced', requestedFormat: 'image' }]);
+  });
+
   it('ends with an honest note and records the stable problem after the repair budget', async () => {
     const result = await requestedFileGate('请生成一个 pdf 文件', scriptOnlyWrite(), 1);
     expect(result.action).toBe('pass');

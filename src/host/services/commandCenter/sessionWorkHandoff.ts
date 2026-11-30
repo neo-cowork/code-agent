@@ -37,6 +37,14 @@ function titlesMatch(left: string, right: string): boolean {
   return a === b;
 }
 
+/** ppt/pptx 几乎总是要交出去的文件。docx/pdf/html/md 既可能是源也可能是产物，只有紧挨着「写成 / 做成 / 写」才算产物。 */
+function countsAsOutputFile(text: string, index: number, extension: string): boolean {
+  if (extension === 'pptx' || extension === 'ppt') return true;
+  const before = text.slice(Math.max(0, index - 16), index);
+  if (/(?:来自|根据|读取|数据源|源文件|资料\/)\s*$/.test(before)) return false;
+  return /(?:写成|存成|保存为|存为|输出文件|输出为|做成|另做|写到|写入|生成|写)\s*$/.test(before);
+}
+
 function fingerprint(title: string, body: string): DeliverableFingerprint {
   const outputBasenames = new Set<string>();
   const text = `${title}\n${body}`;
@@ -44,6 +52,8 @@ function fingerprint(title: string, body: string): DeliverableFingerprint {
     const basename = match[1].toLocaleLowerCase();
     const extension = basename.slice(basename.lastIndexOf('.') + 1);
     if (!OUTPUT_EXTENSIONS.has(extension)) continue;
+    const at = match.index ?? 0;
+    if (!countsAsOutputFile(text, at, extension)) continue;
     outputBasenames.add(basename);
   }
   return { title, outputBasenames };
@@ -56,7 +66,7 @@ function setsShare<T>(left: Set<T>, right: Set<T>): boolean {
   return false;
 }
 
-/** 同一份要交出去的东西：标题完全相同，或输出文件名相同。同一份源文件、同一种产物、标题里的片段不算同一份。 */
+/** 同一份要交出去的东西：标题完全相同，或要写出的文件名相同。同一份源文件（含 docx/pdf/md）、同一种产物、标题里的片段不算同一份。 */
 function sameDeliverable(left: DeliverableFingerprint, right: DeliverableFingerprint): boolean {
   if (titlesMatch(left.title, right.title)) return true;
   return setsShare(left.outputBasenames, right.outputBasenames);

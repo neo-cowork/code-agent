@@ -146,6 +146,27 @@ describe('session-work handoff closes the planning row and refuses a second copy
     expect(boss.ok && boss.output).not.toContain('还在做');
   });
 
+  it('still starts a markdown plan from the same docx while a deck is running', async () => {
+    const sessionId = 'session-docx-source';
+    sessions.add(sessionId);
+    await executeDelegateTask(pptArgs(
+      'lane-deck-from-docx',
+      '把需求说明做成项目汇报',
+      '把 需求说明.docx 做成 项目汇报.pptx。',
+    ), toolContext(sessionId), allow);
+    const plan = await executeDelegateTask({
+      title: '根据需求说明写测试计划',
+      short_name: '测试计划',
+      lane_key: 'lane-test-plan',
+      submission_key: 'lane-test-plan',
+      prompt: '根据 需求说明.docx 写 测试计划.md。',
+    }, toolContext(sessionId), allow);
+
+    expect(plan.ok).toBe(true);
+    expect(getSessionCommandCenter().list(sessionId)).toHaveLength(2);
+    expect(plan.ok && plan.output).not.toContain('还在做');
+  });
+
   it('still starts a Xiaomi deck while an Apple deck is running', async () => {
     const sessionId = 'session-two-brands';
     sessions.add(sessionId);
