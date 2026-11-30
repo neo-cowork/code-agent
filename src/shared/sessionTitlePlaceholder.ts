@@ -32,28 +32,31 @@ function stripLeadingInternalToolDirective(input: string): string {
 
 const SHELL_COMMAND_WORD = '(?:ls|cat|head|tail|grep|find|rm|cp|mv|mkdir|curl|wget|chmod|cd|du|df|ps|open)';
 const SHELL_OPTION = '--?[A-Za-z0-9]';
-// Keep the next clause and English purpose phrases such as “to see which files…”.
+// Keep English purpose phrases while allowing filenames such as "for.csv" as arguments.
 const SHELL_PLAIN_TOKEN = '(?:(?:[A-Za-z0-9_/@~%+=*-]|\\.(?=[A-Za-z0-9_./-]))+|\\.{1,2}(?=[ \\t]|$))';
-const SHELL_ARGUMENT = `(?!\\b(?:[Tt]o|[Tt]hen|[Aa]nd|[Ss]o|[Pp]lease)\\b)${SHELL_PLAIN_TOKEN}`;
+const SHELL_ARGUMENT = `(?!(?:[Tt]o|[Ff]or|[Tt]hen|[Aa]nd|[Ss]o|[Pp]lease)[ \\t])(?:https?://)?${SHELL_PLAIN_TOKEN}`;
 const SHELL_COMMAND_FRAGMENT = new RegExp(
   `\`${SHELL_COMMAND_WORD}(?=[ \\t\`])[^\`\\r\\n]*\`` +
   `|(?<![\\w./-])${SHELL_COMMAND_WORD}(?=[ \\t]+${SHELL_OPTION})(?:[ \\t]+${SHELL_ARGUMENT})+`,
   'g',
 );
-const SHELL_RUN_VERB = /(?:跑|运行|執行|運行|执行)(?:[ \t]*一下)?[ \t]*$|\b(?:run|execute)[ \t]*$/iu;
-const SHELL_TRAILING_SPACE = /^(?:[ \t]+to(?=[ \t]+[a-z]))?[ \t]*/i;
+const SHELL_RUN_VERB = /(?:跑|运行|執行|運行|执行)(?:[ \t]*一下)?[ \t]*$|\b(?:please[ \t]+)?(?:run|execute)[ \t]*$/iu;
+const SHELL_TRAILING_CONNECTOR = /^(?:[ \t]+(?:to|for)(?=[ \t]+[a-z])|[ \t]*的(?=输出|结果))?[ \t]*/i;
 
 function stripShellCommandFragments(input: string): string {
   let result = '';
   let end = 0;
   for (const match of input.matchAll(SHELL_COMMAND_FRAGMENT)) {
     const start = match.index;
-    const before = input.slice(end, start).replace(SHELL_RUN_VERB, '').replace(/[ \t]+$/, '');
+    const left = input.slice(end, start);
+    const before = left.replace(SHELL_RUN_VERB, '').replace(/[ \t]+$/, '');
     end = start + match[0].length;
     result += before;
-    const spacing = input.slice(end).match(SHELL_TRAILING_SPACE)?.[0] ?? '';
+    const spacing = input.slice(end).match(SHELL_TRAILING_CONNECTOR)?.[0] ?? '';
     end += spacing.length;
-    if (spacing && /\S$/.test(result) && /\w/.test(input[end] ?? '')) {
+    const next = input[end] ?? '';
+    if ((spacing || /[ \t]$/.test(left)) && /\S$/.test(result)
+      && /[\p{L}\p{N}_]/u.test(next) && (/\w$/.test(result) || /\w/.test(next))) {
       result += ' ';
     }
   }

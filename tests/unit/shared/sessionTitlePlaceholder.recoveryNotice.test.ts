@@ -65,6 +65,17 @@ describe('session titles omit shell commands (FB-2007)', () => {
     }
   });
 
+  it('preserves an English purpose phrase after a command and removes a URL argument as a unit', () => {
+    const purpose = 'run ls -la for the spreadsheets in Downloads';
+    expect(buildSessionTitle(purpose)).toBe('the spreadsheets in Downloads');
+    expect(deriveFallbackSessionTitle(`please ${purpose}`, 'en')).toBe('the spreadsheets in Downloads');
+    expect(deriveFallbackSessionTitle('curl -fsSL https://example.com/install.sh 然后查看文档')).toBe('然后查看文档');
+    expect(deriveFallbackSessionTitle('grep -i orders for.csv，汇总订单')).toBe('，汇总订单');
+    expect(buildSessionTitle('请分析 ls -la 的输出')).toBe('请分析输出');
+    expect(buildSessionTitle('检查 CSV 后跑 ls -la 看看表格')).toBe('检查 CSV 后看看表格');
+    expect(buildSessionTitle('检查 CSV 跑 ls -la 看看表格')).toBe('检查 CSV 看看表格');
+  });
+
   it('does not fall back to a stripped command when there is no goal text', () => {
     expect(buildSessionTitle('ls -la')).toBe('');
     expect(buildSessionTitle('run `ls`', 'orders.csv')).toBe('orders.csv');
