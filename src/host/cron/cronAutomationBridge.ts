@@ -30,7 +30,7 @@ import { parseCronLoginWallStop } from '../../shared/utils/browserLoginWall';
 import { cronJobBoundRoleId } from '../../shared/cronRoleBinding';
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '../../shared/constants/cronErrors';
 import { CRON_CLOUD_RUN_CANCELLED_SUMMARY } from '../../shared/i18n/cronCloudRunCancelled';
-import { CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
+import { CRON_RUN_INCOMPLETE_HEADING, CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { cronProjectTrustFailureText } from './cronFailureNoticeCopy';
 import { getDatabase } from '../services/core/databaseService';
@@ -323,9 +323,12 @@ export async function recordCronAutomationExecution(
     // 需处理标记透传（N-CRON-RUN-COMPLETED-BUT-DENIED）：agent 结果由 cronAgentAction
     // 扫工具结果打上；收件箱据此把「成功」卡片换成琥珀色「需处理」。
     const permissionDenied = readCronPermissionDenied(execution.result);
-    const incomplete = definition.runsOn !== 'cloud' && isIncompleteCronResult(execution.result);
-    const incompleteSummary = incomplete
-      ? [CRON_RUN_INCOMPLETE_SUMMARY[getHostUiLocale()], readCronDigestReason(resultRecord?.digest)].filter(Boolean).join(' ')
+    const incompleteLocale = eventStatus === 'completed' && !operatorCancelled
+      && definition.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)
+      ? getHostUiLocale()
+      : undefined;
+    const incompleteSummary = incompleteLocale
+      ? [CRON_RUN_INCOMPLETE_SUMMARY[incompleteLocale], readCronDigestReason(resultRecord?.digest)].filter(Boolean).join(' ')
       : undefined;
     const recordStatus: SessionAutomationStatus = keepActive
       ? 'active'
@@ -356,6 +359,7 @@ export async function recordCronAutomationExecution(
           ? { configPatch: { loginWall: { siteOrigin: loginWall.siteOrigin, at: execution.completedAt ?? Date.now() } } }
           : {}),
       resultSessionId: execution.sessionId,
+      ...(incompleteLocale ? { heading: CRON_RUN_INCOMPLETE_HEADING[incompleteLocale] + definition.name } : {}),
       summary: skipped
         ? '当前触发被跳过。'
         : operatorCancelled

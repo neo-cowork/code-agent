@@ -366,7 +366,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
           />
           <StatusTile
             label={cc.statRate}
-            value={stats ? `${stats.successRate.toFixed(0)}%` : '—'}
+            value={stats ? `${(stats.outcomeSuccessRate ?? stats.successRate).toFixed(0)}%` : '—'}
             testId="cron-status-rate"
           />
         </div>

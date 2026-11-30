@@ -7,6 +7,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import { CRON_GUARDRAILS } from '../../shared/constants';
+import { isIncompleteCronResult } from '../../shared/cronRunDigest';
 import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN, CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '../../shared/utils/cronCloudUnavailable';
 import type {
   CronJobDefinition,
@@ -712,7 +713,8 @@ export class CronService implements Disposable {
     const allJobs = Array.from(this.jobs.values());
     // 执行统计读 DB 权威窗（getRecentExecutions 同源同默认 50 条，与「运行记录」tab 一致）：重启后 this.executions 为空曾显示 0%。只读不写回：连败停机仍只看本进程尾部。
     const allExecutions = this.getRecentExecutions();
-    const successfulExecutions = allExecutions.filter((e) => e.status === 'completed').length;
+    const completedExecutions = allExecutions.filter((e) => e.status === 'completed');
+    const successfulOutcomes = completedExecutions.filter((e) => e.runsOn === 'cloud' || !isIncompleteCronResult(e.result)).length;
     const failedExecutions = allExecutions.filter((e) => e.status === 'failed').length;
 
     return {
@@ -721,18 +723,17 @@ export class CronService implements Disposable {
       jobsByStatus: {
         pending: 0,
         running: allExecutions.filter((e) => e.status === 'running').length,
-        completed: successfulExecutions,
+        completed: completedExecutions.length,
         failed: failedExecutions,
         cancelled: allExecutions.filter((e) => e.status === 'cancelled').length,
         paused: allJobs.filter((j) => !j.definition.enabled).length,
         interrupted: allExecutions.filter((e) => e.status === 'interrupted').length,
       },
       totalExecutions: allExecutions.length,
-      successfulExecutions,
+      successfulExecutions: completedExecutions.length,
       failedExecutions,
-      successRate: allExecutions.length > 0
-        ? (successfulExecutions / allExecutions.length) * 100
-        : 0,
+      successRate: allExecutions.length > 0 ? (completedExecutions.length / allExecutions.length) * 100 : 0,
+      outcomeSuccessRate: allExecutions.length > 0 ? (successfulOutcomes / allExecutions.length) * 100 : 0,
       totalHeartbeats: 0, // Heartbeats are handled separately
       healthyHeartbeats: 0,
     };

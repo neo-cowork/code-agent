@@ -66,6 +66,7 @@ import { ProjectSourceTrustError } from '../../../src/host/services/project/proj
 import { SessionAutomationService } from '../../../src/host/services/sessionAutomation/sessionAutomationService';
 import { resolveCronArtifactsForReview } from '../../../src/shared/cronArtifactPath';
 import { splitCronRunMessage } from '../../../src/shared/cronRunMessage';
+import * as hostUiLocale from '../../../src/host/config/hostUiLocale';
 
 const def = (over: Partial<CronJobDefinition> = {}): CronJobDefinition => ({
   id: 'job-1',
@@ -579,6 +580,31 @@ describe('recordCronAutomationExecution', () => {
         digest: { artifactCount: 0, summaryLine: '请先选择工作文件夹。', notDone: true },
       } },
     }));
+  });
+
+  it.each([
+    ['zh', '自动化未完成：My Job', '定时任务未完成。'],
+    ['en', 'Automation incomplete: My Job', 'Scheduled task did not finish.'],
+  ] as const)('uses a localized incomplete heading in the source chat (%s)', async (locale, heading, summary) => {
+    const localeSpy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue(locale);
+    try {
+      const automationService = new SessionAutomationService();
+      service.upsert.mockImplementation(automationService.upsert.bind(automationService));
+      service.getBySourceRef.mockImplementation(automationService.getBySourceRef.bind(automationService));
+      service.recordEvent.mockImplementation(automationService.recordEvent.bind(automationService));
+      dbState.db?.prepare(`
+        INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run('source', 'Source', 'test', 'test', 1, 1);
+      await recordCronAutomationExecution(
+        def({ metadata: { sourceSessionId: 'source' }, action: { type: 'agent', agentType: 'default', prompt: 'report' } }),
+        exec({ result: { digest: { notDone: true, artifacts: [] } } }),
+        identityRuntime,
+      );
+      expect(sessionMessages.addMessageToSession.mock.calls[0]?.[1].content).toContain(`${heading}\n${summary}`);
+    } finally {
+      localeSpy.mockRestore();
+    }
   });
 
   it('retains the entire parsed summary across both persistence preview caps', async () => {
