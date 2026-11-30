@@ -259,3 +259,79 @@ describe('background handoff ended note', () => {
       .not.toContain(testId);
   });
 });
+
+describe('cancelled backgroundTaskStopped closing line under a terminal delegation receipt', () => {
+  const wrapUp = '抓取 example.org 的 curl 命令被拒绝，未执行，文件也没有生成。';
+  const noteTestId = 'data-testid="background-task-stopped-note"';
+
+  function renderNotes(persisted: Message[], tasks: Task[], agents: AgentTreeNode[] = []) {
+    const projection = projectBackgroundReceipts(
+      projectTurns(persisted, 'session-cancelled', false),
+      tasks,
+      agents,
+      languages.zh,
+    );
+    const systemNodes = projection.turns.flatMap((turn) => turn.nodes).filter((node) => node.type === 'system' || node.type === 'assistant_text');
+    return renderToStaticMarkup(<>{systemNodes.map((node) => <TraceNodeRenderer key={node.id} node={node} />)}</>);
+  }
+
+  it('keeps exactly one cancelled stop note with the declined wrap-up across live and reloaded renders', () => {
+    const taskId = 'session-work-declined-1';
+    const persisted: Message[] = [
+      { id: 'u1', role: 'user', content: '用 curl 抓取 https://example.org', timestamp: 1 },
+      {
+        id: 'dispatch-1', role: 'assistant', content: '我先把这项任务交给后台执行。', timestamp: 2,
+        toolCalls: [{
+          id: 'call-delegate-1', name: 'delegate_task', arguments: { title: '用 curl 抓取 example.org' },
+          result: { toolCallId: 'call-delegate-1', success: true, metadata: { sessionTask: { tasks: [{ taskId }] } } },
+        }],
+      },
+      { id: 'meta-wrapup-1', role: 'assistant', isMeta: true, content: wrapUp, timestamp: 3 },
+      {
+        id: `background-task-stopped-${taskId}`, role: 'system', isMeta: false, timestamp: 4,
+        content: `「用 curl 抓取 example.org」：${wrapUp}`,
+        metadata: { backgroundTaskStopped: { taskId, kind: 'cancelled' } },
+      },
+    ];
+    const cancelledTask: Task = {
+      id: taskId, source: 'session_command_center', title: '用 curl 抓取 example.org', status: 'cancelled',
+      createdAt: 2, updatedAt: 4, events: [], outputRefs: [],
+    };
+
+    const firstHtml = renderNotes(persisted, [cancelledTask]);
+    expect(firstHtml.split(noteTestId)).toHaveLength(2);
+    expect(firstHtml).toContain(`「用 curl 抓取 example.org」：${wrapUp}`);
+    expect(firstHtml.split(wrapUp)).toHaveLength(2);
+
+    const reloaded = JSON.parse(JSON.stringify(persisted)) as Message[];
+    const secondHtml = renderNotes(reloaded, [cancelledTask]);
+    expect(secondHtml).toBe(firstHtml);
+  });
+
+  it('keeps exactly one closing line for a non-declined cancelled task under a terminal receipt', () => {
+    const taskId = 'session-work-manual-cancel-1';
+    const closing = '「周报整理」：这个后台任务已取消。';
+    const persisted: Message[] = [
+      { id: 'u2', role: 'user', content: '在后台整理周报', timestamp: 1 },
+      {
+        id: 'dispatch-2', role: 'assistant', content: '已交给后台。', timestamp: 2,
+        toolCalls: [{
+          id: 'call-delegate-2', name: 'delegate_task', arguments: { title: '周报整理' },
+          result: { toolCallId: 'call-delegate-2', success: true, metadata: { sessionTask: { tasks: [{ taskId }] } } },
+        }],
+      },
+      {
+        id: `background-task-stopped-${taskId}`, role: 'system', timestamp: 3, content: closing,
+        metadata: { backgroundTaskStopped: { taskId, kind: 'cancelled' } },
+      },
+    ];
+    const cancelledTask: Task = {
+      id: taskId, source: 'session_command_center', title: '周报整理', status: 'cancelled',
+      createdAt: 2, updatedAt: 3, events: [], outputRefs: [],
+    };
+
+    const html = renderNotes(persisted, [cancelledTask]);
+    expect(html.split(noteTestId)).toHaveLength(2);
+    expect(html).toContain(closing);
+  });
+});

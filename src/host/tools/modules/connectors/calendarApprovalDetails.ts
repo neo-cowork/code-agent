@@ -8,6 +8,17 @@
 import { getConnectorRegistry } from '../../../connectors';
 import { isCalendarFailure } from '../../../connectors/native/calendar';
 
+export function calendarUpdateNoChangeError(args: Record<string, unknown>): string | null {
+  // Match the native update predicate, including an empty location that clears the field.
+  const hasChange = (typeof args.title === 'string' && args.title.trim().length > 0)
+    || (typeof args.start_ms === 'number' && Number.isFinite(args.start_ms))
+    || (typeof args.end_ms === 'number' && Number.isFinite(args.end_ms))
+    || typeof args.location === 'string';
+  if (hasChange) return null;
+  return 'calendar_update_event changed nothing: pass at least one of title, start_local or start_ms, '
+    + 'end_local or end_ms, or location. Unrecognised fields are ignored.';
+}
+
 export async function calendarApprovalDetails(toolName: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
   const connector = toolName === 'calendar_create_event' || toolName === 'calendar_delete_event' || toolName === 'calendar_update_event'
     ? getConnectorRegistry().get('calendar')
