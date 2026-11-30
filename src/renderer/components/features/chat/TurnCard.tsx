@@ -39,7 +39,7 @@ import { TurnFeedback } from './TurnFeedback';
 import { MessageContextMenu } from './MessageContextMenu';
 import { TurnCompactionMarker } from './TurnCompactionMarker';
 import { TurnOutcomeBadge } from './TurnOutcomeBadge';
-import { FoldedTurnMcpAppFrames, ToolStepGroup } from './ToolStepGroup';
+import { ToolStepGroup } from './ToolStepGroup'; import { FoldedTurnMcpAppFrames } from './MessageBubble/ToolCallDisplay/McpAppFrame';
 import { integrateToolReceipts } from './receiptStepIntegration';
 import {
   ThinkingDigestBanner,

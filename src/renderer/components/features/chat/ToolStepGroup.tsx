@@ -701,27 +701,6 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
   );
 };
 
-/**
- * 整轮折叠（「用时」收起，步骤组跟着藏起来）时，连接器界面卡锚在最终答案之后——
- * 与产物卡同一处，不随步骤一起看不见。展开态由 ToolStepGroup / ToolCallDisplay 渲染。
- */
-export function FoldedTurnMcpAppFrames({ nodes }: { nodes: TraceNode[] }) {
-  return (
-    <>
-      {nodes.map((node) => {
-        if (node.type !== 'tool_call' || !node.toolCall) return null;
-        const toolCall = traceTerminalToolCall(node.toolCall);
-        const link = readMcpAppLink(toolCall);
-        return link ? (
-          <div key={`mcp-app-${toolCall.id}`} className="my-1">
-            <McpAppFrame toolCall={toolCall} link={link} />
-          </div>
-        ) : null;
-      })}
-    </>
-  );
-}
-
 function hasToolOutputArtifact(toolCall: ToolCall): boolean {
   if (toolCall.result?.outputPath) return true;
   const metadata = toolCall.result?.metadata;

@@ -11,6 +11,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import type { ToolCall } from '@shared/contract';
+import type { TraceNode } from '@shared/contract/trace';
 import type { McpAppResourceView, McpAppToolResultLink } from '@shared/contract/mcpApp';
 import {
   MCP_APP_FRAME_INITIAL_HEIGHT_PX,
@@ -22,6 +23,7 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import { ipcService } from '../../../../../services/ipcService';
 import { useI18n } from '../../../../../hooks/useI18n';
 import { createLogger } from '../../../../../utils/logger';
+import { traceTerminalToolCall } from '../../../../../utils/toolCallTerminalState';
 
 const logger = createLogger('McpAppFrame');
 
@@ -216,5 +218,26 @@ export function McpAppFrame({ toolCall, link, onReadyChange }: Props) {
         style={{ height: ready ? height : 0 }}
       />
     </div>
+  );
+}
+
+/**
+ * 整轮折叠（「用时」收起，步骤组跟着藏起来）时，连接器界面卡锚在最终答案之后——
+ * 与产物卡同一处，不随步骤一起看不见。展开态由 ToolStepGroup / ToolCallDisplay 渲染。
+ */
+export function FoldedTurnMcpAppFrames({ nodes }: { nodes: TraceNode[] }) {
+  return (
+    <>
+      {nodes.map((node) => {
+        if (node.type !== 'tool_call' || !node.toolCall) return null;
+        const toolCall = traceTerminalToolCall(node.toolCall);
+        const link = readMcpAppLink(toolCall);
+        return link ? (
+          <div key={`mcp-app-${toolCall.id}`} className="my-1">
+            <McpAppFrame toolCall={toolCall} link={link} />
+          </div>
+        ) : null;
+      })}
+    </>
   );
 }

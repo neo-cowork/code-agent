@@ -10,6 +10,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, ToolCall } from '../../../src/shared/contract';
+import type { TraceTurn } from '../../../src/shared/contract/trace';
 import { MCP_APP_FRAME_MAX_HEIGHT_PX, MCP_TIMEOUTS } from '../../../src/shared/constants';
 
 const ipc = vi.hoisted(() => ({ invokeDomain: vi.fn() }));
@@ -249,5 +250,55 @@ describe('ToolStepGroup · MCP app frame stays visible while the step group is c
 
     expect(view.container.querySelector('[data-testid="tool-call-row-mcp__clock__get-time"]')).not.toBeNull();
     expect(view.container.querySelectorAll('[data-testid="mcp-app-frame"]')).toHaveLength(1);
+  });
+});
+
+describe('TurnCard · MCP app frame when the whole turn is folded', () => {
+  it('anchors the frame after the final answer while the step trail is folded', async () => {
+    ipc.invokeDomain.mockResolvedValue({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+    const { TurnCard } = await import('../../../src/renderer/components/features/chat/TurnCard');
+    const turn: TraceTurn = {
+      turnNumber: 1,
+      turnId: 'turn-1',
+      status: 'completed',
+      startTime: 1,
+      endTime: 10,
+      nodes: [
+        { id: 'user', type: 'user', content: '帮我看一下这台服务器现在几点', timestamp: 1 },
+        ...[2, 3].map((timestamp) => ({
+          id: `tool-search-${timestamp}`,
+          type: 'tool_call' as const,
+          content: '',
+          timestamp,
+          toolCall: { id: `call-search-${timestamp}`, name: 'Read', args: { file_path: `/tmp/notes-${timestamp}.md` }, success: true, result: 'notes' },
+        })),
+        {
+          id: 'tool-clock',
+          type: 'tool_call',
+          content: '',
+          timestamp: 4,
+          toolCall: {
+            id: 'call-clock',
+            name: 'mcp__clock__get-time',
+            args: {},
+            success: true,
+            result: TIME,
+            metadata: { mcpApp: { serverName: 'clock', resourceUri: 'ui://get-time/mcp-app.html' } },
+          },
+        },
+        { id: 'final', type: 'assistant_text', content: '服务器时间是 08:30。', timestamp: 9 },
+      ],
+    };
+
+    const view = render(<TurnCard turn={turn} />);
+    await flush();
+
+    // 整轮折叠：步骤组（「调用了 …」）整个不渲染，界面卡仍在
+    expect(view.container.querySelector('[data-testid="tool-group-head-label"]'), 'step trail is folded away').toBeNull();
+    expect(view.container.querySelector('[data-testid="tool-call-row-mcp__clock__get-time"]')).toBeNull();
+    const frames = view.container.querySelectorAll('[data-testid="mcp-app-frame"]');
+    expect(frames).toHaveLength(1);
+    const finalText = screen.getByText('服务器时间是 08:30。');
+    expect(finalText.compareDocumentPosition(frames[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
