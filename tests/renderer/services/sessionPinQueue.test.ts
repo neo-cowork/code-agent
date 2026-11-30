@@ -18,13 +18,13 @@ describe('flushPendingSessionPins', () => {
   });
 
   it('在途写入完成后才放行', async () => {
-    let finish: (() => void) | null = null;
-    const task = enqueueSessionPinTask('sess-wait', () => new Promise<void>((resolve) => { finish = resolve; }));
+    const hold: { finish?: () => void } = {};
+    const task = enqueueSessionPinTask('sess-wait', () => new Promise<void>((resolve) => { hold.finish = resolve; }));
     let released = false;
     const flushed = flushPendingSessionPins('sess-wait')!.then(() => { released = true; });
     await Promise.resolve();
     expect(released).toBe(false);
-    finish?.();
+    hold.finish?.();
     await task;
     await flushed;
     expect(released).toBe(true);
