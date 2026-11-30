@@ -34,6 +34,7 @@ import { NativeDesktopSection } from './components/features/settings/sections/Na
 import { ToolCreateConfirmModal, type ToolCreateRequest } from './components/ConfirmModal';
 import { useDoctorStore, DOCTOR_STARTUP_CHECK_DELAY_MS } from './stores/doctorStore';
 import { ModelOnboardingModal } from './components/onboarding/ModelOnboardingModal';
+import { warmMarkdownCore } from './components/features/chat/MessageBubble/markdownCoreLoader';
 import { ConfirmActionModal } from './components/ConfirmActionModal';
 import { useDisclosure } from './hooks/useDisclosure';
 import { useMemoryEvents } from './hooks/useMemoryEvents';
@@ -376,6 +377,10 @@ export const App: React.FC = () => {
     initializeStatusStore().catch((error) => {
       logger.error('Failed to hydrate today cost', error);
     });
+  }, []);
+
+  useEffect(() => {
+    warmMarkdownCore();
   }, []);
 
   // Load settings from backend on mount
