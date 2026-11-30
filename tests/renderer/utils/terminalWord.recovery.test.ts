@@ -178,6 +178,10 @@ describe('delegate prompt with a read verb glued to the file name', () => {
   it('a verb glued to a longer name 读取备份合同.pdf does not name 合同.pdf', () => {
     expect(outcome([read('合同.pdf', false), delegate('读取备份合同.pdf')])).toBe('completed-with-warnings');
   });
+
+  it('a longer name ending in verb characters 未读合同.pdf does not name 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('未读合同.pdf')])).toBe('completed-with-warnings');
+  });
 });
 
 describe('extensionless file targets recovered by a delegate_task prompt', () => {
