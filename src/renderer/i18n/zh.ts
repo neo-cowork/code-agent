@@ -9,7 +9,7 @@ import { chatTranscriptZh } from './chatTranscript';
 import { attachmentPreviewZh } from './attachmentPreview'; import { chatImageAnnotateZh } from './chatImageAnnotate';
 import { chatInputZh } from './chatInput';
 import { backgroundPanelZh } from './backgroundPanel';
-import { voiceZh } from './voice'; import { cronWorkingFolderZh } from './cronWorkingFolder'; import { cronWakeCadenceZh } from './cronWakeCadence';
+import { voiceZh } from './voice'; import { cronWorkingFolderZh } from './cronWorkingFolder'; import { cronWakeCadenceZh } from './cronWakeCadence'; import { cronMailAccessZh } from './cronMailAccess';
 import { sidebarZh } from './sidebar';
 import { cronCenterZh } from './cronCenter';
 import { cronScheduleEstimateZh } from './cronScheduleEstimate';
@@ -952,7 +952,7 @@ export const zh = {
   ...backgroundPanelZh,
   ...voiceZh,
   ...sidebarZh,
-  ...cronScheduleEstimateZh, ...cronCenterZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh,
+  ...cronScheduleEstimateZh, ...cronCenterZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh, ...cronMailAccessZh,
   ...previewWorkspaceZh,
   ...deliveryExperienceZh,
   ...modalPrimitivesZh,
