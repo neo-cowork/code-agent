@@ -56,6 +56,16 @@ function isOutsideWorkspace(request: PermissionRequest): boolean {
   return request.boundary?.id === 'file.external_read' || request.boundary?.id === 'file.external_write';
 }
 
+export function singleFileDeleteName(request: PermissionRequest): string | undefined {
+  if (request.type !== 'command' || !request.details.commandSecurityFlags?.includes('single_file_delete')) {
+    return undefined;
+  }
+  const { exact, recursive, targets } = parseRmTargets(request.details.command ?? '');
+  if (!exact || recursive || targets.length !== 1) return undefined;
+  const name = targets[0].split(/[\\/]/u).pop();
+  return name ? redactCredentialText(name) : undefined;
+}
+
 function isFlaggedOrRecursiveDeletionRequest(request: PermissionRequest): boolean {
   const flags = request.details.commandSecurityFlags ?? [];
   return request.type === 'file_delete'
@@ -243,8 +253,10 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
       return compactTarget
         ? p.questionFileDelete.replace('{target}', `${compactTarget}${qualifier}`)
         : (actionObjectQuestion(request, t, language) ?? p.questionFallback);
-    case 'command':
-      return p.questionCommand;
+    case 'command': {
+      const name = singleFileDeleteName(request);
+      return name ? p.questionFileDelete.replace('{target}', () => name) : p.questionCommand;
+    }
     case 'dangerous_command':
       return p.questionCommand;
     case 'network': {
@@ -362,6 +374,8 @@ export function permissionConsequence(
   }
   const p = t.decisionCard.permission;
   if (isGenericCommandRequest(request)) return undefined;
+  const name = singleFileDeleteName(request);
+  if (name) return p.consequenceDelete.replace('{count}', '').replace('{target}', () => name);
   const parsedRmTargets = parseRmTargets(request.details.command ?? '');
   const target = request.details.affectedPath
     || fileTarget(request)

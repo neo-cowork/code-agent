@@ -21,6 +21,7 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
     setPendingPermissionRequest: vi.fn(),
     recordPermissionDecision: vi.fn(),
     developerMode: false,
+    hostHomeDir: null,
   }),
 }));
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
@@ -78,6 +79,43 @@ describe('PermissionCard delete consequence names', () => {
   afterEach(() => {
     cleanup();
     i18nState.language = 'zh';
+  });
+
+  it.each([
+    ['zh', '删除 old-notes.txt', '允许删除 old-notes.txt？', '将永久删除 old-notes.txt，不进回收站。'],
+    ['en', 'Delete old-notes.txt', 'Allow deleting old-notes.txt?', 'Permanently deletes old-notes.txt without using Trash.'],
+  ] as const)('%s: shows the single file name on a folded card', (language, title, question, consequence) => {
+    const target = '/Users/example/outside/old-notes.txt';
+    const request: PermissionRequest = {
+      ...rmRequest('delete-one', `rm "${target}"`),
+      type: 'command',
+      dangerLevel: undefined,
+      details: {
+        command: `rm "${target}"`,
+        commandRiskLevel: 'medium',
+        commandSecurityFlags: ['single_file_delete'],
+        affectedPath: target,
+        affectedFileCount: 1,
+      },
+    };
+    expect(consequenceOf(request, language)).toBe(consequence);
+    expect(screen.getByText(title, { exact: true })).toBeTruthy();
+    expect(screen.getByText(question, { exact: true })).toBeTruthy();
+    const card = screen.getByTestId('permission-card');
+    expect(screen.queryByTestId('permission-card-details-scroll')).toBeNull();
+    for (const path of ['/Users/', '~/', target]) expect(card.textContent).not.toContain(path);
+  });
+
+  it.each([
+    ['rm -rf dir', 'dangerous_command', '将永久删除 dir，不进回收站。'],
+    ['rm a.txt b.txt', 'command', '将永久删除 a.txt、b.txt（约 2 个文件），不进回收站。'],
+  ] as const)('keeps the command card for %s', (command, type, consequence) => {
+    const request = type === 'dangerous_command'
+      ? rmRequest('delete-folder', command)
+      : { ...plainRmFiveLogs, details: { command } };
+    expect(consequenceOf(request, 'zh')).toBe(consequence);
+    expect(screen.getByText('运行命令', { exact: true })).toBeTruthy();
+    expect(screen.getByText('允许执行这条命令？', { exact: true })).toBeTruthy();
   });
 
   it.each([
