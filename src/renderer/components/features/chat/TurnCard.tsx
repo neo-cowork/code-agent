@@ -472,7 +472,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
           />
         )}
         {/* Launch decisions stay visible when the scheduled run's work steps fold. */}
-        {folded && hasExternalStatusLine && turn.nodes
+        {folded && afterUserMessage && turn.nodes
           .filter((node) => node.type === 'swarm_launch_request')
           .map((node) => <TraceNodeRenderer key={node.id} node={node} sessionId={sessionId} />)}
         {/* Final AI answer (always shown when foldable; non-foldable turns already rendered in map above).

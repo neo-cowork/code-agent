@@ -39,7 +39,7 @@ describe('scoped swarm mutations', () => {
 
   afterEach(() => cleanup());
 
-  it('rehydrates a pending launch once and keeps a live decision on reopening the session', async () => {
+  it('rehydrates pending launches, preserves live decisions and accepts newer attempts of the same id', async () => {
     const request: SwarmLaunchRequest = {
       ...scope,
       id: 'request-replay',
@@ -70,6 +70,12 @@ describe('scoped swarm mutations', () => {
     expect(useSwarmStore.getState().eventLog.map((event) => event.type)).toEqual([
       'swarm:launch:requested', 'swarm:launch:approved',
     ]);
+
+    const nextAttempt = { ...request, requestedAt: 30 };
+    invokeDomainMock.mockResolvedValue([nextAttempt]);
+    rerender({ sessionId: null });
+    rerender({ sessionId: scope.sessionId });
+    await waitFor(() => expect(useSwarmStore.getState().launchRequests).toEqual([nextAttempt]));
   });
 
   it.each([

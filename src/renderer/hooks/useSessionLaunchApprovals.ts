@@ -19,11 +19,12 @@ function replayLaunchApproval(request: SwarmLaunchRequest): void {
 
   // A live event can arrive while the read is in flight. Keep a fresher attempt
   // and allow a stored terminal decision to settle an already-visible request.
-  if (existing && (existing.requestedAt > requestedAt
-    || (request.status === 'pending' && existing.requestedAt === requestedAt)
-    || (existing.resolvedAt ?? -1) > (request.resolvedAt ?? -1)
-    || (existing.status === request.status && existing.resolvedAt === request.resolvedAt
-      && existing.voidReason === request.voidReason))) return;
+  if (existing && existing.requestedAt > requestedAt) return;
+  if (existing?.requestedAt === requestedAt
+    && (request.status === 'pending'
+      || (existing.resolvedAt ?? -1) > (request.resolvedAt ?? -1)
+      || (existing.status === request.status && existing.resolvedAt === request.resolvedAt
+        && existing.voidReason === request.voidReason))) return;
 
   const requested: SwarmEvent = {
     ...scope,
@@ -31,6 +32,7 @@ function replayLaunchApproval(request: SwarmLaunchRequest): void {
     timestamp: requestedAt,
     data: { launchRequest: request.status === 'pending' ? request : {
       ...request, status: 'pending', resolvedAt: undefined, feedback: undefined,
+      voidReason: undefined, waitedMinutes: undefined,
     } },
   };
   if (!existing || existing.requestedAt < requestedAt) state.handleEvent(requested);
