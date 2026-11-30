@@ -182,6 +182,17 @@ describe('delegate prompt with a read verb glued to the file name', () => {
   it('a longer name ending in verb characters 未读合同.pdf does not name 合同.pdf', () => {
     expect(outcome([read('合同.pdf', false), delegate('未读合同.pdf')])).toBe('completed-with-warnings');
   });
+
+  it('a 读-compound does not name the file starting with its second character', () => {
+    expect(outcome([read('取数据.csv', false), delegate('读取数据.csv')])).toBe('completed-with-warnings');
+    expect(outcome([read('完数据.csv', false), delegate('读完数据.csv')])).toBe('completed-with-warnings');
+    expect(outcome([read('者来信.csv', false), delegate('读者来信.csv')])).toBe('completed-with-warnings');
+  });
+
+  it('a verb phrase with an aspect or agent suffix does not name the glued file', () => {
+    expect(outcome([read('完合同.pdf', false), delegate('打开完合同.pdf')])).toBe('completed-with-warnings');
+    expect(outcome([read('者合同.pdf', false), delegate('审阅者合同.pdf')])).toBe('completed-with-warnings');
+  });
 });
 
 describe('extensionless file targets recovered by a delegate_task prompt', () => {
