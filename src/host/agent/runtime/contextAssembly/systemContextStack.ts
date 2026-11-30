@@ -1,6 +1,6 @@
 // ContextAssembly - Persistent system context stack and context event ledger.
 import type { Message } from '../../../../shared/contract';
-import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../../shared/constants/tools';
+import { callOpensUserQuestionCard } from '../../../../shared/constants/tools';
 import type {
   ContextEventRecord,
   ContextInjectionSource,
@@ -43,7 +43,6 @@ type ContextInjectionMessage = Message & {
 
 const bufferedInjectionSources = new WeakMap<object, Set<ContextInjectionSource>>();
 const visibleQuestionCallIds = new WeakMap<ContextAssemblyCtx['runtime'], Set<string>>();
-const questionToolNames = new Set<string>(ASK_USER_QUESTION_TOOL_NAMES);
 
 function markMessagePersistedByContextAssembly(message: Message): void {
   Object.defineProperty(message, CONTEXT_ASSEMBLY_PERSISTED_MESSAGE, {
@@ -267,7 +266,7 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
   message.metadata = attachMessageCorrelation(ctx.runtime, message.metadata);
   const isMetaRun = ctx.runtime.historyVisibility === 'meta';
   const questionCalls = isMetaRun && message.role === 'assistant' && !message.isMeta
-    ? message.toolCalls?.filter((call) => questionToolNames.has(call.name))
+    ? message.toolCalls?.filter(callOpensUserQuestionCard)
     : undefined;
   let questionIds = visibleQuestionCallIds.get(ctx.runtime);
   const answersVisibleQuestion = isMetaRun && message.role === 'tool'
