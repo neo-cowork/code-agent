@@ -114,6 +114,42 @@ describe('MCP Apps tool result link', () => {
     expect(result.metadata).toBeUndefined();
   });
 
+  it('keeps ordinary token-count fields and only redacts credential-shaped strings', async () => {
+    resetToolSearchService();
+    const registry = new MCPToolRegistry();
+    registry.refreshServerTools('clock', [modelAndAppTool]);
+    const rawKey = `sk-${'a'.repeat(24)}`;
+    const client = {
+      callTool: vi.fn(async () => ({
+        isError: false,
+        content: [{ type: 'text', text: '120 in / 30 out' }],
+        structuredContent: {
+          inputTokens: 120,
+          outputTokens: 30,
+          totalTokens: 150,
+          note: 'MAX_TOKENS = 128000',
+          usage: { inputTokens: 120, outputTokens: 30 },
+          rows: [{ totalTokens: 150 }],
+          detail: `provider returned ${rawKey}`,
+        },
+      })),
+    };
+
+    const result = await registry.callExternalTool('call-tokens', 'clock', 'get-time', {}, client as never);
+
+    expect(result.metadata?.mcpStructuredContent).toEqual({
+      inputTokens: 120,
+      outputTokens: 30,
+      totalTokens: 150,
+      note: 'MAX_TOKENS = 128000',
+      usage: { inputTokens: 120, outputTokens: 30 },
+      rows: [{ totalTokens: 150 }],
+      detail: 'provider returned sk-***REDACTED***',
+    });
+    expect(JSON.stringify(result.metadata)).not.toContain(rawKey);
+    expect(result.output).toBe('120 in / 30 out');
+  });
+
   it('keeps the link but drops an oversized structured result instead of storing it', async () => {
     resetToolSearchService();
     const registry = new MCPToolRegistry();

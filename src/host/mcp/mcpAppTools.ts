@@ -10,7 +10,7 @@
 import type { Tool } from '@modelcontextprotocol/client';
 import { MCP_APP_STRUCTURED_CONTENT_MAX_BYTES } from '../../shared/constants';
 import type { McpAppToolResultLink } from '../../shared/contract/mcpApp';
-import { sanitizeLogValue } from '../security/secretRedaction';
+import { redactSecrets } from '../security/secretRedaction';
 import { createLogger } from '../services/infra/logger';
 import type { MCPTool, MCPToolUi } from './types';
 
@@ -41,6 +41,21 @@ export function isMcpToolVisibleToModel(tool: Pick<MCPTool, 'ui'>): boolean {
   return !tool.ui || tool.ui.visibility.includes('model');
 }
 
+/**
+ * 结构化结果会随会话落库，脱敏口径与文字结果一致：只改写字符串里的密钥形态。
+ * 不用日志键名整段替换——inputTokens / totalTokens 这类普通字段要原样进界面。
+ */
+function redactStructuredContent(value: unknown): unknown {
+  if (typeof value === 'string') return redactSecrets(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => redactStructuredContent(item));
+  const output: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value)) {
+    output[key] = redactStructuredContent(child);
+  }
+  return output;
+}
+
 function boundedStructuredContent(serverName: string, toolName: string, value: unknown): unknown {
   if (value === undefined) return undefined;
   const bytes = Buffer.byteLength(JSON.stringify(value) ?? '', 'utf8');
@@ -48,8 +63,7 @@ function boundedStructuredContent(serverName: string, toolName: string, value: u
     logger.warn('MCP app structuredContent over cap; UI gets text result only', { serverName, toolName, bytes });
     return undefined;
   }
-  // 结构化结果会随会话落库：与文字结果同级脱敏
-  return sanitizeLogValue(value);
+  return redactStructuredContent(value);
 }
 
 /**
