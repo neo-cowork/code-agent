@@ -2,7 +2,7 @@
 import { cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ROLE_PROACTIVITY } from '../../../src/shared/constants';
-import { CRON_CONNECTOR_LOST } from '../../../src/shared/constants/cronErrors';
+import { CRON_CONNECTOR_LOST, CRON_FAILURE_CODE } from '../../../src/shared/constants/cronErrors';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 
 const h = vi.hoisted(() => ({
@@ -43,6 +43,7 @@ import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNoti
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { postOsNotification } from '../../../src/renderer/utils/osNotification';
 
 const flush = () => new Promise((r) => setTimeout(r, 20));
 const done = { id: 'a', title: 'done', body: 'ok', sessionId: 'sess-a' };
@@ -61,8 +62,9 @@ beforeEach(() => {
   h.parked = [];
   h.click = null;
   h.unlisten.mockClear();
+  vi.mocked(postOsNotification).mockClear();
   useCronStore.setState({ selectedJobId: null });
-  useAppStore.setState({ showCronCenter: false, cronCenterRunsRequested: false });
+  useAppStore.setState({ showCronCenter: false, cronCenterRunsRequested: false, cronCenterJobDetailRequested: null });
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
 });
 afterEach(() => {
@@ -126,6 +128,32 @@ describe('notification-clicked 路由', () => {
     expect(open).not.toHaveBeenCalled();
     expect(useCronStore.getState().selectedJobId).toBe('job-9');
     expect(useAppStore.getState().showCronCenter).toBe(true);
+  });
+
+  it.each(['banner', 'toast'])('project-folder failure opens its job from the %s', async (surface) => {
+    await mount();
+    h.show!({ ...ask, code: CRON_FAILURE_CODE, failure: true, failureKind: 'project_trust', jobId: 'job-trust' });
+
+    if (surface === 'banner') await click(ask.id);
+    else vi.mocked(postOsNotification).mock.lastCall?.[1]?.onOpen?.();
+
+    expect(open).not.toHaveBeenCalled();
+    expect(useCronStore.getState().selectedJobId).toBe('job-trust');
+    expect(useAppStore.getState().showCronCenter).toBe(true);
+    expect(useAppStore.getState().cronCenterJobDetailRequested).toBe('job-trust');
+  });
+
+  it.each([
+    { failureKind: 'quota', jobId: 'job-quota' },
+    { failureKind: 'project_trust' },
+  ])('failure still opens the session when the job route does not apply (%j)', async (fields) => {
+    await mount();
+    h.show!({ ...ask, code: CRON_FAILURE_CODE, failure: true, ...fields });
+    await click(ask.id);
+
+    expect(open).toHaveBeenCalledExactlyOnceWith(ask.sessionId);
+    expect(useCronStore.getState().selectedJobId).toBeNull();
+    expect(useAppStore.getState().showCronCenter).toBe(false);
   });
 
   it('signed-out connector notification opens only the Connectors tab', async () => {

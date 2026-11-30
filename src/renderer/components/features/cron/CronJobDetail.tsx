@@ -42,13 +42,14 @@ import { requestConfirm } from '../../../services/confirmPrompt';
 
 interface CronJobDetailProps {
   job: CronJobDefinition | null;
+  revealLatestRun?: boolean;
   /** 等批准运行（N-CRON-UNATTENDED-BASH-PARK-STUCK）：头 chip 换 amber 徽章 + 一句提示 + 去处理。 */
   awaitingRun?: AwaitingApprovalRun | null;
   onReviewAwaiting?: () => void;
   onApprovalResolved?: () => Promise<void>;
 }
 
-export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, awaitingRun = null, onReviewAwaiting, onApprovalResolved }) => {
+export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, revealLatestRun, awaitingRun = null, onReviewAwaiting, onApprovalResolved }) => {
   const { t, language } = useI18n();
   const cc = t.cronCenter;
   const {
@@ -78,22 +79,19 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, awaitingRun =
   }, [job, loadExecutions]);
 
   useEffect(() => {
-    if (!job) {
-      setSelectedExecutionId(null);
-      return;
-    }
-    const executions = executionsByJobId[job.id] || [];
+    if (revealLatestRun) return;
+    const executions = job ? executionsByJobId[job.id] ?? [] : [];
     setSelectedExecutionId((current) =>
       current && executions.some((execution) => execution.id === current)
         ? current
-        : executions[0]?.id || null
+        : executions[0]?.id ?? null,
     );
-  }, [job, executionsByJobId]);
+  }, [job, executionsByJobId, revealLatestRun]);
 
   const executions = job ? executionsByJobId[job.id] || [] : [];
   const selectedExecution = useMemo(
-    () => executions.find((execution) => execution.id === selectedExecutionId) || null,
-    [executions, selectedExecutionId]
+    () => executions.find((execution) => execution.id === selectedExecutionId) ?? (revealLatestRun ? executions[0] : undefined) ?? null,
+    [executions, selectedExecutionId, revealLatestRun]
   );
 
   if (!job) {
@@ -339,7 +337,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, awaitingRun =
               <CronExecutionList
                 executions={executions}
                 runsOnByJobId={{ [job.id]: job.runsOn }}
-                selectedExecutionId={selectedExecutionId}
+                selectedExecutionId={selectedExecution?.id ?? null}
                 awaitingByJobId={awaitingByJobId}
                 onSelectExecution={(executionId) => {
                   setSelectedExecutionId(executionId);
@@ -351,7 +349,13 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, awaitingRun =
               />
             </section>
             <section className="min-h-0 overflow-y-auto">
-              <CronExecutionDetail execution={selectedExecution} jobName={displayName} runsOn={job.runsOn} hasRunBudget={(job.maxRunBudget ?? 0) > 0} />
+              <CronExecutionDetail
+                execution={selectedExecution}
+                jobName={displayName}
+                runsOn={job.runsOn}
+                hasRunBudget={(job.maxRunBudget ?? 0) > 0}
+                revealProjectTrustFailure={revealLatestRun && selectedExecutionId === null}
+              />
             </section>
           </div>
         )}
