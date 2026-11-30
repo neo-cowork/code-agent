@@ -32,7 +32,7 @@ export const cronDeniedReplayZh: { cronDeniedReplay: CronDeniedReplayCopy } = {
   cronDeniedReplay: {
     bannerSingle: '有 1 条审批没批，批准后可补跑',
     bannerMultiple: '有 {count} 条审批没批，批准后可分别补跑',
-    stepSentence: '等你批准的一步：{step}',
+    stepSentence: '需要你批准的一步：{step}',
     stepList: '查看文件夹「{name}」里的文件',
     stepListHere: '查看当前文件夹里的文件',
     stepRead: '读取文件「{name}」',
@@ -59,7 +59,7 @@ export const cronDeniedReplayEn: { cronDeniedReplay: CronDeniedReplayCopy } = {
   cronDeniedReplay: {
     bannerSingle: 'One approval was not given; approve to re-run',
     bannerMultiple: '{count} approvals were not given; approve to re-run each',
-    stepSentence: 'Step waiting for your approval: {step}',
+    stepSentence: 'Step that needs your approval: {step}',
     stepList: 'List the files in folder “{name}”',
     stepListHere: 'List the files in the current folder',
     stepRead: 'Read file “{name}”',

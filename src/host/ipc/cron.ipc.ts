@@ -12,7 +12,6 @@ import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry
 import { acknowledgeScheduleDraft, confirmScheduleDraftRequest, getScheduleDraftRequest } from '../cron/scheduleDraftRequests';
 import { getSessionManager } from '../services/infra/sessionManager';
 import { getCronService } from '../cron/cronService';
-import { replayDeniedApproval } from '../cron/replayDeniedApproval';
 import { parkedSiblingsCoveredByGrant } from '../cron/cronWriteGrant';
 import { buildScheduleGenerationClock } from '../cron/scheduleGenerationClock';
 import { CRON_CLOUD_NOT_CONFIGURED } from '../../shared/constants/cronErrors';
@@ -371,6 +370,7 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     const executionId = getStringField(payload, 'executionId');
     const approvalId = getStringField(payload, 'approvalId');
     if (!executionId || !approvalId) throw new Error('Invalid denied approval replay payload');
+    const { replayDeniedApproval } = await import('../cron/replayDeniedApproval');
     const outcome = await replayDeniedApproval({ executionId, approvalId });
     return { success: true, data: outcome } satisfies IPCResponse;
   },

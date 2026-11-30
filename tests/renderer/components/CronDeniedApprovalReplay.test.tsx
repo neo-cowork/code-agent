@@ -216,8 +216,8 @@ describe('CronExecutionDetail — denied approval replay', () => {
   });
 
   it.each([
-    ['zh', '等你批准的一步：查看文件夹「outside-folder」里的文件', '文件夹里有 2 项：', '查看技术详情'],
-    ['en', 'Step waiting for your approval: List the files in folder “outside-folder”', 'The folder has 2 items:', 'Technical details'],
+    ['zh', '需要你批准的一步：查看文件夹「outside-folder」里的文件', '文件夹里有 2 项：', '查看技术详情'],
+    ['en', 'Step that needs your approval: List the files in folder “outside-folder”', 'The folder has 2 items:', 'Technical details'],
   ] as const)('names the step and shows a plain result with raw listing folded (%s)', async (language, stepSentence, listingHeader, technicalLabel) => {
     useAppStore.setState({ language });
     replayDeniedApprovalMock.mockResolvedValue({
