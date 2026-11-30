@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getRuntimeAssetsStatus } from '../../../src/host/runtime/runtimeAssetStatus';
 
 const tempRoots: string[] = [];
@@ -218,6 +218,33 @@ describe('runtimeAssetStatus', () => {
     expect(status.summary).toEqual({ installed: 0, bundledFallback: 0, missing: status.assets.length, unsupported: 0 });
     expect(status.assets.every((asset) => asset.state === 'missing')).toBe(true);
     expect(status.assets.every((asset) => asset.nodeModules.every((moduleStatus) => !moduleStatus.exists))).toBe(true);
+  });
+
+  it('reports whisper-cli unsupported instead of downloadable on macOS older than 13.3', async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    const release = vi.spyOn(os, 'release').mockReturnValue('21.6.0'); // macOS 12.x
+    try {
+      const status = await getRuntimeAssetsStatus({
+        runtimeBaseDir: path.join(makeTempRoot(), 'runtime'),
+        platform: 'darwin-arm64',
+        resolverOptions: {
+          env: { AGENT_NEO_BUNDLED_RUNTIME_ROOT: makeTempRoot() },
+          cwd: makeTempRoot(),
+          dirname: path.join(makeTempRoot(), 'dist', 'web'),
+        },
+      });
+
+      // 设置页对 unsupported 不给「下载」按钮，免得下一个这台机器跑不起来的程序。
+      expect(status.assets.find((asset) => asset.id === 'whisper-cli')).toMatchObject({
+        state: 'unsupported',
+        registry: expect.objectContaining({ required: false }),
+      });
+      expect(status.assets.find((asset) => asset.id === 'playwright-browser-runtime')?.state).toBe('missing');
+    } finally {
+      release.mockRestore();
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    }
   });
 
   it('reports arm64-only VAD as unsupported rather than missing on darwin-x64', async () => {

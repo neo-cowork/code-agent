@@ -119,6 +119,26 @@ describe('按需下载的 whisper-cli 组件', () => {
     expect(fs.readFileSync(path.join(result.root, 'LICENSE'), 'utf8')).toContain('MIT License');
   });
 
+  it('系统低于 macOS 13.3（组件的最低系统）：装了也不用它，回落 Homebrew；Homebrew 也没有就找不到', async () => {
+    const { manifestPath, runtimeBaseDir } = buildWhisperCliAsset(makeTempRoot('neo-whisper-asset-oldos-'));
+    const result = await installRuntimeAssetFromManifest({ manifestPath, assetId: 'whisper-cli', runtimeBaseDir });
+    const managed = path.join(result.root, 'bin', 'whisper-cli');
+    const homebrew = (p: string) => p === '/opt/homebrew/bin/whisper-cli' || fs.existsSync(p);
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    const release = vi.spyOn(os, 'release');
+    try {
+      release.mockReturnValue('22.3.0'); // macOS 13.2
+      expect(findWhisperBinary(homebrew, noWhich)).toBe('/opt/homebrew/bin/whisper-cli');
+      expect(findWhisperBinary(withoutHomebrew, noWhich)).toBeNull();
+      release.mockReturnValue('22.4.0'); // macOS 13.3
+      expect(findWhisperBinary(homebrew, noWhich)).toBe(managed);
+    } finally {
+      release.mockRestore();
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    }
+  });
+
   it('下载的包 sha256 对不上：安装报错，什么都不启用，找不到程序', async () => {
     const { manifestPath, archivePath, runtimeBaseDir } = buildWhisperCliAsset(makeTempRoot('neo-whisper-asset-badsha-'));
     fs.appendFileSync(archivePath, 'tampered');

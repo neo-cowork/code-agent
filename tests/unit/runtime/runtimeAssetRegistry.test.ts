@@ -99,6 +99,7 @@ describe('runtimeAssetRegistry', () => {
         resourceName: 'whisper-cli',
         resourceKind: 'file',
         platforms: ['darwin-arm64', 'darwin-x64'],
+        minDarwinRelease: '22.4',
       });
       expect(whisper?.pinnedHashes).toBeUndefined();
       // 设置页按这个分组取本地化名字；认不出就会把英文 label 原样露给中文界面。

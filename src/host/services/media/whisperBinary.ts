@@ -7,9 +7,11 @@
 // ============================================================================
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { getHomeDir } from '../../config/configPaths';
+import { meetsMinDarwinRelease, RUNTIME_ASSET_DEFINITIONS } from '../../runtime/runtimeAssetRegistry';
 import { resolveManagedRuntimeAssetPath } from '../../runtime/runtimeAssetResolver';
 import { createLogger } from '../infra/logger';
 
@@ -30,7 +32,7 @@ function reportManagedState(state: string, write: () => void): void {
   write();
 }
 
-/** 已安装的 whisper-cli 组件；没装返回 null 不记日志，装了却用不了要留下原因再回落 */
+/** 已安装的 whisper-cli 组件；没装返回 null 不记日志，装了却用不了（系统太旧、文件没了、记录坏了）留下原因再回落 */
 function managedWhisperBinary(exists: (p: string) => boolean): string | null {
   let managed: string | null;
   try {
@@ -44,6 +46,14 @@ function managedWhisperBinary(exists: (p: string) => boolean): string | null {
     return null;
   }
   if (!managed) return null;
+  const minDarwinRelease = RUNTIME_ASSET_DEFINITIONS.find((asset) => asset.id === MANAGED_WHISPER_ASSET_ID)?.minDarwinRelease;
+  if (!meetsMinDarwinRelease({ minDarwinRelease })) {
+    reportManagedState(`os-too-old:${managed}`, () => logger.warn(
+      'Managed whisper-cli needs a newer macOS, falling back to Homebrew/PATH',
+      { path: managed, darwinRelease: os.release(), minDarwinRelease },
+    ));
+    return null;
+  }
   if (!exists(managed)) {
     reportManagedState(`missing:${managed}`, () => logger.warn(
       'Managed whisper-cli is recorded as installed but missing on disk, falling back to Homebrew/PATH',
