@@ -45,6 +45,7 @@ export const MEMORY_OFF_NOTICE =
 export const SESSION_JUDGE = {
   /** quick model max_tokens：需要容纳判断结果与少量长期事实正文 */
   MAX_TOKENS: 1024,
+  RETRY_MAX_TOKENS: 2048,
   /**
    * quick model 调用超时（ms）。收尾异步执行，不阻塞会话，给比 intent 分类宽松的窗口。
    * 8000→20000：dogfood 模型关思考后判官典型 4–5s，但实测会有 14s 的尾延迟，8s 线上会整段降级成

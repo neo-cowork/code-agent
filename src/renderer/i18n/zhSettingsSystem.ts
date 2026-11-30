@@ -194,6 +194,7 @@ export const zhSettingsSystem = {
           audioInput: '语音输入',
           browserAutomation: '网页操作',
           imageUnderstanding: '图片理解',
+          localTranscription: '本机转写',
           pythonEnv: 'Python 数据运行时',
           libreOffice: 'LibreOffice 文档渲染',
         },
