@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WHISPER_DEFAULT_MODEL } from '../../../../../src/shared/constants/voice';
 import type {
   CanUseToolFn,
   Logger,
@@ -95,7 +96,7 @@ describe('local_speech_to_text - execute', () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.output).toBe('hello world');
-      expect(result.meta?.model).toBe('ggml-large-v3-turbo.bin');
+      expect(result.meta?.model).toBe(WHISPER_DEFAULT_MODEL.fileName);
       expect(result.meta?.textLength).toBe(11);
       expect(result.meta?.artifact).toMatchObject({
         kind: 'text',
