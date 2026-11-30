@@ -18,7 +18,7 @@ import {
 } from '../memory/knowledgeInboxDecision';
 import { packMemoryEntries, storedMemoryToEntry } from '../memory/memoryEntryRuntime';
 import { tokenizeQuery } from '../memory/memoryEntryScoring';
-import { memoryInjectionPauses } from '../memory/memoryUsageEviction';
+import { MANUAL_STANDING_PREFERENCE_KINDS, memoryInjectionPauses } from '../memory/memoryUsageEviction';
 import type { MemoryPackResult } from '../../shared/contract/memory';
 import { estimateTokens } from '../context/tokenEstimator';
 import { withMemoryBackgroundGuidance } from '../memory/memoryContextGuidance';
@@ -231,7 +231,8 @@ export async function buildPackedSeedMemory(options: {
  * 设置页手写的常驻偏好（source.kind='manual' 且 kind user/feedback）：不按 query 过滤，
  * 每个新会话都注入（N-FIX-FIX-MEMORY-SETTINGS-NO-MANUAL-ADD-ENTRY-FU1）。自动学习的
  * user/feedback 记忆仍走 buildPackedSeedMemory 的 requireQueryMatch（#3692 不变）；
- * 手写的 project/reference 保持 query 命中才注入。暂停/排除/预算与 packed 注入同口径。
+ * 手写的 project/reference 保持 query 命中才注入。排除/预算与 packed 注入同口径；暂停只剩
+ * 用户标记「不对/过时了」——全文注入不会触发 MemoryRead，用量淘汰对它们不适用（见 memoryUsageEviction）。
  */
 export async function buildPackedManualPreferences(options: {
   projectPath?: string;
@@ -246,7 +247,7 @@ export async function buildPackedManualPreferences(options: {
       projectPath: options.projectPath,
       sessionId: options.sessionId,
       excludeEntryIds: [...new Set([...(options.excludeEntryIds || []), ...pausedEntryIds])],
-      kinds: ['user', 'feedback'],
+      kinds: [...MANUAL_STANDING_PREFERENCE_KINDS],
       sourceKinds: ['manual'],
       statuses: ['active'],
       maxItems: MAX_SEED_MEMORIES,

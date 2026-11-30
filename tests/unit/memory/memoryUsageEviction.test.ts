@@ -70,6 +70,7 @@ import {
   memoryUserFlagCounts,
   readInjectionFeedback,
 } from '../../../src/host/memory/memoryInjectionFeedback';
+import { createManualMemoryEntry } from '../../../src/host/memory/memoryEntryCreate';
 import { buildPackedManualPreferences, buildPackedSeedMemory, buildSeedMemoryBlock } from '../../../src/host/utils/seedMemoryInjector';
 import { consolidateLightMemory } from '../../../src/host/lightMemory/consolidation';
 import { memoryReadModule } from '../../../src/host/tools/modules/lightMemory/memoryRead';
@@ -321,37 +322,64 @@ describe('memoryUsageEviction（seed 注入用量淘汰）', () => {
     expect(ids).not.toContain(stale.entryId);
   });
 
-  // N-FIX-FIX-MEMORY-SETTINGS-NO-MANUAL-ADD-ENTRY-FU1：手写常驻偏好也吃用量暂停——
-  // 暂停的手写条目不进 buildPackedManualPreferences，新鲜的照常进。
-  it('手写常驻偏好：用量暂停的 manual 条目不注入，未暂停的照常注入', async () => {
-    vi.useFakeTimers({ now: NOW });
-    seq += 1;
-    const staleFilename = `manual-stale-${seq}.md`;
-    await fs.writeFile(
-      path.join(memDir, staleFilename),
-      `---\nname: manual-stale\ndescription: fixture manual-stale\ntype: user\nsource: manual\n---\n\nmanual stale body\n`,
-      'utf8',
-    );
-    seq += 1;
-    const freshFilename = `manual-fresh-${seq}.md`;
-    await fs.writeFile(
-      path.join(memDir, freshFilename),
-      `---\nname: manual-fresh\ndescription: fixture manual-fresh\ntype: user\nsource: manual\n---\n\nmanual fresh body\n`,
-      'utf8',
-    );
-    await rebuildMemoryMirrorFromLightFiles(currentDb());
-    const rows = currentDb().listMemories({ includeArchived: true, includeCandidates: true, limit: 1000, orderBy: 'updated_at', orderDir: 'DESC' });
-    const staleRow = rows.find((memory) => memoryEntryMetadata(memory)?.filePath === staleFilename);
-    const freshRow = rows.find((memory) => memoryEntryMetadata(memory)?.filePath === freshFilename);
-    if (!staleRow || !freshRow) throw new Error('mirror rows missing for manual fixtures');
-    setUsage(staleRow.id, 3, NOW - 40 * DAY_MS);
-    setUsage(freshRow.id, 1, NOW - 3 * DAY_MS);
+  // N-FIX-FIX-MEMORY-SETTINGS-NO-MANUAL-ADD-ENTRY-FU1 返修（PR#3785 ai-review Important）：设置页写入的
+  // 常驻偏好每个新会话全文注入，模型不会再 MemoryRead 它们；用量淘汰若照算，约 30 天后静默失效。
+  // 夹具走设置页「添加记忆」同一写入点（createManualMemoryEntry → 光文件 + 镜像行），再过一遍
+  // 启动时的镜像重建（第二个写 sourceKind 的地方），判据读的就是这两处写出的真实形状。
+  it('手写常驻偏好：过了宽限期从没被读过 / 读过但很久没再读，仍每个新会话注入，面板不标暂停', async () => {
+    const launch = MEMORY.NEVER_USED_EVICTION_SINCE;
+    const grace = MEMORY.SEED_NEVER_USED_GRACE_MS;
+    const later = launch + grace + 10 * DAY_MS;
+    vi.useFakeTimers({ now: later });
+    const journal = { actor: 'user_manual' } as const;
+    const neverRead = await createManualMemoryEntry(currentDb(), { content: 'I prefer Chinese replies, keep answers short', kind: 'user' }, journal);
+    const readLongAgo = await createManualMemoryEntry(currentDb(), { content: 'Skip closing summaries in replies', kind: 'feedback' }, journal);
+    const manualProject = await createManualMemoryEntry(currentDb(), { content: 'Release notes live in the docs folder', kind: 'project' }, journal);
+    const autoLearned = await mirrorEntry('auto-pref', 'zircgautopref');
+    expect((await rebuildMemoryMirrorFromLightFiles(currentDb())).skipped).toEqual([]);
+
+    const rowIdOf = (entryId: string): string => {
+      const row = currentDb().findMemoryByEntryId(entryId);
+      if (!row) throw new Error(`mirror row missing for ${entryId}`);
+      return row.id;
+    };
+    for (const entryId of [neverRead.entry.id, manualProject.entry.id]) {
+      setUsage(rowIdOf(entryId), 0, null);
+      backdate(rowIdOf(entryId), launch - 400 * DAY_MS);
+    }
+    setUsage(rowIdOf(readLongAgo.entry.id), 3, later - 40 * DAY_MS);
+    backdate(rowIdOf(readLongAgo.entry.id), launch - 400 * DAY_MS);
+    setUsage(autoLearned.rowId, 0, null);
+    backdate(autoLearned.rowId, launch - 400 * DAY_MS);
+
+    // 面板（annotateInjectionPauses）与两个 packer 读的是同一份 memoryInjectionPauses
+    const pauses = memoryInjectionPauses(currentDb(), later);
+    expect(pauses.has(neverRead.entry.id)).toBe(false);
+    expect(pauses.has(readLongAgo.entry.id)).toBe(false);
+    // 不影响其他记忆淘汰：自动学习的、手写的 project 照旧过了宽限期就退出
+    expect(pauses.get(autoLearned.entryId)).toEqual({ reason: 'never_used', since: launch + grace });
+    expect(pauses.get(manualProject.entry.id)).toEqual({ reason: 'never_used', since: launch + grace });
 
     const packed = await buildPackedManualPreferences({});
-    expect(packed).not.toBeNull();
-    const titles = (packed?.packed.items ?? []).map((item) => item.title);
-    expect(titles).toContain('manual-fresh');
-    expect(titles).not.toContain('manual-stale');
+    expect(packed?.packed.items.map((item) => item.title).sort()).toEqual([
+      'I prefer Chinese replies, keep answers short',
+      'Skip closing summaries in replies',
+    ]);
+    expect(await injectedEntryIds()).not.toContain(autoLearned.entryId);
+  });
+
+  it('手写常驻偏好：用户标记「不对」照常暂停，不进常驻块', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const journal = { actor: 'user_manual' } as const;
+    const flagged = await createManualMemoryEntry(currentDb(), { content: 'Always answer in French', kind: 'user' }, journal);
+    const kept = await createManualMemoryEntry(currentDb(), { content: 'Keep answers short', kind: 'feedback' }, journal);
+    expect(await flagMemoryInjection(currentDb(), flagged.entry.id, 'wrong', NOW)).toBe(true);
+    expect(memoryInjectionPauses(currentDb(), NOW).get(flagged.entry.id)?.reason).toBe('user_wrong');
+
+    const ids = ((await buildPackedManualPreferences({}))?.packed.items ?? []).map((item) => item.entryId);
+    // kept 在场证明打包本身成功了，flagged 缺席不是「整体为空」的假绿
+    expect(ids).toContain(kept.entry.id);
+    expect(ids).not.toContain(flagged.entry.id);
   });
 
   it('④ 用量扫描出错时 fail-open：注入照常进行，不淘汰任何条目', async () => {
