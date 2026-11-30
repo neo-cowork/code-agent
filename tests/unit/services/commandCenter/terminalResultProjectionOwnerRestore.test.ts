@@ -206,7 +206,7 @@ describe('settle 终态投影在登录恢复窗口里的收口', () => {
     const rows = messageRows();
     const resultRow = rows.find((row) => row.role === 'system');
     expect(resultRow?.id).toBe(`session-task-result-${taskId}`);
-    expect(resultRow?.content).toBe('[任务结果] 周报｜已完成｜周报已写好\n本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。');
+    expect(resultRow?.content).toBe('[任务结果] 周报｜已完成｜周报已写好');
     expect((resultRow?.metadata as { backgroundTaskResult?: { status?: string } }).backgroundTaskResult?.status).toBe('completed');
     const reply = rows.find((row) => row.role === 'assistant');
     expect(reply?.content).toBe('周报已汇总并交付');
@@ -248,7 +248,7 @@ describe('settle 终态投影在登录恢复窗口里的收口', () => {
     await vi.waitFor(() => expect(messageRows().length).toBe(2));
     const note = messageRows().find((row) => (row.metadata as { backgroundWakeFailed?: unknown })?.backgroundWakeFailed)!;
     const result = messageRows().find((row) => row.id === `session-task-result-${taskId}`);
-    expect(result?.content).toBe('[任务结果] 周报｜已完成｜周报已写好\n本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。');
+    expect(result?.content).toBe('[任务结果] 周报｜已完成｜周报已写好');
     expect(note.content).not.toContain('上方');
     await vi.waitFor(() => expect(fs.existsSync(markerFile)).toBe(false));
     expect(note.role).toBe('system');

@@ -324,7 +324,7 @@ describe('指挥台任务：宿主重启后的收口', () => {
     const rows = await transcript();
     expect(rows).toHaveLength(1);
     expect(rows[0].id).toBe(`session-task-result-${taskId}`);
-    expect(rows[0].content).toBe('[任务结果] 周报｜已完成｜周报已写好\n本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。');
+    expect(rows[0].content).toBe('[任务结果] 周报｜已完成｜周报已写好');
     expect(rows[0].metadata).toMatchObject({ backgroundTaskResult: { taskId, status: 'completed' } });
     expect((rows[0].metadata as { backgroundTaskInterrupted?: unknown }).backgroundTaskInterrupted).toBeUndefined();
     await vi.waitFor(() => expect(fs.existsSync(markerFile)).toBe(false));

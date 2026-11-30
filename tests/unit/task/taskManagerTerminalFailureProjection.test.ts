@@ -178,7 +178,7 @@ describe('background terminal failure projection', () => {
 
     expect(task.detail).toBe(APPROVAL_ZH);
     expect(ledger).toMatchObject({ status: 'failed', summary: APPROVAL_ZH });
-    expect(card.content).toBe(`[任务结果] titles｜已失败｜${APPROVAL_ZH}\n本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。`);
+    expect(card.content).toBe(`[任务结果] titles｜已失败｜${APPROVAL_ZH}`);
     expect(card.metadata?.backgroundTaskResult).toMatchObject({ status: 'failed', summary: APPROVAL_ZH });
     expect(card.content).not.toContain('targetRef');
   });
@@ -193,7 +193,7 @@ describe('background terminal failure projection', () => {
 
     expect(task.detail).toBe(REPAIR_ZH);
     expect(ledger).toMatchObject({ status: 'failed', summary: REPAIR_ZH });
-    expect(card.content).toBe(`[任务结果] titles｜已失败｜${REPAIR_ZH}\n本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。`);
+    expect(card.content).toBe(`[任务结果] titles｜已失败｜${REPAIR_ZH}`);
     expect(card.metadata?.backgroundTaskResult).toMatchObject({ status: 'failed', summary: REPAIR_ZH });
     expect(card.content).not.toMatch(/<|targetRef/);
     expect(card.metadata?.backgroundTaskResult?.summary).not.toMatch(/<|targetRef/);
@@ -205,7 +205,7 @@ describe('background terminal failure projection', () => {
       conclusion: 'The browser approval timed out.',
     }), 'failed', 'en');
 
-    expect(card.content).toBe(`[任务结果] titles｜failed｜${APPROVAL_EN}\nNo approval counts are provided here; aside from an explicit stop reason above, do not make any claim about whether an approval prompt appeared, whether it was granted, or who approved it.`);
+    expect(card.content).toBe(`[任务结果] titles｜failed｜${APPROVAL_EN}`);
     expect(card.metadata?.backgroundTaskResult).toMatchObject({ status: 'failed', summary: APPROVAL_EN });
   });
 
@@ -220,7 +220,7 @@ describe('background terminal failure projection', () => {
 
     expect(task.detail).toBe('example.com — Example Domain');
     expect(ledger).toMatchObject({ status: 'completed', summary: 'example.com — Example Domain' });
-    expect(card.content).toBe('[任务结果] titles｜已完成｜example.com — Example Domain\n本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。');
+    expect(card.content).toBe('[任务结果] titles｜已完成｜example.com — Example Domain');
   });
 
   it('keeps a delivered artifact completed even when the last tool result timed out', async () => {
@@ -290,7 +290,7 @@ describe('background terminal failure projection', () => {
       'en',
     );
 
-    expect(card.content).toBe('[任务结果] titles｜finished｜Recovered.\nNo approval counts are provided here; aside from an explicit stop reason above, do not make any claim about whether an approval prompt appeared, whether it was granted, or who approved it.');
+    expect(card.content).toBe('[任务结果] titles｜finished｜Recovered.');
     expect(card.metadata?.backgroundTaskResult?.summary).toBe('Recovered.');
   });
 

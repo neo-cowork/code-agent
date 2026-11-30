@@ -1194,7 +1194,7 @@ describe('model-facing task result text', () => {
       const message = addMessageToSession.mock.calls[0][1];
       expect(addMessageToSession.mock.calls[0][0]).toBe('session-a');
       expect(message.role).toBe('system');
-      expect(message.content).toBe(`[任务结果] 任务1｜已完成｜${conclusion}\n本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。`);
+      expect(message.content).toBe(`[任务结果] 任务1｜已完成｜${conclusion}`);
       expect(message.content).toContain(HINT_SENTENCE);
       expect(message.content.length).toBeGreaterThan(300);
       expect(message.metadata?.backgroundTaskResult?.summary).toBe(conclusion);
@@ -1226,7 +1226,7 @@ describe('model-facing task result text', () => {
       await vi.waitFor(() => expect(addMessageToSession).toHaveBeenCalledTimes(1));
 
       const message = addMessageToSession.mock.calls[0][1];
-      expect(message.content).toBe(`[任务结果] 任务1｜已完成｜${conclusion}\n本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。`);
+      expect(message.content).toBe(`[任务结果] 任务1｜已完成｜${conclusion}`);
       expect(message.content).toContain(HINT_SENTENCE);
       expect(message.content).not.toContain('truncated');
 

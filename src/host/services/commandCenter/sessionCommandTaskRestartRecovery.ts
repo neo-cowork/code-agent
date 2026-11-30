@@ -151,11 +151,6 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
   }
 }
 
-const TASK_RESULT_NO_APPROVAL_CLAIM_RULE: Record<SessionTaskResultStatusWordLocale, string> = {
-  zh: '本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。',
-  en: 'No approval counts are provided here; aside from an explicit stop reason above, do not make any claim about whether an approval prompt appeared, whether it was granted, or who approved it.',
-};
-
 /** 正常终态与重启中断共用的「[任务结果]」系统消息形状（正文用人话状态词，metadata 保持机器可读）。 */
 export function buildSessionTaskResultMessage(
   task: { id: string; shortName: string },
@@ -170,7 +165,7 @@ export function buildSessionTaskResultMessage(
   return {
     id,
     role: 'system',
-    content: `[任务结果] ${task.shortName}｜${formatSessionTaskResultStatusWord(status, locale)}｜${cleanResultText}\n${TASK_RESULT_NO_APPROVAL_CLAIM_RULE[locale]}`,
+    content: `[任务结果] ${task.shortName}｜${formatSessionTaskResultStatusWord(status, locale)}｜${cleanResultText}`,
     timestamp: Date.now(),
     metadata: {
       backgroundTaskResult: {

@@ -97,9 +97,46 @@ import { resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/ser
 import { resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { formatSessionTaskUserDenied } from '../../../../src/shared/constants/sessionCommandCenter';
+import { buildContextTranscriptEntries } from '../../../../src/host/agent/runtime/contextAssembly/transcriptProjection';
+import { projectLedgerMessage } from '../../../../src/host/agent/runtime/contextAssembly/ledgerMessageProjection';
+import type { ContextAssemblyCtx } from '../../../../src/host/agent/runtime/contextAssembly/shared';
+import { searchSessions } from '../../../../src/host/session/search';
+import { SessionLocalCache } from '../../../../src/host/session/localCache';
 
-const RESULT_RULE_ZH = '本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。';
-const RESULT_RULE_EN = 'No approval counts are provided here; aside from an explicit stop reason above, do not make any claim about whether an approval prompt appeared, whether it was granted, or who approved it.';
+const MODEL_RESULT_RULE = '本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。';
+
+/** 会话搜索读的就是落库正文：用户搜「审批」「确认」/ approval 不该命中一条从没提过审批的结果行。 */
+function searchHits(query: string): string[] {
+  const cache = new SessionLocalCache();
+  cache.setSession({
+    sessionId: 'searched-session',
+    startedAt: 1,
+    lastActivityAt: 1,
+    totalTokens: 0,
+    messages: harness.messages.map((message) => ({
+      id: message.id,
+      role: message.role as 'user' | 'assistant' | 'system',
+      content: message.content,
+      timestamp: message.timestamp,
+      metadata: message.metadata as Record<string, unknown> | undefined,
+    })),
+  });
+  return searchSessions(query, { sessionIds: ['searched-session'] }, cache).results.map((result) => result.message.id);
+}
+
+/** 落库正文只有结果本身；审批不下结论的约束只出现在投给模型的两条投影里（实时请求与账本重建一致）。 */
+function expectRuleOnlyOnModelSide(row: Message | undefined, storedContent: string, queries: string[]): void {
+  expect(searchHits('任务结果')).toContain(row?.id);
+  for (const query of queries) {
+    expect(searchHits(query)).not.toContain(row?.id);
+  }
+  expect(row?.content).toBe(storedContent);
+  const ctx = { runtime: { messages: [row] }, getBudgetedPersistentSystemContext: () => [] } as unknown as ContextAssemblyCtx;
+  const [entry] = buildContextTranscriptEntries(ctx, [row!]);
+  const [ledger] = projectLedgerMessage(row!);
+  expect(entry.content).toBe(`${storedContent}\n${MODEL_RESULT_RULE}`);
+  expect(ledger.content).toBe(entry.content);
+}
 
 const SCOPE = createWorkspaceScope('project-approval-guard', [{
   sourceId: 'primary',
@@ -188,7 +225,7 @@ describe('delegate_task completion path forbids invented approval claims across 
     if (harness.dataDir) fs.rmSync(harness.dataDir, { recursive: true, force: true });
   });
 
-  it('① user Allow (including approval invisible to child, FB-2942): child prompt, [任务结果], and foreground wake forbid claiming no approval was requested', async () => {
+  it('① user Allow (including approval invisible to child, FB-2942): child prompt, model-side [任务结果], and foreground wake forbid claiming no approval was requested', async () => {
     const manager = new TestTaskManager();
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {
       wakeForegroundBrain: createRealWake(manager),
@@ -223,7 +260,7 @@ describe('delegate_task completion path forbids invented approval claims across 
       await vi.waitFor(() => expect(manager.wakeCalls).toHaveLength(1));
 
       const resultRow = harness.messages.find((m) => m.id === `session-task-result-${spawned.task.id}`);
-      expect(resultRow?.content).toBe(`[任务结果] 整理｜已完成｜${conclusion}\n${RESULT_RULE_ZH}`);
+      expectRuleOnlyOnModelSide(resultRow, `[任务结果] 整理｜已完成｜${conclusion}`, ['审批', '确认']);
       // Card summary shown to user stays clean (no model instruction leaked)
       expect(resultRow?.metadata?.backgroundTaskResult?.summary).toBe(conclusion);
 
@@ -263,7 +300,7 @@ describe('delegate_task completion path forbids invented approval claims across 
 
       await vi.waitFor(() => expect(harness.messages.length).toBeGreaterThanOrEqual(1));
       const resultRow = harness.messages.find((m) => m.id === `session-task-result-${spawned.task.id}`);
-      expect(resultRow?.content).toBe(`[任务结果] 删笔记｜已取消｜${deniedDetail}\n${RESULT_RULE_ZH}`);
+      expectRuleOnlyOnModelSide(resultRow, `[任务结果] 删笔记｜已取消｜${deniedDetail}`, ['审批', '确认']);
       expect(resultRow?.metadata?.backgroundTaskResult?.summary).toBe(deniedDetail);
       // Wake skipped on cancelled so the parent never rewrites or contradicts the user's Deny click
       expect(manager.wakeCalls).toHaveLength(0);
@@ -305,7 +342,7 @@ describe('delegate_task completion path forbids invented approval claims across 
       await vi.waitFor(() => expect(manager.wakeCalls).toHaveLength(1));
 
       const resultRow = harness.messages.find((m) => m.id === `session-task-result-${spawned.task.id}`);
-      expect(resultRow?.content).toBe(`[任务结果] 归档｜已完成｜${conclusion}\n${RESULT_RULE_ZH}`);
+      expectRuleOnlyOnModelSide(resultRow, `[任务结果] 归档｜已完成｜${conclusion}`, ['审批', '确认']);
       expect(resultRow?.metadata?.backgroundTaskResult?.summary).toBe(conclusion);
 
       const { prompt: wakeUserMsg, systemContext } = manager.wakeCalls[0];
@@ -316,7 +353,7 @@ describe('delegate_task completion path forbids invented approval claims across 
     }
   });
 
-  it('④ no approval (read-only task + deferred restart recovery in en): carries no-approval-claim rule without polluting card summary', async () => {
+  it('④ no approval (read-only task): rule reaches the model without polluting the stored row or card summary', async () => {
     const manager = new TestTaskManager();
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {
       wakeForegroundBrain: createRealWake(manager),
@@ -342,28 +379,29 @@ describe('delegate_task completion path forbids invented approval claims across 
 
       await vi.waitFor(() => expect(manager.wakeCalls).toHaveLength(1));
       const resultRow = harness.messages.find((m) => m.id === `session-task-result-${spawned.task.id}`);
-      expect(resultRow?.content).toBe(`[任务结果] 旧笔记｜已完成｜${conclusion}\n${RESULT_RULE_ZH}`);
+      expectRuleOnlyOnModelSide(resultRow, `[任务结果] 旧笔记｜已完成｜${conclusion}`, ['审批', '确认']);
       expect(resultRow?.metadata?.backgroundTaskResult?.summary).toBe(conclusion);
       expect(manager.wakeCalls[0].prompt).toContain('本通知不提供审批统计');
-
-      // Restart recovery path (en locale) also carries the English no-approval-claim rule
-      harness.locale = 'en';
-      settleSessionCommandTaskMarkerForDeferredProjection({
-        id: 'task-recovered-en',
-        sessionId: 'session-none',
-        title: 'Summarize notes',
-        shortName: 'notes',
-        createdAt: 10,
-        status: 'completed',
-        resultText: 'Summary complete.',
-        summary: 'Summary complete.',
-      });
-      await recoverInterruptedSessionCommandTasks();
-      const recoveredRow = harness.messages.find((m) => m.id === 'session-task-result-task-recovered-en');
-      expect(recoveredRow?.content).toBe(`[任务结果] notes｜finished｜Summary complete.\n${RESULT_RULE_EN}`);
-      expect(recoveredRow?.metadata?.backgroundTaskResult?.summary).toBe('Summary complete.');
     } finally {
       center.dispose();
     }
+  });
+
+  it('⑤ restart recovery in en (settled result replayed with no wake turn): rule reaches the model, not the stored row', async () => {
+    harness.locale = 'en';
+    settleSessionCommandTaskMarkerForDeferredProjection({
+      id: 'task-recovered-en',
+      sessionId: 'session-none',
+      title: 'Summarize notes',
+      shortName: 'notes',
+      createdAt: 10,
+      status: 'completed',
+      resultText: 'Summary complete.',
+      summary: 'Summary complete.',
+    });
+    await recoverInterruptedSessionCommandTasks();
+    const recoveredRow = harness.messages.find((m) => m.id === 'session-task-result-task-recovered-en');
+    expectRuleOnlyOnModelSide(recoveredRow, '[任务结果] notes｜finished｜Summary complete.', ['approval', '审批']);
+    expect(recoveredRow?.metadata?.backgroundTaskResult?.summary).toBe('Summary complete.');
   });
 });
