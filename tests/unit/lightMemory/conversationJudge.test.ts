@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { SESSION_JUDGE } from '../../../src/shared/constants';
 import { judgeConversation } from '../../../src/host/lightMemory/conversationJudge';
 import { memoryTask } from '../../../src/host/model/quickModel';
@@ -18,7 +18,7 @@ function deferred<T>() {
 
 describe('conversation judge model attempts', () => {
   const warn = expect.stringMatching(/WARN \[ConversationJudge\]/);
-  let stderr: ReturnType<typeof vi.spyOn<typeof console, 'error'>>;
+  let stderr: MockInstance<typeof console.error>;
 
   beforeEach(() => {
     model.mockReset();
