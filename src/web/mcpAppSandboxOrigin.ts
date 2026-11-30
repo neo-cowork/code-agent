@@ -81,6 +81,8 @@ const SANDBOX_PAGE = `<!doctype html>
       if (isSandboxMethod(data)) {
         if (data.method === RESOURCE_READY && !loaded && data.params && typeof data.params.html === 'string') {
           loaded = true;
+          // Localized frame title from the host, so screen readers can name the nested view.
+          if (typeof data.params.title === 'string') inner.setAttribute('title', data.params.title);
           var doc = inner.contentDocument;
           if (!doc) return;
           doc.open();

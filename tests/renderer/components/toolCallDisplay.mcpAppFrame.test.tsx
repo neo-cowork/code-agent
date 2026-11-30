@@ -7,9 +7,9 @@
 // - 握手超时 / 读取错误码 / 非 mcp-app 类型：都留在文字结果，不出框
 // ============================================================================
 import React from 'react';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ToolCall } from '../../../src/shared/contract';
+import type { Message, ToolCall } from '../../../src/shared/contract';
 import { MCP_APP_FRAME_MAX_HEIGHT_PX, MCP_TIMEOUTS } from '../../../src/shared/constants';
 
 const ipc = vi.hoisted(() => ({ invokeDomain: vi.fn() }));
@@ -27,6 +27,8 @@ vi.mock('../../../src/renderer/stores/sessionStore', () => ({
 
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
 import { DomainInvokeError } from '../../../src/renderer/services/ipcService';
+import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
+import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 
 const SANDBOX_ORIGIN = 'http://127.0.0.1:47123';
 const SANDBOX_URL = `${SANDBOX_ORIGIN}/mcp-app-sandbox.html`;
@@ -114,7 +116,12 @@ describe('ToolCallDisplay · MCP app frame', () => {
     }) as typeof window.postMessage);
 
     fromSandbox(frame, { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready', params: {} });
-    expect(sent.at(-1)).toEqual({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params: { html: APP_HTML } });
+    expect(sent.at(-1)).toEqual({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/sandbox-resource-ready',
+      params: { html: APP_HTML, title: frame.getAttribute('title') },
+    });
+    expect(frame.getAttribute('title')).toMatch(/^(连接器界面|Connector view)$/);
 
     fromSandbox(frame, { jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'clock', version: '1' }, appCapabilities: {} } });
     expect(sent.at(-1)).toMatchObject({
@@ -202,5 +209,45 @@ describe('ToolCallDisplay · MCP app frame', () => {
 
     expect(ipc.invokeDomain).not.toHaveBeenCalled();
     expect(screen.queryByTestId('mcp-app-frame')).toBeNull();
+  });
+});
+
+describe('ToolStepGroup · MCP app frame stays visible while the step group is collapsed', () => {
+  function projectToolNodes(toolCalls: ToolCall[]) {
+    const messages: Message[] = [
+      { id: 'u-1', role: 'user', content: '帮我看一下这台服务器现在几点', timestamp: 100 },
+      {
+        id: 'a-1',
+        role: 'assistant',
+        content: '',
+        timestamp: 150,
+        toolCalls,
+        contentParts: toolCalls.map((toolCall) => ({ type: 'tool_call' as const, toolCallId: toolCall.id })),
+      },
+      { id: 'a-2', role: 'assistant', content: '服务器时间是 08:30。', timestamp: 250, contentParts: [{ type: 'text', text: '服务器时间是 08:30。' }] },
+    ];
+    const turns = projectTurns(messages, 'session-1', false, []).turns;
+    return turns[turns.length - 1].nodes.filter((node) => node.type === 'tool_call' && node.toolCall);
+  }
+
+  it('mounts one frame at group level when collapsed and exactly one inside the step when expanded', async () => {
+    ipc.invokeDomain.mockResolvedValue({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+    const readOk: ToolCall = {
+      id: 'call-read',
+      name: 'Read',
+      arguments: { file_path: '/tmp/notes.md' },
+      result: { toolCallId: 'call-read', success: true, output: '# notes' },
+    };
+    const view = render(<ToolStepGroup nodes={projectToolNodes([readOk, appToolCall()])} sessionId="session-1" />);
+    await flush();
+
+    expect(view.container.querySelectorAll('[data-testid="mcp-app-frame"]')).toHaveLength(1);
+    expect(view.container.querySelector('[data-testid="tool-call-row-mcp__clock__get-time"]')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('tool-group-head-label'));
+    await flush();
+
+    expect(view.container.querySelector('[data-testid="tool-call-row-mcp__clock__get-time"]')).not.toBeNull();
+    expect(view.container.querySelectorAll('[data-testid="mcp-app-frame"]')).toHaveLength(1);
   });
 });

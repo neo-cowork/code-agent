@@ -55,8 +55,8 @@ function clampHeight(value: unknown): number | null {
 interface Props {
   toolCall: ToolCall;
   link: McpAppToolResultLink;
-  /** 握手完成（界面接管文字结果的位置）时 true；失败/卸载时 false */
-  onReadyChange: (ready: boolean) => void;
+  /** 握手完成（界面接管文字结果的位置）时 true；失败/卸载时 false。组级渲染（没有文字结果可接替）不传 */
+  onReadyChange?: (ready: boolean) => void;
 }
 
 export function McpAppFrame({ toolCall, link, onReadyChange }: Props) {
@@ -71,6 +71,8 @@ export function McpAppFrame({ toolCall, link, onReadyChange }: Props) {
   onReadyChangeRef.current = onReadyChange;
   const languageRef = useRef(language);
   languageRef.current = language;
+  const frameTitleRef = useRef(t.mcpAppView.frameTitle);
+  frameTitleRef.current = t.mcpAppView.frameTitle;
 
   // 握手总时限（含读资源）：挂载起算，到点还没 initialized 就退回文字结果
   useEffect(() => {
@@ -109,10 +111,10 @@ export function McpAppFrame({ toolCall, link, onReadyChange }: Props) {
   }, [link.serverName, link.resourceUri]);
 
   useEffect(() => {
-    if (phase === 'ready') onReadyChangeRef.current(true);
-    if (phase === 'failed') onReadyChangeRef.current(false);
+    if (phase === 'ready') onReadyChangeRef.current?.(true);
+    if (phase === 'failed') onReadyChangeRef.current?.(false);
   }, [phase]);
-  useEffect(() => () => onReadyChangeRef.current(false), []);
+  useEffect(() => () => onReadyChangeRef.current?.(false), []);
 
   // 握手：只认外层 iframe 自己的窗口、且来自沙箱源的消息
   useEffect(() => {
@@ -164,7 +166,8 @@ export function McpAppFrame({ toolCall, link, onReadyChange }: Props) {
       if (method === 'ui/notifications/sandbox-proxy-ready') {
         if (resourceSent) return;
         resourceSent = true;
-        post({ method: 'ui/notifications/sandbox-resource-ready', params: { html: view.html } });
+        // title 给沙箱页里的内层 iframe 用（读屏要能叫出内层框的名字）
+        post({ method: 'ui/notifications/sandbox-resource-ready', params: { html: view.html, title: frameTitleRef.current } });
         return;
       }
       if (method === 'ui/notifications/initialized') {
@@ -197,7 +200,7 @@ export function McpAppFrame({ toolCall, link, onReadyChange }: Props) {
   const ready = phase === 'ready';
   return (
     <div
-      className={ready ? 'ml-6 mt-1 overflow-hidden rounded-md border border-zinc-700/60' : 'h-0 overflow-hidden'}
+      className={ready ? 'mt-1 overflow-hidden rounded-md border border-zinc-700/60' : 'h-0 overflow-hidden'}
       data-testid="mcp-app-frame"
       data-state={phase}
     >

@@ -1,4 +1,5 @@
 import { CalendarDeleteUndo, canUndoCalendarDelete } from './MessageBubble/ToolCallDisplay/CalendarDeleteUndo';
+import { McpAppFrame, readMcpAppLink } from './MessageBubble/ToolCallDisplay/McpAppFrame';
 import { backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import { readHelperOutcomes } from '../../../utils/helperOutcomeCopy';
 import { getToolPreflightKind, toolPreflightCopy } from '../../../utils/toolPreflightPresentation';
@@ -635,6 +636,17 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         </div>
       ))}
 
+      {/* 连接器自带界面同理挂在组这一层：组默认收起，界面卡藏进展开后的步骤里就等于没出现；
+          展开后由 ToolCallDisplay 自己渲染，这里不重复。 */}
+      {tier !== 'expanded' && toolCalls.map((toolCall) => {
+        const link = readMcpAppLink(toolCall);
+        return link ? (
+          <div key={`mcp-app-${toolCall.id}`} className="ml-4 pl-3">
+            <McpAppFrame toolCall={toolCall} link={link} />
+          </div>
+        ) : null;
+      })}
+
       {tier === 'truncated' && (
         <div className="ml-4 mt-1 space-y-1 pl-3">
           {truncatedRunningToolCall && (
@@ -688,6 +700,27 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     </div>
   );
 };
+
+/**
+ * 整轮折叠（「用时」收起，步骤组跟着藏起来）时，连接器界面卡锚在最终答案之后——
+ * 与产物卡同一处，不随步骤一起看不见。展开态由 ToolStepGroup / ToolCallDisplay 渲染。
+ */
+export function FoldedTurnMcpAppFrames({ nodes }: { nodes: TraceNode[] }) {
+  return (
+    <>
+      {nodes.map((node) => {
+        if (node.type !== 'tool_call' || !node.toolCall) return null;
+        const toolCall = traceTerminalToolCall(node.toolCall);
+        const link = readMcpAppLink(toolCall);
+        return link ? (
+          <div key={`mcp-app-${toolCall.id}`} className="my-1">
+            <McpAppFrame toolCall={toolCall} link={link} />
+          </div>
+        ) : null;
+      })}
+    </>
+  );
+}
 
 function hasToolOutputArtifact(toolCall: ToolCall): boolean {
   if (toolCall.result?.outputPath) return true;

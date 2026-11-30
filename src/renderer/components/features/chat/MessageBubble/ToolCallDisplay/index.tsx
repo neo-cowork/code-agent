@@ -376,7 +376,7 @@ export function ToolCallDisplay({
         )}
       </div>
 
-      {mcpAppLink && <McpAppFrame toolCall={toolCall} link={mcpAppLink} onReadyChange={setMcpAppReady} />}
+      {mcpAppLink && <div className="ml-6"><McpAppFrame toolCall={toolCall} link={mcpAppLink} onReadyChange={setMcpAppReady} /></div>}
 
       {terminal.handedOff && terminal.handedOffOutcome === 'failed' && terminal.handoffTask && (
         <div className="ml-6 mt-1 whitespace-normal break-words text-xs leading-5 text-badge-danger" data-testid="handoff-task-failure">
