@@ -22,7 +22,8 @@ type FallbackCopy = Translations['rendererHumanPipe']['fallbackBanner'];
 const CONNECTION_ERROR_RE = /econnreset|econnrefused|enotfound|eai_again|socket hang up|fetch failed/;
 
 function formatStepTarget(step: ModelFallbackTraceStep, language: Language): string {
-  const provider = resolveProviderLabel(step.provider, undefined, language);
+  const label = isDynamicCustomProviderId(step.provider) ? step.providerIdentity?.sourceLabel : step.provider;
+  const provider = resolveProviderLabel(step.provider, label, language);
   return step.model ? `${provider}/${step.model}` : provider;
 }
 

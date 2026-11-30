@@ -351,10 +351,9 @@ describe('custom provider labels in chat diagnostics', () => {
     expect(titles).not.toMatch(/custom-provider/i);
     expect(details?.textContent).toContain(label);
     expect(titles).toContain(label);
-    if (!displayName) {
-      expect(details?.textContent).toContain(`${label}/${model}`);
-      expect(titles).toContain(`${label}/${model}`);
-    }
+    const stepTitle = Array.from(container.querySelectorAll<HTMLElement>('[title]'))
+      .find((element) => element.title.startsWith(`${label}/${model} · `));
+    expect(stepTitle?.textContent).toBe(`${label}/${model}`);
   });
 
   it.each(cases)('labels RouteTraceChip in %s for %s (%s)', (language, provider, displayName, label) => {
@@ -389,8 +388,6 @@ describe('custom provider labels in chat diagnostics', () => {
     expect(titles).not.toMatch(/custom-provider/i);
     expect(getByTestId('route-trace-diagnostics').textContent).toContain(`来源 ${label}`);
     expect(titles).toContain(`${label}/requested-model -> ${label}/${model}`);
-    if (!displayName) {
-      expect(getByTestId('route-trace-diagnostics').textContent).toContain(`${label} · 最近窗口`);
-    }
+    expect(getByTestId('route-trace-diagnostics').textContent).toContain(`${label} · 最近窗口`);
   });
 });

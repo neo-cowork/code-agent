@@ -216,7 +216,9 @@ function formatFailureAge(occurredAt?: number, now = Date.now()): string | null 
 function formatProviderHealth(decision: ModelDecisionEventData, language: Language): string | null {
   const snapshot = decision.providerHealthSnapshot;
   if (!snapshot) return null;
-  const provider = resolveProviderLabel(snapshot.provider, snapshot.provider, language);
+  const identity = decision.providerIdentity;
+  const sourceLabel = identity?.provider === snapshot.provider ? identity.sourceLabel : undefined;
+  const provider = resolveProviderLabel(snapshot.provider, sourceLabel ?? snapshot.provider, language);
   if (snapshot.status === 'unknown') {
     return `${provider} · 最近窗口 ${HEALTH_LABELS.unknown} · ${formatSampleAge(snapshot.sampledAt)} · 非实时 SLA`;
   }
