@@ -40,6 +40,7 @@ const orchestrator = vi.hoisted(() => {
   const api = {
     state,
     isProcessing: vi.fn(() => state.processing),
+    canCancel: vi.fn(() => state.processing),
     cancel: vi.fn(async () => {
       state.processing = false;
       state.release();
@@ -239,6 +240,7 @@ describe('channel slash commands', () => {
     orchestrator.state.release = () => {};
     orchestrator.state.transcript = [];
     orchestrator.isProcessing.mockClear();
+    orchestrator.canCancel.mockReset();
     orchestrator.cancel.mockReset();
     orchestrator.cancel.mockImplementation(async () => {
       orchestrator.state.processing = false;
@@ -423,6 +425,23 @@ describe('channel slash commands', () => {
     expect(harness.getPipelineStats().activeSession).toBe(0);
     console.info('Before-tool outbound:', JSON.stringify(texts()));
     expect(texts()).toEqual(['收到，开始处理：do the work', '已停止']);
+  });
+
+  it.each(['停', '/stop'])('preserves the completed reply when %j arrives during finalization', async (content) => {
+    await startHeldRun('telegram-1', 'chat-1');
+    orchestrator.state.transcript.push({ role: 'assistant', content: 'Completed answer' });
+    // The loop has settled, but sendMessage and the pipeline are still finalizing.
+    orchestrator.canCancel.mockReturnValueOnce(false);
+    orchestrator.cancel.mockResolvedValueOnce(undefined);
+    await deliver('telegram-1', message({ id: 'stop-during-finalization', content }));
+    orchestrator.state.release();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(harness.getPipelineStats().activeSession).toBe(0);
+    console.info('Finalizing outbound:', JSON.stringify(texts()));
+    expect(texts()).toEqual(['收到，开始处理：do the work', '没有运行中的任务', 'Completed answer']);
+    expect(orchestrator.cancel).not.toHaveBeenCalled();
+    expect(orchestrator.sendMessage).toHaveBeenCalledTimes(1);
   });
 
   it.each([

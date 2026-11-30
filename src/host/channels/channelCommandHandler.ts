@@ -11,6 +11,7 @@ type ChannelCommandReply = string | { text: string; afterCancel: Promise<boolean
 
 interface ChannelCommandOrchestrator {
   isProcessing(): boolean;
+  canCancel(): boolean;
   cancel(reason: 'user'): Promise<void>;
 }
 
@@ -52,7 +53,10 @@ async function stopChannelRun(deps: ChannelCommandDeps, message: ChannelMessage)
   const sessionId = deps.lookupSessionId(message);
   if (!sessionId) return channelCommandText(deps.locale, 'nothingRunning');
   const orchestrator = deps.getOrchestrator(sessionId);
-  if (orchestrator?.isProcessing()) return cancelWithReceipt(deps, sessionId, orchestrator);
+  if (orchestrator?.isProcessing()) {
+    if (!orchestrator.canCancel()) return channelCommandText(deps.locale, 'nothingRunning');
+    return cancelWithReceipt(deps, sessionId, orchestrator);
+  }
   if (deps.findRecoveredWaitingRun(sessionId) || deps.hasUnstoppableRun(sessionId, orchestrator != null)) {
     return channelCommandText(deps.locale, 'cannotStop');
   }

@@ -45,6 +45,7 @@ function buildChannelCommandDeps(hooks: ChannelCommandHooks): ChannelCommandDeps
       if (!orchestrator) return null;
       return {
         isProcessing: () => orchestrator.isProcessing(),
+        canCancel: () => orchestrator.canCancel(),
         cancel: (reason) => orchestrator.cancel(reason),
       };
     },

@@ -548,6 +548,10 @@ export class AgentLoop {
     return this.runFinalizer.whenPostTerminalWorkSettled();
   }
 
+  canCancel(): boolean {
+    return !this.ctx.control.isSettled && !this.ctx.control.isCancelled;
+  }
+
   async cancel(reason?: RunCancelReason): Promise<void> {
     await this.conversationRuntime.cancel(reason);
   }
