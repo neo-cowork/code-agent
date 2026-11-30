@@ -2,13 +2,17 @@ import { expect, it } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { applyConversationStreamEvent } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
 
-it('adds a visible background question commit without a draft to the transcript once', () => {
+it.each([
+  { name: 'AskUserQuestion', arguments: {} },
+  { name: 'ProposeVideoOps', arguments: { mode: 't2v', prompt: 'A coffee promo', durationSec: 5 } },
+  { name: 'ProposeSlidesOps', arguments: { topic: 'Coffee launch', illustrate: true } },
+])('adds a visible background $name commit without a draft to the transcript once', (call) => {
   const question: Message = {
     id: 'question-message',
     role: 'assistant',
     timestamp: 450,
     content: 'Cover options\n\n![Warm](warm.png) ![Cool](cool.png)',
-    toolCalls: [{ id: 'question-call', name: 'AskUserQuestion', arguments: {} }],
+    toolCalls: [{ id: 'question-call', ...call }],
     metadata: { correlation: { turnId: 'background-turn', traceId: 'background-run' } },
   };
   const foreground: Message = { id: 'turn-1', role: 'assistant', content: 'Foreground draft', timestamp: 300 };
