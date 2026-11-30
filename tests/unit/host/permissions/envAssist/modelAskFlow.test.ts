@@ -346,12 +346,14 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
     expect(resumes).not.toHaveBeenCalled();
     expect(getModelSessionState().getOverride(sessionId)).toBeNull();
 
-    // User clicks the one confirm button.
-    const actRes = await call('act', {
+    // Two clients can send the same click before the resolved notice is broadcast.
+    const confirmRequest = {
       noticeId: notice.id,
       actionKind: 'confirm_model_switch',
       payload: { provider: 'deepseek', model: 'deepseek-flash' },
-    });
+    };
+    const [actRes, repeatedActRes] = await Promise.all([call('act', confirmRequest), call('act', confirmRequest)]);
+    expect(repeatedActRes).toMatchObject({ data: { status: 'rejected' } });
     expect(actRes).toMatchObject({
       data: {
         status: 'checked',
