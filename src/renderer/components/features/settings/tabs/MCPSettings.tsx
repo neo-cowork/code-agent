@@ -24,7 +24,7 @@ import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCa
 import { useConnectorSettingsQuickAction } from '../../../../hooks/useConnectorSettingsQuickAction';
 import { useAuthStore } from '../../../../stores/authStore';
 import { useAppStore } from '../../../../stores/appStore';
-import { Button, Toggle } from '../../../primitives';
+import { Button, CloseButton, Toggle } from '../../../primitives';
 import { SettingsDetails, SettingsSection } from '../SettingsLayout';
 import { HubTabHeader } from '../../capabilityHub/HubTabHeader';
 import { createLogger } from '../../../../utils/logger';
@@ -500,6 +500,9 @@ export const MCPSettings: React.FC = () => {
         <AlertCircle className="h-4 w-4" />
       )}
       <span className="text-sm">{message.text}</span>
+      {message.connectorId && (
+        <CloseButton size="sm" type="button" aria-label={t.common.close} className="ml-auto" onClick={() => setMessage(null)} />
+      )}
     </div>
   );
 

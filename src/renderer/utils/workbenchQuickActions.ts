@@ -244,7 +244,9 @@ export function getWorkbenchCapabilityQuickActionFeedback(
   completion?: WorkbenchQuickActionCompletion | null,
   origin: WorkbenchQuickActionOrigin = 'chat',
 ): WorkbenchQuickActionFeedback | null {
-  if (origin === 'connectorsPage' && completion?.kind === 'open_mcp_settings') {
+  const isOpenMcpSettings = completion?.kind === 'open_mcp_settings';
+  const authFailure = isOpenMcpSettings && capability.kind === 'mcp' && isMcpAuthenticationFailure(capability);
+  if (origin === 'connectorsPage' && isOpenMcpSettings && !authFailure) {
     return null;
   }
 
@@ -299,7 +301,7 @@ export function getWorkbenchCapabilityQuickActionFeedback(
     case 'open_mcp_settings':
       return {
         tone: 'info',
-        message: capability.kind === 'mcp' && isMcpAuthenticationFailure(capability)
+        message: authFailure
           ? getMcpAuthenticationRecoveryMessage(capability)
           : '已打开 MCP 设置，修好后重发这条消息。',
       };

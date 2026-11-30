@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // MCPSettings 连接器深链落点横幅：来源措辞 + 显示名（禁裸 id）+ 滚动高亮
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildWorkbenchMcpRegistryItem,
@@ -243,9 +243,36 @@ describe('MCPSettings connector focus landing', () => {
       expect(banner.closest('[role="status"]')).toBeTruthy();
       expect(document.body.textContent).not.toMatch(/重发|resend/i);
       process.stdout.write(`hub tab: ${useAppStore.getState().capabilityHubTab} | sheet unmounted: ${screen.queryByRole('dialog', { name: 'GitHub' }) === null} | card scrolled: ${scrollIntoView.mock.instances[0] === card} | banner: ${banner.textContent}\n`);
+      fireEvent.click(within(screen.getByTestId('mcp-hub-header')).getByRole('button', { name: '关闭' }));
+      expect(screen.queryByText('已回到连接器页，GitHub 的卡片在这里。')).toBeNull();
     } finally {
       openCapabilityHub.mockRestore();
     }
+  });
+
+  it('keeps the detail and recovery guidance open for an authorization failure', async () => {
+    mcpServers.push(buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id: 'github',
+      label: 'GitHub',
+      selected: false,
+      enabled: true,
+      status: 'error',
+      error: 'Authentication failed',
+      transport: 'http-streamable',
+      toolCount: 0,
+      resourceCount: 0,
+    }));
+    useAppStore.getState().openCapabilityHub('connectors');
+    render(<MCPSettings />);
+    fireEvent.click(screen.getByTestId('mcp-connector-card-github'));
+    const dialog = screen.getByRole('dialog', { name: 'GitHub' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '重新授权' }));
+
+    const feedback = await within(dialog).findByText('GitHub 的 MCP 授权已失效。请重新授权这个 MCP，或先禁用它；禁用后它不会进入本轮工具范围。');
+    expect(screen.getByRole('dialog', { name: 'GitHub' })).toBe(dialog);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    process.stdout.write(`reauthorization sheet stays open | feedback: ${feedback.textContent}\n`);
   });
 
   it('en：引导横幅 "From setup: connect <name>"，不含内部 id', () => {

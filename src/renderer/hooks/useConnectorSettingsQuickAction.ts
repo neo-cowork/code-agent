@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { interpolate } from '../i18n/interpolate';
+import { isMcpAuthenticationFailure } from '../utils/mcpRecovery';
 import type { WorkbenchCapabilityTarget } from '../utils/workbenchCapabilitySheet';
 import {
   useWorkbenchCapabilityQuickActionRunner,
@@ -29,7 +30,11 @@ export function useConnectorSettingsQuickAction(
 
   const runConnectorQuickAction = useCallback<WorkbenchCapabilityQuickActionRunner['runQuickAction']>(
     (capability, action) => {
-      if (capability.kind !== 'mcp' || action.kind !== 'open_mcp_settings') {
+      if (
+        capability.kind !== 'mcp'
+        || action.kind !== 'open_mcp_settings'
+        || isMcpAuthenticationFailure(capability)
+      ) {
         return runQuickAction(capability, action);
       }
       return runQuickAction(capability, action, () => {
