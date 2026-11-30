@@ -19,6 +19,11 @@ import {
 import { useAppStore, type LivePreviewSelectedElement } from './appStore';
 import type { PendingCommandSelection } from '../components/features/chat/ChatInput/pendingCommand';
 import { setSessionPin } from '../services/libraryClient';
+import {
+  enqueueSessionPinTask,
+  showLibraryPinError,
+} from '../services/sessionPinQueue';
+import { languages } from '../i18n';
 import { notifyLibraryPinChanged } from '../components/features/knowledge/libraryPinEvents';
 import {
   DRAFT_SCOPE_KEY,
@@ -150,7 +155,10 @@ interface ComposerState extends ComposerSlotSnapshot {
    * 从草稿/空间发起新会话：把发起槽全部选择移交给 session 槽，
    * pin 物化到 host，专家 bind 到新会话；发起槽清空。
    */
-  handoffActiveScopeToSession: (newSessionId: string) => Promise<void>;
+  handoffActiveScopeToSession: (newSessionId: string, sourceScopeKey?: ComposerScopeKey) => Promise<void>;
+  /** 递增一次 = 请求打开输入框的「上传图片或文件」选择器（InputAddMenu 订阅并响应） */
+  filePickerRequestId: number;
+  requestFilePicker: () => void;
   setPendingPinItemIds: (ids: string[]) => void;
   togglePendingPinItemId: (itemId: string) => void;
   hydrateFromSession: (sessionId: string | null, workingDirectory: string | null) => void;
@@ -260,21 +268,31 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
     syncAgentForScope(key, incoming);
   },
 
-  handoffActiveScopeToSession: async (newSessionId) => {
+  handoffActiveScopeToSession: async (newSessionId, explicitSourceKey) => {
     const state = get();
     if (!newSessionId) return;
 
+    const sourceKey = explicitSourceKey ?? state.activeScopeKey;
     // 仅草稿/空间发起需要移交；已在会话里 create 新会话不抄技能/pin
-    if (!isDraftOrSpaceScopeKey(state.activeScopeKey)) {
+    if (!isDraftOrSpaceScopeKey(sourceKey)) {
       get().activateScope(sessionScopeKey(newSessionId));
       return;
     }
 
-    const live = withAgentIntentForSnapshot(state.activeScopeKey, readLiveSlot(state));
+    // 若二级页关闭或空白会话切换已抢先触发 activateScope，源槽快照已存入 state.slots[sourceKey]
+    const slotsWithCurrentSaved = state.activeScopeKey !== sourceKey
+      ? {
+          ...state.slots,
+          [state.activeScopeKey]: withAgentIntentForSnapshot(state.activeScopeKey, readLiveSlot(state)),
+        }
+      : state.slots;
+    const sourceLive = state.activeScopeKey === sourceKey
+      ? withAgentIntentForSnapshot(sourceKey, readLiveSlot(state))
+      : snapshotComposerSlot(slotsWithCurrentSaved[sourceKey] ?? emptyComposerSlot());
     const plan = planScopeHandoffToSession({
-      slots: state.slots,
-      sourceKey: state.activeScopeKey,
-      sourceLive: live,
+      slots: slotsWithCurrentSaved,
+      sourceKey,
+      sourceLive,
       newSessionId,
     });
 
@@ -295,13 +313,20 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
 
     if (plan.pinItemIds.length > 0) {
       try {
-        await setSessionPin(newSessionId, plan.pinItemIds);
+        // 按这次草稿/空间的选择整表写入：复用的空白会话上残留的旧 pin 不并进来（输入框里没选它们）。
+        // 建会话期间在 @ 面板新选的 pin 要等建会话（含这里的移交）完成后才追加，不会被这里覆盖。
+        await enqueueSessionPinTask(newSessionId, () => setSessionPin(newSessionId, plan.pinItemIds));
         notifyLibraryPinChanged(newSessionId);
-      } catch {
-        // pin 物化失败不阻断发会话；槽内已无 pending，用户可在会话里重 pin
+      } catch (error) {
+        const copy = languages[useAppStore.getState().language]?.library ?? languages.zh.library;
+        showLibraryPinError(error, copy, () => get().requestFilePicker());
+        notifyLibraryPinChanged(newSessionId);
       }
     }
   },
+
+  filePickerRequestId: 0,
+  requestFilePicker: () => set((state) => ({ filePickerRequestId: state.filePickerRequestId + 1 })),
 
   setPendingPinItemIds: (ids) =>
     set({ pendingPinItemIds: dedupeWorkbenchIds(ids) }),
