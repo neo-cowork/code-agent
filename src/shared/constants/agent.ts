@@ -123,7 +123,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v159: integrate readable background task short names with main's task progress prompt.
 // sys-v160: inline_actions and the delegated task prompt give options in plain words, never shell commands for the user to copy.
 // sys-v161: integrate main's prompt changes with kept-page guidance.
-export const PROMPT_VERSION = 'sys-v161' as const;
+// sys-v162: strip engineering jargon (工具面/accepted/终态/并发槽/lane) from delegate_task schema descriptions.
+export const PROMPT_VERSION = 'sys-v162' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
