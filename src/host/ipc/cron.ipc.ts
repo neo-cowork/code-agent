@@ -459,7 +459,8 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
       });
       const content = reply.content || '';
       if (reply.finishReason !== 'length' && reply.finishReason !== 'max_tokens') return content;
-      logger.warn('Schedule draft reply truncated', { reason: 'truncated', attempt, provider, model, maxTokens, contentLength: content.length });
+      // 上限字段不能叫 maxTokens：日志脱敏会把键名含 token 的值一律打成 ***REDACTED***。
+      logger.warn('Schedule draft reply truncated', { reason: 'truncated', attempt, provider, model, outputCap: maxTokens, contentLength: content.length });
       if (truncatedRetryNote) return null;
       maxTokens = retryMaxTokens;
       truncatedRetryNote = CRON_TRUNCATED_RETRY_NOTE;

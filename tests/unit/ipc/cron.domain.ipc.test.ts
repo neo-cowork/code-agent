@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
 import { DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_MAX_OUTPUT_TOKENS, MODEL_MAX_TOKENS } from '../../../src/shared/constants';
 import { getConnectorRegistry } from '../../../src/host/connectors/registry';
+import { sanitizeLogOutput } from '../../../src/host/security/secretRedaction';
 import type { Connector } from '../../../src/host/connectors/base';
 
 // cron.ipc.ts 的 CRON domain dispatch 特征测试（RQ-183 续作·CRON 刀迁表前先钉住现状）：
@@ -305,10 +306,11 @@ describe('generateFromPrompt：回复撞 max_tokens 截断', () => {
     expect(keyOf(request(1))).not.toBe(keyOf(request(0)));
     expect(truncatedWarns()).toEqual([[
       'Schedule draft reply truncated',
-      { reason: 'truncated', attempt: 1, provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL, maxTokens: MODEL_MAX_TOKENS.COMPACT, contentLength: truncated.content.length },
+      { reason: 'truncated', attempt: 1, provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL, outputCap: MODEL_MAX_TOKENS.COMPACT, contentLength: truncated.content.length },
     ]]);
-    // 日志只带长度，不带用户原话或回复原文
+    // 日志只带长度，不带用户原话或回复原文；真实日志脱敏也不能吞掉字段（键名含 token 会被打成 ***REDACTED***）
     expect(JSON.stringify(h.logWarn.mock.calls)).not.toContain('未读邮件');
+    expect(sanitizeLogOutput(truncatedWarns()[0][1])).toEqual(truncatedWarns()[0][1]);
   });
 
   it.each(['length', 'max_tokens'])('(b) 重试仍截断（finishReason %s）→ TRUNCATED_RESPONSE，不落成 PARSE_ERROR；整次调用只重试一次', async (finishReason) => {
@@ -318,7 +320,7 @@ describe('generateFromPrompt：回复撞 max_tokens 截断', () => {
       error: { code: 'TRUNCATED_RESPONSE', message: 'The model reply was cut off before the schedule draft was complete' },
     });
     expect(h.chat).toHaveBeenCalledTimes(2);
-    expect(truncatedWarns().map(([, data]) => [data.reason, data.attempt, data.maxTokens])).toEqual([
+    expect(truncatedWarns().map(([, data]) => [data.reason, data.attempt, data.outputCap])).toEqual([
       ['truncated', 1, MODEL_MAX_TOKENS.COMPACT],
       ['truncated', 2, MODEL_MAX_TOKENS.DEFAULT],
     ]);
