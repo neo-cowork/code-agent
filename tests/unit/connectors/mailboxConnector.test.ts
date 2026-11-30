@@ -420,8 +420,55 @@ describe('mailbox connector over a fake IMAP server', () => {
     expect(listed.ok).toBe(true);
     if (listed.ok) {
       expect(listed.output).toContain('Routed');
+      expect(listed.output).toContain('UIDVALIDITY 100');
+      expect(listed.output).toContain('since_uid 4');
       expect(listed.meta).toMatchObject({ connector: 'mailbox', account: USER });
     }
     expect(JSON.stringify(listed)).not.toContain(CODE);
   });
+
+  it('does not write direct-mailbox attachments when the write approval is denied', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-deny-'));
+    const small = Buffer.from('%PDF-1.1 hermetic');
+    const raw = [
+      'From: Ada <ada@example.com>',
+      'Subject: With files',
+      'Date: Thu, 01 Jan 2026 00:00:00 +0000',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="b"',
+      '',
+      '--b',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'The weekly note is inside.',
+      '--b',
+      'Content-Type: application/pdf',
+      'Content-Disposition: attachment; filename="weekly.pdf"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      small.toString('base64'),
+      '--b--',
+      '',
+    ].join('\r\n');
+    const server = await startFakeImap({
+      messages: [{ uid: 7, subject: 'With files', seen: false, raw }],
+    });
+    open.push(server);
+    useConnector(memoryStore(accountFor(server.port), CODE));
+    const handler = await mailModule.createHandler();
+    const denyWrite: CanUseToolFn = async (_name, _input, _reason, hint) => {
+      if (hint?.type === 'file_write') return { allow: false, reason: 'denied in test' };
+      return { allow: true };
+    };
+    const read = await handler.execute({
+      action: 'read_message',
+      account: USER,
+      message_id: 7,
+    }, toolCtx(dir), denyWrite);
+    expect(read.ok).toBe(true);
+    if (read.ok) expect(read.output).toContain('The weekly note is inside.');
+    const entries = await fs.readdir(path.join(dir, 'mail-attachments', '7')).catch(() => [] as string[]);
+    expect(entries).not.toContain('weekly.pdf');
+    await fs.rm(dir, { recursive: true, force: true });
+  }, 60_000);
 });

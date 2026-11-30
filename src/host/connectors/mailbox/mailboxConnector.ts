@@ -104,7 +104,8 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
           if (!uid || !dir) {
             throw new MailboxOperationError('network', 'message uid or attachment directory is missing');
           }
-          return { data: await readInboxMessage(await storedEndpoint(store), uid, dir) };
+          const saveAttachments = payload.saveAttachments !== false;
+          return { data: await readInboxMessage(await storedEndpoint(store), uid, dir, saveAttachments) };
         }
         if (action === 'send_message') {
           const account = store.loadAccount();

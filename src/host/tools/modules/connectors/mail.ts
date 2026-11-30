@@ -107,6 +107,7 @@ async function executeDirectMailbox(
   args: Record<string, unknown>,
   ctx: ToolContext,
   address: string,
+  canUseTool: CanUseToolFn,
 ): Promise<ToolResult<string>> {
   const connector = getConnectorRegistry().get('mailbox');
   if (connector?.id !== 'mailbox') {
@@ -139,12 +140,17 @@ async function executeDirectMailbox(
         receivedAtMs: item.dateMs,
         read: item.seen,
       }));
+      const validity = data.uidValidity;
+      const highest = messages.reduce((max, item) => Math.max(max, item.id), 0);
+      const guide = highest > 0
+        ? `UIDVALIDITY ${validity}. To list only newer mail next time, pass uid_validity ${validity} and since_uid ${highest}.\n`
+        : `UIDVALIDITY ${validity}.\n`;
       const notice = data.uidValidityChanged
         ? `邮箱序号已更新（UIDVALIDITY ${data.uidValidity}），下面是重新读取的邮件。\n`
         : '';
       const output = messages.length > 0
-        ? `${notice}邮件列表 (${messages.length})：\n${messages.map(formatMessage).join('\n')}`
-        : `${notice}没有找到匹配的邮件。`;
+        ? `${notice}${guide}邮件列表 (${messages.length})：\n${messages.map(formatMessage).join('\n')}`
+        : `${notice}${guide}没有找到匹配的邮件。`;
       return {
         ok: true,
         output,
@@ -164,8 +170,8 @@ async function executeDirectMailbox(
       return { ok: false, error: 'message_id must be a positive number', code: 'INVALID_ARGS' };
     }
     const attachmentDir = mailboxAttachmentDir(ctx.workingDir, uid);
-    const result = await connector.execute('read_message', { uid, attachmentDir });
-    const message = result.data as {
+    const preview = await connector.execute('read_message', { uid, attachmentDir, saveAttachments: false });
+    let message = preview.data as {
       uid: number;
       subject: string;
       from: string;
@@ -174,9 +180,33 @@ async function executeDirectMailbox(
       text: string;
       attachments: Array<{ name: string; path: string }>;
     };
+    let saved = false;
+    if (message.attachments.length > 0) {
+      const permit = await canUseTool(
+        schema.name,
+        { action: 'read_message', account: address, message_id: uid },
+        'Save mail attachments into the task folder',
+        {
+          sessionId: ctx.sessionId,
+          forceConfirm: true,
+          type: 'file_write',
+          tool: schema.name,
+          reason: 'Attachments from this message are written into the task folder.',
+          details: { path: attachmentDir },
+        },
+      );
+      if (permit.allow) {
+        const savedResult = await connector.execute('read_message', { uid, attachmentDir });
+        message = savedResult.data as typeof message;
+        saved = true;
+      }
+    }
     const received = message.dateMs ? formatConnectorTime(message.dateMs) : '收信时间无法解析';
     const names = message.attachments.map((item) => item.name);
-    const output = `邮件 #${message.uid}\n主题：${message.subject}\n发件人：${message.from}\n时间：${received}\n状态：${message.seen ? '已读' : '未读'}${names.length > 0 ? `\n附件：${names.length} 个 (${names.join(', ')})` : ''}\n\n内容：\n${message.text}`;
+    const notSaved = names.length > 0 && !saved
+      ? '\nAttachments were not saved into the task folder because writing was not approved.'
+      : '';
+    const output = `邮件 #${message.uid}\n主题：${message.subject}\n发件人：${message.from}\n时间：${received}\n状态：${message.seen ? '已读' : '未读'}${names.length > 0 ? `\n附件：${names.length} 个 (${names.join(', ')})` : ''}${notSaved}\n\n内容：\n${message.text}`;
     return {
       ok: true,
       output,
@@ -191,7 +221,7 @@ async function executeDirectMailbox(
         read: message.seen,
         attachmentCount: names.length,
         attachments: names,
-        attachmentDir,
+        ...(saved ? { attachmentDir } : names.length > 0 ? { attachmentsSaved: false } : {}),
       }),
     };
   } catch (error) {
@@ -234,7 +264,7 @@ async function executeMail(
     && (action === 'list_messages' || action === 'read_message')
     && sameMailbox(direct.address, args.account)
   ) {
-    return executeDirectMailbox(action, args, ctx, direct.address);
+    return executeDirectMailbox(action, args, ctx, direct.address, canUseTool);
   }
 
   const connector = getConnectorRegistry().get('mail');

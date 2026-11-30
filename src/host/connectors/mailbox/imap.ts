@@ -146,6 +146,7 @@ export async function readInboxMessage(
   endpoint: MailboxEndpoint,
   uid: number,
   attachmentDir: string,
+  saveAttachments = true,
 ): Promise<MailboxReadResult> {
   if (!Number.isInteger(uid) || uid <= 0) {
     throw new MailboxOperationError('network', 'message uid is invalid');
@@ -158,7 +159,7 @@ export async function readInboxMessage(
     const parsed = await simpleParser(msg.source);
     const envelope = msg.envelope;
     const date = envelope?.date ? new Date(envelope.date) : (parsed.date ?? null);
-    await fs.mkdir(attachmentDir, { recursive: true });
+    if (saveAttachments) await fs.mkdir(attachmentDir, { recursive: true });
     const attachments: MailboxReadResult['attachments'] = [];
     const skipped: MailboxReadResult['skipped'] = [];
     const used = new Set<string>();
@@ -170,9 +171,13 @@ export async function readInboxMessage(
         skipped.push({ name, code: 'attachment_too_large' });
         continue;
       }
+      written += bytes;
+      if (!saveAttachments) {
+        attachments.push({ name, path: '', bytes });
+        continue;
+      }
       const target = uniqueAttachmentPath(attachmentDir, name, used);
       await fs.writeFile(target, attachment.content);
-      written += bytes;
       attachments.push({ name: target.split(/[/\\]/).pop() || name, path: target, bytes });
     }
     return {
