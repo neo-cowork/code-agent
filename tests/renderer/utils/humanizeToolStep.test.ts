@@ -462,7 +462,22 @@ describe('ListDirectory — schema 注册名复用 listDir 句式', () => {
     expect(humanizeToolStep('ListDirectory', { path: 'src' }, zh, undefined, 'completed')).toBe('查看了 src 目录');
     expect(humanizeToolStep('ListDirectory', { path: 'src' }, zh, undefined, 'failed')).toBe('查看 src 目录未成功');
     expect(humanizeToolStep('ListDirectory', { path: 'src' }, zh)).not.toContain('ListDirectory');
+    expect(humanizeToolStep('ListDirectory', { path: 'src' }, en, undefined, 'pending-approval')).toBe('Request to view the src directory');
+    expect(humanizeToolStep('ListDirectory', { path: 'src' }, en, undefined, 'running')).toBe('Viewing the src directory');
+    expect(humanizeToolStep('ListDirectory', { path: 'src' }, en, undefined, 'completed')).toBe('Viewed the src directory');
     expect(humanizeToolStep('ListDirectory', { path: 'src' }, en, undefined, 'failed')).toBe('Could not view the src directory');
+  });
+
+  it.each([
+    ['pending-approval', '请求查看当前工作目录', 'Request to view the working folder'],
+    ['running', '正在查看当前工作目录', 'Viewing the working folder'],
+    ['completed', '查看了当前工作目录', 'Viewed the working folder'],
+    ['failed', '查看当前工作目录未成功', 'Could not view the working folder'],
+  ] as const)('ListDirectory treats a missing path or "." as the working folder (%s, zh/en)', (status, expectedZh, expectedEn) => {
+    for (const args of [{}, { path: '.' }]) {
+      expect(humanizeToolStep('ListDirectory', args, zh, undefined, status)).toBe(expectedZh);
+      expect(humanizeToolStep('ListDirectory', args, en, undefined, status)).toBe(expectedEn);
+    }
   });
 
   // 返修 r1：path 为 "."/"./"/缺省 = 工作目录本身（schema 默认 workingDir），
@@ -495,6 +510,20 @@ describe('ListDirectory — schema 注册名复用 listDir 句式', () => {
     expect(humanizeToolStep('ListDirectory', { path: '~/' }, zh, undefined, 'failed')).toBe('查看主目录未成功');
     expect(humanizeToolStep('ListDirectory', { path: '~' }, en)).toBe('Viewed the home folder');
     expect(humanizeToolStep('ListDirectory', { path: '~/' }, en, undefined, 'running')).toBe('Viewing the home folder');
+  });
+
+  it.each([
+    ['pending-approval', '请求查看主目录', 'Request to view the home folder'],
+    ['running', '正在查看主目录', 'Viewing the home folder'],
+    ['completed', '查看了主目录', 'Viewed the home folder'],
+    ['failed', '查看主目录未成功', 'Could not view the home folder'],
+  ] as const)('ListDirectory ~ uses the localized home folder sentence (%s, zh/en)', (status, expectedZh, expectedEn) => {
+    for (const [translations, expected] of [[zh, expectedZh], [en, expectedEn]] as const) {
+      const sentence = humanizeToolStep('ListDirectory', { path: '~' }, translations, undefined, status);
+      expect(sentence).not.toBe(translations.toolStepHumanize.domainActions[status].tool.operate);
+      expect(sentence).not.toContain('ListDirectory');
+      expect(sentence).toBe(expected);
+    }
   });
 
   it('具名路径保持既有 {target} 句式', () => {
