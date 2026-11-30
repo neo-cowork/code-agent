@@ -692,10 +692,13 @@ describe('foreground narrowing gate', () => {
 
 describe('background question visibility', () => {
   it.each([
-    ['AskUserQuestion', true],
-    ['ask_user_question', true],
-    ['Read', false],
-  ])('persists and emits %s with the expected visibility before dispatch', async (name, visible) => {
+    ['AskUserQuestion', { question: 'Which cover?' }, true],
+    ['ask_user_question', { question: 'Which cover?' }, true],
+    ['ProposeVideoOps', { mode: 't2v', prompt: 'A coffee promo', durationSec: 5 }, true],
+    ['ProposeSlidesOps', { topic: 'Coffee launch', illustrate: true }, true],
+    ['ProposeSlidesOps', { topic: 'Coffee launch', illustrate: false }, false],
+    ['Read', {}, false],
+  ])('persists and emits %s %j with the expected visibility before dispatch', async (name, args, visible) => {
     const persisted: Message[] = [];
     const ctx = buildCtx({
       historyVisibility: 'meta',
@@ -707,7 +710,7 @@ describe('background question visibility', () => {
     using _ledgerWrite = vi.spyOn(ContextEventLedger.prototype, 'upsertEvents').mockImplementation(() => {});
     contextAssembly.addAndPersistMessage = vi.fn(assembly.addAndPersistMessage.bind(assembly));
 
-    const call = { id: 'call-1', name, arguments: { question: 'Which cover?' } };
+    const call = { id: 'call-1', name, arguments: args };
     const content = 'Here are the cover options. ![Warm](warm.png) ![Cool](cool.png)';
     const toolEngine = {
       executeToolsWithHooks: vi.fn(async (): Promise<ToolResult[]> => {
@@ -740,5 +743,9 @@ describe('background question visibility', () => {
       toolResults: [{ toolCallId: 'other-call', success: true, output: 'An unrelated result' }],
     });
     expect(persisted[2].isMeta).toBe(true);
+    await assembly.addAndPersistMessage({
+      id: 'plain-assistant', role: 'assistant', timestamp: 4, content: 'An ordinary background update',
+    });
+    expect(persisted[3].isMeta).toBe(true);
   });
 });

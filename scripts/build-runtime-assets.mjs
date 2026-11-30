@@ -4,13 +4,16 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import { createControlPlaneEnvelopeFromEnv } from '../vercel-api/lib/controlPlaneEnvelope.ts';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '..');
 const defaultRuntimeRoot = repoRoot;
 const defaultOutputDir = path.join(repoRoot, 'src-tauri', 'target', 'release', 'runtime-assets');
+// whisper-cli 不来自 node_modules：scripts/runtime-assets/build-whisper-cli.sh 编译、签名后放进这个暂存目录
+// （与该脚本的 WHISPER_CLI_STAGE_DIR 缺省值一致），归档布局就是暂存目录布局。
+const defaultWhisperCliStageDir = path.join(repoRoot, 'src-tauri', 'target', 'whisper-cli-stage');
 
 // 按目标平台生成 native asset 路径。Linux 服务产物只支持 glibc x64；
 // 其他平台继续沿用桌面发行版已有的目录形状。
@@ -69,12 +72,24 @@ function buildAssetGroups(targetPlatform, arch) {
         'semver',
       ],
     },
+    'whisper-cli': {
+      id: 'whisper-cli',
+      description: 'whisper.cpp command-line program (whisper-cli) for local speech-to-text, statically linked and code-signed.',
+      sourceRoot: whisperCliStageDir,
+      platforms: ['darwin-arm64', 'darwin-x64'],
+      entries: [
+        'bin/whisper-cli',
+        'LICENSE',
+      ],
+      nodeModules: [],
+    },
   };
 }
 
 const DEFAULT_RUNTIME_ASSET_IDS = [
   'onnxruntime-vad',
   'playwright-browser-runtime',
+  'whisper-cli',
 ];
 
 function readArg(name) {
@@ -183,10 +198,12 @@ function readPackageVersion() {
 }
 
 function copyAssetEntries(asset, runtimeRoot, stagingDir) {
+  // 带 sourceRoot 的分组（whisper-cli）从自己的暂存目录取文件，其余分组从 runtime root 取。
+  const sourceRoot = asset.sourceRoot ?? runtimeRoot;
   for (const entry of asset.entries) {
-    const source = ensureInside(runtimeRoot, path.join(runtimeRoot, entry), 'asset entry');
+    const source = ensureInside(sourceRoot, path.join(sourceRoot, entry), 'asset entry');
     if (!fs.existsSync(source)) {
-      throw new Error(`Missing runtime asset entry for ${asset.id}: ${entry}`);
+      throw new Error(`Missing runtime asset entry for ${asset.id}: ${entry} (looked in ${sourceRoot})`);
     }
 
     const destination = ensureInside(stagingDir, path.join(stagingDir, entry), 'asset destination');
@@ -345,6 +362,9 @@ const requestedAssetIds = readRepeatedArg('--asset');
 const dryRun = hasFlag('--dry-run');
 const skipSecurityScan = hasFlag('--skip-security-scan');
 const flatOutput = hasFlag('--flat-output');
+const whisperCliStageDir = path.resolve(
+  readArg('--whisper-cli-stage-dir') || process.env.WHISPER_CLI_STAGE_DIR || defaultWhisperCliStageDir,
+);
 
 // 目标架构从 platform（darwin-arm64 / darwin-x64 / linux-x64）推导。
 const targetArch = /(?:-x64|-x86_64)$/.test(platform) ? 'x64' : 'arm64';
@@ -370,13 +390,25 @@ for (const assetId of assetIds) {
   }
 }
 
+// 带 platforms 的分组（whisper-cli 是 macOS 程序）：缺省构建在其他平台跳过；显式点名则拒绝，
+// 免得把 macOS 程序打进别的平台的 manifest。
+const platformAssetIds = assetIds.filter((assetId) => {
+  const supported = ASSET_GROUPS[assetId].platforms;
+  if (!supported || supported.includes(platform)) return true;
+  if (requestedAssetIds.includes(assetId)) {
+    throw new Error(`Runtime asset ${assetId} is only built for ${supported.join(', ')}, not ${platform}`);
+  }
+  console.log(`[build-runtime-assets] skip ${assetId} on ${platform} (only built for ${supported.join(', ')})`);
+  return false;
+});
+
 if (!fs.existsSync(runtimeRoot)) {
   throw new Error(`Runtime root does not exist: ${runtimeRoot}`);
 }
 
 fs.mkdirSync(outputDir, { recursive: true });
 
-const assets = assetIds.map((assetId) => buildAsset(ASSET_GROUPS[assetId], {
+const assets = platformAssetIds.map((assetId) => buildAsset(ASSET_GROUPS[assetId], {
   runtimeRoot,
   outputDir,
   appVersion,
