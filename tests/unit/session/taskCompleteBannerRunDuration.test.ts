@@ -84,7 +84,9 @@ describe('task-complete banner run duration', () => {
     const turn = new TurnState();
     const events: AgentEvent[] = [];
     const ctx = {
-      stats, turn, onEvent: (event) => events.push(event),
+      stats,
+      turn,
+      onEvent: (event) => { events.push(event); },
     } satisfies Pick<RuntimeContext, 'stats' | 'turn' | 'onEvent'>;
     const finalizer = new RunFinalizer(ctx as RuntimeContext);
 
