@@ -1399,6 +1399,8 @@ describe('ConversationRuntime', () => {
       // 篇幅/格式偏好要落到实处：简短 = 几句话直说，不加小标题、表格、分组要点
       expect(preferenceCalls[0][0]).toContain('If a preference asks for short or concise answers');
       expect(preferenceCalls[0][0]).toContain('no headings, no tables');
+      // 系统提示词的语言规则是「跟随当前消息的语言，除非用户要求了别的语言」：常驻语言偏好就是那个要求
+      expect(preferenceCalls[0][0]).toContain('If a preference names a reply language, that is the user asking for that language');
       expect(preferenceCalls[0][0]).toContain('I prefer Chinese replies, keep answers short');
       expect(preferenceCalls[0][1]).toBe('user-memory');
 
