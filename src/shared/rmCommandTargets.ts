@@ -116,20 +116,24 @@ function markRecursiveFlag(token: string, result: RmCommandTargets): void {
 }
 
 /**
- * 吃掉一段 rm 之后的 token：`--` 前是选项（顺带识别递归 flag），`--` 后全是目标。
+ * 吃掉一段删除命令之后的 token。BSD rm 在首个操作数后停止读选项，GNU rm 仍可能
+ * 读选项，因此遇到夹在操作数后的选项形状时保留潜在目标，并标为不确切。
+ * BSD unlink 只接收文件名，可用单独的 `--` 引出后面的文件名。
  * 重定向算符与其落点不进目标清单（`rm a b > log` 只删 a、b）。collect=false 时只
  * 识别选项，用于 xargs/-exec 喂入的 rm（目标来自上游，不猜清单）。
  */
-function consumeRmArgs(tokens: string[], result: RmCommandTargets, collect: boolean): void {
+function consumeRmArgs(command: string, tokens: string[], result: RmCommandTargets, collect: boolean): void {
+  const firstTarget = result.targets.length;
   let afterDoubleDash = false;
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
-    if (!afterDoubleDash) {
+    const hasOperand = result.targets.length > firstTarget;
+    if (command !== 'unlink' && !afterDoubleDash && !hasOperand) {
       if (token === '--') {
         afterDoubleDash = true;
         continue;
       }
-      // A lone dash is a filename, even before the option delimiter.
+      // 单独的 - 是文件名。
       if (token !== '-' && token.startsWith('-')) {
         markRecursiveFlag(token, result);
         continue;
@@ -143,8 +147,14 @@ function consumeRmArgs(tokens: string[], result: RmCommandTargets, collect: bool
       continue;
     }
     if (!token) continue;
+    if (command !== 'unlink' && hasOperand && !afterDoubleDash && token !== '-' && token.startsWith('-')) {
+      result.exact = false;
+    }
     result.targets.push(token);
     if (/[<>]/u.test(token) || INDETERMINATE_TARGET_CHARS.test(token)) result.exact = false;
+  }
+  if (command === 'unlink' && result.targets.length > firstTarget + 1 && result.targets[firstTarget] === '--') {
+    result.targets.splice(firstTarget, 1);
   }
 }
 
@@ -161,7 +171,7 @@ function parseSegment(segment: CommandSegment, result: RmCommandTargets): void {
     // 管道喂进来的删除操作数可能来自上游输出；命令替换里的目标同样数不清。
     if (segment.fedByPipe || segment.text.includes('$(')) result.exact = false;
     const before = result.targets.length;
-    consumeRmArgs(tokens.slice(leading + 1), result, true);
+    consumeRmArgs(head, tokens.slice(leading + 1), result, true);
     const added = result.targets.length - before;
     if (head === 'rmdir' && added > 0) {
       result.emptyDirTargets = (result.emptyDirTargets ?? 0) + added;
@@ -172,7 +182,7 @@ function parseSegment(segment: CommandSegment, result: RmCommandTargets): void {
   if (rmIndex > 0) {
     // xargs / find -exec 喂进来的删除：操作数来自上游输出，标记不确切、不猜目标。
     result.exact = false;
-    consumeRmArgs(tokens.slice(rmIndex + 1), result, false);
+    consumeRmArgs(tokens[rmIndex], tokens.slice(rmIndex + 1), result, false);
   }
 }
 

@@ -59,6 +59,9 @@ it.each([
   ['rm a.txt', 'a.txt'],
   ['rm -', '-'],
   ['rm -- --help', '--help'],
+  ['unlink --help', '--help'],
+  ['unlink -- --help', '--help'],
+  ['unlink --', '--'],
 ])('%s still names the file it would delete', (command, target) => {
   const request = commandRequest(command);
   expect(permissionConsequence(request, zh)).toBe(`将永久删除 ${target}（约 1 个文件），不进回收站。`);
@@ -70,3 +73,12 @@ it('uses the unnamed deletion warning when xargs supplies the operands', () => {
   expect(permissionConsequence(request, zh)).toBe(zh.decisionCard.permission.consequenceDeleteUnnamed);
   expect(permissionConsequence(request, en, 'en')).toBe(en.decisionCard.permission.consequenceDeleteUnnamed);
 });
+
+it.each(['rm - --help', 'rm -rf - --help'])(
+  'warns about multiple possible operands for %s',
+  (command) => {
+    const request = commandRequest(command);
+    expect(permissionConsequence(request, zh)).toBe(zh.decisionCard.permission.consequenceDeleteUnnamed);
+    expect(permissionConsequence(request, en, 'en')).toBe(en.decisionCard.permission.consequenceDeleteUnnamed);
+  },
+);
