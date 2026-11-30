@@ -166,7 +166,7 @@ describe('SessionCommandCenter holds settle while the child own background shell
     const h = current = await harness();
     vi.mocked(getSessionCommandCenter).mockReturnValue(h.center);
     installBackgroundTaskEventAdapters();
-    const shellId = startShell('sleep 30');
+    const shellId = startShell('printf "%s\\n" "First result"; sleep 30');
     try {
       h.callBash(shellId, 'call-bg');
       h.complete('The countdown is running.');
@@ -176,6 +176,7 @@ describe('SessionCommandCenter holds settle while the child own background shell
       const running = await readStatus();
       expect(running).toMatchObject({ ok: true, output: expect.stringContaining('命令仍在运行') });
       expect(running).toMatchObject({ ok: true, output: expect.stringContaining(shellId) });
+      await vi.waitFor(() => expect(getBackgroundTask(shellId)?.output.join('')).toContain('First result'));
 
       const handlers = new Map<string, Parameters<IpcMain['handle']>[1]>();
       const ipc: IpcMain = {
@@ -197,13 +198,15 @@ describe('SessionCommandCenter holds settle while the child own background shell
       expect(resultText).toContain('用户随后主动停止了该命令');
       expect(resultText).toContain('已启动该命令并取得运行标识');
       expect(resultText).toContain(shellId);
+      expect(resultText).toContain('停止前的输出\nFirst result');
       expect(resultText).not.toMatch(/没有成功完成|没启动|没拿到运行标识/);
       const stopped = await readStatus();
       expect(stopped).toMatchObject({ ok: true, output: expect.stringContaining('用户随后主动停止了该命令') });
       expect(stopped).toMatchObject({ ok: true, output: expect.stringContaining(shellId) });
       expect(stopped.ok && stopped.output).not.toMatch(/没有成功完成|没启动|没拿到运行标识/);
       expect(stopped.ok && JSON.stringify(stopped.meta)).not.toContain(shellId);
-      expect(getBackgroundTaskLedger().getTask(h.task.id)?.summary).toBe('后台协作者启动了命令，随后按你的要求停止。');
+      expect(getBackgroundTaskLedger().getTask(h.task.id)?.summary)
+        .toBe('后台协作者启动了命令，随后按你的要求停止。 停止前的输出 First result');
     } finally {
       if (getBackgroundTask(shellId)?.status === 'running') await killBackgroundTask(shellId);
     }

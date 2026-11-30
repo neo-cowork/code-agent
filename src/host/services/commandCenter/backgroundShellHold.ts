@@ -43,15 +43,12 @@ function tailOutput(output: string): string {
   return chars.length > limit ? `…${chars.slice(-limit).join('')}` : chars.join('');
 }
 
-function describeExit(shellId: string, fallbackExitCode: number | undefined): string {
-  const state = getBackgroundTask(shellId);
-  const exitCode = state?.exitCode ?? fallbackExitCode;
-  const output = tailOutput((state?.output ?? []).join(''));
+function describeExit(exitCode: number | undefined, completed: boolean, output: string): string {
   // 成功句保持原样。失败不写数字退出码。
   // 同一条笔记会进任务 detail，成员页和账本直接显示 summary / resultMarkdown，
   // 所以这里不能写给模型的指令。原文仍留下，标法和成功分支一样；
   // 别把英文原文写进回复的规则在唤醒提示和 shell 收尾指令里。
-  const succeeded = exitCode === 0 || (exitCode === undefined && state?.status === 'completed');
+  const succeeded = exitCode === 0 || (exitCode === undefined && completed);
   const head = succeeded ? '后台命令已正常结束。' : '后台命令已结束，但没有成功完成。';
   return output ? `${head}输出：${output}` : `${head}没有输出内容。`;
 }
@@ -60,15 +57,18 @@ function describeTerminalShell(
   shellId: string,
   terminal: { stoppedByUser?: boolean; exitCode?: number } | undefined,
 ): BackgroundShellHoldRelease {
+  const state = getBackgroundTask(shellId);
+  const output = tailOutput((state?.output ?? []).join(''));
   if (terminal?.stoppedByUser) {
     const copy = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale());
+    const outputNote = output ? `\n${copy.output}\n${output}` : '';
     return {
-      note: copy.stopped,
+      note: `${copy.stopped}${outputNote}`,
       exited: true,
-      modelNote: `${copy.stoppedFact}\nShell task ID: ${shellId}\n${copy.stoppedGuidance}`,
+      modelNote: `${copy.stoppedFact}\nShell task ID: ${shellId}${outputNote}\n${copy.stoppedGuidance}`,
     };
   }
-  return { note: describeExit(shellId, terminal?.exitCode), exited: true };
+  return { note: describeExit(state?.exitCode ?? terminal?.exitCode, state?.status === 'completed', output), exited: true };
 }
 
 export class BackgroundShellHold {
