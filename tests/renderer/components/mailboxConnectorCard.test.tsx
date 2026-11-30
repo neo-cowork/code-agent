@@ -49,6 +49,10 @@ describe('MailboxConnectorCard', () => {
     expect(card.textContent).toContain(zh.settings.mailboxConnector.title);
     expect(card.textContent).toContain(zh.settings.mailboxConnector.lead);
     expect(card.textContent).toContain(zh.settings.mailboxConnector.hint);
+    expect(card.textContent).toContain(zh.settings.mailboxConnector.address);
+    expect(card.textContent).toContain(zh.settings.mailboxConnector.authCode);
+    expect((screen.getByTestId('mailbox-address') as HTMLInputElement).placeholder).toBe(zh.settings.mailboxConnector.address);
+    expect((screen.getByTestId('mailbox-auth-code') as HTMLInputElement).placeholder).toBe(zh.settings.mailboxConnector.authCode);
     expect(screen.queryByTestId('mailbox-status')).toBeNull();
     expect(screen.queryByTestId('mailbox-imap-host')).toBeNull();
   });
@@ -76,6 +80,10 @@ describe('MailboxConnectorCard', () => {
     fireEvent.change(address, { target: { value: 'self@example.com' } });
     expect((screen.getByTestId('mailbox-imap-host') as HTMLInputElement).value).toBe('imap.example.com');
     expect((screen.getByTestId('mailbox-smtp-host') as HTMLInputElement).value).toBe('smtp.example.com');
+    expect(screen.getByTestId('mailbox-connector-card').textContent).toContain(zh.settings.mailboxConnector.imapHost);
+    expect(screen.getByTestId('mailbox-connector-card').textContent).toContain(zh.settings.mailboxConnector.smtpHost);
+    expect((screen.getByTestId('mailbox-imap-host') as HTMLInputElement).placeholder).toBe(zh.settings.mailboxConnector.imapHost);
+    expect((screen.getByTestId('mailbox-smtp-host') as HTMLInputElement).placeholder).toBe(zh.settings.mailboxConnector.smtpHost);
     fireEvent.change(address, { target: { value: 'self@163.com' } });
     fireEvent.change(screen.getByTestId('mailbox-auth-code'), { target: { value: 'not-a-login-password' } });
     fireEvent.click(screen.getByTestId('mailbox-connect'));
@@ -119,6 +127,8 @@ describe('MailboxConnectorCard', () => {
     mount();
     const card = await screen.findByTestId('mailbox-connector-card');
     expect(card.textContent).toContain(en.settings.mailboxConnector.title);
+    expect(card.textContent).toContain(en.settings.mailboxConnector.address);
+    expect((screen.getByTestId('mailbox-address') as HTMLInputElement).placeholder).toBe(en.settings.mailboxConnector.address);
     expect(card.textContent).toContain('Connected · 12 messages in inbox');
     expect(card.textContent).not.toMatch(CJK);
     expect(card.textContent).toContain(cardCopy().hint);

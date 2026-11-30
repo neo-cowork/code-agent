@@ -24,6 +24,15 @@ const EMPTY_REMOTE: MailboxCardState = {
   inboxCount: null,
 };
 
+function Field(props: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="block text-xs text-zinc-400">
+      <span className="mb-1 block">{props.label}</span>
+      {props.children}
+    </label>
+  );
+}
+
 function failureSentence(
   copy: {
     auth_failed: string;
@@ -145,62 +154,78 @@ export function MailboxConnectorCard() {
         <p className="mt-3 text-xs leading-relaxed text-zinc-200" data-testid="mailbox-status">{statusText}</p>
       )}
       <div className="mt-3 space-y-2">
-        <Input
-          type="email"
-          inputSize="sm"
-          aria-label={copy.address}
-          data-testid="mailbox-address"
-          value={address}
-          disabled={busy !== null}
-          onChange={(event) => {
-            setAddress(event.target.value);
-            setHostsTouched(false);
-            setFailure(null);
-          }}
-        />
-        {showServers && (
-          <>
-            <Input
-              type="text"
-              inputSize="sm"
-              aria-label={copy.imapHost}
-              data-testid="mailbox-imap-host"
-              value={imapValue}
-              disabled={busy !== null}
-              onChange={(event) => {
-                setHostsTouched(true);
-                setImapHost(event.target.value);
-                if (!smtpHost) setSmtpHost(smtpValue);
-              }}
-            />
-            <Input
-              type="text"
-              inputSize="sm"
-              aria-label={copy.smtpHost}
-              data-testid="mailbox-smtp-host"
-              value={smtpValue}
-              disabled={busy !== null}
-              onChange={(event) => {
-                setHostsTouched(true);
-                setSmtpHost(event.target.value);
-                if (!imapHost) setImapHost(imapValue);
-              }}
-            />
-          </>
-        )}
-        {!connected && (
+        <Field label={copy.address}>
           <Input
-            type="password"
+            type="email"
             inputSize="sm"
-            aria-label={copy.authCode}
-            data-testid="mailbox-auth-code"
-            value={authCode}
+            id="mailbox-address"
+            placeholder={copy.address}
+            aria-label={copy.address}
+            data-testid="mailbox-address"
+            value={address}
             disabled={busy !== null}
             onChange={(event) => {
-              setAuthCode(event.target.value);
+              setAddress(event.target.value);
+              setHostsTouched(false);
               setFailure(null);
             }}
           />
+        </Field>
+        {showServers && (
+          <>
+            <Field label={copy.imapHost}>
+              <Input
+                type="text"
+                inputSize="sm"
+                id="mailbox-imap-host"
+                placeholder={copy.imapHost}
+                aria-label={copy.imapHost}
+                data-testid="mailbox-imap-host"
+                value={imapValue}
+                disabled={busy !== null}
+                onChange={(event) => {
+                  setHostsTouched(true);
+                  setImapHost(event.target.value);
+                  if (!smtpHost) setSmtpHost(smtpValue);
+                }}
+              />
+            </Field>
+            <Field label={copy.smtpHost}>
+              <Input
+                type="text"
+                inputSize="sm"
+                id="mailbox-smtp-host"
+                placeholder={copy.smtpHost}
+                aria-label={copy.smtpHost}
+                data-testid="mailbox-smtp-host"
+                value={smtpValue}
+                disabled={busy !== null}
+                onChange={(event) => {
+                  setHostsTouched(true);
+                  setSmtpHost(event.target.value);
+                  if (!imapHost) setImapHost(imapValue);
+                }}
+              />
+            </Field>
+          </>
+        )}
+        {!connected && (
+          <Field label={copy.authCode}>
+            <Input
+              type="password"
+              inputSize="sm"
+              id="mailbox-auth-code"
+              placeholder={copy.authCode}
+              aria-label={copy.authCode}
+              data-testid="mailbox-auth-code"
+              value={authCode}
+              disabled={busy !== null}
+              onChange={(event) => {
+                setAuthCode(event.target.value);
+                setFailure(null);
+              }}
+            />
+          </Field>
         )}
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
