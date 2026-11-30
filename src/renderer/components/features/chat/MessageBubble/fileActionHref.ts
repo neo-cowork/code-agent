@@ -5,7 +5,8 @@ export function parseFileActionHref(href: string | undefined) {
   if (!match) return null;
   const [, action, separator, payload] = match;
   if (separator === '?') {
-    return { action, target: new URLSearchParams(payload).get('path') };
+    // File paths use percent escapes. A literal plus is part of the filename.
+    return { action, target: new URLSearchParams(payload.replace(/\+/g, '%2B')).get('path') };
   }
   if (separator === ':') {
     try {

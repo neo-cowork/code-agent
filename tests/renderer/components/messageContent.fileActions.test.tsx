@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MessageContent } from '../../../src/renderer/components/features/chat/MessageBubble/MessageContent';
@@ -37,8 +37,10 @@ describe('MessageContent file actions', () => {
   it.each([
     ['!open:sub/quarter%20one.html', '打开文件', 'sub/quarter one.html'],
     ['!open?path=sub%2Fa%2Bb.html', '打开文件', 'sub/a+b.html'],
+    ['!open?path=notes/C++.html', '打开文件', 'notes/C++.html'],
     ['!preview:report%20draft.html', '预览文件', 'report draft.html'],
     ['!preview?unused=wrong&path=report%2Bdraft.html', '预览文件', 'report+draft.html'],
+    ['!preview?path=q3+final.html', '预览文件', 'q3+final.html'],
     ['!open:out/data(v2)/target.html', '打开文件', 'out/data(v2)/target.html'],
     ['!preview:out/one`two`/target.html', '预览文件', 'out/one`two`/target.html'],
     ['!preview:raw%ZZ.html', '预览文件', 'raw%ZZ.html'],
@@ -59,7 +61,7 @@ describe('MessageContent file actions', () => {
       fireEvent.click(button);
       await waitFor(() => expect(preview).toHaveBeenCalledExactlyOnceWith(target));
     } finally {
-      useAppStore.setState({ openPreview, workingDirectory });
+      act(() => useAppStore.setState({ openPreview, workingDirectory }));
     }
   });
 
@@ -69,6 +71,33 @@ describe('MessageContent file actions', () => {
     expect(html.match(/<button\b/g)).toHaveLength(1);
     expect(html).toContain('example.html</button>');
     expect(html).toContain('已保存在当前任务文件夹里，577 字节。');
+  });
+
+  it.each([
+    ['`notes)final.html`(!open:notes)final.html)', 'notes)final.html', 'notes)final.html'],
+    ['`Report`(!preview?path=out/q3)final.html)', 'Report', 'out/q3)final.html'],
+  ])('repairs an unmatched closing parenthesis in %s without truncating the path', async (content, label, target) => {
+    const { openPreview, workingDirectory } = useAppStore.getState();
+    const preview = vi.fn();
+    useAppStore.setState({ openPreview: preview, workingDirectory: '' });
+    try {
+      const view = render(<MessageContent content={content} isUser={false} />);
+      fireEvent.click(await view.findByRole('button', { name: label }));
+      expect.soft(view.container.textContent).toBe(label);
+      expect.soft(preview).toHaveBeenCalledExactlyOnceWith(target);
+    } finally {
+      act(() => useAppStore.setState({ openPreview, workingDirectory }));
+    }
+  });
+
+  it.each([
+    ['`example.html`(!open:example.html)已保存。', 'example.html已保存。'],
+    ['`example.html`(!open:example.html)。后续说明)', 'example.html。后续说明)'],
+    ['(`example.html`(!open:example.html))', '(example.html)'],
+  ])('keeps adjacent prose punctuation out of the destination: %s', async (content, expectedText) => {
+    const view = render(<MessageContent content={content} isUser={false} />);
+    expect(await view.findByRole('button', { name: 'example.html' })).toBeTruthy();
+    expect(view.container.textContent).toBe(expectedText);
   });
 
   it.each([

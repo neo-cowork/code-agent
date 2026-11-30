@@ -9,22 +9,39 @@ const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMathPandoc);
 const actionSuffix = /\(!(?:open|preview)(?=[:?)])/y;
 const fileActionMarkup = /\(!(?:open|preview)[:?)]/;
 
-function destinationEnd(source: string, start: number, limit: number): number | undefined {
+function readActionSuffix(source: string, start: number, limit: number) {
   actionSuffix.lastIndex = start;
   if (!actionSuffix.test(source)) return;
 
+  const payloadStart = actionSuffix.lastIndex;
+  const literalCloses: number[] = [];
+  let end: number | undefined;
   let depth = 1;
-  for (let pos = actionSuffix.lastIndex; pos < limit; pos++) {
+  for (let pos = payloadStart; pos < limit; pos++) {
     const char = source[pos];
-    if (/[\s<>`]/.test(char)) return;
+    if (/[\s<>`]/.test(char)) break;
     if (char === '\\' && /[()\\]/.test(source[pos + 1] ?? '')) {
       pos++;
     } else if (char === '(') {
       depth++;
     } else if (char === ')' && --depth === 0) {
-      return pos + 1;
+      if (end !== undefined) literalCloses.push(end - 1);
+      end = pos + 1;
+      // Only a contiguous path continuation with another close can turn this
+      // delimiter into a literal parenthesis. Bare actions have no payload.
+      if (pos === payloadStart || !/[\p{L}\p{N}._/%~+\\-]/u.test(source[end] ?? '')) break;
+      depth = 1;
     }
   }
+  if (end === undefined) return;
+
+  let suffix = '';
+  let cursor = start;
+  for (const pos of literalCloses) {
+    suffix += source.slice(cursor, pos) + '\\';
+    cursor = pos;
+  }
+  return { end, suffix: suffix + source.slice(cursor, end) };
 }
 
 /** Repair an inline code label followed by a file action destination in prose. */
@@ -48,13 +65,13 @@ export function normalizeFileActionLinks(source: string): string {
         || next?.type !== 'text' || next.position?.start.offset !== end
         || source[start - 1] === '!' || /[\r\n]/.test(source.slice(start, end))) return;
 
-      const suffixEnd = destinationEnd(source, end, limit);
-      if (suffixEnd === undefined) return;
+      const action = readActionSuffix(source, end, limit);
+      if (!action) return;
 
       // An inline code label is literal, including Markdown punctuation in the filename.
       const label = child.value.replace(/[\\[\]*_~<&$`]/g, (char) => `&#${char.charCodeAt(0)};`);
-      result += source.slice(cursor, start) + '[' + label + ']' + source.slice(end, suffixEnd);
-      cursor = suffixEnd;
+      result += source.slice(cursor, start) + '[' + label + ']' + action.suffix;
+      cursor = action.end;
     });
   };
   visit(parser.parse(source));
