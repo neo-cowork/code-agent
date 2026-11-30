@@ -4,6 +4,7 @@
 
 import React, { useState } from 'react';
 import type { SessionStatus } from '@shared/contract';
+import { USER_DENIED_SUGGESTION_IDS, USER_DENIED_SUGGESTION_SOURCE } from '@shared/constants/followUpSuggestions';
 import { useI18n } from '../../../../hooks/useI18n';
 import { formatRelativeTime } from '../../../../utils/i18nTime';
 
@@ -23,6 +24,25 @@ interface SuggestionBarProps {
 }
 
 const CATEGORY_ORDER = ['plan_step', 'desktop_task', 'workspace_signal'] as const;
+
+type UserDeniedChip = keyof typeof USER_DENIED_SUGGESTION_IDS;
+const USER_DENIED_CHIPS = Object.keys(USER_DENIED_SUGGESTION_IDS) as UserDeniedChip[];
+
+/** 拒绝审批后的固定建议：host 只发 id，这里认出是哪一条；不认识的 id 返回 undefined。 */
+function userDeniedChip(suggestion: Suggestion): UserDeniedChip | undefined {
+  if (suggestion.source !== USER_DENIED_SUGGESTION_SOURCE) return undefined;
+  return USER_DENIED_CHIPS.find((chip) => USER_DENIED_SUGGESTION_IDS[chip] === suggestion.id);
+}
+
+/**
+ * 能上屏的建议：拒绝审批后的固定建议只认已知 id（文案按 id 取），其余来源去掉空文本。
+ * ChatInput 收到 suggestions_update 时先过一遍，输入框上方那一格的「有没有内容」才和这里一致。
+ */
+export function keepRenderableSuggestions<T extends Suggestion>(suggestions: readonly T[]): T[] {
+  return suggestions.filter((s) => (
+    s.source === USER_DENIED_SUGGESTION_SOURCE ? userDeniedChip(s) !== undefined : s.text.trim().length > 0
+  ));
+}
 
 function hasRecoveryCategories(suggestions: Suggestion[]): boolean {
   return suggestions.some((s) => s.category);
@@ -117,20 +137,26 @@ const RecoveryPanel: React.FC<Omit<SuggestionBarProps, 'lastTurnStatus'>> = ({ s
 };
 
 export const SuggestionBar: React.FC<SuggestionBarProps> = ({ suggestions, onSelect, lastTurnStatus }) => {
-  if (lastTurnStatus !== 'completed' || suggestions.length === 0) return null;
+  const { t } = useI18n();
+  // 渲染时按当前界面语言取文案：切换语言后芯片跟着换，点芯片填进输入框的也是这句
+  const chips = keepRenderableSuggestions(suggestions).map((s) => {
+    const chip = userDeniedChip(s);
+    return chip ? { ...s, text: t.suggestionBar.userDenied[chip] } : s;
+  });
+  if (lastTurnStatus !== 'completed' || chips.length === 0) return null;
 
-  if (hasRecoveryCategories(suggestions)) {
-    return <RecoveryPanel suggestions={suggestions} onSelect={onSelect} />;
+  if (hasRecoveryCategories(chips)) {
+    return <RecoveryPanel suggestions={chips} onSelect={onSelect} />;
   }
 
   return (
     <div className="flex flex-wrap gap-2 px-3 py-2">
-      {suggestions.map(s => (
+      {chips.map(s => (
         <button
           key={s.id}
           type="button"
           onClick={() => onSelect(s.text)}
-          className="px-3 py-1.5 text-xs bg-surface-subtle text-text-secondary rounded-full hover:bg-surface-hover transition-colors truncate max-w-[200px] border border-border-default"
+          className="px-3 py-1.5 text-xs bg-surface-subtle text-text-secondary rounded-full hover:bg-surface-hover transition-colors truncate max-w-[260px] border border-border-default"
         >
           {s.text}
         </button>

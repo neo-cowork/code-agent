@@ -4,7 +4,7 @@ import type { Session, SessionStatus } from '@shared/contract';
 import type { BackgroundTaskUpdateEvent } from '@shared/contract/sessionState';
 import { IPC_CHANNELS, type SessionStatusUpdateEvent, type SessionUpdatedEvent } from '@shared/ipc';
 import ipcService from '../services/ipcService';
-import { isTerminalRecoverySessionStatus } from '../utils/streamRecoveryMessage';
+import { isStreamRecoveryMessage, isTerminalRecoverySessionStatus } from '../utils/streamRecoveryMessage';
 import { useAppStore } from './appStore';
 import { usePendingStopStore } from './pendingStopStore';
 import { rememberLastViewedSession } from './sessionBootDraft';
@@ -22,8 +22,13 @@ type NormalizableSession = Session & { messageCount?: number; turnCount?: number
 const handleTerminalStatusReconcile = createTerminalStatusReconciler({
   getCurrentSessionId: () => useSessionStore.getState().currentSessionId,
   getLastMessage: () => {
-    const { messages } = useSessionStore.getState();
-    return messages[messages.length - 1];
+    const last = useSessionStore.getState().messages.at(-1);
+    // A late page can have assistant text from a partial snapshot or tool-call message
+    // without ever seeing turn_start. That text cannot satisfy terminal reconciliation.
+    if (last && (isStreamRecoveryMessage(last) || last.toolCalls?.some((call) => !call.result))) {
+      return undefined;
+    }
+    return last;
   },
   reloadSession: (sessionId) => useSessionStore.getState().switchSession(sessionId, { force: true }),
   isRunActive: (sessionId) => useAppStore.getState().isSessionProcessing(sessionId),
