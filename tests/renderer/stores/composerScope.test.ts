@@ -20,6 +20,7 @@ import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { toast } from '../../../src/renderer/hooks/useToast';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { LIBRARY_PIN_CHANGED_EVENT } from '../../../src/renderer/components/features/knowledge/libraryPinEvents';
 
 vi.mock('../../../src/renderer/hooks/useToast', () => ({
   toast: { show: vi.fn(), warning: vi.fn(), info: vi.fn(), error: vi.fn(), success: vi.fn() },
@@ -285,8 +286,19 @@ describe('composerStore handoffActiveScopeToSession', () => {
     const store = useComposerStore.getState();
     store.setPendingPinItemIds(['missing-file-pin']);
 
-    await store.handoffActiveScopeToSession('sess-unreadable');
+    const pinChanged = vi.fn();
+    window.addEventListener(LIBRARY_PIN_CHANGED_EVENT, pinChanged);
+    try {
+      await store.handoffActiveScopeToSession('sess-unreadable');
+    } finally {
+      window.removeEventListener(LIBRARY_PIN_CHANGED_EVENT, pinChanged);
+    }
 
-    expect(toast.error).toHaveBeenCalledWith(zh.library.pinFileUnreadable);
+    expect(toast.error).toHaveBeenCalledWith(
+      zh.library.pinFileUnreadable,
+      expect.objectContaining({ label: zh.library.pinFileUnreadableAction }),
+    );
+    // 一批里可读的文件已经落库：chip 要按 host 现状刷新，不能停在失败前的旧列表
+    expect(pinChanged).toHaveBeenCalled();
   });
 });

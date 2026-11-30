@@ -9,6 +9,15 @@
 //    pin 落到旧会话或来不及随首条消息进入新会话。
 // ============================================================================
 
+import { toast } from '../hooks/useToast';
+import { createLogger } from '../utils/logger';
+
+const logger = createLogger('SessionPinQueue');
+
+// pin 屏障的等待上限：略长于发送路径自己的 15 秒超时回滚（那条路径先触发并放弃发送）；
+// 没有超时回滚的发送（目标发送）靠它放行，不让屏障无限挂住
+const PIN_FLUSH_MAX_WAIT_MS = 20_000;
+
 const inFlightBySession = new Map<string, Promise<void>>();
 const pendingCreateTasks = new Set<Promise<void>>();
 
@@ -46,7 +55,7 @@ export function flushPendingSessionPins(sessionId: string | null | undefined): P
   if (pendingCreateTasks.size === 0 && (!sessionId || !inFlightBySession.has(sessionId))) {
     return null;
   }
-  return (async () => {
+  const settle = (async () => {
     while (pendingCreateTasks.size > 0) {
       await Promise.all([...pendingCreateTasks]);
     }
@@ -57,14 +66,27 @@ export function flushPendingSessionPins(sessionId: string | null | undefined): P
       await current;
     }
   })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const capped = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      logger.warn('Pin flush exceeded max wait, releasing send barrier', { sessionId, maxWaitMs: PIN_FLUSH_MAX_WAIT_MS });
+      resolve();
+    }, PIN_FLUSH_MAX_WAIT_MS);
+  });
+  return Promise.race([settle, capped]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
-export function resolveLibraryPinErrorMessage(
+/** 引用资料读不到时给「改用上传」动作，其余失败给通用提示。 */
+export function showLibraryPinError(
   error: unknown,
-  copy: { pinFailed: string; pinFileUnreadable: string },
-): string {
+  copy: { pinFailed: string; pinFileUnreadable: string; pinFileUnreadableAction: string },
+  requestUpload: () => void,
+): void {
   if (error instanceof Error && error.message.includes('LIBRARY_FILE_UNREADABLE')) {
-    return copy.pinFileUnreadable;
+    toast.error(copy.pinFileUnreadable, { label: copy.pinFileUnreadableAction, onClick: requestUpload });
+    return;
   }
-  return copy.pinFailed;
+  toast.error(copy.pinFailed);
 }

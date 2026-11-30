@@ -340,8 +340,38 @@ describe('资料库 @ 选中关闭面板且下一次 Enter 发送', () => {
     });
 
     await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith(zh.library.pinFileUnreadable);
+      expect(toast.error).toHaveBeenCalledWith(
+        zh.library.pinFileUnreadable,
+        expect.objectContaining({ label: zh.library.pinFileUnreadableAction }),
+      );
     });
+  });
+
+  it('FB-2140：读不到文件的提示带「改用上传」动作，点击后打开输入框的文件选择器', async () => {
+    vi.mocked(toast.error).mockClear();
+    mocks.setSessionPin.mockRejectedValueOnce(new Error('LIBRARY_FILE_UNREADABLE'));
+    const clickSpy = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      render(<ChatInput onSend={vi.fn(async () => true)} />);
+      await openLibraryRow();
+      await act(async () => {
+        fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+      });
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      const action = vi.mocked(toast.error).mock.calls[0]?.[1];
+      expect(action?.label).toBe(zh.library.pinFileUnreadableAction);
+      expect(clickSpy).not.toHaveBeenCalled();
+
+      act(() => {
+        action?.onClick();
+      });
+
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      const clicked = clickSpy.mock.contexts[0] as HTMLInputElement;
+      expect(clicked.type).toBe('file');
+    } finally {
+      clickSpy.mockRestore();
+    }
   });
   it('FB-2140：选中新资料后、写入返回前点掉已钉的另一颗 chip，新引用不被旧列表覆盖', async () => {
     const OTHER_ID = 'lib-other';

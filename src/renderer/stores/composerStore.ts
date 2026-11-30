@@ -21,9 +21,8 @@ import type { PendingCommandSelection } from '../components/features/chat/ChatIn
 import { getSessionPin, setSessionPin } from '../services/libraryClient';
 import {
   enqueueSessionPinTask,
-  resolveLibraryPinErrorMessage,
+  showLibraryPinError,
 } from '../services/sessionPinQueue';
-import { toast } from '../hooks/useToast';
 import { languages } from '../i18n';
 import { notifyLibraryPinChanged } from '../components/features/knowledge/libraryPinEvents';
 import {
@@ -157,6 +156,9 @@ interface ComposerState extends ComposerSlotSnapshot {
    * pin 物化到 host，专家 bind 到新会话；发起槽清空。
    */
   handoffActiveScopeToSession: (newSessionId: string, sourceScopeKey?: ComposerScopeKey) => Promise<void>;
+  /** 递增一次 = 请求打开输入框的「上传图片或文件」选择器（InputAddMenu 订阅并响应） */
+  filePickerRequestId: number;
+  requestFilePicker: () => void;
   setPendingPinItemIds: (ids: string[]) => void;
   togglePendingPinItemId: (itemId: string) => void;
   hydrateFromSession: (sessionId: string | null, workingDirectory: string | null) => void;
@@ -327,10 +329,14 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
         notifyLibraryPinChanged(newSessionId);
       } catch (error) {
         const copy = languages[useAppStore.getState().language]?.library ?? languages.zh.library;
-        toast.error(resolveLibraryPinErrorMessage(error, copy));
+        showLibraryPinError(error, copy, () => get().requestFilePicker());
+        notifyLibraryPinChanged(newSessionId);
       }
     }
   },
+
+  filePickerRequestId: 0,
+  requestFilePicker: () => set((state) => ({ filePickerRequestId: state.filePickerRequestId + 1 })),
 
   setPendingPinItemIds: (ids) =>
     set({ pendingPinItemIds: dedupeWorkbenchIds(ids) }),

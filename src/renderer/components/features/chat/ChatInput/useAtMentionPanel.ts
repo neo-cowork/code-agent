@@ -19,7 +19,7 @@ import type { Session } from '@shared/contract/session';
 import { getSessionPin, listLibraryItems, setSessionPin } from '../../../../services/libraryClient';
 import {
   enqueueSessionPinTask,
-  resolveLibraryPinErrorMessage,
+  showLibraryPinError,
   trackPendingCreatePin,
 } from '../../../../services/sessionPinQueue';
 import { getProjectArtifacts, listProjects } from '../../../../services/projectClient';
@@ -28,7 +28,6 @@ import { useComposerStore } from '../../../../stores/composerStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { notifyLibraryPinChanged } from '../../knowledge/libraryPinEvents';
 import { useI18n } from '../../../../hooks/useI18n';
-import { toast } from '../../../../hooks/useToast';
 import { getProjectDisplayName } from '../../../../utils/projectDisplayName';
 import { isImeKeyEvent, useImeCompositionRef } from './imeCompositionGuard';
 import {
@@ -112,6 +111,7 @@ export function useAtMentionPanel(params: UseAtMentionPanelParams) {
   const { t } = useI18n();
   const isComposingRef = useImeCompositionRef();
   const pendingPinItemIds = useComposerStore((s) => s.pendingPinItemIds);
+  const requestFilePicker = useComposerStore((s) => s.requestFilePicker);
   // FB-3095：会话附件候选只对「面板所在会话 = 当前会话」生效——sessionStore.messages
   // 是 currentSessionId 的消息列表，别的会话不能拿它凑候选。响应式订阅 messages：
   // 切走再切回、或新消息附件落库后行即时更新。
@@ -290,7 +290,7 @@ export function useAtMentionPanel(params: UseAtMentionPanelParams) {
               await persistPinOnSession(created.id);
               notifyLibraryPinChanged(created.id);
             } catch (error) {
-              toast.error(resolveLibraryPinErrorMessage(error, t.library));
+              showLibraryPinError(error, t.library, requestFilePicker);
             }
           }),
         );
@@ -306,7 +306,7 @@ export function useAtMentionPanel(params: UseAtMentionPanelParams) {
             await persistPinOnSession(targetId);
             notifyLibraryPinChanged(targetId);
           } catch (error) {
-            toast.error(resolveLibraryPinErrorMessage(error, t.library));
+            showLibraryPinError(error, t.library, requestFilePicker);
           }
         }),
       );
@@ -326,9 +326,9 @@ export function useAtMentionPanel(params: UseAtMentionPanelParams) {
       .catch((error) => {
         setSessionPinnedIds(prev);
         notifyLibraryPinChanged(sessionId);
-        toast.error(resolveLibraryPinErrorMessage(error, t.library));
+        showLibraryPinError(error, t.library, requestFilePicker);
       });
-  }, [sessionPinnedIds, sessionId, t]);
+  }, [sessionPinnedIds, sessionId, t, requestFilePicker]);
 
   const groupLimit = groupLimitForTab(activeTab);
   const libraryRows = useMemo(

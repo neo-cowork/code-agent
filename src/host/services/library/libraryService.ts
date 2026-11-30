@@ -377,7 +377,7 @@ export class LibraryService {
     const unreadable = new Set<string>();
     for (const item of items) {
       if (existingIds.has(item.id)) continue;
-      if ((item.kind === 'upload' || item.kind === 'artifact') && !/^[a-z][a-z\d+.-]*:\/\//i.test(item.pathOrUri)) {
+      if ((item.kind === 'upload' || item.kind === 'artifact' || item.kind === 'capture') && !/^[a-z][a-z\d+.-]*:\/\//i.test(item.pathOrUri)) {
         try {
           fs.accessSync(item.pathOrUri, fs.constants.R_OK);
         } catch {

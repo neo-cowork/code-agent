@@ -417,9 +417,8 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     closeGoalConfirm();
     const resetSentSelection = captureSuccessfulSendReset();
     try {
-      // 目标发送没有 15 秒回滚：pin 等待只给同样的上限，超时照常发（不让输入框空着又发不出去）
       const pinFlush = flushPendingSessionPins(currentSessionId);
-      if (pinFlush) await settleSendWithinTimeout(pinFlush.then(() => true));
+      if (pinFlush) await pinFlush;
       const sent = await onSend(goalEnvelope);
       if (sent === false) {
         onComposerDraftSendSettled?.('failure');
