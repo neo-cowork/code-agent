@@ -84,7 +84,7 @@ const CATEGORY_LABELS: Record<string, string> = {
  * Returns null if no memories exist or on any error.
  * Designed to be lightweight and non-blocking for the agent loop.
  */
-export function buildSeedMemoryBlock(projectPath?: string): string | null {
+export function buildSeedMemoryBlock(projectPath?: string, excludeEntryIds: readonly string[] = []): string | null {
   try {
     const db = getDatabase();
     if (!db?.isReady) return null;
@@ -117,11 +117,14 @@ export function buildSeedMemoryBlock(projectPath?: string): string | null {
     // 用量淘汰与 packed 注入同口径（N-MEM-EVICT-NEVER-READ-FU1）：stale_used / never_used
     // 的记忆不再经 fallback 回流——否则 packed 路全排除返回 null 时，fallback 会把暂停的
     // 记忆原样注入，暂停形同虚设。memoryInjectionPauses 自身 fail-open（扫描出错返回空
-    // 集合并 warn），故这里不重复包 try/catch。
+    // 集合并 warn），故这里不重复包 try/catch。调用方的 excludeEntryIds 与 packed 路同口径排除
+    // （常驻偏好块已注入的条目不再经回落以「只作背景」的口径重复出现在 <user-memory>）。
     const pausedEntryIds = memoryInjectionPauses(db);
-    const memories = candidates.filter(
-      (memory) => !pausedEntryIds.has(storedMemoryToEntry(memory).id),
-    );
+    const excluded = new Set(excludeEntryIds);
+    const memories = candidates.filter((memory) => {
+      const entryId = storedMemoryToEntry(memory).id;
+      return !pausedEntryIds.has(entryId) && !excluded.has(entryId);
+    });
 
     if (!memories || memories.length === 0) {
       logger.debug('[SeedMemory] No memories found, skipping injection');

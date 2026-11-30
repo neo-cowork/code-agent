@@ -548,6 +548,29 @@ describe('memoryUsageEviction（seed 注入用量淘汰）', () => {
     expect(after).toContain(`[#${paused.rowId}]`);
   });
 
+  // 返修（PR#3785 ai-review）：query 没有可匹配的词时 bootstrap 落到 fallback；常驻偏好块已注入的
+  // 条目经调用方 excludeEntryIds 排除，不再以「只作背景」的口径重复出现在 <user-memory>。
+  it('fallback ④：常驻偏好块真实注入的条目 id 传进来后，回落块不再带上它', async () => {
+    vi.useFakeTimers({ now: NOW });
+    const preference = await createManualMemoryEntry(
+      currentDb(),
+      { content: 'I prefer Chinese replies, keep answers short', kind: 'user' },
+      { actor: 'user_manual' },
+    );
+    const keeper = await mirrorEntry('fb-pref-keeper', 'zircgfbprefkeeper');
+    const preferenceRowId = currentDb().findMemoryByEntryId(preference.entry.id)?.id;
+    if (!preferenceRowId) throw new Error('mirror row missing for manual preference');
+
+    // 不传排除时回落会带上这条偏好（改动前 bootstrap 的调用就是这样）
+    expect(buildSeedMemoryBlock()).toContain(`[#${preferenceRowId}]`);
+    // 传的是常驻偏好块真实注入的 entryId（光文件 id）：与回落按镜像行算出的 id 同源
+    const injected = (await buildPackedManualPreferences({}))?.packed.items.map((item) => item.entryId) ?? [];
+    expect(injected).toEqual([preference.entry.id]);
+    const block = buildSeedMemoryBlock(undefined, injected);
+    expect(block).toContain(`[#${keeper.rowId}]`);
+    expect(block).not.toContain(`[#${preferenceRowId}]`);
+  });
+
   // ---- N-MEM-SOURCE-WRONG-FEEDBACK：回复下方「不对 / 过时了」负反馈 ----
   // 全部走真实 SQLite + flagMemoryInjection / clearMemoryInjectionFlag 公共入口 +
   // buildPackedSeedMemory / buildSeedMemoryBlock 两条注入通道，无手搓替身。

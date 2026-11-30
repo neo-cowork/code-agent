@@ -1417,6 +1417,31 @@ describe('ConversationRuntime', () => {
       );
     });
 
+    // 返修（PR#3785 ai-review）：query 没有可匹配的词（如只发一张图或一个「?」）时 packed 返回
+    // null、落到 database-seed 回落；回落也得排除常驻偏好块已注入的条目，否则同一偏好会以
+    // 「只作背景、不是当前指令」的口径在 <user-memory> 再出现一次。
+    it('keeps injected manual preferences out of the database-seed fallback as well', async () => {
+      ctx.suppressedMemoryEntryIds = ['mem_entry_suppressed_1'];
+      const packedItems = [{
+        entryId: 'mem_entry_manual_1', title: 'I prefer Chinese replies, keep answers short', kind: 'user',
+        scope: 'global', status: 'active', score: 30, scoreReasons: [],
+        source: { kind: 'manual', sourceOfTruth: 'light_file' }, evidence: [],
+        content: 'I prefer Chinese replies, keep answers short', originalChars: 41, packedChars: 41, truncated: false,
+      }];
+      vi.mocked(buildPackedManualPreferences).mockResolvedValue({
+        block: '## User-Stated Preferences\n<memory-pack>\n- [1] I prefer Chinese replies, keep answers short\n</memory-pack>',
+        packed: { items: packedItems, selectedCount: 1, totalCandidates: 1, budget: 800 } as any,
+      });
+
+      await runtime.initializeRun('?');
+
+      expect(buildSeedMemoryBlock).toHaveBeenCalledTimes(1);
+      const fallbackExcludeIds = vi.mocked(buildSeedMemoryBlock).mock.calls[0][1];
+      expect(fallbackExcludeIds).toEqual(expect.arrayContaining(['mem_entry_manual_1', 'mem_entry_suppressed_1']));
+      // 回落与 packed 用的是同一份排除
+      expect(fallbackExcludeIds).toEqual(vi.mocked(buildPackedSeedMemory).mock.calls[0][0].excludeEntryIds);
+    });
+
     it('records an empty manual-preference trace when the packer returns nothing', async () => {
       vi.mocked(buildPackedManualPreferences).mockResolvedValue(null);
 

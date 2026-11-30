@@ -285,23 +285,25 @@ async function injectSeedMemory(
       }
 
       let memorySource = 'memory-packer';
+      // packed 与 database-seed 回落同一份排除：常驻偏好块已注入的条目不在 <user-memory> 再出现。
+      const userMemoryExcludeIds = [
+        ...new Set([
+          ...(ctx.suppressedMemoryEntryIds || []),
+          ...(manualPreferences?.packed.items.map((item) => item.entryId) ?? []),
+        ]),
+      ];
       const packedSeedMemory = await buildPackedSeedMemory({
         projectPath: ctx.workingDirectory,
         sessionId: ctx.sessionId,
         query: userMessage,
-        excludeEntryIds: [
-          ...new Set([
-            ...(ctx.suppressedMemoryEntryIds || []),
-            ...(manualPreferences?.packed.items.map((item) => item.entryId) ?? []),
-          ]),
-        ],
+        excludeEntryIds: userMemoryExcludeIds,
       });
       let userMemoryBlock = packedSeedMemory?.block ?? null;
       // 空包 = 有 query 但没有记忆命中：明确不注入，不回落到 database-seed 的最近 10 条。
       const packerMatchedNothing = packedSeedMemory?.packed.items.length === 0;
       if (!userMemoryBlock && !packerMatchedNothing) {
         memorySource = 'database-seed';
-        userMemoryBlock = buildSeedMemoryBlock(ctx.workingDirectory);
+        userMemoryBlock = buildSeedMemoryBlock(ctx.workingDirectory, userMemoryExcludeIds);
       }
       if (userMemoryBlock) {
         const memoryPrompt = [
