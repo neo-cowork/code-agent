@@ -14,6 +14,7 @@ import {
   CAPABILITY_HUB_TAB_BY_SETTINGS_TAB,
   canAccessSettingsTab,
   isSettingsTabCapabilityAvailable,
+  resolveSettingsDeepLink,
   type SettingsTab,
 } from './settingsTabs';
 import type { BundledHostCapabilityId } from '@shared/contract/bundledHostCapability';
@@ -32,6 +33,8 @@ export interface SettingsEntry {
 export interface SearchSettingsOptions extends AccessSubject {
   installedCapabilities?: ReadonlySet<BundledHostCapabilityId>;
   externalImportAvailable?: boolean;
+  /** 设置页当前真实展示的 tab id（buildSettingsTabs 的输出）；给了就只列其中的 tab。 */
+  visibleTabs?: ReadonlySet<SettingsTab>;
 }
 
 /**
@@ -228,9 +231,17 @@ export function searchSettings(query: string, options?: SearchSettingsOptions): 
   const q = query.toLowerCase().trim();
   if (!q) return [];
 
+  const visibleTabs = options?.visibleTabs;
   return SETTINGS_INDEX.filter((entry, index) => {
     const opensCapabilityHub = CAPABILITY_HUB_TAB_BY_SETTINGS_TAB[entry.tab] !== undefined;
     if (!opensCapabilityHub && !canAccessSettingsTab(entry.tab, options)) return false;
+    // 搜索可见性与侧栏同一条规则：落点在设置页内的条目，其 tab 必须在当前真实展示的
+    // tab 集合里；落点在页外（能力中心 / 自动化面板）的条目保持原行为，不走这个集合。
+    if (
+      visibleTabs
+      && !visibleTabs.has(entry.tab)
+      && resolveSettingsDeepLink(entry.tab, options?.installedCapabilities).kind === 'settings'
+    ) return false;
     if (entry.requiresExternalImport && options?.externalImportAvailable !== true) return false;
     if (entry.requiresFeature && !canAccessFeature(entry.requiresFeature, options)) return false;
     if (!isSettingsTabCapabilityAvailable(entry.tab, options?.installedCapabilities)) return false;
