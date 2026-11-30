@@ -26,6 +26,7 @@ import type {
   MCPPrompt,
   InProcessMCPServerInterface,
 } from './types';
+import { formatCuaListWindowsText } from './cuaListWindowsText';
 import { CUA_DRIVER_SERVER_NAME } from './types';
 import { normalizeMcpToolArgs } from './mcpArgsNormalize';
 import { isCuaStateV2Enabled } from './cuaStateConfig';
@@ -733,6 +734,9 @@ export class MCPToolRegistry {
         }
       }
 
+      if (serverName === CUA_DRIVER_SERVER_NAME && toolName === 'list_windows' && !result.isError) {
+        output = formatCuaListWindowsText(output, result.structuredContent);
+      }
       // Truncate oversized output to prevent context overflow
       // GAP-009: 截断前落盘完整输出，模型可用 Read/Grep 回查
       const truncatedOutput = truncateMcpOutput(output, serverName, toolName, {
@@ -796,6 +800,9 @@ export class MCPToolRegistry {
         for (const content of retryResult.content) {
           output += mcpContentToText(content, false);
         }
+      }
+      if (serverName === CUA_DRIVER_SERVER_NAME && toolName === 'list_windows' && !retryResult.isError) {
+        output = formatCuaListWindowsText(output, retryResult.structuredContent);
       }
       const structuredMetadata = buildCuaStructuredMetadata(serverName, toolName, retryResult);
 
