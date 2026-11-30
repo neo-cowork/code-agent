@@ -1759,6 +1759,17 @@ fn required_resource_failures(
         .collect()
 }
 
+fn format_required_resource_failures(resources: &[&DesktopShellResourceCheck]) -> String {
+    resources
+        .iter()
+        .map(|resource| {
+            let detail = resource.message.as_deref().unwrap_or(&resource.path);
+            format!("{} ({detail})", resource.label)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn web_server_node_env() -> &'static str {
     if cfg!(debug_assertions) {
         "development"
@@ -2065,11 +2076,7 @@ fn spawn_web_server_recording(
     record_boot_stage(app, diagnostics, DesktopShellBootStage::ResourcePreflight);
     let required_failures = required_resource_failures(&diagnostics.resources);
     if !cfg!(debug_assertions) && !required_failures.is_empty() {
-        let details = required_failures
-            .iter()
-            .map(|resource| format!("{} ({})", resource.label, resource.path))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let details = format_required_resource_failures(&required_failures);
         return Err(format!(
             "Desktop shell resource preflight failed: missing or unusable required resource(s): {details}"
         ));
