@@ -161,6 +161,8 @@ const CONSTANTS_BUCKETS: Readonly<Record<PluginConstantsNamespace, Readonly<Reco
 export class PluginRegistry {
   private plugins: Map<string, LoadedPlugin> = new Map();
   private stopWatcher: (() => void) | null = null;
+  private pauseDepth = 0;
+  private watcherWasLiveOnFirstPause = false;
   private readonly capabilitySurface = new PluginCapabilitySurface();
 
   constructor(
@@ -311,6 +313,8 @@ export class PluginRegistry {
     logger.info('Shutting down plugin system...');
 
     // Stop watching
+    this.pauseDepth = 0;
+    this.watcherWasLiveOnFirstPause = false;
     if (this.stopWatcher) {
       this.stopWatcher();
       this.stopWatcher = null;
@@ -788,15 +792,20 @@ export class PluginRegistry {
   // macOS, Node 24, 2026-11-28: 30 pauses per condition, max 4.13 ms idle, 11.26 ms with
   // SkillWatcher + three recursive watches (20k files each), 15.47 ms with added file churn.
   // All measured pauses were below the 50 ms budget.
-  pauseWatching(): boolean {
-    const wasWatching = this.stopWatcher !== null;
+  pauseWatching(): void {
+    this.pauseDepth += 1;
+    if (this.pauseDepth > 1) return;
+    this.watcherWasLiveOnFirstPause = this.stopWatcher !== null;
     this.stopWatcher?.();
     this.stopWatcher = null;
-    return wasWatching;
   }
 
   resumeWatching(): void {
-    if (!this.stopWatcher) this.startWatching();
+    if (this.pauseDepth === 0) return;
+    this.pauseDepth -= 1;
+    if (this.pauseDepth > 0) return;
+    if (this.watcherWasLiveOnFirstPause) this.startWatching();
+    this.watcherWasLiveOnFirstPause = false;
   }
 
   async installPluginFromDirectory(pluginDir: string): Promise<{
