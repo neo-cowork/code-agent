@@ -22,8 +22,9 @@ import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useAppshotsStore } from '../../../../stores/appshotsStore';
 import { useLoopStore } from '../../../../stores/loopStore';
-import { CRON_CLOUD_NOT_CONFIGURED } from '@shared/constants/cronErrors';
-import { cronClient } from '../../../../services/cronClient';
+import { CRON_CLOUD_NOT_CONFIGURED, SCHEDULE_GENERATION_FAILURE } from '@shared/constants/cronErrors';
+import { cronClient, CronHookError } from '../../../../services/cronClient';
+import { createLogger } from '../../../../utils/logger';
 import { buildPendingScheduleDraft, type ScheduleDraftController } from './useScheduleDraft';
 import { loopClient } from '../../../../services/loopClient';
 import { flushPendingSessionPins } from '../../../../services/sessionPinQueue';
@@ -71,6 +72,8 @@ import { dismissAttachmentLimitToast } from './attachmentMergeToast';
 import { useStepLimitContinue } from '../StepLimitContinue';
 import { consumeLastSendOfflineFailure, isOfflineTransportError } from '../../../../utils/offlineSend';
 import type { OfflineSendFailurePayload } from './useOfflinePendingSend';
+
+const logger = createLogger('ScheduleCreation');
 
 type VoiceInputContextValue = {
   anchor: string;
@@ -279,9 +282,18 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         throw new Error(cs.scheduleDraftInvalid);
       }
       return storePendingScheduleDraft(pending);
-    } catch {
+    } catch (error) {
       // 草案无效是我们自己抛的可读文案；其余（IPC/模型）错误不透传内部 message，只给可读提示。
-      toast.error(cs.scheduleCreateFailedPrefix + (draftInvalid ? cs.scheduleDraftInvalid : cs.scheduleGenerateFailedReason));
+      // 截断（重试后仍撞输出上限）/ 回复解析不了 / 解析出来不是定时任务，三类分开留痕。
+      const code = error instanceof CronHookError ? error.code : undefined;
+      const truncated = code === SCHEDULE_GENERATION_FAILURE.TRUNCATED;
+      const reason = draftInvalid ? 'no_schedule_intent'
+        : truncated ? 'truncated'
+          : code === SCHEDULE_GENERATION_FAILURE.PARSE ? 'parse_failed' : 'generate_failed';
+      logger.warn('Schedule draft not created', { reason, code });
+      toast.error(cs.scheduleCreateFailedPrefix + (draftInvalid
+        ? cs.scheduleDraftInvalid
+        : truncated ? cs.scheduleTruncatedReason : cs.scheduleGenerateFailedReason));
       return false;
     } finally {
       setCreatingSchedule(false);
@@ -556,7 +568,13 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       discardPendingResend();
       clearPendingCommand();
       setVoiceInputContext(null);
-      await runScheduleCreation(parsed.description);
+      const sessionAtSubmit = useSessionStore.getState().currentSessionId;
+      if (!(await runScheduleCreation(parsed.description))
+        && useSessionStore.getState().currentSessionId === sessionAtSubmit) {
+        // 没出确认卡：原命令还回输入框，用户改短后可直接重发。等待期间已经打了新字不覆盖；
+        // 已切到别的会话不还（输入框按会话清空，见 useChatInputSessionScope）。
+        setValue((current) => (current.trim() ? current : commandValue));
+      }
       return;
     }
 
