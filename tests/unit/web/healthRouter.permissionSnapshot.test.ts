@@ -1,7 +1,8 @@
 import express from 'express';
 import http from 'http';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { PermissionRequest } from '../../../src/shared/contract';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import type { PermissionRequest, UserQuestionRequest } from '../../../src/shared/contract';
 import { createHealthRouter } from '../../../src/web/routes/health';
 import {
   broadcastSSE,
@@ -35,7 +36,7 @@ function request(): PermissionRequest {
   };
 }
 
-function createApp() {
+function createApp(questions: UserQuestionRequest[] = []) {
   const app = express();
   app.use('/api', createHealthRouter({
     handlers: new Map(),
@@ -49,6 +50,7 @@ function createApp() {
     }),
     getDurableRunReady: () => true,
     getPendingPermissionRequests: () => [],
+    getPendingUserQuestions: () => questions,
   }));
   return app;
 }
@@ -178,5 +180,50 @@ describe('health SSE pending permission snapshots', () => {
     expect(text).toContain('"requiresSnapshot":false');
     expect(text).toContain('"type":"after-cursor"');
     expect(text).not.toContain('"channel":"session:status:update"');
+  });
+});
+
+describe('health SSE pending question snapshots', () => {
+  const firstQuestion: UserQuestionRequest = {
+    id: 'question-original',
+    sessionId: 'session-1',
+    questions: [{
+      question: 'Which date should we keep?',
+      header: 'Release date',
+      options: [
+        { label: 'Monday', description: 'First note' },
+        { label: 'Tuesday', description: 'Second note' },
+      ],
+    }],
+    timestamp: 100,
+  };
+
+  it('sends each pending question exactly once with its original request on a connection without a cursor', async () => {
+    const questions = [firstQuestion, { ...firstQuestion, id: 'question-second', sessionId: 'session-2' }];
+    const port = await startServer(createApp(questions));
+    const controller = new AbortController();
+    const response = await fetch(`http://127.0.0.1:${port}/api/events`, { signal: controller.signal });
+    const frames = payloads(await readSSE(response, controller));
+
+    expect(frames.filter(({ channel }) => channel === IPC_CHANNELS.USER_QUESTION_ASK)).toEqual(
+      questions.map((args) => ({ channel: IPC_CHANNELS.USER_QUESTION_ASK, args })),
+    );
+  });
+
+  it('does not resend a pending question when reconnecting from a covered cursor after the ask', async () => {
+    broadcastSSE(IPC_CHANNELS.USER_QUESTION_ASK, firstQuestion);
+    const cursor = getSSEStreamCursor();
+    broadcastSSE('agent:event', { sessionId: 'session-1', type: 'after-cursor' });
+    const port = await startServer(createApp([firstQuestion]));
+    const controller = new AbortController();
+    const response = await fetch(
+      `http://127.0.0.1:${port}/api/events?lastEventId=${cursor.seq}&streamEpoch=${encodeURIComponent(cursor.streamEpoch)}`,
+      { signal: controller.signal },
+    );
+    const text = await readSSE(response, controller);
+
+    expect(text).toContain('"requiresSnapshot":false');
+    expect(text).toContain('"type":"after-cursor"');
+    expect(payloads(text).filter(({ channel }) => channel === IPC_CHANNELS.USER_QUESTION_ASK)).toEqual([]);
   });
 });

@@ -25,6 +25,7 @@ import { isEditableTool, PermissionRequestReason } from '@shared/contract';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { describeApproval } from './describeApproval';
 import { useI18n } from '../../hooks/useI18n';
+import { useActivationClickGuard } from '../../hooks/useActivationClickGuard';
 import ipcService from '../../services/ipcService';
 import { toast } from '../../hooks/useToast';
 import { claimApprovalResponse, releaseApprovalResponse } from '../../utils/approvalResponseGuard';
@@ -182,6 +183,8 @@ export function PermissionCard({
   // N-WRITEBACK-EDIT 编辑态：draft 非 null = 正在改；只有点「按修改后发送」才会送出，Esc/放弃 = 什么都不发
   const [draft, setDraft] = useState<WritebackDraft | null>(null);
   const [viewState, setViewState] = useState<{ requestId: string; mode: DecisionCardViewMode } | null>(null);
+  const [activationHintRequestId, setActivationHintRequestId] = useState<string | null>(null);
+  const isActivationClick = useActivationClickGuard();
 
   const sourceRequest = requestOverride ?? pendingPermissionRequest;
   const sourceSessionId = requestOverride ? sessionIdOverride : pendingPermissionSessionId;
@@ -214,6 +217,7 @@ export function PermissionCard({
     && request.tool !== 'calendar_delete_event'
     && request.tool !== 'reminders_delete'
     && isSafeDefaultDeny(request);
+  const dangerActionId = safeDefaultDeny ? 'once' : undefined;
   const appGrantCard = Boolean(request?.details.targetApp?.name) && request?.forceConfirm !== true;
 
   // 新请求进来时清空选中态（ processedRequestRef 之外的生命周期，独立于记忆直发 ）
@@ -760,15 +764,21 @@ export function PermissionCard({
       directActions
       showActionDescriptions={!quietFace && Boolean(connector || sourceRequest?.details.commandGrantTarget !== undefined)}
       primaryActionId={appGrantCard && !isDangerous ? 'session' : (safeDefaultDeny ? 'deny' : 'once')}
-      dangerActionId={safeDefaultDeny ? 'once' : undefined}
-      onDirectAction={(id) => {
+      dangerActionId={dangerActionId}
+      onDirectAction={(id, event) => {
         if (id === 'edit') {
           if (request.rawArgs) setDraft(draftFromArgs(request.tool, request.rawArgs));
           return;
         }
+        if (safeDefaultDeny && id === dangerActionId && event && isActivationClick(event.nativeEvent)) {
+          setActivationHintRequestId(request.id);
+          return;
+        }
+        setActivationHintRequestId(null);
         void handleApproval(id as ApprovalLevel);
       }}
       confirmLabel={t.decisionCard.confirm}
+      statusMessage={activationHintRequestId === request.id ? p.activationClickHint : undefined}
     />
   );
 }
