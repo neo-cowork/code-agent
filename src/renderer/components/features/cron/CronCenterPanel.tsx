@@ -115,11 +115,28 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
   );
   usePageReturnPosition({ page: 'automation', runs: activeTab === 'runs' });
   const runsRequested = useAppStore((s) => s.cronCenterRunsRequested);
+  const jobDetailRequested = useAppStore((s) => s.cronCenterJobDetailRequested);
+  const [jobDetailVisit, setJobDetailVisit] = useState<{ jobId: string; sessionId?: string; visit: number } | null>(null);
   useEffect(() => {
     if (!runsRequested) return;
     setActiveTab('runs');
     useAppStore.getState().clearCronCenterRunsRequest();
   }, [runsRequested]);
+  useEffect(() => {
+    if (!jobDetailRequested) return;
+    setActiveTab('jobs');
+    setJobDetailVisit((previous) => ({
+      ...jobDetailRequested,
+      visit: (previous?.visit ?? 0) + 1,
+    }));
+    useAppStore.getState().clearCronCenterJobDetailRequest();
+  }, [jobDetailRequested]);
+  useEffect(() => {
+    if (!jobDetailRequested && jobDetailVisit
+      && (activeTab === 'runs' || (selectedJobId && selectedJobId !== jobDetailVisit.jobId))) {
+      setJobDetailVisit(null);
+    }
+  }, [activeTab, selectedJobId, jobDetailVisit, jobDetailRequested]);
   const [selectedExecutionId, setSelectedExecutionId] = useState<string | null>(
     () => readCronSearchParam('execution'),
   );
@@ -245,6 +262,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     }
     return visibleJobs.find((job) => !isBuiltinMaintenanceJob(job)) ?? null;
   }, [visibleJobs, selectedJobId]);
+  const revealLatestRun = !!jobDetailVisit && jobDetailVisit.jobId === selectedJob?.id;
 
   useEffect(() => {
     // 选中回写只在「可见列表可信」时执行。挂载首轮 render 闭包里的 isLoading 是 false，
@@ -437,6 +455,9 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
                   </div>
                 ) : (
                   <CronJobDetail
+                    key={revealLatestRun ? `${jobDetailVisit.jobId}:${jobDetailVisit.visit}` : undefined}
+                    revealLatestRun={revealLatestRun}
+                    notificationSessionId={revealLatestRun ? jobDetailVisit.sessionId : undefined}
                     job={selectedJob}
                     awaitingRun={selectedJob ? awaitingByJobId.get(selectedJob.id) ?? null : null}
                     onReviewAwaiting={() => setActiveTab('runs')}

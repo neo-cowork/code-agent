@@ -12,6 +12,7 @@
 
 import { FlatFeeBudgetNote } from './FlatFeeBudgetNote';
 import React, { useEffect, useRef, useState } from 'react';
+import type { ChannelConversation } from '@shared/contract/channel';
 import { Button } from '../../primitives/Button';
 import { Input } from '../../primitives/Input';
 import { Select } from '../../primitives/Select';
@@ -19,6 +20,20 @@ import { FormField } from '../../composites/FormField';
 import { useI18n } from '../../../hooks/useI18n';
 import { useAppStore } from '../../../stores/appStore';
 import { useChannelCatalog } from './useChannelCatalog';
+
+type CatalogGroup = ChannelConversation & { accountId: string };
+
+function resolvePreferredGroup(name: string, groups: CatalogGroup[]): CatalogGroup | 'ambiguous' | undefined {
+  const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s/gu, '');
+  const wanted = normalize(name);
+  if (!wanted) return undefined;
+  const normalizedGroups = groups.map((group) => ({ group, name: normalize(group.name) }));
+  const exact = normalizedGroups.filter((candidate) => candidate.name === wanted);
+  const matches = exact.length === 0 && Array.from(wanted).length >= 2
+    ? normalizedGroups.filter((candidate) => candidate.name.includes(wanted))
+    : exact;
+  return matches.length > 1 ? 'ambiguous' : matches[0]?.group;
+}
 
 interface CronEventScheduleFieldsProps {
   /** 绑定的通道账号 id；空 = 尚未选择（未通过护栏）。 */
@@ -35,8 +50,8 @@ interface CronEventScheduleFieldsProps {
   /** 按校验器 reason 映射出的本地化违规文案；null = 合规或未到显示时机。 */
   validationMessage: string | null;
   /**
-   * 按群名预选（/schedule event 草案的用户原话群名）：选中账号的会话目录加载完、
-   * 且用户还没手选群（chatId 空）时，目录里有同名群就自动选上。编辑器不传 = 行为不变。
+   * 按群名预选（/schedule event 草案的用户原话群名）：目录加载完且用户还没手选群时，
+   * 优先选唯一的同名群，其次选唯一包含该简称的群。编辑器不传 = 行为不变。
    */
   preferredChatName?: string;
   /**
@@ -65,6 +80,23 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
   const cc = t.cronCenter;
   const openSettingsTab = useAppStore((state) => state.openSettingsTab);
   const { accounts, accountsLoading, conversationsByAccount } = useChannelCatalog();
+  const selectedAccount = accounts.find((account) => account.id === accountId);
+  const staleAccount = Boolean(accountId && !accountsLoading && !selectedAccount);
+  const conversationState = selectedAccount ? conversationsByAccount[selectedAccount.id] : undefined;
+  const wantedName = preferredChatName?.trim();
+  const searchAccounts = autoPreselect ? accounts : accounts.filter((account) => account.id === accountId);
+  const catalogsReady = !accountsLoading && searchAccounts.every((account) => (
+    conversationsByAccount[account.id]?.loading === false
+  ));
+  const resolution = wantedName && catalogsReady
+    ? resolvePreferredGroup(wantedName, searchAccounts.flatMap((account) => (
+      conversationsByAccount[account.id].conversations.map((group) => ({ ...group, accountId: account.id }))
+    )))
+    : undefined;
+  const matchedAccountId = resolution && resolution !== 'ambiguous' ? resolution.accountId : undefined;
+  const groupInAccount = matchedAccountId === accountId && resolution !== 'ambiguous' ? resolution : undefined;
+  const matchedGroupId = groupInAccount?.id;
+  const matchedGroupName = groupInAccount?.name;
 
   // 按群名预选：回调走 ref，避免调用方内联箭头让本效应随每次渲染重跑。
   const onChatChangeRef = useRef(onChatChange);
@@ -74,16 +106,11 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
   // 换账号清空选择时，不能因为 chatId 又空了就把显式选择弹回同名群。
   const preselectedChatNamesRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!preferredChatName || chatId) return;
+    if (!preferredChatName || chatId || !selectedAccount || !catalogsReady) return;
     if (preselectedChatNamesRef.current.has(preferredChatName)) return;
-    const state = conversationsByAccount[accountId];
-    if (!state || state.loading) return;
     preselectedChatNamesRef.current.add(preferredChatName);
-    const match = state.conversations.find(
-      (conversation) => conversation.name.trim() === preferredChatName.trim(),
-    );
-    if (match) onChatChangeRef.current(match.id, match.name);
-  }, [preferredChatName, chatId, accountId, conversationsByAccount]);
+    if (matchedGroupId) onChatChangeRef.current(matchedGroupId, matchedGroupName);
+  }, [preferredChatName, chatId, selectedAccount, catalogsReady, matchedGroupId, matchedGroupName]);
 
   // 账号自动预选：只判定一次（做过判定就记下，用户之后清空/改选不会被弹回）。
   const onAccountChangeRef = useRef(onAccountChange);
@@ -97,26 +124,15 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
       onAccountChangeRef.current(accounts[0].id, accounts[0].name);
       return;
     }
-    const wanted = preferredChatName?.trim();
-    if (!wanted) {
-      accountPreselectDoneRef.current = true;
-      return;
-    }
-    const states = accounts.map((account) => conversationsByAccount[account.id]);
-    if (states.some((state) => !state || state.loading)) return;
+    if (wantedName && !catalogsReady) return;
     accountPreselectDoneRef.current = true;
-    const matches = accounts.filter((_, index) => states[index].conversations.some(
-      (conversation) => conversation.name.trim() === wanted,
-    ));
-    if (matches.length === 1) onAccountChangeRef.current(matches[0].id, matches[0].name);
-  }, [autoPreselect, accountId, accounts, accountsLoading, preferredChatName, conversationsByAccount]);
-
-  const selectedAccount = accounts.find((account) => account.id === accountId);
-  const staleAccount = Boolean(accountId && !accountsLoading && !selectedAccount);
-  const conversationState = selectedAccount ? conversationsByAccount[selectedAccount.id] : undefined;
+    const matchedAccount = accounts.find((account) => account.id === matchedAccountId);
+    if (matchedAccount) onAccountChangeRef.current(matchedAccount.id, matchedAccount.name);
+  }, [autoPreselect, accountId, accounts, accountsLoading, wantedName, catalogsReady, matchedAccountId]);
 
   const handleAccountChange = (value: string) => {
     if (value === '__unavailable__') return;
+    accountPreselectDoneRef.current = true;
     onAccountChange(value, accounts.find((account) => account.id === value)?.name);
     // 会话/群隶属于账号：换账号时旧绑定不再有意义，清掉回到「任意会话」。
     onChatChange('');
@@ -133,12 +149,9 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
   ];
 
   const chatListed = conversationState?.conversations.some((conversation) => conversation.id === chatId) ?? false;
-  const wantedName = preferredChatName?.trim();
-  const nameFoundInAccount = Boolean(wantedName && conversationState?.conversations.some(
-    (conversation) => conversation.name.trim() === wantedName,
-  ));
+  const nameFoundInAccount = Boolean(groupInAccount);
   const chatNotice = autoPreselect && !chatId
-    ? (wantedName && !nameFoundInAccount ? 'notFound' : 'any')
+    ? (resolution === 'ambiguous' ? 'ambiguous' : wantedName && !nameFoundInAccount ? 'not-found' : 'any-notice')
     : null;
   // 点名了群却没选群时确认卡会拦确认；放行入口必须是独立按钮——原生 select 重选已选中的
   // 「任意会话」不触发 change，账号没有任何群 / 只能手填时更没有别的项可切。
@@ -154,14 +167,15 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
   const chatNoticeBlock = chatNotice && (
     <div
       className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-badge-warning"
-      data-testid={chatNotice === 'notFound' ? 'cron-event-chat-not-found' : 'cron-event-chat-any-notice'}
+      data-testid={`cron-event-chat-${chatNotice}`}
     >
       <p>
-        {chatNotice === 'notFound'
+        {chatNotice === 'ambiguous' ? cc.editorChrome.eventChatAmbiguous
+          : chatNotice === 'not-found'
           ? cc.eventChatNotFoundNotice.replace('{name}', wantedName ?? '')
           : cc.eventChatAnyNotice}
       </p>
-      {wantedName && (
+      {wantedName && selectedAccount && (
         anyChosen ? (
           <p className="mt-1.5" data-testid="cron-event-chat-any-chosen">{cc.eventChatAnyChosen}</p>
         ) : (
@@ -223,6 +237,8 @@ export const CronEventScheduleFields: React.FC<CronEventScheduleFieldsProps> = (
       {selectedAccount && conversationState?.loading && (
         <p className="text-xs text-zinc-500">{cc.resultPushLoading}</p>
       )}
+
+      {!selectedAccount && chatNotice === 'ambiguous' && chatNoticeBlock}
 
       {selectedAccount && conversationState && !conversationState.loading && conversationState.supported && !conversationState.error && (
         <div>

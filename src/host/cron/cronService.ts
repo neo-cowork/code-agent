@@ -61,6 +61,7 @@ import { setChannelListenResolver } from '../channels/channelListenRegistry';
 import { getChannelManager } from '../channels/channelManager';
 import {
   deleteCronJob,
+  deleteSettledCloudGhostExecutions,
   loadCronExecutionStatus, loadCloudManualExecutionId,
   loadCronExecutionsByJob,
   loadCronLastRunAt,
@@ -185,6 +186,7 @@ export class CronService implements Disposable {
 
     // 中断可见性（maka 护栏自查 A5-④遗留）：上次运行中途被杀掉的执行记录会永远
     // 停在 running，让用户误以为还在跑。启动时先把这些残留行标记为 interrupted。
+    await deleteSettledCloudGhostExecutions();
     await markInterruptedCronExecutions();
 
     // Load jobs from database
