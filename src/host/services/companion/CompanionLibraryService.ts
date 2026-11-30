@@ -15,6 +15,7 @@ import { stripInterruptionMarkers } from './projectCompanionEvent';
 import { MODEL_OVERRIDE_METADATA_KEY, persistModelOverride, readPersistedModelOverride } from '../../session/modelOverridePersistence';
 import { getProviderHealthMonitor } from '../../model/providerHealthMonitor';
 import { getModelSessionState } from '../../session/modelSessionState';
+import { withSettingsPermissionDefault } from '../../permissions/modes';
 import { createLogger } from '../infra/logger';
 import type { AppSettings } from '../../../shared/contract';
 
@@ -193,7 +194,7 @@ export class CompanionLibraryService {
       const model = this.model(command.payload.provider, command.payload.model);
       // The command reservation is durable before this starts; identity is independent of response delivery.
       const id = `mobile-${createHash('sha256').update(`${command.deviceId}:${command.commandId}`).digest('hex')}`;
-      const session = await sm.createSession({ id, commit: write => { guard();
+      const session = await sm.createSession(withSettingsPermissionDefault({ id, commit: (write: () => void) => { guard();
         const current = getDatabase().getProjectRepo().getProject(project.id);
         if (!current || current.status === 'archived' || current.workspacePath !== project.workspacePath) throw new Error('COMPANION_PROJECT_CHANGED');
         this.gateway.commitMutation(command, write, { sessionId: id });
@@ -203,7 +204,7 @@ export class CompanionLibraryService {
         // 自动项目，会话就跑出这台设备的项目授权（命令回执/事件/历史全被拒，手机卡在「还没收到电脑确认」）。
         // 边界：手机建的每个会话都钉、且没有解钉途径——之后在电脑上给它设工作目录也不会再归进对应项目；
         // 这是有意的：会话必须留在建它的那台手机的授权范围里。
-        metadata: { [MODEL_OVERRIDE_METADATA_KEY]: { provider: model.provider, model: model.model, setAt: Date.now() }, [SESSION_PROJECT_PINNED_METADATA_KEY]: true } });
+        metadata: { [MODEL_OVERRIDE_METADATA_KEY]: { provider: model.provider, model: model.model, setAt: Date.now() }, [SESSION_PROJECT_PINNED_METADATA_KEY]: true } }));
       if (session.projectId !== project.id) throw new Error('COMPANION_PROJECT_CHANGED');
       getModelSessionState().setOverride(session.id, { provider: model.provider, model: model.model });
       return { sessionId: session.id };
