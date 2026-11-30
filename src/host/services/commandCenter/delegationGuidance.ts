@@ -1,6 +1,8 @@
 // Shared by the foreground router, admission retry and actual delegation payload.
 export const BACKGROUND_HANDOFF_SENTENCE = '我把这件事交给后台任务去做，完成后告诉你结果。';
 export const BACKGROUND_HANDOFF_SENTENCE_EN = 'I handed this to a background task and will tell you the result when it finishes.';
+export const BACKGROUND_STILL_RUNNING_SENTENCE = '这件事还在做，这次没有再开一份。完成后告诉你结果。';
+export const BACKGROUND_STILL_RUNNING_SENTENCE_EN = 'This is still in progress, so I did not start another copy. I will tell you the result when it finishes.';
 export const BACKGROUND_HANDOFF_REPLY = 'After acceptance reply only: '
   + `“${BACKGROUND_HANDOFF_SENTENCE}” Use the user’s language.`;
 

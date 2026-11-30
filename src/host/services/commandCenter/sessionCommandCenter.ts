@@ -57,6 +57,11 @@ import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../.
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
 import { composeExpandedDetailText, composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
 import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
+import {
+  closePlanningTasksForHandoff,
+  findRunningSameDeliverable,
+  linkPlanningTasksToHandoff,
+} from './sessionWorkHandoff';
 
 const logger = createLogger('SessionCommandCenter');
 
@@ -126,7 +131,7 @@ export interface SpawnSessionTaskInput {
 }
 
 export type SpawnSessionTaskResult =
-  | { outcome: 'started' | 'queued' | 'reused'; task: SessionCommandTask }
+  | { outcome: 'started' | 'queued' | 'reused' | 'already_running'; task: SessionCommandTask }
   | { outcome: 'requires_choice'; active: SessionCommandTask[] };
 
 export type SessionTaskReferenceResult =
@@ -233,6 +238,11 @@ export class SessionCommandCenter {
   }
 
   async spawn(input: SpawnSessionTaskInput, priority = false): Promise<SpawnSessionTaskResult> {
+    const alreadyRunning = findRunningSameDeliverable(this.list(input.sessionId), input);
+    if (alreadyRunning) {
+      this.linkPlanningRow(alreadyRunning);
+      return { outcome: 'already_running', task: { ...alreadyRunning } };
+    }
     const ledger = this.ledger(input.sessionId);
     const id = taskId();
     const admission = ledger.admit({
@@ -248,6 +258,7 @@ export class SessionCommandCenter {
     if (admission.outcome === 'reused') {
       const reused = this.tasks(input.sessionId).get(admission.slot.workItemId);
       if (!reused) throw new Error(`Reused task ${admission.slot.workItemId} is missing from the session ledger`);
+      this.linkPlanningRow(reused);
       return { outcome: 'reused', task: { ...reused } };
     }
 
@@ -288,6 +299,7 @@ export class SessionCommandCenter {
     backgroundChildAdmitted(task);
     registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId);
     this.projectTask(task);
+    this.linkPlanningRow(task);
     if (admission.outcome === 'started') this.launch(task);
     return { outcome: admission.outcome, task: { ...task } };
   }
@@ -456,6 +468,28 @@ export class SessionCommandCenter {
     this.shellCommandsByCallId.clear();
     this.pendingApprovalIdsByTask.clear();
     this.approvalWaitStartedAtByTask.clear();
+  }
+
+  private linkPlanningRow(task: SessionCommandTask): void {
+    try {
+      linkPlanningTasksToHandoff(task.sessionId, task);
+    } catch (error) {
+      logger.warn('Failed to link a planning row to its background task', {
+        taskId: task.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private closePlanningRow(task: SessionCommandTask): void {
+    try {
+      closePlanningTasksForHandoff(task);
+    } catch (error) {
+      logger.warn('Failed to close the planning row for a settled background task', {
+        taskId: task.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private tasks(sessionId: string): Map<string, SessionCommandTask> {
@@ -886,6 +920,7 @@ export class SessionCommandCenter {
       detail,
       status === 'completed' ? '任务已完成。' : status === 'cancelled' ? '任务已取消。' : '任务执行失败。',
     );
+    this.closePlanningRow(task);
     // 模型侧文本与 UI/账本 summary 分家：240 字硬切会截断 SSRF 拒绝提示里的
     // 「改走 Bash curl 审批」整句，前台拿不到可执行的下一步（FB-577）。
     task.resultText = composeModelResultText(task, detail);

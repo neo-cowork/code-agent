@@ -396,8 +396,8 @@ describe('unresolved turn task helpers', () => {
 
   it('does not invent a wait label for an unknown status at compile time', () => {
     const statuses: SessionTaskStatus[] = [
-      'pending', 'in_progress', 'completed', 'blocked', 'cancelled', 'needs_decision', 'user_action',
+      'pending', 'in_progress', 'completed', 'failed', 'blocked', 'cancelled', 'needs_decision', 'user_action',
     ];
-    expect(statuses).toHaveLength(7);
+    expect(statuses).toHaveLength(8);
   });
 });

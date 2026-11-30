@@ -27,6 +27,7 @@ const SESSION_TASK_STATUSES = [
   'pending',
   'in_progress',
   'completed',
+  'failed',
   'blocked',
   'cancelled',
   'needs_decision',
@@ -50,9 +51,9 @@ export function isUnresolvedTurnTaskStatus(
   return (UNRESOLVED_TURN_TASK_STATUSES as readonly string[]).includes(status);
 }
 
-/** 已收口：完成或主动放弃。其余五态都还开着。 */
+/** 已收口：完成、没做成、或主动放弃。其余五态都还开着。 */
 export function isClosedTaskStatus(status: SessionTaskStatus): boolean {
-  return status === 'completed' || status === 'cancelled';
+  return status === 'completed' || status === 'failed' || status === 'cancelled';
 }
 
 /** 未收口/活跃：pending、in_progress、blocked、needs_decision、user_action */
@@ -130,7 +131,7 @@ export type SessionTaskEventKind =
   | 'started'        // pending → in_progress
   | 'unstarted'      // in_progress → pending
   | 'done'           // → completed
-  | 'abandoned'      // → cancelled
+  | 'abandoned'      // → cancelled，或后台交接没做成（status=failed）
   | 'renamed'        // subject 变化
   | 'blocked'        // 新增 blockedBy 依赖，或 status → blocked
   | 'needs_decision' // status → needs_decision
@@ -237,6 +238,8 @@ function unresolvedTaskWaitLabel(status: SessionTaskStatus): string {
       return '待开始';
     case 'completed':
       return '已完成';
+    case 'failed':
+      return '未完成';
     case 'cancelled':
       return '已取消';
   }

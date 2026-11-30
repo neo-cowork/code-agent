@@ -25,6 +25,7 @@ import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
 import {
   BACKGROUND_HANDOFF_PENDING_REPLY,
   BACKGROUND_HANDOFF_SENTENCE,
+  BACKGROUND_STILL_RUNNING_SENTENCE,
 } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import {
   getToolLedgerSink,
@@ -190,7 +191,7 @@ function responseOf(calls: Array<{ id: string; name: string; arguments: Record<s
   return { type: 'tool_use', content: '', toolCalls: calls } as unknown as ModelResponse;
 }
 
-function prepare(prompt: string, overrides: Record<string, unknown> = {}) {
+function prepare(prompt: string, overrides: Record<string, unknown> = {}, turnId = 'turn-1') {
   const ctx = buildCtx({
     foregroundToolFace: true,
     workspaceScope: WORKSPACE,
@@ -199,7 +200,7 @@ function prepare(prompt: string, overrides: Record<string, unknown> = {}) {
     ...overrides,
   });
   (ctx.turn as TurnState).beginRun(prompt);
-  (ctx.turn as TurnState).beginTurn('turn-1', 'iteration-1');
+  (ctx.turn as TurnState).beginTurn(turnId, 'iteration-1');
   return ctx;
 }
 
@@ -527,6 +528,40 @@ describe('foreground narrowing gate', () => {
     expect(assistantTexts(ctx)).toEqual([BACKGROUND_HANDOFF_PENDING_REPLY]);
     expect(logState.warn.mock.calls.map(([line]) => line)).toContain('Foreground denial handoff failed');
     expect(ledgerEvents.filter((row) => row.toolName === 'delegate_task')).toHaveLength(0);
+  });
+
+  it('a follow-up handoff of the same deliverable does not start a second background task', async () => {
+    const firstPrompt = '把资料/门店销售-2026Q3.xlsx做成一份10页pptx，请用 Bash 写到工作区';
+    const ctx1 = prepare(firstPrompt);
+    const deps1 = buildDeps(ctx1);
+    const bash = { id: 'bash-ppt-1', name: 'Bash', arguments: { command: 'python3 build_ppt.py' } };
+    const first = await settleForegroundToolDenial({
+      ctx: ctx1 as unknown as RuntimeContext,
+      contextAssembly: deps1.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([bash]),
+      toolCalls: [bash] as ToolCall[],
+      planModeActive: () => false,
+    });
+    expect(first).toBe('break');
+    expect(getSessionCommandCenter().list(ctx1.sessionId)).toHaveLength(1);
+
+    const secondPrompt = '直接把资料/门店销售-2026Q3.xlsx生成10页pptx，请用 Bash';
+    const ctx2 = prepare(secondPrompt, { sessionId: ctx1.sessionId }, 'turn-2');
+    const deps2 = buildDeps(ctx2);
+    const bash2 = { id: 'bash-ppt-2', name: 'Bash', arguments: { command: 'python3 build_deck.py' } };
+    const second = await settleForegroundToolDenial({
+      ctx: ctx2 as unknown as RuntimeContext,
+      contextAssembly: deps2.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([bash2]),
+      toolCalls: [bash2] as ToolCall[],
+      planModeActive: () => false,
+    });
+
+    expect(second).toBe('break');
+    expect(getSessionCommandCenter().list(ctx1.sessionId)).toHaveLength(1);
+    expect(assistantTexts(ctx2)).toEqual([BACKGROUND_STILL_RUNNING_SENTENCE]);
   });
 
   // 没选文件夹的会话（「未分类」）：从生产入口 settleForegroundToolDenial 进，用用户的原话和多行 osascript heredoc。

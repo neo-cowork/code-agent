@@ -557,6 +557,7 @@ function todoStatus(status: TodoItem['status']): TaskRecord['steps'][number]['st
 function sessionTaskPersistentStatus(status: SessionTask['status']): TaskRecord['steps'][number]['status'] {
   if (status === 'completed') return 'completed';
   if (status === 'cancelled') return 'cancelled';
+  if (status === 'failed') return 'blocked';
   if (status === 'in_progress') return 'in_progress';
   if (status === 'blocked') return 'blocked';
   if (status === 'needs_decision') return 'needs_decision';
