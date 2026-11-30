@@ -8,11 +8,15 @@ import { recordApprovedRmSettlementTargets } from '../../../session/approvedRmSe
 const RM_OPTION_WORDS = /(^|[\s;&|(])((?:\/usr)?(?:\/bin\/)?rm)((?:[ \t]+-[A-Za-z]+)+)(?=[ \t])/g;
 
 /**
- * Called when a tool call of the run ends. A Bash rm whose literal file operands are still on disk
+ * Called when a tool call of the run ends. A Bash rm whose literal operands are still on disk
  * did not delete them, whatever the run reports later: refused before any approval, denied, blocked
- * by the sandbox, or failed behind a trailing `; echo "exit=$?"`. Those files join the run's
+ * by the sandbox, or failed behind a trailing `; echo "exit=$?"`. Those paths join the run's
  * settlement record, so the settle-time check judges the task by what is on disk. A call handed to a
  * background task never ends here: it is sealed as a tool message without a tool_call_end.
+ *
+ * Directories join the record only when the call failed (`result.success === false`): a refused
+ * `rm -rf dir` leaves the directory, but a successful call may recreate it inside the same
+ * command (`rm -rf dist && npm run build`) and must not mark the task failed.
  */
 export function recordUnfinishedRmSettlementTargets(
   sessionId: string,
@@ -28,5 +32,9 @@ export function recordUnfinishedRmSettlementTargets(
   const workdir = call.arguments.working_directory;
   const cwd = typeof workdir === 'string' && workdir.trim() ? path.resolve(runCwd, workdir) : runCwd;
   const { targets } = extractApprovedRmTargets(command.replace(RM_OPTION_WORDS, '$1$2'), cwd);
-  if (targets?.length) recordApprovedRmSettlementTargets(sessionId, runId, targets, 'unfinished_rm');
+  if (targets?.length) {
+    recordApprovedRmSettlementTargets(sessionId, runId, targets, 'unfinished_rm', {
+      includeDirectories: result.success === false,
+    });
+  }
 }
