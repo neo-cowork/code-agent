@@ -10,6 +10,7 @@ export function recordApprovedRmSettlementTargets(
   runId: string | undefined,
   paths: readonly string[],
   source: 'approval' | 'unfinished_rm' = 'approval',
+  options?: { includeDirectories?: boolean },
 ): void {
   if (!sessionId || paths.length === 0) return;
   const runs = targetsBySession.get(sessionId) ?? new Map<string | undefined, Set<string>>();
@@ -19,12 +20,13 @@ export function recordApprovedRmSettlementTargets(
   for (const path of paths) {
     if (otherRunTargetCount + targets.size >= BACKGROUND_TASK_MAX_LEFTOVER_PATHS) break;
     try {
-      if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) targets.add(path);
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat?.isFile() || (options?.includeDirectories === true && stat?.isDirectory())) targets.add(path);
     } catch {
-      // Only track files whose presence at approval time is known.
+      // Only track paths whose presence at record time is known.
     }
   }
-  // Nothing new (no file left, already tracked, or at the cap): an already tracked run keeps its record.
+  // Nothing new (no target left, already tracked, or at the cap): an already tracked run keeps its record.
   if (targets.size === trackedBefore) return;
   runs.set(runId, targets);
   targetsBySession.set(sessionId, runs);
