@@ -3,14 +3,17 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorkbenchMcpRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import {
+  buildWorkbenchMcpRegistryItem,
+  type WorkbenchMcpRegistryItem,
+} from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import { __resetWorkbenchCapabilityQuickActionStateForTests } from '../../../src/renderer/hooks/useWorkbenchCapabilityQuickActionRunner';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
-const { mockInvokeDomain, mockRunQuickAction, mockUseInChat, mockLanguage } = vi.hoisted(() => ({
+const { mockInvokeDomain, mockUseInChat, mockLanguage } = vi.hoisted(() => ({
   mockInvokeDomain: vi.fn(),
-  mockRunQuickAction: vi.fn(),
   mockUseInChat: vi.fn(),
   mockLanguage: { value: 'zh' as 'zh' | 'en' },
 }));
@@ -29,6 +32,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
 });
 
 vi.mock('../../../src/renderer/hooks/useMcpStatus', () => ({
+  requestMcpStatusReload: vi.fn(),
   useMcpStatus: () => ({
     status: { connectedServers: [], toolCount: 0, resourceCount: 0 },
     serverStates: [],
@@ -55,15 +59,6 @@ vi.mock('../../../src/renderer/hooks/useWorkbenchInsights', () => ({
     connectorHistory: [],
     mcpHistory: [],
     skillHistory: [],
-  }),
-}));
-
-vi.mock('../../../src/renderer/hooks/useWorkbenchCapabilityQuickActionRunner', () => ({
-  useWorkbenchCapabilityQuickActionRunner: () => ({
-    runningActionKey: null,
-    actionErrors: {},
-    completedActions: {},
-    runQuickAction: mockRunQuickAction,
   }),
 }));
 
@@ -137,7 +132,9 @@ describe('MCPSettings connector focus landing', () => {
 
   afterEach(() => {
     cleanup();
-    useAppStore.setState({ settingsCapabilityFocus: null });
+    __resetWorkbenchCapabilityQuickActionStateForTests();
+    mcpServers.length = 0;
+    useAppStore.setState({ settingsCapabilityFocus: null, showCapabilityHub: false, capabilityHubTab: 'experts' });
     delete (window.HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
   });
 
@@ -214,6 +211,40 @@ describe('MCPSettings connector focus landing', () => {
 
     expect(screen.queryByTestId('capability-focus-banner')).toBeNull();
     expect(card.classList.contains('connector-focus-ring')).toBe(false);
+  });
+
+  it('lands on the failing github card and closes its detail without resend feedback', async () => {
+    mcpServers.push(buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id: 'github',
+      label: 'GitHub',
+      selected: false,
+      enabled: true,
+      status: 'error',
+      error: 'Connection closed',
+      toolCount: 0,
+      resourceCount: 0,
+    }));
+    useAppStore.getState().openCapabilityHub('connectors');
+    const openCapabilityHub = vi.spyOn(useAppStore.getState(), 'openCapabilityHub');
+    try {
+      render(<MCPSettings />);
+      const card = screen.getByTestId('mcp-connector-card-github');
+      fireEvent.click(card);
+      expect(screen.getByRole('dialog', { name: 'GitHub' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '打开设置' }));
+
+      const banner = await screen.findByText('已回到连接器页，GitHub 的卡片在这里。');
+      expect(openCapabilityHub).toHaveBeenCalledWith('connectors');
+      expect(useAppStore.getState()).toMatchObject({ showCapabilityHub: true, capabilityHubTab: 'connectors' });
+      expect(screen.queryByRole('dialog', { name: 'GitHub' })).toBeNull();
+      expect(scrollIntoView.mock.instances[0]).toBe(card);
+      expect(banner.closest('[role="status"]')).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/重发|resend/i);
+      process.stdout.write(`hub tab: ${useAppStore.getState().capabilityHubTab} | sheet unmounted: ${screen.queryByRole('dialog', { name: 'GitHub' }) === null} | card scrolled: ${scrollIntoView.mock.instances[0] === card} | banner: ${banner.textContent}\n`);
+    } finally {
+      openCapabilityHub.mockRestore();
+    }
   });
 
   it('en：引导横幅 "From setup: connect <name>"，不含内部 id', () => {

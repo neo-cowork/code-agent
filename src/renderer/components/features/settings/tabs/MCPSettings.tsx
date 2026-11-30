@@ -21,7 +21,7 @@ import { useMcpStatus } from '../../../../hooks/useMcpStatus';
 import { useStaleGuardedLoadingSet } from '../../../../hooks/useStaleGuardedLoadingSet';
 import { useWorkbenchInsights } from '../../../../hooks/useWorkbenchInsights';
 import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCapabilityRegistry';
-import { useWorkbenchCapabilityQuickActionRunner } from '../../../../hooks/useWorkbenchCapabilityQuickActionRunner';
+import { useConnectorSettingsQuickAction } from '../../../../hooks/useConnectorSettingsQuickAction';
 import { useAuthStore } from '../../../../stores/authStore';
 import { useAppStore } from '../../../../stores/appStore';
 import { Button, Toggle } from '../../../primitives';
@@ -111,14 +111,7 @@ export const MCPSettings: React.FC = () => {
   } = useMcpStatus();
   const { mcpServers } = useWorkbenchCapabilityRegistry();
   const { history } = useWorkbenchInsights();
-  const {
-    runningActionKey,
-    actionErrors,
-    completedActions,
-    runQuickAction,
-  } = useWorkbenchCapabilityQuickActionRunner();
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [message, setMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editorInitialConfig, setEditorInitialConfig] = useState<Partial<McpServerConfig> | undefined>(undefined);
   const [serverInstallStates, setServerInstallStates] = useState<Record<string, 'installing' | 'cancelling'>>({});
@@ -129,6 +122,8 @@ export const MCPSettings: React.FC = () => {
     end: endDiscoverAction,
   } = useStaleGuardedLoadingSet();
   const [activeSheetTarget, setActiveSheetTarget] = useState<WorkbenchCapabilityTarget | null>(null);
+  const { runningActionKey, actionErrors, completedActions, runQuickAction, message, setMessage } =
+    useConnectorSettingsQuickAction(setActiveSheetTarget, mcpText.toast.returnToConnector);
   const [pendingDisconnectServerId, setPendingDisconnectServerId] = useState<string | null>(null);
   // 推荐目录：内置数据为初始值，云端下发到达后覆盖
   const [mcpCatalog, setMcpCatalog] = useState<McpCatalogPayload>(getBuiltinMcpCatalogPayload);
@@ -486,12 +481,36 @@ export const MCPSettings: React.FC = () => {
     );
   };
 
+  const messageBanner = message && (
+    <div
+      role="status"
+      className={`flex items-center gap-2 rounded-md px-3 py-2 ${message.connectorId ? 'w-full' : 'mb-3'} ${
+        message.type === 'success'
+          ? 'bg-green-500/10 text-badge-success'
+          : message.type === 'info'
+            ? 'bg-sky-500/10 text-badge-info'
+            : 'bg-red-500/10 text-badge-danger'
+      }`}
+    >
+      {message.type === 'success' ? (
+        <CheckCircle className="h-4 w-4" />
+      ) : message.type === 'info' ? (
+        <KeyRound className="h-4 w-4" />
+      ) : (
+        <AlertCircle className="h-4 w-4" />
+      )}
+      <span className="text-sm">{message.text}</span>
+    </div>
+  );
+
   // 页头走四 tab 共用的 HubTabHeader；连接器内部不再按连接状态切 tab。
   const hubHeader = (
     <HubTabHeader
       testId="mcp-hub-header"
       title={t.capabilityHub.tabConnectors}
-    />
+    >
+      {message?.connectorId ? messageBanner : null}
+    </HubTabHeader>
   );
 
   if (isLoading) {
@@ -567,27 +586,7 @@ export const MCPSettings: React.FC = () => {
           {mcpText.grid.connectedSummaryMiddle}{visibleServerSummary.total}{mcpText.grid.connectedSummarySuffix}
         </div>
 
-        {message && (
-          <div
-            role="status"
-            className={`mb-3 flex items-center gap-2 rounded-md px-3 py-2 ${
-              message.type === 'success'
-                ? 'bg-green-500/10 text-badge-success'
-                : message.type === 'info'
-                  ? 'bg-sky-500/10 text-badge-info'
-                  : 'bg-red-500/10 text-badge-danger'
-            }`}
-          >
-            {message.type === 'success' ? (
-              <CheckCircle className="h-4 w-4" />
-            ) : message.type === 'info' ? (
-              <KeyRound className="h-4 w-4" />
-            ) : (
-              <AlertCircle className="h-4 w-4" />
-            )}
-            <span className="text-sm">{message.text}</span>
-          </div>
-        )}
+        {!message?.connectorId && messageBanner}
       </SettingsSection>
 
       <div className="space-y-6" data-testid="connector-grid">
@@ -978,6 +977,7 @@ export const MCPSettings: React.FC = () => {
         runningActionKey={runningActionKey}
         actionError={activeSheetCapability ? actionErrors[activeSheetCapability.key] : null}
         completedAction={activeSheetCapability ? completedActions[activeSheetCapability.key] : null}
+        quickActionOrigin="connectorsPage"
         onQuickAction={runQuickAction}
         onClose={() => setActiveSheetTarget(null)}
       />

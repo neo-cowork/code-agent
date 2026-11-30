@@ -18,6 +18,7 @@ import {
   getWorkbenchCapabilityQuickActions,
   getWorkbenchCapabilityQuickActionFeedback,
   type WorkbenchQuickAction,
+  type WorkbenchQuickActionOrigin,
 } from '../../utils/workbenchQuickActions';
 
 interface WorkbenchCapabilitySheetLiteProps {
@@ -28,6 +29,7 @@ interface WorkbenchCapabilitySheetLiteProps {
   runningActionKey: string | null;
   actionError?: string | null;
   completedAction?: { kind: WorkbenchQuickAction['kind']; completedAt: number } | null;
+  quickActionOrigin?: WorkbenchQuickActionOrigin;
   onQuickAction: (
     capability: WorkbenchCapabilityRegistryItem,
     action: WorkbenchQuickAction,
@@ -229,6 +231,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   runningActionKey,
   actionError,
   completedAction,
+  quickActionOrigin,
   onQuickAction,
   onClose,
 }) => {
@@ -239,7 +242,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   const status = getWorkbenchCapabilityStatusPresentation(capability, { locale: 'zh' });
   const lifecycleRows = getLifecycleRows(capability);
   const quickActions = getWorkbenchCapabilityQuickActions(capability, { includeUnselected: true });
-  const feedback = getWorkbenchCapabilityQuickActionFeedback(capability, completedAction);
+  const feedback = getWorkbenchCapabilityQuickActionFeedback(capability, completedAction, quickActionOrigin);
   const actionSummary = historyItem ? formatWorkbenchHistoryActionSummary(historyItem.topActions, { maxActions: 3 }) : null;
   const effectiveBlockedReason = blockedReason || getWorkbenchCapabilityBlockedState(capability) || null;
 

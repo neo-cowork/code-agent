@@ -237,10 +237,17 @@ export function getWorkbenchCapabilityQuickActions(
   }
 }
 
+export type WorkbenchQuickActionOrigin = 'chat' | 'connectorsPage';
+
 export function getWorkbenchCapabilityQuickActionFeedback(
   capability: WorkbenchCapabilityRegistryItem,
   completion?: WorkbenchQuickActionCompletion | null,
+  origin: WorkbenchQuickActionOrigin = 'chat',
 ): WorkbenchQuickActionFeedback | null {
+  if (origin === 'connectorsPage' && completion?.kind === 'open_mcp_settings') {
+    return null;
+  }
+
   if (completion?.kind === 'disconnect_connector') {
     return {
       tone: 'info',

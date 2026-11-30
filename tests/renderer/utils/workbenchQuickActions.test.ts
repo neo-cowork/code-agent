@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { WorkbenchMcpRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import {
+  buildWorkbenchMcpRegistryItem,
+  type WorkbenchMcpRegistryItem,
+} from '../../../src/renderer/utils/workbenchCapabilityRegistry';
 import {
   getWorkbenchCapabilityQuickActionFeedback,
   getWorkbenchCapabilityQuickActions,
@@ -12,6 +15,26 @@ const invalidMcpTokenError = [
 ].join(' ');
 
 describe('workbenchQuickActions', () => {
+  it('keeps the MCP settings resend hint for chat and suppresses it on the Connectors page', () => {
+    const capability = buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id: 'github',
+      label: 'GitHub',
+      selected: true,
+      enabled: true,
+      status: 'error',
+      error: 'Connection closed',
+      toolCount: 0,
+      resourceCount: 0,
+    });
+    const completion = { kind: 'open_mcp_settings', completedAt: 1 } as const;
+    const chatFeedback = getWorkbenchCapabilityQuickActionFeedback(capability, completion);
+    const connectorsFeedback = getWorkbenchCapabilityQuickActionFeedback(capability, completion, 'connectorsPage');
+    expect(chatFeedback?.message).toContain('修好后重发这条消息');
+    expect(connectorsFeedback).toBeNull();
+    process.stdout.write(`default chat feedback: ${chatFeedback?.message} | Connectors page feedback: ${connectorsFeedback}\n`);
+  });
+
   it('builds the shortest-path quick actions for blocked capabilities', () => {
     const skillActions = getWorkbenchCapabilityQuickActions({
       kind: 'skill',
