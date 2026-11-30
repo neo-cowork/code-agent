@@ -123,4 +123,30 @@ describe('PermissionCard delete consequence names', () => {
   ] as const)('%s: 单文件删除保持原句', (language, expected) => {
     expect(consequenceOf(singleFile, language)).toBe(expected);
   });
+
+  it.each([
+    ['zh', '将写入 notes.txt（约 1 个文件），可能覆盖现有内容。', '更多选项与详情'],
+    ['en', 'Writes notes.txt (1 file) and may overwrite existing content.', 'More options & details'],
+  ] as const)('%s: rm --help > notes.txt names the truncated file and keeps the command', (language, expected, expandLabel) => {
+    const request = {
+      ...plainRmFiveLogs,
+      id: 'delete-redirect',
+      details: { command: 'rm --help > notes.txt' },
+    };
+    expect(consequenceOf(request, language)).toBe(expected);
+    fireEvent.click(screen.getByRole('button', { name: expandLabel }));
+    expect(screen.getByText('rm --help > notes.txt', { exact: true }).textContent).toBe('rm --help > notes.txt');
+  });
+
+  it.each([
+    ['zh', '将永久删除 >（约 1 个文件），不进回收站。'],
+    ['en', 'Permanently deletes > (1 file) without using Trash.'],
+  ] as const)('%s: rm of a quoted > names that file', (language, expected) => {
+    const request = {
+      ...plainRmFiveLogs,
+      id: 'delete-quoted-gt',
+      details: { command: "rm '>'" },
+    };
+    expect(consequenceOf(request, language)).toBe(expected);
+  });
 });

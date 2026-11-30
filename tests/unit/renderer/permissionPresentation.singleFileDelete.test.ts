@@ -82,3 +82,53 @@ it.each(['rm - --help', 'rm -rf - --help'])(
     expect(permissionConsequence(request, en, 'en')).toBe(en.decisionCard.permission.consequenceDeleteUnnamed);
   },
 );
+
+it.each([
+  'rm --help > notes.txt',
+  'rm --version > "notes.txt"',
+  'rm -h >notes.txt',
+  'rm > notes.txt',
+  'rm -- > notes.txt',
+  'rm>notes.txt',
+  'rm --help > notes.txt > err.txt',
+])('%s does not claim that nothing is deleted when a redirect truncates a file', (command) => {
+  const request = commandRequest(command);
+  const chinese = permissionConsequence(request, zh);
+  const english = permissionConsequence(request, en, 'en');
+  expect(chinese).not.toBe(zh.decisionCard.permission.consequenceDeleteNoTarget);
+  expect(english).not.toBe(en.decisionCard.permission.consequenceDeleteNoTarget);
+  expect(chinese).not.toMatch(/不会删除任何文件/u);
+  expect(english).not.toMatch(/deletes nothing/u);
+  expect(isSafeDefaultDeny(request)).toBe(true);
+  if (command.includes('err.txt')) {
+    expect(chinese).toBe('将写入 notes.txt、err.txt（约 2 个文件），可能覆盖现有内容。');
+    expect(english).toBe('Writes notes.txt, err.txt (2 files) and may overwrite existing content.');
+    return;
+  }
+  expect(chinese).toBe('将写入 notes.txt（约 1 个文件），可能覆盖现有内容。');
+  expect(english).toBe('Writes notes.txt (1 file) and may overwrite existing content.');
+});
+
+it.each(["rm '>'", 'rm ">"', "rm -- '>'", 'rm \\>'])(
+  '%s names the literal > operand instead of claiming nothing is deleted',
+  (command) => {
+    const request = commandRequest(command);
+    expect(permissionConsequence(request, zh)).toBe('将永久删除 >（约 1 个文件），不进回收站。');
+    expect(permissionConsequence(request, en, 'en')).toBe('Permanently deletes > (1 file) without using Trash.');
+    expect(isSafeDefaultDeny(request)).toBe(true);
+  },
+);
+
+it('keeps a real rm operand named when a redirect is also present', () => {
+  const request = commandRequest('rm a.txt > notes.txt');
+  expect(permissionConsequence(request, zh)).toBe('将永久删除 a.txt（约 1 个文件），不进回收站。');
+  expect(permissionConsequence(request, en, 'en')).toBe('Permanently deletes a.txt (1 file) without using Trash.');
+});
+
+it('still says a help-only rm deletes nothing when the redirect cannot truncate a file', () => {
+  for (const command of ['rm --help > /dev/null', 'rm --help < notes.txt', 'rm --help 2>&1']) {
+    const request = commandRequest(command);
+    expect(permissionConsequence(request, zh)).toBe(zh.decisionCard.permission.consequenceDeleteNoTarget);
+    expect(permissionConsequence(request, en, 'en')).toBe(en.decisionCard.permission.consequenceDeleteNoTarget);
+  }
+});
