@@ -303,14 +303,27 @@ export class CronCloudRuntime {
       (run.runId != null && run.runId === pending.runId)
       || (run.action === 'started' && !run.runId)
     );
-    const executionIdOverride = matchesPending
+    let executionIdOverride = matchesPending
       ? pending.localExecutionId
       : (run.runId
         ? this.settledManualRunIds.get(run.runId) ?? this.deps.loadManualExecutionId?.(active.definition.id, run.runId)
         : undefined);
+    const manualRunLinked = executionIdOverride !== undefined;
+    // 无 runId 的 started 帧落 `cloud:<jobId>:<runAtMs>`；带 runId 的帧对回同一行（join key 是
+    // jobId + runAtMs，runId 内部的时间戳不能用）——不回落则一次云端运行写两行，started 行永远停在 running。
+    let joinedStartedRow = false;
+    if (executionIdOverride === undefined && run.runId) {
+      const startedFrameId = `cloud:${run.jobId}:${run.runAtMs ?? run.ts}`;
+      if (this.deps.loadExecutionStatus(startedFrameId) !== undefined) {
+        executionIdOverride = startedFrameId;
+        joinedStartedRow = true;
+      }
+    }
     const targetId = executionIdOverride ?? `cloud:${run.runId ?? `${run.jobId}:${run.runAtMs ?? run.ts}`}`;
     const status = this.deps.loadExecutionStatus(targetId);
-    if (status && status !== 'running' && status !== 'pending') {
+    // 进程在两帧之间重启时 started 行已被翻成 interrupted：finished 帧仍要落终态，不能按终态去重丢弃。
+    const finishAfterInterrupt = joinedStartedRow && run.action === 'finished' && status === 'interrupted';
+    if (status && status !== 'running' && status !== 'pending' && !finishAfterInterrupt) {
       if (matchesPending && run.action === 'finished') {
         this.pendingManualRuns.delete(run.jobId);
         if (run.runId) this.rememberSettledManualRun(run.runId, pending.localExecutionId);
@@ -326,7 +339,7 @@ export class CronCloudRuntime {
     if (executionIdOverride && run.runId) await this.deps.persistExecution(execution, run.runId);
     else await this.deps.persistExecution(execution);
     if (run.action === 'finished') {
-      await this.deps.onCompleted(active.definition, execution, executionIdOverride !== undefined, run.summary);
+      await this.deps.onCompleted(active.definition, execution, manualRunLinked, run.summary);
     }
   }
 }
