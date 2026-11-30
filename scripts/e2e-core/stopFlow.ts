@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { outcomeWordsEn, outcomeWordsZh } from '../../src/renderer/i18n/outcomeWords';
 import { BACKGROUND_TASK_PREANNOUNCE } from '../../src/shared/constants/backgroundTaskPreannounce';
 import { describeRows, expectDb, family, inSessions, lastAssistantText } from './db';
-import type { FlowDef } from './types';
+import type { AttemptEnv, FlowDef } from './types';
 import { approveCard, driveTurn, openFolderSession, sendMessage, sleep, waitFor } from './ui';
 
 // 跑长任务途中点停止：四页逐页抓取 + 汇总，dogfood 模型至少要几十秒才做得完，够点到停止键。
@@ -29,6 +29,17 @@ const CANCELLED_STATUS = new RegExp(`^\\s*(?:${[outcomeWordsZh, outcomeWordsEn].
 function delegationRowSelector(turnId: string): string {
   const escaped = turnId.replace(/["\\]/g, '\\$&');
   return `[data-trace-turn-id="${escaped}"] ${DELEGATION_ROW}`;
+}
+
+async function hasStoppedHandoffPreview(env: AttemptEnv, promise: string): Promise<boolean> {
+  const { data } = await env.readDb();
+  // 第二问尚未发送。Stop 会先保存流式正文及取消标记，再发出本轮终态。
+  // 委派工具执行前的预告没有 tool call 或结构化正文，也没有委派工具执行记录。
+  const ids = [env.sessionIds[0]];
+  const partial = inSessions(data.messages, ids).filter((message) => message.role === 'assistant').at(-1);
+  return partial?.tool_calls === null && partial.content_parts === null
+    && typeof partial.content === 'string' && partial.content.trim() === `${promise}\n\n[cancelled]`
+    && !inSessions(data.toolEvents, ids).some((event) => event.tool_name === 'delegate_task');
 }
 
 /** /api/events 抓的原始 SSE 里属于某个会话的事件（data 行 JSON）。 */
@@ -178,9 +189,14 @@ export const f09: FlowDef = {
           // 中断行在状态词前另有图标；只匹配状态词的 span，不把图标或任务标题算进去。
           const cancelled = env.page.locator(`${rowSelector} span:not([title])`).filter({ hasText: CANCELLED_STATUS, visible: true });
           const promise = env.page.locator(ASSISTANT_BODY).filter({ hasText: handoffPromise, visible: true });
-          await waitFor('同一委派行可见且已取消，交付承诺已撤回', async () =>
-            await row.count() === 1 && await row.isVisible() && await cancelled.first().isVisible()
-            && !await promise.first().isVisible(), 20_000);
+          let stoppedPreview: boolean | undefined;
+          await waitFor('同一委派行可见且已取消，交付承诺已撤回或已证实为停止时保留的预告', async () => {
+            if (await row.count() !== 1 || !await row.isVisible() || !await cancelled.first().isVisible()) return false;
+            if (!await promise.first().isVisible()) return true;
+            stoppedPreview ??= await hasStoppedHandoffPreview(env, handoffPromise);
+            return stoppedPreview;
+          }, 20_000);
+          if (stoppedPreview) env.note('停止发生在委派工具执行前，保留了流式预告');
         } else {
           // 等消息列表重新渲染，并核对停止前实际看到的助手正文仍在。
           const output = env.scratch.visibleOutput;

@@ -184,6 +184,35 @@ describe('e2e-core F09 stopFlow', () => {
     expect(sendMessageMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each([false, true])('accepts a retained stopped preview only before tool execution (delegate executed: %s)', async (executed) => {
+    const promise = BACKGROUND_TASK_PREANNOUNCE.zh.generic;
+    const env = createEnv();
+    const replySnapshot = await env.readDb();
+    vi.mocked(env.readDb).mockResolvedValueOnce({
+      ...replySnapshot,
+      data: {
+        ...replySnapshot.data,
+        messages: [{
+          session_id: 'session-f09', role: 'assistant', content: `\n\n${promise}\n\n[cancelled]`,
+          metadata: '{"correlation":{"turnId":"turn-stop"}}', tool_calls: null, content_parts: null,
+        }],
+        toolEvents: executed ? [{ session_id: 'session-f09', tool_name: 'delegate_task', phase: 'begin' }] : [],
+      },
+    });
+    env.sessionIds = [];
+    document.body.innerHTML = STOP_HTML + turn(bodyNode([promise], true), delegationRow('正在派出后台任务'));
+    await f09.steps[0].run(env);
+    document.body.innerHTML = COMPOSER_HTML + turn(cancelledRow, bodyNode([promise], false));
+    if (executed) {
+      await expect(f09.steps[2].run(env)).rejects.toThrow('同一委派行可见且已取消，交付承诺已撤回');
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(f09.steps[2].run(env)).resolves.toBeUndefined();
+      expect(env.note).toHaveBeenCalledWith('停止发生在委派工具执行前，保留了流式预告');
+      expect(sendMessageMock).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it.each([
     ['the recorded row is gone', turn() + `<div data-trace-turn-id="t2">${cancelledRow}</div>`],
     ['the recorded row is still running', turn(delegationRow('<span>正在派出后台任务</span><span title="已取消 ·">已取消 ·</span>'))],
