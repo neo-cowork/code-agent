@@ -7,7 +7,7 @@
 import { useState } from 'react';
 import type React from 'react';
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { IPCRequest } from '../../../src/shared/ipc';
 import { MODEL_MAX_TOKENS } from '../../../src/shared/constants';
 
@@ -125,13 +125,13 @@ async function send() {
   return view.result;
 }
 
-const rendererWarns = (warn: ReturnType<typeof vi.spyOn>) => warn.mock.calls
+const rendererWarns = (warn: MockInstance<typeof console.warn>) => warn.mock.calls
   .filter(([line]) => String(line).includes('[ScheduleCreation] Schedule draft not created'))
   .map(([, meta]) => meta);
 const hostWarns = (message: string) => h.hostWarn.mock.calls.filter(([, logged]) => logged === message).map(([, , data]) => data);
 
 describe('/schedule 解析回复撞 max_tokens', () => {
-  let warn: ReturnType<typeof vi.spyOn>;
+  let warn: MockInstance<typeof console.warn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
