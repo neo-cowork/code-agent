@@ -172,7 +172,7 @@ export function ToolCallDisplay({
   const backgroundTasks = useBackgroundTaskStore((state) => state.tasks);
   const sessionId = mediaContext?.sessionId || currentSessionId;
   const parkedToolCallIdsBySession = useParkedToolCallIds(sessionId, toolCall.result === undefined);
-  const envWaitingTarget = useEnvParkedTarget(sessionId, toolCall.id);
+  const envWaiting = useEnvParkedTarget(sessionId, toolCall.id);
   const awaitingApproval = toolCall.result === undefined
     && isToolCallAwaitingApproval(toolCall.id, sessionId, {
       pendingPermissionRequest,
@@ -343,7 +343,7 @@ export function ToolCallDisplay({
           }
         }}
       >
-        <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaitingTarget)} />
+        <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaiting)} />
         {delegationPresentation
           ? <DelegationHeader presentation={delegationPresentation} />
           : <ToolHeader
@@ -351,14 +351,16 @@ export function ToolCallDisplay({
               status={status}
               awaitingApproval={awaitingApproval}
               interruptionReason={interruptionReason}
-              envWaitingTarget={envWaitingTarget}
+              envWaitingTarget={envWaiting?.target}
+              envWaitingLogin={envWaiting?.login}
+              envWaitingRuntime={envWaiting?.isRuntime}
               showDetailName={canExpand && expanded}
               hideStatusLabel={Boolean(receipt) || status === 'error'}
             />}
         {receipt && (
           <ToolReceiptMeta receipt={receipt} />
         )}
-        {!receipt && !isQuestion && status !== 'error' && toolCall.result && toolCall.result.metadata?.recovered !== true && !delegationPresentation && !(delegationTool && displayToolCall.result?.output === '') && toolCall.name !== 'list_session_candidates' && !expanded && !isBashTool(toolCall) && status !== 'interrupted' && (
+        {!receipt && !isQuestion && !askUserRecord && status !== 'error' && toolCall.result && toolCall.result.metadata?.recovered !== true && !delegationPresentation && !(delegationTool && displayToolCall.result?.output === '') && toolCall.name !== 'list_session_candidates' && !expanded && !isBashTool(toolCall) && status !== 'interrupted' && (
           <span className="min-w-0 max-w-[220px] shrink truncate text-xs text-zinc-500">
             <ResultSummary toolCall={displayToolCall} inline />
           </span>

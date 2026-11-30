@@ -16,6 +16,7 @@ import {
   type WorkbenchSkillCapability,
 } from '../hooks/useWorkbenchCapabilities';
 import type { MCPServerStateSummary } from '../hooks/useMcpServerStates';
+import { workbenchMcpBlockedCopyZh } from '../i18n/workbenchCapabilityCopy';
 
 type WorkbenchCapabilityHealth = 'healthy' | 'degraded' | 'error' | 'inactive';
 type WorkbenchCapabilityInstallState = 'installed' | 'missing' | 'not_applicable';
@@ -83,7 +84,7 @@ const MCP_STATUS_LABELS_ZH: Record<WorkbenchMcpCapability['status'], string> = {
   connecting: '连接中',
   disconnected: '未连接',
   error: '错误',
-  lazy: '懒加载',
+  lazy: '需要时自动连接',
 };
 
 function buildWorkbenchCapabilityAssessment(args: {
@@ -195,6 +196,15 @@ function buildConnectorBlockedReason(connector: WorkbenchConnectorCapability): W
 }
 
 function buildMcpBlockedReason(server: WorkbenchMcpCapability): WorkbenchCapabilityBlockedState | undefined {
+  if (server.enabled === false) {
+    return {
+      code: 'mcp_disconnected',
+      detail: workbenchMcpBlockedCopyZh.disabledDetail(server.label),
+      hint: workbenchMcpBlockedCopyZh.disabledHint,
+      severity: 'warning',
+    };
+  }
+
   if (server.status === 'connected') {
     return undefined;
   }
@@ -205,6 +215,15 @@ function buildMcpBlockedReason(server: WorkbenchMcpCapability): WorkbenchCapabil
       detail: `MCP ${server.label} 当前状态为 error，本轮不会调用。`,
       hint: '去 MCP Settings 查看报错并修复后重试。',
       severity: 'error',
+    };
+  }
+
+  if (server.status === 'lazy') {
+    return {
+      code: 'mcp_disconnected',
+      detail: workbenchMcpBlockedCopyZh.lazyDetail(server.label),
+      hint: workbenchMcpBlockedCopyZh.checkStatusHint,
+      severity: 'warning',
     };
   }
 

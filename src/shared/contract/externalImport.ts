@@ -176,3 +176,42 @@ export interface ExternalMcpApplyResult {
   skipped: number;
   items: ExternalMcpApplyResultItem[];
 }
+
+// ----------------------------------------------------------------------------
+// MCP servers 保持同步（N-EXTHISTORY-IMPORT-SYNC-CONTENT-REST2）
+// ----------------------------------------------------------------------------
+
+export type McpSyncMode = 'off' | 'on' | 'paused';
+
+export interface McpSyncLastRun {
+  at: number;
+  pending: number;
+  keptNeo: number;
+}
+
+export interface PendingMcpSyncItem {
+  /** 稳定标识：configDedupKey 的 sha256 哈希（永不含原始命令或参数） */
+  itemId: string;
+  sourceId: ExternalMcpConfigSourceId;
+  name: string;
+  kind: 'stdio' | 'remote';
+  /** 供列表与确认对话框展示的命令/地址摘要（已过 secret 规则） */
+  commandSummary: string;
+  /** 被剥掉的 secret/占位符对应的 KEY 名字（仅名字，永不带值） */
+  neededEnvKeys: string[];
+}
+
+export interface McpSyncState {
+  mode: McpSyncMode;
+  available: boolean;
+  pending: PendingMcpSyncItem[];
+  lastRun?: McpSyncLastRun;
+}
+
+export interface McpSyncConfirmResult {
+  added: boolean;
+  enabled: boolean;
+  neededEnvKeys: string[];
+  reason?: 'already-exists' | 'name-conflict' | 'not-pending';
+  state: McpSyncState;
+}

@@ -74,6 +74,9 @@ export const AGENT_NEO_HELP_URL = 'https://github.com/neo-cowork/code-agent';
 /** 当前生产环境云端 API 基础 URL */
 export const PRODUCTION_CLOUD_API_URL = 'https://agentneo.vercel.app';
 
+/** MCP OAuth Client ID Metadata Document URL */
+export const MCP_OAUTH_CLIENT_METADATA_URL = `${PRODUCTION_CLOUD_API_URL}/oauth/client-metadata.json`;
+
 /** 默认云端 API 基础 URL */
 const DEFAULT_CLOUD_API_URL = PRODUCTION_CLOUD_API_URL;
 

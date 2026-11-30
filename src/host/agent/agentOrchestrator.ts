@@ -26,6 +26,7 @@ import { ToolExecutor } from '../tools/toolExecutor';
 import type { ExecutionTopology } from '../permissions';
 import { getPermissionModeManager, rolePermissionPresetToMode } from '../permissions/modes';
 import { beginRunPolicy, endRunPolicy } from '../permissions/runPolicySnapshot';
+import { registerRunGrantScopeForTurn, releaseRunGrantScope } from '../permissions/runGrantScope';
 import type { PermissionAskResult, PermissionDeliveryOutcome } from '../../shared/contract/permission';
 import { externalEngineWriteDenial } from '../services/agentEngine/agentEngineGuards';
 import type { ConfigService } from '../services/core/configService';
@@ -471,6 +472,11 @@ export class AgentOrchestrator {
            this.semanticResearchOrchestrator !== null;
   }
 
+  /** The native loop can still be attached while its completed turn is finalizing. */
+  canStop(): boolean {
+    return this.agentLoop?.canStop() ?? this.isProcessing();
+  }
+
   setResearchUserSettings(settings: Partial<ResearchUserSettings>): void {
     this.runSettings.setResearchUserSettings(settings);
   }
@@ -489,6 +495,11 @@ export class AgentOrchestrator {
 
   handlePermissionResponse(requestId: string, response: PermissionResponse, updatedArgs?: Record<string, unknown>): PermissionDeliveryOutcome {
     return this.permissions.handlePermissionResponse(requestId, response, updatedArgs);
+  }
+
+  /** Settle pending sibling cards in this orchestrator covered by a grant minted in another run of the same session. */
+  settlePendingSiblingsCoveredByGrant(answered: PermissionRequest): string[] {
+    return this.permissions.settleSiblingsCoveredByGrant(answered, true);
   }
 
   /** 当前仍由本 orchestrator 持有 resolver 的审批请求。供 renderer 重建快照使用。 */
@@ -958,6 +969,7 @@ export class AgentOrchestrator {
       // 立即生效。放在角色档写入之后：专家自带的审批档属于本轮基线。
       beginRunPolicy(nativeRunId, sessionId);
       const runSession = sessionId ? await getSessionManager().getSession(sessionId) : undefined;
+      if (sessionId) registerRunGrantScopeForTurn({ sessionId, runId: nativeRunId, parentRunId: options?.parentRunId, messages: this.messageHistory.getMessagesForRun(), options, sessionOriginKind: runSession?.origin?.kind });
       const sessionWorkspaceScope = runSession
         ? resolveSessionWorkspaceScope(
             runSession,
@@ -1091,6 +1103,7 @@ export class AgentOrchestrator {
       if (!runCompletedNormally && sessionId && options?.runRegistration !== 'auxiliary') {
         takeApprovedRmLeftovers(sessionId, nativeRunId, 'desktop', false);
       }
+      if (!runCompletedNormally && sessionId) releaseRunGrantScope(sessionId, nativeRunId);
       endRunPolicy(nativeRunId);
       // 只钳这一轮：下一轮换成别的专家（或回到主会话）时回到会话自己的档。
       if (rolePresetSessionId) {

@@ -6,6 +6,7 @@ import type { SessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace
 import type { SessionRuntimeSummary } from '@shared/ipc';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
+import { stripPastedContentTitle } from '@shared/pastedContentTitle';
 import { localizeAppshotSessionTitle } from '@shared/sessionTitlePlaceholder';
 import type { SessionWithMeta } from '../stores/sessionStore';
 import type { SessionStatusFilter } from '../stores/sessionUIStore';
@@ -91,7 +92,7 @@ function localizeRoleChatSessionTitle(title: string, language: Language): string
 }
 
 export function getDisplaySessionTitle(title: string | null | undefined, language: Language): string {
-  const cleanTitle = humanizeInternalText(title ?? '', language, { omitIds: true }).text;
+  const cleanTitle = humanizeInternalText(stripPastedContentTitle(title ?? ''), language, { omitIds: true }).text;
   // Expert threads are titled with the roleId; show the localized nickname. Display only: never write this back.
   const roleTitle = cleanTitle.trim();
   return localizeDisplaySessionTitle(localizeBuiltinRole(roleTitle, { name: roleTitle }, language).name, language);

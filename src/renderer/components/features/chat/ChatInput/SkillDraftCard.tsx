@@ -24,6 +24,50 @@ export interface SkillDraftSummary {
   origin?: SkillDraftOrigin;
 }
 
+/** 标题展示上限（含末尾省略号），超出时英文按词边界截断，CJK 按字截断 */
+const MAX_TITLE_CHARS = 40;
+const CLAUSE_BREAK_RE = /(?:[。；;！!？?—，,]|\.(?=\s|$))/;
+const LEADING_CLAUSE_PUNCT_RE = /^[。；;！!？?—，,.\s]+/;
+const LATIN_WORD_CHAR_RE = /[A-Za-z0-9\u00C0-\u024F'-]/;
+const TRAILING_LATIN_WORD_RE = /[A-Za-z0-9\u00C0-\u024F'-]+$/;
+
+function deriveDraftDisplay(
+  description: string | undefined,
+  fallbackTitle: string,
+): { title: string; rest: string; fullDescription: string } {
+  const fullDescription = (description ?? '').trim();
+  const normalized = fullDescription.replace(LEADING_CLAUSE_PUNCT_RE, '');
+  if (!normalized) {
+    return { title: fallbackTitle, rest: '', fullDescription: '' };
+  }
+
+  const breakMatch = CLAUSE_BREAK_RE.exec(normalized);
+  const firstClause = breakMatch ? normalized.slice(0, breakMatch.index).trim() : normalized;
+
+  if (firstClause.length <= MAX_TITLE_CHARS) {
+    const rest = breakMatch
+      ? normalized.slice(breakMatch.index + breakMatch[0].length).trim()
+      : '';
+    return { title: firstClause, rest, fullDescription };
+  }
+
+  const limit = MAX_TITLE_CHARS - 1;
+  const head = firstClause.slice(0, limit);
+  let cutLength = limit;
+  if (
+    LATIN_WORD_CHAR_RE.test(firstClause[limit - 1] ?? '') &&
+    LATIN_WORD_CHAR_RE.test(firstClause[limit] ?? '')
+  ) {
+    const wordStart = head.search(TRAILING_LATIN_WORD_RE);
+    if (wordStart > 0 && head.slice(0, wordStart).trim()) {
+      cutLength = wordStart;
+    }
+  }
+  const cut = firstClause.slice(0, cutLength).trimEnd();
+  const rest = normalized.slice(cut.length).replace(LEADING_CLAUSE_PUNCT_RE, '').trim();
+  return { title: `${cut}…`, rest, fullDescription };
+}
+
 /** 来源徽标文案 + 配色（区分 telemetry 经验蒸馏 vs LLM 自沉淀） */
 function originBadge(t: Translations, origin?: SkillDraftOrigin): { label: string; className: string } {
   return origin === 'llm-review'
@@ -139,9 +183,10 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
 
       {drafts.map((draft) => {
         const badge = originBadge(t, draft.origin);
-        // LLM 自沉淀草稿没有工具序列，副标题展示描述；经验蒸馏展示工具序列 + 成功次数
+        const display = deriveDraftDisplay(draft.description, s.untitledDraft);
+        // LLM 自沉淀草稿没有工具序列，副标题展示剩余描述（空则省略）；经验蒸馏展示工具序列 + 成功次数
         const subtitle = draft.origin === 'llm-review'
-          ? draft.description
+          ? display.rest
           : `${draft.toolSequence.join(' → ')}${s.subtitleSuffix.replace('{n}', String(draft.occurrences))}`;
         return (
         <div key={draft.id} className="flex items-center gap-2 py-1">
@@ -150,13 +195,23 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
               <span className={`px-1.5 py-px text-[10px] rounded flex-shrink-0 ${badge.className}`}>
                 {badge.label}
               </span>
-              <span className="text-xs text-badge-info truncate" title={draft.name}>
-                {draft.name}
+              <span
+                data-testid="skill-draft-title"
+                className="text-xs text-badge-info truncate"
+                title={display.fullDescription || display.title}
+              >
+                {display.title}
               </span>
             </div>
-            <div className="text-[11px] text-badge-info/60 truncate" title={subtitle}>
-              {subtitle}
-            </div>
+            {subtitle && (
+              <div
+                data-testid="skill-draft-subtitle"
+                className="text-[11px] text-badge-info/60 truncate"
+                title={subtitle}
+              >
+                {subtitle}
+              </div>
+            )}
           </div>
 
           <button

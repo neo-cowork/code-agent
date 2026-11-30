@@ -4,7 +4,7 @@
 
 import type { AgentEvent, AppSettings, PermissionRequest, PermissionResponse } from '../../shared/contract';
 import type { PermissionAskResult, PermissionDeliveryOutcome, PermissionDenialSource } from '../../shared/contract/permission';
-import { isApprovePermissionResponse } from '../../shared/contract/permission';
+import { isApprovePermissionResponse, PermissionRequestReason } from '../../shared/contract/permission';
 import type { PendingApprovalKind } from '../../shared/contract/pendingApproval';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
 import { OUTBOUND_APPROVAL_DEGRADE } from '../../shared/constants/pendingApproval';
@@ -21,6 +21,7 @@ import type { InsertPendingApprovalInput, PendingApprovalRepository } from '../s
 import { terminalApprovalPreviewText } from '../tools/modules/terminal/terminalApprovalPreview';
 import { EDITABLE_PERMISSION_TIMEOUT_MS, isEditableTool } from '../../shared/contract/permissionEdit';
 import { buildApprovalLedgerRow, buildParkedArgsPreview, hasBackgroundRunIdentity } from './approvalLedgerRow';
+import { clearAttendedApprovalLive, markAttendedApprovalLive } from './attendedLiveApprovals';
 import { approvalParkEvents } from './approvalParkEvents';
 import {
   buildUnattendedDegradeFeedback,
@@ -32,6 +33,7 @@ import { connectorApprovalDetails } from '../permissions/connectorApprovalDetail
 import { withUserRequestQuote } from '../permissions/approvalUserRequest';
 import { commandGrantKey } from '../permissions/commandGrantTarget';
 import { connectorToolGrantIdentity } from '../permissions/connectorToolAccess';
+import { noteRunScopedApproval, resolveRunGrantScopeForRequest } from '../permissions/runGrantScope';
 import { matchToolGrant } from '../permissions/toolGrantStore';
 import { getPermissionLevel } from './orchestrator/modelConfigResolver';
 import { createLogger } from '../services/infra/logger';
@@ -213,7 +215,7 @@ export class OrchestratorPermissionIsland {
     }
     pending.resolve(response, undefined, updatedArgs);
     if (response === 'allow_run' || response === 'allow_24h' || response === 'allow_session') {
-      this.settleSiblingsCoveredByGrant(pending.request);
+      this.settleSiblingsCoveredByGrant(pending.request, response === 'allow_run');
     }
     return 'delivered';
   }
@@ -224,31 +226,42 @@ export class OrchestratorPermissionIsland {
    * 只放行 host 标过 grantEligible（询问时无任何强制确认）且现在确能命中授权的同会话请求，
    * 按一次性 allow 结、不再铸权，并告诉界面这张已在别处裁决。
    */
-  private settleSiblingsCoveredByGrant(answered: PermissionRequest): void {
+  settleSiblingsCoveredByGrant(answered: PermissionRequest, runOnly: boolean): string[] {
     const sessionId = answered.sessionId;
-    if (!sessionId) return;
+    if (!sessionId) return [];
+    const answeredScope = resolveRunGrantScopeForRequest(answered);
+    if (runOnly && !answeredScope) return [];
+    const settledIds: string[] = [];
     for (const [id, sibling] of [...this.pendingPermissions]) {
       const req = sibling.request;
-      if (sibling.parked || req?.sessionId !== sessionId || req.details?.grantEligible !== true || req.forceConfirm || req.reasonCode) continue;
+      // ShellHighRisk labels every Bash request. Only a grant-eligible command can reuse this run grant.
+      const blockedReason = req?.reasonCode
+        && !(runOnly && req.reasonCode === PermissionRequestReason.ShellHighRisk && req.type === 'command');
+      if (sibling.parked || req?.sessionId !== sessionId || req.details?.grantEligible !== true || req.forceConfirm || blockedReason) continue;
       const identity = connectorToolGrantIdentity(req.tool, req.details?.standingGrantTarget ?? null);
       if (!identity) continue;
       const commandTarget = commandGrantKey(req.tool, req.details?.commandGrantTarget, sessionId, req.details);
+      const scopeKey = resolveRunGrantScopeForRequest(req);
+      if (runOnly && scopeKey !== answeredScope) continue;
       const tier = commandTarget
-        ? matchToolGrant(sessionId, identity.tool, identity.target, undefined, commandTarget)
-        : matchToolGrant(sessionId, identity.tool, identity.target);
-      if (!tier) continue;
+        ? matchToolGrant(sessionId, identity.tool, identity.target, undefined, commandTarget, scopeKey)
+        : matchToolGrant(sessionId, identity.tool, identity.target, undefined, undefined, scopeKey);
+      if (!tier || (runOnly && tier !== 'run')) continue;
       // 与 preAsk 同判据：本会话刚被拒过的同目标动作不因授权顺带放行。
       if (getDenialRegistry().refuseIfGoalDenied(req, { log: false })) continue;
       logger.info('Pending approval settled by a grant answered on a sibling card', { requestId: id, tool: req.tool, via: answered.id });
       this.pendingPermissions.delete(id);
+      settledIds.push(id);
       try {
         notificationService.retractNeedsInput(id);
       } catch (err) {
         logger.warn('Sibling approval notification retract failed', err);
       }
       this.onEvent({ type: 'permission_request', data: { ...req, resolved: true } });
+      if (tier === 'run') noteRunScopedApproval(req);
       sibling.resolve('allow');
     }
+    return settledIds;
   }
 
   /**
@@ -418,6 +431,7 @@ export class OrchestratorPermissionIsland {
       }
       // 取消/新消息统一解除 ≠ 用户拒绝（N-PERMTRACE）。
       entry.resolve(response, 'cancelled');
+      clearAttendedApprovalLive(id);
     }
     logger.info(`Drained ${count} pending permission(s)`, { response });
   }
@@ -445,6 +459,7 @@ export class OrchestratorPermissionIsland {
         logger.warn('Superseded permission event could not be emitted; resolving cancelled anyway', error);
       }
       entry.resolve('deny', 'cancelled', undefined, undefined, 'superseded');
+      clearAttendedApprovalLive(id);
     }
   }
 
@@ -472,6 +487,7 @@ export class OrchestratorPermissionIsland {
       details,
       id: generatePermissionRequestId(),
       timestamp: Date.now(),
+      ...(this.backgroundTaskLane ? { backgroundLane: true as const } : {}),
     };
 
     // 目录访问是信任边界扩权（新增一整个 Project Source），不受 devMode/autoApprove-by-level
@@ -644,6 +660,7 @@ export class OrchestratorPermissionIsland {
 
       let mirrorRepo: PendingApprovalRepository | null = null;
       const settleMirror = (status: 'approved' | 'rejected', feedback: string | null): void => {
+        clearAttendedApprovalLive(fullRequest.id);
         try {
           mirrorRepo?.resolve({ id: fullRequest.id, status, feedback, resolvedAt: Date.now() });
         } catch (error) {
@@ -654,6 +671,7 @@ export class OrchestratorPermissionIsland {
       const settleTimedOut = (): void => {
         clearInterval(watchdog);
         this.pendingPermissions.delete(fullRequest.id);
+        clearAttendedApprovalLive(fullRequest.id);
         noteCompanionApprovalSettlement({ requestId: fullRequest.id, outcome: 'expired' });
         settleMirror('rejected', 'attended approval timed out');
         safeWarn(`Timeout for ${request.type} on ${request.tool}, denying`);
@@ -695,6 +713,7 @@ export class OrchestratorPermissionIsland {
             if (repo) {
               clearInterval(watchdog);
               this.pendingPermissions.delete(fullRequest.id);
+              clearAttendedApprovalLive(fullRequest.id);
               void this.parkApproval(fullRequest, permissionLevel, repo, 'tool_approval', 'degrade').then(resolve, (error) => {
                 safeWarn('Detached approval could not be parked; denying', error);
                 if (!this.resolveParkedApproval(fullRequest.id, 'deny', undefined, 'fail-closed')) {
@@ -743,6 +762,7 @@ export class OrchestratorPermissionIsland {
             if (this.backgroundTaskLane) row.payload.backgroundLane = true;
             repo.insert(row);
             mirrorRepo = repo;
+            markAttendedApprovalLive(requestId);
             logger.info('Attended approval mirrored to ledger', { requestId, sessionId, tool });
           }
         } catch (error) {
@@ -754,6 +774,7 @@ export class OrchestratorPermissionIsland {
       } catch (error) {
         clearInterval(watchdog);
         this.pendingPermissions.delete(requestId);
+        clearAttendedApprovalLive(requestId);
         settleMirror('rejected', 'run cancelled');
         throw error;
       }

@@ -67,7 +67,7 @@ describe('RoleBasicSummary via RoleDetailPage', () => {
     mockDetail(builtIn);
     render(<RoleDetailPage roleId="万卷" />);
     expect((await screen.findByTestId('role-basic-summary-intro')).textContent).toBe(language === 'en'
-      ? 'Helps you read papers and write reviews: close reading of a single paper with page references, and comparison across papers for consensus, disagreement and research gaps'
+      ? 'Reads papers and writes reviews: close reading with page references for one paper, consensus, disagreements and research gaps across several'
       : intro);
   });
 

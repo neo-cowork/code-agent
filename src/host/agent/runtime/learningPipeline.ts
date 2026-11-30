@@ -30,6 +30,7 @@ import {
   recordDistillSuggestion,
 } from '../../services/skills/distillSignalStore';
 import { broadcastToRenderer } from '../../platform/windowBridge';
+import { envelopeRendererAgentEvent } from '../../protocol/rendererAgentStreamCursor';
 import { LEARNING_PIPELINE, SKILL_REVIEW } from '../../../shared/constants';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
 import { createLogger } from '../../services/infra/logger';
@@ -117,7 +118,7 @@ export class LearningPipeline {
     };
 
     this.onEvent(event);
-    broadcastToRenderer('agent:event', event);
+    broadcastToRenderer('agent:event', envelopeRendererAgentEvent(this.ctx.sessionId, event));
   }
 
   /**

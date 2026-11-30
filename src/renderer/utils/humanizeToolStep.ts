@@ -34,7 +34,7 @@ function takePreview(value: unknown): string {
 }
 
 /** 路径专用：不走 takePreview 尾部截断，交给 formatDisplayPath 做中段省略 */
-function firstPath(args: Record<string, unknown>, keys: string[]): string {
+function firstPath(args: Record<string, unknown>, keys: string[], basenameOnly = false): string {
   for (const key of keys) {
     const value = args[key];
     if (typeof value !== 'string') continue;
@@ -44,7 +44,7 @@ function firstPath(args: Record<string, unknown>, keys: string[]): string {
     const cleaned = trimmed.includes(' offset=') || trimmed.includes(' limit=')
       ? trimmed.split(' ')[0]
       : trimmed;
-    return formatDisplayPath(cleaned);
+    return formatDisplayPath(basenameOnly ? cleaned.split(/[\\/]/).filter(Boolean).pop() ?? '' : cleaned);
   }
   return '';
 }
@@ -103,7 +103,7 @@ function isMessagingMcpTool(server: string, tool: string): boolean {
 }
 
 type ToolCategory =
-  | 'read' | 'write' | 'edit' | 'bash' | 'search' | 'listDir' | 'office' | 'fileStat'
+  | 'read' | 'write' | 'append' | 'edit' | 'bash' | 'search' | 'listDir' | 'office' | 'fileStat'
   | 'webSearch' | 'webFetch' | 'mcpChannel' | 'mcp'
   | 'subagentSpawn' | 'subagentMessage' | 'agentConversation' | 'todo' | 'planUpdate' | 'planRead'
   | 'delegateSession' | 'listSessionCandidates' | 'delegateTask' | 'taskStatus' | 'steerTask' | 'cancelTask'
@@ -185,6 +185,7 @@ function officeFileName(args: Record<string, unknown>): string {
 export function classifyToolName(name: string): ToolCategory {
   if (READ_TOOLS.has(name)) return 'read';
   if (WRITE_TOOLS.has(name)) return 'write';
+  if (name === 'Append') return 'append';
   if (EDIT_TOOLS.has(name)) return 'edit';
   if (BASH_TOOLS.has(name)) return 'bash';
   if (SEARCH_TOOLS.has(name)) return 'search';
@@ -598,6 +599,10 @@ function buildToolStep(
       const target = name === 'ExcelAutomate' ? excelFileName(a) : firstPath(a, ['file_path', 'path']);
       return target ? (name === 'ExcelAutomate' && status === 'completed' ? t.toolStepHumanize.excelWrite : h.write).replace('{target}', target) : h.writeFallback;
     }
+    case 'append': {
+      const target = firstPath(a, ['file_path'], true);
+      return target ? h.append.replace('{target}', target) : h.appendFallback;
+    }
     case 'edit': {
       const target = firstPath(a, ['file_path', 'path']);
       return target ? h.edit.replace('{target}', target) : h.editFallback;
@@ -774,6 +779,7 @@ function groupBucketFor(category: ToolCategory): GroupBucket | null {
       return null;
     case 'read':
     case 'write':
+    case 'append':
     case 'edit':
     case 'listDir':
     case 'search':

@@ -144,6 +144,25 @@ describe('first-turn task folder title through planSessionWorkDirectory', () => 
     expect(names).toEqual(['任务_1113_逐份摘要并写入 notes', '任务_1113_untitled', 'Task_1113_organize all the contracts']);
   });
 
+  it.each([
+    ['A', 'Fetch example.com with curl and summarise what the page says in notes.md', 'Fetch example.com with curl'],
+    ['B', 'Turn these meeting notes into 3 key points and save them in summary.md: Q3 budget approved; hiring freeze lifted in October; launch moved to Nov 15.', 'Turn these meeting notes'],
+    ['C', '用 curl 帮我把 https://example.com 的网页抓下来，存成 example.html', 'untitled'],
+    ['Keynote', 'Draft the board update in board.key', 'Draft the board update in board'],
+    ['stacked extensions', 'Review the draft deck.APP.KEY', 'Review the draft deck'],
+    ['then', 'Please review the draft then send it to the team', 'review the draft'],
+    ['consecutive function words', 'Summarize the history of the Roman Empire in great detail', 'Summarize the history'],
+  ])('keeps a complete deferred folder name for fixture %s', async (_fixture, userMessage, expected) => {
+    const folder = await planSessionWorkDirectory({ userMessage, now, env, language: 'zh', deferModelTitle: true });
+    const name = path.basename(folder);
+    expect(name).toBe(`任务_1113_${expected}`);
+    const title = name.slice('任务_1113_'.length);
+    expect(title).not.toMatch(DANGLING_END);
+    expect(title).not.toMatch(HOLE);
+    expect(title).not.toContain('  ');
+    expect(log.info).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/source=rule elapsedMs=\d+ reason=deferred-native-turn/));
+  });
+
   it.each(['unavailable', 'timeout', 'deferModelTitle'] as const)('③ %s fallback branch names every original sentence with a complete phrase', async (branch) => {
     vi.useFakeTimers();
     for (const [userMessage, , ruleTitle, language] of cases) {

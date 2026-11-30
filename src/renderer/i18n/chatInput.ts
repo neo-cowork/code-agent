@@ -197,6 +197,7 @@ export const chatInputZh = {
     discardedToast: '已跳过 Skill 草稿',
     processFailedToast: 'Skill 草稿处理失败',
     subtitleSuffix: '（成功 {n} 次）',
+    untitledDraft: '未命名技能草稿',
     accept: '采纳',
     reject: '不需要',
   },
@@ -337,6 +338,11 @@ export const chatInputZh = {
     continueLastWork: '继续上次的工作',
     collapse: '收起',
     expand: '展开',
+    userDenied: {
+      anotherWay: '换个办法，不做刚才那一步',
+      skipStep: '跳过这一步，接着做剩下的',
+      explainWhy: '我没同意，是因为：',
+    },
   },
   scheduleTemplates: {
     dailyBriefing: {
@@ -686,6 +692,7 @@ export const chatInputEn: typeof chatInputZh = {
     discardedToast: 'Skill draft skipped',
     processFailedToast: 'Failed to process the Skill draft',
     subtitleSuffix: ' (succeeded {n}x)',
+    untitledDraft: 'Untitled skill draft',
     accept: 'Accept',
     reject: 'Not needed',
   },
@@ -826,6 +833,11 @@ export const chatInputEn: typeof chatInputZh = {
     continueLastWork: 'Continue previous work',
     collapse: 'Collapse',
     expand: 'Expand',
+    userDenied: {
+      anotherWay: 'Try another way without that step',
+      skipStep: 'Skip that step and do the rest',
+      explainWhy: 'I said no because: ',
+    },
   },
   scheduleTemplates: {
     dailyBriefing: {

@@ -25,6 +25,7 @@ import { isEditableTool, PermissionRequestReason } from '@shared/contract';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { describeApproval } from './describeApproval';
 import { useI18n } from '../../hooks/useI18n';
+import { useActivationClickGuard } from '../../hooks/useActivationClickGuard';
 import ipcService from '../../services/ipcService';
 import { toast } from '../../hooks/useToast';
 import { claimApprovalResponse, releaseApprovalResponse } from '../../utils/approvalResponseGuard';
@@ -115,6 +116,10 @@ function normalizeRequest(
       to_ms: unknownField(request.details, 'to_ms'),
       calendar: unknownField(request.details, 'calendar'),
       sensitiveStep: request.details.sensitiveStep,
+      title: stringField(request.details, 'title'),
+      subject: stringField(request.details, 'subject'),
+      to: unknownField(request.details, 'to'),
+      name: stringField(request.details, 'name'),
     },
     // 可编辑工具才带原参数（host 默认分支 details = {...params} + 透传字段）；其余不背这份
     rawArgs: isEditableTool(request.tool) ? (request.details as Record<string, unknown>) : undefined,
@@ -178,6 +183,8 @@ export function PermissionCard({
   // N-WRITEBACK-EDIT 编辑态：draft 非 null = 正在改；只有点「按修改后发送」才会送出，Esc/放弃 = 什么都不发
   const [draft, setDraft] = useState<WritebackDraft | null>(null);
   const [viewState, setViewState] = useState<{ requestId: string; mode: DecisionCardViewMode } | null>(null);
+  const [activationHintRequestId, setActivationHintRequestId] = useState<string | null>(null);
+  const isActivationClick = useActivationClickGuard();
 
   const sourceRequest = requestOverride ?? pendingPermissionRequest;
   const sourceSessionId = requestOverride ? sessionIdOverride : pendingPermissionSessionId;
@@ -210,6 +217,7 @@ export function PermissionCard({
     && request.tool !== 'calendar_delete_event'
     && request.tool !== 'reminders_delete'
     && isSafeDefaultDeny(request);
+  const dangerActionId = safeDefaultDeny ? 'once' : undefined;
   const appGrantCard = Boolean(request?.details.targetApp?.name) && request?.forceConfirm !== true;
 
   // 新请求进来时清空选中态（ processedRequestRef 之外的生命周期，独立于记忆直发 ）
@@ -614,6 +622,7 @@ export function PermissionCard({
     : appGrantCard
       ? appOptions
       : options;
+  const secondaryOptions = quietFace ? options.filter((option) => option.id === 'run' || option.id === '24h') : [];
 
   // 已决请求不再由 PermissionCard 渲染；结果归属到对应工具步骤旁的一行存证。
   if (settled) return null;
@@ -720,8 +729,8 @@ export function PermissionCard({
           ) : null}
           {(request.boundary?.id === 'file.external_read' || request.boundary?.id === 'file.external_write') && <p className="text-xs text-zinc-400">{p.workspaceOutside}</p>}
           <RequestDetails request={request} hideConsequence={Boolean(faceConsequence)} pathContext={pathContext} />
-          {quietFace && <div className="space-y-2" data-testid="permission-secondary-choices">
-            {options.filter((option) => option.id === 'run' || option.id === '24h').map((option) => (
+          {secondaryOptions.length > 0 && <div className="space-y-2" data-testid="permission-secondary-choices">
+            {secondaryOptions.map((option) => (
               <Button key={option.id} size="sm" variant="ghost"
                 className="h-auto w-full items-start justify-start gap-3 whitespace-normal rounded-lg border border-zinc-700 p-2.5 text-left hover:border-zinc-600"
                 onClick={() => { void handleApproval(option.id as ApprovalLevel); }}>
@@ -729,10 +738,8 @@ export function PermissionCard({
                   <span className="block text-sm font-medium text-zinc-200">{option.label}</span>
                   <span className="mt-0.5 block text-xs font-normal text-zinc-400">{option.description}</span>
                 </span>
-                <kbd className="mt-0.5 shrink-0 rounded bg-zinc-700 px-1 py-0.5 font-mono text-2xs text-zinc-400">{option.shortcut}</kbd>
               </Button>
             ))}
-            <p className="text-xs text-zinc-400">{p.keyboardHints}</p>
           </div>}
         </>
       }
@@ -757,15 +764,21 @@ export function PermissionCard({
       directActions
       showActionDescriptions={!quietFace && Boolean(connector || sourceRequest?.details.commandGrantTarget !== undefined)}
       primaryActionId={appGrantCard && !isDangerous ? 'session' : (safeDefaultDeny ? 'deny' : 'once')}
-      dangerActionId={safeDefaultDeny ? 'once' : undefined}
-      onDirectAction={(id) => {
+      dangerActionId={dangerActionId}
+      onDirectAction={(id, event) => {
         if (id === 'edit') {
           if (request.rawArgs) setDraft(draftFromArgs(request.tool, request.rawArgs));
           return;
         }
+        if (safeDefaultDeny && id === dangerActionId && event && isActivationClick(event.nativeEvent)) {
+          setActivationHintRequestId(request.id);
+          return;
+        }
+        setActivationHintRequestId(null);
         void handleApproval(id as ApprovalLevel);
       }}
       confirmLabel={t.decisionCard.confirm}
+      statusMessage={activationHintRequestId === request.id ? p.activationClickHint : undefined}
     />
   );
 }

@@ -4,6 +4,8 @@ import {
   SESSION_TASK_CANCELLED_CLOSING_MESSAGES,
   SESSION_TASK_COMMAND_FAILED_LEAD,
   SESSION_TASK_COMMAND_FAILED_SENTENCE,
+  SESSION_TASK_OUTCOME_NOT_DONE_MESSAGES,
+  SESSION_TASK_OUTCOME_NOT_DONE_WITH_REASON,
   SESSION_TASK_USER_DENIED_MESSAGES,
 } from '../i18n/sessionTaskClosingCopy';
 
@@ -182,6 +184,34 @@ const SESSION_TASK_RESULT_STATUS_WORDS = {
 
 export type SessionTaskResultStatusWordLocale = keyof typeof SESSION_TASK_RESULT_STATUS_WORDS;
 
+const UNSAFE_OUTCOME_REASON = /[`$\n]|&&|\|\||;|\bexit(?:ed)?\b|exit code|退出码|stderr|stdout|No such file|Permission denied|COMMAND_FAILED|\b(?:cp|mv|rm|mkdir|cd|ls|cat|sudo|chmod|curl|git|npm|sh|bash)\s|(?:^|[\s("'“「])(?:\/[\w.-]+\/|~\/|[A-Za-z]:\\)/i;
+const OUTCOME_REASON_MAX_CHARS = 100;
+const CJK_CHAR = /[\u4e00-\u9fff]/;
+
+/**
+ * 助手自报的 reason 能不能原样放进折叠那一句：一行、不长、不含命令 / 报错 / 退出码 / 绝对路径，
+ * 且语言与界面一致（en 界面不出中文、zh 界面不出整句英文）。不满足就返回 undefined，调用方退回通用句。
+ */
+export function pickSafeOutcomeReason(
+  reason: string | undefined,
+  locale: SessionTaskResultStatusWordLocale,
+): string | undefined {
+  const text = reason?.replace(/\s+/g, ' ').trim().replace(/[。.!！]+$/, '');
+  if (!text || text.length > OUTCOME_REASON_MAX_CHARS || UNSAFE_OUTCOME_REASON.test(text)) return undefined;
+  return CJK_CHAR.test(text) === (locale === 'zh') ? text : undefined;
+}
+
+/** 助手自报没做成（failed / partial）时折叠面上唯一的一句话：哪一步没成 + 怎么办；不含命令、英文报错、退出码或路径。 */
+export function formatSessionTaskOutcomeNotDone(
+  locale: SessionTaskResultStatusWordLocale,
+  status: 'failed' | 'partial',
+  reason?: string,
+): string {
+  const safe = pickSafeOutcomeReason(reason, locale);
+  return safe
+    ? SESSION_TASK_OUTCOME_NOT_DONE_WITH_REASON[locale][status].replace('{reason}', safe)
+    : SESSION_TASK_OUTCOME_NOT_DONE_MESSAGES[locale][status];
+}
 export function formatSessionTaskUserDenied(locale: SessionTaskResultStatusWordLocale): string {
   return SESSION_TASK_USER_DENIED_MESSAGES[locale];
 }
@@ -213,12 +243,17 @@ export function isSessionTaskCommandFailedDetail(detail: string | undefined): bo
     && (detail.startsWith(SESSION_TASK_COMMAND_FAILED_LEAD.zh) || detail.startsWith(SESSION_TASK_COMMAND_FAILED_LEAD.en));
 }
 
+/** 终态交付判决的判决码（等不到批准 / 工具连续出错）；不是这两个码一律当没有。宿主发、渲染端读，同一判据。 */
+export function sessionTaskDeliveryFailureCode(reason: unknown): SessionTaskDeliveryFailure | undefined {
+  return reason === 'approval_timeout' || reason === 'repair_exhausted' ? reason : undefined;
+}
+
 export function formatSessionTaskDeliveryFailure(
   reason: unknown,
   locale: SessionTaskResultStatusWordLocale,
 ): string | undefined {
-  if (reason !== 'approval_timeout' && reason !== 'repair_exhausted') return undefined;
-  return SESSION_TASK_DELIVERY_FAILURE_MESSAGES[locale][reason];
+  const code = sessionTaskDeliveryFailureCode(reason);
+  return code ? SESSION_TASK_DELIVERY_FAILURE_MESSAGES[locale][code] : undefined;
 }
 
 export function formatSessionTaskResultStatusWord(

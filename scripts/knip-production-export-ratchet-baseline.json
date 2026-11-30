@@ -16112,7 +16112,6 @@
     "src/renderer/components/features/chat/ResearchProgress.tsx",
     "src/renderer/components/features/chat/SessionDiffSummary.tsx",
     "src/renderer/components/features/export/ExportModal.tsx",
-    "src/renderer/components/features/swarm/AgentWorkRecordDialog.tsx",
     "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
     "src/renderer/components/QuestionFormPreview.tsx",
     "src/renderer/components/SkillsPanel.tsx",

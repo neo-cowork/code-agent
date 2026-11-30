@@ -20,3 +20,25 @@ export const SESSION_TASK_COMMAND_FAILED_SENTENCE = {
   zh: (lead: string, command: string, reason?: string) => `${lead}${command} 没有运行成功${reason ? `（${reason}）` : ''}，已停止。`,
   en: (lead: string, command: string, reason?: string) => `${lead}${command} did not run successfully${reason ? ` (${reason})` : ''}, so it stopped.`,
 } as const;
+
+export const SESSION_TASK_OUTCOME_NOT_DONE_MESSAGES = {
+  zh: {
+    failed: '这个后台任务没有做完：中间有一步没做成。补上缺少的内容后，可以让我再试一次。',
+    partial: '这个后台任务只做完了一部分，还有几步没做成。补上缺少的内容后，可以让我接着做。',
+  },
+  en: {
+    failed: 'This background task is not done: one of its steps did not work. Add what is missing and I can try again.',
+    partial: 'This background task is only partly done: some steps did not work. Add what is missing and I can pick it up again.',
+  },
+} as const;
+
+export const SESSION_TASK_OUTCOME_NOT_DONE_WITH_REASON = {
+  zh: {
+    failed: '这个后台任务没有做完：{reason}。补上缺少的内容后，可以让我再试一次。',
+    partial: '这个后台任务只做完了一部分：{reason}。补上缺少的内容后，可以让我接着做。',
+  },
+  en: {
+    failed: 'This background task is not done: {reason}. Add what is missing and I can try again.',
+    partial: 'This background task is only partly done: {reason}. Add what is missing and I can pick it up again.',
+  },
+} as const;

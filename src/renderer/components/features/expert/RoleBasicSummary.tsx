@@ -1,5 +1,6 @@
 import React from 'react';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
+import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import type { RolePanelDetail } from '@shared/contract/roleAssets';
 import { useI18n } from '../../../hooks/useI18n';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
@@ -13,7 +14,8 @@ export const RoleBasicSummary: React.FC<{ detail: RolePanelDetail }> = ({ detail
   const { t, language } = useI18n();
   const shown = localizeBuiltinRole(detail.roleId, { name: detail.visual.displayName ?? '', profession: detail.visual.profession }, language);
   const text = t.expert.basicSummary;
-  const intro = translateCatalogText(detail.description?.trim(), language);
+  const localizedDescription = localizeBuiltinRoleCopy(detail.roleId, { description: detail.description }, language).description?.trim();
+  const intro = translateCatalogText(localizedDescription, language);
   const showIntro = Boolean(intro) && !PLACEHOLDER_INTRO.test(intro as string);
   const abilities = getRoleToolCapabilities({
     toolNames: detail.equipment?.tools ?? [],
