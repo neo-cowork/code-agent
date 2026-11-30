@@ -1,4 +1,5 @@
 import type { PermissionDecision, PermissionRequest } from '@shared/contract';
+import { isTerminalTaskStatus, type TaskStatus } from '@shared/contract/backgroundTask';
 
 interface PermissionDecisionState {
   pendingPermissionRequest: PermissionRequest | null;
@@ -69,15 +70,20 @@ export function buildPermissionDismissState(
  */
 function belongsToBackgroundTask(
   request: PermissionRequest,
-  isLiveBackgroundTaskId: (runId: string) => boolean,
+  taskStatusOf: (runId: string) => TaskStatus | undefined,
 ): boolean {
-  return (typeof request.runId === 'string' && request.runId.length > 0)
-    || (typeof request.agentId === 'string' && request.agentId.length > 0)
-    // delegate_task 通道的请求没有顶层身份，只有 turnOrigin[].runId（= 后台任务 id）。
-    // 前台请求的 turnOrigin 指向前台 run、不是台账里的活任务，所以仍会被清掉。
-    || (request.turnOrigin ?? []).some(
-      (origin) => typeof origin.runId === 'string' && origin.runId.length > 0 && isLiveBackgroundTaskId(origin.runId),
-    );
+  if ((typeof request.runId === 'string' && request.runId.length > 0)
+    || (typeof request.agentId === 'string' && request.agentId.length > 0)) {
+    return true;
+  }
+  // delegate_task 通道的请求没有顶层身份，只有 turnOrigin[].runId（= 后台任务 id）。
+  // 前台请求的 turnOrigin 指向前台 run、不是台账里的活任务，所以仍会被清掉。
+  const statuses = (request.turnOrigin ?? [])
+    .map((origin) => (typeof origin.runId === 'string' && origin.runId.length > 0 ? taskStatusOf(origin.runId) : undefined));
+  // 宿主打了 backgroundLane 的卡归后台 lane：前台流关闭可能先于后台任务 store 的 200ms 防抖刷新，
+  // store 里还没有该任务≠任务不在；只有 store 明确说任务已终态才放手（lane 自己收线走 subagent_run_end）。
+  if (request.backgroundLane === true) return !statuses.some((status) => status !== undefined && isTerminalTaskStatus(status));
+  return statuses.some((status) => status !== undefined && !isTerminalTaskStatus(status));
 }
 
 /**
@@ -89,7 +95,7 @@ export function buildForegroundRunEndState(
   state: PermissionDecisionState,
   sessionId: string,
   globalSessionId: string,
-  isLiveBackgroundTaskId: (runId: string) => boolean = () => false,
+  taskStatusOf: (runId: string) => TaskStatus | undefined = () => undefined,
 ): Pick<PermissionDecisionState, 'queuedPermissionRequests' | 'pendingPermissionRequest' | 'pendingPermissionSessionId'> {
   const queuedPermissionRequests: Record<string, PermissionRequest[]> = {};
   for (const [key, queue] of Object.entries(state.queuedPermissionRequests)) {
@@ -97,7 +103,7 @@ export function buildForegroundRunEndState(
       queuedPermissionRequests[key] = queue;
       continue;
     }
-    const remaining = queue.filter((item) => belongsToBackgroundTask(item, isLiveBackgroundTaskId));
+    const remaining = queue.filter((item) => belongsToBackgroundTask(item, taskStatusOf));
     if (remaining.length > 0) queuedPermissionRequests[key] = remaining;
   }
 
@@ -109,7 +115,7 @@ export function buildForegroundRunEndState(
     );
   const clearsPending = considersPending
     && state.pendingPermissionRequest !== null
-    && !belongsToBackgroundTask(state.pendingPermissionRequest, isLiveBackgroundTaskId);
+    && !belongsToBackgroundTask(state.pendingPermissionRequest, taskStatusOf);
 
   return {
     queuedPermissionRequests,
