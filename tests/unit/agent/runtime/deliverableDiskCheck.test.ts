@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -540,6 +540,25 @@ describe('repair prompt and undelivered note (via runDeliverableDiskCheckGate)',
     expect(result.content).not.toContain('本轮实际未交付');
     expect(result.content).not.toContain('image 文件没有生成');
     expect(result.check.missing).toEqual([]);
+  });
+
+  it('a deck left on disk by an earlier run does not hide that this turn produced nothing', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const staleDeck = path.join(workRoot, '门店销售汇报.pptx');
+    writeFileSync(staleDeck, 'old-pptx-bytes');
+    // 上一轮留下的：mtime 早于本轮用户消息（夹具 timestamp 1_700_000_000_000）。
+    const earlierRun = new Date(1_699_999_000_000);
+    utimesSync(staleDeck, earlierRun, earlierRun);
+    const userContent = [
+      '重新生成一份 10 页的门店销售汇报 PPTX，保存到工作区。',
+      '输出文件：门店销售汇报.pptx。',
+    ].join('\n');
+    const result = await requestedFileGate(userContent, scriptOnlyWrite(), 1);
+    expect(result.action).toBe('pass');
+    if (result.action !== 'pass') return;
+    expect(result.content).toContain('本轮实际未交付');
+    expect(result.content).toContain('pptx 文件没有生成');
+    expect(result.check.missing).toMatchObject([{ kind: 'none_produced', requestedFormat: 'pptx' }]);
   });
 
   it('a requested image that was never written still notes after the repair budget', async () => {

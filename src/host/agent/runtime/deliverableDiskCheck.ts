@@ -841,12 +841,10 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
 }
 
 /**
- * 声明/声称都为空、本 run 没写出非脚本文件、也没有成功的非 Write/Edit/Bash 产物工具时，
- * 把“请求了但没产出”并入同一 missing 账。
- * 收尾闸和印章的现场核对共用这一处，避免闸被跳过时问题码丢失。
+ * 用户点名的产物本轮写过（mtime 不早于本轮用户消息）且非空时，不再追加「本轮没有生成」。
+ * 只看存在不够：上一轮留下的同名旧文件会盖掉「这轮没交付」，用户以为文件已更新。
  */
-/** 用户点名的产物已经在工作区里且非空时，不再追加「本轮没有生成」。 */
-function namedRequestedFileExists(text: string, workingDirectory: string, format: string): boolean {
+function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: string, format: string, turnStartedAt: number): boolean {
   const extension = format === 'image' ? 'png|jpe?g' : format === 'pptx' ? 'pptx|ppt' : format;
   const re = new RegExp(String.raw`([^\s"'「」]+\.(?:${extension}))`, 'gi');
   const root = resolve(workingDirectory);
@@ -859,7 +857,7 @@ function namedRequestedFileExists(text: string, workingDirectory: string, format
       if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
       try {
         const info = statSync(candidate);
-        if (info.isFile() && info.size > 0) return true;
+        if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) return true;
       } catch {
         // 点名的文件还不在盘上。
       }
@@ -868,6 +866,11 @@ function namedRequestedFileExists(text: string, workingDirectory: string, format
   return false;
 }
 
+/**
+ * 声明/声称都为空、本 run 没写出非脚本文件、也没有成功的非 Write/Edit/Bash 产物工具时，
+ * 把“请求了但没产出”并入同一 missing 账。
+ * 收尾闸和印章的现场核对共用这一处，避免闸被跳过时问题码丢失。
+ */
 export function appendRequestedNoneProduced(
   check: DeliverableDiskCheckResult,
   input: {
@@ -881,7 +884,12 @@ export function appendRequestedNoneProduced(
   if (!requestedFormat
     || runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager)
     || runSucceededWithDeliveredArtifactTool(input.messages)
-    || namedRequestedFileExists(latestCurrentUserText(input.messages), input.workingDirectory, requestedFormat)) {
+    || namedRequestedFileWrittenThisTurn(
+      latestCurrentUserText(input.messages),
+      input.workingDirectory,
+      requestedFormat,
+      lastUserTimestamp(input.messages),
+    )) {
     return check;
   }
   // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（上面已返回）。
