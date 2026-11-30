@@ -139,6 +139,10 @@ function editor(): HTMLElement { return screen.getByTestId('chat-composer-textar
 function chipMounts(prefix: string): HTMLElement[] {
   return Array.from(editor().querySelectorAll<HTMLElement>(`[data-composer-chip-key^="${prefix}"]`));
 }
+// 注意 [attr^=""] 永不命中：「全部挂载点」单独走无前缀选择器
+function allChipMounts(): HTMLElement[] {
+  return Array.from(editor().querySelectorAll<HTMLElement>('[data-composer-chip-key]'));
+}
 function plainText(): string { return editor().getAttribute('data-plain-text') ?? ''; }
 function sendDisabled(): boolean {
   return (screen.getByRole('button', { name: zh.chatInput.sendAria }) as HTMLButtonElement).disabled;
@@ -215,8 +219,9 @@ function nativeHistory(inputType: 'historyUndo' | 'historyRedo', mutate: () => v
   fireEvent.input(root, { inputType });
 }
 
+/** 浏览器撤销把删掉的原节点插回去，编辑区里已有的节点（如对账补的挂载点）不动——与 Chromium 实测一致。 */
 function restoreNodes(nodes: ChildNode[]) {
-  return () => editor().replaceChildren(...nodes);
+  return () => editor().append(...nodes);
 }
 
 function paste(text: string) {
@@ -344,7 +349,7 @@ describe('FB-3308 skill chip：全选删除 / 剪切随文字一起清掉', () =
     selectAll();
     const removed = nativeDelete('deleteContentBackward');
     expect(mocks.inlineChipsEdited).toHaveBeenCalledWith({ deletedBySelection: [SKILL_KEY, FILE_KEY], historyUndo: false });
-    await waitFor(() => expect(chipMounts('')).toHaveLength(0));
+    await waitFor(() => expect(allChipMounts()).toHaveLength(0));
     nativeHistory('historyUndo', restoreNodes(removed));
     await waitFor(() => expect(screen.getByRole('group', { name: SKILL_ID })).toBeTruthy());
     expect(useComposerStore.getState().selectedSkillIds).toEqual([SKILL_ID]);
@@ -414,7 +419,7 @@ describe('FB-3308 撤销快照只留一步', () => {
     await withDraft({ file: true, skill: true });
     selectAll();
     const removed = nativeDelete('deleteContentBackward');
-    await waitFor(() => expect(chipMounts('')).toHaveLength(0));
+    await waitFor(() => expect(allChipMounts()).toHaveLength(0));
     act(() => { useSessionStore.setState({ currentSessionId: OTHER_SESSION_ID }); });
     nativeHistory('historyUndo', restoreNodes(removed));
     expect(useComposerStore.getState().selectedSkillIds).toEqual([]);
