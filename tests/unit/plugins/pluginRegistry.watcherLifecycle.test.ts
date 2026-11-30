@@ -318,6 +318,23 @@ describe('PluginRegistry watcher lifecycle ledger', () => {
     expect(harness.watch).not.toHaveBeenCalled();
   });
 
+  it('defers a watch start requested during pause until the last resume', () => {
+    const harness = createWatcherHarness();
+    const lifecycle = vi.fn();
+    const registry = new PluginRegistry(harness.watch, lifecycle);
+
+    registry.pauseWatching();
+    (registry as unknown as { startWatching: () => void }).startWatching();
+    expect(harness.watch).not.toHaveBeenCalled();
+
+    registry.pauseWatching();
+    registry.resumeWatching();
+    expect(harness.watch).not.toHaveBeenCalled();
+
+    registry.resumeWatching();
+    expect(harness.watch).toHaveBeenCalledTimes(1);
+  });
+
   it('does not restart the watcher on a resume arriving after shutdown', async () => {
     const harness = createWatcherHarness();
     const lifecycle = vi.fn();

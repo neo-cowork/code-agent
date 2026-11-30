@@ -162,7 +162,7 @@ export class PluginRegistry {
   private plugins: Map<string, LoadedPlugin> = new Map();
   private stopWatcher: (() => void) | null = null;
   private pauseDepth = 0;
-  private watcherWasLiveOnFirstPause = false;
+  private watcherShouldRun = false;
   private readonly capabilitySurface = new PluginCapabilitySurface();
 
   constructor(
@@ -314,7 +314,7 @@ export class PluginRegistry {
 
     // Stop watching
     this.pauseDepth = 0;
-    this.watcherWasLiveOnFirstPause = false;
+    this.watcherShouldRun = false;
     if (this.stopWatcher) {
       this.stopWatcher();
       this.stopWatcher = null;
@@ -712,6 +712,10 @@ export class PluginRegistry {
    * 3. Existing plugin modified → deactivate + reload + re-activate (hot-reload)
    */
   private startWatching(): void {
+    if (this.pauseDepth > 0) {
+      this.watcherShouldRun = true;
+      return;
+    }
     // Debounce map to prevent rapid-fire reloads
     const reloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const DEBOUNCE_MS = 500;
@@ -795,7 +799,7 @@ export class PluginRegistry {
   pauseWatching(): void {
     this.pauseDepth += 1;
     if (this.pauseDepth > 1) return;
-    this.watcherWasLiveOnFirstPause = this.stopWatcher !== null;
+    this.watcherShouldRun = this.stopWatcher !== null;
     this.stopWatcher?.();
     this.stopWatcher = null;
   }
@@ -804,8 +808,8 @@ export class PluginRegistry {
     if (this.pauseDepth === 0) return;
     this.pauseDepth -= 1;
     if (this.pauseDepth > 0) return;
-    if (this.watcherWasLiveOnFirstPause) this.startWatching();
-    this.watcherWasLiveOnFirstPause = false;
+    if (this.watcherShouldRun) this.startWatching();
+    this.watcherShouldRun = false;
   }
 
   async installPluginFromDirectory(pluginDir: string): Promise<{
