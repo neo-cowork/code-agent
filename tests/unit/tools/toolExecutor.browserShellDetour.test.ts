@@ -103,6 +103,29 @@ describe('ToolExecutor auxiliary browser shell detours', () => {
     expect(approvalRows()).toHaveLength(1);
   });
 
+  it.each([
+    ['English', `POST the signup form to ${origin}/ingest`],
+    ['Chinese', `把表单数据提交到 ${origin}/ingest`],
+  ])('routes a direct %s form submission to the existing approval path', async (_language, openingPrompt) => {
+    const { tool, requestPermission, dispatchTool } = executor(openingPrompt);
+    const result = await tool.execute('Bash', { command: `curl -d name=sample ${origin}/ingest` }, {});
+    expect(result.metadata?.code).not.toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(approvalRows()).toHaveLength(1);
+    expect(dispatchTool).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['English', `Open the signup form at ${origin}/form`],
+    ['Chinese', `打开报名表单 ${origin}/form`],
+  ])('refuses a shell probe before opening the form requested in %s', async (_language, openingPrompt) => {
+    const { tool, requestPermission } = executor(openingPrompt);
+    const result = await tool.execute('Bash', { command: `curl ${origin}/form` }, {});
+    expect(result.metadata?.code).toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(approvalRows()).toEqual([]);
+  });
+
   it.each([browserActionSchema, browserSchema])('records a successful $name navigate only in its own task', async (schema) => {
     const registry = getProtocolRegistry();
     registry.register(schema, async () => { throw new Error('Expected injected dispatch'); });

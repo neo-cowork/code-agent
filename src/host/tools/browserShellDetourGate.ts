@@ -13,6 +13,8 @@ import { isBashToolName } from './toolNames';
 import type { ToolExecutionResult } from './types';
 
 const logger = createLogger('BrowserShellDetourGate');
+const BROWSER_TASK_INTENT = /浏览器|网页|报名页|结果页|\b(?:browser|webpage|website)\b|\b(?:open|keep|leave)\b[^.!?\n]*\b(?:page|tab)\b/i;
+const OPEN_FORM_INTENT = /打开[^，。！？；,;.!?\n]*表单|\bopen\b[^,;.!?\n]*\bform\b/i;
 
 export interface BrowserShellDetourScope {
   readonly taskId: string;
@@ -27,9 +29,9 @@ function httpOrigin(value: string): string | undefined {
 export function createBrowserShellDetourScope(taskId: string, openingPrompt: string): BrowserShellDetourScope {
   const origins = new Set<string>();
   const urls = /https?:\/\/(?:\[[\da-f:.]+\]|[^\s<>"'`()[\]，。！？；（）【】「」“”])[^\s<>"'`()[\]，。！？；（）【】「」“”]*/gi;
-  // A bare URL can belong to a shell or API task. Look for browser intent in the surrounding text.
+  // A form can be submitted directly to an API. Seed its origin only with browser intent.
   const prompt = openingPrompt.replace(urls, ' ');
-  if (/(?:浏览器|表单|网页|报名页|结果页|\b(?:browser|webpage|website|form)\b|\b(?:open|keep|leave)\b[^.!?\n]*\b(?:page|tab)\b)/i.test(prompt)) {
+  if (BROWSER_TASK_INTENT.test(prompt) || OPEN_FORM_INTENT.test(prompt)) {
     for (const match of openingPrompt.matchAll(urls)) {
       const origin = httpOrigin(match[0].replace(/[.,;!?)]+$/, ''));
       if (origin) origins.add(origin);
