@@ -21,8 +21,12 @@ import { formatSkillStatusText, isSkillStatusMessage } from './MessageBubble/Ski
 import { filterSystemTags } from './MessageBubble/messageContentParts';
 
 export interface SearchMatch {
+  /** 渲染位置：只用于取当前这一版投影里的元素，前插更早的轮次后会整体后移 */
   turnIndex: number;
   nodeIndex: number;
+  /** 命中的稳定身份：轮 id + 节点 id（由消息 id / 工具调用 id 派生，不随前插、重建变化） */
+  turnId: string;
+  nodeId: string;
   /** character offset within node content */
   offset: number;
   /** matched substring length within node content */
@@ -68,14 +72,11 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
   const seedMatchRef = useRef(seedMatch);
   seedMatchRef.current = seedMatch;
   const consumedSeedMatchRef = useRef<SearchMatch | undefined>(undefined);
-  // 同一会话同一查询词的重扫（水合重建投影、新消息追加）保留当前命中：此前一律回到第 1 条，
-  // 侧栏跳转刚落到的命中 6ms 后就被换成会话里第一处（真跑实录：激活下标 1 → 0）。
+  // 同一会话同一查询词的重扫（水合重建投影、新消息追加、前插更早的轮次）按稳定身份保留当前命中：
+  // 此前一律回到第 1 条（侧栏跳转刚落到的命中 6ms 后被换成第一处），按下标找会在前插后改指到别的轮（PR#4136 I1）。
   const activeMatchRef = useRef<SearchMatch | undefined>(undefined);
   activeMatchRef.current = matches[activeIndex];
   const lastScanKeyRef = useRef('');
-  // matches 是按哪一版 turns 扫出来的：重扫时用它把当前命中还原成「哪一轮的哪个节点」再去新结果里找，
-  // 不能直接比下标——前插更早的消息后旧下标会指到另一轮（PR#4136 ai-review I1）。
-  const scannedTurnsRef = useRef<TraceProjection['turns']>([]);
 
   // Cross-session search state
   const [crossResults, setCrossResults] = useState<CrossSessionSearchResults | null>(null);
@@ -128,7 +129,7 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
         while (offset < content.length) {
           const idx = content.indexOf(lowerQuery, offset);
           if (idx === -1) break;
-          newMatches.push({ turnIndex, nodeIndex, offset: idx, length: lowerQuery.length });
+          newMatches.push({ turnIndex, nodeIndex, turnId: turn.turnId, nodeId: node.id, offset: idx, length: lowerQuery.length });
           offset = idx + lowerQuery.length;
         }
       });
@@ -139,21 +140,13 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
     const current = activeMatchRef.current;
     if (seed && consumedSeedMatchRef.current !== seed && newMatches.length > 0) {
       consumedSeedMatchRef.current = seed;
-      const seeded = newMatches.findIndex((m) => m.turnIndex === seed.turnIndex && m.nodeIndex === seed.nodeIndex);
+      const seeded = newMatches.findIndex((m) => m.turnId === seed.turnId && m.nodeId === seed.nodeId);
       if (seeded >= 0) initialIndex = seeded;
     } else if (isRescan && current) {
-      const prevTurn = scannedTurnsRef.current[current.turnIndex];
-      const prevNodeId = prevTurn?.nodes[current.nodeIndex]?.id;
-      const kept = prevTurn && prevNodeId !== undefined
-        ? newMatches.findIndex((m) => {
-          const turn = projection.turns[m.turnIndex];
-          return turn?.turnId === prevTurn.turnId && turn.nodes[m.nodeIndex]?.id === prevNodeId && m.offset === current.offset;
-        })
-        : -1;
+      const kept = newMatches.findIndex((m) => m.turnId === current.turnId && m.nodeId === current.nodeId && m.offset === current.offset);
       if (kept >= 0) initialIndex = kept;
     }
 
-    scannedTurnsRef.current = projection.turns;
     setMatches(newMatches);
     setActiveIndex(initialIndex);
     onMatchesChange(newMatches, initialIndex);

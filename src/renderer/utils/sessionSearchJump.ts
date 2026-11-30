@@ -45,7 +45,7 @@ function findQueryInTurn(
     const node = turn.nodes[nodeIndex];
     const offset = getTraceNodeSearchText(node).toLowerCase().indexOf(query);
     if (offset >= 0) {
-      return { turnIndex, nodeIndex, offset, length: query.length };
+      return { turnIndex, nodeIndex, turnId: turn.turnId, nodeId: node.id, offset, length: query.length };
     }
   }
 
@@ -78,7 +78,7 @@ export function findSearchMatchForPendingJump(
         const content = getTraceNodeSearchText(node).toLowerCase();
         const queryOffset = query ? content.indexOf(query) : -1;
         if (query && queryOffset === -1) {
-          fallback ??= { turnIndex, nodeIndex, offset: 0 };
+          fallback ??= { turnIndex, nodeIndex, turnId: turn.turnId, nodeId: node.id, offset: 0 };
           continue;
         }
 
@@ -92,6 +92,8 @@ export function findSearchMatchForPendingJump(
         return {
           turnIndex,
           nodeIndex,
+          turnId: turn.turnId,
+          nodeId: node.id,
           offset: Math.max(0, offset),
           ...(queryOffset >= 0 ? { length: query.length } : {}),
         };

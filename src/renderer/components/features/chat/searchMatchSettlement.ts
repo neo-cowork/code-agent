@@ -43,6 +43,9 @@ const MOUNT_WAIT_FRAMES = 240;
 export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () => void {
   const { activeMatch, turns, readTurns, virtuosoRef, scrollerElementRef } = args;
   const signatureAtStart = turnsSignature(turns);
+  // 目标轮按 turnId 在起始快照里定位：命中可能是上一版投影扫出来的，前插更早的轮次后下标已偏移
+  const targetTurnIndex = turns.findIndex((turn) => turn.turnId === activeMatch.turnId);
+  if (targetTurnIndex < 0) return () => undefined;
   let remainingFrames = 90;
   let mountWaitFrames = MOUNT_WAIT_FRAMES;
   let stillFrames = 0;
@@ -79,8 +82,7 @@ export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () 
     args.followFlagRef.current = false;
     const scroller = scrollerElementRef.current;
     const revealEl = scroller ? args.findRevealElement?.(scroller) ?? null : null;
-    const turnId = turns[activeMatch.turnIndex]?.turnId;
-    const targetEl = revealEl ?? (scroller && turnId ? args.findTurnElement(scroller, turnId) : null);
+    const targetEl = revealEl ?? (scroller ? args.findTurnElement(scroller, activeMatch.turnId) : null);
     if (scroller && targetEl) {
       const targetTop = targetEl.getBoundingClientRect().top;
       const still = targetEl === lastTarget
@@ -106,7 +108,7 @@ export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () 
       // Search is exact navigation. Long virtualized jumps can be dropped or
       // left unfinished when animated across hundreds of unmounted items.
       virtuosoRef.current?.scrollToIndex({
-        index: activeMatch.turnIndex,
+        index: targetTurnIndex,
         align: 'center',
         behavior: 'auto',
       });

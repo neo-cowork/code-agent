@@ -15,7 +15,8 @@ function resolveSearchToolReveal(
   activeMatch: SearchMatch | undefined,
 ): SearchToolReveal | null {
   if (!activeMatch) return null;
-  const node = turns[activeMatch.turnIndex]?.nodes[activeMatch.nodeIndex];
+  // 按稳定身份找节点：matches 可能还是上一版投影扫出来的（前插后下标已偏移），按下标会揭示到别的卡
+  const node = turns.find((turn) => turn.turnId === activeMatch.turnId)?.nodes.find((n) => n.id === activeMatch.nodeId);
   const toolCallId = node?.toolCall?.id;
   if (!toolCallId) return null;
   const length = typeof activeMatch.length === 'number' && activeMatch.length > 0 ? activeMatch.length : 0;

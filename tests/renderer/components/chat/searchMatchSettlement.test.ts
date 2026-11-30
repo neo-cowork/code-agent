@@ -26,7 +26,7 @@ describe('startSearchMatchSettlement', () => {
     let mounted = true;
     const scrollToIndex = vi.fn();
     startSearchMatchSettlement({
-      activeMatch: { turnIndex: 1, nodeIndex: 0, offset: 0 },
+      activeMatch: { turnIndex: 1, nodeIndex: 0, turnId: 'turn-2', nodeId: 'node-1', offset: 0 },
       turns,
       readTurns: () => turns,
       virtuosoRef: { current: { scrollToIndex } as never },

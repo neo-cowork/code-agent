@@ -9,7 +9,7 @@
 // ============================================================================
 
 import React from 'react';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TraceProjection } from '../../../src/shared/contract/trace';
 import type { SearchMatch } from '../../../src/renderer/components/features/chat/ChatSearchBar';
@@ -144,7 +144,7 @@ describe('ChatSearchBar — empty-query matches push (r3 ①)', () => {
       <ChatSearchBar
         visible
         seedQuery="marker"
-        seedMatch={{ turnIndex: 2, nodeIndex: 0, offset: 5 }}
+        seedMatch={{ turnIndex: 2, nodeIndex: 0, turnId: 'turn-3', nodeId: 'm3', offset: 5 }}
         projection={proj}
         onClose={() => {}}
         onMatchesChange={onMatchesChange}
@@ -186,7 +186,7 @@ describe('ChatSearchBar — empty-query matches push (r3 ①)', () => {
 
 describe('TurnBasedTraceView — search-match scroll settlement (r3 ②)', () => {
   it('keeps the in-flight settlement when the match list is rewritten with the same active location', async () => {
-    const m = { turnIndex: 1, nodeIndex: 0, offset: 0 };
+    const m = { turnIndex: 1, nodeIndex: 0, turnId: 'turn-2', nodeId: 'm2', offset: 0 };
     const view = render(
       <TurnBasedTraceView projection={projection()} searchMatches={[m]} activeMatchIndex={0} />,
     );
@@ -202,7 +202,7 @@ describe('TurnBasedTraceView — search-match scroll settlement (r3 ②)', () =>
     // 搜索栏带词打开后的回写：新数组、同一激活位置
     const proj = projection();
     view.rerender(
-      <TurnBasedTraceView projection={proj} searchMatches={[{ ...m }, { turnIndex: 2, nodeIndex: 0, offset: 0 }]} activeMatchIndex={0} />,
+      <TurnBasedTraceView projection={proj} searchMatches={[{ ...m }, { turnIndex: 2, nodeIndex: 0, turnId: 'turn-3', nodeId: 'm3', offset: 0 }]} activeMatchIndex={0} />,
     );
     const before = scrollToIndexMock.mock.calls.length;
     await flushFrames(120);
@@ -216,7 +216,7 @@ describe('TurnBasedTraceView — search-match scroll settlement (r3 ②)', () =>
     render(
       <TurnBasedTraceView
         projection={projection()}
-        searchMatches={[{ turnIndex: 1, nodeIndex: 0, offset: 0 }]}
+        searchMatches={[{ turnIndex: 1, nodeIndex: 0, turnId: 'turn-2', nodeId: 'm2', offset: 0 }]}
         activeMatchIndex={0}
       />,
     );
@@ -262,7 +262,7 @@ describe('TurnBasedTraceView — clearing search cancels the in-flight hit-scrol
   }
 
   it('stops the in-flight settlement when the match list is cleared (no further scrollToIndex / scrollTo)', async () => {
-    const m = { turnIndex: 1, nodeIndex: 0, offset: 0 };
+    const m = { turnIndex: 1, nodeIndex: 0, turnId: 'turn-2', nodeId: 'm2', offset: 0 };
     const view = render(
       <TurnBasedTraceView projection={projection()} searchMatches={[m]} activeMatchIndex={0} />,
     );
@@ -286,7 +286,7 @@ describe('TurnBasedTraceView — clearing search cancels the in-flight hit-scrol
   });
 
   it('does not cancel a jump-to-bottom settlement that owns the scroll slot when the match list is cleared', async () => {
-    const m = { turnIndex: 1, nodeIndex: 0, offset: 0 };
+    const m = { turnIndex: 1, nodeIndex: 0, turnId: 'turn-2', nodeId: 'm2', offset: 0 };
     const view = render(
       <TurnBasedTraceView projection={projection()} searchMatches={[m]} activeMatchIndex={0} />,
     );
@@ -319,5 +319,127 @@ describe('TurnBasedTraceView — clearing search cancels the in-flight hit-scrol
     await flushFrames(120);
     expect(scrollTopWrites.length).toBeGreaterThan(writesAtClear);
     expect(scrollToIndexMock.mock.calls.length).toBe(indexCallsAtClear);
+  });
+});
+
+// ============================================================================
+// PR#4136 ai-review I1：前插更早的轮次后下标整体后移。两轮工具输出在同一 nodeIndex、
+// 同一 offset 都有命中时，按下标认命中会把激活命中改指到另一轮（activeKey 不变不重滚），
+// 用户正看着的卡收起、视口外另一张卡展开。命中、滚动键、卡片揭示、轮高亮都要按稳定身份走。
+// ============================================================================
+describe('ChatSearchBar → TurnBasedTraceView — active hit survives a prepend that shifts indices', () => {
+  const TOKEN = 'ZK-4471-QUARTZ';
+  const RESULT = Array.from({ length: 10 }, (_, i) => (i === 7 ? `Line 8: Supplier code: ${TOKEN}` : `Line ${i + 1}: vendor field`)).join('\n');
+  const readTurn = (key: 'a' | 'b', turnNumber: number): TraceProjection['turns'][number] => ({
+    turnNumber,
+    turnId: `turn-${key}`,
+    nodes: [
+      { id: `user-${key}`, messageId: `user-${key}`, type: 'user', content: `Read vendor notes ${key}`, timestamp: now + turnNumber },
+      {
+        id: `assistant-${key}-tc-call-${key}`,
+        messageId: `assistant-${key}`,
+        type: 'tool_call',
+        content: '',
+        timestamp: now + turnNumber + 1,
+        toolCall: { id: `call-${key}`, name: 'Read', args: { file_path: `vendor_${key}.txt` }, success: true, result: RESULT },
+      },
+    ],
+    status: 'completed',
+    startTime: now + turnNumber,
+    endTime: now + turnNumber + 1,
+  });
+  const older: TraceProjection['turns'][number] = {
+    turnNumber: 1,
+    turnId: 'turn-older',
+    nodes: [{ id: 'user-older', messageId: 'user-older', type: 'user', content: 'An earlier question', timestamp: now }],
+    status: 'completed',
+    startTime: now,
+    endTime: now,
+  };
+  const loaded: TraceProjection = { sessionId: 'session-prepend', turns: [readTurn('a', 2), readTurn('b', 3)], activeTurnIndex: -1 };
+  const withOlder: TraceProjection = { ...loaded, turns: [older, readTurn('a', 2), readTurn('b', 3)] };
+
+  it('keeps B active by turnId, keeps B revealed and A collapsed, and never retargets the scroll to A', async () => {
+    const scrollIntoViewSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+    let latest: { matches: SearchMatch[]; activeIdx: number } = { matches: [], activeIdx: 0 };
+    function Harness({ proj }: { proj: TraceProjection }) {
+      const [matches, setMatches] = React.useState<SearchMatch[]>([]);
+      const [activeIdx, setActiveIdx] = React.useState(0);
+      latest = { matches, activeIdx };
+      const handleMatches = React.useCallback((next: SearchMatch[], idx: number) => {
+        setMatches(next);
+        setActiveIdx(idx);
+      }, []);
+      return (
+        <>
+          <ChatSearchBar visible seedQuery={TOKEN} projection={proj} onClose={() => {}} onMatchesChange={handleMatches} onActiveMatchChange={setActiveIdx} />
+          <TurnBasedTraceView projection={proj} searchMatches={matches} activeMatchIndex={activeIdx} />
+        </>
+      );
+    }
+    const readRow = (key: 'a' | 'b') => document.querySelector(`[data-trace-turn-id="turn-${key}"] [data-testid="tool-call-row-Read"]`);
+
+    const view = render(<Harness proj={loaded} />);
+    await flushFrames(80);
+    expect(screen.getByText('1/2')).toBeTruthy();
+    fireEvent.keyDown(screen.getByDisplayValue(TOKEN), { key: 'Enter' });
+    await flushFrames(80);
+    expect(screen.getByText('2/2')).toBeTruthy();
+    expect(readRow('b')?.getAttribute('aria-expanded')).toBe('true');
+    expect(readRow('a')?.getAttribute('aria-expanded') ?? 'false').toBe('false');
+
+    // 记下前插这一刻起 DOM 上出现过的揭示目标与轮高亮（含重扫之前的那一次渲染）
+    const revealedSeen = new Set<string>();
+    const tintedSeen = new Set<string>();
+    const note = (el: Element) => {
+      const id = el.getAttribute('data-search-reveal-tool-id');
+      if (id) revealedSeen.add(id);
+      el.querySelectorAll('[data-search-reveal-tool-id]').forEach((child) => revealedSeen.add(child.getAttribute('data-search-reveal-tool-id') ?? ''));
+    };
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === 'childList') record.addedNodes.forEach((node) => { if (node instanceof Element) note(node); });
+        if (record.type === 'attributes' && record.target instanceof Element) {
+          if (record.attributeName === 'data-search-reveal-tool-id') {
+            if (record.oldValue) revealedSeen.add(record.oldValue);
+            note(record.target);
+          }
+          if (record.attributeName === 'class') {
+            const turnId = record.target.closest('[data-trace-turn-id]')?.getAttribute('data-trace-turn-id');
+            const tinted = (record.oldValue ?? '').includes('bg-amber-500/5') || record.target.classList.contains('bg-amber-500/5');
+            if (turnId && tinted && record.target.classList.contains('group/turncard')) tintedSeen.add(turnId);
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ['data-search-reveal-tool-id', 'class'] });
+    const indexCallsBefore = scrollToIndexMock.mock.calls.length;
+    const intoViewCallsBefore = scrollIntoViewSpy.mock.calls.length;
+
+    view.rerender(<Harness proj={withOlder} />);
+    await flushFrames(120);
+    observer.takeRecords();
+    observer.disconnect();
+
+    // 前插后的任何一次渲染都没有把 A 的卡揭示出来、也没有把 A 那一轮染成激活色
+    expect([...revealedSeen].filter((id) => id !== 'call-b')).toEqual([]);
+    expect([...tintedSeen].filter((id) => id !== 'turn-b')).toEqual([]);
+    // 激活命中仍是 B（按 turnId，也按当前投影里的位置核一遍）
+    const active = latest.matches[latest.activeIdx];
+    expect(active.turnId).toBe('turn-b');
+    expect(withOlder.turns[active.turnIndex].turnId).toBe('turn-b');
+    expect(screen.getByText('2/2')).toBeTruthy();
+    // B 的卡仍展开并被揭示，A 的卡仍收起
+    expect(readRow('b')?.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('[data-search-reveal-tool-id]')?.getAttribute('data-search-reveal-tool-id')).toBe('call-b');
+    expect(readRow('a')?.getAttribute('aria-expanded') ?? 'false').toBe('false');
+    // 滚动目标没有换到 A：搜索落点驱动的滚动（居中 scrollToIndex / scrollIntoView）前插后只能指向 B（新下标 2 / B 卡内的 mark）。
+    // align:'start' 那一次是历史前插的视口锚点恢复（保持前插前看到的那一轮不动），与搜索无关；jsdom 矩形全 0 时它锚在首个渲染的轮上。
+    const centredAfter = scrollToIndexMock.mock.calls.slice(indexCallsBefore).map(([call]) => call as { index: number; align?: string }).filter((call) => call.align === 'center');
+    expect(centredAfter.filter((call) => call.index !== 2)).toEqual([]);
+    for (const instance of scrollIntoViewSpy.mock.instances.slice(intoViewCallsBefore)) {
+      expect((instance as Element).closest('[data-trace-turn-id]')?.getAttribute('data-trace-turn-id')).toBe('turn-b');
+    }
   });
 });

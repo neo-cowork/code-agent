@@ -1180,7 +1180,7 @@ describe('TurnBasedTraceView streaming scroll drivers', () => {
     };
     render(React.createElement(TurnBasedTraceView, {
       projection,
-      searchMatches: [{ turnIndex: 1, nodeIndex: 0, offset: 5 }],
+      searchMatches: [{ turnIndex: 1, nodeIndex: 0, turnId: 'turn-2', nodeId: 'user-1', offset: 5 }],
       activeMatchIndex: 0,
     }));
     flushView();
@@ -1211,7 +1211,7 @@ describe('TurnBasedTraceView streaming scroll drivers', () => {
         { ...makeStreamingTurn({ turnNumber: 2, turnId: 'turn-2', startTime: 200 }), status: 'completed' },
       ],
     };
-    const match = { turnIndex: 1, nodeIndex: 0, offset: 5 };
+    const match = { turnIndex: 1, nodeIndex: 0, turnId: 'turn-2', nodeId: 'user-1', offset: 5 };
     const view = render(React.createElement(TurnBasedTraceView, {
       projection,
       searchMatches: [match],

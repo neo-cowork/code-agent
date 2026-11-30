@@ -247,8 +247,8 @@ function LongSessionHarness(): React.ReactElement {
 
       const targetIndex = 120;
       const searchMatchesForTarget = [
-        { turnIndex: 999, nodeIndex: 1, offset: 0 },
-        { turnIndex: targetIndex, nodeIndex: 1, offset: 0 },
+        { turnIndex: 999, nodeIndex: 1, turnId: 'turn-1000', nodeId: 'turn-assistant-1000', offset: 0 },
+        { turnIndex: targetIndex, nodeIndex: 1, turnId: `turn-${targetIndex + 1}`, nodeId: `turn-assistant-${targetIndex + 1}`, offset: 0 },
       ];
       // The streaming list collapses in this same projection swap. Arming search
       // before that geometry repeats lets scrollToIndex run against a list that
