@@ -90,6 +90,7 @@ describe('PermissionCard delete consequence names', () => {
       ...rmRequest('delete-one', `rm "${target}"`),
       type: 'command',
       dangerLevel: undefined,
+      argsPreview: `rm "${target}"`,
       details: {
         command: `rm "${target}"`,
         commandRiskLevel: 'medium',

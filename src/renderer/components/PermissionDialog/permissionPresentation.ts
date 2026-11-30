@@ -127,7 +127,7 @@ export function defaultPermissionViewMode(request: PermissionRequest): DecisionC
     || isHighRiskCommandRequest(request)
     // 通用卡的问句只说「以下操作」，带参数预览的卡要批的内容就在预览里：都不能折叠。
     || isGenericCommandRequest(request)
-    || request.argsPreview) return 'expanded';
+    || (request.argsPreview && !singleFileDeleteName(request))) return 'expanded';
   return 'compact';
 }
 
