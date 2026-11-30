@@ -330,7 +330,7 @@ describe('custom provider labels in chat diagnostics', () => {
 
   it.each(cases)('labels FallbackBanner in %s for %s (%s)', (language, provider, displayName, label) => {
     useAppStore.setState({ language });
-    const providerIdentity = buildModelProviderIdentity(provider, { [provider]: { displayName } });
+    const providerIdentity = buildModelProviderIdentity(provider, { [provider]: { enabled: true, displayName } });
     expect(providerIdentity?.sourceLabel).toBe(displayName ?? provider);
     const model = 'relay-model';
     const { container } = render(
@@ -359,7 +359,7 @@ describe('custom provider labels in chat diagnostics', () => {
 
   it.each(cases)('labels RouteTraceChip in %s for %s (%s)', (language, provider, displayName, label) => {
     useAppStore.setState({ language });
-    const providerIdentity = buildModelProviderIdentity(provider, { [provider]: { displayName } });
+    const providerIdentity = buildModelProviderIdentity(provider, { [provider]: { enabled: true, displayName } });
     expect(providerIdentity?.sourceLabel).toBe(displayName ?? provider);
     const model = 'relay-model';
     const { container, getByTestId } = render(
