@@ -553,8 +553,17 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
     };
     expect(() => assertRunEnvelope(base)).not.toThrow();
     expect(() => assertRunEnvelope({ ...base, envBlocked: { class: 'model_capability', target: 'moonshot' } })).not.toThrow();
-    expect(() => assertRunEnvelope({ ...base, envBlocked: { class: 'offline', target: 'network' } })).not.toThrow();
-    expect(() => assertRunEnvelope({ ...base, envBlocked: { class: 'quota_exhausted', target: 'moonshot', toolCallId: '' } })).toThrow();
-    expect(() => assertRunEnvelope({ ...base, envBlocked: { class: 'perm_automation', target: 'mail' } })).toThrow();
+    expect(() => assertRunEnvelope({
+      ...base,
+      envBlocked: { class: 'offline', target: 'network', endpoint: 'https://example.invalid', provider: 'moonshot', deadlineAt: 3 },
+    })).not.toThrow();
+    for (const invalidBlock of [
+      { class: 'offline', target: 'network' },
+      { class: 'quota_exhausted', target: 'moonshot', toolCallId: '' },
+      { class: 'perm_automation', target: 'mail' },
+    ]) {
+      const invalidEnvelope = { ...base, envBlocked: invalidBlock } as RunEnvelope;
+      expect(() => assertRunEnvelope(invalidEnvelope)).toThrow('Invalid envBlocked metadata');
+    }
   });
 });
