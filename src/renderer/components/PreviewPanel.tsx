@@ -732,7 +732,7 @@ export const PreviewPanel: React.FC = () => {
             testId="preview-publish-state"
           />
         )}
-        {!isVirtual && publishInfo && (
+        {!isVirtual && publishInfo && (followEntry || activeTab.deliverableStatus || publishInfo.publishedVersions.length > 0) && (
           <div className="relative" ref={versionsRef}>
             <button /* ds-allow:button: 标题旁徽记本身即版本切换热区 */
               type="button"
