@@ -370,10 +370,25 @@ export class LibraryService {
   }
 
   setPinnedItems(sessionId: string, itemIds: string[], now: number = Date.now()): SessionContextPin {
-    // 只保留真实存在的条目，去重保序
-    const valid = this.repo.listItemsByIds([...new Set(itemIds)]).map((item) => item.id);
+    const existingIds = new Set(this.getPin(sessionId).itemIds);
+    // 只保留真实存在的条目，去重保序；新增本地资料文件须可读。
+    // 不可读的不钉，可读的照常落库，最后统一抛错让前端明确提示（一批里有坏文件不能连累好文件）
+    const items = this.repo.listItemsByIds([...new Set(itemIds)]);
+    const unreadable = new Set<string>();
+    for (const item of items) {
+      if (existingIds.has(item.id)) continue;
+      if ((item.kind === 'upload' || item.kind === 'artifact' || item.kind === 'capture') && !/^[a-z][a-z\d+.-]*:\/\//i.test(item.pathOrUri)) {
+        try {
+          fs.accessSync(item.pathOrUri, fs.constants.R_OK);
+        } catch {
+          unreadable.add(item.id);
+        }
+      }
+    }
+    const valid = items.filter((item) => !unreadable.has(item.id)).map((item) => item.id);
     const pin: SessionContextPin = { sessionId, itemIds: valid, addedAt: now };
     this.repo.setPin(pin);
+    if (unreadable.size > 0) throw new Error('LIBRARY_FILE_UNREADABLE');
     return pin;
   }
 
