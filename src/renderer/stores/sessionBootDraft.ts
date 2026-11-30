@@ -9,6 +9,8 @@ import {
   writeComposerDraftIfAbsent,
 } from '../components/features/chat/ChatInput/composerDraftStore';
 import { UNSORTED_PROJECT_ID } from '@shared/contract/project';
+import { DRAFT_SCOPE_KEY } from './composerScopeModel';
+import { useComposerStore } from './composerStore';
 
 const LAST_VIEWED_SESSION_KEY = 'neo:last-viewed-session';
 
@@ -96,7 +98,18 @@ export async function openInitialSession<T extends { id: string }>(deps: {
   }
   const reusable = findUntouchedBlankSession(sessions, isBlank);
   if (reusable) {
+    // 冷启动默认就在草稿槽。只有用户已经在草稿上钉了资料时才移交，
+    // 避免每次复用空白会话都用空草稿覆盖该会话槽。
+    const bootComposer = useComposerStore.getState();
+    const liveDraftPins = bootComposer.activeScopeKey === DRAFT_SCOPE_KEY
+      ? bootComposer.pendingPinItemIds.length
+      : 0;
+    const storedDraftPins = bootComposer.slots[DRAFT_SCOPE_KEY]?.pendingPinItemIds.length ?? 0;
+    const shouldHandoffDraft = liveDraftPins > 0 || storedDraftPins > 0;
     await switchSession(reusable.id);
+    if (shouldHandoffDraft) {
+      await useComposerStore.getState().handoffActiveScopeToSession(reusable.id, DRAFT_SCOPE_KEY);
+    }
     adoptHomeDraft(reusable.id);
     return;
   }

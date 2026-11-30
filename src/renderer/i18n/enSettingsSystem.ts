@@ -192,6 +192,7 @@ export const enSettingsSystem = {
           audioInput: 'Voice input',
           browserAutomation: 'Browser control',
           imageUnderstanding: 'Image understanding',
+          localTranscription: 'Local transcription',
           pythonEnv: 'Python data runtime',
           libreOffice: 'LibreOffice document rendering',
         },
