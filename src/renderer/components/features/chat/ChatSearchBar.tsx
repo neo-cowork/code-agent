@@ -73,6 +73,9 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
   const activeMatchRef = useRef<SearchMatch | undefined>(undefined);
   activeMatchRef.current = matches[activeIndex];
   const lastScanKeyRef = useRef('');
+  // matches 是按哪一版 turns 扫出来的：重扫时用它把当前命中还原成「哪一轮的哪个节点」再去新结果里找，
+  // 不能直接比下标——前插更早的消息后旧下标会指到另一轮（PR#4136 ai-review I1）。
+  const scannedTurnsRef = useRef<TraceProjection['turns']>([]);
 
   // Cross-session search state
   const [crossResults, setCrossResults] = useState<CrossSessionSearchResults | null>(null);
@@ -139,10 +142,18 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
       const seeded = newMatches.findIndex((m) => m.turnIndex === seed.turnIndex && m.nodeIndex === seed.nodeIndex);
       if (seeded >= 0) initialIndex = seeded;
     } else if (isRescan && current) {
-      const kept = newMatches.findIndex((m) => m.turnIndex === current.turnIndex && m.nodeIndex === current.nodeIndex && m.offset === current.offset);
+      const prevTurn = scannedTurnsRef.current[current.turnIndex];
+      const prevNodeId = prevTurn?.nodes[current.nodeIndex]?.id;
+      const kept = prevTurn && prevNodeId !== undefined
+        ? newMatches.findIndex((m) => {
+          const turn = projection.turns[m.turnIndex];
+          return turn?.turnId === prevTurn.turnId && turn.nodes[m.nodeIndex]?.id === prevNodeId && m.offset === current.offset;
+        })
+        : -1;
       if (kept >= 0) initialIndex = kept;
     }
 
+    scannedTurnsRef.current = projection.turns;
     setMatches(newMatches);
     setActiveIndex(initialIndex);
     onMatchesChange(newMatches, initialIndex);

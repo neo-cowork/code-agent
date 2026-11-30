@@ -379,6 +379,70 @@ describe('Search hit landing on session entry — ChatSearchBar → TurnBasedTra
     expect(document.querySelector('mark[data-search-hit]')).toBeNull();
   });
 
+  it('keeps the active hit on the same tool card when older turns are prepended and indices shift (PR#4136 I1)', async () => {
+    const readTurn = (n: number): TraceProjection['turns'][number] => ({
+      turnNumber: n,
+      turnId: `turn-${n}`,
+      nodes: [
+        { id: `u${n}`, messageId: `u${n}`, type: 'user', content: `Read vendor notes copy ${n}`, timestamp: now + n * 10 },
+        {
+          id: `t-read-${n}`,
+          messageId: `a${n}`,
+          type: 'tool_call',
+          content: '',
+          timestamp: now + n * 10 + 1,
+          toolCall: { id: `call-read-${n}`, name: 'Read', args: { file_path: `vendor_notes_${n}.txt` }, success: true, result: TEN_LINE_VENDOR_NOTES },
+        },
+      ],
+      status: 'completed',
+      startTime: now + n * 10,
+      endTime: now + n * 10 + 1,
+    });
+    const older: TraceProjection['turns'][number] = {
+      turnNumber: 1,
+      turnId: 'turn-1',
+      nodes: [{ id: 'u1', messageId: 'u1', type: 'user', content: 'An earlier question', timestamp: now }],
+      status: 'completed',
+      startTime: now,
+      endTime: now,
+    };
+    const loaded: TraceProjection = { sessionId: 'session-prepend', turns: [readTurn(2), readTurn(3)], activeTurnIndex: -1 };
+    const withOlder: TraceProjection = { ...loaded, turns: [older, readTurn(2), readTurn(3)] };
+    const revealedToolId = () => document.querySelector('[data-search-reveal-tool-id]')?.getAttribute('data-search-reveal-tool-id');
+    function Harness({ projection }: { projection: TraceProjection }) {
+      const [matches, setMatches] = React.useState<SearchMatch[]>([]);
+      const [activeIdx, setActiveIdx] = React.useState(0);
+      const handleMatches = React.useCallback((next: SearchMatch[], idx: number) => {
+        setMatches(next);
+        setActiveIdx(idx);
+      }, []);
+      return (
+        <>
+          <ChatSearchBar
+            visible
+            seedQuery={TOKEN}
+            projection={projection}
+            onClose={() => {}}
+            onMatchesChange={handleMatches}
+            onActiveMatchChange={setActiveIdx}
+          />
+          <TurnBasedTraceView projection={projection} searchMatches={matches} activeMatchIndex={activeIdx} />
+        </>
+      );
+    }
+    const view = render(<Harness projection={loaded} />);
+    await waitFor(() => expect(screen.getByText('1/2')).toBeTruthy());
+    fireEvent.keyDown(screen.getByDisplayValue(TOKEN), { key: 'Enter' });
+    await waitFor(() => expect(screen.getByText('2/2')).toBeTruthy());
+    expect(revealedToolId()).toBe('call-read-3');
+
+    // 向上加载更早的一轮：旧下标（第 1 轮、节点 1、同一偏移）现在落在 call-read-2 那一轮，那里同样有命中
+    view.rerender(<Harness projection={withOlder} />);
+    await waitFor(() => expect(revealedToolId()).toBe('call-read-3'));
+    expect(screen.getByText('2/2')).toBeTruthy();
+    expect(document.querySelectorAll('[data-search-reveal-tool-id]')).toHaveLength(1);
+  });
+
   it('does not land at the bottom on session entry while a hit is active, and Virtuoso does not follow output', async () => {
     const proj = makeProjection({ includeSecondHit: true });
     const match = findSearchMatchForPendingJump(proj, {
