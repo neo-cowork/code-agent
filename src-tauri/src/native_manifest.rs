@@ -389,6 +389,15 @@ mod tests {
         assert_ne!(absent, invalid);
         assert_ne!(absent, declared_missing);
         assert_ne!(invalid, declared_missing);
+
+        let web_server = root.join("dist").join("web").join("webServer.cjs");
+        assert!(
+            absent.contains(&format!(
+                "webServer bundle (resource missing from packaged bundle, {})",
+                web_server.display()
+            )),
+            "{absent}"
+        );
     }
 
     /// 清单三态失败（缺席 / 无效 / 声明的文件不在盘上）各自给出**不同**的 message，

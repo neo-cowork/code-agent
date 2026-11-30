@@ -1762,9 +1762,13 @@ fn required_resource_failures(
 fn format_required_resource_failures(resources: &[&DesktopShellResourceCheck]) -> String {
     resources
         .iter()
-        .map(|resource| {
-            let detail = resource.message.as_deref().unwrap_or(&resource.path);
-            format!("{} ({detail})", resource.label)
+        .map(|resource| match resource.message.as_deref() {
+            // Manifest errors already identify the resource. Generic errors still need its path.
+            Some(message) if message.contains(&resource.path) => {
+                format!("{} ({message})", resource.label)
+            }
+            Some(message) => format!("{} ({message}, {})", resource.label, resource.path),
+            None => format!("{} ({})", resource.label, resource.path),
         })
         .collect::<Vec<_>>()
         .join(", ")
