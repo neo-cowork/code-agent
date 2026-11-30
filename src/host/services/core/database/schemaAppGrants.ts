@@ -9,7 +9,8 @@ export function applyAppGrantsSchema(db: BetterSqlite3.Database, _logger: Logger
       bundle_id TEXT,
       app_name TEXT NOT NULL,
       granted_at INTEGER NOT NULL,
-      expires_at INTEGER
+      expires_at INTEGER,
+      cua_bundle_bound INTEGER NOT NULL DEFAULT 0
     )
   `);
   // 存量库升级：建表语句只对新建库生效，老表用 PRAGMA table_info 探列后补
@@ -17,5 +18,8 @@ export function applyAppGrantsSchema(db: BetterSqlite3.Database, _logger: Logger
   const columns = db.prepare('PRAGMA table_info(app_permission_grants)').all() as Array<{ name: string }>;
   if (!columns.some((column) => column.name === 'expires_at')) {
     db.exec('ALTER TABLE app_permission_grants ADD COLUMN expires_at INTEGER');
+  }
+  if (!columns.some((column) => column.name === 'cua_bundle_bound')) {
+    db.exec('ALTER TABLE app_permission_grants ADD COLUMN cua_bundle_bound INTEGER NOT NULL DEFAULT 0');
   }
 }
