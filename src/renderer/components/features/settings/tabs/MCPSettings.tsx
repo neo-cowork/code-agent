@@ -332,11 +332,11 @@ export const MCPSettings: React.FC = () => {
   const getCardDisplayName = useCallback((server: WorkbenchMcpRegistryItem) => (
     COMPUTER_USE_SERVER_IDS.has(server.id) ? computerUseTitle : server.label
   ), [computerUseTitle]);
-  const openCapabilitySheet = useCallback((server: WorkbenchMcpRegistryItem, fromGrid = true) => {
+  const openCapabilitySheet = useCallback((server: WorkbenchMcpRegistryItem) => {
     setActiveSheetTarget({
       kind: server.kind,
       id: server.id,
-      cardDisplayName: fromGrid ? getCardDisplayName(server) : undefined,
+      cardDisplayName: getCardDisplayName(server),
     });
   }, [getCardDisplayName]);
 
@@ -489,7 +489,7 @@ export const MCPSettings: React.FC = () => {
   const messageBanner = message && (
     <div
       role="status"
-      className={`flex items-center gap-2 rounded-md px-3 py-2 ${message.connectorId ? 'w-full' : 'mb-3'} ${
+      className={`flex items-center gap-2 rounded-md px-3 py-2 ${message.inHeader ? 'w-full' : 'mb-3'} ${
         message.type === 'success'
           ? 'bg-green-500/10 text-badge-success'
           : message.type === 'info'
@@ -505,7 +505,7 @@ export const MCPSettings: React.FC = () => {
         <AlertCircle className="h-4 w-4" />
       )}
       <span className="text-sm">{message.text}</span>
-      {message.connectorId && (
+      {message.inHeader && (
         <CloseButton size="sm" type="button" aria-label={t.common.close} className="ml-auto" onClick={() => setMessage(null)} />
       )}
     </div>
@@ -517,7 +517,7 @@ export const MCPSettings: React.FC = () => {
       testId="mcp-hub-header"
       title={t.capabilityHub.tabConnectors}
     >
-      {message?.connectorId ? messageBanner : null}
+      {message?.inHeader ? messageBanner : null}
     </HubTabHeader>
   );
 
@@ -594,7 +594,7 @@ export const MCPSettings: React.FC = () => {
           {mcpText.grid.connectedSummaryMiddle}{visibleServerSummary.total}{mcpText.grid.connectedSummarySuffix}
         </div>
 
-        {!message?.connectorId && messageBanner}
+        {!message?.inHeader && messageBanner}
       </SettingsSection>
 
       <div className="space-y-6" data-testid="connector-grid">
@@ -795,6 +795,7 @@ export const MCPSettings: React.FC = () => {
                     return (
                       <tr
                         key={server.id}
+                        data-testid={`mcp-diagnostic-row-${server.id}`}
                         className="bg-zinc-900/40 hover:bg-zinc-800/60"
                         title={getWorkbenchCapabilityTitle(server, { locale: language })}
                       >
@@ -906,7 +907,7 @@ export const MCPSettings: React.FC = () => {
                             )}
                             <WorkbenchCapabilityDetailButton
                               label={server.label}
-                              onClick={() => openCapabilitySheet(server, false)}
+                              onClick={() => openCapabilitySheet(server)}
                             />
                           </div>
                         </td>
@@ -985,7 +986,7 @@ export const MCPSettings: React.FC = () => {
         runningActionKey={runningActionKey}
         actionError={activeSheetCapability ? actionErrors[activeSheetCapability.key] : null}
         completedAction={activeSheetCapability ? completedActions[activeSheetCapability.key] : null}
-        quickActionOrigin={activeSheetTarget?.cardDisplayName ? 'connectorsPage' : undefined}
+        quickActionOrigin="connectorsPage"
         onQuickAction={runQuickAction}
         onClose={() => setActiveSheetTarget(null)}
       />

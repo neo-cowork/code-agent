@@ -256,12 +256,15 @@ describe('MCPSettings connector focus landing', () => {
     }
   });
 
-  it('keeps a diagnostic-only server detail open when it has no card in the grid', async () => {
+  it.each([
+    { id: 'github', hasCard: true },
+    { id: 'lark', hasCard: false },
+  ])('closes the $id diagnostics detail and lands without resend feedback', async ({ id, hasCard }) => {
     mockAdmin.value = true;
     mcpServers.push(buildWorkbenchMcpRegistryItem({
       kind: 'mcp',
-      id: 'lark',
-      label: 'lark',
+      id,
+      label: id,
       selected: false,
       enabled: true,
       status: 'error',
@@ -272,16 +275,26 @@ describe('MCPSettings connector focus landing', () => {
     }));
     useAppStore.getState().openCapabilityHub('connectors');
     render(<MCPSettings />);
-    expect(screen.queryByTestId('mcp-connector-card-lark')).toBeNull();
+    const card = screen.queryByTestId(`mcp-connector-card-${id}`);
+    expect(Boolean(card)).toBe(hasCard);
     fireEvent.click(screen.getByText(zh.settings.mcp.diagnostics.title));
-    fireEvent.click(screen.getByRole('button', { name: '查看 lark 详情' }));
-    const dialog = screen.getByRole('dialog', { name: 'lark' });
+    const rowButton = within(screen.getByRole('table')).getByRole('button', { name: `查看 ${id} 详情` });
+    const landing = card ?? rowButton.closest('tr');
+    expect(landing).toBeTruthy();
+    fireEvent.click(rowButton);
+    const dialog = screen.getByRole('dialog', { name: id });
     fireEvent.click(within(dialog).getByRole('button', { name: '打开设置' }));
 
-    await within(dialog).findByText('已打开 MCP 设置，修好后重发这条消息。');
-    expect(screen.getByRole('dialog', { name: 'lark' })).toBe(dialog);
-    expect(scrollIntoView).not.toHaveBeenCalled();
-    expect(screen.queryByText(/已回到连接器页/)).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: id })).toBeNull());
+    expect(useAppStore.getState().capabilityHubTab).toBe('connectors');
+    expect(scrollIntoView.mock.instances[0]).toBe(landing);
+    expect(document.body.textContent).not.toMatch(/重发|resend/i);
+    if (hasCard) {
+      expect(screen.getByText('已回到连接器页，github 的卡片在这里。')).toBeTruthy();
+    } else {
+      expect(screen.queryByText(/已回到连接器页/)).toBeNull();
+    }
+    process.stdout.write(`diagnostics ${id}: hub tab connectors | sheet unmounted | ${hasCard ? 'card' : 'row'} scrolled | no resend feedback\n`);
   });
 
   it('keeps the detail and recovery guidance open for an authorization failure', async () => {

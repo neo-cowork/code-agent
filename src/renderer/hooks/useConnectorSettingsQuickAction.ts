@@ -9,12 +9,11 @@ import {
 interface ConnectorSettingsMessage {
   type: 'success' | 'error' | 'info';
   text: string;
-  connectorId?: string;
+  inHeader?: boolean;
 }
 
-function findMcpConnectorCard(connectorId: string): HTMLElement | null {
-  const cardTestId = CSS.escape(`mcp-connector-card-${connectorId}`);
-  return document.querySelector<HTMLElement>(`[data-testid="${cardTestId}"]`);
+function findLandingTarget(testId: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-testid="${CSS.escape(testId)}"]`);
 }
 
 export function useConnectorSettingsQuickAction(
@@ -25,30 +24,32 @@ export function useConnectorSettingsQuickAction(
   const runner = useWorkbenchCapabilityQuickActionRunner();
   const { runQuickAction } = runner;
   const [message, setMessage] = useState<ConnectorSettingsMessage | null>(null);
+  const [landing, setLanding] = useState<{ testId: string } | null>(null);
 
   useEffect(() => {
-    if (!message?.connectorId) return;
-    findMcpConnectorCard(message.connectorId)?.scrollIntoView?.({ block: 'center' });
-  }, [message]);
+    if (!landing) return;
+    findLandingTarget(landing.testId)?.scrollIntoView?.({ block: 'center' });
+  }, [landing]);
 
   const runConnectorQuickAction = useCallback<WorkbenchCapabilityQuickActionRunner['runQuickAction']>(
     (capability, action) => {
       if (
-        !cardDisplayName
-        || capability.kind !== 'mcp'
+        capability.kind !== 'mcp'
         || action.kind !== 'open_mcp_settings'
         || isMcpAuthenticationFailure(capability)
       ) {
         return runQuickAction(capability, action);
       }
       return runQuickAction(capability, action, () => {
-        if (!findMcpConnectorCard(capability.id)) return;
+        const cardTestId = `mcp-connector-card-${capability.id}`;
+        const hasCard = findLandingTarget(cardTestId) !== null;
         setActiveSheetTarget(null);
-        setMessage({
+        setLanding({ testId: hasCard ? cardTestId : `mcp-diagnostic-row-${capability.id}` });
+        setMessage(hasCard ? {
           type: 'info',
-          text: interpolate(returnToConnector, { name: cardDisplayName }),
-          connectorId: capability.id,
-        });
+          text: interpolate(returnToConnector, { name: cardDisplayName ?? capability.label }),
+          inHeader: true,
+        } : null);
       });
     },
     [cardDisplayName, returnToConnector, runQuickAction, setActiveSheetTarget],
