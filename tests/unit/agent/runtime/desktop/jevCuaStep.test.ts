@@ -169,6 +169,7 @@ interface Harness {
   driver: LoopFakeDriver;
   handler: CuaStatefulComputerUseHandler;
   events: AgentEvent[];
+  infoLogs: Array<{ message: string; meta: unknown }>;
   permissionHints: Array<{ tool: string; args: Record<string, unknown>; hint: CanUseToolRequestHint | undefined }>;
   permissionsAllowed: boolean;
   systemOne: ScriptedSystemOne;
@@ -178,7 +179,12 @@ interface Harness {
   nowMs: () => number;
 }
 
-function toolContext(source: { sessionId: string; runId: string; events: AgentEvent[] }): ToolContext {
+function toolContext(source: {
+  sessionId: string;
+  runId: string;
+  events: AgentEvent[];
+  infoLogs?: Array<{ message: string; meta: unknown }>;
+}): ToolContext {
   eventSeq += 1;
   return {
     runId: source.runId,
@@ -191,7 +197,9 @@ function toolContext(source: { sessionId: string; runId: string; events: AgentEv
     currentToolCallId: `tool-${eventSeq}`,
     logger: {
       debug() {},
-      info() {},
+      info(message, meta) {
+        source.infoLogs?.push({ message, meta });
+      },
       warn() {},
       error() {},
     },
@@ -221,6 +229,7 @@ function createHarness(input: {
     runId: `run-${input.sessionId}`,
     driver,
     events: [],
+    infoLogs: [],
     permissionHints: [],
     permissionsAllowed: true,
     systemOne,
@@ -545,9 +554,13 @@ describe('cua execute_goal hand-backs', () => {
     expect(harness.driver.actionCalls).toHaveLength(0);
   });
 
-  it('low confidence falls back before any act or approval', async () => {
-    const lowConfHarness = createHarness({
-      sessionId: 'conv-lowconf',
+  it('low mutation confidence falls back with low_mutation_confidence before any act or approval', async () => {
+    const lowMutationHarness = createHarness({
+      sessionId: 'conv-lowconf-mutation',
+      observations: [[{
+        ...buttonElement(0, 'SecretBtnLabel', 'AXTextArea'),
+        value: 'SecretBodyValue',
+      }]],
       script: [{
         mutation: { choice: 'click', confidence: 0.5 },
         target: { choice: 'e1', confidence: 0.9 },
@@ -555,19 +568,79 @@ describe('cua execute_goal hand-backs', () => {
         risk: { noul: 0.1 },
       }],
     });
-    const lowConfResult = await lowConfHarness.handler.execute(
-      { operation: 'execute_goal', task: 'low confidence Notes task' },
-      toolContext(lowConfHarness),
-      canUseToolFor(lowConfHarness),
+    const lowMutationResult = await lowMutationHarness.handler.execute(
+      { operation: 'execute_goal', task: 'low mutation confidence Notes task' },
+      toolContext(lowMutationHarness),
+      canUseToolFor(lowMutationHarness),
     );
-    const lowConfPayload = JSON.parse(lowConfResult.ok ? lowConfResult.output : lowConfResult.error) as {
+    const lowMutationPayload = JSON.parse(
+      lowMutationResult.ok ? lowMutationResult.output : lowMutationResult.error,
+    ) as {
       result: { reason: string; observe?: unknown };
     };
-    expect(lowConfPayload.result.reason).toBe('low_confidence');
+    expect(lowMutationPayload.result.reason).toBe('low_mutation_confidence');
+    expect((lowMutationResult.meta?.cuaJevStepV1 as { reason?: string })?.reason).toBe('low_mutation_confidence');
     // ③ 交回后主模型能自己 observe+act：交回载荷带 observe 证据
-    expect(lowConfPayload.result.observe).toBeTruthy();
-    expect(lowConfHarness.driver.actionCalls).toHaveLength(0);
-    expect(lowConfHarness.permissionHints).toHaveLength(0);
+    expect(lowMutationPayload.result.observe).toBeTruthy();
+    expect(lowMutationHarness.driver.actionCalls).toHaveLength(0);
+    expect(lowMutationHarness.permissionHints).toHaveLength(0);
+    const handbackLogs = lowMutationHarness.infoLogs.filter(
+      (entry) => entry.message === 'cua jev step fallback handback',
+    );
+    expect(handbackLogs).toHaveLength(1);
+    expect(handbackLogs[0]?.meta).toMatchObject({
+      reason: 'low_mutation_confidence',
+      mutationChoice: 'click',
+      mutationConfidence: 0.5,
+      targetRef: 'e1',
+      targetConfidence: 0.9,
+    });
+    expect(JSON.stringify(handbackLogs[0])).not.toContain('SecretBtnLabel');
+    expect(JSON.stringify(handbackLogs[0])).not.toContain('SecretBodyValue');
+  });
+
+  it('low target confidence on element operation falls back with low_target_confidence before any act or approval', async () => {
+    const lowTargetHarness = createHarness({
+      sessionId: 'conv-lowconf-target',
+      observations: [[{
+        ...buttonElement(0, 'SecretTargetLabel', 'AXButton'),
+        value: 'SecretTargetValue',
+      }]],
+      script: [{
+        mutation: { choice: 'click', confidence: 0.92 },
+        target: { choice: 'e1', confidence: 0.45 },
+        done: { noul: 0.1 },
+        risk: { noul: 0.1 },
+      }],
+    });
+    const lowTargetResult = await lowTargetHarness.handler.execute(
+      { operation: 'execute_goal', task: 'low target confidence Notes task' },
+      toolContext(lowTargetHarness),
+      canUseToolFor(lowTargetHarness),
+    );
+    const lowTargetPayload = JSON.parse(
+      lowTargetResult.ok ? lowTargetResult.output : lowTargetResult.error,
+    ) as {
+      result: { reason: string; observe?: unknown };
+    };
+    expect(lowTargetPayload.result.reason).toBe('low_target_confidence');
+    expect((lowTargetResult.meta?.cuaJevStepV1 as { reason?: string })?.reason).toBe('low_target_confidence');
+    expect(lowTargetPayload.result.observe).toBeTruthy();
+    expect(lowTargetHarness.driver.actionCalls).toHaveLength(0);
+    expect(lowTargetHarness.permissionHints).toHaveLength(0);
+    const handbackLogs = lowTargetHarness.infoLogs.filter(
+      (entry) => entry.message === 'cua jev step fallback handback',
+    );
+    expect(handbackLogs).toHaveLength(1);
+    expect(handbackLogs[0]?.meta).toMatchObject({
+      reason: 'low_target_confidence',
+      mutationChoice: 'click',
+      mutationConfidence: 0.92,
+      targetRef: 'e1',
+      targetConfidence: 0.45,
+    });
+    expect(JSON.stringify(handbackLogs[0])).not.toContain('SecretTargetLabel');
+    expect(JSON.stringify(handbackLogs[0])).not.toContain('SecretTargetValue');
   });
 
   it('stop without a done signal is not a termination; done alone never terminates either', async () => {

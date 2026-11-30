@@ -64,8 +64,8 @@ const STATUS_LABELS: Record<WorkbenchRuntimeStatus, { en: string; zh: string; co
     colorClass: 'text-badge-danger',
   },
   lazy: {
-    en: 'lazy',
-    zh: '懒加载',
+    en: 'connects when needed',
+    zh: '需要时自动连接',
     colorClass: 'text-badge-info',
   },
 };
@@ -169,6 +169,13 @@ export function getWorkbenchCapabilityStatusPresentation(
     return getWorkbenchConnectorStatusPresentation(capability.connected, options);
   }
 
+  if (capability.kind === 'mcp' && capability.enabled === false) {
+    return {
+      label: locale === 'zh' ? '已停用' : 'disabled',
+      colorClass: 'text-zinc-400',
+    };
+  }
+
   return getWorkbenchStatusPresentation(capability.status, options);
 }
 
@@ -196,7 +203,7 @@ export function getWorkbenchCapabilityTitle(
       parts.push(`transport: ${capability.transport}`);
     }
     if (!capability.enabled) {
-      parts.push(locale === 'zh' ? '已禁用' : 'disabled');
+      parts.push(locale === 'zh' ? '已停用' : 'disabled');
     }
     if (capability.error) {
       parts.push(capability.error);
@@ -216,7 +223,7 @@ export function getWorkbenchCapabilityTitle(
 export type McpTrustSummaryLabels = (typeof zh)['settings']['mcp']['trustSummary'];
 
 // 每台 MCP server 的安全/元数据摘要。防御空值：transport 缺失、计数未加载
-// （未连接/懒加载未触发）时整段省略，绝不让裸 undefined/null 字符串进 UI。
+// （未连接/按需连接未触发）时整段省略，绝不让裸 undefined/null 字符串进 UI。
 export function getMcpTrustSummary(
   server: WorkbenchMcpRegistryItem,
   labels: McpTrustSummaryLabels = zh.settings.mcp.trustSummary,

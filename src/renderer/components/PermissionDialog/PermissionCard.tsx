@@ -26,6 +26,7 @@ import { IPC_CHANNELS } from '@shared/ipc';
 import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
 import { describeApproval } from './describeApproval';
 import { useI18n } from '../../hooks/useI18n';
+import { useActivationClickGuard } from '../../hooks/useActivationClickGuard';
 import ipcService from '../../services/ipcService';
 import { toast } from '../../hooks/useToast';
 import { claimApprovalResponse, releaseApprovalResponse } from '../../utils/approvalResponseGuard';
@@ -185,6 +186,8 @@ export function PermissionCard({
   // N-WRITEBACK-EDIT 编辑态：draft 非 null = 正在改；只有点「按修改后发送」才会送出，Esc/放弃 = 什么都不发
   const [draft, setDraft] = useState<WritebackDraft | null>(null);
   const [viewState, setViewState] = useState<{ requestId: string; mode: DecisionCardViewMode } | null>(null);
+  const [activationHintRequestId, setActivationHintRequestId] = useState<string | null>(null);
+  const isActivationClick = useActivationClickGuard();
 
   const sourceRequest = requestOverride ?? pendingPermissionRequest;
   const sourceSessionId = requestOverride ? sessionIdOverride : pendingPermissionSessionId;
@@ -217,6 +220,7 @@ export function PermissionCard({
     && request.tool !== 'calendar_delete_event'
     && request.tool !== 'reminders_delete'
     && isSafeDefaultDeny(request);
+  const dangerActionId = safeDefaultDeny ? 'once' : undefined;
   // N-PERM-NL-RULES-K2：handback（交回我亲手做）卡——两键（我做完了 / 让 Neo 做这一次），
   // 不出会话/始终常驻授权，不走记忆直发（host 侧已 forceConfirm）。
   const handback = request !== null && request.handback === true && !settled;
@@ -782,15 +786,21 @@ export function PermissionCard({
       directActions
       showActionDescriptions={!quietFace && Boolean(connector || (!handback && sourceRequest?.details.commandGrantTarget !== undefined))}
       primaryActionId={handback ? 'user_did_it' : appGrantCard && !isDangerous ? 'session' : (safeDefaultDeny ? 'deny' : 'once')}
-      dangerActionId={safeDefaultDeny ? 'once' : undefined}
-      onDirectAction={(id) => {
+      dangerActionId={dangerActionId}
+      onDirectAction={(id, event) => {
         if (id === 'edit') {
           if (request.rawArgs) setDraft(draftFromArgs(request.tool, request.rawArgs));
           return;
         }
+        if (safeDefaultDeny && id === dangerActionId && event && isActivationClick(event.nativeEvent)) {
+          setActivationHintRequestId(request.id);
+          return;
+        }
+        setActivationHintRequestId(null);
         void handleApproval(id as ApprovalLevel | 'user_did_it');
       }}
       confirmLabel={t.decisionCard.confirm}
+      statusMessage={activationHintRequestId === request.id ? p.activationClickHint : undefined}
     />
   );
 }

@@ -21,6 +21,7 @@ import type { InsertPendingApprovalInput, PendingApprovalRepository } from '../s
 import { terminalApprovalPreviewText } from '../tools/modules/terminal/terminalApprovalPreview';
 import { EDITABLE_PERMISSION_TIMEOUT_MS, isEditableTool } from '../../shared/contract/permissionEdit';
 import { buildApprovalLedgerRow, buildParkedArgsPreview, hasBackgroundRunIdentity } from './approvalLedgerRow';
+import { clearAttendedApprovalLive, markAttendedApprovalLive } from './attendedLiveApprovals';
 import { approvalParkEvents } from './approvalParkEvents';
 import {
   buildUnattendedDegradeFeedback,
@@ -436,6 +437,7 @@ export class OrchestratorPermissionIsland {
       }
       // 取消/新消息统一解除 ≠ 用户拒绝（N-PERMTRACE）。
       entry.resolve(response, 'cancelled');
+      clearAttendedApprovalLive(id);
     }
     logger.info(`Drained ${count} pending permission(s)`, { response });
   }
@@ -463,6 +465,7 @@ export class OrchestratorPermissionIsland {
         logger.warn('Superseded permission event could not be emitted; resolving cancelled anyway', error);
       }
       entry.resolve('deny', 'cancelled', undefined, undefined, 'superseded');
+      clearAttendedApprovalLive(id);
     }
   }
 
@@ -490,6 +493,7 @@ export class OrchestratorPermissionIsland {
       details,
       id: generatePermissionRequestId(),
       timestamp: Date.now(),
+      ...(this.backgroundTaskLane ? { backgroundLane: true as const } : {}),
     };
 
     // 目录访问是信任边界扩权（新增一整个 Project Source），不受 devMode/autoApprove-by-level
@@ -662,6 +666,7 @@ export class OrchestratorPermissionIsland {
 
       let mirrorRepo: PendingApprovalRepository | null = null;
       const settleMirror = (status: 'approved' | 'rejected', feedback: string | null): void => {
+        clearAttendedApprovalLive(fullRequest.id);
         try {
           mirrorRepo?.resolve({ id: fullRequest.id, status, feedback, resolvedAt: Date.now() });
         } catch (error) {
@@ -672,6 +677,7 @@ export class OrchestratorPermissionIsland {
       const settleTimedOut = (): void => {
         clearInterval(watchdog);
         this.pendingPermissions.delete(fullRequest.id);
+        clearAttendedApprovalLive(fullRequest.id);
         noteCompanionApprovalSettlement({ requestId: fullRequest.id, outcome: 'expired' });
         settleMirror('rejected', 'attended approval timed out');
         safeWarn(`Timeout for ${request.type} on ${request.tool}, denying`);
@@ -713,6 +719,7 @@ export class OrchestratorPermissionIsland {
             if (repo) {
               clearInterval(watchdog);
               this.pendingPermissions.delete(fullRequest.id);
+              clearAttendedApprovalLive(fullRequest.id);
               void this.parkApproval(fullRequest, permissionLevel, repo, 'tool_approval', 'degrade').then(resolve, (error) => {
                 safeWarn('Detached approval could not be parked; denying', error);
                 if (!this.resolveParkedApproval(fullRequest.id, 'deny', undefined, 'fail-closed')) {
@@ -761,6 +768,7 @@ export class OrchestratorPermissionIsland {
             if (this.backgroundTaskLane) row.payload.backgroundLane = true;
             repo.insert(row);
             mirrorRepo = repo;
+            markAttendedApprovalLive(requestId);
             logger.info('Attended approval mirrored to ledger', { requestId, sessionId, tool });
           }
         } catch (error) {
@@ -772,6 +780,7 @@ export class OrchestratorPermissionIsland {
       } catch (error) {
         clearInterval(watchdog);
         this.pendingPermissions.delete(requestId);
+        clearAttendedApprovalLive(requestId);
         settleMirror('rejected', 'run cancelled');
         throw error;
       }

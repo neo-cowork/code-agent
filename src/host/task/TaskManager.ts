@@ -40,15 +40,11 @@ import { executingBackgroundPrimaryRunId, withBackgroundPrimaryRun } from '../se
 import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
-import {
-  formatSessionTaskDeliveryFailure,
-  formatSessionTaskUserDenied,
-} from '../../shared/constants/sessionCommandCenter';
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
-import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
+import { resolveBackgroundRunTerminal } from './backgroundRunOutcome';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
 import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
@@ -395,22 +391,17 @@ export class TaskManager extends EventEmitter {
           seenArtifactLocations.add(location);
           return true;
         });
-        const deliveryFailure = getTaskDeliveryFailure(messages, artifacts.length);
-        if (deliveryFailure === 'user_denied') {
-          this.emitEvent('task_cancelled', sessionId, { taskId, detail: formatSessionTaskUserDenied(resolveSessionTaskResultLocale()) });
-          return;
-        }
-        this.emitEvent(deliveryFailure ? 'task_error' : 'task_completed', sessionId, {
+        const terminal = resolveBackgroundRunTerminal({
+          messages,
+          finalText: finalMessage?.content,
+          artifactCount: artifacts.length,
+          workingDirectory: session?.workingDirectory,
+          locale: resolveSessionTaskResultLocale(),
+        });
+        this.emitEvent(terminal.type, sessionId, {
           taskId,
-          ...(deliveryFailure
-            ? {
-              error: (deliveryFailure === 'command_failed'
-                ? describeFailedCommand(messages, session?.workingDirectory, resolveSessionTaskResultLocale())
-                : formatSessionTaskDeliveryFailure(deliveryFailure, resolveSessionTaskResultLocale()))
-                ?? (finalMessage?.content?.trim() || 'Task delivery failed.'),
-            }
-            : { conclusion: finalMessage?.content?.trim() }),
-          ...(artifacts.length ? { artifacts } : {}),
+          ...terminal.data,
+          ...(terminal.type !== 'task_cancelled' && artifacts.length ? { artifacts } : {}),
         });
       }
     } catch (error) {
@@ -776,12 +767,17 @@ export class TaskManager extends EventEmitter {
    * The synchronous check and set prevent a competing startTask call from
    * having its live orchestrator history replaced after it has begun.
    */
-  setSessionContextIfIdle(sessionId: string, messages: Message[]): boolean {
+  setSessionContextIfIdle(sessionId: string, messages: Message[], options?: { treatQueuedAsIdle?: boolean }): boolean {
     const status = this.sessionStates.get(sessionId)?.status;
-    if (status === 'running' || status === 'paused' || status === 'queued' || status === 'cancelling'
+    // treatQueuedAsIdle（loadSession 视角）：排队中的 run 还没开跑、没有活历史可毁，
+    // 打开会话照旧灌历史，排队任务随后照常用到它；预启动预约方（neoTag）不带此选项，维持拒绝。
+    if (status === 'running' || status === 'paused' || status === 'cancelling'
+      || (status === 'queued' && !options?.treatQueuedAsIdle)
       || this.hasActivePrimaryRun(sessionId)) {
       return false;
     }
+    // cron/automation 会话不在 sessionStates：resident orchestrator 正在跑同样算活跑（与 foregroundWake 的 isProcessing 门同信号）。
+    if (this.activeOrchestrators.get(sessionId)?.orchestrator.isProcessing()) return false;
     if (messages.length > 0) {
       this.setSessionContext(sessionId, messages);
     }

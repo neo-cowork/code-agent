@@ -3,6 +3,7 @@ import { RunSessionConflictError } from '../../runtime/runRegistry';
 // SessionAutomationService — 会话级自动化状态与回流消息
 // ============================================================================
 
+import { isAttendedApprovalLive } from '../../agent/attendedLiveApprovals';
 import { UNATTENDED_APPROVAL_TIMEOUT } from '../../agent/unattendedApprovalTerminal';
 import { randomUUID } from 'node:crypto';
 import { approvalTaskTitle } from './parkedApprovalTaskTitle';
@@ -228,7 +229,7 @@ function buildEventMessage(record: SessionAutomationRecord, input: RecordAutomat
     lines.push(`下一步：已发送交接提示词${nextStage?.title ? `「${nextStage.title}」` : ''}`);
   }
   const nextRun = formatTimestamp(input.nextRunAt ?? record.nextRunAt);
-  if (nextRun && ACTIVE_STATUSES.has(input.status ?? record.status)) {
+  if (nextRun && (input.recordStatus === 'active' || ACTIVE_STATUSES.has(input.status ?? record.status))) {
     lines.push(`下次运行：${nextRun}`);
   }
   return lines.join('\n');
@@ -542,10 +543,10 @@ export class SessionAutomationService {
       return [];
     }
     const rows = [
-      ...repo.listByKindAndStatus('tool_approval', 'pending'),
+      ...repo.listByKindAndStatus('tool_approval', 'pending').filter((row) => !isAttendedApprovalLive(row.id)),
       ...repo.listByKindAndStatus('tool_approval', 'orphaned'),
       // directory_access（request_directory 工具）复用同一套 ToolApprovalPayload 形状与收件箱 UI。
-      ...repo.listByKindAndStatus('directory_access', 'pending'),
+      ...repo.listByKindAndStatus('directory_access', 'pending').filter((row) => !isAttendedApprovalLive(row.id)),
       ...repo.listByKindAndStatus('directory_access', 'orphaned'),
       ...repo.listByKindAndStatus('channel_pairing', 'pending'),
       ...repo.listByKindAndStatus('channel_pairing', 'orphaned'),
