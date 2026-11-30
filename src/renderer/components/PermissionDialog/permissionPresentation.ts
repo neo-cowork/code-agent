@@ -340,10 +340,17 @@ function formatDeletionConsequence(
   pathContext?: ApprovalPathContext,
 ): string {
   const p = t.decisionCard.permission;
-  return multiTargetDeletionConsequence(request, parsedRmTargets, t, pathContext)
-    ?? p.consequenceDelete
-      .replace('{target}', safeTarget ?? p.targetFallback)
-      .replace('{count}', deletionCountText(request, parsedRmTargets, t));
+  const multiTarget = multiTargetDeletionConsequence(request, parsedRmTargets, t, pathContext);
+  if (multiTarget !== undefined) return multiTarget;
+  if (!safeTarget) {
+    return parsedRmTargets.targets.length === 0 && parsedRmTargets.exact
+      && isDeleteShellCommand(request.details.command ?? '')
+      ? p.consequenceDeleteNoTarget
+      : p.consequenceDeleteUnnamed;
+  }
+  return p.consequenceDelete
+    .replace('{target}', () => safeTarget)
+    .replace('{count}', deletionCountText(request, parsedRmTargets, t));
 }
 
 export function permissionConsequence(

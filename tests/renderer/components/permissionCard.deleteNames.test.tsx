@@ -4,7 +4,7 @@
 // 命令不点名任何文件，单文件删除保持原句。走 PermissionCard 的真实渲染路径。
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 
 const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
@@ -78,6 +78,20 @@ describe('PermissionCard delete consequence names', () => {
   afterEach(() => {
     cleanup();
     i18nState.language = 'zh';
+  });
+
+  it.each([
+    ['zh', '这条命令没有指定要删除的文件，不会删除任何文件。', '更多选项与详情'],
+    ['en', 'This command names no file, so it deletes nothing.', 'More options & details'],
+  ] as const)('%s: rm --help displays the no-file consequence and keeps the command in details', (language, expected, expandLabel) => {
+    const request = {
+      ...plainRmFiveLogs,
+      id: 'delete-no-target',
+      details: { command: 'rm --help' },
+    };
+    expect(consequenceOf(request, language)).toBe(expected);
+    fireEvent.click(screen.getByRole('button', { name: expandLabel }));
+    expect(screen.getByText('rm --help', { exact: true }).textContent).toBe('rm --help');
   });
 
   it.each([
