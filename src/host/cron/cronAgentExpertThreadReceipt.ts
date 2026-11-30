@@ -82,7 +82,7 @@ async function createExpertThread(input: CronExpertThreadReceiptInput): Promise<
     workingDirectory: input.workingDirectory,
     expertRoleId: input.roleId,
     activate: false,
-  });
+  }, 'settings-default');
 
   // createSession 的 marker 持久化保持兼容性的 non-blocking 语义；cron 回灌必须确认
   // SQL 真能找回这条 thread，否则消息没有稳定归宿，应交给上层 fail-loud。
