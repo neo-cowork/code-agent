@@ -397,7 +397,7 @@ describe('buildQueuedAgentRunBody / /run 的委托标记带外纪律（ADR-072 K
     vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'aisdk');
     const inference = vi.mocked(inferenceViaAiSdk).mockResolvedValue({ type: 'text', content: 'Done.' });
     mockCreateAgentLoop.mockImplementation((...args: Parameters<typeof createAgentLoop>) => {
-      const [config, onEvent, messages, sessionId, , , run] = args;
+      const [config, onEvent, messages = [], sessionId, , , run] = args;
       return new AgentLoop({
         modelConfig: config.modelConfig,
         systemPrompt: config.systemPrompt,
@@ -405,7 +405,7 @@ describe('buildQueuedAgentRunBody / /run 的委托标记带外纪律（ADR-072 K
         messages,
         sessionId,
         runId: run?.runId,
-        workingDirectory: run?.cwd,
+        workingDirectory: run?.cwd ?? process.cwd(),
         toolExecutor: { execute: vi.fn() } as never,
         onEvent,
         enableHooks: false,
