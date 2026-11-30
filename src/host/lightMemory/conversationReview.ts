@@ -12,6 +12,7 @@
 // 静默降级，绝不阻塞会话、绝不污染主对话。
 // ============================================================================
 
+import { hasMatchingClosingBrace } from './jsonObjectBraces';
 import { memoryTask, type QuickModelResult } from '../model/quickModel';
 import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
@@ -328,34 +329,6 @@ type SkillReviewClassification =
       reason: SkillReviewClassifyReason;
       detail: SkillReviewClassifyDetail;
     };
-
-function hasMatchingClosingBrace(raw: string, start: number): boolean {
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = start; i < raw.length; i++) {
-    const ch = raw[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      depth++;
-    } else if (ch === '}') {
-      depth--;
-      if (depth === 0) return true;
-    }
-  }
-  return false;
-}
 
 function classifyReviewedSkill(raw: string): SkillReviewClassification {
   const rawLength = raw.length;
