@@ -4,7 +4,9 @@
 // feishuReadGrantAcceptance.test.ts 配对，owner decision A 2026-11-29）
 //
 //   ① attended 会话的读卡：标题问句来自 connectorRead（zh「允许读取 飞书？」），
-//      用途行带自动化标题，24h 选项描述来自 connectorReadScope（zh「飞书的所有只读工具」）。
+//      自动化标题由来源行承载（zh「由定时任务「…」启动」，生产定时任务会话 origin
+//      带 kind='cron'，「用途：」行被同值标题顶掉），24h 选项描述来自
+//      connectorReadScope（zh「飞书的所有只读工具」）。
 //   ③ PermissionGrantList 渲染 listGrants 行：连接器名「飞书」+ 只读词 + 剩余 N 小时。
 //   ④ 卡面与授权行都绝不出现 connectorWrite / connectorWriteScope 文案
 //      （zh「允许写入」「仅这个写入操作」）。
@@ -60,6 +62,10 @@ const feishuReadRequest: PermissionRequest = {
   details: {
     connectorAccess: { connectorId: 'lark', connectorName: '飞书', access: 'read' },
     purpose: AUTOMATION_TITLE,
+    // 生产形态：会话 origin.kind='cron' 时 withUserRequestQuote 置这两个字段，
+    // 卡面改显示「由定时任务「…」启动」，「用途：」行被同值标题顶掉不渲染。
+    startedByAutomation: true,
+    scheduledTaskName: AUTOMATION_TITLE,
   },
 };
 
@@ -94,12 +100,15 @@ describe('PermissionCard Feishu read acceptance (N-PERM-CONNECTOR-RW-FU1)', () =
     localStorage.clear();
   });
 
-  it('① zh read card: connectorRead question, automation-title purpose, connectorReadScope on the 24h option', () => {
+  it('① zh read card: connectorRead question, automation-title origin row, connectorReadScope on the 24h option', () => {
     render(<PermissionCard />);
     expandCardDetails();
     expect(screen.getByText('连接外部服务')).toBeTruthy();
     expect(screen.getByText('允许读取 飞书？')).toBeTruthy();
-    expect(screen.getByTestId('connector-purpose').textContent).toBe(`用途：${AUTOMATION_TITLE}`);
+    // 生产定时任务来源会话的卡：自动化标题由来源行承载（由定时任务「…」启动）；
+    // 「用途：」行因 purpose === scheduledTaskName 被藏（PermissionCard.tsx:719-725）。
+    expect(screen.getByTestId('scheduled-task-origin').textContent).toBe(`由定时任务「${AUTOMATION_TITLE}」启动`);
+    expect(screen.queryByTestId('connector-purpose')).toBeNull();
     expect(screen.getByText(/飞书的所有只读工具 · 24 小时内同类操作不再询问/)).toBeTruthy();
     // ④ the read card never shows write wording
     expect(screen.queryByText(/允许写入/)).toBeNull();

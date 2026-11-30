@@ -4,8 +4,10 @@
 // 一条验收流把四个条款钉在一起：
 //   ① 定时任务（async_agent 拓扑）读飞书不出卡：requestPermission 直接
 //      { approved: true, approvalSource: 'unattended-readonly' }，零 permission_request
-//      事件、零授权行；有人值守会话（topology 'main'，会话 origin 指向 automation）
-//      恰好一张卡，details.connectorAccess={lark,read}、purpose=自动化标题。
+//      事件、零授权行；有人值守会话（topology 'main'，会话 origin 指向 automation、
+//      kind='cron'——生产 cronAgentSession 的形状）恰好一张卡，
+//      details.connectorAccess={lark,read}、purpose=自动化标题、
+//      startedByAutomation=true、scheduledTaskName=自动化标题。
 //   ② 卡上答 allow_24h 后，另一个只读工具经 ToolExecutor 真链路执行时不再进审批：
 //      pre-ask 命中 tool_grant:24h，注入的 requestPermission 零调用；tool_permission_grants
 //      恰一行 connector-read:lark 且 expiresAt-grantedAt === TIER_24H_MS。
@@ -25,10 +27,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import type { AgentEvent, PermissionRequest, PermissionResponse } from '../../../src/shared/contract';
+import type { SessionOrigin } from '../../../src/shared/contract/session';
 
 const state = vi.hoisted(() => ({
   db: null as Database.Database | null,
-  session: null as { title?: string; origin?: { id: string; kind?: string } } | null,
+  session: null as { title?: string; origin?: SessionOrigin } | null,
   automation: null as { title: string } | null,
 }));
 const ledger = vi.hoisted(() => ({
@@ -153,12 +156,21 @@ async function attendedAsk(
 
 /** ① attended + ②③④ 共用的授权前置：答 allow_24h，铸出 connector-read:lark 行。 */
 async function attendAndGrant24h(events: PermissionRequest[]): Promise<OrchestratorPermissionIsland> {
-  state.session = { title: '日程汇总', origin: { id: 'automation-weekly-digest' } };
+  // 生产 cron 会话的 origin 形状（cronAgentSession.ts:65-76）：kind 必填。
+  // 少了 kind，withUserRequestQuote 不置 startedByAutomation/scheduledTaskName，
+  // 卡面会多出生产上被来源行顶掉的「用途：」行（PR#4190 review I1）。
+  state.session = {
+    title: '日程汇总',
+    origin: { kind: 'cron', id: 'automation-weekly-digest', name: AUTOMATION_TITLE },
+  };
   state.automation = { title: AUTOMATION_TITLE };
   const island = makeIsland('main', events);
   const card = await attendedAsk(island, events, READ_LIST, 'allow_24h');
   expect(card.details.connectorAccess).toEqual({ connectorId: 'lark', connectorName: '飞书', access: 'read' });
   expect(card.details.purpose).toBe(AUTOMATION_TITLE);
+  expect(card.details.startedByAutomation).toBe(true);
+  expect(card.details.scheduledTaskName).toBe(AUTOMATION_TITLE);
+  expect(card.details.userRequest).toBeUndefined();
   return island;
 }
 
