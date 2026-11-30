@@ -56,6 +56,10 @@ export const MCP_TIMEOUTS = {
   RATE_LIMIT_MAX_RETRIES: 2,
 } as const;
 
+export const CUA_APP_NAME_TIMEOUTS = {
+  PLIST_READ_MS: 1_000,
+} as const;
+
 /** DAG 调度器配置 */
 export const DAG_SCHEDULER = {
   /** 默认超时 */
