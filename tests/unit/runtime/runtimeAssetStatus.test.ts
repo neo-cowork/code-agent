@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getRuntimeAssetsStatus } from '../../../src/host/runtime/runtimeAssetStatus';
 
 const tempRoots: string[] = [];
@@ -46,6 +46,8 @@ describe('runtimeAssetStatus', () => {
     const managedRoot = mkdirp(path.join(runtimeBaseDir, 'onnxruntime-vad', 'hash'));
     const browserManagedRoot = mkdirp(path.join(runtimeBaseDir, 'playwright-browser-runtime', 'hash'));
     const sharpManagedRoot = mkdirp(path.join(runtimeBaseDir, 'sharp-image-runtime', 'hash'));
+    const whisperManagedRoot = mkdirp(path.join(runtimeBaseDir, 'whisper-cli', 'hash'));
+    writeExecutable(path.join(whisperManagedRoot, 'bin', 'whisper-cli'));
     mkdirp(path.join(managedRoot, 'node_modules', 'onnxruntime-node'));
     mkdirp(path.join(managedRoot, 'node_modules', 'avr-vad'));
     mkdirp(path.join(browserManagedRoot, 'node_modules', 'playwright'));
@@ -99,6 +101,16 @@ describe('runtimeAssetStatus', () => {
           ],
           installedAt: '2026-05-22T00:00:00.000Z',
         },
+        'whisper-cli': {
+          assetId: 'whisper-cli',
+          root: whisperManagedRoot,
+          expandedSha256: 'hash',
+          archiveSha256: 'd'.repeat(64),
+          archiveFile: '/tmp/whisper-cli.tar.gz',
+          groups: ['bin/whisper-cli', 'LICENSE'],
+          nodeModules: [],
+          installedAt: '2026-05-22T00:00:00.000Z',
+        },
       },
     }));
 
@@ -111,13 +123,20 @@ describe('runtimeAssetStatus', () => {
         dirname: path.join(makeTempRoot(), 'dist', 'web'),
       },
     });
-    expect(status.summary.installed).toBe(3);
-    expect(status.summary.bundledFallback).toBe(status.assets.length - 3);
+    expect(status.summary.installed).toBe(4);
+    expect(status.summary.bundledFallback).toBe(status.assets.length - 4);
     expect(status.summary.missing).toBe(0);
     expect(status.assets.every((asset) => asset.nodeModules.every((moduleStatus) => moduleStatus.source === 'managed'))).toBe(true);
     expect(status.assets.find((asset) => asset.id === 'sharp-image-runtime')).toMatchObject({
       delivery: 'bundled',
       state: 'installed',
+    });
+    expect(status.assets.find((asset) => asset.id === 'whisper-cli')).toMatchObject({
+      kind: 'tool-binary',
+      delivery: 'optional',
+      state: 'installed',
+      activeRoot: whisperManagedRoot,
+      registry: expect.objectContaining({ source: 'managed', hashKind: 'archiveSha256', required: false }),
     });
     expect(status.assets.find((asset) => asset.id === 'uv')).toMatchObject({
       kind: 'tool-binary',
@@ -161,8 +180,8 @@ describe('runtimeAssetStatus', () => {
     });
 
     expect(status.summary.installed).toBe(0);
-    expect(status.summary.bundledFallback).toBe(status.assets.length - 2);
-    expect(status.summary.missing).toBe(2);
+    expect(status.summary.bundledFallback).toBe(status.assets.length - 3);
+    expect(status.summary.missing).toBe(3);
     expect(status.assets.find((asset) => asset.id === 'sharp-image-runtime')).toMatchObject({
       delivery: 'bundled',
       state: 'bundledFallback',
@@ -172,6 +191,11 @@ describe('runtimeAssetStatus', () => {
       state: 'missing',
     });
     expect(status.assets.find((asset) => asset.id === 'playwright-browser-runtime')).toMatchObject({
+      delivery: 'optional',
+      state: 'missing',
+    });
+    // 没下载的 whisper-cli 报 missing（设置页给出下载按钮），不能算成「可用」。
+    expect(status.assets.find((asset) => asset.id === 'whisper-cli')).toMatchObject({
       delivery: 'optional',
       state: 'missing',
     });
@@ -194,6 +218,33 @@ describe('runtimeAssetStatus', () => {
     expect(status.summary).toEqual({ installed: 0, bundledFallback: 0, missing: status.assets.length, unsupported: 0 });
     expect(status.assets.every((asset) => asset.state === 'missing')).toBe(true);
     expect(status.assets.every((asset) => asset.nodeModules.every((moduleStatus) => !moduleStatus.exists))).toBe(true);
+  });
+
+  it('reports whisper-cli unsupported instead of downloadable on macOS older than 13.3', async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    const release = vi.spyOn(os, 'release').mockReturnValue('21.6.0'); // macOS 12.x
+    try {
+      const status = await getRuntimeAssetsStatus({
+        runtimeBaseDir: path.join(makeTempRoot(), 'runtime'),
+        platform: 'darwin-arm64',
+        resolverOptions: {
+          env: { AGENT_NEO_BUNDLED_RUNTIME_ROOT: makeTempRoot() },
+          cwd: makeTempRoot(),
+          dirname: path.join(makeTempRoot(), 'dist', 'web'),
+        },
+      });
+
+      // 设置页对 unsupported 不给「下载」按钮，免得下一个这台机器跑不起来的程序。
+      expect(status.assets.find((asset) => asset.id === 'whisper-cli')).toMatchObject({
+        state: 'unsupported',
+        registry: expect.objectContaining({ required: false }),
+      });
+      expect(status.assets.find((asset) => asset.id === 'playwright-browser-runtime')?.state).toBe('missing');
+    } finally {
+      release.mockRestore();
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    }
   });
 
   it('reports arm64-only VAD as unsupported rather than missing on darwin-x64', async () => {
