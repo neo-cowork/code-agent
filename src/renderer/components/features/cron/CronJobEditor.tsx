@@ -443,6 +443,14 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
   if (!job && step === 'simple') {
     return (
       <Modal isOpen={isOpen} onClose={onClose} title={title} size="lg">
+        <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-zinc-800 pb-3 text-sm text-zinc-400">
+          <span>{cc.editorChrome.eventTemplatesLead}</span>
+          {CRON_TEMPLATES.filter((tpl) => tpl.event).map((tpl) => (
+            <Button key={tpl.id} type="button" size="sm" variant="secondary" onClick={() => handlePickTemplate(tpl)}>
+              {tpl.emoji} {getTemplateDisplayCopy(tpl, cc.templates).name}
+            </Button>
+          ))}
+        </div>
         <CronSimpleCreate onDone={onClose} onDraftChange={setSimpleDraft} />
         <div className="mt-4 flex items-center justify-center gap-4 border-t border-zinc-800 pt-3 text-xs">
           <button /* ds-allow:button: 纯文本次级链接（text-xs 无底色），primitive 变体会渲染按钮外观 */

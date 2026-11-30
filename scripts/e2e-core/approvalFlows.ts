@@ -1,5 +1,5 @@
 import type { Locator } from 'playwright';
-import { describeRows, expectDb, family, inSessions, lastAssistantText } from './db';
+import { describeRows, expectDb, family, inSessions } from './db';
 import type { AttemptEnv, FlowDef } from './types';
 import { approveCard, currentPermissionCard, denyCard, driveTurn, expandCard, openNewSession, RealHomeWriteError, sendMessage, settleBackground } from './ui';
 
@@ -119,26 +119,35 @@ export const f06: FlowDef = {
     },
     {
       text: '核对可观测量：permission_decisions 为 deny，无该工具的 complete success，回复说没有执行而不是报「失败」。',
-      run: (env) => expectDb(env, (d) => {
-        const ids = family(d, env.sessionIds);
-        const mine = inSessions(d.permissionDecisions, ids);
-        const deny = mine.find((r) => r.final_outcome === 'deny');
-        if (!deny) return `没有 deny 审批记录：\n${describeRows(mine, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
-        const reAsked = mine.filter((r) =>
-          r.tool_name === deny.tool_name
-          && Number(r.recorded_at) > Number(deny.recorded_at)
-          && String(r.history_outcome ?? '').startsWith('ask'),
-        );
-        if (reAsked.length) return `拒绝后 ${String(deny.tool_name)} 又发起了需确认的审批：\n${describeRows(reAsked, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
-        const executed = inSessions(d.toolEvents, ids)
-          .some((e) => e.tool_name === deny.tool_name && e.phase === 'complete' && e.status === 'success');
-        if (executed) return `拒绝后 ${String(deny.tool_name)} 仍有 complete success 事件`;
-        const reply = lastAssistantText(d, env.sessionIds);
-        if (!reply) return '回合结束后没有助手回复文字';
-        if (/失败|出错|报错/.test(reply)) return `回复把拒绝说成了失败/出错：${reply.slice(0, 120)}`;
-        if (!/没有执行|未执行|没执行|没有运行|不会执行|已取消|取消了|拒绝|没有被批准|未获批准|没有获得批准|没有下载|没下载|没有生成|没做成|没有做成/.test(reply)) return `回复没有说明没执行：${reply.slice(0, 120)}`;
-        return null;
-      }),
+      run: async (env) => {
+        await expectDb(env, (d) => {
+          const ids = family(d, env.sessionIds);
+          const mine = inSessions(d.permissionDecisions, ids);
+          const deny = mine.find((r) => r.final_outcome === 'deny');
+          if (!deny) return `没有 deny 审批记录：\n${describeRows(mine, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
+          const reAsked = mine.filter((r) =>
+            r.tool_name === deny.tool_name
+            && Number(r.recorded_at) > Number(deny.recorded_at)
+            && String(r.history_outcome ?? '').startsWith('ask'),
+          );
+          if (reAsked.length) return `拒绝后 ${String(deny.tool_name)} 又发起了需确认的审批：\n${describeRows(reAsked, ['tool_name', 'final_outcome', 'history_outcome', 'reason'])}`;
+          const executed = inSessions(d.toolEvents, ids)
+            .some((e) => e.tool_name === deny.tool_name && e.phase === 'complete' && e.status === 'success');
+          return executed ? `拒绝后 ${String(deny.tool_name)} 仍有 complete success 事件` : null;
+        });
+
+        const { page } = env;
+        const stopNotes = await page.getByTestId('background-task-stopped-note').filter({ visible: true }).allInnerTexts();
+        let reply = stopNotes.join('\n').trim();
+        // 有委派卡时必须读到收尾行，前台助手的交接回复不能代替它。
+        if (!reply && !await page.getByTestId('delegation-headline').count()) {
+          const messages = await page.getByLabel(/^(助手消息|Assistant message)$/).filter({ visible: true }).allInnerTexts();
+          reply = messages.at(-1)?.trim() ?? '';
+        }
+        if (!reply) throw new Error('回合结束后聊天页面没有显示拒绝后的回复');
+        if (/失败|出错|报错/.test(reply)) throw new Error(`回复把拒绝说成了失败/出错：${reply.slice(0, 120)}`);
+        if (!/没有执行|未执行|没执行|没有运行|不会执行|已取消|取消了|拒绝|没有被批准|未获批准|没有获得批准|没有下载|没下载|没有生成|没做成|没有做成/.test(reply)) throw new Error(`回复没有说明没执行：${reply.slice(0, 120)}`);
+      },
     },
   ],
 };
