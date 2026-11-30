@@ -126,34 +126,49 @@ describe('desktop shell diagnostics aggregator', () => {
 
   it('names the manifest when it is missing, distinct from a missing native file', () => {
     const resourceRoot = path.join(root, '_up_');
-    fs.mkdirSync(resourceRoot, { recursive: true });
+    const manifestPath = path.join(resourceRoot, 'dist/native/manifest.json');
 
-    const check = sqliteCheck(resourceRoot);
+    const check = sqliteCheck(path.relative(process.cwd(), resourceRoot));
 
-    expect(check?.status).toBe('missing');
-    expect(check?.message).toContain('dist/native/manifest.json');
-    expect(check?.message).not.toBe('resource missing from packaged bundle');
+    expect(check).toMatchObject({
+      status: 'missing',
+      path: manifestPath,
+      message: `native manifest ${manifestPath} unusable: unreadable (ENOENT: no such file or directory, open '${manifestPath}')`,
+    });
   });
 
   it('names the manifest when it is invalid or has no better-sqlite3 entry', () => {
     const resourceRoot = path.join(root, '_up_');
-    writeFile(path.join(resourceRoot, 'dist', 'native', 'manifest.json'), '{"kind":"other"}');
-    expect(sqliteCheck(resourceRoot)?.message).toContain('dist/native/manifest.json');
-    expect(sqliteCheck(resourceRoot)?.message).toContain('invalid manifest');
+    const manifestPath = path.join(resourceRoot, 'dist/native/manifest.json');
+    writeFile(manifestPath, '{"kind":"something-else","schemaVersion":9,"modules":{}}');
+    expect(sqliteCheck(resourceRoot)?.message).toBe(
+      `native manifest ${manifestPath} unusable: invalid manifest: kind="something-else" schemaVersion=9`,
+    );
+
+    writeFile(manifestPath, '[]');
+    expect(sqliteCheck(resourceRoot)?.message).toBe(
+      `native manifest ${manifestPath} unusable: invalid manifest: not a JSON object ([])`,
+    );
 
     writeNativeManifest(resourceRoot, 'x.node', { writeNative: false, modules: {} });
     const check = sqliteCheck(resourceRoot);
     expect(check?.status).toBe('missing');
-    expect(check?.message).toContain("declares no native file for 'better-sqlite3'");
+    expect(check?.message).toBe(`native manifest ${manifestPath} unusable: declares no native file for 'better-sqlite3'`);
   });
 
-  it('keeps the packaged-bundle message when the declared native file is absent', () => {
+  it('names the manifest and the declared native file when the native file is absent', () => {
     const resourceRoot = path.join(root, '_up_');
-    writeNativeManifest(resourceRoot, `${process.platform}-${process.arch}.node`, { writeNative: false });
+    const manifestPath = path.join(resourceRoot, 'dist/native/manifest.json');
+    const nativePath = path.join(resourceRoot, 'dist/native/better-sqlite3/prebuilds/custom-layout.node');
+    writeNativeManifest(resourceRoot, 'custom-layout.node', { writeNative: false });
 
     const check = sqliteCheck(resourceRoot);
 
-    expect(check).toMatchObject({ status: 'missing', message: 'resource missing from packaged bundle' });
+    expect(check).toMatchObject({
+      status: 'missing',
+      path: nativePath,
+      message: `native file ${nativePath} declared by native manifest ${manifestPath} is missing from the bundle`,
+    });
   });
 
   it('treats the critical sqlite native module as a required resource', async () => {

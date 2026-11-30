@@ -196,6 +196,25 @@ describe('SessionMemberBar（折叠 chip）', () => {
     expect(chip.textContent).toContain(expected);
   });
 
+  it.each(['zh', 'en'] as const)('command-center browser task chip shows the step limit (%s)', async (language) => {
+    appState.language = language;
+    useBackgroundTaskStore.setState({ tasks: [{
+      id: 'hn-digest', sessionId: 'session-1', kind: 'session_command_task', source: 'session_command_center',
+      title: language === 'zh' ? '整理科技新闻周报' : 'Write the tech news digest',
+      status: 'failed', createdAt: 1, updatedAt: 2, completedAt: 2, events: [], outputRefs: [],
+      failure: { reason: 'step-cap-reached', message: 'Reached the step limit.', outcome: { status: 'partial' } },
+    }] });
+    render(<SessionMemberBar sessionId="session-1" />);
+    const chip = await screen.findByTestId('session-member-bar-collapsed');
+    expect(chip.textContent).toContain(language === 'zh'
+      ? '1 个代理 · 步数上限 · 整理科技新闻周报'
+      : '1 agent · Step limit · Write the tech news digest');
+    expect(chip.textContent).not.toMatch(/失败|failed/i);
+    expect(chip.getAttribute('title')).toContain(language === 'zh'
+      ? '这次任务做到步数上限，已停下'
+      : 'This task reached its step limit and stopped');
+  });
+
   it.each(['zh', 'en'] as const)('failed chip reads the live agent-tree node failureCode (%s)', async (language) => {
     appState.language = language;
     const failedNode: AgentTreeNode = {

@@ -18,6 +18,7 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { RENDERER_POLLING } from '../../shared/constants';
 import { createFolderBatchUpload } from './folderBatchUpload';
 import { createPermissionSnapshotRetention } from './permissionSnapshotRetention';
+import { createSSEEventDelivery } from './sseEventDelivery';
 import { getLocalBridgeClient } from '../services/localBridge';
 import { useLocalBridgeStore } from '../stores/localBridgeStore';
 import { localToolAbortRegistry } from './localToolAbortRegistry';
@@ -80,22 +81,6 @@ type ExtractExcelTextResult = Awaited<ReturnType<CommandBridgeAPI['extractExcelT
 type ExtractExcelJsonResult = Awaited<ReturnType<CommandBridgeAPI['extractExcelJson']>>;
 type ExtractDocxHtmlResult = Awaited<ReturnType<CommandBridgeAPI['extractDocxHtml']>>;
 type TranscribeSpeechResult = Awaited<ReturnType<CommandBridgeAPI['transcribeSpeech']>>;
-
-function dispatchSSEPayload(
-  channel: string,
-  args: unknown,
-  callbacks: Set<EventCallback> | undefined,
-): void {
-  if (!callbacks) return;
-
-  if (channel === IPC_CHANNELS.AGENT_EVENT_BATCH) {
-    callbacks.forEach((cb) => cb(args));
-    return;
-  }
-
-  const eventArgs: unknown[] = Array.isArray(args) ? args as unknown[] : [args];
-  callbacks.forEach((cb) => cb(...eventArgs));
-}
 
 function isRecord(data: unknown): data is Record<string, unknown> {
   return typeof data === 'object' && data !== null && !Array.isArray(data);
@@ -558,6 +543,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
   let lastSeenEventId = -1;
   let lastSeenStreamEpoch: string | undefined;
   const permissionSnapshots = createPermissionSnapshotRetention();
+  const eventDelivery = createSSEEventDelivery(listeners);
 
   /**
    * 初始化 SSE 连接，接收后端推送事件
@@ -598,7 +584,8 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
             lastSeenStreamEpoch = streamEpoch;
             if (epochChanged || payload.args.requiresSnapshot === true) {
               lastSeenEventId = watermark;
-              dispatchSSEPayload(
+              eventDelivery.clearUndeliveredQuestions();
+              eventDelivery.dispatch(
                 IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED,
                 {
                   transport: 'http-sse',
@@ -608,7 +595,6 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
                     ? 'epoch_changed'
                     : getStringField(payload.args, 'reason') ?? 'initial_snapshot',
                 },
-                listeners.get(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED),
               );
             } else if (watermark > lastSeenEventId) {
               lastSeenEventId = watermark;
@@ -617,7 +603,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           return;
         }
         if (payload.channel === IPC_CHANNELS.AGENT_EVENT) permissionSnapshots.observe(payload.args);
-        dispatchSSEPayload(payload.channel, payload.args, listeners.get(payload.channel));
+        eventDelivery.dispatch(payload.channel, payload.args);
       }
     };
 
@@ -1015,11 +1001,11 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
       channel: K & string,
       callback: IpcEventHandlers[K]
     ): (() => void) => {
-      if (!listeners.has(channel)) {
-        listeners.set(channel, new Set());
-      }
-      listeners.get(channel)!.add(callback as EventCallback);
+      const callbacks = listeners.get(channel) ?? new Set<EventCallback>();
+      callbacks.add(callback as EventCallback);
+      listeners.set(channel, callbacks);
       if (channel === IPC_CHANNELS.AGENT_EVENT) permissionSnapshots.replayTo(callback as EventCallback);
+      if (channel === IPC_CHANNELS.USER_QUESTION_ASK) eventDelivery.deliverUndeliveredQuestions(callback as EventCallback);
 
       // 有监听器时确保 SSE 连接存在
       ensureSSE();
