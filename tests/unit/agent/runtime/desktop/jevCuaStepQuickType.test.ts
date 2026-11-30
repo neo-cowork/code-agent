@@ -87,7 +87,7 @@ async function runSetValue(sessionId: string, generated: QuickModelResult) {
     async () => ({ allow: true }),
   );
   expect(quickTask).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining('Field: Notes'), expect.any(Number), abortSignal,
+    expect.stringContaining('Field: Notes'), 64, abortSignal, { literalText: true },
   );
   return { result, warnings, writes };
 }

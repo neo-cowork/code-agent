@@ -700,7 +700,7 @@ async function defaultRecordCost(row: TurnCostEstimateInput): Promise<void> {
 function defaultQuickType(context: ToolContext): (prompt: string) => Promise<string | null> {
   return async (prompt) => {
     const { quickTask } = await import('../../../model/quickModel');
-    const generated = await quickTask(prompt, 64, context.abortSignal);
+    const generated = await quickTask(prompt, 64, context.abortSignal, { literalText: true });
     if (!generated.success) {
       context.logger.warn('cua jev step quick type failed', {
         failureReason: generated.failureReason,
