@@ -21,6 +21,7 @@ import { calendarUpdateEventSchema as schema } from './calendarUpdateEvent.schem
 import { captureCalendarBefore } from './undoMetadata';
 import { formatConnectorTime } from './connectorTime';
 import { normalizeCalendarEventTime } from '../../calendarEventTime';
+import { calendarUpdateNoChangeError } from './calendarApprovalDetails';
 
 async function executeCalendarUpdateEvent(
   args: Record<string, unknown>,
@@ -38,6 +39,9 @@ async function executeCalendarUpdateEvent(
   const eventTime = normalizeCalendarEventTime(schema.name, args);
   if (!eventTime.ok) return eventTime;
   args = eventTime.args;
+
+  const noChangeError = calendarUpdateNoChangeError(args);
+  if (noChangeError) return { ok: false, error: noChangeError, code: 'INVALID_ARGS' };
 
   const permit = await canUseTool(schema.name, args);
   if (!permit.allow) {
