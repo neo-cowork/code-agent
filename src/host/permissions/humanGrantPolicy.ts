@@ -15,6 +15,7 @@ import { mintAppGrantSession, mintAppGrantStanding } from './appGrantStore';
 import { recordBrowserSessionGrant } from './browserSessionGrant';
 import { commandGrantKey, usesCommand24hGrant } from './commandGrantTarget';
 import { connectorToolGrantIdentity } from './connectorToolAccess';
+import { isCuaBundleTarget } from './cuaAppTarget';
 import { noteRunScopedApproval, resolveOrBindRunGrantScopeForRequest } from './runGrantScope';
 import { mintTool24hGrant, mintToolRunGrant } from './toolGrantStore';
 
@@ -77,11 +78,12 @@ export function recordHumanGrant(
   const identity = connectorToolGrantIdentity(request.tool, request.details?.standingGrantTarget ?? null);
   if (!identity) return;
   const app = request.details?.targetApp;
+  const cuaBundleBound = Boolean(app && isCuaBundleTarget(request.tool, app));
   if (response === 'allow_session' && request.sessionId) {
-    if (app?.name) mintAppGrantSession(request.sessionId, app);
+    if (app?.name) mintAppGrantSession(request.sessionId, app, undefined, cuaBundleBound);
     else getConfirmationGate().recordApproval(request.sessionId, request.tool);
   } else if (response === 'allow_standing' && app?.name) {
-    mintAppGrantStanding(app);
+    mintAppGrantStanding(app, undefined, undefined, cuaBundleBound);
   } else if (response === 'allow_run' && !app?.name) {
     // run 档没有会话就无处归属（重启恢复/无会话应答）：不落任何记忆，warn 留痕，
     // 下一次同类调用照常询问——fail-safe 而非静默放大成全局。
