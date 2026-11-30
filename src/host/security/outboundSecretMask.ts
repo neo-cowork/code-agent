@@ -176,8 +176,23 @@ function isEmailCandidate(text: string, offset: number, matched: string, domain:
   return !URL_USERINFO_PREFIX.test(text.slice(0, offset));
 }
 
+/**
+ * 被截断的私钥块（N-PROMPT-SECRET-MASK-FU3）：会话原文先截断再进掩码（会话标题截 500 字、
+ * 建议/归档判断截助手回复……）时，截断点可能落在 PEM 块中间、END 行没了，共享
+ * pem-private-key 规则要求 BEGIN…END 成对，于是头部和半截正文原样外发。
+ * maskSharedRules 先跑，成对的完整块已换成占位符，剩下的 BEGIN 头后面一定没有 END。
+ * 头部后（隔空白或 JSON 转义换行）紧跟密钥正文——≥16 位 base64 或 RFC 1421 的
+ * Proc-Type 头——就从头部一直掩到文本末尾；PEM 正文不含双引号，遇到双引号（含 JSON 的
+ * `\"`）先收住，免得吞掉 toolCalls.arguments 这类 JSON 文本的收尾引号。只提到头部、
+ * 后面不跟正文的散文和代码字面量不命中。
+ */
+const UNTERMINATED_PRIVATE_KEY_PATTERN =
+  /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----(?=(?:\s|\\[nrt])*(?:[A-Za-z0-9+/=]{16}|Proc-Type:))(?:[^"\\]|\\[^"])*/g;
+
 function maskPrivateRules(text: string): string {
-  let output = text.replace(BEARER_PATTERN, (_matched, token: string) =>
+  let output = text.replace(UNTERMINATED_PRIVATE_KEY_PATTERN, (matched) =>
+    placeholderFor({ type: 'private_key' }, matched));
+  output = output.replace(BEARER_PATTERN, (_matched, token: string) =>
     `Bearer ${placeholderFor({ type: 'bearer_token' }, token)}`);
   output = output.replace(CARD_PATTERN, (matched) => {
     const digits = matched.replace(/[ -]/g, '');
