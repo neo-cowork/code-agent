@@ -15,11 +15,39 @@ import { createLogger } from '../utils/logger';
 const logger = createLogger('SessionPinQueue');
 
 // pin 屏障的等待上限：略长于发送路径自己的 15 秒超时回滚（那条路径先触发并放弃发送）；
-// 没有超时回滚的发送（目标发送）靠它放行，不让屏障无限挂住
+// 没有超时回滚的发送（目标发送）靠它放行，不让屏障无限挂住。
+// 单条 pin 任务在等待集合里的占位也用同一上限：永不返回的写入到点让位，
+// 否则之后每次发送都会再撞上它，排在它后面的写入也永远轮不到。
 const PIN_FLUSH_MAX_WAIT_MS = 20_000;
 
 const inFlightBySession = new Map<string, Promise<void>>();
 const pendingCreateTasks = new Set<Promise<void>>();
+
+/** 任务结束或占位到上限（留 warn）都算让位；永不 reject。计时从调用时（任务真正开始时）算。 */
+function settleWithinMaxWait(
+  task: Promise<unknown>,
+  kind: 'session-pin' | 'pending-create-pin',
+  sessionId: string | null,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const capped = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      logger.warn('Pin task exceeded max wait, evicting it from the send barrier', {
+        kind,
+        sessionId,
+        maxWaitMs: PIN_FLUSH_MAX_WAIT_MS,
+      });
+      resolve();
+    }, PIN_FLUSH_MAX_WAIT_MS);
+  });
+  const done = task.then(
+    () => undefined,
+    () => undefined,
+  );
+  return Promise.race([done, capped]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 
 export function enqueueSessionPinTask<T>(
   sessionId: string,
@@ -28,10 +56,11 @@ export function enqueueSessionPinTask<T>(
   const prev = inFlightBySession.get(sessionId);
   // 空闲时同步启动 task()，避免额外 microtask 改变既有单测时序
   const run = prev ? prev.then(() => task()) : task();
-  const tracked = run.then(
-    () => undefined,
-    () => undefined,
-  ).then(() => {
+  // 占位计时与 task() 同一时刻开始（排队时等前一条让位后才开始）
+  const settled = prev
+    ? prev.then(() => settleWithinMaxWait(run, 'session-pin', sessionId))
+    : settleWithinMaxWait(run, 'session-pin', sessionId);
+  const tracked = settled.then(() => {
     if (inFlightBySession.get(sessionId) === tracked) {
       inFlightBySession.delete(sessionId);
     }
@@ -41,10 +70,8 @@ export function enqueueSessionPinTask<T>(
 }
 
 export function trackPendingCreatePin(promise: Promise<unknown>): void {
-  const tracked = promise.then(
-    () => undefined,
-    () => undefined,
-  ).then(() => {
+  // 这个集合对所有会话的发送生效，永不返回的那条更不能一直占着
+  const tracked = settleWithinMaxWait(promise, 'pending-create-pin', null).then(() => {
     pendingCreateTasks.delete(tracked);
   });
   pendingCreateTasks.add(tracked);

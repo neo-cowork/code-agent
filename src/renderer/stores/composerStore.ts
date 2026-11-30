@@ -18,7 +18,7 @@ import {
 } from '@shared/contract/workbenchPreset';
 import { useAppStore, type LivePreviewSelectedElement } from './appStore';
 import type { PendingCommandSelection } from '../components/features/chat/ChatInput/pendingCommand';
-import { getSessionPin, setSessionPin } from '../services/libraryClient';
+import { setSessionPin } from '../services/libraryClient';
 import {
   enqueueSessionPinTask,
   showLibraryPinError,
@@ -313,19 +313,9 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
 
     if (plan.pinItemIds.length > 0) {
       try {
-        await enqueueSessionPinTask(newSessionId, async () => {
-          let currentIds: string[] = [];
-          try {
-            const current = await getSessionPin(newSessionId);
-            if (Array.isArray(current?.itemIds)) currentIds = current.itemIds;
-          } catch {
-            currentIds = [];
-          }
-          const merged = currentIds.length > 0
-            ? dedupeWorkbenchIds([...currentIds, ...plan.pinItemIds])
-            : plan.pinItemIds;
-          await setSessionPin(newSessionId, merged);
-        });
+        // 按这次草稿/空间的选择整表写入：复用的空白会话上残留的旧 pin 不并进来（输入框里没选它们）。
+        // 建会话期间在 @ 面板新选的 pin 要等建会话（含这里的移交）完成后才追加，不会被这里覆盖。
+        await enqueueSessionPinTask(newSessionId, () => setSessionPin(newSessionId, plan.pinItemIds));
         notifyLibraryPinChanged(newSessionId);
       } catch (error) {
         const copy = languages[useAppStore.getState().language]?.library ?? languages.zh.library;

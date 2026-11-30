@@ -1,12 +1,21 @@
 // FB-2140：发送前的 pin 屏障。pin 写入在途时发送要等；host 迟迟不返回时屏障到上限就放行，
-// 不能把没有超时回滚的发送（目标发送）永远挂住。
+// 不能把没有超时回滚的发送（目标发送）永远挂住；永不返回的那条也不能一直占着位，
+// 否则之后每次发送都会再撞上它（PR#4187 review I1）。
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../src/renderer/hooks/useToast', () => ({
   toast: { show: vi.fn(), warning: vi.fn(), info: vi.fn(), error: vi.fn(), success: vi.fn() },
 }));
 
-import { enqueueSessionPinTask, flushPendingSessionPins } from '../../../src/renderer/services/sessionPinQueue';
+import {
+  enqueueSessionPinTask,
+  flushPendingSessionPins,
+  trackPendingCreatePin,
+} from '../../../src/renderer/services/sessionPinQueue';
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -40,5 +49,36 @@ describe('flushPendingSessionPins', () => {
     await vi.advanceTimersByTimeAsync(2_000);
     await flushed;
     expect(released).toBe(true);
+  });
+});
+
+// 这两条留在文件末尾：修复前永不返回的占位会一直留在模块级集合里，放前面会连累后面的用例
+describe('永不返回的 pin 任务不能一直占位（I1）', () => {
+  it('会话 pin 写入一直不返回：到上限后让位，后面排队的写入照常开始，之后的发送不再等它', async () => {
+    vi.useFakeTimers();
+    void enqueueSessionPinTask('sess-stuck', () => new Promise<void>(() => {}));
+    let secondStarted = false;
+    void enqueueSessionPinTask('sess-stuck', async () => {
+      secondStarted = true;
+    });
+    await vi.advanceTimersByTimeAsync(19_000);
+    await flushMicrotasks();
+    expect(secondStarted).toBe(false);
+    expect(flushPendingSessionPins('sess-stuck')).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await flushMicrotasks();
+    expect(secondStarted).toBe(true);
+    expect(flushPendingSessionPins('sess-stuck')).toBeNull();
+  });
+
+  it('建会话期间的 pin 任务一直不返回：到上限后让位，其他会话的发送不再被它挡住', async () => {
+    vi.useFakeTimers();
+    trackPendingCreatePin(new Promise<void>(() => {}));
+    expect(flushPendingSessionPins('sess-unrelated')).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(20_001);
+    await flushMicrotasks();
+    expect(flushPendingSessionPins('sess-unrelated')).toBeNull();
   });
 });

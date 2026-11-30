@@ -21,6 +21,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { toast } from '../../../src/renderer/hooks/useToast';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { LIBRARY_PIN_CHANGED_EVENT } from '../../../src/renderer/components/features/knowledge/libraryPinEvents';
+import { getSessionPin } from '../../../src/renderer/services/libraryClient';
 
 vi.mock('../../../src/renderer/hooks/useToast', () => ({
   toast: { show: vi.fn(), warning: vi.fn(), info: vi.fn(), error: vi.fn(), success: vi.fn() },
@@ -300,5 +301,20 @@ describe('composerStore handoffActiveScopeToSession', () => {
     );
     // 一批里可读的文件已经落库：chip 要按 host 现状刷新，不能停在失败前的旧列表
     expect(pinChanged).toHaveBeenCalled();
+  });
+
+  it('FB-2140 (I2): handoff writes exactly the draft selection; a reused blank session\'s stale pins are not unioned in', async () => {
+    vi.mocked(getSessionPin).mockResolvedValue({ sessionId: 'reused-with-stale', itemIds: ['stale-old-pin'], addedAt: 1 });
+    try {
+      const store = useComposerStore.getState();
+      store.setPendingPinItemIds(['draft-new-pin']);
+
+      await store.handoffActiveScopeToSession('reused-with-stale');
+
+      expect(setSessionPinMock).toHaveBeenCalledTimes(1);
+      expect(setSessionPinMock).toHaveBeenCalledWith('reused-with-stale', ['draft-new-pin']);
+    } finally {
+      vi.mocked(getSessionPin).mockReset();
+    }
   });
 });

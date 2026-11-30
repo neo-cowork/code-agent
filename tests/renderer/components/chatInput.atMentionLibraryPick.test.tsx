@@ -444,4 +444,47 @@ describe('资料库 @ 选中关闭面板且下一次 Enter 发送', () => {
       vi.useRealTimers();
     }
   });
+
+  // 放在最后：修复前这条永不返回的 pin 会一直占住 SESSION_ID 的队列，放前面会连累后面的用例
+  it('FB-2140 (I1)：pin 写入一直不返回时，第一次发送超时回滚；占位到上限让位后，再发送不再被同一条卡住', async () => {
+    mocks.setSessionPin.mockImplementation(() => new Promise<never>(() => {}));
+    const onSend = vi.fn(async () => true);
+    render(<ChatInput onSend={onSend} />);
+    typeAtCaret('list the action items in the file I referenced @xyz');
+    await waitFor(() => expect(document.querySelector('[data-at-mention-popover]')).toBeTruthy());
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // 选中资料库行：pin 写入开始并一直不返回
+      await act(async () => {
+        fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+      });
+      // fake setTimeout 下不用 waitFor（它收尾要等一个 setTimeout(0)），act 已冲完微任务，直接断言
+      expect(mocks.setSessionPin).toHaveBeenCalledTimes(1);
+
+      // 第一次发送：等 pin，15 秒发送窗口到点后回滚草稿，不发
+      await act(async () => {
+        fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(15_001);
+      });
+      expect(onSend).not.toHaveBeenCalled();
+      expect(plainText()).toContain('list the action items in the file I referenced');
+
+      // pin 占位到上限（从写入开始 20 秒）后让位
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(onSend).not.toHaveBeenCalled();
+
+      // 用户再按一次发送：不再等那条永不返回的写入，立刻发出
+      await act(async () => {
+        fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 });
+      });
+      expect(onSend).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
