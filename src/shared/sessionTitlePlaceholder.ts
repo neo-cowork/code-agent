@@ -33,15 +33,18 @@ function stripLeadingInternalToolDirective(input: string): string {
 const SHELL_COMMAND_WORD = '(?:ls|cat|head|tail|grep|find|rm|cp|mv|mkdir|curl|wget|chmod|cd|du|df|ps|open)';
 const SHELL_OPTION = '--?[A-Za-z0-9]';
 // Keep English purpose phrases while allowing filenames such as "for.csv" as arguments.
-const SHELL_PLAIN_TOKEN = '(?:(?:[A-Za-z0-9_/@~%+=*-]|\\.(?=[A-Za-z0-9_./-]))+|\\.{1,2}(?=[ \\t]|$))';
-const SHELL_ARGUMENT = `(?!(?:[Tt]o|[Ff]or|[Tt]hen|[Aa]nd|[Ss]o|[Pp]lease)[ \\t])(?:https?://)?${SHELL_PLAIN_TOKEN}`;
+const SHELL_PLAIN_TOKEN = '(?:(?:[A-Za-z0-9_/@~%+=*-]|\\.(?=[A-Za-z0-9_./-]))+|\\.{1,2}(?=[ \\t;|&]|$))';
+const SHELL_HTTP_URL = 'https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:[/?#](?:[A-Za-z0-9_./~%+=:@?#-]|&(?!&))*)?';
+const SHELL_ARGUMENT = `(?!(?:[Tt]o|[Ff]or|[Tt]hen|[Aa]nd|[Ss]o|[Pp]lease)[ \\t])(?:${SHELL_HTTP_URL}|${SHELL_PLAIN_TOKEN})`;
 const SHELL_COMMAND_FRAGMENT = new RegExp(
   `\`${SHELL_COMMAND_WORD}(?=[ \\t\`])[^\`\\r\\n]*\`` +
   `|(?<![\\w./-])${SHELL_COMMAND_WORD}(?=[ \\t]+${SHELL_OPTION})(?:[ \\t]+${SHELL_ARGUMENT})+`,
   'g',
 );
 const SHELL_RUN_VERB = /(?:跑|运行|執行|運行|执行)(?:[ \t]*一下)?[ \t]*$|\b(?:please[ \t]+)?(?:run|execute)[ \t]*$/iu;
-const SHELL_TRAILING_CONNECTOR = /^(?:[ \t]+(?:to|for)(?=[ \t]+[a-z])|[ \t]*的(?=输出|结果))?[ \t]*/i;
+const SHELL_SEPARATOR = '(?:;|\\|\\|?|&&)';
+const SHELL_TRAILING_CONNECTOR = new RegExp(`^(?:[ \\t]*${SHELL_SEPARATOR}|[ \\t]+(?:to|for)(?=[ \\t]+[a-z])|[ \\t]*的(?=输出|结果))?[ \\t]*`, 'i');
+const SHELL_DANGLING_SEPARATOR = new RegExp(`${SHELL_SEPARATOR}$`);
 
 function stripShellCommandFragments(input: string): string {
   let result = '';
@@ -56,11 +59,11 @@ function stripShellCommandFragments(input: string): string {
     end += spacing.length;
     const next = input[end] ?? '';
     if ((spacing || /[ \t]$/.test(left)) && /\S$/.test(result)
-      && /[\p{L}\p{N}_]/u.test(next) && (/\w$/.test(result) || /\w/.test(next))) {
+      && /[\p{L}\p{N}_]/u.test(next) && (/[\w:;,]$/.test(result) || /\w/.test(next))) {
       result += ' ';
     }
   }
-  return result + input.slice(end);
+  return end === input.length ? result.replace(SHELL_DANGLING_SEPARATOR, '') : result + input.slice(end);
 }
 
 /** 纯 appshot 会话的固定名（按语言）。存量行里的中文名在展示层经 localizeAppshotSessionTitle 转换。 */
@@ -111,7 +114,7 @@ export function isPlaceholderSessionTitle(title: string | null | undefined): boo
 export function buildSessionTitle(prompt: string, attachmentName?: string): string {
   const strippedAppshot = stripAppshotBlocks(prompt).trim();
   const visibleMessage = stripShellCommandFragments(stripLeadingInternalToolDirective(strippedAppshot)).trim();
-  const source = visibleMessage || attachmentName || stripShellCommandFragments(strippedAppshot || prompt).trim();
+  const source = visibleMessage || attachmentName || '';
   return source.length > 30 ? source.substring(0, 30) + '...' : source;
 }
 

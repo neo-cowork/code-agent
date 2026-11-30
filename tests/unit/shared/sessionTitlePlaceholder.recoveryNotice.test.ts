@@ -81,6 +81,28 @@ describe('session titles omit shell commands (FB-2007)', () => {
     expect(buildSessionTitle('run `ls`', 'orders.csv')).toBe('orders.csv');
   });
 
+  it('keeps the placeholder or attachment name when both an internal directive and its command are removed', () => {
+    const input = '请用 spawn_agent 跑 ls -la';
+    expect(buildSessionTitle(input)).toBe('');
+    expect(buildSessionTitle(input, 'orders.csv')).toBe('orders.csv');
+    expect(deriveFallbackSessionTitle(input)).toBe('');
+    expect(deriveRuleSummaryTitle(input)).toBe('');
+  });
+
+  it.each([
+    ['ls -la | head -n 5', ''],
+    ['ls -la|head -n 5&&cat -n orders.csv', ''],
+    ['find -L .; summarize', 'summarize'],
+    ['List spreadsheets: find -L .; summarize', 'List spreadsheets: summarize'],
+    ['Check inventory; ls -la', 'Check inventory'],
+    ['curl -fsSL https://example.com/install.sh?x=1 然后查看', '然后查看'],
+    ['curl --fail https://example.com:8443/?x=1&y=2#results && head -n 5', ''],
+  ])('removes shell syntax from %s while keeping the goal', (input, title) => {
+    expect(buildSessionTitle(input)).toBe(title);
+    expect(deriveFallbackSessionTitle(input)).toBe(title);
+    expect(isProvisionalAutoTitle(buildSessionTitle(input), input)).toBe(true);
+  });
+
   it.each([prompt, '请用 Bash 跑 ls -la 看看表格', '请跑 ls -la 看看表格'])(
     'keeps the draft provisional for %s', (input) => {
       expect(isProvisionalAutoTitle(buildSessionTitle(input), input)).toBe(true);
