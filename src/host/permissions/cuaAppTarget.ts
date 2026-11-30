@@ -21,7 +21,7 @@
 // 只在 structuredContent（Neo 经 buildCuaStructuredMetadata 暴露为
 // result.metadata.mcpStructuredContent），output 是拼接的 MCP 文本内容、给人读的
 // `✅ Found N app(s): …` / `Found N window(s).`；output 恰为 JSON 时作次级 fallback，
-// list_apps 的 `- Name (pid N) [bundle]` 文本行作第三源（list_windows 文本无逐窗行）。
+// list_apps 的 `- Name (pid N) [bundle]` 文本行作第三源（list_windows 不解析展示文本）。
 // 分类依据 cua-driver 0.14.2（tag cua-driver-rs-v0.14.2）各工具 input_schema 的
 // required/properties，证据表见本单证据档 ①。
 // ============================================================================
