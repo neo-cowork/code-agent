@@ -100,28 +100,29 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
   const { t, language } = useI18n();
   const isLogin = notice.class === 'login_expired';
   const modelCopy = resolveModelCopy(notice, t);
+  const isModel = modelCopy !== null;
   const isRuntime = notice.class === 'runtime_missing';
   const [available, setAvailable] = useState(isLogin);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (isLogin || modelCopy) { setAvailable(true); return; }
+    if (isLogin || isModel) return;
     let active = true;
     void invokeDomain<{ available: boolean }>(IPC_DOMAINS.ENV_ASSIST, 'getAvailability')
       .then((result) => { if (active) setAvailable(result.available); })
       .catch(() => { if (active) setAvailable(false); });
     return () => { active = false; };
-  }, [isLogin, Boolean(modelCopy)]);
+  }, [isLogin, isModel]);
   // A grant made in System Settings (not via the button) is picked up on mount and whenever the user comes back to Neo.
   // A runtime card still "preparing" passively re-syncs on mount/focus so a reload or tab return cannot leave it stale.
   // The host persists + broadcasts the updated notice; this card only re-reads through the store.
-  const canShowButton = (isLogin || isRuntime || available) && (notice.phase === 'needs_user' || (isLogin && notice.phase === 'unconfirmed')) && Boolean(notice.action);
+  const canShowButton = (isLogin || isRuntime || isModel || available) && (notice.phase === 'needs_user' || (isLogin && notice.phase === 'unconfirmed')) && Boolean(notice.action);
   // A runtime card that says the download servers were unreachable also asks again when the computer comes back online:
   // the host probes them (read-only) and retries the install once one answers — what that card promises.
   const offlineRuntime = isRuntime && notice.phase === 'needs_user'
     && notice.sentenceKey === `env.sentence.${notice.target?.id ?? ''}Offline`;
-  const shouldRecheck = modelCopy ? false : isRuntime
+  const shouldRecheck = !isModel && (isRuntime
     ? notice.phase === 'fixing' || offlineRuntime
-    : ((isLogin || available) && (notice.phase === 'needs_user' || (isLogin && notice.phase === 'unconfirmed')) && Boolean(notice.action));
+    : ((isLogin || available) && (notice.phase === 'needs_user' || (isLogin && notice.phase === 'unconfirmed')) && Boolean(notice.action)));
   useEffect(() => {
     if (!shouldRecheck) return;
     // The host also returns the updated copy, so a broadcast missed while another page was open can't leave the card stale.

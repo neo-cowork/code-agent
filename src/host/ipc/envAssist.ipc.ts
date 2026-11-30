@@ -1,4 +1,5 @@
 import type { CalendarSettingResult, EnvAssistNotice, EnvAssistActResult } from '../../shared/contract/envAssist';
+import { getRunInterruptCause } from '../../shared/contract/durableRun';
 import type { ModelProvider } from '../../shared/contract/model';
 import { getProviderDisplayName } from '../../shared/constants';
 import { EnvAssistSchemas } from '../../shared/ipc/schemas/envAssist';
@@ -65,10 +66,6 @@ interface EnvAssistDependencies {
     now?: number,
     options?: { doneKey?: string; sentenceParams?: Record<string, string | number> },
   ) => Promise<EnvAssistNotice | void | undefined>;
-  /** Sets the session model override after explicit user confirmation (default: ModelSessionState + persistModelOverride). */
-  switchModel?: (sessionId: string, target: { provider: ModelProvider; model: string }) => Promise<void>;
-  /** Continues the parked run through the production continue route (default: continueParkedEnvRun). */
-  continueRun?: (input: { sessionId: string; runId: string }) => Promise<void>;
   /** Reads / writes the gated setting (default: configService). Only the host turns it on, after a granted probe. */
   calendarReminderSetting?: { read: () => boolean; write: (on: boolean) => Promise<void> };
   /** A probe read calendar full access: settle every calendar card in every session (default: settleCalendarGranted). */
@@ -183,11 +180,7 @@ async function withResolvedNotice<T extends EnvAssistActResult>(deps: EnvAssistD
   return stored?.phase === 'resolved' ? { ...result, notice: stored } : result;
 }
 
-async function defaultSwitchModel(sessionId: string, target: { provider: ModelProvider; model: string }): Promise<void> {
-  const override = { provider: target.provider, model: target.model, adaptive: false };
-  getModelSessionState().setOverride(sessionId, override);
-  await persistModelOverride(sessionId, override);
-}
+const confirmingModelSwitches = new Set<string>();
 
 const defaults: EnvAssistDependencies = { available: canOpenEnvSettings, open: openEnvSettings, findNotice, runtimeRetry: retryRuntimeInstall };
 /** A cua-helper card can be reused across runs, with one grant attempt per run. */
@@ -310,41 +303,39 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         || action.payload.model !== request.payload.model) {
         return { status: 'rejected' };
       }
-      const targetProvider = request.payload.provider as ModelProvider;
-      const targetModel = request.payload.model;
-      await (deps.switchModel ?? defaultSwitchModel)(notice.sessionId, { provider: targetProvider, model: targetModel });
-      const toDisplayName = getProviderDisplayName(targetProvider)
-        || (typeof notice.sentenceParams?.to === 'string' && notice.sentenceParams.to.trim() ? notice.sentenceParams.to : targetProvider);
-      const now = deps.now ? deps.now() : Date.now();
-      let resolved: EnvAssistNotice | undefined;
-      try {
-        const result = await (deps.resolve ?? resolveEnvAssistNotice)(notice, now, {
-          doneKey: 'env.done.modelSwitch',
-          sentenceParams: { to: toDisplayName },
-        });
-        resolved = result ?? undefined;
-      } catch (error) {
-        logger.warn('Env-assist model switch notice resolve failed', {
-          noticeId: notice.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
+      const registry = getApplicationRunRegistry();
+      const parked = registry.getDurableEnvelope(notice.runId);
+      if (parked?.status !== 'waiting' || parked.sessionId !== notice.sessionId
+        || getRunInterruptCause(parked) !== 'env_blocked'
+        || (notice.class !== 'quota_exhausted' && notice.class !== 'model_capability')
+        || parked.envBlocked?.class !== notice.class || parked.envBlocked.target !== notice.target?.id
+        || confirmingModelSwitches.has(notice.sessionId)) {
+        return { status: 'rejected' };
       }
-      const runContinue = deps.continueRun ?? continueParkedEnvRun;
-      const logContinueFailure = (error: unknown) => {
-        logger.warn('Model-switch continuation failed; run remains manually continuable', {
-          noticeId: notice.id,
-          runId: notice.runId,
-          sessionId: notice.sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      };
+      confirmingModelSwitches.add(notice.sessionId);
       try {
-        void Promise.resolve(runContinue({ sessionId: notice.sessionId, runId: notice.runId })).catch(logContinueFailure);
-      } catch (error) {
-        logContinueFailure(error);
+        const provider = action.payload.provider as ModelProvider;
+        const override = { provider, model: action.payload.model, adaptive: false };
+        getModelSessionState().setOverride(notice.sessionId, override);
+        await persistModelOverride(notice.sessionId, override);
+        const now = deps.now ? deps.now() : Date.now();
+        let resolved: EnvAssistNotice | void = undefined;
+        try {
+          resolved = await (deps.resolve ?? resolveEnvAssistNotice)(notice, now, {
+            doneKey: 'env.done.modelSwitch',
+            sentenceParams: { to: getProviderDisplayName(provider) ?? provider },
+          });
+        } catch (error) {
+          logger.warn('Env-assist model switch notice resolve failed', { noticeId: notice.id, error });
+        }
+        void continueParkedEnvRun({ sessionId: notice.sessionId, runId: notice.runId }).catch((error: unknown) => {
+          logger.warn('Model-switch continuation failed; run remains manually continuable', { noticeId: notice.id, runId: notice.runId, error });
+        });
+        if (resolved?.phase === 'resolved') return { status: 'checked', notice: resolved };
+        return await withResolvedNotice(deps, notice.id, { status: 'checked' });
+      } finally {
+        confirmingModelSwitches.delete(notice.sessionId);
       }
-      if (resolved?.phase === 'resolved') return { status: 'checked', notice: resolved };
-      return withResolvedNotice(deps, notice.id, { status: 'checked' });
     }
     if (!('pane' in action.payload) || action.payload.pane !== request.payload.pane) {
       return { status: 'rejected' };

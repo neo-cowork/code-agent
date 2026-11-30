@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentEvent, Message, ToolResult } from '../../../shared/contract';
-import type { EnvAssistNotice } from '../../../shared/contract/envAssist';
+import { isModelEnvBlockerClass, type EnvAssistNotice } from '../../../shared/contract/envAssist';
 import { peekEnvBlockedNote } from '../../agent/runtime/envBlockedNotes';
 import { emitExternalAgentEvent } from '../../services/agentEngine/agentEngineEventSink';
 import { getDatabase } from '../../services/core/databaseService';
@@ -99,7 +99,7 @@ export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (
     const open = isRuntimeNotice(notice) ? ['needs_user', 'fixing'] : ['needs_user'];
     const live = (open.includes(notice.phase) || notice.class === 'offline') ? messages.findLast((m) => {
       const candidate = m.metadata?.envAssist;
-      if (notice.class === 'offline') return candidate?.phase === notice.phase && candidate.class === notice.class && candidate.target?.id === notice.target?.id && candidate.runId === notice.runId;
+      if (isModelEnvBlockerClass(notice.class)) return candidate?.phase === notice.phase && candidate.class === notice.class && candidate.target?.id === notice.target?.id && candidate.runId === notice.runId;
       return candidate?.phase !== undefined && (open.includes(candidate.phase) || (notice.class === 'login_expired' && candidate.phase === 'unconfirmed')) && candidate.class === notice.class && candidate.target?.id === notice.target?.id;
     }) : undefined;
     let persisted = live ?? messages.find((m) => m.id === `env-assist:${notice.id}`);
