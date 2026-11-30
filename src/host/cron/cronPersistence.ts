@@ -165,11 +165,10 @@ export async function saveCronExecution(execution: CronJobExecution, cloudManual
   try {
     const db = getDatabase().getDb();
     if (!db) return;
-    db.prepare(`
+    const writeExecution = () => db.prepare(`
       INSERT OR REPLACE INTO cron_executions
-      (id, job_id, session_id, status, scheduled_at, started_at, completed_at, duration, result, error, retry_attempt, exit_code, trigger_json, cost_usd, flat_fee, push_note, cloud_manual_run_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-        COALESCE(?, (SELECT cloud_manual_run_id FROM cron_executions WHERE id = ?)))
+      (id, job_id, session_id, status, scheduled_at, started_at, completed_at, duration, result, error, retry_attempt, exit_code, trigger_json, cost_usd, flat_fee, push_note)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       execution.id, execution.jobId, execution.sessionId || null, execution.status,
       execution.scheduledAt, execution.startedAt || null,
@@ -181,8 +180,16 @@ export async function saveCronExecution(execution: CronJobExecution, cloudManual
       execution.cost ?? null,
       execution.flatFee ? 1 : null,
       execution.pushNote ?? null,
-      cloudManualRunId ?? null, execution.id,
     );
+    if (cloudManualRunId) {
+      db.transaction(() => {
+        writeExecution();
+        db.prepare('INSERT OR REPLACE INTO cron_cloud_manual_runs (job_id, run_id, execution_id) VALUES (?, ?, ?)')
+          .run(execution.jobId, cloudManualRunId, execution.id);
+      })();
+    } else {
+      writeExecution();
+    }
   } catch (error) {
     console.error('[CronService] Failed to save execution to database:', error);
   }
@@ -295,9 +302,12 @@ export function loadCloudManualExecutionId(jobId: string, runId: string): string
   try {
     const db = getDatabase().getDb();
     if (!db) return undefined;
-    const row = db.prepare('SELECT id FROM cron_executions WHERE job_id = ? AND cloud_manual_run_id = ?')
-      .get(jobId, runId) as { id: string } | undefined;
-    return row?.id;
+    const row = db.prepare(`
+      SELECT m.execution_id FROM cron_cloud_manual_runs m
+      JOIN cron_executions e ON e.id = m.execution_id AND e.job_id = m.job_id
+      WHERE m.job_id = ? AND m.run_id = ?
+    `).get(jobId, runId) as { execution_id: string } | undefined;
+    return row?.execution_id;
   } catch (error) {
     console.error('[CronService] Failed to look up cloud manual execution:', error);
     return undefined;

@@ -4,6 +4,7 @@ import type { RecordAutomationEventInput } from '../../../src/host/services/sess
 const dbState = vi.hoisted(() => ({
   cronRows: [] as Record<string, unknown>[],
   executions: new Map<string, Record<string, unknown>>(),
+  manualRunIds: new Map<string, string>(),
 }));
 
 const channelState = vi.hoisted(() => ({
@@ -36,6 +37,7 @@ const configState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 vi.mock('../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({
     getDb: () => ({
+      transaction: (write: () => void) => write,
       prepare: (sql: string) => ({
         all: (...args: unknown[]) => {
           if (sql.includes('FROM cron_jobs')) return dbState.cronRows;
@@ -46,8 +48,9 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
           return [];
         },
         get: (id: string, runId?: string) => {
-          if (sql.includes('WHERE job_id = ? AND cloud_manual_run_id = ?')) {
-            return [...dbState.executions.values()].find((row) => row.job_id === id && row.cloud_manual_run_id === runId);
+          if (sql.includes('FROM cron_cloud_manual_runs')) {
+            const executionId = dbState.manualRunIds.get(JSON.stringify([id, runId]));
+            return executionId && dbState.executions.has(executionId) ? { execution_id: executionId } : undefined;
           }
           if (sql.includes('SELECT status FROM cron_executions WHERE id = ?')) {
             const row = dbState.executions.get(id);
@@ -70,15 +73,17 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
             const index = dbState.cronRows.findIndex((item) => item.id === id);
             if (index >= 0) dbState.cronRows[index] = row;
             else dbState.cronRows.push(row);
+          } else if (sql.includes('INSERT OR REPLACE INTO cron_cloud_manual_runs')) {
+            const [jobId, runId, executionId] = args;
+            dbState.manualRunIds.set(JSON.stringify([jobId, runId]), String(executionId));
           } else if (sql.includes('INSERT OR REPLACE INTO cron_executions')) {
             const [id, jobId, sessionId, status, scheduledAt, startedAt, completedAt, duration, result,
-              error, retryAttempt, exitCode, triggerJson, costUsd, flatFee, pushNote, cloudManualRunId] = args;
+              error, retryAttempt, exitCode, triggerJson, costUsd, flatFee, pushNote] = args;
             dbState.executions.set(String(id), {
               id, job_id: jobId, session_id: sessionId, status, scheduled_at: scheduledAt,
               started_at: startedAt, completed_at: completedAt, duration, result, error,
               retry_attempt: retryAttempt, exit_code: exitCode, trigger_json: triggerJson,
               cost_usd: costUsd, flat_fee: flatFee, push_note: pushNote,
-              cloud_manual_run_id: cloudManualRunId ?? dbState.executions.get(String(id))?.cloud_manual_run_id,
             });
           }
           return { changes: 1 };
@@ -137,6 +142,7 @@ import { shutdownEventBus } from '../../../src/host/services/eventing/bus';
 afterEach(() => {
   dbState.cronRows = [];
   dbState.executions.clear();
+  dbState.manualRunIds.clear();
   channelState.sendMessage.mockClear();
   channelState.on.mockClear();
   channelState.removeListener.mockClear();
