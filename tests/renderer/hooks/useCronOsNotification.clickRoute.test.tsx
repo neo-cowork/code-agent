@@ -2,8 +2,9 @@
 import { cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ROLE_PROACTIVITY } from '../../../src/shared/constants';
-import { CRON_CONNECTOR_LOST, CRON_FAILURE_CODE } from '../../../src/shared/constants/cronErrors';
+import { CRON_CONNECTOR_LOST } from '../../../src/shared/constants/cronErrors';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { CRON_FAILURE_CODE } from '../../../src/shared/utils/cronFailureClassification';
 
 const h = vi.hoisted(() => ({
   show: null as null | ((e: unknown) => void),
@@ -44,6 +45,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { postOsNotification } from '../../../src/renderer/utils/osNotification';
+import { languages } from '../../../src/renderer/i18n';
 
 const flush = () => new Promise((r) => setTimeout(r, 20));
 const done = { id: 'a', title: 'done', body: 'ok', sessionId: 'sess-a' };
@@ -52,7 +54,7 @@ const ask = { id: 'b', title: 'ask', body: 'approve?', sessionId: 'sess-b', urge
 let open: ReturnType<typeof vi.fn>;
 const mount = async () => {
   open = vi.fn();
-  renderHook(() => useCronOsNotification({} as never, open as never));
+  renderHook(() => useCronOsNotification(languages[useAppStore.getState().language].cronCenter, open));
   await flush();
 };
 const click = async (id: string) => { h.click!({ payload: { id } }); await flush(); };
