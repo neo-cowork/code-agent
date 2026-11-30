@@ -43,13 +43,16 @@ import { requestConfirm } from '../../../services/confirmPrompt';
 interface CronJobDetailProps {
   job: CronJobDefinition | null;
   revealLatestRun?: boolean;
+  notificationSessionId?: string;
   /** 等批准运行（N-CRON-UNATTENDED-BASH-PARK-STUCK）：头 chip 换 amber 徽章 + 一句提示 + 去处理。 */
   awaitingRun?: AwaitingApprovalRun | null;
   onReviewAwaiting?: () => void;
   onApprovalResolved?: () => Promise<void>;
 }
 
-export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, revealLatestRun, awaitingRun = null, onReviewAwaiting, onApprovalResolved }) => {
+export const CronJobDetail: React.FC<CronJobDetailProps> = ({
+  job, revealLatestRun, notificationSessionId, awaitingRun = null, onReviewAwaiting, onApprovalResolved,
+}) => {
   const { t, language } = useI18n();
   const cc = t.cronCenter;
   const {
@@ -89,7 +92,12 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, revealLatestR
   }, [job, executionsByJobId, revealLatestRun]);
 
   const executions = job ? executionsByJobId[job.id] || [] : [];
-  const selectedId = selectedExecutionId ?? (revealLatestRun && job ? latestExecutions[job.id]?.id : undefined);
+  const notifiedExecution = notificationSessionId
+    ? executions.find((execution) => execution.sessionId === notificationSessionId)
+    : undefined;
+  const selectedId = selectedExecutionId
+    ?? notifiedExecution?.id
+    ?? (revealLatestRun && job ? latestExecutions[job.id]?.id : undefined);
   const selectedExecution = useMemo(
     () => executions.find((execution) => execution.id === selectedId) ?? (revealLatestRun ? executions[0] : undefined) ?? null,
     [executions, selectedId, revealLatestRun]

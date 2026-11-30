@@ -410,13 +410,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
   closeSecondaryPages: () => set({ ...SECONDARY_PAGES_CLOSED }),
   openCronCenterRuns: () => set({ ...SECONDARY_PAGES_CLOSED, showCronCenter: true, cronCenterRunsRequested: true }),
   clearCronCenterRunsRequest: () => set({ cronCenterRunsRequested: false }),
-  openCronCenterJobDetail: (jobId) => set({
+  openCronCenterJobDetail: (jobId, sessionId) => set({
     ...SECONDARY_PAGES_CLOSED,
     ...ALL_SETTINGS_FOCUS_CLEARED,
     showSettings: false,
     settingsReturnTo: null,
     showCronCenter: true,
-    cronCenterJobDetailRequested: jobId,
+    cronCenterJobDetailRequested: { jobId, sessionId },
     cronCenterRunsRequested: false,
   }),
   clearCronCenterJobDetailRequest: () => set({ cronCenterJobDetailRequested: null }),

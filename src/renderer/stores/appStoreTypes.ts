@@ -206,7 +206,7 @@ export interface AppState {
   showCronCenter: boolean;
   /** 一次性请求：自动化中心切到「运行」页（通知点击落到待审批卡）；面板消费后清空。 */
   cronCenterRunsRequested: boolean;
-  cronCenterJobDetailRequested: string | null;
+  cronCenterJobDetailRequested: { jobId: string; sessionId?: string } | null;
   showTimeCapabilityCenter: boolean;
   showFileExplorer: boolean;
   voicePasteStatus: 'idle' | 'recording' | 'transcribing' | 'processing';
@@ -377,7 +377,7 @@ export interface AppState {
   setShowCronCenter: (show: boolean) => void;
   openCronCenterRuns: () => void;
   clearCronCenterRunsRequest: () => void;
-  openCronCenterJobDetail: (jobId: string) => void;
+  openCronCenterJobDetail: (jobId: string, sessionId?: string) => void;
   clearCronCenterJobDetailRequest: () => void;
   setShowTimeCapabilityCenter: (show: boolean) => void;
   setShowFileExplorer: (show: boolean) => void;

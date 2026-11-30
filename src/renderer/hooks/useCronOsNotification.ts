@@ -62,8 +62,10 @@ export function useCronOsNotification(
         return;
       }
       if (event?.failureKind === 'project_trust' && event.jobId) {
-        useCronStore.getState().selectJob(event.jobId);
-        useAppStore.getState().openCronCenterJobDetail(event.jobId);
+        const cron = useCronStore.getState();
+        if (cron.isEditorOpen) cron.closeEditor();
+        cron.selectJob(event.jobId);
+        useAppStore.getState().openCronCenterJobDetail(event.jobId, event.sessionId);
         return;
       }
       // The native notification is a consent boundary only for login-wall stops;
