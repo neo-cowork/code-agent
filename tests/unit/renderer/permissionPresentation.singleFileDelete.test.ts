@@ -125,6 +125,37 @@ it('keeps a real rm operand named when a redirect is also present', () => {
   expect(permissionConsequence(request, en, 'en')).toBe('Permanently deletes a.txt (1 file) without using Trash.');
 });
 
+it.each(['rm --help >| notes.txt', 'rm --help >|notes.txt'])(
+  '%s names the file a clobber redirect truncates',
+  (command) => {
+    const request = commandRequest(command);
+    expect(permissionConsequence(request, zh)).toBe('将写入 notes.txt（约 1 个文件），可能覆盖现有内容。');
+    expect(permissionConsequence(request, en, 'en')).toBe('Writes notes.txt (1 file) and may overwrite existing content.');
+    expect(isSafeDefaultDeny(request)).toBe(true);
+  },
+);
+
+it.each([
+  'rm --help; find ~/proj -type f -delete',
+  "rm --help; bash -c 'rm a.txt'",
+  'rm --help; (rm a.txt)',
+  'rm --help; command rm a.txt',
+])('%s does not claim that nothing is deleted when another segment still deletes', (command) => {
+  const request = commandRequest(command);
+  expect(permissionConsequence(request, zh)).toBe(zh.decisionCard.permission.consequenceDeleteUnnamed);
+  expect(permissionConsequence(request, en, 'en')).toBe(en.decisionCard.permission.consequenceDeleteUnnamed);
+  expect(permissionConsequence(request, zh)).not.toMatch(/不会删除任何文件/u);
+  expect(permissionConsequence(request, en, 'en')).not.toMatch(/deletes nothing/u);
+});
+
+it('still says nothing is deleted when the other segment does not delete', () => {
+  for (const command of ['rm --help; echo hi', "rm --help; bash -c 'echo hi'"]) {
+    const request = commandRequest(command);
+    expect(permissionConsequence(request, zh)).toBe(zh.decisionCard.permission.consequenceDeleteNoTarget);
+    expect(permissionConsequence(request, en, 'en')).toBe(en.decisionCard.permission.consequenceDeleteNoTarget);
+  }
+});
+
 it('still says a help-only rm deletes nothing when the redirect cannot truncate a file', () => {
   for (const command of ['rm --help > /dev/null', 'rm --help < notes.txt', 'rm --help 2>&1']) {
     const request = commandRequest(command);

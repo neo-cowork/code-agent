@@ -84,6 +84,11 @@ function splitSegments(command: string): CommandSegment[] {
       buffer += ch;
       continue;
     }
+    // `>|` 是 clobber 重定向，不是管道。`||` 的前一个字符不是 `>`，仍按或运算切开。
+    if (ch === '|' && command[index - 1] === '>') {
+      buffer += ch;
+      continue;
+    }
     if (ch === ';' || ch === '\n' || ch === '|') {
       flush();
       separator = ch;
@@ -324,13 +329,43 @@ function consumeRmArgs(command: string, tokens: ShellWord[], result: RmCommandTa
 const DELETE_COMMANDS = new Set(['rm', 'rmdir', 'unlink']);
 const INDIRECT_DELETE_RUNNERS = new Set(['xargs', 'find']);
 
-function parseSegment(segment: CommandSegment, result: RmCommandTargets): void {
+const SHELL_LAUNCHERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
+
+/**
+ * 段首不是 rm/rmdir/unlink，但这段仍可能删文件：find -delete、子壳里的 rm、
+ * `bash -c` 的脚本里带 rm。只在同一条命令里已经有 rm 且没有收集到操作数时，
+ * 才把 exact 打成 false，避免「不会删除任何文件」。单独的 find -delete 没有
+ * rm，保持 exact，上层才不会凭空写删除数量。
+ */
+function hidesUnparsedDeletion(tokens: ShellWord[]): boolean {
+  if (tokens.length === 0) return false;
+  const leading = tokens[0].text === 'sudo' ? 1 : 0;
+  const head = tokens[leading]?.text ?? '';
+  if (DELETE_COMMANDS.has(head)) return false;
+  if (tokens.some((token) => token.text === '-delete')) return true;
+  const scriptIndex = tokens.findIndex((token) => token.text === '-c' || token.text === '-lc');
+  if (SHELL_LAUNCHERS.has(head) && scriptIndex >= 0) {
+    const script = tokens.slice(scriptIndex + 1).map((token) => token.text).join(' ');
+    return /(?:^|[^A-Za-z0-9_])(?:rm|rmdir|unlink)(?:[^A-Za-z0-9_]|$)|-delete/u.test(script);
+  }
+  return tokens.some((token) => (
+    token.text.startsWith('(')
+    && /(?:^|[^A-Za-z0-9_])(?:rm|rmdir|unlink)(?:[^A-Za-z0-9_]|$)/u.test(token.text)
+  ));
+}
+
+function parseSegment(
+  segment: CommandSegment,
+  result: RmCommandTargets,
+): { hiddenDeletion: boolean; sawDeleteCommand: boolean } {
   const tokens = tokenize(segment.text);
-  if (tokens.length === 0) return;
+  if (tokens.length === 0) return { hiddenDeletion: false, sawDeleteCommand: false };
+  const hiddenDeletion = hidesUnparsedDeletion(tokens);
   // 只有段首的 rm/rmdir/unlink（含 sudo）才可能解析出确切目标。
   const leading = tokens[0].text === 'sudo' ? 1 : 0;
   const head = tokens[leading]?.text ?? '';
-  if (DELETE_COMMANDS.has(head)) {
+  const sawDeleteCommand = DELETE_COMMANDS.has(head);
+  if (sawDeleteCommand) {
     // 管道喂进来的删除操作数可能来自上游输出；命令替换里的目标同样数不清。
     if (segment.fedByPipe || segment.text.includes('$(')) result.exact = false;
     const before = result.targets.length;
@@ -339,7 +374,7 @@ function parseSegment(segment: CommandSegment, result: RmCommandTargets): void {
     if (head === 'rmdir' && added > 0) {
       result.emptyDirTargets = (result.emptyDirTargets ?? 0) + added;
     }
-    return;
+    return { hiddenDeletion, sawDeleteCommand };
   }
   const rmIndex = tokens.findIndex((token) => DELETE_COMMANDS.has(token.text));
   if (rmIndex > 0) {
@@ -347,6 +382,7 @@ function parseSegment(segment: CommandSegment, result: RmCommandTargets): void {
     result.exact = false;
     consumeRmArgs(tokens[rmIndex].text, tokens.slice(rmIndex + 1), result, false);
   }
+  return { hiddenDeletion, sawDeleteCommand };
 }
 
 /**
@@ -375,8 +411,17 @@ export function isDeleteShellCommand(command: string): boolean {
 export function parseRmTargets(command: string): RmCommandTargets {
   const result: RmCommandTargets = { targets: [], exact: true, recursive: false };
   if (typeof command !== 'string' || command.trim() === '') return result;
+  let hiddenDeletion = false;
+  let sawDeleteCommand = false;
   for (const segment of splitSegments(command)) {
-    parseSegment(segment, result);
+    const parsed = parseSegment(segment, result);
+    if (parsed.hiddenDeletion) hiddenDeletion = true;
+    if (parsed.sawDeleteCommand) sawDeleteCommand = true;
+  }
+  // 另一段里解析器看不见的删除，不能和「rm 没有操作数」叠成「不会删除任何文件」。
+  // 已经点出操作数的命令保持原判断；单独的 find -delete 没有 rm，不改 exact。
+  if (hiddenDeletion && sawDeleteCommand && result.targets.length === 0 && result.exact) {
+    result.exact = false;
   }
   return result;
 }

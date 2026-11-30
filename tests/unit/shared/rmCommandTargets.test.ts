@@ -180,6 +180,24 @@ describe('parseRmTargets', () => {
     expect(parseRmTargets('rm --help < notes.txt').targets).toEqual([]);
     expect(parseRmTargets('rm --help 2>&1').writeRedirects).toBeUndefined();
     expect(parseRmTargets('rm --help >& notes.txt').writeRedirects).toEqual(['notes.txt']);
+    expect(parseRmTargets('rm --help >| notes.txt')).toEqual({
+      targets: [],
+      exact: true,
+      recursive: false,
+      writeRedirects: ['notes.txt'],
+    });
+    expect(parseRmTargets('rm --help >|notes.txt').writeRedirects).toEqual(['notes.txt']);
+    expect(parseRmTargets('rm --help; echo hi')).toEqual({
+      targets: [],
+      exact: true,
+      recursive: false,
+    });
+    expect(parseRmTargets('rm --help; find ~/proj -type f -delete').exact).toBe(false);
+    expect(parseRmTargets("rm --help; bash -c 'rm a.txt'").exact).toBe(false);
+    expect(parseRmTargets('rm --help; (rm a.txt)').exact).toBe(false);
+    expect(parseRmTargets("rm --help; bash -c 'echo hi'").exact).toBe(true);
+    expect(parseRmTargets('rm a.txt || rm b.txt').targets).toEqual(['a.txt', 'b.txt']);
+    expect(parseRmTargets('echo hi | rm a.txt').exact).toBe(false);
   });
 
   it('空命令与无 rm 命令：空目标', () => {
@@ -211,5 +229,9 @@ describe('parseRmTargets', () => {
     expect(isDeleteShellCommand('docker rm web-1')).toBe(false);
     expect(isDeleteShellCommand('echo rm -v a.md && ls temp')).toBe(false);
     expect(isDeleteShellCommand('cat a.log')).toBe(false);
+    expect(isDeleteShellCommand('echo hi | rm a.txt')).toBe(true);
+    expect(isDeleteShellCommand('echo hi || rm a.txt')).toBe(true);
+    expect(isDeleteShellCommand('rm --help >| notes.txt')).toBe(true);
+    expect(isDeleteShellCommand('ls >| rm')).toBe(false);
   });
 });
