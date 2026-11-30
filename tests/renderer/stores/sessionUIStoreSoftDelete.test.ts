@@ -308,7 +308,7 @@ describe('sidebar session deletion across page loads', () => {
     expect(localStorage.getItem(pendingDeletesKey)).toBeNull();
   });
 
-  it('retains only failed deletes and retries them on the next page', async () => {
+  it('keeps failed deletes visible and retries them once per page', async () => {
     page.ui.getState().softDelete([first.id, second.id]);
     invoke.mockResolvedValueOnce({ success: false, data: null });
     await vi.advanceTimersByTimeAsync(5000);
@@ -317,11 +317,21 @@ describe('sidebar session deletion across page loads', () => {
 
     await page.loadSessions();
     expect(deletedIds()).toEqual([first.id, second.id]);
-    expect(page.store.getState().sessions.map(({ id }) => id)).toEqual([third.id]);
+    expect(page.store.getState().sessions.map(({ id }) => id)).toEqual([first.id, third.id]);
+
+    invoke.mockClear();
+    invoke.mockResolvedValueOnce({ success: false, data: null });
+    await reloadPage();
+    expect(deletedIds()).toEqual([first.id]);
+    expect(page.store.getState().sessions.map(({ id }) => id)).toEqual([first.id, third.id]);
+    expect(localStorage.getItem(pendingDeletesKey)).toBe(JSON.stringify([first.id]));
+    await page.loadSessions();
+    expect(deletedIds()).toEqual([first.id]);
 
     invoke.mockClear();
     await reloadPage();
     expect(deletedIds()).toEqual([first.id]);
+    expect(page.store.getState().sessions.map(({ id }) => id)).toEqual([third.id]);
     expect(localStorage.getItem(pendingDeletesKey)).toBeNull();
   });
 });

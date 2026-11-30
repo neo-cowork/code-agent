@@ -6,6 +6,14 @@ import { useSurfaceExecutionStore } from './surfaceExecutionStore';
 
 const STORAGE_KEY = 'neo.sessionPendingDeletes.v1';
 const logger = createLogger('SessionPendingDeletes');
+const committingBatches = new Set<Set<string>>();
+
+export function isSessionDeleteInFlight(id: string): boolean {
+  for (const batch of committingBatches) {
+    if (batch.has(id)) return true;
+  }
+  return false;
+}
 
 export function readPendingDeleteIds(): Set<string> {
   try {
@@ -39,19 +47,27 @@ export function forgetPendingDeleteIds(ids: string[]): void {
 }
 
 export async function commitPendingDeletes(ids: Iterable<string>): Promise<void> {
-  for (const id of ids) {
-    try {
-      const response = await window.domainAPI?.invoke(IPC_DOMAINS.SESSION, 'delete', { sessionId: id });
-      if (!response?.success) {
-        throw new Error(response?.error?.message || 'Failed to delete session');
+  const batch = new Set(ids);
+  committingBatches.add(batch);
+  try {
+    for (const id of batch) {
+      try {
+        const response = await window.domainAPI?.invoke(IPC_DOMAINS.SESSION, 'delete', { sessionId: id });
+        if (!response?.success) {
+          throw new Error(response?.error?.message || 'Failed to delete session');
+        }
+        forgetPendingDeleteIds([id]);
+        // The host deletion makes the updated space list available to the sidebar.
+        notifyProjectSpaceList('sessions');
+        useSurfaceExecutionStore.getState().clearConversation(id);
+        removeComposerDraft(composerDraftStorageKey(id, false));
+      } catch (error) {
+        logger.warn('Failed to commit pending session delete', { id, count: 1, reason: String(error) });
+      } finally {
+        batch.delete(id);
       }
-      forgetPendingDeleteIds([id]);
-      // The host deletion makes the updated space list available to the sidebar.
-      notifyProjectSpaceList('sessions');
-      useSurfaceExecutionStore.getState().clearConversation(id);
-      removeComposerDraft(composerDraftStorageKey(id, false));
-    } catch (error) {
-      logger.warn('Failed to commit pending session delete', { id, count: 1, reason: String(error) });
     }
+  } finally {
+    committingBatches.delete(batch);
   }
 }

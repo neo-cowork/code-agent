@@ -25,7 +25,7 @@ import { sessionsSignature } from '../utils/sessionListSignature';
 import { preserveParkedContinueOnRefresh } from './parkedContinueTurn';
 import { useSessionUIStore } from './sessionUIStore';
 import type { SessionFilter } from './sessionStore';
-import { commitPendingDeletes, readPendingDeleteIds } from './sessionPendingDeletes';
+import { commitPendingDeletes, isSessionDeleteInFlight, readPendingDeleteIds } from './sessionPendingDeletes';
 
 const logger = createLogger('SessionListPagination');
 
@@ -167,11 +167,11 @@ function applyClientFilter(sessions: SessionListMeta[], filter: SessionFilter): 
 }
 
 // Creating a replacement session can refresh the list during the undo window.
-// The host still has the pending rows until the timer commits the deletion.
+// Keep pending and in-flight rows hidden. After a failed delete, the journal
+// still schedules a retry on the next page, and the host row remains usable.
 function excludePendingDeletes(sessions: SessionListMeta[]): SessionListMeta[] {
-  const deleted = readPendingDeleteIds();
-  for (const id of useSessionUIStore.getState().pendingDelete?.ids ?? []) deleted.add(id);
-  return deleted.size ? sessions.filter((session) => !deleted.has(session.id)) : sessions;
+  const pending = new Set(useSessionUIStore.getState().pendingDelete?.ids);
+  return sessions.filter(({ id }) => !pending.has(id) && !isSessionDeleteInFlight(id));
 }
 
 export async function executeLoadSessions(
