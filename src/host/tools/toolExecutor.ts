@@ -2295,7 +2295,9 @@ export class ToolExecutor {
       // Only the host enrichment may label display-only calendar snapshot fields.
       delete permissionRequest.details.calendarApprovalSnapshotFields;
       if (executionToolName.startsWith('calendar_')) {
-        const { calendarApprovalDetails } = await import('./modules/connectors/calendarApprovalDetails');
+        const { calendarApprovalDetails, calendarUpdateNoChangeError } = await import('./modules/connectors/calendarApprovalDetails');
+        const noChangeError = executionToolName === 'calendar_update_event' ? calendarUpdateNoChangeError(params) : null;
+        if (noChangeError) return { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } };
         try {
           Object.assign(permissionRequest.details, await calendarApprovalDetails(executionToolName, params));
         } catch (error) {
