@@ -13,6 +13,7 @@ import { BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from
 import { getMaxIterations } from '../cloud/featureFlagService';
 import { resolveStoppedTaskOutcome } from './sessionTaskStopConclusion';
 import type { AgentEvent, Message, MessageAttachment, TaskProgressData, ToolProgressData } from '../../../shared/contract';
+import { AgentFailureCode } from '../../../shared/contract/agentFailure';
 import type { TaskFailure, TaskOutcome, TaskProgress } from '../../../shared/contract/backgroundTask';
 import type { ToolCall, ToolResult } from '../../../shared/contract/tool';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
@@ -608,6 +609,7 @@ export class SessionCommandCenter {
       task.updatedAt = Date.now();
       return;
     }
+    const stepCap = this.stepCapHitTasks.has(task.id) ? { max: task.options?.maxIterations ?? getMaxIterations() } : undefined;
     if (event.type === 'task_completed') {
       const conclusion = typeof data?.conclusion === 'string' ? data.conclusion : undefined;
       const artifacts = Array.isArray(data?.artifacts)
@@ -628,9 +630,7 @@ export class SessionCommandCenter {
         status: 'completed',
         detail: conclusion,
         lastUrl: this.lastUrlByTask.get(task.id),
-        ...(this.stepCapHitTasks.has(task.id)
-          ? { stepCap: { max: task.options?.maxIterations ?? getMaxIterations() } }
-          : {}),
+        stepCap,
       });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
@@ -639,9 +639,11 @@ export class SessionCommandCenter {
     }
     if (event.type === 'task_error') {
       const rawError = typeof data?.error === 'string' ? data.error : '执行失败';
-      const stopped = resolveStoppedTaskOutcome({
-        status: 'failed', detail: rawError, lastUrl: this.lastUrlByTask.get(task.id), hostWritten: Boolean(task.outcome || task.rawDetail),
-      });
+      const lastUrl = this.lastUrlByTask.get(task.id);
+      // The model can report unfinished work in its final turn after the host reaches the step cap.
+      const stopped = stepCap && task.outcome && task.outcome.status !== 'done' && !task.verdict
+        ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap })
+        : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.outcome || task.rawDetail) });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, 'failed', rawError);
       return;
@@ -1024,6 +1026,9 @@ export class SessionCommandCenter {
 
   private projectTask(task: SessionCommandTask): void {
     try {
+      let reason = 'session_command_task_failed';
+      if (task.leftoverPaths) reason = BACKGROUND_TASK_DELETE_INCOMPLETE;
+      else if (task.stopped?.kind === 'step_cap') reason = AgentFailureCode.StepCapReached;
       getBackgroundTaskLedger().upsertTask({
         id: task.id,
         kind: 'session_command_task',
@@ -1042,7 +1047,7 @@ export class SessionCommandCenter {
         progress: task.progress,
         ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths } : {}),
         ...(task.status === 'failed' && task.detail
-          ? { failure: { message: task.detail, reason: task.leftoverPaths ? BACKGROUND_TASK_DELETE_INCOMPLETE : 'session_command_task_failed', ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
+          ? { failure: { message: task.detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
           : {}),
         metadata: {
           shortName: task.shortName,

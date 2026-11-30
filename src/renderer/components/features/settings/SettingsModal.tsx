@@ -471,6 +471,11 @@ export const SettingsModal: React.FC = () => {
     () => tabGroups.flatMap((group) => group.tabs),
     [tabGroups]
   );
+  // 搜索可见性与侧栏同一条规则：直接用这份 tab 列表的 id，不另抄平台判定
+  const visibleTabIds = useMemo(
+    () => new Set<SettingsTab>(tabs.map((tab) => tab.id)),
+    [tabs]
+  );
   const activeTabConfig = useMemo(
     () => tabs.find((tab) => tab.id === activeTab),
     [activeTab, tabs]
@@ -525,6 +530,7 @@ export const SettingsModal: React.FC = () => {
                 access={accessSubject}
                 installedCapabilities={installedCapabilities}
                 externalImportAvailable={externalImportStatus === 'available'}
+                visibleTabs={visibleTabIds}
               />
             </div>
           </div>

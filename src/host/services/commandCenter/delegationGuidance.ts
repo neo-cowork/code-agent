@@ -27,6 +27,9 @@ const DELEGATED_SCOPE_RULE = 'This task covers only the objective in <drafted_ta
   + 'Do not perform side effects outside that objective, even when the background context mentions them: '
   + 'other parts of the user\u2019s request are handled separately.';
 
+const DELEGATED_APPROVAL_RULE = 'Confirmation prompts and automatic policy grants happen outside your view, and no count is supplied here. '
+  + 'Never state or guess whether a confirmation prompt appeared, whether an action was approved or declined, or who approved it, even if asked; report only the actions performed and their factual outcomes.';
+
 const DELEGATED_CONTEXT_RULE = 'The user\u2019s original message below is background context only. '
   + 'Use it to keep the method the user named and the constraints they stated; where the plan differs from it '
   + 'on method or constraints for this objective, follow the user\u2019s message. '
@@ -57,6 +60,7 @@ export function buildDelegatedTaskPrompt(plan: string, originalRequest?: string)
   return [
     DELEGATED_SCOPE_RULE,
     DELEGATED_METHOD_REQUIREMENT,
+    DELEGATED_APPROVAL_RULE,
     ...(originalRequest ? [
       DELEGATED_CONTEXT_RULE,
       '<original_user_request context_only="true">', originalRequest, '</original_user_request>',
