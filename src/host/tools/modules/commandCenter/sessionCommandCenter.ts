@@ -384,11 +384,16 @@ export async function executeTaskStatus(
     dropTaskStatusRecordIfIdle(session, tasks, backgroundSubagents);
     return { ok: true, output: '当前会话还没有后台任务。' };
   }
+  // 挂起中的后台命令：模型侧行与去重签名读实时说明；卡片 meta 仍用 tasks 的公开文本
+  const modelTasks = tasks.map((task) => {
+    const held = center.heldShellStatusForModel(task.id);
+    return held === undefined ? task : { ...task, resultText: held };
+  });
   // 序号口径必须与 resolve() 一致：只有活跃任务编号（cancel_task/steer 的 target 序号），已结束的不编号
   const activeIds = center.active(session).map((task) => task.id);
-  const taskRows = tasks.map((task) => {
+  const taskRows = modelTasks.map((task) => {
     // resultText 优先：240 字 summary 会截断「改走 Bash curl 审批」这类可执行提示（FB-577）
-    const resultText = center.heldShellStatusForModel(task.id) ?? task.resultText ?? task.summary;
+    const resultText = task.resultText ?? task.summary;
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
     return `${label} ${task.shortName}：${sessionTaskStatusLabel(task.status)}${resultText ? `：${resultText}` : ''}`;
@@ -406,13 +411,13 @@ export async function executeTaskStatus(
   // 所以卡片与折叠行为和全量回答完全一致；缺 turnId 记一条 debug（不允许静默跳过）。
   if (!ctx.turnId) {
     ctx.logger?.debug('task_status dedupe skipped: no turnId in tool context', { sessionId: session });
-    recordTaskStatusAnswer(session, ctx.turnId, tasks, backgroundSubagents);
+    recordTaskStatusAnswer(session, ctx.turnId, modelTasks, backgroundSubagents);
     return result;
   }
-  if (shouldReturnTaskStatusUnchangedHint(session, ctx.turnId, tasks, backgroundSubagents)) {
-    return { ok: true, output: taskStatusUnchangedHint(tasks, backgroundSubagents), meta: result.meta };
+  if (shouldReturnTaskStatusUnchangedHint(session, ctx.turnId, modelTasks, backgroundSubagents)) {
+    return { ok: true, output: taskStatusUnchangedHint(modelTasks, backgroundSubagents), meta: result.meta };
   }
-  recordTaskStatusAnswer(session, ctx.turnId, tasks, backgroundSubagents);
+  recordTaskStatusAnswer(session, ctx.turnId, modelTasks, backgroundSubagents);
   return result;
 }
 

@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskManager, TaskManagerEvent } from '../../../../src/host/task/TaskManager';
-import type { AgentEvent } from '../../../../src/shared/contract';
+import type { AgentEvent, Message } from '../../../../src/shared/contract';
 import { IPC_DOMAINS } from '../../../../src/shared/ipc';
 import type { IpcMain } from '../../../../src/host/platform';
 import {
@@ -13,6 +13,8 @@ import {
   type SessionCommandTask,
 } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { createForegroundWake } from '../../../../src/host/services/commandCenter/foregroundWake';
+import { recoverInterruptedSessionCommandTasks } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
+import { getSessionManager } from '../../../../src/host/services/infra/sessionManager';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import { installBackgroundTaskEventAdapters, resetBackgroundTaskEventAdaptersForTest } from '../../../../src/host/task/backgroundTaskSnapshotAdapters';
@@ -126,11 +128,31 @@ interface Harness {
   complete(conclusion?: string): void;
 }
 
-async function harness(wakeOverride?: (task: SessionCommandTask, status: string) => Promise<void>): Promise<Harness> {
+type ProjectTerminalResult = NonNullable<NonNullable<ConstructorParameters<typeof SessionCommandCenter>[1]>['projectTerminalResult']>;
+
+/** The expert panel's row stop: the production task IPC handler cancels the shell's ledger row. */
+async function stopFromPanel(shellId: string): Promise<unknown> {
+  const handlers = new Map<string, Parameters<IpcMain['handle']>[1]>();
+  const ipc: IpcMain = {
+    handle: (channel, handler) => { handlers.set(channel, handler); },
+    on: vi.fn(),
+    removeHandler: vi.fn(),
+    removeAllListeners: vi.fn(),
+  };
+  registerTaskHandlers(ipc, () => null);
+  const handler = handlers.get(IPC_DOMAINS.TASK);
+  expect(handler).toBeDefined();
+  return handler!(null, { action: 'cancelBackgroundTask', payload: { taskId: `shell:${shellId}` }, requestId: 'stop' });
+}
+
+async function harness(
+  wakeOverride?: (task: SessionCommandTask, status: string) => Promise<void>,
+  projectTerminalResult: ProjectTerminalResult = vi.fn(),
+): Promise<Harness> {
   const manager = new FakeTaskManager();
   const woken: Harness['woken'] = [];
   const center = new SessionCommandCenter(manager as unknown as TaskManager, {
-    projectTerminalResult: vi.fn(),
+    projectTerminalResult,
     wakeForegroundBrain: vi.fn(async (task, status) => {
       woken.push({ task: { ...task }, status, resultText: task.resultText });
       await wakeOverride?.(task, status);
@@ -203,29 +225,19 @@ describe('SessionCommandCenter holds settle while the child own background shell
     const shellId = startShell('printf "%s\\n" "First result"; sleep 30');
     try {
       h.callBash(shellId, 'call-bg');
-      h.complete('The countdown is running.');
-      const readStatus = () => executeTaskStatus({}, { sessionId: h.task.sessionId } as ToolContext,
+      // Same turn throughout: the answer before the hold must not mask the held-shell note afterwards.
+      const readStatus = () => executeTaskStatus({}, { sessionId: h.task.sessionId, turnId: 'turn-status' } as ToolContext,
         async () => ({ allow: true }));
+      expect(await readStatus()).toMatchObject({ ok: true, output: expect.not.stringContaining('命令仍在运行') });
+      h.complete('The countdown is running.');
       expect(h.status()).toBe('running');
       const running = await readStatus();
       expect(running).toMatchObject({ ok: true, output: expect.stringContaining('命令仍在运行') });
       expect(running).toMatchObject({ ok: true, output: expect.stringContaining(shellId) });
       await vi.waitFor(() => expect(getBackgroundTask(shellId)?.output.join('')).toContain('First result'));
 
-      const handlers = new Map<string, Parameters<IpcMain['handle']>[1]>();
-      const ipc: IpcMain = {
-        handle: (channel, handler) => { handlers.set(channel, handler); },
-        on: vi.fn(),
-        removeHandler: vi.fn(),
-        removeAllListeners: vi.fn(),
-      };
-      registerTaskHandlers(ipc, () => null);
-      const handler = handlers.get(IPC_DOMAINS.TASK);
-      expect(handler).toBeDefined();
-      const ledgerId = `shell:${shellId}`;
-      expect(await handler!(null, { action: 'cancelBackgroundTask', payload: { taskId: ledgerId }, requestId: 'stop' }))
-        .toMatchObject({ success: true, data: { cancelled: true } });
-      expect(getBackgroundTaskLedger().getTask(ledgerId)?.status).toBe('cancelled');
+      expect(await stopFromPanel(shellId)).toMatchObject({ success: true, data: { cancelled: true } });
+      expect(getBackgroundTaskLedger().getTask(`shell:${shellId}`)?.status).toBe('cancelled');
 
       await waitFor(() => h.woken.length === 1);
       const { resultText } = h.woken[0];
@@ -247,6 +259,35 @@ describe('SessionCommandCenter holds settle while the child own background shell
       expect(getBackgroundTaskLedger().getTask(h.task.id)?.summary)
         .toBe('后台协作者启动了命令，随后按你的要求停止。 停止前的输出 First result');
     } finally {
+      if (getBackgroundTask(shellId)?.status === 'running') await killBackgroundTask(shellId);
+    }
+  });
+
+  it('replays a panel-stopped result after a restart with the public text only', async () => {
+    const projection = vi.fn<ProjectTerminalResult>()
+      .mockRejectedValueOnce(new Error('Session session-hold not found'))
+      .mockRejectedValue(new Error('projection unavailable in this test'));
+    const h = current = await harness(undefined, projection);
+    installBackgroundTaskEventAdapters();
+    const shellId = startShell('sleep 30');
+    const rows: Message[] = [];
+    const addMessage = vi.spyOn(getSessionManager(), 'addMessageToSession')
+      .mockImplementation(async (_sessionId, message) => { rows.push(message); });
+    try {
+      h.callBash(shellId, 'call-bg');
+      h.complete('The countdown is running.');
+      expect(await stopFromPanel(shellId)).toMatchObject({ success: true, data: { cancelled: true } });
+      // The session is unreadable, so settle keeps the running marker stamped with the outcome for the next start.
+      await waitFor(() => projection.mock.calls.length === 1 && h.status() === 'completed');
+      await recoverInterruptedSessionCommandTasks();
+      const row = rows.find((message) => message.id === `session-task-result-${h.task.id}`);
+      expect(row?.content).toBe('[任务结果] RR50｜已完成｜后台协作者启动了命令，随后按你的要求停止。');
+      expect(JSON.stringify(row)).not.toContain(shellId);
+      expect(JSON.stringify(row)).not.toContain('Shell task ID');
+      // The in-process retry stops at its next attempt, so no timer outlives the test.
+      await vi.waitFor(() => expect(projection).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+    } finally {
+      addMessage.mockRestore();
       if (getBackgroundTask(shellId)?.status === 'running') await killBackgroundTask(shellId);
     }
   });
