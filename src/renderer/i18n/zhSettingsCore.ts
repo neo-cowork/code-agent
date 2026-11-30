@@ -776,6 +776,6 @@ export const zhSettingsCore = {
     voiceModel: {
       transcriptionDefaultModel: 'small-q5_1 · 约 190 MB · MIT 许可证',
       transcriptionModelLabel: '转写模型',
-      transcriptionModelNote: '本地 whisper-cpp 识别模型，仅本地转写模式（本地优先 / 仅本地）使用',
+      transcriptionModelNote: '此模型仅用于本地转写模式（本地优先 / 仅本地）。',
     },
 };
