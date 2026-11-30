@@ -699,6 +699,15 @@ describe('outboundSecretMask FU3 被截断的私钥块', () => {
     expect(parsed.content).toMatch(/^\{\{SECRET_PRIVATE_KEY_[0-9a-f]{8}\}\}$/);
   });
 
+  it.each([
+    ['截在正文第一行前 16 个字符内', 'deploy_key.pem:\n-----BEGIN PRIVATE KEY-----\nMIIEvQIB...'],
+    ['紧贴头部截断', 'deploy_key.pem:\n-----BEGIN PRIVATE KEY-----...'],
+    ['截在头部后的换行处', 'deploy_key.pem:\n-----BEGIN PRIVATE KEY-----\n'],
+  ])('截断点落在正文开头（%s）：头部同样不外发', (_name, text) => {
+    const { masked } = maskOne(text);
+    expect(masked).toMatch(/^deploy_key\.pem:\n\{\{SECRET_PRIVATE_KEY_[0-9a-f]{8}\}\}$/);
+  });
+
   it('老式加密私钥（Proc-Type 头）截断后同样掩掉', () => {
     const { masked } = maskOne(
       'key:\n-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nMIIEowIBAAKCAQEA1exa',

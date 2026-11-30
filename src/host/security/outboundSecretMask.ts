@@ -182,12 +182,13 @@ function isEmailCandidate(text: string, offset: number, matched: string, domain:
  * pem-private-key 规则要求 BEGIN…END 成对，于是头部和半截正文原样外发。
  * maskSharedRules 先跑，成对的完整块已换成占位符，剩下的 BEGIN 头后面一定没有 END。
  * 头部后（隔空白或 JSON 转义换行）紧跟密钥正文——≥16 位 base64 或 RFC 1421 的
- * Proc-Type 头——就从头部一直掩到文本末尾；PEM 正文不含双引号，遇到双引号（含 JSON 的
- * `\"`）先收住，免得吞掉 toolCalls.arguments 这类 JSON 文本的收尾引号。只提到头部、
- * 后面不跟正文的散文和代码字面量不命中。
+ * Proc-Type 头——或者头部之后到文本末尾只剩一小截 base64（截断点落在正文开头），就从
+ * 头部一直掩到文本末尾；PEM 正文不含双引号，遇到双引号（含 JSON 的 `\"`）先收住，免得
+ * 吞掉 toolCalls.arguments 这类 JSON 文本的收尾引号。只提到头部、后面不跟正文的散文和
+ * 代码字面量不命中。
  */
 const UNTERMINATED_PRIVATE_KEY_PATTERN =
-  /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----(?=(?:\s|\\[nrt])*(?:[A-Za-z0-9+/=]{16}|Proc-Type:))(?:[^"\\]|\\[^"])*/g;
+  /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----(?=(?:\s|\\[nrt])*(?:[A-Za-z0-9+/=]{16}|Proc-Type:|[A-Za-z0-9+/=]*(?:\.{3}|…)?$))(?:[^"\\]|\\[^"])*/g;
 
 function maskPrivateRules(text: string): string {
   let output = text.replace(UNTERMINATED_PRIVATE_KEY_PATTERN, (matched) =>
