@@ -407,6 +407,9 @@ export const QUICK_LANE_LOW_REASONING_EFFORT_MODELS: readonly string[] = ['glm-5
  */
 export const QUICK_LANE_THINKING_OFF_MODELS: readonly string[] = ['neohorse-1.5-flash-preview'];
 
+/** Xiaomi quick models verified to honor reasoning_effort:'none' for literal text. */
+export const QUICK_LANE_NO_REASONING_EFFORT_MODELS: readonly string[] = ['neohorse-1.5-flash-preview'];
+
 /**
  * 默认引擎（buildVendorCompatSettings）对「不能关思考」的模型发 reasoning_effort:'low'。
  * 精确 id 匹配，只含 glm-5.3；glm-5.3-flash 不在此列，请求体保持原样。
