@@ -303,7 +303,7 @@ export class CronService implements Disposable {
     }
 
     const job: CronJobDefinition = {
-      ...definition,
+      ...definition, mailSourceIssue: undefined,
       runsOn,
       // 写授权字段只能由专用授权 IPC 写入；创建载荷夹带的一律剥掉（no-self-grant）。
       metadata: stripWriteGrantRoot(cronLoginWallMetadata({ action: definition.action }, definition.metadata)),
@@ -356,7 +356,7 @@ export class CronService implements Disposable {
     const metadata = this.sanitizeConsentMetadata(existingJob.definition.metadata, updates.metadata);
     const updatedJob: CronJobDefinition = {
       ...existingJob.definition,
-      ...updates,
+      ...updates, mailSourceIssue: undefined,
       metadata: cronLoginWallMetadata({ action: updates.action ?? existingJob.definition.action }, metadata), updatedAt: Date.now(),
       // 执行档不随普通更新改写（只收窄：改绑/改成 event 回落 observe），见 cronEventActionModeChange。
       actionMode: carryEventActionMode(existingJob.definition, { schedule: updates.schedule ?? existingJob.definition.schedule }),
@@ -377,6 +377,7 @@ export class CronService implements Disposable {
       this.jobs.set(jobId, { definition: updatedJob, cloudJobId: existingJob.cloudJobId });
     }
 
+    if (updates.schedule !== undefined) this.cronEventTrigger?.syncMailSource(jobId, updatedJob);
     syncCronAutomationFromJob(updatedJob, this.resolveAutomationRuntime);
     if (updates.schedule !== undefined || updates.enabled !== undefined) this.cronEventTrigger?.groupListenChecks.forget(jobId);
     // 停用，或调度离开 webhook：用改写前的定义摘 hook。改写后的 schedule 往往已不是
@@ -493,6 +494,7 @@ export class CronService implements Disposable {
 
     // Remove from memory
     this.jobs.delete(jobId);
+    this.cronEventTrigger?.syncMailSource(jobId);
     this.cronEventTrigger?.groupListenChecks.forget(jobId);
     this.cronWebhookRelay?.removeHookForJob(job.definition);
     this.executions.delete(jobId);
@@ -765,7 +767,7 @@ export class CronService implements Disposable {
     const nextRun = job.cronInstance?.nextRun() ?? job.nextRun;
     return {
       ...job.definition,
-      nextRunAt: nextRun instanceof Date ? nextRun.getTime() : undefined,
+      nextRunAt: nextRun instanceof Date ? nextRun.getTime() : undefined, mailSourceIssue: this.cronEventTrigger?.getMailSourceIssue(job.definition.id),
     };
   }
 

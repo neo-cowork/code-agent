@@ -423,6 +423,14 @@ export class CronEventTrigger {
     this.mailPoller.start();
   }
 
+  getMailSourceIssue(jobId: string): CronJobDefinition['mailSourceIssue'] {
+    return this.mailPoller.getMailSourceIssue(jobId);
+  }
+
+  syncMailSource(jobId: string, definition?: CronJobDefinition): void {
+    this.mailPoller.syncJob(jobId, definition);
+  }
+
   /** 退订并清掉所有挂起的合批/轮询定时器（不触发任何 run）。 */
   dispose(): void {
     this.groupListenChecks.clear();

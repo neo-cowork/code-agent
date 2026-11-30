@@ -58,6 +58,24 @@ afterEach(() => {
 });
 
 describe('CronService.onJobsChanged（schedule-keepalive 通知合同）', () => {
+  it('ignores caller-supplied Mail access state on create and update', async () => {
+    const service = new CronService();
+    const mailSourceIssue = 'not-authorized' as const;
+    const input = { ...shellJob('runtime-only Mail state'), enabled: false, mailSourceIssue };
+    try {
+      const job = await service.createJob(input);
+      expect(job.mailSourceIssue).toBeUndefined();
+      dbState.savedRows.length = 0;
+      const updated = await service.updateJob(job.id, { mailSourceIssue, name: 'updated name' });
+      expect(updated?.mailSourceIssue).toBeUndefined();
+      expect(service.getJob(job.id)?.mailSourceIssue).toBeUndefined();
+      expect(dbState.savedRows.flat()).toContain('updated name');
+      expect(JSON.stringify(dbState.savedRows)).not.toContain(mailSourceIssue);
+    } finally {
+      await service.shutdown();
+    }
+  });
+
   it('createJob / updateJob / deleteJob 各通知一次；enable/disable 经 updateJob 同样通知', async () => {
     const service = new CronService();
     const listener = vi.fn();
