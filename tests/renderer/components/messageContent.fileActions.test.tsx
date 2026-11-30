@@ -39,6 +39,8 @@ describe('MessageContent file actions', () => {
     ['!open?path=sub%2Fa%2Bb.html', '打开文件', 'sub/a+b.html'],
     ['!preview:report%20draft.html', '预览文件', 'report draft.html'],
     ['!preview?unused=wrong&path=report%2Bdraft.html', '预览文件', 'report+draft.html'],
+    ['!open:out/data(v2)/target.html', '打开文件', 'out/data(v2)/target.html'],
+    ['!preview:out/one`two`/target.html', '预览文件', 'out/one`two`/target.html'],
     ['!preview:raw%ZZ.html', '预览文件', 'raw%ZZ.html'],
     ['!open:', '打开文件', 'label.html'],
     ['!preview?path=', '预览文件', 'label.html'],
@@ -90,6 +92,13 @@ describe('MessageContent file actions', () => {
   ])('keeps the example inside %j as literal code', (before, after) => {
     const literal = '`example.html`(!open:example.html)';
     const html = renderHtml(before + literal + after);
+    expect(html).toContain(literal);
+    expect(html).not.toContain('title="打开文件"');
+  });
+
+  it('leaves nested paths in a fenced file action example intact', () => {
+    const literal = '`example.html`(!open:out/example.html)';
+    const html = renderHtml('~~~~text\n' + literal + '\n~~~~');
     expect(html).toContain(literal);
     expect(html).not.toContain('title="打开文件"');
   });

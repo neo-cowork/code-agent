@@ -3,9 +3,11 @@ import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { remarkMathPandoc } from './remarkMathPandoc';
+import { parseFileActionHref } from './fileActionHref';
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMathPandoc);
 const actionSuffix = /\(!(?:open|preview)(?=[:?)])/y;
+const fileActionMarkup = /\(!(?:open|preview)[:?)]/;
 
 function destinationEnd(source: string, start: number, limit: number): number | undefined {
   actionSuffix.lastIndex = start;
@@ -57,4 +59,26 @@ export function normalizeFileActionLinks(source: string): string {
   };
   visit(parser.parse(source));
   return result + source.slice(cursor);
+}
+
+/** Keep file action destinations and examples intact through the automatic path and ticket links. */
+export function autoLinkAroundFileActions(source: string, autoLink: (text: string) => string): string {
+  if (!fileActionMarkup.test(source)) return autoLink(source);
+
+  let cursor = 0;
+  let result = '';
+  const visit = (node: Nodes) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start !== undefined && end !== undefined
+      && ((node.type === 'link' && parseFileActionHref(node.url))
+        || ((node.type === 'code' || node.type === 'inlineCode') && fileActionMarkup.test(node.value)))) {
+      result += autoLink(source.slice(cursor, start)) + source.slice(start, end);
+      cursor = end;
+      return;
+    }
+    if ('children' in node) node.children.forEach(visit);
+  };
+  visit(parser.parse(source));
+  return result + autoLink(source.slice(cursor));
 }

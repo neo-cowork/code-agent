@@ -13,7 +13,7 @@ import { useSessionStore } from '../../../../stores/sessionStore';
 import { wrapFilePathsInBackticks, wrapTicketsAsLinks } from './filePathProcessor';
 import { parseRunHref } from './runHref';
 import { parseFileActionHref } from './fileActionHref';
-import { normalizeFileActionLinks } from './normalizeFileActionLinks';
+import { autoLinkAroundFileActions, normalizeFileActionLinks } from './normalizeFileActionLinks';
 import { RunCommandCard } from './RunCommandCard';
 import { dedupeCodeCopyLinks } from './dedupeCodeCopyLinks';
 import { parseLeadingTriggerToken } from './triggerTokenHighlight';
@@ -181,8 +181,12 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   const prepareSlice = useCallback((raw: string) => {
     const cleaned = filterSystemTags(raw);
     const noRawHtml = stripRawHtmlOutsideCode(cleaned);
-    const withTickets = wrapTicketsAsLinks(normalizeFileActionLinks(noRawHtml));
-    return dedupeCodeCopyLinks(wrapFilePathsInBackticks(withTickets));
+    const withFileActions = normalizeFileActionLinks(noRawHtml);
+    const withAutoLinks = autoLinkAroundFileActions(
+      withFileActions,
+      (text) => wrapFilePathsInBackticks(wrapTicketsAsLinks(text)),
+    );
+    return dedupeCodeCopyLinks(withAutoLinks);
   }, []);
   const preparedContent = useMemo(() => prepareSlice(markdownSource), [markdownSource, prepareSlice]);
   const filteredContent = useMemo(
