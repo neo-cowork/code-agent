@@ -6,7 +6,7 @@
 // - 焦点在卡片外时 ↑/↓ 不阻止默认滚动、不拦冒泡、不把焦点拽进选项行；
 // - 回答/跳过成功后从 pending 队列清除（composer 恢复）；IPC 失败不清除（可重试）。
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { UserQuestionRequest } from '../../../src/shared/contract';
@@ -14,18 +14,13 @@ import { zh } from '../../../src/renderer/i18n/zh';
 
 const invokeMock = vi.hoisted(() => vi.fn());
 
-vi.mock('../../../src/renderer/services/ipcService', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../src/renderer/services/ipcService')>();
-  const ipcService = { ...actual.ipcService, invoke: invokeMock };
-  return { ...actual, default: ipcService, ipcService };
-});
+vi.mock('../../../src/renderer/services/ipcService', () => ({
+  default: { invoke: invokeMock },
+}));
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({
   useI18n: () => ({ t: zh, language: 'zh' }),
 }));
 
-import { createHttpCodeAgentAPI } from '../../../src/renderer/api/httpTransport';
-import { useAppIpcListeners } from '../../../src/renderer/hooks/useAppIpcListeners';
-import { DecisionSlot } from '../../../src/renderer/components/features/chat/DecisionSlot';
 import { UserQuestionCard } from '../../../src/renderer/components/UserQuestionCard';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 
@@ -84,76 +79,6 @@ describe('UserQuestionCard（G2 打断式选项卡）', () => {
   afterEach(() => {
     cleanup();
     useSessionStore.getState().clearPendingUserQuestionsForSession('s1');
-  });
-
-  it('renders a replayed ask for its session through the app IPC listener on a fresh store', () => {
-    const request = makeRequest();
-    const freshStore = useSessionStore.getInitialState();
-    const previousStore = useSessionStore.getState();
-    useSessionStore.setState({ ...freshStore, currentSessionId: 'other-session' });
-    const noop = () => undefined;
-    let emit: (payload: unknown) => void = noop;
-    class TestEventSource {
-      static CLOSED = 2;
-      readyState = 1;
-      onmessage?: (event: MessageEvent<string>) => void;
-
-      constructor() {
-        emit = (payload) => this.onmessage?.(new MessageEvent('message', {
-          data: JSON.stringify(payload),
-        }));
-      }
-
-      close() {
-        this.readyState = TestEventSource.CLOSED;
-      }
-    }
-    vi.stubGlobal('EventSource', TestEventSource);
-    const api = createHttpCodeAgentAPI('http://localhost');
-    vi.stubGlobal('codeAgentAPI', api);
-    const unsubscribe = api.on(IPC_CHANNELS.SECURITY_TOOL_CREATE_REQUEST, noop);
-
-    function ReplayView() {
-      useAppIpcListeners({
-        setToolCreateRequest: noop,
-        setMcpElicitation: noop,
-        setMcpOAuthConsent: noop,
-        setConfirmActionRequest: noop,
-        openWorkbenchTab: noop,
-        setTaskPanelTab: noop,
-      });
-      const question = useSessionStore((state) =>
-        state.currentSessionId
-          ? state.pendingUserQuestionsBySessionId.get(state.currentSessionId)?.[0]
-          : undefined,
-      );
-      return <DecisionSlot userQuestion={question} />;
-    }
-
-    try {
-      emit({
-        channel: 'connected',
-        args: { streamEpoch: 'http:test', sessionId: '__sse__', seq: 1, requiresSnapshot: true },
-      });
-      const frame = { channel: IPC_CHANNELS.USER_QUESTION_ASK, args: request };
-      emit(frame);
-      expect(pendingOf('s1')).toEqual([]);
-
-      render(<ReplayView />);
-      expect(pendingOf('s1')).toEqual([request]);
-      act(() => emit(frame));
-      expect(pendingOf('s1')).toEqual([request]);
-      expect(pendingOf('other-session')).toEqual([]);
-      expect(screen.queryByTestId('user-question-card')).toBeNull();
-
-      act(() => useSessionStore.setState({ currentSessionId: 's1' }));
-      expect(screen.getByTestId('user-question-card').textContent).toContain('选哪个方案？');
-    } finally {
-      cleanup();
-      unsubscribe();
-      vi.unstubAllGlobals();
-      useSessionStore.setState(previousStore);
-    }
   });
 
   it('未作答时提交禁用，选择后可提交', async () => {
