@@ -154,6 +154,12 @@ export interface PermissionRequest {
    * （N-APPROVAL-PENDING-STATUS-COPY）。
    */
   turnOrigin?: PermissionTurnOrigin[];
+  /**
+   * 宿主标记：这条审批来自后台任务 lane（delegate_task 等；与停车行的 backgroundLane 同源）。
+   * delegate_task 的请求没有顶层 runId/agentId，渲染端靠它在前台 run 结束时留住这张卡，
+   * 而不依赖后台任务 store 此刻刷没刷到该任务（N-FIX-E2E-NIGHTLY-F06-20261129）。
+   */
+  backgroundLane?: true;
   forceConfirm?: boolean;
   /**
    * N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2：forceConfirm 的成因标记。

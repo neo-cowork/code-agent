@@ -42,6 +42,8 @@ import { createFileArtifact, createVirtualArtifact } from '../../artifacts/artif
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import { webSearchSchema as schema } from './webSearch.schema';
 
+const abortedResult = { ok: false, error: 'aborted', code: 'ABORTED' } as const;
+
 function asStringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const items = value.filter((item): item is string => typeof item === 'string' && item.length > 0);
@@ -227,11 +229,29 @@ class WebSearchHandler implements ToolHandler<Record<string, unknown>, string> {
     if (!permit.allow) {
       return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
     }
-    if (ctx.abortSignal.aborted) {
-      return { ok: false, error: 'aborted', code: 'ABORTED' };
-    }
+    const { abortSignal } = ctx;
+    if (abortSignal.aborted) return abortedResult;
 
+    let onAbort!: () => void;
+    const aborted = new Promise<typeof abortedResult>((resolve) => {
+      onAbort = () => resolve(abortedResult);
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([aborted, this.search(query, args, ctx, onProgress)]);
+    } finally {
+      abortSignal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  private async search(
+    query: string,
+    args: Record<string, unknown>,
+    ctx: ToolContext,
+    onProgress?: ToolProgressFn,
+  ): Promise<ToolResult<string>> {
     onProgress?.({ stage: 'starting', detail: `WebSearch ${query.slice(0, 40)}` });
+    if (ctx.abortSignal.aborted) return abortedResult;
 
     const count = Math.min(Math.max((args.count as number | undefined) || 5, 1), 10);
     const parallel = (args.parallel as boolean | undefined) ?? true;
@@ -312,6 +332,7 @@ class WebSearchHandler implements ToolHandler<Record<string, unknown>, string> {
       const result = parallel && availableSources.length > 1
         ? await parallelSearch(plannedQuery.query, count, availableSources, configService, domainFilter, recency)
         : await serialSearch(plannedQuery.query, count, availableSources, configService, domainFilter, recency);
+      if (ctx.abortSignal.aborted) return abortedResult;
       if (result.success) {
         deduplicateResults(result);
         rankSearchResultData(result);
@@ -334,6 +355,7 @@ class WebSearchHandler implements ToolHandler<Record<string, unknown>, string> {
       const extractedContent = ctx.modelCallback
         ? await autoExtractFromResults(searchResult, query, extractCount, ctx.modelCallback)
         : await autoExtractFallback(searchResult, extractCount);
+      if (ctx.abortSignal.aborted) return abortedResult;
       if (extractedContent) {
         searchResult = {
           ...searchResult,
@@ -347,8 +369,10 @@ class WebSearchHandler implements ToolHandler<Record<string, unknown>, string> {
     }
 
     await translateOutputIfNeeded(searchResult, query, language, ctx.modelCallback, ctx.logger);
+    if (ctx.abortSignal.aborted) return abortedResult;
 
     onProgress?.({ stage: 'completing', percent: 100 });
+    if (ctx.abortSignal.aborted) return abortedResult;
 
     if (!searchResult.success) {
       const recencyMeta = buildRecencyMeta(recency, availableSources.map(s => s.name));

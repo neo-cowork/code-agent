@@ -33,14 +33,20 @@ function readLargestCanvasSample(): CanvasSample {
     return { hasCanvas: true, uniform: false, signature: 'unsampled' };
   }
   const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+  // uniform 判定必须逐像素算 min/max：stride 抽样的样本可能恰好全落在
+  // 1px 缝隙隔开的棋盘格缝隙上（黑底时 min=max=0），把正确画出的网格误判成全空。
   let min = 255;
   let max = 0;
+  for (let index = 0; index < data.length; index += 4) {
+    const luminance = (data[index] + data[index + 1] + data[index + 2]) / 3;
+    if (luminance < min) min = luminance;
+    if (luminance > max) max = luminance;
+  }
+  // signature 只喂"输入后画面无变化"这条不判红的 check，维持 stride 抽样即可。
   let signature = 0;
   const stride = Math.max(4, Math.floor(data.length / 4 / 4000) * 4);
   for (let index = 0; index < data.length; index += stride) {
     const luminance = (data[index] + data[index + 1] + data[index + 2]) / 3;
-    if (luminance < min) min = luminance;
-    if (luminance > max) max = luminance;
     signature = (signature + luminance * ((index % 7919) + 1)) % Number.MAX_SAFE_INTEGER;
   }
   return { hasCanvas: true, uniform: max - min < 8, signature: String(Math.round(signature)) };
