@@ -106,6 +106,37 @@ describe('scheduled-task notifications follow ui.language', () => {
       expect(notificationService.getRecentNotifications().at(-1)?.body).toBe(`${success} ${duration}`);
     });
 
+    it.each(['digest', 'fallback', 'permission'] as const)('uses the incomplete title and %s reason', (kind) => {
+      const en = lang === 'en';
+      const reason = en ? 'Choose a working folder first.' : '请先选择工作文件夹。';
+      const digest = {
+        artifacts: [], notDone: true,
+        summary: kind === 'fallback' ? 'urgency: fyi' : `urgency: fyi\n${reason}`,
+      };
+      const permissionDenied = {
+        count: 1,
+        steps: [{ tool: 'write', summary: en ? 'Save the report' : '保存周报', reason: 'user' }],
+      };
+      const expectedReason = {
+        digest: reason,
+        fallback: en ? 'Scheduled task did not finish.' : '定时任务未完成。',
+        permission: en
+          ? 'Scheduled task needs attention: "Save the report" was not approved (you declined it); nothing was produced.'
+          : '定时任务需处理：「保存周报」没有获批准（你当时拒绝了它），没有产出。',
+      }[kind];
+      notifyCronAgentExecution(definition, execution('completed', {
+        result: { agentType: 'default', prompt: 'summarize', sessionId: 'session-1',
+          ...(kind === 'permission' ? { permissionDenied } : { digest }) },
+      }), new CronFailureNoticeGate());
+      expect(notificationService.getRecentNotifications()).toEqual([
+        expect.objectContaining({
+          title: en ? 'Task incomplete - [Schedule] Morning notes' : '任务未完成 - [定时] Morning notes',
+          body: `${expectedReason} ${duration}`,
+          type: 'task_complete',
+        }),
+      ]);
+    });
+
     it.each([
       { error: 'Provider unavailable', summary: failure },
       { error: undefined, summary: unknownFailure },

@@ -561,6 +561,26 @@ describe('recordCronAutomationExecution', () => {
     expect(digest.summaryText).toBe('正文'.repeat(600));
   });
 
+  it('records the incomplete reason and inbox marker for a completed local run', async () => {
+    await recordCronAutomationExecution(
+      def({ action: { type: 'agent', agentType: 'default', prompt: 'report' } }),
+      exec({ sessionId: 'result-sess', result: { digest: {
+        summary: 'urgency: can_wait\n请先选择工作文件夹。', artifacts: [], notDone: true,
+      } } }),
+      identityRuntime,
+    );
+    expect(service.recordEvent).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'completed',
+      status: 'completed',
+      summary: '定时任务未完成。 请先选择工作文件夹。',
+      configPatch: { pendingReview: {
+        resultSessionId: 'result-sess',
+        at: expect.any(Number),
+        digest: { artifactCount: 0, summaryLine: '请先选择工作文件夹。', notDone: true },
+      } },
+    }));
+  });
+
   it('retains the entire parsed summary across both persistence preview caps', async () => {
     const { parseCronRunDigest } = await import('../../../src/shared/cronRunDigest');
     const full = '本周完成客户访谈，整理需求并确认下周计划。'.repeat(80) + '\n最后一句必须完整保留。';
