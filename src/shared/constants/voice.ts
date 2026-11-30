@@ -521,6 +521,9 @@ export const WHISPER_DEFAULT_MODEL = {
   byteSize: 190_085_487,
 } as const;
 
+/** Previous default. Used when the current file is missing or the wrong size. */
+export const WHISPER_LEGACY_DEFAULT_MODEL_FILE = 'ggml-large-v3-turbo.bin';
+
 /** 模型缓存目录（按需下载落这里；与声纹数据目录分开——模型是组件，不是身份数据）。 */
 export const VOICEPRINT_MODEL_DIR = 'voiceprint-model';
 export const VOICEPRINT_MODEL_FILE = 'campplus-zh-cn-16k-common.onnx';

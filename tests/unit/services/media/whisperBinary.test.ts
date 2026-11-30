@@ -40,7 +40,7 @@ describe('whisper 模型', () => {
     const dir = path.join(home, '.cache', 'whisper');
     const oldModel = path.join(dir, 'ggml-large-v3-turbo.bin');
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(oldModel, '');
+    fs.writeFileSync(oldModel, 'installed');
 
     expect(await inspectWhisperCppReadiness()).toMatchObject({
       modelAvailable: true,
@@ -54,7 +54,7 @@ describe('whisper 模型', () => {
       modelAvailable: true,
       modelFileName: path.basename(oldModel),
     });
-    expect(findWhisperModel(DEFAULT_SPEECH_INPUT_SETTINGS.localModel)).toBe(defaultModel);
+    expect(findWhisperModel(DEFAULT_SPEECH_INPUT_SETTINGS.localModel)).toBe(oldModel);
   });
 
   it('~/.cache/whisper 下有 ggml-*.bin 才算有模型', () => {
@@ -65,7 +65,48 @@ describe('whisper 模型', () => {
     fs.writeFileSync(path.join(home, '.cache', 'whisper', 'readme.txt'), '');
     expect(hasWhisperModel(home)).toBe(false);
     fs.writeFileSync(path.join(home, '.cache', 'whisper', 'ggml-base.bin'), '');
+    expect(hasWhisperModel(home)).toBe(false);
+    fs.writeFileSync(path.join(home, '.cache', 'whisper', 'ggml-base.bin'), 'x');
     expect(hasWhisperModel(home)).toBe(true);
+  });
+
+  it('keeps turbo when the default file is empty or truncated, and fails an explicit missing model', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-whisper-bad-default-'));
+    dirs.push(home);
+    vi.stubEnv('CODE_AGENT_HOME', home);
+    const dir = path.join(home, '.cache', 'whisper');
+    fs.mkdirSync(dir, { recursive: true });
+    const turbo = path.join(dir, 'ggml-large-v3-turbo.bin');
+    const base = path.join(dir, 'ggml-base.bin');
+    const small = path.join(dir, DEFAULT_SPEECH_INPUT_SETTINGS.localModel);
+    // base is larger and sorts first. The previous default must still win.
+    fs.writeFileSync(base, Buffer.alloc(128));
+    fs.writeFileSync(turbo, Buffer.alloc(8));
+    fs.writeFileSync(small, '');
+
+    expect(findWhisperModel(DEFAULT_SPEECH_INPUT_SETTINGS.localModel)).toBe(turbo);
+    expect(await inspectWhisperCppReadiness()).toMatchObject({
+      modelAvailable: true,
+      modelFileName: 'ggml-large-v3-turbo.bin',
+    });
+
+    fs.writeFileSync(small, Buffer.alloc(32));
+    expect(findWhisperModel(DEFAULT_SPEECH_INPUT_SETTINGS.localModel)).toBe(turbo);
+    expect(await inspectWhisperCppReadiness()).toMatchObject({
+      modelAvailable: true,
+      modelFileName: 'ggml-large-v3-turbo.bin',
+    });
+
+    expect(findWhisperModel('ggml-medium.bin')).toBeNull();
+    expect(await inspectWhisperCppReadiness('medium')).toMatchObject({
+      modelAvailable: false,
+      modelFileName: 'ggml-medium.bin',
+    });
+    expect(findWhisperModel('ggml-large-v3-turbo.bin')).toBe(turbo);
+    expect(await inspectWhisperCppReadiness('ggml-large-v3-turbo.bin')).toMatchObject({
+      modelAvailable: true,
+      modelFileName: 'ggml-large-v3-turbo.bin',
+    });
   });
 });
 

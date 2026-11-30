@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, mkdtemp, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -13,15 +13,30 @@ export const WHISPER_MODEL_HASH_MISMATCH = 'WHISPER_MODEL_HASH_MISMATCH';
 
 const downloads = new Map<string, Promise<void>>();
 
+async function matchesPinnedModel(dest: string): Promise<boolean> {
+  const { sha256, byteSize } = WHISPER_DEFAULT_MODEL;
+  try {
+    const info = await stat(dest);
+    if (!info.isFile() || info.size !== byteSize) return false;
+    const hash = createHash('sha256');
+    await pipeline(createReadStream(dest), hash);
+    return hash.digest('hex') === sha256;
+  } catch {
+    return false;
+  }
+}
+
 export async function downloadDefaultWhisperModel(): Promise<void> {
   const dir = getWhisperModelDir();
   const dest = path.join(dir, WHISPER_DEFAULT_MODEL.fileName);
-  if (existsSync(dest)) return;
-
   const pending = downloads.get(dest);
   if (pending) return pending;
 
-  const download = downloadVerifiedModel(dir, dest);
+  // Register before the first await so a second caller joins this attempt.
+  const download = (async () => {
+    if (await matchesPinnedModel(dest)) return;
+    await downloadVerifiedModel(dir, dest);
+  })();
   downloads.set(dest, download);
   try {
     await download;
@@ -53,7 +68,7 @@ async function downloadVerifiedModel(dir: string, dest: string): Promise<void> {
     if (hash.digest('hex') !== sha256 || bytes !== byteSize) {
       throw new Error(WHISPER_MODEL_HASH_MISMATCH);
     }
-    if (!existsSync(dest)) await rename(temp, dest);
+    await rename(temp, dest);
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

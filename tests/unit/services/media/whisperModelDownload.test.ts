@@ -71,11 +71,37 @@ describe('default Whisper model download', () => {
     expect(await readFile(dest)).toEqual(fixture);
   });
 
-  it('makes no request when the default model is already present', async () => {
+  it('makes no request when the verified default model is already present', async () => {
     await mkdir(dir, { recursive: true });
-    await writeFile(dest, 'existing model');
+    await writeFile(dest, fixture);
     await downloadDefaultWhisperModel();
     expect(requests).toBe(0);
-    expect(await readFile(dest, 'utf8')).toBe('existing model');
+    expect(await readFile(dest)).toEqual(fixture);
+  });
+
+  it('replaces an empty, truncated, or wrong-hash default model', async () => {
+    await mkdir(dir, { recursive: true });
+    await writeFile(dest, '');
+    await downloadDefaultWhisperModel();
+    expect(requests).toBe(1);
+    expect(await readFile(dest)).toEqual(fixture);
+    expect(findWhisperModel(WHISPER_DEFAULT_MODEL.fileName)).toBe(dest);
+    expect((await readdir(dir)).some((name) => name.endsWith('.download') || name.startsWith('.download-'))).toBe(false);
+
+    requests = 0;
+    await writeFile(dest, Buffer.alloc(4));
+    await downloadDefaultWhisperModel();
+    expect(requests).toBe(1);
+    expect(await readFile(dest)).toEqual(fixture);
+
+    requests = 0;
+    await writeFile(dest, Buffer.alloc(fixture.length, 'x'));
+    await downloadDefaultWhisperModel();
+    expect(requests).toBe(1);
+    expect(await readFile(dest)).toEqual(fixture);
+
+    const turbo = path.join(dir, 'ggml-large-v3-turbo.bin');
+    await writeFile(turbo, Buffer.alloc(fixture.length + 8));
+    expect(findWhisperModel(WHISPER_DEFAULT_MODEL.fileName)).toBe(dest);
   });
 });
