@@ -17,7 +17,7 @@ const manifest = {
 };
 
 function snapshotTree(root: string): Array<[string, Buffer | string | null]> {
-  return fs.readdirSync(root, { recursive: true }).sort().map((relative) => {
+  return fs.readdirSync(root, { encoding: 'utf8', recursive: true }).sort().map((relative) => {
     const file = path.join(root, relative);
     const stat = fs.lstatSync(file);
     if (stat.isSymbolicLink()) return [relative, fs.readlinkSync(file)];
