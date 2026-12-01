@@ -18,10 +18,11 @@ import { closeDeadParkedApproval } from '../host/agent/parkedApprovalHydration';
 import { resumeSurvivingParkedApproval } from '../host/agent/parkedApprovalResume';
 import { getSwarmLaunchApprovalGate } from '../host/agent/swarmLaunchApproval';
 import { isApprovePermissionResponse } from '../shared/contract/permission';
-import { deliverForegroundPermissionResponse, listForegroundPermissionRequests } from './foregroundPermissionRegistry';
+import { deliverForegroundPermissionResponse } from './foregroundPermissionRegistry';
 import { broadcastSSE } from './helpers/sse';
 import { envelopeWebAgentEvent } from './helpers/agentStreamCursor';
 import type { PermissionDeliveryOutcome, PermissionResponse } from '../shared/contract/permission';
+import type { PermissionRequest } from '../shared/contract';
 import type { PendingDevPermissionRequest } from './routes/dev';
 import type { WebRouteLogger } from './routes/routeTypes';
 
@@ -31,6 +32,8 @@ interface PermissionResponseDeps {
   handlers: Map<string, IpcHandler>;
   pendingDevPermissions: Map<string, PendingDevPermissionRequest>;
   getCurrentSessionId: () => string | null;
+  /** 宿主当前仍可应答的审批；答完后据此给其他窗口补发 resolved。不传则不广播。 */
+  listPendingPermissionRequests?: () => PermissionRequest[];
   logger: Pick<WebRouteLogger, 'info' | 'warn'>;
 }
 
@@ -43,7 +46,7 @@ const FAILURE_CODES: Record<Exclude<PermissionDeliveryOutcome, 'delivered'>, str
 };
 
 export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
-  const { handlers, pendingDevPermissions, getCurrentSessionId, logger } = deps;
+  const { handlers, pendingDevPermissions, getCurrentSessionId, listPendingPermissionRequests, logger } = deps;
 
   const deliverInner = async (_event: unknown, ...args: unknown[]) => {
       const [requestId, response, sessionId] = args as [string, PermissionResponse, string | undefined];
@@ -281,8 +284,7 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
   const deliver = async (event: unknown, ...args: unknown[]) => {
     const requestId = args[0];
     const answered = typeof requestId === 'string'
-      ? [...listForegroundPermissionRequests(), ...getTaskManager().listPendingPermissionRequests()]
-        .find((request) => request.id === requestId)
+      ? listPendingPermissionRequests?.().find((request) => request.id === requestId)
       : undefined;
     const result = await deliverInner(event, ...args);
     const source = result.success ? (result.data as { source?: unknown } | undefined)?.source : undefined;

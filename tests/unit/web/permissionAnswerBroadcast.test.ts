@@ -12,6 +12,7 @@ import { initTaskManager, type TaskManager } from '../../../src/host/task/TaskMa
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import {
+  listForegroundPermissionRequests,
   registerForegroundPermissionIsland,
   unregisterForegroundPermissionIsland,
 } from '../../../src/web/foregroundPermissionRegistry';
@@ -64,6 +65,7 @@ describe('审批答完后广播给其他窗口', () => {
       handlers,
       pendingDevPermissions: new Map(),
       getCurrentSessionId: () => null,
+      listPendingPermissionRequests: () => [...listForegroundPermissionRequests(), ...taskManager.listPendingPermissionRequests()],
       logger: { info: vi.fn(), warn: vi.fn() },
     });
   });
