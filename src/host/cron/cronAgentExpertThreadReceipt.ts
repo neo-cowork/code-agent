@@ -4,7 +4,9 @@ import type {
   SessionAutomationType,
 } from '../../shared/contract';
 import { readableCronRunText } from '../../shared/cronRunMessage';
+import { cronExpertThreadReceiptCopy } from '../../shared/i18n/cronExpertThreadReceipt';
 import { cronFailureSourceText } from '../../shared/utils/cronFailureClassification';
+import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
 import { cronProjectTrustFailureText } from './cronFailureNoticeCopy';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { broadcastToRenderer } from '../platform';
@@ -33,33 +35,34 @@ function truncateText(value: string, maxChars: number): string {
   return `${chars.slice(0, maxChars).join('').trimEnd()}…`;
 }
 
-function errorText(error: unknown): string {
-  // 项目文件夹信任失败：只写文件夹名的人话，不写英文原句和本机绝对路径。
-  const trust = error == null ? undefined : cronProjectTrustFailureText(cronFailureSourceText(error));
+function errorText(error: unknown, locale: HostUiLocale): string {
+  // 项目文件夹信任失败：只写文件夹名的人话，不写原始错误和本机绝对路径。
+  const trust = error == null ? undefined : cronProjectTrustFailureText(cronFailureSourceText(error), locale);
   if (trust) return trust;
   if (error instanceof Error) return error.message;
   return error == null ? '' : String(error);
 }
 
 function formatReceiptContent(input: CronExpertThreadReceiptInput): string {
-  const ranAt = new Date(input.startedAt).toLocaleString('zh-CN');
+  const locale = getHostUiLocale();
+  const copy = cronExpertThreadReceiptCopy[locale];
+  const ranAt = new Date(input.startedAt).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN');
   const summary = truncateText(readableCronRunText(input.finalAssistantText), RECEIPT_SUMMARY_MAX_CHARS);
-  const failure = truncateText(errorText(input.error), RECEIPT_ERROR_MAX_CHARS);
   const resultLine = input.succeeded
-    ? '结果：成功。'
-    : `结果：失败${failure ? `（${failure}）` : ''}。`;
+    ? copy.succeeded
+    : copy.failed(truncateText(errorText(input.error, locale), RECEIPT_ERROR_MAX_CHARS));
   const conclusion = summary || (input.succeeded
-    ? '这次运行没有生成可读结论。'
-    : '这次运行失败前没有留下可读结论。');
+    ? copy.noConclusion
+    : copy.failedWithoutConclusion);
 
   return [
-    `定时任务「${input.definition.name}」已于 ${ranAt} 运行。`,
+    copy.ranAt(input.definition.name, ranAt),
     resultLine,
     '',
-    '这次的结论：',
+    copy.conclusionHeading,
     conclusion,
     '',
-    `[查看这次运行的全过程](neo://thread/${input.cronSessionId})`,
+    copy.runLink(input.cronSessionId),
   ].join('\n');
 }
 

@@ -87,6 +87,27 @@ describe('delegate_task workspace authority', () => {
     ]);
   });
 
+  it.each([
+    { provenance: 'automatic', automaticIds: ['user-a'], inheritedIds: undefined },
+    { provenance: 'explicit', automaticIds: undefined, inheritedIds: ['user-a'] },
+  ])('delegate_task preserves the $provenance MCP scope appropriately', async ({ automaticIds, inheritedIds }) => {
+    const foreground = workspaceScope('/tmp/user-project');
+    const sessionId = 'workspace-authority-mcp';
+    const result = await executeDelegateTask(validArgs, toolContext({
+      sessionId,
+      workspace: foreground.primaryRoot,
+      workspaceScope: foreground,
+      foregroundToolFace: true,
+      foregroundAutoMcpServerIds: automaticIds,
+      toolScope: { allowedMcpServerIds: ['user-a'], allowedSkillIds: ['selected-skill'] },
+    }), allow);
+
+    expect(result.ok).toBe(true);
+    const [task] = getSessionCommandCenter().list(sessionId);
+    expect(task?.options?.toolScope?.allowedMcpServerIds).toEqual(inheritedIds);
+    expect(task?.options?.toolScope?.allowedSkillIds).toEqual(['selected-skill']);
+  });
+
   it('does not turn the user home working directory into a workspace boundary', () => {
     const home = '/tmp/test-home';
 

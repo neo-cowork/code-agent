@@ -1,6 +1,7 @@
 import { BACKGROUND_HANDOFF_REPLY, DELEGATED_METHOD_REQUIREMENT } from '../services/commandCenter/delegationGuidance';
 import { resolveTurnToolFace } from '../agent/runtime/turnToolFace';
 import type { AppServiceRunOptions } from '../../shared/contract/appService';
+import type { AgentRunOptions } from '../research/types';
 import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS } from '../../shared/constants/sessionCommandCenter';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
 import { detectTaskFeatures } from '../prompts/systemReminders';
@@ -13,6 +14,8 @@ import { getConfigService } from '../services/core/configService';
 import { resolveRunModelConfig } from '../agent/orchestrator/modelConfigResolver';
 import type { MessageAttachment } from '../../shared/contract/message';
 import type { ConversationModelSpec } from '../../shared/contract/conversationEnvelope';
+
+type CommandCenterBrainOptions = AppServiceRunOptions & Pick<AgentRunOptions, 'foregroundAutoMcpServerIds'>;
 
 const logger = createLogger('ForegroundBrainBudget');
 
@@ -226,13 +229,13 @@ export function resolveForegroundBrainTurnBudget(
 }
 
 export function withSessionCommandCenterBrain(
-  options: AppServiceRunOptions | undefined,
+  options: CommandCenterBrainOptions | undefined,
   prompt?: string,
   imageTurn?: ForegroundImageTurn,
   lastAssistantStoppedByStepLimit = false,
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
   budgetRule?: 'bg-return',
-): AppServiceRunOptions {
+): CommandCenterBrainOptions {
   const text = prompt ?? '';
   const turnSystemContext = [
     ...(options?.turnSystemContext ?? []),
