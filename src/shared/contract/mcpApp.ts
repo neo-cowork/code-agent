@@ -24,6 +24,13 @@ export interface McpAppResourceView {
   sandboxUrl: string;
 }
 
+/** The MCP result returned only to the calling connector view. */
+export interface McpAppToolResult {
+  content: unknown[];
+  structuredContent?: unknown;
+  isError: boolean;
+}
+
 /** readAppResource 失败时的稳定错误码（renderer 一律退回文字结果，不展示原文） */
 export type McpAppResourceErrorCode =
   | 'MCP_APP_INVALID_REQUEST'
