@@ -141,9 +141,13 @@ describe('ToolExecutor auxiliary browser shell detours', () => {
   const fetchRequest = `用 curl 帮我把 ${fetchUrl} 的网页抓下来`;
   const fetchCommand = `curl ${fetchUrl} -o example.html`;
 
-  it.each(['curl', 'wget'])('routes an original %s request to approval before any navigation', async (fetchTool) => {
-    const { tool, requestPermission } = executor(fetchPlan, true, 'auxiliary', fetchRequest.replace('curl', fetchTool));
-    const command = fetchCommand.replace('curl', fetchTool);
+  it.each([
+    ['curl', fetchRequest, fetchCommand],
+    ['wget', `Fetch ${fetchUrl} with wget`, `wget ${fetchUrl} -O example.html`],
+    ['two separate commands', `用两条单独的 curl 命令抓取网页 ${fetchUrl} 和 https://example.org`, fetchCommand],
+    ['literal command', fetchCommand, fetchCommand],
+  ])('routes an original %s request to approval before any navigation', async (_label, userPrompt, command) => {
+    const { tool, requestPermission } = executor(fetchPlan, true, 'auxiliary', userPrompt);
     const result = await tool.execute('Bash', { command }, {});
     expect(result.metadata?.code).not.toBe('BROWSER_SHELL_PAGE_DETOUR');
     expect(requestPermission).toHaveBeenCalledOnce();
@@ -176,6 +180,20 @@ describe('ToolExecutor auxiliary browser shell detours', () => {
       expect(approvalRows()).toEqual([]);
     },
   );
+
+  it.each([
+    `打开报名表单 ${fetchUrl}，别用 curl`,
+    `Open the form at ${fetchUrl}. Don't use curl.`,
+    `Open the form at ${fetchUrl}. Curl is installed.`,
+    `Open the form at ${fetchUrl}. Use curl to check the HTTP status of the form.`,
+  ])('refuses a read-only shell probe before opening the requested form in %s', async (userPrompt) => {
+    const { tool, requestPermission, dispatchTool } = executor(`Open the form at ${fetchUrl}`, true, 'auxiliary', userPrompt);
+    const result = await tool.execute('Bash', { command: `curl -sS ${fetchUrl}` }, {});
+    expect(result.metadata?.code).toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(approvalRows()).toEqual([]);
+    expect(dispatchTool).not.toHaveBeenCalled();
+  });
 
   it.each([browserActionSchema, browserSchema])('records a successful $name navigate only in its own task', async (schema) => {
     const registry = getProtocolRegistry();

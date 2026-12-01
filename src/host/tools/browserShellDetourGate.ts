@@ -17,7 +17,9 @@ const BROWSER_TASK_INTENT = /浏览器|网页|报名页|结果页|\b(?:browser|w
 const OPEN_FORM_INTENT = /打开[^，。！？；,;.!?\n]*表单|\bopen\b[^,;.!?\n]*\bform\b/i;
 const USER_OPEN_INTENT = /打开[^，。！？；,;.!?\n]*页面|自己填|我来填|我自己来填|\bfill\s+it\s+(?:in\s+)?myself\b/i;
 const SYSTEM_BROWSER_INTENT = /系统浏览器|默认浏览器|\b(?:Chrome|Safari|Edge|Firefox|(?:system|default|my)\s+browser)\b/i;
-const SHELL_FETCH_INTENT = /\b(?:curl|wget)\b/i;
+const SHELL_FETCH_INTENT = /(?:\b(?:use|run|using|via|with)\b|用|通过|运行)[^,.!?;，。！？；\n]*\b(?:curl|wget)\b/i;
+const SHELL_FETCH_NEGATION = /(?:\b(?:don['’]t|do\s+not|never|not|without|avoid|instead\s+of|rather\s+than)\b|不要|不用|别|禁止|避免|而非)[^,.!?;，。！？；\n]*\b(?:curl|wget)\b/i;
+const DIRECT_SHELL_FETCH = /^\s*`?\b(?:curl|wget)\b[^\n]*https?:\/\//i;
 const OPEN_VALUE_OPTIONS = new Set(['--arch', '--env', '--stdin', '--stdout', '--stderr']);
 
 export interface BrowserShellDetourScope {
@@ -44,7 +46,9 @@ export function createBrowserShellDetourScope(
   const prompt = openingPrompt.replace(urls, ' ');
   const userText = userPrompt === undefined || userPrompt === openingPrompt ? prompt : userPrompt.replace(urls, ' ');
   const browserIntent = BROWSER_TASK_INTENT.test(prompt) || OPEN_FORM_INTENT.test(prompt);
-  const shellFetchRequested = userPrompt !== undefined && SHELL_FETCH_INTENT.test(userText);
+  const formOpenRequested = OPEN_FORM_INTENT.test(userText) || USER_OPEN_INTENT.test(userText);
+  const shellFetchRequested = userPrompt !== undefined && !formOpenRequested && !SHELL_FETCH_NEGATION.test(userText)
+    && (SHELL_FETCH_INTENT.test(userText) || DIRECT_SHELL_FETCH.test(userPrompt));
   const auxiliary = mode === 'auxiliary';
   if (auxiliary && browserIntent && !shellFetchRequested) {
     for (const match of openingPrompt.matchAll(urls)) {
