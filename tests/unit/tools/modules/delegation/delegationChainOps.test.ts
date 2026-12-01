@@ -20,7 +20,7 @@ describe('delegate_session chain operations', () => {
     const db = new Database(':memory:');
     applySchema(db, { info() {}, warn() {}, error() {}, debug() {} } as never);
     const fingerprint = deriveActionFingerprint({ action: 'delegate_existing', targetIdentity: 'session:target', content: 'work', attachmentRefs: [] });
-    const key = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn', action: 'delegate_existing', targetIdentity: 'session:target' });
+    const key = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn', action: 'delegate_existing', targetIdentity: 'session:target', actionFingerprint: fingerprint });
     commitDelegation(db, { delegationId: 'd-1', originSessionId: 'origin', originTurnId: 'turn', disposition: 'delegate_existing', targetSessionId: 'target', submissionKey: key, actionFingerprint: fingerprint, envelope: { content: 'work', sessionId: 'target' }, now: 1 });
     setRuntime({
       getDb: () => db,
@@ -100,7 +100,7 @@ describe('delegate_session chain operations', () => {
     db.close();
   });
 
-  it('rework r2：同轮并行两个 correct 不同正文，第二个撞提交键必须拒（修正文本不静默丢失）', async () => {
+  it('rework r2: concurrent corrections can supersede an active delegation only once', async () => {
     process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
     const open = () => {
       const handle = new Database(':memory:');
@@ -109,7 +109,7 @@ describe('delegate_session chain operations', () => {
     };
     const commitD1 = (handle: Database.Database) => {
       const fingerprint = deriveActionFingerprint({ action: 'delegate_existing', targetIdentity: 'session:target', content: 'work', attachmentRefs: [] });
-      const key = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn', action: 'delegate_existing', targetIdentity: 'session:target' });
+      const key = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn', action: 'delegate_existing', targetIdentity: 'session:target', actionFingerprint: fingerprint });
       commitDelegation(handle, { delegationId: 'd-1', originSessionId: 'origin', originTurnId: 'turn', disposition: 'delegate_existing', targetSessionId: 'target', submissionKey: key, actionFingerprint: fingerprint, envelope: { content: 'work', sessionId: 'target' }, now: 1 });
       return key;
     };
@@ -128,18 +128,19 @@ describe('delegate_session chain operations', () => {
     const winnerDelegations = new SessionDelegationRepository(post).listByTargetSession('target');
     const winnerQueuedRows = new QueuedInputRepository(post).listBySession('target');
     // 输家竞态形态：admission（前两次 getDb）看到 d-1 还 active 的 pre 库，
-    // 提交（第三次 getDb）撞上 post 库里赢家不同正文的 correct 委托行
+    // 提交（第三次 getDb）看到 post 库里原委托已被不同正文的 correct 取代
     const pre = open();
     commitD1(pre);
     const notify = vi.fn();
     let dbCalls = 0;
     setRuntime({ ...base, getDb: () => { dbCalls += 1; return dbCalls <= 2 ? pre : post; }, notifyEnqueued: notify });
     const loser = await executeDelegateSession({ action: 'correct', delegationId: 'd-1', text: 'correction B' }, ctx, allow);
-    if (loser.ok !== false) throw new Error('idempotency_conflict on correct must not be reported as a success receipt');
-    expect(loser.error).toContain('idempotency_conflict');
+    expect(loser).toMatchObject({ ok: false, meta: { code: 'invalid_call', gate: 'chain' } });
     expect(notify).not.toHaveBeenCalled();
     // 赢家的修正正文仍是唯一入队内容；输家不能把已被赢家撤回的原始行再动一遍
-    const correctKey = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn', action: 'correct', targetIdentity: 'delegation:d-1' });
+    const correction = { action: 'correct' as const, targetIdentity: 'delegation:d-1' };
+    const actionFingerprint = deriveActionFingerprint({ ...correction, content: 'correction A', attachmentRefs: [] });
+    const correctKey = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn', ...correction, actionFingerprint });
     const stored = new QueuedInputRepository(post).getById('delegation:' + correctKey);
     expect(JSON.parse(stored?.envelopeJson ?? '{}').content).toBe('correction A');
     expect(new QueuedInputRepository(post).getById('delegation:' + originalKey)?.status).toBe('retracted');
@@ -155,8 +156,8 @@ describe('delegate_session chain operations', () => {
     applySchema(db, { info() {}, warn() {}, error() {}, debug() {} } as never);
     const seed = (delegationId: string, targetSessionId: string, originTurnId: string, content: string) => {
       const targetIdentity = `session:${targetSessionId}`;
-      const submissionKey = deriveSubmissionKey({ originSessionId: 'origin', originTurnId, action: 'delegate_existing', targetIdentity });
       const actionFingerprint = deriveActionFingerprint({ action: 'delegate_existing', targetIdentity, content, attachmentRefs: [] });
+      const submissionKey = deriveSubmissionKey({ originSessionId: 'origin', originTurnId, action: 'delegate_existing', targetIdentity, actionFingerprint });
       commitDelegation(db, {
         delegationId,
         originSessionId: 'origin',
@@ -219,11 +220,12 @@ describe('delegate_session chain operations', () => {
     process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
     const { db } = setupCommittedDelegation();
     // 重签 d-1 的归属：直接落一行 origin=other-origin 的 active 委托
-    const other = deriveSubmissionKey({ originSessionId: 'other-origin', originTurnId: 'turn', action: 'delegate_existing', targetIdentity: 'session:target' });
+    const actionFingerprint = deriveActionFingerprint({ action: 'delegate_existing', targetIdentity: 'session:target', content: 'work', attachmentRefs: [] });
+    const other = deriveSubmissionKey({ originSessionId: 'other-origin', originTurnId: 'turn', action: 'delegate_existing', targetIdentity: 'session:target', actionFingerprint });
     commitDelegation(db, {
       delegationId: 'd-other', originSessionId: 'other-origin', originTurnId: 'turn', disposition: 'delegate_existing',
       targetSessionId: 'target', submissionKey: other,
-      actionFingerprint: deriveActionFingerprint({ action: 'delegate_existing', targetIdentity: 'session:target', content: 'work', attachmentRefs: [] }),
+      actionFingerprint,
       envelope: { content: 'work', sessionId: 'target' }, now: 1,
     });
     const allow = async () => ({ allow: true as const });
