@@ -10,7 +10,6 @@ import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
 import { mailDraftSchema } from '../../../src/host/tools/modules/connectors/mailDraft.schema';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
-import type { PermissionRequest } from '../../../src/shared/contract';
 
 const saveDraft = vi.fn(async (_action: string, payload: Record<string, unknown>) => ({
   data: { subject: payload.subject, to: payload.to, cc: [], bcc: [], attachments: [], saved: true },
@@ -26,7 +25,7 @@ const draft = (to: unknown) => ({ subject: '本周进度', to, content: '- 完�
 describe('mail_draft recipient pre-check through ToolExecutor', () => {
   // 连接器工具只在 darwin 注册；Linux CI 上显式注册真实 schema 与模块（同 envResumeHarness）。
   const registeredHere = !getProtocolRegistry().has('mail_draft');
-  const requests: PermissionRequest[] = [];
+  const requests: unknown[] = [];
   let executor: ToolExecutor;
 
   beforeAll(() => {
