@@ -1,4 +1,5 @@
 import { getManagedBrowserProviderAdapter } from '../../surfaceExecution/ManagedBrowserProviderAdapter';
+import { getUserBrowserLinkService } from '../../surfaceExecution/UserBrowserLinkService';
 import { browserPool } from '../browserPool';
 import { createLogger } from '../logger';
 import { hasManagedBrowserActivity } from './managedBrowserActivity';
@@ -39,4 +40,10 @@ export function closeIdleManagedBrowsers(reason: 'shell-exit-resident' | 'reside
   }
   logger.info(`[managed-browser.idle-close] reason=${reason} closed=${closed} skipped-because-in-use=${skipped.filter((entry) => entry.reason !== 'no-managed-process').length} skipped=${JSON.stringify(skipped)}`);
   return { closed, skipped };
+}
+
+/** End the detached shell's browser panel runs before checking process ownership. */
+export async function closeDetachedManagedBrowsers(reason: 'shell-exit-resident' | 'residency-idle') {
+  await getUserBrowserLinkService().endAll('shell-exit');
+  return closeIdleManagedBrowsers(reason);
 }

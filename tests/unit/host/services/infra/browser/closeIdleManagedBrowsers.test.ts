@@ -1,11 +1,27 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import type { Browser, BrowserContext } from 'playwright';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { browserPool } from '../../../../../../src/host/services/infra/browserPool';
-import { closeIdleManagedBrowsers } from '../../../../../../src/host/services/infra/browser/closeIdleManagedBrowsers';
+import { closeDetachedManagedBrowsers, closeIdleManagedBrowsers } from '../../../../../../src/host/services/infra/browser/closeIdleManagedBrowsers';
 import { withManagedBrowserActivity } from '../../../../../../src/host/services/infra/browser/managedBrowserActivity';
 import type { SystemChromeCdpLaunchInput } from '../../../../../../src/host/services/infra/browser/browserLaunchHelpers';
+
+import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../../../../src/host/app/applicationRunRegistry';
+import {
+  getManagedBrowserProviderAdapter,
+  managedBrowserServiceKey,
+  resetManagedBrowserProviderAdapterForTests,
+} from '../../../../../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter';
+import {
+  getSurfaceExecutionRuntime,
+  resetSurfaceExecutionRuntimeForTests,
+} from '../../../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime';
+import {
+  getUserBrowserLinkService,
+  resetUserBrowserLinkServiceForTests,
+} from '../../../../../../src/host/services/surfaceExecution/UserBrowserLinkService';
+import { SURFACE_USER_BROWSER_AGENT_ID } from '../../../../../../src/shared/contract/surfaceExecution';
 
 const children: ChildProcess[] = [];
 const playwrightClose = vi.fn(() => new Promise<void>(() => {}));
@@ -18,8 +34,14 @@ vi.mock('../../../../../../src/host/services/infra/browser/browserLaunchHelpers'
     input.onProcessStart(child);
     child.once('exit', (code, signal) => input.onProcessExit(child, code, signal));
     return {
-      browser: { close: playwrightClose } as unknown as Browser,
-      context: { addInitScript: async () => {}, route: async () => {}, close: playwrightClose } as unknown as BrowserContext,
+      browser: { close: playwrightClose, isConnected: () => true } as unknown as Browser,
+      context: {
+        addInitScript: async () => {}, route: async () => {}, close: playwrightClose,
+        newPage: async () => ({
+          setViewportSize: async () => {}, url: () => 'https://example.test/', title: async () => 'Example',
+          on: () => {}, isClosed: () => false,
+        }),
+      } as unknown as BrowserContext,
       executable: process.execPath, cdpPort: 0,
     };
   },
@@ -134,5 +156,100 @@ describe('closeIdleManagedBrowsers production pool and lease guards', () => {
     } finally {
       Object.defineProperty(process, 'platform', platform);
     }
+  });
+});
+
+describe('detached shell with shared production browser bindings', () => {
+  const workspace = process.cwd();
+  const url = 'https://example.test/';
+
+  beforeEach(() => {
+    resetUserBrowserLinkServiceForTests();
+    resetManagedBrowserProviderAdapterForTests();
+    resetSurfaceExecutionRuntimeForTests();
+    resetApplicationRunRegistryForTests();
+  });
+
+  async function shareKeptBrowser(conversationId: string) {
+    const identity = { conversationId, runId: `run-${conversationId}`, agentId: 'browser-agent' };
+    const registry = getApplicationRunRegistry();
+    const adapter = getManagedBrowserProviderAdapter();
+    const runtime = getSurfaceExecutionRuntime();
+    const links = getUserBrowserLinkService();
+    registry.start({ runId: identity.runId, sessionId: conversationId, workspace });
+    const key = managedBrowserServiceKey(identity);
+    const service = browserPool.acquire(key);
+    await service.ensureSession('about:blank', { provider: 'system-chrome-cdp', mode: 'headless', profileMode: 'isolated' });
+    const child = children.at(-1)!;
+    const snapshot = {
+      snapshotId: 'example', tabId: service.getActiveTab()!.id, url,
+      title: 'Example', capturedAtMs: Date.now(), headings: [], interactiveElements: [],
+    };
+    vi.spyOn(service, 'getDomSnapshot').mockResolvedValue(snapshot);
+    vi.spyOn(service, 'getPageHTML').mockResolvedValue('<title>Example</title>');
+    vi.spyOn(service, 'exportStorageState').mockRejectedValue(new Error('no login state in fixture'));
+    const operation = await adapter.execute({
+      identity,
+      operationId: `observe-${conversationId}`,
+      action: 'get_dom_snapshot',
+      params: { action: 'get_dom_snapshot' },
+      executeProvider: async () => ({ success: true, metadata: { domSnapshot: snapshot } }),
+    });
+    expect(operation.success).toBe(true);
+    expect(adapter.markResultPageKept(identity, { url, title: 'Example' })).toEqual({ ok: true, serviceKey: key });
+    const panel = await links.adopt({ conversationId, workspace });
+    expect(adapter.getBinding({ conversationId, runId: panel.runId, agentId: SURFACE_USER_BROWSER_AGENT_ID })?.serviceKey).toBe(key);
+
+    async function endAgent() {
+      await runtime.endRun(identity);
+      registry.unregister(identity.runId);
+    }
+    return { child, key, endAgent, links, service };
+  }
+
+  it('keeps the panel hold after the agent ends, then closes Chrome on shell exit', async () => {
+    const { child, key, endAgent, links } = await shareKeptBrowser('idle-with-panel');
+    await endAgent();
+
+    const log = vi.spyOn(console, 'error');
+    expect(closeIdleManagedBrowsers('shell-exit-resident').skipped).toContainEqual({
+      key, reason: 'pool-in-use', guards: ['pool-in-use', 'lease'], bindingKinds: ['panel'],
+    });
+    expect(log.mock.calls.flat().join(' ')).toContain('"bindingKinds":["panel"]');
+    expect(child.signalCode).toBeNull();
+
+    expect((await closeDetachedManagedBrowsers('shell-exit-resident')).closed).toBe(1);
+    await expectTerminated(child);
+    expect(links.keptState('idle-with-panel', { includeSnapshot: true })).toMatchObject({
+      state: 'closed', reopenMode: 'snapshot', snapshotHtml: '<title>Example</title>',
+    });
+  });
+
+  it('protects an agent sharing the same browser through panel cleanup, then closes Chrome on idle', async () => {
+    const { child, key, endAgent, links, service } = await shareKeptBrowser('busy-with-panel');
+    const navigation = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    vi.spyOn(service, 'navigate').mockImplementation(() => {
+      started.resolve();
+      return navigation.promise;
+    });
+    const pending = links.open({ conversationId: 'busy-with-panel', workspace, url }).catch(() => undefined);
+    await started.promise;
+    try {
+      const result = await closeDetachedManagedBrowsers('shell-exit-resident');
+      expect(result.closed).toBe(0);
+      expect(result.skipped).toContainEqual({
+        key, reason: 'pool-in-use', guards: ['pool-in-use', 'lease'], bindingKinds: ['agent'],
+      });
+      expect(child.signalCode).toBeNull();
+      expect(playwrightClose).not.toHaveBeenCalled();
+    } finally {
+      navigation.resolve();
+      await pending;
+    }
+
+    await endAgent();
+    expect((await closeDetachedManagedBrowsers('residency-idle')).closed).toBe(1);
+    await expectTerminated(child);
   });
 });
