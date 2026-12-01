@@ -9,7 +9,7 @@ import {
 import { applyMcpScopeUpgradeHint } from './mcpScopeUpgrade';
 import { getSecureStorage, type SecureStorageService } from '../services/core/secureStorage';
 import type { MCPHttpStreamableServerConfig } from './types';
-import { getMcpOAuthCoordinator, type McpOAuthCoordinator, type McpOAuthFlow } from './mcpOAuthCoordinator';
+import { getMcpOAuthCoordinator, type McpOAuthCallbackResult, type McpOAuthCoordinator, type McpOAuthFlow } from './mcpOAuthCoordinator';
 import { MCP_OAUTH_CLIENT_METADATA_URL } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
 
@@ -238,10 +238,17 @@ export function createOAuthProviderForServer(
   config: MCPHttpStreamableServerConfig,
   serverIdentity: string,
   coordinator: McpOAuthCoordinator = getMcpOAuthCoordinator(),
-  options?: { allowInteractiveRedirect?: () => boolean; onSaveTokens?: (tokens: OAuthTokens) => void; onInvalidateTokens?: () => void },
+  options?: {
+    enableSignal?: AbortSignal;
+    onAuthorizationStarted?: (callback: Promise<McpOAuthCallbackResult>) => void;
+    allowInteractiveRedirect?: () => boolean;
+    onSaveTokens?: (tokens: OAuthTokens) => void;
+    onInvalidateTokens?: () => void;
+  },
 ): McpOAuthProvider {
   let activeFlow: McpOAuthFlow | undefined;
   const ensureFlow = async (issuer: string | undefined) => {
+    options?.enableSignal?.throwIfAborted();
     if (!issuer) {
       throw new Error('MCP OAuth authorization server issuer is not available');
     }
@@ -252,6 +259,10 @@ export function createOAuthProviderForServer(
       serverUrl: new URL(config.serverUrl).toString(),
       ...(config.scope !== undefined ? { configSource: config.scope } : {}),
     });
+    if (options?.enableSignal?.aborted) {
+      coordinator.cancelFlow(activeFlow.flowId);
+      options.enableSignal.throwIfAborted();
+    }
     return activeFlow;
   };
 
@@ -276,6 +287,7 @@ export function createOAuthProviderForServer(
         throw new UnauthorizedError('Interactive OAuth authorization deferred until user initiates sign-in');
       }
       const flow = await ensureFlow(provider.authorizationServerIssuer());
+      options?.onAuthorizationStarted?.(coordinator.waitForCallback(flow.flowId));
       await coordinator.handleAuthorizationRedirect({
         serverIdentity,
         flowId: flow.flowId,
