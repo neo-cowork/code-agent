@@ -1,20 +1,27 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { ConfirmPromptHost } from '../../../src/renderer/components/ConfirmPromptHost';
+import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 
+let language: 'zh' | 'en' = 'zh';
 const invoke = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({
-  useI18n: () => ({ t: zh }),
+  useI18n: () => ({ t: language === 'zh' ? zh : en, language }),
 }));
-vi.mock('../../../src/renderer/stores/authStore', () => ({
-  useAuthStore: (selector: (state: { user: { isAdmin: boolean } }) => unknown) => selector({
-    user: { isAdmin: true },
-  }),
-}));
+vi.mock('../../../src/renderer/stores/authStore', () => {
+  const state = { user: { isAdmin: true } };
+  return {
+    useAuthStore: Object.assign(
+      (selector: (value: typeof state) => unknown) => selector(state),
+      { getState: () => state },
+    ),
+  };
+});
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { invoke },
 }));
@@ -26,7 +33,52 @@ describe('PluginsSettings install cancellation', () => {
     invoke.mockReset();
   });
 
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    language = 'zh';
+  });
+
+  it.each([
+    { locale: 'zh', id: 'builtin.imageProcess', manifestName: 'Image Process', displayName: '图片处理' },
+    { locale: 'en', id: 'builtin.imageProcess', manifestName: 'Image Process', displayName: 'Image Process' },
+    { locale: 'zh', id: 'third-party.timeline', manifestName: 'Timeline', displayName: 'Timeline' },
+  ] as const)('uses $displayName in the uninstall dialog and toast ($locale, $id)', async ({
+    locale, id, manifestName, displayName,
+  }) => {
+    language = locale;
+    const { settings, confirmPrompts } = locale === 'zh' ? zh : en;
+    const copy = settings.plugins.manualImport;
+    let installed = true;
+    invoke.mockImplementation(async (channel: string) => {
+      switch (channel) {
+        case IPC_CHANNELS.MARKETPLACE_LIST:
+        case IPC_CHANNELS.MARKETPLACE_LIST_PLUGINS:
+        case IPC_CHANNELS.MARKETPLACE_LIST_INSTALLED:
+          return { success: true, data: [] };
+        case IPC_CHANNELS.CAPABILITY_PACKAGE_LIST:
+          return {
+            success: true,
+            data: installed ? [{
+              id, name: manifestName, version: '1.0.0', description: 'Plugin description.',
+              permissions: [], state: 'active', toolNames: [],
+            }] : [],
+          };
+        case IPC_CHANNELS.CAPABILITY_PACKAGE_UNINSTALL:
+          installed = false;
+          return { success: true };
+        default:
+          throw new Error(`Unexpected channel ${channel}`);
+      }
+    });
+
+    render(<><PluginsSettings /><ConfirmPromptHost /></>);
+    fireEvent.click(await screen.findByRole('button', { name: copy.uninstall }));
+    const dialog = within(await screen.findByRole('dialog', { name: confirmPrompts.uninstallPlugin }));
+    expect(dialog.getByText(`${copy.uninstallConfirmPrefix}${displayName}${copy.uninstallConfirmSuffix}`)).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: confirmPrompts.uninstall }));
+    expect(await screen.findByText(`${copy.uninstalledPrefix}${displayName}`)).toBeTruthy();
+    expect(invoke).toHaveBeenCalledWith(IPC_CHANNELS.CAPABILITY_PACKAGE_UNINSTALL, id);
+  });
 
   it('silently closes the import flow when the file dialog is cancelled', async () => {
     invoke.mockImplementation((channel: string) => {

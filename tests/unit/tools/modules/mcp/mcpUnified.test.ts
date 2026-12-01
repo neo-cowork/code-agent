@@ -427,6 +427,32 @@ describe('mcpUnifiedModule (native)', () => {
       }
     });
 
+    it('does not list MCP Apps tools whose visibility lacks model', async () => {
+      const client = makeMockClient({
+        getStatus: vi.fn().mockReturnValue({
+          connectedServers: ['clock'],
+          inProcessServers: [],
+          toolCount: 2,
+          resourceCount: 0,
+          promptCount: 0,
+        }),
+        getTools: vi.fn().mockReturnValue([
+          { name: 'get-time', description: 'Current server time', serverName: 'clock', inputSchema: {}, ui: { resourceUri: 'ui://get-time/mcp-app.html', visibility: ['model', 'app'] } },
+          { name: 'refresh-clock', description: 'UI only refresh', serverName: 'clock', inputSchema: {}, ui: { resourceUri: 'ui://get-time/mcp-app.html', visibility: ['app'] } },
+        ]),
+      });
+      getMCPClientMock.mockReturnValue(client);
+
+      const result = await run({ action: 'list_tools' });
+
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.output).toContain('get-time');
+        expect(result.output).not.toContain('refresh-clock');
+        expect(result.meta).toMatchObject({ count: 1, totalCount: 1 });
+      }
+    });
+
     it('filters tools by server when args.server provided', async () => {
       const client = makeMockClient({
         getStatus: vi.fn().mockReturnValue({
