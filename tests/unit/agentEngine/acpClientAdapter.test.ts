@@ -63,6 +63,7 @@ import { KimiAcpAdapter } from '../../../src/host/services/agentEngine/acpClient
 interface FakeAgentOptions {
   /** true = 收到 session/prompt 后永不作答，用来造「带着在飞请求断开连接」那一态。 */
   hangPrompt?: boolean;
+  initializeVersions?: unknown[];
   /** session/new 返回的 configOptions（模型目录等）。 */
   configOptions?: Array<Record<string, unknown>>;
   /** 收集 agent 收到的 session/set_config_option 调用。 */
@@ -121,6 +122,7 @@ function installFakeAgent(options: FakeAgentOptions) {
 
       switch (msg.method) {
         case 'initialize':
+          options.initializeVersions?.push(msg.params?.protocolVersion);
           send({ jsonrpc: '2.0', id: msg.id, result: {
             protocolVersion: 1,
             agentCapabilities: { loadSession: true },
@@ -218,7 +220,9 @@ function baseRequest(extra: Record<string, unknown> = {}) {
 
 describe('AcpClientAdapter — 完整 turn', () => {
   it('把 ACP 事件流译成 Neo 的 turn_start / message_delta / message / turn_end / agent_complete', async () => {
+    const initializeVersions: unknown[] = [];
     installFakeAgent({
+      initializeVersions,
       updates: [
         { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '想一下' } },
         { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'O' } },
@@ -229,6 +233,7 @@ describe('AcpClientAdapter — 完整 turn', () => {
 
     const result = await new KimiAcpAdapter().run(baseRequest() as never);
 
+    expect(initializeVersions).toEqual([1]);
     expect(result.status).toBe('completed');
     expect(result.outputText).toBe('OK');
 
