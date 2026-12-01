@@ -71,6 +71,7 @@ export interface RecordAutomationEventInput {
   /** Status persisted on the automation record after this event. Defaults to status. */
   recordStatus?: SessionAutomationStatus;
   title?: string;
+  heading?: string;
   summary?: string;
   resultSessionId?: string;
   error?: string;
@@ -218,9 +219,9 @@ function buildCreationMessage(record: SessionAutomationRecord): string {
 function buildEventMessage(record: SessionAutomationRecord, input: RecordAutomationEventInput): string {
   const handoffPrompt = shouldTriggerNextStep(record, input) ? getHandoffPrompt(record) : undefined;
   const nextStage = getNextStage(record);
-  const heading = input.event === 'stage_ready'
+  const heading = input.heading ?? (input.event === 'stage_ready'
     ? `阶段已就绪：${input.title || record.title}`
-    : `自动化${statusLabel(input.status ?? record.status)}：${input.title || record.title}`;
+    : `自动化${statusLabel(input.status ?? record.status)}：${input.title || record.title}`);
   const lines = [heading];
   if (input.summary?.trim()) lines.push(input.summary.trim());
   if (input.error?.trim()) lines.push(`错误：${input.error.trim()}`);
