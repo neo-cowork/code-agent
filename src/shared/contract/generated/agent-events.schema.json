@@ -2137,6 +2137,7 @@
                   "pending",
                   "in_progress",
                   "completed",
+                  "failed",
                   "blocked",
                   "cancelled",
                   "needs_decision",

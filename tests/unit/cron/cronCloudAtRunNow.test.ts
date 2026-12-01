@@ -85,6 +85,30 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
               retry_attempt: retryAttempt, exit_code: exitCode, trigger_json: triggerJson,
               cost_usd: costUsd, flat_fee: flatFee, push_note: pushNote,
             });
+          } else if (sql.includes("SET status = 'interrupted'")) {
+            let changes = 0;
+            for (const row of dbState.executions.values()) {
+              if (row.status === 'running') {
+                row.status = 'interrupted';
+                if (row.completed_at == null) row.completed_at = args[0];
+                changes += 1;
+              }
+            }
+            return { changes };
+          } else if (sql.includes('DELETE FROM cron_executions')) {
+            let changes = 0;
+            for (const [key, row] of [...dbState.executions]) {
+              const isGhost = String(row.id).startsWith('cloud:')
+                && (row.status === 'running' || row.status === 'interrupted')
+                && [...dbState.executions.values()].some((sibling) => sibling.id !== row.id
+                  && sibling.job_id === row.job_id && sibling.started_at === row.started_at
+                  && (sibling.status === 'completed' || sibling.status === 'failed' || sibling.status === 'cancelled'));
+              if (isGhost) {
+                dbState.executions.delete(key);
+                changes += 1;
+              }
+            }
+            return { changes };
           }
           return { changes: 1 };
         },
@@ -521,6 +545,158 @@ describe('Cloud one-time (at) job manual Run now', () => {
       expect(executions.some((row) => row.id === 'cloud:remote-job-1:1795880186707' && row.status === 'completed')).toBe(true);
     } finally {
       warn.mockRestore();
+    }
+  });
+
+  it('joins scheduled-run started (no runId) and finished (runId, same runAtMs) frames into one row', async () => {
+    const service = new CronService();
+    const { pushRun } = installCloudClient(service);
+
+    const job = await service.createJob({
+      name: 'Scheduled cloud note',
+      runsOn: 'cloud',
+      scheduleType: 'at',
+      schedule: { type: 'at', datetime: '2028-12-31T00:00:00.000Z' },
+      action: { type: 'agent', agentType: 'default', prompt: 'Write a morning note.' },
+      enabled: true,
+    });
+
+    // 帧字段与 11-28 云端探针 sse-events.log 同形：started 无 runId；finished 带 runId 且 runAtMs 相同。
+    await pushRun({
+      jobId: 'remote-job-1',
+      action: 'started',
+      ts: 1795880325302,
+      runAtMs: 1795880325302,
+    });
+    expect(service.getJobExecutions(job.id)).toHaveLength(1);
+    expect(service.getJobExecutions(job.id)[0]).toMatchObject({
+      id: 'cloud:remote-job-1:1795880325302',
+      status: 'running',
+    });
+
+    const finishedFrame: CronApiRun = {
+      jobId: 'remote-job-1',
+      action: 'finished',
+      ts: 1795880342113,
+      runAtMs: 1795880325302,
+      durationMs: 16811,
+      runId: 'sched:remote-job-1:1795880325290:4',
+      status: 'ok',
+      summary: 'Weekly status reports keep stakeholders aligned.',
+    };
+    await pushRun(finishedFrame);
+
+    const executions = service.getJobExecutions(job.id);
+    expect(executions).toHaveLength(1);
+    expect(executions[0]).toMatchObject({
+      id: 'cloud:remote-job-1:1795880325302',
+      jobId: job.id,
+      runsOn: 'cloud',
+      status: 'completed',
+      duration: 16811,
+      result: { summary: 'Weekly status reports keep stakeholders aligned.' },
+    });
+    expect(automationState.recordEvent).toHaveBeenCalledTimes(1);
+
+    // 重放同一 finished 帧仍只有一行，终态去重不再触发第二次收尾副作用。
+    await pushRun({ ...finishedFrame });
+    expect(service.getJobExecutions(job.id)).toHaveLength(1);
+    expect(automationState.recordEvent).toHaveBeenCalledTimes(1);
+
+    await service.shutdown();
+  });
+
+  it('joins a cloud-side manual run Neo did not register (finished runId manual:...) into one row', async () => {
+    const service = new CronService();
+    const { pushRun } = installCloudClient(service);
+
+    const job = await service.createJob({
+      name: 'Cloud manual run without receipt',
+      runsOn: 'cloud',
+      scheduleType: 'at',
+      schedule: { type: 'at', datetime: '2028-12-31T00:00:00.000Z' },
+      action: { type: 'agent', agentType: 'default', prompt: 'Write a morning note.' },
+      enabled: true,
+    });
+
+    await pushRun({
+      jobId: 'remote-job-1',
+      action: 'started',
+      ts: 1795880325302,
+      runAtMs: 1795880325302,
+    });
+    await pushRun({
+      jobId: 'remote-job-1',
+      action: 'finished',
+      ts: 1795880342113,
+      runAtMs: 1795880325302,
+      durationMs: 16811,
+      runId: 'manual:remote-job-1:1795880325290:4',
+      status: 'ok',
+      summary: 'Weekly status reports keep stakeholders aligned.',
+    });
+
+    const executions = service.getJobExecutions(job.id);
+    expect(executions).toHaveLength(1);
+    expect(executions[0]).toMatchObject({
+      id: 'cloud:remote-job-1:1795880325302',
+      jobId: job.id,
+      status: 'completed',
+      duration: 16811,
+      result: { summary: 'Weekly status reports keep stakeholders aligned.' },
+    });
+
+    await service.shutdown();
+  });
+
+  it('overwrites an interrupted started row when the finished frame arrives after a restart', async () => {
+    const service = new CronService();
+    const { pushRun } = installCloudClient(service);
+
+    const job = await service.createJob({
+      name: 'Restarted cloud run',
+      runsOn: 'cloud',
+      scheduleType: 'at',
+      schedule: { type: 'at', datetime: '2028-12-31T00:00:00.000Z' },
+      action: { type: 'agent', agentType: 'default', prompt: 'Write a morning note.' },
+      enabled: true,
+    });
+
+    await pushRun({
+      jobId: 'remote-job-1',
+      action: 'started',
+      ts: 1795880325302,
+      runAtMs: 1795880325302,
+    });
+    expect(service.getJobExecutions(job.id)[0]?.status).toBe('running');
+    await service.shutdown();
+
+    // 重启：启动扫描把残留 running 行翻成 interrupted，finished 帧随后到达。
+    const restarted = new CronService();
+    const replay = installCloudClient(restarted);
+    try {
+      await restarted.initialize();
+      await replay.pushRun({
+        jobId: 'remote-job-1',
+        action: 'finished',
+        ts: 1795880342113,
+        runAtMs: 1795880325302,
+        durationMs: 16811,
+        runId: 'sched:remote-job-1:1795880325290:4',
+        status: 'ok',
+        summary: 'Weekly status reports keep stakeholders aligned.',
+      });
+
+      const executions = restarted.getJobExecutions(job.id);
+      expect(executions).toHaveLength(1);
+      expect(executions[0]).toMatchObject({
+        id: 'cloud:remote-job-1:1795880325302',
+        status: 'completed',
+        duration: 16811,
+        result: { summary: 'Weekly status reports keep stakeholders aligned.' },
+      });
+    } finally {
+      await restarted.shutdown();
     }
   });
 

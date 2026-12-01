@@ -1150,6 +1150,7 @@ async function main(): Promise<void> {
     onRendererReady: () => resolveRendererWindowReady?.(),
   });
   queuedInputStartupSweep.maybeRun();
+  void import('./mcpAppSandboxOrigin').then((sandbox) => sandbox.startMcpAppSandboxOrigin()).catch((error) => logger.warn('MCP app sandbox origin unavailable', error)); // MCP Apps 独立源沙箱，起不来界面退回文字结果
 
   const server = attachHostWebSocketUpgradeDispatcher(http.createServer(app));
 
