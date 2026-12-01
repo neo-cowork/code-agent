@@ -59,6 +59,8 @@ import {
   type UseChatInputSubmitParams,
 } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputSubmit';
 import { useScheduleDraft } from '../../../src/renderer/components/features/chat/ChatInput/useScheduleDraft';
+import { useComposerDraftPersistence } from '../../../src/renderer/components/features/chat/ChatInput/useComposerDraftPersistence';
+import { COMPOSER_DRAFT_DEBOUNCE_MS } from '../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
 
 const command = '/schedule 每周一上午9点，把上周的未读邮件汇总成一份周报';
 // router.chat 的真实截断形状：半截 JSON + finishReason "length"。
@@ -116,6 +118,22 @@ function useComposer() {
   const submit = useChatInputSubmit({ ...makeParams(value, setValue), scheduleDraft: schedule });
   return { value, setValue, pendingScheduleDraft: schedule.pendingScheduleDraft, handleSubmit: submit.handleSubmit };
 }
+
+/** 加上真实草稿保管（useComposerDraftPersistence），接线与 ChatInput/index.tsx 相同。 */
+function useComposerWithDraftStore() {
+  const [value, setValue] = useState(command);
+  const draft = useComposerDraftPersistence({ sessionId: 'session-1', sessionless: false, value, setValue });
+  const schedule = useScheduleDraft('session-1');
+  const submit = useChatInputSubmit({
+    ...makeParams(value, setValue),
+    scheduleDraft: schedule,
+    onComposerDraftOptimisticClear: draft.noteOptimisticClear,
+    onComposerDraftSendSettled: draft.noteSendSettled,
+  });
+  return { value, notice: draft.notice, pendingScheduleDraft: schedule.pendingScheduleDraft, handleSubmit: submit.handleSubmit };
+}
+
+const waitPastDraftDebounce = () => new Promise((resolve) => setTimeout(resolve, COMPOSER_DRAFT_DEBOUNCE_MS + 100));
 
 async function send() {
   const view = renderHook(() => useComposer());
@@ -197,6 +215,31 @@ describe('/schedule 解析回复撞 max_tokens', () => {
       { reason: 'parse_failed', code: 'PARSE_ERROR' },
       { reason: 'no_schedule_intent', code: undefined },
     ]);
+  });
+
+  it('截断后原命令回到输入框、再按 Enter 出确认卡：卡旁不冒「上次输入框里还有文字」，成功后存稿删掉', async () => {
+    localStorage.clear();
+    h.chat
+      .mockResolvedValueOnce(truncated).mockResolvedValueOnce(truncated)
+      .mockResolvedValueOnce(truncated).mockResolvedValueOnce(complete);
+    const view = renderHook(() => useComposerWithDraftStore());
+    await act(async () => {
+      await view.result.current.handleSubmit({ preventDefault: vi.fn() } as never);
+    });
+    expect(view.result.current.value).toBe(command);
+    expect(view.result.current.notice).toBeNull();
+    // 用户读失败提示的工夫里，还回来的原命令已按防抖落成存稿
+    await act(waitPastDraftDebounce);
+
+    await act(async () => {
+      await view.result.current.handleSubmit({ preventDefault: vi.fn() } as never);
+    });
+    expect(view.result.current.pendingScheduleDraft?.input).toMatchObject({ name: '每周邮件周报' });
+    expect(view.result.current.value).toBe('');
+    expect(view.result.current.notice).toBeNull();
+    await act(waitPastDraftDebounce);
+    expect(view.result.current.notice).toBeNull();
+    localStorage.clear();
   });
 
   it('等待期间已经输入新内容 → 不覆盖；已切到别的会话 → 不把命令带过去', async () => {

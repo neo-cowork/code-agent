@@ -564,13 +564,17 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         return;
       }
       addToInputHistory(commandValue);
+      // 与普通发送同一套草稿保管：解析期间存稿不被当成「上次输入框里还有文字」亮出来，
+      // 出了确认卡才删稿，失败保留（还回输入框的原命令重发时也不会闪那条提示）。
+      onComposerDraftOptimisticClear?.();
       clearDraft();
       discardPendingResend();
       clearPendingCommand();
       setVoiceInputContext(null);
       const sessionAtSubmit = useSessionStore.getState().currentSessionId;
-      if (!(await runScheduleCreation(parsed.description))
-        && useSessionStore.getState().currentSessionId === sessionAtSubmit) {
+      const created = await runScheduleCreation(parsed.description);
+      onComposerDraftSendSettled?.(created ? 'success' : 'failure');
+      if (!created && useSessionStore.getState().currentSessionId === sessionAtSubmit) {
         // 没出确认卡：原命令还回输入框，用户改短后可直接重发。等待期间已经打了新字不覆盖；
         // 已切到别的会话不还（输入框按会话清空，见 useChatInputSessionScope）。
         setValue((current) => (current.trim() ? current : commandValue));
