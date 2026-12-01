@@ -7,6 +7,7 @@ type ReplyEgressLeakCategory =
   | InternalTextFormat
   | 'invented_cause'
   | 'command_handoff'
+  | 'raw_execution_detail'
   | 'mechanism_talk'
   | 'english_reply_to_zh';
 
@@ -68,12 +69,26 @@ const COMMAND_HANDOFF_REGEXES: readonly RegExp[] = [
 
 const PERMISSION_SETTINGS_QUESTION_RE = /(?:权限|授权)[^。！？\n]{0,12}(?:设置|配置)|(?:设置|配置)[^。！？\n]{0,12}(?:权限|授权)|\bpermission\s+settings\b/i;
 
+const RAW_EXECUTION_DETAIL_REGEXES: readonly RegExp[] = [
+  // Log only the directory prefix: a full match could include a local account or filename.
+  /(?<![\w/.-])\/(?:Users\/|private\/|var\/folders\/|tmp(?:\/|(?=[\s`"'，。]|$)))/g,
+  /(?:退出码|\bexit code)\s*[:：]?\s*\d+\b/gi,
+  /\b(?:No such file or directory|fetch failed|ENOENT|ECONNREFUSED|SSL_ERROR_SYSCALL|command not found)\b/gi,
+];
+
 function userExplicitlyRequestsCommand(userText: string): boolean {
   // A request to perform an action (or "do not give me a command") is not a request for its command.
   const requests = userText.split(/[。！？.!?\n]/).filter((part) =>
     !/(?:不要|不用|别|不需要|无需).{0,12}(?:命令|指令)|\b(?:do not|don't|no need to)\b.{0,30}\bcommand\b/i.test(part));
   return requests.some((part) =>
     /(?:给我|发我|提供|告诉我|只要|索要)[^，。！？\n]{0,40}(?:命令|指令)|(?:命令|指令)[^，。！？\n]{0,16}(?:给我|发我)|(?:什么|哪条|哪个)(?:命令|指令)|\b(?:give|show|send)\s+me\b.{0,80}\bcommand\b|\b(?:what|which)\s+(?:is\s+the\s+)?command\b/i.test(part));
+}
+
+function userExplicitlyRequestsPath(userText: string): boolean {
+  const requests = userText.split(/[。！？!?\n]|(?<=\.)\s/).filter((part) =>
+    !/(?:不要|不用|别|不需要|无需).{0,12}路径|\b(?:do not|don't|no need to)\b.{0,30}\bpath\b/i.test(part));
+  return requests.some((part) =>
+    /(?:给我|发我|提供|告诉我|显示|贴出)[^，。！？\n]{0,32}(?:完整|绝对|全)路径|(?:完整|绝对|全)路径[^，。！？\n]{0,16}(?:是什么|在哪|多少|发我|给我)|\b(?:give|show|send|tell)\s+me\b.{0,80}\b(?:full|absolute)\s+(?:file\s+)?path\b|\bwhat(?:\s+is|'s)\s+(?:the\s+)?(?:full|absolute)\s+(?:file\s+)?path\b/i.test(part));
 }
 
 const EXPLICIT_ENGLISH_REQUEST_REGEXES: readonly RegExp[] = [
@@ -108,6 +123,8 @@ export function detectReplyEgressLeaks(
   }
 
   const userText = extractUserRequest(turnUserText);
+  const requestsCommand = userExplicitlyRequestsCommand(userText);
+  const allowsExecutionDetail = requestsCommand || userExplicitlyRequestsPath(userText);
   const categories: ReplyEgressLeakCategory[] = [];
   const matchedTokens: string[] = [];
 
@@ -125,8 +142,19 @@ export function detectReplyEgressLeaks(
   };
 
   for (const leak of detectInternalTextLeaks(outsideFences)) {
+    if (leak.format === 'temp_path' && allowsExecutionDetail) continue;
     addCategory(leak.format);
-    addToken(leak.sample);
+    // The legacy temp-path detector also returns the path body; avoid logging it here.
+    if (leak.format !== 'temp_path') addToken(leak.sample);
+  }
+
+  if (!allowsExecutionDetail) {
+    for (const regex of RAW_EXECUTION_DETAIL_REGEXES) {
+      for (const [match] of outsideFences.matchAll(regex)) {
+        addCategory('raw_execution_detail');
+        addToken(match);
+      }
+    }
   }
 
   for (const regex of MECHANISM_TALK_REGEXES) {
@@ -165,7 +193,7 @@ export function detectReplyEgressLeaks(
     }
   }
 
-  if (!userExplicitlyRequestsCommand(userText)) {
+  if (!requestsCommand) {
     for (const regex of COMMAND_HANDOFF_REGEXES) {
       for (const match of outsideFences.matchAll(regex)) {
         addCategory('command_handoff');
