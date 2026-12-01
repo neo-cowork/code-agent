@@ -10,7 +10,6 @@ import { getSessionManager } from '../../../src/host/services';
 import { initTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
 import { overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
 import { executeMcpInvoke } from '../../../src/host/tools/modules/mcp/mcpInvoke';
-import type { ToolContext } from '../../../src/host/tools/types';
 import type { McpAppResourceView } from '../../../src/shared/contract/mcpApp';
 
 // N-CONNECTOR-APP-CARDS-VIEW 验收②：带 _meta.ui.resourceUri 的工具，宿主经 resources/read 取界面，
@@ -150,7 +149,13 @@ describe('mcp readAppResource against a real stdio MCP Apps server', () => {
 
       const modelResult = await executeMcpInvoke(
         { server: 'clock', tool: 'clock-refresh' },
-        { abortSignal: new AbortController().signal } as ToolContext,
+        {
+          sessionId,
+          workingDir: directory,
+          abortSignal: new AbortController().signal,
+          logger: loggerMocks,
+          emit: (event) => { events.push(event); },
+        },
         async () => ({ allow: true }),
       );
       expect(modelResult).toMatchObject({ ok: false, code: 'TOOL_NOT_VISIBLE_TO_MODEL' });
