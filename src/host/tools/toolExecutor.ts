@@ -2477,7 +2477,7 @@ export class ToolExecutor {
 
       // 执行侧溯源随请求上抛（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：orchestratorPermissions
       // 记进「Approval request raised」日志后剥掉——不进 permission_request 事件/停车 payload。
-      // skillBoundary 只抄 SkillToolBoundary 上存在的字段（skillName/allowedTools/strict），不发明 source。
+      // skillBoundary 仅在执行边界提供 source 时记录它。
       permissionRequest.origin = {
         ledgerOrigin: this.ledgerOrigin,
         ...(boundaryViolation ? {
@@ -2485,6 +2485,7 @@ export class ToolExecutor {
             skillName: boundaryViolation.skillName,
             allowedTools: [...boundaryViolation.allowedTools],
             ...(boundaryViolation.strict ? { strict: true } : {}),
+            ...(boundaryViolation.source !== undefined ? { source: boundaryViolation.source } : {}),
           },
         } : {}),
       };
