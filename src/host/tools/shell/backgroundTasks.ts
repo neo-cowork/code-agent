@@ -58,6 +58,7 @@ export interface TaskState {
   ownerAgentId?: string;
   sandboxed?: boolean;
   stoppedByRequest?: boolean;
+  stoppedByUser?: boolean;
   /** 被最长运行时间上限终止（区别于用户 Stop 与普通失败） */
   timedOut?: boolean;
   terminalEventEmitted?: boolean;
@@ -80,6 +81,7 @@ export interface TaskInfo {
   exitCode?: number;
   outputFile: string;
   stoppedByRequest?: boolean;
+  stoppedByUser?: boolean;
   timedOut?: boolean;
   maxRuntime?: number;
 }
@@ -207,6 +209,7 @@ function toTaskInfo(task: TaskState): TaskInfo {
     exitCode: task.exitCode,
     outputFile: task.outputFile,
     ...(task.stoppedByRequest ? { stoppedByRequest: true } : {}),
+    ...(task.stoppedByUser ? { stoppedByUser: true } : {}),
     ...(task.timedOut ? { timedOut: true, maxRuntime: task.maxRuntime } : {}),
   };
 }
@@ -476,7 +479,7 @@ export function adoptBackgroundTask(
  */
 export async function killBackgroundTask(
   taskId: string,
-  options: { reason?: 'stop' | 'timeout' } = {},
+  options: { reason?: 'stop' | 'timeout' | 'user-stop' } = {},
 ): Promise<{ success: boolean; error?: string; message?: string }> {
   const task = backgroundTasks.get(taskId);
   if (!task) {
@@ -493,6 +496,7 @@ export async function killBackgroundTask(
 
     // 超时清扫不是用户/模型的停止请求：不打 stopped 标记，账本仍记 failed。
     if (wasRunning) {
+      if (options.reason === 'user-stop' && !task.stoppedByRequest && !task.timedOut) task.stoppedByUser = true;
       if (options.reason === 'timeout') task.timedOut = true;
       else task.stoppedByRequest = true;
     }

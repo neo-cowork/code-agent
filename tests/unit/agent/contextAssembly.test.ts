@@ -655,9 +655,9 @@ describe('ContextAssembly.buildModelMessages()', () => {
     },
     {
       category: '后台辅助块',
-      marker: '你已经在一个独立后台任务槽里，必须亲自执行这件任务。',
+      marker: '你已经在一个独立的后台任务里，必须亲自执行这件任务。',
       block: [
-        '你已经在一个独立后台任务槽里，必须亲自执行这件任务。',
+        '你已经在一个独立的后台任务里，必须亲自执行这件任务。',
         '禁止调用、搜索或建议 Task、TaskManager、spawn_agent、AgentSpawn、delegate_task、steer_task、cancel_task、task_status 等任务拆分或指挥台工具；上层已经完成任务拆分。',
       ].join('\n'),
       liveVoice: false,

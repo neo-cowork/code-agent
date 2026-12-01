@@ -65,7 +65,7 @@ describe('ToolExecutor subagentPolicy gate', () => {
     });
 
     expect(result.success).toBe(false);
-    expect(result.error).toContain('Denied by subagent permission policy');
+    expect(result.error).toContain('This background task cannot do this step');
     expect(check).toHaveBeenCalledWith('read_file', { file_path: '/tmp/x' });
     expect(resolverState.execute).not.toHaveBeenCalled();
   });

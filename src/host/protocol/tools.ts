@@ -27,7 +27,7 @@ import type {
   ConversationExecutionIntent,
   WorkbenchToolScope,
 } from '@shared/contract/conversationEnvelope';
-import type { PermissionApprovalSource, PermissionDenialSource, PermissionRequestReason } from '@shared/contract/permission';
+import type { PermissionApprovalSource, PermissionDenialSource, PermissionRequestReason, PermissionRequestOrigin } from '@shared/contract/permission';
 import type { SwarmRunScope } from '@shared/contract/swarm';
 import type { WorkspaceScope } from '@shared/contract/project';
 import type { AgentEvent } from './events';
@@ -412,6 +412,8 @@ export interface CanUseToolRequestHint {
   readonly reasonCode?: PermissionRequestReason;
   readonly dangerLevel?: 'normal' | 'warning' | 'danger';
   readonly decisionTrace?: unknown;
+  /** Host-internal 执行侧溯源（ledgerOrigin / skill 边界快照）；只进审批日志，不进 renderer 事件。 */
+  readonly origin?: PermissionRequestOrigin;
   /** True when a child ToolExecutor records its own ledger row for this forwarded ask. */
   readonly ledgerRecordedByChild?: boolean;
 }

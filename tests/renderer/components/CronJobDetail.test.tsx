@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 
@@ -27,6 +27,8 @@ import { cronClient } from '../../../src/renderer/services/cronClient';
 import { ChannelModal } from '../../../src/renderer/components/features/settings/tabs/ChannelsSettings';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
+import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import { DomainInvokeError, ipcService } from '../../../src/renderer/services/ipcService';
 
 function makeJob(overrides: Partial<CronJobDefinition>): CronJobDefinition {
   return {
@@ -50,6 +52,36 @@ afterEach(() => {
 });
 
 describe('CronJobDetail', () => {
+  it('shows the lost Mail state and opens Automation settings with visible errors', async () => {
+    const openSettings = vi.spyOn(ipcService, 'invokeDomain')
+      .mockRejectedValueOnce(new Error('System Settings did not respond'))
+      .mockRejectedValueOnce(new DomainInvokeError('INTERNAL_ERROR', `${IPC_DOMAINS.CONNECTOR}:openAutomationSettings failed`))
+      .mockResolvedValueOnce({ opened: true });
+    const job = makeJob({
+      scheduleType: 'event',
+      schedule: { type: 'event', source: 'connector', connector: 'mail', accountId: 'iCloud', eventName: 'message' },
+      mailSourceIssue: 'not-authorized',
+    });
+    try {
+      const { rerender } = render(<CronJobDetail job={job} />);
+      expect(screen.getByText('邮件授权已失效')).toBeTruthy();
+      expect(screen.getByText(/新邮件不会触发这个任务/)).toBeTruthy();
+      const button = screen.getByRole('button', { name: '去设置' });
+      fireEvent.click(button);
+      expect(openSettings).toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'openAutomationSettings');
+      expect((await screen.findByRole('alert')).textContent).toBe('System Settings did not respond');
+      fireEvent.click(button);
+      expect((await screen.findByRole('alert')).textContent).toBe('无法打开系统设置。');
+      fireEvent.click(button);
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      rerender(<CronJobDetail job={{ ...job, enabled: false }} />);
+      expect(screen.queryByText('邮件授权已失效')).toBeNull();
+      expect(screen.queryByRole('button', { name: '去设置' })).toBeNull();
+    } finally {
+      openSettings.mockRestore();
+    }
+  });
+
   describe('detail duration units', () => {
     const initialLanguage = useAppStore.getState().language;
     afterEach(() => useAppStore.setState({ language: initialLanguage }));

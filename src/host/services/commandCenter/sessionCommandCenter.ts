@@ -92,6 +92,8 @@ export interface SessionCommandTask {
   summary?: string;
   /** 模型侧结果文本：detail 规范化后按 SESSION_COMMAND_TASK_RESULT_MODEL_MAX_CHARS 封顶（超限带截断标记）；UI/账本仍读 240 字 summary。 */
   resultText?: string;
+  /** Public result when the model result carries private execution details. */
+  resultDisplayText?: string;
   stopped?: { content: string; kind: 'step_cap' | 'no_conclusion' | 'error' };
   /** 这个任务自己的工具调用确认产出的文件交付物（按 taskId 归属的 tool_call_end 累积，终态写进 [任务结果]）。 */
   deliverableArtifacts?: NormalizedToolArtifactMeta[];
@@ -309,6 +311,10 @@ export class SessionCommandCenter {
     return [...this.tasks(sessionId).values()]
       .sort((left, right) => left.createdAt - right.createdAt)
       .map((task) => ({ ...task }));
+  }
+
+  heldShellStatusForModel(taskId: string): string | undefined {
+    return this.shellHold.runningModelNote(taskId);
   }
 
   active(sessionId: string): SessionCommandTask[] {
@@ -615,11 +621,11 @@ export class SessionCommandCenter {
       const artifacts = Array.isArray(data?.artifacts)
         ? data.artifacts as NormalizedToolArtifactMeta[]
         : undefined;
-      const held = this.shellHold.hold(task.id, ({ note, exited }) => {
+      const held = this.shellHold.hold(task.id, ({ note, exited, modelNote }) => {
         // 命令已退出：命令结果就是结果，子 run 启动时的说明（「已启动…仍在运行」）已过时，不带入。
         // 到上限仍在运行：说明当前状态，并把启动说明明确标成早先的说明。
         const detail = exited || !conclusion ? note : `${note} 任务启动时的说明：${conclusion}`;
-        void this.settle(task, 'completed', detail, artifacts);
+        void this.settle(task, 'completed', detail, artifacts, true, modelNote);
       });
       if (held) {
         logger.info('Deferring task settlement until its background command exits', { taskId: task.id });
@@ -890,6 +896,7 @@ export class SessionCommandCenter {
     detail?: string,
     artifacts?: NormalizedToolArtifactMeta[],
     checkDelete = status === 'completed',
+    modelNote?: string,
   ): Promise<void> {
     if (TERMINAL.has(task.status)) return;
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
@@ -902,6 +909,7 @@ export class SessionCommandCenter {
       const locale = resolveSessionTaskResultLocale();
       const incomplete = getDeleteIncompleteText(locale);
       detail = incomplete.reason;
+      modelNote = undefined;
       task.stopped = {
         content: locale === 'en' ? `${incomplete.title}: ${incomplete.reason}` : `${incomplete.title}：${incomplete.reason}`,
         kind: 'error',
@@ -926,7 +934,8 @@ export class SessionCommandCenter {
     this.closePlanningRow(task);
     // 模型侧文本与 UI/账本 summary 分家：240 字硬切会截断 SSRF 拒绝提示里的
     // 「改走 Bash curl 审批」整句，前台拿不到可执行的下一步（FB-577）。
-    task.resultText = composeModelResultText(task, detail);
+    task.resultText = composeModelResultText(task, modelNote ?? detail);
+    if (modelNote !== undefined) task.resultDisplayText = detail;
     task.updatedAt = Date.now();
     this.projectTask(task);
     // A delete that left the file behind is a finished (failed) task, not a crash: if the sweeper already
