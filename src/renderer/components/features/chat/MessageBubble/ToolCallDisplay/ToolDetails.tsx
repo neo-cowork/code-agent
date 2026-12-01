@@ -33,8 +33,7 @@ import { projectLibraryEvidence } from '../../../../../services/libraryClient';
 import {
   humanizeToolError, localizeToolUserMessage,
   isRemindersReadAuthorizationFailure,
-  buildToolErrorActions,
-  resolveModelFacingErrorCopy,
+  buildToolErrorActions, resolveModelFacingErrorCopy,
   isToolInterruptionPlaceholder,
 } from '../../../../../utils/toolExecutionPresentation';
 import { hasCompletenessIssues, replaceCompletenessWarningInOutput } from '../../../../../utils/toolOutputCompletenessWarning';
@@ -176,10 +175,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const { t, language } = useI18n();
   const copy = t.rendererHumanPipe.toolDetails;
 
-  // 错误原文只写给模型的码（如缺收件人）与 userMessage 同待遇：只显示人话，不提供「查看原始错误」。
-  const userMessage = result?.userMessage === undefined
-    ? resolveModelFacingErrorCopy(result, t)
-    : localizeToolUserMessage(result.userMessage, t);
+  const userMessage = result?.userMessage === undefined ? resolveModelFacingErrorCopy(result, t) : localizeToolUserMessage(result.userMessage, t);
   const displayError = userMessage ?? result?.error;
   const structuredHostReason = isHostReasonPayload(readHostReasonFromMetadata(result?.metadata));
   const humanError = userMessage === undefined
