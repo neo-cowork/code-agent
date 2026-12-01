@@ -4,6 +4,7 @@ import { resolveBackgroundRunSettlement, settleBackgroundRun, type BackgroundRun
 import type { getBackgroundTaskManager } from './backgroundTaskManager';
 
 const logger = createLogger('BackgroundSettlementHold');
+const childLogger = createLogger('BackgroundChildSettlement');
 type SettlementManager = Pick<ReturnType<typeof getBackgroundTaskManager>, 'isTaskRunning' | 'markCompleted' | 'markFailed'>;
 type Completion = { summary?: string; duration?: number };
 type Outcome = { manager: SettlementManager; input: BackgroundRunSettlementInput; completion?: Completion };
@@ -264,8 +265,11 @@ export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPat
     if (inFlightChildren(sessionId, runId) === 0) {
       foregroundTerminalByRun.delete(runId);
     }
-    if (!isPrimaryRunActive(sessionId)) {
-      logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'no_hold', sessionId, runId, childId: id });
+    const details = { reason: 'no_hold', sessionId, runId, childId: id };
+    if (isPrimaryRunActive(sessionId)) {
+      childLogger.debug('BACKGROUND_SETTLEMENT_SKIPPED', details);
+    } else {
+      logger.info('BACKGROUND_SETTLEMENT_SKIPPED', details);
     }
     return background;
   }
