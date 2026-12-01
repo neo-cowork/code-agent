@@ -20,7 +20,6 @@ import { getSwarmLaunchApprovalGate } from '../host/agent/swarmLaunchApproval';
 import { isApprovePermissionResponse } from '../shared/contract/permission';
 import { deliverForegroundPermissionResponse } from './foregroundPermissionRegistry';
 import { broadcastSSE } from './helpers/sse';
-import { envelopeWebAgentEvent } from './helpers/agentStreamCursor';
 import type { PermissionDeliveryOutcome, PermissionResponse } from '../shared/contract/permission';
 import type { PermissionRequest } from '../shared/contract';
 import type { PendingDevPermissionRequest } from './routes/dev';
@@ -289,10 +288,10 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
     const result = await deliverInner(event, ...args);
     const source = result.success ? (result.data as { source?: unknown } | undefined)?.source : undefined;
     if (answered && (source === 'foreground-permission-island' || source === 'task-manager')) {
-      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelopeWebAgentEvent(answered.sessionId ?? 'global', {
-        type: 'permission_request',
-        data: { ...answered, resolved: true },
-      }));
+      broadcastSSE(IPC_CHANNELS.PERMISSION_SYNC, {
+        sessionId: answered.sessionId ?? 'global',
+        request: { ...answered, resolved: true },
+      });
     }
     return result;
   };

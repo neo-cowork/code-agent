@@ -5,6 +5,7 @@ import { createLogger } from '../../../utils/logger';
 import { useAppStore } from '../../../stores/appStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import ipcService from '../../../services/ipcService';
+import { IPC_CHANNELS } from '@shared/ipc';
 import type { AgentEffectsProps } from '../useAgentEffects';
 
 const logger = createLogger('useAgent');
@@ -203,7 +204,7 @@ export const usePermissionQueueEffects = ({
   ]);
 
   useEffect(() => {
-    const unsubscribe = ipcService.on('agent:event', (event: AgentEvent) => {
+    const apply = (event: AgentEvent) => {
       applyPermissionQueueEvent(event, {
         clearForegroundPermissionRequestsForSession: (sessionId) =>
           useAppStore.getState().clearForegroundPermissionRequestsForSession(sessionId),
@@ -228,10 +229,16 @@ export const usePermissionQueueEffects = ({
         recordPermissionDecision: useAppStore.getState().recordPermissionDecision,
         dismissPermissionRequest: useAppStore.getState().dismissPermissionRequest,
       });
+    };
+    const unsubscribe = ipcService.on('agent:event', apply);
+    // 别的窗口发起的直连轮：host 把审批请求/裁决经不带 seq 的同步通道发给本窗口，走同一套落账逻辑。
+    const unsubscribeSync = ipcService.on(IPC_CHANNELS.PERMISSION_SYNC, ({ sessionId, request }) => {
+      apply({ type: 'permission_request', data: request, sessionId });
     });
 
     return () => {
       unsubscribe?.();
+      unsubscribeSync?.();
     };
   }, [
     updateMessage,

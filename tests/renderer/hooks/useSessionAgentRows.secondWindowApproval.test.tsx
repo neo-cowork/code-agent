@@ -3,8 +3,9 @@
 // N-WF-STALL-SPAWN-AGENT-RW1201：第二个窗口里，等审批的子代理行不被报「暂无进展」
 // ----------------------------------------------------------------------------
 // 整条链都是真的：host 的 AgentRunController 发出子代理的审批请求（发起窗口的响应流开着）→
-// 真实的 SSE 广播写进「第二窗口」的连接 → 解析出那一帧 → renderer 的 applyPermissionQueueEvent
-// 落进真实的 appStore → useSessionAgentRows + useAgentRowStallLevels 在假时钟下推进。
+// 真实的 SSE 广播写进「第二窗口」的连接 → 解析出那一帧 → 按 httpTransport 的方式按通道分发给
+// 真实的 usePermissionQueueEffects（落进真实的 appStore）→ useSessionAgentRows +
+// useAgentRowStallLevels 在假时钟下推进。
 // 请求形状取自 2026-12-01 真跑里第二窗口收到的帧（agentId/runId/parentToolUseId/decisionTrace…）。
 // ============================================================================
 import { act, cleanup, renderHook } from '@testing-library/react';
@@ -13,6 +14,21 @@ import type { Response } from 'express';
 import type { AgentTreeNode, AgentTreeSnapshot } from '../../../src/shared/contract/agentTree';
 
 const runtime = vi.hoisted(() => ({ snapshot: null as unknown }));
+// 第二窗口的 ipcService.on 订阅表：按通道名分发，等同 httpTransport 对 /api/events 帧的处理
+const ipcListeners = vi.hoisted(() => new Map<string, Set<(payload: unknown) => void>>());
+
+vi.mock('../../../src/renderer/services/ipcService', () => ({
+  default: {
+    on: (channel: string, callback: (payload: unknown) => void) => {
+      const set = ipcListeners.get(channel) ?? new Set();
+      set.add(callback);
+      ipcListeners.set(channel, set);
+      return () => { set.delete(callback); };
+    },
+    invoke: async () => undefined,
+    isAvailable: () => false,
+  },
+}));
 
 vi.mock('../../../src/renderer/components/features/expert/SessionMemberBar', () => ({
   useSessionMembers: () => [],
@@ -34,7 +50,7 @@ import {
   unregisterForegroundPermissionIsland,
 } from '../../../src/web/foregroundPermissionRegistry';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
-import { applyPermissionQueueEvent } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
+import { usePermissionQueueEffects } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
 import { useAgentRowStallLevels } from '../../../src/renderer/hooks/useAgentRowStallLevels';
 import { useSessionAgentRows } from '../../../src/renderer/hooks/useSessionAgentRows';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -81,39 +97,18 @@ function frameResponse(): { res: Response; frames: string[] } {
   };
 }
 
-/** 第二窗口真收到的 agent:event：取 SSE 帧里的 data 行解析出 args（httpTransport 分发给监听器的就是它）。 */
-function secondWindowEvents(frames: string[]): Array<{ type: string; data?: unknown; sessionId?: string }> {
+type SecondWindowFrame = { channel: string; args: unknown };
+
+/** 第二窗口真收到的 SSE 帧：取 `data:` 行解析出 {channel, args}（httpTransport 按 channel 分发的就是它）。 */
+function secondWindowFrames(frames: string[]): SecondWindowFrame[] {
   return frames
     .flatMap((frame) => frame.split('\n').filter((line) => line.startsWith('data: ')))
-    .map((line) => JSON.parse(line.slice('data: '.length)) as { channel: string; args: never })
-    .filter((frame) => frame.channel === 'agent:event')
-    .map((frame) => frame.args);
+    .map((line) => JSON.parse(line.slice('data: '.length)) as SecondWindowFrame);
 }
 
-/** 与 usePermissionQueueEffects 里 ipcService.on('agent:event') 同一份接线，落进真实 store。 */
-function deliverToSecondWindow(event: { type: string; data?: unknown; sessionId?: string }): void {
-  const app = useAppStore.getState();
-  act(() => {
-    applyPermissionQueueEvent(event, {
-      clearForegroundPermissionRequestsForSession: (id) => useAppStore.getState().clearForegroundPermissionRequestsForSession(id),
-      removePermissionRequestsForBackgroundRun: (identity) => useAppStore.getState().removePermissionRequestsForBackgroundRun(identity),
-      debug: () => undefined,
-      enqueuePermissionRequest: app.enqueuePermissionRequest,
-      getCurrentSessionId: () => useSessionStore.getState().currentSessionId,
-      hasPermissionRequest: (requestId) => {
-        const state = useAppStore.getState();
-        if (state.pendingPermissionRequest?.id === requestId) return true;
-        return Object.values(state.queuedPermissionRequests).some((queue) => queue.some((request) => request.id === requestId));
-      },
-      getPendingPermissionRequest: () => useAppStore.getState().pendingPermissionRequest,
-      markSessionUnread: () => undefined,
-      now: Date.now,
-      setLastEventAt: () => undefined,
-      setPendingPermissionRequest: app.setPendingPermissionRequest,
-      recordPermissionDecision: app.recordPermissionDecision,
-      dismissPermissionRequest: app.dismissPermissionRequest,
-    });
-  });
+/** 与 httpTransport.dispatchSSEPayload 同口径：按通道名交给已订阅的监听器。 */
+function deliverToSecondWindow(frame: SecondWindowFrame): void {
+  act(() => { ipcListeners.get(frame.channel)?.forEach((listener) => listener(frame.args)); });
 }
 
 function agentNode(): AgentTreeNode {
@@ -125,6 +120,17 @@ function agentNode(): AgentTreeNode {
 }
 
 function useRowLevel() {
+  // 第二窗口里真实的审批队列接线（订阅同步通道、落进 appStore）
+  const app = useAppStore();
+  usePermissionQueueEffects({
+    currentSessionId: SESSION_ID,
+    pendingPermissionRequest: app.pendingPermissionRequest,
+    pendingPermissionSessionId: app.pendingPermissionSessionId,
+    enqueuePermissionRequest: app.enqueuePermissionRequest,
+    setPendingPermissionRequest: app.setPendingPermissionRequest,
+    shiftQueuedPermissionRequest: app.shiftQueuedPermissionRequest,
+    lastEventAtRef: { current: 0 },
+  } as never);
   const { rows } = useSessionAgentRows(SESSION_ID);
   const levels = useAgentRowStallLevels(rows);
   const row = rows.find((candidate) => candidate.key === AGENT_ID);
@@ -145,6 +151,7 @@ describe('第二个窗口的子代理行：等审批不被报「暂无进展」'
       generatedAt: T0, roots: nodes, nodes,
       summary: { total: 1, running: 1, completed: 0, failed: 0, cancelled: 0, blocked: 0, withWorktree: 0, ownershipConflicts: [] },
     } satisfies AgentTreeSnapshot;
+    ipcListeners.clear();
     useSessionStore.setState({ currentSessionId: SESSION_ID });
     useAppStore.setState({ pendingPermissionRequest: null, pendingPermissionSessionId: null, queuedPermissionRequests: {}, activeAgentId: null });
     secondWindow = frameResponse();
@@ -170,9 +177,9 @@ describe('第二个窗口的子代理行：等审批不被报「暂无进展」'
 
     controller.emitAgentEvent({ type: 'permission_request', data: childWriteApproval } as never);
     controller.flush();
-    const events = secondWindowEvents(secondWindow.frames);
-    expect(events.map((event) => event.type)).toEqual(['permission_request']);
-    for (const event of events) deliverToSecondWindow(event);
+    const frames = secondWindowFrames(secondWindow.frames);
+    expect(frames.map((frame) => frame.channel)).toEqual(['agent:permission-sync']);
+    for (const frame of frames) deliverToSecondWindow(frame);
 
     expect(result.current.hold).toBe('approval');
     await tick(125_000);
@@ -183,7 +190,7 @@ describe('第二个窗口的子代理行：等审批不被报「暂无进展」'
 
   it('对照：第二窗口什么都没收到（修复前的样子）→ 同一行 2 分钟后被报 quiet', async () => {
     const { result } = renderHook(useRowLevel);
-    expect(secondWindowEvents(secondWindow.frames)).toEqual([]);
+    expect(secondWindowFrames(secondWindow.frames)).toEqual([]);
     await tick(125_000);
     expect(result.current).toEqual({ hold: undefined, level: 'quiet' });
   });
@@ -213,7 +220,7 @@ describe('第二个窗口的子代理行：等审批不被报「暂无进展」'
         type: 'file_write', tool: 'Write', sessionId: SESSION_ID, agentId: AGENT_ID, runId: RUN_ID, reason: 'gate', details: {},
       } as never);
       controller.flush();
-      for (const event of secondWindowEvents(secondWindow.frames)) deliverToSecondWindow(event);
+      for (const frame of secondWindowFrames(secondWindow.frames)) deliverToSecondWindow(frame);
       await tick(125_000);
       expect(result.current).toEqual({ hold: 'approval', level: 'none' });
 
@@ -222,10 +229,12 @@ describe('第二个窗口的子代理行：等审批不被报「暂无进展」'
       await expect(handlers.get(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE)!(null, requestId, 'allow', SESSION_ID))
         .resolves.toMatchObject({ success: true });
       await expect(approval).resolves.toMatchObject({ approved: true });
-      const resolved = secondWindowEvents(secondWindow.frames.slice(before));
+      const resolved = secondWindowFrames(secondWindow.frames.slice(before));
       expect(resolved).toHaveLength(1);
-      expect(resolved[0].data).toMatchObject({ id: requestId, agentId: AGENT_ID, resolved: true });
-      expect((resolved[0].data as Record<string, unknown>).decision).toBeUndefined();
+      expect(resolved[0].channel).toBe('agent:permission-sync');
+      const request = (resolved[0].args as { request: Record<string, unknown> }).request;
+      expect(request).toMatchObject({ id: requestId, agentId: AGENT_ID, resolved: true });
+      expect(request.decision).toBeUndefined();
       deliverToSecondWindow(resolved[0]);
 
       expect(useAppStore.getState().pendingPermissionRequest).toBeNull();

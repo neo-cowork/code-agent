@@ -42,9 +42,9 @@ function secondWindow(): { frames: string[] } {
 function approvalFrames(frames: string[]): Array<Record<string, unknown>> {
   return frames
     .flatMap((frame) => frame.split('\n').filter((line) => line.startsWith('data: ')))
-    .map((line) => JSON.parse(line.slice('data: '.length)) as { channel: string; args: { type?: string; data?: Record<string, unknown> } })
-    .filter((frame) => frame.channel === 'agent:event' && frame.args.type === 'permission_request')
-    .map((frame) => frame.args.data as Record<string, unknown>);
+    .map((line) => JSON.parse(line.slice('data: '.length)) as { channel: string; args: { request?: Record<string, unknown> } })
+    .filter((frame) => frame.channel === 'agent:permission-sync')
+    .map((frame) => frame.args.request as Record<string, unknown>);
 }
 
 describe('审批答完后广播给其他窗口', () => {
