@@ -1,4 +1,5 @@
 import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt } from '../../../services/commandCenter/delegationGuidance';
+import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
 import type {
   CanUseToolFn,
@@ -216,7 +217,7 @@ export async function executeDelegateTask(
       mode: 'normal',
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
-      toolScope: ctx.toolScope,
+      toolScope: inheritBackgroundToolScope(ctx),
       executionIntent: ctx.executionIntent,
     },
     parentRunId: ctx.runId,
