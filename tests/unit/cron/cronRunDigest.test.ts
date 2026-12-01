@@ -1,8 +1,28 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { buildCronAgentPrompt } from '../../../src/host/cron/cronAgentPrompt';
 import { countPendingReviewByTask, extractCronAlertText, groupRunsByTask, parseCronRunDigest } from '../../../src/shared/cronRunDigest';
+import { readableCronRunText } from '../../../src/shared/cronRunMessage';
 
 describe('parseCronRunDigest', () => {
+  it('strips a case-insensitive outcome anywhere in both the preview and full summary', () => {
+    const reason = 'Choose a working folder before running the weekly report.';
+    const tail = 'More detail. '.repeat(100).trim();
+    const reply = `<cron_summary>urgency: fyi\r\n${reason}\r\n  OuTcOmE: NoT_DoNe \r\n${tail}\r\nartifact: report.md</cron_summary>`;
+    const digest = parseCronRunDigest(reply);
+    expect(digest.notDone).toBe(true);
+    expect(digest.summary).toContain(reason);
+    expect(digest.summary).not.toMatch(/outcome:|not_done/i);
+    expect(digest.fullSummary).toBe(`urgency: fyi\n${reason}\n${tail}`);
+    expect(digest.artifacts).toEqual(['report.md']);
+    expect(readableCronRunText(reply)).toBe(`${reason}\n${tail}`);
+    expect(readableCronRunText('<cron_summary>outcome: not_done\nNo folder.</cron_summary>')).toBe('No folder.');
+  });
+
+  it('only interprets the exact outcome line inside a digest', () => {
+    expect(parseCronRunDigest('outcome: not_done\n<cron_summary>No new items.</cron_summary>'))
+      .toEqual({ artifacts: [], summary: 'No new items.' });
+  });
+
   it('extracts the summary and multiple artifact links from the first block', () => {
     expect(parseCronRunDigest(
       'ignored <cron_summary>\n完成日报\nartifact: /tmp/report.md\nARTIFACT: https://example.com/report\n</cron_summary> ignored',
@@ -70,6 +90,9 @@ describe('parseCronRunDigest', () => {
 });
 
 const plainLanguageSummaryInstruction = '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。';
+const incompleteOutcomeInstruction = '如果本次没有完成任务（例如缺少必要条件、必要步骤未获同意，或没有做出任务要求的结果），请在摘要中用日常用语说明原因，并在块内另起一行写 outcome: not_done。按要求检查后确认没有新情况属于完成任务，不要写这一行。';
+/** The fixed templates below use a Chinese task, so the summary language rule is the Chinese one. */
+const summaryLanguageInstruction = '摘要和没有完成的原因都用中文写。';
 
 describe('buildCronAgentPrompt delivery digest instruction', () => {
   it('includes the digest instruction in both modes and keeps snapshot guidance enabled', () => {
@@ -144,7 +167,9 @@ describe('buildCronAgentPrompt urgencyCriteria（N-CRON-MORNING-TRIAGE-URGENCY-R
   const deliveryDigest =
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + '摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（must_today = 今天需要用户处理，can_wait = 可以稍后处理，fyi = 仅供参考）。'
-    + plainLanguageSummaryInstruction;
+    + incompleteOutcomeInstruction
+    + plainLanguageSummaryInstruction
+    + summaryLanguageInstruction;
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';
   const snapshotGuidance = '回复末尾请用 <cron_snapshot>...</cron_snapshot> 包住本次需要记住的简短快照，供下次对比。';
   const expectedEnabled = ['检查微信', '', timeAnchor, '', denialInstruction, '', personalChatSourceRule, '', snapshotGuidance, '', deliveryDigest].join('\n');
@@ -225,7 +250,9 @@ describe('buildCronAgentPrompt notifyWhen（N-CRON-RESTATE-HUMAN-WHEN）', () =>
   const deliveryDigest =
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + '摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（must_today = 今天需要用户处理，can_wait = 可以稍后处理，fyi = 仅供参考）。'
-    + plainLanguageSummaryInstruction;
+    + incompleteOutcomeInstruction
+    + plainLanguageSummaryInstruction
+    + summaryLanguageInstruction;
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';
   const snapshotGuidance = '回复末尾请用 <cron_snapshot>...</cron_snapshot> 包住本次需要记住的简短快照，供下次对比。';
   const expectedEnabled = ['检查微信', '', timeAnchor, '', denialInstruction, '', personalChatSourceRule, '', snapshotGuidance, '', deliveryDigest].join('\n');

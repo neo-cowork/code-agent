@@ -5,7 +5,7 @@ import { parkedApprovalVoidedEn, parkedApprovalVoidedZh } from './parkedApproval
 import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels'; import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 import type { EventScheduleValidationReason } from '@shared/cronEventValidation';
 import { cronPermissionDeniedReasonText } from '@shared/cronPermissionDenied'; import { cronEditorChromeEn, cronEditorChromeZh } from './cronEditorChrome'; import { cronEventLimitsEn, cronEventLimitsZh } from './cronEventLimits';
-import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCopy';
+import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCopy'; import { cronRunIncompleteEn, cronRunIncompleteZh } from './cronRunIncomplete';
 // 自动化面板词条（features/cron 全家桶）—— zh/en 同文件相邻维护。
 // 独立文件避免 zh.ts/en.ts 撞 max-lines 棘轮（同 sidebar.ts / chatInput.ts 先例）。
 // 注：types.ts 里的 formatActionSummary/formatDateTime 等格式化函数文案暂未迁移
@@ -15,7 +15,7 @@ import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCop
 export const cronCenterZh = {
   ...automationPresentationZh,
   cronCenter: {
-    ...cronEditorChromeZh, ...cronEventLimitsZh,
+    ...cronEditorChromeZh, ...cronEventLimitsZh, ...cronRunIncompleteZh,
     ...cronCloudZh,
     parkedVoided: parkedApprovalVoidedZh,
     ...parkedApprovalInboxZh,
@@ -129,7 +129,6 @@ export const cronCenterZh = {
     permissionDeniedBadge: '需处理',
     permissionDeniedTitle: '有命令没获批准',
     permissionDeniedSentence: '「{summary}」没有获批准（{reason}），这次运行没有产出。',
-    permissionDeniedListSentence: '有操作没有获批准（{reason}），这次运行没有产出。',
     // 四条原因措辞与 host 完成通知同源（shared/cronPermissionDenied，Rework r2）
     permissionDeniedReasonUser: cronPermissionDeniedReasonText('user', 'zh'),
     permissionDeniedReasonTimeout: cronPermissionDeniedReasonText('timeout', 'zh'),
@@ -545,7 +544,7 @@ export const cronCenterZh = {
 export const cronCenterEn: typeof cronCenterZh = {
   ...automationPresentationEn,
   cronCenter: {
-    ...cronEditorChromeEn, ...cronEventLimitsEn,
+    ...cronEditorChromeEn, ...cronEventLimitsEn, ...cronRunIncompleteEn,
     ...cronCloudEn,
     parkedVoided: parkedApprovalVoidedEn,
     ...parkedApprovalInboxEn,
@@ -655,7 +654,6 @@ export const cronCenterEn: typeof cronCenterZh = {
     permissionDeniedBadge: 'Needs attention',
     permissionDeniedTitle: 'A command was not approved',
     permissionDeniedSentence: '“{summary}” was not approved ({reason}); this run produced nothing.',
-    permissionDeniedListSentence: 'An action was not approved ({reason}); this run produced nothing.',
     permissionDeniedReasonUser: cronPermissionDeniedReasonText('user', 'en'),
     permissionDeniedReasonTimeout: cronPermissionDeniedReasonText('timeout', 'en'),
     permissionDeniedReasonCancelled: cronPermissionDeniedReasonText('cancelled', 'en'),
