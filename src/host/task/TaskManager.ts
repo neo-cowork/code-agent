@@ -45,7 +45,7 @@ import { SESSION_COMMAND_CENTER_TOOL_NAMES } from '../../shared/constants/sessio
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
-import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryWithdrawalMarker } from './backgroundApprovalWithdrawal';
+import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
 import { auxiliaryRunSystemContext, resolveBackgroundRunTerminal } from './backgroundRunOutcome';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
@@ -1312,10 +1312,9 @@ export class TaskManager extends EventEmitter {
     if (finalSnapshot) {
       this.onAgentEvent!(sessionId, { type: 'message_snapshot', data: finalSnapshot });
     }
-    // An auxiliary cancellation belongs to its background task, not the
-    // foreground turn that may already be processing the next user message.
-    // The task lifecycle event still reports the cancellation to its owner.
-    if (eventKey === sessionId || event.type !== 'agent_cancelled') {
+    // Auxiliary lifecycle events must not change the foreground session's
+    // running state; task observers still receive the complete lifecycle.
+    if (!isAuxiliaryLifecycle(sessionId, eventKey, event)) {
       this.onAgentEvent!(sessionId, event);
     }
     this.notifyAgentEventObservers(sessionId, event, eventKey === sessionId ? undefined : eventKey);

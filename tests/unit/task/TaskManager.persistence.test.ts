@@ -342,11 +342,18 @@ describe('TaskManager message event persistence', () => {
     orchestratorMocks.sendMessage.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
     const run = manager.startBackgroundTask('task-cancel', 'session-1', 'background work');
     await vi.waitFor(() => expect(orchestratorMocks.configs).toHaveLength(1));
+    await orchestratorMocks.configs[0].onEvent({ type: 'turn_start', data: { turnId: 'aux-turn' } });
+    await orchestratorMocks.configs[0].onEvent({ type: 'turn_end', data: { turnId: 'aux-turn' } });
+    await orchestratorMocks.configs[0].onEvent({ type: 'agent_complete', data: null });
     await orchestratorMocks.configs[0].onEvent({ type: 'agent_cancelled', data: null });
     await orchestratorMocks.configs[0].onEvent({ type: 'message', data: {
       id: 'withdraw-marker', role: 'assistant', content: '[approval-withdrawn]', timestamp: 1,
     } });
     expect(broadcast).not.toHaveBeenCalledWith('session-1', expect.objectContaining({ type: 'agent_cancelled' }));
+    for (const type of ['turn_start', 'turn_end', 'agent_complete']) {
+      expect(broadcast).not.toHaveBeenCalledWith('session-1', expect.objectContaining({ type }));
+      expect(observer).toHaveBeenCalledWith('session-1', expect.objectContaining({ type }), 'task-cancel');
+    }
     expect(broadcast).not.toHaveBeenCalledWith('session-1', expect.objectContaining({ type: 'message' }));
     expect(sessionManagerState.addMessageToSession).not.toHaveBeenCalledWith('session-1', expect.objectContaining({ id: 'withdraw-marker' }));
     expect(observer).toHaveBeenCalledWith('session-1', expect.objectContaining({ type: 'agent_cancelled' }), 'task-cancel');

@@ -4,6 +4,10 @@ import type { AgentEvent } from '../../shared/contract';
 
 const logger = createLogger('BackgroundApprovalWithdrawal');
 
+export function isAuxiliaryLifecycle(sessionId: string, eventKey: string, event: AgentEvent): boolean {
+  return eventKey !== sessionId && ['turn_start', 'turn_end', 'agent_complete', 'agent_cancelled'].includes(event.type);
+}
+
 export function isAuxiliaryWithdrawalMarker(sessionId: string, eventKey: string, event: AgentEvent): boolean {
   return eventKey !== sessionId && event.type === 'message' && event.data?.role === 'assistant'
     && Boolean(event.data.content?.includes('[approval-withdrawn]'));
