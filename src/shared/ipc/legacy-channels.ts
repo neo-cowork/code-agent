@@ -329,6 +329,8 @@ export const IPC_CHANNELS = {
   // In-App HTML validation
   IN_APP_VALIDATION_REQUEST: 'in-app-validation:request',
   STALL_NOTICE: 'agent:stall-notice',
+  // 同会话其他窗口的审批同步：不进 agent:event 的会话序号账（见 agentRunController.emitSSE）
+  PERMISSION_SYNC: 'agent:permission-sync',
   IN_APP_VALIDATION_RESULT: 'in-app-validation:result',
 
   // Swarm channels (Agent Swarm 监控)

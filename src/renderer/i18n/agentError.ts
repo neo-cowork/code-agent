@@ -49,6 +49,10 @@ const hostReasonZh = {
   [HostReasonCode.UploadExpired]: { summary: '这个上传的文件已过期，读取不了', detail: '请重新上传该文件。' },
   [HostReasonCode.ToolArgsInvalid]: { summary: '{toolName}的调用缺少必要信息，没有执行' },
   [HostReasonCode.ForeignDataDir]: { summary: FOREIGN_SLOT_DENIAL_ZH, detail: '需要的话，直接告诉 Neo 你想找什么。' },
+  [HostReasonCode.SubagentStepDenied]: {
+    summary: '这个后台任务不能执行这一步',
+    detail: 'Neo 会跳过这一步，并告诉你哪些事没做。如果还需要做这一步，可以在聊天里请 Neo 帮你做。',
+  },
 } satisfies Record<HostReasonCode, { summary: string; detail?: string }>;
 
 const hostReasonEn: typeof hostReasonZh = {
@@ -97,6 +101,10 @@ const hostReasonEn: typeof hostReasonZh = {
   [HostReasonCode.UploadExpired]: { summary: 'This uploaded file has expired and cannot be read', detail: 'Please upload the file again.' },
   [HostReasonCode.ToolArgsInvalid]: { summary: 'This action was missing required information and did not run' },
   [HostReasonCode.ForeignDataDir]: { summary: 'This belongs to a separate Neo data directory and cannot be read from here', detail: 'If you need something from it, just tell Neo what you are looking for.' },
+  [HostReasonCode.SubagentStepDenied]: {
+    summary: 'This background task cannot do this step',
+    detail: 'Neo will skip this step and tell you what was left undone. If you still need it, ask Neo to do it in the chat.',
+  },
 };
 // agentError 域词条（AgentErrorCard 会话区错误卡片）—— zh/en 同文件相邻维护。
 // 卡片文案按 category 表驱动：title 一句话说发生了什么，suggestion 给建议动作，

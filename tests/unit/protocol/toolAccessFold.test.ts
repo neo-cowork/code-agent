@@ -340,6 +340,23 @@ describe('tool access expression', () => {
       kind: 'read',
       domain: { type: 'named', name: 'pty:pty-7' },
     }]);
+    const attached = resolveExpression('workspaceFiles(args.attachments)', {
+      attachments: ['/tmp/connector-segments/report.md', '/tmp/connector-segments/notes.md'],
+    });
+    expect(attached).toHaveLength(2);
+    expect(attached.every((access) => access.kind === 'read' && access.domain.type === 'path')).toBe(true);
+    expect(resolveExpression('workspaceFiles(args.attachments)', {})).toEqual([{
+      kind: 'readwrite',
+      domain: { type: 'unknown' },
+    }]);
+    expect(resolveExpression('workspaceFiles(args.attachments)', { attachments: [] })).toEqual([{
+      kind: 'readwrite',
+      domain: { type: 'unknown' },
+    }]);
+    expect(resolveExpression('workspaceFiles(args.attachments)', { attachments: ['*.md'] })).toEqual([{
+      kind: 'read',
+      domain: { type: 'unknown' },
+    }]);
     expect((globalThis as Record<string, unknown>)[marker]).toBeUndefined();
   });
 
