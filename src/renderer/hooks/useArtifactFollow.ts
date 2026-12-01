@@ -108,6 +108,8 @@ export function useArtifactFollow(): void {
     };
 
     const settleFollow = (call: FollowedCall, result: ToolResult) => {
+      if (result.metadata?.evidenceKind === 'file_read') return;
+
       const workingDirectory = useAppStore.getState().workingDirectory;
       const resultPath = artifactPathFromToolResult(result, workingDirectory);
       const path = resultPath ?? call.path;

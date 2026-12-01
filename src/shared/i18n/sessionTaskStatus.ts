@@ -20,7 +20,7 @@ export function sessionTaskStatusLabel(status: string, locale: Locale = 'zh'): s
 
 /** delegate_task 受理 / 排队 / 续跟的回执句（父模型会照抄给用户，所以跟界面语言走）。 */
 export function formatDelegateTaskReceipt(locale: Locale, input: {
-  outcome: 'started' | 'queued' | 'reused';
+  outcome: 'started' | 'queued' | 'reused' | 'already_running';
   shortName: string;
   status: string;
   detail?: string;
@@ -33,6 +33,9 @@ export function formatDelegateTaskReceipt(locale: Locale, input: {
     const retry = retryOf
       ? `这是第 ${attempt} 次尝试；上一次${label(retryOf.status)}${retryOf.detail ? `：${retryOf.detail}` : '。'}`
       : '';
+    if (input.outcome === 'already_running') {
+      return `「${shortName}」还在做，这次没有再开一份。完成后会在这里告诉你结果。`;
+    }
     if (input.outcome === 'reused') {
       return `继续跟踪「${shortName}」，当前${label(status)}${detail ? `：${detail}` : '。'}${attempt > 1 ? `这是第 ${attempt} 次尝试。` : ''}`;
     }
@@ -42,9 +45,12 @@ export function formatDelegateTaskReceipt(locale: Locale, input: {
   const retry = retryOf
     ? ` This is attempt ${attempt}; the previous one was ${label(retryOf.status)}${retryOf.detail ? `: ${retryOf.detail}` : '.'}`
     : '';
+  if (input.outcome === 'already_running') {
+    return `"${shortName}" is still in progress, so this turn did not start another copy. I will report the result here when it finishes.`;
+  }
   if (input.outcome === 'reused') {
     return `Still tracking "${shortName}"; it is currently ${label(status)}${detail ? `: ${detail}` : '.'}${attempt > 1 ? ` This is attempt ${attempt}.` : ''}`;
   }
-  if (input.outcome === 'queued') return `"${shortName}" is queued and will start automatically when a slot is free.${retry}`;
+  if (input.outcome === 'queued') return `"${shortName}" is queued and will start automatically when an earlier task finishes.${retry}`;
   return `Background task "${shortName}" has started and is not finished yet; I will report the result here when it is done.${retry}`;
 }
