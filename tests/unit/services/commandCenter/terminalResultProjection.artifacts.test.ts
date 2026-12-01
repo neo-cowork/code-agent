@@ -122,4 +122,12 @@ describe('background command failure result', () => {
     expect(message.content).toContain(rawDetail);
     expect(message.metadata?.backgroundTaskResult).toMatchObject({ summary: detail, outcome: task.outcome });
   });
+
+  it('uses a plain summary when a failed result carries execution details only in its report', () => {
+    const report = '打不开网页。程序退出码 7，无法建立连接。';
+    const message = buildSessionTaskResultMessage({ id: task.id, shortName: task.shortName }, 'failed', report);
+
+    expect(message.content).toContain(report);
+    expect(message.metadata?.backgroundTaskResult?.summary).toBe(detail);
+  });
 });

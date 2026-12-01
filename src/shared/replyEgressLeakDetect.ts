@@ -76,6 +76,10 @@ const RAW_EXECUTION_DETAIL_REGEXES: readonly RegExp[] = [
   /\b(?:No such file or directory|fetch failed|ENOENT|ECONNREFUSED|SSL_ERROR_SYSCALL|command not found)\b/gi,
 ];
 
+export function matchRawExecutionDetails(text: string): string[] {
+  return RAW_EXECUTION_DETAIL_REGEXES.flatMap((regex) => Array.from(text.matchAll(regex), ([match]) => match));
+}
+
 function userExplicitlyRequestsCommand(userText: string): boolean {
   // A request to perform an action (or "do not give me a command") is not a request for its command.
   const requests = userText.split(/[。！？.!?\n]/).filter((part) =>
@@ -149,11 +153,9 @@ export function detectReplyEgressLeaks(
   }
 
   if (!allowsExecutionDetail) {
-    for (const regex of RAW_EXECUTION_DETAIL_REGEXES) {
-      for (const [match] of outsideFences.matchAll(regex)) {
-        addCategory('raw_execution_detail');
-        addToken(match);
-      }
+    for (const match of matchRawExecutionDetails(outsideFences)) {
+      addCategory('raw_execution_detail');
+      addToken(match);
     }
   }
 

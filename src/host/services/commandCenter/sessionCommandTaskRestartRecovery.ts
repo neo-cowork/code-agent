@@ -19,11 +19,12 @@ import { getDatabase } from '../core';
 import { closeInterruptedCommandTaskChild } from '../../agent/parkedApprovalRunClosure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { SqliteBackgroundTaskStore } from '../../task/backgroundTaskStore';
-import { formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
+import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
 import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
 import { clampTaskResultCardSummary } from './taskResultHandback';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
+import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
 
 const logger = createLogger('SessionCommandRestartRecovery');
 
@@ -172,6 +173,10 @@ export function buildSessionTaskResultMessage(
   const cardText = task.resultDisplayText === undefined
     ? cleanResultText
     : stripCardToolCallMarkup(task.resultDisplayText);
+  // Some terminal failures carry the worker's full report as detail without a separate rawDetail.
+  const summary = status === 'failed' && cardText && matchRawExecutionDetails(cardText).length > 0
+    ? formatSessionTaskOutcomeNotDone(locale, 'failed')
+    : clampTaskResultCardSummary(cardText ?? '');
   return {
     id,
     role: 'system',
@@ -183,7 +188,7 @@ export function buildSessionTaskResultMessage(
         taskId: task.id,
         shortName: task.shortName,
         status,
-        summary: cardText === undefined ? '' : clampTaskResultCardSummary(cardText),
+        summary,
         ...(outcome ? { outcome } : {}),
         ...(artifacts.length ? { artifacts } : {}),
       },
