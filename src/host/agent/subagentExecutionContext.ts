@@ -83,6 +83,7 @@ export function createProtocolSubagentExecutionContext(
             ...(reasonCode ? { reasonCode } : {}),
             dangerLevel: request.dangerLevel,
             decisionTrace: request.decisionTrace,
+            ...(request.origin ? { origin: request.origin } : {}),
             ledgerRecordedByChild: true,
           },
         );

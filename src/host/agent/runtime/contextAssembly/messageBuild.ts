@@ -68,6 +68,7 @@ import { countTraceEntries, recordMemoryInjectionTrace } from '../../../memory/m
 import { recordTurnMemoryBlock } from '../turnQuality';
 import { createHash } from 'crypto';
 import type { ContextAssemblyCtx, ContextTranscriptEntry, ModelMessagesWithSources } from './shared';
+import { isMainSessionCheckpointAgent } from '../../../context/checkpoint/runtimeBoundary';
 import { logger } from './shared';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { appendNativeGenerativeUIPromptBlocks } from './nativeGenerativeUIPrompt';
@@ -1003,7 +1004,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     }
   }
 
-  if (!ctx.runtime.agentId) {
+  if (isMainSessionCheckpointAgent(ctx.runtime)) {
     try {
       getCheckpointWriterService().maybeTriggerPeriodic({
         sessionId: ctx.runtime.sessionId,

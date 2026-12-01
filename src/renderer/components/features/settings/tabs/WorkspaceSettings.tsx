@@ -367,8 +367,8 @@ export const WorkspaceSettings: React.FC = () => {
             {defaultOpenTarget === 'fixedDirectory' && (
               <div className="mt-3 flex items-center gap-2 rounded border border-zinc-700/60 bg-zinc-950/40 px-3 py-2 text-xs text-zinc-300">
                 <Folder className="h-3.5 w-3.5 text-zinc-500" />
-                <span className="flex-1 truncate font-mono" title={pinnedDirectory ?? ''}>
-                  {pinnedDirectory || workspaceText.values.noPinnedDirectory}
+                <span className="flex-1 truncate font-mono" title={pinnedDirectory ? formatPathForDisplay(pinnedDirectory) : ''}>
+                  {pinnedDirectory ? formatPathForDisplay(pinnedDirectory) : workspaceText.values.noPinnedDirectory}
                 </span>
                 <Button
                   size="sm"

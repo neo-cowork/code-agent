@@ -36,6 +36,7 @@ import type {
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../../../../services/ipcService';
 import { useI18n } from '../../../../hooks/useI18n';
+import { formatPathForDisplay } from '../../../../utils/formatPathForDisplay';
 import { useAppStore } from '../../../../stores/appStore';
 import { useExternalImportStore } from '../../../../stores/externalImportStore';
 import { useExternalImportHistoryStore } from '../../../../stores/externalImportHistoryStore';
@@ -543,7 +544,7 @@ function SourceRow({
       <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
         <FolderInput className="h-4 w-4 text-zinc-500" />
         {copy.sourceNames[source.sourceId]}
-        <span className="font-mono text-[11px] text-zinc-500">{source.homePath}</span>
+        <span className="font-mono text-[11px] text-zinc-500">{formatPathForDisplay(source.homePath)}</span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-3">
         {IMPORT_CATEGORIES.map((category) => {
