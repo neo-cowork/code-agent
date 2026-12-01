@@ -64,7 +64,7 @@ const DELETE_WORD = String.raw`${BARE_WORD}|"[^"\\$\x60\r\n]+"|${SINGLE_QUOTED_W
 const ECHO_WORD = String.raw`"(?:\$\?|[^"\\$\x60\r\n])*"|\$\?|${BARE_WORD}|${SINGLE_QUOTED_WORD}`;
 const QUIET_REDIRECT = String.raw`(?:2>&1|[12]?>[ \t]*/dev/null)`;
 const DELETE_SEGMENT = new RegExp(
-  String.raw`[ \t]*(?:rm[ \t]+(?:(?:-[fvrR]+|--force|--recursive)[ \t]+)*(?<endOptions>--[ \t]+)?(?<operands>(?:${DELETE_WORD})(?:[ \t]+(?:${DELETE_WORD}))*?)`
+  String.raw`[ \t]*(?:rm[ \t]+(?<options>(?:(?:-[fvrR]+|--force|--recursive)[ \t]+)*)(?<endOptions>--[ \t]+)?(?<operands>(?:${DELETE_WORD})(?:[ \t]+(?:${DELETE_WORD}))*?)`
   + String.raw`|cd[ \t]+(?<directory>${DELETE_WORD})(?=[ \t;&]|$)|echo(?:[ \t]+(?:${ECHO_WORD}))*|ls(?:[ \t]+(?:${DELETE_WORD}))*|pwd|true)`
   + String.raw`(?:[ \t]*${QUIET_REDIRECT})*[ \t]*(?<separator>&&|;|$)`,
   'gyu',
@@ -77,6 +77,7 @@ function displayableDeleteTargets(command: string, parsed: RmCommandTargets) {
   let directory: string | undefined;
   let leftDirectoryChain = false;
   let hasAmbiguousDirectory = false;
+  let hasRmOptions = false;
   let consumed = 0;
   const words = new RegExp(DELETE_WORD, 'gu');
   const trimmed = command.trimEnd();
@@ -88,6 +89,7 @@ function displayableDeleteTargets(command: string, parsed: RmCommandTargets) {
       const knownDirectory = /^(?:\/|\.\.?\/)/u.test(directory) || groups.directory.startsWith('~/');
       if (!knownDirectory || /[*?[{\x60$]/u.test(directory)) return undefined;
     }
+    if (groups.options) hasRmOptions = true;
     for (const [word] of (groups.operands ?? '').matchAll(words)) {
       const quoted = word.startsWith('"') || word.startsWith("'");
       const path = parsed.targets[operands.length];
@@ -109,7 +111,7 @@ function displayableDeleteTargets(command: string, parsed: RmCommandTargets) {
     if (groups.separator === '&&' && consumed === trimmed.length) return undefined;
   }
   return consumed === trimmed.length && operands.length === parsed.targets.length
-    ? { operands, hasAmbiguousDirectory }
+    ? { operands, hasAmbiguousDirectory, hasRmOptions }
     : undefined;
 }
 
@@ -117,16 +119,18 @@ function hasSingleFileDeleteFlag(request: PermissionRequest): boolean {
   return request.type === 'command' && request.details.commandSecurityFlags?.includes('single_file_delete') === true;
 }
 
-function exactSingleDeletePath(command: string, parsed = parseRmTargets(command)): string | undefined {
+function exactSingleDeleteTarget(command: string, parsed = parseRmTargets(command)) {
   if (!parsed.exact || parsed.recursive || parsed.targets.length !== 1) return undefined;
   const display = displayableDeleteTargets(command, parsed);
-  return display?.hasAmbiguousDirectory ? undefined : display?.operands[0]?.path;
+  if (!display || display.hasAmbiguousDirectory) return undefined;
+  return { path: display.operands[0].path, hasRmOptions: display.hasRmOptions };
 }
 
 export function singleFileDeleteName(request: PermissionRequest): string | undefined {
   if (request.type !== 'command' || isHighRiskCommandRequest(request)) return undefined;
-  const path = exactSingleDeletePath(request.details.command ?? '');
-  const name = path?.split(/[\\/]/u).pop();
+  const target = exactSingleDeleteTarget(request.details.command ?? '');
+  if (!target || target.hasRmOptions) return undefined;
+  const name = target.path.split(/[\\/]/u).pop();
   return name ? redactCredentialText(name) : undefined;
 }
 
@@ -195,7 +199,8 @@ export function defaultPermissionViewMode(request: PermissionRequest): DecisionC
     || isGenericCommandRequest(request)
     || ((request.argsPreview || hasSingleFileDeleteFlag(request)) && !deleteName)
     // The file name summarizes the target. Show any additional commands or flags before approval.
-    || (deleteName && !PLAIN_SINGLE_FILE_RM.test(command))) return 'expanded';
+    || (request.type === 'command' && !PLAIN_SINGLE_FILE_RM.test(command)
+      && exactSingleDeleteTarget(command))) return 'expanded';
   return 'compact';
 }
 
@@ -505,8 +510,9 @@ export function permissionConsequence(
   const command = request.details.command ?? '';
   const parsedRmTargets = parseRmTargets(command);
   if (request.type === 'command' || request.type === 'dangerous_command') {
-    const path = exactSingleDeletePath(command, parsedRmTargets);
-    if (path) {
+    const deletion = exactSingleDeleteTarget(command, parsedRmTargets);
+    if (deletion) {
+      const { path } = deletion;
       const name = singleFileDeleteName(request);
       const target = name && hasSingleFileDeleteFlag(request) && !pathContext?.homeDir
         ? name
