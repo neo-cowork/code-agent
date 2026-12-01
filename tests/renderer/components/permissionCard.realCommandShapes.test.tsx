@@ -161,3 +161,47 @@ describe('PermissionCard delete target fallback', () => {
     expect(within(details).getByText(command, { exact: true })).toBeTruthy();
   });
 });
+
+describe('PermissionCard delete command review regressions', () => {
+  afterEach(cleanup);
+
+  it.each([
+    ['cd /no/such && rm secret.txt; rm *.log', '将永久删除多个文件，不进回收站。'],
+    ['cd /no/such && rm secret.txt; rm other.log', '将永久删除多个文件，不进回收站。'],
+    ['cd /no/such && ls; rm other.log', '将永久删除 目标，不进回收站。'],
+  ])('avoids naming a directory-dependent deletion across a semicolon: %s', (command, consequence) => {
+    render(<PermissionCard requestOverride={{
+      id: 'delete-review-directory',
+      tool: 'Bash',
+      type: 'command',
+      argsPreview: command,
+      details: { command },
+      timestamp: 1,
+    }} sessionIdOverride="session-current" />);
+
+    expect(screen.getByTestId('permission-consequence').textContent).toBe(consequence);
+    const details = screen.getByTestId('permission-card-details-scroll');
+    expect(within(details).getByText(command, { exact: true })).toBeTruthy();
+  });
+
+  it.each([
+    'ls ~/.ssh && rm /tmp/a.txt',
+    'echo done && rm /tmp/a.txt',
+    'pwd && rm /tmp/a.txt',
+    'rm -f -- /tmp/a.txt',
+    'rm -v /tmp/a.txt',
+  ])('discloses the full command before approval: %s', (command) => {
+    render(<PermissionCard requestOverride={{
+      id: 'delete-review-disclosure',
+      tool: 'Bash',
+      type: 'command',
+      details: { command, commandRiskLevel: 'medium' },
+      timestamp: 1,
+    }} sessionIdOverride="session-current" />);
+
+    const card = screen.getByTestId('permission-card');
+    expect(card.querySelector('[data-view-mode]')?.getAttribute('data-view-mode')).toBe('expanded');
+    const details = within(card).getByTestId('permission-card-details-scroll');
+    expect(within(details).getByText(command, { exact: true }).closest('[hidden], [aria-hidden="true"]')).toBeNull();
+  });
+});
