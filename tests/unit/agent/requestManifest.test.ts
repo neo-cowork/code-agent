@@ -328,7 +328,7 @@ describe('recordRequestManifest -> TurnState.requestToolNames -> Read / Blob ima
       expect(readWithTool.ok).toBe(false);
       if (!readWithTool.ok) {
         expect(readWithTool.error).toBe(
-          `Cannot read .png file as text. This is an image, not text. To understand a picture use image_analyze.\nPath: ${pngPath}`,
+          `This is an image, not text. To understand a picture use image_analyze. Tell the user in their own language that this file is not text; do not quote this message or name tools.\nPath: ${pngPath}`,
         );
       }
 
