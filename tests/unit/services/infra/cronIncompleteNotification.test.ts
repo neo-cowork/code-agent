@@ -39,43 +39,52 @@ beforeEach(() => {
   sink.clearRecentNotifications();
 });
 
-describe.each([
+const COPY = [
   {
     locale: 'zh', scheduledTitle: '[定时] Weekly report', duration: '耗时: 2 秒',
     done: '任务完成', doneBody: '定时任务已完成',
     incomplete: '任务未完成', fallback: '定时任务未完成。',
-    reason: '请先选择工作文件夹。', step: '保存周报',
-    denied: '定时任务需处理：「保存周报」没有获批准（你当时拒绝了它），没有产出。',
+    reason: '请先选择工作文件夹。',
+    deniedReason: '你拒绝了保存周报这一步，所以没有生成周报。',
+    denied: '有操作没有获批准（你当时拒绝了它），这次运行没有产出。',
   },
   {
     locale: 'en', scheduledTitle: '[Schedule] Weekly report', duration: 'Duration: 2 sec',
     done: 'Task completed', doneBody: 'Scheduled task completed',
     incomplete: 'Task incomplete', fallback: 'Scheduled task did not finish.',
-    reason: 'Choose a working folder first.', step: 'Save the report',
-    denied: 'Scheduled task needs attention: "Save the report" was not approved (you declined it); nothing was produced.',
+    reason: 'Choose a working folder first.',
+    deniedReason: 'You declined the step that saves the report, so no report was made.',
+    denied: 'An action was not approved (you declined it); this run produced nothing.',
   },
-] as const)('scheduled completion notification ($locale)', (copy) => {
-  it.each(['digest', 'fallback', 'permission', 'success'] as const)('uses the %s title and body', async (kind) => {
+] as const;
+
+function completedRun(result: Record<string, unknown>): CronJobExecution {
+  return {
+    id: 'run', jobId: definition.id, status: 'completed', scheduledAt: 1,
+    retryAttempt: 0, sessionId: 'result-session', duration: 2000,
+    result: { agentType: 'default', prompt: 'Summarize this week.', sessionId: 'result-session', ...result },
+  };
+}
+
+describe.each(COPY)('scheduled completion notification ($locale)', (copy) => {
+  it.each(['digest', 'fallback', 'permission', 'permission-plain', 'success'] as const)('uses the %s title and body', async (kind) => {
     await setLocale(copy.locale);
+    const summaryLine = kind === 'digest' ? copy.reason : kind === 'permission' ? copy.deniedReason : undefined;
     const digest = {
       artifacts: [], notDone: true,
-      summary: kind === 'fallback' ? 'urgency: fyi' : `urgency: fyi\n${copy.reason}`,
+      summary: summaryLine ? `urgency: fyi\n${summaryLine}` : 'urgency: fyi',
     };
     const permissionDenied = {
       count: 1,
-      steps: [{ tool: 'write', summary: copy.step, reason: 'user' }],
+      steps: [{ tool: 'Write', summary: 'out/weekly-report.md', reason: 'user' }],
     };
-    const execution: CronJobExecution = {
-      id: 'run', jobId: definition.id, status: 'completed', scheduledAt: 1,
-      retryAttempt: 0, sessionId: 'result-session', duration: 2000,
-      result: {
-        agentType: 'default', prompt: 'Summarize this week.', sessionId: 'result-session',
-        ...(kind === 'permission' ? { permissionDenied } : {}),
-        ...(kind === 'success' ? {} : { digest }),
-      },
-    };
+    const execution = completedRun({
+      ...(kind === 'permission' || kind === 'permission-plain' ? { permissionDenied } : {}),
+      ...(kind === 'success' ? {} : { digest }),
+    });
     const reason = {
-      digest: copy.reason, fallback: copy.fallback, permission: copy.denied, success: copy.doneBody,
+      digest: copy.reason, fallback: copy.fallback, permission: copy.deniedReason,
+      'permission-plain': copy.denied, success: copy.doneBody,
     }[kind];
     notify.notifyCronAgentExecution(definition, execution, new notify.CronFailureNoticeGate());
     const shell = kind === 'success' ? copy.done : copy.incomplete;
@@ -87,5 +96,25 @@ describe.each([
         delivery: 'dry_run',
       }),
     ]);
+  });
+
+  it.each([
+    ['no summary', 'pwd && ls -la notes 2>/dev/null | head -20', undefined],
+    ['a summary that quotes the command as code', 'pwd && ls -la notes 2>/dev/null | head -20',
+      'urgency: fyi\nYou declined `pwd && ls -la notes 2>/dev/null | head -20`, so nothing was read.'],
+    ['a summary that repeats the command', 'ls -la notes', 'urgency: fyi\nYou declined ls -la notes, so nothing was read.'],
+  ] as const)('keeps a declined Bash step out of the body with %s', async (_label, command, summary) => {
+    await setLocale(copy.locale);
+    notify.notifyCronAgentExecution(definition, completedRun({
+      permissionDenied: { count: 1, steps: [{ tool: 'Bash', summary: command, reason: 'user' }] },
+      digest: { artifacts: [], ...(summary ? { summary } : {}) },
+    }), new notify.CronFailureNoticeGate());
+    const [notification] = sink.getRecentNotifications();
+    expect(notification.title).toBe(`${copy.incomplete} - ${copy.scheduledTitle}`);
+    expect(notification.body).toBe(`${copy.denied} ${copy.duration}`);
+    expect(notification.body).not.toMatch(/[`|]/);
+    expect(notification.body).not.toContain('&&');
+    expect(notification.body).not.toContain('ls -la');
+    expect(notification.body).not.toContain('pwd');
   });
 });

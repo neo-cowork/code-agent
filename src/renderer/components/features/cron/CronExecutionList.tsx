@@ -2,6 +2,7 @@ import React from 'react';
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
 import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedMarker } from '@shared/contract';
 import { isIncompleteCronResult, readCronDigestReason } from '@shared/cronRunDigest';
+import { cronPermissionDeniedRunSentence } from '@shared/cronPermissionDenied';
 import { useI18n } from '../../../hooks/useI18n';
 import {
   formatDuration,
@@ -92,17 +93,7 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
             const deniedMarker = permissionDenied
               ? (execution.result as { permissionDenied: CronPermissionDeniedMarker }).permissionDenied
               : undefined;
-            const deniedReasons = {
-              user: cc.permissionDeniedReasonUser,
-              timeout: cc.permissionDeniedReasonTimeout,
-              cancelled: cc.permissionDeniedReasonCancelled,
-              other: cc.permissionDeniedReasonOther,
-            };
-            const deniedSentence = deniedMarker
-              ? [...new Set(deniedMarker.steps.map((step) => step.reason))]
-                .map((reason) => cc.permissionDeniedListSentence.replace('{reason}', deniedReasons[reason]))
-                .join(' ')
-              : undefined;
+            const deniedSentence = deniedMarker ? cronPermissionDeniedRunSentence(deniedMarker, language) : undefined;
             const incompleteReason = execution.status === 'completed'
               && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)
               ? readCronDigestReason((execution.result as { digest?: unknown }).digest)

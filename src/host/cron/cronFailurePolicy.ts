@@ -23,7 +23,7 @@ import {
   readCronAlertReason,
   readCronPermissionDenied,
 } from './cronNormalizers';
-import { cronPermissionDeniedReasonText } from '../../shared/cronPermissionDenied';
+import { cronPermissionDeniedRunSentence } from '../../shared/cronPermissionDenied';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
 import {
   CRON_LOGIN_WALL_STOP,
@@ -216,19 +216,23 @@ function buildBudgetDisabledSummary(definition: CronJobDefinition, error: string
 }
 
 /**
- * 「需处理」完成通知文案（N-CRON-RUN-COMPLETED-BUT-DENIED；Rework r2 点名步骤）：
- * 被拒且无产出的运行打完成通知时，正文点名第一条被拒命令与原因大白话——不看详情
- * 也知道哪步没被批准、为什么。原因用词与 renderer 详情句同源（shared/
- * cronPermissionDenied 的 cronPermissionDeniedReasonText）。多步被拒只点名第一条，
- * 其余看运行详情；步摘要 ≤80 字且已脱敏，全文不超邻接通知的 200 字惯例。
+ * 「需处理」完成通知正文：不再引用被拒步骤原文（步骤摘要常是整条 shell 命令，
+ * 只在运行详情里给出）。有模型摘要里的人话原因就用它；摘要缺席、带代码格式或
+ * 抄了步骤原文时，用运行记录行同一句（shared/cronPermissionDenied）。
  */
-function buildPermissionDeniedNoticeSummary(marker: CronPermissionDeniedMarker, locale: CronNotificationLocale): string {
-  const english = locale === 'en';
-  const step = marker.steps[0];
-  const reason = cronPermissionDeniedReasonText(step.reason, locale);
-  return english
-    ? `Scheduled task needs attention: "${step.summary}" was not approved (${reason}); nothing was produced.`
-    : `定时任务需处理：「${step.summary}」没有获批准（${reason}），没有产出。`;
+function buildPermissionDeniedNoticeSummary(
+  marker: CronPermissionDeniedMarker,
+  digest: unknown,
+  locale: CronNotificationLocale,
+): string {
+  const reason = readCronDigestReason(digest);
+  const quotesStep = (text: string) => marker.steps.some((step) => {
+    const raw = step.summary.replace(/…$/, '').trim();
+    return raw.length > 0 && text.includes(raw);
+  });
+  return reason && !/[`|]|&&/.test(reason) && !quotesStep(reason)
+    ? reason
+    : cronPermissionDeniedRunSentence(marker, locale);
 }
 
 /**
@@ -336,7 +340,7 @@ export function notifyCronAgentExecution(
     const presentation = !succeeded && !loginWall
       ? classifyCronFailurePresentation(execution.error)
       : undefined;
-    // 需处理标记：被拒且无产出的完成轮，通知点名第一条被拒命令与原因（Rework r2）。
+    // 需处理标记：被拒且无产出的完成轮，正文说没获批准与原因，不带被拒命令原文。
     const permissionDenied = succeeded ? readCronPermissionDenied(execution.result) : undefined;
     const incomplete = succeeded && definition.runsOn !== 'cloud' && isIncompleteCronResult(execution.result);
     const digest = (execution.result as { digest?: unknown } | undefined)?.digest;
@@ -347,7 +351,7 @@ export function notifyCronAgentExecution(
         jobId: definition.id,
         summary: succeeded
           ? permissionDenied
-            ? buildPermissionDeniedNoticeSummary(permissionDenied, locale)
+            ? buildPermissionDeniedNoticeSummary(permissionDenied, digest, locale)
             : incomplete
               ? readCronDigestReason(digest) ?? CRON_RUN_INCOMPLETE_SUMMARY[locale]
               : readCronAlertReason(execution.result) ?? copy.completed
