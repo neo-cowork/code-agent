@@ -16,7 +16,15 @@ function resolveCompletedKey(steps: ToolStepOutcome | undefined): OutcomeKey {
 
 type ToolStepOutcome = NonNullable<RunUiState['toolStepOutcome']>;
 
-type FinishedToolStep = { id?: string; name?: string; arguments?: unknown; success?: boolean };
+type FinishedToolStep = {
+  id?: string;
+  name?: string;
+  arguments?: unknown;
+  success?: boolean;
+  /** Host sealed the call before it ran (metadata.skipped, and not metadata.executed). */
+  skipped?: boolean;
+  executed?: boolean;
+};
 
 /** Ledger task fields the delegation matching reads (a structural subset of the background `Task`). */
 export type DelegationLedgerTask = {
@@ -99,6 +107,24 @@ const SCHEME_TARGET = new RegExp(`^${TARGET_SCHEME}`, 'i');
 const FILE_LIKE_TARGET = new RegExp(`^(?!${TARGET_SCHEME})(?:.*\\/)?[^/]+\\.[A-Za-z0-9]{1,8}$`, 'i');
 const PATH_STOP = /[\s"'`<>()（）「」《》，。、：；,;]/;
 
+// A read verb glued to the file name is a boundary, not a prefix: `读取合同.pdf` names `合同.pdf`.
+// Bare `读` is deliberately absent: it heads countless compounds (`读取`/`读完`/`读者`/`读书`…), so a
+// glued `读X` cannot be told apart from a `<读-compound>X` name without a dictionary.
+const DELEGATE_READ_VERBS = ['读取', '打开', '查看', '阅读', '分析', '总结', '解析', '提取', '审阅'];
+
+// Aspect/agent continuations: `打开完X`, `分析了X`, `审阅者X` are verb phrases, not a verb glued
+// to a name starting with that character.
+const VERB_CONTINUATIONS = new Set(['完', '了', '过', '着', '者']);
+
+// The glued verb must itself start at a boundary (`读取` names the file), otherwise a longer name
+// that merely ends in verb characters (`未读合同.pdf`) would vouch for a file it never named.
+function endsWithBoundaryVerb(text: string, at: number): boolean {
+  return DELEGATE_READ_VERBS.some((verb) =>
+    text.slice(0, at).endsWith(verb)
+    && !/[\p{L}\p{N}_.-]/u.test(text[at - verb.length - 1] ?? '')
+    && !VERB_CONTINUATIONS.has(text[at] ?? ''));
+}
+
 /** Does the delegation prompt name this failed target (file name or path, same-file rules as `sameTarget`)? */
 function promptNamesTarget(prompt: string, target: string): boolean {
   const text = prompt.replace(/\\/g, '/');
@@ -112,7 +138,7 @@ function promptNamesTarget(prompt: string, target: string): boolean {
     let start = at;
     if (before === '/') {
       while (start > 0 && !PATH_STOP.test(text[start - 1])) start -= 1;
-    } else if (/[\p{L}\p{N}_.-]/u.test(before)) {
+    } else if (/[\p{L}\p{N}_.-]/u.test(before) && !endsWithBoundaryVerb(text, at)) {
       continue; // `备份合同.pdf` must not name `合同.pdf`
     }
     const candidate = text.slice(start, at + base.length).replace(/^\.\//, '');
@@ -166,6 +192,8 @@ export function classifyToolSteps(
       if (delegated) delegatedPrompts.push(delegated);
       for (const target of targets) successfulTargets.add(target);
       if (!targets.size && step.name) successfulUntargetedCalls.add(callKey(step));
+    } else if (step.skipped === true && step.executed !== true) {
+      // Sealed before it ran. The deliverable's outcome is the steps that actually ran.
     } else {
       const recovered = targets.size
         ? [...targets].some((target) => [...successfulTargets].some((done) => sameTarget(target, done)))
@@ -189,11 +217,15 @@ export function countToolSteps(
   messages: ReadonlyArray<{
     toolCalls?: ReadonlyArray<{
       id?: string; name?: string; arguments?: unknown; _streaming?: boolean;
-      result?: { success?: boolean };
+      result?: { success?: boolean; metadata?: { skipped?: boolean; executed?: boolean } };
     }>;
-    toolResults?: ReadonlyArray<{ toolCallId?: string; success?: boolean }>;
+    toolResults?: ReadonlyArray<{ toolCallId?: string; success?: boolean; metadata?: { skipped?: boolean; executed?: boolean } }>;
   }>,
 ): ToolStepOutcome | undefined {
+  const seal = (metadata?: { skipped?: boolean; executed?: boolean }): Pick<FinishedToolStep, 'skipped' | 'executed'> => ({
+    ...(metadata?.skipped === true ? { skipped: true } : {}),
+    ...(metadata?.executed === true ? { executed: true } : {}),
+  });
   const calls = new Map<string | symbol, FinishedToolStep & { finished?: boolean; streaming?: boolean }>();
   for (const message of messages) {
     for (const call of message.toolCalls ?? []) {
@@ -201,12 +233,12 @@ export function countToolSteps(
       const previous = calls.get(id);
       calls.set(id, {
         ...previous, name: call.name, arguments: call.arguments, streaming: call._streaming,
-        ...(call.result ? { finished: true, success: call.result.success } : {}),
+        ...(call.result ? { finished: true, success: call.result.success, ...seal(call.result.metadata) } : {}),
       });
     }
     for (const result of message.toolResults ?? []) {
       const id = result.toolCallId ?? Symbol();
-      calls.set(id, { ...calls.get(id), finished: true, success: result.success });
+      calls.set(id, { ...calls.get(id), finished: true, success: result.success, ...seal(result.metadata) });
     }
   }
   return classifyToolSteps([...calls.values()].filter((call) => call.finished && !call.streaming));

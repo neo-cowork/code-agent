@@ -8,6 +8,7 @@ import { executeCreateSession, type SessionCreateDeps } from '../../../src/rende
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { DRAFT_SCOPE_KEY } from '../../../src/renderer/stores/composerScopeModel';
 import type { SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
+import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
 const mockDomainInvoke = vi.fn();
 
@@ -124,6 +125,22 @@ describe('executeCreateSession 的「不用记忆」档接线', () => {
 
     expect(mockDomainInvoke.mock.calls.some(([, action]) => action === 'update')).toBe(false);
     expect(getState().sessions.find((item) => item.id === 'reuse-off')?.memoryMode).toBe('off');
+  });
+
+  it('refreshes the reused draft permission snapshot and continues on IPC failure', async () => {
+    const reusable = makeRawSession('reuse-blank', { title: '新对话' }) as SessionWithMeta;
+    const { deps } = buildHarness(reusable);
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'getMessages') return { success: true, data: [] };
+      if (action === 'applyNewTaskPermissionModeToDraft') return { success: false, error: { code: 'UNAVAILABLE' } };
+      return { success: true, data: null };
+    });
+
+    await expect(executeCreateSession(deps)).resolves.toMatchObject({ id: reusable.id });
+    expect(mockDomainInvoke).toHaveBeenCalledWith(
+      IPC_DOMAINS.AGENT, 'applyNewTaskPermissionModeToDraft', { sessionId: reusable.id },
+    );
+    expect(mockDomainInvoke.mock.calls.some(([, action]) => action === 'create')).toBe(false);
   });
 
   it('会话槽内新建（非草稿发起）→ 不带草稿标记，载荷不带 memoryMode', async () => {

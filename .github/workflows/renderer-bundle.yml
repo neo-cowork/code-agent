@@ -361,6 +361,7 @@ jobs:
               ARGS+=(--rollback-reason "${ROLLBACK_REASON}")
             fi
           else
+            # See docs/architecture/hot-update.md#2026-11-27-renderer-manifest-根因 for the manifest generation defect this gate catches.
             MIN="${MIN_SHELL_VERSION:-$VERSION}"
             MIN="${MIN#v}"
             rm -rf "$RUNNER_TEMP/shell-baseline"

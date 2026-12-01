@@ -159,7 +159,7 @@ describe('PreviewPanel 文件头收敛', () => {
     );
 
     expect(header).toContain('aria-label={pv.copyPath}');
-    expect(header).toContain('title={previewFilePath ?? activeTab.title}');
+    expect(header).toContain('title={previewFilePath ? formatPathForDisplay(previewFilePath) : (previewFilePath ?? activeTab.title)}');
     expect(header.match(/<ExternalLink/g)).toHaveLength(1);
     expect(header.match(/<MoreHorizontal/g)).toHaveLength(1);
     expect(source).not.toContain('Footer - File path');
