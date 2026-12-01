@@ -95,7 +95,7 @@ export function registerAgentCancelRoute(
     }
 
     await target.cancel('user');
-    drainForegroundPermissionIsland(target.context.sessionId);
+    drainForegroundPermissionIsland(target.context.sessionId, { keepRegistered: true });
     await backgroundSettled;
 
     // Honest response: only claim "Cancelled" after the run left the active set

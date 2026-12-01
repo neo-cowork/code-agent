@@ -144,6 +144,9 @@ export function createSubagentToolRuntime(input: {
         // 出站 / 不可逆 / 进程类工具（mustAskUnderAcceptEdits）仍要落到 permission.request。
         && !(mode === 'acceptEdits' && (mustAskUnderAcceptEdits(request.tool) || request.tool === 'ExcelAutomate'))
       ) return true;
+      // 已被停下的子代理（用户停止 / 审批被拒或收回后经 SpawnGuard abort）不再出新卡：同一条模型回复里排在后面的
+      // 工具调用照样会走到这里，此时挂卡没人能应答、子代理也到不了收尾（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1 r1）。
+      if (context.abortSignal?.aborted) return { approved: false, denialSource: 'cancelled' };
       const result = await context.permission.request({ ...request, sessionId: input.sessionId, ...input.identity });
       // 只记真人的决定：批准看 approvalSource==='user'，拒绝只认显式的 denialSource==='user'（裸 false 来源不明，不记）。
       const agentId = input.identity.agentId;

@@ -82,7 +82,7 @@ import { resolveSingleSpawnRunScope } from '../../../src/host/agent/multiagentTo
 import { getSpawnGuard, resetSpawnGuard } from '../../../src/host/agent/spawnGuard';
 import { createScopedSwarmAgentId } from '../../../src/shared/contract/swarm';
 import { registerSingleSpawnVisibility, getSingleSpawnChildren } from '../../../src/host/agent/singleSpawnVisibilityRegistry';
-import { registerForegroundPermissionIsland, unregisterForegroundPermissionIsland } from '../../../src/web/foregroundPermissionRegistry';
+import { drainForegroundPermissionIsland, registerForegroundPermissionIsland, unregisterForegroundPermissionIsland } from '../../../src/web/foregroundPermissionRegistry';
 
 
 const settings = (): AppSettings => ({
@@ -299,7 +299,7 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
     for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  function beginBrowserUploadApproval(ownedContext?: SubagentExecutionContext, repo?: PendingApprovalRepository, hasApprovalUi = true) {
+  function beginBrowserUploadApproval(ownedContext?: SubagentExecutionContext, repo?: PendingApprovalRepository, hasApprovalUi = true, abortSignal?: AbortSignal) {
     const events: AgentEvent[] = [];
     const island = new OrchestratorPermissionIsland({
       getSettings: settings,
@@ -312,6 +312,7 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
     const context = {
       sessionId: 'bg-browser-session',
       cwd: path.dirname(invoice),
+      ...(abortSignal ? { abortSignal } : {}),
       ...ownedContext,
       // 生产接线：子代理 context.permission.request 落进会话 island。
       permission: { request: (request: Parameters<typeof island.requestPermission>[0]) => island.requestPermission(request) },
@@ -352,7 +353,7 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
       checkToolExecution: () => true,
     });
     const execution = executor.execute('Browser', { action: 'upload_file', file: invoice }, { sessionId: 'bg-browser-session', agentId: 'bg-agent-1', runId: ownedContext?.runId ?? 'bg-run-1' });
-    return { island, execution, events };
+    return { island, execution, events, executor };
   }
 
   async function raised(island: OrchestratorPermissionIsland) {
@@ -656,6 +657,37 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
       expect(events).toContainEqual(expect.objectContaining({ data: expect.objectContaining({ resolved: true, decision: 'timeout' }) }));
       expect(controller.signal.aborted).toBe(false);
       expect(getSpawnGuard().get('bg-agent-1')?.status).toBe('running');
+    });
+
+    // r1（PR#4264 I1）：同一条模型回复里排在后面的工具调用。子代理已被停下（Stop / 被拒）后不能再出新卡——
+    // 否则岛可能已注销、交互审批又无超时，这张卡点了没反应，子代理也到不了收尾。
+    it.each(['stop', 'deny'] as const)('%s 之后同一轮的下一个工具不再挂卡，直接以 cancelled 拒绝', async (how) => {
+      const controller = registerLane(true);
+      const { island, execution, events, executor } = beginBrowserUploadApproval(undefined, undefined, true, controller.signal);
+      const request = await raised(island);
+      registerForegroundPermissionIsland('bg-browser-session', island);
+      try {
+        if (how === 'stop') {
+          // /api/cancel 的顺序：先停会话后台工作（SpawnGuard abort），再整岛收回并注销。
+          getSpawnGuard().cancel('bg-agent-1', undefined, 'user-cancel');
+          drainForegroundPermissionIsland('bg-browser-session');
+        } else {
+          expect(island.handlePermissionResponse(request.id, 'deny')).toBe('delivered');
+        }
+        expect((await execution).success).toBe(false);
+        expect(controller.signal.aborted).toBe(true);
+        // 真人拒绝后同族工具会被「同目标连拒」守卫自动拦下；换一族工具时没有那道守卫，这里清掉它来模拟。
+        if (how === 'deny') getDenialRegistry().clearAll();
+        events.length = 0;
+
+        const next = executor.execute('Browser', { action: 'upload_file', file: invoice }, { sessionId: 'bg-browser-session', agentId: 'bg-agent-1', runId: 'bg-run-1' });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(island.listPendingRequests()).toEqual([]);
+        expect(events.filter((event) => event.type === 'permission_request')).toEqual([]);
+        expect((await next).success).toBe(false);
+      } finally {
+        unregisterForegroundPermissionIsland('bg-browser-session', island);
+      }
     });
   });
 
