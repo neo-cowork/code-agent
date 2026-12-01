@@ -77,18 +77,19 @@ function buildHarness(seed: number): Harness {
   const delegations = new SessionDelegationRepository(db);
   const targetSessionId = 'target-session';
   const content = `委托正文 seed-${seed}`;
-  const submissionKey = deriveSubmissionKey({
-    originSessionId: 'origin-1',
-    originTurnId: 'turn-1',
-    action: 'delegate_existing',
-    targetIdentity: `session:${targetSessionId}`,
-  }) + `-s${seed}`;
   const actionFingerprint = deriveActionFingerprint({
     action: 'delegate_existing',
     targetIdentity: `session:${targetSessionId}`,
     content,
     attachmentRefs: [],
   });
+  const submissionKey = deriveSubmissionKey({
+    originSessionId: 'origin-1',
+    originTurnId: 'turn-1',
+    action: 'delegate_existing',
+    targetIdentity: `session:${targetSessionId}`,
+    actionFingerprint,
+  }) + `-s${seed}`;
   const state: { activeRunId: string | null } = { activeRunId: null };
   const harness: Harness = {
     db,
