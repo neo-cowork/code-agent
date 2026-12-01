@@ -489,6 +489,15 @@ export class AgentOrchestrator {
     return this.runSettings.getResearchUserSettings();
   }
 
+  requestInteractiveToolPermission(request: Parameters<OrchestratorPermissionIsland['requestPermission']>[0]): Promise<PermissionAskResult> {
+    return this.permissions.requestPermission(request);
+  }
+
+  /** 连接器界面取消了还在等的调用：只解除这一张卡，语义与运行取消相同。 */
+  cancelInteractiveToolPermission(requestId: string): boolean {
+    return this.permissions.cancelPendingRequest(requestId);
+  }
+
   /** ACP 写回：每次现读档位；只读天花板或未决计划卡直接拒绝，其余强制人工确认，不吃全局自动放行。 */
   requestExternalEnginePermission(
     request: Omit<PermissionRequest, 'id' | 'timestamp'>,
