@@ -69,6 +69,7 @@ type BridgeHarness = {
 
 function event(options: {
   chatType: 'p2p' | 'group';
+  chatId?: string;
   mentioned?: boolean;
   mentionOpenId?: string;
   id?: string;
@@ -78,7 +79,7 @@ function event(options: {
     message: {
       message_id: options.id ?? 'om_1',
       create_time: '1800000000000',
-      chat_id: 'oc_chat',
+      chat_id: options.chatId ?? 'oc_chat',
       chat_type: options.chatType,
       message_type: 'text',
       content: JSON.stringify({ text: 'hello' }),
@@ -268,6 +269,21 @@ describe('Feishu ingress access', () => {
     );
     expect(result.messages).toHaveLength(0);
     expect(result.listenMessages).toHaveLength(0);
+  });
+
+  it('emits a paired direct message only as message when a group listen binding exists', async () => {
+    setChannelListenResolver((accountId, chatId) => accountId === 'feishu-account' && chatId === 'oc_chat');
+    const result = await drive(
+      { inboundAllowlist: ['ou_sender'] },
+      event({ chatType: 'p2p', chatId: 'oc_p2p_direct' }),
+    );
+    expect(result.messages).toHaveLength(1);
+    expect(result.listenMessages).toHaveLength(0);
+    expect(result.messages[0]).toMatchObject({
+      context: { chatType: 'p2p', chatId: 'oc_p2p_direct' },
+      ingressAuth: 'paired',
+      sender: { id: 'ou_sender' },
+    });
   });
 
   it('emits an un-mentioned group message as listen_message only when a listen binding exists', async () => {
