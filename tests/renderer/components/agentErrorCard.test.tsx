@@ -167,8 +167,9 @@ describe('AgentErrorCard', () => {
       const details = screen.queryByText('查看技术详情')?.closest('details') ?? null;
       expect(Boolean(details)).toBe(detailsVisible);
       if (detailsVisible) {
-        // provider 仍然拿得到
-        expect(details?.textContent).toContain('custom-100xlabs');
+        // 服务商仍然露出，自定义服务显示成名字，不露 custom-* id（复制的错误报告里保留 id）
+        expect(details?.textContent).toContain('服务商 100xlabs');
+        expect(details?.textContent).not.toContain('custom-100xlabs');
       }
     },
   );
@@ -502,7 +503,7 @@ describe('resolveAgentErrorCopy / buildAgentErrorReport', () => {
   it('omits missing fields from the report', () => {
     const error = makeError({ code: undefined, httpStatus: undefined, traceId: undefined, modelId: undefined });
     const { title, suggestion } = resolveAgentErrorCopy(error, zh);
-    const report = buildAgentErrorReport({ error, title, suggestion, t: zh });
+    const report = buildAgentErrorReport({ error, title, suggestion, t: zh, language: 'zh', providerNames: {} });
 
     expect(report).not.toContain('错误码:');
     expect(report).not.toContain('HTTP');
@@ -841,5 +842,41 @@ describe('AgentErrorPresentation 连续同因失败折叠', () => {
       />,
     );
     expect(screen.getByTestId('agent-error-muted-line').textContent).toBe('没有回复 · 运行失败');
+  });
+});
+
+// 自定义服务商：卡片上只显示名字（未命名走本地化兜底名），复制的错误报告写成「名字 (id)」方便对上配置。
+describe('AgentErrorCard 自定义服务商名字', () => {
+  beforeEach(() => {
+    mocks.writeText.mockReset().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText: mocks.writeText } });
+    useSessionStore.setState({ runningSessionIds: new Set() });
+  });
+
+  afterEach(() => {
+    cleanup();
+    i18nState.language = 'zh';
+    useAppStore.setState({ developerMode: false, providerDisplayNames: {} });
+  });
+
+  it.each([
+    ['zh', 'custom-provider', undefined, '自定义模型服务'],
+    ['zh', 'custom-provider-2', undefined, '自定义模型服务 2'],
+    ['zh', 'custom-provider', '公司内网', '公司内网'],
+    ['en', 'custom-provider', undefined, 'Custom provider'],
+    ['en', 'custom-provider-2', undefined, 'Custom provider 2'],
+    ['en', 'custom-provider', '公司内网', '公司内网'],
+  ] as const)('%s：%s（%s）卡片服务商行显示名字，复制报告带 id', async (language, provider, displayName, label) => {
+    i18nState.language = language;
+    useAppStore.setState({ developerMode: true, providerDisplayNames: displayName ? { [provider]: displayName } : {} });
+    const t = language === 'en' ? en : zh;
+    renderCard(makeError({ provider, modelId: 'relay-model' }));
+
+    expect(screen.getByText(`${t.agentError.details.provider} ${label}`)).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).not.toMatch(/custom-/i);
+
+    fireEvent.click(screen.getByRole('button', { name: t.agentError.actions.copyReport }));
+    await waitFor(() => expect(mocks.writeText).toHaveBeenCalledTimes(1));
+    expect(mocks.writeText.mock.calls[0][0]).toContain(`${t.agentError.report.model}: ${label} (${provider}) / relay-model`);
   });
 });
