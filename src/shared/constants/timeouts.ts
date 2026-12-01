@@ -54,6 +54,11 @@ export const MCP_TIMEOUTS = {
   RATE_LIMIT_JITTER_RATIO: 0.25,
   /** 连接器 HTTP 429：单次工具调用内的最大重试次数（不含首发） */
   RATE_LIMIT_MAX_RETRIES: 2,
+  /**
+   * 连接器自带界面（MCP Apps）从挂载到收到 ui/notifications/initialized 的上限。
+   * 含懒连接 + resources/read + 沙箱页加载；到点没握手完就留在文字结果，不转圈。
+   */
+  APP_HANDSHAKE: 15_000,
 } as const;
 
 export const CUA_APP_NAME_TIMEOUTS = {

@@ -27,8 +27,8 @@ const messages = {
 } as const;
 
 const idleFailure = {
-  zh: (duration: string) => `后台任务失败：命令已 ${duration}没有响应`,
-  en: (duration: string) => `Background task failed: the command stopped responding for ${duration}`,
+  zh: (duration: string) => `后台任务失败：命令已 ${duration}没有响应，可以重试`,
+  en: (duration: string) => `Background task failed: the command stopped responding for ${duration}. You can retry it.`,
 } as const;
 
 /** 未答审批等到上限的失败句：说清是「等你确认等太久」，不是任务本身没响应。 */
@@ -81,7 +81,9 @@ export function withAutomationPromptTimeoutHint(
 }
 
 function withSystemPromptHint(text: string, locale: SessionTaskSlotLocale, flag?: boolean): string {
-  return flag ? `${text}${locale === 'zh' ? '。' : '. '}${getSystemPromptHint(locale)}` : text;
+  if (!flag) return text;
+  const joiner = /[.。]$/.test(text) ? ' ' : (locale === 'zh' ? '。' : '. ');
+  return `${text}${joiner}${getSystemPromptHint(locale)}`;
 }
 
 export function formatSessionCommandTaskIdleFailure(input: {

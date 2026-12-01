@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { ROLE_PROACTIVITY } from '../../../src/shared/constants';
 import { CRON_CONNECTOR_LOST } from '../../../src/shared/constants/cronErrors';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { CRON_FAILURE_CODE } from '../../../src/shared/utils/cronFailureClassification';
 
 const h = vi.hoisted(() => ({
   show: null as null | ((e: unknown) => void),
@@ -43,15 +44,17 @@ import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNoti
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { postOsNotification } from '../../../src/renderer/utils/osNotification';
+import { languages } from '../../../src/renderer/i18n';
 
 const flush = () => new Promise((r) => setTimeout(r, 20));
 const done = { id: 'a', title: 'done', body: 'ok', sessionId: 'sess-a' };
 const ask = { id: 'b', title: 'ask', body: 'approve?', sessionId: 'sess-b', urgent: true };
 
-let open: ReturnType<typeof vi.fn>;
+let open: Mock<(sessionId: string) => void>;
 const mount = async () => {
-  open = vi.fn();
-  renderHook(() => useCronOsNotification({} as never, open as never));
+  open = vi.fn<(sessionId: string) => void>();
+  renderHook(() => useCronOsNotification(languages[useAppStore.getState().language].cronCenter, open));
   await flush();
 };
 const click = async (id: string) => { h.click!({ payload: { id } }); await flush(); };
@@ -61,8 +64,12 @@ beforeEach(() => {
   h.parked = [];
   h.click = null;
   h.unlisten.mockClear();
-  useCronStore.setState({ selectedJobId: null });
-  useAppStore.setState({ showCronCenter: false, cronCenterRunsRequested: false });
+  vi.mocked(postOsNotification).mockClear();
+  useCronStore.setState({ selectedJobId: null, isEditorOpen: false, editingJobId: null });
+  useAppStore.setState({
+    showSettings: false, settingsReturnTo: null, showCronCenter: false,
+    cronCenterRunsRequested: false, cronCenterJobDetailRequested: null,
+  });
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
 });
 afterEach(() => {
@@ -128,6 +135,40 @@ describe('notification-clicked 路由', () => {
     expect(useAppStore.getState().showCronCenter).toBe(true);
   });
 
+  it.each(['banner', 'toast'])('project-folder failure opens its job from the %s', async (surface) => {
+    await mount();
+    useAppStore.getState().openSettingsWithReturn('model', 'chat');
+    useCronStore.getState().openEditEditor('job-other');
+    h.show!({ ...ask, code: CRON_FAILURE_CODE, failure: true, failureKind: 'project_trust', jobId: 'job-trust' });
+
+    if (surface === 'banner') await click(ask.id);
+    else vi.mocked(postOsNotification).mock.lastCall?.[1]?.onOpen?.();
+
+    expect(open).not.toHaveBeenCalled();
+    expect(useCronStore.getState().selectedJobId).toBe('job-trust');
+    expect(useCronStore.getState().isEditorOpen).toBe(false);
+    expect(useAppStore.getState().showCronCenter).toBe(true);
+    expect(useAppStore.getState().showSettings).toBe(false);
+    expect(useAppStore.getState().settingsReturnTo).toBeNull();
+    expect(useAppStore.getState().cronCenterJobDetailRequested).toEqual({ jobId: 'job-trust', sessionId: ask.sessionId });
+
+    useAppStore.getState().closeSecondaryPages();
+    expect(useAppStore.getState().cronCenterJobDetailRequested).toBeNull();
+  });
+
+  it.each([
+    { failureKind: 'quota', jobId: 'job-quota' },
+    { failureKind: 'project_trust' },
+  ])('failure still opens the session when the job route does not apply (%j)', async (fields) => {
+    await mount();
+    h.show!({ ...ask, code: CRON_FAILURE_CODE, failure: true, ...fields });
+    await click(ask.id);
+
+    expect(open).toHaveBeenCalledExactlyOnceWith(ask.sessionId);
+    expect(useCronStore.getState().selectedJobId).toBeNull();
+    expect(useAppStore.getState().showCronCenter).toBe(false);
+  });
+
   it('signed-out connector notification opens only the Connectors tab', async () => {
     const openCapabilityHub = vi.spyOn(useAppStore.getState(), 'openCapabilityHub');
     const selectJob = vi.spyOn(useCronStore.getState(), 'selectJob');
@@ -184,7 +225,7 @@ describe('notification-clicked 路由', () => {
   });
 
   it('卸载时取消 notification-clicked 监听', async () => {
-    open = vi.fn();
+    open = vi.fn<(sessionId: string) => void>();
     const view = renderHook(() => useCronOsNotification({} as never, open as never));
     await flush();
     expect(h.unlisten).not.toHaveBeenCalled();

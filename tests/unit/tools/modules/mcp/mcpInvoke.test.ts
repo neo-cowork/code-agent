@@ -59,6 +59,7 @@ interface MockClient {
   ensureConnected: ReturnType<typeof vi.fn>;
   getStatus: ReturnType<typeof vi.fn>;
   getServerState: ReturnType<typeof vi.fn>;
+  getTools: ReturnType<typeof vi.fn>;
   callTool: ReturnType<typeof vi.fn>;
   // Sentinels: must NOT be called by the native tool on abort
   disconnect: ReturnType<typeof vi.fn>;
@@ -77,6 +78,7 @@ function makeMockClient(overrides: Partial<MockClient> = {}): MockClient {
       promptCount: 0,
     }),
     getServerState: vi.fn().mockReturnValue(undefined),
+    getTools: vi.fn().mockReturnValue([]),
     callTool: vi.fn(),
     disconnect: vi.fn(),
     removeServer: vi.fn(),
@@ -299,6 +301,41 @@ describe('mcpInvokeModule (native)', () => {
   // Native tool MUST NOT disconnect / removeServer on abort. Other in-flight
   // invokes from sibling tool calls keep using the same client / server.
   // ---------------------------------------------------------------------------
+  describe('MCP Apps visibility (N-CONNECTOR-APP-CARDS-VIEW)', () => {
+    const appOnly = {
+      name: 'refresh-clock',
+      description: 'UI only',
+      inputSchema: {},
+      serverName: 'clock',
+      ui: { resourceUri: 'ui://get-time/mcp-app.html', visibility: ['app'] },
+    };
+    const modelAndApp = { ...appOnly, name: 'get-time', ui: { resourceUri: 'ui://get-time/mcp-app.html', visibility: ['model', 'app'] } };
+
+    it('refuses a tool whose visibility lacks model without calling the server', async () => {
+      const client = makeMockClient({ getTools: vi.fn().mockReturnValue([appOnly, modelAndApp]) });
+      getMCPClientMock.mockReturnValue(client);
+
+      const result = await run({ server: 'clock', tool: 'refresh-clock', arguments: {} });
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe('TOOL_NOT_VISIBLE_TO_MODEL');
+      expect(client.callTool).not.toHaveBeenCalled();
+    });
+
+    it('still invokes a UI-linked tool that the model may call', async () => {
+      const client = makeMockClient({
+        getTools: vi.fn().mockReturnValue([appOnly, modelAndApp]),
+        callTool: vi.fn().mockResolvedValue({ toolCallId: 'x', success: true, output: '2026-11-29T08:30:00Z' }),
+      });
+      getMCPClientMock.mockReturnValue(client);
+
+      const result = await run({ server: 'clock', tool: 'get-time', arguments: {} });
+
+      expect(result.ok).toBe(true);
+      expect(client.callTool).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('abort mid-flight (shared singleton discipline)', () => {
     it('returns ABORTED when signal aborts during a hanging callTool', async () => {
       const ctrl = new AbortController();
