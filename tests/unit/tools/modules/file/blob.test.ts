@@ -124,10 +124,11 @@ describe('blobModule', () => {
         expect(result.error).toContain(tool);
         expect(result.error).not.toContain('\uFFFD');
         if (tool === 'image_analyze') {
-          const ext = data === JPEG ? '.jpg' : '.png';
           expect(result.error).toBe(
-            `Cannot read ${ext} file as text. This is an image, not text. To understand a picture use image_analyze. Blob stat still returns size/mime for images.\nPath: ${file}`,
+            `This is an image, not text. To understand a picture use image_analyze. Blob stat still returns size/mime for images. If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.\nPath: ${file}`,
           );
+          expect(result.userMessage).not.toContain('Blob stat');
+          expect(result.userMessage).not.toContain('image_analyze');
         }
       }
     });
@@ -140,7 +141,7 @@ describe('blobModule', () => {
       if (!result.ok) {
         expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
         expect(result.error).toBe(
-          `Cannot read .png file as text. This is an image, not text. For what is on a web page use browser_action get_content / get_dom_snapshot; to understand a picture use image_analyze. Blob stat still returns size/mime for images.\nPath: ${file}`,
+          `This is an image, not text. For what is on a web page use browser_action get_content / get_dom_snapshot; to understand a picture use image_analyze. Blob stat still returns size/mime for images. If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.\nPath: ${file}`,
         );
         expect(result.error).not.toContain('ToolSearch');
         expect(result.error).not.toContain('select:image_analyze');
@@ -155,7 +156,7 @@ describe('blobModule', () => {
       if (!result.ok) {
         expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
         expect(result.error).toBe(
-          `Cannot read .png file as text. This is an image, not text. To understand a picture use image_analyze. Blob stat still returns size/mime for images.\nPath: ${file}`,
+          `This is an image, not text. To understand a picture use image_analyze. Blob stat still returns size/mime for images. If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.\nPath: ${file}`,
         );
         expect(result.error).not.toContain('ToolSearch');
         expect(result.error).not.toContain('browser_action');
