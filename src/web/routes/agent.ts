@@ -77,7 +77,7 @@ import { AgentRunController } from './agentRunController';
 import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManager';
 import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
-import { settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
+import { recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
 import { AgentRunEventCollector } from './agentRunEventCollector';
@@ -1770,14 +1770,17 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const isBackground = backgroundManager.isTaskRunning(sessionId);
       const leftoverPaths = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web',
         isBackground && finalStatus === 'completed');
+      const errorData = runController.lastTerminalErrorData;
+      const settlementInput = {
+        status: finalStatus,
+        leftoverPaths,
+        errorMessage: typeof errorData?.message === 'string' ? errorData.message : undefined,
+        errorCode: typeof errorData?.code === 'string' ? errorData.code : undefined,
+      };
       if (isBackground) {
-        const errorData = runController.lastTerminalErrorData;
-        await settleOrHoldBackgroundRun(backgroundManager, sessionId, runContext.runId, {
-          status: finalStatus,
-          leftoverPaths,
-          errorMessage: typeof errorData?.message === 'string' ? errorData.message : undefined,
-          errorCode: typeof errorData?.code === 'string' ? errorData.code : undefined,
-        });
+        await settleOrHoldBackgroundRun(backgroundManager, sessionId, runContext.runId, settlementInput);
+      } else {
+        recordForegroundPrimaryRunTerminal(sessionId, runContext.runId, settlementInput);
       }
 
       await durableRunLifecycle.markSuccess({ finalStatus });

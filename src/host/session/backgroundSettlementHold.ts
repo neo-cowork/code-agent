@@ -14,6 +14,7 @@ const activePrimaryRunBySession = new Map<string, string>();
 const latestRunBySession = new Map<string, string>();
 const holdsBySession = new Map<string, Map<string, Outcome>>();
 const completionsByRun = new Map<string, { manager: SettlementManager; completion: Completion }>();
+const foregroundTerminalByRun = new Map<string, BackgroundRunSettlementInput>();
 const childrenBySession = new Map<string, Map<string, Child>>();
 const childLeftoversByRun = new Map<string, string[]>();
 
@@ -45,6 +46,7 @@ export function backgroundPrimaryRunStarted(sessionId: string, runId: string): v
   latestRunBySession.set(sessionId, runId);
   if (previous) {
     completionsByRun.delete(previous);
+    foregroundTerminalByRun.delete(previous);
     childLeftoversByRun.delete(previous);
   }
   for (const heldRunId of holdsBySession.get(sessionId)?.keys() ?? []) {
@@ -96,6 +98,24 @@ function applyOutcome(sessionId: string, { manager, input, completion }: Outcome
   return settleBackgroundRun(target, sessionId, settlement);
 }
 
+/**
+ * Records a foreground primary run's real terminal outcome while delegated children are
+ * still in flight, without creating a hold yet. If the user later moves the session to
+ * background (even before RunRegistry.unregister finishes async post-turn work such as
+ * cloud sync), holdBackgroundSessionOnMove uses this outcome instead of assuming completed.
+ */
+export function recordForegroundPrimaryRunTerminal(
+  sessionId: string,
+  runId: string | undefined,
+  input: BackgroundRunSettlementInput,
+): void {
+  if (!runId) return;
+  const latest = latestRunBySession.get(sessionId);
+  if (latest && runId !== latest) return;
+  if (inFlightChildren(sessionId, runId) === 0) return;
+  foregroundTerminalByRun.set(runId, input);
+}
+
 /** Terminal producers supply their row manager so primary registration stays independent of host services. */
 export async function settleOrHoldBackgroundRun(
   manager: SettlementManager,
@@ -115,6 +135,7 @@ export async function settleOrHoldBackgroundRun(
     return;
   }
   if (!completion && !manager.isTaskRunning(sessionId)) {
+    recordForegroundPrimaryRunTerminal(sessionId, runId, input);
     logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'not_running', sessionId, runId });
     return;
   }
@@ -131,7 +152,10 @@ export async function settleOrHoldBackgroundRun(
   const mergedLeftovers = mergeLeftoverPaths(input.leftoverPaths, childLeftovers);
   const mergedInput = mergedLeftovers ? { ...input, leftoverPaths: mergedLeftovers } : input;
   const outcome = { manager, input: mergedInput, completion: completion ?? staged?.completion };
-  if (runId) completionsByRun.delete(runId);
+  if (runId) {
+    completionsByRun.delete(runId);
+    foregroundTerminalByRun.delete(runId);
+  }
   if (runId && count > 0) {
     const pending = holds ?? new Map<string, Outcome>();
     pending.set(runId, outcome);
@@ -144,16 +168,17 @@ export async function settleOrHoldBackgroundRun(
 }
 
 /**
- * When a session is moved to background with no active primary run but with in-flight
- * background children, create a hold keyed by the child's parentRunId so the row
- * settles when the last child finishes.
+ * When a session is moved to background with no active primary run (or after the primary
+ * run already reached its foreground terminal hook while post-turn cleanup is still
+ * unregistering) and in-flight background children remain, create a hold keyed by the
+ * child's parentRunId so the row settles with the real parent outcome when the last
+ * child finishes.
  */
 export function holdBackgroundSessionOnMove(
   manager: SettlementManager,
   sessionId: string,
   hasActivePrimaryRun: boolean,
 ): void {
-  if (hasActivePrimaryRun || isPrimaryRunActive(sessionId)) return;
   if (!manager.isTaskRunning(sessionId)) return;
   const children = childrenBySession.get(sessionId);
   if (!children || children.size === 0) return;
@@ -173,6 +198,9 @@ export function holdBackgroundSessionOnMove(
   }
   if (!runId) return;
 
+  const recordedTerminal = foregroundTerminalByRun.get(runId);
+  if (!recordedTerminal && (hasActivePrimaryRun || isPrimaryRunActive(sessionId))) return;
+
   const holds = holdsBySession.get(sessionId);
   if (holds?.has(runId)) {
     logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'already_held', sessionId, runId });
@@ -183,10 +211,11 @@ export function holdBackgroundSessionOnMove(
   if (count === 0) return;
 
   const pending = holds ?? new Map<string, Outcome>();
-  const childLeftovers = childLeftoversByRun.get(runId);
-  const input: BackgroundRunSettlementInput = childLeftovers?.length
-    ? { status: 'completed', leftoverPaths: childLeftovers }
-    : { status: 'completed' };
+  const baseInput: BackgroundRunSettlementInput = recordedTerminal ?? { status: 'completed' };
+  const mergedLeftovers = mergeLeftoverPaths(baseInput.leftoverPaths, childLeftoversByRun.get(runId));
+  const input: BackgroundRunSettlementInput = mergedLeftovers
+    ? { ...baseInput, leftoverPaths: mergedLeftovers }
+    : baseInput;
   pending.set(runId, { manager, input });
   holdsBySession.set(sessionId, pending);
   logger.info('BACKGROUND_SETTLEMENT_HELD', {
@@ -232,6 +261,9 @@ export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPat
   const manager = outcome?.manager ?? (runId === latest ? completionsByRun.get(runId)?.manager : undefined);
   const background = manager?.isTaskRunning(sessionId) ?? false;
   if (!outcome) {
+    if (inFlightChildren(sessionId, runId) === 0) {
+      foregroundTerminalByRun.delete(runId);
+    }
     if (!isPrimaryRunActive(sessionId)) {
       logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'no_hold', sessionId, runId, childId: id });
     }
@@ -240,6 +272,7 @@ export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPat
   if (inFlightChildren(sessionId, runId) === 0) {
     holds?.delete(runId);
     if (holds?.size === 0) holdsBySession.delete(sessionId);
+    foregroundTerminalByRun.delete(runId);
     const mergedLeftovers = mergeLeftoverPaths(outcome.input.leftoverPaths, childLeftoversByRun.get(runId));
     childLeftoversByRun.delete(runId);
     if (background) {

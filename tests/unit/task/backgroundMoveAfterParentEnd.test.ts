@@ -29,7 +29,7 @@ import { MessageDeltaAccumulator } from '../../../src/host/protocol/messageDelta
 import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEventPersistence';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { buildProtocolContext } from '../../../src/host/tools/dispatch/shadowAdapter';
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
+import { BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 import type { BackgroundSessionInfo } from '../../../src/shared/contract/sessionState';
 import { createBackgroundRouter } from '../../../src/web/routes/background';
 
@@ -186,16 +186,25 @@ describe('background settlement when moved to background after parent turn ends'
     return model.resolve;
   }
 
-  async function persistAgentComplete() {
+  async function persistTerminalEvent(
+    eventType: 'agent_complete' | 'agent_cancelled' = 'agent_complete',
+    terminalError?: { message: string; code?: string },
+  ) {
+    const backgroundRunTerminalErrors = new Map<string, { message: string; code?: string }>();
+    if (terminalError) backgroundRunTerminalErrors.set(sessionId, terminalError);
     await persistTaskManagerEvent({
       turnStateBySession: new Map(),
       backgroundPermissionOwners: new Map(),
-      backgroundRunTerminalErrors: new Map(),
+      backgroundRunTerminalErrors,
       messageDeltaAccumulator: new MessageDeltaAccumulator(),
       primaryRunId: executingBackgroundPrimaryRunId(sessionId) ?? registry.getBySessionId(sessionId)?.context.runId,
       getRunContext: (runId) => registry.get(runId)?.context,
       isPrimaryRunActive: () => manager.getSessionState(sessionId).status === 'running' || manager.hasActivePrimaryRun(sessionId),
-    }, sessionId, { type: 'agent_complete', data: null }, null, sessionId);
+    }, sessionId, { type: eventType, data: null }, null, sessionId);
+  }
+
+  async function persistAgentComplete() {
+    await persistTerminalEvent('agent_complete');
   }
 
   async function postMoveToBackground(): Promise<{ status: number; body: unknown }> {
@@ -341,6 +350,80 @@ describe('background settlement when moved to background after parent turn ends'
       { force: true },
     );
     expect(backgroundNotices.mock.calls.some(([notice]) => notice.succeeded !== false)).toBe(false);
+  });
+
+  it('preserves parent foreground failure outcome when moved to background with an in-flight child', async () => {
+    const parentHandle = registry.start({ sessionId, workspace });
+    const parentRunId = parentHandle.context.runId;
+    const finishChild = await spawnChild(parentRunId);
+
+    await persistTerminalEvent('agent_complete', { message: 'Model upstream failed' });
+    registry.unregister(parentRunId, parentHandle);
+
+    const moveRes = await postMoveToBackground();
+    expect(moveRes.status).toBe(200);
+    expect((await getBackgroundRow())?.status).toBe('running');
+
+    finishChild(done);
+    await vi.waitFor(() => expect(center.list(sessionId).map((c) => c.status)).toEqual(['completed']), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await getBackgroundRow())?.status).toBe('failed'), { timeout: 5000 });
+
+    const row = await getBackgroundRow();
+    expect(row?.completionMessage).toBe('Model upstream failed');
+    await vi.waitFor(() => expect(backgroundNotices).toHaveBeenCalledTimes(1), { timeout: 5000 });
+    expect(backgroundNotices).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId, succeeded: false }),
+      { force: true },
+    );
+    expect(backgroundNotices.mock.calls.some(([notice]) => notice.succeeded !== false)).toBe(false);
+  });
+
+  it('preserves parent foreground cancelled outcome when moved to background with an in-flight child', async () => {
+    const parentHandle = registry.start({ sessionId, workspace });
+    const parentRunId = parentHandle.context.runId;
+    const finishChild = await spawnChild(parentRunId);
+
+    await persistTerminalEvent('agent_cancelled');
+    registry.unregister(parentRunId, parentHandle);
+
+    const moveRes = await postMoveToBackground();
+    expect(moveRes.status).toBe(200);
+    expect((await getBackgroundRow())?.status).toBe('running');
+
+    finishChild(done);
+    await vi.waitFor(() => expect(center.list(sessionId).map((c) => c.status)).toEqual(['completed']), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await getBackgroundRow())?.status).toBe('completed'), { timeout: 5000 });
+
+    expect((await getBackgroundRow())?.completionMessage).toBe(BACKGROUND_TASK_CANCELLED);
+  });
+
+  it('holds at move time when moved after foreground terminal event before runRegistry.unregister completes', async () => {
+    const parentHandle = registry.start({ sessionId, workspace });
+    const parentRunId = parentHandle.context.runId;
+    const finishChild = await spawnChild(parentRunId);
+
+    // Foreground terminal hook ran, but post-turn async work (e.g. cloud sync) has not unregistered the run yet.
+    await persistAgentComplete();
+    expect(registry.hasSession(sessionId)).toBe(true);
+
+    const logIndexBeforeMove = h.info.mock.calls.length;
+    const moveRes = await postMoveToBackground();
+    expect(moveRes.status).toBe(200);
+    expect(h.info.mock.calls.slice(logIndexBeforeMove)).toContainEqual([
+      'BACKGROUND_SETTLEMENT_HELD',
+      expect.objectContaining({
+        sessionId,
+        runId: parentRunId,
+        inFlightChildCount: 1,
+        reason: 'moved_to_background_with_in_flight_children',
+      }),
+    ]);
+
+    registry.unregister(parentRunId, parentHandle);
+    finishChild(done);
+    await vi.waitFor(() => expect(center.list(sessionId).map((c) => c.status)).toEqual(['completed']), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await getBackgroundRow())?.status).toBe('completed'), { timeout: 5000 });
+    await vi.waitFor(() => expect(backgroundNotices).toHaveBeenCalledTimes(1), { timeout: 5000 });
   });
 
   it('preserves parentRunId through run-scoped ToolExecutor and protocol context (tests H2)', () => {

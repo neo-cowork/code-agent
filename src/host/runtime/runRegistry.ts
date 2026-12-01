@@ -953,12 +953,13 @@ export class RunRegistry implements AgentTeamDurableParentHost {
 
   unregister(runId: string, expected?: RunHandle): boolean {
     const handle = this.handlesByRunId.get(runId);
-    if (!handle || (expected && handle !== expected)) {
-      return false;
-    }
+    if (!handle || (expected && handle !== expected)) return false;
     this.handlesByRunId.delete(runId);
     this.modelSpecsByRunId.delete(runId);
-    if (this.runIdBySessionId.get(handle.context.sessionId) === runId) { this.runIdBySessionId.delete(handle.context.sessionId); backgroundPrimaryRunEnded(handle.context.sessionId, runId); }
+    if (this.runIdBySessionId.get(handle.context.sessionId) === runId) {
+      this.runIdBySessionId.delete(handle.context.sessionId);
+      backgroundPrimaryRunEnded(handle.context.sessionId, runId);
+    }
     for (const listener of [...this.idleTransitionListeners]) {
       try {
         listener();
