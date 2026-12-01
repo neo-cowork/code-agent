@@ -919,6 +919,7 @@ export class OrchestratorPermissionIsland {
       if (draft) logger.info('Unattended mail draft created', { requestId: request.id, draftId: draft.id });
       else logger.warn(`Unattended parked approval ${request.id} unanswered, degrading to deny`);
       if (request.sessionId) noteUnattendedApprovalDenial(request.sessionId, {
+        approvalId: request.id,
         tool: request.tool,
         argsPreview: request.argsPreview,
         requestedAt: request.timestamp,

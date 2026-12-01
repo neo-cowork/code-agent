@@ -20,6 +20,10 @@ import type {
 } from '../../shared/contract/sessionAutomation';
 import { truncateSummaryAtBoundary } from '../../shared/truncateSummary';
 import { isCronUrgency } from '../../shared/cronUrgency';
+import {
+  isReplayableUnattendedDenial,
+  readUnattendedApprovalDenials,
+} from '../../shared/cronDeniedApprovalReplay';
 import { readCronPermissionDenied } from './cronNormalizers';
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { resolveCronArtifactsForReview } from '../../shared/cronArtifactPath';
@@ -325,6 +329,8 @@ export async function recordCronAutomationExecution(
     // 需处理标记透传（N-CRON-RUN-COMPLETED-BUT-DENIED）：agent 结果由 cronAgentAction
     // 扫工具结果打上；收件箱据此把「成功」卡片换成琥珀色「需处理」。
     const permissionDenied = readCronPermissionDenied(execution.result);
+    const replayableDenials = readUnattendedApprovalDenials(execution.result)
+      .filter(isReplayableUnattendedDenial);
     const recordStatus: SessionAutomationStatus = keepActive
       ? 'active'
       : cancelled
@@ -346,6 +352,7 @@ export async function recordCronAutomationExecution(
           ...(urgencyRaw ? { urgencyRaw } : {}),
           ...(digest ? { digest } : {}),
           ...(permissionDenied ? { permissionDenied } : {}),
+          ...(replayableDenials.length > 0 ? { executionId: execution.id, unattendedApprovalDenials: replayableDenials } : {}),
           // 同次运行里已写入的「连接器未登录」记录：recordEvent 只做 config 浅合并，这里整体替换 pendingReview，
           // 必须带上。days（同日去重）始终保留；summary 只在仍是写入当天时保留，之后的运行不再显示过期提示。
           ...carryConnectorLost(existing?.config?.pendingReview?.connectorLost, execution.completedAt ?? execution.startedAt ?? execution.scheduledAt),
