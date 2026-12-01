@@ -72,6 +72,7 @@ import { formatRunPolicyDenial, isForegroundExcelNonReadParams } from './runPoli
 import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/subagentToolRuntime';
 import { finalizeSurfaceAwareToolResult } from './artifacts/surfaceExecutionToolResultPipeline';
 import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk } from './toolExecutorDecisionTrace';
+import { checkBrowserShellDetour, recordBrowserShellNavigation } from './browserShellDetourGate';
 import { checkNeoTagToolGuard } from './neoTagToolGuard';
 import type { PermissionMode } from '../permissions/modes';
 import {
@@ -588,6 +589,7 @@ export class ToolExecutor {
   ): Promise<ToolExecutionResult> {
     const invoke = async (): Promise<ToolExecutionResult> => {
       const result = await this.executeInCorrelationContext(toolName, rawParams, options);
+      recordBrowserShellNavigation(this.runContext?.browserShellDetour, toolName, rawParams, result);
       return { ...result, metadata: { ...result.metadata,
         executionStarted: result.fromCache ? false : result.metadata?.executionStarted === true } };
     };
@@ -901,6 +903,9 @@ export class ToolExecutor {
       && params.working_directory.trim()
       ? nodePath.resolve(this.executionCwd, params.working_directory)
       : this.executionCwd;
+
+    const browserShellDetour = checkBrowserShellDetour(this.runContext?.browserShellDetour, policyToolName, params.command, bashWorkingDirectory);
+    if (browserShellDetour) return browserShellDetour;
 
     // 槽隔离：默认拒读其它 CODE_AGENT_HOME / 数据目录槽。folder-trust 不管这件事。
     // 放在审批之前，避免先弹确认再硬拒；覆盖 Read/Glob/Grep/LS 这类结构化参数工具。

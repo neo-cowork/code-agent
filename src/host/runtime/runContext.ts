@@ -5,6 +5,7 @@ import type { MessageAttachment, MessageMetadata } from '../../shared/contract';
 import type { RunTraceContext } from '../telemetry/runTraceContext';
 import type { WorkspaceScope } from '../../shared/contract/project';
 import type { GoalRecoverySnapshot } from '../agent/goalModeController';
+import type { BrowserShellDetourScope } from '../tools/browserShellDetourGate';
 import { resolveBackgroundWorkspaceAuthority } from './workspaceAuthority';
 import {
   isNonexistentPathCode,
@@ -22,6 +23,7 @@ export interface RunContext {
   /** Default process and relative-path directory for this run. */
   readonly cwd: string;
   readonly createdAt: number;
+  readonly browserShellDetour?: BrowserShellDetourScope;
   readonly goalRecoverySnapshotProvider?: () => GoalRecoverySnapshot | undefined;
 }
 
@@ -32,6 +34,7 @@ export interface CreateRunContextInput {
   workspaceScope?: WorkspaceScope;
   cwd?: string;
   createdAt?: number;
+  browserShellDetour?: BrowserShellDetourScope;
   goalRecoverySnapshotProvider?: () => GoalRecoverySnapshot | undefined;
 }
 
@@ -193,6 +196,7 @@ export function createRunContext(input: CreateRunContextInput): RunContext {
     writable: false,
     configurable: false,
   });
+  Object.defineProperty(context, 'browserShellDetour', { value: input.browserShellDetour });
   return Object.freeze(context);
 }
 

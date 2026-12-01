@@ -17,7 +17,7 @@
 import { statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
-import { extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
 import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evidence';
 import type { Message } from '../../../shared/contract';
@@ -336,11 +336,19 @@ function isConversationalReadRequest(text: string): boolean {
   return !(hasFileProductionFrame(text) && (hasConcreteFileFormat(text) || FILE_NOUN.test(text)));
 }
 
+/** 演示稿任务里「生成 PNG 再插入」是图表做法，不是另要一份图片文件。 */
+function isChartAssetImage(text: string, foundAt: number): boolean {
+  if (!/\b(?:pptx|powerpoint|ppt)\b|演示文稿|幻灯片/.test(text)) return false;
+  const around = text.slice(Math.max(0, foundAt - 48), Math.min(text.length, foundAt + 16));
+  return /matplotlib|\bchart\b|图表|插入|原生/.test(around);
+}
+
 function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]): string | undefined {
   let closest: { format: string; distance: number } | undefined;
   for (const { format, pattern } of REQUESTED_FILE_FORMATS) {
     const foundAt = text.match(pattern)?.index;
     if (foundAt === undefined) continue;
+    if (format === 'image' && isChartAssetImage(text, foundAt)) continue;
     const distance = Math.min(...verbIndexes.map((verbIndex) => Math.abs(verbIndex - foundAt)));
     if (distance <= 120 && (!closest || distance < closest.distance)) closest = { format, distance };
   }
@@ -833,6 +841,32 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
 }
 
 /**
+ * 用户点名的产物本轮写过（mtime 不早于本轮用户消息）且非空时，不再追加「本轮没有生成」。
+ * 只看存在不够：上一轮留下的同名旧文件会盖掉「这轮没交付」，用户以为文件已更新。
+ */
+function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: string, format: string, turnStartedAt: number): boolean {
+  const extension = format === 'image' ? 'png|jpe?g' : format === 'pptx' ? 'pptx|ppt' : format;
+  const re = new RegExp(String.raw`([^\s"'「」]+\.(?:${extension}))`, 'gi');
+  const root = resolve(workingDirectory);
+  for (const match of text.matchAll(re)) {
+    const raw = match[1];
+    const base = raw.split(/[/\\:：]/).pop();
+    if (!base) continue;
+    const candidates = isAbsolute(raw) ? [resolve(raw), resolve(root, base)] : [resolve(root, base)];
+    for (const candidate of candidates) {
+      if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
+      try {
+        const info = statSync(candidate);
+        if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) return true;
+      } catch {
+        // 点名的文件还不在盘上。
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * 声明/声称都为空、本 run 没写出非脚本文件、也没有成功的非 Write/Edit/Bash 产物工具时，
  * 把“请求了但没产出”并入同一 missing 账。
  * 收尾闸和印章的现场核对共用这一处，避免闸被跳过时问题码丢失。
@@ -849,7 +883,13 @@ export function appendRequestedNoneProduced(
   const requestedFormat = requestedDeliverableFormat(input.messages);
   if (!requestedFormat
     || runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager)
-    || runSucceededWithDeliveredArtifactTool(input.messages)) {
+    || runSucceededWithDeliveredArtifactTool(input.messages)
+    || namedRequestedFileWrittenThisTurn(
+      latestCurrentUserText(input.messages),
+      input.workingDirectory,
+      requestedFormat,
+      lastUserTimestamp(input.messages),
+    )) {
     return check;
   }
   // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（上面已返回）。
