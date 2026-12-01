@@ -562,7 +562,7 @@ class CapabilityCenterService {
         await this.setSkillEnabled(request.id, request.enabled);
         break;
       case 'mcp_template':
-        await this.setMcpEnabled(request.id, request.enabled);
+        await this.setMcpEnabled(request.id, request.enabled, options.workingDirectory);
         break;
       case 'connector':
         await this.setConnectorEnabled(request.id, request.enabled, options.configService);
@@ -1011,9 +1011,9 @@ class CapabilityCenterService {
     await getSkillDiscoveryService().refreshLibraries();
   }
 
-  private async setMcpEnabled(id: string, enabled: boolean): Promise<void> {
+  private async setMcpEnabled(id: string, enabled: boolean, workingDirectory?: string): Promise<void> {
     const serverName = decodeCapabilityId(id, 'mcp');
-    await setMcpServerEnabled(serverName, enabled);
+    await setMcpServerEnabled(serverName, enabled, workingDirectory);
   }
 
   private async setConnectorEnabled(

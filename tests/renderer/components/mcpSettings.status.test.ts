@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkbenchMcpRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
 import { getWorkbenchCapabilityQuickActions } from '../../../src/renderer/utils/workbenchQuickActions';
@@ -548,7 +548,12 @@ describe('MCPSettings status', () => {
     });
     const { rerender } = render(React.createElement(MCPSettings));
     const card = within(screen.getByTestId('mcp-connector-card-notion'));
-    fireEvent.click(card.getByRole('switch'));
+    const enableSwitch = card.getByRole('switch');
+    act(() => {
+      enableSwitch.click();
+      enableSwitch.click();
+    });
+    expect(mockDomainInvoke.mock.calls.filter(([, action]) => action === 'setServerEnabled')).toHaveLength(1);
     expect(card.getByText(mcpText.management.enableSignInWaiting)).toBeTruthy();
     fireEvent.click(card.getByRole('button', { name: mcpText.management.cancelInstall }));
     expect(mockDomainInvoke).toHaveBeenCalledWith(

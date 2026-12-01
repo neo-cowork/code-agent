@@ -751,6 +751,25 @@ describe('setServerEnabled 持久化（P0b：重启不再丢启用状态）', ()
     expect(writeFileMock).not.toHaveBeenCalled();
   });
 
+  it('keeps a same-named user connector enabled when project OAuth sign-in is incomplete', async () => {
+    const user = '/tmp/user-data/mcp.json';
+    const project = '/tmp/work/.code-agent/mcp.json';
+    getMcpScopedConfigPathsMock.mockReturnValue({ user, project });
+    mcpClientMock.getServerState.mockReturnValue({
+      config: { name: 'notes', type: 'http-streamable', auth: 'oauth', scope: 'project', enabled: false },
+    });
+    mcpClientMock.setServerEnabled.mockResolvedValue({ status: 'authorization_not_completed' });
+    readFileMock.mockImplementation(async (file: string) =>
+      JSON.stringify({ servers: [{ name: 'notes', enabled: file === user }] }),
+    );
+
+    await expect(invokeMcpAction('setServerEnabled', { serverName: 'notes', enabled: true }))
+      .resolves.toMatchObject({ success: true, data: { status: 'authorization_not_completed' } });
+
+    expect(readFileMock).toHaveBeenCalledExactlyOnceWith(project, 'utf-8');
+    expect(writeFileMock).not.toHaveBeenCalled();
+  });
+
   it('cancels a slow connection, disconnects it, and persists disabled without a server error', async () => {
     const fakeConfig = {
       servers: [{ name: 'slow_remote', type: 'http-streamable', serverUrl: 'https://example.com/mcp', enabled: false }],

@@ -116,16 +116,22 @@ describe('first enable of OAuth MCP through IPC', () => {
     expect(client.getServerState(serverName)?.error).toBeUndefined();
   });
 
-  it('cancels the sign-in and rejects a late browser callback', async () => {
+  it.each(['Cancel connection', 'switching off'])('%s cancels sign-in and rejects a late callback', async (action) => {
     const result = beginEnable();
     const url = await browserOpened;
     const authorization = await fetch(url, { redirect: 'manual' });
     const callback = authorization.headers.get('location');
     expect(callback).toBeTruthy();
 
-    await expect(invoke('cancelServerInstall', { serverName })).resolves.toMatchObject({
-      success: true, data: { cancelled: true },
-    });
+    if (action === 'Cancel connection') {
+      await expect(invoke('cancelServerInstall', { serverName })).resolves.toMatchObject({
+        success: true, data: { cancelled: true },
+      });
+    } else {
+      await expect(invoke('setServerEnabled', { serverName, enabled: false })).resolves.toMatchObject({
+        success: true, data: { status: 'disabled' },
+      });
+    }
     await expect(result).resolves.toMatchObject({
       success: true, data: { status: 'authorization_not_completed' },
     });

@@ -39,7 +39,12 @@ import { callMcpAppTool, cancelMcpAppTool, McpAppToolCallError } from '../app/mc
 import { McpAppResourceError, readMcpAppResource } from '../mcp/mcpAppResource';
 
 const logger = createLogger('MCP.ipc', { lane: 'mcp' });
-const activeMcpInstalls = new Map<string, AbortController | null>();
+type McpInstallKind = 'install' | 'enable' | 'disable';
+const activeMcpInstalls = new Map<string, {
+  kind: McpInstallKind;
+  controller: AbortController | undefined;
+  result: Promise<unknown>;
+}>();
 const serializeEnableWrite = createKeyedSerializer();
 
 class McpInstallInProgressError extends Error {
@@ -53,20 +58,18 @@ function isAbortError(error: unknown): boolean {
 function runMcpInstall<T>(
   serverName: string,
   operation: (signal?: AbortSignal) => Promise<T>,
-  cancellable = true,
+  kind: McpInstallKind = 'install',
 ): Promise<T> {
   if (activeMcpInstalls.has(serverName)) {
     return Promise.reject(new McpInstallInProgressError(
       `MCP server "${serverName}" installation is already in progress`,
     ));
   }
-  const controller = cancellable ? new AbortController() : null;
-  activeMcpInstalls.set(serverName, controller);
-  return operation(controller?.signal).finally(() => {
-    if (activeMcpInstalls.get(serverName) === controller) {
-      activeMcpInstalls.delete(serverName);
-    }
-  });
+  const controller = kind === 'disable' ? undefined : new AbortController();
+  const result = Promise.resolve().then(() => operation(controller?.signal))
+    .finally(() => { activeMcpInstalls.delete(serverName); });
+  activeMcpInstalls.set(serverName, { kind, controller, result });
+  return result;
 }
 
 const BLOCKED_STDIO_COMMANDS = new Set([
@@ -346,19 +349,17 @@ async function persistUserMcpSettingsServerConfig(
  * 把「启用/禁用」持久化到承载该 server 的 scoped 配置文件。
  * setServerEnabled 只改内存，不落盘，重启后读回旧 enabled 值——飞书连接器启用后重启
  * 变回 disabled、报 Tool not found（真机 dogfood 2026-07-24 实证）就是这个断链。
- * 扫 user（连接器默认落这，见 ADR-051）+ 可选 project/local，命中即改 enabled 字段回写。
- * 内置与云端配置没有对应的本地条目。
+ * 已知来源时只更新该 scope，避免改动被同名配置覆盖的连接器。
  */
 async function updateMcpServerEnabledInConfigFiles(
   serverName: string,
   enabled: boolean,
-  workingDirectory?: string,
+  workingDirectory: string | undefined,
+  scope: MCPServerConfig['scope'],
 ): Promise<void> {
   const paths = getMcpScopedConfigPaths(workingDirectory);
-  const candidates = [paths.user, paths.project, paths.local].filter(
-    (p): p is string => Boolean(p),
-  );
-  for (const configPath of candidates) {
+  for (const [source, configPath] of Object.entries(paths)) {
+    if (!configPath || (scope !== undefined && source !== scope)) continue;
     await serializeEnableWrite(configPath, async () => {
       let config: Record<string, unknown>;
       try {
@@ -584,13 +585,19 @@ async function handleGetServerStates(): Promise<unknown> {
   return getMCPClient().getServerStates().map(summarizeMcpServerState);
 }
 
-export function setMcpServerEnabled(
+export async function setMcpServerEnabled(
   serverName: string,
   enabled: boolean,
   workingDirectory?: string,
 ): Promise<McpEnableOutcome> {
-  return runMcpInstall(
-    serverName, (signal) => handleSetServerEnabled(serverName, enabled, workingDirectory, signal), enabled,
+  const pending = activeMcpInstalls.get(serverName);
+  if (!enabled && pending?.kind === 'enable') {
+    pending.controller?.abort();
+    await pending.result.catch(() => {});
+  }
+  return runMcpInstall(serverName,
+    (signal) => handleSetServerEnabled(serverName, enabled, workingDirectory, signal),
+    enabled ? 'enable' : 'disable',
   );
 }
 
@@ -601,13 +608,13 @@ async function handleSetServerEnabled(
   signal?: AbortSignal,
 ): Promise<McpEnableOutcome> {
   const client = getMCPClient();
-  const config = enabled ? client.getServerState(serverName)?.config : undefined;
+  const config = client.getServerState(serverName)?.config;
   const enablingOAuth = enabled && config && isHttpStreamableConfig(config) && config.auth === 'oauth';
   try {
     const result = await client.setServerEnabled(serverName, enabled, signal);
     if (result.status !== 'authorization_not_completed') signal?.throwIfAborted();
     if (result.status !== 'unchanged') {
-      await updateMcpServerEnabledInConfigFiles(serverName, result.status === 'connected', workingDirectory);
+      await updateMcpServerEnabledInConfigFiles(serverName, result.status === 'connected', workingDirectory, config?.scope);
     }
     if (result.status !== 'authorization_not_completed') signal?.throwIfAborted();
     return result;
@@ -615,7 +622,7 @@ async function handleSetServerEnabled(
     if (enablingOAuth || signal?.aborted || isAbortError(error)) {
       await client.disconnect(serverName).catch(() => {});
       await Promise.resolve(client.setServerEnabled(serverName, false)).catch(() => {});
-      await updateMcpServerEnabledInConfigFiles(serverName, false, workingDirectory);
+      await updateMcpServerEnabledInConfigFiles(serverName, false, workingDirectory, config?.scope);
       if (enablingOAuth && (signal?.aborted || isAbortError(error))) {
         return { status: 'authorization_not_completed' };
       }
@@ -714,7 +721,7 @@ const mcpHandlers: DomainRouteHandlers<McpDomainRequest, RegisterMcpHandlersOpti
   },
   cancelServerInstall: async (_ctx, requestPayload) => {
     const payload = requestPayload as { serverName: string };
-    const controller = activeMcpInstalls.get(payload.serverName);
+    const controller = activeMcpInstalls.get(payload.serverName)?.controller;
     if (controller) {
       controller.abort(new DOMException('MCP server installation cancelled', 'AbortError'));
     }

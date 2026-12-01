@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { McpEnableOutcome } from '@shared/ipc/schemas/mcp';
 import { useI18n } from '../../../../hooks/useI18n';
@@ -19,7 +19,10 @@ export function useMcpEnable(
 ) {
   const [states, setStates] = useState<Record<string, EnableState | undefined>>({});
 
+  const pending = useRef(new Set<string>());
   const toggle = async (serverName: string, enabled: boolean) => {
+    if (pending.current.has(serverName)) return;
+    pending.current.add(serverName);
     if (enabled) setStates((current) => ({ ...current, [serverName]: 'installing' }));
     let nextState: EnableState | undefined;
     try {
@@ -35,6 +38,7 @@ export function useMcpEnable(
         onError?.();
       }
     } finally {
+      pending.current.delete(serverName);
       if (enabled) setStates((current) => ({ ...current, [serverName]: nextState }));
     }
   };
