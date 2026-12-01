@@ -36,7 +36,13 @@ const McpDomainRequestSchema = z.object({
 
 export type McpDomainRequest = z.infer<typeof McpDomainRequestSchema>;
 
+const McpEnableOutcomeSchema = z.object({
+  status: z.enum(['connected', 'disabled', 'unchanged', 'authorization_not_completed']),
+});
+export type McpEnableOutcome = z.infer<typeof McpEnableOutcomeSchema>;
+
 export const McpSchemas = {
+  ENABLE_OUTCOME: McpEnableOutcomeSchema,
   REQUEST: channelSchema({ channel: IPC_DOMAINS.MCP, payload: McpDomainRequestSchema }),
   /** action 字面量集合：shellCapabilities 派生用（shared 层零 host 依赖） */
   ACTIONS: McpDomainRequestSchema.shape.action.options,

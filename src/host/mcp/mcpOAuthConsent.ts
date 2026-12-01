@@ -63,9 +63,12 @@ interface McpOAuthConsentResult {
   permissionDecisionReason: string;
 }
 
-export function cancelPendingMcpOAuthConsent(serverName: string): boolean {
-  const entry = Array.from(pendingConsents.entries())
-    .find(([, pending]) => pending.request.serverName === serverName);
+export function cancelPendingMcpOAuthConsent(
+  serverName: string,
+  kind?: MCPOAuthConsentRequest['kind'],
+): boolean {
+  const entry = Array.from(pendingConsents.entries()).find(([, { request }]) =>
+    request.serverName === serverName && (!kind || (request.kind ?? 'mcp') === kind));
   if (!entry) return false;
 
   const [requestId, pending] = entry;
