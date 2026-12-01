@@ -64,7 +64,7 @@ import { createLogger } from '../services/infra/logger';
 
 import { settleParentRunTerminal } from './parentRunTerminalSettlement';
 import { settleDetachedToolOperations } from './detachedToolOperations';
-import { backgroundPrimaryRunStarted } from '../session/backgroundSettlementHold';
+import { backgroundPrimaryRunEnded, backgroundPrimaryRunStarted } from '../session/backgroundSettlementHold';
 const logger = createLogger('RunRegistry');
 
 const HEARTBEAT_TRANSIENT_RETRY_WINDOWS = 2;
@@ -953,13 +953,12 @@ export class RunRegistry implements AgentTeamDurableParentHost {
 
   unregister(runId: string, expected?: RunHandle): boolean {
     const handle = this.handlesByRunId.get(runId);
-    if (!handle || (expected && handle !== expected)) {
-      return false;
-    }
+    if (!handle || (expected && handle !== expected)) return false;
     this.handlesByRunId.delete(runId);
     this.modelSpecsByRunId.delete(runId);
     if (this.runIdBySessionId.get(handle.context.sessionId) === runId) {
       this.runIdBySessionId.delete(handle.context.sessionId);
+      backgroundPrimaryRunEnded(handle.context.sessionId, runId);
     }
     for (const listener of [...this.idleTransitionListeners]) {
       try {
@@ -978,6 +977,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     for (const runId of [...this.durableTraceContexts.keys()]) {
       this.endAttemptSpan(runId, 'cancelled', { 'terminal.status': 'registry_cleared' });
     }
+    for (const [sessionId, runId] of this.runIdBySessionId) backgroundPrimaryRunEnded(sessionId, runId);
     this.handlesByRunId.clear();
     this.runIdBySessionId.clear();
     this.modelSpecsByRunId.clear();

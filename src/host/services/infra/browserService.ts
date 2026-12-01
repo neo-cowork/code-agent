@@ -155,6 +155,7 @@ export class BrowserService implements Disposable {
   private context: BrowserContext | null = null;
   private browserProcess: ChildProcess | null = null;
   private closingBrowser = false;
+  private idleBundledClose?: Promise<void>;
   private tabs: Map<string, BrowserTab> = new Map();
   private activeTabId: string | null = null;
   private disposed = false;
@@ -237,6 +238,7 @@ export class BrowserService implements Disposable {
 
   async launch(options: ManagedBrowserLaunchOptions = {}): Promise<void> {
     return withManagedBrowserActivity(this, async () => {
+      if (this.idleBundledClose) await this.idleBundledClose;
       const launchedFresh = !this.isRunning();
       await this.launchBrowser(options);
       await finishManagedBrowserLaunchResume(this, options, launchedFresh);
@@ -353,6 +355,10 @@ export class BrowserService implements Disposable {
   }
 
   async close(): Promise<void> {
+    return this.idleBundledClose ?? this.closeBrowser();
+  }
+
+  private async closeBrowser(): Promise<void> {
     this.resumeOwner = null;
     if (this.browser || this.context || this.browserProcess) {
       this.logger.log('INFO', 'Closing browser...');
@@ -393,6 +399,18 @@ export class BrowserService implements Disposable {
   terminateIdleManagedProcess(): 'in-use' | 'no-managed-process' | 'terminated' {
     if (this.leaseController.isInUse()) return 'in-use';
     return killManagedChromeProcesses(this.browserProcess ? [this.browserProcess] : []) ? 'terminated' : 'no-managed-process';
+  }
+
+  closeIdleBundledBrowser(): Promise<void> | undefined {
+    if (this.idleBundledClose) return this.idleBundledClose;
+    if (this.closingBrowser || this.isLeaseInUse() || !this.isRunning()
+      || this.providerDiagnostics.provider !== 'playwright-bundled') return;
+
+    // Playwright owns this process and closes it through the persistent context.
+    this.idleBundledClose = Promise.resolve().then(() => this.closeBrowser()).finally(() => {
+      this.idleBundledClose = undefined;
+    });
+    return this.idleBundledClose;
   }
 
   isRunning(): boolean {
@@ -591,6 +609,7 @@ export class BrowserService implements Disposable {
   }
 
   private async prepareSession(url: string, options: ManagedBrowserLaunchOptions): Promise<ManagedBrowserSessionState> {
+    if (this.idleBundledClose) await this.idleBundledClose;
     const launchedFresh = !this.isRunning();
     await this.ensureBrowser(options);
     this.leaseController.renew({
@@ -1272,6 +1291,7 @@ export class BrowserService implements Disposable {
   }
 
   private async ensureBrowser(options: ManagedBrowserLaunchOptions = {}): Promise<void> {
+    if (this.idleBundledClose) await this.idleBundledClose;
     if (!this.isRunning()) {
       await withManagedBrowserActivity(this, () => this.launchBrowser(options));
     }

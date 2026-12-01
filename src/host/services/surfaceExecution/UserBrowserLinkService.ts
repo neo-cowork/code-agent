@@ -11,6 +11,7 @@ import type { RunRegistry } from '../../runtime/runRegistry';
 import { dispatchUserBrowserInputOnPage } from '../infra/browser/userBrowserInputDispatch';
 import { browserPool } from '../infra/browserPool';
 import type { BrowserService } from '../infra/browserService';
+import { createLogger } from '../infra/logger';
 import {
   getManagedBrowserProviderAdapter,
   type ManagedBrowserProviderAdapter,
@@ -20,12 +21,15 @@ import {
   type KeptBrowserRegistry,
   type KeptResultPageSnapshot,
 } from './keptBrowserRegistry';
+import { waitForPanelBindingSetup } from './managedBrowserWindowLifecycle';
 import {
   getSurfaceExecutionRuntime,
   type SurfaceExecutionRuntime,
   type SurfaceRuntimeIdentityV1,
 } from './SurfaceExecutionRuntime';
 
+
+const logger = createLogger('UserBrowserLinkService');
 
 interface UserBrowserRun {
   inputTail: Promise<void>;
@@ -111,6 +115,7 @@ function noteUserActivity(browserService: BrowserService): void {
 
 export class UserBrowserLinkService {
   private readonly runs = new Map<string, UserBrowserRun>();
+  private shellExitCleanup?: Promise<void>;
 
   constructor(
     private readonly registry: RunRegistry = getApplicationRunRegistry(),
@@ -389,21 +394,35 @@ export class UserBrowserLinkService {
     return this.runtime.snapshotConversation(normalized);
   }
 
+  endAll(reason: 'shell-exit'): Promise<void> {
+    // Each daemon has one shell pipe. Join cleanup on later residency signals and
+    // preserve links opened by a viewer that reattaches to the resident daemon.
+    return this.shellExitCleanup ??= Promise.all(
+      Array.from(this.runs, ([conversationId, run]) => this.finish(conversationId, run, reason).catch((error: unknown) => {
+        logger.warn('Failed to end browser panel on shell exit', {
+          error,
+        });
+      })),
+    ).then(() => undefined);
+  }
+
   private async finish(
     conversationId: string,
     run: UserBrowserRun,
-    reason: 'user' | 'session-switch',
+    reason: 'user' | 'session-switch' | 'shell-exit',
   ): Promise<void> {
     if (this.runs.get(conversationId) !== run) return;
     this.runs.delete(conversationId);
     let cancellationError: unknown;
     try {
-      await run.handle.cancel(reason);
+      await run.handle.cancel(reason === 'shell-exit' ? 'client-disconnect' : reason);
     } catch (error) {
       cancellationError = error;
     }
     try {
-      await this.runtime.endRun(run.identity);
+      // Daemon idle rechecks must still see this run while CDP setup can create a child.
+      if (reason === 'shell-exit') await waitForPanelBindingSetup(run.identity);
+      await this.runtime.endRun(run.identity, reason === 'shell-exit' ? 'surface-shell-exit' : undefined);
     } finally {
       this.registry.unregister(run.identity.runId, run.handle);
     }
