@@ -152,7 +152,7 @@ describe('background settlement through the parent and delegated run entries', (
     return registry.start({ sessionId, workspace }).context.runId;
   }
 
-  async function spawn(parentId: string | null = parentRunId, response?: ModelResponse) {
+  async function spawn(parentId: string | null = parentRunId, response?: ModelResponse, label = 'scratch') {
     const inference = vi.spyOn(ModelRouter.prototype, 'inference');
     const model = Promise.withResolvers<ModelResponse>();
     resumeModel = model.resolve;
@@ -164,11 +164,11 @@ describe('background settlement through the parent and delegated run entries', (
     }).mockResolvedValue(done);
     const result = await center.spawn({
       sessionId,
-      title: 'Check scratch file',
-      shortName: 'Scratch check',
+      title: `Check ${label} file`,
+      shortName: `${label} check`,
       laneKey: randomUUID(),
       submissionKey: randomUUID(),
-      prompt: 'Check the disposable scratch file.',
+      prompt: `Check the disposable ${label} file.`,
       workspaceScope: createWorkspaceScope('scratch-project', [{
         sourceId: 'scratch-root', path: workspace, role: 'primary', access: 'read_write',
       }]),
@@ -201,7 +201,7 @@ describe('background settlement through the parent and delegated run entries', (
 
   it('holds the parent and releases exactly one notice after the child', async () => {
     const finishFirst = await spawn();
-    const finishLast = await spawn();
+    const finishLast = await spawn(parentRunId, undefined, 'notes');
     await background.moveToBackground(sessionId);
     await closeParent();
     expectRunning();
