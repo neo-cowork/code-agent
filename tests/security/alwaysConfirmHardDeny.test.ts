@@ -169,3 +169,63 @@ describe('tools.always_confirm with the production permission classifier', () =>
     expect(steps?.map((step) => step.rule)).not.toContain(ALWAYS_CONFIRM_RULE);
   });
 });
+
+describe('async_agent Bash with the production permission classifier', () => {
+  let workspace: string;
+  const requestPermission = vi.fn<(request: PermissionRequestData) => Promise<boolean>>();
+
+  beforeEach(async () => {
+    workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'async-agent-bash-'));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(workspace, 'data'));
+    resetPermissionModeManager();
+    resetPolicyEnforcer();
+    resetDecisionHistory();
+    executeTool.mockClear();
+    requestPermission.mockReset().mockResolvedValue(false);
+  });
+
+  afterEach(async () => {
+    resetPermissionModeManager();
+    resetPolicyEnforcer();
+    resetDecisionHistory();
+    vi.unstubAllEnvs();
+    await fs.rm(workspace, { recursive: true, force: true });
+  });
+
+  function execute(command: string) {
+    const executor = new ToolExecutor({ workingDirectory: workspace, requestPermission });
+    executor.setAuditEnabled(false);
+    return executor.execute('bash', { command }, { sessionId: 'background-bash', executionTopology: 'async_agent' });
+  }
+
+  it('denies chmod 777 before requesting approval in async_agent', async () => {
+    const target = path.join(workspace, 'shared');
+    await fs.mkdir(target);
+    const result = await execute(`chmod -R 777 "${target}"`);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Denied: 危险命令: 危险权限变更');
+    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionClassifierDenied });
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(executeTool).not.toHaveBeenCalled();
+    expect(getDecisionHistory().getAll().at(-1)).toMatchObject({
+      outcome: 'classifier-deny',
+      decisionTrace: { steps: expect.arrayContaining([expect.objectContaining({ rule: HARD_DENY_RULE, result: 'deny' })]) },
+    });
+  });
+
+  it('asks exactly once for npm install and preserves the topology trace', async () => {
+    expect((await execute('npm install')).success).toBe(false);
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(requestPermission).toHaveBeenCalledWith(expect.objectContaining({
+      forceConfirm: true,
+      decisionTrace: expect.objectContaining({
+        steps: expect.arrayContaining([
+          expect.objectContaining({ layer: 'guard_fabric', rule: 'topology: bash/async_agent', result: 'ask' }),
+          expect.objectContaining({ layer: 'permission_classifier', rule: 'B3: package_manager', result: 'ask' }),
+        ]),
+      }),
+    }));
+    expect(executeTool).not.toHaveBeenCalled();
+  });
+});
