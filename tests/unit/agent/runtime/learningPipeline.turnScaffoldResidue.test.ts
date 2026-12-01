@@ -187,6 +187,7 @@ describe('runConversationReviewDistillation 剥除 <schedule_task_draft> 等回�
       '  前导空白与多空行\n\n\n\n第二段  ',
       '帮我解释 <user_request> 这个标签在文档里的意思',
       '请把 <div>标题</div> 改成居中对齐',
+      '请解释 <schedule_task_draft>示例</schedule_task_draft> 的用途',
       TURN_2,
     ];
     for (const sample of plainSamples) {

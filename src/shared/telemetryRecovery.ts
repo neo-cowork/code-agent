@@ -13,6 +13,7 @@ const REGISTERED_SCAFFOLD_BLOCK_PATTERNS = TURN_SCAFFOLD_BLOCK_TAGS.map((openTag
 
 const TRAILING_APPENDED_USER_REQUEST_RE =
   /((?:^|\n))<user_request>\r?\n?([\s\S]*?)\r?\n?<\/user_request>(?=\s*\S)/;
+const USER_REQUEST_ENVELOPE_RE = /(?:^|\n)<user_request>[\s\S]*<\/user_request>/;
 
 function stripRemainingTurnScaffoldBlocks(content: string): string {
   if (!content.includes('<') || content.trimEnd().endsWith('</user_request>')) return content;
@@ -71,6 +72,7 @@ export function isTelemetryRecoveryNoticeResidue(text: string): boolean {
 export function stripTelemetryRecoveryNoticeOrResidue(content: string): string {
   const withoutOuterNotice = stripTelemetryRecoveryNotice(content);
   if (isTelemetryRecoveryNoticeResidue(withoutOuterNotice)) return '';
+  if (!USER_REQUEST_ENVELOPE_RE.test(withoutOuterNotice)) return withoutOuterNotice;
   const extracted = stripRemainingTurnScaffoldBlocks(extractUserRequest(withoutOuterNotice));
   const stripped = stripTelemetryRecoveryNotice(extracted);
   return isTelemetryRecoveryNoticeResidue(stripped) ? '' : stripped;
