@@ -155,6 +155,40 @@ describe('ToolExecutor auxiliary browser shell detours', () => {
     expect(approvalRows()).toHaveLength(1);
   });
 
+  it.each([
+    ['a plan-only subdomain', 'https://accounts.example.com', fetchRequest],
+    ['a plan-only port', 'https://example.com:8443', fetchRequest],
+    ['a plan-only scheme', 'http://example.com', fetchRequest],
+    ['a plan URL with no target in the original request', fetchUrl, '用 curl 抓取这个网页'],
+    ['a target the user forbids fetching with curl', fetchUrl, `请勿用 curl 抓取 ${fetchUrl} 的网页`],
+  ])('preserves the pre-navigation refusal for %s', async (_label, target, userPrompt) => {
+    const { tool, requestPermission, dispatchTool } = executor(
+      `${fetchPlan}，并检查网页 ${target}/status`, false, 'auxiliary', userPrompt,
+    );
+    const result = await tool.execute('Bash', { command: `curl -sS ${target}/status` }, {});
+    expect(result.metadata?.code).toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(approvalRows()).toEqual([]);
+    expect(dispatchTool).not.toHaveBeenCalled();
+  });
+
+  const otherFetchUrl = 'https://example.org';
+
+  it.each([fetchUrl, otherFetchUrl])('routes original fetch target %s to approval while guarding a plan-only target', async (url) => {
+    const planOnlyUrl = 'https://accounts.example.com';
+    const { tool, requestPermission, dispatchTool } = executor(
+      `${fetchPlan} 和 ${otherFetchUrl}，并检查网页 ${planOnlyUrl}`,
+      true, 'auxiliary', `用两条单独的 curl 命令抓取网页 ${fetchUrl} 和 ${otherFetchUrl}`,
+    );
+    const result = await tool.execute('Bash', { command: `curl ${url} -o example.html` }, {});
+    expect(result.metadata?.code).not.toBe('BROWSER_SHELL_PAGE_DETOUR');
+    const planOnly = await tool.execute('Bash', { command: `curl -sS ${planOnlyUrl}` }, {});
+    expect(planOnly.metadata?.code).toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(approvalRows()).toHaveLength(1);
+    expect(dispatchTool).not.toHaveBeenCalled();
+  });
+
   it('refuses curl after the same task navigates even when the original user requested curl', async () => {
     const registry = getProtocolRegistry();
     registry.register(browserSchema, async () => { throw new Error('Expected injected dispatch'); });

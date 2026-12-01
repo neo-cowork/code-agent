@@ -19,8 +19,9 @@ const USER_OPEN_INTENT = /打开[^，。！？；,;.!?\n]*页面|自己填|我�
 const SYSTEM_BROWSER_INTENT = /系统浏览器|默认浏览器|\b(?:Chrome|Safari|Edge|Firefox|(?:system|default|my)\s+browser)\b/i;
 const SHELL_FETCH_INTENT_EN = /\b(?:use|run|using|via|with)\s+(?:(?:one|two|three|\d+)\s+)?(?:(?:separate|individual)\s+)?(?:(?:a|the)\s+)?(?:command-line tool\s+)?[`"'“‘]*\b(?:curl|wget)\b/i;
 const SHELL_FETCH_INTENT_ZH = /(?:用|通过|运行)\s*(?:[\d一二两三四五六七八九十]+\s*[条个种]\s*)?(?:(?:单独|独立)的\s*)?(?:命令行工具\s*)?[`"'“‘]*\b(?:curl|wget)\b/i;
-const SHELL_FETCH_NEGATION = /(?:\b(?:don['’]t|do\s+not|never|not|without|avoid|instead\s+of|rather\s+than)\b|不要|不用|别|禁止|避免|而非)[^,.!?;，。！？；\n]*\b(?:curl|wget)\b/i;
+const SHELL_FETCH_NEGATION = /(?:\b(?:don['’]t|do\s+not|never|not|without|avoid|instead\s+of|rather\s+than)\b|不要|不用|别|勿|禁止|避免|而非)[^,.!?;，。！？；\n]*\b(?:curl|wget)\b/i;
 const DIRECT_SHELL_FETCH = /^\s*(?:please\s+|请\s*)?`?\b(?:curl|wget)\s+(?:--?[\w-]+[= ][^;。！？；，\n]*)?["']?https?:\/\//i;
+const HTTP_URL_IN_PROMPT = /https?:\/\/(?:\[[\da-f:.]+\]|[^\s<>"'`()[\]，。！？；（）【】「」“”])[^\s<>"'`()[\]，。！？；（）【】「」“”]*/gi;
 const OPEN_VALUE_OPTIONS = new Set(['--arch', '--env', '--stdin', '--stdout', '--stderr']);
 
 export interface BrowserShellDetourScope {
@@ -35,27 +36,35 @@ function httpOrigin(value: string): string | undefined {
   return url?.protocol === 'http:' || url?.protocol === 'https:' ? url.origin : undefined;
 }
 
+function collectPromptOrigins(prompt: string): Set<string> {
+  const origins = new Set<string>();
+  for (const match of prompt.matchAll(HTTP_URL_IN_PROMPT)) {
+    const origin = httpOrigin(match[0].replace(/[.,;!?)]+$/, ''));
+    if (origin) origins.add(origin);
+  }
+  return origins;
+}
+
 export function createBrowserShellDetourScope(
   taskId: string,
   openingPrompt: string,
   mode: 'auxiliary' | 'foreground' = 'auxiliary',
   userPrompt?: string,
 ): BrowserShellDetourScope {
-  const origins = new Set<string>();
-  const urls = /https?:\/\/(?:\[[\da-f:.]+\]|[^\s<>"'`()[\]，。！？；（）【】「」“”])[^\s<>"'`()[\]，。！？；（）【】「」“”]*/gi;
   // A form can be submitted directly to an API. Seed its origin only with browser intent.
-  const prompt = openingPrompt.replace(urls, ' ');
-  const userText = userPrompt === undefined || userPrompt === openingPrompt ? prompt : userPrompt.replace(urls, ' ');
+  const prompt = openingPrompt.replace(HTTP_URL_IN_PROMPT, ' ');
+  const userText = userPrompt === undefined || userPrompt === openingPrompt
+    ? prompt
+    : userPrompt.replace(HTTP_URL_IN_PROMPT, ' ');
   const browserIntent = BROWSER_TASK_INTENT.test(prompt) || OPEN_FORM_INTENT.test(prompt);
   const formOpenRequested = OPEN_FORM_INTENT.test(userText) || USER_OPEN_INTENT.test(userText);
   const shellFetchRequested = userPrompt !== undefined && !formOpenRequested && !SHELL_FETCH_NEGATION.test(userText)
     && (SHELL_FETCH_INTENT_EN.test(userText) || SHELL_FETCH_INTENT_ZH.test(userText) || DIRECT_SHELL_FETCH.test(userPrompt));
   const auxiliary = mode === 'auxiliary';
-  if (auxiliary && browserIntent && !shellFetchRequested) {
-    for (const match of openingPrompt.matchAll(urls)) {
-      const origin = httpOrigin(match[0].replace(/[.,;!?)]+$/, ''));
-      if (origin) origins.add(origin);
-    }
+  const origins = auxiliary && browserIntent ? collectPromptOrigins(openingPrompt) : new Set<string>();
+  if (origins.size > 0 && shellFetchRequested) {
+    // A drafted plan cannot extend the user's shell fetch request to other origins.
+    for (const origin of collectPromptOrigins(userPrompt)) origins.delete(origin);
   }
   const openIntent = browserIntent || USER_OPEN_INTENT.test(prompt)
     || (userText !== prompt && [BROWSER_TASK_INTENT, OPEN_FORM_INTENT, USER_OPEN_INTENT].some((intent) => intent.test(userText)));
