@@ -337,6 +337,7 @@ async function observeComputerSurface(
   action: Pick<ComputerAction, 'includeScreenshot' | 'targetApp'>,
 ): Promise<ToolExecutionResult> {
   const snapshot = await computerSurface.observe({
+    consent: 'may-prompt',
     includeScreenshot: action.includeScreenshot,
     targetApp: action.targetApp,
   });
@@ -386,7 +387,7 @@ async function listComputerSurfaceElements(
   computerSurface: ComputerSurfaceFacade,
   action: ComputerAction,
 ): Promise<ToolExecutionResult> {
-  const result = await computerSurface.listBackgroundElements(action);
+  const result = await computerSurface.listBackgroundElements(action, 'may-prompt');
   const metadata = result.metadata || {};
   const reliability = getComputerSurfaceReliabilityFromMetadata(metadata, result, 'background_ax');
   const targetApp = getResultTargetApp(metadata, action.targetApp);
