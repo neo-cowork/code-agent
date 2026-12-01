@@ -3,6 +3,7 @@ import type { ModelConfig } from '../../../../shared/contract/model';
 import { getConfiguredApplicationRunRegistry } from '../../../app/applicationRunRegistry';
 import { isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy';
 import { runWithQuotaWaitSuspendEligibility } from '../../../model/providers/quotaWaitSuspend';
+import { classifyModelEnvBlockerClass } from '../../../permissions/envAssist/classify';
 import { isQuotaWaitParkableRun } from '../../../runtime/quotaWaitParkability';
 import { logger, type ContextAssemblyCtx } from './shared';
 
@@ -113,7 +114,8 @@ export async function withNativeModelOperation<T>(
     const abandonedByUser = ctx.runtime.control.isCancelled
       || ctx.runtime.control.isInterrupted
       || signal.aborted
-      || isQuotaWaitSuspendError(error);
+      || isQuotaWaitSuspendError(error)
+      || classifyModelEnvBlockerClass(error) !== null;
     await checkpointQuiet('after_model_dispatch', abandonedByUser ? 'abandoned' : 'failed');
     throw error;
   }

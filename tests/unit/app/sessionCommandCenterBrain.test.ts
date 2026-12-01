@@ -112,9 +112,19 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
   });
 
   it('tells the model not to ask a second time when slots are full and to pass queue_when_full: true only after user replies queue', () => {
-    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('并发槽已满时由 delegate_task 展示选择卡，不要再次询问');
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('后台任务已满时由 delegate_task 展示选择卡，不要再次询问');
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('queue_when_full: true');
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).not.toContain('目标任务不唯一、并发槽已满或取消代价较高时，调用 AskUserQuestion');
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).not.toContain('目标任务不唯一、后台任务已满或取消代价较高时，调用 AskUserQuestion');
+  });
+
+  // FB-740：模型把这块里的「accepted/已接单/终态回流/并发槽/后台任务槽」原样转述给了用户。
+  // 契约（派发成功 ≠ 完成、结果回来前只说已开始/已排队）保留，只换成日常说法。
+  it('keeps the dispatched-is-not-done contract in plain words without slot or terminal-state jargon', () => {
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('delegate_task 派发成功只表示后台已收下');
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('你可以告诉用户已经开始或排队，但不得声称完成');
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('完成、失败和取消只以后台结果回来为准');
+    expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).not.toMatch(/accepted|已接单|终态|并发槽|后台任务槽/);
   });
 });
 

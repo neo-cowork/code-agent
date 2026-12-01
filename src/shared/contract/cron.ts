@@ -107,6 +107,8 @@ export interface CronJobDefinition {
   actionMode?: CronEventActionMode;
   /** Computed next run timestamp. Returned by the runtime service; not persisted. */
   nextRunAt?: number;
+  /** Mail source access issue. Returned by the runtime service; not persisted. */
+  mailSourceIssue?: 'not-authorized';
   /** Created timestamp */
   createdAt: number;
   /** Last updated timestamp */
@@ -116,7 +118,7 @@ export interface CronJobDefinition {
 /** Backward-compatible create input: omitted runsOn is normalized to local. */
 export type CreateCronJobDefinition = Omit<
   CronJobDefinition,
-  'id' | 'createdAt' | 'updatedAt' | 'runsOn'
+  'id' | 'createdAt' | 'updatedAt' | 'runsOn' | 'mailSourceIssue'
 > & { runsOn?: CronRunsOn };
 
 /**

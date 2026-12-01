@@ -471,6 +471,10 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             subagentCount={getRunningSubagentCount(turn.nodes)}
           />
         )}
+        {/* Launch decisions stay visible when the scheduled run's work steps fold. */}
+        {folded && afterUserMessage && turn.nodes
+          .filter((node) => node.type === 'swarm_launch_request')
+          .map((node) => <TraceNodeRenderer key={node.id} node={node} sessionId={sessionId} />)}
         {/* Final AI answer (always shown when foldable; non-foldable turns already rendered in map above).
             定时任务运行记录若在工具调用前有过渡句且后续工具尚未完成（等批准/运行中/已中断），
             不把那句过渡话当最终结果展示。 */}

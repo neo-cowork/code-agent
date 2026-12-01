@@ -351,7 +351,7 @@ export async function executeSteerTask(
   if (!instruction) return { ok: false, error: 'instruction is required', code: 'INVALID_ARGS' };
   const result = await getSessionCommandCenter().steer(session, stringArg(args, 'target') || undefined, instruction);
   if (result.outcome !== 'resolved') return { ok: true, output: describeReferenceFailure(result, '转向', session) };
-  return { ok: true, output: `已把新要求投递给「${result.task.shortName}」；它的完成状态仍以后续终态回流为准。` };
+  return { ok: true, output: `已把新要求投递给「${result.task.shortName}」；它是否完成仍以后台结果回来为准。` };
 }
 
 export async function executeCancelTask(
@@ -366,7 +366,7 @@ export async function executeCancelTask(
   const result = await getSessionCommandCenter().cancel(session, stringArg(args, 'target') || undefined);
   if (result.outcome !== 'resolved') return { ok: true, output: describeReferenceFailure(result, '取消', session) };
   const verb = result.task.status === 'cancelled' ? '已取消' : '正在取消';
-  return { ok: true, output: `${verb}「${result.task.shortName}」；只有终态回流后才能声称它已经停稳。` };
+  return { ok: true, output: `${verb}「${result.task.shortName}」；只有后台结果回来后才能说它已经停下。` };
 }
 
 export async function executeTaskStatus(

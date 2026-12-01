@@ -13,6 +13,7 @@ import { useServerConnectionStore } from '../../stores/serverConnectionStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { createLogger } from '../../utils/logger';
 import {
+  areOfflineAttachmentsUsable,
   clearOfflineOutboxAutoSendTicket,
   clearOfflineOutboxFailureRevision,
   finishOfflineAutoReplayAttempt,
@@ -20,6 +21,7 @@ import {
   isOfflineAutoReplayingId,
   isOfflineOutboxAutoSendEligible,
   markOfflineAutoReplayAttempt,
+  OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE,
   OFFLINE_SEND_FAILED_CODE,
   OFFLINE_SEND_PENDING_CODE,
 } from '../../utils/offlineSend';
@@ -88,43 +90,68 @@ export function useOfflineOutboxReplay(params: {
 
     // 3. 标签页时效守卫：只对本标签页且未过 TTL 的挂起记录自动重放；
     //    关闭重开或过期后在连接恢复/重新打开时降级为常规手动重试态，绝不静默执行旧指令。
-    if (!isOfflineOutboxAutoSendEligible(currentSessionId, clientMessageId)) {
+    const downgrade = (sendFailureCode: string) => {
       clearOfflineOutboxFailureRevision(currentSessionId, clientMessageId);
+      clearOfflineOutboxAutoSendTicket(currentSessionId, clientMessageId);
       const downgradedError = {
         ...pendingError,
-        metadata: { ...pendingError.metadata, sendFailureCode: OFFLINE_SEND_FAILED_CODE },
+        metadata: { ...pendingError.metadata, sendFailureCode },
       };
       const live = useSessionStore.getState();
+      if (live.currentSessionId !== currentSessionId) return;
       const failedUser = live.messages.find((message) => message.role === 'user' && message.id === clientMessageId);
       if (failedUser) {
         recordFailedSend(currentSessionId, failedUser, downgradedError);
       }
-      if (live.currentSessionId === currentSessionId) {
-        live.setMessages(live.messages.map((message) => (message.id === pendingError.id ? downgradedError : message)));
-      }
+      live.setMessages(live.messages.map((message) => (message.id === pendingError.id ? downgradedError : message)));
+    };
+    if (!isOfflineOutboxAutoSendEligible(currentSessionId, clientMessageId)) {
+      downgrade(OFFLINE_SEND_FAILED_CODE);
       return;
     }
     if (isOfflineAutoReplayingId(clientMessageId) || attemptedErrorIdsRef.current.has(pendingError.id)) return;
 
-    attemptedErrorIdsRef.current.add(pendingError.id);
-    clearOfflineOutboxFailureRevision(currentSessionId, clientMessageId);
-    clearOfflineOutboxAutoSendTicket(currentSessionId, clientMessageId);
-    markOfflineAutoReplayAttempt(clientMessageId, 'outbox');
-    logger.info('Surface B replaying offline failed bubble', {
-      sessionId: currentSessionId,
-      clientMessageId,
-      eventStreamRevision,
-    });
+    const replay = () => {
+      attemptedErrorIdsRef.current.add(pendingError.id);
+      clearOfflineOutboxFailureRevision(currentSessionId, clientMessageId);
+      clearOfflineOutboxAutoSendTicket(currentSessionId, clientMessageId);
+      markOfflineAutoReplayAttempt(clientMessageId, 'outbox');
+      logger.info('Surface B replaying offline failed bubble', {
+        sessionId: currentSessionId,
+        clientMessageId,
+        eventStreamRevision,
+      });
 
-    const dispatched = useMessageActionStore.getState().regenerateMessage(pendingError.id);
-    if (dispatched) {
-      const live = useSessionStore.getState();
-      if (live.currentSessionId === currentSessionId) {
-        live.setMessages(live.messages.filter((message) => message.id !== pendingError.id));
+      const dispatched = useMessageActionStore.getState().regenerateMessage(pendingError.id);
+      if (dispatched) {
+        const live = useSessionStore.getState();
+        if (live.currentSessionId === currentSessionId) {
+          live.setMessages(live.messages.filter((message) => message.id !== pendingError.id));
+        }
+      } else {
+        finishOfflineAutoReplayAttempt(clientMessageId);
       }
-    } else {
-      finishOfflineAutoReplayAttempt(clientMessageId);
+    };
+    const failedUser = messages.find((message) => message.role === 'user' && message.id === clientMessageId);
+    const attachments = failedUser ? failedUser.attachments : pendingError.metadata?.retryAttachments;
+    if (!attachments?.length) {
+      replay();
+      return;
     }
+
+    let cancelled = false;
+    void areOfflineAttachmentsUsable(attachments).then((usable) => {
+      const live = useSessionStore.getState();
+      if (cancelled || live.currentSessionId !== currentSessionId || live.messages !== messages) return;
+      if (!isOfflineOutboxAutoSendEligible(currentSessionId, clientMessageId)) {
+        downgrade(OFFLINE_SEND_FAILED_CODE);
+      } else if (!usable) {
+        downgrade(OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE);
+      } else {
+        replay();
+      }
+    });
+    return () => { cancelled = true; };
   }, [
     currentSessionId,
     effectiveIsProcessing,

@@ -31,6 +31,16 @@ export const EnvAssistSchemas = {
       actionKind: z.literal('recheck'),
       payload: z.object({ pane: z.enum(['automation', 'calendars', 'accessibility', 'screenCapture', 'inputMonitoring', 'filesAndFolders']) }).strict().optional(),
     }).strict(),
+    z.object({
+      noticeId: z.string().min(1),
+      actionKind: z.literal('confirm_model_switch'),
+      payload: z.object({ provider: z.string().min(1), model: z.string().min(1) }).strict(),
+    }).strict(),
+    z.object({
+      noticeId: z.string().min(1),
+      actionKind: z.literal('open_app_settings'),
+      payload: z.object({ route: z.literal('settings/models') }).strict(),
+    }).strict(),
   ]),
   recheck: z.object({ noticeId: z.string().min(1) }).strict(),
   /** Whitelist: only settings that are gated by a permission grant. */
