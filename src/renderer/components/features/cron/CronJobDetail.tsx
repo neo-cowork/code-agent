@@ -209,13 +209,13 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
-            <button /* ds-allow:button: 详情头部超小文本按钮组（py-1.5 text-xs），primitive 最小 sm 仍更大 */
+            {!isBuiltin && <button /* ds-allow:button: 详情头部超小文本按钮组（py-1.5 text-xs），primitive 最小 sm 仍更大 */
               onClick={() => openEditEditor(job.id)}
               className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
             >
               <Pencil className="h-3.5 w-3.5" />
               {cc.edit}
-            </button>
+            </button>}
             <button /* ds-allow:button: 同上，超小文本按钮组 */
               onClick={handleToggleEnabled}
               className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
@@ -283,7 +283,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             <CronRunsOnPill runsOn={job.runsOn} localLabel={cc.locationLocal} cloudLabel={cc.locationCloud} />
             <LockKeyhole className="h-3.5 w-3.5 text-zinc-500" />
             <span className="text-xs text-zinc-500">{cc.locationCreatedImmutable}</span>
-            <button
+            {!isBuiltin && <button
               type="button"
               onClick={() => openCopyEditor(job.id)}
               className="ml-auto inline-flex items-center gap-1 text-xs text-badge-info hover:text-badge-info"
@@ -291,7 +291,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             >
               <Copy className="h-3.5 w-3.5" />
               {cc.copyByLocation}
-            </button>
+            </button>}
           </div>
         </div>
 

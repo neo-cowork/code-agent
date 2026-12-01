@@ -10,6 +10,7 @@ import { zh } from '../../../src/renderer/i18n/zh';
 const { mockInvokeDomain } = vi.hoisted(() => ({ mockInvokeDomain: vi.fn() }));
 
 vi.mock('../../../src/renderer/hooks/useMcpStatus', () => ({
+  requestMcpStatusReload: vi.fn(),
   useMcpStatus: () => ({ status: null, serverStates: [], isLoading: false, reload: vi.fn() }),
 }));
 vi.mock('../../../src/renderer/hooks/useWorkbenchCapabilityRegistry', () => ({
