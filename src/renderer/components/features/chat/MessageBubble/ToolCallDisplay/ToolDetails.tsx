@@ -34,6 +34,7 @@ import {
   humanizeToolError, localizeToolUserMessage,
   isRemindersReadAuthorizationFailure,
   buildToolErrorActions,
+  resolveModelFacingErrorCopy,
   isToolInterruptionPlaceholder,
 } from '../../../../../utils/toolExecutionPresentation';
 import { hasCompletenessIssues, replaceCompletenessWarningInOutput } from '../../../../../utils/toolOutputCompletenessWarning';
@@ -175,7 +176,10 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const { t, language } = useI18n();
   const copy = t.rendererHumanPipe.toolDetails;
 
-  const userMessage = result?.userMessage === undefined ? undefined : localizeToolUserMessage(result.userMessage, t);
+  // 错误原文只写给模型的码（如缺收件人）与 userMessage 同待遇：只显示人话，不提供「查看原始错误」。
+  const userMessage = result?.userMessage === undefined
+    ? resolveModelFacingErrorCopy(result, t)
+    : localizeToolUserMessage(result.userMessage, t);
   const displayError = userMessage ?? result?.error;
   const structuredHostReason = isHostReasonPayload(readHostReasonFromMetadata(result?.metadata));
   const humanError = userMessage === undefined
@@ -215,7 +219,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const browserComputerNextSteps = getBrowserComputerNextSteps(toolCall, copy);
   // 通用失败工具的可点 action（复制错误 + 从此重试）。浏览器/Computer 类有自己的
   // 只读 recovery actions，这里只兜底其余工具，避免两套 action 行重复。
-  const toolErrorActions = buildToolErrorActions(toolCall, mediaContext?.messageId);
+  const toolErrorActions = buildToolErrorActions(toolCall, mediaContext?.messageId, t);
   const interruptionPlaceholder = isToolInterruptionPlaceholder(result?.error);
   const showGenericErrorActions = browserComputerNextSteps.length === 0
     && toolErrorActions.show

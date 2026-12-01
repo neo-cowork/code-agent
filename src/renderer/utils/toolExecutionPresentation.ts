@@ -568,6 +568,15 @@ function mapRawToolCodeCopy(code: string, t: Translations): string | null {
   return null;
 }
 
+// 这些码的 error 原文是写给模型的下一步指令（英文），不是给人看的诊断：展开详情与「复制错误」也只给那句人话。
+const MODEL_FACING_ERROR_CODES: ReadonlySet<string> = new Set(['MAIL_RECIPIENT_REQUIRED']);
+
+/** 失败结果的码在上表里时，返回界面该显示的那句人话；其余返回 undefined。 */
+export function resolveModelFacingErrorCopy(result: ToolCall['result'], t: Translations): string | undefined {
+  const code = result?.success === false ? result.metadata?.code : undefined;
+  return typeof code === 'string' && MODEL_FACING_ERROR_CODES.has(code) ? mapRawToolCodeCopy(code, t) ?? undefined : undefined;
+}
+
 /**
  * Folded-row failure reason. Structured code/reason wins; absent structured evidence is stated
  * explicitly instead of filling the row with a generic claim that the tool failed.
@@ -749,13 +758,14 @@ export interface ToolErrorActionState {
 export function buildToolErrorActions(
   toolCall: ToolCall,
   messageId: string | undefined,
+  t: Translations,
 ): ToolErrorActionState {
   const result = toolCall.result;
   const failed = !!result && result.success === false;
   if (!failed) {
     return { show: false, errorText: '', canRetry: false };
   }
-  const errorText = result.userMessage ?? (result.error
+  const errorText = result.userMessage ?? resolveModelFacingErrorCopy(result, t) ?? (result.error
     || (typeof result.output === 'string' ? result.output : ''));
   return {
     show: true,
