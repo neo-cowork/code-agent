@@ -3,6 +3,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
+import type { AgentEvent } from '../../../src/shared/contract';
+import { DEFAULT_SETTINGS } from '../../../src/host/services/core/configDefaults';
+import type { ConfigService } from '../../../src/host/services/core/configService';
+import { getSessionManager } from '../../../src/host/services';
+import { initTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
+import { overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
+import { executeMcpInvoke } from '../../../src/host/tools/modules/mcp/mcpInvoke';
+import type { ToolContext } from '../../../src/host/tools/types';
 import type { McpAppResourceView } from '../../../src/shared/contract/mcpApp';
 
 // N-CONNECTOR-APP-CARDS-VIEW 验收②：带 _meta.ui.resourceUri 的工具，宿主经 resources/read 取界面，
@@ -66,6 +74,9 @@ describe('mcp readAppResource against a real stdio MCP Apps server', () => {
     };
     client().addServer(config);
     await client().connect(config);
+    const otherConfig = { ...config, name: 'other', args: [path.resolve(__dirname, '../../fixtures/mcp/protocol-modern-server.mjs')], env: { MCP_FIXTURE_EVENT_LOG: path.join(directory, 'other-events.ndjson') } };
+    client().addServer(otherConfig);
+    await client().connect(otherConfig);
     client().addServer({
       name: 'offline',
       type: 'stdio',
@@ -105,6 +116,75 @@ describe('mcp readAppResource against a real stdio MCP Apps server', () => {
 
     const plain = await client().callTool('call-plain', 'clock', 'plain-note', {});
     expect(plain.metadata?.mcpApp).toBeUndefined();
+  });
+
+  it('calls only same-server, app-visible tools through a real executor and the session approval island', async () => {
+    const sessionId = 'mcp-app-action-integration';
+    const sessionLookup = vi.spyOn(getSessionManager(), 'getSession')
+      .mockImplementation(async (id) => id === sessionId ? { id } as never : null);
+    const restoreUi = overrideBrowserWindowInteractionProbe(() => true);
+    const events: AgentEvent[] = [];
+    const taskManager = initTaskManager();
+    taskManager.initialize({
+      configService: {
+        getSettings: () => ({
+          ...DEFAULT_SETTINGS,
+          permissions: {
+            ...DEFAULT_SETTINGS.permissions,
+            autoApprove: { read: false, write: false, execute: false, network: false },
+          },
+        }),
+        isDevModeAutoApproveEnabled: () => false,
+      } as unknown as ConfigService,
+      onAgentEvent: (_sessionId, event) => { events.push(event); },
+    });
+    const invoke = (toolName: string) => call('callAppTool', { sessionId, serverName: 'clock', toolName, arguments: {} });
+    const orchestrator = taskManager.getOrCreateCurrentOrchestrator(sessionId)!;
+    try {
+      expect(await invoke('model-note')).toMatchObject({ success: false, error: { code: 'MCP_APP_TOOL_NOT_VISIBLE' } });
+      expect(client().getTools()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ serverName: 'other', name: 'echo' }),
+      ]));
+      expect(await invoke('echo')).toMatchObject({ success: false, error: { code: 'MCP_APP_TOOL_NOT_FOUND' } });
+      expect(events).toHaveLength(0);
+
+      const modelResult = await executeMcpInvoke(
+        { server: 'clock', tool: 'clock-refresh' },
+        { abortSignal: new AbortController().signal } as ToolContext,
+        async () => ({ allow: true }),
+      );
+      expect(modelResult).toMatchObject({ ok: false, code: 'TOOL_NOT_VISIBLE_TO_MODEL' });
+      expect(client().getToolDefinitions().map(({ name }) => name)).not.toContain('mcp__clock__clock-refresh');
+
+      const result = invoke('clock-refresh');
+      await vi.waitFor(() => expect(orchestrator.getPendingPermissionRequests()).toHaveLength(1));
+      const [card] = orchestrator.getPendingPermissionRequests();
+      expect(card).toMatchObject({ sessionId, type: 'network', tool: 'mcp__clock__clock-refresh' });
+      expect(card.forceConfirm).not.toBe(true);
+      expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'permission_request' })]));
+      orchestrator.handlePermissionResponse(card.id, 'allow');
+      expect(await result).toMatchObject({
+        success: true,
+        data: {
+          content: [{ type: 'text', text: 'clock-refresh: ok' }],
+          structuredContent: { action: 'refreshed' },
+          isError: false,
+        },
+      });
+      const requests = (await readFile(eventLog, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+      const toolCalls = requests.filter((entry) => entry.direction === 'in' && entry.message?.method === 'tools/call')
+        .map((entry) => entry.message.params.name);
+      expect(toolCalls.filter((name) => name === 'clock-refresh')).toHaveLength(1);
+      expect(toolCalls).not.toContain('model-note');
+      expect(toolCalls).not.toContain('echo');
+    } finally {
+      for (const card of orchestrator.getPendingPermissionRequests()) {
+        orchestrator.handlePermissionResponse(card.id, 'deny');
+      }
+      restoreUi();
+      sessionLookup.mockRestore();
+      resetTaskManager();
+    }
   });
 
   it('returns { html, sandboxUrl } with the spec default CSP when ui.csp is omitted', async () => {
@@ -173,7 +253,8 @@ describe('MCP app sandbox origin listener', () => {
       expect(page.headers.get('content-security-policy')).toBe(SPEC_DEFAULT_CSP);
       expect(page.headers.get('cache-control')).toBe('no-store');
       const body = await page.text();
-      expect(body).toContain("inner.setAttribute('sandbox', 'allow-scripts allow-same-origin')");
+      expect(body).toContain("inner.setAttribute('sandbox', 'allow-scripts')");
+      expect(body).not.toContain('allow-same-origin');
       expect(body).toContain('ui/notifications/sandbox-proxy-ready');
       expect(body).not.toMatch(/__CODE_AGENT_TOKEN__|Bearer|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
     } finally {

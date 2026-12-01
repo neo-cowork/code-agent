@@ -485,6 +485,10 @@ export class AgentOrchestrator {
     return this.runSettings.getResearchUserSettings();
   }
 
+  requestInteractiveToolPermission(request: Parameters<OrchestratorPermissionIsland['requestPermission']>[0]): Promise<PermissionAskResult> {
+    return this.permissions.requestPermission(request);
+  }
+
   /** ACP 写回：每次现读档位；只读天花板或未决计划卡直接拒绝，其余强制人工确认，不吃全局自动放行。 */
   requestExternalEnginePermission(
     request: Omit<PermissionRequest, 'id' | 'timestamp'>,

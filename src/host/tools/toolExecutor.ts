@@ -313,6 +313,8 @@ export interface ToolExecutorConfig {
   spawnParentRunId?: string;
   /** Optional final dispatch hop. Returning null falls back to the protocol resolver. */
   dispatchTool?: ToolExecutionDelegate;
+  /** A single host-resolved MCP App tool, scoped to this executor. */
+  appToolDefinition?: ToolDefinition;
   /** 账本来源由所有构造入口显式声明。 */
   ledgerOrigin?: ToolLedgerOrigin;
   /** Run-scoped telemetry owner propagated through subagent tools. */
@@ -479,7 +481,10 @@ export class ToolExecutor {
   private readonly telemetryCollector?: TelemetryCollector;
   private readonly spawnMaxDepth?: number;
 
+  private readonly appToolDefinition?: ToolDefinition;
+
   constructor(config: ToolExecutorConfig) {
+    this.appToolDefinition = config.appToolDefinition;
     this.restrictWritesToWorkspace = config.restrictWritesToWorkspace === true;
     this.requestPermission = config.requestPermission;
     this.workingDirectory = nodePath.resolve(config.workingDirectory);
@@ -654,7 +659,9 @@ export class ToolExecutor {
     });
 
     const resolver = getToolResolver();
-    let toolDef = resolver.getDefinition(requestedToolName)
+    let toolDef = this.appToolDefinition?.name === requestedToolName
+      ? this.appToolDefinition
+      : resolver.getDefinition(requestedToolName)
       ?? (normalizedRequestedToolName !== requestedToolName
         ? resolver.getDefinition(normalizedRequestedToolName)
         : undefined);

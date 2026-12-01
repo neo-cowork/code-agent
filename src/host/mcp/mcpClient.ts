@@ -840,6 +840,8 @@ export class MCPClient extends EventEmitter {
     return this.registry.parseMCPToolName(fullName);
   }
 
+  getAppToolDefinition(tool: MCPTool): ToolDefinition { return this.registry.getAppToolDefinition(tool); }
+
   getToolAnnotationsMap(): Map<string, MCPToolAnnotations> {
     return this.registry.getToolAnnotationsMap();
   }
@@ -960,6 +962,7 @@ export class MCPClient extends EventEmitter {
     const timeoutMs = typeof options === 'number' ? options : options.timeoutMs ?? MCP_TIMEOUTS.CALL_TOOL;
     const abortSignal = typeof options === 'number' ? undefined : options.abortSignal;
     const sessionId = typeof options === 'number' ? undefined : options.sessionId;
+    const app = typeof options === 'number' ? undefined : options.app;
     if (shouldBlockRawCuaInvocation(serverName, options)) {
       return {
         toolCallId,
@@ -1015,6 +1018,7 @@ export class MCPClient extends EventEmitter {
     // 优先检查进程内服务器
     const inProcessServer = this.inProcessServers.get(serverName);
     if (inProcessServer) {
+      app?.beforeCall();
       return this.registry.callInProcessTool(toolCallId, serverName, toolName, args, inProcessServer, abortSignal);
     }
 
@@ -1044,11 +1048,7 @@ export class MCPClient extends EventEmitter {
       // 429：同一 client 上等 Retry-After 后重打（不 reconnect）；预算耗尽才回落到既有连接中断分类。
       let result = await callMcpToolWithRateLimitRetry(
         serverName,
-        () => this.registry.callExternalTool(toolCallId, serverName, toolName, args, client, {
-          timeoutMs,
-          abortSignal,
-          sessionId,
-        }),
+        () => this.registry.callExternalTool(toolCallId, serverName, toolName, args, client, { timeoutMs, abortSignal, sessionId, ...(app ? { app } : {}) }),
         { signal: abortSignal },
       );
       if (serverName === CUA_DRIVER_SERVER_NAME) {
@@ -1109,7 +1109,7 @@ export class MCPClient extends EventEmitter {
           const retryClient = this.clients.get(serverName);
           if (retryClient) {
             const retryResult = await this.registry.retryToolCall(
-              toolCallId, serverName, toolName, args, retryClient, startTime, abortSignal,
+              toolCallId, serverName, toolName, args, retryClient, startTime, abortSignal, app,
             );
             if (retryResult) return retryResult;
           }

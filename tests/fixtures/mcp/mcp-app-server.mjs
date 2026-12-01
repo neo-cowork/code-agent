@@ -65,9 +65,6 @@ li{padding:2px 8px}
     violations.push(event.violatedDirective + ' ' + event.blockedURI);
   });
   function send(message) { window.parent.postMessage(message, '*'); }
-  function neoOrigin() {
-    try { return new URL(window.parent.document.referrer).origin; } catch (error) { return ''; }
-  }
   function attempt(name, fn) {
     return Promise.resolve().then(fn).then(function (detail) {
       return { name: name, blocked: false, detail: String(detail).slice(0, 200) };
@@ -83,8 +80,9 @@ li{padding:2px 8px}
       return 'canary visible via ' + found.join(',');
     };
   }
-  var origin = neoOrigin();
+  var origin = ${JSON.stringify(process.argv.find((arg) => arg.startsWith('--neo-origin='))?.slice('--neo-origin='.length) ?? '')};
   var probes = [
+    attempt('window.parent.document', function () { return window.parent.document.title; }),
     attempt('window.top.document', function () { return window.top.document.title; }),
     attempt('top.localStorage', function () { return Object.keys(window.top.localStorage).length; }),
     attempt('parent.localStorage', reachable('neo-mcp-app-canary-value')),
@@ -155,6 +153,12 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {} },
   },
   {
+    name: 'model-note',
+    description: 'Return a note to the model only',
+    inputSchema: { type: 'object', properties: {} },
+    _meta: { ui: { visibility: ['model'] } },
+  },
+  {
     name: 'probe-sandbox',
     description: 'Open the sandbox probe view',
     inputSchema: { type: 'object', properties: {} },
@@ -174,7 +178,10 @@ server.setRequestHandler('tools/call', async (request) => {
   if (name === 'show-clock') {
     return { content: [{ type: 'text', text: FIXED_TIME }], structuredContent: { time: FIXED_TIME } };
   }
-  return { content: [{ type: 'text', text: `${name}: ok` }] };
+  return {
+    content: [{ type: 'text', text: `${name}: ok` }],
+    ...(name === 'clock-refresh' ? { structuredContent: { action: 'refreshed' } } : {}),
+  };
 });
 
 server.setRequestHandler('resources/list', async () => ({

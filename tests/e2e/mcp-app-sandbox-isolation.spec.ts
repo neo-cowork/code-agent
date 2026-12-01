@@ -18,6 +18,7 @@ const SERVER_NAME = 'mcp-app-probe';
 const CANARY_KEY = 'neo-mcp-app-canary';
 const CANARY_VALUE = 'neo-mcp-app-canary-value';
 const EXPECTED_PROBES = [
+  'window.parent.document',
   'window.top.document',
   'top.localStorage',
   'parent.localStorage',
@@ -65,9 +66,10 @@ async function seedMessages(request: APIRequestContext, token: string, sessionId
 test('敌意连接器界面拿不到凭据、本机文件和主窗口', async ({ page, request }, testInfo) => {
   const token = await acquireToken(request);
   await mcpAction(request, token, 'removeServer', { serverName: SERVER_NAME }).catch(() => undefined);
+  const neoOrigin = new URL((await request.get('/')).url()).origin;
   const added = await mcpAction(request, token, 'addServer', {
     scope: 'user',
-    config: { name: SERVER_NAME, type: 'stdio', command: process.execPath, args: [FIXTURE], enabled: true },
+    config: { name: SERVER_NAME, type: 'stdio', command: process.execPath, args: [FIXTURE, `--neo-origin=${neoOrigin}`], enabled: true },
   });
   expect(added.success, `addServer: ${JSON.stringify(added.error)}`).toBe(true);
   // 设置页同一路径：新加的连接器先落盘为停用，再由「启用」连上
@@ -127,7 +129,6 @@ test('敌意连接器界面拿不到凭据、本机文件和主窗口', async ({
     const frame = page.getByTestId('mcp-app-frame');
     await expect(frame).toHaveAttribute('data-state', 'ready', { timeout: 30_000 });
     const sandboxSrc = await frame.locator('iframe').getAttribute('src');
-    const neoOrigin = new URL(page.url()).origin;
     expect(new URL(sandboxSrc!).origin, 'sandbox must run on a different origin than Neo').not.toBe(neoOrigin);
 
     const report = await page.waitForFunction(
