@@ -162,27 +162,42 @@ describe('PermissionCard delete target fallback', () => {
   });
 });
 
-describe('PermissionCard delete command review regressions', () => {
-  afterEach(cleanup);
+describe.each(['zh', 'en'] as const)('PermissionCard directory-dependent deletes (%s)', (language) => {
+  afterEach(() => {
+    cleanup();
+    i18nState.language = 'zh';
+  });
 
   it.each([
-    ['cd /no/such && rm secret.txt; rm *.log', '将永久删除多个文件，不进回收站。'],
-    ['cd /no/such && rm secret.txt; rm other.log', '将永久删除多个文件，不进回收站。'],
-    ['cd /no/such && ls; rm other.log', '将永久删除 目标，不进回收站。'],
-  ])('avoids naming a directory-dependent deletion across a semicolon: %s', (command, consequence) => {
+    ['cd /no/such && rm secret.txt; rm *.log',
+      '将永久删除 secret.txt 和 *.log 匹配的文件，不进回收站。',
+      'Permanently deletes secret.txt and files matching *.log without using Trash.'],
+    ['cd /no/such && rm secret.txt; rm other.log',
+      '将永久删除 secret.txt、other.log（约 2 个文件），不进回收站。',
+      'Permanently deletes secret.txt, other.log (2 files) without using Trash.'],
+    ['cd /no/such && ls; rm other.log',
+      '将永久删除 other.log（约 1 个文件），不进回收站。',
+      'Permanently deletes other.log (1 file) without using Trash.'],
+  ])('names the operands without inferring a directory across a semicolon: %s', (command, zh, en) => {
+    i18nState.language = language;
     render(<PermissionCard requestOverride={{
       id: 'delete-review-directory',
       tool: 'Bash',
       type: 'command',
-      argsPreview: command,
       details: { command },
       timestamp: 1,
     }} sessionIdOverride="session-current" />);
 
-    expect(screen.getByTestId('permission-consequence').textContent).toBe(consequence);
+    const consequence = screen.getByTestId('permission-consequence').textContent;
+    expect(consequence).toBe(language === 'zh' ? zh : en);
+    expect(consequence).not.toContain('/no/such/');
     const details = screen.getByTestId('permission-card-details-scroll');
     expect(within(details).getByText(command, { exact: true })).toBeTruthy();
   });
+});
+
+describe('PermissionCard delete command disclosure', () => {
+  afterEach(cleanup);
 
   it.each([
     'ls ~/.ssh && rm /tmp/a.txt',

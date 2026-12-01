@@ -73,7 +73,7 @@ const PLAIN_SINGLE_FILE_RM = new RegExp(String.raw`^[ \t]*rm[ \t]+(?:--[ \t]+)?(
 const GLOB_PATTERN = /[*?]|\[[^\]]+\]/u;
 
 function displayableDeleteTargets(command: string, parsed: RmCommandTargets) {
-  const operands: { path: string; glob: boolean }[] = [];
+  const operands: { path: string; relative: boolean; literalHomePrefix: boolean; glob: boolean }[] = [];
   let directory: string | undefined;
   let leftDirectoryChain = false;
   let hasAmbiguousDirectory = false;
@@ -98,21 +98,24 @@ function displayableDeleteTargets(command: string, parsed: RmCommandTargets) {
       if (!quoted && path.startsWith('~') && !path.startsWith('~/')) return undefined;
       const usesHomePrefix = path.startsWith('~/');
       const relative = !path.startsWith('/') && (quoted || !usesHomePrefix);
-      let displayPath = quoted && usesHomePrefix ? `./${path}` : path;
-      if (directory && relative) {
-        if (leftDirectoryChain) hasAmbiguousDirectory = true;
-        else displayPath = `${directory.replace(/\/$/u, '')}/${path}`;
-      }
-      operands.push({ path: displayPath, glob: !quoted && GLOB_PATTERN.test(word) });
+      if (leftDirectoryChain && relative) hasAmbiguousDirectory = true;
+      operands.push({ path, relative, literalHomePrefix: quoted && usesHomePrefix, glob: !quoted && GLOB_PATTERN.test(word) });
     }
     // A semicolon starts a new list that can run even after cd fails.
     if (directory && groups.separator === ';') leftDirectoryChain = true;
     consumed += segment.length;
     if (groups.separator === '&&' && consumed === trimmed.length) return undefined;
   }
-  return consumed === trimmed.length && operands.length === parsed.targets.length
-    ? { operands, hasAmbiguousDirectory, hasRmOptions }
-    : undefined;
+  if (consumed !== trimmed.length || operands.length !== parsed.targets.length) return undefined;
+  const prefix = directory && !hasAmbiguousDirectory ? directory.replace(/\/$/u, '') : undefined;
+  return {
+    operands: operands.map(({ path, relative, literalHomePrefix, glob }) => {
+      const directoryPrefix = prefix !== undefined && relative ? `${prefix}/` : literalHomePrefix ? './' : '';
+      return { path: `${directoryPrefix}${path}`, glob };
+    }),
+    hasAmbiguousDirectory,
+    hasRmOptions,
+  };
 }
 
 function hasSingleFileDeleteFlag(request: PermissionRequest): boolean {
@@ -197,10 +200,15 @@ export function defaultPermissionViewMode(request: PermissionRequest): DecisionC
     || isHighRiskCommandRequest(request)
     // 通用卡靠详情披露操作。单文件旗标与命令不一致时，展开详情显示完整命令。
     || isGenericCommandRequest(request)
-    || ((request.argsPreview || hasSingleFileDeleteFlag(request)) && !deleteName)
-    // The file name summarizes the target. Show any additional commands or flags before approval.
-    || (request.type === 'command' && !PLAIN_SINGLE_FILE_RM.test(command)
-      && exactSingleDeleteTarget(command))) return 'expanded';
+    || ((request.argsPreview || hasSingleFileDeleteFlag(request)) && !deleteName)) return 'expanded';
+  // The summary describes the targets. Show additional commands, flags, and
+  // directory-dependent commands before approval.
+  if (request.type === 'command' && command && !PLAIN_SINGLE_FILE_RM.test(command)) {
+    const parsed = parseRmTargets(command);
+    const display = displayableDeleteTargets(command, parsed);
+    if (display && (display.hasAmbiguousDirectory
+      || (parsed.exact && !parsed.recursive && parsed.targets.length === 1))) return 'expanded';
+  }
   return 'compact';
 }
 
@@ -399,16 +407,11 @@ function multiTargetDeletionConsequence(
   const total = parsed.targets.length;
   const p = t.decisionCard.permission;
   const display = displayableDeleteTargets(request.details.command ?? '', parsed);
-  if (display?.hasAmbiguousDirectory) {
-    return total === 1 && parsed.exact
-      ? p.consequenceDelete.replace('{target}', p.targetFallback).replace('{count}', '')
-      : p.consequenceDeleteUnnamed;
-  }
+  const format = ({ path }: { path: string }) => formatFilePath(redactCredentialText(path), pathContext);
   if (!parsed.exact) {
     const operands = display?.operands;
     const patterns = operands?.filter(({ glob }) => glob);
     if (!operands || !patterns?.length) return p.consequenceDeleteUnnamed;
-    const format = ({ path }: { path: string }) => formatFilePath(redactCredentialText(path), pathContext);
     const scope = p.consequenceDeleteGlobScope.replace('{patterns}', () => (
       patterns.map(format).join(p.consequenceDeleteNameJoiner)
     ));
@@ -418,11 +421,11 @@ function multiTargetDeletionConsequence(
       : scope;
     return p.consequenceDelete.replace('{target}', () => named).replace('{count}', '');
   }
-  if (total <= 1) return undefined;
-  const targets = display?.operands.map(({ path }) => path) ?? parsed.targets;
+  if (total === 0 || (total === 1 && !display?.hasAmbiguousDirectory)) return undefined;
+  const targets = display?.operands ?? parsed.targets.map((path) => ({ path }));
   const names = targets
     .slice(0, DELETE_NAMED_TARGET_LIMIT)
-    .map((target) => formatFilePath(redactCredentialText(target), pathContext))
+    .map(format)
     .join(p.consequenceDeleteNameJoiner);
   const named = total > DELETE_NAMED_TARGET_LIMIT
     ? p.consequenceDeleteNamesMore
