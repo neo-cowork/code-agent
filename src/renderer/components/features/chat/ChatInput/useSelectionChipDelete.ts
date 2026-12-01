@@ -29,9 +29,10 @@ interface DeletedChipsSnapshot {
   artifactReferences: ConversationArtifactReference[];
   /** 删除前各列表的先后（id），写回时按它排回原位（信封里的顺序与删除前一致） */
   order: { attachments: string[]; skills: string[]; sessions: string[]; artifacts: string[] };
-  /** 删除后草稿里应剩的 chip（删除前全集减去被删）与被删的 chip，用来认出删除之后的别的草稿变更 */
+  /** 删除后草稿里应剩的 chip（删除前全集减去被删），用来认出删除之后的别的草稿变更 */
   remainingKeys: string[];
-  deletedKeys: string[];
+  /** 被删的 chip 里还没在草稿里消失过的（资料库 pin 等异步移除的过渡态）；消失过的再出现就是新的草稿变更 */
+  pendingRemovalKeys: Set<string>;
 }
 
 interface SelectionChipDeleteParams {
@@ -51,12 +52,16 @@ interface SelectionChipDeleteParams {
 type LibraryPinCopy = Parameters<typeof showLibraryPinError>[1];
 
 /**
- * 草稿里的 chip 是否仍是删除留下的样子：多出别的 chip、或少了没被删的 chip，说明删除之后有过不经编辑区
- * input 的草稿变更。被删的 chip 暂时还在不算变更——资料库 pin 等异步移除的过渡态。
+ * 草稿里的 chip 是否仍是删除留下的样子：多出别的 chip、少了没被删的 chip、或被删的 chip 消失后又回来
+ * （「+」菜单挂回同一个 skill 等），都说明删除之后有过不经编辑区 input 的草稿变更。被删的 chip 在第一次
+ * 消失之前还在不算变更——资料库 pin 等异步移除的过渡态；核到它已消失就从过渡态里划掉。
  */
 function chipsUnchangedSinceDeletion(chips: InlineChipView[], snapshot: DeletedChipsSnapshot): boolean {
   const keys = new Set(chips.map((chip) => chip.key));
-  const allowed = new Set([...snapshot.remainingKeys, ...snapshot.deletedKeys]);
+  for (const key of snapshot.pendingRemovalKeys) {
+    if (!keys.has(key)) snapshot.pendingRemovalKeys.delete(key);
+  }
+  const allowed = new Set([...snapshot.remainingKeys, ...snapshot.pendingRemovalKeys]);
   return snapshot.remainingKeys.every((key) => keys.has(key)) && [...keys].every((key) => allowed.has(key));
 }
 
@@ -175,7 +180,7 @@ export function useSelectionChipDelete(params: SelectionChipDeleteParams): {
         artifacts: artifactReferences.map((reference) => reference.id),
       },
       remainingKeys: inlineChips.filter((chip) => !deleted.has(chip.key)).map((chip) => chip.key),
-      deletedKeys: deletedBySelection,
+      pendingRemovalKeys: new Set(deletedBySelection),
     };
     chips.forEach(removeInlineChip);
   }, [restoreDeletedChips]);

@@ -427,11 +427,17 @@ export function rebuildComposerText(root: HTMLElement, value: string): void {
   listChipMounts(root).forEach(ensureCaretAnchors);
 }
 
-/** store → DOM 对账：移除已不在清单里的挂载点，缺失的补到末尾。 */
+/**
+ * store → DOM 对账：移除已不在清单里的挂载点，缺失的补到末尾。同一 key 只留第一个挂载点——
+ * 原生 ⌘Z 会把删掉的旧挂载点放回来，与之后重新挂上同一 chip 时补的那个撞 key（FB-3308）。
+ */
 export function syncChipMounts(root: HTMLElement, chips: InlineChipRef[]): void {
   const wanted = new Set(chips.map((chip) => chip.key));
+  const kept = new Set<string>();
   for (const mount of listChipMounts(root)) {
-    if (!wanted.has(mount.getAttribute(COMPOSER_CHIP_KEY_ATTR) ?? '')) removeMountAndOrphanedAnchors(mount);
+    const key = mount.getAttribute(COMPOSER_CHIP_KEY_ATTR) ?? '';
+    if (!wanted.has(key) || kept.has(key)) removeMountAndOrphanedAnchors(mount);
+    else kept.add(key);
   }
   for (const chip of chips) {
     const existing = findChipMount(root, chip.key);

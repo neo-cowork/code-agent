@@ -630,3 +630,40 @@ describe('FB-3308 r1：删除后草稿有不经编辑区 input 的变更，一�
     expect(envelope.attachments ?? []).toEqual([]);
   });
 });
+
+describe('FB-3308 r2：被删的 chip 消失后又回来，同样算草稿变更（PR#4238 I2）', () => {
+  it('框选删掉附件和 skill 后经「+」菜单同一 store 动作挂回同一个 skill，再 ⌘Z：被删附件不写回', async () => {
+    const { onSend } = await withDraft({ file: true, skill: true });
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    expect(mocks.inlineChipsEdited).toHaveBeenCalledWith({ deletedBySelection: [SKILL_KEY, FILE_KEY], historyUndo: false });
+    await waitFor(() => expect(allChipMounts()).toHaveLength(0));
+    act(() => { useComposerStore.getState().setSelectedSkillIds([SKILL_ID]); });
+    await waitFor(() => expect(chipMounts(SKILL_KEY)).toHaveLength(1));
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(0));
+    expect(chipMounts(SKILL_KEY)).toHaveLength(1);
+    expect(useComposerStore.getState().selectedSkillIds).toEqual([SKILL_ID]);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.attachments ?? []).toEqual([]);
+    expect(envelope.context?.selectedSkillIds).toEqual([SKILL_ID]);
+  });
+
+  it('对照：无会话草稿里资料库 pin 异步移除还没落定就 ⌘Z，仍按过渡态写回（附件与资料库 chip 都回来）', async () => {
+    useSessionStore.setState({ currentSessionId: null });
+    useComposerStore.setState({ pendingPinItemIds: [LIB_ITEM_ID] });
+    const { ref } = renderComposer();
+    act(() => { ref.current!.addAttachments([FILE]); });
+    await waitFor(() => expect(chipMounts('library:')).toHaveLength(1));
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(1));
+    typeText(DRAFT, 'start');
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    // 资料库 chip 的条目由 pendingPinItemIds 异步解析：此刻它还在列表里（过渡态），文件 chip 已移除
+    expect(useComposerStore.getState().pendingPinItemIds).toEqual([]);
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole('group', { name: LIB_ITEM_TITLE })).toBeTruthy());
+    expect(useComposerStore.getState().pendingPinItemIds).toEqual([LIB_ITEM_ID]);
+  });
+});
