@@ -2,6 +2,11 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 
+vi.mock('../../../../../src/host/config/hostUiLocale', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../../src/host/config/hostUiLocale')>(),
+  getHostUiLocale: vi.fn(() => 'en'),
+}));
+
 // ADR-072 E6 打点：捕获 PostHog 与 host log 的结局记录（两处都 mock，测试不写真日志）。
 const loggerInfo = vi.hoisted(() => vi.fn());
 const loggerWarn = vi.hoisted(() => vi.fn());
@@ -29,7 +34,8 @@ import { commitDelegation } from '../../../../../src/host/services/delegation/de
 import { deriveActionFingerprint, deriveSubmissionKey } from '../../../../../src/host/services/delegation/delegationKeys';
 import { getDelegationCandidateSecret } from '../../../../../src/host/services/delegation/delegationToolRuntime';
 import { projectSessionCandidates } from '../../../../../src/host/services/delegation/delegationCandidates';
-import { executeDelegateSession } from '../../../../../src/host/tools/modules/delegation/delegateSession';
+import { getHostUiLocale } from '../../../../../src/host/config/hostUiLocale';
+import { delegateSessionModule, executeDelegateSession } from '../../../../../src/host/tools/modules/delegation/delegateSession';
 
 const ctx = {
   sessionId: 'origin', turnId: 'turn-1', workingDir: '/workspace/origin',
@@ -620,6 +626,24 @@ describe('delegate_session create_new title (short topic)', () => {
     });
     return { db, createSession, created };
   }
+
+  it('uses the Chinese UI title for an English delete task in the session and receipt', async () => {
+    process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
+    vi.mocked(getHostUiLocale).mockReturnValueOnce('zh');
+    const { db, createSession } = createNewFixture();
+    try {
+      const result = await delegateSessionModule.createHandler().execute(
+        { action: 'create_new', content: 'Delete 草稿2.tmp from the Desktop folder.' },
+        ctx,
+        async () => ({ allow: true }),
+      );
+      expect(result.ok).toBe(true);
+      expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: '删除 草稿2.tmp' }));
+      expect(result.meta).toMatchObject({ target: '删除 草稿2.tmp', targetSessionId: 'session_new1' });
+    } finally {
+      db.close();
+    }
+  });
 
   it('② 长任务文本：createSession 的 title ≤20 code points 且与回执 target 同名', async () => {
     process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';

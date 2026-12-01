@@ -135,3 +135,34 @@ describe('deriveDelegatedSessionTitle', () => {
     expect(title.endsWith('...')).toBe(false);
   });
 });
+
+describe('deriveDelegatedSessionTitle UI locale', () => {
+  it.each(['Delete', 'remove', 'erase', 'rm'])('zh: localizes an English single-file %s task', (verb) => {
+    expect(deriveDelegatedSessionTitle(`${verb} "草稿2.tmp" from the Desktop folder.`, 'zh')).toBe('删除 草稿2.tmp');
+  });
+
+  it('zh: uses the generic title for other English tasks', () => {
+    expect(deriveDelegatedSessionTitle('Summarize 草稿2.tmp for the team.', 'zh')).toBe('后台任务');
+    expect(deriveDelegatedSessionTitle('Delete 草稿2.tmp and 草稿3.tmp.', 'zh')).toBe('后台任务');
+    expect(deriveDelegatedSessionTitle('Read delete.tmp.', 'zh')).toBe('后台任务');
+  });
+
+  it('zh: uses the generic title for empty text', () => {
+    expect(deriveDelegatedSessionTitle('   ', 'zh')).toBe('后台任务');
+  });
+
+  it('zh: preserves truncation for Chinese text outside the file name', () => {
+    const task = '请把本周会议纪要整理成三个要点，再写一段简短的总结。';
+    expect(deriveDelegatedSessionTitle(task, 'zh')).toBe('请把本周会议纪要整理成三个要点');
+  });
+
+  it('zh: keeps the extension within the 24-code-point title limit', () => {
+    expect(deriveDelegatedSessionTitle(`Delete ${'拟'.repeat(17)}.tmp.`, 'zh')).toBe(`删除 ${'拟'.repeat(17)}.tmp`);
+    expect(deriveDelegatedSessionTitle(`Delete ${'拟'.repeat(18)}.tmp.`, 'zh')).toBe(`删除 ${'拟'.repeat(16)}…`);
+  });
+
+  it('en: retains the English title and fallback', () => {
+    expect(deriveDelegatedSessionTitle('Turn our weekly meeting notes into three key points.', 'en')).toBe('Turn our weekly mee…');
+    expect(deriveDelegatedSessionTitle('', 'en')).toBe('Delegated session');
+  });
+});

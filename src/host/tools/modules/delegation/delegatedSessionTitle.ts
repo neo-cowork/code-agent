@@ -6,14 +6,14 @@
 // 让智能标题回头改写；单个 `…`（U+2026）没有这个形状，标题落库后保持稳定。
 // ============================================================================
 
+import { hostDelegatedSessionTitleCopy } from '../../../../shared/i18n/hostDelegatedSessionTitleCopy';
+import type { HostUiLocale } from '../../../config/hostUiLocale';
+
 /** 标题上限，按 code points 数（不是 UTF-16 单元），emoji 与增补平面字符安全。 */
 const MAX_TITLE_CODE_POINTS = 20;
 
 /** 末词是文件扩展名时，允许整段保留的上限（仍按 code points）。 */
 const MAX_EXTENSION_TITLE_CODE_POINTS = 24;
-
-/** 拿不到正文时的降级标题（沿用旧 createSession 的默认值）。 */
-const FALLBACK_TITLE = 'Delegated session';
 
 /** 句读断点：第一个断点符处截断，断点符与其后的内容不进标题。
  * `.` 只在后面是空白或行尾时才算断点，文件名里的点（weekly.md、v1.2）不断。 */
@@ -21,6 +21,8 @@ const CLAUSE_BREAK = /(?:\.(?=\s|$)|[!?;，。！？；])/;
 
 /** 最后一个空白分隔的词以文件扩展名结尾（`.md`、`.csv`）。 */
 const FILE_EXTENSION_TOKEN = /\.[A-Za-z0-9]{1,5}$/;
+const CJK_LETTER = /(?=\p{Letter})[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const DELETE_VERB = /\b(?:delete|remove|erase|rm)\b/i;
 
 /** 两端要去掉的引号（直弯、中西式）。 */
 const EDGE_QUOTES = /^["'`“”‘’「」『』《》〈〉]+|["'`“”‘’「」『』《》〈〉]+\s*$/g;
@@ -48,19 +50,36 @@ function keepsFileExtension(topic: string, pointCount: number): boolean {
   return FILE_EXTENSION_TOKEN.test(lastToken);
 }
 
+function localizeChineseTopic(topic: string): string {
+  const fileNames: string[] = [];
+  const words = topic.split(' ').filter((token) => {
+    const name = token.replace(/,$/, '').replace(EDGE_QUOTES, '').split(/[/\\]/).at(-1) ?? '';
+    if (!FILE_EXTENSION_TOKEN.test(name)) return true;
+    fileNames.push(name);
+    return false;
+  }).join(' ');
+  if (CJK_LETTER.test(words)) return topic;
+  const copy = hostDelegatedSessionTitleCopy.zh;
+  return fileNames.length === 1 && DELETE_VERB.test(words)
+    ? copy.deleteFile(fileNames[0])
+    : copy.fallback;
+}
+
 /** 把任务文本压成短主题：首行 → 掐掉行首列表标记与两端引号
- * → 第一个句读断点处截断 → 压缩空白。结果为空时降级 'Delegated session'。
+ * → 第一个句读断点处截断 → 压缩空白。结果为空时使用对应语言的默认标题。
  * 普通文本超过 20 个 code points 时截到 19 位补一个 `…`（U+2026，绝不写 `...`）。
  * 例外：主题不超过 24 个 code points，且最后一个空白分隔的词以文件扩展名结尾时，整段保留。 */
-export function deriveDelegatedSessionTitle(taskText: string | null | undefined): string {
+export function deriveDelegatedSessionTitle(taskText: string | null | undefined, locale: HostUiLocale = 'en'): string {
+  const { fallback } = hostDelegatedSessionTitleCopy[locale];
   const firstLine = (taskText ?? '')
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find((line) => line.length > 0);
-  if (firstLine === undefined) return FALLBACK_TITLE;
+  if (firstLine === undefined) return fallback;
   const beforeBreak = stripEdges(firstLine).split(CLAUSE_BREAK, 1)[0];
-  const topic = stripEdges(beforeBreak).replace(/\s+/g, ' ').trim();
-  if (!topic) return FALLBACK_TITLE;
+  const normalized = stripEdges(beforeBreak).replace(/\s+/g, ' ').trim();
+  if (!normalized) return fallback;
+  const topic = locale === 'zh' ? localizeChineseTopic(normalized) : normalized;
   const points = [...topic];
   if (points.length <= MAX_TITLE_CODE_POINTS || keepsFileExtension(topic, points.length)) return topic;
   return `${points.slice(0, MAX_TITLE_CODE_POINTS - 1).join('')}…`;
