@@ -144,6 +144,35 @@ describe('ConfirmationGate', () => {
       expect(level).toBe('high');
     });
 
+    describe('rm flag variants', () => {
+    const RM_FLAG_FORMS = [
+      '-R', '-r', '-f', '-rf', '-fr', '-Rf', '--recursive', '--force', '-r -f', '-- -rf',
+    ];
+    const RM_OPERANDS = ['x', '/tmp/x', '~/x', ''];
+    const rmVariants = RM_FLAG_FORMS.flatMap((flags) =>
+      RM_OPERANDS.map((operand) => `rm ${flags} ${operand}`.trimEnd()),
+    );
+
+      it.each(rmVariants)('high: %s', (command) => {
+        expect(gate.assessRiskLevel('bash', { command })).toBe('high');
+      });
+
+      it('high: bare rm -rf', () => {
+        expect(gate.assessRiskLevel('bash', { command: 'rm -rf' })).toBe('high');
+      });
+
+      it.each(['git push origin main', 'sudo ls', 'chmod 755 a', 'docker rm web', 'rm -rf /important'])(
+        'no narrowing: %s',
+        (command) => {
+          expect(gate.assessRiskLevel('bash', { command })).toBe('high');
+        },
+      );
+
+      it.each(['rm file.txt', 'grep -rn rm src', 'ls -la'])('stays medium: %s', (command) => {
+        expect(gate.assessRiskLevel('bash', { command })).toBe('medium');
+      });
+    });
+
     it('should rate read_file as low risk', () => {
       const level = gate.assessRiskLevel('read_file', {});
       expect(level).toBe('low');
