@@ -5,7 +5,7 @@
 import fs from 'fs/promises';
 import type { IpcMain } from '../platform';
 import type { DomainRouteHandlers } from '../../shared/ipc/domainRoutes';
-import { McpSchemas, type McpDomainRequest } from '../../shared/ipc/schemas/mcp';
+import { McpSchemas, type McpDomainRequest, type McpEnableOutcome } from '../../shared/ipc/schemas/mcp';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import {
   getMCPClient,
@@ -15,6 +15,7 @@ import {
   type MCPServerState,
 } from '../mcp/mcpClient';
 import { McpOAuthProvider } from '../mcp/mcpOAuthProvider';
+import { createKeyedSerializer } from '../runtime/keyedSerializer';
 import { getMcpOAuthCoordinator } from '../mcp/mcpOAuthCoordinator';
 import { reauthorizeMcpServer } from '../mcp/mcpReauthorize';
 import {
@@ -38,7 +39,8 @@ import { callMcpAppTool, cancelMcpAppTool, McpAppToolCallError } from '../app/mc
 import { McpAppResourceError, readMcpAppResource } from '../mcp/mcpAppResource';
 
 const logger = createLogger('MCP.ipc', { lane: 'mcp' });
-const activeMcpInstalls = new Map<string, AbortController>();
+const activeMcpInstalls = new Map<string, AbortController | null>();
+const serializeEnableWrite = createKeyedSerializer();
 
 class McpInstallInProgressError extends Error {
   readonly code = 'INSTALL_IN_PROGRESS';
@@ -50,16 +52,17 @@ function isAbortError(error: unknown): boolean {
 
 function runMcpInstall<T>(
   serverName: string,
-  operation: (signal: AbortSignal) => Promise<T>,
+  operation: (signal?: AbortSignal) => Promise<T>,
+  cancellable = true,
 ): Promise<T> {
   if (activeMcpInstalls.has(serverName)) {
     return Promise.reject(new McpInstallInProgressError(
       `MCP server "${serverName}" installation is already in progress`,
     ));
   }
-  const controller = new AbortController();
+  const controller = cancellable ? new AbortController() : null;
   activeMcpInstalls.set(serverName, controller);
-  return operation(controller.signal).finally(() => {
+  return operation(controller?.signal).finally(() => {
     if (activeMcpInstalls.get(serverName) === controller) {
       activeMcpInstalls.delete(serverName);
     }
@@ -344,44 +347,43 @@ async function persistUserMcpSettingsServerConfig(
  * setServerEnabled 只改内存，不落盘，重启后读回旧 enabled 值——飞书连接器启用后重启
  * 变回 disabled、报 Tool not found（真机 dogfood 2026-07-24 实证）就是这个断链。
  * 扫 user（连接器默认落这，见 ADR-051）+ 可选 project/local，命中即改 enabled 字段回写。
- * 返回是否在任一文件里改到（builtin/cloud server 不在文件里，返回 false 不算错）。
+ * 内置与云端配置没有对应的本地条目。
  */
-export async function updateMcpServerEnabledInConfigFiles(
+async function updateMcpServerEnabledInConfigFiles(
   serverName: string,
   enabled: boolean,
   workingDirectory?: string,
-): Promise<boolean> {
+): Promise<void> {
   const paths = getMcpScopedConfigPaths(workingDirectory);
   const candidates = [paths.user, paths.project, paths.local].filter(
     (p): p is string => Boolean(p),
   );
-  let updated = false;
   for (const configPath of candidates) {
-    let config: Record<string, unknown>;
-    try {
-      config = JSON.parse(await fs.readFile(configPath, 'utf-8')) as Record<string, unknown>;
-    } catch {
-      continue; // 文件不存在/不可读/非法 JSON → 跳过该 scope
-    }
-    let dirty = false;
-    for (const key of ['servers', 'mcpServers'] as const) {
-      const servers = config[key];
-      if (!Array.isArray(servers)) continue;
-      for (const server of servers) {
-        if (server && typeof server === 'object' && (server as { name?: unknown }).name === serverName) {
-          updated = true;
-          if ((server as { enabled?: unknown }).enabled !== enabled) {
-            (server as { enabled?: boolean }).enabled = enabled;
-            dirty = true;
+    await serializeEnableWrite(configPath, async () => {
+      let config: Record<string, unknown>;
+      try {
+        config = JSON.parse(await fs.readFile(configPath, 'utf-8')) as Record<string, unknown>;
+      } catch {
+        return; // 文件不存在/不可读/非法 JSON → 跳过该 scope
+      }
+      let dirty = false;
+      for (const key of ['servers', 'mcpServers'] as const) {
+        const servers = config[key];
+        if (!Array.isArray(servers)) continue;
+        for (const server of servers) {
+          if (server && typeof server === 'object' && (server as { name?: unknown }).name === serverName) {
+            if ((server as { enabled?: unknown }).enabled !== enabled) {
+              (server as { enabled?: boolean }).enabled = enabled;
+              dirty = true;
+            }
           }
         }
       }
-    }
-    if (dirty) {
-      await fs.writeFile(configPath, JSON.stringify(config, null, 2));
-    }
+      if (dirty) {
+        await fs.writeFile(configPath, JSON.stringify(config, null, 2));
+      }
+    });
   }
-  return updated;
 }
 
 export async function removeMcpSettingsServerDraftConfig(
@@ -582,29 +584,44 @@ async function handleGetServerStates(): Promise<unknown> {
   return getMCPClient().getServerStates().map(summarizeMcpServerState);
 }
 
+export function setMcpServerEnabled(
+  serverName: string,
+  enabled: boolean,
+  workingDirectory?: string,
+): Promise<McpEnableOutcome> {
+  return runMcpInstall(
+    serverName, (signal) => handleSetServerEnabled(serverName, enabled, workingDirectory, signal), enabled,
+  );
+}
+
 async function handleSetServerEnabled(
   serverName: string,
   enabled: boolean,
   workingDirectory?: string,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<McpEnableOutcome> {
   const client = getMCPClient();
+  const config = enabled ? client.getServerState(serverName)?.config : undefined;
+  const enablingOAuth = enabled && config && isHttpStreamableConfig(config) && config.auth === 'oauth';
   try {
-    await client.setServerEnabled(serverName, enabled, signal);
-    signal?.throwIfAborted();
-    // 持久化 enabled，否则重启读回旧值（飞书启用后重启变回 disabled → Tool not found）。
-    await updateMcpServerEnabledInConfigFiles(serverName, enabled, workingDirectory);
-    signal?.throwIfAborted();
+    const result = await client.setServerEnabled(serverName, enabled, signal);
+    if (result.status !== 'authorization_not_completed') signal?.throwIfAborted();
+    if (result.status !== 'unchanged') {
+      await updateMcpServerEnabledInConfigFiles(serverName, result.status === 'connected', workingDirectory);
+    }
+    if (result.status !== 'authorization_not_completed') signal?.throwIfAborted();
+    return result;
   } catch (error) {
-    if (signal?.aborted || isAbortError(error)) {
+    if (enablingOAuth || signal?.aborted || isAbortError(error)) {
       await client.disconnect(serverName).catch(() => {});
       await Promise.resolve(client.setServerEnabled(serverName, false)).catch(() => {});
       await updateMcpServerEnabledInConfigFiles(serverName, false, workingDirectory);
+      if (enablingOAuth && (signal?.aborted || isAbortError(error))) {
+        return { status: 'authorization_not_completed' };
+      }
     }
     throw error;
   }
-  // N-CTXCURRENT: 不再跨 session 清 bySource.mcp——当前态构成只反映「现在装进模型
-  // 的内容」，历史里仍存在的 MCP 结果属于当前态；禁用后新轮次自然不再产生新占用。
 }
 
 async function handleReconnectServer(serverName: string): Promise<{ success: boolean; error?: string }> {
@@ -710,24 +727,8 @@ const mcpHandlers: DomainRouteHandlers<McpDomainRequest, RegisterMcpHandlersOpti
   },
   setServerEnabled: async (ctx, requestPayload) => {
     const payload = requestPayload as { serverName: string; enabled: boolean };
-    if (payload.enabled) {
-      await runMcpInstall(
-        payload.serverName,
-        (signal) => handleSetServerEnabled(
-          payload.serverName,
-          true,
-          ctx.getWorkingDirectory?.(),
-          signal,
-        ),
-      );
-    } else {
-      await handleSetServerEnabled(
-        payload.serverName,
-        false,
-        ctx.getWorkingDirectory?.(),
-      );
-    }
-    return { success: true };
+    const outcome = await setMcpServerEnabled(payload.serverName, payload.enabled, ctx.getWorkingDirectory?.());
+    return { success: true, ...McpSchemas.ENABLE_OUTCOME.parse(outcome) };
   },
   reconnectServer: async (_ctx, requestPayload) => {
     const payload = requestPayload as { serverName: string };

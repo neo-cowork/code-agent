@@ -114,6 +114,8 @@ beforeEach(() => {
   readFileMock.mockRejectedValue(new Error('ENOENT'));
   writeFileMock.mockResolvedValue(undefined);
   mcpClientMock.getServerStates.mockReturnValue([]);
+  mcpClientMock.setServerEnabled.mockImplementation(async (_serverName: string, enabled: boolean) =>
+    ({ status: enabled ? 'connected' : 'disabled' }));
   mcpClientMock.disconnect.mockResolvedValue(undefined);
   mcpClientMock.removeServer.mockResolvedValue(undefined);
   coordinatorMock.cancelFlowForServerIdentity.mockReturnValue(false);

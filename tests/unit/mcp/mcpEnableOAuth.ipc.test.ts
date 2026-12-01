@@ -1,0 +1,136 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { registerMcpHandlers } from '../../../src/host/ipc/mcp.ipc';
+import { getMCPClient } from '../../../src/host/mcp/mcpClient';
+import { loadMcpConfigFiles } from '../../../src/host/mcp/mcpConfigFile';
+import { getMcpOAuthCoordinator } from '../../../src/host/mcp/mcpOAuthCoordinator';
+import { startFakeOAuthMcpServer, type FakeOAuthMcpServer } from './fakeOAuthMcpServer';
+
+const fixtureUi = vi.hoisted(() => ({ open: vi.fn(), consent: vi.fn() }));
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({}), onSettingsUpdated: vi.fn() }),
+}));
+vi.mock('../../../src/host/platform/nativeShell', () => ({ openExternal: fixtureUi.open }));
+vi.mock('../../../src/host/mcp/mcpOAuthConsent', () => ({
+  requestMcpOAuthConsent: fixtureUi.consent,
+  cancelPendingMcpOAuthConsent: vi.fn(),
+}));
+vi.mock('../../../src/host/services/core/secureStorage', () => {
+  const values = new Map<string, string>();
+  return { getSecureStorage: () => ({
+    get: (key: string) => values.get(key),
+    set: (key: string, value: string) => values.set(key, value),
+    delete: (key: string) => values.delete(key),
+  }) };
+});
+
+const serverName = 'oauth-notes';
+const client = getMCPClient();
+let fake: FakeOAuthMcpServer;
+let directory: string;
+let configPath: string;
+
+async function invoke(action: string, payload?: unknown) {
+  const ipcMain = { handle: vi.fn() };
+  registerMcpHandlers(ipcMain as never);
+  const handler = ipcMain.handle.mock.calls[0][1] as (
+    event: unknown, request: { action: string; payload?: unknown },
+  ) => Promise<unknown>;
+  return handler({}, { action, payload });
+}
+
+function beginEnable() {
+  const result = invoke('setServerEnabled', { serverName, enabled: true });
+  return result;
+}
+
+async function expectEnabled(enabled: boolean) {
+  const disk = JSON.parse(await fs.readFile(configPath, 'utf8')) as {
+    servers: Array<{ enabled: boolean }>;
+  };
+  expect(disk.servers[0]?.enabled).toBe(enabled);
+  expect(client.getServerState(serverName)?.config.enabled).toBe(enabled);
+  expect(client.isConnected(serverName)).toBe(enabled);
+}
+
+beforeEach(async () => {
+  fixtureUi.open.mockReset().mockResolvedValue(undefined);
+  fixtureUi.consent.mockReset().mockResolvedValue({ granted: true });
+  directory = await fs.mkdtemp(path.join(os.tmpdir(), 'neo-oauth-enable-'));
+  vi.stubEnv('CODE_AGENT_DATA_DIR', directory);
+  configPath = path.join(directory, 'mcp.json');
+  fake = await startFakeOAuthMcpServer();
+  await fs.writeFile(configPath, JSON.stringify({
+    servers: [{ name: serverName, type: 'http-streamable', serverUrl: fake.url, auth: 'oauth', enabled: false }],
+  }));
+  for (const config of await loadMcpConfigFiles()) client.addServer(config);
+});
+
+afterEach(async () => {
+  getMcpOAuthCoordinator().cancelAll();
+  await client.waitForPendingOAuthAuthorization(serverName);
+  await client.removeServer(serverName);
+  await fake.close();
+  vi.unstubAllEnvs();
+  await fs.rm(directory, { recursive: true, force: true });
+});
+
+describe('first enable of OAuth MCP through IPC', () => {
+  it('keeps the IPC request pending after Unauthorized and persists enabled after browser approval', async () => {
+    const result = beginEnable();
+    const settled = vi.fn();
+    void result.then(settled);
+    await vi.waitFor(() => expect(fixtureUi.open).toHaveBeenCalledOnce());
+    expect(fake.authorizeScopes).toEqual([]);
+    expect(settled).not.toHaveBeenCalled();
+    expect(client.getServerState(serverName)?.status).toBe('connecting');
+    await expectEnabled(false);
+
+    const url = fixtureUi.open.mock.calls[0][0] as string;
+    expect((await fetch(url)).ok).toBe(true);
+    await expect(result).resolves.toMatchObject({ success: true, data: { status: 'connected' } });
+    await expectEnabled(true);
+  });
+
+  it('accepts a browser callback that arrives before the SDK returns Unauthorized', async () => {
+    fixtureUi.open.mockImplementation(async (url: string) => {
+      expect((await fetch(url)).ok).toBe(true);
+    });
+    await expect(beginEnable()).resolves.toMatchObject({
+      success: true, data: { status: 'connected' },
+    });
+    await expectEnabled(true);
+  });
+
+  it('declines consent and stays off without an error response', async () => {
+    fixtureUi.consent.mockResolvedValue({ granted: false, permissionDecisionReason: 'Declined' });
+    await expect(beginEnable()).resolves.toEqual({
+      success: true, data: { success: true, status: 'authorization_not_completed' },
+    });
+    await expectEnabled(false);
+    expect(fixtureUi.open).not.toHaveBeenCalled();
+    expect(client.getServerState(serverName)?.error).toBeUndefined();
+  });
+
+  it('cancels the sign-in and rejects a late browser callback', async () => {
+    const result = beginEnable();
+    await vi.waitFor(() => expect(fixtureUi.open).toHaveBeenCalledOnce());
+    const url = fixtureUi.open.mock.calls[0][0] as string;
+    const authorization = await fetch(url, { redirect: 'manual' });
+    const callback = authorization.headers.get('location');
+    expect(callback).toBeTruthy();
+
+    await expect(invoke('cancelServerInstall', { serverName })).resolves.toMatchObject({
+      success: true, data: { cancelled: true },
+    });
+    await expect(result).resolves.toMatchObject({
+      success: true, data: { status: 'authorization_not_completed' },
+    });
+    await expectEnabled(false);
+    await expect(fetch(callback!)).rejects.toThrow();
+    await client.waitForPendingOAuthAuthorization(serverName);
+    await expectEnabled(false);
+  });
+});
