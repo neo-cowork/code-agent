@@ -99,6 +99,16 @@ function applyOutcome(sessionId: string, { manager, input, completion }: Outcome
   return settleBackgroundRun(target, sessionId, settlement);
 }
 
+/** Register Stop before aborting children, since a finished parent may have no live handle. */
+export function interruptHeldBackgroundRuns(sessionId: string, runId?: string): void {
+  const holds = holdsBySession.get(sessionId);
+  if (!holds) return;
+  for (const [heldRunId, held] of holds) {
+    if (runId !== undefined && heldRunId !== runId) continue;
+    holds.set(heldRunId, { manager: held.manager, input: { status: 'interrupted' } });
+  }
+}
+
 /**
  * Records a foreground primary run's real terminal outcome while delegated children are
  * still in flight, without creating a hold yet. If the user later moves the session to
@@ -125,13 +135,19 @@ export async function settleOrHoldBackgroundRun(
   input: BackgroundRunSettlementInput,
   completion?: Completion,
 ): Promise<void> {
+  const holds = holdsBySession.get(sessionId);
+  const alreadyHeld = runId !== undefined && holds?.has(runId);
+  // Moving after a parent ends can hold an older run that still owns a live child.
+  if (alreadyHeld && input.status === 'interrupted') {
+    interruptHeldBackgroundRuns(sessionId, runId);
+    return;
+  }
   const latest = latestRunBySession.get(sessionId);
   if (latest && runId !== latest) {
     logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'stale_run', sessionId, runId, latestRunId: latest });
     return;
   }
-  const holds = holdsBySession.get(sessionId);
-  if (runId && holds?.has(runId)) {
+  if (alreadyHeld) {
     logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'already_held', sessionId, runId });
     return;
   }

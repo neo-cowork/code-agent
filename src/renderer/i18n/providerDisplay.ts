@@ -71,6 +71,20 @@ export function resolveProviderLabel(provider: string, label: string | undefined
   return localizeProviderLabel(provider, label || getProviderDisplayName(provider) || provider, language);
 }
 
+/** provider id → 用户在设置里给服务起的名字（只存名字，不带密钥）。 */
+export type ProviderDisplayNames = Readonly<Partial<Record<string, string>>>;
+
+/** 运行时事件只带 provider id：自定义服务换成用户起的名字或本地化兜底名，内置服务保持 id 原样。 */
+export function resolveProviderIdLabel(provider: string, names: ProviderDisplayNames | undefined, language: Language): string {
+  return isDynamicCustomProviderId(provider) ? resolveProviderLabel(provider, names?.[provider], language) : provider;
+}
+
+/** 复制出去的诊断文本：自定义服务写成「名字 (id)」，排障时还能对上配置；内置服务不变。 */
+export function formatProviderDiagnosticLabel(provider: string, names: ProviderDisplayNames | undefined, language: Language): string {
+  const label = resolveProviderIdLabel(provider, names, language);
+  return label === provider ? provider : `${label} (${provider})`;
+}
+
 /** Doctor 连通性项只带注册表默认名（host 不知界面语言）：network 类且名字等于某内置 provider 默认名时，按界面语言本地化。 */
 export function localizeDoctorItemName(item: { category: string; name: string }, language: Language): string {
   if (item.category !== 'network') return item.name;
