@@ -206,6 +206,7 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<HandoffTurnResult
     emit: (event) => ctx.onEvent(event),
     currentToolCallId: `host-handoff:${turnId}`,
     foregroundToolFace: ctx.foregroundToolFace,
+    foregroundAutoMcpServerIds: ctx.foregroundAutoMcpServerIds,
     allowedToolNames: ctx.allowedToolNames,
     // 与 toolExecutionEngine 的生产调用同形：工作台收窄范围与结构化意图必须随交接下传，
     // 否则后台任务拿到无限制工具面，能调用户没选的连接器 / MCP。
