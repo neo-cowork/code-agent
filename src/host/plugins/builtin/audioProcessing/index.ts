@@ -2,7 +2,7 @@
 // builtin.audioProcessing — TTS only (ASR 收敛到 local_speech_to_text)
 //
 // speech_to_text (云端 GLM-ASR-2512) 已下线: 原始音频不应进云端 LLM。
-// LLM 需要 ASR 时统一走 local_speech_to_text (whisper-cpp + ggml-large-v3-turbo,
+// LLM 需要 ASR 时统一走 local_speech_to_text (whisper-cpp + 本地模型,
 // 本地推理)。voicePaste/desktopAudioCapture 也走本地 whisper-cpp。
 //
 // 文字转语音保留: TTS 出方向不涉及用户隐私语料上行。
