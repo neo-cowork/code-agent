@@ -25,6 +25,20 @@ export function upsertCronExecutionInMemory(
 }
 
 /**
+ * 只改写已在内存窗口里的那一条执行的 result（原地改，持有该对象的收尾逻辑再落库也带着新结果）。
+ * 不在窗口里的旧执行一律不碰缓存、绝不追加：内存历史的尾部就是「最近一次」，
+ * 追加旧执行会让 limit=1 把它当成最新运行，并让连败计数在这条 completed 处断链。库是权威源。
+ */
+export function patchCachedCronExecutionResult(
+  executions: Map<string, CronJobExecution[]>,
+  execution: Pick<CronJobExecution, 'id' | 'jobId'>,
+  result: unknown,
+): void {
+  const cached = executions.get(execution.jobId)?.find((item) => item.id === execution.id);
+  if (cached) cached.result = result;
+}
+
+/**
  * 短缓存（任务列表 limit=1）盖不住请求的窗口时，与库里的页合并。
  * 同 id 保留内存对象：刚跑完、尚未落库，或 executeJob 还在原地改的那一条不能被库里的旧行换掉。
  * 不把合并结果写回内存历史——连败计数只看本进程推进过的尾部，一次历史读取不能把旧失败灌进去。

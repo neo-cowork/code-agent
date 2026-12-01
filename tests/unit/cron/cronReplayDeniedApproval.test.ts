@@ -80,7 +80,8 @@ vi.mock('../../../src/host/task', () => ({
 
 import { INTERACTION_TIMEOUTS } from '../../../src/shared/constants/timeouts';
 import { readDeniedApprovalReplays, readUnattendedApprovalDenials } from '../../../src/shared/cronDeniedApprovalReplay';
-import { getCronService } from '../../../src/host/cron/cronService';
+import { CronService, getCronService } from '../../../src/host/cron/cronService';
+import { countTrailingCronFailures } from '../../../src/host/cron/cronFailurePolicy';
 import { loadCronExecutionById, updateCronExecutionResult } from '../../../src/host/cron/cronPersistence';
 import { replayDeniedApproval } from '../../../src/host/cron/replayDeniedApproval';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
@@ -132,6 +133,7 @@ async function runRealTimeoutDenial(options?: {
   tool?: string;
   args?: Record<string, unknown>;
   type?: 'command' | 'mcp';
+  service?: CronService;
 }): Promise<SeededDenialRun> {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const sessionId = 'cron-replay-session';
@@ -196,7 +198,7 @@ async function runRealTimeoutDenial(options?: {
     },
   };
 
-  const service = getCronService();
+  const service = options?.service ?? getCronService();
   const job = await service.createJob({
     name: '晨间文件汇总',
     scheduleType: 'every',
@@ -245,7 +247,7 @@ function makePorts(overrides?: {
       loadExecution: loadCronExecutionById,
       saveExecutionResult(execution: CronJobExecution, nextResult: unknown) {
         updateCronExecutionResult(execution.id, nextResult);
-        getCronService().syncCachedExecution({ ...execution, result: nextResult });
+        getCronService().syncCachedExecutionResult(execution, nextResult);
       },
       syncPendingReview: overrides?.syncPendingReview,
       loadMessages: overrides?.loadMessages ?? ((sid: string) => state.messagesBySession.get(sid) ?? null),
@@ -328,6 +330,48 @@ describe('replayDeniedApproval — unattended timeout denial → approve and re-
     const cachedExec = getCronService().getJobExecutions(seeded.jobId, 5).find((e) => e.id === seeded.executionId);
     expect(readDeniedApprovalReplays(cachedExec?.result)).toHaveLength(1);
     expect(syncedPendingReview).toHaveLength(1);
+  });
+
+  it('I1 re-running an older run outside the in-memory window keeps the newest run last and the failure streak intact', async () => {
+    // Previous app process: yesterday's run hit the approval timeout, then today's run failed.
+    const previousProcess = new CronService();
+    try {
+      const seeded = await runRealTimeoutDenial({ service: previousProcess });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      state.orchestrator = {
+        setExecutionTopology: vi.fn(),
+        getMessages: () => [],
+        sendMessage: async () => { throw new Error('network timeout while reading sources'); },
+      };
+      const newest = await previousProcess.triggerJob(seeded.jobId);
+      expect(newest?.status).toBe('failed');
+
+      // After a restart the task list loads only the newest run into the in-memory window.
+      const current = getCronService();
+      expect(current.getJobExecutions(seeded.jobId, 1).map((e) => e.id)).toEqual([newest!.id]);
+
+      const { executeTool, ports } = makePorts();
+      const outcome = await replayDeniedApproval({
+        executionId: seeded.executionId,
+        approvalId: seeded.approvalId,
+        ports,
+      });
+      expect(outcome.status).toBe('executed');
+      expect(executeTool).toHaveBeenCalledTimes(1);
+
+      // Soft: one red run reports every consequence (latest run, last execution, order, failure streak).
+      expect.soft(current.getJobExecutions(seeded.jobId, 1).map((e) => e.id)).toEqual([newest!.id]);
+      expect.soft(current.getLastExecution(seeded.jobId)?.id).toBe(newest!.id);
+      const window = current.getJobExecutions(seeded.jobId, 2);
+      expect.soft(window.map((e) => e.id)).toEqual([seeded.executionId, newest!.id]);
+      expect.soft(countTrailingCronFailures(window)).toBe(1);
+      const replayed = window.find((e) => e.id === seeded.executionId);
+      expect(readDeniedApprovalReplays(replayed?.result)).toEqual([
+        expect.objectContaining({ approvalId: seeded.approvalId, status: 'succeeded' }),
+      ]);
+    } finally {
+      await previousProcess.dispose();
+    }
   });
 
   it('④ at-most-once: two concurrent clicks execute strictly once', async () => {

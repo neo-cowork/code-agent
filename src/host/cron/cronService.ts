@@ -67,7 +67,7 @@ import {
   loadCronLastRunAt,
   loadRecentCronExecutions,
   markInterruptedCronExecutions,
-  mergeCronExecutionWindow,
+  mergeCronExecutionWindow, patchCachedCronExecutionResult,
   saveCronExecution,
   saveCronJob,
   upsertCronExecutionInMemory,
@@ -694,7 +694,7 @@ export class CronService implements Disposable {
     return merged;
   }
 
-  syncCachedExecution(execution: CronJobExecution): void { upsertCronExecutionInMemory(this.executions, execution); }
+  syncCachedExecutionResult(execution: CronJobExecution, result: unknown): void { patchCachedCronExecutionResult(this.executions, execution, result); }
 
   /**
    * Get the last execution for a job

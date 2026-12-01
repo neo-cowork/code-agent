@@ -180,7 +180,7 @@ function defaultPorts(nowFn: () => number): ReplayDeniedApprovalPorts | null {
     saveExecutionResult(execution, nextResult) {
       updateCronExecutionResult(execution.id, nextResult);
       try {
-        getCronService().syncCachedExecution({ ...execution, result: nextResult });
+        getCronService().syncCachedExecutionResult(execution, nextResult);
       } catch {
         // CronService may not be initialized in isolated contexts; DB write is authoritative.
       }
