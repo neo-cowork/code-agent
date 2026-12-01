@@ -667,3 +667,59 @@ describe('FB-3308 r2：被删的 chip 消失后又回来，同样算草稿变更
     expect(useComposerStore.getState().pendingPinItemIds).toEqual([LIB_ITEM_ID]);
   });
 });
+
+describe('FB-3308 r3：系统同步写回同一 key 不作废一步撤销快照（PR#4238 I3）', () => {
+  function broadcastPinChange() {
+    act(() => { window.dispatchEvent(new CustomEvent('app:libraryPinChanged', { detail: SESSION_ID })); });
+  }
+
+  it('框选删掉附件和资料库 pin 后，pin 广播带回删除落库前的旧列表（系统同步），再 ⌘Z：附件写回恰好一份、资料库 chip 一份', async () => {
+    const { onSend } = await withDraft({ file: true, library: true });
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(allChipMounts()).toHaveLength(0));
+    await waitFor(() => expect(mocks.setSessionPin).toHaveBeenLastCalledWith(SESSION_ID, []));
+    // 系统同步：广播重拉时 host 给的是删除落库前的列表，同一 key 回到 pinned 列表；没有 input、没有用户添加
+    hostPinIds = [LIB_ITEM_ID];
+    broadcastPinChange();
+    await waitFor(() => expect(chipMounts('library:')).toHaveLength(1));
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => {
+      expect(chipMounts('file:')).toHaveLength(1);
+      expect(chipMounts('library:')).toHaveLength(1);
+    });
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual([FILE.id]);
+  });
+
+  it('删资料库 pin 的写库失败、chip 被回滚写回（系统写回同一 key），再 ⌘Z：附件写回恰好一份、资料库 chip 一份', async () => {
+    const { onSend } = await withDraft({ file: true, library: true });
+    mocks.setSessionPin.mockRejectedValueOnce(new Error('pin write failed'));
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(0));
+    // removePin 写库失败 → setPinnedItems(prev) 回滚，资料库 chip 由系统写回
+    await waitFor(() => expect(chipMounts('library:')).toHaveLength(1));
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => {
+      expect(chipMounts('file:')).toHaveLength(1);
+      expect(chipMounts('library:')).toHaveLength(1);
+    });
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual([FILE.id]);
+  });
+
+  it('没有删除进行中时，单独一次系统同步（pin 广播重拉）不报错、不改草稿', async () => {
+    const { onSend } = await withDraft({ file: true, library: true });
+    const keysBefore = allChipMounts().map((mount) => mount.getAttribute('data-composer-chip-key'));
+    const reloadsBefore = mocks.getSessionPin.mock.calls.length;
+    expect(() => broadcastPinChange()).not.toThrow();
+    await waitFor(() => expect(mocks.getSessionPin.mock.calls.length).toBeGreaterThan(reloadsBefore));
+    await act(async () => { await Promise.resolve(); });
+    expect(plainText()).toBe(DRAFT);
+    expect(allChipMounts().map((mount) => mount.getAttribute('data-composer-chip-key'))).toEqual(keysBefore);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.content).toBe(DRAFT);
+    expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual([FILE.id]);
+  });
+});

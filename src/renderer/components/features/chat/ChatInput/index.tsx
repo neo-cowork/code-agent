@@ -696,6 +696,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     sessionId: currentSessionId ?? null, scopeProjectId, inlineChips, attachments, sessionReferences, artifactReferences,
     removeInlineChip: handleRemoveInlineChip, setAttachments, setSessionReferences, setArtifactReferences,
   });
+  // 用户发起的草稿变更（「+」菜单 / 拖放 / @ / 「/」加 chip、手动 × 掉 chip、编辑区外改写文字）作废一步撤销快照；系统同步不调
+  const markUserDraftEdit = selectionChipDelete.invalidateChipUndoSnapshot;
+  const handleUserRemoveInlineChip = useCallback((chip: InlineChipView) => {
+    markUserDraftEdit();
+    handleRemoveInlineChip(chip);
+  }, [handleRemoveInlineChip, markUserDraftEdit]);
 
   const buildEnvelope = useChatInputEnvelope({
     inputMemoryTainted,
@@ -747,11 +753,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   useImperativeHandle(ref, () => ({
     addAttachments: (items: MessageAttachment[]) => {
       if (items.length === 0) return;
+      markUserDraftEdit();
       const result = mergeAttachments(attachmentsRef.current, items, UI.MAX_ATTACHMENTS);
       setAttachments(result.attachments);
       notifyAttachmentMerge(result, t.chatInput);
     },
     setDraft: (draft) => {
+      markUserDraftEdit();
       const mode = composerEditModeState(
         draft.clientMessageId
           ? { kind: 'failed-resend', clientMessageId: draft.clientMessageId }
@@ -778,12 +786,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     }),
     appendDraftPrompt: (prompt) => {
       if (!prompt) return;
+      markUserDraftEdit();
       // 与 setDraft 同款口径：程序写入的文本不算用户亲手输入，envelope 记 memoryTainted。
       inputMemoryTainted.current = true;
       setValue((prev) => appendComposerPrompt(prev, prompt));
       inputAreaRef.current?.focus();
     },
-  }), [inlineChips, pendingAppshot, t.chatInput]);
+  }), [inlineChips, markUserDraftEdit, pendingAppshot, t.chatInput]);
 
   useEffect(() => {
     setVoiceInputContext(null);
@@ -851,6 +860,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     const handleAdd = (e: Event) => {
       const text = (e as CustomEvent<string>).detail;
       if (text?.trim()) {
+        markUserDraftEdit();
         setValue(prev => prev.trim() ? `${prev} ${text}` : text);
         inputAreaRef.current?.focus();
       }
@@ -863,7 +873,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       window.removeEventListener('iact:handoff', handleHandoff);
       window.removeEventListener('iact:add', handleAdd);
     };
-  }, [buildEnvelope, onSend, t]);
+  }, [buildEnvelope, markUserDraftEdit, onSend, t]);
 
   // Clear suggestions when user starts typing
   useEffect(() => {
@@ -874,9 +884,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
 
   // Handle suggestion selection
   const handleSuggestionSelect = useCallback((text: string) => {
+    markUserDraftEdit();
     setValue(text);
     inputAreaRef.current?.focus();
-  }, []);
+  }, [markUserDraftEdit]);
 
   // @ 触发面板（任务 14：资料库 pin + 工作区文件分组；任务 15：query echo + 键盘导航）
   // 文件/目录行选中 = 触发词原位变 chip + 构建附件（文本类内联内容，二进制/目录只带路径）；
@@ -884,6 +895,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const handleAtFileSelect = useCallback((row: AtMentionFileRow) => {
     const editor = inputAreaRef.current;
     if (!editor) return;
+    markUserDraftEdit();
 
     const workingDirectory = useAppStore.getState().workingDirectory
       ?? useSessionStore.getState().sessions.find((session) => session.id === currentSessionId)?.workingDirectory
@@ -913,7 +925,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       notifyAttachmentMerge(result, t.chatInput);
     })();
     editor.focus();
-  }, [currentSessionId, t.chatInput]);
+  }, [currentSessionId, markUserDraftEdit, t.chatInput]);
   const replaceAtTriggerWithChip = useCallback((chip: InlineChipRef) => {
     const editor = inputAreaRef.current;
     if (!editor) return;
@@ -924,12 +936,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     editor.focus();
   }, []);
   const handleAtSessionSelect = useCallback((row: AtMentionSessionRow) => {
+    markUserDraftEdit();
     setSessionReferences((prev) => prev.some((reference) => reference.id === row.id)
       ? prev
       : [...prev, { id: row.id, title: row.title }]);
     replaceAtTriggerWithChip({ key: `session:${row.id}`, kind: 'session', id: row.id });
-  }, [replaceAtTriggerWithChip]);
+  }, [markUserDraftEdit, replaceAtTriggerWithChip]);
   const handleAtArtifactSelect = useCallback((row: AtMentionArtifactRow) => {
+    markUserDraftEdit();
     setArtifactReferences((prev) => prev.some((reference) => reference.id === row.id)
       ? prev
       : [...prev, {
@@ -941,10 +955,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           url: row.url,
         }]);
     replaceAtTriggerWithChip({ key: `artifact:${row.id}`, kind: 'artifact', id: row.id });
-  }, [replaceAtTriggerWithChip]);
+  }, [markUserDraftEdit, replaceAtTriggerWithChip]);
   const handleAtLibrarySelect = useCallback((row: AtMentionLibraryRow) => {
     const editor = inputAreaRef.current;
     if (!editor || row.kind !== 'library') return;
+    markUserDraftEdit();
     // 光标可能不在触发词末尾（← 后再 Enter）：向后吞掉词尾残字，向前找 @ 起点
     const caret = editor.getCaretOffset();
     const text = latestValueRef.current;
@@ -954,7 +969,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     if (!triggerMatch) { editor.focus(); return; }
     editor.replaceRangeWithText(end - triggerMatch[0].length, end, '');
     editor.focus();
-  }, []);
+  }, [markUserDraftEdit]);
   const atMention = useAtMentionPanel({
     sessionId: currentSessionId ?? null,
     projectId: pinScopeProjectId,
@@ -966,8 +981,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   // 提交链路清草稿：@ 面板收起，删除 chip 的撤销快照作废（发送后 ⌘Z 不把旧 chip 带进新草稿）
   const handleDraftCleared = useCallback(() => {
     atMention.dismiss();
-    selectionChipDelete.forgetDeletedChips();
-  }, [atMention.dismiss, selectionChipDelete.forgetDeletedChips]);
+    markUserDraftEdit();
+  }, [atMention.dismiss, markUserDraftEdit]);
   // Track input changes for @ autocomplete and / command palette
   const handleValueChange = useCallback((newValue: string) => {
     setValue(newValue);
@@ -1007,8 +1022,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
 
   // 预填只填不发：已有草稿时拼在后面（iact:add 同口径），空草稿直接放进去
   const applyComposerPrefill = useCallback((text: string) => {
+    markUserDraftEdit();
     setValue((current) => current.trim() ? `${current} ${text}` : text);
-  }, []);
+  }, [markUserDraftEdit]);
   useComposerPrefill(applyComposerPrefill, focusComposer);
 
   // Agent 自动补全单元：@ mention 与 /agent 命令的 state / 派生 / 键盘导航 / 选择 handler
@@ -1162,6 +1178,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         { id: editingQueuedInputId, content },
       );
       if (result.updated) {
+        markUserDraftEdit();
         setEditingQueuedInputId(null);
         setValue('');
         setQueuedInputRevision((current) => current + 1);
@@ -1175,7 +1192,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       return;
     }
     return handleSubmit(undefined, opts);
-  }, [editingQueuedInputId, handleSubmit, isUploading, parkUploadSend, value]);
+  }, [editingQueuedInputId, handleSubmit, isUploading, markUserDraftEdit, parkUploadSend, value]);
   // 重放入口给 effect 用 ref 拿最新闭包：重放当刻的 value / attachments / isUploading 都是最新的。
   pendingUploadReplayRef.current = (replayOpts) => {
     void submitWithRuntimeChoice(undefined, replayOpts);
@@ -1227,9 +1244,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const dictationSendAfterTranscriptRef = useRef(false);
   const dictationAnchorRef = useRef<DictationComposerAnchor | null>(null);
   const writeDictationValue = useCallback((next: string) => {
+    markUserDraftEdit();
     valueRef.current = next;
     setValue(next);
-  }, [setValue]);
+  }, [markUserDraftEdit, setValue]);
   const handleVoiceStreamStart = useCallback(() => {
     dictationAnchorRef.current = beginDictationAnchor(valueRef.current);
   }, []);
@@ -1241,6 +1259,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     if (applied.value !== null) writeDictationValue(applied.value);
   }, [writeDictationValue]);
   const handleVoiceFinalTranscript = useCallback((text: string, result?: import('@shared/contract').SpeechTranscribeResult) => {
+    markUserDraftEdit();
     const anchor = dictationAnchorRef.current;
     if (anchor) {
       const settled = settleDictationFinal(anchor, valueRef.current, text);
@@ -1268,7 +1287,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       const merged = current ? `${current}\n\n${transcript}` : transcript;
       void handleSubmitRef.current(undefined, { content: merged });
     }
-  }, [setVoiceInputContext, writeDictationValue]);
+  }, [markUserDraftEdit, setVoiceInputContext, writeDictationValue]);
   useEffect(() => {
     if (!voiceInputInstalled) setVoice(UNAVAILABLE_VOICE_INPUT);
   }, [voiceInputInstalled]);
@@ -1339,7 +1358,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       className={`chat-col-pad pb-[18.5px] pt-0 transition-colors ${isDragOver ? 'bg-primary-500/5' : ''}`}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
+      onDrop={(event) => { markUserDraftEdit(); handleDrop(event); }}
     >
       {voiceInputInstalled && (
         <VoiceInputController
@@ -1492,9 +1511,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               skillRecommendations={skillRecommendations}
               capabilitySuggestions={capabilitySuggestions}
               onSkillMount={(recommendation) => {
+                markUserDraftEdit();
                 void mountRecommendedSkill(recommendation);
               }}
               onSkillInstall={(recommendation) => {
+                markUserDraftEdit();
                 void installRecommendedSkill(recommendation);
               }}
               onCapabilitySelect={() => {}}
@@ -1530,6 +1551,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           revision={queuedInputRevision}
           editingId={editingQueuedInputId}
           onEdit={(input) => {
+            markUserDraftEdit();
             const mode = composerEditModeState({ kind: 'queued-edit', queuedInputId: input.id });
             setEditingQueuedInputId(mode.editingQueuedInputId);
             pendingResendClientMessageIdRef.current = mode.pendingResendClientMessageId;
@@ -1544,7 +1566,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         />
 
         <PendingStopNotice sessionId={currentSessionId} onRetryStop={onStop} />
-        <ComposerDraftNotices visible={!currentSessionReadOnly || cronRunFollowUpMode} offlineStatus={offlineSend.status} suppressGenericDraftNotice={offlineSend.suppressGenericDraftNotice} onCancelAutoSend={offlineSend.cancelAutoSend} draftNotice={composerDraft.notice} onPutBackDraft={() => { composerDraft.putBack(); inputAreaRef.current?.focus(); }} onDiscardDraft={offlineSend.discardWithDraft} />
+        <ComposerDraftNotices visible={!currentSessionReadOnly || cronRunFollowUpMode} offlineStatus={offlineSend.status} suppressGenericDraftNotice={offlineSend.suppressGenericDraftNotice} onCancelAutoSend={offlineSend.cancelAutoSend} draftNotice={composerDraft.notice} onPutBackDraft={() => { markUserDraftEdit(); composerDraft.putBack(); inputAreaRef.current?.focus(); }} onDiscardDraft={offlineSend.discardWithDraft} />
         {!currentSessionReadOnly && importedSessionNotice && (
           <ImportedSessionNotice state={importedSessionNotice} />
         )}
@@ -1566,7 +1588,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               setShowSlashPopover(false);
               setSlashFilter('');
             }}
-            onSelect={handleSlashCommandSelect}
+            onSelect={(...args: Parameters<typeof handleSlashCommandSelect>) => { markUserDraftEdit(); handleSlashCommandSelect(...args); }}
             composerValue={value}
             composerSessionId={currentSessionId}
           />
@@ -1577,6 +1599,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               selectedIndex={selectedAgentCommandIndex}
               onSelect={handleAgentCommandOptionSelect}
               onDraftCleared={() => {
+                markUserDraftEdit();
                 setValue('');
                 clearPendingResendClientMessageId();
               }}
@@ -1642,8 +1665,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             sideChatSessionId={currentSessionId}
             onChange={handleDictationAwareValueChange}
             onSubmit={(opts) => { void submitWithRuntimeChoice(undefined, opts); }}
-            onFileSelect={handleFileSelect}
-            onImagePaste={handleImagePaste}
+            onFileSelect={(files) => { markUserDraftEdit(); handleFileSelect(files); }}
+            onImagePaste={(file) => { markUserDraftEdit(); handleImagePaste(file); }}
             onTextPaste={() => { inputMemoryTainted.current = true; }}
             disabled={disabled && !isProcessing}
             hasAttachments={attachments.length > 0}
@@ -1671,7 +1694,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               />
             )}
             inlineChips={inlineChips}
-            onRemoveInlineChip={handleRemoveInlineChip}
+            onRemoveInlineChip={handleUserRemoveInlineChip}
             onInlineChipsChanged={handleInlineChipsChanged}
             onInlineChipsEdited={selectionChipDelete.handleInlineChipsEdited}
           />
@@ -1683,8 +1706,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
                 盒底自带 8px 隐形 chrome，8+8=16 才是「图标到下边框」距离，与左轨的 16 一致。 */}
             {/* "+" 二级菜单（Codex 风格 B+）— 收纳上传附件 + 能力入口 + 交互模式 */}
             <InputAddMenu
-              onFileSelect={handleFileSelect}
-              onSelectCapability={selectWorkbenchCapabilityForCurrentTurn}
+              onFileSelect={(files) => { markUserDraftEdit(); handleFileSelect(files); }}
+              onSelectCapability={(capability) => { markUserDraftEdit(); selectWorkbenchCapabilityForCurrentTurn(capability); }}
             />
 
             {isDictationActive ? (

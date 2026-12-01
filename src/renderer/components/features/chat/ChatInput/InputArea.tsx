@@ -106,7 +106,7 @@ export interface InputAreaProps {
   onRemoveInlineChip?: (chip: InlineChipView) => void;
   /** 浏览器侧删除了 chip（框选删除 / 剪切）后，DOM 里现存的 chip key 列表 */
   onInlineChipsChanged?: (presentKeys: string[]) => void;
-  /** 每次编辑落定（含编辑区外改写文字）后回报它对内联 chip 的影响（先于 onInlineChipsChanged），FB-3308 */
+  /** 编辑区里每次用户编辑落定（含 ↑↓ 换成历史输入）后回报它对内联 chip 的影响（先于 onInlineChipsChanged），FB-3308 */
   onInlineChipsEdited?: (edit: InlineChipsEdit) => void;
   /** 只读侧聊浮层所属会话。切换会话时浮层自行关掉。 */
   sideChatSessionId?: string | null;
@@ -276,9 +276,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
       }
       root.setAttribute('data-plain-text', value);
       refreshEmptiness();
-      // 编辑区外改写了文字（历史 / 草稿恢复 / 发送后清空 / 口述 / 示例卡追加）也是一次编辑：一步撤销快照随之作废
-      onInlineChipsEdited?.({ deletedBySelection: [], historyUndo: false });
-    }, [value, refreshEmptiness, onInlineChipsEdited]);
+    }, [value, refreshEmptiness]);
 
     // store → DOM 对账：inlineChips（store 的渲染）与 DOM 挂载点保持一致——
     // 缺席的挂载点补到末尾（+ 菜单等无光标来源），多余的摘除（store 侧 × 掉）。
@@ -395,6 +393,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
           if (prevInput !== null) {
             e.preventDefault();
             onChange(prevInput);
+            onInlineChipsEdited?.({ deletedBySelection: [], historyUndo: false });
           }
         }
       }
@@ -406,6 +405,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
           if (nextInput !== null) {
             e.preventDefault();
             onChange(nextInput);
+            onInlineChipsEdited?.({ deletedBySelection: [], historyUndo: false });
           }
         }
       }
