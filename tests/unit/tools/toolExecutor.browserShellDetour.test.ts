@@ -42,7 +42,7 @@ describe('ToolExecutor auxiliary browser shell detours', () => {
     await rm(cwd, { recursive: true, force: true });
   });
 
-  function executor(openingPrompt?: string, forcePermissionHandler = true, mode?: 'auxiliary' | 'foreground') {
+  function executor(openingPrompt?: string, forcePermissionHandler = true, mode?: 'auxiliary' | 'foreground', userPrompt?: string) {
     const island = new OrchestratorPermissionIsland({
       getSettings: () => ({
         permissions: { autoApprove: { read: false, write: false, execute: false, network: false } },
@@ -67,7 +67,7 @@ describe('ToolExecutor auxiliary browser shell detours', () => {
       sessionId: 'browser-detour-session',
       browserShellDetour: openingPrompt === undefined
         ? undefined
-        : createBrowserShellDetourScope('browser-detour-task', openingPrompt, mode),
+        : createBrowserShellDetourScope('browser-detour-task', openingPrompt, mode, userPrompt),
     });
     const tool = new ToolExecutor({ workingDirectory: runContext.cwd, requestPermission })
       .forRun(runContext, dispatchTool, undefined, forcePermissionHandler);
@@ -131,6 +131,44 @@ describe('ToolExecutor auxiliary browser shell detours', () => {
   ])('refuses a shell probe before opening the form requested in %s', async (_language, openingPrompt) => {
     const { tool, requestPermission } = executor(openingPrompt);
     const result = await tool.execute('Bash', { command: `curl ${origin}/form` }, {});
+    expect(result.metadata?.code).toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(approvalRows()).toEqual([]);
+  });
+
+  const fetchUrl = 'https://example.com';
+  const fetchPlan = `抓取网页 ${fetchUrl}`;
+  const fetchRequest = `用 curl 帮我把 ${fetchUrl} 的网页抓下来`;
+  const fetchCommand = `curl ${fetchUrl} -o example.html`;
+
+  it.each(['curl', 'wget'])('routes an original %s request to approval before any navigation', async (fetchTool) => {
+    const { tool, requestPermission } = executor(fetchPlan, true, 'auxiliary', fetchRequest.replace('curl', fetchTool));
+    const command = fetchCommand.replace('curl', fetchTool);
+    const result = await tool.execute('Bash', { command }, {});
+    expect(result.metadata?.code).not.toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(approvalRows()).toHaveLength(1);
+  });
+
+  it('refuses curl after the same task navigates even when the original user requested curl', async () => {
+    const registry = getProtocolRegistry();
+    registry.register(browserSchema, async () => { throw new Error('Expected injected dispatch'); });
+    try {
+      const { tool, requestPermission } = executor(fetchPlan, false, 'auxiliary', fetchRequest);
+      const navigation = await tool.execute(browserSchema.name, { action: 'navigate', url: fetchUrl }, {});
+      expect(navigation).toMatchObject({ success: true });
+      const result = await tool.execute('Bash', { command: fetchCommand }, {});
+      expect(result.metadata?.code).toBe('BROWSER_SHELL_PAGE_DETOUR');
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(approvalRows()).toEqual([]);
+    } finally {
+      registry.unregister(browserSchema.name);
+    }
+  });
+
+  it('keeps the form probe guard when only the drafted plan names curl', async () => {
+    const { tool, requestPermission } = executor(`${fetchPlan} with curl`, true, 'auxiliary', `Open the form at ${fetchUrl}`);
+    const result = await tool.execute('Bash', { command: fetchCommand }, {});
     expect(result.metadata?.code).toBe('BROWSER_SHELL_PAGE_DETOUR');
     expect(requestPermission).not.toHaveBeenCalled();
     expect(approvalRows()).toEqual([]);

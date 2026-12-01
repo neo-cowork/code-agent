@@ -17,6 +17,7 @@ const BROWSER_TASK_INTENT = /浏览器|网页|报名页|结果页|\b(?:browser|w
 const OPEN_FORM_INTENT = /打开[^，。！？；,;.!?\n]*表单|\bopen\b[^,;.!?\n]*\bform\b/i;
 const USER_OPEN_INTENT = /打开[^，。！？；,;.!?\n]*页面|自己填|我来填|我自己来填|\bfill\s+it\s+(?:in\s+)?myself\b/i;
 const SYSTEM_BROWSER_INTENT = /系统浏览器|默认浏览器|\b(?:Chrome|Safari|Edge|Firefox|(?:system|default|my)\s+browser)\b/i;
+const SHELL_FETCH_INTENT = /\b(?:curl|wget)\b/i;
 const OPEN_VALUE_OPTIONS = new Set(['--arch', '--env', '--stdin', '--stdout', '--stderr']);
 
 export interface BrowserShellDetourScope {
@@ -41,15 +42,15 @@ export function createBrowserShellDetourScope(
   const urls = /https?:\/\/(?:\[[\da-f:.]+\]|[^\s<>"'`()[\]，。！？；（）【】「」“”])[^\s<>"'`()[\]，。！？；（）【】「」“”]*/gi;
   // A form can be submitted directly to an API. Seed its origin only with browser intent.
   const prompt = openingPrompt.replace(urls, ' ');
+  const userText = userPrompt === openingPrompt ? prompt : userPrompt.replace(urls, ' ');
   const browserIntent = BROWSER_TASK_INTENT.test(prompt) || OPEN_FORM_INTENT.test(prompt);
   const auxiliary = mode === 'auxiliary';
-  if (auxiliary && browserIntent) {
+  if (auxiliary && browserIntent && !SHELL_FETCH_INTENT.test(userText)) {
     for (const match of openingPrompt.matchAll(urls)) {
       const origin = httpOrigin(match[0].replace(/[.,;!?)]+$/, ''));
       if (origin) origins.add(origin);
     }
   }
-  const userText = userPrompt === openingPrompt ? prompt : userPrompt.replace(urls, ' ');
   const openIntent = browserIntent || USER_OPEN_INTENT.test(prompt)
     || (userText !== prompt && [BROWSER_TASK_INTENT, OPEN_FORM_INTENT, USER_OPEN_INTENT].some((intent) => intent.test(userText)));
   return {
