@@ -24,10 +24,14 @@ import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScop
 import { createRunContext } from '../../../../src/host/runtime/runContext';
 import { getDefaultWorkDirectory } from '../../../../src/host/config/configPaths';
 import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
+import { createBrowserShellDetourScope } from '../../../../src/host/tools/browserShellDetourGate';
+import { browserPool } from '../../../../src/host/services/infra/browserPool';
+import { getKeptBrowserRegistry } from '../../../../src/host/services/surfaceExecution/keptBrowserRegistry';
 import {
   BACKGROUND_HANDOFF_PENDING_REPLY,
   BACKGROUND_HANDOFF_SENTENCE,
   BACKGROUND_STILL_RUNNING_SENTENCE,
+  buildDelegatedTaskPrompt,
 } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import {
   getToolLedgerSink,
@@ -239,6 +243,92 @@ describe('foreground narrowing gate', () => {
     resetSessionCommandCenterForTest();
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
+  });
+
+  describe('handoff after a browser window was parked', () => {
+    const sessionId = 'parked-browser-session';
+    const earlierRequest = '读取图书馆本周值班。等我登录后告诉我分馆、时间和人员。';
+    const continuation = '好了，继续';
+    const url = 'http://127.0.0.1:18752/late';
+    const title = '东桥图书馆 · 西馆本周值班';
+    const registry = getKeptBrowserRegistry();
+
+    async function spawnHandoff(parkedState: 'alive' | 'reclaimed' | 'absent') {
+      using _alive = vi.spyOn(browserPool, 'isServiceAlive').mockReturnValue(true);
+      if (parkedState !== 'absent') {
+        registry.register({
+          conversationId: sessionId,
+          serviceKey: 'roster-window',
+          url,
+          title,
+          keptAt: 5,
+          parkedForUser: true,
+          browserService: { listTabs: () => [{}] },
+        });
+        if (parkedState === 'reclaimed') registry.unpark(sessionId);
+      }
+      const ctx = prepare(continuation, {
+        sessionId,
+        messages: [
+          { id: 'old', role: 'user', content: 'Earlier unrelated request', timestamp: 1 },
+          { id: 'roster', role: 'user', content: earlierRequest, timestamp: 2 },
+          { id: 'rewound', role: 'user', content: 'Discarded request', visibility: 'rewound', timestamp: 3 },
+          { id: 'meta', role: 'user', content: 'Internal turn', isMeta: true, timestamp: 4 },
+          { id: 'equal', role: 'user', content: 'At parking time', timestamp: 5 },
+          { id: 'user-1', role: 'user', content: continuation, timestamp: 6 },
+        ] satisfies Message[],
+      });
+      const { contextAssembly } = buildDeps(ctx);
+      const call: ToolCall = { id: 'resume-browser', name: 'Browser', arguments: { action: 'get_content' } };
+      expect(await settleForegroundToolDenial({
+        ctx: ctx as unknown as RuntimeContext,
+        contextAssembly: contextAssembly as unknown as ContextAssembly,
+        guard: { toolCallRetryCount: 0 },
+        response: responseOf([call]),
+        toolCalls: [call],
+        planModeActive: () => false,
+      })).toBe('break');
+      expect(getSessionCommandCenter().list(sessionId)).toHaveLength(1);
+      return getSessionCommandCenter().list(sessionId)[0]!;
+    }
+
+    afterEach(() => registry.unpark(sessionId));
+
+    it('names the task after the earlier request and carries the current page into the prompt', async () => {
+      const task = await spawnHandoff('alive');
+      expect(task.title).toBe('读取图书馆本周值班');
+      expect(task.prompt).toContain(`<original_user_request context_only="true">\n${earlierRequest}\n\n${continuation}\n</original_user_request>`);
+      expect(task.prompt).toContain(`<drafted_task_plan>\n${continuation}\n\n`);
+      expect(task.prompt).toContain(`"${title}" <${url}>`);
+      expect(task.prompt).toContain('Do not navigate again');
+    });
+
+    it.each(['absent', 'reclaimed'] as const)('preserves the exact handoff prompt when the parked window is %s', async (state) => {
+      const task = await spawnHandoff(state);
+      expect(task.title).toBe('好了，继续');
+      expect(task.prompt).toBe(buildDelegatedTaskPrompt(continuation, continuation));
+    });
+
+    it('refuses a shell fetch from the spawned task before approval or dispatch', async () => {
+      const task = await spawnHandoff('alive');
+      const requestPermission = vi.fn(async () => false);
+      const dispatch = vi.fn(async () => ({ success: true }));
+      const cwd = task.workspaceScope.primaryRoot;
+      const runContext = createRunContext({
+        cwd,
+        sessionId,
+        browserShellDetour: createBrowserShellDetourScope(task.id, task.prompt, 'auxiliary', task.options?.browserShellDetourUserPrompt),
+      });
+      const executor = new ToolExecutor({ workingDirectory: cwd, requestPermission }).forRun(runContext, dispatch, undefined, true);
+      executor.setAuditEnabled(false);
+
+      expect(await executor.execute('Bash', { command: `curl ${url}` }, {})).toMatchObject({
+        success: false,
+        metadata: { code: 'BROWSER_SHELL_PAGE_DETOUR' },
+      });
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    });
   });
 
   it('settles a refused delegation with English step copy and Chinese model guidance', async () => {
