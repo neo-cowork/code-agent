@@ -30,6 +30,45 @@ function stripLeadingInternalToolDirective(input: string): string {
   return rebuilt.replace(/^[，,、:：;；\s]+/u, '');
 }
 
+const SHELL_COMMAND_WORD = '(?:ls|cat|head|tail|grep|find|rm|cp|mv|mkdir|curl|wget|chmod|cd|du|df|ps|open)';
+const SHELL_OPTION = '--?[A-Za-z0-9]';
+// Keep English purpose phrases while allowing filenames such as "for.csv" as arguments.
+const SHELL_PLAIN_TOKEN = '(?:(?:[A-Za-z0-9_/@~%+=*-]|\\.(?=[A-Za-z0-9_./-]))+|\\.{1,2}(?=[ \\t;|&]|$))';
+const SHELL_HTTP_URL = 'https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:[/?#](?:[A-Za-z0-9_./~%+=:@?#-]|&(?!&))*)?';
+const SHELL_ARGUMENT = `(?!(?:[Tt]o|[Ff]or|[Tt]hen|[Aa]nd|[Ss]o|[Pp]lease)[ \\t])(?:${SHELL_HTTP_URL}|${SHELL_PLAIN_TOKEN})`;
+const SHELL_COMMAND_FRAGMENT = new RegExp(
+  `\`${SHELL_COMMAND_WORD}(?=[ \\t\`])[^\`\\r\\n]*\`` +
+  `|(?<![\\w./-])${SHELL_COMMAND_WORD}(?=[ \\t]+${SHELL_OPTION})(?:[ \\t]+${SHELL_ARGUMENT})+`,
+  'g',
+);
+const SHELL_RUN_VERB = /(?:跑|运行|執行|運行|执行)(?:[ \t]*一下)?[ \t]*$|\b(?:please[ \t]+)?(?:run|execute)[ \t]*$/iu;
+const SHELL_SEPARATOR = '(?:;|\\|\\|?|&&)';
+const SHELL_TRAILING_CONNECTOR = new RegExp(`^(?:[ \\t]*${SHELL_SEPARATOR}|[ \\t]+(?:to|for)(?=[ \\t]+[a-z])|[ \\t]*的(?=输出|结果))?[ \\t]*`, 'i');
+const SHELL_DANGLING_SEPARATOR = new RegExp(`${SHELL_SEPARATOR}$`);
+
+function stripShellCommandFragments(input: string): string {
+  let result = '';
+  let end = 0;
+  for (const match of input.matchAll(SHELL_COMMAND_FRAGMENT)) {
+    const start = match.index;
+    const left = input.slice(end, start);
+    const before = left.replace(SHELL_RUN_VERB, '').replace(/[ \t]+$/, '');
+    // Reconsider a gap inserted before an adjacent command using the text after the chain.
+    const continuesChain = !before && result.endsWith(' ');
+    if (continuesChain) result = result.slice(0, -1);
+    end = start + match[0].length;
+    result += before;
+    const spacing = input.slice(end).match(SHELL_TRAILING_CONNECTOR)?.[0] ?? '';
+    end += spacing.length;
+    const next = input[end] ?? '';
+    if ((continuesChain || spacing || /[ \t]$/.test(left)) && /\S$/.test(result)
+      && /[\p{L}\p{N}_]/u.test(next) && (/[\w:;,]$/.test(result) || /\w/.test(next))) {
+      result += ' ';
+    }
+  }
+  return end === input.length ? result.replace(SHELL_DANGLING_SEPARATOR, '') : result + input.slice(end);
+}
+
 /** 纯 appshot 会话的固定名（按语言）。存量行里的中文名在展示层经 localizeAppshotSessionTitle 转换。 */
 const APPSHOT_SESSION_TITLE = { zh: 'Appshot 会话', en: 'Appshot conversation' } as const;
 type TitleLanguage = keyof typeof APPSHOT_SESSION_TITLE;
@@ -77,7 +116,8 @@ export function isPlaceholderSessionTitle(title: string | null | undefined): boo
 /** 首轮草稿标题与后台通知共用可见正文和截断规则。 */
 export function buildSessionTitle(prompt: string, attachmentName?: string): string {
   const strippedAppshot = stripAppshotBlocks(prompt).trim();
-  const source = stripLeadingInternalToolDirective(strippedAppshot).trim() || attachmentName || strippedAppshot || prompt;
+  const visibleMessage = stripShellCommandFragments(stripLeadingInternalToolDirective(strippedAppshot)).trim();
+  const source = visibleMessage || attachmentName || '';
   return source.length > 30 ? source.substring(0, 30) + '...' : source;
 }
 
@@ -87,7 +127,7 @@ export function buildSessionTitle(prompt: string, attachmentName?: string): stri
  */
 export function sessionTitleSource(sourceText: string, language: TitleLanguage = 'zh'): string {
   const cleaned = stripTelemetryRecoveryNoticeOrResidue(sourceText);
-  const visibleMessage = stripLeadingInternalToolDirective(stripAppshotBlocks(cleaned)).trim();
+  const visibleMessage = stripShellCommandFragments(stripLeadingInternalToolDirective(stripAppshotBlocks(cleaned))).trim();
   return visibleMessage || (cleaned.trim().startsWith('<appshot') ? APPSHOT_SESSION_TITLE[language] : '');
 }
 
@@ -106,7 +146,7 @@ export function isProvisionalAutoTitle(title: string | null | undefined, sourceT
   if (named && isTelemetryRecoveryNoticeResidue(named)) return true;
   // web 预写层对 <=30 字的 prompt 整句写入、不带 `...`：与首行相同同样是自动产物。
   const strippedSource = stripLeadingInternalToolDirective(sourceText);
-  const candidates = strippedSource === sourceText ? [sourceText] : [sourceText, strippedSource];
+  const candidates = [sourceText, strippedSource, stripShellCommandFragments(strippedSource)];
   const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
   if (named && candidates.some((src) => flat(named) === flat(src.trimStart().split('\n')[0] ?? ''))) return true;
   if (!named.endsWith('...')) return false;
@@ -276,7 +316,8 @@ export async function resolveSessionTitle(
     log.warn('quick model unavailable -> rule summary');
     return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
   }
-  if (first.title && !isEchoSessionTitle(first.title, sourceText)) {
+  const firstHasCommand = first.title !== null && stripShellCommandFragments(first.title) !== first.title;
+  if (first.title && !firstHasCommand && !isEchoSessionTitle(first.title, sourceText)) {
     log.info('title from quick model', { title: first.title });
     return first.title;
   }
@@ -284,12 +325,13 @@ export async function resolveSessionTitle(
     log.warn('quick model returned no title -> rule summary');
     return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
   }
-  log.warn('title echo detected -> retry', { title: first.title });
+  log.warn(firstHasCommand ? 'title contains shell command -> retry' : 'title echo detected -> retry', { title: first.title });
   const retry = await ask(true);
-  if (retry.title && !isEchoSessionTitle(retry.title, sourceText)) {
+  const retryHasCommand = retry.title !== null && stripShellCommandFragments(retry.title) !== retry.title;
+  if (retry.title && !retryHasCommand && !isEchoSessionTitle(retry.title, sourceText)) {
     log.info('title from quick model (strict retry)', { title: retry.title });
     return retry.title;
   }
-  log.warn('retry still echo -> rule summary', { title: retry.title });
+  log.warn(retryHasCommand ? 'title contains shell command -> rule summary' : 'retry still echo -> rule summary', { title: retry.title });
   return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
 }
