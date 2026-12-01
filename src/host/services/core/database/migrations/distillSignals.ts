@@ -17,6 +17,9 @@ const DIRTY_PATTERN_KEY_WHERE = DIRTY_PATTERN_KEY_TOKENS
   .map(() => 'INSTR(LOWER(pattern_key), ?) > 0')
   .join(' OR ');
 
+// schema.ts uses version 1 for the historical display snapshot cleanup.
+const DISTILL_SCAFFOLD_CLEANUP_VERSION = 2;
+
 /** ADR-034 Layer 1 + 4: cross-session signals, promotion gate, and usage voting. */
 export function applyDistillSignalsMigration(db: BetterSqlite3.Database, logger: Logger): void {
   try {
@@ -83,12 +86,21 @@ export function applyDistillSignalsMigration(db: BetterSqlite3.Database, logger:
         ON distill_skill_turn_signals(turn_id, created_at);
     `);
 
-    const removedSignals = db
-      .prepare(`DELETE FROM distill_signals WHERE ${DIRTY_PATTERN_KEY_WHERE}`)
-      .run(...DIRTY_PATTERN_KEY_TOKENS).changes;
-    const removedSuggestions = db
-      .prepare(`DELETE FROM distill_suggestions WHERE ${DIRTY_PATTERN_KEY_WHERE}`)
-      .run(...DIRTY_PATTERN_KEY_TOKENS).changes;
+    // Only legacy rows are ambiguous. New keys can legitimately quote the same tags.
+    const cleanup = db.transaction(() => {
+      const version = db.pragma('user_version', { simple: true }) as number;
+      if (version >= DISTILL_SCAFFOLD_CLEANUP_VERSION) return null;
+      const removedSignals = db
+        .prepare(`DELETE FROM distill_signals WHERE ${DIRTY_PATTERN_KEY_WHERE}`)
+        .run(...DIRTY_PATTERN_KEY_TOKENS).changes;
+      const removedSuggestions = db
+        .prepare(`DELETE FROM distill_suggestions WHERE ${DIRTY_PATTERN_KEY_WHERE}`)
+        .run(...DIRTY_PATTERN_KEY_TOKENS).changes;
+      db.pragma(`user_version = ${DISTILL_SCAFFOLD_CLEANUP_VERSION}`);
+      return { removedSignals, removedSuggestions };
+    }).immediate();
+    if (!cleanup) return;
+    const { removedSignals, removedSuggestions } = cleanup;
     if (removedSignals > 0 || removedSuggestions > 0) {
       logger.info(
         `[DB] Cleaned turn-scaffold residue from distill tables: signals=${removedSignals}, suggestions=${removedSuggestions}`,

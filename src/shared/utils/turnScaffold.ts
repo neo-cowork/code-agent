@@ -15,7 +15,7 @@ const USER_REQUEST_CLOSE = '</user_request>';
 /**
  * 所有可能拼进用户消息模型面 turnSystemContext 的系统块开始标签登记表。
  * 标准信封由 extractScaffoldedRequest 按行首 <user_request> … 末尾 </user_request> 拆回；
- * 解包后或 </user_request> 后被追加文本时，再按本表兜底剥掉残留的 `<tag…>…</tag>`。
+ * </user_request> 后被追加文本时，再按本表兜底剥掉原话范围之外的 `<tag…>…</tag>`。
  */
 export const TURN_SCAFFOLD_BLOCK_TAGS = [
   '<background_capability_stats>',
@@ -24,6 +24,7 @@ export const TURN_SCAFFOLD_BLOCK_TAGS = [
   '<design_brief_json>',
   '<design_canvas>',
   '<design_code_handoff_json>',
+  '<design_self_critique>',
   '<live_preview_selection>',
   '<live_voice_permission_notice>',
   '<morning_brief_save_draft>',

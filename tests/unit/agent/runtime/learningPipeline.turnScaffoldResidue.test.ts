@@ -198,6 +198,15 @@ describe('runConversationReviewDistillation 剥除 <schedule_task_draft> 等回�
       getSessionCommandCenterTurnRulesForPrompt(TURN_2),
       TURN_2,
     );
+    const literalExample = plainSamples[3];
+    const wrappedExample = wrapWithTurnSystemContext(
+      getSessionCommandCenterTurnRulesForPrompt(TURN_2),
+      literalExample,
+    );
+    expect(stripTelemetryRecoveryNoticeOrResidue(wrappedExample)).toBe(literalExample);
+    expect(stripTelemetryRecoveryNoticeOrResidue(
+      `${wrappedExample}\n附注\n<design_self_critique>内部规则</design_self_critique>`,
+    )).toBe(`${literalExample}\n\n附注`);
     const tracker = new GoalTracker();
     tracker.initialize(wrappedTurn2);
     expect(tracker.getGoalSummary().goal).not.toMatch(SCAFFOLD_LEAK_RE);

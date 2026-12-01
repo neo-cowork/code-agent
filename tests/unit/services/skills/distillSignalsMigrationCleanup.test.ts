@@ -26,6 +26,8 @@ describe('applyDistillSignalsMigration stale scaffold-residue cleanup', () => {
     try {
       const initLogger = createMockLogger();
       applyDistillSignalsMigration(db, initLogger as never);
+      // Simulate a DB with the existing schema but predating scaffold cleanup.
+      db.pragma('user_version = 1');
 
       const insertSignal = db.prepare(
         'INSERT INTO distill_signals (pattern_key, session_id, created_at) VALUES (?, ?, ?)',
@@ -78,13 +80,20 @@ describe('applyDistillSignalsMigration stale scaffold-residue cleanup', () => {
       expect(cleanupLogger.info.mock.calls[0]?.[0]).toContain('signals=4');
       expect(cleanupLogger.info.mock.calls[0]?.[0]).toContain('suggestions=1');
 
-      // Second run is idempotent: 0 rows deleted, clean rows preserved.
+      // After upgrading, new keys can legitimately quote the same tags.
+      const literalKey = 'llm-review:解释 <user_request> 与 <schedule_task_draft>示例</schedule_task_draft>';
+      insertSignal.run(literalKey, 'literal-session', 21);
+      insertSuggestion.run('sug-literal', literalKey, 'literal-session', 22);
       const secondLogger = createMockLogger();
       applyDistillSignalsMigration(db, secondLogger as never);
       expect(secondLogger.info).not.toHaveBeenCalled();
       expect(
         (db.prepare('SELECT COUNT(*) AS count FROM distill_signals').get() as { count: number }).count,
-      ).toBe(2);
+      ).toBe(3);
+      expect(db.prepare('SELECT pattern_key FROM distill_signals WHERE session_id = ?')
+        .get('literal-session')).toEqual({ pattern_key: literalKey });
+      expect(db.prepare('SELECT pattern_key FROM distill_suggestions WHERE id = ?')
+        .get('sug-literal')).toEqual({ pattern_key: literalKey });
     } finally {
       db.close();
     }

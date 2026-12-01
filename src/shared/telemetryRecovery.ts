@@ -11,29 +11,28 @@ const REGISTERED_SCAFFOLD_BLOCK_PATTERNS = TURN_SCAFFOLD_BLOCK_TAGS.map((openTag
   };
 });
 
-const TRAILING_APPENDED_USER_REQUEST_RE =
-  /((?:^|\n))<user_request>\r?\n?([\s\S]*?)\r?\n?<\/user_request>(?=\s*\S)/;
 const USER_REQUEST_ENVELOPE_RE = /(?:^|\n)<user_request>[\s\S]*<\/user_request>/;
 
 function stripRemainingTurnScaffoldBlocks(content: string): string {
-  if (!content.includes('<') || content.trimEnd().endsWith('</user_request>')) return content;
   let next = content;
-  let changed = false;
   for (const { prefix, regex } of REGISTERED_SCAFFOLD_BLOCK_PATTERNS) {
     if (!next.includes(prefix)) continue;
-    regex.lastIndex = 0;
-    const replaced = next.replace(regex, '\n\n');
-    if (replaced !== next) {
-      next = replaced;
-      changed = true;
-    }
+    next = next.replace(regex, '\n\n');
   }
-  if (TRAILING_APPENDED_USER_REQUEST_RE.test(next)) {
-    next = next.replace(TRAILING_APPENDED_USER_REQUEST_RE, '$1$2\n');
-    changed = true;
-  }
-  if (!changed) return content;
   return next.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function extractRequestWithAppendedText(content: string): string {
+  if (content.trimEnd().endsWith('</user_request>')) return content;
+  const envelope = USER_REQUEST_ENVELOPE_RE.exec(content);
+  if (!envelope) return content;
+  const prefix = content.slice(0, envelope.index);
+  const suffix = content.slice(envelope.index + envelope[0].length);
+  return [
+    stripRemainingTurnScaffoldBlocks(prefix),
+    extractUserRequest(envelope[0]),
+    stripRemainingTurnScaffoldBlocks(suffix),
+  ].filter(Boolean).join('\n\n');
 }
 
 /** 旧版提示全文：只用于识别/剥掉已落库的历史行，不再发给模型。 */
@@ -66,14 +65,15 @@ export function isTelemetryRecoveryNoticeResidue(text: string): boolean {
 
 /**
  * 派生类出口（标题 / 规则摘要 / 技能复盘草稿 / 蒸馏信号 / 目标检查点）共用的用户文本入口：
- * 先剥外层旧恢复前缀，再拆掉模型面 turn 脚手架（<user_request> 包装及已登记的系统规则块），
+ * 先剥外层旧恢复前缀，再拆掉模型面 turn 脚手架（包装及原话范围之外的系统规则块），
  * 最后兜底剥内层旧恢复前缀；只剩恢复提示截断残留的消息整条丢弃（空串 = 该消息视为没有正文）。
  */
 export function stripTelemetryRecoveryNoticeOrResidue(content: string): string {
   const withoutOuterNotice = stripTelemetryRecoveryNotice(content);
   if (isTelemetryRecoveryNoticeResidue(withoutOuterNotice)) return '';
   if (!USER_REQUEST_ENVELOPE_RE.test(withoutOuterNotice)) return withoutOuterNotice;
-  const extracted = stripRemainingTurnScaffoldBlocks(extractUserRequest(withoutOuterNotice));
+  const request = extractUserRequest(withoutOuterNotice);
+  const extracted = request === withoutOuterNotice ? extractRequestWithAppendedText(request) : request;
   const stripped = stripTelemetryRecoveryNotice(extracted);
   return isTelemetryRecoveryNoticeResidue(stripped) ? '' : stripped;
 }

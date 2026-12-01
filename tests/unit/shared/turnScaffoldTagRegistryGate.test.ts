@@ -25,6 +25,7 @@ const EXPLICIT_SCAFFOLD_BUILDERS = [
   'src/host/app/sessionCommandCenterBrain.ts',
   'src/host/app/workbenchTurnContext.ts',
   'src/host/app/missingAttachmentTurnContext.ts',
+  'src/host/prompts/selfCritique.ts',
   'src/host/agent/orchestratorTurnContext.ts',
   'src/host/services/commandCenter/foregroundWake.ts',
   'src/host/services/roleAssets/roleAssetService.ts',
