@@ -2663,11 +2663,11 @@ fn spawn_quit_guard_flow_with<R: tauri::Runtime>(
 /// 判据唯一来自 resident_host::quit_dialog_button_set_current()（无平台分支）。
 /// 槽位（N-RESIDENT-HOST-SHELL-RUST-FU3）：两组都把「取消」放 cancel 槽
 /// （三键组 YesNoCancelCustom 第三参 / 两键组 OkCancelCustom 第二参）——
-/// Esc/标题栏 X 会被 tauri-plugin-dialog 无条件映射成 cancel 槽位文案
+/// tauri-plugin-dialog 会把收到的 Cancel 映射成 cancel 槽位文案
 /// （ai-review #2497），安全动作必须占这个槽，回车默认键因此指向 yes/ok 槽
 /// （三键组「后台继续」、两键组「停止并退出」；rfd 无独立于槽位的默认键
 /// 入口），槽位序单一来源 resident_host 的 yes_no_cancel_slots /
-/// ok_cancel_slots，见 quit_guard::dialog_answer_action。
+/// ok_cancel_slots。
 fn show_quit_confirm_dialog<R: tauri::Runtime>(
     app: &AppHandle<R>,
     coordinator: &Arc<quit_guard::QuitCoordinator>,
@@ -2676,7 +2676,7 @@ fn show_quit_confirm_dialog<R: tauri::Runtime>(
     origin: QuitFlowOrigin,
     hint_poster: impl FnOnce(quit_dialog_i18n::QuitDialogLanguage) -> Result<(), String> + Send + 'static,
 ) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
     let button_set = resident_host::quit_dialog_button_set_current(language);
     let dialog_copy = quit_dialog_i18n::dialog_copy(language);
@@ -2718,18 +2718,11 @@ fn show_quit_confirm_dialog<R: tauri::Runtime>(
             }
         })
         .show_with_result(move |result| {
-            // Esc/系统取消在自定义按钮组下到达的也是 Custom(cancel 槽位文案)
-            // （槽位序保证它=取消）；Custom 之外（插件内部失败等）→ None → 不退出
-            let custom_label = match result {
-                MessageDialogResult::Custom(label) => Some(label),
-                _ => None,
-            };
-            // 按钮组没提供「后台继续」时，该标签即使到达也按取消处理（防御）
             background_resident::handle_quit_dialog_answer(
                 &app,
                 &coordinator,
                 origin,
-                button_set.dialog_answer_action(custom_label.as_deref()),
+                background_resident::quit_dialog_result_action(&button_set, result),
                 language,
                 hint_poster,
             );
