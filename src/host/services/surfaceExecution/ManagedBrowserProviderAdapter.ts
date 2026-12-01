@@ -256,6 +256,7 @@ export class ManagedBrowserProviderAdapter {
     return binding ? { ...binding, identity: { ...binding.identity }, target: { ...binding.target } } : null;
   }
 
+  getLeaseBindingKinds(service: BrowserService): Array<'panel' | 'agent'> { return [...new Set(Array.from(this.bindings.values()).filter((binding) => binding.browserService === service).map((binding) => isUserBrowserSurfaceIdentity(binding.identity) ? 'panel' as const : 'agent' as const))]; }
   async clearConversationResumeState(conversationId: string, opts: { keepLastPage?: boolean } = {}): Promise<void> {
     await Promise.all([this.resumeStateStore.clearConversation(conversationId), opts.keepLastPage ? undefined : this.lastPageStore.clearConversation(conversationId)]);
   }

@@ -4,6 +4,7 @@ import type { Browser, BrowserContext } from 'playwright';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { browserPool } from '../../../../../../src/host/services/infra/browserPool';
 import { closeIdleManagedBrowsers } from '../../../../../../src/host/services/infra/browser/closeIdleManagedBrowsers';
+import { withManagedBrowserActivity } from '../../../../../../src/host/services/infra/browser/managedBrowserActivity';
 import type { SystemChromeCdpLaunchInput } from '../../../../../../src/host/services/infra/browser/browserLaunchHelpers';
 
 const children: ChildProcess[] = [];
@@ -75,11 +76,15 @@ describe('closeIdleManagedBrowsers production pool and lease guards', () => {
     const log = vi.spyOn(console, 'error');
     expect(closeIdleManagedBrowsers('shutdown')).toEqual({
       closed: 0,
-      skipped: [{ key: '__default__', reason: 'in-use' }, { key: 'busy', reason: 'in-use' }],
+      skipped: [
+        { key: '__default__', reason: 'lease', guards: ['lease'], bindingKinds: [] },
+        { key: 'busy', reason: 'lease', guards: ['lease'], bindingKinds: [] },
+      ],
     });
     expect(personal.signalCode).toBeNull();
     expect(named.signalCode).toBeNull();
     expect(log.mock.calls.flat().join(' ')).toContain('skipped-because-in-use=2');
+    expect(log.mock.calls.flat().join(' ')).toContain('"key":"busy","reason":"lease"');
     browserPool.acquire().setLeaseInUse(false);
     browserPool.acquire('busy').setLeaseInUse(false);
     expect(closeIdleManagedBrowsers('residency-idle').closed).toBe(2);
@@ -89,11 +94,29 @@ describe('closeIdleManagedBrowsers production pool and lease guards', () => {
   it('also respects pool occupancy even if the service lease flag is clear', async () => {
     const named = await launch('pool-busy');
     browserPool.setInUse('pool-busy', true);
-    expect(closeIdleManagedBrowsers('shutdown').skipped).toContainEqual({ key: 'pool-busy', reason: 'in-use' });
+    const log = vi.spyOn(console, 'error');
+    expect(closeIdleManagedBrowsers('shutdown').skipped).toContainEqual({
+      key: 'pool-busy', reason: 'pool-in-use', guards: ['pool-in-use'],
+    });
+    expect(log.mock.calls.flat().join(' ')).toContain('"key":"pool-busy","reason":"pool-in-use"');
     expect(named.signalCode).toBeNull();
     browserPool.setInUse('pool-busy', false);
     expect(closeIdleManagedBrowsers('residency-idle').closed).toBe(1);
     await expectTerminated(named);
+  });
+
+  it('identifies transient browser activity in the result and log', async () => {
+    const child = await launch('preparing');
+    const log = vi.spyOn(console, 'error');
+    await withManagedBrowserActivity(browserPool.acquire('preparing'), async () => {
+      expect(closeIdleManagedBrowsers('shutdown').skipped).toContainEqual({
+        key: 'preparing', reason: 'activity', guards: ['activity'],
+      });
+      expect(log.mock.calls.flat().join(' ')).toContain('"key":"preparing","reason":"activity"');
+      expect(child.signalCode).toBeNull();
+    });
+    expect(closeIdleManagedBrowsers('residency-idle').closed).toBe(1);
+    await expectTerminated(child);
   });
 
   it('works on Windows without a sh watchdog and reports missing/dead processes on repeated calls', async () => {

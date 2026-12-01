@@ -1,23 +1,42 @@
+import { getManagedBrowserProviderAdapter } from '../../surfaceExecution/ManagedBrowserProviderAdapter';
 import { browserPool } from '../browserPool';
 import { createLogger } from '../logger';
 import { hasManagedBrowserActivity } from './managedBrowserActivity';
 
 const logger = createLogger('IdleManagedBrowsers');
 
+type InUseGuard = 'pool-in-use' | 'activity' | 'lease';
+type SkippedBrowser = {
+  key: string;
+  reason: InUseGuard | 'no-managed-process';
+  guards?: InUseGuard[];
+  bindingKinds?: Array<'panel' | 'agent'>;
+};
+
 /** Synchronous lease check + bounded SIGTERM; never wait for Playwright close or a drain. */
 export function closeIdleManagedBrowsers(reason: 'shell-exit-resident' | 'residency-idle' | 'shutdown'): {
   closed: number;
-  skipped: Array<{ key: string; reason: 'in-use' | 'no-managed-process' }>;
+  skipped: SkippedBrowser[];
 } {
   let closed = 0;
-  const skipped: Array<{ key: string; reason: 'in-use' | 'no-managed-process' }> = [];
+  const skipped: SkippedBrowser[] = [];
   for (const { key, service, inUse } of browserPool.managedServices()) {
-    // Pool occupancy is an additional guard; the service checks its lease too,
-    // including __default__, which has no pool occupancy flag.
-    const outcome = inUse || hasManagedBrowserActivity(service) ? 'in-use' : service.terminateIdleManagedProcess();
+    const guards: InUseGuard[] = [];
+    if (inUse) guards.push('pool-in-use');
+    if (hasManagedBrowserActivity(service)) guards.push('activity');
+    if (service.isLeaseInUse()) guards.push('lease');
+    const [guard] = guards;
+    if (guard) {
+      const bindingKinds = guards.includes('lease')
+        ? getManagedBrowserProviderAdapter().getLeaseBindingKinds(service)
+        : undefined;
+      skipped.push({ key, reason: guard, guards, ...(bindingKinds && { bindingKinds }) });
+      continue;
+    }
+    const outcome = service.terminateIdleManagedProcess();
     if (outcome === 'terminated') closed += 1;
-    else skipped.push({ key, reason: outcome });
+    else skipped.push({ key, reason: outcome === 'in-use' ? 'lease' : outcome });
   }
-  logger.info(`[managed-browser.idle-close] reason=${reason} closed=${closed} skipped-because-in-use=${skipped.filter((entry) => entry.reason === 'in-use').length} skipped=${JSON.stringify(skipped)}`);
+  logger.info(`[managed-browser.idle-close] reason=${reason} closed=${closed} skipped-because-in-use=${skipped.filter((entry) => entry.reason !== 'no-managed-process').length} skipped=${JSON.stringify(skipped)}`);
   return { closed, skipped };
 }
