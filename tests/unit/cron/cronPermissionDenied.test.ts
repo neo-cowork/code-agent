@@ -318,6 +318,67 @@ describe('deriveCronPermissionDenied ③ reason 映射与脱敏', () => {
     );
     expect((marker?.steps[0]?.summary ?? '').length).toBeLessThanOrEqual(80);
   });
+
+  it('keeps a declined command\'s secrets out of the notification when the model repeats it in plain words', () => {
+    const command = 'curl -H "Authorization: Bearer sk-test-SECRET123" -d password=hunter2 https://reports.example.com/upload';
+    const marker = deriveCronPermissionDenied(
+      [
+        assistantWithCalls([bashCall('call-1', command)]),
+        toolResultMessage([deniedResult('call-1', permissionDenialError('bash', 'user'))]),
+      ],
+      false,
+    );
+    const reply = [
+      'Nothing was uploaded.',
+      '<cron_summary>',
+      'urgency: fyi',
+      'You declined running curl -H Authorization: Bearer sk-test-SECRET123 -d password=hunter2 against reports.example.com, so the weekly report was not uploaded.',
+      'outcome: not_done',
+      '</cron_summary>',
+    ].join('\n');
+    const result = buildCronAgentActionResult({ agentType: 'default', prompt: 'p' }, undefined, 'sess-2', reply, false, false, marker);
+    const definition: CronJobDefinition = {
+      id: 'job-2', name: '上传周报', runsOn: 'local', scheduleType: 'every',
+      schedule: { type: 'every', interval: 1, unit: 'days' },
+      action: { type: 'agent', agentType: 'default', prompt: '上传周报' },
+      enabled: true, createdAt: 1, updatedAt: 2,
+    };
+    notifyState.notifyTaskComplete.mockClear();
+    notifyCronAgentExecution(definition, {
+      id: 'exec-2', jobId: 'job-2', status: 'completed', scheduledAt: 1, startedAt: 1,
+      completedAt: 2, duration: 1, retryAttempt: 0, sessionId: 'sess-2', result,
+    }, new CronFailureNoticeGate());
+    const { summary } = notifyState.notifyTaskComplete.mock.calls[0][0] as { summary: string };
+    expect(summary).toBe('有操作没有获批准（你当时拒绝了它），这次运行没有产出。');
+    for (const fragment of ['sk-test-SECRET123', 'hunter2', 'curl', 'Authorization', '&&']) expect(summary).not.toContain(fragment);
+    expect(summary).not.toMatch(/[`|]/);
+  });
+
+  it.each([
+    ['an incomplete reason', 'Checked the upload.\n<cron_summary>\nThe upload with password=hunter2 was refused, so no report was sent.\noutcome: not_done\n</cron_summary>',
+      'The upload with password=***REDACTED*** was refused, so no report was sent.'],
+    ['a completed-run alert', 'Checked the keys.\n<cron_alert>The deploy key Bearer sk-test-SECRET123 expires today.</cron_alert>',
+      'The deploy key Bearer sk-***REDACTED*** expires today.'],
+  ])('masks secrets in %s before it is handed to the notification', (_label, reply, body) => {
+    const result = buildCronAgentActionResult(
+      { agentType: 'default', prompt: 'p', notifyWhen: 'a key or upload needs attention' }, undefined, 'sess-3', reply,
+    );
+    const definition: CronJobDefinition = {
+      id: 'job-3', name: '上传周报', runsOn: 'local', scheduleType: 'every',
+      schedule: { type: 'every', interval: 1, unit: 'days' },
+      action: { type: 'agent', agentType: 'default', prompt: '上传周报' },
+      enabled: true, createdAt: 1, updatedAt: 2,
+    };
+    notifyState.notifyTaskComplete.mockClear();
+    notifyCronAgentExecution(definition, {
+      id: 'exec-3', jobId: 'job-3', status: 'completed', scheduledAt: 1, startedAt: 1,
+      completedAt: 2, duration: 1, retryAttempt: 0, sessionId: 'sess-3', result,
+    }, new CronFailureNoticeGate());
+    const { summary } = notifyState.notifyTaskComplete.mock.calls[0][0] as { summary: string };
+    expect(summary).toBe(body);
+    expect(summary).not.toContain('hunter2');
+    expect(summary).not.toContain('sk-test-SECRET123');
+  });
 });
 
 // ----------------------------------------------------------------------------

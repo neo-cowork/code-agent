@@ -15,6 +15,7 @@ import { isIncompleteCronResult, readCronDigestReason } from '../../shared/cronR
 import { CRON_GUARDRAILS } from '../../shared/constants';
 import type { AgentAction, CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
 import { normalizeErrorMessage } from '../lightMemory/failureJournal';
+import { redactCommandSecrets } from '../security/secretRedaction';
 import { getConfigService } from '../services/core/configService';
 import { notificationService } from '../services/infra/notificationService';
 import {
@@ -217,8 +218,9 @@ function buildBudgetDisabledSummary(definition: CronJobDefinition, error: string
 
 /**
  * 「需处理」完成通知正文：不再引用被拒步骤原文（步骤摘要常是整条 shell 命令，
- * 只在运行详情里给出）。有模型摘要里的人话原因就用它；摘要缺席、带代码格式或
- * 抄了步骤原文时，用运行记录行同一句（shared/cronPermissionDenied）。
+ * 只在运行详情里给出）。模型摘要里的人话原因只有在干净时才用：过一遍与步骤摘要
+ * 同一套脱敏（redactCommandSecrets）后不变、不带代码格式、也不抄步骤原文；
+ * 否则用运行记录行同一句（shared/cronPermissionDenied）。
  */
 function buildPermissionDeniedNoticeSummary(
   marker: CronPermissionDeniedMarker,
@@ -230,7 +232,7 @@ function buildPermissionDeniedNoticeSummary(
     const raw = step.summary.replace(/…$/, '').trim();
     return raw.length > 0 && text.includes(raw);
   });
-  return reason && !/[`|]|&&/.test(reason) && !quotesStep(reason)
+  return reason && redactCommandSecrets(reason) === reason && !/[`|]|&&/.test(reason) && !quotesStep(reason)
     ? reason
     : cronPermissionDeniedRunSentence(marker, locale);
 }
@@ -344,6 +346,8 @@ export function notifyCronAgentExecution(
     const permissionDenied = succeeded ? readCronPermissionDenied(execution.result) : undefined;
     const incomplete = succeeded && definition.runsOn !== 'cloud' && isIncompleteCronResult(execution.result);
     const digest = (execution.result as { digest?: unknown } | undefined)?.digest;
+    // 模型写的原因（未完成时先摘要原因、再打扰原因）进系统通知前，过与被拒步骤摘要同一套脱敏。
+    const modelReason = (incomplete ? readCronDigestReason(digest) : undefined) ?? readCronAlertReason(execution.result);
     notificationService.notifyTaskComplete(
       {
         sessionId: execution.sessionId ?? '',
@@ -352,9 +356,9 @@ export function notifyCronAgentExecution(
         summary: succeeded
           ? permissionDenied
             ? buildPermissionDeniedNoticeSummary(permissionDenied, digest, locale)
-            : incomplete
-              ? readCronDigestReason(digest) ?? CRON_RUN_INCOMPLETE_SUMMARY[locale]
-              : readCronAlertReason(execution.result) ?? copy.completed
+            : modelReason
+              ? redactCommandSecrets(modelReason)
+              : incomplete ? CRON_RUN_INCOMPLETE_SUMMARY[locale] : copy.completed
           : presentation
             ? `${copy.failed}${presentation.kind === 'cloud_unavailable'
               ? execution.error ?? copy.unknownError

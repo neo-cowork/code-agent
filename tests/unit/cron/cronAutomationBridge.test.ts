@@ -582,6 +582,19 @@ describe('recordCronAutomationExecution', () => {
     }));
   });
 
+  it('masks secrets in the incomplete reason it writes back to the source chat', async () => {
+    await recordCronAutomationExecution(
+      def({ action: { type: 'agent', agentType: 'default', prompt: 'report' } }),
+      exec({ sessionId: 'result-sess', result: { digest: {
+        summary: 'urgency: can_wait\nThe upload with password=hunter2 was refused.', artifacts: [], notDone: true,
+      } } }),
+      identityRuntime,
+    );
+    const [event] = service.recordEvent.mock.calls.at(-1) as [{ summary: string }];
+    expect(event.summary).toBe('定时任务未完成。 The upload with password=***REDACTED*** was refused.');
+    expect(event.summary).not.toContain('hunter2');
+  });
+
   it.each([
     ['zh', '自动化未完成：My Job', '定时任务未完成。'],
     ['en', 'Automation incomplete: My Job', 'Scheduled task did not finish.'],

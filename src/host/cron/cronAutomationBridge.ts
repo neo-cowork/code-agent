@@ -36,6 +36,7 @@ import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '../../shared/constants/cro
 import { CRON_CLOUD_RUN_CANCELLED_SUMMARY } from '../../shared/i18n/cronCloudRunCancelled';
 import { CRON_RUN_INCOMPLETE_HEADING, CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
 import { getHostUiLocale } from '../config/hostUiLocale';
+import { redactCommandSecrets } from '../security/secretRedaction';
 import { cronProjectTrustFailureText } from './cronFailureNoticeCopy';
 import { getDatabase } from '../services/core/databaseService';
 
@@ -331,8 +332,10 @@ export async function recordCronAutomationExecution(
       && definition.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)
       ? getHostUiLocale()
       : undefined;
+    // 回流到源会话的原因是模型写的：过与被拒步骤摘要同一套脱敏再写进消息。
     const incompleteSummary = incompleteLocale
-      ? [CRON_RUN_INCOMPLETE_SUMMARY[incompleteLocale], readCronDigestReason(resultRecord?.digest)].filter(Boolean).join(' ')
+      ? [CRON_RUN_INCOMPLETE_SUMMARY[incompleteLocale], redactCommandSecrets(readCronDigestReason(resultRecord?.digest) ?? '')]
+        .filter(Boolean).join(' ')
       : undefined;
     const replayableDenials = readUnattendedApprovalDenials(execution.result)
       .filter(isReplayableUnattendedDenial);
