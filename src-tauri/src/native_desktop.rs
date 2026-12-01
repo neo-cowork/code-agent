@@ -464,11 +464,6 @@ fn run_osascript(script: &str) -> Result<String, String> {
     run_command("osascript", &["-e", script])
 }
 
-#[cfg(not(target_os = "macos"))]
-fn run_osascript(_script: &str) -> Result<String, String> {
-    Err("AppleScript is only available on macOS".to_string())
-}
-
 // FFI: call macOS permission APIs directly from the Tauri process (not via subprocess)
 // so TCC checks apply to the correct app bundle.
 #[cfg(target_os = "macos")]
@@ -800,13 +795,37 @@ fn probe_notifications_permission() -> NativePermissionStatus {
     )
 }
 
-/// Get the window title of the frontmost app via AppleScript.
-/// Falls back to None silently on error (e.g. if the app doesn't support it).
 #[cfg(target_os = "macos")]
-fn frontmost_window_title(_app_name: &str) -> Option<String> {
-    // System Events approach works for most apps without per-app Automation permission
+const SYSTEM_EVENTS_BUNDLE_ID: &str = "com.apple.systemevents";
+
+#[cfg(target_os = "macos")]
+fn check_system_events_automation(bundle_id: &str) -> Result<i32, String> {
+    use crate::env_assist_passive::check_automation;
+
+    let status = check_automation(bundle_id)?;
+    if status == -600 {
+        run_command_with_timeout("open", &["-g", "-b", bundle_id], Duration::from_secs(2))?;
+        return check_automation(bundle_id);
+    }
+    Ok(status)
+}
+
+#[cfg(target_os = "macos")]
+fn frontmost_window_title() -> Option<String> {
+    frontmost_window_title_with(check_system_events_automation, run_osascript)
+}
+
+#[cfg(target_os = "macos")]
+fn frontmost_window_title_with(
+    check: impl FnOnce(&str) -> Result<i32, String>,
+    run: impl FnOnce(&str) -> Result<String, String>,
+) -> Option<String> {
+    if !matches!(check(SYSTEM_EVENTS_BUNDLE_ID), Ok(0)) {
+        return None;
+    }
+
     let script = format!(
-        r#"tell application "System Events"
+        r#"tell application id "{SYSTEM_EVENTS_BUNDLE_ID}"
             set frontApp to first process whose frontmost is true
             if (count of windows of frontApp) > 0 then
                 return name of front window of frontApp
@@ -815,18 +834,7 @@ fn frontmost_window_title(_app_name: &str) -> Option<String> {
             end if
         end tell"#
     );
-    match run_osascript(&script) {
-        Ok(title) => {
-            let t = title.trim().to_string();
-            if t.is_empty() { None } else { Some(t) }
-        }
-        Err(_) => None,
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn frontmost_window_title(_app_name: &str) -> Option<String> {
-    None
+    trim_or_none(&run(&script).ok()?)
 }
 
 #[cfg(target_os = "macos")]
@@ -865,66 +873,85 @@ fn frontmost_app_triplet() -> Result<(String, Option<String>, Option<String>), S
         return Err("Could not resolve frontmost application from lsappinfo.".to_string());
     }
 
-    // Get window title via CGWindowListCopyWindowInfo (requires Screen Recording permission,
-    // which is now stable thanks to "Code Agent Dev" signing certificate)
-    let window_title = frontmost_window_title(&app_name);
-
-    Ok((app_name, bundle_id, window_title))
+    Ok((app_name, bundle_id, frontmost_window_title()))
 }
 
 #[cfg(target_os = "macos")]
-fn browser_context(app_name: &str) -> Result<(Option<String>, Option<String>), String> {
-    // Browser URL/title extraction via AppleScript requires per-app automation permission
-    // which triggers macOS popups on ad-hoc signed apps. Silently skip if unavailable.
-    let script = match app_name {
-        "Safari" => Some(
-            r#"
-                tell application "Safari"
-                  if (count of windows) is 0 then return ""
-                  set pageUrl to URL of current tab of front window
-                  set pageTitle to name of front document
-                  return pageUrl & linefeed & pageTitle
-                end tell
-            "#,
-        )
-        .map(str::to_string),
-        "Google Chrome" | "Chrome" | "Arc" | "Microsoft Edge" | "Chromium" | "Brave Browser" => Some(format!(
-            r#"
-                tell application "{}"
-                  if (count of windows) is 0 then return ""
-                  set pageUrl to URL of active tab of front window
-                  set pageTitle to title of active tab of front window
-                  return pageUrl & linefeed & pageTitle
-                end tell
-            "#,
-            app_name
-        )),
-        _ => None,
-    };
-
-    let Some(script) = script else {
-        return Ok((None, None));
-    };
-
-    // Use unwrap_or to silently skip on permission errors (no popup retry)
-    let output = match run_osascript(&script) {
-        Ok(output) => output,
-        Err(_) => return Ok((None, None)),
-    };
-    if output.trim().is_empty() {
-        return Ok((None, None));
-    }
-
-    let mut lines = output.lines();
-    let url = trim_or_none(lines.next().unwrap_or(""));
-    let remaining = lines.collect::<Vec<_>>().join("\n");
-    let title = trim_or_none(&remaining);
-    Ok((url, title))
+fn browser_context(app_name: &str, bundle_id: Option<&str>) -> Option<(Option<String>, Option<String>)> {
+    browser_context_with(
+        app_name,
+        bundle_id?,
+        crate::env_assist_passive::check_automation,
+        run_osascript,
+    )
 }
 
-#[cfg(not(target_os = "macos"))]
-fn browser_context(_app_name: &str) -> Result<(Option<String>, Option<String>), String> {
-    Ok((None, None))
+#[cfg(target_os = "macos")]
+fn browser_context_with(
+    app_name: &str,
+    bundle_id: &str,
+    check: impl FnOnce(&str) -> Result<i32, String>,
+    run: impl FnOnce(&str) -> Result<String, String>,
+) -> Option<(Option<String>, Option<String>)> {
+    let (tab, title) = match app_name {
+        "Safari" => ("current tab", "name of front document"),
+        "Google Chrome" | "Chrome" | "Arc" | "Microsoft Edge" | "Chromium" | "Brave Browser" => {
+            ("active tab", "title of active tab of front window")
+        }
+        _ => return None,
+    };
+    // Probe the same bundle ID that the script targets.
+    if bundle_id.is_empty()
+        || !bundle_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+        || !matches!(check(bundle_id), Ok(0))
+    {
+        return None;
+    }
+
+    let script = format!(
+        r#"tell application id "{bundle_id}"
+            if (count of windows) is 0 then return ""
+            set pageUrl to URL of {tab} of front window
+            set pageTitle to {title}
+            return pageUrl & linefeed & pageTitle
+        end tell"#
+    );
+    let output = run(&script).ok()?;
+    let mut lines = output.lines();
+    let url = trim_or_none(lines.next().unwrap_or(""));
+    let title = trim_or_none(&lines.collect::<Vec<_>>().join("\n"));
+    Some((url, title))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod automation_read_tests {
+    use super::*;
+
+    #[test]
+    fn frontmost_window_title_skips_runner_when_permission_is_undecided() {
+        let title = frontmost_window_title_with(
+            |bundle_id| {
+                assert_eq!(bundle_id, "com.apple.systemevents");
+                Ok(-1744)
+            },
+            |_| panic!("window title runner must not be called"),
+        );
+        assert_eq!(title, None);
+    }
+
+    #[test]
+    fn browser_context_skips_runner_when_permission_is_undecided() {
+        let context = browser_context_with(
+            "Safari",
+            "com.apple.Safari",
+            |bundle_id| {
+                assert_eq!(bundle_id, "com.apple.Safari");
+                Ok(-1744)
+            },
+            |_| panic!("browser context runner must not be called"),
+        );
+        assert_eq!(context, None);
+    }
 }
 
 #[derive(Default)]
@@ -1457,7 +1484,7 @@ fn capture_frontmost_context_snapshot(
     // Now that we have a stable signing certificate, per-app Automation permissions persist.
     // The panel only needs browser/window context; AXDocument is reserved for the collector,
     // where its filename feeds local activity derivation and evidence.
-    let (browser_url, browser_title) = browser_context(&app_name).unwrap_or((None, None));
+    let (browser_url, browser_title) = browser_context(&app_name, bundle_id.as_deref()).unwrap_or_default();
     let document_path = if include_document_path {
         frontmost_document_path().unwrap_or(None)
     } else {
