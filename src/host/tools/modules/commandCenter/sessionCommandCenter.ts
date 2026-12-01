@@ -137,6 +137,14 @@ function sessionTaskMeta(
   };
 }
 
+function receiptMetaOutcome(
+  outcome: 'started' | 'queued' | 'reused' | 'already_running',
+): 'accepted' | 'queued' | 'reused' {
+  if (outcome === 'started') return 'accepted';
+  if (outcome === 'already_running') return 'reused';
+  return outcome;
+}
+
 function delegateTaskReceipt(
   result: Exclude<SpawnSessionTaskResult, { outcome: 'requires_choice' }>,
   prefix = '',
@@ -145,7 +153,7 @@ function delegateTaskReceipt(
   return {
     ok: true,
     output: prefix + describeDelegateTaskResult(result),
-    meta: sessionTaskMeta(result.outcome === 'started' ? 'accepted' : result.outcome, [result.task], includeTaskIds),
+    meta: sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
   };
 }
 
@@ -326,9 +334,15 @@ async function resolveOverflowChoiceInHost(
     }
     const cancellationReceipt = `${stopped ? '已停止' : '已请求停止'}「${cancellation.task.shortName}」。这是你刚才选择的替换，无需恢复原任务。`;
     const current = center.list(sessionId).find((task) => task.id === replacement.task.id);
-    const receipt = delegateTaskReceipt(current?.status === 'running'
-      ? { outcome: 'started', task: current }
-      : replacement, cancellationReceipt, includeTaskIds);
+    const receipt = delegateTaskReceipt(
+      replacement.outcome === 'already_running'
+        ? replacement
+        : current?.status === 'running'
+          ? { outcome: 'started', task: current }
+          : replacement,
+      cancellationReceipt,
+      includeTaskIds,
+    );
     if (receipt.ok) receipt.meta = { ...receipt.meta, sessionTaskReplacement: { shortName: cancellation.task.shortName, stopped } };
     return receipt;
   }

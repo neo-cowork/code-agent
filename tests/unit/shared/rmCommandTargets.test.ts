@@ -137,9 +137,67 @@ describe('parseRmTargets', () => {
       targets: ['a.log', 'b.log'],
       exact: true,
       recursive: false,
+      writeRedirects: ['cleanup.log'],
     });
     expect(parseRmTargets('rm a.log 2> /dev/null').targets).toEqual(['a.log']);
+    expect(parseRmTargets('rm a.log 2> /dev/null').writeRedirects).toBeUndefined();
     expect(parseRmTargets('rm -rf ./d1 ./d2 >> ./count.log').targets).toEqual(['./d1', './d2']);
+    expect(parseRmTargets('rm -rf ./d1 ./d2 >> ./count.log').writeRedirects).toEqual(['./count.log']);
+  });
+
+  it('引号或反斜杠里的 > 是文件名，连写的写重定向另记落点', () => {
+    expect(parseRmTargets("rm '>'")).toEqual({
+      targets: ['>'],
+      exact: true,
+      recursive: false,
+    });
+    expect(parseRmTargets('rm ">"')).toEqual({
+      targets: ['>'],
+      exact: true,
+      recursive: false,
+    });
+    expect(parseRmTargets('rm \\>')).toEqual({
+      targets: ['>'],
+      exact: true,
+      recursive: false,
+    });
+    expect(parseRmTargets('rm --help > notes.txt')).toEqual({
+      targets: [],
+      exact: true,
+      recursive: false,
+      writeRedirects: ['notes.txt'],
+    });
+    expect(parseRmTargets('rm>notes.txt').writeRedirects).toEqual(['notes.txt']);
+    expect(parseRmTargets('rm>notes.txt').targets).toEqual([]);
+    expect(parseRmTargets('rm a>b.log')).toEqual({
+      targets: ['a'],
+      exact: true,
+      recursive: false,
+      writeRedirects: ['b.log'],
+    });
+    expect(parseRmTargets('rm --help > /dev/null').writeRedirects).toBeUndefined();
+    expect(parseRmTargets('rm --help < notes.txt').writeRedirects).toBeUndefined();
+    expect(parseRmTargets('rm --help < notes.txt').targets).toEqual([]);
+    expect(parseRmTargets('rm --help 2>&1').writeRedirects).toBeUndefined();
+    expect(parseRmTargets('rm --help >& notes.txt').writeRedirects).toEqual(['notes.txt']);
+    expect(parseRmTargets('rm --help >| notes.txt')).toEqual({
+      targets: [],
+      exact: true,
+      recursive: false,
+      writeRedirects: ['notes.txt'],
+    });
+    expect(parseRmTargets('rm --help >|notes.txt').writeRedirects).toEqual(['notes.txt']);
+    expect(parseRmTargets('rm --help; echo hi')).toEqual({
+      targets: [],
+      exact: true,
+      recursive: false,
+    });
+    expect(parseRmTargets('rm --help; find ~/proj -type f -delete').exact).toBe(false);
+    expect(parseRmTargets("rm --help; bash -c 'rm a.txt'").exact).toBe(false);
+    expect(parseRmTargets('rm --help; (rm a.txt)').exact).toBe(false);
+    expect(parseRmTargets("rm --help; bash -c 'echo hi'").exact).toBe(true);
+    expect(parseRmTargets('rm a.txt || rm b.txt').targets).toEqual(['a.txt', 'b.txt']);
+    expect(parseRmTargets('echo hi | rm a.txt').exact).toBe(false);
   });
 
   it('空命令与无 rm 命令：空目标', () => {
@@ -171,5 +229,9 @@ describe('parseRmTargets', () => {
     expect(isDeleteShellCommand('docker rm web-1')).toBe(false);
     expect(isDeleteShellCommand('echo rm -v a.md && ls temp')).toBe(false);
     expect(isDeleteShellCommand('cat a.log')).toBe(false);
+    expect(isDeleteShellCommand('echo hi | rm a.txt')).toBe(true);
+    expect(isDeleteShellCommand('echo hi || rm a.txt')).toBe(true);
+    expect(isDeleteShellCommand('rm --help >| notes.txt')).toBe(true);
+    expect(isDeleteShellCommand('ls >| rm')).toBe(false);
   });
 });
