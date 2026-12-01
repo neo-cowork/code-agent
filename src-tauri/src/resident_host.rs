@@ -423,8 +423,9 @@ fn terminate_attached_daemon_unix(_pid: u32, _timeout: Duration, _poll: Duration
 // 新通道的前提是 stop 意图已被 daemon 确认——daemon 对「stdin EOF + intent=stop」
 // 按无看门狗档排空（60s 完整宽限）再优雅停机，壳只需要把停机指令送达（owned 子
 // 进程 = 关 stdin 写端；附着守护 = 什么都不发，意图变化本身就是触发器），然后
-// 按 STOP_INTENT_WAIT 预算等它自己退出，预算用尽才 SIGKILL 兜底（docker stop /
-// systemd TimeoutStopSec 的同款合同：先礼后兵，SIGKILL 永远是最后一步）。
+// 按 STOP_INTENT_WAIT 预算等它自己退出，预算用尽才强杀兜底（unix 是 SIGKILL；
+// Windows 附着守护改走身份探针，吻合才 taskkill，核对不上不杀）。先礼后兵，
+// 强杀永远是最后一步。
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// 已经发出「请自行退出」的信号之后：轮询等它退，超时才 SIGKILL 兜底。
