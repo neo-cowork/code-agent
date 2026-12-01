@@ -12,6 +12,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
 import {
   applyPermissionQueueEvent,
+  reconcilePermissionQueue,
   type PermissionQueueEventDeps,
 } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
 
@@ -102,6 +103,47 @@ describe('delegate_task lane approval vs foreground stream_end (F06 a2 order)', 
     applyPermissionQueueEvent({ type: 'stream_end', data: { sessionId: SESSION }, sessionId: SESSION }, deps);
     expect(useAppStore.getState().queuedPermissionRequests[SESSION]?.map((r) => r.id))
       .toEqual(['perm-1c547691-07d3-4efe-8ef6-6e2f74dbe17a']);
+  });
+
+  it.each([
+    { source: 'delegate_task lane', identity: { backgroundLane: true as const } },
+    { source: 'spawn_agent helper', identity: { agentId: 'subagent-bg-1', runId: 'reminder-helper-run' } },
+  ])('restores a reminders_create card from a $source after foreground completion and a session switch', ({ identity }) => {
+    const request: PermissionRequest = {
+      ...foregroundRequest(),
+      ...identity,
+      id: 'perm-reminder',
+      type: 'file_write',
+      tool: 'reminders_create',
+      details: { title: 'Send the weekly report' },
+      turnOrigin: laneRequest().turnOrigin,
+    };
+    const deps = productionDeps();
+    const navigate = (currentSessionId: string) => {
+      const state = useAppStore.getState();
+      reconcilePermissionQueue({
+        currentSessionId,
+        pendingPermissionRequest: state.pendingPermissionRequest,
+        pendingPermissionSessionId: state.pendingPermissionSessionId,
+        enqueuePermissionRequest: state.enqueuePermissionRequest,
+        setPendingPermissionRequest: state.setPendingPermissionRequest,
+        shiftQueuedPermissionRequest: state.shiftQueuedPermissionRequest,
+      });
+    };
+
+    applyPermissionQueueEvent({ type: 'permission_request', data: request, sessionId: SESSION }, deps);
+    applyPermissionQueueEvent({ type: 'agent_complete', sessionId: SESSION }, deps);
+    applyPermissionQueueEvent({ type: 'stream_end', sessionId: SESSION }, deps);
+    expect(useAppStore.getState().pendingPermissionRequest).toEqual(request);
+
+    navigate('another-session');
+    expect(useAppStore.getState().pendingPermissionRequest).toBeNull();
+    expect(useAppStore.getState().queuedPermissionRequests[SESSION]).toEqual([request]);
+
+    navigate(SESSION);
+    expect(useAppStore.getState().pendingPermissionRequest).toEqual(request);
+    expect(useAppStore.getState().pendingPermissionSessionId).toBe(SESSION);
+    expect(useAppStore.getState().queuedPermissionRequests[SESSION] ?? []).toEqual([]);
   });
 
   it('keeps pending and queued connector view approvals through foreground completion', () => {
