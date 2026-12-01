@@ -453,6 +453,8 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   const elapsed = agent.startTime ? (agent.endTime ?? now) - agent.startTime : null;
   const durationText = formatMemberDuration(elapsed, text);
 
+  const isTerminal = member.status === 'completed' || member.status === 'failed' || member.status === 'cancelled';
+
   // 专家团成员：投递要带 swarm run id（宿主 swarm:send-user-message 按 run 作用域解析）
   const memberRunId = durableDetail?.run.id ?? activeRunId;
   const roleId = member.roleId.trim();
@@ -507,24 +509,26 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         </section>
 
         {/* 过程可见（D2）：不再是「下发任务 → 黑箱 → 终局产出」，中间这段能滚动看见 */}
-        <section data-testid="member-recent-actions">
-          <h3 className="mb-1 text-xs font-medium text-zinc-400">{memberText.recentActions}</h3>
-          {recentActions.length === 0 ? (
-            <p className="text-xs text-zinc-500">{memberText.noRecentActions}</p>
-          ) : (
-            <ul className="space-y-1">
-              {recentActions.map((action) => (
-                <li
-                  key={action.key}
-                  data-testid="member-recent-action"
-                  className="truncate rounded-md bg-zinc-950/40 px-3 py-1.5 text-xs text-zinc-300"
-                >
-                  {action.label}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+        {(recentActions.length > 0 || !isTerminal) && (
+          <section data-testid="member-recent-actions">
+            <h3 className="mb-1 text-xs font-medium text-zinc-400">{memberText.recentActions}</h3>
+            {recentActions.length === 0 ? (
+              <p className="text-xs text-zinc-500">{memberText.noRecentActions}</p>
+            ) : (
+              <ul className="space-y-1">
+                {recentActions.map((action) => (
+                  <li
+                    key={action.key}
+                    data-testid="member-recent-action"
+                    className="truncate rounded-md bg-zinc-950/40 px-3 py-1.5 text-xs text-zinc-300"
+                  >
+                    {action.label}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
         {runTrail.length > 0 && (
           <section data-testid="member-run-trail">

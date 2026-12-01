@@ -61,6 +61,13 @@ export function useCronOsNotification(
         useAppStore.getState().openCapabilityHub('connectors');
         return;
       }
+      if (event?.failureKind === 'project_trust' && event.jobId) {
+        const cron = useCronStore.getState();
+        if (cron.isEditorOpen) cron.closeEditor();
+        cron.selectJob(event.jobId);
+        useAppStore.getState().openCronCenterJobDetail(event.jobId, event.sessionId);
+        return;
+      }
       // The native notification is a consent boundary only for login-wall stops;
       // other cron notifications must never grant browser pass-through.
       const siteOrigin = event && cronLoginWallSiteOriginFromNotification(event);
