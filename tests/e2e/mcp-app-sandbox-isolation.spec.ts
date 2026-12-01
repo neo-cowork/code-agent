@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { expect, test, type APIRequestContext } from './fixtures/axeTest';
 import type { Message } from '../../src/shared/contract';
+import type { McpAppResourceView } from '../../src/shared/contract/mcpApp';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
 
 // N-CONNECTOR-APP-CARDS-VIEW 验收⑤：连接器自带界面拿不到凭据、本机文件和主窗口。
@@ -46,7 +47,7 @@ async function mcpAction(request: APIRequestContext, token: string, action: stri
     headers: { Authorization: `Bearer ${token}` },
   });
   expect(response.ok(), `mcp:${action} HTTP ${response.status()}`).toBe(true);
-  return (await response.json()) as { success: boolean; error?: { code?: string; message?: string } };
+  return (await response.json()) as { success: boolean; data?: unknown; error?: { code?: string; message?: string } };
 }
 
 async function createSession(request: APIRequestContext, token: string, title: string): Promise<string> {
@@ -156,5 +157,77 @@ test('敌意连接器界面拿不到凭据、本机文件和主窗口', async ({
     await page.screenshot({ path: testInfo.outputPath('mcp-app-hostile-probe.png'), animations: 'disabled' });
   } finally {
     await mcpAction(request, token, 'removeServer', { serverName: SERVER_NAME }).catch(() => undefined);
+  }
+});
+
+test('keeps responses and app authority in the original document after an iframe navigation', async ({ page, request }) => {
+  const token = await acquireToken(request);
+  const serverName = 'mcp-app-navigation';
+  const added = await mcpAction(request, token, 'addServer', {
+    scope: 'user',
+    config: { name: serverName, type: 'stdio', command: process.execPath, args: [FIXTURE], enabled: true },
+  });
+  expect(added.success).toBe(true);
+  try {
+    expect((await mcpAction(request, token, 'setServerEnabled', { serverName, enabled: true })).success).toBe(true);
+    const response = await mcpAction(request, token, 'readAppResource', {
+      serverName, resourceUri: 'ui://fixture/navigating.html',
+    });
+    expect(response.success).toBe(true);
+    const resource = response.data as McpAppResourceView;
+    const successorUrl = 'https://mcp-frame-navigation.example/successor';
+    await page.route(successorUrl, (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><html lang="en"><title>Successor</title><main>Successor document</main><script>
+        window.replyCount = 0;
+        addEventListener('message', event => { if (event.data?.id === 2) window.replyCount++; });
+        window.parent.postMessage({ jsonrpc: '2.0', id: 3, method: 'ping' }, '*');
+      </script></html>`,
+    }));
+    await page.goto('/');
+    await dismissFirstRunDialogs(page);
+    await page.evaluate(({ html, sandboxUrl }) => {
+      const sandbox = document.createElement('iframe');
+      sandbox.id = 'view-transport';
+      sandbox.title = 'Navigation fixture';
+      sandbox.sandbox.add('allow-scripts', 'allow-same-origin');
+      sandbox.referrerPolicy = 'origin';
+      sandbox.src = sandboxUrl;
+      sandbox.style.cssText = 'position:fixed;inset:0;z-index:9999;width:400px;height:250px;background:white';
+      const sandboxOrigin = new URL(sandboxUrl).origin;
+      const send = (data: Record<string, unknown>) => sandbox.contentWindow?.postMessage({ jsonrpc: '2.0', ...data }, sandboxOrigin);
+      const state = window as Window & { appRequests?: string[]; replyToOriginal?: () => void };
+      state.appRequests = [];
+      state.replyToOriginal = () => send({ id: 2, result: { content: [{ type: 'text', text: 'Only the original document can receive this' }] } });
+      addEventListener('message', (event) => {
+        if (event.source !== sandbox.contentWindow || event.origin !== sandboxOrigin) return;
+        if (event.data?.method === 'ui/notifications/sandbox-proxy-ready') {
+          send({ method: 'ui/notifications/sandbox-resource-ready', params: { html, title: 'Navigation fixture' } });
+        } else if (event.data.method === 'ui/initialize') {
+          send({ id: 1, result: {} });
+        } else {
+          state.appRequests?.push(event.data.method as string);
+        }
+      });
+      document.body.appendChild(sandbox);
+    }, resource);
+
+    await expect.poll(() => page.evaluate(() => (window as Window & { appRequests?: string[] }).appRequests))
+      .toEqual(['ui/notifications/initialized', 'tools/call']);
+    const inner = page.frameLocator('#view-transport').frameLocator('iframe');
+    await inner.getByRole('link', { name: 'Navigate inside the view' }).click();
+    await expect(inner.getByText('Successor document')).toBeVisible();
+    await page.evaluate(() => (window as Window & { replyToOriginal?: () => void }).replyToOriginal?.());
+
+    const successor = page.frame({ url: successorUrl });
+    if (!successor) throw new Error('Successor frame did not navigate');
+    // A quiet wait on the browser's event loop detects a reply posted to the
+    // replacement WindowProxy. The original port was closed on pagehide.
+    await expect(successor.waitForFunction(() => (window as Window & { replyCount?: number }).replyCount, null, { timeout: 500 }))
+      .rejects.toThrow('Timeout');
+    expect(await page.evaluate(() => (window as Window & { appRequests?: string[] }).appRequests))
+      .toEqual(['ui/notifications/initialized', 'tools/call']);
+  } finally {
+    await mcpAction(request, token, 'removeServer', { serverName });
   }
 });

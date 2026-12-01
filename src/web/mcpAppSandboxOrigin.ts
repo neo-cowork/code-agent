@@ -49,6 +49,31 @@ function buildSandboxCsp(csp: McpAppResourceCsp | undefined): string {
 
 const DEFAULT_POLICY = buildSandboxCsp(undefined);
 
+// A MessagePort belongs to the original document. A WindowProxy survives
+// navigation, so a wildcard reply to it can deliver app data to a successor.
+const APP_PORT_BOOTSTRAP = `(function (relayOrigin, nonce) {
+  var channel = new MessageChannel();
+  var relayWindow = window.parent;
+  var send = channel.port1.postMessage.bind(channel.port1);
+  var close = channel.port1.close.bind(channel.port1);
+  channel.port1.onmessage = function (event) {
+    var packet = event.data;
+    if ('toApp' in packet) {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: packet.toApp, origin: relayOrigin, source: relayWindow
+      }));
+    } else if ('verifyAppMessage' in packet) {
+      // Echo only while this document owns the channel. The proxy then knows
+      // the native window message was received while the view was still live.
+      send({ fromApp: packet.verifyAppMessage });
+    }
+  };
+  window.addEventListener('pagehide', close, { once: true });
+  relayWindow.postMessage({
+    method: 'ui/notifications/sandbox-app-port-ready', nonce: nonce
+  }, relayOrigin, [channel.port2]);
+})`;
+
 // 沙箱页：纯静态，没有任何本机凭据。逻辑对齐 basic-host/src/sandbox.ts:22-120。
 const SANDBOX_PAGE = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -72,6 +97,8 @@ const SANDBOX_PAGE = `<!doctype html>
   inner.setAttribute('sandbox', 'allow-scripts');
   document.body.appendChild(inner);
   var loaded = false;
+  var appNonce = '';
+  var appPort;
   function isSandboxMethod(data) {
     return !!data && typeof data.method === 'string' && data.method.indexOf(SANDBOX_PREFIX) === 0;
   }
@@ -84,16 +111,31 @@ const SANDBOX_PAGE = `<!doctype html>
           loaded = true;
           // Localized frame title from the host, so screen readers can name the nested view.
           if (typeof data.params.title === 'string') inner.setAttribute('title', data.params.title);
-          inner.srcdoc = data.params.html;
+          appNonce = window.crypto.randomUUID();
+          var html = data.params.html;
+          var doctype = /^\\s*(?:<!--[\\s\\S]*?-->\\s*)*<!doctype\\s+[^>]*>/i.exec(html);
+          var offset = doctype ? doctype[0].length : 0;
+          var bootstrap = '<scr' + 'ipt>' + ${JSON.stringify(APP_PORT_BOOTSTRAP)}
+            + '(' + JSON.stringify(ownOrigin) + ',' + JSON.stringify(appNonce) + ');</' + 'script>';
+          inner.srcdoc = html.slice(0, offset) + bootstrap + html.slice(offset);
         }
         return;
       }
-      if (inner.contentWindow) inner.contentWindow.postMessage(data, '*');
+      if (appPort) appPort.postMessage({ toApp: data });
       return;
     }
     if (event.source === inner.contentWindow) {
-      if (!loaded || event.origin !== 'null' || isSandboxMethod(data)) return;
-      window.parent.postMessage(data, parentOrigin);
+      if (!loaded || event.origin !== 'null') return;
+      if (!appPort && data && data.method === SANDBOX_PREFIX + 'app-port-ready'
+        && data.nonce === appNonce && event.ports.length === 1) {
+        appPort = event.ports[0];
+        appPort.onmessage = function (reply) {
+          var appMessage = reply.data && reply.data.fromApp;
+          if (appMessage && !isSandboxMethod(appMessage)) window.parent.postMessage(appMessage, parentOrigin);
+        };
+      } else if (appPort && !isSandboxMethod(data)) {
+        appPort.postMessage({ verifyAppMessage: data });
+      }
     }
   });
   window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready', params: {} }, parentOrigin);

@@ -117,6 +117,23 @@ li{padding:2px 8px}
 </script></body></html>`;
 
 const RESOURCES = {
+  'ui://fixture/navigating.html': {
+    mimeType: MCP_APP_MIME_TYPE,
+    _meta: { ui: { csp: { frameDomains: ['https://mcp-frame-navigation.example'] } } },
+    text: `<!doctype html><title>Original connector document</title>
+<main>Original connector document</main>
+<a href="https://mcp-frame-navigation.example/successor">Navigate inside the view</a>
+<script>
+  function send(message) { window.parent.postMessage(message, '*'); }
+  addEventListener('message', function (event) {
+    if (event.data.id === 1 && event.data.result) {
+      send({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'fixture-pending' } });
+    }
+  });
+  send({ jsonrpc: '2.0', id: 1, method: 'ui/initialize' });
+</script>`,
+  },
   'ui://fixture/clock.html': { mimeType: MCP_APP_MIME_TYPE, text: CLOCK_HTML },
   'ui://fixture/hostile.html': { mimeType: MCP_APP_MIME_TYPE, text: HOSTILE_HTML },
   'ui://fixture/declared-csp.html': {
