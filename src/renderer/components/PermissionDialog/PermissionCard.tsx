@@ -84,7 +84,7 @@ function normalizeRequest(
       toolName: request.details.toolName,
       connectorAccess: request.details.connectorAccess,
       purpose: request.details.purpose,
-      userRequest: request.details.userRequest,
+      userRequest: request.outsideAgentTurn ? undefined : request.details.userRequest,
       startedByAutomation: request.details.startedByAutomation,
       startedByFirstWake: request.details.startedByFirstWake,
       scheduledTaskName: request.details.scheduledTaskName,
