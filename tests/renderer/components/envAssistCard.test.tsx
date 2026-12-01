@@ -62,7 +62,7 @@ describe('EnvAssistCard', () => {
     expect(container.innerHTML).not.toContain(rawMessage);
     expect(container.textContent).not.toMatch(/raw-env-secret|-1743|osascript|Apple events|TCC|\/login|\/model/i);
     // This existing public builder is the text source used by both copy handlers.
-    const report = buildAgentErrorReport({ error, title: 'Safe title', suggestion: 'Safe suggestion', t });
+    const report = buildAgentErrorReport({ error, title: 'Safe title', suggestion: 'Safe suggestion', t, language, providerNames: {} });
     expect(report).not.toContain(rawMessage);
     expect(report).toBe('');
   });

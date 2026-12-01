@@ -3,7 +3,10 @@
 // ============================================================================
 
 import { createLogger } from '../infra/logger';
-import { stripTelemetryRecoveryNotice } from '../../../shared/telemetryRecovery';
+import {
+  stripTelemetryRecoveryNotice,
+  stripTelemetryRecoveryNoticeOrResidue,
+} from '../../../shared/telemetryRecovery';
 import { LANGUAGE_NAME, type SessionTitleLanguage } from '../../../shared/sessionTitlePrompt';
 import { HostReasonCode } from '../../../shared/contract/permission';
 import { isSessionTaskUserDeniedDetail } from '../../../shared/constants/sessionCommandCenter';
@@ -199,7 +202,10 @@ export async function generateContextSuggestions(
       .map(m => {
         const limit = m.role === 'user' ? USER_MESSAGE_MAX_CHARS : ASSISTANT_MESSAGE_MAX_CHARS;
         const label = m.role === 'user' ? labels.user : labels.assistant;
-        return `${label}: ${stripTelemetryRecoveryNotice(m.content || '').slice(0, limit)}`;
+        const cleaned = m.role === 'user'
+          ? stripTelemetryRecoveryNoticeOrResidue(m.content || '')
+          : stripTelemetryRecoveryNotice(m.content || '');
+        return `${label}: ${cleaned.slice(0, limit)}`;
       })
       .join('\n');
 
