@@ -38,6 +38,7 @@ import { Button } from '../../primitives/Button';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
 import { openCronLoginWallSite } from './cronLoginWallNotice';
 import { CronReviewDigest } from './CronReviewDigest';
+import { DeniedApprovalReplaySection } from './DeniedApprovalReplaySection';
 import { OutboundDraftCard } from './OutboundDraftCard';
 import { AutomationRoleChip } from './AutomationRoleChip';
 import { folderDisplayName, ParkedArgsDisclosure } from './parkedArgsDisclosure';
@@ -608,6 +609,18 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                                     {cc.inboxDigestApprovalBadge}
                                   </span>
                                 ) : undefined}
+                              />
+                            )}
+                            {record.config?.pendingReview?.executionId && (
+                              <DeniedApprovalReplaySection
+                                compact
+                                executionId={record.config.pendingReview.executionId}
+                                denials={record.config.pendingReview.unattendedApprovalDenials ?? []}
+                                replays={record.config.pendingReview.deniedApprovalReplays ?? []}
+                                onReplayed={() => {
+                                  load();
+                                  void useCronStore.getState().loadRecentExecutions();
+                                }}
                               />
                             )}
                             {maxRunsReached && (

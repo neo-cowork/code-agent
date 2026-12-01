@@ -1,9 +1,11 @@
+import type { UnattendedApprovalDenial } from '../../shared/contract/cron';
+import { UNATTENDED_APPROVAL_TIMEOUT_CODE } from '../../shared/cronDeniedApprovalReplay';
 import { OUTBOUND_APPROVAL_DEGRADE } from '../../shared/constants/pendingApproval';
 import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
 import { isExternalSideEffectTool } from '../tools/externalSideEffect';
 
 /** 无人值守审批超时写进执行记录的原因码。交互会话不使用这条。 */
-export const UNATTENDED_APPROVAL_TIMEOUT = 'UNATTENDED_APPROVAL_TIMEOUT';
+export const UNATTENDED_APPROVAL_TIMEOUT = UNATTENDED_APPROVAL_TIMEOUT_CODE;
 
 const pending = new Map<string, string>();
 
@@ -22,14 +24,6 @@ export function takeUnattendedApprovalTimeout(sessionId: string): string | undef
   const code = pending.get(sessionId);
   if (code) pending.delete(sessionId);
   return code;
-}
-
-/** 降级拒绝（30 分钟无人批准）的执行留痕：run 照常完成，只记下哪一步没被批准。 */
-export interface UnattendedApprovalDenial {
-  tool: string;
-  argsPreview?: string;
-  requestedAt: number;
-  code: string;
 }
 
 const denials = new Map<string, UnattendedApprovalDenial[]>();

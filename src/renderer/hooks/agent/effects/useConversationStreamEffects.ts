@@ -747,9 +747,11 @@ export const useConversationStreamEffects = ({
       if (event.type === 'turn_start' && eventSessionId) {
         useTerminalRunGuardStore.getState().rearmForNewRun(eventSessionId);
       }
+      const outsideTurnApproval = event.type === 'permission_request'
+        && isRecord(event.data) && event.data.outsideAgentTurn === true;
       if (
         eventSessionId
-        && !LIVE_STATE_NEUTRAL_AGENT_EVENTS.has(event.type)
+        && !outsideTurnApproval && !LIVE_STATE_NEUTRAL_AGENT_EVENTS.has(event.type)
         && !useTerminalRunGuardStore.getState().hasTerminal(eventSessionId)
         && !useAppStore.getState().isSessionProcessing(eventSessionId)
       ) {
