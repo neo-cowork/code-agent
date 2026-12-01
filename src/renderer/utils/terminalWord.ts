@@ -5,7 +5,8 @@
 
 import { resolveRunCancellationOutcomeKey, type OutcomeKey } from '../i18n/outcomeWords';
 import type { RunUiState } from '../types/runWorkbench';
-import { BACKGROUND_TASK_CANCELLED } from '@shared/constants';
+import { BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import { TERMINAL_TASK_STATUSES } from '@shared/contract/backgroundTask';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 
 /** 「已完成」是否被失败步骤推翻：全败 → failed-tool，部分败 → completed-with-warnings。前台 run 与后台行共用。 */
@@ -24,14 +25,20 @@ type FinishedToolStep = {
   /** Host sealed the call before it ran (metadata.skipped, and not metadata.executed). */
   skipped?: boolean;
   executed?: boolean;
+  /** A step the host handed to a background task (HANDED_OFF_TO_BACKGROUND): that task row's toolCallId. */
+  handoffTaskToolCallId?: string;
 };
 
 /** Ledger task fields the delegation matching reads (a structural subset of the background `Task`). */
 export type DelegationLedgerTask = {
   toolCallId?: string;
+  sessionId?: string;
   status: string;
   progress?: { lastToolFailure?: unknown; failedToolCalls?: number };
+  failure?: { reason?: string };
 };
+
+const TASK_ENDED: ReadonlySet<string> = new Set(TERMINAL_TASK_STATUSES);
 
 const FILE_PATH_ARG_KEY = /^file_?path$/i;
 const AMBIGUOUS_PATH_ARG_KEY = /^path$/i;
@@ -210,6 +217,27 @@ export function classifyToolSteps(
     }
   }
   return { failed, total: steps.length };
+}
+
+/**
+ * The outcome of the work these steps handed to the background (delegate_task call ids, plus the host
+ * hand-off id on HANDED_OFF_TO_BACKGROUND steps), once every matching ledger task has ended: a failure
+ * beats a cancellation, a delete that left the file behind keeps its own word. Undefined while one is
+ * still running, or when none failed or was cancelled.
+ */
+export function resolveDelegatedTerminalKey(
+  steps: readonly FinishedToolStep[],
+  tasks: readonly DelegationLedgerTask[] = [],
+): OutcomeKey | undefined {
+  const callIds = new Set(steps.flatMap((step) => [
+    ...(step.name === 'delegate_task' && step.id ? [step.id] : []),
+    ...(step.handoffTaskToolCallId ? [step.handoffTaskToolCallId] : []),
+  ]));
+  const delegated = tasks.filter((task) => task.toolCallId !== undefined && callIds.has(task.toolCallId));
+  if (delegated.some((task) => !TASK_ENDED.has(task.status))) return undefined;
+  if (delegated.some((task) => task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE)) return 'delete-incomplete';
+  if (delegated.some((task) => task.status !== 'completed' && task.status !== 'cancelled')) return 'failed-unknown';
+  return delegated.some((task) => task.status === 'cancelled') ? 'cancelled-by-user' : undefined;
 }
 
 /** Join stored results to call arguments by id, preserving call order and deduplicating results. */

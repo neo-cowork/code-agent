@@ -2045,7 +2045,7 @@ export class ToolExecutor {
           sourceMessageId: options.sourceMessageId, runId: effectiveRunId,
           ledgerOrigin: this.ledgerOrigin, auditEnabled: this.auditEnabled, hookManager: options.hookManager,
         });
-      } else if (!guardFabricForcesApproval || guardFabricAskRuleOnly) {
+      } else if (!guardFabricForcesApproval || guardFabricAskRuleOnly || isBashToolName(policyToolName)) {
         try {
           // 三分支解析 + readOnly/档位改写规则见 toolPermissionClassification.ts
           // Protected write means "cannot auto-approve", not "skip the classifier".

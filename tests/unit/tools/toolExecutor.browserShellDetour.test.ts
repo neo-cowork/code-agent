@@ -22,6 +22,7 @@ vi.unmock('better-sqlite3');
 
 const origin = 'http://127.0.0.1:4173';
 const browserPrompt = `帮我打开报名页 ${origin}/form，页面先留着别关`;
+const userFillPrompt = `帮我打开社区羽毛球活动的报名页 ${origin}/badminton，页面先留着别关，我自己来填`;
 
 describe('ToolExecutor auxiliary browser shell detours', () => {
   let cwd: string;
@@ -41,7 +42,7 @@ describe('ToolExecutor auxiliary browser shell detours', () => {
     await rm(cwd, { recursive: true, force: true });
   });
 
-  function executor(openingPrompt?: string, forcePermissionHandler = true) {
+  function executor(openingPrompt?: string, forcePermissionHandler = true, mode?: 'auxiliary' | 'foreground') {
     const island = new OrchestratorPermissionIsland({
       getSettings: () => ({
         permissions: { autoApprove: { read: false, write: false, execute: false, network: false } },
@@ -66,7 +67,7 @@ describe('ToolExecutor auxiliary browser shell detours', () => {
       sessionId: 'browser-detour-session',
       browserShellDetour: openingPrompt === undefined
         ? undefined
-        : createBrowserShellDetourScope('browser-detour-task', openingPrompt),
+        : createBrowserShellDetourScope('browser-detour-task', openingPrompt, mode),
     });
     const tool = new ToolExecutor({ workingDirectory: runContext.cwd, requestPermission })
       .forRun(runContext, dispatchTool, undefined, forcePermissionHandler);
@@ -75,6 +76,15 @@ describe('ToolExecutor auxiliary browser shell detours', () => {
   }
 
   const approvalRows = () => db.prepare('SELECT id FROM pending_approvals').all();
+
+  it.each(['auxiliary', 'foreground'] as const)('refuses an OS opener before %s approval', async (mode) => {
+    const { tool, requestPermission, dispatchTool } = executor(userFillPrompt, true, mode);
+    const result = await tool.execute('Bash', { command: `open "${origin}/badminton"; echo "exit=$?"` }, {});
+    expect(result).toMatchObject({ success: false, metadata: { code: 'BROWSER_SHELL_OPEN_DETOUR' } });
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(approvalRows()).toEqual([]);
+    expect(dispatchTool).not.toHaveBeenCalled();
+  });
 
   it.each([
     `curl -sS -o /dev/null -w "%{http_code}" ${origin}/form`,
