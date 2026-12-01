@@ -26,8 +26,20 @@ import { SURFACE_USER_BROWSER_AGENT_ID } from '../../../../../../src/shared/cont
 const children: ChildProcess[] = [];
 let holdLaunch: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
 const playwrightClose = vi.fn(() => new Promise<void>(() => {}));
+const bundledClose = vi.fn<() => Promise<void>>();
 vi.mock('../../../../../../src/host/services/infra/browser/browserLaunchHelpers', async (original) => ({
   ...await original<object>(),
+  launchPlaywrightBundledBrowser: async () => ({
+    browser: null,
+    context: {
+      addInitScript: async () => {}, route: async () => {}, on: () => {}, close: bundledClose,
+      newPage: async () => ({
+        setViewportSize: async () => {}, url: () => 'https://example.test/', title: async () => 'Example',
+        on: () => {}, isClosed: () => false,
+      }),
+    } as unknown as BrowserContext,
+    executable: process.execPath, missingExecutable: false,
+  }),
   launchSystemChromeCdpBrowser: async (input: SystemChromeCdpLaunchInput) => {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     children.push(child);
@@ -212,6 +224,48 @@ describe('detached shell with shared production browser bindings', () => {
     }
     return { child, key, endAgent, links, service };
   }
+
+  it('awaits bundled Chromium closure on shell exit after releasing the panel lease', async () => {
+    vi.stubEnv('CODE_AGENT_BROWSER_PROVIDER', 'playwright-bundled');
+    const closeStarted = Promise.withResolvers<void>();
+    const finishClose = Promise.withResolvers<void>();
+    bundledClose.mockImplementation(() => {
+      closeStarted.resolve();
+      return finishClose.promise;
+    });
+
+    const service = browserPool.acquire();
+    vi.spyOn(service, 'navigate').mockResolvedValue(undefined);
+    vi.spyOn(service, 'getDomSnapshot').mockImplementation(async () => ({
+      snapshotId: 'bundled', tabId: service.getActiveTab()!.id, url,
+      title: 'Example', capturedAtMs: Date.now(), headings: [], interactiveElements: [],
+    }));
+    await getUserBrowserLinkService().open({ conversationId: 'bundled-panel', workspace, url });
+    expect(service.isLeaseInUse()).toBe(true);
+
+    const detached = closeDetachedManagedBrowsers('shell-exit-resident');
+    try {
+      expect(await Promise.race([closeStarted.promise.then(() => 'closing'), detached.then(() => 'finished')]))
+        .toBe('closing');
+      expect(service.isLeaseInUse()).toBe(false);
+
+      const residency = closeDetachedManagedBrowsers('residency-idle');
+      const completed = vi.fn();
+      void residency.then(completed);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(completed).not.toHaveBeenCalled();
+      expect(bundledClose).toHaveBeenCalledOnce();
+
+      finishClose.resolve();
+      expect((await detached).closed).toBe(1);
+      await residency;
+      expect(service.isRunning()).toBe(false);
+    } finally {
+      finishClose.resolve();
+      await detached;
+      bundledClose.mockResolvedValue(undefined);
+    }
+  });
 
   it('holds daemon residency until panel browser startup settles after shell exit', async () => {
     vi.stubEnv('CODE_AGENT_BROWSER_PROVIDER', 'system-chrome-cdp');
