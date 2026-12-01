@@ -34,14 +34,14 @@ describe('today prompt anchor', () => {
 
     expect(formatTodayAnchor(now, 'Asia/Shanghai', 'en').prompt).toBe(
       "Today's date: 2026-08-25 (Tuesday).\n" +
-        'Tomorrow: 2026-08-26 (Wednesday); day after tomorrow: 2026-08-27 (Thursday)\n' +
+        'Tomorrow: 2026-08-26 (Wednesday).\n' +
         'The current year is 2026, not 2025 — treat this date as authoritative.\n' +
         'Calendar: this week Mon 08-24 Tue 08-25 Wed 08-26 Thu 08-27 Fri 08-28 Sat 08-29 Sun 08-30; ' +
         'next week Mon 08-31 Tue 09-01 Wed 09-02 Thu 09-03 Fri 09-04 Sat 09-05 Sun 09-06',
     );
     expect(formatTodayAnchor(now, 'Asia/Shanghai', 'zh').prompt).toBe(
       '今天的日期：2026-08-25（星期二）。\n' +
-        '明天：2026-08-26（星期三）；后天：2026-08-27（星期四）\n' +
+        '明天：2026-08-26（周三）。\n' +
         '当前年份是 2026，不是 2025；请将此日期视为权威信息。\n' +
         '日历：本周 一08-24 二08-25 三08-26 四08-27 五08-28 六08-29 日08-30；' +
         '下周 一08-31 二09-01 三09-02 四09-03 五09-04 六09-05 日09-06',
@@ -51,15 +51,15 @@ describe('today prompt anchor', () => {
   it.each([
     {
       now: '2026-11-29T09:01:00.000Z',
-      en: 'Tomorrow: 2026-11-30 (Monday); day after tomorrow: 2026-12-01 (Tuesday)',
-      zh: '明天：2026-11-30（星期一）；后天：2026-12-01（星期二）',
+      en: 'Tomorrow: 2026-11-30 (Monday).',
+      zh: '明天：2026-11-30（周一）。',
     },
     {
       now: '2027-01-01T07:30:00.000Z',
-      en: 'Tomorrow: 2027-01-01 (Friday); day after tomorrow: 2027-01-02 (Saturday)',
-      zh: '明天：2027-01-01（星期五）；后天：2027-01-02（星期六）',
+      en: 'Tomorrow: 2027-01-01 (Friday).',
+      zh: '明天：2027-01-01（周五）。',
     },
-  ])('precomputes both dates from the Los Angeles calendar day at $now', ({ now, en, zh }) => {
+  ])('precomputes tomorrow from the Los Angeles calendar day at $now', ({ now, en, zh }) => {
     const zone = 'America/Los_Angeles';
     expect(formatTodayAnchor(new Date(now), zone, 'en').prompt.split('\n')[1]).toBe(en);
     expect(formatTodayAnchor(new Date(now), zone, 'zh').prompt.split('\n')[1]).toBe(zh);

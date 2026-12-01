@@ -73,16 +73,15 @@ export function formatTodayAnchor(
   const isoDate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   const previousYear = year - 1;
   const calendar = formatWeekCalendar(year, month, day, locale, language);
-  const weekdayFormatter = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', weekday: 'long' });
-  const relativeDate = (offset: number): string => {
-    const date = new Date(Date.UTC(year, month - 1, day + offset));
-    const iso = date.toISOString().slice(0, 10);
-    const name = weekdayFormatter.format(date);
-    return language === 'en' ? `${iso} (${name})` : `${iso}（${name}）`;
-  };
+  const tomorrow = new Date(Date.UTC(year, month - 1, day + 1));
+  const tomorrowIsoDate = tomorrow.toISOString().slice(0, 10);
+  const tomorrowWeekday = new Intl.DateTimeFormat(locale, {
+    timeZone: 'UTC',
+    weekday: language === 'en' ? 'long' : 'short',
+  }).format(tomorrow);
   const prompt = language === 'en'
-    ? `Today's date: ${isoDate} (${weekday}).\nTomorrow: ${relativeDate(1)}; day after tomorrow: ${relativeDate(2)}\nThe current year is ${year}, not ${previousYear} — treat this date as authoritative.\n${calendar}`
-    : `今天的日期：${isoDate}（${weekday}）。\n明天：${relativeDate(1)}；后天：${relativeDate(2)}\n当前年份是 ${year}，不是 ${previousYear}；请将此日期视为权威信息。\n${calendar}`;
+    ? `Today's date: ${isoDate} (${weekday}).\nTomorrow: ${tomorrowIsoDate} (${tomorrowWeekday}).\nThe current year is ${year}, not ${previousYear} — treat this date as authoritative.\n${calendar}`
+    : `今天的日期：${isoDate}（${weekday}）。\n明天：${tomorrowIsoDate}（${tomorrowWeekday}）。\n当前年份是 ${year}，不是 ${previousYear}；请将此日期视为权威信息。\n${calendar}`;
 
   return { prompt, isoDate, year, month, day };
 }
