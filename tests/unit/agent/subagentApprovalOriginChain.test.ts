@@ -92,7 +92,7 @@ import { resetDecisionHistory } from '../../../src/host/security/decisionHistory
 
 type PermissionEvent = { type: string; data: PermissionRequest & { id: string } };
 
-function makeProtocolCtx(sessionId: string): ProtocolToolContext {
+function makeProtocolCtx(sessionId: string, toolCallId: string): ProtocolToolContext {
   return {
     runId: 'run-parent-1',
     sessionId,
@@ -103,7 +103,7 @@ function makeProtocolCtx(sessionId: string): ProtocolToolContext {
     emit: vi.fn(),
     modelConfig: { provider: 'mock', model: 'model-a' },
     resolver: { getDefinition: vi.fn() },
-    currentToolCallId: 'call-sub-1',
+    currentToolCallId: toolCallId,
   } as unknown as ProtocolToolContext;
 }
 
@@ -127,8 +127,22 @@ describe('子代理审批溯源全链（真 executor → 真 mapper → 真 shad
     mcpClientState.callTool.mockReset();
   });
 
-  it('reasonCode 与 ledgerOrigin=subagent 到达 orchestrator 请求与审批日志', async () => {
-    const sessionId = 's-sub-origin-chain';
+  it.each([
+    {
+      caseId: 'without-source',
+      name: 'reasonCode 与 ledgerOrigin=subagent 到达 orchestrator 请求与审批日志',
+      boundary: { skillName: 'deploy-helper', allowedTools: ['Read'] },
+      boundaryKeys: ['skillName', 'allowedTools'],
+    },
+    {
+      caseId: 'with-source',
+      name: 'skillBoundary.source=user 到达 orchestrator 请求与审批日志',
+      boundary: { skillName: 'deploy-helper', allowedTools: ['Read'], source: 'user' as const },
+      boundaryKeys: ['skillName', 'allowedTools', 'source'],
+    },
+  ])('$name [$caseId]', async ({ caseId, boundary, boundaryKeys }) => {
+    const sessionId = `s-sub-origin-chain-${caseId}`;
+    const toolCallId = `call-sub-${caseId}`;
     resolverState.getDefinition.mockReturnValue({
       name: 'Bash',
       description: 'bash test tool',
@@ -168,7 +182,7 @@ describe('子代理审批溯源全链（真 executor → 真 mapper → 真 shad
 
     // 生产链路第 2 跳：真 mapper（createProtocolSubagentExecutionContext）
     const subagentContext = createProtocolSubagentExecutionContext(
-      makeProtocolCtx(sessionId),
+      makeProtocolCtx(sessionId, toolCallId),
       // 生产链路第 3 跳：真 adapter（buildCanUseToolFromLegacy）
       buildCanUseToolFromLegacy(legacyCtx, 'Bash'),
     );
@@ -179,7 +193,7 @@ describe('子代理审批溯源全链（真 executor → 真 mapper → 真 shad
       context: subagentContext,
       sessionId,
       effectiveMode: 'acceptEdits',
-      identity: { agentId: 'agent-1', runId: 'run-sub-1', parentToolUseId: 'call-sub-1' },
+      identity: { agentId: 'agent-1', runId: `run-sub-${caseId}`, parentToolUseId: toolCallId },
       allowedToolNames: new Set(['Bash']),
       checkToolExecution: () => true,
     });
@@ -189,9 +203,9 @@ describe('子代理审批溯源全链（真 executor → 真 mapper → 真 shad
       { command: 'echo approval-origin-probe' },
       {
         sessionId,
-        currentToolCallId: 'call-sub-1',
-        // 边界外工具（GAP-001）：不带 source（SkillToolBoundary 的 source 不进溯源快照）
-        skillToolBoundary: { skillName: 'deploy-helper', allowedTools: ['Read'] },
+        currentToolCallId: toolCallId,
+        // 边界外工具（GAP-001）：仅在执行边界提供 source 时记录它。
+        skillToolBoundary: boundary,
       },
     );
 
@@ -204,14 +218,14 @@ describe('子代理审批溯源全链（真 executor → 真 mapper → 真 shad
     expect(island.handlePermissionResponse(event.data.id, 'deny')).toBe('delivered');
     await execPromise;
 
-    // ② orchestrator 请求：ledgerOrigin:'subagent'、skillBoundary（无 source 键）、reasonCode 非空
+    // ② orchestrator 请求：ledgerOrigin:'subagent'、skillBoundary、reasonCode 非空
     expect(orchestratorRequests.length).toBe(1);
     const orchestratorRequest = orchestratorRequests[0];
     expect(orchestratorRequest.origin).toEqual({
       ledgerOrigin: 'subagent',
-      skillBoundary: { skillName: 'deploy-helper', allowedTools: ['Read'] },
+      skillBoundary: boundary,
     });
-    expect(Object.keys(orchestratorRequest.origin?.skillBoundary ?? {})).toEqual(['skillName', 'allowedTools']);
+    expect(Object.keys(orchestratorRequest.origin?.skillBoundary ?? {})).toEqual(boundaryKeys);
     expect(orchestratorRequest.reasonCode).toBe(PermissionRequestReason.ShellHighRisk);
     expect(orchestratorRequest.decisionTrace?.steps.map((s) => `${s.layer}:${s.rule}`))
       .toContain('permission_classifier:skill.allowed-tools-boundary');
@@ -219,7 +233,7 @@ describe('子代理审批溯源全链（真 executor → 真 mapper → 真 shad
     // ② 审批日志：同一份溯源进「Approval request raised」
     const log = approvalRaisedLog();
     expect(log.ledgerOrigin).toBe('subagent');
-    expect(log.skillBoundary).toEqual({ skillName: 'deploy-helper', allowedTools: ['Read'] });
+    expect(log.skillBoundary).toStrictEqual(boundary);
     expect(log.reasonCode).toBe(PermissionRequestReason.ShellHighRisk);
     expect(log.commandSummary).toContain('echo approval-origin-probe');
     expect((log.decisionRuleIds as string[]).length).toBeGreaterThan(0);

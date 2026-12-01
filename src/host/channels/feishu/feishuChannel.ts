@@ -61,6 +61,8 @@ import { openFeishuWebSocket, type FeishuWsSession } from './feishuWsSession';
 
 const logger = createLogger('FeishuChannel');
 
+type MentionDropReason = 'mention_other' | 'bot_open_id_unresolved' | 'no_mention';
+
 /**
  * 飞书通道实现
  */
@@ -800,19 +802,20 @@ export class FeishuChannel extends BaseChannelPlugin {
       // webhook/EventDispatcher/WebSocket 三条入站路径都在此收口，重放不重复处理。
       // fail-open：没有 message_id 时当新消息处理（不吞消息）。
       if (msg?.message_id && !this.inboundDedupe.markSeen(`msg:${msg.message_id}`)) {
-        logger.info('Ignoring duplicate inbound message', { messageId: msg.message_id });
+        logger.warn('Ignoring duplicate inbound message', { reason: 'duplicate_inbound', messageId: msg.message_id });
         return;
       }
 
       // 忽略机器人自己发送的消息，避免无限循环
       if (sender.sender_type === 'bot') {
-        logger.info('Ignoring bot message to prevent loop');
+        logger.warn('Ignoring bot message to prevent loop', { reason: 'bot_loop', messageId: msg?.message_id });
         return;
       }
 
       const senderId = sender.sender_id.open_id;
       const paired = this.feishuConfig?.inboundAllowlist?.includes(senderId) === true;
       let mentionedBot = false;
+      let mentionReason: MentionDropReason | undefined;
       let parentRead: FeishuParentRead | undefined;
       if (msg.chat_type === 'group') {
         const botOpenId = await this.resolveBotOpenId();
@@ -820,6 +823,10 @@ export class FeishuChannel extends BaseChannelPlugin {
         if (!mentionedBot && msg.parent_id) {
           parentRead = await readFeishuReplyParent(this.client, msg.parent_id);
           mentionedBot = feishuReplyCountsAsMention(parentRead, this.feishuConfig?.appId, botOpenId);
+        }
+        if (!mentionedBot) {
+          const mentionCount = msg.mentions?.length ?? 0;
+          mentionReason = mentionCount === 0 ? 'no_mention' : botOpenId ? 'mention_other' : 'bot_open_id_unresolved';
         }
       }
       const ingress = checkInboundAccess({
@@ -848,7 +855,7 @@ export class FeishuChannel extends BaseChannelPlugin {
         return;
       }
       if (ingress.action === 'deny') {
-        this.auditIngress(ingress, msg.chat_id, senderId);
+        this.auditIngress(ingress, msg.chat_id, senderId, mentionReason);
         if (ingress.replyUnauthorized) {
           await this.sendMessage({
             chatId: msg.chat_id,
@@ -955,14 +962,22 @@ export class FeishuChannel extends BaseChannelPlugin {
     decision: Extract<InboundAccessDecision, { action: 'deny' | 'pair' | 'guest' | 'listen' }>,
     chatId: string,
     senderId: string,
+    mentionReason?: MentionDropReason,
   ): void {
     const outcome = decision.action === 'guest' ? 'guest' : decision.action === 'listen' ? 'listen' : 'denied';
-    logger.info(`[feishu-ingress] ${outcome}`, {
+    const message = `[feishu-ingress] ${outcome}`;
+    const fields = {
       accountId: this._accountId,
       chatId,
       senderId,
       reason: decision.reason,
-    });
+      ...(decision.reason === 'group_not_mentioned' && mentionReason ? { mentionReason } : {}),
+    };
+    if (outcome === 'denied') {
+      logger.warn(message, fields);
+    } else {
+      logger.info(message, fields);
+    }
     try {
       getAuditLogger().log({
         eventType: 'authentication',
