@@ -36,7 +36,7 @@ import { AgentErrorPresentation } from './AgentErrorCard';
 import { ProjectTrustConfirmCard } from './ProjectTrustConfirmCard';
 import { SessionConflictCard } from './SessionConflictCard';
 import { OfflineSendCard } from './OfflineSendCard';
-import { OFFLINE_SEND_FAILED_CODE, OFFLINE_SEND_PENDING_CODE } from '../../../utils/offlineSend';
+import { OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE, OFFLINE_SEND_FAILED_CODE, OFFLINE_SEND_PENDING_CODE } from '../../../utils/offlineSend';
 import { VoiceCallSummaryCard } from '../voice/VoiceCallSummaryCard';
 import { useSmoothStreamingText } from '../../../hooks/useSmoothStreamingText';
 import { Archive, AudioLines, ChevronDown, ChevronRight, AlertTriangle, Copy, Check, RefreshCw, RotateCcw } from 'lucide-react';
@@ -459,6 +459,7 @@ const AssistantTextNode: React.FC<{
     || node.metadata?.envAssist
     || node.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
     || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE
+    || node.metadata?.sendFailureCode === OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE
     // ADR-068 刀 4：B2 续答段刚起头时正文还空，一次性续接说明先于首字渲染
     || resumeNote
     || resumeSignal,
@@ -627,7 +628,8 @@ const AssistantTextNode: React.FC<{
 
       {/* 离线发送挂起与自动重放失败卡片 */}
       {(node.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
-        || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE) && (
+        || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE
+        || node.metadata?.sendFailureCode === OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE) && (
         <OfflineSendCard node={node} sessionId={sessionId} />
       )}
 
