@@ -21,8 +21,8 @@ const CLAUSE_BREAK = /(?:\.(?=\s|$)|[!?;，。！？；])/;
 
 /** 最后一个空白分隔的词以文件扩展名结尾（`.md`、`.csv`）。 */
 const FILE_EXTENSION_TOKEN = /\.[A-Za-z0-9]{1,5}$/;
-// Scan each path separately, including paths in a parenthetical.
-const ABSOLUTE_FILE_PATH = /(^|[\s:："'`“‘「『（(,，、。])((?:[A-Za-z]:[\\/]|\/)(?![\\/])[^\s,，、。!?！？;；()（）"'`“”‘’「」『』]+)/g;
+// A conjunction followed by another absolute path can end a file token.
+const ABSOLUTE_FILE_PATH = /(^|[\s:：,，、。!?！？;；()（）"'`“”‘’「」『』]|以及|[和与或及跟])((?:[A-Za-z]:[\\/]|\/)(?![\\/])[^\s,，、。!?！？;；()（）"'`“”‘’「」『』]*?\.[A-Za-z0-9]{1,5}\.?)(?=$|[\s,，、。!?！？;；()（）"'`“”‘’「」『』]|(?:以及|[和与或及跟])(?:[A-Za-z]:[\\/]|\/)(?![\\/]))/g;
 const FILE_PATH_NOTE = /^\s*[（(](?:文件名|相对工作区路径(?:为)?)\s*([^\s,，()（）]+)(?:[，,]\s*位于工作区根目录(?:[，,]\s*已确认存在)?)?[）)]/u;
 const CJK_LETTER = /(?=\p{Letter})[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const DIRECT_FILE_DELETE = /^(?:please\s+)?(?:(?:delete|remove|erase)(?:\s+(?:only|the|a|this|temporary|file|named|called))*|rm(?:\s+--?[\w-]*)*)$/i;
@@ -56,7 +56,7 @@ function keepsFileExtension(topic: string, pointCount: number): boolean {
   return FILE_EXTENSION_TOKEN.test(lastToken);
 }
 
-function localizeChineseTopic(topic: string): string {
+function localizeChineseTopic(topic: string, hasMultipleAbsolutePaths: boolean): string {
   const tokens = topic.split(/[\s:：]+/);
   const files: Array<{ name: string; index: number }> = [];
   const words = tokens.filter((token, index) => {
@@ -69,7 +69,7 @@ function localizeChineseTopic(topic: string): string {
   if (CJK_LETTER.test(words) || (!words && files.length === 1 && CJK_LETTER.test(topic))) return topic;
   const copy = hostDelegatedSessionTitleCopy.zh;
   const [file] = files;
-  return files.length === 1 && DIRECT_FILE_DELETE.test(tokens.slice(0, file.index).join(' '))
+  return !hasMultipleAbsolutePaths && files.length === 1 && DIRECT_FILE_DELETE.test(tokens.slice(0, file.index).join(' '))
     ? copy.deleteFile(file.name)
     : copy.fallback;
 }
@@ -98,7 +98,7 @@ function deriveChineseTitle(line: string, singleLine: boolean): string {
   const noteMatch = file && FILE_PATH_NOTE.exec(file.after);
   const note = file && noteMatch?.[1] === file.name ? noteMatch[0] : '';
   const topic = readTopic(file && note ? file.before + file.name : shortLine);
-  const title = truncateTopic(localizeChineseTopic(topic));
+  const title = truncateTopic(localizeChineseTopic(topic, files.length > 1));
   if (!file || !singleLine || title.includes(file.name) || !DIRECT_CHINESE_FILE_DELETE.test(file.before)) return title;
   // Text attached to the file can change the action or add another target.
   const [attached, ...followUps] = file.after.slice(note.length).split(DELETE_SENTENCE_END);

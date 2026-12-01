@@ -220,3 +220,13 @@ it('keeps the file identifiable in the original confirmed Chinese delete task', 
   const task = '请删除工作区里的一个文件：绝对路径 /var/tmp/草稿2.tmp（相对工作区路径为 草稿2.tmp）。用户已明确要求删除该文件。删除后请确认文件已不存在，并报告结果。只删这一个文件，不要动其他内容。';
   expect(deriveDelegatedSessionTitle(task, 'zh')).toBe('删除 草稿2.tmp');
 });
+
+describe('Chinese UI titles with paths joined by a conjunction', () => {
+  it('keeps both files when Chinese text joins paths without spaces', () => {
+    expect(deriveDelegatedSessionTitle('整理 /tmp/周报.md和/tmp/附录.md', 'zh')).toBe('整理 周报.md和附录.md');
+  });
+
+  it('uses the generic title for an English delete with multiple joined paths', () => {
+    expect(deriveDelegatedSessionTitle('Delete /tmp/a.tmp和/tmp/b.tmp', 'zh')).toBe('后台任务');
+  });
+});
