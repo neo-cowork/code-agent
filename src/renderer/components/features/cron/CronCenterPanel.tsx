@@ -17,6 +17,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock3, WalletCards } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
+import { CRON_EVENT_TRIGGER } from '@shared/constants/cronEventTrigger';
 import { filterVisibleCronJobs, useCronStore } from '../../../stores/cronStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useI18n } from '../../../hooks/useI18n';
@@ -109,6 +110,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     loadRecentExecutions,
     latestExecutions,
     syncRunningExecutions,
+    syncMailSourceIssues,
   } = useCronStore();
   const [activeTab, setActiveTab] = useState<CronCenterTab>(
     () => (readCronSearchParam('cronTab') === 'runs' ? 'runs' : 'jobs'),
@@ -221,6 +223,24 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  const hasEnabledMailJob = jobs.some(({ enabled, schedule }) =>
+    enabled && schedule.type === 'event' && schedule.source === 'connector' && schedule.connector === 'mail',
+  );
+  useEffect(() => {
+    if (activeTab !== 'jobs' || !hasEnabledMailJob) return;
+    let busy = false;
+    const timer = window.setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        await syncMailSourceIssues();
+      } finally {
+        busy = false;
+      }
+    }, CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [activeTab, hasEnabledMailJob, syncMailSourceIssues]);
 
   useEffect(() => {
     let active = true;

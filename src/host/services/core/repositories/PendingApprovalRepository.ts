@@ -259,6 +259,16 @@ export class PendingApprovalRepository {
     return row ? rowToRecord(row) : null;
   }
 
+  listLaunchRowsBySession(sessionId: string): PendingApprovalRecord[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM pending_approvals
+      WHERE kind = 'launch' AND status IN ('pending', 'approved', 'rejected')
+        AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.sessionId') END = ?
+      ORDER BY submitted_at DESC, id DESC
+    `).all(sessionId) as SQLiteRow[];
+    return rows.map(rowToRecord);
+  }
+
   listClosedToolApprovalsWithPrefixStack(prefix: string): PendingApprovalRecord[] {
     return (
       this.db
