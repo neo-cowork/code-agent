@@ -417,6 +417,8 @@ export const AGENT_WAKE = {
   MAX_PER_SESSION: 20,
   /** 到点检查间隔。醒来是「大概那个时候」的语义，不需要秒级精度。 */
   TICK_INTERVAL_MS: 30_000,
+  /** Maximum time a due wake batch waits for agent runtime initialization. */
+  RUNTIME_READY_WAIT_MS: 60_000,
   /** 单次挂起最长等多久（30 天）。再长就该做成自动化任务而不是挂起一轮对话。 */
   MAX_SLEEP_MS: 30 * 24 * 60 * 60 * 1000,
 } as const;
