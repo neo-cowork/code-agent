@@ -39,6 +39,10 @@ describe('background run marker parsing (via the terminal resolver)', () => {
     expect(auxiliaryRunSystemContext('zh')).toContain('用中文');
     expect(auxiliaryRunSystemContext('en')).toContain('in English');
   });
+  it('the run context tells the worker it runs as a background task in plain words', () => {
+    expect(auxiliaryRunSystemContext('zh')).toContain('你已经在一个独立的后台任务里，必须亲自执行这件任务。');
+    expect(auxiliaryRunSystemContext('zh')).not.toContain('槽');
+  });
 
   it('forwards marker-stripped conclusion on user_denied and omits it when empty', () => {
     const deniedMessages: Message[] = [
