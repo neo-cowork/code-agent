@@ -4,6 +4,8 @@
 // use this (origin kind cron or heartbeat).
 // ============================================================================
 
+import { stripCronOutcomeLine } from './cronRunDigest';
+
 interface CronRunMessageSegment {
   kind: 'text' | 'alert' | 'summary';
   text: string;
@@ -26,7 +28,7 @@ function pushText(segments: CronRunMessageSegment[], raw: string): void {
 function summarySegment(body: string): CronRunMessageSegment {
   const artifacts: string[] = [];
   const lines: string[] = [];
-  for (const line of body.split(/\r?\n/)) {
+  for (const line of stripCronOutcomeLine(body).split(/\r?\n/)) {
     if (URGENCY_LINE.test(line)) continue;
     const artifact = line.match(ARTIFACT_LINE);
     if (artifact) {
@@ -49,6 +51,7 @@ function unclosedBody(match: string): string {
  * the body typed so far). Text with no machine tags comes back as one segment.
  */
 export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
+  source = stripCronOutcomeLine(source);
   if (!source) return [];
   const segments: CronRunMessageSegment[] = [];
   const pattern = new RegExp(CRON_MACHINE_BLOCK_SOURCE, 'gi');
@@ -66,7 +69,7 @@ export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
         : prose);
     }
     if (kind === 'alert') {
-      const text = (closedKind ? match[2] : unclosedBody(match[0])).trim();
+      const text = stripCronOutcomeLine(closedKind ? match[2] : unclosedBody(match[0])).trim();
       if (text) segments.push({ kind: 'alert', text, artifacts: [] });
     } else if (summary && hasSummary) {
       segments.push(summary);

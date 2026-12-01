@@ -4,15 +4,18 @@ import { resolveBackgroundRunSettlement, settleBackgroundRun, type BackgroundRun
 import type { getBackgroundTaskManager } from './backgroundTaskManager';
 
 const logger = createLogger('BackgroundSettlementHold');
+const childLogger = createLogger('BackgroundChildSettlement');
 type SettlementManager = Pick<ReturnType<typeof getBackgroundTaskManager>, 'isTaskRunning' | 'markCompleted' | 'markFailed'>;
 type Completion = { summary?: string; duration?: number };
 type Outcome = { manager: SettlementManager; input: BackgroundRunSettlementInput; completion?: Completion };
 type Child = { id: string; sessionId: string; parentRunId?: string; leftoverPaths?: readonly string[] };
 
 const executingPrimaryRun = new AsyncLocalStorage<{ sessionId: string; runId: string; active: boolean }>();
+const activePrimaryRunBySession = new Map<string, string>();
 const latestRunBySession = new Map<string, string>();
 const holdsBySession = new Map<string, Map<string, Outcome>>();
 const completionsByRun = new Map<string, { manager: SettlementManager; completion: Completion }>();
+const foregroundTerminalByRun = new Map<string, BackgroundRunSettlementInput>();
 const childrenBySession = new Map<string, Map<string, Child>>();
 const childLeftoversByRun = new Map<string, string[]>();
 
@@ -33,16 +36,18 @@ function inFlightChildren(sessionId: string, runId?: string): number {
   return count;
 }
 
-export function hasInFlightBackgroundChildren(sessionId: string, runId?: string): boolean {
-  return inFlightChildren(sessionId, runId) > 0;
+function isPrimaryRunActive(sessionId: string): boolean {
+  return activePrimaryRunBySession.has(sessionId) || executingBackgroundPrimaryRunId(sessionId) !== undefined;
 }
 
 export function backgroundPrimaryRunStarted(sessionId: string, runId: string): void {
+  activePrimaryRunBySession.set(sessionId, runId);
   const previous = latestRunBySession.get(sessionId);
   if (previous === runId) return;
   latestRunBySession.set(sessionId, runId);
   if (previous) {
     completionsByRun.delete(previous);
+    foregroundTerminalByRun.delete(previous);
     childLeftoversByRun.delete(previous);
   }
   for (const heldRunId of holdsBySession.get(sessionId)?.keys() ?? []) {
@@ -51,6 +56,12 @@ export function backgroundPrimaryRunStarted(sessionId: string, runId: string): v
     });
   }
   holdsBySession.delete(sessionId);
+}
+
+export function backgroundPrimaryRunEnded(sessionId: string, runId: string): void {
+  if (activePrimaryRunBySession.get(sessionId) === runId) {
+    activePrimaryRunBySession.delete(sessionId);
+  }
 }
 
 /** TaskManager preflight can fail before a native handle exists. */
@@ -63,6 +74,7 @@ export function withBackgroundPrimaryRun<T>(sessionId: string, runId: string, ex
     } finally {
       // Detached callbacks can inherit this scope after the parent promise ends.
       run.active = false;
+      backgroundPrimaryRunEnded(sessionId, runId);
     }
   });
 }
@@ -87,6 +99,24 @@ function applyOutcome(sessionId: string, { manager, input, completion }: Outcome
   return settleBackgroundRun(target, sessionId, settlement);
 }
 
+/**
+ * Records a foreground primary run's real terminal outcome while delegated children are
+ * still in flight, without creating a hold yet. If the user later moves the session to
+ * background (even before RunRegistry.unregister finishes async post-turn work such as
+ * cloud sync), holdBackgroundSessionOnMove uses this outcome instead of assuming completed.
+ */
+export function recordForegroundPrimaryRunTerminal(
+  sessionId: string,
+  runId: string | undefined,
+  input: BackgroundRunSettlementInput,
+): void {
+  if (!runId) return;
+  const latest = latestRunBySession.get(sessionId);
+  if (latest && runId !== latest) return;
+  if (inFlightChildren(sessionId, runId) === 0) return;
+  foregroundTerminalByRun.set(runId, input);
+}
+
 /** Terminal producers supply their row manager so primary registration stays independent of host services. */
 export async function settleOrHoldBackgroundRun(
   manager: SettlementManager,
@@ -96,14 +126,26 @@ export async function settleOrHoldBackgroundRun(
   completion?: Completion,
 ): Promise<void> {
   const latest = latestRunBySession.get(sessionId);
-  if (latest && runId !== latest) return;
+  if (latest && runId !== latest) {
+    logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'stale_run', sessionId, runId, latestRunId: latest });
+    return;
+  }
   const holds = holdsBySession.get(sessionId);
-  if (runId && holds?.has(runId)) return;
+  if (runId && holds?.has(runId)) {
+    logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'already_held', sessionId, runId });
+    return;
+  }
+  if (!completion && !manager.isTaskRunning(sessionId)) {
+    recordForegroundPrimaryRunTerminal(sessionId, runId, input);
+    logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'not_running', sessionId, runId });
+    return;
+  }
   const count = inFlightChildren(sessionId, runId);
   // The text completion precedes agent_complete on desktop. Preserve its summary
   // for a successful terminal outcome when children prevent the early close.
   if (runId && completion && count > 0) {
     if (!completionsByRun.has(runId)) completionsByRun.set(runId, { manager, completion });
+    logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'completion_staged', sessionId, runId, inFlightChildCount: count });
     return;
   }
   const staged = runId ? completionsByRun.get(runId) : undefined;
@@ -111,7 +153,10 @@ export async function settleOrHoldBackgroundRun(
   const mergedLeftovers = mergeLeftoverPaths(input.leftoverPaths, childLeftovers);
   const mergedInput = mergedLeftovers ? { ...input, leftoverPaths: mergedLeftovers } : input;
   const outcome = { manager, input: mergedInput, completion: completion ?? staged?.completion };
-  if (runId) completionsByRun.delete(runId);
+  if (runId) {
+    completionsByRun.delete(runId);
+    foregroundTerminalByRun.delete(runId);
+  }
   if (runId && count > 0) {
     const pending = holds ?? new Map<string, Outcome>();
     pending.set(runId, outcome);
@@ -123,32 +168,116 @@ export async function settleOrHoldBackgroundRun(
   await applyOutcome(sessionId, outcome);
 }
 
+/**
+ * When a session is moved to background with no active primary run (or after the primary
+ * run already reached its foreground terminal hook while post-turn cleanup is still
+ * unregistering) and in-flight background children remain, create a hold keyed by the
+ * child's parentRunId so the row settles with the real parent outcome when the last
+ * child finishes.
+ */
+export function holdBackgroundSessionOnMove(
+  manager: SettlementManager,
+  sessionId: string,
+  hasActivePrimaryRun: boolean,
+): void {
+  if (!manager.isTaskRunning(sessionId)) return;
+  const children = childrenBySession.get(sessionId);
+  if (!children || children.size === 0) return;
+
+  const latest = latestRunBySession.get(sessionId);
+  let runId: string | undefined;
+  if (latest && inFlightChildren(sessionId, latest) > 0) {
+    runId = latest;
+  } else {
+    for (const child of children.values()) {
+      if (child.parentRunId) {
+        runId = child.parentRunId;
+        break;
+      }
+    }
+    runId ??= latest;
+  }
+  if (!runId) return;
+
+  const recordedTerminal = foregroundTerminalByRun.get(runId);
+  if (!recordedTerminal && (hasActivePrimaryRun || isPrimaryRunActive(sessionId))) return;
+
+  const holds = holdsBySession.get(sessionId);
+  if (holds?.has(runId)) {
+    logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'already_held', sessionId, runId });
+    return;
+  }
+
+  const count = inFlightChildren(sessionId, runId);
+  if (count === 0) return;
+
+  const pending = holds ?? new Map<string, Outcome>();
+  // A successful child cannot establish the outcome of an unrecorded parent run.
+  const baseInput: BackgroundRunSettlementInput = recordedTerminal ?? { status: 'error' };
+  const mergedLeftovers = mergeLeftoverPaths(baseInput.leftoverPaths, childLeftoversByRun.get(runId));
+  const input: BackgroundRunSettlementInput = mergedLeftovers
+    ? { ...baseInput, leftoverPaths: mergedLeftovers }
+    : baseInput;
+  pending.set(runId, { manager, input });
+  holdsBySession.set(sessionId, pending);
+  logger.info('BACKGROUND_SETTLEMENT_HELD', {
+    sessionId,
+    runId,
+    inFlightChildCount: count,
+    reason: 'moved_to_background_with_in_flight_children',
+  });
+}
+
 export function backgroundParentOwnsChildNotice(sessionId: string, childId: string): boolean {
   const child = childrenBySession.get(sessionId)?.get(childId);
-  const runId = latestRunBySession.get(sessionId);
-  if (!child || !runId || (child.parentRunId && child.parentRunId !== runId)) return false;
-  const manager = holdsBySession.get(sessionId)?.get(runId)?.manager ?? completionsByRun.get(runId)?.manager;
+  if (!child) return false;
+  const latest = latestRunBySession.get(sessionId);
+  const runId = child.parentRunId ?? latest;
+  if (!runId) return false;
+  const heldManager = holdsBySession.get(sessionId)?.get(runId)?.manager;
+  const manager = heldManager ?? (runId === latest ? completionsByRun.get(runId)?.manager : undefined);
   return manager?.isTaskRunning(sessionId) ?? false;
 }
 
 /** Returns whether the running background row owns this child's success notice. */
 export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPaths }: Child): boolean {
   const children = childrenBySession.get(sessionId);
-  if (!children?.delete(id)) return false;
+  if (!children?.delete(id)) {
+    logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'unknown_child', sessionId, runId: parentRunId, childId: id });
+    return false;
+  }
   if (children.size === 0) childrenBySession.delete(sessionId);
   const latest = latestRunBySession.get(sessionId);
   const runId = parentRunId ?? latest;
-  if (!runId || runId !== latest) return false;
+  const holds = holdsBySession.get(sessionId);
+  const heldOutcome = runId ? holds?.get(runId) : undefined;
+  if (!runId || (runId !== latest && !heldOutcome)) {
+    logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'stale_run', sessionId, runId, latestRunId: latest, childId: id });
+    return false;
+  }
   if (leftoverPaths?.length) {
     const merged = mergeLeftoverPaths(childLeftoversByRun.get(runId), leftoverPaths);
     if (merged) childLeftoversByRun.set(runId, merged);
   }
-  const holds = holdsBySession.get(sessionId);
-  const outcome = holds?.get(runId);
-  const manager = outcome?.manager ?? completionsByRun.get(runId)?.manager;
+  const outcome = heldOutcome;
+  const manager = outcome?.manager ?? (runId === latest ? completionsByRun.get(runId)?.manager : undefined);
   const background = manager?.isTaskRunning(sessionId) ?? false;
-  if (outcome && inFlightChildren(sessionId, runId) === 0) {
-    holdsBySession.delete(sessionId);
+  if (!outcome) {
+    if (inFlightChildren(sessionId, runId) === 0) {
+      foregroundTerminalByRun.delete(runId);
+    }
+    const details = { reason: 'no_hold', sessionId, runId, childId: id };
+    if (isPrimaryRunActive(sessionId)) {
+      childLogger.debug('BACKGROUND_SETTLEMENT_SKIPPED', details);
+    } else {
+      logger.info('BACKGROUND_SETTLEMENT_SKIPPED', details);
+    }
+    return background;
+  }
+  if (inFlightChildren(sessionId, runId) === 0) {
+    holds?.delete(runId);
+    if (holds?.size === 0) holdsBySession.delete(sessionId);
+    foregroundTerminalByRun.delete(runId);
     const mergedLeftovers = mergeLeftoverPaths(outcome.input.leftoverPaths, childLeftoversByRun.get(runId));
     childLeftoversByRun.delete(runId);
     if (background) {
@@ -159,6 +288,8 @@ export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPat
       void applyOutcome(sessionId, finalOutcome).catch((error: unknown) => {
         logger.warn('Unable to settle completed background run', { sessionId, runId, error: String(error) });
       });
+    } else {
+      logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'not_in_background', sessionId, runId, childId: id });
     }
   }
   return background;

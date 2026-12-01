@@ -197,9 +197,9 @@ function getTaskStatusClass(status: TaskRecord['status']): string {
   }
 }
 
-function getTaskStatusLabel(status: TaskRecord['status'], t: Translations, failed?: boolean): string {
+function getTaskStatusLabel(status: TaskRecord['status'], t: Translations, failed?: boolean, outcomeKey?: TaskRecord['outcomeKey']): string {
   const rw = t.taskStatusPanels.runWorkbench;
-  if (failed && status === 'blocked') return t.outcomeWords['failed-unknown'].badge.label;
+  if (failed && status === 'blocked') return t.outcomeWords[outcomeKey ?? 'failed-unknown'].badge.label;
   switch (status) {
     case 'in_progress':
       return rw.statusRunning;
@@ -435,7 +435,7 @@ const TaskRecordRow = ({
             data-testid="task-record-status"
             data-task-status={rail.status}
           >
-            {getTaskStatusLabel(rail.status, t, rail.failed)}
+            {getTaskStatusLabel(rail.status, t, rail.failed, task.outcomeKey)}
           </span>
           <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{getDisplaySessionTitle(rail.title, language)}</span>
         </div>

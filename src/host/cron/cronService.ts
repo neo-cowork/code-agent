@@ -56,6 +56,7 @@ import { CronCloudRuntime } from './cronCloudRuntime';
 import { CloudNotConfiguredError } from './cronCloudErrors';
 import { CronEventTrigger, assertEventScheduleConstraints, hasExplicitChatListenBinding } from './cronEventTrigger';
 import { buildCronRuntimeScheduleState, type ActiveJob } from './cronRuntimeScheduleState';
+import { buildCronServiceStats } from './cronServiceStats';
 import { CronWebhookRelay, assertWebhookScheduleCloudConfigured } from './cronWebhookRelay';
 import { runWebhookHookOp } from './cronWebhookHookOps';
 import { setChannelListenResolver } from '../channels/channelListenRegistry';
@@ -709,33 +710,8 @@ export class CronService implements Disposable {
    * Get service statistics
    */
   getStats(): CronServiceStats {
-    const allJobs = Array.from(this.jobs.values());
     // 执行统计读 DB 权威窗（getRecentExecutions 同源同默认 50 条，与「运行记录」tab 一致）：重启后 this.executions 为空曾显示 0%。只读不写回：连败停机仍只看本进程尾部。
-    const allExecutions = this.getRecentExecutions();
-    const successfulExecutions = allExecutions.filter((e) => e.status === 'completed').length;
-    const failedExecutions = allExecutions.filter((e) => e.status === 'failed').length;
-
-    return {
-      totalJobs: allJobs.length,
-      activeJobs: allJobs.filter((j) => j.definition.enabled).length,
-      jobsByStatus: {
-        pending: 0,
-        running: allExecutions.filter((e) => e.status === 'running').length,
-        completed: successfulExecutions,
-        failed: failedExecutions,
-        cancelled: allExecutions.filter((e) => e.status === 'cancelled').length,
-        paused: allJobs.filter((j) => !j.definition.enabled).length,
-        interrupted: allExecutions.filter((e) => e.status === 'interrupted').length,
-      },
-      totalExecutions: allExecutions.length,
-      successfulExecutions,
-      failedExecutions,
-      successRate: allExecutions.length > 0
-        ? (successfulExecutions / allExecutions.length) * 100
-        : 0,
-      totalHeartbeats: 0, // Heartbeats are handled separately
-      healthyHeartbeats: 0,
-    };
+    return buildCronServiceStats(Array.from(this.jobs.values(), (job) => job.definition), this.getRecentExecutions());
   }
 
   // --------------------------------------------------------------------------

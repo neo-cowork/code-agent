@@ -119,7 +119,10 @@ export class AgentRunController {
     if (this.canWriteSSE() || this.deps.mirrorToBroadcast) return false;
     // suggestions_update 在 run() 收线之后才由快模型返回。直连响应已经 end，
     // 不补广播的话打开着的页面永远等不到回复后的建议芯片。
-    return event === 'surface_execution' || event === 'permission_request' || event === 'suggestions_update';
+    // subagent_run_end（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1）：后台 lane 在前台收线后才结束，
+    // renderer 靠它收线该 lane 的成员行与残卡；不补播就只能等刷新。
+    return event === 'surface_execution' || event === 'permission_request' || event === 'suggestions_update'
+      || event === 'subagent_run_end';
   }
 
   emitSSE(event: string, data: unknown): void {
@@ -231,7 +234,7 @@ export class AgentRunController {
       // 而后台 lane 的审批（含沙箱升级确认）可以在那之后才抛——批处理器 destroy 后
       // emit 是静默丢弃。收线后的 permission_request 绕过批处理器直发：流已关时走
       // shouldBroadcastAfterStreamClosed 的补播通道进全局广播，卡必须到得了 renderer。
-      if ((event.type === 'permission_request' || event.type === 'suggestions_update') && this.runSettled) {
+      if ((event.type === 'permission_request' || event.type === 'suggestions_update' || event.type === 'subagent_run_end') && this.runSettled) {
         this.emitSSE(event.type, event.data);
       } else {
         this.agentSSEBatcher.emit(event);
