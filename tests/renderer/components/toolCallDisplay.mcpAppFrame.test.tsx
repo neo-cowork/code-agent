@@ -3,7 +3,7 @@
 // N-CONNECTOR-APP-CARDS-VIEW 验收④：连接器自带界面（MCP Apps）在工具步骤里的渲染。
 // 生产入口 ToolCallDisplay：工具结果 metadata.mcpApp → readAppResource → 外层沙箱 iframe → 握手。
 // - initialized 之前文字结果照常显示；之后界面卡接替，先发 tool-input 再发 tool-result
-// - size-changed 夹到上限；其余请求一律 -32601；非 iframe 来源的消息不认
+// - size-changed 夹到上限；未支持的请求返回 -32601；非 iframe 来源的消息不认
 // - 握手超时 / 读取错误码 / 非 mcp-app 类型：都留在文字结果，不出框
 // ============================================================================
 import React from 'react';
@@ -22,10 +22,15 @@ vi.mock('../../../src/renderer/services/ipcService', async (importOriginal) => {
 });
 
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
-  useSessionStore: (selector: (value: { currentSessionId: string }) => unknown) =>
-    selector({ currentSessionId: 'session-1' }),
+  useSessionStore: Object.assign(
+    (selector: (value: { currentSessionId: string }) => unknown) => selector({ currentSessionId: 'session-1' }),
+    { getState: () => ({ currentSessionId: 'session-1', runningSessionIds: new Set<string>() }) },
+  ),
 }));
 
+import { McpAppConversationProvider } from '../../../src/renderer/components/features/chat/McpAppConversation';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import * as platform from '../../../src/renderer/utils/platform';
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
 import { DomainInvokeError } from '../../../src/renderer/services/ipcService';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
@@ -84,12 +89,27 @@ function fromSandbox(frame: HTMLIFrameElement, data: unknown, overrides: Partial
   });
 }
 
+async function mountActionFrame(send = vi.fn().mockResolvedValue(true)) {
+  render(
+    <McpAppConversationProvider sessionId="session-1" buildEnvelope={(content) => ({ content })} send={send}>
+      <ToolCallDisplay toolCall={appToolCall()} index={0} total={1} />
+    </McpAppConversationProvider>,
+  );
+  await flush();
+  const frame = frameElement();
+  const post = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => undefined);
+  fromSandbox(frame, { jsonrpc: '2.0', id: 1, method: 'ui/initialize' });
+  fromSandbox(frame, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+  return { frame, post };
+}
+
 beforeEach(() => {
   ipc.invokeDomain.mockReset();
 });
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -131,7 +151,7 @@ describe('ToolCallDisplay · MCP app frame', () => {
       result: {
         protocolVersion: '2026-01-26',
         hostInfo: { name: 'agent-neo' },
-        hostCapabilities: {},
+        hostCapabilities: { openLinks: {}, serverTools: {} },
         hostContext: { theme: expect.stringMatching(/^(light|dark)$/), displayMode: 'inline' },
       },
     });
@@ -161,11 +181,97 @@ describe('ToolCallDisplay · MCP app frame', () => {
     fromSandbox(frame, { jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: 99_999 } });
     expect(frame.style.height).toBe(`${MCP_APP_FRAME_MAX_HEIGHT_PX}px`);
 
-    // 第一刀不代理界面发起的请求：tools/call、ui/open-link、ui/message、ping 一律 -32601
-    for (const [id, method] of [[2, 'tools/call'], [3, 'ui/open-link'], [4, 'ui/message'], [5, 'ping']] as const) {
-      fromSandbox(frame, { jsonrpc: '2.0', id, method, params: {} });
-      expect(sent.at(-1)).toEqual({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
+    fromSandbox(frame, { jsonrpc: '2.0', id: 5, method: 'ping', params: {} });
+    await flush();
+    expect(sent.at(-1)).toEqual({ jsonrpc: '2.0', id: 5, error: { code: -32601, message: 'Method not found' } });
+  });
+
+  it('calls the bound server tool with the bare name and returns its result to the initialized frame', async () => {
+    const result = {
+      content: [{ type: 'text', text: TIME }],
+      structuredContent: { time: TIME },
+      isError: false,
+    };
+    ipc.invokeDomain.mockResolvedValueOnce({ html: APP_HTML, sandboxUrl: SANDBOX_URL }).mockResolvedValueOnce(result);
+    const { frame, post } = await mountActionFrame();
+    const request = { jsonrpc: '2.0', id: 'refresh', method: 'tools/call', params: {
+      serverName: 'another-server', sessionId: 'another-session', name: 'get-time', arguments: { city: 'Shanghai' },
+    } };
+    fromSandbox(frame, request, { source: window });
+    expect(ipc.invokeDomain).toHaveBeenCalledTimes(1);
+    fromSandbox(frame, request);
+    await flush();
+    expect(ipc.invokeDomain).toHaveBeenCalledWith('domain:mcp', 'callAppTool', {
+      sessionId: 'session-1', serverName: 'clock', toolName: 'get-time', arguments: { city: 'Shanghai' },
+    });
+    expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'refresh', result }, SANDBOX_ORIGIN);
+
+    ipc.invokeDomain.mockRejectedValueOnce(new Error('HOST_REASON'));
+    fromSandbox(frame, { ...request, id: 'denied' });
+    await flush();
+    expect(post).toHaveBeenLastCalledWith({
+      jsonrpc: '2.0', id: 'denied', error: { code: -32000, message: 'Tool call failed' },
+    }, SANDBOX_ORIGIN);
+  });
+
+  it('sends text as a sourced message and refuses a second message while a turn is running', async () => {
+    ipc.invokeDomain.mockResolvedValueOnce({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+    const send = vi.fn().mockResolvedValue(true);
+    const { frame, post } = await mountActionFrame(send);
+    const request = { jsonrpc: '2.0', id: 'send', method: 'ui/message', params: {
+      role: 'user', content: [{ type: 'text', text: 'Please explain the displayed time.' }],
+    } };
+    fromSandbox(frame, request);
+    await flush();
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      content: 'Please explain the displayed time.',
+      sessionId: 'session-1',
+      context: { mcpAppSource: 'clock', memoryTainted: true },
+    });
+    expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'send', result: {} }, SANDBOX_ORIGIN);
+
+    const prior = useAppStore.getState().processingSessionIds;
+    useAppStore.setState({ processingSessionIds: new Set([...prior, 'session-1']) });
+    try {
+      fromSandbox(frame, { ...request, id: 'busy' });
+      await flush();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(post).toHaveBeenLastCalledWith({
+        jsonrpc: '2.0', id: 'busy', error: { code: -32000, message: 'Message sending denied' },
+      }, SANDBOX_ORIGIN);
+    } finally {
+      useAppStore.setState({ processingSessionIds: prior });
     }
+  });
+
+  it('refuses non-http links and opens valid web links with no opener or referrer', async () => {
+    ipc.invokeDomain.mockResolvedValueOnce({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+    const external = vi.spyOn(platform, 'openExternalLink').mockReturnValue(false);
+    vi.spyOn(platform, 'isWebMode').mockReturnValue(true);
+    const popup = vi.spyOn(window, 'open').mockReturnValue(null);
+    const { frame, post } = await mountActionFrame();
+    for (const url of ['javascript:void(0)', 'file:///fixture.html']) {
+      fromSandbox(frame, { jsonrpc: '2.0', id: url, method: 'ui/open-link', params: { url } });
+      await flush();
+      expect(post).toHaveBeenLastCalledWith({
+        jsonrpc: '2.0', id: url, error: { code: -32000, message: 'Invalid URL' },
+      }, SANDBOX_ORIGIN);
+    }
+    expect(external).not.toHaveBeenCalled();
+    expect(popup).not.toHaveBeenCalled();
+    const url = 'https://example.com/help';
+    fromSandbox(frame, { jsonrpc: '2.0', id: 'link', method: 'ui/open-link', params: { url } });
+    await flush();
+    expect(external).toHaveBeenCalledExactlyOnceWith(url);
+    expect(popup).toHaveBeenCalledExactlyOnceWith(url, '_blank', 'noopener,noreferrer');
+    expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'link', result: {} }, SANDBOX_ORIGIN);
+
+    external.mockReturnValueOnce(true);
+    fromSandbox(frame, { jsonrpc: '2.0', id: 'desktop-link', method: 'ui/open-link', params: { url } });
+    await flush();
+    expect(external).toHaveBeenCalledTimes(2);
+    expect(popup).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'desktop-link', result: {} }, SANDBOX_ORIGIN);
   });
 
   it('stays on the text result when the handshake does not finish in time', async () => {

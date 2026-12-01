@@ -1,3 +1,4 @@
+import { Badge } from '../../primitives/Badge';
 import { presentReplyBody } from '@shared/replyBodyPresentation';
 import { HumanizedText } from '../../HumanizedText';
 // ============================================================================
@@ -113,6 +114,7 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           content={node.content}
           attachments={attachments}
           sourceType={node.metadata?.source}
+          mcpAppSource={node.metadata?.workbench?.mcpAppSource}
           sendFailed={node.metadata?.sendFailed === true && !suppressSendFailedBadge}
           imageDataLost={node.metadata?.sendFailed === true && Boolean(attachments?.some(isImageAttachmentMissingData))}
           telemetryRecovered={isTelemetryRecoveredMessage({ role: 'user', content: node.content, metadata: node.metadata })}
@@ -204,11 +206,12 @@ const UserNode: React.FC<{
   telemetryRecovered?: boolean;
   /** X5.5-D4：语音任务卡内抑制节点级「语音」小标（轮头已显示一次） */
   suppressVoiceBadge?: boolean;
+  mcpAppSource?: string;
   isNeoTagMessage?: boolean;
   onRewind?: (messageId: string, content: string) => void;
   rewindDisabled?: boolean;
   streaming?: boolean;
-}> = ({ messageId, sessionId, content, attachments, sourceType, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
+}> = ({ messageId, sessionId, content, attachments, sourceType, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, mcpAppSource, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
   const { t } = useI18n();
   const roleLabels = useRoleLabels();
   const editAndResendMessage = useMessageActionStore((state) => state.editAndResendMessage);
@@ -240,6 +243,13 @@ const UserNode: React.FC<{
       {showUserChrome && (
         <div className="flex justify-end">
           <div className="max-w-[86%]">
+            {mcpAppSource && (
+              <div className="mb-1 flex justify-end">
+                <Badge data-testid="mcp-app-message-source" className="border-border-muted text-2xs text-zinc-400">
+                  {t.mcpAppView.messageSource.replace('{name}', () => mcpAppSource)}
+                </Badge>
+              </div>
+            )}
             {sourceType === 'voice' && !suppressVoiceBadge && (
               <div data-testid="voice-source-badge" className="mb-1 flex items-center justify-end gap-1 text-2xs text-zinc-500">
                 <AudioLines className="h-3 w-3" />

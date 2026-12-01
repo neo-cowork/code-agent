@@ -1,11 +1,11 @@
 // ============================================================================
-// McpAppFrame — 连接器自带界面（MCP Apps，N-CONNECTOR-APP-CARDS-VIEW 第一刀：只看）
+// McpAppFrame — 连接器自带界面（MCP Apps）
 // ============================================================================
 // 工具结果 metadata.mcpApp 指向服务器的 ui:// 资源时，在工具步骤下渲染一块界面卡：
 // 外层 iframe 指向独立源沙箱页（127.0.0.1 随机端口，规范 apps.mdx:474 不同源），
-// 沙箱页再建内层 iframe 装连接器 HTML。宿主这一侧只做握手：
+// 沙箱页再建内层 iframe 装连接器 HTML。宿主这一侧先握手：
 //   sandbox-proxy-ready → 发 HTML；ui/initialize → 应答；initialized 之后才发 tool-input、tool-result；
-//   size-changed → 调高度（有上限）；其余请求一律 -32601（第一刀不代理界面发起的 tools/call 等）。
+//   size-changed → 调高度（有上限）；握手后接收界面请求。
 // initialized 之前文字结果照常显示；超时、读不到、任何错误都留在文字结果，不出坏框、不转圈。
 // ============================================================================
 
@@ -23,19 +23,16 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import { ipcService } from '../../../../../services/ipcService';
 import { useI18n } from '../../../../../hooks/useI18n';
 import { createLogger } from '../../../../../utils/logger';
+import { useMcpAppConversation } from '../../McpAppConversation';
+import { isRecord, replyToMcpAppRequest } from './mcpAppRequests';
 import { traceTerminalToolCall } from '../../../../../utils/toolCallTerminalState';
 
 const logger = createLogger('McpAppFrame');
 
-const JSON_RPC_METHOD_NOT_FOUND = -32601;
 const HOST_INFO = { name: 'agent-neo', version: (import.meta.env.VITE_APP_VERSION as string | undefined) ?? 'dev' };
 
 type Phase = 'loading' | 'ready' | 'failed';
 type JsonRpcId = string | number;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /** 工具结果带界面链接才返回；只认成功结果（失败步骤走原有错误展示） */
 export function readMcpAppLink(toolCall: ToolCall): McpAppToolResultLink | null {
@@ -61,8 +58,15 @@ interface Props {
   onReadyChange?: (ready: boolean) => void;
 }
 
-export function McpAppFrame({ toolCall, link, onReadyChange }: Props) {
+export function McpAppFrame(props: Props) {
+  return <McpAppResourceFrame key={JSON.stringify([props.link.serverName, props.link.resourceUri])} {...props} />;
+}
+
+function McpAppResourceFrame({ toolCall, link, onReadyChange }: Props) {
   const { t, language } = useI18n();
+  const conversation = useMcpAppConversation();
+  const conversationRef = useRef(conversation);
+  conversationRef.current = conversation;
   const [view, setView] = useState<McpAppResourceView | null>(null);
   const [phase, setPhase] = useState<Phase>('loading');
   const [height, setHeight] = useState(MCP_APP_FRAME_INITIAL_HEIGHT_PX);
@@ -129,21 +133,25 @@ export function McpAppFrame({ toolCall, link, onReadyChange }: Props) {
       return;
     }
     let resourceSent = false;
+    let initializeAnswered = false;
     let initialized = false;
+    let active = true;
     const post = (message: Record<string, unknown>) => {
-      iframeRef.current?.contentWindow?.postMessage({ jsonrpc: '2.0', ...message }, sandboxOrigin);
+      if (active) iframeRef.current?.contentWindow?.postMessage({ jsonrpc: '2.0', ...message }, sandboxOrigin);
     };
-    const reply = (id: JsonRpcId, method: string) => {
+    const reply = (id: JsonRpcId, method: string, params: unknown) => {
       if (method !== 'ui/initialize') {
-        post({ id, error: { code: JSON_RPC_METHOD_NOT_FOUND, message: 'Method not found' } });
+        void replyToMcpAppRequest(method, params, link.serverName, conversationRef.current, initialized)
+          .then((response) => post({ id, ...response }));
         return;
       }
+      initializeAnswered = true;
       post({
         id,
         result: {
           protocolVersion: MCP_APPS_PROTOCOL_VERSION,
           hostInfo: HOST_INFO,
-          hostCapabilities: {},
+          hostCapabilities: { openLinks: {}, serverTools: {} },
           hostContext: {
             theme: currentTheme(),
             displayMode: 'inline',
@@ -162,7 +170,7 @@ export function McpAppFrame({ toolCall, link, onReadyChange }: Props) {
       if (!isRecord(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') return;
       const { method, id } = message;
       if (typeof id === 'string' || typeof id === 'number') {
-        reply(id, method);
+        reply(id, method, message.params);
         return;
       }
       if (method === 'ui/notifications/sandbox-proxy-ready') {
@@ -173,7 +181,7 @@ export function McpAppFrame({ toolCall, link, onReadyChange }: Props) {
         return;
       }
       if (method === 'ui/notifications/initialized') {
-        if (initialized) return;
+        if (!initializeAnswered || initialized) return;
         initialized = true;
         const call = toolCallRef.current;
         const structuredContent = call.result?.metadata?.mcpStructuredContent;
@@ -195,8 +203,11 @@ export function McpAppFrame({ toolCall, link, onReadyChange }: Props) {
       }
     };
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [view]);
+    return () => {
+      active = false;
+      window.removeEventListener('message', onMessage);
+    };
+  }, [link.serverName, view]);
 
   if (phase === 'failed' || !view) return null;
   const ready = phase === 'ready';
