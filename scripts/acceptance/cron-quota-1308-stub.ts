@@ -16,6 +16,7 @@ import { cronFailureNoticeSentence } from '../../src/host/cron/cronFailureNotice
 import type { RecordedNotification } from '../../src/host/services/infra/notificationService';
 import { PROVIDER_REGISTRY } from '../../src/shared/constants/providers';
 import type { CreateCronJobDefinition } from '../../src/shared/contract/cron';
+import { describeChildExit, isChildGone } from './childProcessState';
 
 const HOST = '127.0.0.1';
 const STARTUP_TIMEOUT_MS = 60_000;
@@ -140,8 +141,8 @@ async function run(stub: Awaited<ReturnType<typeof startStub>>, signal: AbortSig
     web.stderr?.resume();
     const token = await poll('web server startup', STARTUP_TIMEOUT_MS, signal, async () => {
       if (startupError) throw startupError;
-      if (web.exitCode !== null || web.signalCode !== null) {
-        throw new Error(`Web server exited before startup (${web.exitCode ?? web.signalCode})`);
+      if (isChildGone(web)) {
+        throw new Error(`Web server exited before startup (${describeChildExit(web)})`);
       }
       const line = output.split('\n').find((entry) => entry.startsWith(`{"port":${port},"token":`) && entry.endsWith('}'));
       return line ? (JSON.parse(line) as { token: string }).token : undefined;
