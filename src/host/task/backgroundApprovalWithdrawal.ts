@@ -1,7 +1,13 @@
 import { createLogger } from '../services/infra/logger';
 import type { BackgroundTaskRun } from './taskManagerTypes';
+import type { AgentEvent } from '../../shared/contract';
 
 const logger = createLogger('BackgroundApprovalWithdrawal');
+
+export function isAuxiliaryWithdrawalMarker(sessionId: string, eventKey: string, event: AgentEvent): boolean {
+  return eventKey !== sessionId && event.type === 'message' && event.data?.role === 'assistant'
+    && Boolean(event.data.content?.includes('[approval-withdrawn]'));
+}
 
 export function cancelBackgroundApprovalsForNewMessage(
   sessionId: string,

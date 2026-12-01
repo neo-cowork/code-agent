@@ -1070,7 +1070,7 @@ export class AgentOrchestrator {
       telemetryAdapter,
       persistMessage: sessionId
         ? async (message: Message) => {
-            await getSessionManager().addMessageToSession(sessionId, message);
+            await getSessionManager().addMessageToSession(sessionId, this.applyHistoryVisibility(message, options));
           }
         : undefined,
       });

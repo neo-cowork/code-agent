@@ -45,7 +45,7 @@ import { SESSION_COMMAND_CENTER_TOOL_NAMES } from '../../shared/constants/sessio
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
-import { cancelBackgroundApprovalsForNewMessage } from './backgroundApprovalWithdrawal';
+import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryWithdrawalMarker } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
 import { auxiliaryRunSystemContext, resolveBackgroundRunTerminal } from './backgroundRunOutcome';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
@@ -392,7 +392,7 @@ export class TaskManager extends EventEmitter {
       );
       const live = this.backgroundRuns.get(taskId);
       if (live?.status === 'cancelling') {
-        this.emitEvent('task_cancelled', sessionId, { taskId });
+        this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
         const messages = typeof orchestrator.getMessages === 'function'
           ? orchestrator.getMessages().filter((message) => !inheritedMessageIds.has(message.id))
@@ -425,7 +425,7 @@ export class TaskManager extends EventEmitter {
     } catch (error) {
       const live = this.backgroundRuns.get(taskId);
       if (live?.status === 'cancelling') {
-        this.emitEvent('task_cancelled', sessionId, { taskId });
+        this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
         const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
@@ -446,7 +446,7 @@ export class TaskManager extends EventEmitter {
   async cancelBackgroundTask(taskId: string, reason?: 'idle-reaped' | 'approval-withdrawn'): Promise<boolean> {
     const run = this.backgroundRuns.get(taskId);
     if (!run) return false;
-    run.status = 'cancelling';
+    Object.assign(run, { status: 'cancelling', ...(reason === 'approval-withdrawn' ? { cancellationReason: reason } : {}) });
     await run.orchestrator.cancel(reason);
     return true;
   }
@@ -1294,6 +1294,9 @@ export class TaskManager extends EventEmitter {
    * Handles message aggregation, tool call results, and desktop notifications.
    */
   private async handleAgentEvent(sessionId: string, event: AgentEvent, eventKey = sessionId): Promise<void> {
+    // Auxiliary cancellation markers belong only to the task's meta history;
+    // never project them as a message in the active foreground conversation.
+    if (isAuxiliaryWithdrawalMarker(sessionId, eventKey, event)) return;
     const snapshot = this.messageDeltaAccumulator.apply(eventKey, event);
     if (event.type === 'message_delta' && !snapshot) {
       return;
