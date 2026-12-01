@@ -17,6 +17,10 @@ import type { ToolExecutionRequest } from './subagentPipeline';
 import type { SubagentExecutionContext } from './subagentExecutorTypes';
 import type { SubagentEventIdentity } from './subagentLifecycleEvents';
 import { getBackgroundSubagentRegistry } from './backgroundSubagentRegistry';
+import { getSpawnGuard } from './spawnGuard';
+import { createLogger } from '../services/infra/logger';
+
+const logger = createLogger('SubagentToolRuntime');
 
 /**
  * N-EVAL-POLICY-WRITE-BOUNDARY-ENABLE 修复轮 2：worktree 子代理重建 scope 时保留
@@ -147,6 +151,17 @@ export function createSubagentToolRuntime(input: {
           getBackgroundSubagentRegistry().recordUserApprovalDecision(agentId, 'approved');
         } else if (!result.approved && result.denialSource === 'user') {
           getBackgroundSubagentRegistry().recordUserApprovalDecision(agentId, 'denied');
+        }
+        // 审批属于发起它的 run（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1）：后台子代理的卡被真人拒绝，
+        // 或因用户停止/发新消息被整岛收回（cancelled），这个子代理就此结束，不再换个命令重问。走 SpawnGuard
+        // 既有 abort 句柄，执行器下一轮按正常取消路径收线并发 subagent_run_end。前台子代理与机器拒绝保持原样。
+        const endReason = result.approved ? undefined
+          : result.denialSource === 'user' ? 'approval-denied'
+            : result.denialSource === 'cancelled' ? 'approval-withdrawn' : undefined;
+        const guard = endReason ? getSpawnGuard() : undefined;
+        if (endReason && guard?.get(agentId)?.background === true) {
+          const ended = guard.cancel(agentId, undefined, endReason);
+          logger.info('Background sub-agent ended: its approval was not granted', { agentId, reason: endReason, ended });
         }
       }
       return result;

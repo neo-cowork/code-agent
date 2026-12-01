@@ -82,6 +82,7 @@ import { resolveSingleSpawnRunScope } from '../../../src/host/agent/multiagentTo
 import { getSpawnGuard, resetSpawnGuard } from '../../../src/host/agent/spawnGuard';
 import { createScopedSwarmAgentId } from '../../../src/shared/contract/swarm';
 import { registerSingleSpawnVisibility, getSingleSpawnChildren } from '../../../src/host/agent/singleSpawnVisibilityRegistry';
+import { registerForegroundPermissionIsland, unregisterForegroundPermissionIsland } from '../../../src/web/foregroundPermissionRegistry';
 
 
 const settings = (): AppSettings => ({
@@ -298,14 +299,14 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
     for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  function beginBrowserUploadApproval(ownedContext?: SubagentExecutionContext, repo?: PendingApprovalRepository) {
+  function beginBrowserUploadApproval(ownedContext?: SubagentExecutionContext, repo?: PendingApprovalRepository, hasApprovalUi = true) {
     const events: AgentEvent[] = [];
     const island = new OrchestratorPermissionIsland({
       getSettings: settings,
       injectedPendingApprovalRepo: repo,
       isDevModeAutoApproveEnabled: () => false,
       getExecutionTopology: () => 'async_agent',
-      hasApprovalUi: () => true,
+      hasApprovalUi: () => hasApprovalUi,
       onEvent: (event) => events.push(event),
     });
     const context = {
@@ -572,6 +573,86 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
     expect(island.handlePermissionResponse(request.id, decision)).toBe('unknown_request');
   });
 
+
+  // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1：审批属于发起它的后台子代理。真人「暂不」或用户改向
+  // （同会话新消息整岛收回），子代理经 SpawnGuard 既有 abort 句柄结束，不再换个命令重问。
+  describe('后台子代理的审批被拒/被收回 → 子代理结束', () => {
+    function registerLane(background: boolean): AbortController {
+      resetSpawnGuard();
+      const controller = new AbortController();
+      getSpawnGuard().register('bg-agent-1', 'helper', 'Turn notes.txt into a weekly report', new Promise(() => {}), controller, { background });
+      return controller;
+    }
+
+    afterEach(() => {
+      getSpawnGuard().cancelAll('test-cleanup');
+      resetSpawnGuard();
+    });
+
+    it('真人拒绝 → 后台子代理以 approval-denied 中止，留一行带 agentId 与原因的日志', async () => {
+      const controller = registerLane(true);
+      logSpies.info.mockClear();
+      const { island, execution } = beginBrowserUploadApproval();
+      const request = await raised(island);
+
+      expect(island.handlePermissionResponse(request.id, 'deny')).toBe('delivered');
+      expect((await execution).success).toBe(false);
+      expect(controller.signal.aborted).toBe(true);
+      expect(controller.signal.reason).toBe('approval-denied');
+      expect(getSpawnGuard().get('bg-agent-1')?.status).toBe('cancelled');
+      expect(logSpies.info).toHaveBeenCalledWith(
+        'Background sub-agent ended: its approval was not granted',
+        { agentId: 'bg-agent-1', reason: 'approval-denied', ended: true },
+      );
+    });
+
+    it('同会话新消息注册新岛（整岛收回旧卡）→ 后台子代理以 approval-withdrawn 中止', async () => {
+      const controller = registerLane(true);
+      const { island, execution, events } = beginBrowserUploadApproval();
+      const request = await raised(island);
+      registerForegroundPermissionIsland('bg-browser-session', island);
+      const nextRun = new OrchestratorPermissionIsland({
+        getSettings: settings,
+        isDevModeAutoApproveEnabled: () => false,
+        getExecutionTopology: () => 'main',
+        hasApprovalUi: () => true,
+        onEvent: () => {},
+      });
+      try {
+        // 生产入口：/api/run 新 run 注册自己的岛时收回上一座岛的后台卡。
+        registerForegroundPermissionIsland('bg-browser-session', nextRun);
+        expect((await execution).success).toBe(false);
+        expect(events).toContainEqual({ type: 'permission_request', data: { ...request, resolved: true } });
+        expect(controller.signal.reason).toBe('approval-withdrawn');
+        expect(getSpawnGuard().get('bg-agent-1')?.status).toBe('cancelled');
+      } finally {
+        unregisterForegroundPermissionIsland('bg-browser-session', nextRun);
+      }
+    });
+
+    it('前台子代理被真人拒绝：维持原样（不中止，模型自己决定下一步）', async () => {
+      const controller = registerLane(false);
+      const { island, execution } = beginBrowserUploadApproval();
+      const request = await raised(island);
+
+      expect(island.handlePermissionResponse(request.id, 'deny')).toBe('delivered');
+      expect((await execution).success).toBe(false);
+      expect(controller.signal.aborted).toBe(false);
+      expect(getSpawnGuard().get('bg-agent-1')?.status).toBe('running');
+    });
+
+    it('机器拒绝（无审批界面超时）：后台子代理维持原样', async () => {
+      const controller = registerLane(true);
+      const { island, execution, events } = beginBrowserUploadApproval(undefined, undefined, false);
+      await raised(island);
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+
+      expect((await execution).success).toBe(false);
+      expect(events).toContainEqual(expect.objectContaining({ data: expect.objectContaining({ resolved: true, decision: 'timeout' }) }));
+      expect(controller.signal.aborted).toBe(false);
+      expect(getSpawnGuard().get('bg-agent-1')?.status).toBe('running');
+    });
+  });
 
   it('Browser lane owner uses its isolated worktree without changing executor write authority', async () => {
     const registry = getApplicationRunRegistry();

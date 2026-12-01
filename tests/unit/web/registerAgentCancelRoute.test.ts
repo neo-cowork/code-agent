@@ -17,6 +17,14 @@ import { DurableRunRepository } from '../../../src/host/services/core/repositori
 import { saveStreamSnapshot } from '../../../src/host/session/streamSnapshot';
 import { withDurableSessionReplayPayload } from '../../../src/web/helpers/durableSessionPayload';
 import { createAgentDurableRouteRunLifecycle } from '../../../src/web/routes/agentDurableRouteLifecycle';
+import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
+import type { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import type { AgentEvent, AppSettings } from '../../../src/shared/contract';
+import {
+  deliverForegroundPermissionResponse,
+  listForegroundPermissionRequests,
+  registerForegroundPermissionIsland,
+} from '../../../src/web/foregroundPermissionRegistry';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -606,6 +614,67 @@ describe('registerAgentCancelRoute honest cancel settlement (A3)', () => {
 
       expect(response.status).toBe(200);
       expect(cascade).toHaveBeenCalledWith('session-cascade');
+    } finally {
+      cascade.mockRestore();
+    }
+  });
+
+  // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1：前台回复已收线、会话岛上只剩后台子代理的审批卡时按 Stop。
+  // 先发后台 abort，再整岛收回卡（resolved:true + 台账 rejected/run cancelled）并注销岛，之后的「允许」送不到。
+  it('Stop while idle withdraws the background-lane card still registered for the session', async () => {
+    const sessionId = 'session-bg-card';
+    const order: string[] = [];
+    const cascade = vi.spyOn(getTaskManager(), 'cancelSessionBackgroundWork').mockImplementation(() => {
+      order.push('background-abort');
+      return Promise.resolve();
+    });
+    const events: AgentEvent[] = [];
+    const resolveRow = vi.fn(() => 1);
+    const island = new OrchestratorPermissionIsland({
+      getSettings: () => ({
+        permissions: { autoApprove: { read: false, write: false, execute: false, network: false }, blockedCommands: [], devModeAutoApprove: false },
+      } as unknown as AppSettings),
+      injectedPendingApprovalRepo: { insert: vi.fn(), resolve: resolveRow } as unknown as PendingApprovalRepository,
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'async_agent',
+      hasApprovalUi: () => true,
+      onEvent: (event) => {
+        if (event.type === 'permission_request' && event.data?.resolved) order.push('card-withdrawn');
+        events.push(event);
+      },
+    });
+    const approval = island.requestPermission({
+      type: 'file_write',
+      tool: 'Write',
+      details: { path: '~/outside-workspace/report-A.md' },
+      sessionId,
+      agentId: 'subagent-bg-1',
+      runId: 'bg-run-1',
+      parentToolUseId: 'call-write-1',
+      forceConfirm: true,
+    });
+    await vi.waitFor(() => expect(island.listPendingRequests()).toHaveLength(1));
+    const [request] = island.listPendingRequests();
+    registerForegroundPermissionIsland(sessionId, island);
+    // 前台 run 收线（agent.ts finally 同款）：后台 lane 的卡放过，岛继续注册。
+    island.drainPendingPermissions('deny', { skipBackgroundLanes: true });
+    expect(listForegroundPermissionRequests().map((pending) => pending.id)).toEqual([request!.id]);
+
+    try {
+      await start(new RunRegistry());
+      const response = await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(order).toEqual(['background-abort', 'card-withdrawn']);
+      await expect(approval).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(events).toContainEqual({ type: 'permission_request', data: { ...request, resolved: true } });
+      expect(resolveRow).toHaveBeenCalledWith(expect.objectContaining({ id: request!.id, status: 'rejected', feedback: 'run cancelled' }));
+      expect(listForegroundPermissionRequests()).toEqual([]);
+      expect(deliverForegroundPermissionResponse(sessionId, request!.id, 'allow')).toBeUndefined();
     } finally {
       cascade.mockRestore();
     }
