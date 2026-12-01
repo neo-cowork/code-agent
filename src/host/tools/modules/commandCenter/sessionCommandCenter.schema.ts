@@ -18,10 +18,10 @@ export const delegateTaskSchema: ToolSchema = {
     properties: {
       title: { type: 'string', description: '用户可读的一句话任务标题。' },
       short_name: { type: 'string', description: '中文或英文：2-4 个字符或英1-2词，如「周报」「GitHub Issues」，禁缩写，超长归一化' },
-      lane_key: { type: 'string', description: '目标或主题的稳定分组键；继续处理同一对象必须沿用。' },
+      lane_key: { type: 'string', description: '目标或主题的稳定 lane；继续处理同一对象必须沿用。' },
       submission_key: { type: 'string', description: '当前 turn 内稳定的幂等键；同一次派发重试必须原样复用。' },
       prompt: { type: 'string', description: 'Self-contained objective, requested method, constraints and acceptance criteria from the user.' },
-      queue_when_full: { type: 'boolean', description: '仅在后台任务已满且用户明确要求排队后传 true。' },
+      queue_when_full: { type: 'boolean', description: '仅在后台任务已满且用户明确要求排队后才传 true。' },
     },
     required: ['title', 'short_name', 'lane_key', 'submission_key', 'prompt'],
     additionalProperties: false,
