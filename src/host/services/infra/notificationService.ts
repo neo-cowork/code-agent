@@ -101,6 +101,7 @@ export interface TaskNotificationData {
   toolsUsed: string[];
   /** false 表示任务失败——通知标题用「任务失败」而非「任务完成」。缺省视为成功。 */
   succeeded?: boolean;
+  incomplete?: boolean;
   code?: string;
   siteOrigin?: string;
   failureKind?: CronFailurePresentationKind;
@@ -555,7 +556,9 @@ class NotificationService implements Disposable {
     }
 
     const failed = data.succeeded === false;
-    const shell = en ? (failed ? 'Task failed' : 'Task completed') : (failed ? '任务失败' : '任务完成');
+    const shell = data.incomplete
+      ? getDeleteIncompleteText(locale).title
+      : en ? (failed ? 'Task failed' : 'Task completed') : (failed ? '任务失败' : '任务完成');
     const title = incomplete?.title ?? `${shell} - ${localizeCronSessionTitle(sessionTitle, locale)}`;
     this.enqueueBudgeted({
       intent,

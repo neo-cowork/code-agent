@@ -1,8 +1,10 @@
 import { CRON_AGENT_SNAPSHOT, EXTERNAL_WATCH } from './constants';
+import { isCronPermissionDeniedMarker } from './cronPermissionDenied';
 import { truncateSummaryAtBoundary } from './truncateSummary';
 import type { SessionOriginKind } from './contract/session';
 
 const CRON_SUMMARY_BLOCK_PATTERN = /<cron_summary\s*>([\s\S]*?)<\/cron_summary\s*>/i;
+const CRON_NOT_DONE_LINE = /^[^\S\r\n]*outcome[^\S\r\n]*:[^\S\r\n]*not_done[^\S\r\n]*$/i;
 
 /** The tag pattern is shared by the parser and push-body sanitizer. */
 export const CRON_SUMMARY_TAG_PATTERN = CRON_SUMMARY_BLOCK_PATTERN;
@@ -17,7 +19,7 @@ export function extractCronAlertText(raw: string): string {
   const snapshotBlocks = new RegExp(CRON_AGENT_SNAPSHOT.TAG_PATTERN.source, 'gi');
   const alertBlocks = new RegExp(EXTERNAL_WATCH.ALERT_TAG_PATTERN.source, 'gi');
   const alerts = [...raw.replace(snapshotBlocks, '').matchAll(alertBlocks)]
-    .map((match) => match[1].trim())
+    .map((match) => stripCronOutcomeLine(match[1]).trim())
     .filter(Boolean);
   return alerts.join('\n').trim();
 }
@@ -27,6 +29,25 @@ export interface CronRunDigest {
   /** Original summary when the bounded preview omits text. */
   fullSummary?: string;
   artifacts: string[];
+  notDone?: true;
+}
+
+export function stripCronOutcomeLine(text: string): string {
+  return text.replace(new RegExp(`${CRON_NOT_DONE_LINE.source}(?:\\r?\\n)?`, 'gim'), '');
+}
+
+export function isIncompleteCronResult(result: unknown): boolean {
+  if (typeof result !== 'object' || result === null) return false;
+  const { permissionDenied, digest } = result as { permissionDenied?: unknown; digest?: Partial<CronRunDigest> };
+  return isCronPermissionDeniedMarker(permissionDenied) || digest?.notDone === true;
+}
+
+export function readCronDigestReason(digest: unknown): string | undefined {
+  if (typeof digest !== 'object' || digest === null) return undefined;
+  const { fullSummary, summary } = digest as Partial<CronRunDigest>;
+  const text = typeof fullSummary === 'string' ? fullSummary : summary;
+  if (typeof text !== 'string') return undefined;
+  return text.split(/\r?\n/).filter((line) => !/^\s*urgency\s*:/i.test(line)).join('\n').trim() || undefined;
 }
 
 interface CronRunGroup<T> {
@@ -54,7 +75,12 @@ export function parseCronRunDigest(text: unknown): CronRunDigest {
 
     const artifacts: string[] = [];
     const summaryLines: string[] = [];
+    let notDone = false;
     for (const line of match[1].split(/\r?\n/)) {
+      if (CRON_NOT_DONE_LINE.test(line)) {
+        notDone = true;
+        continue;
+      }
       const artifactMatch = line.match(/^\s*artifact:\s*(\S.*)?\s*$/i);
       if (artifactMatch) {
         const artifact = artifactMatch[1]?.trim();
@@ -69,6 +95,7 @@ export function parseCronRunDigest(text: unknown): CronRunDigest {
     return {
       ...(summary ? { summary } : {}),
       ...(summary !== fullSummary ? { fullSummary } : {}),
+      ...(notDone ? { notDone: true } : {}),
       artifacts,
     };
   } catch {

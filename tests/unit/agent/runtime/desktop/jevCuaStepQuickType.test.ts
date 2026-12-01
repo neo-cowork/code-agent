@@ -103,23 +103,29 @@ describe('desktop Jev step production quick type', () => {
   it.each([
     {
       name: 'failed call',
+      reason: 'type_value_request_failed',
       generated: { success: false, failureReason: 'empty_response' } satisfies QuickModelResult,
       warning: { message: 'cua jev step quick type failed', meta: { failureReason: 'empty_response' } },
     },
     {
       name: 'truncated response',
+      reason: 'type_value_request_failed',
       generated: { success: false, failureReason: 'truncated_response' } satisfies QuickModelResult,
       warning: { message: 'cua jev step quick type failed', meta: { failureReason: 'truncated_response' } },
     },
     {
       name: 'blank content',
+      reason: 'type_value_empty',
       generated: { success: true, content: ' \n ' } satisfies QuickModelResult,
       warning: { message: 'cua jev step quick type returned blank content' },
     },
-  ])('logs the cause and hands back on $name', async ({ name, generated, warning }) => {
+  ])('logs the cause and hands back on $name', async ({ name, generated, reason, warning }) => {
     const { result, warnings, writes } = await runSetValue(name, generated);
     expect(result.meta?.cuaJevStepV1).toMatchObject({
-      status: 'fallback', reason: 'type_value_unavailable', steps: 0,
+      status: 'fallback', reason, steps: 0,
+    });
+    expect(JSON.parse(result.ok ? result.output : result.error)).toMatchObject({
+      result: { status: 'fallback', reason, steps: 0 },
     });
     expect(writes).toEqual([]);
     expect(warnings).toEqual([warning]);
