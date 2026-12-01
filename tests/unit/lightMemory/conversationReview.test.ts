@@ -275,6 +275,7 @@ describe('buildReviewPrompt', () => {
     const prompt = buildReviewPrompt({ userMessages: ['Prepare a comparison table'], language: 'en' });
     expect(prompt).toContain(englishRule);
     expect(prompt).toContain('short noun phrase (at most 6 words) naming the task type, followed by a period');
+    expect(prompt).toContain(`within ${SKILL_REVIEW.MAX_DESCRIPTION_CHARS} characters, including spaces and punctuation`);
     expect(prompt).toContain('Keep "name" in kebab-case.\n\n会话内容：');
   });
 

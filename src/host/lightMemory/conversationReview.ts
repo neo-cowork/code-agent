@@ -254,7 +254,8 @@ const REVIEW_RETRY_BREVITY_LINE =
   '补充要求：上一轮复盘输出被截断或为空。本次请大幅精简 body 篇幅（只写核心步骤与关键坑点，省略背景铺垫），确保返回完整闭合的 JSON 对象。';
 
 const ENGLISH_REVIEW_RULE = `For a skill candidate, write "description" and "applicability.semantic" in English.
-Start "description" with a short noun phrase (at most 6 words) naming the task type, followed by a period and a sentence explaining when to use the skill.
+Start "description" with a short noun phrase (at most 6 words) naming the task type, followed by a period and one concise sentence explaining when to use the skill.
+Keep the complete description within ${SKILL_REVIEW.MAX_DESCRIPTION_CHARS} characters, including spaces and punctuation.
 Keep "name" in kebab-case.`;
 
 function cleanReviewUserMessages(userMessages: string[]): string[] {
