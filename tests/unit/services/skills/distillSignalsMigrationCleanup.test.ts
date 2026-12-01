@@ -27,7 +27,7 @@ describe('applyDistillSignalsMigration stale scaffold-residue cleanup', () => {
       const initLogger = createMockLogger();
       applyDistillSignalsMigration(db, initLogger as never);
       // Simulate a DB with the existing schema but predating scaffold cleanup.
-      db.pragma('user_version = 1');
+      db.exec('DROP TABLE distill_migrations');
 
       const insertSignal = db.prepare(
         'INSERT INTO distill_signals (pattern_key, session_id, created_at) VALUES (?, ?, ?)',

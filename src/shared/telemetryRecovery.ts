@@ -23,7 +23,6 @@ function stripRemainingTurnScaffoldBlocks(content: string): string {
 }
 
 function extractRequestWithAppendedText(content: string): string {
-  if (content.trimEnd().endsWith('</user_request>')) return content;
   const envelope = USER_REQUEST_ENVELOPE_RE.exec(content);
   if (!envelope) return content;
   const prefix = content.slice(0, envelope.index);
@@ -72,8 +71,9 @@ export function stripTelemetryRecoveryNoticeOrResidue(content: string): string {
   const withoutOuterNotice = stripTelemetryRecoveryNotice(content);
   if (isTelemetryRecoveryNoticeResidue(withoutOuterNotice)) return '';
   if (!USER_REQUEST_ENVELOPE_RE.test(withoutOuterNotice)) return withoutOuterNotice;
-  const request = extractUserRequest(withoutOuterNotice);
-  const extracted = request === withoutOuterNotice ? extractRequestWithAppendedText(request) : request;
+  const extracted = withoutOuterNotice.trimEnd().endsWith('</user_request>')
+    ? extractUserRequest(withoutOuterNotice)
+    : extractRequestWithAppendedText(withoutOuterNotice);
   const stripped = stripTelemetryRecoveryNotice(extracted);
   return isTelemetryRecoveryNoticeResidue(stripped) ? '' : stripped;
 }

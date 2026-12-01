@@ -207,6 +207,14 @@ describe('runConversationReviewDistillation 剥除 <schedule_task_draft> 等回�
     expect(stripTelemetryRecoveryNoticeOrResidue(
       `${wrappedExample}\n附注\n<design_self_critique>内部规则</design_self_critique>`,
     )).toBe(`${literalExample}\n\n附注`);
+    const screenshot = '<appshot app="" name="图片批注" captured="2026-11-23T00:00:00.000Z">\n截图注释\n</appshot>';
+    const wrappedScreenshot = wrapWithTurnSystemContext(
+      getSessionCommandCenterTurnRulesForPrompt(TURN_2),
+      `${literalExample}\n${screenshot}`,
+    );
+    expect(stripTelemetryRecoveryNoticeOrResidue(
+      `${wrappedScreenshot}\n附注\n<design_self_critique>内部规则</design_self_critique>`,
+    )).toBe(`${literalExample}\n\n附注`);
     const tracker = new GoalTracker();
     tracker.initialize(wrappedTurn2);
     expect(tracker.getGoalSummary().goal).not.toMatch(SCAFFOLD_LEAK_RE);

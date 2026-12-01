@@ -17,8 +17,7 @@ const DIRTY_PATTERN_KEY_WHERE = DIRTY_PATTERN_KEY_TOKENS
   .map(() => 'INSTR(LOWER(pattern_key), ?) > 0')
   .join(' OR ');
 
-// schema.ts uses version 1 for the historical display snapshot cleanup.
-const DISTILL_SCAFFOLD_CLEANUP_VERSION = 2;
+const DISTILL_SCAFFOLD_CLEANUP = 'turn-scaffold-cleanup';
 
 /** ADR-034 Layer 1 + 4: cross-session signals, promotion gate, and usage voting. */
 export function applyDistillSignalsMigration(db: BetterSqlite3.Database, logger: Logger): void {
@@ -43,6 +42,10 @@ export function applyDistillSignalsMigration(db: BetterSqlite3.Database, logger:
         ON distill_suggestions(created_at);
       CREATE INDEX IF NOT EXISTS idx_distill_suggestions_pattern
         ON distill_suggestions(pattern_key, created_at);
+
+      CREATE TABLE IF NOT EXISTS distill_migrations (
+        migration TEXT PRIMARY KEY
+      );
 
       CREATE TABLE IF NOT EXISTS distill_skill_lifecycle (
         skill_name TEXT PRIMARY KEY,
@@ -88,15 +91,17 @@ export function applyDistillSignalsMigration(db: BetterSqlite3.Database, logger:
 
     // Only legacy rows are ambiguous. New keys can legitimately quote the same tags.
     const cleanup = db.transaction(() => {
-      const version = db.pragma('user_version', { simple: true }) as number;
-      if (version >= DISTILL_SCAFFOLD_CLEANUP_VERSION) return null;
+      const applied = db.prepare('SELECT 1 FROM distill_migrations WHERE migration = ?')
+        .get(DISTILL_SCAFFOLD_CLEANUP);
+      if (applied) return null;
       const removedSignals = db
         .prepare(`DELETE FROM distill_signals WHERE ${DIRTY_PATTERN_KEY_WHERE}`)
         .run(...DIRTY_PATTERN_KEY_TOKENS).changes;
       const removedSuggestions = db
         .prepare(`DELETE FROM distill_suggestions WHERE ${DIRTY_PATTERN_KEY_WHERE}`)
         .run(...DIRTY_PATTERN_KEY_TOKENS).changes;
-      db.pragma(`user_version = ${DISTILL_SCAFFOLD_CLEANUP_VERSION}`);
+      db.prepare('INSERT INTO distill_migrations (migration) VALUES (?)')
+        .run(DISTILL_SCAFFOLD_CLEANUP);
       return { removedSignals, removedSuggestions };
     }).immediate();
     if (!cleanup) return;
