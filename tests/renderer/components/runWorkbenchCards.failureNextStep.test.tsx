@@ -104,6 +104,18 @@ describe('failed background row: category reason + matching next step', () => {
       cleanup();
     }
   });
+
+  it.each([
+    ['zh', '原因：项目文件夹“记账”已被替换，请重新选择并确认。'],
+    ['en', 'Reason: Project folder “记账” has been replaced. Re-select and confirm it.'],
+  ] as const)('formats the project-folder reason label in %s', (language, reason) => {
+    const task = failedTask('PROJECT_SOURCE_TRUST:identity_changed:记账', language, { source: 'cron' });
+    const row = renderRow(task, language);
+
+    expect(row.textContent).toContain(reason);
+    expect(row.textContent).not.toContain('PROJECT_SOURCE_TRUST');
+    if (language === 'en') expect(row.textContent).not.toContain('：');
+  });
 });
 
 describe('failed background row: collapsed state hides the raw error, the toggle shows it verbatim', () => {
