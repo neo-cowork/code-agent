@@ -27,6 +27,13 @@ function formatModel(summary: TurnQualitySummary, language: Language, providerNa
   return provider ? `${resolveProviderIdLabel(provider, providerNames, language)}/${model}` : model;
 }
 
+/** 评分卡的 model 是宿主拼好的「provider/model」：只把开头的服务 id 换成名字。 */
+function formatPackedModel(target: string, language: Language, providerNames: ProviderDisplayNames): string {
+  const slash = target.indexOf('/');
+  if (slash <= 0) return target;
+  return `${resolveProviderIdLabel(target.slice(0, slash), providerNames, language)}${target.slice(slash)}`;
+}
+
 // user-directives 每轮无条件全量注入、不算本轮命中的记忆（同 MemorySourceChip 口径），
 // 计数与块数回退一律排除。
 function memoryItems(summary: TurnQualitySummary): TurnQualityMemoryItem[] {
@@ -296,7 +303,7 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
                 </span>
               </div>
               <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-zinc-600">
-                <span>{summary.agentScorecard.model}</span>
+                <span>{formatPackedModel(summary.agentScorecard.model, language, providerNames)}</span>
                 <span>memory {summary.agentScorecard.memoryUsed}</span>
                 <span>tools {summary.agentScorecard.toolsUsed}</span>
                 <span>warnings {summary.agentScorecard.warnings}</span>

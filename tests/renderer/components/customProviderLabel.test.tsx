@@ -17,6 +17,7 @@ import {
 import { TaskStrategySettingsPanel } from '../../../src/renderer/components/features/settings/tabs/TaskStrategySettingsPanel';
 import { BuiltinModelList, type BuiltinRow } from '../../../src/renderer/components/features/settings/tabs/VisualModelsSettings';
 import { buildModelProviderIdentity } from '../../../src/host/model/modelDecision';
+import { buildTurnQualitySummary } from '../../../src/host/agent/runtime/turnQuality';
 import { FallbackBanner } from '../../../src/renderer/components/features/chat/MessageBubble/FallbackBanner';
 import { RouteTraceChip } from '../../../src/renderer/components/features/chat/RouteTraceChip';
 import { encodeModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
@@ -504,19 +505,20 @@ describe('custom provider names in the fallback toast, error card, quality strip
 
   it.each(cases)('names the %s expanded quality strip for %s (%s)', (language, provider, displayName, label) => {
     useAppStore.setState({ language, developerMode: true, providerDisplayNames: namesFor(provider, displayName) });
-    const summary = {
-      memory: { mode: 'auto', blocks: [] },
-      strategy: { provider, model, profile: 'main' },
-      score: {
-        score: 80,
-        max: 100,
-        grade: 'good',
-        breakdown: [{ dimension: 'strategy', score: 16, max: 20, status: 'good', reasons: [] }],
-      },
-    } as unknown as TurnQualitySummary;
+    // 用宿主真实的 buildTurnQualitySummary 产出整份摘要（含 agentScorecard 里拼好的 provider/model）。
+    const summary: TurnQualitySummary = buildTurnQualitySummary({
+      turnQualityState: {},
+      memoryMode: 'auto',
+      modelConfig: { provider, model, adaptive: true },
+      contextHealth: {},
+      stats: { turnModelDecision: { strategyProfile: 'main', requestedProvider: provider, requestedModel: model } },
+      turn: { toolsUsedInTurn: [] },
+    } as never, { type: 'text', content: 'ok', actualProvider: provider, actualModel: model } as never);
+    expect(summary.agentScorecard?.model).toBe(`${provider}/${model}`);
     const { container } = render(<TurnQualityStrip summary={summary} />);
     fireEvent.click(container.querySelector('[aria-expanded]')!);
-    expect(container.textContent).toContain(`${label}/${model}`);
+    expect(container.textContent).toContain(`主任务策略 · ${label}/${model}`);
+    expect(container.textContent).toContain(`${label}/${model}memory`);
     expect(container.textContent).not.toMatch(/custom-/i);
   });
 
