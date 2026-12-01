@@ -77,9 +77,10 @@ export function accountNotConnected(
 }
 
 const FAILURE_TEXT: Record<Exclude<MailboxFailureCode, 'not_found'>, { read: string; send: string }> = {
+  // Also what a missing saved code reports: either way the mailbox has to be connected again.
   auth_failed: {
-    read: 'The mailbox authorization code was rejected.',
-    send: 'The mailbox authorization code was rejected.',
+    read: 'The mailbox authorization code was rejected or is no longer saved; the mailbox needs to be connected again with a new code on the Connectors page.',
+    send: 'The mailbox authorization code was rejected or is no longer saved; the mailbox needs to be connected again with a new code on the Connectors page.',
   },
   imap_disabled: {
     read: 'IMAP or SMTP is turned off for this mailbox.',
@@ -92,6 +93,10 @@ const FAILURE_TEXT: Record<Exclude<MailboxFailureCode, 'not_found'>, { read: str
   invalid_request: {
     read: 'The mailbox request was incomplete.',
     send: 'The message was incomplete: a subject and at least one recipient are needed.',
+  },
+  local_file_failed: {
+    read: 'The attachments could not be saved into the task folder on this computer.',
+    send: 'An attachment could not be read on this computer.',
   },
   server_error: {
     read: 'The mail server could not complete this request.',

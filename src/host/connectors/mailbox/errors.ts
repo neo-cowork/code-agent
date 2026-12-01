@@ -8,6 +8,7 @@ export type MailboxFailureCode =
   | 'network'
   | 'not_found'
   | 'invalid_request'
+  | 'local_file_failed'
   | 'server_error';
 
 export class MailboxOperationError extends Error {
@@ -45,6 +46,21 @@ const NETWORK_CODES = new Set([
   'ECONNECTION',
   'EDNS',
   'ETLS',
+]);
+
+// File-system codes: saving or reading a file on this computer failed, the mail server is not involved.
+const LOCAL_FILE_CODES = new Set([
+  'ENOSPC',
+  'EDQUOT',
+  'EACCES',
+  'EPERM',
+  'EROFS',
+  'EISDIR',
+  'ENOTDIR',
+  'EEXIST',
+  'EMFILE',
+  'ENFILE',
+  'ENAMETOOLONG',
 ]);
 
 function redactSecret(text: string, secret: string | null | undefined): string {
@@ -86,6 +102,9 @@ export function classifyMailboxError(error: unknown, secret: string | null): Mai
   }
   if ((code && NETWORK_CODES.has(code)) || /timeout|getaddrinfo|econnrefused|socket|network/i.test(raw)) {
     return new MailboxOperationError('network', message);
+  }
+  if (code && LOCAL_FILE_CODES.has(code)) {
+    return new MailboxOperationError('local_file_failed', message);
   }
   // The server answered, but refused or failed the request: not a connection problem.
   return new MailboxOperationError('server_error', message);

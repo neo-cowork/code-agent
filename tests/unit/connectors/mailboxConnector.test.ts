@@ -825,6 +825,21 @@ describe('mailbox connector over a fake IMAP server', () => {
     expect(server.commands.filter((name) => name === 'LOGIN').length).toBe(logins);
   });
 
+  it('mail tells the model to reconnect when the saved code is gone, without logging in', async () => {
+    const server = await startFakeImap({ messages: [{ uid: 4, subject: 'Routed', seen: false }] });
+    open.push(server);
+    useConnector(memoryStore(accountFor(server.port), null));
+    const handler = await mailModule.createHandler();
+    const listed = await handler.execute({ action: 'list_messages', account: USER }, toolCtx(os.tmpdir()), allowAll);
+    expect(listed.ok).toBe(false);
+    if (!listed.ok) {
+      expect(listed.code).toBe('auth_failed');
+      expect(listed.error).toContain('no longer saved');
+      expect(listed.error).toContain('connected again');
+    }
+    expect(server.commands).not.toContain('LOGIN');
+  });
+
   it('mail list_messages reports a refused search as a server error, not as an empty inbox', async () => {
     const server = await startFakeImap({ refuseSearch: true, messages: [{ uid: 4, subject: 'Hidden by the refusal', seen: false }] });
     open.push(server);
@@ -883,6 +898,39 @@ describe('mailbox connector over a fake IMAP server', () => {
     expect(server.fetched.filter((key) => key === '9:2').length).toBeGreaterThan(1);
     expect(await fs.readdir(dir)).toEqual([]);
     await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it('says an attachment could not be written on this computer, not that the mail server failed', async () => {
+    const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-readonly-'));
+    const server = await startFakeImap({
+      messages: [{
+        uid: 6,
+        subject: 'Cannot save',
+        seen: false,
+        parts: [
+          { type: 'text/plain', text: 'One file.' },
+          { type: 'application/pdf', filename: 'notes.pdf', content: Buffer.from('%PDF-1.1 notes') },
+        ],
+      }],
+    });
+    open.push(server);
+    await fs.chmod(parent, 0o500);
+    try {
+      const connector = useConnector(memoryStore(accountFor(server.port), CODE));
+      await expect(connector.execute('read_message', { uid: 6, attachmentDir: path.join(parent, 'mail-attachments', '6') }))
+        .rejects.toMatchObject({ code: 'local_file_failed' });
+      const handler = await mailModule.createHandler();
+      const read = await handler.execute({ action: 'read_message', account: USER, message_id: 6 }, toolCtx(parent), allowAll);
+      expect(read.ok).toBe(false);
+      if (!read.ok) {
+        expect(read.code).toBe('local_file_failed');
+        expect(read.error).toContain('could not be saved into the task folder');
+        expect(read.error).not.toContain('mail server');
+      }
+    } finally {
+      await fs.chmod(parent, 0o700);
+      await fs.rm(parent, { recursive: true, force: true });
+    }
   });
 
   it('reads a message whose server answers BODYSTRUCTURE NIL as one text part', async () => {
