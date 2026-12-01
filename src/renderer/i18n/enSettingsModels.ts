@@ -612,6 +612,7 @@ export const enSettingsModels = {
         unknownError: 'Unknown error',
         addServerSuccessPrefix: 'Server "',
         addServerSuccessSuffix: '" added',
+        returnToConnector: "Back on Connectors — {name}'s card is right here.",
         addServerFailed: 'Failed to add server',
       },
       trustSummary: {

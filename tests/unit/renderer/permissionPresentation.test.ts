@@ -490,9 +490,9 @@ describe('deletion consequence file count for multi-target rm', () => {
   it('管道喂入的 rm（ls | xargs rm）去掉数量，不写任何数字', () => {
     const request = deletionRequest('ls | xargs rm -rf');
     const consequence = permissionConsequence(request, zh);
-    expect(consequence).toBe('将永久删除 目标，不进回收站。');
+    expect(consequence).toBe('将永久删除多个文件，不进回收站。');
     expect(consequence).not.toContain('约');
-    expect(consequence).not.toContain('个文件');
+    expect(consequence).not.toMatch(/\d/u);
   });
 
   it('find -delete 解析不出 rm 目标：去掉数量，不写任何数字', () => {
@@ -500,9 +500,9 @@ describe('deletion consequence file count for multi-target rm', () => {
       commandSecurityFlags: ['recursive_delete_targeted'],
     });
     const consequence = permissionConsequence(request, zh);
-    expect(consequence).toBe('将永久删除 目标，不进回收站。');
+    expect(consequence).toBe('将永久删除多个文件，不进回收站。');
     expect(consequence).not.toContain('约');
-    expect(consequence).not.toContain('个文件');
+    expect(consequence).not.toMatch(/\d/u);
   });
 
   it('en: 单个确切目标显示 (1 file)，2 个显示 (2 files)', () => {
