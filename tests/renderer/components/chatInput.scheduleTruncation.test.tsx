@@ -217,7 +217,7 @@ describe('/schedule 解析回复撞 max_tokens', () => {
     ]);
   });
 
-  it('截断后原命令回到输入框、再按 Enter 出确认卡：卡旁不冒「上次输入框里还有文字」，成功后存稿删掉', async () => {
+  it('截断后原命令回到输入框、再按 Enter 出确认卡：卡旁不冒「上次输入框里还有一段内容」，成功后存稿删掉', async () => {
     localStorage.clear();
     h.chat
       .mockResolvedValueOnce(truncated).mockResolvedValueOnce(truncated)

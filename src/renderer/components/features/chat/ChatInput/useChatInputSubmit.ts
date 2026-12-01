@@ -564,7 +564,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         return;
       }
       addToInputHistory(commandValue);
-      // 与普通发送同一套草稿保管：解析期间存稿不被当成「上次输入框里还有文字」亮出来，
+      // 与普通发送同一套草稿保管：解析期间存稿不被当成「上次输入框里还有一段内容」亮出来，
       // 出了确认卡才删稿，失败保留（还回输入框的原命令重发时也不会闪那条提示）。
       onComposerDraftOptimisticClear?.();
       clearDraft();
