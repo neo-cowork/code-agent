@@ -8,6 +8,8 @@ import { invokeDomain } from '../../../../services/ipcService';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
+import type { Language } from '../../../../i18n';
+import { formatProviderDiagnosticLabel, type ProviderDisplayNames } from '../../../../i18n/providerDisplay';
 
 // 诊断命令格式化 helper（与 newCommands.ts 的 CLI 版对齐）
 export function fmtTokens(n: number): string {
@@ -46,7 +48,7 @@ function totalInputTokens(usage: BudgetStatusRaw['tokenUsage']): number {
   return (usage?.inputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheCreationTokens ?? 0);
 }
 
-export async function buildStatusText(): Promise<string> {
+export async function buildStatusText(language: Language, providerNames: ProviderDisplayNames): Promise<string> {
   const app = useAppStore.getState();
   const sessionId = useSessionStore.getState().currentSessionId ?? 'N/A';
   const health = app.contextHealth;
@@ -63,18 +65,18 @@ export async function buildStatusText(): Promise<string> {
   }
   return (
     `Status\n` +
-    `  Model:    ${app.modelConfig.provider}/${app.modelConfig.model}\n` +
+    `  Model:    ${formatProviderDiagnosticLabel(app.modelConfig.provider, providerNames, language)}/${app.modelConfig.model}\n` +
     `  Session:  ${sessionId}\n` +
     `  Tokens:   ${tokenLine}${costLine}${contextLine}`
   );
 }
 
-export async function buildCostText(): Promise<string> {
+export async function buildCostText(language: Language, providerNames: ProviderDisplayNames): Promise<string> {
   const app = useAppStore.getState();
   // 口径：BudgetService 是全局预算周期账本（与状态栏 CostDisplay 同源），不是单会话
   const lines = [
     'Cost (budget period)',
-    `  Model:    ${app.modelConfig.provider}/${app.modelConfig.model}`,
+    `  Model:    ${formatProviderDiagnosticLabel(app.modelConfig.provider, providerNames, language)}/${app.modelConfig.model}`,
   ];
   const budget = await fetchBudgetStatus();
   if (!budget) {
