@@ -111,7 +111,10 @@ describe('CronFeaturedTemplates · morning-triage 保存前复述确认卡', () 
     expect(getPendingRowValue('what')).toContain('未读邮件');
     expect(getPendingRowValue('what')).toContain('今天必须处理');
     expect(getPendingRowValue('when')).toContain('08:30');
-    expect(getPendingRowValue('notifyWhen')).toBe(chatInputZh.scheduleConfirm.fallbackNotifyWhen);
+    // 「什么变化值得通知」行读模板自带的缺省紧急判据（N-FIX-CRON-MORNING-TRIAGE-REALRUN-REALRUN），不再是兜底句
+    expect(getPendingRowValue('notifyWhen')).toBe(
+      '今天之内必须由我本人回复、决定或到场的事（例如今天截止的事项）才算今天必须处理；只有这类事才通知我',
+    );
     expect(getPendingRowValue('result')).toBe(chatInputZh.scheduleConfirm.reviewInbox);
 
     fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
@@ -302,7 +305,9 @@ describe('CronFeaturedTemplates · morning-triage 保存前复述确认卡', () 
     expect(getPendingRowValue('what')).toContain('morning triage');
     expect(getPendingRowValue('what')).toContain('Must handle today');
     expect(getPendingRowValue('when')).toContain('08:30');
-    expect(getPendingRowValue('notifyWhen')).toBe(chatInputEn.scheduleConfirm.fallbackNotifyWhen);
+    expect(getPendingRowValue('notifyWhen')).toBe(
+      'Only things I must personally reply to, decide on, or attend today (for example, anything due today) count as must-do today; notify me only for these',
+    );
     expect(getPendingRowValue('result')).toBe(chatInputEn.scheduleConfirm.reviewInbox);
     expect(mocks.createJob).toHaveBeenCalledTimes(0);
   });
