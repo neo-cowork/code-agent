@@ -2449,6 +2449,36 @@ describe('ModelRouter', () => {
       // 第二次来自缓存，provider 只被真实调用一次
       expect(xiaomiProvider.inference).toHaveBeenCalledTimes(1);
     });
+
+    // N-FIX-SCHEDULE-CMD-SWALLOWED-ON-TRUNCATION 返工：/schedule 截断后照提示马上重发，同一分钟内请求逐字相同，
+    // 缓存曾直接回放半截回复，provider 一次都没被问到。
+    it.each(['length', 'max_tokens'])('router.chat 回复撞上限（finishReason %s）不进缓存：同一请求再调一次必须真的再问 provider', async (finishReason) => {
+      const halfJson = '{"name":"每周邮件周报","description":"每周一上午 9 点汇总上周未读邮件","schedule":{"type":"cron","expression":"0 9 * * 1","timez';
+      const complete = '{"name":"每周邮件周报","schedule":{"type":"cron","expression":"0 9 * * 1"}}';
+      const xiaomiProvider = {
+        inference: vi.fn()
+          .mockResolvedValueOnce({ type: 'text', content: halfJson, truncated: true, finishReason })
+          .mockResolvedValueOnce({ type: 'text', content: complete, truncated: false, finishReason: 'stop' }),
+      } as any;
+      (router as any).providers.set('xiaomi', xiaomiProvider);
+      const request = {
+        provider: 'xiaomi' as ModelProvider,
+        model: 'neohorse-1.5-flash-preview',
+        messages: [
+          { role: 'system', content: '你是一个定时任务配置助手。只返回一个 JSON 对象。' },
+          { role: 'user', content: '每周一上午9点，把上周的未读邮件汇总成一份周报' },
+        ],
+        maxTokens: 4096,
+      };
+
+      expect(await router.chat(request)).toEqual({ content: halfJson, finishReason });
+      expect(await router.chat(request)).toEqual({ content: complete, finishReason: 'stop' });
+      expect(xiaomiProvider.inference).toHaveBeenCalledTimes(2);
+
+      // 完整回复照常进缓存：第三次同一请求命中，不再打 provider（保护原有功能）
+      expect(await router.chat(request)).toEqual({ content: complete, finishReason: 'stop' });
+      expect(xiaomiProvider.inference).toHaveBeenCalledTimes(2);
+    });
   });
 
   // --------------------------------------------------------------------------

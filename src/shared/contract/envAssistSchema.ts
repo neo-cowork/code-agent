@@ -9,11 +9,13 @@ export const EnvAssistNoticeSchema = z.object({
   sentenceKey: z.string(), sentenceParams: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
   progress: z.object({ percent: z.number().min(0).max(100) }).optional(),
   action: z.object({
-    kind: z.enum(['open_settings_pane', 'request_grant', 'reauthorize', 'open_app_settings', 'restart_and_continue', 'recheck', 'skip_step']),
+    kind: z.enum(['open_settings_pane', 'request_grant', 'reauthorize', 'open_app_settings', 'confirm_model_switch', 'restart_and_continue', 'recheck', 'skip_step']),
     labelKey: z.string(),
     payload: z.union([
       z.object({ pane: z.enum(['automation', 'calendars', 'accessibility', 'screenCapture', 'inputMonitoring', 'notifications', 'filesAndFolders', 'fullDiskAccess', 'network']) }),
-      z.object({ serverName: z.string(), requiredScope: z.string().optional() }), z.object({ route: z.string() }),
+      z.object({ serverName: z.string(), requiredScope: z.string().optional() }),
+      z.object({ route: z.string() }),
+      z.object({ provider: z.string().min(1), model: z.string().min(1) }),
     ]).optional(),
   }).optional(),
   resume: z.object({ mode: z.enum(['auto', 'manual']), parkId: z.string().optional(), deadlineAt: z.number().optional() }),
