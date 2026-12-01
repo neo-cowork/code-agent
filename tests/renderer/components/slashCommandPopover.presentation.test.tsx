@@ -273,8 +273,8 @@ describe('SlashCommandPopover 诊断输出里的自定义服务名', () => {
     }
   });
 
-  it('/model keeps placeholder-like text in a provider name', async () => {
-    appState.modelConfig = { provider: 'custom-provider', model: 'relay-model' };
+  it('/model keeps placeholder-like text in a provider name and a model id', async () => {
+    appState.modelConfig = { provider: 'custom-provider', model: 'relay-{provider}-model' };
     appState.providerDisplayNames = { 'custom-provider': '公司{model}内网' };
     render(
       <SlashCommandPopover
@@ -290,6 +290,6 @@ describe('SlashCommandPopover 诊断输出里的自定义服务名', () => {
     );
     fireEvent.click(document.querySelector('[data-slash-command-id="model"]')!);
     await waitFor(() => expect(sessionState.addMessage).toHaveBeenCalledTimes(1));
-    expect(sessionState.addMessage.mock.calls[0][0].content).toContain('当前模型: 公司{model}内网 (custom-provider)/relay-model');
+    expect(sessionState.addMessage.mock.calls[0][0].content).toContain('当前模型: 公司{model}内网 (custom-provider)/relay-{provider}-model');
   });
 });

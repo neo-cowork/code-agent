@@ -591,8 +591,8 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
       action: () => {
         const { modelConfig: mc, providerDisplayNames } = useAppStore.getState();
         const provider = formatProviderDiagnosticLabel(mc.provider, providerDisplayNames, language);
-        // 用户起的服务名最后填：名字里带 {model} 字样也不会被再替换一次。
-        writeAssistant(t.slashDiagnostics.modelSwitchHint.replace('{model}', mc.model).replace('{provider}', provider));
+        // 只在模板片段里替换：服务名、模型 id 里带 {model}/{provider} 字样都原样显示。
+        writeAssistant(t.slashDiagnostics.modelSwitchHint.split('{provider}').map((part) => part.replace('{model}', mc.model)).join(provider));
       },
     },
     {

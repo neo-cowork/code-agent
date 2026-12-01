@@ -11,6 +11,9 @@ import { useI18n } from '../hooks/useI18n';
 import type { Language, Translations } from '../i18n';
 import { resolveProviderIdLabel, type ProviderDisplayNames } from '../i18n/providerDisplay';
 import { useAppStore } from '../stores/appStore';
+import { createLogger } from '../utils/logger';
+
+const logger = createLogger('ProviderStatusNotice');
 
 // T7：识图预处理全失败是两个新 category，语义上不是"从 A 切到 B"（没有目标模型），
 // 走独立的 message + 「去设置」action，不套用 from/to 模板。
@@ -93,7 +96,10 @@ export function ProviderStatusNotice(): null {
         }
         useAppStore.setState({ providerDisplayNames: names });
       })
-      .catch(() => { /* 读不到设置时保留上一份名字；没起名的服务照样显示本地化的兜底名 */ });
+      .catch((error: unknown) => {
+        // 读不到设置时保留上一份名字（下次关设置再读）；没起名的服务照样显示本地化的兜底名。
+        logger.warn('Provider display names not refreshed', { error: error instanceof Error ? error.message : String(error) });
+      });
     return () => { active = false; };
   }, [settingsOpen]);
   useEffect(() => {

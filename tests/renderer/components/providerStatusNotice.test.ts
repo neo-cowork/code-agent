@@ -162,6 +162,17 @@ describe('ProviderStatusNotice', () => {
     expect(toastInfo.mock.calls[0][0]).not.toMatch(/custom-/i);
   });
 
+  it('keeps the previous names and logs a warning when settings cannot be read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    useAppStore.setState({ showSettings: false, providerDisplayNames: { 'custom-provider': '公司内网' } });
+    ipc.invokeDomain.mockRejectedValue(new Error('settings unavailable'));
+    render(createElement(ProviderStatusNotice));
+    await waitFor(() => expect(warn.mock.calls.flat().join(' ')).toContain('Provider display names not refreshed'));
+    expect(JSON.stringify(warn.mock.calls)).toContain('settings unavailable');
+    expect(useAppStore.getState().providerDisplayNames).toEqual({ 'custom-provider': '公司内网' });
+    warn.mockRestore();
+  });
+
   it('re-reads provider names after settings close', async () => {
     ipc.settings.models.providers = {};
     ipc.invokeDomain.mockImplementation(async (_domain: string, action: string) => (action === 'get' ? ipc.settings : undefined));
