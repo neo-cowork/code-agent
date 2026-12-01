@@ -158,6 +158,7 @@ import {
   createHostDelegationRuntime,
   stripDelegationOriginContext,
 } from '../../host/services/delegation/delegationDrainHooks';
+import { addDelegationModelNote, readDelegationSource } from '../../host/services/delegation/delegationDelivery';
 
 export type { PendingLocalToolCall } from './agentBridgeToolDispatch';
 
@@ -331,7 +332,8 @@ function toWorkbenchMetadata(context?: ConversationEnvelopeContext): MessageMeta
   if (context.runtimeInput) {
     workbench.runtimeInputMode = context.runtimeInput.mode;
   }
-  if (context.memoryTainted === true) workbench.memoryTainted = true;
+  if (context.memoryTainted === true || context.mcpAppSource) workbench.memoryTainted = true;
+  if (typeof context.mcpAppSource === 'string') workbench.mcpAppSource = context.mcpAppSource;
   if (context.voiceInput) {
     workbench.voiceInput = { ...context.voiceInput };
   }
@@ -1436,9 +1438,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // ── 构建消息历史（多轮上下文）──
       const requestAttachments = body.attachments ?? [];
       const persistedAttachments = sanitizeAttachmentsForPersistence(requestAttachments);
-      const visiblePrompt = stripInlineAttachmentBlocks(prompt);
-      // 只发文件时没有文字可做标题：退回首个附件名，不能落空串。
-      // 截图/图片批注带的隐藏 <appshot> 块不是标题材料：先剥掉再取，剥空（纯截图）才退到附件名。
+      const delegationSource = config.delegationOrigin && readDelegationSource(getDatabase().getDb(), config.delegationOrigin, sessionId,
+        (originSessionId) => getDatabase().getSession(originSessionId, { includeDeleted: true })?.title);
+      const visiblePrompt = delegationSource ? prompt : stripInlineAttachmentBlocks(prompt);
       const draftTitle = buildSessionTitle(visiblePrompt, requestAttachments[0]?.name);
       const msgId = clientMessageId || generateMessageId();
       // ADR-040：renderer 只报它诚实知道的坐标，revision 在这里读源文件现算。
@@ -1446,9 +1448,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const artifactLocator = body.context?.localityAnchor
         ? await upgradeLegacyAnchor(body.context.localityAnchor)
         : null;
-      // UX round2 20f：workbench chip 行数据（专家/skills/连接器/pin/命令）此前只进了
-      // 外部引擎分支（messageMetadata），原生 loop 的 user message 不落 metadata，
-      // 重开会话后用户消息上方的 chip 行丢失——这里与桌面 agentAppService 对齐。
+      // Persist workbench and host provenance for conversation reloads.
       const userWorkbench = toWorkbenchMetadata(body.context)?.workbench;
       const pinnedLibraryItems = getPinnedLibrarySnapshot(sessionId);
       const userMessageMetadata: MessageMetadata | undefined = (() => {
@@ -1457,6 +1457,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           : undefined;
         const metadata: MessageMetadata = {
           ...(workbench ? { workbench } : {}),
+          ...(delegationSource ? { delegationSource } : {}),
           ...(artifactLocator ? { artifactLocator } : {}),
         };
         return Object.keys(metadata).length > 0 ? metadata : undefined;
@@ -1529,7 +1530,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       )?.turnSystemContext ?? capabilityContextLines;
       // FB-523：桌面主链不经 appService.sendMessage，/init-memory 等内置命令在此展开（仅模型面）
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_slash_expand');
-      const slashExpandedPrompt = await expandSlashPromptForModel(visiblePrompt, resolvedProject);
+      const slashExpandedPrompt = delegationSource ? addDelegationModelNote(visiblePrompt, delegationSource) : await expandSlashPromptForModel(visiblePrompt, resolvedProject);
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_loop_setup');
       const modelFacePrompt = missingAttachmentContext.length > 0
         ? wrapWithTurnSystemContext(missingAttachmentContext, slashExpandedPrompt)
@@ -1537,7 +1538,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       deps.publishCompanionEvent?.(sessionId, 'message', { event: userMsg, runId: runContext.runId });
       const messages = [
         ...history,
-        modelFacePrompt === visiblePrompt ? userMsg : { ...userMsg, content: modelFacePrompt },
+        delegationSource || modelFacePrompt === visiblePrompt ? userMsg : { ...userMsg, content: modelFacePrompt },
       ] as import('../../shared/contract').Message[];
       const isNewSession = history.length === 0;
 

@@ -569,6 +569,7 @@ export const IACTNavCard: React.FC<{ href: string; children: React.ReactNode }> 
 // neo:// 是自定义 scheme，react-markdown 默认 urlTransform 白名单仅 http/https/mailto/xmpp，
 // 会把 neo:// 剥成空 href 导致卡片不渲染；放行 neo://，其余仍走默认净化（实现见 MarkdownCore）。
 const NEO_URL_SCHEMES = ['neo://'];
+const FILE_ACTION_HREF_PREFIXES = ['!open:', '!open?', '!preview:', '!preview?'];
 
 const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
   markdownCore,
@@ -621,6 +622,7 @@ const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
       math
       breaks
       allowSchemes={NEO_URL_SCHEMES}
+      allowHrefPrefixes={FILE_ACTION_HREF_PREFIXES}
       components={offsetComponents}
     />
   );
@@ -682,6 +684,7 @@ function MarkdownContent({
           math
           breaks
           allowSchemes={NEO_URL_SCHEMES}
+          allowHrefPrefixes={FILE_ACTION_HREF_PREFIXES}
           components={components}
         />
       );

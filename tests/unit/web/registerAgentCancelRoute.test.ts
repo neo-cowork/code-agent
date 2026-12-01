@@ -17,6 +17,15 @@ import { DurableRunRepository } from '../../../src/host/services/core/repositori
 import { saveStreamSnapshot } from '../../../src/host/session/streamSnapshot';
 import { withDurableSessionReplayPayload } from '../../../src/web/helpers/durableSessionPayload';
 import { createAgentDurableRouteRunLifecycle } from '../../../src/web/routes/agentDurableRouteLifecycle';
+import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
+import type { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import type { AgentEvent, AppSettings } from '../../../src/shared/contract';
+import {
+  deliverForegroundPermissionResponse,
+  listForegroundPermissionRequests,
+  registerForegroundPermissionIsland,
+  unregisterForegroundPermissionIsland,
+} from '../../../src/web/foregroundPermissionRegistry';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -608,6 +617,110 @@ describe('registerAgentCancelRoute honest cancel settlement (A3)', () => {
       expect(cascade).toHaveBeenCalledWith('session-cascade');
     } finally {
       cascade.mockRestore();
+    }
+  });
+
+  function backgroundLaneIsland(resolveRow: () => number, onEvent: (event: AgentEvent) => void): OrchestratorPermissionIsland {
+    return new OrchestratorPermissionIsland({
+      getSettings: () => ({
+        permissions: { autoApprove: { read: false, write: false, execute: false, network: false }, blockedCommands: [], devModeAutoApprove: false },
+      } as unknown as AppSettings),
+      injectedPendingApprovalRepo: { insert: vi.fn(), resolve: resolveRow } as unknown as PendingApprovalRepository,
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'async_agent',
+      hasApprovalUi: () => true,
+      onEvent,
+    });
+  }
+
+  /** 后台子代理（带 agentId/runId 身份）把周报写到项目外：交互审批，挂在会话岛上。 */
+  function askBackgroundWrite(island: OrchestratorPermissionIsland, sessionId: string, toolCallId: string) {
+    return island.requestPermission({
+      type: 'file_write',
+      tool: 'Write',
+      details: { path: '~/outside-workspace/report-A.md' },
+      sessionId,
+      agentId: 'subagent-bg-1',
+      runId: 'bg-run-1',
+      parentToolUseId: toolCallId,
+      forceConfirm: true,
+    });
+  }
+
+  // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1：前台回复已收线、会话岛上只剩后台子代理的审批卡时按 Stop。
+  // 先发后台 abort，再整岛收回卡（resolved:true + 台账 rejected/run cancelled）并注销岛，之后的「允许」送不到。
+  it('Stop while idle withdraws the background-lane card still registered for the session', async () => {
+    const sessionId = 'session-bg-card';
+    const order: string[] = [];
+    const cascade = vi.spyOn(getTaskManager(), 'cancelSessionBackgroundWork').mockImplementation(() => {
+      order.push('background-abort');
+      return Promise.resolve();
+    });
+    const events: AgentEvent[] = [];
+    const resolveRow = vi.fn(() => 1);
+    const island = backgroundLaneIsland(resolveRow, (event) => {
+      if (event.type === 'permission_request' && event.data?.resolved) order.push('card-withdrawn');
+      events.push(event);
+    });
+    const approval = askBackgroundWrite(island, sessionId, 'call-write-1');
+    await vi.waitFor(() => expect(island.listPendingRequests()).toHaveLength(1));
+    const [request] = island.listPendingRequests();
+    registerForegroundPermissionIsland(sessionId, island);
+    // 前台 run 收线（agent.ts finally 同款）：后台 lane 的卡放过，岛继续注册。
+    island.drainPendingPermissions('deny', { skipBackgroundLanes: true });
+    expect(listForegroundPermissionRequests().map((pending) => pending.id)).toEqual([request!.id]);
+
+    try {
+      await start(new RunRegistry());
+      const response = await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(order).toEqual(['background-abort', 'card-withdrawn']);
+      await expect(approval).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(events).toContainEqual({ type: 'permission_request', data: { ...request, resolved: true } });
+      expect(resolveRow).toHaveBeenCalledWith(expect.objectContaining({ id: request!.id, status: 'rejected', feedback: 'run cancelled' }));
+      expect(listForegroundPermissionRequests()).toEqual([]);
+      expect(deliverForegroundPermissionResponse(sessionId, request!.id, 'allow')).toBeUndefined();
+    } finally {
+      cascade.mockRestore();
+    }
+  });
+  // r1（PR#4264 I1）：前台 run 还在收尾时按 Stop：卡照样收回，但岛不注销——注册归这条 run 自己的收线清理管。
+  // 收尾期间又抛出的审批必须仍然送得到；注销了的话这张卡点了没反应，交互审批又无超时，永久挂住。
+  it('Stop while a foreground run is still settling withdraws cards but keeps its island reachable', async () => {
+    const sessionId = 'session-bg-card-live';
+    const cascade = vi.spyOn(getTaskManager(), 'cancelSessionBackgroundWork').mockResolvedValue(undefined);
+    const island = backgroundLaneIsland(vi.fn(() => 1), () => {});
+    const first = askBackgroundWrite(island, sessionId, 'call-write-1');
+    await vi.waitFor(() => expect(island.listPendingRequests()).toHaveLength(1));
+    registerForegroundPermissionIsland(sessionId, island);
+    const registry = new RunRegistry();
+    const handle = registry.start({ runId: 'run-live-settling', sessionId, workspace: '/tmp/native-run-workspace' });
+    // cancel 已送达但 run 还没收线（与 'returns cancel_requested when settlement times out' 同形）。
+    await handle.attach({ cancel: async () => {} });
+
+    try {
+      await start(registry);
+      const response = await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      });
+
+      expect(response.status).toBe(202);
+      await expect(first).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      const late = askBackgroundWrite(island, sessionId, 'call-write-2');
+      await vi.waitFor(() => expect(island.listPendingRequests()).toHaveLength(1));
+      const [lateRequest] = island.listPendingRequests();
+      expect(deliverForegroundPermissionResponse(sessionId, lateRequest!.id, 'deny')).toBe('delivered');
+      await expect(late).resolves.toMatchObject({ approved: false, denialSource: 'user' });
+    } finally {
+      cascade.mockRestore();
+      unregisterForegroundPermissionIsland(sessionId, island);
     }
   });
 });

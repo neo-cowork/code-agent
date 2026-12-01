@@ -194,6 +194,23 @@ describe('AgentRunController 断流后的 surface 终态兜底', () => {
     expect(sendSSE).not.toHaveBeenCalled();
   });
 
+  // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1：后台子代理在前台回复收线后才结束（批准后写完 / 被拒或改向后中止），
+  // 批处理器已 destroy、per-run 流已关——subagent_run_end 必须照样包成 agent:event 广播，renderer 才收得了这条 lane。
+  it('收线后的后台 lane subagent_run_end 仍要包成 agent:event 广播', () => {
+    const controller = createController(false, true);
+    controller.markSettled();
+    controller.destroy();
+    const data = { agentId: 'subagent-bg-1', runId: 'run-1', status: 'cancelled' as const, error: 'cancelled' };
+    controller.emitAgentEvent({ type: 'subagent_run_end', data });
+
+    expect(broadcastSSE).toHaveBeenCalledWith('agent:event', expect.objectContaining({
+      type: 'subagent_run_end',
+      data,
+      sessionId: 'session-1',
+    }));
+    expect(sendSSE).not.toHaveBeenCalled();
+  });
+
   it('镜像轮不因为断流而广播两遍', () => {
     createController(true, true).emitSSE('surface_execution', surfaceEvent);
 

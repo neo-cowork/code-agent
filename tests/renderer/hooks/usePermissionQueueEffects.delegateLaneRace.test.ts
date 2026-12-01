@@ -104,6 +104,23 @@ describe('delegate_task lane approval vs foreground stream_end (F06 a2 order)', 
       .toEqual(['perm-1c547691-07d3-4efe-8ef6-6e2f74dbe17a']);
   });
 
+  it('keeps pending and queued connector view approvals through foreground completion', () => {
+    const deps = productionDeps();
+    const pending: PermissionRequest = { ...foregroundRequest(), id: 'connector-click', outsideAgentTurn: true, turnOrigin: undefined };
+    const queued: PermissionRequest = { ...pending, id: 'second-connector-click' };
+    applyPermissionQueueEvent({ type: 'permission_request', data: pending, sessionId: SESSION }, deps);
+    applyPermissionQueueEvent({ type: 'permission_request', data: queued, sessionId: SESSION }, deps);
+    applyPermissionQueueEvent({ type: 'permission_request', data: foregroundRequest(), sessionId: SESSION }, deps);
+
+    applyPermissionQueueEvent({ type: 'agent_complete', data: null, sessionId: SESSION }, deps);
+    applyPermissionQueueEvent({ type: 'stream_end', data: null, sessionId: SESSION }, deps);
+
+    expect(useAppStore.getState().pendingPermissionRequest?.id).toBe(pending.id);
+    expect(useAppStore.getState().queuedPermissionRequests[SESSION]?.map(({ id }) => id)).toEqual([queued.id]);
+    applyPermissionQueueEvent({ type: 'permission_request', data: { ...pending, resolved: true }, sessionId: SESSION }, deps);
+    expect(useAppStore.getState().pendingPermissionRequest).toBeNull();
+  });
+
   it('still clears a genuine foreground card at stream_end', () => {
     const deps = productionDeps();
     applyPermissionQueueEvent({ type: 'permission_request', data: foregroundRequest(), sessionId: SESSION }, deps);
