@@ -20,7 +20,7 @@ export async function enableOAuthMcpServer(
   const coordinator = getMcpOAuthCoordinator();
   const cancelAuthorization = () => {
     coordinator.cancelFlowForServerIdentity(serverIdentity);
-    cancelPendingMcpOAuthConsent(serverName);
+    cancelPendingMcpOAuthConsent(serverName, 'mcp');
   };
   signal.addEventListener('abort', cancelAuthorization, { once: true });
   try {
