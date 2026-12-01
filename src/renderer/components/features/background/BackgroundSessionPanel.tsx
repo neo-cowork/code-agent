@@ -13,7 +13,7 @@ import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 
 import React from 'react';
 import { useSessionStore } from '../../../stores/sessionStore';
-import { Play, CheckCircle, XCircle, Loader2, X, Square, Trash2 } from 'lucide-react';
+import { Play, CheckCircle, CircleStop, XCircle, Loader2, X, Square, Trash2 } from 'lucide-react';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { Z_LAYERS } from '../../../styles/zLayers';
 import { useI18n } from '../../../hooks/useI18n';
@@ -53,9 +53,9 @@ interface BackgroundFailureDetails {
 function resolveBackgroundTaskStatusLine(
   session: Pick<BackgroundSessionInfo, 'status' | 'completionMessage'>,
   labels: BackgroundTaskLineLabels,
-  opts: { taskCancelled: boolean; toolStepOutcome?: { failed: number; total: number }; language: 'zh' | 'en' },
+  terminal: ReturnType<typeof resolveBackgroundTerminalKey>,
+  language: 'zh' | 'en',
 ): { isRunning: boolean; line: string; failure?: BackgroundFailureDetails } {
-  const terminal = resolveBackgroundTerminalKey(session, opts);
   if (!terminal) return { isRunning: true, line: '' };
   const isRunning = session.status === 'running' && terminal !== 'cancelled-by-user';
   if (terminal === 'cancelled-by-user') return { isRunning, line: labels.words.cancelled };
@@ -63,7 +63,7 @@ function resolveBackgroundTaskStatusLine(
   if (message === BACKGROUND_TASK_DELETE_INCOMPLETE) return { isRunning: false, line: labels.deleteIncomplete };
   if (message === RUN_ERROR_CODE_MAX_ITERATIONS) return { isRunning: false, line: labels.maxIterations };
   if (message && session.status === 'failed') {
-    const { reason, category, detail } = describeBackgroundFailure(message, opts.language);
+    const { reason, category, detail } = describeBackgroundFailure(message, language);
     return { isRunning: false, line: reason || labels.blockedReason[category], failure: { category, detail } };
   }
   if (message) return { isRunning: false, line: message };
@@ -97,6 +97,7 @@ interface BackgroundSessionItemProps {
   onStop: () => void;
   onClear: () => void;
   line: string;
+  cancelled: boolean;
   failure?: BackgroundFailureDetails;
   foregroundAria: string;
   stopAria: string;
@@ -110,6 +111,7 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
   onStop,
   onClear,
   line,
+  cancelled,
   failure,
   foregroundAria,
   stopAria,
@@ -117,7 +119,7 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
 }) => {
   const { t } = useI18n();
   const [rawErrorOpen, setRawErrorOpen] = React.useState(false);
-  const statusIcon = {
+  const statusIcon = cancelled ? <CircleStop className="w-4 h-4 text-zinc-400" /> : {
     running: <Loader2 className="w-4 h-4 animate-spin text-badge-info" />,
     completed: <CheckCircle className="w-4 h-4 text-badge-success" />,
     failed: <XCircle className="w-4 h-4 text-badge-danger" />,
@@ -229,7 +231,7 @@ export const BackgroundSessionPanel: React.FC = () => {
     (session.completionMessage === BACKGROUND_TASK_DELETE_INCOMPLETE ? deleteIncompleteFileNames(session.leftoverPaths) : undefined)
     ?? getDisplaySessionTitle(liveSessions.find((item) => item.id === session.sessionId)?.title || session.title, language)
   );
-  // 前台已判定停止、但后台条目还没被 host 收尾时，行里的词先跟终态走（只改词，不动 Stop/Clear 按钮）
+  // 前台已判定停止时，行里的词和图标先跟终态走，Stop/Clear 按钮仍跟随 host。
   const sessionStates = useTaskStore((state) => state.sessionStates);
   const stepOutcomes = useBackgroundStepOutcomes(backgroundSessions);
   const [isMinimized, setIsMinimized] = React.useState(false);
@@ -312,15 +314,11 @@ export const BackgroundSessionPanel: React.FC = () => {
 
           <div className="p-2 space-y-2 max-h-80 overflow-y-auto">
             {backgroundSessions.map((session) => {
-              const { isRunning, line, failure } = resolveBackgroundTaskStatusLine(
-                session,
-                lineLabels,
-                {
-                  taskCancelled: sessionStates[session.sessionId]?.status === 'cancelled',
-                  toolStepOutcome: stepOutcomes[session.sessionId],
-                  language,
-                },
-              );
+              const terminal = resolveBackgroundTerminalKey(session, {
+                taskCancelled: sessionStates[session.sessionId]?.status === 'cancelled',
+                toolStepOutcome: stepOutcomes[session.sessionId],
+              });
+              const { isRunning, line, failure } = resolveBackgroundTaskStatusLine(session, lineLabels, terminal, language);
               return (
                 <BackgroundSessionItem
                   key={session.sessionId}
@@ -330,6 +328,7 @@ export const BackgroundSessionPanel: React.FC = () => {
                   onStop={() => void stopBackgroundSession(session.sessionId)}
                   onClear={() => void dismissBackgroundSession(session.sessionId)}
                   line={isRunning ? formatBackgroundDuration(session.startedAt, now, durationLabels) : line}
+                  cancelled={terminal === 'cancelled-by-user'}
                   failure={isRunning ? undefined : failure}
                   foregroundAria={t.backgroundPanel.foregroundAria.replace('{title}', titleOf(session))}
                   stopAria={t.backgroundPanel.stopAria.replace('{title}', titleOf(session))}
