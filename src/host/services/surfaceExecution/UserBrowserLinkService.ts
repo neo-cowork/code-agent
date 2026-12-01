@@ -21,6 +21,7 @@ import {
   type KeptBrowserRegistry,
   type KeptResultPageSnapshot,
 } from './keptBrowserRegistry';
+import { waitForPanelBindingSetup } from './managedBrowserWindowLifecycle';
 import {
   getSurfaceExecutionRuntime,
   type SurfaceExecutionRuntime,
@@ -399,7 +400,7 @@ export class UserBrowserLinkService {
     return this.shellExitCleanup ??= Promise.all(
       Array.from(this.runs, ([conversationId, run]) => this.finish(conversationId, run, reason).catch((error: unknown) => {
         logger.warn('Failed to end browser panel on shell exit', {
-          error: error instanceof Error ? error.name : 'unknown',
+          error,
         });
       })),
     ).then(() => undefined);
@@ -419,6 +420,8 @@ export class UserBrowserLinkService {
       cancellationError = error;
     }
     try {
+      // Daemon idle rechecks must still see this run while CDP setup can create a child.
+      if (reason === 'shell-exit') await waitForPanelBindingSetup(run.identity);
       await this.runtime.endRun(run.identity, reason === 'shell-exit' ? 'surface-shell-exit' : undefined);
     } finally {
       this.registry.unregister(run.identity.runId, run.handle);

@@ -24,6 +24,7 @@ import {
 import { SURFACE_USER_BROWSER_AGENT_ID } from '../../../../../../src/shared/contract/surfaceExecution';
 
 const children: ChildProcess[] = [];
+let holdLaunch: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
 const playwrightClose = vi.fn(() => new Promise<void>(() => {}));
 vi.mock('../../../../../../src/host/services/infra/browser/browserLaunchHelpers', async (original) => ({
   ...await original<object>(),
@@ -33,6 +34,10 @@ vi.mock('../../../../../../src/host/services/infra/browser/browserLaunchHelpers'
     await once(child, 'spawn');
     input.onProcessStart(child);
     child.once('exit', (code, signal) => input.onProcessExit(child, code, signal));
+    if (holdLaunch) {
+      holdLaunch.started.resolve();
+      await holdLaunch.resume.promise;
+    }
     return {
       browser: { close: playwrightClose, isConnected: () => true } as unknown as Browser,
       context: {
@@ -58,6 +63,7 @@ async function expectTerminated(child: ChildProcess): Promise<void> {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const child of children.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = once(child, 'exit');
@@ -206,6 +212,36 @@ describe('detached shell with shared production browser bindings', () => {
     }
     return { child, key, endAgent, links, service };
   }
+
+  it('holds daemon residency until panel browser startup settles after shell exit', async () => {
+    vi.stubEnv('CODE_AGENT_BROWSER_PROVIDER', 'system-chrome-cdp');
+    holdLaunch = { started: Promise.withResolvers(), resume: Promise.withResolvers() };
+    const registry = getApplicationRunRegistry();
+    const links = getUserBrowserLinkService();
+    const opening = links.open({ conversationId: 'panel-starting', workspace, url });
+    const cancelledOpening = expect(opening).rejects.toThrow();
+    await holdLaunch.started.promise;
+
+    const child = children.at(-1)!;
+    const duringIdleTransition = vi.fn(() => expect(registry.size).toBe(0));
+    registry.onIdleTransition(duringIdleTransition);
+    const detached = closeDetachedManagedBrowsers('shell-exit-resident');
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(registry.size).toBe(1);
+      expect(registry.last()?.cancellationRequested).toBe(true);
+      expect(duringIdleTransition).not.toHaveBeenCalled();
+      expect(child.signalCode).toBeNull();
+    } finally {
+      holdLaunch.resume.resolve();
+      holdLaunch = undefined;
+      await cancelledOpening;
+    }
+
+    expect((await detached).closed).toBe(1);
+    expect(duringIdleTransition).toHaveBeenCalledOnce();
+    await expectTerminated(child);
+  });
 
   it('keeps the panel hold after the agent ends, then closes Chrome on shell exit', async () => {
     const { child, key, endAgent, links } = await shareKeptBrowser('idle-with-panel');

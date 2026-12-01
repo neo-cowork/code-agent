@@ -28,7 +28,7 @@ import { importBrowserStorageStateForOrigin } from './CronBrowserLoginState';
 import { MANAGED_BROWSER_DEFAULT_LEASE_TTL_MS } from '../infra/browser/managedBrowserHelpers';
 import { getKeptBrowserRegistry, type KeptBrowserRegistry } from './keptBrowserRegistry';
 import { captureKeptResultSnapshot } from './keptResultSnapshot';
-import { releaseManagedBrowserWindow, withTakeoverHandoffNote } from './managedBrowserWindowLifecycle';
+import { releaseManagedBrowserWindow, trackPanelBindingSetup, withTakeoverHandoffNote } from './managedBrowserWindowLifecycle';
 import { compactSurfaceExecutionMetadata } from '../../../shared/utils/surfaceExecutionProjection';
 
 const DEFAULT_PROVIDER = 'system-chrome-cdp';
@@ -311,7 +311,7 @@ export class ManagedBrowserProviderAdapter {
 
   async execute(input: ManagedBrowserActionInput): Promise<ToolExecutionResult> {
     try {
-      const binding = await this.ensureBinding(input.identity);
+      const binding = await trackPanelBindingSetup(input.identity, () => this.ensureBinding(input.identity));
       const takeoverHandoffNote = binding.claimedTakeoverPark === true;
       if (takeoverHandoffNote && input.action !== 'get_dom_snapshot') {
         return withTakeoverHandoffNote({ success: false }, true);
