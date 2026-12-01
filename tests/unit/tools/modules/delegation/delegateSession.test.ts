@@ -632,7 +632,8 @@ describe('delegate_session create_new title (short topic)', () => {
     vi.mocked(getHostUiLocale).mockReturnValueOnce('zh');
     const { db, createSession } = createNewFixture();
     try {
-      const result = await delegateSessionModule.createHandler().execute(
+      const handler = await delegateSessionModule.createHandler();
+      const result = await handler.execute(
         { action: 'create_new', content: 'Delete 草稿2.tmp from the Desktop folder.' },
         ctx,
         async () => ({ allow: true }),
