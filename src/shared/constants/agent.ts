@@ -128,8 +128,9 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v164: queue_when_full says "otherwise do not pass it" (paid for by a shorter delegate_task description, CORE tool table unchanged).
 // sys-v165: queue_when_full keys only on the user's explicit reply to queue, not on the model judging whether background tasks are full.
 // sys-v166: integrate Whisper default model guidance with main's prompt changes.
-// sys-v167: integrate main's prompt changes with direct mailbox tool descriptions.
-export const PROMPT_VERSION = 'sys-v167' as const;
+// sys-v167: guide user-facing replies away from execution details and internal paths.
+// sys-v168: combine main communication guidance with direct mailbox tool descriptions.
+export const PROMPT_VERSION = 'sys-v168' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
