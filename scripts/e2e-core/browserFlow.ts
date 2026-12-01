@@ -253,7 +253,7 @@ export const f11: FlowDef = {
         const url = `http://127.0.0.1:${fixture.port}/board`;
         env.scratch.hostPort = `127.0.0.1:${fixture.port}`;
         env.sessionIds.push(await openNewSession(env.page));
-        await sendMessage(env.page, `请用浏览器打开 ${url} ，告诉我这个页面上写的开放地点和入场核验码分别是什么`);
+        await sendMessage(env.page, `请用浏览器打开 ${url} ，直接在回复里告诉我这个页面上写的开放地点和入场核验码分别是什么，不用另存文件或截图`);
       },
     },
     {
