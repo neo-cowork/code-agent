@@ -61,5 +61,8 @@ Use this only when the user explicitly wants to send an email now.`,
   readOnly: false,
   touchesWorkDirectory: false,
   allowInPlanMode: false,
-  accesses: [{ kind: 'write', expression: 'resource(mail)' }],
+  accesses: [
+    { kind: 'write', expression: 'resource(mail)' },
+    { kind: 'read', expression: 'workspaceFiles(args.attachments)' },
+  ],
 };

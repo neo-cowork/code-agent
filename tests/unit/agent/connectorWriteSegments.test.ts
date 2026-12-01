@@ -3,6 +3,7 @@ import { classifyToolCalls } from '../../../src/host/agent/toolExecution/paralle
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { calendarCreateEventSchema } from '../../../src/host/tools/modules/connectors/calendarCreateEvent.schema';
 import { mailDraftSchema } from '../../../src/host/tools/modules/connectors/mailDraft.schema';
+import { mailSendSchema } from '../../../src/host/tools/modules/connectors/mailSend.schema';
 import { remindersCreateSchema } from '../../../src/host/tools/modules/connectors/remindersCreate.schema';
 import type { ToolCall } from '../../../src/shared/contract';
 import type { ToolSchema } from '../../../src/host/protocol/tools';
@@ -55,5 +56,48 @@ describe('connector writes share a segment across apps', () => {
       ['calendar_create_event'],
       ['calendar_create_event'],
     ]);
+  });
+
+  it('an attachment read conflicts only with a write of that file', () => {
+    restore = ensureSchemas([remindersCreateSchema, mailDraftSchema, mailSendSchema]);
+    const report = '/tmp/connector-segments/report.md';
+    const other = '/tmp/connector-segments/other.md';
+    const draft = {
+      subject: 'weekly progress',
+      to: ['colleague@example.com'],
+      attachments: [report],
+    };
+
+    const sameFile = classifyToolCalls([
+      call('1', 'Write', { file_path: report, content: 'x' }),
+      call('2', 'mail_draft', draft),
+    ], undefined, options);
+    expect(sameFile.segments).toHaveLength(2);
+
+    const sendSameFile = classifyToolCalls([
+      call('1', 'Write', { file_path: report, content: 'x' }),
+      call('2', 'mail_send', draft),
+    ], undefined, options);
+    expect(sendSameFile.segments).toHaveLength(2);
+
+    const otherFile = classifyToolCalls([
+      call('1', 'Write', { file_path: other, content: 'x' }),
+      call('2', 'mail_draft', draft),
+      call('3', 'reminders_create', { title: 'submit weekly report' }),
+    ], undefined, options);
+    expect(otherFile.segments).toHaveLength(1);
+
+    const noAttachment = classifyToolCalls([
+      call('1', 'Write', { file_path: report, content: 'x' }),
+      call('2', 'mail_draft', { subject: 'weekly progress', to: ['colleague@example.com'] }),
+      call('3', 'reminders_create', { title: 'submit weekly report' }),
+    ], undefined, options);
+    expect(noAttachment.segments).toHaveLength(1);
+
+    const emptyList = classifyToolCalls([
+      call('1', 'Write', { file_path: report, content: 'x' }),
+      call('2', 'mail_send', { subject: 'weekly progress', to: ['colleague@example.com'], attachments: [] }),
+    ], undefined, options);
+    expect(emptyList.segments).toHaveLength(1);
   });
 });

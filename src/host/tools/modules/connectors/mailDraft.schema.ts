@@ -61,5 +61,8 @@ Use this when the user wants a real email draft prepared locally, but not sent y
   readOnly: false,
   touchesWorkDirectory: false,
   allowInPlanMode: false,
-  accesses: [{ kind: 'write', expression: 'resource(mail)' }],
+  accesses: [
+    { kind: 'write', expression: 'resource(mail)' },
+    { kind: 'read', expression: 'workspaceFiles(args.attachments)' },
+  ],
 };
