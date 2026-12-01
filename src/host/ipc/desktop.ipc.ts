@@ -24,6 +24,7 @@ import { getNativeDesktopService } from '../services/desktop/nativeDesktopServic
 import { getComputerSurface } from '../services/desktop/computerSurface';
 import { startDesktopVisionAnalyzer } from '../services/desktop/desktopVisionAnalyzer';
 import { startDesktopAudioCapture, stopDesktopAudioCapture, getAudioCaptureStatus, clearAudioRecordings } from '../services/desktop/desktopAudioCapture';
+import { downloadDefaultWhisperModel, WHISPER_MODEL_HASH_MISMATCH } from '../services/media/whisperModelDownload';
 import { createMeetingIpc } from './desktopMeeting';
 import type { AudioCaptureMissingPrerequisiteCode, AudioCaptureMode, AudioCapturePrerequisites } from '@shared/contract/audioCapture';
 import { browserService } from '../services/infra/browserService';
@@ -489,6 +490,10 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
     const payload = raw as { from: number; to: number };
     return { success: true, data: service.listAudioSegments(payload.from, payload.to) } satisfies IPCResponse<unknown>;
   },
+  downloadDefaultWhisperModel: async () => {
+    await downloadDefaultWhisperModel();
+    return { success: true } satisfies IPCResponse<unknown>;
+  },
   startAudioCapture: async (_service, raw) => {
     if (manualAudioActive) {
       return { success: true, data: getAudioCaptureStatus() } satisfies IPCResponse<unknown>;
@@ -589,7 +594,10 @@ const desktopRoutes = defineDomainRoutes<DesktopDomainRequest, NativeDesktopServ
     mapError: (error, action) => {
       const message = error instanceof Error ? error.message : 'Unknown error';
       logger.error('Desktop IPC error', { action, error: message });
-      return { code: 'DESKTOP_ERROR', message };
+      const code = action === 'downloadDefaultWhisperModel' && message === WHISPER_MODEL_HASH_MISMATCH
+        ? WHISPER_MODEL_HASH_MISMATCH
+        : 'DESKTOP_ERROR';
+      return { code, message };
     },
   },
 );
