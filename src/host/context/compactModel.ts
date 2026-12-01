@@ -8,11 +8,14 @@
 // ============================================================================
 
 import { ContextLengthExceededError, ModelRouter } from '../model/modelRouter';
+import { PROVIDER_REGISTRY } from '../model/providerRegistry';
 import { getConfigService } from '../services';
 import type { ModelConfig, ModelProvider } from '../../shared/contract';
 import type { AppSettings } from '../../shared/contract/settings';
 import { createLogger } from '../services/infra/logger';
 import { COMPACTION_SUMMARY, DEFAULT_MODELS, DEFAULT_PROVIDER } from '../../shared/constants';
+import { resolveConfiguredDefaultProvider } from '../../shared/modelDefaults';
+import { fallbackModelForProvider } from '../../shared/modelRuntime';
 
 const logger = createLogger('CompactModel');
 
@@ -61,6 +64,16 @@ let compactModelResolution: ResolvedSummaryModel | null = null;
 
 function getProviderBaseUrl(settings: AppSettings, provider: ModelProvider): string | undefined {
   return settings.models?.providers?.[provider]?.baseUrl;
+}
+
+function resolveUserMainModel(settings: AppSettings): { provider: ModelProvider; model: string } {
+  const provider = (settings.model?.provider || resolveConfiguredDefaultProvider(settings.models, DEFAULT_PROVIDER)) as ModelProvider;
+  const model = settings.model?.model || settings.models?.providers?.[provider]?.model || fallbackModelForProvider(provider, settings);
+  return { provider, model };
+}
+
+function canProviderRunWithoutKey(provider: ModelProvider): boolean {
+  return PROVIDER_REGISTRY[provider]?.requiresApiKey === false;
 }
 
 function getConfiguredCompactModel(settings: AppSettings): Pick<ModelConfig, 'provider' | 'model'> | null {
@@ -191,11 +204,11 @@ function initializeCompactSummaryModel(): ResolvedSummaryModel | null {
     const configService = getConfigService();
     const settings = configService.getSettings();
 
-    // Get base config from user settings
-    const provider = (settings.model?.provider || DEFAULT_PROVIDER) as ModelProvider;
+    // Get base config from user settings (兼容存量 settings.model，缺省读 models.default，未配置回落 DEFAULT_PROVIDER)
+    const { provider, model } = resolveUserMainModel(settings);
     const baseConfig: ModelConfig = {
       provider,
-      model: settings.model?.model || DEFAULT_MODELS.chat,
+      model,
       apiKey: '', // Will be retrieved from secure storage
       baseUrl: getProviderBaseUrl(settings, provider),
       temperature: 0.3, // Lower temperature for consistent summaries
@@ -262,11 +275,11 @@ function initializeCompactSummaryModel(): ResolvedSummaryModel | null {
         model: fallbackConfig.model,
       });
       const mainApiKey = getModelApiKey(configService, baseConfig.provider, baseConfig.model);
-      if (mainApiKey) {
+      if (mainApiKey || canProviderRunWithoutKey(baseConfig.provider)) {
         compactModelResolution = {
           config: {
             ...baseConfig,
-            apiKey: mainApiKey,
+            apiKey: mainApiKey ?? '',
           },
           useMainModel: true,
           fallbackReason: 'compact_model_missing_api_key',
@@ -276,11 +289,11 @@ function initializeCompactSummaryModel(): ResolvedSummaryModel | null {
     } else {
       logger.warn('Compact model not available, using main model for summarization');
       const mainApiKey = getModelApiKey(configService, baseConfig.provider, baseConfig.model);
-      if (mainApiKey) {
+      if (mainApiKey || canProviderRunWithoutKey(baseConfig.provider)) {
         compactModelResolution = {
           config: {
             ...baseConfig,
-            apiKey: mainApiKey,
+            apiKey: mainApiKey ?? '',
           },
           useMainModel: true,
           fallbackReason: 'compact_model_unavailable',
@@ -451,11 +464,10 @@ function initializeMainModel(): ModelConfig | null {
     const configService = getConfigService();
     const settings = configService.getSettings();
 
-    const provider = (settings.model?.provider || DEFAULT_PROVIDER) as ModelProvider;
-    const model = settings.model?.model || DEFAULT_MODELS.chat;
+    const { provider, model } = resolveUserMainModel(settings);
     const apiKey = getModelApiKey(configService, provider, model);
 
-    if (!apiKey) {
+    if (!apiKey && !canProviderRunWithoutKey(provider)) {
       logger.warn('No API key available for main model summarization');
       return null;
     }
@@ -463,7 +475,7 @@ function initializeMainModel(): ModelConfig | null {
     return {
       provider,
       model,
-      apiKey,
+      apiKey: apiKey ?? '',
       baseUrl: getProviderBaseUrl(settings, provider),
       temperature: 0.3,
       maxTokens: COMPACTION_SUMMARY.MAX_TOKENS,

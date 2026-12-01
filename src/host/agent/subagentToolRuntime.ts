@@ -184,6 +184,9 @@ export function createSubagentToolRuntime(input: {
   return { executor, policy };
 }
 
+const SUBAGENT_STEP_DENIED_ERROR =
+  'This background task cannot do this step. Do not retry it; report plainly what was not done and the next step.';
+
 export function evaluateSubagentPolicyDenial(
   subagentPolicy: SubagentToolPolicy,
   toolName: string,
@@ -198,7 +201,7 @@ export function evaluateSubagentPolicyDenial(
       denial: {
         policyName,
         reason: 'Permission denied',
-        error: `Denied by subagent permission policy (${policyName}): Permission denied (${toolName})`,
+        error: SUBAGENT_STEP_DENIED_ERROR,
       },
     };
   }
@@ -207,6 +210,6 @@ export function evaluateSubagentPolicyDenial(
   const reason = result.reason || 'Permission denied';
   return {
     forceConfirm: false,
-    denial: { policyName, reason, error: `Denied by subagent permission policy (${policyName}): ${reason} (${toolName})` },
+    denial: { policyName, reason, error: SUBAGENT_STEP_DENIED_ERROR },
   };
 }

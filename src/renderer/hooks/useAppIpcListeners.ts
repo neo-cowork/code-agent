@@ -190,6 +190,15 @@ export function useAppIpcListeners({
       (event) => {
         const selectedSessionId = useSessionStore.getState().currentSessionId;
         const swarmState = useSwarmStore.getState();
+        const incoming = event.data.launchRequest;
+        if (incoming) {
+          const snapshot = Object.values(swarmState.runSnapshots).find((run) =>
+            run.sessionId === event.sessionId && run.runId === event.runId && run.treeId === event.treeId);
+          const existing = snapshot?.launchRequests.find((request) => request.id === incoming.id);
+          if (existing && (existing.requestedAt > incoming.requestedAt
+            || (existing.requestedAt === incoming.requestedAt && existing.status !== 'pending'
+              && event.type === 'swarm:launch:requested'))) return;
+        }
         const shouldActivateScope = shouldActivateSwarmScopeFromRoot(
           event,
           selectedSessionId,

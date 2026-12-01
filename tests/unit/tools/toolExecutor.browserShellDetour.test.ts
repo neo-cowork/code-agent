@@ -1,0 +1,163 @@
+import Database from 'better-sqlite3';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
+import { app } from '../../../src/host/platform';
+import { browserActionSchema } from '../../../src/host/plugins/builtin/browserControl/browserAction.schema';
+import { browserSchema } from '../../../src/host/plugins/builtin/browserControl/browser.schema';
+import { createRunContext } from '../../../src/host/runtime/runContext';
+import {
+  MANAGED_BROWSER_ARTIFACT_DIR,
+  MANAGED_BROWSER_ARTIFACT_ROOT_DIR,
+} from '../../../src/host/services/infra/browser/managedBrowserHelpers';
+import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { createBrowserShellDetourScope } from '../../../src/host/tools/browserShellDetourGate';
+import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
+import type { AppSettings } from '../../../src/shared/contract';
+
+vi.unmock('better-sqlite3');
+
+const origin = 'http://127.0.0.1:4173';
+const browserPrompt = `帮我打开报名页 ${origin}/form，页面先留着别关`;
+
+describe('ToolExecutor auxiliary browser shell detours', () => {
+  let cwd: string;
+  let db: InstanceType<typeof Database>;
+
+  beforeEach(async () => {
+    cwd = await mkdtemp(join(tmpdir(), 'browser-shell-detour-'));
+    db = new Database(':memory:');
+    db.exec(`CREATE TABLE pending_approvals (
+      id TEXT PRIMARY KEY, kind TEXT, agent_id TEXT, agent_name TEXT, coordinator_id TEXT,
+      payload_json TEXT, status TEXT, submitted_at INTEGER, resolved_at INTEGER, feedback TEXT
+    )`);
+  });
+
+  afterEach(async () => {
+    db.close();
+    await rm(cwd, { recursive: true, force: true });
+  });
+
+  function executor(openingPrompt?: string, forcePermissionHandler = true) {
+    const island = new OrchestratorPermissionIsland({
+      getSettings: () => ({
+        permissions: { autoApprove: { read: false, write: false, execute: false, network: false } },
+      }) as AppSettings,
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => false,
+      injectedPendingApprovalRepo: new PendingApprovalRepository(db),
+      isDetachedRun: () => true,
+      backgroundTaskLane: true,
+      onEvent: (event) => {
+        if (event.type === 'permission_request' && !event.data.resolved) {
+          queueMicrotask(() => island.resolveParkedApproval(event.data.id, 'deny'));
+        }
+      },
+    });
+    const requestPermission = vi.fn(island.requestPermission.bind(island));
+    // Only final tool dispatch is substituted. Permission classification, approval, and SQLite are real.
+    const dispatchTool = vi.fn(async () => ({ success: true, output: 'Navigated' }));
+    const runContext = createRunContext({
+      cwd,
+      sessionId: 'browser-detour-session',
+      browserShellDetour: openingPrompt === undefined
+        ? undefined
+        : createBrowserShellDetourScope('browser-detour-task', openingPrompt),
+    });
+    const tool = new ToolExecutor({ workingDirectory: runContext.cwd, requestPermission })
+      .forRun(runContext, dispatchTool, undefined, forcePermissionHandler);
+    tool.setAuditEnabled(false);
+    return { tool, requestPermission, dispatchTool };
+  }
+
+  const approvalRows = () => db.prepare('SELECT id FROM pending_approvals').all();
+
+  it.each([
+    `curl -sS -o /dev/null -w "%{http_code}" ${origin}/form`,
+    `URL=${origin}/submit; env curl -d name=sample --url "$URL" && cat result-page.html`,
+    `bash -c 'wget -qO- ${origin}/form'`,
+  ])('refuses same-origin background %s before any approval or dispatch', async (command) => {
+    const { tool, requestPermission, dispatchTool } = executor(browserPrompt);
+    const result = await tool.execute('Bash', { command }, {});
+    expect(result).toMatchObject({ success: false, metadata: { code: 'BROWSER_SHELL_PAGE_DETOUR' } });
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(approvalRows()).toEqual([]);
+    expect(dispatchTool).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another host', 'http://example.test:4173', browserPrompt],
+    ['another port', 'http://127.0.0.1:4174', browserPrompt],
+    ['another scheme', 'https://127.0.0.1:4173', browserPrompt],
+    ['foreground', origin, undefined],
+    ['non-browser opening prompt', origin, `Check the API response at ${origin}/form`],
+  ])('passes %s to the existing permission path', async (_label, target, openingPrompt) => {
+    const { tool, requestPermission } = executor(openingPrompt);
+    const result = await tool.execute('Bash', { command: `curl ${target}/form` }, {});
+    expect(result.metadata?.code).not.toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(approvalRows()).toHaveLength(1);
+  });
+
+  it.each([
+    ['English', `POST the signup form to ${origin}/ingest`],
+    ['Chinese', `把表单数据提交到 ${origin}/ingest`],
+  ])('routes a direct %s form submission to the existing approval path', async (_language, openingPrompt) => {
+    const { tool, requestPermission, dispatchTool } = executor(openingPrompt);
+    const result = await tool.execute('Bash', { command: `curl -d name=sample ${origin}/ingest` }, {});
+    expect(result.metadata?.code).not.toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(approvalRows()).toHaveLength(1);
+    expect(dispatchTool).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['English', `Open the signup form at ${origin}/form`],
+    ['Chinese', `打开报名表单 ${origin}/form`],
+  ])('refuses a shell probe before opening the form requested in %s', async (_language, openingPrompt) => {
+    const { tool, requestPermission } = executor(openingPrompt);
+    const result = await tool.execute('Bash', { command: `curl ${origin}/form` }, {});
+    expect(result.metadata?.code).toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(approvalRows()).toEqual([]);
+  });
+
+  it.each([browserActionSchema, browserSchema])('records a successful $name navigate only in its own task', async (schema) => {
+    const registry = getProtocolRegistry();
+    registry.register(schema, async () => { throw new Error('Expected injected dispatch'); });
+    try {
+      const { tool, requestPermission } = executor('Inspect the browser', false);
+      const navigation = await tool.execute(schema.name, { action: 'navigate', url: `${origin}/form` }, {});
+      expect(navigation).toMatchObject({ success: true });
+      const command = `curl ${origin}/form`;
+      const sameTask = await tool.execute('Bash', { command }, {});
+      expect(sameTask.metadata?.code).toBe('BROWSER_SHELL_PAGE_DETOUR');
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(approvalRows()).toEqual([]);
+
+      const sibling = executor('Inspect the browser');
+      const otherTask = await sibling.tool.execute('Bash', { command }, {});
+      expect(otherTask.metadata?.code).not.toBe('BROWSER_SHELL_PAGE_DETOUR');
+      expect(sibling.requestPermission).toHaveBeenCalledOnce();
+    } finally {
+      registry.unregister(schema.name);
+    }
+  });
+
+  it.each([MANAGED_BROWSER_ARTIFACT_DIR, MANAGED_BROWSER_ARTIFACT_ROOT_DIR])(
+    'refuses copying a browser artifact from %s before approval',
+    async (directory) => {
+      const { tool, requestPermission, dispatchTool } = executor('Inspect files');
+      const screenshot = join(app.getPath('userData'), directory, 'screenshot.png');
+      const result = await tool.execute('bash', { command: `cp "${screenshot}" copy.png` }, {});
+      expect(result).toMatchObject({ success: false, metadata: { code: 'BROWSER_SHELL_ARTIFACT_DETOUR' } });
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(approvalRows()).toEqual([]);
+      expect(dispatchTool).not.toHaveBeenCalled();
+    },
+  );
+});
