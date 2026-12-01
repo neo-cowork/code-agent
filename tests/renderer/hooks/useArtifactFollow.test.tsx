@@ -85,6 +85,23 @@ function writeEnd(result: Partial<ToolResult> & Pick<ToolResult, 'success'>): Ag
   };
 }
 
+function emitRead(name: string, metadata?: ToolResult['metadata']): void {
+  emit({
+    type: 'tool_call_start',
+    streamEpoch: 'native:artifact-follow-test',
+    sessionId: 'session-1',
+    seq: 3,
+    data: { id: 'read-1', name, arguments: { file_path: 'report.html' } },
+  });
+  emit({
+    type: 'tool_call_end',
+    streamEpoch: 'native:artifact-follow-test',
+    sessionId: 'session-1',
+    seq: 4,
+    data: { toolCallId: 'read-1', success: true, metadata },
+  });
+}
+
 let nextTabCounter = 0;
 
 function seedPreviewTab(filePath: string): MockPreviewTab {
@@ -143,6 +160,39 @@ afterEach(() => {
 });
 
 describe('useArtifactFollow', () => {
+  it.each([
+    { name: 'Read', metadata: { filePath: '/workspace/report.html', evidenceKind: 'file_read' } },
+    { name: 'read_file', metadata: { filePath: '/workspace/report.html', evidenceKind: 'file_read' } },
+    { name: 'ListDirectory', metadata: undefined },
+  ])('does not follow or open a preview for $name', ({ name, metadata }) => {
+    vi.useFakeTimers();
+    renderHook(() => useArtifactFollow());
+
+    emitRead(name, metadata);
+    act(() => vi.advanceTimersByTime(5_000));
+
+    expect(useArtifactFollowStore.getState().entries).toEqual({});
+    expect(mocks.appState.openPreview).not.toHaveBeenCalled();
+  });
+
+  it('leaves a completed write follow untouched when the same file is read', () => {
+    vi.useFakeTimers();
+    renderHook(() => useArtifactFollow());
+    emit(writeStart());
+    emit(writeEnd({ success: true }));
+    act(() => vi.advanceTimersByTime(1_200));
+    const key = artifactFollowKey('session-1', '/workspace/report.html');
+    const writtenEntry = useArtifactFollowStore.getState().entries[key];
+    expect(writtenEntry?.phase).toBe('complete');
+    mocks.appState.openPreview.mockClear();
+
+    emitRead('Read', { filePath: '/workspace/report.html', evidenceKind: 'file_read' });
+    act(() => vi.advanceTimersByTime(5_000));
+
+    expect(useArtifactFollowStore.getState().entries[key]).toBe(writtenEntry);
+    expect(mocks.appState.openPreview).not.toHaveBeenCalled();
+  });
+
   it('opens the preview automatically when a supported file write starts while idle', () => {
     const { unmount } = renderHook(() => useArtifactFollow());
     emit(writeStart());
