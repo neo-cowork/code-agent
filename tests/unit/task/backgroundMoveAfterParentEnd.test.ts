@@ -287,12 +287,12 @@ describe('background settlement when moved to background after parent turn ends'
     expect((await getBackgroundRow())?.status).toBe('completed');
   });
 
-  it('settles when parent unregistered before terminal event and auxiliary wake later runs (proves H1)', async () => {
+  it('does not report success when the parent terminal outcome cannot be attributed and the auxiliary wake runs', async () => {
     const parentHandle = registry.start({ sessionId, workspace });
     const parentRunId = parentHandle.context.runId;
     const finishChild = await spawnChild(parentRunId);
 
-    // Parent unregisters before persistTaskManagerEvent (primaryRunId becomes undefined -> no parent-terminal hold).
+    // The primary ID is unavailable when the terminal hook runs, so the move cannot know its outcome.
     registry.unregister(parentRunId, parentHandle);
     await persistAgentComplete();
 
@@ -308,8 +308,14 @@ describe('background settlement when moved to background after parent turn ends'
     await persistAgentComplete();
     registry.unregister(wakeHandle.context.runId, wakeHandle);
 
-    await vi.waitFor(async () => expect((await getBackgroundRow())?.status).toBe('completed'), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await getBackgroundRow())?.status).toBe('failed'), { timeout: 5000 });
     await vi.waitFor(() => expect(backgroundNotices).toHaveBeenCalledTimes(1), { timeout: 5000 });
+    expect(backgroundNotices).toHaveBeenCalledWith(expect.objectContaining({ sessionId, succeeded: false }), { force: true });
+    expect(h.info).toHaveBeenCalledWith('BACKGROUND_SETTLEMENT_SKIPPED', expect.objectContaining({
+      reason: 'stale_run',
+      sessionId,
+      runId: undefined,
+    }));
   });
 
   it('settles as failed with DELETE_INCOMPLETE and no success notice when child reports leftoverPaths', async () => {

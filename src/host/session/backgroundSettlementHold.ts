@@ -212,7 +212,8 @@ export function holdBackgroundSessionOnMove(
   if (count === 0) return;
 
   const pending = holds ?? new Map<string, Outcome>();
-  const baseInput: BackgroundRunSettlementInput = recordedTerminal ?? { status: 'completed' };
+  // A successful child cannot establish the outcome of an unrecorded parent run.
+  const baseInput: BackgroundRunSettlementInput = recordedTerminal ?? { status: 'error' };
   const mergedLeftovers = mergeLeftoverPaths(baseInput.leftoverPaths, childLeftoversByRun.get(runId));
   const input: BackgroundRunSettlementInput = mergedLeftovers
     ? { ...baseInput, leftoverPaths: mergedLeftovers }
