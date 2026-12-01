@@ -410,6 +410,7 @@ describe('readModule (native)', () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error).toContain('read_pdf');
+        expect(result.error).toContain('call it before you answer; do not stop at this refusal');
         expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
       }
     });
@@ -422,7 +423,7 @@ describe('readModule (native)', () => {
       if (!result.ok) {
         expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
         expect(result.error).toContain('no text reader for .pptx is available here; tell the user plainly.');
-        expect(result.error).toContain('Tell the user in their own language that this file is not text; do not quote this message or name tools.');
+        expect(result.error).toContain("If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.");
         expect(result.error).not.toContain('read_file 不支持此格式');
         expect(result.error).not.toMatch(/Use \S+ tool instead/);
       }
@@ -448,7 +449,7 @@ describe('readModule (native)', () => {
           expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
           expect(result.error.length).toBeLessThan(1024);
           expect(result.error).toBe(
-            `This is an image, not text. To understand a picture use image_analyze. Tell the user in their own language that this file is not text; do not quote this message or name tools.\nPath: ${target}`,
+            `This is an image, not text. To understand a picture use image_analyze. If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.\nPath: ${target}`,
           );
         }
       }
@@ -467,7 +468,7 @@ describe('readModule (native)', () => {
         if (!result.ok) {
           expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
           expect(result.error).toBe(
-            `This is an image, not text. For what is on a web page use browser_action get_content / get_dom_snapshot; to understand a picture use image_analyze. Tell the user in their own language that this file is not text; do not quote this message or name tools.\nPath: ${target}`,
+            `This is an image, not text. For what is on a web page use browser_action get_content / get_dom_snapshot; to understand a picture use image_analyze. If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.\nPath: ${target}`,
           );
           expect(result.error).not.toContain('ToolSearch');
           expect(result.error).not.toContain('select:image_analyze');
@@ -488,7 +489,7 @@ describe('readModule (native)', () => {
       if (!result.ok) {
         expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
         expect(result.error).toBe(
-          `This is an image, not text. To understand a picture use image_analyze. Tell the user in their own language that this file is not text; do not quote this message or name tools.\nPath: ${target}`,
+          `This is an image, not text. To understand a picture use image_analyze. If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.\nPath: ${target}`,
         );
         expect(result.error).not.toContain('ToolSearch');
         expect(result.error).not.toContain('browser_action');

@@ -22,7 +22,7 @@ import { readModule } from '../../../../../src/host/tools/modules/file/read';
 
 const ZH = '这个文件是图片或其他非文字格式，不能按文字读取。';
 const EN = "This file is an image or another non-text format, so it can't be read as text.";
-const RULE = 'Tell the user in their own language that this file is not text; do not quote this message or name tools.';
+const RULE = "If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.";
 const TOOL_NAMES = /\b(?:Blob|Read|ffprobe|image_analyze|ToolSearch|browser_action|Bash|sqlite3|unzip|read_pdf|read_xlsx|read_docx|read_base64)\b/;
 
 function makeLogger(): Logger {

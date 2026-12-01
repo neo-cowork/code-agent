@@ -328,7 +328,7 @@ describe('recordRequestManifest -> TurnState.requestToolNames -> Read / Blob ima
       expect(readWithTool.ok).toBe(false);
       if (!readWithTool.ok) {
         expect(readWithTool.error).toBe(
-          `This is an image, not text. To understand a picture use image_analyze. Tell the user in their own language that this file is not text; do not quote this message or name tools.\nPath: ${pngPath}`,
+          `This is an image, not text. To understand a picture use image_analyze. If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.\nPath: ${pngPath}`,
         );
       }
 

@@ -22,9 +22,12 @@ const BINARY_REDIRECTS: Record<string, string> = {
 /** .pptx 没有对应的文本读取工具，不能再拼成「Use <假工具名> tool instead」。 */
 const PPTX_NO_TEXT_READER = 'no text reader for .pptx is available here; tell the user plainly.';
 
-/** 模型可见的收尾规则。界面句在 userMessage，不写进这句。 */
+/**
+ * 模型可见的收尾规则。界面句在 userMessage，不写进这句。
+ * 先做上面点名的替代动作，再回复：不能让「告诉用户读不了」盖过 read_pdf / image_analyze 这类重定向。
+ */
 const MODEL_REPLY_RULE =
-  'Tell the user in their own language that this file is not text; do not quote this message or name tools.';
+  'If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user\'s language and do not quote this message or name tools.';
 
 function refuseBinary(guidance: string, filePath: string): ToolResult<string> {
   return {
