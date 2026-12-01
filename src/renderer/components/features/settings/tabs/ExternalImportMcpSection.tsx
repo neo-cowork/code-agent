@@ -164,7 +164,7 @@ export function ExternalImportMcpResults({
             copy={copy}
             sourceNames={sourceNames}
             feedback={(
-              <McpEnableFeedback state={states[item.name]}
+              <McpEnableFeedback state={states[item.name]} remote={item.kind === 'remote'}
                 onCancel={() => void cancel(item.name)}
                 onRetry={() => setPendingEnable(item)} />
             )}

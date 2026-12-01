@@ -631,6 +631,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         noServersConfigured: '还没有配置任何 MCP 服务器',
         installing: '连接中…',
         cancelling: '取消中…',
+        enableRemoteWaiting: '如果浏览器打开了登录页面，请完成登录以继续连接。',
         enableSignInWaiting: '请在浏览器中完成登录，连接器会自动开启。',
         enableSignInIncomplete: '未完成登录，连接器仍处于关闭状态。',
         enableSignInRetry: '登录',

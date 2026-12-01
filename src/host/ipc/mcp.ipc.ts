@@ -46,6 +46,8 @@ const activeMcpInstalls = new Map<string, {
   result: Promise<unknown>;
 }>();
 const serializeEnableWrite = createKeyedSerializer();
+// Keep the backing path out of the runtime config exposed over IPC.
+const addedServerConfigPaths = new WeakMap<MCPServerConfig, string>();
 
 class McpInstallInProgressError extends Error {
   readonly code = 'INSTALL_IN_PROGRESS';
@@ -355,11 +357,12 @@ async function updateMcpServerEnabledInConfigFiles(
   serverName: string,
   enabled: boolean,
   workingDirectory: string | undefined,
-  scope: MCPServerConfig['scope'],
+  activeConfig: MCPServerConfig | undefined,
 ): Promise<void> {
-  const paths = getMcpScopedConfigPaths(workingDirectory);
+  const registeredPath = activeConfig && addedServerConfigPaths.get(activeConfig);
+  const paths = registeredPath ? { runtime: registeredPath } : getMcpScopedConfigPaths(workingDirectory);
   for (const [source, configPath] of Object.entries(paths)) {
-    if (!configPath || (scope !== undefined && source !== scope)) continue;
+    if (!configPath || (activeConfig?.scope !== undefined && source !== activeConfig.scope)) continue;
     await serializeEnableWrite(configPath, async () => {
       let config: Record<string, unknown>;
       try {
@@ -535,7 +538,9 @@ async function handleAddServer(
       integrationWritten = true;
       signal?.throwIfAborted();
     }
-    getMCPClient().addServer({ ...serverConfig, scope: 'runtime' });
+    const runtimeConfig: MCPServerConfig = { ...serverConfig, scope: 'runtime' };
+    addedServerConfigPaths.set(runtimeConfig, persisted.filePath);
+    getMCPClient().addServer(runtimeConfig);
     runtimeAdded = true;
     signal?.throwIfAborted();
   } catch (err) {
@@ -614,7 +619,7 @@ async function handleSetServerEnabled(
     const result = await client.setServerEnabled(serverName, enabled, signal);
     if (result.status !== 'authorization_not_completed') signal?.throwIfAborted();
     if (result.status !== 'unchanged') {
-      await updateMcpServerEnabledInConfigFiles(serverName, result.status === 'connected', workingDirectory, config?.scope);
+      await updateMcpServerEnabledInConfigFiles(serverName, result.status === 'connected', workingDirectory, config);
     }
     if (result.status !== 'authorization_not_completed') signal?.throwIfAborted();
     return result;
@@ -622,7 +627,7 @@ async function handleSetServerEnabled(
     if (enablingOAuth || signal?.aborted || isAbortError(error)) {
       await client.disconnect(serverName).catch(() => {});
       await Promise.resolve(client.setServerEnabled(serverName, false)).catch(() => {});
-      await updateMcpServerEnabledInConfigFiles(serverName, false, workingDirectory, config?.scope);
+      await updateMcpServerEnabledInConfigFiles(serverName, false, workingDirectory, config);
       if (enablingOAuth && (signal?.aborted || isAbortError(error))) {
         return { status: 'authorization_not_completed' };
       }

@@ -10,7 +10,7 @@ import { startFakeOAuthMcpServer, type FakeOAuthMcpServer } from './fakeOAuthMcp
 
 const fixtureUi = vi.hoisted(() => ({ open: vi.fn(), consent: vi.fn() }));
 vi.mock('../../../src/host/services/core/configService', () => ({
-  getConfigService: () => ({ getSettings: () => ({}), onSettingsUpdated: vi.fn() }),
+  getConfigService: () => ({ getSettings: () => ({}), onSettingsUpdated: vi.fn(), getIntegration: () => null }),
 }));
 vi.mock('../../../src/host/platform/nativeShell', () => ({ openExternal: fixtureUi.open }));
 vi.mock('../../../src/host/mcp/mcpOAuthConsent', () => ({
@@ -104,6 +104,26 @@ describe('first enable of OAuth MCP through IPC', () => {
       success: true, data: { status: 'connected' },
     });
     await expectEnabled(true);
+  });
+
+  it('persists enable and disable for a connector added in this session', async () => {
+    await client.removeServer(serverName);
+    await fs.writeFile(configPath, '{}');
+    await expect(invoke('addServer', {
+      scope: 'user',
+      config: { name: serverName, type: 'http', url: fake.url, auth: 'oauth' },
+    })).resolves.toMatchObject({ success: true });
+    expect(client.getServerState(serverName)?.config.scope).toBe('runtime');
+
+    fixtureUi.open.mockImplementation(async (url: string) => {
+      expect((await fetch(url)).ok).toBe(true);
+    });
+    await expect(beginEnable()).resolves.toMatchObject({ success: true, data: { status: 'connected' } });
+    await expectEnabled(true);
+    await expect(invoke('setServerEnabled', { serverName, enabled: false })).resolves.toMatchObject({
+      success: true, data: { status: 'disabled' },
+    });
+    await expectEnabled(false);
   });
 
   it('declines consent and stays off without an error response', async () => {

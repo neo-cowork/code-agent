@@ -63,17 +63,20 @@ export function useMcpEnable(
 export function McpEnableFeedback({
   state,
   oauth,
+  remote,
   onCancel,
   onRetry,
 }: {
   state?: EnableState;
   oauth?: boolean;
+  remote?: boolean;
   onCancel: () => void;
   onRetry: () => void;
 }) {
   const { t } = useI18n();
   const copy = t.settings.mcp.management;
   if (!state) return null;
+  const waitingText = oauth ? copy.enableSignInWaiting : remote ? copy.enableRemoteWaiting : copy.installing;
 
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary" data-card-actions>
@@ -86,7 +89,7 @@ export function McpEnableFeedback({
         <span role="status">{copy.cancelling}</span>
       ) : (
         <>
-          <span role="status">{oauth ? copy.enableSignInWaiting : copy.installing}</span>
+          <span role="status">{waitingText}</span>
           <Button size="sm" variant="ghost" onClick={onCancel}>{copy.cancelInstall}</Button>
         </>
       )}
