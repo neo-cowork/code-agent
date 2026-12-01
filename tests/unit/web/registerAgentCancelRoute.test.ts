@@ -579,6 +579,146 @@ describe('registerAgentCancelRoute honest cancel settlement (A3)', () => {
       rmSync(workspace, { recursive: true, force: true });
     }
   });
+  /**
+   * N-FIX-SESSION-CONFLICT-RETRY-POLLS-DEAD-RUN：没有可取消目标时 message 不变，
+   * 用稳定 code 区分「旧 run 已不存在」和「旧 run 还在、租约没回收」。
+   */
+  describe('no-target reply codes', () => {
+    const noTargetFixture = (processInstanceId: string) => {
+      const workspace = realpathSync(mkdtempSync(path.join(tmpdir(), 'cancel-route-no-target-')));
+      const db = new Database(':memory:');
+      const repository = new DurableRunRepository(db);
+      repository.migrate();
+      const kernelFor = (instance: string) => new DurableRunKernel({
+        stores: repository, ownerId: 'route-test', processInstanceId: instance, leaseDurationMs: 60_000,
+      });
+      const registryFor = (instance: string) => {
+        const registry = new RunRegistry();
+        registry.configureDurableKernel(kernelFor(instance));
+        return registry;
+      };
+      const readService = new DurableRunReadService(resolveDurableRunRollout({}), repository);
+      return { workspace, db, repository, kernelFor, registryFor, registry: registryFor(processInstanceId), readService };
+    };
+    const cancelSession = (sessionId: string) => fetch(`${baseUrl}/api/cancel`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, abandonParked: true }),
+    });
+
+    it('answers NO_ACTIVE_RUN when the session latest durable run already completed', async () => {
+      const { workspace, db, repository, registry, readService } = noTargetFixture('finished');
+      const sessionId = 'session-no-target-completed';
+      try {
+        const run = createAgentDurableRouteRunLifecycle({
+          runRegistry: registry, sessionId, workspace, durableActivation: true,
+          logger: { info() {}, warn() {}, error() {} },
+        });
+        const { runHandle } = await run.start();
+        const { runId } = runHandle.context;
+        await run.markSuccess({ finalStatus: 'completed' });
+        await run.release();
+        expect(await repository.get(runId)).toMatchObject({ status: 'completed' });
+        expect(registry.get(runId)).toBeUndefined();
+        await start(registry, readService);
+
+        const response = await cancelSession(sessionId);
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({ message: 'No active agent to cancel', code: 'NO_ACTIVE_RUN' });
+        expect(await repository.get(runId)).toMatchObject({ status: 'completed', terminal: { status: 'completed' } });
+      } finally {
+        registry.clear();
+        db.close();
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    });
+
+    it('answers RUN_STILL_ACTIVE and leaves the row alone while another process still holds the lease', async () => {
+      const { workspace, db, repository, registry: crashed, registryFor, readService } = noTargetFixture('before-crash');
+      const sessionId = 'session-no-target-leased';
+      const runId = 'run-no-target-leased';
+      const restarted = registryFor('after-crash');
+      try {
+        const startedAt = Date.now();
+        await crashed.startDurable({ runId, sessionId, workspace, cwd: workspace }, startedAt);
+        await crashed.checkpointNativeModelOperation({
+          runId, sourceMessageId: 'message-leased', provider: 'provider', model: 'model',
+          logicalOperationId: 'leased-turn', phase: 'after_model_dispatch', status: 'dispatched', now: startedAt + 10,
+        });
+        // 崩溃：进程没了，行还是 running，租约（60 秒）没过期，重启后的进程认领不到它。
+        crashed.clear();
+        await expect(restarted.recoverDurable(startedAt + 20)).resolves.toEqual([]);
+        expect(restarted.hasDurableOwner(runId)).toBe(false);
+        const before = await repository.get(runId);
+        expect(before).toMatchObject({ status: 'running', owner: { processInstanceId: 'before-crash' } });
+        await start(restarted, readService);
+
+        const response = await cancelSession(sessionId);
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({ message: 'No active agent to cancel', code: 'RUN_STILL_ACTIVE' });
+        expect(await repository.get(runId)).toEqual(before);
+      } finally {
+        crashed.clear();
+        restarted.clear();
+        db.close();
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    });
+
+    it('keeps polling while a newer completed child masks a leased session root', async () => {
+      const { workspace, db, repository, registry: crashed, kernelFor, registryFor, readService } = noTargetFixture('before-crash');
+      const restarted = registryFor('after-crash');
+      const sessionId = 'session-no-target-child-mask';
+      const runId = 'run-still-leased';
+      const startedAt = Date.now();
+      try {
+        await crashed.startDurable({ runId, sessionId, workspace, cwd: workspace }, startedAt);
+        const kernel = kernelFor('before-crash');
+        const childRunId = 'run-completed-child';
+        const child = await kernel.createNativeRun({ runId: childRunId, sessionId, parentRunId: runId, now: startedAt + 1 });
+        await kernel.terminal({
+          runId: childRunId, attempt: child.attempt.attempt, owner: child.owner, status: 'completed',
+          now: startedAt + 2, event: { type: 'run_completed', payload: {}, recordedAt: startedAt + 2 },
+        });
+        crashed.clear();
+        await expect(restarted.recoverDurable(startedAt + 3)).resolves.toEqual([]);
+        expect(await repository.getLatestBySession(sessionId)).toMatchObject({ runId: childRunId, status: 'completed' });
+        const rootBefore = await repository.get(runId);
+        expect(rootBefore).toMatchObject({ status: 'running', owner: { processInstanceId: 'before-crash' } });
+        await start(restarted, readService);
+
+        const response = await cancelSession(sessionId);
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({ message: 'No active agent to cancel', code: 'RUN_STILL_ACTIVE' });
+        expect(await repository.get(runId)).toEqual(rootBefore);
+      } finally {
+        crashed.clear();
+        restarted.clear();
+        db.close();
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    });
+
+    it('answers NO_ACTIVE_RUN for a session that never had a durable run', async () => {
+      const { workspace, db, registry, readService } = noTargetFixture('idle');
+      try {
+        await start(registry, readService);
+
+        const response = await cancelSession('session-no-target-never-ran');
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({ message: 'No active agent to cancel', code: 'NO_ACTIVE_RUN' });
+      } finally {
+        registry.clear();
+        db.close();
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    });
+  });
+
   // N-FIX-COMPOSER-STOP-BG-BROWSER-SUBAGENT-REDESIGN：web 主链前台 run 只在 RunRegistry，
   // 前台 idle（委派之后的常态）时 resolve() 为空——后台级联仍须发出，否则 Stop 静默无效。
   it('fires the session background cascade even when no foreground run is registered', async () => {
