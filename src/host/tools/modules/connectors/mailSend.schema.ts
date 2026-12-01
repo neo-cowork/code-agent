@@ -55,10 +55,11 @@ Use this only when the user explicitly wants to send an email now.`,
   permissionLevel: 'write',
   emission: {
     kind: 'external_effect',
-    targetParameters: ['to', 'cc', 'bcc', 'subject'],
+    targetParameters: ['to', 'cc', 'bcc', 'subject', 'attachments'],
     compensationAction: 'send_correction_or_recall_message_when_supported',
   },
   readOnly: false,
   touchesWorkDirectory: false,
   allowInPlanMode: false,
+  accesses: [{ kind: 'write', expression: 'resource(mail)' }],
 };
