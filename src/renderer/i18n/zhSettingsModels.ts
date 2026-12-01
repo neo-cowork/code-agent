@@ -624,7 +624,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       },
       management: {
         title: 'MCP 管理台',
-        description: '集中查看 server 可用性、工具资源数量和主操作入口。',
+        description: '集中查看服务器可用性、工具资源数量和主操作入口。',
         serverConfig: '服务器配置',
         enabledCountSuffix: ' 已启用 · ',
         attentionCountSuffix: ' 个需要处理',
@@ -652,7 +652,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         },
         empty: {
           title: '没有配置任何 MCP 服务器',
-          manageDescription: '添加 server 后会在这里显示连接状态、工具数量和可用操作。',
+          manageDescription: '添加服务器后会在这里显示连接状态、工具数量和可用操作。',
           readonlyDescription: '配置 MCP 后，这里会显示可用状态。',
         },
         countToolSuffix: ' 工具',

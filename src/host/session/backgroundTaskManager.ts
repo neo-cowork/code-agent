@@ -14,6 +14,8 @@ import { BACKGROUND_NOTIFICATION_TIMEOUTS, BACKGROUND_TASK_CANCELLED, BACKGROUND
 import type { BackgroundSessionInfo, BackgroundTaskUpdateEvent } from '../../shared/contract/sessionState';
 import { buildSessionTitle, isPlaceholderSessionTitle } from '../../shared/sessionTitlePlaceholder';
 import { hasPendingSessionTitle, waitForPendingSessionTitle } from './pendingSessionTitle';
+import { getConfiguredApplicationRunRegistry } from '../app/applicationRunRegistry';
+import { holdBackgroundSessionOnMove } from './backgroundSettlementHold';
 
 const logger = createLogger('BackgroundTaskManager');
 const UNNAMED_SESSION_TITLE = '未命名会话';
@@ -79,6 +81,12 @@ class BackgroundTaskManager extends EventEmitter {
       type: 'added',
       task: sessionInfo,
     });
+
+    holdBackgroundSessionOnMove(
+      this,
+      sessionId,
+      getConfiguredApplicationRunRegistry()?.hasSession(sessionId) ?? false,
+    );
 
     return true;
   }
