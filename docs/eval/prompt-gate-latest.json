@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-30T22:06:32.789Z",
-  "gitHead": "6b48e3af98ddc5fb30b8fc8d23440c3806d4dcfb",
-  "promptVersion": "sys-v161",
-  "promptInputsHash": "e379aa364d6c7ab7b5ba419a0c0ee1f5c0e51000257f87a2109796ac07243a73",
+  "generatedAt": "2026-12-01T03:42:15.203Z",
+  "gitHead": "269937762882e7dfc887c48b7205b74e07ec069c",
+  "promptVersion": "sys-v162",
+  "promptInputsHash": "7150b3f708530fe69e0ea11e72020ecc267815a7a81ee8fb51598b533951d753",
   "passed": true,
   "steps": {
     "staleScan": {
