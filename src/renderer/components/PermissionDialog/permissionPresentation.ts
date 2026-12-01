@@ -56,19 +56,65 @@ function isOutsideWorkspace(request: PermissionRequest): boolean {
   return request.boundary?.id === 'file.external_read' || request.boundary?.id === 'file.external_write';
 }
 
-// Only accept one bare or wholly quoted operand. Shell escapes and expansions fall back to the full command.
-const PLAIN_SINGLE_FILE_RM = /^[ \t]*rm[ \t]+(?:--[ \t]+)?(?:[^\s"'\\;&|<>$`()#]+|"[^"\\$`\r\n]+"|'[^'\\\r\n]+')[ \t]*$/u;
+// Match complete segments before using the shared target list for display. Unsupported
+// syntax can change the command's effects or the meaning of its operands.
+const BARE_WORD = String.raw`[^\s"'\\;&|<>$\x60()#{}]+`;
+const SINGLE_QUOTED_WORD = String.raw`'[^'\\\r\n]+'`;
+const DELETE_WORD = String.raw`${BARE_WORD}|"[^"\\$\x60\r\n]+"|${SINGLE_QUOTED_WORD}`;
+const ECHO_WORD = String.raw`"(?:\$\?|[^"\\$\x60\r\n])*"|\$\?|${BARE_WORD}|${SINGLE_QUOTED_WORD}`;
+const QUIET_REDIRECT = String.raw`(?:2>&1|[12]?>[ \t]*/dev/null)`;
+const DELETE_SEGMENT = new RegExp(
+  String.raw`[ \t]*(?:rm[ \t]+(?:(?:-[fvrR]+|--force|--recursive)[ \t]+)*(?<endOptions>--[ \t]+)?(?<operands>(?:${DELETE_WORD})(?:[ \t]+(?:${DELETE_WORD}))*?)`
+  + String.raw`|cd[ \t]+(?<directory>${DELETE_WORD})|echo(?:[ \t]+(?:${ECHO_WORD}))*|ls(?:[ \t]+(?:${DELETE_WORD}))*|pwd|true)`
+  + String.raw`(?:[ \t]*${QUIET_REDIRECT})*[ \t]*(?<separator>&&|;|$)`,
+  'gyu',
+);
+const GLOB_PATTERN = /[*?]|\[[^\]]+\]/u;
+
+function displayableDeleteTargets(command: string, parsed: RmCommandTargets) {
+  const operands: { path: string; glob: boolean }[] = [];
+  let directory: string | undefined;
+  let consumed = 0;
+  const words = new RegExp(DELETE_WORD, 'gu');
+  const trimmed = command.trimEnd();
+  for (const { index, 0: segment, groups } of trimmed.matchAll(DELETE_SEGMENT)) {
+    if (index !== consumed || !groups) return undefined;
+    if (groups.directory) {
+      if (index !== 0 || groups.separator !== '&&') return undefined;
+      directory = groups.directory.replace(/^(["'])(.*)\1$/u, '$2');
+      if (!/^(?:\/|~\/|\.\.?\/)/u.test(directory) || /[*?[{\x60$]/u.test(directory)) return undefined;
+    }
+    for (const [word] of (groups.operands ?? '').matchAll(words)) {
+      const quoted = word.startsWith('"') || word.startsWith("'");
+      const path = parsed.targets[operands.length];
+      if (path !== (quoted ? word.slice(1, -1) : word)) return undefined;
+      if (!groups.endOptions && path !== '-' && path.startsWith('-')) return undefined;
+      if (!quoted && path.startsWith('~') && !path.startsWith('~/')) return undefined;
+      operands.push({
+        path: directory && !/^(?:\/|~\/)/u.test(path) ? `${directory.replace(/\/$/u, '')}/${path}` : path,
+        glob: !quoted && GLOB_PATTERN.test(word),
+      });
+    }
+    // With cd, a semicolon before rm would let deletion run after cd failed.
+    if (directory && operands.length === 0 && groups.separator !== '&&') return undefined;
+    consumed += segment.length;
+  }
+  return consumed === trimmed.length && operands.length === parsed.targets.length ? operands : undefined;
+}
 
 function hasSingleFileDeleteFlag(request: PermissionRequest): boolean {
   return request.type === 'command' && request.details.commandSecurityFlags?.includes('single_file_delete') === true;
 }
 
+function exactSingleDeletePath(command: string, parsed = parseRmTargets(command)): string | undefined {
+  if (!parsed.exact || parsed.recursive || parsed.targets.length !== 1) return undefined;
+  return displayableDeleteTargets(command, parsed)?.[0]?.path;
+}
+
 export function singleFileDeleteName(request: PermissionRequest): string | undefined {
-  const command = request.details.command ?? '';
-  if (!hasSingleFileDeleteFlag(request) || !PLAIN_SINGLE_FILE_RM.test(command)) return undefined;
-  const { exact, recursive, targets } = parseRmTargets(command);
-  if (!exact || recursive || targets.length !== 1) return undefined;
-  const name = targets[0].split(/[\\/]/u).pop();
+  if (request.type !== 'command' || isHighRiskCommandRequest(request)) return undefined;
+  const path = exactSingleDeletePath(request.details.command ?? '');
+  const name = path?.split(/[\\/]/u).pop();
   return name ? redactCredentialText(name) : undefined;
 }
 
@@ -236,6 +282,8 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
   const compactTarget = target ? compactFileTarget(target, p) : undefined;
   // 工作区外是凭据/隐私外泄与误写的关键信号：读、写、改、删的问句都带限定，不只靠后果行。
   const qualifier = isOutsideWorkspace(request) ? p.workspaceOutsideQualifier : '';
+  const deleteName = singleFileDeleteName(request);
+  if (deleteName) return p.questionFileDelete.replace('{target}', () => deleteName);
   if (
     request.reasonCode === PermissionRequestReason.UncertainWriteTargetWithPathDeny
     && !isFlaggedOrRecursiveDeletionRequest(request)
@@ -259,10 +307,7 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
       return compactTarget
         ? p.questionFileDelete.replace('{target}', `${compactTarget}${qualifier}`)
         : (actionObjectQuestion(request, t, language) ?? p.questionFallback);
-    case 'command': {
-      const name = singleFileDeleteName(request);
-      return name ? p.questionFileDelete.replace('{target}', () => name) : p.questionCommand;
-    }
+    case 'command':
     case 'dangerous_command':
       return p.questionCommand;
     case 'network': {
@@ -322,8 +367,7 @@ const DELETE_NAMED_TARGET_LIMIT = 3;
 /**
  * 多目标 rm 的后果句（FB-1618）：宿主的 affectedPath 只是第一个目标、计数却是全部
  * 目标之和，照抄就成了「一个名字、三个文件」。目标清单确切时按命令顺序点名前 3 个，
- * 超出的写「等 N 个」；清单不确切（混了通配符/变量/管道）时一个名字都不写——点名
- * 其中一个会被读成「只删这一个」。单目标与解析不出目标的命令返回 undefined，走原路径。
+ * 超出的写「等 N 个」。通配符按匹配范围展示，无法静态描述的目标则回退到通用后果句。
  */
 function multiTargetDeletionConsequence(
   request: PermissionRequest,
@@ -332,9 +376,22 @@ function multiTargetDeletionConsequence(
   pathContext?: ApprovalPathContext,
 ): string | undefined {
   const total = parsed.targets.length;
-  if (total <= 1) return undefined;
   const p = t.decisionCard.permission;
-  if (!parsed.exact) return p.consequenceDeleteUnnamed;
+  if (!parsed.exact) {
+    const operands = displayableDeleteTargets(request.details.command ?? '', parsed);
+    const patterns = operands?.filter(({ glob }) => glob);
+    if (!operands || !patterns?.length) return p.consequenceDeleteUnnamed;
+    const format = ({ path }: { path: string }) => formatFilePath(redactCredentialText(path), pathContext);
+    const scope = p.consequenceDeleteGlobScope.replace('{patterns}', () => (
+      patterns.map(format).join(p.consequenceDeleteNameJoiner)
+    ));
+    const names = operands.filter(({ glob }) => !glob).map(format).join(p.consequenceDeleteNameJoiner);
+    const named = names
+      ? p.consequenceDeleteNamesAndScope.replace('{names}', () => names).replace('{scope}', () => scope)
+      : scope;
+    return p.consequenceDelete.replace('{target}', () => named).replace('{count}', '');
+  }
+  if (total <= 1) return undefined;
   const names = parsed.targets
     .slice(0, DELETE_NAMED_TARGET_LIMIT)
     .map((target) => formatFilePath(redactCredentialText(target), pathContext))
@@ -422,9 +479,21 @@ export function permissionConsequence(
   }
   const p = t.decisionCard.permission;
   if (isGenericCommandRequest(request)) return undefined;
-  const name = singleFileDeleteName(request);
-  if (name) return p.consequenceDelete.replace('{count}', '').replace('{target}', () => name);
-  const parsedRmTargets = parseRmTargets(request.details.command ?? '');
+  const command = request.details.command ?? '';
+  const parsedRmTargets = parseRmTargets(command);
+  if (request.type === 'command' || request.type === 'dangerous_command') {
+    const path = exactSingleDeletePath(command, parsedRmTargets);
+    if (path) {
+      const name = singleFileDeleteName(request);
+      const target = name && hasSingleFileDeleteFlag(request) && !pathContext?.homeDir
+        ? name
+        : formatFilePath(redactCredentialText(path), pathContext);
+      const count = path !== parsedRmTargets.targets[0] || hasSingleFileDeleteFlag(request)
+        ? ''
+        : deletionCountText(request, parsedRmTargets, t);
+      return p.consequenceDelete.replace('{count}', count).replace('{target}', () => target);
+    }
+  }
   const target = request.details.affectedPath
     || fileTarget(request)
     || parsedRmTargets.targets[0];
