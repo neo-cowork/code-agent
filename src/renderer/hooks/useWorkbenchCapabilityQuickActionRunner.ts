@@ -152,6 +152,7 @@ export interface WorkbenchCapabilityQuickActionRunner {
   runQuickAction: (
     capability: WorkbenchCapabilityRegistryItem,
     action: WorkbenchQuickAction,
+    onCompleted?: () => void,
   ) => Promise<void>;
 }
 
@@ -169,6 +170,7 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
   const runQuickAction = useCallback(async (
     capability: WorkbenchCapabilityRegistryItem,
     action: WorkbenchQuickAction,
+    onCompleted?: () => void,
   ) => {
     const nextSessionKey = getQuickActionSessionKey(currentSessionId);
     const store = useWorkbenchCapabilityQuickActionState.getState();
@@ -259,11 +261,13 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
       useWorkbenchCapabilityQuickActionState
         .getState()
         .setActionError(nextSessionKey, capability.key, message);
+      return;
     } finally {
       useWorkbenchCapabilityQuickActionState
         .getState()
         .setRunningActionKey(nextSessionKey, null);
     }
+    onCompleted?.();
   }, [currentSessionId, mountSkill, openSettingsTab, selectedConnectorIds, setSelectedConnectorIds]);
 
   return {
