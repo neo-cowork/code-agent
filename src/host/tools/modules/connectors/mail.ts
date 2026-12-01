@@ -29,14 +29,20 @@ import { mailSchema as schema } from './mail.schema';
 import { formatConnectorStatus, formatConnectorUnavailableMessage } from './connectorStatusText';
 import type { NativeConnectorDetailCode } from '../../../../shared/ipc/types';
 import { formatConnectorTime } from './connectorTime';
-import { MailboxOperationError } from '../../../connectors/mailbox/errors';
 import {
   MAILBOX_ATTACHMENT_MAX_BYTES,
   MAILBOX_INBOX,
   MAILBOX_QUERY_SCAN,
   MAILBOX_TEXT_MAX_BYTES,
 } from '../../../../shared/constants';
-import { mailboxAttachmentDir, readDirectMailbox, sameMailbox } from './mailboxRoute';
+import {
+  accountNotConnected,
+  chooseMailRoute,
+  mailboxAttachmentDir,
+  mailboxFailure,
+  readDirectMailbox,
+  sameMailbox,
+} from './mailboxRoute';
 
 type MailAction = 'get_status' | 'list_accounts' | 'list_mailboxes' | 'list_messages' | 'read_message';
 
@@ -98,22 +104,44 @@ function listAccountResult(
   };
 }
 
-const BYTES_PER_MB = 1024 * 1024;
-
-function megabytes(bytes: number): string {
-  // Rounded up, so a part just over the limit never reads as equal to it.
-  return (Math.ceil((bytes / BYTES_PER_MB) * 10) / 10).toFixed(1).replace(/\.0$/, '');
+function mailboxListResult(
+  ctx: ToolContext,
+  action: string,
+  mailboxes: Array<{ account: string; name: string }>,
+): ToolResult<string> {
+  const output = mailboxes.length > 0
+    ? `邮箱列表 (${mailboxes.length})：\n${mailboxes.map((box) => `- [${box.account}] ${box.name}`).join('\n')}`
+    : '没有找到可访问的邮箱。';
+  return {
+    ok: true,
+    output,
+    meta: buildMailMeta(ctx, action, output, { count: mailboxes.length, mailboxes }),
+  };
 }
 
-function skippedLine(item: { name: string; reason: string; bytes?: number }): string {
+const BYTES_PER_MB = 1024 * 1024;
+
+/** Whole tenths of a megabyte, rounded down: an "at least" size must never be overstated. */
+function megabytesAtLeast(bytes: number): number {
+  return Math.floor((bytes / BYTES_PER_MB) * 10) / 10;
+}
+
+function megabyteText(megabytes: number): string {
+  return megabytes.toFixed(1).replace(/\.0$/, '');
+}
+
+function skippedLine(item: { name: string; reason: string; atLeastBytes?: number }): string {
+  const limit = megabyteText(megabytesAtLeast(MAILBOX_ATTACHMENT_MAX_BYTES));
+  if (item.reason === 'attachments_total_too_large') {
+    return `Attachment ${item.name} skipped: together with the attachments before it, this message's attachments would pass the ${limit} MB limit; it was not saved.`;
+  }
   if (item.reason !== 'attachment_too_large') {
     return `Attachment ${item.name} skipped: the mail server did not return it.`;
   }
-  const limit = megabytes(MAILBOX_ATTACHMENT_MAX_BYTES);
-  const size = megabytes(item.bytes ?? 0);
-  return (item.bytes ?? 0) > MAILBOX_ATTACHMENT_MAX_BYTES
-    ? `Attachment ${item.name} skipped: too large (${size} MB > ${limit} MB); it was not downloaded.`
-    : `Attachment ${item.name} skipped: too large (${size} MB; with the other attachments it would pass the ${limit} MB limit per message); it was not downloaded.`;
+  // The size is shown only when it is known to be over the limit by at least a tenth of a megabyte.
+  const known = item.atLeastBytes === undefined ? 0 : megabytesAtLeast(item.atLeastBytes);
+  const size = known > megabytesAtLeast(MAILBOX_ATTACHMENT_MAX_BYTES) ? ` (at least ${megabyteText(known)} MB)` : '';
+  return `Attachment ${item.name} skipped: larger than the ${limit} MB limit${size}; it was not saved.`;
 }
 
 /** Says how far back a query looked, so an empty page is not read as "the mailbox has none". */
@@ -124,16 +152,6 @@ function queryScanText(query: string, scanned: number, total: number, sinceUid: 
     : `No message matching "${query}" in subject or sender was found in the ${scanned} newest messages scanned${range} (inbox has ${total}).`;
   if (scanned >= total && sinceUid === undefined) return head;
   return `${head} Older messages were not scanned, so the mailbox may still have such mail; pass a larger scan_limit (up to ${MAILBOX_QUERY_SCAN.maximum})${sinceUid === undefined ? '' : ' without since_uid'} to look further back.`;
-}
-
-function mailboxFailureResult(error: unknown): ToolResult<string> {
-  const code = error instanceof MailboxOperationError ? error.code : 'CONNECTOR_FAILED';
-  const text = code === 'auth_failed'
-    ? 'The mailbox authorization code was rejected.'
-    : code === 'imap_disabled'
-      ? 'IMAP or SMTP is turned off for this mailbox.'
-      : 'The mailbox server could not be reached.';
-  return { ok: false, error: text, code };
 }
 
 async function executeDirectMailbox(
@@ -233,7 +251,7 @@ async function executeDirectMailbox(
       text: string;
       textTruncated: boolean;
       attachments: Array<{ name: string; path: string }>;
-      skipped: Array<{ name: string; reason: string; bytes?: number }>;
+      skipped: Array<{ name: string; reason: string; atLeastBytes?: number }>;
     };
     let saved = false;
     if (message.attachments.length > 0) {
@@ -264,7 +282,7 @@ async function executeDirectMailbox(
       : '';
     const skippedText = skipped.map((item) => `\n${skippedLine(item)}`).join('');
     const cut = message.textTruncated
-      ? `\n[Only the first ${megabytes(MAILBOX_TEXT_MAX_BYTES)} MB of the message text was read.]`
+      ? `\n[Only the first ${megabyteText(megabytesAtLeast(MAILBOX_TEXT_MAX_BYTES))} MB of the message text was read.]`
       : '';
     const output = `邮件 #${message.uid}\n主题：${message.subject}\n发件人：${message.from}\n时间：${received}\n状态：${message.seen ? '已读' : '未读'}${names.length > 0 ? `\n附件：${names.length} 个 (${names.join(', ')})` : ''}${skippedText}${notSaved}\n\n内容：\n${message.text}${cut}`;
     return {
@@ -284,15 +302,13 @@ async function executeDirectMailbox(
         attachments: names,
         skipped,
         ...(message.textTruncated ? { textTruncated: true } : {}),
-        ...(saved ? { attachmentDir } : names.length > 0 ? { attachmentsSaved: false } : {}),
+        ...(saved && names.length > 0 ? { attachmentDir } : names.length > 0 ? { attachmentsSaved: false } : {}),
       }),
     };
   } catch (error) {
-    ctx.logger.warn('mailbox read failed', {
-      connector: 'mailbox',
-      code: error instanceof MailboxOperationError ? error.code : 'connector_error',
-    });
-    return mailboxFailureResult(error);
+    const failure = mailboxFailure(error, 'read', typeof args.message_id === 'number' ? args.message_id : undefined);
+    ctx.logger.warn('mailbox read failed', { connector: 'mailbox', code: failure.code });
+    return { ok: false, error: failure.text, code: failure.code };
   }
 }
 
@@ -322,12 +338,15 @@ async function executeMail(
   onProgress?.({ stage: 'starting', detail: schema.name });
 
   const direct = await readDirectMailbox();
-  if (
-    direct
-    && (action === 'list_messages' || action === 'read_message')
-    && sameMailbox(direct.address, args.account)
-  ) {
-    return executeDirectMailbox(action, args, ctx, direct.address, canUseTool);
+  if (action === 'list_messages' || action === 'read_message' || action === 'list_mailboxes') {
+    const route = chooseMailRoute(direct, args.account);
+    if (route.kind === 'not_connected') return accountNotConnected(route, 'account');
+    if (route.kind === 'direct') {
+      if (action === 'list_mailboxes') {
+        return mailboxListResult(ctx, action, [{ account: route.address, name: MAILBOX_INBOX }]);
+      }
+      return executeDirectMailbox(action, args, ctx, route.address, canUseTool);
+    }
   }
 
   const connector = getConnectorRegistry().get('mail');
@@ -386,14 +405,11 @@ async function executeMail(
 
     if (action === 'list_mailboxes') {
       const mailboxes = result.data as Array<{ account: string; name: string }>;
-      const output = mailboxes.length > 0
-        ? `邮箱列表 (${mailboxes.length})：\n${mailboxes.map((box) => `- [${box.account}] ${box.name}`).join('\n')}`
-        : '没有找到可访问的邮箱。';
-      return {
-        ok: true,
-        output,
-        meta: buildMailMeta(ctx, action, output, { count: mailboxes.length, mailboxes }),
-      };
+      const filtered = typeof args.account === 'string' && args.account.trim().length > 0;
+      if (direct && !filtered && !mailboxes.some((box) => sameMailbox(direct.address, box.account))) {
+        mailboxes.push({ account: direct.address, name: MAILBOX_INBOX });
+      }
+      return mailboxListResult(ctx, action, mailboxes);
     }
 
     if (action === 'list_messages') {

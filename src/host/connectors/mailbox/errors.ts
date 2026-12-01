@@ -1,4 +1,14 @@
-export type MailboxFailureCode = 'auth_failed' | 'imap_disabled' | 'network';
+/**
+ * auth_failed, imap_disabled and network are what a connection test can end in; the card
+ * translates those three. The rest come from reading or sending once connected.
+ */
+export type MailboxFailureCode =
+  | 'auth_failed'
+  | 'imap_disabled'
+  | 'network'
+  | 'not_found'
+  | 'invalid_request'
+  | 'server_error';
 
 export class MailboxOperationError extends Error {
   readonly code: MailboxFailureCode;
@@ -12,6 +22,7 @@ export class MailboxOperationError extends Error {
 
 const AUTH_RE = /authentication|invalid credentials|login fail|password error|auth failed|authenticationfailed/i;
 const IMAP_OFF_RE = /unsafe login|imap.{0,40}disabled|service is disabled|not enabled|please enable|login is disabled/i;
+// Socket and DNS codes from Node, plus the connection codes imapflow and nodemailer use.
 const NETWORK_CODES = new Set([
   'ECONNREFUSED',
   'ENOTFOUND',
@@ -22,7 +33,18 @@ const NETWORK_CODES = new Set([
   'ECONNABORTED',
   'EHOSTUNREACH',
   'ENETUNREACH',
+  'EPIPE',
   'ETIMEOUT',
+  'NoConnection',
+  'EConnectionClosed',
+  'ClosedAfterConnectText',
+  'ClosedAfterConnectTLS',
+  'CONNECT_TIMEOUT',
+  'GREETING_TIMEOUT',
+  'UPGRADE_TIMEOUT',
+  'ECONNECTION',
+  'EDNS',
+  'ETLS',
 ]);
 
 function redactSecret(text: string, secret: string | null | undefined): string {
@@ -65,5 +87,6 @@ export function classifyMailboxError(error: unknown, secret: string | null): Mai
   if ((code && NETWORK_CODES.has(code)) || /timeout|getaddrinfo|econnrefused|socket|network/i.test(raw)) {
     return new MailboxOperationError('network', message);
   }
-  return new MailboxOperationError('network', message);
+  // The server answered, but refused or failed the request: not a connection problem.
+  return new MailboxOperationError('server_error', message);
 }

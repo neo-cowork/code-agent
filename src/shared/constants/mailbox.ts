@@ -17,6 +17,18 @@ export const MAILBOX_TIMEOUTS = {
 
 /** Total bytes of attachments saved from one message. */
 export const MAILBOX_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+/**
+ * The most transfer-encoded bytes one decoded byte can take, by Content-Transfer-Encoding.
+ * base64: 4 characters per 3 bytes, plus a CRLF after each line of at least one 4-character group: (4 + 2) / 3.
+ * quoted-printable: "=XX" per byte, plus a "=" CRLF soft break after each line of at least one: 3 + 3.
+ * Other encodings are saved as delivered, so their encoded size is their size.
+ * A part's encoded size divided by this is a size the part cannot be under: only a part whose
+ * bound is already over the limit is skipped unread; every other part is downloaded and measured.
+ */
+export const MAILBOX_TRANSFER_MAX_EXPANSION: Readonly<Partial<Record<string, number>>> = {
+  base64: 2,
+  'quoted-printable': 6,
+};
 /** Bytes read from one text part of a message; a longer body is cut there. */
 export const MAILBOX_TEXT_MAX_BYTES = 1024 * 1024;
 export const MAILBOX_DEFAULT_LIST_LIMIT = 10;

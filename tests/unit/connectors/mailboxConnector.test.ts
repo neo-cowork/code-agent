@@ -17,8 +17,10 @@ const BOUNDARY = 'fake-boundary';
 
 interface FakePart {
   type: string;
-  /** Set for an attachment (sent base64 with this file name). */
+  /** Set for an attachment (sent with this file name). */
   filename?: string;
+  /** Transfer encoding of an attachment; base64 (76-character lines) unless set. */
+  encoding?: 'base64' | 'quoted-printable';
   text?: string;
   content?: Buffer;
   /** Size of a generated attachment; its bytes are only built when a client asks for them. */
@@ -72,20 +74,40 @@ function base64Length(bytes: number): number {
   return chars + Math.max(0, Math.ceil(chars / 76) - 1) * 2;
 }
 
+/** Every byte as =XX (what binary data costs in quoted-printable), 25 per line with a soft break. */
+function quotedPrintable(data: Buffer): Buffer {
+  const hex = data.toString('hex').toUpperCase();
+  const lines: string[] = [];
+  for (let at = 0; at < hex.length; at += 50) {
+    lines.push(hex.slice(at, at + 50).replace(/(..)/g, '=$1'));
+  }
+  return Buffer.from(lines.join('=\r\n'), 'ascii');
+}
+
+function quotedPrintableLength(bytes: number): number {
+  return bytes * 3 + Math.max(0, Math.ceil(bytes / 25) - 1) * 3;
+}
+
+function attachmentData(part: FakePart): Buffer {
+  return part.content ?? Buffer.alloc(part.generatedBytes ?? 0, 1);
+}
+
 function partHeader(part: FakePart): string {
   if (!part.filename) return `Content-Type: ${part.type}; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n`;
-  return `Content-Type: ${part.type}; name="${part.filename}"\r\nContent-Transfer-Encoding: base64\r\n`
+  return `Content-Type: ${part.type}; name="${part.filename}"\r\nContent-Transfer-Encoding: ${part.encoding ?? 'base64'}\r\n`
     + `Content-Disposition: attachment; filename="${part.filename}"\r\n\r\n`;
 }
 
 function partSize(part: FakePart): number {
   if (!part.filename) return Buffer.byteLength(part.text ?? '', 'utf8');
-  return base64Length(part.content?.length ?? part.generatedBytes ?? 0);
+  const bytes = part.content?.length ?? part.generatedBytes ?? 0;
+  return part.encoding === 'quoted-printable' ? quotedPrintableLength(bytes) : base64Length(bytes);
 }
 
 function partBody(part: FakePart): Buffer {
   if (!part.filename) return Buffer.from(part.text ?? '', 'utf8');
-  const data = part.content ?? Buffer.alloc(part.generatedBytes ?? 0, 1);
+  const data = attachmentData(part);
+  if (part.encoding === 'quoted-printable') return quotedPrintable(data);
   return Buffer.from((data.toString('base64').match(/.{1,76}/g) ?? []).join('\r\n'), 'ascii');
 }
 
@@ -95,7 +117,8 @@ function partStructure(part: FakePart): string {
     const lines = (part.text ?? '').split('\n').length;
     return `("${type}" "${subtype}" ("CHARSET" "utf-8") NIL NIL "8BIT" ${partSize(part)} ${lines} NIL NIL NIL NIL)`;
   }
-  return `("${type}" "${subtype}" ("NAME" "${part.filename}") NIL NIL "BASE64" ${partSize(part)} NIL `
+  const encoding = (part.encoding ?? 'base64').toUpperCase();
+  return `("${type}" "${subtype}" ("NAME" "${part.filename}") NIL NIL "${encoding}" ${partSize(part)} NIL `
     + `("ATTACHMENT" ("FILENAME" "${part.filename}")) NIL NIL)`;
 }
 
@@ -126,7 +149,23 @@ function rawSource(message: FakeMessage): Buffer {
   return Buffer.concat(chunks);
 }
 
+// A download asks for one 64 KB window of a part at a time; build each part body once, not per window.
+const sectionCache = new WeakMap<FakeMessage, Map<string, Buffer>>();
+
 function section(message: FakeMessage, key: string): Buffer {
+  let cached = sectionCache.get(message);
+  if (!cached) {
+    cached = new Map();
+    sectionCache.set(message, cached);
+  }
+  const hit = cached.get(key);
+  if (hit) return hit;
+  const built = buildSection(message, key);
+  cached.set(key, built);
+  return built;
+}
+
+function buildSection(message: FakeMessage, key: string): Buffer {
   if (key === '') return rawSource(message);
   if (key === 'HEADER') return Buffer.from(topHeader(message));
   if (key === 'TEXT') return rawSource(message).subarray(Buffer.byteLength(topHeader(message)));
@@ -153,6 +192,8 @@ function startFakeImap(options: {
   dropAfterFirstChunk?: string;
   /** Answer BODYSTRUCTURE NIL, as a few servers do. */
   nilStructure?: boolean;
+  /** Refuse UID SEARCH with a tagged NO. */
+  refuseSearch?: boolean;
 }): Promise<FakeImap> {
   const commands: string[] = [];
   const fetched: string[] = [];
@@ -246,6 +287,10 @@ function startFakeImap(options: {
         return;
       }
       if (name === 'UID SEARCH') {
+        if (options.refuseSearch) {
+          write(`${tag} NO [UNAVAILABLE] Search is temporarily unavailable`);
+          return;
+        }
         write(`* SEARCH ${messages.map((message) => message.uid).join(' ')}`.trim());
         ok(tag, 'SEARCH completed');
         return;
@@ -490,19 +535,69 @@ describe('mailbox connector over a fake IMAP server', () => {
     const data = result.data as {
       text: string;
       attachments: Array<{ name: string; path: string }>;
-      skipped: Array<{ name: string; reason: string; bytes?: number }>;
+      skipped: Array<{ name: string; reason: string; atLeastBytes?: number }>;
     };
     expect(data.text).toContain('The weekly note is inside.');
     expect(data.attachments.map((item) => item.name)).toEqual(['evil.pdf']);
+    // One byte over the limit: downloaded until it was known not to fit, then removed.
     expect(data.skipped).toEqual([
-      { name: 'huge.bin', reason: 'attachment_too_large', bytes: expect.any(Number) },
+      { name: 'huge.bin', reason: 'attachment_too_large', atLeastBytes: MAILBOX_ATTACHMENT_MAX_BYTES + 1 },
     ]);
+    expect(await fs.readdir(dir)).toEqual(['evil.pdf']);
     const saved = data.attachments[0]?.path;
     expect(saved && path.resolve(saved).startsWith(path.resolve(dir) + path.sep)).toBe(true);
     expect(path.basename(saved || '')).toBe('evil.pdf');
     expect(await fs.readFile(saved || '', 'utf8')).toBe('%PDF-1.1 hermetic');
     const outsideEntries = await fs.readdir(outside);
     expect(outsideEntries).not.toContain('evil.pdf');
+    await fs.rm(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it('saves an attachment of exactly the limit, measured after decoding, not by its base64 size', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-exact-'));
+    const server = await startFakeImap({
+      messages: [{
+        uid: 3,
+        subject: 'Exactly the limit',
+        seen: false,
+        parts: [
+          { type: 'text/plain', text: 'One file at the limit.' },
+          { type: 'application/zip', filename: 'limit.zip', generatedBytes: MAILBOX_ATTACHMENT_MAX_BYTES },
+        ],
+      }],
+    });
+    open.push(server);
+    const connector = useConnector(memoryStore(accountFor(server.port), CODE));
+    const result = await connector.execute('read_message', { uid: 3, attachmentDir: dir });
+    const data = result.data as { attachments: Array<{ name: string; bytes: number }>; skipped: unknown[] };
+    expect(data.skipped).toEqual([]);
+    expect(data.attachments).toEqual([expect.objectContaining({ name: 'limit.zip', bytes: MAILBOX_ATTACHMENT_MAX_BYTES })]);
+    expect((await fs.stat(path.join(dir, 'limit.zip'))).size).toBe(MAILBOX_ATTACHMENT_MAX_BYTES);
+    await fs.rm(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it('saves a quoted-printable attachment whose encoded size is over the limit but whose content fits', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-qp-'));
+    const bytes = 8.5 * 1024 * 1024;
+    const server = await startFakeImap({
+      messages: [{
+        uid: 4,
+        subject: 'Quoted-printable file',
+        seen: false,
+        parts: [
+          { type: 'text/plain', text: 'A binary file sent quoted-printable.' },
+          { type: 'application/octet-stream', filename: 'dump.bin', encoding: 'quoted-printable', generatedBytes: bytes },
+        ],
+      }],
+    });
+    open.push(server);
+    expect(quotedPrintableLength(bytes)).toBeGreaterThan(MAILBOX_ATTACHMENT_MAX_BYTES);
+    const connector = useConnector(memoryStore(accountFor(server.port), CODE));
+    const result = await connector.execute('read_message', { uid: 4, attachmentDir: dir });
+    const data = result.data as { attachments: Array<{ name: string; bytes: number }>; skipped: unknown[] };
+    expect(data.skipped).toEqual([]);
+    expect(data.attachments).toEqual([expect.objectContaining({ name: 'dump.bin', bytes })]);
+    expect((await fs.stat(path.join(dir, 'dump.bin'))).size).toBe(bytes);
     await fs.rm(dir, { recursive: true, force: true });
   }, 60_000);
 
@@ -624,7 +719,8 @@ describe('mailbox connector over a fake IMAP server', () => {
         parts: [
           { type: 'text/plain', text: 'Both files are attached.' },
           { type: 'application/pdf', filename: 'notes.pdf', content: Buffer.from('%PDF-1.1 notes') },
-          { type: 'application/octet-stream', filename: 'huge.bin', generatedBytes: MAILBOX_ATTACHMENT_MAX_BYTES + 1 },
+          // Twice the limit: even the smallest size its base64 length allows is over 25 MB.
+          { type: 'application/octet-stream', filename: 'huge.bin', generatedBytes: MAILBOX_ATTACHMENT_MAX_BYTES * 2 },
         ],
       }],
     });
@@ -635,8 +731,8 @@ describe('mailbox connector over a fake IMAP server', () => {
     expect(read.ok).toBe(true);
     if (read.ok) {
       expect(read.output).toContain('Both files are attached.');
-      expect(read.output).toContain('Attachment huge.bin skipped: too large (');
-      expect(read.output).toContain('> 25 MB)');
+      // 2 x 25 MB sent as base64 is 71,744,674 bytes; half of that, 34.2 MB, is the size it cannot be under.
+      expect(read.output).toContain('Attachment huge.bin skipped: larger than the 25 MB limit (at least 34.2 MB); it was not saved.');
       expect(read.meta).toMatchObject({
         connector: 'mailbox',
         attachments: ['notes.pdf'],
@@ -651,6 +747,120 @@ describe('mailbox connector over a fake IMAP server', () => {
     expect(server.fetched.filter((key) => key.startsWith('9:3'))).toEqual([]);
     await fs.rm(dir, { recursive: true, force: true });
   }, 60_000);
+
+  it('mail read_message saves two 12.2 MB base64 attachments, 24.4 MB together, under the 25 MB limit', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-pair-'));
+    const each = Math.round(12.2 * 1024 * 1024);
+    const server = await startFakeImap({
+      messages: [{
+        uid: 12,
+        subject: 'Two scans',
+        seen: false,
+        parts: [
+          { type: 'text/plain', text: 'Both scans are attached.' },
+          { type: 'application/pdf', filename: 'scan-1.pdf', generatedBytes: each },
+          { type: 'application/pdf', filename: 'scan-2.pdf', generatedBytes: each },
+        ],
+      }],
+    });
+    open.push(server);
+    useConnector(memoryStore(accountFor(server.port), CODE));
+    const handler = await mailModule.createHandler();
+    const read = await handler.execute({ action: 'read_message', account: USER, message_id: 12 }, toolCtx(dir), allowAll);
+    expect(read.ok).toBe(true);
+    if (read.ok) {
+      expect(read.output).toContain('scan-1.pdf, scan-2.pdf');
+      expect(read.output).not.toContain('skipped');
+      expect(read.meta).toMatchObject({ attachments: ['scan-1.pdf', 'scan-2.pdf'], skipped: [] });
+    }
+    const saved = path.join(dir, 'mail-attachments', '12');
+    expect((await fs.stat(path.join(saved, 'scan-1.pdf'))).size).toBe(each);
+    expect((await fs.stat(path.join(saved, 'scan-2.pdf'))).size).toBe(each);
+    await fs.rm(dir, { recursive: true, force: true });
+  }, 60_000);
+
+  it('mail read_message says a message id that is not in the inbox was not found, not that the server is unreachable', async () => {
+    const server = await startFakeImap({ messages: [{ uid: 4, subject: 'Only one', seen: false }] });
+    open.push(server);
+    useConnector(memoryStore(accountFor(server.port), CODE));
+    const handler = await mailModule.createHandler();
+    const read = await handler.execute({ action: 'read_message', account: USER, message_id: 99 }, toolCtx(os.tmpdir()), allowAll);
+    expect(read.ok).toBe(false);
+    if (!read.ok) {
+      expect(read.code).toBe('not_found');
+      expect(read.error).toContain('No message with id 99');
+      expect(read.error).not.toContain('could not be reached');
+    }
+  });
+
+  it('mail uses the direct mailbox when it is the only mail source, and names it for any other account', async () => {
+    const server = await startFakeImap({ messages: [{ uid: 4, subject: 'Routed', seen: false }] });
+    open.push(server);
+    useConnector(memoryStore(accountFor(server.port), CODE));
+    const handler = await mailModule.createHandler();
+    const ctx = toolCtx(os.tmpdir());
+
+    const listed = await handler.execute({ action: 'list_messages', limit: 5 }, ctx, allowAll);
+    expect(listed.ok).toBe(true);
+    if (listed.ok) {
+      expect(listed.output).toContain('Routed');
+      expect(listed.meta).toMatchObject({ connector: 'mailbox', account: USER });
+    }
+    const read = await handler.execute({ action: 'read_message', message_id: 4 }, ctx, allowAll);
+    expect(read.ok).toBe(true);
+    if (read.ok) expect(read.output).toContain('Routed body');
+
+    const boxes = await handler.execute({ action: 'list_mailboxes' }, ctx, allowAll);
+    expect(boxes.ok).toBe(true);
+    if (boxes.ok) expect(boxes.output).toContain(`[${USER}] INBOX`);
+
+    const logins = server.commands.filter((name) => name === 'LOGIN').length;
+    const other = await handler.execute({ action: 'list_messages', account: 'someone@else.example' }, ctx, allowAll);
+    expect(other.ok).toBe(false);
+    if (!other.ok) {
+      expect(other.code).toBe('ACCOUNT_NOT_CONNECTED');
+      expect(other.error).toContain(USER);
+      expect(other.error).not.toContain('not connected on this computer');
+    }
+    expect(server.commands.filter((name) => name === 'LOGIN').length).toBe(logins);
+  });
+
+  it('mail list_messages reports a refused search as a server error, not as an empty inbox', async () => {
+    const server = await startFakeImap({ refuseSearch: true, messages: [{ uid: 4, subject: 'Hidden by the refusal', seen: false }] });
+    open.push(server);
+    useConnector(memoryStore(accountFor(server.port), CODE));
+    const handler = await mailModule.createHandler();
+    const listed = await handler.execute({ action: 'list_messages', account: USER }, toolCtx(os.tmpdir()), allowAll);
+    expect(listed.ok).toBe(false);
+    if (!listed.ok) {
+      expect(listed.code).toBe('server_error');
+      expect(listed.error).toBe('The mail server could not complete this request.');
+    }
+  });
+
+  it('mail list_mailboxes adds the direct mailbox INBOX next to the Mac Mail folders', async () => {
+    const server = await startFakeImap({ messages: [] });
+    open.push(server);
+    useConnector(memoryStore(accountFor(server.port), CODE));
+    getConnectorRegistry().register({
+      id: 'mail',
+      label: 'Mail',
+      capabilities: ['list_mailboxes'],
+      async getStatus() {
+        return { connected: true, readiness: 'ready', capabilities: ['list_mailboxes'] };
+      },
+      async execute() {
+        return { data: [{ account: 'iCloud', name: 'Inbox' }] };
+      },
+    });
+    const handler = await mailModule.createHandler();
+    const boxes = await handler.execute({ action: 'list_mailboxes' }, toolCtx(os.tmpdir()), allowAll);
+    expect(boxes.ok).toBe(true);
+    if (boxes.ok) {
+      expect(boxes.output).toContain('[iCloud] Inbox');
+      expect(boxes.output).toContain(`[${USER}] INBOX`);
+    }
+  });
 
   it('removes a half-written attachment when the connection drops in the middle of it', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-drop-'));

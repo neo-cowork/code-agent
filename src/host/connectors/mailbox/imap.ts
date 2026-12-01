@@ -15,6 +15,7 @@ import {
   MAILBOX_QUERY_SCAN,
   MAILBOX_TEXT_MAX_BYTES,
   MAILBOX_TIMEOUTS,
+  MAILBOX_TRANSFER_MAX_EXPANSION,
 } from '../../../shared/constants';
 import { createLogger } from '../../services/infra/logger';
 import { classifyMailboxError, MailboxOperationError } from './errors';
@@ -49,9 +50,16 @@ interface MailboxListResult {
 
 interface MailboxSkippedPart {
   name: string;
-  reason: 'attachment_too_large' | 'attachment_unavailable';
-  /** Decoded size, estimated from BODYSTRUCTURE before anything is downloaded. */
-  bytes?: number;
+  /**
+   * attachment_too_large: over MAILBOX_ATTACHMENT_MAX_BYTES on its own.
+   * attachments_total_too_large: fits on its own, but not in what the attachments before it left.
+   */
+  reason: 'attachment_too_large' | 'attachments_total_too_large' | 'attachment_unavailable';
+  /**
+   * A size the part is known to reach, never a guess: the bytes counted before its download passed
+   * the limit, or, when it was not downloaded, its encoded size over the most its encoding expands.
+   */
+  atLeastBytes?: number;
 }
 
 interface MailboxReadResult {
@@ -64,7 +72,8 @@ interface MailboxReadResult {
   messageBytes: number | null;
   text: string;
   textTruncated: boolean;
-  attachments: Array<{ name: string; path: string; bytes: number }>;
+  /** Saved files and their decoded size. In a preview nothing is saved: path is '' and bytes null. */
+  attachments: Array<{ name: string; path: string; bytes: number | null }>;
   skipped: MailboxSkippedPart[];
 }
 
@@ -157,7 +166,12 @@ export async function listInbox(
   return withInbox(endpoint, async (client, uidValidity, exists) => {
     const uidValidityChanged = options.uidValidity !== undefined && options.uidValidity !== uidValidity;
     const found = await client.search({ all: true }, { uid: true });
-    const uids = newestUids(found || [], options.sinceUid, count, uidValidityChanged);
+    if (!Array.isArray(found)) {
+      // imapflow answers a refused SEARCH with false; read as an empty list it would tell the
+      // user the inbox has no mail.
+      throw new MailboxOperationError('server_error', 'the server refused to search the inbox');
+    }
+    const uids = newestUids(found, options.sinceUid, count, uidValidityChanged);
     if (uids.length === 0) {
       return { uidValidity, uidValidityChanged, total: exists, scanned: 0, messages: [] };
     }
@@ -185,7 +199,8 @@ export async function listInbox(
 interface PlannedFile {
   part: string;
   name: string;
-  bytes: number;
+  /** The fewest bytes this part can decode to; see decodedAtLeast. */
+  atLeastBytes: number;
 }
 
 interface PartPlan {
@@ -198,17 +213,21 @@ function structureName(node: MessageStructureObject): string {
   return node.dispositionParameters?.filename || node.parameters?.name || '';
 }
 
-/** Decoded size from the transfer-encoded size in BODYSTRUCTURE; base64 is rounded up, never under. */
-function decodedBytes(node: MessageStructureObject): number {
-  const size = node.size ?? 0;
-  return node.encoding === 'base64' ? Math.ceil((size * 3) / 4) : size;
+/**
+ * BODYSTRUCTURE gives a part's size in its transfer encoding, line breaks included, so it cannot
+ * say how big the saved file will be. Divided by the most the encoding can expand one byte, it
+ * gives a size the file cannot be under: enough to skip, unread, a part that can never fit.
+ */
+function decodedAtLeast(node: MessageStructureObject): number {
+  const expansion = MAILBOX_TRANSFER_MAX_EXPANSION[(node.encoding ?? '').toLowerCase()] ?? 1;
+  return Math.floor((node.size ?? 0) / expansion);
 }
 
 function planParts(node: MessageStructureObject, plan: PartPlan): void {
   // A single-part message has no part number; IMAP addresses its body as part 1.
   const part = node.part ?? '1';
   if (node.type === 'message/rfc822') {
-    plan.files.push({ part, name: structureName(node) || 'message.eml', bytes: decodedBytes(node) });
+    plan.files.push({ part, name: structureName(node) || 'message.eml', atLeastBytes: decodedAtLeast(node) });
     return;
   }
   if (node.childNodes && node.childNodes.length > 0) {
@@ -219,7 +238,7 @@ function planParts(node: MessageStructureObject, plan: PartPlan): void {
   const inline = !name && node.disposition !== 'attachment';
   if (inline && node.type === 'text/plain') plan.plain.push(part);
   else if (inline && node.type === 'text/html') plan.html.push(part);
-  else plan.files.push({ part, name: name || 'attachment', bytes: decodedBytes(node) });
+  else plan.files.push({ part, name: name || 'attachment', atLeastBytes: decodedAtLeast(node) });
 }
 
 async function readTextPart(client: ImapFlow, uid: number, part: string): Promise<{ text: string; truncated: boolean }> {
@@ -242,7 +261,11 @@ async function htmlToText(html: string): Promise<string> {
   return parsed.text || '';
 }
 
-/** Streams one part to disk. Returns bytes written (maxBytes + 1 means it was larger), or null when the server has no such part. */
+/**
+ * Streams one part to disk, decoded from its transfer encoding but otherwise as sent (no charset
+ * conversion). The download stops one byte past maxBytes, so a return above maxBytes means the
+ * part does not fit. null when the server has no such part.
+ */
 async function saveFilePart(
   client: ImapFlow,
   uid: number,
@@ -250,7 +273,7 @@ async function saveFilePart(
   target: string,
   maxBytes: number,
 ): Promise<number | null> {
-  const download = await client.download(String(uid), part, { uid: true, maxBytes: maxBytes + 1 });
+  const download = await client.download(String(uid), part, { uid: true, maxBytes: maxBytes + 1, decodeText: false });
   if (!download.content) return null;
   let written = 0;
   const counter = new Transform({
@@ -269,6 +292,14 @@ async function saveFilePart(
   return written;
 }
 
+function overLimit(name: string, atLeastBytes: number): MailboxSkippedPart {
+  return {
+    name,
+    reason: atLeastBytes > MAILBOX_ATTACHMENT_MAX_BYTES ? 'attachment_too_large' : 'attachments_total_too_large',
+    atLeastBytes,
+  };
+}
+
 export async function readInboxMessage(
   endpoint: MailboxEndpoint,
   uid: number,
@@ -276,17 +307,18 @@ export async function readInboxMessage(
   saveAttachments = true,
 ): Promise<MailboxReadResult> {
   if (!Number.isInteger(uid) || uid <= 0) {
-    throw new MailboxOperationError('network', 'message uid is invalid');
+    throw new MailboxOperationError('invalid_request', 'message uid is invalid');
   }
   return withInbox(endpoint, async (client) => {
-    // Sizes and structure first: only text parts and attachments that fit are downloaded.
+    // Sizes and structure first: text parts are read capped, attachments that may fit are
+    // downloaded and measured, and one that cannot fit is never fetched.
     const msg = await client.fetchOne(
       String(uid),
       { uid: true, envelope: true, flags: true, size: true, bodyStructure: true },
       { uid: true },
     );
     if (!msg) {
-      throw new MailboxOperationError('network', 'message not found');
+      throw new MailboxOperationError('not_found', `no message with uid ${uid} in INBOX`);
     }
     const plan: PartPlan = { plain: [], html: [], files: [] };
     if (!msg.bodyStructure) {
@@ -303,35 +335,45 @@ export async function readInboxMessage(
       textTruncated = textTruncated || read.truncated;
     }
 
-    if (saveAttachments && plan.files.length > 0) await fs.mkdir(attachmentDir, { recursive: true });
     const attachments: MailboxReadResult['attachments'] = [];
     const skipped: MailboxSkippedPart[] = [];
     const used = new Set<string>();
-    let budget = MAILBOX_ATTACHMENT_MAX_BYTES;
+    // What is left of the per-message limit. Only bytes really written are taken from it (in a
+    // preview, only each part's lower bound), so a part that fits is never turned away by a guess.
+    let left = MAILBOX_ATTACHMENT_MAX_BYTES;
+    let dirReady = false;
     for (const file of plan.files) {
       const name = sanitizeAttachmentName(file.name);
-      if (file.bytes > budget) {
-        skipped.push({ name, reason: 'attachment_too_large', bytes: file.bytes });
+      if (file.atLeastBytes > left) {
+        // Cannot fit even at the smallest size its encoded length allows: not fetched at all.
+        skipped.push(overLimit(name, file.atLeastBytes));
         continue;
       }
       if (!saveAttachments) {
-        attachments.push({ name, path: '', bytes: file.bytes });
-        budget -= file.bytes;
+        attachments.push({ name, path: '', bytes: null });
+        left -= file.atLeastBytes;
         continue;
       }
+      if (!dirReady) {
+        await fs.mkdir(attachmentDir, { recursive: true });
+        dirReady = true;
+      }
       const target = uniqueAttachmentPath(attachmentDir, name, used);
-      const written = await saveFilePart(client, uid, file.part, target, budget);
+      // Measured up to the whole limit, not only what is left, so a part over the limit on its
+      // own is reported as that, not as not fitting beside the files before it.
+      const written = await saveFilePart(client, uid, file.part, target, MAILBOX_ATTACHMENT_MAX_BYTES);
       if (written === null) {
+        used.delete(target);
         skipped.push({ name, reason: 'attachment_unavailable' });
         continue;
       }
-      if (written > budget) {
-        // The server sent more than BODYSTRUCTURE announced; the download stopped at the cap.
+      if (written > left) {
         await fs.rm(target, { force: true });
-        skipped.push({ name, reason: 'attachment_too_large', bytes: written });
+        used.delete(target);
+        skipped.push(overLimit(name, written));
         continue;
       }
-      budget -= Math.max(file.bytes, written);
+      left -= written;
       attachments.push({ name: path.basename(target), path: target, bytes: written });
     }
 

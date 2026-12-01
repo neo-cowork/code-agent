@@ -4,6 +4,7 @@
 // 旧版: src/host/tools/connectors/mailSend.ts (legacy Tool + wrapLegacyTool)
 // ============================================================================
 
+import path from 'node:path';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
 import type {
@@ -15,10 +16,9 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { getConnectorRegistry } from '../../../connectors';
-import { MailboxOperationError } from '../../../connectors/mailbox/errors';
 import { MAILBOX_CONNECTOR_ID } from '../../../../shared/constants';
 import { formatConnectorUnavailableMessage } from './connectorStatusText';
-import { shouldSendViaDirectMailbox } from './mailboxRoute';
+import { accountNotConnected, chooseMailRoute, mailboxFailure, readDirectMailbox } from './mailboxRoute';
 import { createFailedReceiptArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
 import {
   appleScriptFailureForDisplay,
@@ -28,20 +28,11 @@ import {
 import { shouldLogMailFailureDetail } from '../../outboundGuard';
 import { mailSendSchema as schema } from './mailSend.schema';
 
-function mailboxSendFailure(error: unknown): { text: string; code: string } {
-  const code = error instanceof MailboxOperationError ? error.code : 'CONNECTOR_FAILED';
-  const text = code === 'auth_failed'
-    ? 'The mailbox authorization code was rejected.'
-    : code === 'imap_disabled'
-      ? 'IMAP or SMTP is turned off for this mailbox.'
-      : 'The mailbox server could not be reached.';
-  return { text, code };
-}
-
 function sentOutput(
   copy: { sent: string },
   separator: string,
   sent: { subject: string; to: string[]; cc: string[]; bcc: string[]; attachments: string[] },
+  missingAttachments: string[] = [],
 ): string {
   return [
     `${copy.sent}${separator}${sent.subject}`,
@@ -49,7 +40,16 @@ function sentOutput(
     sent.cc.length > 0 ? `CC: ${sent.cc.join(', ')}` : null,
     sent.bcc.length > 0 ? `BCC: ${sent.bcc.join(', ')}` : null,
     sent.attachments.length > 0 ? `Attachments: ${sent.attachments.join(', ')}` : null,
+    missingAttachments.length > 0 ? `Not attached (no such file): ${missingAttachments.join(', ')}` : null,
   ].filter(Boolean).join('\n');
+}
+
+/** Attachment paths as the model wrote them, each resolved against the task folder when relative. */
+function taskFolderAttachments(value: unknown, workingDir: string): Array<{ asked: string; file: string }> {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((asked) => ({ asked, file: path.resolve(workingDir, asked.trim()) }));
 }
 
 async function executeDirectMailboxSend(
@@ -62,8 +62,12 @@ async function executeDirectMailboxSend(
   }
   const locale = getHostUiLocale();
   const { separator, mail: copy } = getHostConnectorCopy(locale);
+  const requested = taskFolderAttachments(args.attachments, ctx.workingDir);
   try {
-    const result = await connector.execute('send_message', args);
+    const result = await connector.execute('send_message', {
+      ...args,
+      attachments: requested.map((item) => item.file),
+    });
     const sent = result.data as {
       subject: string;
       to: string[];
@@ -72,8 +76,10 @@ async function executeDirectMailboxSend(
       attachments: string[];
       sent: boolean;
     };
+    const attached = new Set(sent.attachments);
+    const missingAttachments = requested.filter((item) => !attached.has(item.file)).map((item) => item.asked);
     ctx.logger.debug('mail_send', { connector: MAILBOX_CONNECTOR_ID, subject: sent.subject, toCount: sent.to.length });
-    const output = sentOutput(copy, separator, sent);
+    const output = sentOutput(copy, separator, sent, missingAttachments);
     return {
       ok: true,
       output,
@@ -86,6 +92,7 @@ async function executeDirectMailboxSend(
         cc: sent.cc,
         bcc: sent.bcc,
         attachments: sent.attachments,
+        ...(missingAttachments.length > 0 ? { missingAttachments } : {}),
         toCount: sent.to.length,
         artifact: createVirtualArtifact({
           sourceTool: schema.name,
@@ -108,7 +115,7 @@ async function executeDirectMailboxSend(
       },
     };
   } catch (error) {
-    const failure = mailboxSendFailure(error);
+    const failure = mailboxFailure(error, 'send');
     ctx.logger.warn('mailbox send failed', { connector: MAILBOX_CONNECTOR_ID, code: failure.code });
     const to = (args.to as unknown[]).filter((item): item is string => typeof item === 'string');
     const title = String(args.subject);
@@ -162,8 +169,20 @@ async function executeMailSend(
 
   onProgress?.({ stage: 'starting', detail: schema.name });
 
-  if (await shouldSendViaDirectMailbox(args.from)) {
-    return executeDirectMailboxSend(args, ctx);
+  const direct = await readDirectMailbox();
+  const route = chooseMailRoute(direct, args.from);
+  if (route.kind === 'direct') return executeDirectMailboxSend(args, ctx);
+  if (route.kind === 'not_connected') return accountNotConnected(route, 'from');
+  const from = typeof args.from === 'string' ? args.from.trim() : '';
+  if (from) {
+    // The Mail app always sends from its own default account; sending anyway would put another
+    // sender on a message approved as coming from this one.
+    const instead = direct ? `, or pass ${direct.address} as from to send from the directly connected mailbox` : '';
+    return {
+      ok: false,
+      code: 'MAIL_APP_SENDER_UNSUPPORTED',
+      error: `The Mail app sends from its own default account and cannot send as ${from}. Nothing was sent. Leave from out to send from the Mail app's account${instead}.`,
+    };
   }
 
   const connector = getConnectorRegistry().get('mail');

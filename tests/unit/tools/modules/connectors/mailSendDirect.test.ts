@@ -16,10 +16,10 @@ import type { CanUseToolFn, ToolContext } from '../../../../../src/host/protocol
 const ADDRESS = 'self@example.com';
 const CODE = 'hermetic-auth-code';
 
-function toolCtx(): ToolContext {
+function toolCtx(workingDir = process.cwd()): ToolContext {
   return {
     sessionId: 'mailbox-send',
-    workingDir: process.cwd(),
+    workingDir,
     abortSignal: new AbortController().signal,
     logger: { debug() {}, info() {}, warn() {}, error() {} },
     emit: () => undefined,
@@ -101,9 +101,9 @@ describe('mail_send through the direct mailbox', () => {
     getConnectorRegistry().register(createMailboxConnector(store));
   }
 
-  async function send(args: Record<string, unknown>, canUseTool: CanUseToolFn) {
+  async function send(args: Record<string, unknown>, canUseTool: CanUseToolFn, workingDir?: string) {
     const handler = await mailSendModule.createHandler();
-    return handler.execute(args, toolCtx(), canUseTool);
+    return handler.execute(args, toolCtx(workingDir), canUseTool);
   }
 
   it('does not open SMTP when approval is denied, and sends exactly one message when allowed', async () => {
@@ -216,9 +216,84 @@ describe('mail_send through the direct mailbox', () => {
       expect(raw).not.toContain('FETCHED-SECRET-BODY');
       expect(raw).not.toContain(`http://127.0.0.1:${httpPort}`);
       expect(hits).toBe(0);
+      // What was asked for but not attached is said, not dropped without a word.
+      if (sent.ok) {
+        expect(sent.output).toContain(`Not attached (no such file): http://127.0.0.1:${httpPort}/secret, /no/such/mailbox-attachment`);
+        expect(sent.meta).toMatchObject({
+          attachments: [file],
+          missingAttachments: [`http://127.0.0.1:${httpPort}/secret`, '/no/such/mailbox-attachment'],
+        });
+      }
     } finally {
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('attaches a file named relative to the task folder', async () => {
+    const port = await listen();
+    registerMailbox(port);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-task-'));
+    const marker = 'TASK-FOLDER-WEEKLY';
+    await fs.writeFile(path.join(dir, 'weekly.pdf'), marker);
+    try {
+      const sent = await send({ subject: 'Weekly', to: [ADDRESS], attachments: ['weekly.pdf'] }, async () => ({ allow: true }), dir);
+      expect(sent.ok).toBe(true);
+      if (sent.ok) {
+        expect(sent.meta).toMatchObject({ attachments: [path.join(dir, 'weekly.pdf')] });
+        expect(sent.output).not.toContain('Not attached');
+      }
+      const raw = messages[0] || '';
+      expect(raw.includes(marker) || raw.includes(Buffer.from(marker).toString('base64'))).toBe(true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('names the connected mailbox when from is another address and the Mail app is not set up, and sends nothing', async () => {
+    const port = await listen();
+    registerMailbox(port);
+    const other = await send(
+      { subject: 'From elsewhere', to: [ADDRESS], from: 'someone@else.example' },
+      async () => ({ allow: true }),
+    );
+    expect(other.ok).toBe(false);
+    if (!other.ok) {
+      expect(other.code).toBe('ACCOUNT_NOT_CONNECTED');
+      expect(other.error).toContain(ADDRESS);
+      expect(other.error).not.toContain('not connected on this computer');
+    }
+    expect(connects).toBe(0);
+    expect(messages).toHaveLength(0);
+  });
+
+  it('does not let the Mail app send from its own account when from names a different sender', async () => {
+    const port = await listen();
+    registerMailbox(port);
+    let mailCalls = 0;
+    getConnectorRegistry().register({
+      id: 'mail',
+      label: 'Mail',
+      capabilities: ['send_message'],
+      async getStatus() {
+        return { connected: true, readiness: 'ready', capabilities: ['send_message'] };
+      },
+      async execute() {
+        mailCalls += 1;
+        return { data: { subject: 'Hi', to: [ADDRESS], cc: [], bcc: [], attachments: [], sent: true } };
+      },
+    });
+    const result = await send(
+      { subject: 'From work', to: [ADDRESS], from: 'me@work.example' },
+      async () => ({ allow: true }),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('MAIL_APP_SENDER_UNSUPPORTED');
+      expect(result.error).toContain('me@work.example');
+      expect(result.error).toContain(ADDRESS);
+    }
+    expect(mailCalls).toBe(0);
+    expect(messages).toHaveLength(0);
   });
 });

@@ -39,7 +39,7 @@ function endpointFromPayload(payload: Record<string, unknown>, authCode: string)
   const imapHost = typeof payload.imapHost === 'string' ? payload.imapHost.trim() : '';
   const imapPort = optionalNumber(payload.imapPort);
   if (!address || !imapHost || !imapPort || !authCode) {
-    throw new MailboxOperationError('network', 'mailbox connection details are incomplete');
+    throw new MailboxOperationError('invalid_request', 'mailbox connection details are incomplete');
   }
   return { address, imapHost, imapPort, authCode };
 }
@@ -124,7 +124,7 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
           const uid = optionalNumber(payload.uid);
           const dir = typeof payload.attachmentDir === 'string' ? payload.attachmentDir : '';
           if (!uid || !dir) {
-            throw new MailboxOperationError('network', 'message uid or attachment directory is missing');
+            throw new MailboxOperationError('invalid_request', 'message uid or attachment directory is missing');
           }
           const saveAttachments = payload.saveAttachments !== false;
           return { data: await readInboxMessage(await storedEndpoint(store), uid, dir, saveAttachments) };
@@ -138,7 +138,7 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
           const subject = typeof payload.subject === 'string' ? payload.subject : '';
           const to = addressList(payload.to);
           if (!subject || to.length === 0) {
-            throw new MailboxOperationError('network', 'subject and recipients are required');
+            throw new MailboxOperationError('invalid_request', 'subject and recipients are required');
           }
           const sent = await sendMailboxMessage({
             address: account.address,
@@ -154,11 +154,12 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
           });
           return { data: sent };
         }
-        throw new MailboxOperationError('network', `unsupported mailbox action: ${action}`);
+        throw new MailboxOperationError('invalid_request', `unsupported mailbox action: ${action}`);
       } catch (error) {
+        // Anything not already classified is named by its kind only: its message could carry input.
         const classified = error instanceof MailboxOperationError
           ? error
-          : new MailboxOperationError('network', 'mailbox request failed');
+          : new MailboxOperationError('server_error', `mailbox request failed: ${errorKind(error)}`);
         logger.warn(`mailbox failed action=${action} code=${classified.code} response=${classified.message}`);
         if (classified.code === 'auth_failed' && action !== 'test_connection') {
           await store.markNeedsReconnect().catch((markError: unknown) => {
