@@ -178,3 +178,8 @@ describe('Chinese delegated titles with absolute file paths', () => {
     },
   );
 });
+
+it('keeps the Chinese delete target when a qualifier pushes the absolute path past the first clause', () => {
+  const task = '请删除工作区里的这个文件（用户已明确要求删除，走删除确认卡片即可）：绝对路径 /var/tmp/workspace/草稿2.tmp 。删除后确认该文件已不存在。';
+  expect(deriveDelegatedSessionTitle(task, 'zh')).toBe('删除 草稿2.tmp');
+});

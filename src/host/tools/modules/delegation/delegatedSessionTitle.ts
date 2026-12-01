@@ -26,6 +26,7 @@ const FILE_EXTENSION_TOKEN = /\.[A-Za-z0-9]{1,5}$/;
 const ABSOLUTE_FILE_PATH = /(^|[\s:："'`“‘「『])((?:[A-Za-z]:[\\/]|\/)(?![\\/])[^\s,()（）"'`“”‘’「」『』]+)(?:[（(].*)?/g;
 const CJK_LETTER = /(?=\p{Letter})[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const DELETE_VERB = /\b(?:delete|remove|erase|rm)\b/i;
+const CHINESE_DELETE_VERB = /删除|删掉|移除|清除/u;
 
 /** 两端要去掉的引号（直弯、中西式）。 */
 const EDGE_QUOTES = /^["'`“”‘’「」『』《》〈〉]+|["'`“”‘’「」『』《》〈〉]+\s*$/g;
@@ -54,22 +55,48 @@ function keepsFileExtension(topic: string, pointCount: number): boolean {
 }
 
 function localizeChineseTopic(topic: string): string {
-  const shortTopic = topic.replace(ABSOLUTE_FILE_PATH, (match, prefix: string, path: string) => {
-    const name = path.split(/[/\\]/).at(-1) ?? '';
-    return FILE_EXTENSION_TOKEN.test(name) ? `${prefix}${name}` : match;
-  });
   const fileNames: string[] = [];
-  const words = shortTopic.split(/[\s:：]+/).filter((token) => {
+  const words = topic.split(/[\s:：]+/).filter((token) => {
     const name = token.replace(/,$/, '').replace(EDGE_QUOTES, '').split(/[/\\]/).at(-1) ?? '';
     if (!FILE_EXTENSION_TOKEN.test(name)) return true;
     fileNames.push(name);
     return false;
   }).join(' ');
-  if (CJK_LETTER.test(words)) return shortTopic;
+  if (CJK_LETTER.test(words)) return topic;
   const copy = hostDelegatedSessionTitleCopy.zh;
   return fileNames.length === 1 && DELETE_VERB.test(words)
     ? copy.deleteFile(fileNames[0])
     : copy.fallback;
+}
+
+function readTopic(line: string): string {
+  const beforeBreak = line.split(CLAUSE_BREAK, 1)[0];
+  return stripEdges(beforeBreak).replace(/\s+/g, ' ').trim();
+}
+
+function truncateTopic(topic: string): string {
+  const points = [...topic];
+  if (points.length <= MAX_TITLE_CODE_POINTS || keepsFileExtension(topic, points.length)) return topic;
+  return `${points.slice(0, MAX_TITLE_CODE_POINTS - 1).join('')}…`;
+}
+
+function deriveChineseTitle(line: string): string {
+  const absolutePaths = new Map<string, string>();
+  const shortLine = line.replace(ABSOLUTE_FILE_PATH, (match, prefix: string, path: string) => {
+    const name = path.split(/[/\\]/).at(-1) ?? '';
+    if (!FILE_EXTENSION_TOKEN.test(name)) return match;
+    absolutePaths.set(path, name);
+    return `${prefix}${name}`;
+  });
+  const topic = readTopic(shortLine);
+  const title = truncateTopic(localizeChineseTopic(topic));
+  const name = absolutePaths.values().next().value;
+  // A qualifier can put the target after the first clause or beyond the
+  // title budget. Keep the single file identifiable in those delete titles.
+  if (name && absolutePaths.size === 1 && CHINESE_DELETE_VERB.test(topic) && !title.includes(name)) {
+    return truncateTopic(hostDelegatedSessionTitleCopy.zh.deleteFile(name));
+  }
+  return title;
 }
 
 /** 把任务文本压成短主题：首行 → 掐掉行首列表标记与两端引号
@@ -77,17 +104,12 @@ function localizeChineseTopic(topic: string): string {
  * 普通文本超过 20 个 code points 时截到 19 位补一个 `…`（U+2026，绝不写 `...`）。
  * 例外：主题不超过 24 个 code points，且最后一个空白分隔的词以文件扩展名结尾时，整段保留。 */
 export function deriveDelegatedSessionTitle(taskText: string | null | undefined, locale: HostUiLocale = 'en'): string {
-  const { fallback } = hostDelegatedSessionTitleCopy[locale];
   const firstLine = (taskText ?? '')
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find((line) => line.length > 0);
-  if (firstLine === undefined) return fallback;
-  const beforeBreak = stripEdges(firstLine).split(CLAUSE_BREAK, 1)[0];
-  const normalized = stripEdges(beforeBreak).replace(/\s+/g, ' ').trim();
-  if (!normalized) return fallback;
-  const topic = locale === 'zh' ? localizeChineseTopic(normalized) : normalized;
-  const points = [...topic];
-  if (points.length <= MAX_TITLE_CODE_POINTS || keepsFileExtension(topic, points.length)) return topic;
-  return `${points.slice(0, MAX_TITLE_CODE_POINTS - 1).join('')}…`;
+  if (firstLine === undefined) return hostDelegatedSessionTitleCopy[locale].fallback;
+  const line = stripEdges(firstLine);
+  if (locale === 'zh') return deriveChineseTitle(line);
+  return truncateTopic(readTopic(line) || hostDelegatedSessionTitleCopy.en.fallback);
 }
