@@ -39,7 +39,7 @@ import { TurnFeedback } from './TurnFeedback';
 import { MessageContextMenu } from './MessageContextMenu';
 import { TurnCompactionMarker } from './TurnCompactionMarker';
 import { TurnOutcomeBadge } from './TurnOutcomeBadge';
-import { ToolStepGroup } from './ToolStepGroup';
+import { ToolStepGroup } from './ToolStepGroup'; import { FoldedTurnMcpAppFrames } from './MessageBubble/ToolCallDisplay/McpAppFrame';
 import { integrateToolReceipts } from './receiptStepIntegration';
 import {
   ThinkingDigestBanner,
@@ -494,17 +494,17 @@ export const TurnCard: React.FC<TurnCardProps> = ({
         )}
         {/* 产物/来源固定锚点：始终渲染在最终答案之后，位置稳定（与正文内 Sources 一致），
             不再随工具调用在流中的位置而在答案上方/下方漂移。 */}
-        {(() => {
-          return residualArtifactNode ? (
-            <TraceNodeRenderer
-              key={residualArtifactNode.id}
-              node={residualArtifactNode}
-              sessionId={sessionId}
-              isStreaming={isStreaming}
-              fileChangesByPath={deliverableFileChanges}
-            />
-          ) : null;
-        })()}
+        {/* 连接器界面卡（MCP Apps）：整轮折叠时同样锚在最终答案之后，不随步骤藏起来 */}
+        {folded && <FoldedTurnMcpAppFrames nodes={turn.nodes} />}
+        {residualArtifactNode ? (
+          <TraceNodeRenderer
+            key={residualArtifactNode.id}
+            node={residualArtifactNode}
+            sessionId={sessionId}
+            isStreaming={isStreaming}
+            fileChangesByPath={deliverableFileChanges}
+          />
+        ) : null}
         {/* 非交付物继续走轮级 diff；deliverable 的 diff 收在产物卡内。 */}
         {!hasStreamInterruption && (
           <TurnDiffSummary turn={turn} excludedFilePaths={deliverableDiffPaths} />

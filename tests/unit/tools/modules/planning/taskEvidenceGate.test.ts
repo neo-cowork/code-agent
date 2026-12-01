@@ -373,6 +373,9 @@ describe('unresolved turn task helpers', () => {
     expect(formatUnresolvedTaskList([
       { id: '1', subject: '选择酒店方案', status: 'needs_decision', blockedReason: '在两家酒店间选' },
     ])).toContain('等你拍板');
+    expect(formatUnresolvedTaskList([
+      { id: '3', subject: '生成汇报', status: 'failed' },
+    ])).toBe('#3 生成汇报 — 未完成');
   });
 
   it('downgrades verified when unresolved tasks remain and keeps the wait list', () => {
@@ -396,8 +399,8 @@ describe('unresolved turn task helpers', () => {
 
   it('does not invent a wait label for an unknown status at compile time', () => {
     const statuses: SessionTaskStatus[] = [
-      'pending', 'in_progress', 'completed', 'blocked', 'cancelled', 'needs_decision', 'user_action',
+      'pending', 'in_progress', 'completed', 'failed', 'blocked', 'cancelled', 'needs_decision', 'user_action',
     ];
-    expect(statuses).toHaveLength(7);
+    expect(statuses).toHaveLength(8);
   });
 });

@@ -41,7 +41,8 @@ function makeCtx(overrides: Partial<ToolContext> = {}): ToolContext {
 const allowAll: CanUseToolFn = async () => ({ allow: true });
 const denyAll: CanUseToolFn = async () => ({ allow: false, reason: 'blocked' });
 
-const validArgs = { calendar: 'Work', event_uid: 'evt-1' };
+const eventTarget = { calendar: 'Work', event_uid: 'evt-1' };
+const validArgs = { ...eventTarget, title: 'Standup v2' };
 
 async function run(
   args: Record<string, unknown>,
@@ -95,6 +96,25 @@ describe('calendarUpdateEventModule (native)', () => {
       const result = await run({ calendar: 'Work', event_uid: '' });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.code).toBe('INVALID_ARGS');
+    });
+
+    it.each([
+      { start_time: '2026-12-03 16:00' },
+      { notes: 'Bring the agenda' },
+      { title: '   ', start_ms: Number.NaN, end_ms: Number.POSITIVE_INFINITY },
+    ])('rejects an ineffective update before canUseTool (%j)', async (fields) => {
+      const canUseTool = vi.fn<CanUseToolFn>(allowAll);
+      const result = await run({ ...eventTarget, ...fields }, makeCtx(), canUseTool);
+      expect(canUseTool).not.toHaveBeenCalled();
+      expect(getMock).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
+    });
+
+    it('allows clearing the location as the only change', async () => {
+      execMock.mockResolvedValue({ data: { uid: 'evt-1', calendar: 'Work', title: 'Standup' } });
+      const args = { ...eventTarget, location: '' };
+      expect(await run(args)).toMatchObject({ ok: true });
+      expect(execMock).toHaveBeenCalledWith('update_event', args);
     });
 
     it('returns PERMISSION_DENIED when canUseTool denies', async () => {
