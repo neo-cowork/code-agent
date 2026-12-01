@@ -528,3 +528,105 @@ describe('FB-3308 同类：光标折叠的删词 / 删到行首与部分选区�
     expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual(['att-agenda', 'att-minutes', 'att-actions']);
   });
 });
+
+describe('FB-3308 r1：删除后草稿有不经编辑区 input 的变更，一步撤销快照作废（PR#4238 I1）', () => {
+  function attachmentsNamed(names: string[]): MessageAttachment[] {
+    return names.map((name, index) => ({
+      ...FILE, id: `att-${name}`, name: `${name}.txt`, size: 100 + index, data: `${name} body`,
+    }));
+  }
+
+  /** 框选只删一颗附件 chip（连同两侧光标锚点）；返回 ⌘Z 时把原节点插回原位的函数。 */
+  function deleteOneAttachmentChip(id: string): () => void {
+    const root = editor();
+    const mount = chipMounts(`file:${id}`)[0];
+    const removed = [mount.previousSibling!, mount, mount.nextSibling!];
+    const after = mount.nextSibling!.nextSibling;
+    const range = document.createRange();
+    range.setStartBefore(removed[0]);
+    range.setEndAfter(removed[2]);
+    select(range);
+    nativeDelete('deleteContentBackward');
+    return () => removed.forEach((node) => root.insertBefore(node, after));
+  }
+
+  it('删除后经全局拖放入口再加一个附件，再 ⌘Z：被删附件不写回、新附件保留、不留空挂载点', async () => {
+    const files = attachmentsNamed(['agenda', 'minutes', 'actions']);
+    const { onSend, ref } = renderComposer();
+    act(() => { ref.current!.addAttachments(files); });
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(3));
+    const undoDom = deleteOneAttachmentChip('att-minutes');
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(2));
+    act(() => { ref.current!.addAttachments(attachmentsNamed(['budget'])); });
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(3));
+    nativeHistory('historyUndo', undoDom);
+    await waitFor(() => expect(chipMounts('file:att-minutes')).toHaveLength(0));
+    expect(chipMounts('file:')).toHaveLength(3);
+    typeText('Compare the budget with the agenda');
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual(['att-agenda', 'att-actions', 'att-budget']);
+  });
+
+  it('评审原场景：附件已满 10 个，删一颗后「+」再加一颗再 ⌘Z：仍是 10 个（新加的在），被删的不写回，不截断任何条目', async () => {
+    const names = Array.from({ length: 10 }, (_, index) => `notes-${index + 1}`);
+    const { onSend, ref } = renderComposer();
+    act(() => { ref.current!.addAttachments(attachmentsNamed(names)); });
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(10));
+    const undoDom = deleteOneAttachmentChip('att-notes-4');
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(9));
+    act(() => { ref.current!.addAttachments(attachmentsNamed(['budget'])); });
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(10));
+    nativeHistory('historyUndo', undoDom);
+    await waitFor(() => expect(chipMounts('file:att-notes-4')).toHaveLength(0));
+    typeText('Summarize all of these');
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual([
+      ...names.filter((name) => name !== 'notes-4').map((name) => `att-${name}`), 'att-budget',
+    ]);
+  });
+
+  it('删除 skill 后经「+」菜单同一 store 动作挂上另一个 skill，再 ⌘Z：被删 skill 不写回', async () => {
+    const { onSend } = await withDraft({ skill: true });
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(chipMounts('skill:')).toHaveLength(0));
+    act(() => { useComposerStore.getState().setSelectedSkillIds(['data-cleaning']); });
+    await waitFor(() => expect(chipMounts('skill:data-cleaning')).toHaveLength(1));
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => expect(chipMounts(SKILL_KEY)).toHaveLength(0));
+    expect(useComposerStore.getState().selectedSkillIds).toEqual(['data-cleaning']);
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.context?.selectedSkillIds).toEqual(['data-cleaning']);
+  });
+
+  it('删除后文字被编辑区外改写（欢迎页示例卡追加模板），再 ⌘Z：被删附件不写回', async () => {
+    const { onSend, ref } = await withDraft({ file: true });
+    selectAll();
+    const removed = nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(0));
+    act(() => { ref.current!.appendDraftPrompt('Write up meeting minutes'); });
+    await waitFor(() => expect(plainText()).toBe('Write up meeting minutes'));
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => expect(allChipMounts()).toHaveLength(0));
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.attachments ?? []).toEqual([]);
+  });
+
+  it('删除后点 × 移除另一颗 chip，再 ⌘Z：被删附件不写回', async () => {
+    const { onSend } = await withDraft({ file: true, skill: true });
+    const fileMount = chipMounts('file:')[0];
+    const removed = [fileMount.previousSibling!, fileMount, fileMount.nextSibling!];
+    const range = document.createRange();
+    range.setStartBefore(removed[0]);
+    range.setEndAfter(removed[2]);
+    select(range);
+    nativeDelete('deleteContentBackward');
+    await waitFor(() => expect(chipMounts('file:')).toHaveLength(0));
+    fireEvent.click(chipMounts('skill:')[0].querySelector('button')!);
+    await waitFor(() => expect(chipMounts('skill:')).toHaveLength(0));
+    nativeHistory('historyUndo', restoreNodes(removed));
+    await waitFor(() => expect(allChipMounts()).toHaveLength(0));
+    const envelope = await sendAndGetEnvelope(onSend);
+    expect(envelope.attachments ?? []).toEqual([]);
+  });
+});

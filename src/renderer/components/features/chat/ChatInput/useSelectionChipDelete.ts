@@ -6,19 +6,18 @@
 // chip 跟文字一起删——逐类走 chip × 的同一条移除路径（附件 / skill / 资料库 pin / 会话与产物引用），
 // 发送键随之回到不可用，下一条草稿不再带旧附件或 skill。紧接着的原生 ⌘Z 把这一步快照写回 store：
 // 浏览器把挂载点还原回原位时 chip 就落在原位，否则由编辑器对账补到末尾。
-// 快照只留一步：下一次非撤销编辑、发送、切换会话 / 作用域都会丢掉它。
+// 快照只留一步：下一次非撤销编辑、发送、切换会话 / 作用域都会丢掉它；不经编辑区 input 的草稿变更
+// （「+」上传、拖放、× 移除、+ 菜单挂技能、编辑区外改写文字）同样作废它，⌘Z 只撤浏览器那一步。
 // ⌘A 后粘贴 / 打字等插入类编辑不经这里，chip 照旧保留（#3819 / #3830）；命令 chip 仍按 DOM 在场裁剪。
 
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import type { MessageAttachment } from '../../../../../shared/contract';
 import type { ConversationArtifactReference, ConversationSessionReference } from '@shared/contract/conversationEnvelope';
-import { UI } from '@shared/constants';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { getSessionPin, setSessionPin } from '../../../../services/libraryClient';
 import { enqueueSessionPinTask, showLibraryPinError } from '../../../../services/sessionPinQueue';
 import { notifyLibraryPinChanged } from '../../knowledge/libraryPinEvents';
 import { useI18n } from '../../../../hooks/useI18n';
-import { mergeAttachments } from './attachmentDedupe';
 import type { InlineChipView } from './InlineComposerChip';
 import type { InlineChipsEdit } from './InputArea';
 
@@ -30,6 +29,9 @@ interface DeletedChipsSnapshot {
   artifactReferences: ConversationArtifactReference[];
   /** 删除前各列表的先后（id），写回时按它排回原位（信封里的顺序与删除前一致） */
   order: { attachments: string[]; skills: string[]; sessions: string[]; artifacts: string[] };
+  /** 删除后草稿里应剩的 chip（删除前全集减去被删）与被删的 chip，用来认出删除之后的别的草稿变更 */
+  remainingKeys: string[];
+  deletedKeys: string[];
 }
 
 interface SelectionChipDeleteParams {
@@ -48,21 +50,29 @@ interface SelectionChipDeleteParams {
 
 type LibraryPinCopy = Parameters<typeof showLibraryPinError>[1];
 
-function appendMissingById<T extends { id: string }>(current: T[], restored: T[]): T[] {
-  const missing = restored.filter((item) => !current.some((existing) => existing.id === item.id));
-  return missing.length > 0 ? [...current, ...missing] : current;
+/**
+ * 草稿里的 chip 是否仍是删除留下的样子：多出别的 chip、或少了没被删的 chip，说明删除之后有过不经编辑区
+ * input 的草稿变更。被删的 chip 暂时还在不算变更——资料库 pin 等异步移除的过渡态。
+ */
+function chipsUnchangedSinceDeletion(chips: InlineChipView[], snapshot: DeletedChipsSnapshot): boolean {
+  const keys = new Set(chips.map((chip) => chip.key));
+  const allowed = new Set([...snapshot.remainingKeys, ...snapshot.deletedKeys]);
+  return snapshot.remainingKeys.every((key) => keys.has(key)) && [...keys].every((key) => allowed.has(key));
 }
 
-/** 按删除前的先后排回原位；删除后才加进来的条目排在最后、彼此先后不变。 */
-function inOriginalOrder<T>(items: T[], idOf: (item: T) => string, order: string[]): T[] {
-  const rank = (item: T, index: number) => {
-    const original = order.indexOf(idOf(item));
-    return original >= 0 ? original : order.length + index;
-  };
-  return items
-    .map((item, index) => ({ item, rank: rank(item, index) }))
-    .sort((a, b) => a.rank - b.rank)
-    .map(({ item }) => item);
+/**
+ * 写回删除前的列表（按删除前先后，未删的取当前对象、被删的取快照对象）。只在当前列表正好是
+ * 「删除前减去被删」时写回；对不上（还没渲染的别的变更）就原样保留——不挤掉、不截断任何条目。
+ */
+function restoreList<T>(current: T[], deleted: T[], idOf: (item: T) => string, order: string[]): T[] {
+  const deletedIds = new Set(deleted.map(idOf));
+  const expected = order.filter((id) => !deletedIds.has(id));
+  if (current.length !== expected.length || current.some((item, index) => idOf(item) !== expected[index])) return current;
+  const byId = new Map([...deleted, ...current].map((item) => [idOf(item), item] as const));
+  return order.flatMap((id) => {
+    const item = byId.get(id);
+    return item === undefined ? [] : [item];
+  });
 }
 
 // 与 @ 面板资料库行的钉住路径同口径（useAtMentionPanel 的 ensurePinned）：无会话写 composer 槽的
@@ -104,27 +114,33 @@ export function useSelectionChipDelete(params: SelectionChipDeleteParams): {
     snapshotRef.current = null;
   }, [params.sessionId, params.scopeProjectId]);
 
+  // 删除之后草稿里的 chip 又有别的增减（「+」上传、拖放、× 移除、+ 菜单挂技能…都不经编辑区 input）：快照作废
+  useEffect(() => {
+    const snapshot = snapshotRef.current;
+    if (snapshot && !chipsUnchangedSinceDeletion(params.inlineChips, snapshot)) snapshotRef.current = null;
+  }, [params.inlineChips]);
+
   const restoreDeletedChips = useCallback(() => {
     const snapshot = snapshotRef.current;
     snapshotRef.current = null;
-    if (!snapshot) return;
+    // 变更已渲染、上面的 effect 还没来得及跑时，以最近一次渲染为准同样作废
+    if (!snapshot || !chipsUnchangedSinceDeletion(latestRef.current.inlineChips, snapshot)) return;
     const { sessionId, setAttachments, setSessionReferences, setArtifactReferences } = latestRef.current;
     const { order } = snapshot;
     const byId = (item: { id: string }) => item.id;
     if (snapshot.attachments.length > 0) {
-      setAttachments((prev) => inOriginalOrder(
-        mergeAttachments(prev, snapshot.attachments, UI.MAX_ATTACHMENTS).attachments, byId, order.attachments,
-      ));
+      setAttachments((prev) => restoreList(prev, snapshot.attachments, byId, order.attachments));
     }
     if (snapshot.skillIds.length > 0) {
       const store = useComposerStore.getState();
-      store.setSelectedSkillIds(inOriginalOrder([...store.selectedSkillIds, ...snapshot.skillIds], (id) => id, order.skills));
+      const skillIds = restoreList(store.selectedSkillIds, snapshot.skillIds, (id) => id, order.skills);
+      if (skillIds !== store.selectedSkillIds) store.setSelectedSkillIds(skillIds);
     }
     if (snapshot.sessionReferences.length > 0) {
-      setSessionReferences((prev) => inOriginalOrder(appendMissingById(prev, snapshot.sessionReferences), byId, order.sessions));
+      setSessionReferences((prev) => restoreList(prev, snapshot.sessionReferences, byId, order.sessions));
     }
     if (snapshot.artifactReferences.length > 0) {
-      setArtifactReferences((prev) => inOriginalOrder(appendMissingById(prev, snapshot.artifactReferences), byId, order.artifacts));
+      setArtifactReferences((prev) => restoreList(prev, snapshot.artifactReferences, byId, order.artifacts));
     }
     if (snapshot.libraryItemIds.length > 0) {
       repinLibraryItems(sessionId, snapshot.libraryItemIds, libraryCopy);
@@ -158,6 +174,8 @@ export function useSelectionChipDelete(params: SelectionChipDeleteParams): {
         sessions: sessionReferences.map((reference) => reference.id),
         artifacts: artifactReferences.map((reference) => reference.id),
       },
+      remainingKeys: inlineChips.filter((chip) => !deleted.has(chip.key)).map((chip) => chip.key),
+      deletedKeys: deletedBySelection,
     };
     chips.forEach(removeInlineChip);
   }, [restoreDeletedChips]);

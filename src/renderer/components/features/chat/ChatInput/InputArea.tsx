@@ -106,7 +106,7 @@ export interface InputAreaProps {
   onRemoveInlineChip?: (chip: InlineChipView) => void;
   /** 浏览器侧删除了 chip（框选删除 / 剪切）后，DOM 里现存的 chip key 列表 */
   onInlineChipsChanged?: (presentKeys: string[]) => void;
-  /** 每次编辑落定后回报它对内联 chip 的影响（先于 onInlineChipsChanged），FB-3308 */
+  /** 每次编辑落定（含编辑区外改写文字）后回报它对内联 chip 的影响（先于 onInlineChipsChanged），FB-3308 */
   onInlineChipsEdited?: (edit: InlineChipsEdit) => void;
   /** 只读侧聊浮层所属会话。切换会话时浮层自行关掉。 */
   sideChatSessionId?: string | null;
@@ -190,6 +190,8 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
     const pendingChipDeleteRef = useRef<{ inputType: string; keys: string[] } | null>(null);
     const [isEmpty, setIsEmpty] = useState(true);
     const [portalTargets, setPortalTargets] = useState<Array<{ chip: InlineChipView; el: HTMLElement }>>([]);
+    // 原生 ⌘Z 会把删掉的挂载点放回 DOM；store 没写回的（快照已作废）要在下一次渲染时对账摘掉
+    const [undoReconcileTick, setUndoReconcileTick] = useState(0);
 
     const refreshEmptiness = useCallback(() => {
       const root = editorRef.current;
@@ -221,8 +223,10 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
       const deletedBySelection = pendingDelete && pendingDelete.inputType === nativeInput?.inputType
         ? pendingDelete.keys.filter((key) => !presentKeys.includes(key))
         : [];
-      onInlineChipsEdited?.({ deletedBySelection, historyUndo: nativeInput?.inputType === 'historyUndo' });
+      const historyUndo = nativeInput?.inputType === 'historyUndo';
+      onInlineChipsEdited?.({ deletedBySelection, historyUndo });
       onInlineChipsChanged?.(presentKeys);
+      if (historyUndo) setUndoReconcileTick((tick) => tick + 1);
     }, [onChange, onHistoryReset, onInlineChipsChanged, onInlineChipsEdited]);
 
     const rememberCaret = useCallback(() => {
@@ -272,7 +276,9 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
       }
       root.setAttribute('data-plain-text', value);
       refreshEmptiness();
-    }, [value, refreshEmptiness]);
+      // 编辑区外改写了文字（历史 / 草稿恢复 / 发送后清空 / 口述 / 示例卡追加）也是一次编辑：一步撤销快照随之作废
+      onInlineChipsEdited?.({ deletedBySelection: [], historyUndo: false });
+    }, [value, refreshEmptiness, onInlineChipsEdited]);
 
     // store → DOM 对账：inlineChips（store 的渲染）与 DOM 挂载点保持一致——
     // 缺席的挂载点补到末尾（+ 菜单等无光标来源），多余的摘除（store 侧 × 掉）。
@@ -291,7 +297,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
           : targets
       ));
       refreshEmptiness();
-    }, [inlineChips, refreshEmptiness]);
+    }, [inlineChips, refreshEmptiness, undoReconcileTick]);
 
     // FB-3308：原生 beforeinput 先记下这次编辑会带走哪些 chip——删除类看选区与目标区间覆盖，重做（重放那次删除）
     // 看现有全部挂载点；插入类（打字 / 粘贴 / 拖放落下）不记，⌘A 后粘贴照旧保留 chip（#3819 / #3830）。
