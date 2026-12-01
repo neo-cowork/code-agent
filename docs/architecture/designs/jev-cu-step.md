@@ -251,12 +251,12 @@ Jev 路径上的每一次 act 都显式写 `deliveryMode: "background"`。适配
 | element 点击 | 后台、最小化、隐藏、不在当前 Space 的窗口上，元素点击可用 | 见下一行的适配器缺口 | 仅当适配器预检也放行时才发 | Calculator 的 1 键完成一次元素点击。驱动收到 `delivery_mode=background`，显示变为 1，Finder 前台无变化。Jev 随后以 `stop_unverified` 交回（1 步、2 次决断）。2 键、Add 键和完整算式均在投递前以 `low_confidence` 交回。 |
 | 适配器预检 | 源码已核对，不是二进制 | `validateCurrentRoot` 在 `isOnScreen === false` 或 `onCurrentSpace === false` 时返回 `state_conflict`，act 到不了驱动 | 不放宽这个预检。最小化、隐藏、别的 Space 即使驱动能点，有状态路径今天也点不到。记成缺口，不写成「Jev 已支持离屏点击」 | — |
 | 网页内容上的像素点击 | Chromium / Electron 用 authenticated events，不抢焦点 | 像素点击不在 Jev 生产 act 里 | 只有空树交回后，主模型才可能走 point | — |
-| `type_text` | 后台对网页内容可以返回 `effect: "unverifiable"` | 网页内容的输入是否打进了控件，驱动不保证能验证 | 看到 unverifiable：交回主模型核对，不当作成功，不升 foreground | TextEdit 的 `notes.txt` 正文 `AXTextArea` 可读取。3 次定向重跑有 2 次 `low_confidence`、1 次 `type_value_unavailable`，均为 0 步。末行无变化，输入焦点行为未测得。 |
+| `type_text` | 后台对网页内容可以返回 `effect: "unverifiable"` | 网页内容的输入是否打进了控件，驱动不保证能验证 | 看到 unverifiable：交回主模型核对，不当作成功，不升 foreground | TextEdit 的 `notes.txt` 正文 `AXTextArea` 可读取。3 次定向重跑有 2 次 `low_confidence`、1 次 `type_value_unavailable`，均为 0 步。末行无变化，输入焦点行为未测得。 此次变更后，该原因码拆为 `type_value_request_failed`（快模型调用失败，原因见告警的 `failureReason`）和 `type_value_empty`（调用成功但内容为空白）。 |
 | 原生弹出菜单、select | 窗口在后台时菜单会马上关掉；驱动要求调用方不要再点一次 | 盖不住 | 交回。禁止再点，禁止改 foreground | — |
 | drag | 适配器源码已拒绝非 foreground 的 drag。起草人亦称 macOS 上 drag 需要 foreground | 盖不住 | 不在 Jev 集合里 | — |
 | 需要焦点的 Catalyst 类应用 | 起草人：这类应用可能需要 foreground | 盖不住。源码没有一份 Catalyst 应用名单 | 驱动失败或要求前台时交回，不升 foreground | — |
 | 前台被换掉 | 驱动可报告 `self_activation_suppressed`，以及错误文案 `Action caused a different app to become frontmost.` | 本机未复读 | 把这两条当成失败加交回，不重试 | — |
-| `double_click`、`set_value`、`press_key`、`scroll`、`right_click`、`hotkey` | 起草人清单没有按 kind 单列 | 不能从「点击可以」推到这些 kind | 首发若包含其中某一项，仍然钉 background；失败就交回。未列入推荐集合的项根本不发 | TextEdit 正文的整段赋值测试进入写入值生成，因 `type_value_unavailable` 在投递前交回。 |
+| `double_click`、`set_value`、`press_key`、`scroll`、`right_click`、`hotkey` | 起草人清单没有按 kind 单列 | 不能从「点击可以」推到这些 kind | 首发若包含其中某一项，仍然钉 background；失败就交回。未列入推荐集合的项根本不发 | TextEdit 正文的整段赋值测试进入写入值生成，因 `type_value_unavailable` 在投递前交回。 此次变更后，该原因码拆为 `type_value_request_failed`（快模型调用失败，原因见告警的 `failureReason`）和 `type_value_empty`（调用成功但内容为空白）。 |
 
 2026-11-28 修订（N-JEV-CU-STEP-FOCUS）：补录真机结果。Calculator 的 1 键后台点击期间 Finder 持续在前台，TextEdit 输入未到投递。
 
