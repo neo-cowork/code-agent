@@ -13,6 +13,7 @@ import {
   File,
   FileCode,
   FileText,
+  Folder,
   FolderSearch,
   Globe,
   Image as ImageIcon,
@@ -88,6 +89,8 @@ function getAttachmentIconConfig(
       return { icon: <Database className={iconClass} />, color: 'text-badge-warning', label: t.typeData };
     case 'html':
       return { icon: <Globe className={iconClass} />, color: 'text-badge-warning', label: 'HTML' };
+    case 'folder':
+      return { icon: <Folder className={iconClass} />, color: 'text-badge-warning', label: t.typeFolder };
     case 'text':
       return { icon: <FileText className={iconClass} />, color: 'text-zinc-400', label: t.typeText };
     default:
@@ -560,7 +563,11 @@ const AttachmentItem: React.FC<{
     );
   }
 
-  const { icon, color, label } = getAttachmentIconConfig(category, t.attachmentPreview);
+  const isFolderReference = category === 'folder' && !displayAttachment.folderStats;
+  const { icon, color, label } = getAttachmentIconConfig(
+    category === 'folder' && !isFolderReference ? undefined : category,
+    t.attachmentPreview,
+  );
   const displayName = displayAttachment.name.includes('/')
     ? displayAttachment.name.split('/').pop() || displayAttachment.name
     : getAttachmentDisplayName(displayAttachment.name);
@@ -574,17 +581,21 @@ const AttachmentItem: React.FC<{
         </div>
         <div className="flex items-center gap-1 text-xs text-zinc-500">
           <span className={`${color} text-2xs`}>{label}</span>
-          <span>·</span>
-          {category === 'pdf' && displayAttachment.pageCount
-            ? <span>{interpolatePlural(t.attachmentPreview.pageCount, displayAttachment.pageCount)}</span>
-            : category === 'excel' && displayAttachment.sheetCount
-              ? <span>{t.attachmentPreview.sheetsRowsCount
-                .replace('{sheets}', String(displayAttachment.sheetCount))
-                .replace('{rows}', String(displayAttachment.rowCount))}</span>
-              : displayAttachment.language
-                ? <span>{displayAttachment.language}</span>
-                : <span>{formatFileSize(displayAttachment.size)}</span>
-          }
+          {!isFolderReference && (
+            <>
+              <span>·</span>
+              {category === 'pdf' && displayAttachment.pageCount
+                ? <span>{interpolatePlural(t.attachmentPreview.pageCount, displayAttachment.pageCount)}</span>
+                : category === 'excel' && displayAttachment.sheetCount
+                  ? <span>{t.attachmentPreview.sheetsRowsCount
+                    .replace('{sheets}', String(displayAttachment.sheetCount))
+                    .replace('{rows}', String(displayAttachment.rowCount))}</span>
+                  : displayAttachment.language
+                    ? <span>{displayAttachment.language}</span>
+                    : <span>{formatFileSize(displayAttachment.size)}</span>
+              }
+            </>
+          )}
         </div>
         {stateBadge}
       </div>

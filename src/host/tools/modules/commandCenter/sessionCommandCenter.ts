@@ -8,7 +8,7 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
-import type { Message, MessageAttachment, UserQuestionOption } from '../../../../shared/contract';
+import type { Message, MessageAttachment } from '../../../../shared/contract';
 import { CANCELLATION_TIMEOUTS } from '../../../../shared/constants/timeouts';
 import {
   getSessionCommandCenter,
@@ -35,15 +35,12 @@ import {
 } from './sessionCommandCenter.schema';
 
 import { getSessionManager } from '../../../services/infra/sessionManager';
+import { buildBackgroundTaskOverflowQuestion } from '../../../../shared/i18n/backgroundTaskOverflow';
 import { formatDelegateTaskReceipt, sessionTaskStatusLabel } from '../../../../shared/i18n/sessionTaskStatus';
 import type { SessionTaskResultStatusWordLocale } from '../../../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../../../services/commandCenter/sessionTaskResultLocale';
 
 const WORKSPACE_REQUIRED_MESSAGE = '没有可写的项目根，请先选择项目或添加目录。';
-const OVERFLOW_QUESTION_HEADER = '任务已满';
-const OVERFLOW_QUEUE_OPTION_LABEL = '排队';
-const OVERFLOW_DECLINE_OPTION_LABEL = '暂不创建';
-const OVERFLOW_REPLACE_OPTION_PREFIX = '替换';
 
 function stringArg(args: Record<string, unknown>, key: string): string {
   return typeof args[key] === 'string' ? args[key].trim() : '';
@@ -130,7 +127,7 @@ function sessionTaskMeta(
     sessionTask: {
       outcome,
       tasks: tasks.map((task) => {
-        const detail = task.resultText ?? task.detail ?? task.summary;
+        const detail = task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary;
         return { ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
       }),
     },
@@ -235,34 +232,11 @@ export async function executeDelegateTask(
   return delegateTaskReceipt(result, '', includeTaskIds);
 }
 
-function buildOverflowQuestionOptions(
-  shortName: string,
-  active: SessionCommandTask[],
-): { options: UserQuestionOption[]; replaceable: Array<{ label: string; task: SessionCommandTask }> } {
-  const replaceable = active.slice(0, 2).map((task) => ({
-    label: `${OVERFLOW_REPLACE_OPTION_PREFIX}${task.shortName}`,
-    task,
-  }));
-  const options: UserQuestionOption[] = [
-    { label: OVERFLOW_QUEUE_OPTION_LABEL, description: '等空闲槽位释放后自动开始。' },
-    ...replaceable.map(({ label, task }) => ({
-      label,
-      description: `先停止「${task.shortName}」，再开始「${shortName}」。`,
-    })),
-    { label: OVERFLOW_DECLINE_OPTION_LABEL, description: '本次不创建后台任务。' },
-  ];
-  return { options, replaceable };
-}
-
-function describeOverflowUnansweredFallback(shortName: string): string {
-  return `后台任务槽位已满，任务「${shortName}」尚未创建，也没有加入排队。如需排队等待空闲槽位，请回复“排队”。`;
-}
-
-function extractOverflowAnswer(result: PromptUserResult): string | undefined {
+function extractOverflowAnswer(result: PromptUserResult, header: string): string | undefined {
   if (result.status !== 'answered' || !result.response || result.response.declined === true) {
     return undefined;
   }
-  const raw = result.response.answers[OVERFLOW_QUESTION_HEADER];
+  const raw = result.response.answers[header];
   const value = Array.isArray(raw) ? raw[0] : raw;
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
@@ -276,55 +250,66 @@ async function resolveOverflowChoiceInHost(
 ): Promise<ToolResult<string>> {
   const { abortSignal } = ctx;
   const { shortName, sessionId } = spawnInput;
-  const { options, replaceable } = buildOverflowQuestionOptions(shortName, active);
-  const question = replaceable.length > 0
-    ? `当前后台任务槽位已满，「${shortName}」要排队等待，还是替换一件本会话的任务？`
-    : `当前后台任务槽位已满，「${shortName}」要排队等待空闲槽位，还是暂不创建？`;
+  const locale = resolveSessionTaskResultLocale();
+  const replaceableTasks = active.slice(0, 2);
+  const card = buildBackgroundTaskOverflowQuestion({
+    locale,
+    shortName,
+    replaceableNames: replaceableTasks.map((task) => task.shortName),
+  });
+  const replaceable = replaceableTasks.map((task) => ({
+    label: `${card.replacePrefix}${task.shortName}`,
+    task,
+  }));
+  const separator = locale === 'zh' ? '：' : ': ';
 
-  onProgress?.({ stage: 'running', detail: `${OVERFLOW_QUESTION_HEADER}：${question} ${options.map((option) => option.label).join(' / ')}` });
+  onProgress?.({
+    stage: 'running',
+    detail: `${card.header}${separator}${card.question} ${card.options.map((option) => option.label).join(' / ')}`,
+  });
   const promptResult = await promptUserInChat([{
-    header: OVERFLOW_QUESTION_HEADER,
-    question,
-    options,
+    header: card.header,
+    question: card.question,
+    options: card.options,
   }], {
     sessionId,
     abortSignal,
     notify: {
-      title: OVERFLOW_QUESTION_HEADER,
-      body: question,
+      title: card.header,
+      body: card.question,
     },
   });
 
-  const answer = extractOverflowAnswer(promptResult);
+  const answer = extractOverflowAnswer(promptResult, card.header);
   if (!answer) {
-    const content = describeOverflowUnansweredFallback(shortName);
+    const content = card.unansweredFallback;
     // Persist the actionable receipt itself: a model paraphrase may omit the next step.
     const message: Message = { id: crypto.randomUUID(), role: 'assistant', content, timestamp: Date.now() };
     await getSessionManager().addMessageToSession(sessionId, message);
     ctx.emit({ type: 'message', data: message });
     return { ok: true, output: content };
   }
-  if (answer === OVERFLOW_DECLINE_OPTION_LABEL) {
-    return { ok: true, output: `用户选择了暂不创建，后台任务「${shortName}」未创建，也未加入排队。` };
+  if (answer === card.declineLabel) {
+    return { ok: true, output: card.declinedReceipt };
   }
-  if (answer === OVERFLOW_QUEUE_OPTION_LABEL) {
+  if (answer === card.queueLabel) {
     const queued = await getSessionCommandCenter().spawn({ ...spawnInput, queueWhenFull: true });
     if (queued.outcome === 'requires_choice') {
-      return { ok: true, output: describeOverflowUnansweredFallback(shortName) };
+      return { ok: true, output: card.unansweredFallback };
     }
-    return delegateTaskReceipt(queued, '你已选择排队，无需再次选择。', includeTaskIds);
+    return delegateTaskReceipt(queued, card.queuedChoicePrefix, includeTaskIds);
   }
 
   const matchedReplace = replaceable.find((entry) => entry.label === answer)
-    ?? (answer.startsWith(OVERFLOW_REPLACE_OPTION_PREFIX)
-      ? replaceable.find((entry) => entry.task.shortName === answer.slice(OVERFLOW_REPLACE_OPTION_PREFIX.length).trim())
+    ?? (answer.startsWith(card.replacePrefix)
+      ? replaceable.find((entry) => entry.task.shortName === answer.slice(card.replacePrefix.length).trim())
       : undefined);
 
   if (matchedReplace) {
     const center = getSessionCommandCenter();
     const { cancellation, replacement } = await center.replace(spawnInput, matchedReplace.task.id);
     if (cancellation.outcome !== 'resolved' || !replacement || replacement.outcome === 'requires_choice') {
-      return { ok: true, output: describeOverflowUnansweredFallback(shortName) };
+      return { ok: true, output: card.unansweredFallback };
     }
     const deadline = Date.now() + CANCELLATION_TIMEOUTS.ROUTE_SETTLE_WAIT;
     let stopped = center.list(sessionId).find((task) => task.id === cancellation.task.id)?.status === 'cancelled';
@@ -347,7 +332,7 @@ async function resolveOverflowChoiceInHost(
     return receipt;
   }
 
-  return { ok: true, output: describeOverflowUnansweredFallback(shortName) };
+  return { ok: true, output: card.unansweredFallback };
 }
 
 export async function executeSteerTask(
@@ -390,16 +375,22 @@ export async function executeTaskStatus(
   if (denied) return denied;
   const session = requireSession(ctx);
   if (typeof session !== 'string') return session;
-  const tasks = getSessionCommandCenter().list(session);
+  const center = getSessionCommandCenter();
+  const tasks = center.list(session);
   const snapshot = getAgentTreeSnapshot({ sessionId: session });
   const backgroundSubagents = snapshot.nodes.filter((node) => node.background);
   if (tasks.length === 0 && backgroundSubagents.length === 0) {
     dropTaskStatusRecordIfIdle(session, tasks, backgroundSubagents);
     return { ok: true, output: '当前会话还没有后台任务。' };
   }
+  // 挂起中的后台命令：模型侧行与去重签名读实时说明；卡片 meta 仍用 tasks 的公开文本
+  const modelTasks = tasks.map((task) => {
+    const held = center.heldShellStatusForModel(task.id);
+    return held === undefined ? task : { ...task, resultText: held };
+  });
   // 序号口径必须与 resolve() 一致：只有活跃任务编号（cancel_task/steer 的 target 序号），已结束的不编号
-  const activeIds = getSessionCommandCenter().active(session).map((task) => task.id);
-  const taskRows = tasks.map((task) => {
+  const activeIds = center.active(session).map((task) => task.id);
+  const taskRows = modelTasks.map((task) => {
     // resultText 优先：240 字 summary 会截断「改走 Bash curl 审批」这类可执行提示（FB-577）
     const resultText = task.resultText ?? task.summary;
     const activeIndex = activeIds.indexOf(task.id);
@@ -419,13 +410,13 @@ export async function executeTaskStatus(
   // 所以卡片与折叠行为和全量回答完全一致；缺 turnId 记一条 debug（不允许静默跳过）。
   if (!ctx.turnId) {
     ctx.logger?.debug('task_status dedupe skipped: no turnId in tool context', { sessionId: session });
-    recordTaskStatusAnswer(session, ctx.turnId, tasks, backgroundSubagents);
+    recordTaskStatusAnswer(session, ctx.turnId, modelTasks, backgroundSubagents);
     return result;
   }
-  if (shouldReturnTaskStatusUnchangedHint(session, ctx.turnId, tasks, backgroundSubagents)) {
-    return { ok: true, output: taskStatusUnchangedHint(tasks, backgroundSubagents), meta: result.meta };
+  if (shouldReturnTaskStatusUnchangedHint(session, ctx.turnId, modelTasks, backgroundSubagents)) {
+    return { ok: true, output: taskStatusUnchangedHint(modelTasks, backgroundSubagents), meta: result.meta };
   }
-  recordTaskStatusAnswer(session, ctx.turnId, tasks, backgroundSubagents);
+  recordTaskStatusAnswer(session, ctx.turnId, modelTasks, backgroundSubagents);
   return result;
 }
 
