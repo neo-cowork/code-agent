@@ -69,10 +69,17 @@ describe('delegate_task 的描述承载路由契约', () => {
 
   it('说明它产出什么，而不是说它管理什么', () => {
     // Zed 的 create_thread / Cline 的 switch_to_act_mode 同理：以产出命名与描述。
-    expect(description).toContain('具备完整执行能力的后台任务');
+    expect(description).toContain('能完整执行的后台任务');
   });
 
   it('保留派发成功 ≠ 完成的契约', () => {
     expect(description).toContain('派发成功只代表后台已收下，不代表完成');
+  });
+
+  // FB-740 真跑：把「并发槽」换成日常说法后，模型开始在每次派活都显式传 queue_when_full，
+  // 名额满且提问超时后还会自行改成 true 直接排队。描述必须写明「用户明确要排队才传，否则不传」。
+  it('queue_when_full 只在用户明确要求排队时传，其余情况不传', () => {
+    const queueWhenFull = delegateTaskSchema.inputSchema.properties?.queue_when_full as { description?: string } | undefined;
+    expect(queueWhenFull?.description).toBe('仅在后台任务已满且用户明确要求排队后才传 true，否则不传。');
   });
 });

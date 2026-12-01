@@ -125,7 +125,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v161: integrate main's prompt changes with kept-page guidance.
 // sys-v162: strip engineering jargon (工具面/accepted/终态/并发槽/lane) from delegate_task schema descriptions, the foreground brain block, steer/cancel receipts, the background wake contract and the background run context.
 // sys-v163: keep main's lane_key description and the 才 in queue_when_full; reworded, they made the model drop lane_key and fill queue_when_full in real runs.
-export const PROMPT_VERSION = 'sys-v163' as const;
+// sys-v164: queue_when_full says "otherwise do not pass it" (paid for by a shorter delegate_task description, CORE tool table unchanged).
+export const PROMPT_VERSION = 'sys-v164' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
