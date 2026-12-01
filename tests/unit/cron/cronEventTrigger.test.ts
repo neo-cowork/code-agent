@@ -991,7 +991,7 @@ describe('CronEventTrigger', () => {
           mailbox: 'Archive', eventName: 'message', pollIntervalSec: 30,
         },
       });
-      const h = createMailHarness([mailEventJob(), archiveJob], { listMessages });
+      createMailHarness([mailEventJob(), archiveJob], { listMessages });
       await vi.advanceTimersByTimeAsync(5_000);
       const mailboxes = listMessages.mock.calls.map((call) => call[1]);
       expect(mailboxes).toContain('INBOX');

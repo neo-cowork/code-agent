@@ -55,6 +55,7 @@ import {
 import { CronCloudRuntime } from './cronCloudRuntime';
 import { CloudNotConfiguredError } from './cronCloudErrors';
 import { CronEventTrigger, assertEventScheduleConstraints, hasExplicitChatListenBinding } from './cronEventTrigger';
+import { buildCronRuntimeScheduleState, type ActiveJob } from './cronRuntimeScheduleState';
 import { CronWebhookRelay, assertWebhookScheduleCloudConfigured } from './cronWebhookRelay';
 import { runWebhookHookOp } from './cronWebhookHookOps';
 import { setChannelListenResolver } from '../channels/channelListenRegistry';
@@ -99,13 +100,6 @@ export { computeCronFireJitterMs } from './cronExecutionPolicy'; const execAsync
 // ============================================================================
 // Types
 // ============================================================================
-
-interface ActiveJob {
-  definition: CronJobDefinition;
-  cronInstance?: Cron;
-  nextRun?: Date;
-  cloudJobId?: string;
-}
 
 function cronDefinitionFingerprint(definition: CronJobDefinition): string {
   const { runCount: _runCount, updatedAt: _updatedAt, ...persisted } = definition;
@@ -303,7 +297,7 @@ export class CronService implements Disposable {
     }
 
     const job: CronJobDefinition = {
-      ...definition, mailSourceIssue: undefined,
+      ...definition,
       runsOn,
       // 写授权字段只能由专用授权 IPC 写入；创建载荷夹带的一律剥掉（no-self-grant）。
       metadata: stripWriteGrantRoot(cronLoginWallMetadata({ action: definition.action }, definition.metadata)),
@@ -356,7 +350,7 @@ export class CronService implements Disposable {
     const metadata = this.sanitizeConsentMetadata(existingJob.definition.metadata, updates.metadata);
     const updatedJob: CronJobDefinition = {
       ...existingJob.definition,
-      ...updates, mailSourceIssue: undefined,
+      ...updates,
       metadata: cronLoginWallMetadata({ action: updates.action ?? existingJob.definition.action }, metadata), updatedAt: Date.now(),
       // 执行档不随普通更新改写（只收窄：改绑/改成 event 回落 observe），见 cronEventActionModeChange。
       actionMode: carryEventActionMode(existingJob.definition, { schedule: updates.schedule ?? existingJob.definition.schedule }),
@@ -764,11 +758,7 @@ export class CronService implements Disposable {
   }
 
   private withRuntimeScheduleState(job: ActiveJob): CronJobDefinition {
-    const nextRun = job.cronInstance?.nextRun() ?? job.nextRun;
-    return {
-      ...job.definition,
-      nextRunAt: nextRun instanceof Date ? nextRun.getTime() : undefined, mailSourceIssue: this.cronEventTrigger?.getMailSourceIssue(job.definition.id),
-    };
+    return buildCronRuntimeScheduleState(job, this.cronEventTrigger);
   }
 
   private createCronInstance(definition: CronJobDefinition): Cron | undefined {
@@ -1319,6 +1309,7 @@ export class CronService implements Disposable {
 
   private persistJob(job: CronJobDefinition, cloudJobId?: string): Promise<void> {
     // Normalize explicit clears and invalid limits before storing or returning the definition.
+    delete job.mailSourceIssue;
     job.timeout = typeof job.timeout === 'number' && Number.isFinite(job.timeout) && job.timeout > 0 ? job.timeout : undefined;
     return saveCronJob(job, cloudJobId ?? this.jobs.get(job.id)?.cloudJobId);
   }
