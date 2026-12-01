@@ -83,6 +83,7 @@ import { getMcpOAuthCoordinator } from './mcpOAuthCoordinator';
 import {
   formatMcpConnectionError,
   formatMcpConnectorErrorExit,
+  MCP_AUTHORIZATION_REQUIRED_METADATA_KEY,
   mcpAuthorizationRequiredMetadata,
   mcpInsufficientScopeMetadata,
   isOAuthAuthorizationRequiredError,
@@ -364,9 +365,13 @@ export class MCPClient extends EventEmitter {
   /**
    * 连接到单个服务器
    */
-  async connect(config: MCPServerConfig, abortSignal?: AbortSignal): Promise<void> {
+  async connect(
+    config: MCPServerConfig,
+    abortSignal?: AbortSignal,
+    options?: { interactiveOAuth?: boolean },
+  ): Promise<void> {
     const pendingTeardown = this.teardownGate.inflight(config.name);
-    if (pendingTeardown) { await pendingTeardown; return this.connect(config, abortSignal); }
+    if (pendingTeardown) { await pendingTeardown; return this.connect(config, abortSignal, options); }
     abortSignal?.throwIfAborted();
     // 检查是否已连接
     if (isInProcessConfig(config)) {
@@ -399,6 +404,7 @@ export class MCPClient extends EventEmitter {
 
       // 外部服务器远程连接 fetch failed 时重建 transport 做一次有界重试；认证错误不会重试。
       const transportConfig = resolveServerConfigSecrets(config);
+      let interactiveOAuthAllowed = options?.interactiveOAuth !== false;
       const connected = await retryTransientRemoteMCPConnection(async (attemptNumber) => {
         // Prefer the native fetch path. If it hits a transient network failure,
         // rebuild once through the configured proxy instead of forcing every MCP
@@ -407,7 +413,19 @@ export class MCPClient extends EventEmitter {
           ? this.getServerIdentity(config.name)
           : undefined;
         const authProvider = isHttpStreamableConfig(config) && config.auth === 'oauth' && serverIdentity
-          ? createOAuthProviderForServer(config, serverIdentity)
+          ? createOAuthProviderForServer(config, serverIdentity, undefined, {
+            allowInteractiveRedirect: () => interactiveOAuthAllowed,
+            onSaveTokens: () => {
+              if (!interactiveOAuthAllowed) {
+                logger.info('Login silent recovery succeeded via OAuth token refresh', { kind: 'mcp', connectorId: config.name });
+              }
+            },
+            onInvalidateTokens: () => {
+              if (!interactiveOAuthAllowed && state) {
+                state.error = 'oauth-authorization-required: refresh_token rejected (invalid_grant)';
+              }
+            },
+          })
           : undefined;
         const { transport, connectTimeout } = createTransport(transportConfig, {
           useProxy: attemptNumber > 1,
@@ -453,6 +471,7 @@ export class MCPClient extends EventEmitter {
         },
       });
 
+      interactiveOAuthAllowed = false;
       this.clients.set(config.name, connected.client);
       this.transports.set(config.name, connected.transport);
       this.bumpServerConnectionGeneration(config.name, true);
@@ -821,6 +840,8 @@ export class MCPClient extends EventEmitter {
     return this.registry.parseMCPToolName(fullName);
   }
 
+  getAppToolDefinition(tool: MCPTool): ToolDefinition { return this.registry.getAppToolDefinition(tool); }
+
   getToolAnnotationsMap(): Map<string, MCPToolAnnotations> {
     return this.registry.getToolAnnotationsMap();
   }
@@ -941,6 +962,7 @@ export class MCPClient extends EventEmitter {
     const timeoutMs = typeof options === 'number' ? options : options.timeoutMs ?? MCP_TIMEOUTS.CALL_TOOL;
     const abortSignal = typeof options === 'number' ? undefined : options.abortSignal;
     const sessionId = typeof options === 'number' ? undefined : options.sessionId;
+    const app = typeof options === 'number' ? undefined : options.app;
     if (shouldBlockRawCuaInvocation(serverName, options)) {
       return {
         toolCallId,
@@ -996,6 +1018,7 @@ export class MCPClient extends EventEmitter {
     // 优先检查进程内服务器
     const inProcessServer = this.inProcessServers.get(serverName);
     if (inProcessServer) {
+      app?.beforeCall();
       return this.registry.callInProcessTool(toolCallId, serverName, toolName, args, inProcessServer, abortSignal);
     }
 
@@ -1009,7 +1032,13 @@ export class MCPClient extends EventEmitter {
       ensureConnected: (signal) => this.ensureConnected(serverName, signal),
       retireIfCurrent: (stale) => this.retireStaleClient(serverName, stale),
     });
-    if (acquired.failure) return acquired.failure;
+    if (acquired.failure) {
+      const stateError = this.serverStates.get(serverName)?.error;
+      if (this.isOAuthServer(serverName) && typeof stateError === 'string' && stateError.startsWith('oauth-authorization-required')) {
+        return { ...acquired.failure, metadata: { ...(acquired.failure.metadata ?? {}), [MCP_AUTHORIZATION_REQUIRED_METADATA_KEY]: true } };
+      }
+      return acquired.failure;
+    }
     const client = acquired.client;
     if (!client) return notConnected(toolCallId, serverName);
 
@@ -1019,11 +1048,7 @@ export class MCPClient extends EventEmitter {
       // 429：同一 client 上等 Retry-After 后重打（不 reconnect）；预算耗尽才回落到既有连接中断分类。
       let result = await callMcpToolWithRateLimitRetry(
         serverName,
-        () => this.registry.callExternalTool(toolCallId, serverName, toolName, args, client, {
-          timeoutMs,
-          abortSignal,
-          sessionId,
-        }),
+        () => this.registry.callExternalTool(toolCallId, serverName, toolName, args, client, { timeoutMs, abortSignal, sessionId, ...(app ? { app } : {}) }),
         { signal: abortSignal },
       );
       if (serverName === CUA_DRIVER_SERVER_NAME) {
@@ -1043,7 +1068,7 @@ export class MCPClient extends EventEmitter {
       // cua-driver：观察 get_window_state/list_apps 等结果，喂本地 AX 树缓存，
       // 供后续 click/type_text 调用反查人话文案（§10）。纯增强，不影响结果。
       if (serverName === CUA_DRIVER_SERVER_NAME && result.success && typeof result.output === 'string') {
-        recordCuaResult(toolName, args, result.output);
+        recordCuaResult(toolName, args, result.output, result.metadata?.mcpStructuredContent);
       }
       // 失败侧对称采集：进灰度统计（分类见 cuaFailureStats）
       if (serverName === CUA_DRIVER_SERVER_NAME && !result.success && result.error) {
@@ -1084,7 +1109,7 @@ export class MCPClient extends EventEmitter {
           const retryClient = this.clients.get(serverName);
           if (retryClient) {
             const retryResult = await this.registry.retryToolCall(
-              toolCallId, serverName, toolName, args, retryClient, startTime, abortSignal,
+              toolCallId, serverName, toolName, args, retryClient, startTime, abortSignal, app,
             );
             if (retryResult) return retryResult;
           }
@@ -1095,6 +1120,20 @@ export class MCPClient extends EventEmitter {
         }
       }
 
+      const oauthMeta = this.isOAuthServer(serverName)
+        ? (mcpInsufficientScopeMetadata(error) ?? mcpAuthorizationRequiredMetadata(error))
+        : undefined;
+      if (oauthMeta?.[MCP_AUTHORIZATION_REQUIRED_METADATA_KEY]) {
+        const refreshRejected = this.serverStates.get(serverName)?.error?.includes('refresh_token rejected');
+        await this.disconnect(serverName).catch(() => undefined);
+        const state = this.serverStates.get(serverName);
+        if (state) {
+          state.status = 'error';
+          state.error = refreshRejected
+            ? 'oauth-authorization-required: refresh_token rejected (invalid_grant)'
+            : formatMcpConnectionError(error);
+        }
+      }
       return {
         toolCallId,
         success: false,
@@ -1103,7 +1142,7 @@ export class MCPClient extends EventEmitter {
         error: formatMcpConnectorErrorExit(error) ?? errorMessage,
         duration: Date.now() - startTime,
         // 「重新授权」只对 OAuth 连接器走得通；API Key / Bearer / stdio 的 403 不发卡
-        ...(this.isOAuthServer(serverName) ? { metadata: mcpInsufficientScopeMetadata(error) ?? mcpAuthorizationRequiredMetadata(error) } : {}),
+        ...(oauthMeta ? { metadata: oauthMeta } : {}),
       };
     }
   }
@@ -1124,8 +1163,10 @@ export class MCPClient extends EventEmitter {
   async readResource(serverName: string, uri: string, signal?: AbortSignal): Promise<string> {
     const inProcessServer = this.inProcessServers.get(serverName);
     if (inProcessServer) return inProcessServer.readResource(uri);
-    return this.idleReaper.withExternalClient(serverName, () => this.clients.get(serverName), () => this.ensureConnected(serverName, signal), client => this.registry.readExternalResource(client, uri), signal);
+    return this.withExternalClient(serverName, client => this.registry.readExternalResource(client, uri), signal);
   }
+  /** 借一条外部连接（懒连接 + 空闲回收租用，与 readResource 同一通道）；MCP Apps 读界面资源要原始 contents（mimeType/_meta），见 mcpAppResource.ts */
+  withExternalClient<T>(serverName: string, use: (client: Client) => Promise<T>, signal?: AbortSignal): Promise<T> { return this.idleReaper.withExternalClient(serverName, () => this.clients.get(serverName), () => this.ensureConnected(serverName, signal), use, signal); }
 
   // --------------------------------------------------------------------------
   // Prompt Operations (delegated to registry)
@@ -1135,12 +1176,10 @@ export class MCPClient extends EventEmitter {
     return this.registry.getPrompts();
   }
 
-  async getPrompt(
-    serverName: string, promptName: string, args?: Record<string, string>, signal?: AbortSignal,
-  ): Promise<string> {
+  async getPrompt(serverName: string, promptName: string, args?: Record<string, string>, signal?: AbortSignal): Promise<string> {
     const inProcessServer = this.inProcessServers.get(serverName);
     if (inProcessServer) return inProcessServer.getPrompt(promptName, args);
-    return this.idleReaper.withExternalClient(serverName, () => this.clients.get(serverName), () => this.ensureConnected(serverName, signal), client => this.registry.getExternalPrompt(client, promptName, args), signal);
+    return this.withExternalClient(serverName, client => this.registry.getExternalPrompt(client, promptName, args), signal);
   }
 
   // --------------------------------------------------------------------------

@@ -839,10 +839,11 @@ export class PermissionClassifier {
     const normalized: Record<string, string> = {};
     for (const [key, value] of Object.entries(args)) {
       if (typeof value === 'string') {
-        // 文件路径：保留目录层级但模糊化文件名
+        // 文件路径：保留目录层级但模糊化文件名。
+        // `~` 的 dirname 是 `.`，`~/a` 的 dirname 是 `~`：不展开就和项目内相对路径、
+        // 以及所有家目录一层文件共用一条批准缓存。这两类保留原样，不进目录桶。
         if (key.includes('path') || key.includes('file')) {
-          const dir = path.dirname(value);
-          normalized[key] = dir;
+          normalized[key] = value === '~' || value.startsWith('~/') ? value : path.dirname(value);
         } else if (value.length > 100) {
           // 长字符串：只保留类型标记
           normalized[key] = `<string:${value.length}>`;

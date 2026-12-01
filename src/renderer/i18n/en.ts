@@ -9,7 +9,7 @@ import { chatTranscriptEn } from './chatTranscript';
 import { attachmentPreviewEn } from './attachmentPreview'; import { chatImageAnnotateEn } from './chatImageAnnotate';
 import { chatInputEn } from './chatInput';
 import { backgroundPanelEn } from './backgroundPanel';
-import { voiceEn } from './voice'; import { cronWorkingFolderEn } from './cronWorkingFolder'; import { cronWakeCadenceEn } from './cronWakeCadence';
+import { voiceEn } from './voice'; import { cronWorkingFolderEn } from './cronWorkingFolder'; import { cronWakeCadenceEn } from './cronWakeCadence'; import { cronDeniedReplayEn } from './cronDeniedReplay'; import { cronMailAccessEn } from './cronMailAccess';
 import { sidebarEn } from './sidebar';
 import { cronCenterEn } from './cronCenter';
 import { cronScheduleEstimateEn } from './cronScheduleEstimate';
@@ -22,7 +22,7 @@ import { planApprovalEn } from './planApproval';
 import { taskStatusPanelsEn } from './taskStatusPanels';
 import { noticesEn } from './notices';
 import { serverConnectionEn } from './serverConnection';
-import { envAssistEn } from './envAssist'; import { guiTakeoverEn } from './guiTakeover';
+import { envAssistEn } from './envAssist'; import { guiTakeoverEn } from './guiTakeover'; import { mcpAppViewEn } from './mcpAppView';
 import { agentErrorEn } from './agentError';
 import { labEn } from './lab';
 import { labGpt1En } from './labGpt1';
@@ -61,6 +61,7 @@ import { roleFirstWakeEn } from './roleFirstWake';
 import { roleWakeProposalsEn } from './roleWakeProposals';
 import { permissionRuleNlEn } from './permissionRuleNl';
 import { sessionTaskPresentationEn } from './sessionTaskPresentation'; import { toolResultSummaryEn } from './toolResultSummary'; import { codeBlockEn } from './codeBlock';
+import { confirmPromptsEn } from './confirmPrompts';
 // satisfies（而非 `: Translations` 注解）：key 集合必须与 zh 完全一致——zh 多 key /
 // en 缺 key / en 多 key 都在此报红，同时保留 en 自身的推断类型。zh.ts 是形状真源
 //（Translations = typeof zh），与叶子先例 artifactShare.ts 的 satisfies 锁同范式。
@@ -85,8 +86,7 @@ export const en = {
   ...connectorRequiredEn,
   ...roleFirstWakeEn,
   ...roleWakeProposalsEn,
-  ...permissionRuleNlEn,
-  ...sessionTaskPresentationEn, ...toolResultSummaryEn, ...codeBlockEn,
+  ...permissionRuleNlEn, ...sessionTaskPresentationEn, ...toolResultSummaryEn, ...codeBlockEn, ...confirmPromptsEn,
   // Common
   common: {
     save: 'Save',
@@ -945,7 +945,7 @@ export const en = {
   ...backgroundPanelEn,
   ...voiceEn,
   ...sidebarEn,
-  ...cronScheduleEstimateEn, ...cronCenterEn, ...cronWorkingFolderEn, ...cronWakeCadenceEn,
+  ...cronScheduleEstimateEn, ...cronCenterEn, ...cronWorkingFolderEn, ...cronWakeCadenceEn, ...cronDeniedReplayEn, ...cronMailAccessEn,
   ...previewWorkspaceEn,
   ...deliveryExperienceEn,
   ...modalPrimitivesEn,
@@ -954,7 +954,7 @@ export const en = {
   ...planApprovalEn,
   ...taskStatusPanelsEn,
   ...noticesEn,
-  ...serverConnectionEn, ...agentErrorEn, env: envAssistEn, guiTakeover: guiTakeoverEn,
+  ...serverConnectionEn, ...agentErrorEn, env: envAssistEn, guiTakeover: guiTakeoverEn, mcpAppView: mcpAppViewEn,
   ...labEn,
   ...labGpt1En,
   ...labNanogptEn,

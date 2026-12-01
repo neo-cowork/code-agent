@@ -2,7 +2,7 @@
 // App - Main Application Component
 // Linear-style UI refactor: Clean layout with task panel
 // ============================================================================
-import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { useAppStore } from './stores/appStore';
 import { listRoles } from './services/rolesClient';
 import { useWorkbenchFocusStore } from './stores/workbenchFocusStore';
@@ -34,6 +34,7 @@ import { NativeDesktopSection } from './components/features/settings/sections/Na
 import { ToolCreateConfirmModal, type ToolCreateRequest } from './components/ConfirmModal';
 import { useDoctorStore, DOCTOR_STARTUP_CHECK_DELAY_MS } from './stores/doctorStore';
 import { ModelOnboardingModal } from './components/onboarding/ModelOnboardingModal';
+import { warmMarkdownCore } from './components/features/chat/MessageBubble/markdownCoreLoader';
 import { ConfirmActionModal } from './components/ConfirmActionModal';
 import { useDisclosure } from './hooks/useDisclosure';
 import { useMemoryEvents } from './hooks/useMemoryEvents';
@@ -86,6 +87,7 @@ import { setSentryRendererContext } from './observability/sentryRenderer';
 import { signalRendererReady, RENDERER_READY_SETTLE_CAP_MS } from './utils/rendererReady';
 import { whenInitialSessionStateSettled } from './stores/sessionStore';
 import { useAppIpcListeners } from './hooks/useAppIpcListeners';
+import { useSessionLaunchApprovals } from './hooks/useSessionLaunchApprovals';
 import { useInAppValidationBridge } from './hooks/useInAppValidationBridge';
 import { useLedgerDeepLink } from './hooks/useLedgerDeepLink';
 import { useShellLanguage } from './hooks/useShellLanguage';
@@ -94,6 +96,7 @@ import { useI18n } from './hooks/useI18n';
 import { useCronOsNotification } from './hooks/useCronOsNotification';
 import { isSecondaryPageActive } from './utils/secondaryPageActive';
 import { InternalFeatureWorkspaceRegistration, PluginUiActivationPolicyBootstrap, ShellOverlaySlotHost, WorkspacePageSlotHost } from './slots/productSlotHosts';
+import { ConfirmPromptHost } from './components/ConfirmPromptHost';
 
 const logger = createLogger('App');
 const SIDEBAR_AUTO_COLLAPSE_WIDTH = 1180;
@@ -356,13 +359,7 @@ export const App: React.FC = () => {
     setSentryRendererContext({ sessionId: currentSessionId, userId: sentryUserId });
   }, [currentSessionId, sentryUserId]);
 
-  useLayoutEffect(() => {
-    // Swarm events are process-wide broadcasts, while the visible Team is session-bound.
-    // Activating the selected session either restores its latest run snapshot or clears the
-    // projection immediately, so the previous session's agents/messages cannot linger.
-    useSwarmStore.getState().activateScope(currentSessionId);
-    useAppStore.getState().setSelectedSwarmAgentId(null);
-  }, [currentSessionId]);
+  useSessionLaunchApprovals(currentSessionId);
 
   // Initialize agent registry store (custom .md agents 列表 + 热加载推送订阅)
   useEffect(() => {
@@ -375,6 +372,10 @@ export const App: React.FC = () => {
     initializeStatusStore().catch((error) => {
       logger.error('Failed to hydrate today cost', error);
     });
+  }, []);
+
+  useEffect(() => {
+    warmMarkdownCore();
   }, []);
 
   // Load settings from backend on mount
@@ -964,6 +965,7 @@ export const App: React.FC = () => {
       {/* skill 安装 caution 确认面（拖拽 ZIP / /plugins install 共用）与 shell overlay
           同属全局宿主，同行只为守住 App.tsx 的 max-lines 预算 */}
       <ShellOverlaySlotHost /><SkillCautionPromptHost />
+      <ConfirmPromptHost />
 
       {/* Capture Panel - 知识库采集面板 */}
       {useAppStore((s) => s.showCapturePanel) && (

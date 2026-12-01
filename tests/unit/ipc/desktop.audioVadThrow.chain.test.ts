@@ -20,7 +20,10 @@ vi.mock('../../../src/host/services/desktop/audioVadRuntime', () => ({
 vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
-vi.mock('../../../src/host/config/configPaths', () => ({ getUserConfigDir: () => leaves.userConfigDir }));
+vi.mock('../../../src/host/config/configPaths', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/host/config/configPaths')>()),
+  getUserConfigDir: () => leaves.userConfigDir,
+}));
 vi.mock('../../../src/host/runtime/runtimeAssetStatus', () => ({ getRuntimeAssetsStatus: leaves.getRuntimeAssetsStatus }));
 vi.mock('../../../src/host/services/cloud/updateService', () => ({ prepareRuntimeAssetOnDemand: leaves.prepareRuntimeAssetOnDemand }));
 vi.mock('../../../src/host/services/desktop/nativeDesktopService', () => ({
@@ -63,6 +66,15 @@ describe('DESKTOP startAudioCapture -> real desktopAudioCapture -> throwing VAD 
     // 转写就绪 = 有 whisper 程序 + 模型目录里有模型；本用例只让语音检测缺失
     vi.spyOn(fs, 'readdirSync').mockImplementation(((p: fs.PathLike) =>
       String(p).endsWith(path.join('.cache', 'whisper')) ? ['ggml-base.bin'] : []) as unknown as typeof fs.readdirSync);
+    const realStatSync = fs.statSync.bind(fs);
+    vi.spyOn(fs, 'statSync').mockImplementation(((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+      const text = String(p);
+      if (text.endsWith(`${path.sep}ggml-base.bin`)) return { isFile: () => true, size: 8 } as fs.Stats;
+      if (text.includes(`${path.sep}.cache${path.sep}whisper${path.sep}`)) {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
+      return realStatSync(p, opts);
+    }) as typeof fs.statSync);
     vi.spyOn(childProcess, 'execFileSync').mockImplementation(() => { throw new Error('command not found'); });
     vi.spyOn(childProcess, 'spawn').mockImplementation(() => { throw new Error('unexpected recorder spawn'); });
     leaves.loadVadRuntime.mockImplementation(() => { throw new Error('dlopen failed'); });

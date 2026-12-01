@@ -36,6 +36,7 @@ import type {
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../../../../services/ipcService';
 import { useI18n } from '../../../../hooks/useI18n';
+import { formatPathForDisplay } from '../../../../utils/formatPathForDisplay';
 import { useAppStore } from '../../../../stores/appStore';
 import { useExternalImportStore } from '../../../../stores/externalImportStore';
 import { useExternalImportHistoryStore } from '../../../../stores/externalImportHistoryStore';
@@ -45,6 +46,7 @@ import { SettingsSection } from '../SettingsLayout';
 import { ExternalChatsImportSection } from './ExternalChatsImportSection';
 import { ExternalSkillsSyncSection } from './ExternalSkillsSyncSection';
 import { ExternalInstructionsSyncSection } from './ExternalInstructionsSyncSection';
+import { ExternalMcpSyncSection } from './ExternalMcpSyncSection';
 import { ExternalImportHistory } from './ExternalImportHistory';
 import { countImportableRules, ExternalImportInstructionRules, type DirectiveState } from './ExternalImportInstructionRules';
 import { ExternalImportMcpPreview, ExternalImportMcpResults, type ExternalImportMcpCopy } from './ExternalImportMcpSection';
@@ -84,6 +86,7 @@ export const ExternalImportSettings: React.FC = () => {
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<Set<string>>(new Set());
   const [directiveStates, setDirectiveStates] = useState<Record<string, DirectiveState>>({});
   const [results, setResults] = useState<ImportResults | null>(null);
+  const [mcpSyncRefreshKey, setMcpSyncRefreshKey] = useState(0);
   // directive 确认的宿主回执走全局 memory 确认卡（z 阶梯低于设置页遮罩，会被盖住），
   // 设置页内就地接同一个 MEMORY_CONFIRM_REQUEST / _RESPONSE 通道，不新增宿主面。
   const [pendingConfirm, setPendingConfirm] = useState<MemoryConfirmRequest | null>(null);
@@ -241,6 +244,7 @@ export const ExternalImportSettings: React.FC = () => {
       setResults({ memory, skills, mcp, directivesImported });
       setStep('results');
       if (skills) await useExternalImportHistoryStore.getState().load();
+      if (mcp) setMcpSyncRefreshKey((current) => current + 1);
       await refreshDetection();
     } catch (error) {
       setMessage({ type: 'error', text: error instanceof Error ? error.message : copy.applyFailed });
@@ -354,6 +358,7 @@ export const ExternalImportSettings: React.FC = () => {
         <ExternalChatsImportSection />
         <ExternalSkillsSyncSection />
         <ExternalInstructionsSyncSection />
+        <ExternalMcpSyncSection refreshKey={mcpSyncRefreshKey} />
 
         {anyMcpCategory && (
           <div
@@ -539,7 +544,7 @@ function SourceRow({
       <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
         <FolderInput className="h-4 w-4 text-zinc-500" />
         {copy.sourceNames[source.sourceId]}
-        <span className="font-mono text-[11px] text-zinc-500">{source.homePath}</span>
+        <span className="font-mono text-[11px] text-zinc-500">{formatPathForDisplay(source.homePath)}</span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-3">
         {IMPORT_CATEGORIES.map((category) => {

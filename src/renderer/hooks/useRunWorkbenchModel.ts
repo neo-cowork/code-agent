@@ -31,7 +31,9 @@ import type {
 import type { ScriptRunAgentSnapshot, ScriptRunSnapshot } from '@shared/contract/scriptRun';
 import type { SwarmRunAgentRecord } from '@shared/contract/swarmTrace';
 import type { Task } from '@shared/contract/backgroundTask';
-import { describeTaskBlockedReason } from '@shared/taskReasonLanguage';
+import { describeBackgroundFailure } from '@shared/taskReasonLanguage';
+import { matchProjectTrustFailure } from '@shared/utils/cronFailureClassification';
+import { cronTrustFailureGuidance } from '../i18n/cronTrustFailure';
 import type { TaskBlockedCategory } from '@shared/contract/planning';
 import {
   getLongTaskStatusLabel,
@@ -53,7 +55,7 @@ import {
 } from '../utils/runWorkbenchProjection';
 import { buildWorkflowTimeline } from '../utils/workflowTimeline';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
-import { backgroundTaskFailureCopy, isShellBackgroundTask } from '../utils/agentFailureCopy';
+import { backgroundTaskFailureCopy, isShellBackgroundTask, notDoneOutcome } from '../utils/agentFailureCopy';
 import { useDurableSwarmRunDetail } from './useDurableSwarmRunDetail';
 
 /**
@@ -330,8 +332,11 @@ function formatOutputRefStep(ref: TaskRecordOutputRef, t: Translations): string 
 
 interface BackgroundTaskResume {
   hint?: string;
+  failureNextStep?: string;
   /** 失败原因是 raw 日志、被语义化清洗掉时的类别；渲染层用 taskBlockedReason[category] 兜底 */
   blockedCategory?: TaskBlockedCategory;
+  /** 失败原因的类别（无论原因是否被清洗掉都给）；渲染层据此给「下一步」 */
+  failureCategory?: TaskBlockedCategory;
 }
 
 function backgroundTaskResumeHint(
@@ -340,6 +345,12 @@ function backgroundTaskResumeHint(
   // 完成产物由会话流承担唯一展示；右侧概览只保留“已完成”状态。
   // 这里若再返回 final ref/summary，TaskPanel 会把同一产物重新做成结果卡。
   if (task.status === 'completed') return {};
+  const trust = task.failure?.message && matchProjectTrustFailure(task.failure.message);
+  if (trust) {
+    const { trustKind, folderName } = trust.classification;
+    const { reason, nextStep } = cronTrustFailureGuidance(language, trustKind, folderName);
+    return { hint: reason, failureNextStep: nextStep };
+  }
   const t = languages[language];
   const recoveryPlan = recordFromMetadata(task.metadata, 'recoveryPlan');
   const recoverySummary = typeof recoveryPlan?.summary === 'string' ? recoveryPlan.summary : null;
@@ -354,7 +365,7 @@ function backgroundTaskResumeHint(
   if (isShellBackgroundTask(task) && ['running', 'cancelled'].includes(task.status)) return {};
   if (recoverySummary) return { hint: recoverySummary };
 
-  if (task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE) {
+  if (task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE || notDoneOutcome(task)) {
     return { hint: backgroundTaskFailureCopy(task, languages[language]) ?? undefined };
   }
 
@@ -362,9 +373,9 @@ function backgroundTaskResumeHint(
     // 失败原因先过语义化清洗（ADR-050 / FB-746）：「Cannot read properties of …」这类
     // raw JS 异常清洗为空时不进行，改走 blockedCategory 的 i18n 类别文案；
     // 原始 message 仍留在 task.failure 里供排错，不在这一行露出。
-    const { reason, category } = describeTaskBlockedReason(task.failure.message);
-    if (reason) return { hint: reason };
-    return { blockedCategory: category };
+    const { reason, category } = describeBackgroundFailure(task.failure.message, language);
+    if (reason) return { hint: reason, failureCategory: category };
+    return { blockedCategory: category, failureCategory: category };
   }
   if (task.status === 'stalled' && task.progress?.label) return { hint: task.progress.label };
 
@@ -405,6 +416,7 @@ export function buildLedgerTaskRecords(tasks: Task[], currentSessionId: string |
       const outputRefs = task.status === 'completed' ? [] : buildTaskOutputRefs(task, t);
       const duration = formatBackgroundTaskDuration(task.durationMs);
       const resume = backgroundTaskResumeHint(task, outputRefs, language);
+      const failureMessage = status === 'blocked' && typeof task.failure?.message === 'string' ? task.failure.message.trim() : undefined;
       return {
         id: `background:${task.id}`,
         scope: 'global' as const,
@@ -431,6 +443,9 @@ export function buildLedgerTaskRecords(tasks: Task[], currentSessionId: string |
         sourceThreadId: task.sessionId ?? null,
         resumeHint: resume.hint,
         ...(resume.blockedCategory ? { resumeHintCategory: resume.blockedCategory } : {}),
+        ...(resume.failureCategory ? { failureCategory: resume.failureCategory } : {}),
+        ...(resume.failureNextStep ? { failureNextStep: resume.failureNextStep } : {}),
+        ...(failureMessage && failureMessage !== resume.hint && !resume.failureNextStep ? { failureDetail: failureMessage } : {}),
         outputRefs,
       };
     });

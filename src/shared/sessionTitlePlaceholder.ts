@@ -4,7 +4,70 @@
 // ============================================================================
 
 import { stripAppshotBlocks } from './contract/appshot';
+import leakPatterns from './internalTextLeakPatterns.json';
 import { isTelemetryRecoveryNoticeResidue, stripTelemetryRecoveryNoticeOrResidue } from './telemetryRecovery';
+
+const INTERNAL_TOOL_SET: ReadonlySet<string> = new Set(leakPatterns.internalToolNames);
+const ZH_LEADING_TOOL_DIRECTIVE =
+  /^(?:请你帮我|请帮我|请你|请|帮我|麻烦你|麻烦)?\s*(?:让[^\s，,（(]{1,8}\s*)?(?:先)?(?:用|使用|调用|通过|以)\s*[`'"]?([A-Za-z][A-Za-z0-9_-]*)[`'"]?(?:\s*(?:工具|方法))?(?:\s*(?:（[^）]*）|\([^)]*\)))?[，,、:：;；\s]*/u;
+const EN_LEADING_TOOL_DIRECTIVE =
+  /^(?:(?:please|can you|could you|would you|help me(?:\s+to)?)\s+)*(?:(?:have|ask|let)\s+(?:a\s+|an\s+|the\s+)?[a-z-]+\s+)?(?:use|using|call|calling|invoke|invoking|via|with)\s+[`'"]?([A-Za-z][A-Za-z0-9_-]*)[`'"]?(?:\s+(?:tool|function))?(?:\s+(?:with|in)\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*[:=]\s*[^\s,;)）]+|\s+(?:true|false)))?(?:\s*(?:\([^)]*\)|（[^）]*）))?(?:\s+to\b|[，,、:：;；\s])*/i;
+const TOOL_CONSTRAINT_PAREN =
+  /\s*(?:（[^）]*(?:\b[A-Za-z_][A-Za-z0-9_]*\s*[:=]|\b(?:Read|Write|Edit|Bash|Glob|Grep|WebFetch|WebSearch|shell)\b)[^）]*）|\([^)]*(?:\b[A-Za-z_][A-Za-z0-9_]*\s*[:=]|\b(?:Read|Write|Edit|Bash|Glob|Grep|WebFetch|WebSearch|shell)\b)[^)]*\))/g;
+
+function isInternalToolToken(token: string): boolean {
+  return INTERNAL_TOOL_SET.has(token) || /^mcp__[A-Za-z0-9_-]+(?:__[A-Za-z0-9_-]+)*$/.test(token);
+}
+
+function stripLeadingInternalToolDirective(input: string): string {
+  const trimmed = input.trimStart();
+  const match = ZH_LEADING_TOOL_DIRECTIVE.exec(trimmed) ?? EN_LEADING_TOOL_DIRECTIVE.exec(trimmed);
+  if (!match || !isInternalToolToken(match[1] ?? '')) return input;
+  const rest = trimmed.slice(match[0].length);
+  const newlineIdx = rest.indexOf('\n');
+  const firstLine = (newlineIdx >= 0 ? rest.slice(0, newlineIdx) : rest).replace(TOOL_CONSTRAINT_PAREN, '');
+  const rebuilt = newlineIdx >= 0 ? `${firstLine}${rest.slice(newlineIdx)}` : firstLine;
+  return rebuilt.replace(/^[，,、:：;；\s]+/u, '');
+}
+
+const SHELL_COMMAND_WORD = '(?:ls|cat|head|tail|grep|find|rm|cp|mv|mkdir|curl|wget|chmod|cd|du|df|ps|open)';
+const SHELL_OPTION = '--?[A-Za-z0-9]';
+// Keep English purpose phrases while allowing filenames such as "for.csv" as arguments.
+const SHELL_PLAIN_TOKEN = '(?:(?:[A-Za-z0-9_/@~%+=*-]|\\.(?=[A-Za-z0-9_./-]))+|\\.{1,2}(?=[ \\t;|&]|$))';
+const SHELL_HTTP_URL = 'https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:[/?#](?:[A-Za-z0-9_./~%+=:@?#-]|&(?!&))*)?';
+const SHELL_ARGUMENT = `(?!(?:[Tt]o|[Ff]or|[Tt]hen|[Aa]nd|[Ss]o|[Pp]lease)[ \\t])(?:${SHELL_HTTP_URL}|${SHELL_PLAIN_TOKEN})`;
+const SHELL_COMMAND_FRAGMENT = new RegExp(
+  `\`${SHELL_COMMAND_WORD}(?=[ \\t\`])[^\`\\r\\n]*\`` +
+  `|(?<![\\w./-])${SHELL_COMMAND_WORD}(?=[ \\t]+${SHELL_OPTION})(?:[ \\t]+${SHELL_ARGUMENT})+`,
+  'g',
+);
+const SHELL_RUN_VERB = /(?:跑|运行|執行|運行|执行)(?:[ \t]*一下)?[ \t]*$|\b(?:please[ \t]+)?(?:run|execute)[ \t]*$/iu;
+const SHELL_SEPARATOR = '(?:;|\\|\\|?|&&)';
+const SHELL_TRAILING_CONNECTOR = new RegExp(`^(?:[ \\t]*${SHELL_SEPARATOR}|[ \\t]+(?:to|for)(?=[ \\t]+[a-z])|[ \\t]*的(?=输出|结果))?[ \\t]*`, 'i');
+const SHELL_DANGLING_SEPARATOR = new RegExp(`${SHELL_SEPARATOR}$`);
+
+function stripShellCommandFragments(input: string): string {
+  let result = '';
+  let end = 0;
+  for (const match of input.matchAll(SHELL_COMMAND_FRAGMENT)) {
+    const start = match.index;
+    const left = input.slice(end, start);
+    const before = left.replace(SHELL_RUN_VERB, '').replace(/[ \t]+$/, '');
+    // Reconsider a gap inserted before an adjacent command using the text after the chain.
+    const continuesChain = !before && result.endsWith(' ');
+    if (continuesChain) result = result.slice(0, -1);
+    end = start + match[0].length;
+    result += before;
+    const spacing = input.slice(end).match(SHELL_TRAILING_CONNECTOR)?.[0] ?? '';
+    end += spacing.length;
+    const next = input[end] ?? '';
+    if ((continuesChain || spacing || /[ \t]$/.test(left)) && /\S$/.test(result)
+      && /[\p{L}\p{N}_]/u.test(next) && (/[\w:;,]$/.test(result) || /\w/.test(next))) {
+      result += ' ';
+    }
+  }
+  return end === input.length ? result.replace(SHELL_DANGLING_SEPARATOR, '') : result + input.slice(end);
+}
 
 /** 纯 appshot 会话的固定名（按语言）。存量行里的中文名在展示层经 localizeAppshotSessionTitle 转换。 */
 const APPSHOT_SESSION_TITLE = { zh: 'Appshot 会话', en: 'Appshot conversation' } as const;
@@ -52,7 +115,9 @@ export function isPlaceholderSessionTitle(title: string | null | undefined): boo
 
 /** 首轮草稿标题与后台通知共用可见正文和截断规则。 */
 export function buildSessionTitle(prompt: string, attachmentName?: string): string {
-  const source = stripAppshotBlocks(prompt).trim() || attachmentName || prompt;
+  const strippedAppshot = stripAppshotBlocks(prompt).trim();
+  const visibleMessage = stripShellCommandFragments(stripLeadingInternalToolDirective(strippedAppshot)).trim();
+  const source = visibleMessage || attachmentName || '';
   return source.length > 30 ? source.substring(0, 30) + '...' : source;
 }
 
@@ -62,8 +127,8 @@ export function buildSessionTitle(prompt: string, attachmentName?: string): stri
  */
 export function sessionTitleSource(sourceText: string, language: TitleLanguage = 'zh'): string {
   const cleaned = stripTelemetryRecoveryNoticeOrResidue(sourceText);
-  const visibleMessage = stripAppshotBlocks(cleaned);
-  return visibleMessage || (cleaned.trim().startsWith('<appshot') ? APPSHOT_SESSION_TITLE[language] : cleaned);
+  const visibleMessage = stripShellCommandFragments(stripLeadingInternalToolDirective(stripAppshotBlocks(cleaned))).trim();
+  return visibleMessage || (cleaned.trim().startsWith('<appshot') ? APPSHOT_SESSION_TITLE[language] : '');
 }
 
 /**
@@ -80,12 +145,14 @@ export function isProvisionalAutoTitle(title: string | null | undefined, sourceT
   // 但以提示开头的标题必是自动产物而非用户命名，仍按未定档处理，好让干净标题顶上。
   if (named && isTelemetryRecoveryNoticeResidue(named)) return true;
   // web 预写层对 <=30 字的 prompt 整句写入、不带 `...`：与首行相同同样是自动产物。
+  const strippedSource = stripLeadingInternalToolDirective(sourceText);
+  const candidates = [sourceText, strippedSource, stripShellCommandFragments(strippedSource)];
   const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
-  if (named && flat(named) === flat(sourceText.trimStart().split('\n')[0] ?? '')) return true;
+  if (named && candidates.some((src) => flat(named) === flat(src.trimStart().split('\n')[0] ?? ''))) return true;
   if (!named.endsWith('...')) return false;
   const slice = named.slice(0, -3);
   if (!slice) return false;
-  return sourceText.startsWith(slice) || sourceText.trimStart().startsWith(slice);
+  return candidates.some((src) => src.startsWith(slice) || src.trimStart().startsWith(slice));
 }
 
 /**
@@ -196,6 +263,16 @@ function avoidFunctionWordFragment(
   return words.join(' ');
 }
 
+/** Remove leading request boilerplate from a title clause. */
+export function stripTitleRequestBoilerplate(clause: string): string {
+  for (let i = 0; i < 3; i++) {
+    const next = clause.replace(REQUEST_BOILERPLATE, '').trim();
+    if (next === clause) break;
+    clause = next;
+  }
+  return clause;
+}
+
 /** 无模型 / 模型仍回声时的规则摘要：首行首个分句去掉请求套话，最多 20 字，不带 `...`。来源只剩恢复提示时返回空串。 */
 export function deriveRuleSummaryTitle(
   sourceText: string,
@@ -205,12 +282,7 @@ export function deriveRuleSummaryTitle(
   const source = sessionTitleSource(sourceText, language);
   if (!source.trim()) return '';
   const first = firstLineOf(source) || APPSHOT_SESSION_TITLE[language];
-  let clause = (first.split(CLAUSE_SPLIT).find((part) => part.trim()) ?? first).trim();
-  for (let i = 0; i < 3; i++) {
-    const next = clause.replace(REQUEST_BOILERPLATE, '').trim();
-    if (next === clause) break;
-    clause = next;
-  }
+  const clause = stripTitleRequestBoilerplate((first.split(CLAUSE_SPLIT).find((part) => part.trim()) ?? first).trim());
   const chars = Array.from(clause || first);
   if (chars.length <= TITLE_RULE_MAX_CHARS) return chars.join('');
   const cut = chars.slice(0, TITLE_RULE_MAX_CHARS).join('');
@@ -244,7 +316,8 @@ export async function resolveSessionTitle(
     log.warn('quick model unavailable -> rule summary');
     return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
   }
-  if (first.title && !isEchoSessionTitle(first.title, sourceText)) {
+  const firstHasCommand = first.title !== null && stripShellCommandFragments(first.title) !== first.title;
+  if (first.title && !firstHasCommand && !isEchoSessionTitle(first.title, sourceText)) {
     log.info('title from quick model', { title: first.title });
     return first.title;
   }
@@ -252,12 +325,13 @@ export async function resolveSessionTitle(
     log.warn('quick model returned no title -> rule summary');
     return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
   }
-  log.warn('title echo detected -> retry', { title: first.title });
+  log.warn(firstHasCommand ? 'title contains shell command -> retry' : 'title echo detected -> retry', { title: first.title });
   const retry = await ask(true);
-  if (retry.title && !isEchoSessionTitle(retry.title, sourceText)) {
+  const retryHasCommand = retry.title !== null && stripShellCommandFragments(retry.title) !== retry.title;
+  if (retry.title && !retryHasCommand && !isEchoSessionTitle(retry.title, sourceText)) {
     log.info('title from quick model (strict retry)', { title: retry.title });
     return retry.title;
   }
-  log.warn('retry still echo -> rule summary', { title: retry.title });
+  log.warn(retryHasCommand ? 'title contains shell command -> rule summary' : 'retry still echo -> rule summary', { title: retry.title });
   return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
 }

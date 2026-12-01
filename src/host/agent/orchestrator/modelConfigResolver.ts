@@ -10,12 +10,16 @@ import { getModelSessionState } from '../../session/modelSessionState';
 import {
   DEFAULT_PROVIDER,
   getModelMaxOutputTokens,
+  getProviderDisplayName,
 } from '../../../shared/constants';
 import { fallbackModelForProvider } from '../../../shared/modelRuntime';
 import { createLogger } from '../../services/infra/logger';
 import { resolveConfiguredDefaultProvider } from '../../../shared/modelDefaults';
 
 import { resolveConfiguredProvider } from '../../model/configuredProvider';
+import { getFallbackChainForRequest } from '../../model/modelRouterPolicy';
+import { getProviderHealthMonitor } from '../../model/providerHealthMonitor';
+import type { ModelMessage } from '../loopTypes';
 
 const logger = createLogger('ModelConfigResolver');
 
@@ -144,4 +148,77 @@ export function resolveTurnModelConfig(
     model: override.model || modelConfig.model,
     temperature: override.temperature ?? modelConfig.temperature,
   };
+}
+
+// ============================================================================
+// Per-run exhausted provider memory + local fallback candidate picker (ADR-090 S6)
+// ============================================================================
+
+const exhaustedProvidersByRun = new Map<string, Set<string>>();
+
+export function markProviderExhaustedForRun(runId: string | undefined, provider: string): void {
+  if (!runId || !provider) return;
+  let set = exhaustedProvidersByRun.get(runId);
+  if (!set) {
+    set = new Set<string>();
+    exhaustedProvidersByRun.set(runId, set);
+  }
+  set.add(provider);
+}
+
+export function clearExhaustedProvidersForRun(runId: string | undefined): void {
+  if (!runId) return;
+  exhaustedProvidersByRun.delete(runId);
+}
+
+interface AvailableModelCandidate {
+  provider: ModelProvider;
+  model: string;
+  displayName: string;
+}
+
+/**
+ * Pick one usable fallback model locally without sending any network probe.
+ * Reuses PROVIDER_FALLBACK_CHAIN via getFallbackChainForRequest; checks API key,
+ * provider health, per-run exhausted memory, and optional capabilities.
+ */
+export function pickAvailableModel(input: {
+  currentProvider: ModelProvider;
+  messages: ModelMessage[];
+  configService: Pick<ConfigService, 'getApiKey' | 'getSettings'>;
+  runId?: string;
+  requiredCapabilities?: { vision?: boolean; tool?: boolean };
+  getModelInfo?: (provider: string, model: string) => { supportsVision?: boolean; supportsTool?: boolean } | undefined;
+}): AvailableModelCandidate | null {
+  const chain = getFallbackChainForRequest(input.messages, input.currentProvider);
+  if (!chain || chain.length === 0) return null;
+
+  const exhausted = input.runId ? exhaustedProvidersByRun.get(input.runId) : undefined;
+  const healthMonitor = getProviderHealthMonitor();
+  let providerSettings: ReturnType<ConfigService['getSettings']>['models'] | undefined;
+  try {
+    providerSettings = input.configService.getSettings().models;
+  } catch {
+    providerSettings = undefined;
+  }
+
+  for (const candidate of chain) {
+    const provider = candidate.provider as ModelProvider;
+    if (provider === input.currentProvider) continue;
+    if (exhausted?.has(provider)) continue;
+    if (healthMonitor.getHealth(candidate.provider)?.status === 'unavailable') continue;
+    if (!input.configService.getApiKey(provider)) continue;
+
+    if (input.requiredCapabilities?.vision || input.requiredCapabilities?.tool) {
+      const info = input.getModelInfo?.(candidate.provider, candidate.model);
+      if (input.requiredCapabilities.vision && info?.supportsVision === false) continue;
+      if (input.requiredCapabilities.tool && info?.supportsTool === false) continue;
+    }
+
+    const displayName = getProviderDisplayName(provider)
+      || providerSettings?.providers?.[provider]?.displayName
+      || provider;
+    return { provider, model: candidate.model, displayName };
+  }
+  return null;
 }

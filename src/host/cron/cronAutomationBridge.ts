@@ -20,6 +20,10 @@ import type {
 } from '../../shared/contract/sessionAutomation';
 import { truncateSummaryAtBoundary } from '../../shared/truncateSummary';
 import { isCronUrgency } from '../../shared/cronUrgency';
+import {
+  isReplayableUnattendedDenial,
+  readUnattendedApprovalDenials,
+} from '../../shared/cronDeniedApprovalReplay';
 import { readCronPermissionDenied } from './cronNormalizers';
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { resolveCronArtifactsForReview } from '../../shared/cronArtifactPath';
@@ -27,6 +31,9 @@ import { formatCronExpressionLabel } from '../../shared/cronHumanize';
 import { formatCronTimeZoneSuffix } from '../../shared/cronTimeZone';
 import { parseCronLoginWallStop } from '../../shared/utils/browserLoginWall';
 import { cronJobBoundRoleId } from '../../shared/cronRoleBinding';
+import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '../../shared/constants/cronErrors';
+import { CRON_CLOUD_RUN_CANCELLED_SUMMARY } from '../../shared/i18n/cronCloudRunCancelled';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { cronProjectTrustFailureText } from './cronFailureNoticeCopy';
 import { getDatabase } from '../services/core/databaseService';
 
@@ -256,38 +263,55 @@ function carryConnectorLost(
   return { connectorLost: { days: previous.days, ...(sameDay && previous.summary ? { summary: previous.summary, summaryDay: previous.summaryDay } : {}) } };
 }
 
+function resolveNextRunAt(
+  withRuntimeState: CronJobDefinition,
+): number | undefined {
+  if (withRuntimeState.nextRunAt !== undefined) return withRuntimeState.nextRunAt;
+  if (withRuntimeState.runsOn !== 'cloud' || !withRuntimeState.enabled || withRuntimeState.schedule.type !== 'at') {
+    return undefined;
+  }
+  const ts = new Date(withRuntimeState.schedule.datetime).getTime();
+  return Number.isFinite(ts) && ts > Date.now() ? ts : undefined;
+}
+
 export async function recordCronAutomationExecution(
   definition: CronJobDefinition,
   execution: CronJobExecution,
   resolveRuntime: ResolveRuntimeDefinition,
+  manualCloudRun = false,
 ): Promise<void> {
   const sourceSessionId = readCronSourceSessionId(definition) ?? null;
   try {
     const service = getSessionAutomationService();
     const withRuntimeState = resolveRuntime(definition);
+    const nextRunAt = manualCloudRun ? resolveNextRunAt(withRuntimeState) : withRuntimeState.nextRunAt;
     const existing = service.getBySourceRef(getCronAutomationType(definition), definition.id);
     if (!existing) {
       service.upsert({
         id: `${getCronAutomationType(definition)}:${definition.id}`,
         sourceSessionId,
         type: getCronAutomationType(definition),
-        status: definition.enabled ? 'active' : 'paused',
+        status: withRuntimeState.enabled ? 'active' : 'paused',
         title: definition.name,
         cadenceLabel: formatCronScheduleLabel(definition.schedule),
-        nextRunAt: withRuntimeState.nextRunAt,
+        nextRunAt,
         sourceRefId: definition.id,
         config: buildCronAutomationConfig(definition),
       });
     }
     const skipped = execution.status === 'completed' && isSkippedResult(execution.result);
+    const cancelled = execution.status === 'cancelled';
+    const operatorCancelled = execution.error === CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR;
     const loginWall = parseCronLoginWallStop(execution.error);
-    const event = skipped ? 'skipped' : execution.status === 'failed' ? 'failed' : 'completed';
+    const event = skipped ? 'skipped' : cancelled ? 'cancelled' : execution.status === 'failed' ? 'failed' : 'completed';
     const eventStatus: SessionAutomationStatus = skipped
       ? 'skipped'
-      : execution.status === 'failed'
-        ? 'failed'
-        : 'completed';
-    const keepActive = definition.enabled && definition.scheduleType !== 'at';
+      : cancelled
+        ? 'cancelled'
+        : execution.status === 'failed'
+          ? 'failed'
+          : 'completed';
+    const keepActive = withRuntimeState.enabled && (withRuntimeState.scheduleType !== 'at' || manualCloudRun);
     // 成功且有结果会话的 agent 运行进入「待过目」：一次性任务状态落 pending_review；
     // recurring 记录保持 active，用 config.pendingReview 标记最近一次待审运行。
     const reviewable = !skipped && execution.status === 'completed'
@@ -305,11 +329,15 @@ export async function recordCronAutomationExecution(
     // 需处理标记透传（N-CRON-RUN-COMPLETED-BUT-DENIED）：agent 结果由 cronAgentAction
     // 扫工具结果打上；收件箱据此把「成功」卡片换成琥珀色「需处理」。
     const permissionDenied = readCronPermissionDenied(execution.result);
+    const replayableDenials = readUnattendedApprovalDenials(execution.result)
+      .filter(isReplayableUnattendedDenial);
     const recordStatus: SessionAutomationStatus = keepActive
       ? 'active'
-      : reviewable
-        ? 'pending_review'
-        : eventStatus;
+      : cancelled
+        ? 'paused'
+        : reviewable
+          ? 'pending_review'
+          : eventStatus;
     await service.recordEvent({
       type: getCronAutomationType(definition),
       sourceRefId: definition.id,
@@ -324,6 +352,7 @@ export async function recordCronAutomationExecution(
           ...(urgencyRaw ? { urgencyRaw } : {}),
           ...(digest ? { digest } : {}),
           ...(permissionDenied ? { permissionDenied } : {}),
+          ...(replayableDenials.length > 0 ? { executionId: execution.id, unattendedApprovalDenials: replayableDenials } : {}),
           // 同次运行里已写入的「连接器未登录」记录：recordEvent 只做 config 浅合并，这里整体替换 pendingReview，
           // 必须带上。days（同日去重）始终保留；summary 只在仍是写入当天时保留，之后的运行不再显示过期提示。
           ...carryConnectorLost(existing?.config?.pendingReview?.connectorLost, execution.completedAt ?? execution.startedAt ?? execution.scheduledAt),
@@ -334,13 +363,18 @@ export async function recordCronAutomationExecution(
       resultSessionId: execution.sessionId,
       summary: skipped
         ? '当前触发被跳过。'
-        : execution.status === 'failed'
-          ? undefined
-          : '定时任务已完成。',
-      // 回流到源会话的消息会写「错误：<这段>」：项目文件夹信任失败写人话，不写内部标记。
-      error: cronProjectTrustFailureText(execution.error) ?? execution.error,
+        : operatorCancelled
+          ? CRON_CLOUD_RUN_CANCELLED_SUMMARY[getHostUiLocale()]
+          : cancelled || execution.status === 'failed'
+            ? undefined
+            : '定时任务已完成。',
+      // 回流到源会话的消息会写「错误：<这段>」：项目文件夹信任失败写人话，不写内部标记；
+      // 运营方取消已在 summary 写人话，不把稳定码作为错误透传。
+      error: operatorCancelled
+        ? undefined
+        : cronProjectTrustFailureText(execution.error) ?? execution.error,
       eventId: `execution:${execution.id}`,
-      nextRunAt: withRuntimeState.nextRunAt,
+      nextRunAt,
       lastRunAt: execution.completedAt,
     });
   } catch (error) {

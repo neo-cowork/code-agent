@@ -24,8 +24,18 @@ function cloudJob(): CronJobDefinition {
 }
 
 describe('CronApiClient request contract', () => {
-  it('passes the constructed add params through without injecting extra fields', async () => {
+  it('passes the constructed add params through with the cloud agent guard and allowlist', async () => {
     const job = cloudJob();
+    const addParams = buildCronApiAddParams(job);
+    const payload = addParams.payload as { kind: string; message: string; toolsAllow: string[]; timeoutSeconds?: number };
+    expect(payload.kind).toBe('agentTurn');
+    expect(payload.toolsAllow).toEqual(['web_search', 'web_fetch']);
+    expect(payload.timeoutSeconds).toBe(120);
+    expect(payload.message).toMatch(/^Important: This task runs unattended in Neo's cloud/);
+    expect(payload.message).toContain("nobody can approve anything");
+    expect(payload.message).toContain("run on the user's computer");
+    expect(payload.message.endsWith('\n\nSummarize the queue.')).toBe(true);
+
     const expected = {
       declarationKey: 'neo:local-job-1',
       name: 'Cloud digest',
@@ -34,10 +44,10 @@ describe('CronApiClient request contract', () => {
       schedule: { kind: 'every', everyMs: 7_200_000, anchorMs: 1_800_000 },
       sessionTarget: 'isolated',
       wakeMode: 'now',
-      payload: { kind: 'agentTurn', message: 'Summarize the queue.', timeoutSeconds: 120 },
+      payload,
       delivery: { mode: 'none' },
     };
-    expect(buildCronApiAddParams(job)).toEqual(expected);
+    expect(addParams).toEqual(expected);
     expect(buildCronApiUpdateParams(job, 'remote-1')).toEqual({
       id: 'remote-1',
       patch: Object.fromEntries(Object.entries(expected).filter(([key]) => key !== 'declarationKey')),
@@ -56,8 +66,69 @@ describe('CronApiClient request contract', () => {
       fetchMock as typeof fetch,
     );
 
-    await expect(client.addJob(buildCronApiAddParams(job))).resolves.toBe('remote-1');
+    await expect(client.addJob(addParams)).resolves.toBe('remote-1');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds toolsAllow and the unattended guard block for tool actions in add and update params', () => {
+    const toolJob: CronJobDefinition = {
+      ...cloudJob(),
+      action: { type: 'tool', toolName: 'web_fetch', parameters: { url: 'https://example.com' } },
+    };
+
+    const addPayload = buildCronApiAddParams(toolJob).payload as Record<string, unknown>;
+    const updatePatch = buildCronApiUpdateParams(toolJob, 'remote-2').patch as Record<string, unknown>;
+    const updatePayload = updatePatch.payload as Record<string, unknown>;
+
+    for (const payload of [addPayload, updatePayload]) {
+      expect(payload.kind).toBe('agentTurn');
+      expect(payload.toolsAllow).toEqual(['web_search', 'web_fetch']);
+      expect(typeof payload.message).toBe('string');
+      expect(payload.message).toMatch(/^Important: This task runs unattended in Neo's cloud/);
+      expect(payload.message).toContain('Call the web_fetch tool exactly once with these JSON arguments:');
+      expect(payload.message).toContain('{"url":"https://example.com"}');
+      expect(payload.message).toContain('Return the tool result.');
+    }
+  });
+
+  it('leaves shell and webhook command payloads unchanged without toolsAllow or agent guard', () => {
+    const shellJob: CronJobDefinition = {
+      ...cloudJob(),
+      action: { type: 'shell', command: 'echo hello', cwd: '/tmp' },
+    };
+    const webhookJob: CronJobDefinition = {
+      ...cloudJob(),
+      action: { type: 'webhook', method: 'POST', url: 'https://hooks.example.test/ping', body: { ok: true } },
+    };
+
+    const shellPayload = buildCronApiAddParams(shellJob).payload as Record<string, unknown>;
+    expect(shellPayload).toEqual({
+      kind: 'command',
+      argv: ['/bin/sh', '-lc', 'echo hello'],
+      cwd: '/tmp',
+      timeoutSeconds: 120,
+    });
+    expect(shellPayload).not.toHaveProperty('toolsAllow');
+
+    const webhookPayload = buildCronApiAddParams(webhookJob).payload as Record<string, unknown>;
+    expect(webhookPayload).toEqual({
+      kind: 'command',
+      argv: [
+        'curl',
+        '--fail-with-body',
+        '--silent',
+        '--show-error',
+        '--request',
+        'POST',
+        '--header',
+        'Content-Type: application/json',
+        '--data-binary',
+        '{"ok":true}',
+        'https://hooks.example.test/ping',
+      ],
+      timeoutSeconds: 120,
+    });
+    expect(webhookPayload).not.toHaveProperty('toolsAllow');
   });
 });
 

@@ -14,6 +14,7 @@
 import type { ToolCall } from '@shared/contract';
 import type { UserQuestion } from '@shared/contract';
 import { ASK_USER_QUESTION_DECLINED_OUTPUT } from '@shared/contract/askUserQuestion';
+import { ASK_USER_QUESTION_TOOL_NAMES } from '@shared/constants/tools';
 
 interface AskUserQuestionRecordItem {
   header: string;
@@ -65,7 +66,18 @@ function parseAnswers(output: string, headers: string[]): Map<string, string> {
 }
 
 export function buildAskUserQuestionRecord(toolCall: ToolCall): AskUserQuestionRecord | null {
-  if (toolCall.name !== 'AskUserQuestion') return null;
+  const costAnswer = toolCall.result?.metadata?.generationCostAnswer;
+  if ((toolCall.name === 'ProposeVideoOps' || toolCall.name === 'ProposeSlidesOps')
+    && costAnswer && typeof costAnswer === 'object'
+    && 'header' in costAnswer && typeof costAnswer.header === 'string'
+    && 'question' in costAnswer && typeof costAnswer.question === 'string'
+    && 'answer' in costAnswer && typeof costAnswer.answer === 'string') {
+    return {
+      kind: 'answered',
+      items: [{ header: costAnswer.header, question: costAnswer.question, answer: costAnswer.answer }],
+    };
+  }
+  if (!ASK_USER_QUESTION_TOOL_NAMES.some((name) => name === toolCall.name)) return null;
   const questions = readQuestions(toolCall);
   if (!questions) return null;
   const output = toolCall.result?.output;

@@ -1,0 +1,26 @@
+{
+  "src/renderer/components/FolderTrustFolderInfo.tsx": {
+    "count": 2,
+    "reason": "用户正在核对即将授信的文件夹，完整位置是故意展示的"
+  },
+  "src/renderer/components/PermissionDialog/ConnectorWriteDisclosure.tsx": {
+    "count": 1,
+    "reason": "展示的是 new URL(url).pathname，是请求 URL 的路径部分，不是磁盘路径"
+  },
+  "src/renderer/components/PermissionDialog/PermissionCard.tsx": {
+    "count": 2,
+    "reason": "sandboxPath 来自 sandboxEscalationDeniedPath，已在源头走 formatPathForDisplay"
+  },
+  "src/renderer/components/features/chat/ChatInput/AtMentionPopover.tsx": {
+    "count": 1,
+    "reason": "row.dir 是相对工作区的目录，不含账户名"
+  },
+  "src/renderer/components/features/chat/DirectoryPickerModal.tsx": {
+    "count": 2,
+    "reason": "用户正在核对即将选定的文件夹，完整位置是故意展示的"
+  },
+  "src/renderer/components/features/chat/MessageBubble/TurnDiffSummary.tsx": {
+    "count": 3,
+    "reason": "变量来自 formatDisplayPath（…/parent/file）或已有测试钉住的行，本单不改 formatDisplayPath 调用方"
+  }
+}

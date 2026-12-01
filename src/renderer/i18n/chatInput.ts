@@ -197,6 +197,7 @@ export const chatInputZh = {
     discardedToast: '已跳过 Skill 草稿',
     processFailedToast: 'Skill 草稿处理失败',
     subtitleSuffix: '（成功 {n} 次）',
+    untitledDraft: '未命名技能草稿',
     accept: '采纳',
     reject: '不需要',
   },
@@ -269,6 +270,7 @@ export const chatInputZh = {
     },
     libraryGroup: '资料库',
     filesGroup: '工作区文件',
+    sessionAttachment: '本会话附件',
     sessionsGroup: '历史会话',
     artifactsGroup: '产物',
     sessionMeta: { one: '{time} · {count} 条消息 · {project}', other: '{time} · {count} 条消息 · {project}' },
@@ -336,6 +338,11 @@ export const chatInputZh = {
     continueLastWork: '继续上次的工作',
     collapse: '收起',
     expand: '展开',
+    userDenied: {
+      anotherWay: '换个办法，不做刚才那一步',
+      skipStep: '跳过这一步，接着做剩下的',
+      explainWhy: '我没同意，是因为：',
+    },
   },
   scheduleTemplates: {
     dailyBriefing: {
@@ -408,6 +415,7 @@ export const chatInputZh = {
     scheduleCreateFailedPrefix: '创建定时任务失败：',
     scheduleDraftInvalid: 'AI 返回的定时任务草案格式异常，请重试',
     scheduleGenerateFailedReason: '草案没有生成成功，请稍后重试',
+    scheduleTruncatedReason: '这次没能理解成定时任务，请再说一次或手动新建',
     scheduleDiscardFailed: '取消确认卡失败，请重试',
     scheduleConfirmCreateFailed: '确认创建未完成，任务没有创建。可直接重试确认，或取消后重新发起',
     contextCompactedToast: '已压缩当前会话上下文',
@@ -685,6 +693,7 @@ export const chatInputEn: typeof chatInputZh = {
     discardedToast: 'Skill draft skipped',
     processFailedToast: 'Failed to process the Skill draft',
     subtitleSuffix: ' (succeeded {n}x)',
+    untitledDraft: 'Untitled skill draft',
     accept: 'Accept',
     reject: 'Not needed',
   },
@@ -757,6 +766,7 @@ export const chatInputEn: typeof chatInputZh = {
     },
     libraryGroup: 'Library',
     filesGroup: 'Workspace files',
+    sessionAttachment: 'Attached in this chat',
     sessionsGroup: 'Past sessions',
     artifactsGroup: 'Artifacts',
     sessionMeta: { one: '{time} · {count} message · {project}', other: '{time} · {count} messages · {project}' },
@@ -824,6 +834,11 @@ export const chatInputEn: typeof chatInputZh = {
     continueLastWork: 'Continue previous work',
     collapse: 'Collapse',
     expand: 'Expand',
+    userDenied: {
+      anotherWay: 'Try another way without that step',
+      skipStep: 'Skip that step and do the rest',
+      explainWhy: 'I said no because: ',
+    },
   },
   scheduleTemplates: {
     dailyBriefing: {
@@ -896,6 +911,7 @@ export const chatInputEn: typeof chatInputZh = {
     scheduleCreateFailedPrefix: 'Failed to create the scheduled task: ',
     scheduleDraftInvalid: 'The AI returned an invalid scheduled-task draft. Please retry',
     scheduleGenerateFailedReason: 'The draft was not generated. Please retry in a moment',
+    scheduleTruncatedReason: "Couldn't understand this as a scheduled task. Please say it again or create it manually",
     scheduleDiscardFailed: 'Could not dismiss the confirmation card. Please try again.',
     scheduleConfirmCreateFailed: 'Confirm create did not complete — no task was created. Retry confirm directly, or cancel and start again',
     contextCompactedToast: 'Compressed the current session context',

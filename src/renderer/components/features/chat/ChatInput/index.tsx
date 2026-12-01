@@ -24,7 +24,7 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import { InputArea, InputAreaRef } from './InputArea';
 import { ComposerSlot, SlotEntry } from './ComposerSlot';
 import { InputAddMenu } from './InputAddMenu';
-import { SuggestionBar } from './SuggestionBar';
+import { SuggestionBar, keepRenderableSuggestions } from './SuggestionBar';
 import { ComposerCoreActions, type ComposerCoreAction } from './ComposerCoreActions';
 import { BackgroundHandoffButton } from './BackgroundHandoffButton';
 import { DraftingStopButton } from './DraftingStopButton';
@@ -96,13 +96,16 @@ import { buildDirectRoutingPlaceholder, getPreferredAgentMentionToken, isLeading
 import { useDragAndDrop } from './useDragAndDrop';
 import { useChatInputEnvelope } from './useChatInputEnvelope';
 import { useChatInputAgentCommand } from './useChatInputAgentCommand';
+import { useComposerPopoverMaxHeight } from './useComposerPopoverMaxHeight';
 import { useChatInputSlashCommands } from './useChatInputSlashCommands';
 import { useComposerFocusRequest } from './useComposerFocusRequest';
 import { useComposerPrefill } from './useComposerPrefill';
 import { useChatInputSubmit } from './useChatInputSubmit';
 import { useQuestionCardPlaceholder } from './questionCardAnswer';
 import { readComposerRoundtripText, useComposerDraftPersistence } from './useComposerDraftPersistence';
-import { UnsentDraftNotice } from './UnsentDraftNotice';
+import { ComposerDraftNotices } from './OfflinePendingSendNotice';
+import { useOfflinePendingSend, type OfflinePendingSendController } from './useOfflinePendingSend';
+import { PendingStopNotice } from './PendingStopNotice';
 import { AgentCommandAutocomplete } from './AgentCommandAutocomplete';
 import { useScheduleDraftRequest } from './useScheduleDraftRequest';
 import { useScheduleDraft } from './useScheduleDraft';
@@ -456,6 +459,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const [submittingSeedComposer, setSubmittingSeedComposer] = useState(false);
   const inputAreaRef = useRef<InputAreaRef>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const agentMentionListRef = useRef<HTMLDivElement>(null);
   const debugDraftAppliedRef = useRef(false);
 
   useComposerAppEvents(setShowCommandPalette, setSeedComposer);
@@ -799,12 +803,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     const unsubscribe = ipcService.on('agent:event', (event: { type: string; data: unknown; sessionId?: string }) => {
       // 芯片属于事件里的那个会话。agent:event 是全局广播（收线后补播、镜像轮、别的窗口的轮都
       // 走它），停在别的会话上的输入框不能收：点了就把与当前会话无关的指令发了出去。
+      // 收线前发出的（拒绝后的固定建议不等快模型）走直连响应流，数组载荷被包成 { items, sessionId, seq }。
+      const items = Array.isArray(event.data) ? event.data : (event.data as { items?: unknown } | null)?.items;
       if (
         event.type === 'suggestions_update'
-        && Array.isArray(event.data)
+        && Array.isArray(items)
         && isAgentEventForCurrentSession(event, sessionless ? null : useSessionStore.getState().currentSessionId)
       ) {
-        setSuggestions(event.data as Array<{ id: string; text: string; source: string }>);
+        setSuggestions(keepRenderableSuggestions(items as Array<{ id: string; text: string; source: string }>));
       }
       // Combo Skill suggestion from backend
       if (event.type === 'combo_skill_suggestion' && event.data) {
@@ -867,26 +873,22 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   }, []);
 
   // @ 触发面板（任务 14：资料库 pin + 工作区文件分组；任务 15：query echo + 键盘导航）
-  // 文件行选中 = 触发词原位变文件 chip + 构建附件（文本类内联内容，二进制只带路径）；
-  // 目录行保留旧行为（@path 文本）；资料库行只清掉尾部 @query，chip 由 pin 对账补到末尾。
+  // 文件/目录行选中 = 触发词原位变 chip + 构建附件（文本类内联内容，二进制/目录只带路径）；
+  // 资料库行只清掉尾部 @query，chip 由 pin 对账补到末尾。
   const handleAtFileSelect = useCallback((row: AtMentionFileRow) => {
     const editor = inputAreaRef.current;
-    const caret = editor?.getCaretOffset() ?? latestValueRef.current.length;
-    const beforeCaret = latestValueRef.current.slice(0, caret);
-    const triggerMatch = beforeCaret.match(/@([^\s@]*)$/);
-    const triggerStart = triggerMatch ? caret - triggerMatch[0].length : caret;
-
-    if (row.isDirectory || !editor) {
-      editor?.replaceRangeWithText(triggerStart, caret, `@${row.path} `);
-      editor?.focus();
-      return;
-    }
+    if (!editor) return;
 
     const workingDirectory = useAppStore.getState().workingDirectory
       ?? useSessionStore.getState().sessions.find((session) => session.id === currentSessionId)?.workingDirectory
       ?? null;
     void (async () => {
-      const attachment = await buildMentionAttachment({ path: row.path, name: row.name, workingDirectory });
+      const attachment = await buildMentionAttachment({
+        path: row.path,
+        name: row.name,
+        workingDirectory,
+        isDirectory: row.isDirectory,
+      });
       // 读盘期间用户可能继续输入：以最新文本重定位触发词，找不到就交给对账把 chip 补到末尾
       const result = mergeAttachments(attachmentsRef.current, [attachment], UI.MAX_ATTACHMENTS);
       const freshCaret = editor.getCaretOffset();
@@ -1023,6 +1025,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     dismissAtMention: atMention.dismiss,
     onComposerDraftDiscarded: clearPendingResendClientMessageId,
   });
+  const agentMentionMaxHeight = useComposerPopoverMaxHeight(
+    agentMentionListRef,
+    240,
+    isAgentMentionAutocompleteOpen,
+  );
 
   // 斜杠命令 / 能力选择单元：slash popover 选择分发 + skill/connector/mcp 当轮挂载
   const {
@@ -1072,7 +1079,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     return questionCardPlaceholder ?? t.chatInputSubmit.runtimeInputPlaceholder;
   }, [cronRunFollowUpMode, cronRunStatusKind, inputPlaceholder, isProcessing, placeholder, questionCardPlaceholder, t]);
 
-  // 提交发送管线（schedule/loop/goal/agent 命令分支 + appshot 注入 + ! shell 快捷 + 失败回滚）
+  const offlineSendRef = useRef<OfflinePendingSendController | null>(null);
   const { handleSubmit, runScheduleCreation, confirmScheduleCreation, startGoalRun, submitSeedComposer } = useChatInputSubmit({
     value,
     attachments,
@@ -1091,6 +1098,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     onSteer,
     onComposerDraftOptimisticClear: composerDraft.noteOptimisticClear,
     onComposerDraftSendSettled: composerDraft.noteSendSettled,
+    onOfflineSendFailed: (info) => offlineSendRef.current?.recordOfflineFailure(info),
     onDraftCleared: atMention.dismiss,
     onQueuedInputChanged: () => setQueuedInputRevision((value) => value + 1),
     agentEntries,
@@ -1132,7 +1140,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     replayRef: pendingUploadReplayRef,
   });
 
-  const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string }) => {
+  const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string; replayAttachments?: MessageAttachment[] }) => {
     event?.preventDefault();
     if (editingQueuedInputId) {
       const content = (opts?.content ?? value).trim();
@@ -1185,6 +1193,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   handleVoiceTranscriptRef.current = handleVoiceTranscript;
   const handleSubmitRef = useRef(submitWithRuntimeChoice);
   handleSubmitRef.current = submitWithRuntimeChoice;
+  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, attachments, setValue, setAttachments, disabled: disabled || isUploading, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard });
+  offlineSendRef.current = offlineSend;
   // 浏览器批注（N3）：appshotsStore 已写 pending 后，把 pin 文案塞进输入框并走主提交链路
   // （appshot 附件/XML 与用户手动发送同路径）；必须挂在 handleSubmitRef 之后。
   useEffect(() => {
@@ -1522,19 +1532,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           }}
         />
 
-        {composerDraft.notice && (!currentSessionReadOnly || cronRunFollowUpMode) && (
-          <UnsentDraftNotice
-            preview={composerDraft.notice.preview}
-            attachmentNames={composerDraft.notice.attachmentNames}
-            droppedNames={composerDraft.notice.droppedNames}
-            onPutBack={() => {
-              composerDraft.putBack();
-              // 点按钮把焦点留在随即卸载的提示条上，回车到不了编辑区；跟发送失败回滚一样把光标还给输入框
-              inputAreaRef.current?.focus();
-            }}
-            onDiscard={composerDraft.discard}
-          />
-        )}
+        <PendingStopNotice sessionId={currentSessionId} onRetryStop={onStop} />
+        <ComposerDraftNotices visible={!currentSessionReadOnly || cronRunFollowUpMode} offlineStatus={offlineSend.status} suppressGenericDraftNotice={offlineSend.suppressGenericDraftNotice} onCancelAutoSend={offlineSend.cancelAutoSend} draftNotice={composerDraft.notice} onPutBackDraft={() => { composerDraft.putBack(); inputAreaRef.current?.focus(); }} onDiscardDraft={offlineSend.discardWithDraft} />
         {!currentSessionReadOnly && importedSessionNotice && (
           <ImportedSessionNotice state={importedSessionNotice} />
         )}
@@ -1574,7 +1573,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           )}
           {/* @ File autocomplete dropdown */}
           {!isAgentCommandAutocompleteOpen && isAgentMentionAutocompleteOpen && agentMentionAutocomplete && (
-            <div className="absolute bottom-full left-0 right-0 mb-1 elevation-l2 popover-enter rounded-lg z-20 max-h-[240px] overflow-y-auto">
+            <div
+              ref={agentMentionListRef}
+              data-agent-mention-autocomplete
+              style={{ maxHeight: agentMentionMaxHeight }}
+              className="absolute bottom-full left-0 right-0 mb-1 elevation-l2 popover-enter rounded-lg z-20 overflow-y-auto"
+            >
               {agentMentionAutocomplete.matches.map((agent, index) => {
                 const agentRole = (agent as { role?: string }).role;
                 // Neo 合成候选（工作卡 / 续接 topic）自带 role：主文案直接用 name

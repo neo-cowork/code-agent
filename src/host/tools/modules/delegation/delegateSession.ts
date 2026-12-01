@@ -23,6 +23,7 @@ import { evaluateClarifyAnswer, evaluateClarifyGuard, type ClarifyGuardRule } fr
 import { askUserQuestionAnswerMark, askUserQuestionAnswersSince } from '../planning/askUserQuestionReplay';
 import { getDelegationCandidateSecret, getDelegationToolRuntime, readOriginUserMessage, workspaceWithinRoots } from '../../../services/delegation/delegationToolRuntime';
 import { isCrossSessionDelegationEnabled } from '../../../services/delegation/crossSessionDelegationFlag';
+import { withSettingsPermissionDefault } from '../../../permissions/modes';
 import { createLogger } from '../../../services/infra/logger';
 import { trackNode } from '../../../observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../../shared/observability/posthog-events';
@@ -341,6 +342,7 @@ async function admissionFor(
     originTurnId: originTurnIdOf(ctx),
     action: call.action,
     targetIdentity,
+    actionFingerprint: deriveActionFingerprint({ action: call.action, targetIdentity, content: call.content ?? '', attachmentRefs: [] }),
   })) : null;
   const snapshot = await buildSnapshot(call, ctx, runtime, targetSessionId, projection, call.action === 'create_new' ? ctx.workspaceScope?.primaryRoot ?? ctx.workspace : undefined, existing ? {
     delegationId: existing.delegationId,
@@ -402,7 +404,7 @@ async function runDelegateSession(
       return reusedReceipt(admission.result.delegationId, runtime);
     }
     if (call.action === 'stop' || call.action === 'resume' || call.action === 'correct') {
-      return executeChain(call, admission.row ?? null, ctx, runtime);
+      return executeChain(call, admission.row ?? null, admission.result.submissionKey, ctx, runtime);
     }
     if (admission.result.kind !== 'admitted' || !admission.snapshot) return rejection('invalid_call', 'admission did not produce a delegation');
     return executeNewDelegation(call, admission as AdmittedOutcome, ctx, runtime);
@@ -447,20 +449,18 @@ async function executeNewDelegation(
     const manager = runtime.getSessionManager();
     const modelConfig = modelConfigOf(ctx.modelConfig);
     if (!modelConfig) return rejection('invalid_call', 'create_new requires a host model configuration');
-    await manager.createSession({
+    await manager.createSession(withSettingsPermissionDefault({
       id: targetId,
       title: delegatedTitle || 'Delegated session',
       modelConfig,
       workingDirectory: ctx.workspaceScope?.primaryRoot ?? ctx.workspace,
-      commit: (write) => { committed = commitDelegation(db, input, write); },
-    });
+      commit: (write: () => void) => { committed = commitDelegation(db, input, write); },
+    }));
   } else {
     committed = commitDelegation(db, input);
   }
   if (!committed) return rejection('target_unavailable', 'delegation transaction did not commit');
-  // rework r2：同轮并行提交撞 submission_key 且指纹不同（G4 的竞态形态）——
-  // 新正文没有入队，绝不能回 status:active 的成功回执，否则第二个任务被静默
-  // 丢弃且模型不会重试。与非竞态 G4 拒绝保持同一形状。
+  // A ledger key collision must never acknowledge a payload that was not enqueued.
   if (committed.kind === 'idempotency_conflict') {
     return rejection('idempotency_conflict', 'same submission key with a different payload');
   }
@@ -472,6 +472,7 @@ async function executeNewDelegation(
 async function executeChain(
   call: DelegateSessionCall,
   row: SessionDelegationRecord | null,
+  submissionKey: string,
   ctx: Parameters<ToolHandler['execute']>[1],
   runtime: ReturnType<typeof getDelegationToolRuntime>,
 ): Promise<ToolResult<string>> {
@@ -528,7 +529,6 @@ async function executeChain(
     const newTarget = row.targetSessionId;
     const target = runtime.getSessionRow(newTarget);
     const targetIdentity = `session:${newTarget}`;
-    const submissionKey = deriveSubmissionKey({ originSessionId: ctx.sessionId, originTurnId: originTurnIdOf(ctx), action: 'correct', targetIdentity: `delegation:${row.delegationId}` });
     // The new queue row is a normal delegate_existing delivery; its stored
     // disposition must match the fingerprint used by K1C at delivery time.
     const actionFingerprint = deriveActionFingerprint({ action: 'delegate_existing', targetIdentity, content: call.content, attachmentRefs: [] });
@@ -548,6 +548,7 @@ async function executeChain(
     if (committed.kind === 'idempotency_conflict') {
       return rejection('idempotency_conflict', 'same submission key with a different payload');
     }
+    if (committed.kind === 'supersede_inactive') return rejection('invalid_call', 'correct requires an active delegation', 'chain');
     if (committed.kind === 'reused') return reusedReceipt(committed.delegationId, runtime);
     runtime.notifyEnqueued(newTarget);
     return successfulOutput({ targetSessionId: newTarget, delegationId: committed.delegationId, targetName: target?.title ?? 'session', status: 'active', queuedAhead: 0 });

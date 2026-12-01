@@ -449,6 +449,38 @@ describe('quick 车道低推理档（glm-5.3 不能关思考）', () => {
 });
 
 describe('JSON / SSE 响应兼容', () => {
+  it.each([
+    [
+      'JSON length',
+      'application/json',
+      JSON.stringify({ choices: [{ message: { content: 'partial text' }, finish_reason: 'length' }] }),
+    ],
+    [
+      'SSE max_tokens',
+      'text/event-stream',
+      [
+        'data: {"choices":[{"delta":{"content":"partial text"},"finish_reason":null}]}',
+        'data: {"choices":[{"delta":{},"finish_reason":"max_tokens"}]}',
+        'data: {"choices":[],"usage":{"completion_tokens":64}}',
+        'data: [DONE]',
+      ].join('\n\n'),
+    ],
+  ])('rejects a truncated literal response (%s) without returning its prefix', async (_name, type, body) => {
+    mockConfig({
+      fast: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' },
+      keys: { xiaomi: 'xk' },
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { headers: { 'content-type': type } })));
+
+    const literal = await quickTask('Type the whole text', 64, undefined, { literalText: true });
+    expect(literal).toMatchObject({ success: false, failureReason: 'truncated_response', attempts: 1 });
+    expect(literal.content).toBeUndefined();
+    await expect(quickTask('Summarize the text', 64)).resolves.toMatchObject({
+      success: true,
+      content: 'partial text',
+    });
+  });
+
   it('JSON 响应保持原有 content 解析行为', async () => {
     mockConfig({ keys: { zhipu: 'zk' } });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({

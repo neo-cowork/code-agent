@@ -2,7 +2,7 @@ import { createSession, seedMessages } from './api';
 import { expectDb, inSessions } from './db';
 import type { Message } from '../../src/shared/contract';
 import type { FlowDef, ServerInfo } from './types';
-import { sleep } from './ui';
+import { revealSidebarRow, sleep } from './ui';
 
 // 几十轮的旧会话：40 轮（80 条消息）用 dev 种子接口按真实持久化路径写入（同
 // tests/e2e/chat-return-blank-log.spec.ts 的用法），页面侧只做用户动作：侧栏点开、滚动。
@@ -43,7 +43,7 @@ export const f16: FlowDef = {
       run: async (env) => {
         const page = env.page;
         const item = page.locator('[data-session-id]').filter({ hasText: TITLE }).first();
-        await item.waitFor({ state: 'visible', timeout: 30_000 });
+        await revealSidebarRow(page, item, 30_000, env.note);
         await item.click();
         const id = await item.getAttribute('data-session-id');
         if (id) env.sessionIds.push(id);

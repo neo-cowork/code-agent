@@ -3,6 +3,7 @@ import type { DurableRunReadService } from '../../host/app/durableRunReadService
 import type { RunRegistry } from '../../host/runtime/runRegistry';
 import { CANCELLATION_TIMEOUTS } from '../../shared/constants';
 import { getTaskManager } from '../../host/task/TaskManager';
+import { drainForegroundPermissionIsland } from '../foregroundPermissionRegistry';
 import { AgentCancelBodySchema } from './agentBodySchemas';
 import { isDurableTerminalNativeControl } from './agentDurableRouteLifecycle';
 
@@ -89,6 +90,9 @@ export function registerAgentCancelRoute(
       ? getTaskManager().cancelSessionBackgroundWork(stopSessionId)
       : Promise.resolve();
     if (!target) {
+      // 后台 abort 已发出，再整岛收回该会话还挂着的审批卡：被停的子代理正卡在审批 Promise 上，
+      // 不收回它就既收不了线（拖满 settle 等待），卡也一直留着、点了也只会撞上已取消的锁。
+      if (stopSessionId) drainForegroundPermissionIsland(stopSessionId);
       await backgroundSettled;
       // 恢复成 waiting 的 durable run 没有 handle，resolve() 查不到；不兜底的话
       // 路由只会回 "No active agent"，run 永远到不了终态，同一会话也起不了新 run。
@@ -126,6 +130,7 @@ export function registerAgentCancelRoute(
     }
 
     await target.cancel('user');
+    drainForegroundPermissionIsland(target.context.sessionId, { keepRegistered: true });
     await backgroundSettled;
 
     // Honest response: only claim "Cancelled" after the run left the active set

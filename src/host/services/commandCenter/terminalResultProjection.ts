@@ -18,6 +18,7 @@ import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import {
   formatSessionTaskCancelledClosing, formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail,
 } from '../../../shared/constants/sessionCommandCenter';
+import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 
 const logger = createLogger('TerminalResultProjection');
 
@@ -49,6 +50,34 @@ function isWholeKeyOfTitle(shortName: string, title: string): boolean {
   return key.length > 1 && key === key.toUpperCase() && key.toUpperCase() === initials.toUpperCase();
 }
 
+const MARKDOWN_IMAGE_RE = /!\[([^\]\n]*)\]\([^)\s]*\)/g;
+const MARKDOWN_LINK_RE = /\[([^\]\n]*)\]\([^)\s]*\)/g;
+const MARKDOWN_FENCE_LINE_RE = /^[ \t]*```[^\n]*$/gm;
+const MARKDOWN_LINE_PREFIX_RE = /^[ \t]*(?:#{1,6}[ \t]*|[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]*)+/gm;
+const MARKDOWN_RULE_LINE_RE = /^(?:[-*_=:| ]{3,})$/;
+
+/** Strip tool-call/think markup and markdown from a declined worker's wrap-up, returning its first plain-text line. */
+function formatDeclinedClosingLine(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const plain = stripCardToolCallMarkup(raw)
+    .replace(MARKDOWN_IMAGE_RE, '$1')
+    .replace(MARKDOWN_LINK_RE, '$1')
+    .replace(MARKDOWN_FENCE_LINE_RE, '')
+    .replace(MARKDOWN_LINE_PREFIX_RE, '')
+    .replace(/`([^`\n]*)`/g, '$1')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
+    .replace(/__([^_\n]+?)__/g, '$1')
+    .replace(/~~([^~\n]+?)~~/g, '$1')
+    .replace(/\*(?=\S)([^*\n]+?)\*/g, '$1')
+    .replace(/(^|[^\w])_([^_\n]+?)_(?=$|[^\w])/g, '$1$2')
+    .replace(/\*\*|~~|`/g, '');
+  for (const line of plain.split('\n')) {
+    const trimmed = line.replace(/[ \t]+/g, ' ').trim();
+    if (trimmed && !MARKDOWN_RULE_LINE_RE.test(trimmed)) return trimmed;
+  }
+  return undefined;
+}
+
 /**
  * 正常终态的 [任务结果] 行。消息 id 由 taskId 派生：迟到的重试与正常写撞同一 id 时
  * addMessageToSession 走幂等分支（更新而非插入），不会写出第二行。
@@ -58,10 +87,14 @@ export async function projectTerminalResult(
   status: TerminalResultStatus,
 ): Promise<void> {
   // 模型读 resultText，卡片读 backgroundTaskResult.summary；共用构造器负责净化。
-  const resultText = task.resultText ?? task.summary;
-    await getSessionManager().addMessageToSession(
+  const resultDisplayText = task.resultDisplayText ?? (task.rawDetail ? task.detail ?? '' : undefined);
+  const resultText = (task.rawDetail ? task.resultText : task.resultDisplayText) ?? task.resultText ?? task.summary;
+  await getSessionManager().addMessageToSession(
     task.sessionId,
-    buildSessionTaskResultMessage(task, status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts),
+    buildSessionTaskResultMessage(
+      { id: task.id, shortName: task.shortName, resultDisplayText },
+      status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
+    ),
   );
   // 提前停下的白话说明走独立的注册 system 事件（id 由 taskId 派生，重试幂等）。放在 [任务结果] 行之后：
   // 说明写失败会抛出并随整条投影重试，但绝不会挡住结果行落库。
@@ -72,14 +105,17 @@ export async function projectTerminalResult(
     return;
   }
   // 取消（含用户拒绝审批）不唤醒模型（foregroundWake 对 cancelled 直接跳过），
-  // 由宿主写一句确定性收尾，让对话正文与卡片的「已取消」一致。
+  // 由宿主写一句收尾，让对话正文与卡片的「已取消」一致；拒绝类优先沿用助手自己的收尾说明。
   if (status === 'cancelled') {
     const locale = resolveLocale();
     const declined = isSessionTaskUserDeniedDetail(task.detail);
+    const closing = declined
+      ? (formatDeclinedClosingLine(task.conclusion) ?? formatSessionTaskUserDenied(locale))
+      : formatSessionTaskCancelledClosing(locale);
     await recordBackgroundTaskStopNote(
       task.sessionId,
       stopNoteTitleForTask(task, locale),
-      declined ? formatSessionTaskUserDenied(locale) : formatSessionTaskCancelledClosing(locale),
+      closing,
       { taskId: task.id, kind: 'cancelled' },
     );
   }

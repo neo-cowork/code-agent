@@ -1,6 +1,13 @@
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { ScheduleDraftAck, ScheduleDraftRef, ScheduleDraftRequest } from '@shared/ipc/schemas/cron';
-import type { CronEventActionMode, CronEventDecision, CronEventStats, CronGroupListenCheck, CronMailSourcesResult } from '@shared/contract/cron';
+import type {
+  CronEventActionMode,
+  CronEventDecision,
+  CronEventStats,
+  CronGroupListenCheck,
+  CronMailSourcesResult,
+  DeniedApprovalReplayOutcome,
+} from '@shared/contract/cron';
 import type {
   CronJobDefinition,
   CronJobExecution,
@@ -98,6 +105,10 @@ export const cronClient = {
 
   revokeWriteScope(jobId: string) {
     return invokeCron<CronJobDefinition | null>('revokeWriteScope', { jobId });
+  },
+
+  replayDeniedApproval(executionId: string, approvalId: string) {
+    return invokeCron<DeniedApprovalReplayOutcome>('replayDeniedApproval', { executionId, approvalId });
   },
 
   triggerJob(jobId: string) {

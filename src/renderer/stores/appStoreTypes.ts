@@ -206,6 +206,7 @@ export interface AppState {
   showCronCenter: boolean;
   /** 一次性请求：自动化中心切到「运行」页（通知点击落到待审批卡）；面板消费后清空。 */
   cronCenterRunsRequested: boolean;
+  cronCenterJobDetailRequested: { jobId: string; sessionId?: string } | null;
   showTimeCapabilityCenter: boolean;
   showFileExplorer: boolean;
   voicePasteStatus: 'idle' | 'recording' | 'transcribing' | 'processing';
@@ -307,6 +308,8 @@ export interface AppState {
 
   // Workspace State
   workingDirectory: string | null;
+  /** 宿主真实家目录（由 settings:get 启动载荷注入；审批面仅对该前缀折 `~`，未知时不折）。 */
+  hostHomeDir: string | null;
 
   // Context Health State (上下文健康度)
   contextHealth: ContextHealthState | null;
@@ -374,6 +377,8 @@ export interface AppState {
   setShowCronCenter: (show: boolean) => void;
   openCronCenterRuns: () => void;
   clearCronCenterRunsRequest: () => void;
+  openCronCenterJobDetail: (jobId: string, sessionId?: string) => void;
+  clearCronCenterJobDetailRequest: () => void;
   setShowTimeCapabilityCenter: (show: boolean) => void;
   setShowFileExplorer: (show: boolean) => void;
   setVoicePasteStatus: (status: 'idle' | 'recording' | 'transcribing' | 'processing') => void;

@@ -15,11 +15,15 @@ import { WakeService } from '../../../src/host/services/wake/wakeService';
 import { AGENT_WAKE } from '../../../src/shared/constants/agent';
 import { buildWakeResumePrompt, type AgentWakeRecord } from '../../../src/shared/contract/agentWake';
 
+const waitUntilReady = vi.hoisted(() => vi.fn(async () => true));
 const sendMessage = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined));
 vi.mock('../../../src/host/task', () => ({
-  getTaskManager: () => ({ getOrCreateCurrentOrchestrator: () => ({
-    setExecutionTopology: vi.fn(), sendMessage,
-  }) }),
+  getTaskManager: () => ({
+    waitUntilReady,
+    getOrCreateCurrentOrchestrator: () => ({
+      setExecutionTopology: vi.fn(), sendMessage,
+    }),
+  }),
 }));
 
 /** 与 schema.ts 的 agent_wakes 建表语句同形；schema 漂了这里会先红。 */
@@ -100,8 +104,14 @@ describe('park + tick', () => {
     const service = makeService();
     service.park({ sessionId: 's1', kind: 'time', dueAt: clock, reason: 'r' });
 
-    // 两个 tick 都在各自 markFired 之前就查到了这条 pending
-    await Promise.all([service.tick(), service.tick()]);
+    const ready = Promise.withResolvers<boolean>();
+    waitUntilReady.mockImplementationOnce(() => ready.promise);
+    const first = service.tick();
+    // Let Vitest resolve the first mocked import while keeping the first batch pending.
+    await vi.dynamicImportSettled();
+    const second = service.tick();
+    ready.resolve(true);
+    await Promise.all([first, second]);
 
     expect(delivered).toHaveLength(1);
   });

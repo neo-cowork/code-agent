@@ -37,6 +37,7 @@ import {
   type JevChoiceAnswer,
   type JevNoulAnswer,
   type JevSystemOneCall,
+  type JevTypeValueMiss,
   JEV_MODEL,
 } from '../../../../shared/constants/jevQuestions';
 import { resolveJevRoute } from '../../../model/providers/typesafeProvider';
@@ -99,7 +100,7 @@ export interface CuaJevStepDriver {
 
 export interface CuaJevStepDeps {
   systemOne?: JevSystemOneCall;
-  quickType?: (prompt: string) => Promise<string | null>;
+  quickType?: (prompt: string) => Promise<string | JevTypeValueMiss>;
   now?: () => number;
   /** 每次决断往 turn_cost_estimates 插一行；缺省走生产 DB。 */
   recordCost?: (input: TurnCostEstimateInput) => void | Promise<void>;
@@ -167,6 +168,16 @@ function noulAnswer(answer: JevAnswers[string] | undefined): JevNoulAnswer | nul
   return isUnitInterval(noul) ? { noul } : null;
 }
 
+type CuJevLowConfidenceReason = 'low_mutation_confidence' | 'low_target_confidence';
+
+interface CuJevDecisionLog {
+  mutationChoice: string | null;
+  mutationConfidence: number | null;
+  targetRef: string | null;
+  targetConfidence: number | null;
+  doneNoul: number | null;
+}
+
 type AppliedCuJevAnswers =
   | {
     ok: true;
@@ -176,7 +187,7 @@ type AppliedCuJevAnswers =
     doneNoul: number;
     riskNoul: number;
   }
-  | { ok: false; reason: 'low_confidence' | 'bad_shape' | 'incompatible_target' };
+  | { ok: false; reason: CuJevLowConfidenceReason | 'bad_shape' | 'incompatible_target' };
 
 function applyCuJevAnswers(args: {
   answers: JevAnswers;
@@ -187,18 +198,18 @@ function applyCuJevAnswers(args: {
   const done = noulAnswer(args.answers.done);
   const risk = noulAnswer(args.answers.risk);
   if (!mutation || !target || !done || !risk) {
-    return { ok: false, reason: 'bad_shape', };
+    return { ok: false, reason: 'bad_shape' };
   }
   if (!Object.hasOwn(CU_STEP_OPERATIONS, mutation.choice)) {
     return { ok: false, reason: 'bad_shape' };
   }
   const operation = mutation.choice as CuStepOperation;
   if (mutation.confidence < CU_STEP_THRESHOLDS.minChoiceConfidence) {
-    return { ok: false, reason: 'low_confidence' };
+    return { ok: false, reason: 'low_mutation_confidence' };
   }
   const needsElement = CUA_ELEMENT_OPERATIONS.has(operation);
   if (needsElement && target.confidence < CU_STEP_THRESHOLDS.minChoiceConfidence) {
-    return { ok: false, reason: 'low_confidence' };
+    return { ok: false, reason: 'low_target_confidence' };
   }
   if (target.choice === CU_TARGET_NONE) {
     if (needsElement) return { ok: false, reason: 'incompatible_target' };
@@ -339,8 +350,8 @@ function buildCuMutation(
 async function generateCuTypeValue(
   task: string,
   fieldLabel: string,
-  quickType: (prompt: string) => Promise<string | null> | null,
-): Promise<string | null> {
+  quickType: (prompt: string) => Promise<string | JevTypeValueMiss>,
+): Promise<string | JevTypeValueMiss> {
   const prompt = [
     'Generate only the literal value to type into the field. No quotes, no explanation.',
     `Task: ${task.slice(0, 500)}`,
@@ -355,7 +366,7 @@ async function runCuaJevStepLoop(
   deps: {
     dispatch: CuaJevStepDispatch;
     systemOne: JevSystemOneCall;
-    quickType?: (prompt: string) => Promise<string | null>;
+    quickType: (prompt: string) => Promise<string | JevTypeValueMiss>;
     now: () => number;
     recordCost?: (input: TurnCostEstimateInput) => void | Promise<void>;
   },
@@ -370,6 +381,7 @@ async function runCuaJevStepLoop(
   let jevChars = 0;
   let steps = 0;
   let doneSignals = 0;
+  let lastDecision: CuJevDecisionLog | undefined;
   const recentSteps: Array<{ op: string; target_name: string; result: string }> = [];
 
   const finish = (
@@ -377,7 +389,17 @@ async function runCuaJevStepLoop(
     reason: string | undefined,
     handback: CuaJevStepHandback = {},
   ): CuaJevStepResult => {
-    if (status === 'fallback') markSticky(key);
+    if (status === 'fallback') {
+      markSticky(key);
+      context.logger.info('cua jev step fallback handback', {
+        reason: reason ?? null,
+        mutationChoice: lastDecision?.mutationChoice ?? null,
+        mutationConfidence: lastDecision?.mutationConfidence ?? null,
+        targetRef: lastDecision?.targetRef ?? null,
+        targetConfidence: lastDecision?.targetConfidence ?? null,
+        ...(lastDecision?.doneNoul != null ? { doneNoul: lastDecision.doneNoul } : {}),
+      });
+    }
     return {
       status,
       fallback: status === 'fallback',
@@ -480,6 +502,7 @@ async function runCuaJevStepLoop(
       return finish('fallback', 'budget', { state, imageBase64: stateImage });
     }
 
+    lastDecision = undefined;
     let answers: JevAnswers;
     try {
       answers = await deps.systemOne(jevState, questions, { signal: context.abortSignal });
@@ -502,9 +525,28 @@ async function runCuaJevStepLoop(
       source: 'unknown',
     });
 
+    const candidateRefs = new Set(prepared.candidates.map((candidate) => candidate.ref));
+    const parsedMutation = choiceAnswer(answers.mutation);
+    const parsedTarget = choiceAnswer(answers.target);
+    const parsedDone = noulAnswer(answers.done);
+    lastDecision = {
+      mutationChoice:
+        parsedMutation && Object.hasOwn(CU_STEP_OPERATIONS, parsedMutation.choice)
+          ? parsedMutation.choice
+          : null,
+      mutationConfidence: parsedMutation ? parsedMutation.confidence : null,
+      targetRef:
+        parsedTarget
+        && (parsedTarget.choice === CU_TARGET_NONE || candidateRefs.has(parsedTarget.choice))
+          ? parsedTarget.choice
+          : null,
+      targetConfidence: parsedTarget ? parsedTarget.confidence : null,
+      doneNoul: parsedDone ? parsedDone.noul : null,
+    };
+
     const applied = applyCuJevAnswers({
       answers,
-      refs: new Set(prepared.candidates.map((candidate) => candidate.ref)),
+      refs: candidateRefs,
     });
     if (!applied.ok) {
       return finish('fallback', applied.reason, { state, imageBase64: stateImage });
@@ -528,11 +570,9 @@ async function runCuaJevStepLoop(
 
     let value: string | undefined;
     if (applied.operation === 'set_value' || applied.operation === 'type_text') {
-      const generated = deps.quickType
-        ? await generateCuTypeValue(task, targetName, deps.quickType)
-        : null;
-      if (generated == null) {
-        return finish('fallback', 'type_value_unavailable', { state, imageBase64: stateImage });
+      const generated = await generateCuTypeValue(task, targetName, deps.quickType);
+      if (typeof generated !== 'string') {
+        return finish('fallback', generated.miss, { state, imageBase64: stateImage });
       }
       value = generated;
     }
@@ -656,11 +696,22 @@ async function defaultRecordCost(row: TurnCostEstimateInput): Promise<void> {
 }
 
 /** 生产写文本：quickTask（快模型），提示词只含任务摘要 + 控件 label，无 AX value。 */
-function defaultQuickType(context: ToolContext): (prompt: string) => Promise<string | null> {
+function defaultQuickType(context: ToolContext): (prompt: string) => Promise<string | JevTypeValueMiss> {
   return async (prompt) => {
     const { quickTask } = await import('../../../model/quickModel');
-    const generated = await quickTask(prompt, 64, context.abortSignal);
-    return generated.success ? (generated.content || '').trim() || null : null;
+    const generated = await quickTask(prompt, 64, context.abortSignal, { literalText: true });
+    if (!generated.success) {
+      context.logger.warn('cua jev step quick type failed', {
+        failureReason: generated.failureReason,
+      });
+      return { miss: 'type_value_request_failed' };
+    }
+    const value = (generated.content || '').trim();
+    if (!value) {
+      context.logger.warn('cua jev step quick type returned blank content');
+      return { miss: 'type_value_empty' };
+    }
+    return value;
   };
 }
 

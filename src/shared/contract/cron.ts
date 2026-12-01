@@ -107,6 +107,8 @@ export interface CronJobDefinition {
   actionMode?: CronEventActionMode;
   /** Computed next run timestamp. Returned by the runtime service; not persisted. */
   nextRunAt?: number;
+  /** Mail source access issue. Returned by the runtime service; not persisted. */
+  mailSourceIssue?: 'not-authorized';
   /** Created timestamp */
   createdAt: number;
   /** Last updated timestamp */
@@ -116,7 +118,7 @@ export interface CronJobDefinition {
 /** Backward-compatible create input: omitted runsOn is normalized to local. */
 export type CreateCronJobDefinition = Omit<
   CronJobDefinition,
-  'id' | 'createdAt' | 'updatedAt' | 'runsOn'
+  'id' | 'createdAt' | 'updatedAt' | 'runsOn' | 'mailSourceIssue'
 > & { runsOn?: CronRunsOn };
 
 /**
@@ -549,6 +551,44 @@ export const CRON_PUSH_NOTES = [
   'pushed', 'duplicate', 'empty-body', 'empty-result', 'observe-mode', 'quiet-watch-round', 'notify-quiet-round',
 ] as const;
 export type CronPushNote = (typeof CRON_PUSH_NOTES)[number];
+
+/**
+ * Unattended approval denial recorded when a parked approval times out after
+ * the degrade window and the cron run continues to completion.
+ */
+export interface UnattendedApprovalDenial {
+  /** Original pending_approvals row id so the user can approve and re-run this step once. */
+  approvalId?: string;
+  tool: string;
+  argsPreview?: string;
+  requestedAt: number;
+  code: string;
+}
+
+type DeniedApprovalReplayStatus = 'succeeded' | 'failed';
+
+/** Supplementary outcome persisted on the execution record after one-shot replay. */
+export interface DeniedApprovalReplayResult {
+  approvalId: string;
+  tool: string;
+  status: DeniedApprovalReplayStatus;
+  executedAt: number;
+  output?: string;
+  error?: string;
+}
+
+type DeniedApprovalReplayUnavailableReason =
+  | 'not_found'
+  | 'excluded_tool'
+  | 'args_unavailable'
+  | 'ledger_missing'
+  | 'fingerprint_mismatch'
+  | 'working_directory_unavailable';
+
+export type DeniedApprovalReplayOutcome =
+  | { status: 'executed'; replay: DeniedApprovalReplayResult }
+  | { status: 'already_replayed'; replay?: DeniedApprovalReplayResult }
+  | { status: 'unavailable'; reason: DeniedApprovalReplayUnavailableReason };
 
 /**
  * Heartbeat configuration

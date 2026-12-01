@@ -8,6 +8,7 @@
 // ============================================================================
 
 import * as nodeFs from 'node:fs/promises';
+import * as nodeOs from 'node:os';
 import * as nodePath from 'node:path';
 import { parseRmTargets } from '../../shared/rmCommandTargets';
 
@@ -15,7 +16,7 @@ import { parseRmTargets } from '../../shared/rmCommandTargets';
 const COMMAND_FILE_COUNT_LIMIT = 10_000;
 
 /** 命中任一前缀才做删除盘点——其余命令不为审批请求做文件系统扫描。 */
-const DELETE_FLAG_PREFIXES = ['recursive_delete', 'root_delete', 'home_delete', 'system_dir_delete', 'container_dir_delete', 'wildcard_delete', 'current_dir_delete', 'sudo_rm'];
+const DELETE_FLAG_PREFIXES = ['single_file_delete', 'recursive_delete', 'root_delete', 'home_delete', 'system_dir_delete', 'container_dir_delete', 'wildcard_delete', 'current_dir_delete', 'sudo_rm'];
 
 async function countAffectedFiles(targetPath: string): Promise<number | undefined> {
   try {
@@ -40,6 +41,9 @@ async function countAffectedFiles(targetPath: string): Promise<number | undefine
 }
 
 function resolveTarget(workingDirectory: string, target: string): string {
+  if (target === '~' || target.startsWith('~/')) {
+    return nodePath.resolve(nodePath.join(nodeOs.homedir(), target.slice(2)));
+  }
   return nodePath.isAbsolute(target)
     ? nodePath.resolve(target)
     : nodePath.resolve(workingDirectory, target);

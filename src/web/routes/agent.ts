@@ -76,6 +76,7 @@ import { composeDesignCanvasSystemPrompt } from '../../shared/design/canvasSessi
 import { AgentRunController } from './agentRunController';
 import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManager';
 import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
+import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
 import { hasInFlightBackgroundChildren, settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
@@ -157,6 +158,7 @@ import {
   createHostDelegationRuntime,
   stripDelegationOriginContext,
 } from '../../host/services/delegation/delegationDrainHooks';
+import { addDelegationModelNote, readDelegationSource } from '../../host/services/delegation/delegationDelivery';
 
 export type { PendingLocalToolCall } from './agentBridgeToolDispatch';
 
@@ -330,7 +332,8 @@ function toWorkbenchMetadata(context?: ConversationEnvelopeContext): MessageMeta
   if (context.runtimeInput) {
     workbench.runtimeInputMode = context.runtimeInput.mode;
   }
-  if (context.memoryTainted === true) workbench.memoryTainted = true;
+  if (context.memoryTainted === true || context.mcpAppSource) workbench.memoryTainted = true;
+  if (typeof context.mcpAppSource === 'string') workbench.mcpAppSource = context.mcpAppSource;
   if (context.voiceInput) {
     workbench.voiceInput = { ...context.voiceInput };
   }
@@ -1435,9 +1438,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // ── 构建消息历史（多轮上下文）──
       const requestAttachments = body.attachments ?? [];
       const persistedAttachments = sanitizeAttachmentsForPersistence(requestAttachments);
-      const visiblePrompt = stripInlineAttachmentBlocks(prompt);
-      // 只发文件时没有文字可做标题：退回首个附件名，不能落空串。
-      // 截图/图片批注带的隐藏 <appshot> 块不是标题材料：先剥掉再取，剥空（纯截图）才退到附件名。
+      const delegationSource = config.delegationOrigin && readDelegationSource(getDatabase().getDb(), config.delegationOrigin, sessionId,
+        (originSessionId) => getDatabase().getSession(originSessionId, { includeDeleted: true })?.title);
+      const visiblePrompt = delegationSource ? prompt : stripInlineAttachmentBlocks(prompt);
       const draftTitle = buildSessionTitle(visiblePrompt, requestAttachments[0]?.name);
       const msgId = clientMessageId || generateMessageId();
       // ADR-040：renderer 只报它诚实知道的坐标，revision 在这里读源文件现算。
@@ -1445,9 +1448,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const artifactLocator = body.context?.localityAnchor
         ? await upgradeLegacyAnchor(body.context.localityAnchor)
         : null;
-      // UX round2 20f：workbench chip 行数据（专家/skills/连接器/pin/命令）此前只进了
-      // 外部引擎分支（messageMetadata），原生 loop 的 user message 不落 metadata，
-      // 重开会话后用户消息上方的 chip 行丢失——这里与桌面 agentAppService 对齐。
+      // Persist workbench and host provenance for conversation reloads.
       const userWorkbench = toWorkbenchMetadata(body.context)?.workbench;
       const pinnedLibraryItems = getPinnedLibrarySnapshot(sessionId);
       const userMessageMetadata: MessageMetadata | undefined = (() => {
@@ -1456,6 +1457,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           : undefined;
         const metadata: MessageMetadata = {
           ...(workbench ? { workbench } : {}),
+          ...(delegationSource ? { delegationSource } : {}),
           ...(artifactLocator ? { artifactLocator } : {}),
         };
         return Object.keys(metadata).length > 0 ? metadata : undefined;
@@ -1528,7 +1530,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       )?.turnSystemContext ?? capabilityContextLines;
       // FB-523：桌面主链不经 appService.sendMessage，/init-memory 等内置命令在此展开（仅模型面）
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_slash_expand');
-      const slashExpandedPrompt = await expandSlashPromptForModel(visiblePrompt, resolvedProject);
+      const slashExpandedPrompt = delegationSource ? addDelegationModelNote(visiblePrompt, delegationSource) : await expandSlashPromptForModel(visiblePrompt, resolvedProject);
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_loop_setup');
       const modelFacePrompt = missingAttachmentContext.length > 0
         ? wrapWithTurnSystemContext(missingAttachmentContext, slashExpandedPrompt)
@@ -1536,7 +1538,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       deps.publishCompanionEvent?.(sessionId, 'message', { event: userMsg, runId: runContext.runId });
       const messages = [
         ...history,
-        modelFacePrompt === visiblePrompt ? userMsg : { ...userMsg, content: modelFacePrompt },
+        delegationSource || modelFacePrompt === visiblePrompt ? userMsg : { ...userMsg, content: modelFacePrompt },
       ] as import('../../shared/contract').Message[];
       const isNewSession = history.length === 0;
 
@@ -1580,6 +1582,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const agentLoop = createAgentLoop(config, (event) => {
         const emitted = runController.emitAgentEvent(event);
         runEventCollector.observe(event, emitted);
+        if (event.type === 'tool_call_end') recordUnfinishedRmSettlementTargets(sessionId, runContext.runId, messages, event.data, runContext.cwd);
         // 终态（完成/取消/失败）只由本路由收尾处发一次：引擎失败时 runFinalizer 先发 error 再抛出，
         // 这里再转一遍手机就收到两条 error ⇒ 两条「任务失败」推送（FB-193，爸 build 51 真机）。
         if (event.type !== 'agent_complete' && event.type !== 'agent_cancelled' && event.type !== 'error') {
@@ -1604,10 +1607,12 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 新会话时立即通知前端刷新列表（不等 agentLoop 完成）。
       // 只覆盖占位标题：手机/用户起过名的会话不能被首条 prompt 改写。
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_session_title');
+      let titleAlreadyBroadcast = false;
       if (isNewSession && body.historyVisibility !== 'meta') {
         const current = await (await deps.tryGetSessionManager())?.getSession?.(sessionId, 1);
         if (isPlaceholderSessionTitle(current?.title)) {
           broadcastSSE('session:updated', { sessionId, updates: { title: draftTitle } });
+          titleAlreadyBroadcast = true;
           broadcastSSE('session:list-updated', undefined);
         }
       }
@@ -1622,6 +1627,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       userMsgPrePersistedDb = await sessionStore.prePersistUserMessage({
         sessionId,
         title: draftTitle,
+        titleAlreadyBroadcast,
         // preflight 时行还不存在的会话（服务端生成 sessionId 等），行在本轮 pre-persist
         // 才建：目录必须随建行落库——回写守卫要求 persistedSession 非空，跳过它的话
         // 第二轮起会话掉回扁平默认目录，同会话产物分裂（rework r1）

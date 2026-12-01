@@ -11,6 +11,7 @@ import { useI18n } from '../hooks/useI18n';
 import { formatDateTime } from '../utils/formatDateTime';
 import { createLogger } from '../utils/logger';
 import { isWebMode, copyPathToClipboard } from '../utils/platform';
+import { formatPathForDisplay } from '../utils/formatPathForDisplay';
 import { inlineHtmlAssets } from '../utils/inlineHtmlAssets';
 import { resolveFileUrl } from '../utils/resolveFileUrl';
 import { revealNativePath } from '../services/tauriPluginFacade';
@@ -23,12 +24,12 @@ import { LocalityFeedbackBar } from './LivePreview/LocalityFeedbackBar';
 import { htmlLocalityLocationLabel } from '../utils/htmlLocality';
 import {
   ARTIFACT_PREVIEW_SANDBOX,
-  capturePreviewFrame,
   clearPreviewFrameSelection,
   createPreviewFrameDocument,
   readPreviewFrameSelection,
   sendPreviewFrameSelectionMode,
 } from '../utils/previewFrameBridge';
+import { usePreviewLongScreenshotExport } from '../hooks/usePreviewLongScreenshotExport';
 import { loadPreviewFrameCaptureSource } from '../utils/previewFrameCaptureSource';
 import { DeliverableStatusBadge } from './DeliverableStatusBadge';
 import { ArtifactStandingRefresh, type ArtifactStandingRefreshHandle } from './ArtifactStandingRefresh';
@@ -465,7 +466,6 @@ export const PreviewPanel: React.FC = () => {
   const [artifactFlash, setArtifactFlash] = useState(false);
   const lastLoadedRef = useRef<LoadedSnapshot | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [isExporting, setIsExporting] = useState(false);
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [publishInfo, setPublishInfo] = useState<DeliverablePublishInfo | null>(null);
@@ -610,7 +610,7 @@ export const PreviewPanel: React.FC = () => {
       void refreshFileMetadata(filePath);
     } catch (err) {
       logger.error('Failed to load file', err);
-      const { message, detail } = toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', basename(filePath)));
+      const { message, detail } = toPreviewErrorState(err, pv.loadFileFailedNamed.replace('{name}', basename(filePath)), pv.fileNotFoundNamed.replace('{name}', basename(filePath)));
       setErrorState(message, detail);
     } finally {
       setIsLoading(false);
@@ -654,35 +654,12 @@ export const PreviewPanel: React.FC = () => {
     }
   };
 
-  const handleExportLongScreenshot = async () => {
-    const iframe = iframeRef.current;
-    if (!iframe) return;
-
-    setIsExporting(true);
-    setErrorState(null);
-    try {
-      const blob = await capturePreviewFrame(iframe);
-      if (iframeRef.current !== iframe) return;
-
-      const url = URL.createObjectURL(blob);
-      const fileName = (previewFilePath?.split('/').pop() || 'preview').replace(/\.[^.]+$/, '');
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${fileName}-long-screenshot.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      if (iframeRef.current !== iframe) return;
-      logger.error('Long screenshot export failed', err);
-      setErrorState(err instanceof DOMException && err.name === 'SecurityError'
-        ? pv.crossOriginScreenshot
-        : pv.screenshotFailed);
-    } finally {
-      setIsExporting(false);
-    }
-  };
+  const { isExporting, handleExportLongScreenshot } = usePreviewLongScreenshotExport({
+    iframeRef,
+    previewFilePath,
+    isHtml,
+    mode,
+  });
 
   const handleOpenWithDefault = () => {
     if (!previewFilePath) return;
@@ -742,7 +719,7 @@ export const PreviewPanel: React.FC = () => {
           type="button"
           onClick={() => void handleCopyPath()}
           className="min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-xs text-zinc-400 hover:bg-zinc-700/60 hover:text-zinc-200"
-          title={previewFilePath ?? activeTab.title}
+          title={previewFilePath ? formatPathForDisplay(previewFilePath) : (previewFilePath ?? activeTab.title)}
           aria-label={pv.copyPath}
         >
           {isVirtual || !previewFilePath
@@ -756,7 +733,7 @@ export const PreviewPanel: React.FC = () => {
             testId="preview-publish-state"
           />
         )}
-        {!isVirtual && publishInfo && (
+        {!isVirtual && publishInfo && (followEntry || activeTab.deliverableStatus || publishInfo.publishedVersions.length > 0) && (
           <div className="relative" ref={versionsRef}>
             <button /* ds-allow:button: 标题旁徽记本身即版本切换热区 */
               type="button"

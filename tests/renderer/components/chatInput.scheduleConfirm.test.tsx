@@ -16,7 +16,9 @@ const mocks = vi.hoisted(() => ({
   toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock('../../../src/renderer/services/cronClient', () => ({
+vi.mock('../../../src/renderer/services/cronClient', async (importOriginal) => ({
+  // runScheduleCreation 用 instanceof CronHookError 分辨失败原因：错误类必须是真的。
+  CronHookError: (await importOriginal<typeof import('../../../src/renderer/services/cronClient')>()).CronHookError,
   cronClient: {
     generateFromPrompt: mocks.generateFromPrompt,
     createJob: mocks.createJob,

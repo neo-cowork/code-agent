@@ -4,6 +4,7 @@ import { inabilityGatePrompt } from './backgroundWakeMessage';
 import type { Message, ToolCall } from '../../../shared/contract';
 import type { ModelResponse } from '../loopTypes';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
+import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
 import { resolveAgent } from '../agentRegistry';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
 import { buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
@@ -20,6 +21,7 @@ import type { RuntimeContext } from './runtimeContext';
 import { getToolAttemptTrace } from './toolAttemptTrace';
 import {
   backgroundHandoffUserSentence,
+  backgroundStillRunningUserSentence,
   canHandOffToBackground,
   deniedToolFinalReply,
   deniedToolRetryGuidance,
@@ -117,7 +119,9 @@ function verbatimUserRequest(ctx: RuntimeContext): string {
     message.role === 'user' && !message.isMeta && message.visibility !== 'rewound'
   ));
   const raw = ctx.turn?.runUserPrompt || latest?.content || '';
-  return extractUserRequest(raw).trim();
+  // 交接标题与委派 prompt 是原文出口：还原消息先剥恢复提示/残留，否则后台任务的
+  // 名字和 <original_user_request> 会以免责声明当用户请求。
+  return stripTelemetryRecoveryNoticeOrResidue(extractUserRequest(raw)).trim();
 }
 
 function latestUserMessageId(ctx: RuntimeContext): string | undefined {
@@ -160,8 +164,21 @@ function handoffTitle(userText: string): string {
   return chars.slice(0, cut).join('').trimEnd() || 'Background task';
 }
 
+interface HandoffTurnResult {
+  toolCallId: string;
+  /** The same deliverable was already running, so this turn did not start another copy. */
+  stillRunning: boolean;
+}
+
+function sessionTaskOutcome(result: { ok: boolean; meta?: Record<string, unknown> }): string | undefined {
+  const sessionTask = result.meta?.sessionTask;
+  if (!result.ok || !sessionTask || typeof sessionTask !== 'object') return undefined;
+  const outcome = (sessionTask as { outcome?: unknown }).outcome;
+  return typeof outcome === 'string' ? outcome : undefined;
+}
+
 /** Returns the task's toolCallId (the key its background row carries) when the handoff succeeded. */
-async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefined> {
+async function handOffInThisTurn(ctx: RuntimeContext): Promise<HandoffTurnResult | undefined> {
   const userText = verbatimUserRequest(ctx);
   const turnId = turnKey(ctx);
   const title = handoffTitle(userText);
@@ -204,7 +221,8 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefine
     // 真有这次交接的任务、而且还在跑或还在排队，才能对用户说「交给后台任务了」。
     const handedOff = getSessionCommandCenter().list(ctx.sessionId)
       .some((task) => task.submissionKey === stableKey && (task.status === 'running' || task.status === 'queued'));
-    if (!result.ok || !handedOff) {
+    const stillRunning = !handedOff && sessionTaskOutcome(result) === 'reused';
+    if (!result.ok || (!handedOff && !stillRunning)) {
       logger.warn('Foreground denial handoff failed', {
         sessionId: ctx.sessionId,
         turnId,
@@ -225,8 +243,8 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefine
     });
     ledger.begin();
     ledger.complete('success');
-    logger.info('Foreground denial handed off in the same turn', { sessionId: ctx.sessionId, turnId });
-    return toolContext.currentToolCallId;
+    logger.info('Foreground denial handed off in the same turn', { sessionId: ctx.sessionId, turnId, stillRunning });
+    return { toolCallId: toolContext.currentToolCallId ?? `host-handoff:${turnId}`, stillRunning };
   } catch (error) {
     logger.warn('Foreground denial handoff failed', {
       sessionId: ctx.sessionId,
@@ -272,15 +290,20 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   const eligible = deniedToolCalls.filter((call) => isHandoffEligible(ctx, call, planModeActive));
   if (eligible.length > 0 && !alreadyAttempted(ctx)) {
     markAttempted(ctx);
-    const handoffToolCallId = await handOffInThisTurn(ctx);
-    if (handoffToolCallId) {
+    const handoff = await handOffInThisTurn(ctx);
+    if (handoff) {
       // The whole request went to the background task: the handed-off calls and their same-batch
       // siblings (skipped, not themselves denied) are both "handed off". Other denials keep their code.
       const handedOffIds = new Set(toolCalls
         .filter((call) => !deniedIds.has(call.id) || eligible.includes(call))
         .map((call) => call.id));
-      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoffToolCallId);
-      await emitAssistantClose(ctx, contextAssembly, response, backgroundHandoffUserSentence(ctx));
+      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoff.toolCallId);
+      await emitAssistantClose(
+        ctx,
+        contextAssembly,
+        response,
+        handoff.stillRunning ? backgroundStillRunningUserSentence(ctx) : backgroundHandoffUserSentence(ctx),
+      );
       return 'break';
     }
   }

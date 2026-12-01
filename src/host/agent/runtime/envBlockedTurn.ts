@@ -2,18 +2,18 @@ import { OFFLINE_RESUME_TIMEOUT_MS } from '../../../shared/constants/envResume';
 import { classifyError } from '../../model/errorClassifier';
 import { resolveProviderBaseUrl } from '../../model/providers/providerResolution';
 import { probeOfflineNetwork } from '../../permissions/envAssist/probes/offlineProbe';
-import type { AgentEvent, ModelConfig, ToolCall } from '../../../shared/contract';
 import type { RunEnvelope } from '../../../shared/contract/durableRun';
+import type { AgentEvent, ModelConfig, ToolCall } from '../../../shared/contract';
 import { EnvBlockedError } from '../../permissions/envAssist/EnvBlockedError';
+import { resolveLoginExpiredTarget } from '../../permissions/envAssist/loginRecovery';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
 import { recordParkedCallApproval } from '../../permissions/parkedCallApproval';
 import { createLogger } from '../../services/infra/logger';
+import { envBlockedNotes as notes } from './envBlockedNotes';
 
-const notes = new Map<string, NonNullable<RunEnvelope['envBlocked']>>();
+export { peekEnvBlockedNote, clearEnvBlockedNote } from './envBlockedNotes';
 const logger = createLogger('EnvBlockedTurn');
-export function peekEnvBlockedNote(runId: string | undefined): RunEnvelope['envBlocked'] { return runId ? notes.get(runId) : undefined; }
-export function clearEnvBlockedNote(runId: string): void { notes.delete(runId); }
 
 export function settleEnvBlockedTool(error: unknown, input: {
   runId?: string; toolCallId: string; markCancelled: () => void; toolName?: string; args?: unknown; sessionId?: string;
@@ -48,8 +48,7 @@ export async function settleOfflineInference(error: unknown, input: {
   if (await probeOfflineNetwork(target) || input.shouldStop()) return false;
   const now = Date.now();
   const deadlineAt = now + OFFLINE_RESUME_TIMEOUT_MS;
-  notes.set(runId, { class: 'offline', target: 'network', ...target, deadlineAt });
-  input.markCancelled();
+  if (!settleEnvBlockedModel({ runId, block: { class: 'offline', target: 'network', ...target, deadlineAt }, markCancelled: input.markCancelled })) return false;
   logger.info('Network unavailable; parking model inference', { runId, sessionId });
   try {
     const { publishEnvAssistNotice } = await import('../../permissions/envAssist/toolNotice');
@@ -60,6 +59,27 @@ export async function settleOfflineInference(error: unknown, input: {
   } catch {
     logger.warn('Could not publish offline notice', { runId, sessionId });
   }
+  return true;
+}
+
+/**
+ * Park a model-call-level environment blocker (no toolCallId; shared by S6 quota/capability and S8 offline).
+ * Non-parkable runs (sub-agents, non-durable hosts) return false so the error stays on the ordinary failure path.
+ */
+export function settleEnvBlockedModel(input: {
+  runId?: string;
+  block: Extract<NonNullable<RunEnvelope['envBlocked']>, { toolCallId?: never }>;
+  markCancelled: () => void;
+}): boolean {
+  if (!input.runId || !input.block.target.trim()
+    || !isQuotaWaitParkableRun(getConfiguredApplicationRunRegistry(), input.runId)) {
+    logger.warn('Model environment block cannot park this run', { runId: input.runId, blockerClass: input.block.class, reason: 'run_not_parkable' });
+    return false;
+  }
+  if (!notes.has(input.runId)) {
+    notes.set(input.runId, input.block);
+  }
+  input.markCancelled();
   return true;
 }
 
@@ -79,12 +99,16 @@ export function envBlockedCancelledClosures(runId: string | undefined, toolCalls
  * ponytail: only calendar and mail_draft park; mail_send, reminders, screen and accessibility keep the ordinary failure.
  */
 export function envBlockForToolFailure(input: {
-  toolName: string; code: unknown; runId?: string; toolCallId?: string;
+  toolName: string; code: unknown; metadata?: Record<string, unknown>; runId?: string; toolCallId?: string;
 }): EnvBlockedError | null {
-  if (input.code !== 'not_authorized' || !input.toolCallId) return null;
-  if (input.toolName !== 'calendar' && input.toolName !== 'mail_draft') return null;
+  if (!input.toolCallId) return null;
   if (!isQuotaWaitParkableRun(getConfiguredApplicationRunRegistry(), input.runId)) return null;
-  return input.toolName === 'calendar'
-    ? new EnvBlockedError('perm_calendars', 'calendar', input.toolCallId)
-    : new EnvBlockedError('perm_automation', 'mail', input.toolCallId);
+  if (input.code === 'not_authorized' && (input.toolName === 'calendar' || input.toolName === 'mail_draft')) {
+    return input.toolName === 'calendar'
+      ? new EnvBlockedError('perm_calendars', 'calendar', input.toolCallId)
+      : new EnvBlockedError('perm_automation', 'mail', input.toolCallId);
+  }
+  const login = resolveLoginExpiredTarget(input.toolName, input.code, input.metadata);
+  if (login) return new EnvBlockedError('login_expired', login.target, input.toolCallId);
+  return null;
 }

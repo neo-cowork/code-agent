@@ -18,7 +18,7 @@ import { fetch as undiciFetch, ProxyAgent } from 'undici';
 import { createLogger } from '../services/infra/logger';
 import { sanitizeEnv } from '../utils/sanitizeEnv';
 import { createConnectorOAuthFetch } from '../connectors/oauth/oauthFetch';
-import { MCP_TIMEOUTS } from '../../shared/constants';
+import { MCP_APP_MIME_TYPE, MCP_APPS_EXTENSION_ID, MCP_TIMEOUTS } from '../../shared/constants';
 import type {
   MCPServerConfig,
   MCPStdioServerConfig,
@@ -408,7 +408,10 @@ export function createTransport(
   } else {
     // Stdio 本地服务器 (默认)
     const stdioConfig = config as MCPStdioServerConfig;
-    logger.info(`Using Stdio transport for ${config.name}: ${stdioConfig.command} ${(stdioConfig.args || []).join(' ')}`);
+    logger.info(`Using Stdio transport for ${config.name}`, {
+      command: stdioConfig.command,
+      argsCount: (stdioConfig.args || []).length,
+    });
 
     const transport = new StdioClientTransport({
       command: stdioConfig.command,
@@ -452,6 +455,8 @@ export function createMCPSDKClient(listChangedHandlers?: ListChangedHandlers): C
         },
         extensions: {
           [MCP_TASKS_EXTENSION_ID]: {},
+          // MCP Apps（apps.mdx:1507）：声明能渲染 UI 资源，服务器据此在工具 _meta.ui 里挂界面
+          [MCP_APPS_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] },
         },
       },
       responseCacheStore: sharedMcpResponseCacheStore,

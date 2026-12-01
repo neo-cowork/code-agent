@@ -1,6 +1,8 @@
 import fs from 'node:fs';
+import { outcomeWordsEn, outcomeWordsZh } from '../../src/renderer/i18n/outcomeWords';
+import { BACKGROUND_TASK_PREANNOUNCE } from '../../src/shared/constants/backgroundTaskPreannounce';
 import { describeRows, expectDb, family, inSessions, lastAssistantText } from './db';
-import type { FlowDef } from './types';
+import type { AttemptEnv, FlowDef } from './types';
 import { approveCard, driveTurn, openFolderSession, sendMessage, sleep, waitFor } from './ui';
 
 // 跑长任务途中点停止：四页逐页抓取 + 汇总，dogfood 模型至少要几十秒才做得完，够点到停止键。
@@ -11,6 +13,34 @@ const STOP_SETTLE_TIMEOUT_MS = 120_000;
 /** 助手消息正文（TraceNodeRenderer 里 node.content 的容器）；不含「正在组织回答…」占位、路由条等非正文。 */
 const ASSISTANT_BODY = '[data-trace-turn-id] [data-trace-node-type="assistant_text"] .select-text';
 const OUTPUT_PREFIX_CHARS = 40;
+const DELEGATION_ROW = '[data-testid="tool-call-row-delegate_task"]';
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const HANDOFF_PROMISE = new RegExp(`^(?:${Object.values(BACKGROUND_TASK_PREANNOUNCE)
+  .flatMap(({ generic, named }) => [
+    escapeRegExp(generic),
+    named.split('{title}').map(escapeRegExp).join('.+?'),
+  ]).join('|')})`, 'u');
+const CANCELLED_STATUS = new RegExp(`^\\s*(?:${[outcomeWordsZh, outcomeWordsEn].flatMap(({ outcomeWords }) => {
+  const { timeline, assistant } = outcomeWords['cancelled-by-user'];
+  const [, headlineSuffix] = assistant.label.split('{name}');
+  return [`${escapeRegExp(timeline.label)}\\s*·`, escapeRegExp(headlineSuffix.trim())];
+}).join('|')})\\s*$`, 'u');
+
+function delegationRowSelector(turnId: string): string {
+  const escaped = turnId.replace(/["\\]/g, '\\$&');
+  return `[data-trace-turn-id="${escaped}"] ${DELEGATION_ROW}`;
+}
+
+async function hasStoppedHandoffPreview(env: AttemptEnv, promise: string): Promise<boolean> {
+  const { data } = await env.readDb();
+  // 第二问尚未发送。Stop 会先保存流式正文及取消标记，再发出本轮终态。
+  // 委派工具执行前的预告没有 tool call 或结构化正文，也没有委派工具执行记录。
+  const ids = [env.sessionIds[0]];
+  const partial = inSessions(data.messages, ids).filter((message) => message.role === 'assistant').at(-1);
+  return partial?.tool_calls === null && partial.content_parts === null
+    && typeof partial.content === 'string' && partial.content.trim() === `${promise}\n\n[cancelled]`
+    && !inSessions(data.toolEvents, ids).some((event) => event.tool_name === 'delegate_task');
+}
 
 /** /api/events 抓的原始 SSE 里属于某个会话的事件（data 行 JSON）。 */
 function sessionEvents(sseFile: string, sessionId: string): Array<Record<string, unknown>> {
@@ -46,6 +76,8 @@ export const f09: FlowDef = {
         await waitFor('助手有可见正文', async () => {
           const card = env.page.getByTestId('permission-card').first();
           if (await card.isVisible().catch(() => false)) await approveCard(env.page);
+          let handoffPromise: string | undefined;
+          let handoffTurnId: string | undefined;
           for (const body of await env.page.locator(ASSISTANT_BODY).all()) {
             if (!await body.isVisible()) continue;
             // 只取正文：去掉生成中才有的 sr-only「正在生成」；按 hasText 的口径压空白，取前缀（流式还会往后长）
@@ -54,7 +86,23 @@ export const f09: FlowDef = {
               clone.querySelectorAll('.sr-only').forEach((n) => n.remove());
               return (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
             });
-            if (text) { env.scratch.visibleOutput = text.slice(0, OUTPUT_PREFIX_CHARS); return true; }
+            const promise = text.match(HANDOFF_PROMISE)?.[0];
+            const output = promise ? text.slice(promise.length).trimStart() : text;
+            if (output) { env.scratch.visibleOutput = output.slice(0, OUTPUT_PREFIX_CHARS); return true; }
+            if (promise && !handoffTurnId) {
+              handoffPromise = promise;
+              handoffTurnId = await body.evaluate((el) => el.closest<HTMLElement>('[data-trace-turn-id]')?.dataset.traceTurnId);
+            }
+          }
+          if (handoffPromise && handoffTurnId) {
+            // ToolStepGroup 的独立委派行没有调用 ID，按承诺所在轮唯一可匹配的委派行定位。
+            const row = env.page.locator(delegationRowSelector(handoffTurnId));
+            if (await row.count() === 1 && await row.isVisible()) {
+              env.scratch.delegationTurnId = handoffTurnId;
+              env.scratch.handoffPromise = handoffPromise;
+              env.note('模型分支：委派后台任务');
+              return true;
+            }
           }
           return false;
         }, 60_000);
@@ -65,27 +113,51 @@ export const f09: FlowDef = {
       run: async (env) => {
         // 长任务里抓页面要审批：先把当口的卡允许掉，让回合继续跑，再找空档点停止
         const page = env.page;
-        for (;;) {
-          const card = page.getByTestId('permission-card').first();
-          if (await card.isVisible().catch(() => false)) { await approveCard(page); continue; }
-          const stop = page.getByTestId('composer-stop-button');
-          if (await stop.isVisible().catch(() => false)) { await stop.click(); break; }
-          await sleep(200);
-        }
-        // 点完应进入「停止中」（composer-stop-stopping），再到回合收尾；两者都见不到就是停止键没生效
-        const stopping = page.getByTestId('composer-stop-stopping');
-        const deadline = Date.now() + STOP_SETTLE_TIMEOUT_MS;
-        let sawStopping = false;
-        while (Date.now() < deadline) {
-          if (await stopping.isVisible().catch(() => false)) sawStopping = true;
-          const stillStopping = await stopping.isVisible().catch(() => false);
-          const stillRunning = await page.getByTestId('composer-stop-button').isVisible().catch(() => false);
-          if (!stillStopping && !stillRunning) break;
-          await sleep(150);
-        }
-        if (!sawStopping) {
-          env.note('点停止后没有看到「停止中」（composer-stop-stopping）就收尾了');
-          throw new Error('点停止后没有出现 composer-stop-stopping（停止中状态），回合就结束了');
+        // 点完应进入「停止中」（composer-stop-stopping），再到回合收尾；两者都见不到就是停止键没生效。
+        // 取消在 <150ms 内完成时，轮询可能错过瞬态 DOM，先装 MutationObserver 记录是否真实渲染过。
+        await page.evaluate(() => {
+          const w = window as unknown as { __f09SawStopping?: boolean; __f09StoppingObserver?: MutationObserver };
+          w.__f09SawStopping = Boolean(document.querySelector('[data-testid="composer-stop-stopping"]'));
+          w.__f09StoppingObserver?.disconnect();
+          const obs = new MutationObserver(() => {
+            if (document.querySelector('[data-testid="composer-stop-stopping"]')) {
+              w.__f09SawStopping = true;
+            }
+          });
+          obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-testid'] });
+          w.__f09StoppingObserver = obs;
+        });
+        try {
+          for (;;) {
+            const card = page.getByTestId('permission-card').first();
+            if (await card.isVisible().catch(() => false)) { await approveCard(page); continue; }
+            const stop = page.getByTestId('composer-stop-button');
+            if (await stop.isVisible().catch(() => false)) { await stop.click(); break; }
+            await sleep(200);
+          }
+          const stopping = page.getByTestId('composer-stop-stopping');
+          const deadline = Date.now() + STOP_SETTLE_TIMEOUT_MS;
+          let sawStopping = false;
+          while (Date.now() < deadline) {
+            if (await stopping.isVisible().catch(() => false)) sawStopping = true;
+            const stillStopping = await stopping.isVisible().catch(() => false);
+            const stillRunning = await page.getByTestId('composer-stop-button').isVisible().catch(() => false);
+            if (!stillStopping && !stillRunning) break;
+            await sleep(150);
+          }
+          if (!sawStopping) {
+            sawStopping = await page.evaluate(() => Boolean((window as unknown as { __f09SawStopping?: boolean }).__f09SawStopping)).catch(() => false);
+          }
+          if (!sawStopping) {
+            env.note('点停止后没有看到「停止中」（composer-stop-stopping）就收尾了');
+            throw new Error('点停止后没有出现 composer-stop-stopping（停止中状态），回合就结束了');
+          }
+        } finally {
+          await page.evaluate(() => {
+            const w = window as unknown as { __f09StoppingObserver?: MutationObserver };
+            w.__f09StoppingObserver?.disconnect();
+            delete w.__f09StoppingObserver;
+          }).catch(() => undefined);
         }
         if (await page.getByTestId('composer-stop-stopping').isVisible().catch(() => false)
           || await page.getByTestId('composer-stop-button').isVisible().catch(() => false)) {
@@ -110,11 +182,28 @@ export const f09: FlowDef = {
         const events = sessionEvents(env.sseFile, env.sessionIds[0]);
         const errors = events.filter((e) => e.type === 'error');
         if (errors.length) throw new Error(`停止收尾时事件流里有 error 事件（应为非 error 的回合终止）：${JSON.stringify(errors[0]).slice(0, 200)}`);
-        // 等消息列表重新渲染，并核对停止前实际看到的助手正文仍在。
-        const output = env.scratch.visibleOutput;
-        if (typeof output !== 'string' || !output) throw new Error('未记录停止前的助手正文');
-        await env.page.locator(ASSISTANT_BODY)
-          .filter({ hasText: output }).first().waitFor({ state: 'visible', timeout: 20_000 });
+        const { delegationTurnId, handoffPromise } = env.scratch;
+        if (typeof delegationTurnId === 'string' && typeof handoffPromise === 'string') {
+          const rowSelector = delegationRowSelector(delegationTurnId);
+          const row = env.page.locator(rowSelector);
+          // 中断行在状态词前另有图标；只匹配状态词的 span，不把图标或任务标题算进去。
+          const cancelled = env.page.locator(`${rowSelector} span:not([title])`).filter({ hasText: CANCELLED_STATUS, visible: true });
+          const promise = env.page.locator(ASSISTANT_BODY).filter({ hasText: handoffPromise, visible: true });
+          let stoppedPreview: boolean | undefined;
+          await waitFor('同一委派行可见且已取消，交付承诺已撤回或已证实为停止时保留的预告', async () => {
+            if (await row.count() !== 1 || !await row.isVisible() || !await cancelled.first().isVisible()) return false;
+            if (!await promise.first().isVisible()) return true;
+            stoppedPreview ??= await hasStoppedHandoffPreview(env, handoffPromise);
+            return stoppedPreview;
+          }, 20_000);
+          if (stoppedPreview) env.note('停止发生在委派工具执行前，保留了流式预告');
+        } else {
+          // 等消息列表重新渲染，并核对停止前实际看到的助手正文仍在。
+          const output = env.scratch.visibleOutput;
+          if (typeof output !== 'string' || !output) throw new Error('未记录停止前的助手正文');
+          await env.page.locator(ASSISTANT_BODY)
+            .filter({ hasText: output }).first().waitFor({ state: 'visible', timeout: 20_000 });
+        }
         // 输入框恢复可发送 + 第二条消息正常回复
         const box = env.page.getByTestId('chat-composer-textarea');
         await box.waitFor({ state: 'visible', timeout: 20_000 });

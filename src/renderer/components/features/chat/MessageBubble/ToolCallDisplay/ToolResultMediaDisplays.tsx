@@ -10,6 +10,7 @@ import type { AgentPointerEvent } from '@shared/contract';
 import type { SessionMediaAsset } from '@shared/utils/sessionMediaAssets';
 import { isWebMode, copyPathToClipboard } from '../../../../../utils/platform';
 import { useI18n } from '../../../../../hooks/useI18n';
+import { formatPathForDisplay } from '../../../../../utils/formatPathForDisplay';
 import { resolveFileUrl } from '../../../../../utils/resolveFileUrl';
 import { AgentPointerOverlay } from '../../../../workbench/AgentPointerOverlay';
 import {
@@ -314,7 +315,7 @@ export function FileResultDisplay({
       </div>
       <div className="flex-1 min-w-0">
         <div className="text-sm font-medium truncate">{fileName}</div>
-        <div className="text-xs text-gray-500 truncate">{filePath}</div>
+        <div className="text-xs text-gray-500 truncate">{formatPathForDisplay(filePath)}</div>
       </div>
       <div className="flex items-center gap-2 flex-shrink-0">
         {canPreview && (

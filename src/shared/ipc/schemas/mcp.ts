@@ -12,6 +12,8 @@ import { channelSchema } from './core';
 const McpDomainRequestSchema = z.object({
   action: z.enum([
     'addServer',
+    'callAppTool',
+    'cancelAppTool',
     'cancelServerInstall',
     'externalImportMcpApply',
     'externalImportMcpPreview',
@@ -20,6 +22,7 @@ const McpDomainRequestSchema = z.object({
     'getStatus',
     'listResources',
     'listTools',
+    'readAppResource',
     'reauthorizeServer',
     'reconnectServer',
     'refreshFromCloud',

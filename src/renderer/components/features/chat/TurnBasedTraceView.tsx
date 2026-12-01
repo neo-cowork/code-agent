@@ -287,6 +287,8 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   const scrollerElementRef = useRef<HTMLElement | null>(null);
   const [scrollerElement, setScrollerElement] = useState<HTMLElement | null>(null);
   const prevActiveMatchRef = useRef('');
+  // 在途命中滚动 settlement 的取消函数；清空搜索时按所有权取消在途滚动（见下方 effect）。
+  const searchSettlementCancelRef = useRef<(() => void) | null>(null);
   const prevFocusedTurnRef = useRef<string | null>(null);
   const prevAssistantAnchorRef = useRef<string | null>(null);
   // 进入落点由 Virtuoso 初始定位与 useSessionEntryScroll 测量结算共同负责；
@@ -698,6 +700,13 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   useEffect(() => {
     if (searchMatches.length === 0) {
       prevActiveMatchRef.current = '';
+      // 清空/关闭搜索时取消仍在途的命中滚动，否则用户移开视线会被拉回命中轮（90 帧窗口内）。
+      // 滚动槽已换主人（跳底/rail/跟随输出）时不动它。
+      if (activeDisplayScrollCancelRef.current === searchSettlementCancelRef.current) {
+        activeDisplayScrollCancelRef.current?.();
+        activeDisplayScrollCancelRef.current = null;
+      }
+      searchSettlementCancelRef.current = null;
       return;
     }
     const activeMatch = searchMatches[activeMatchIndex];
@@ -711,7 +720,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
 
     // N-MEM-JOURNAL-SOURCEJUMP r3：落点滚动用 settlement（跨帧重发，见
     // searchMatchSettlement 的头注释与真跑证据），不再是一次性 scrollToIndex。
-    startSearchMatchSettlement({
+    searchSettlementCancelRef.current = startSearchMatchSettlement({
       activeMatch,
       turns: projectionTurnsRef.current,
       readTurns: () => projectionTurnsRef.current,
@@ -1133,7 +1142,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         role="log"
         aria-live="polite"
         aria-label={t.traceView.conversationLog}
-        className={`h-full min-h-0 pt-3 pb-0 overflow-x-hidden chat-scroll-fade${railItems.length >= TURN_RAIL_MIN_TURNS ? ' @min-[640px]:[scrollbar-width:none] @min-[640px]:[&::-webkit-scrollbar]:hidden' : ''}${entryHidden ? ' invisible' : ''}`}
+        className={`h-full min-h-0 pt-3 pb-0 overflow-x-hidden chat-scroll-fade${railItems.length >= TURN_RAIL_MIN_TURNS ? ' @min-[640px]:[scrollbar-width:none] @min-[640px]:[&::-webkit-scrollbar]:hidden' : ''}${entryHidden ? ' invisible' : ' [&_[data-testid="virtuoso-item-list"]]:!visible'}`}
         scrollerRef={handleScrollerRef}
         data={projection.turns}
         firstItemIndex={firstItemIndex}

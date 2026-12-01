@@ -4,6 +4,7 @@ import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../s
 import { settleBackgroundOnTaskComplete } from '../../task/backgroundTaskTerminal';
 import { resolveBackgroundRunSettlement } from '../../session/backgroundRunSettlement';
 import { backgroundChildAdmitted, backgroundChildSettled, backgroundParentOwnsChildNotice } from '../../session/backgroundSettlementHold';
+import { registerBackgroundRunGrantScope, releaseRunGrantScope } from '../../permissions/runGrantScope';
 import { notificationService } from '../infra/notificationService';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
@@ -12,7 +13,8 @@ import { BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from
 import { getMaxIterations } from '../cloud/featureFlagService';
 import { resolveStoppedTaskOutcome } from './sessionTaskStopConclusion';
 import type { AgentEvent, Message, MessageAttachment, TaskProgressData, ToolProgressData } from '../../../shared/contract';
-import type { TaskProgress } from '../../../shared/contract/backgroundTask';
+import { AgentFailureCode } from '../../../shared/contract/agentFailure';
+import type { TaskFailure, TaskOutcome, TaskProgress } from '../../../shared/contract/backgroundTask';
 import type { ToolCall, ToolResult } from '../../../shared/contract/tool';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import type { WorkspaceScope } from '../../../shared/contract/project';
@@ -48,15 +50,19 @@ import {
 import {
   SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS,
   SESSION_COMMAND_TASK_APPROVAL_WAIT_CAP_MS,
-  composeSessionCommandTaskDisplayText,
   resolveSessionCommandTaskIdleTimeoutMs,
   resolveSessionCommandTaskApprovalWaitCapMs,
 } from '../../../shared/constants/sessionCommandCenter';
 import type { RuntimeInputMode } from '../../../shared/contract/conversationEnvelope';
 import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../../../shared/constants/runtimeInput';
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
-import { composeTaskResultForModel } from './taskResultHandback';
+import { composeExpandedDetailText, composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
 import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
+import {
+  closePlanningTasksForHandoff,
+  findRunningSameDeliverable,
+  linkPlanningTasksToHandoff,
+} from './sessionWorkHandoff';
 
 const logger = createLogger('SessionCommandCenter');
 
@@ -81,10 +87,13 @@ export interface SessionCommandTask {
   createdAt: number;
   updatedAt: number;
   detail?: string;
+  outcome?: TaskOutcome; rawDetail?: string; verdict?: TaskFailure['verdict']; conclusion?: string; // 助手自报结局；原始说明只进展开详情；宿主判决码；收尾说明
   leftoverPaths?: string[];
   summary?: string;
   /** 模型侧结果文本：detail 规范化后按 SESSION_COMMAND_TASK_RESULT_MODEL_MAX_CHARS 封顶（超限带截断标记）；UI/账本仍读 240 字 summary。 */
   resultText?: string;
+  /** Public result when the model result carries private execution details. */
+  resultDisplayText?: string;
   stopped?: { content: string; kind: 'step_cap' | 'no_conclusion' | 'error' };
   /** 这个任务自己的工具调用确认产出的文件交付物（按 taskId 归属的 tool_call_end 累积，终态写进 [任务结果]）。 */
   deliverableArtifacts?: NormalizedToolArtifactMeta[];
@@ -125,7 +134,7 @@ export interface SpawnSessionTaskInput {
 }
 
 export type SpawnSessionTaskResult =
-  | { outcome: 'started' | 'queued' | 'reused'; task: SessionCommandTask }
+  | { outcome: 'started' | 'queued' | 'reused' | 'already_running'; task: SessionCommandTask }
   | { outcome: 'requires_choice'; active: SessionCommandTask[] };
 
 export type SessionTaskReferenceResult =
@@ -232,6 +241,11 @@ export class SessionCommandCenter {
   }
 
   async spawn(input: SpawnSessionTaskInput, priority = false): Promise<SpawnSessionTaskResult> {
+    const alreadyRunning = findRunningSameDeliverable(this.list(input.sessionId), input);
+    if (alreadyRunning) {
+      this.linkPlanningRow(alreadyRunning);
+      return { outcome: 'already_running', task: { ...alreadyRunning } };
+    }
     const ledger = this.ledger(input.sessionId);
     const id = taskId();
     const admission = ledger.admit({
@@ -247,6 +261,7 @@ export class SessionCommandCenter {
     if (admission.outcome === 'reused') {
       const reused = this.tasks(input.sessionId).get(admission.slot.workItemId);
       if (!reused) throw new Error(`Reused task ${admission.slot.workItemId} is missing from the session ledger`);
+      this.linkPlanningRow(reused);
       return { outcome: 'reused', task: { ...reused } };
     }
 
@@ -285,7 +300,9 @@ export class SessionCommandCenter {
     };
     this.tasks(input.sessionId).set(id, task);
     backgroundChildAdmitted(task);
+    registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId);
     this.projectTask(task);
+    this.linkPlanningRow(task);
     if (admission.outcome === 'started') this.launch(task);
     return { outcome: admission.outcome, task: { ...task } };
   }
@@ -294,6 +311,10 @@ export class SessionCommandCenter {
     return [...this.tasks(sessionId).values()]
       .sort((left, right) => left.createdAt - right.createdAt)
       .map((task) => ({ ...task }));
+  }
+
+  heldShellStatusForModel(taskId: string): string | undefined {
+    return this.shellHold.runningModelNote(taskId);
   }
 
   active(sessionId: string): SessionCommandTask[] {
@@ -456,6 +477,28 @@ export class SessionCommandCenter {
     this.approvalWaitStartedAtByTask.clear();
   }
 
+  private linkPlanningRow(task: SessionCommandTask): void {
+    try {
+      linkPlanningTasksToHandoff(task.sessionId, task);
+    } catch (error) {
+      logger.warn('Failed to link a planning row to its background task', {
+        taskId: task.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private closePlanningRow(task: SessionCommandTask): void {
+    try {
+      closePlanningTasksForHandoff(task);
+    } catch (error) {
+      logger.warn('Failed to close the planning row for a settled background task', {
+        taskId: task.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   private tasks(sessionId: string): Map<string, SessionCommandTask> {
     let tasks = this.tasksBySession.get(sessionId);
     if (!tasks) {
@@ -566,21 +609,23 @@ export class SessionCommandCenter {
     const task = this.tasksBySession.get(event.sessionId)?.get(id);
     if (!task) return;
 
+    if (event.type !== 'task_started') Object.assign(task, readOutcomeFields(data));
     if (event.type === 'task_started') {
       task.status = 'running';
       task.updatedAt = Date.now();
       return;
     }
+    const stepCap = this.stepCapHitTasks.has(task.id) ? { max: task.options?.maxIterations ?? getMaxIterations() } : undefined;
     if (event.type === 'task_completed') {
       const conclusion = typeof data?.conclusion === 'string' ? data.conclusion : undefined;
       const artifacts = Array.isArray(data?.artifacts)
         ? data.artifacts as NormalizedToolArtifactMeta[]
         : undefined;
-      const held = this.shellHold.hold(task.id, ({ note, exited }) => {
+      const held = this.shellHold.hold(task.id, ({ note, exited, modelNote }) => {
         // 命令已退出：命令结果就是结果，子 run 启动时的说明（「已启动…仍在运行」）已过时，不带入。
         // 到上限仍在运行：说明当前状态，并把启动说明明确标成早先的说明。
         const detail = exited || !conclusion ? note : `${note} 任务启动时的说明：${conclusion}`;
-        void this.settle(task, 'completed', detail, artifacts);
+        void this.settle(task, 'completed', detail, artifacts, true, modelNote);
       });
       if (held) {
         logger.info('Deferring task settlement until its background command exits', { taskId: task.id });
@@ -591,9 +636,7 @@ export class SessionCommandCenter {
         status: 'completed',
         detail: conclusion,
         lastUrl: this.lastUrlByTask.get(task.id),
-        ...(this.stepCapHitTasks.has(task.id)
-          ? { stepCap: { max: task.options?.maxIterations ?? getMaxIterations() } }
-          : {}),
+        stepCap,
       });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
@@ -602,17 +645,17 @@ export class SessionCommandCenter {
     }
     if (event.type === 'task_error') {
       const rawError = typeof data?.error === 'string' ? data.error : '执行失败';
-      const stopped = resolveStoppedTaskOutcome({
-        status: 'failed',
-        detail: rawError,
-        lastUrl: this.lastUrlByTask.get(task.id),
-      });
+      const lastUrl = this.lastUrlByTask.get(task.id);
+      // The model can report unfinished work in its final turn after the host reaches the step cap.
+      const stopped = stepCap && task.outcome && task.outcome.status !== 'done' && !task.verdict
+        ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap })
+        : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.outcome || task.rawDetail) });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
-      // 任务记录 / ledger / 给模型的 [任务结果] 保留原始错误（诊断依据）；白话说明只走 backgroundTaskStopped 通道。
       await this.settle(task, 'failed', rawError);
       return;
     }
     if (event.type === 'task_cancelled') {
+      if (!TERMINAL.has(task.status) && typeof data?.conclusion === 'string' && data.conclusion.trim()) task.conclusion = data.conclusion;
       await this.settle(task, 'cancelled', typeof data?.detail === 'string' ? data.detail : '任务已取消。');
     }
   }
@@ -853,6 +896,7 @@ export class SessionCommandCenter {
     detail?: string,
     artifacts?: NormalizedToolArtifactMeta[],
     checkDelete = status === 'completed',
+    modelNote?: string,
   ): Promise<void> {
     if (TERMINAL.has(task.status)) return;
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
@@ -865,6 +909,7 @@ export class SessionCommandCenter {
       const locale = resolveSessionTaskResultLocale();
       const incomplete = getDeleteIncompleteText(locale);
       detail = incomplete.reason;
+      modelNote = undefined;
       task.stopped = {
         content: locale === 'en' ? `${incomplete.title}: ${incomplete.reason}` : `${incomplete.title}：${incomplete.reason}`,
         kind: 'error',
@@ -879,15 +924,18 @@ export class SessionCommandCenter {
     this.approvalWaitStartedAtByTask.delete(task.id);
     this.lastUrlByTask.delete(task.id);
     this.stepCapHitTasks.delete(task.id);
+    releaseRunGrantScope(task.sessionId, task.id);
     task.status = status;
     task.detail = detail;
     task.summary = compactSummary(
       detail,
       status === 'completed' ? '任务已完成。' : status === 'cancelled' ? '任务已取消。' : '任务执行失败。',
     );
+    this.closePlanningRow(task);
     // 模型侧文本与 UI/账本 summary 分家：240 字硬切会截断 SSRF 拒绝提示里的
     // 「改走 Bash curl 审批」整句，前台拿不到可执行的下一步（FB-577）。
-    task.resultText = composeTaskResultForModel(task, detail);
+    task.resultText = composeModelResultText(task, modelNote ?? detail);
+    if (modelNote !== undefined) task.resultDisplayText = detail;
     task.updatedAt = Date.now();
     this.projectTask(task);
     // A delete that left the file behind is a finished (failed) task, not a crash: if the sweeper already
@@ -988,6 +1036,9 @@ export class SessionCommandCenter {
 
   private projectTask(task: SessionCommandTask): void {
     try {
+      let reason = 'session_command_task_failed';
+      if (task.leftoverPaths) reason = BACKGROUND_TASK_DELETE_INCOMPLETE;
+      else if (task.stopped?.kind === 'step_cap') reason = AgentFailureCode.StepCapReached;
       getBackgroundTaskLedger().upsertTask({
         id: task.id,
         kind: 'session_command_task',
@@ -1006,7 +1057,7 @@ export class SessionCommandCenter {
         progress: task.progress,
         ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths } : {}),
         ...(task.status === 'failed' && task.detail
-          ? { failure: { message: task.detail, reason: task.leftoverPaths ? BACKGROUND_TASK_DELETE_INCOMPLETE : 'session_command_task_failed' } }
+          ? { failure: { message: task.detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
           : {}),
         metadata: {
           shortName: task.shortName,
@@ -1017,7 +1068,7 @@ export class SessionCommandCenter {
           parentRunId: task.parentRunId,
           childRunId: task.id,
           ...(TERMINAL.has(task.status) && task.detail
-            ? { resultMarkdown: composeSessionCommandTaskDisplayText(task.detail) }
+            ? { resultMarkdown: composeExpandedDetailText(task) }
             : {}),
         },
       });
