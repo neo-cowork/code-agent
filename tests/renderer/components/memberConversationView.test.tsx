@@ -68,6 +68,15 @@ const ledgerDetail: SwarmRunDetail = {
   events: [],
 };
 
+function mockResearcherRecord(overrides: Partial<SwarmRunAgentRecord>): void {
+  const detail = { ...ledgerDetail, agents: [{ ...record, ...overrides }, writerRecord] };
+  invokeMock.mockImplementation((channel: unknown) => {
+    if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) return Promise.resolve([ledgerRun]);
+    if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return Promise.resolve(detail);
+    return Promise.resolve(null);
+  });
+}
+
 function agentOf(overrides: Partial<SwarmAgentState> = {}): SwarmAgentState {
   return {
     id: record.agentId, name: record.name, role: record.role, status: 'completed',
@@ -395,6 +404,7 @@ describe('成员对话页', () => {
   });
 
   it('还没动手时给空态文案，不留一个空壳区块', async () => {
+    mockResearcherRecord({ status: 'running' });
     useMemberViewStore.setState({ viewingMemberId: 'researcher' });
 
     render(<MemberConversationView sessionId="session-1" />);
@@ -403,6 +413,54 @@ describe('成员对话页', () => {
     expect(screen.queryAllByTestId('member-recent-action')).toHaveLength(0);
     // 没有最近动作就不渲染置顶高亮块
     expect(screen.queryByTestId('member-current-action')).toBeNull();
+  });
+
+  describe.each([
+    { locale: 'zh', t: zh },
+    { locale: 'en', t: en },
+  ])('ledger-only recent actions ($locale)', ({ t }) => {
+    it.each(['completed', 'failed', 'cancelled'] as const)(
+      '%s member with 7 tool calls has no empty Recent actions section',
+      async (status) => {
+        translations = t;
+        swarmState.agents = [];
+        mockResearcherRecord({ status, toolCalls: 7 });
+        useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+
+        render(<MemberConversationView sessionId="session-1" />);
+        await screen.findByTestId('member-dispatched-task');
+        expect(screen.getByTestId('member-usage').textContent).toContain(
+          t === zh ? '7 次工具调用' : '7 tool calls',
+        );
+        expect(screen.queryByText('还没开始动手')).toBeNull();
+        expect(screen.queryByText('Nothing started yet')).toBeNull();
+        expect(screen.queryByTestId('member-recent-actions')).toBeNull();
+      },
+    );
+
+    it('running member without a snapshot shows the localized empty state', async () => {
+      translations = t;
+      swarmState.agents = [];
+      mockResearcherRecord({ status: 'running', toolCalls: 0 });
+      useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+
+      render(<MemberConversationView sessionId="session-1" />);
+      expect((await screen.findByTestId('member-recent-actions')).textContent).toContain(t.expert.memberBar.noRecentActions);
+    });
+  });
+
+  it('completed member still shows actions from its live snapshot', async () => {
+    swarmState.agents = [agentOf({
+      contextSnapshot: {
+        currentTokens: 100, maxTokens: 1000, usagePercent: 10, messageCount: 3,
+        warningLevel: 'normal', lastUpdated: 1, attachments: [], previews: [], truncatedMessages: 0,
+        tools: ['Read'],
+      },
+    })];
+    useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+
+    render(<MemberConversationView sessionId="session-1" />);
+    expect((await screen.findByTestId('member-recent-action')).textContent).toBe(zh.toolStepHumanize.readFallback);
   });
 
   // ── S3：普通代理（非 Team 成员）视图 ──

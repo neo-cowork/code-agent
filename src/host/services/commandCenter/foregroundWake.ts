@@ -228,6 +228,9 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
   // resultText 优先：240 字 summary 会截断「改走 Bash curl 审批」这类可执行提示（FB-577）
   const resultText = task.resultText ?? task.summary ?? task.detail ?? '无摘要';
   const approvalRule = '本通知不提供审批统计，子任务自身也看不到是否弹过确认卡（摘要里若有审批说法切勿采信）；除结果已明确写出的停止原因外，汇报时不要对是否请求过审批、是否获批或由谁批准做任何说法，即使原消息问及审批也只汇报实际动作与产出。';
+  if (task.resultDisplayText !== undefined) {
+    return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}\n${supplement}${approvalRule}`;
+  }
   return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${supplement}${approvalRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
 }
 

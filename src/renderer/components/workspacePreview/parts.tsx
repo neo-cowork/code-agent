@@ -1,4 +1,5 @@
 import { formatDisplayPath } from '../../utils/displayPath';
+import { formatPathForDisplay } from '../../utils/formatPathForDisplay';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
@@ -189,7 +190,7 @@ function FilePreviewCallout({ item }: { item: WorkspacePreviewItem }) {
         <KindIcon kind={item.kind} />
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-medium text-zinc-100">{item.title}</div>
-          {path && <div className="mt-1 truncate font-mono text-xs text-zinc-500">{path}</div>}
+          {path && <div className="mt-1 truncate font-mono text-xs text-zinc-500">{formatPathForDisplay(path)}</div>}
           {item.content?.summary && (
             <div className="mt-2 text-xs leading-relaxed text-zinc-400">{item.content.summary}</div>
           )}
@@ -384,8 +385,8 @@ function DesignPptPreview({ item }: { item: WorkspacePreviewItem }) {
 
       {(spec?.slideCodePath || spec?.promptPath) && (
         <div className="space-y-1 rounded-lg border border-white/[0.08] bg-black/20 p-3 text-[11px] text-zinc-500">
-          {spec.slideCodePath && <div className="truncate font-mono">code: {spec.slideCodePath}</div>}
-          {spec.promptPath && <div className="truncate font-mono">prompts: {spec.promptPath}</div>}
+          {spec.slideCodePath && <div className="truncate font-mono">code: {formatPathForDisplay(spec.slideCodePath)}</div>}
+          {spec.promptPath && <div className="truncate font-mono">prompts: {formatPathForDisplay(spec.promptPath)}</div>}
         </div>
       )}
     </div>

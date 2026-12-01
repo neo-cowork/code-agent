@@ -246,6 +246,12 @@ export interface PermissionRequestData {
   /** Decision trace: why this permission was requested (populated on deny/ask) */
   decisionTrace?: import('../../shared/contract/decisionTrace').DecisionTrace;
   /**
+   * Host-internal 执行侧溯源（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：toolExecutor
+   * 在构造审批请求时打上（ledgerOrigin + skill 边界快照），只进 orchestratorPermissions 的
+   * 「Approval request raised」日志，emit/persist 前剥掉。
+   */
+  origin?: import('../../shared/contract/permission').PermissionRequestOrigin;
+  /**
    * 账本形参数指纹 + 忠实标记（N-PARKED-APPROVAL-SURVIVE-RESTART-RESUME）：toolExecutor
    * 在需审批时计算，随请求上抛，parkApproval 落进停车 payload 供重启批准时比对。
    */
