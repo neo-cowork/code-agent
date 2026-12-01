@@ -4,7 +4,8 @@
 // 账号与邮箱都来自 useMailSources（cron:listMailSources → mail 连接器），全程下拉、
 // 不给自由文本（账号名手滑打错 = 任务静默永不触发）。邮箱缺省 INBOX；换账号时
 // 旧邮箱绑定不再有意义，回落默认。连接器不可用按 reason 给三态可区分提示
-//（没启用 / 没授权 / 非 macOS），前两态带「去设置」按钮直达连接器设置。
+//（没启用 / 没授权 / 非 macOS）：没启用带「去设置」直达连接器设置；没授权时
+// macOS 记住了拒绝、不会再弹窗，改给「打开系统设置」（隐私与安全性 > 自动化）+「重试」。
 // 预算字段与护栏提示与通道事件字段（CronEventScheduleFields）同款：event 任务
 // 必填单次预算，判据来自 shared 校验器，呈现走 reason → 本地化文案。
 // ============================================================================
@@ -13,14 +14,19 @@ import { FlatFeeBudgetNote } from './FlatFeeBudgetNote';
 import React from 'react';
 import { CRON_EVENT_TRIGGER } from '@shared/constants';
 import type { EventScheduleViolation } from '@shared/cronEventValidation';
+import { IPC_DOMAINS } from '@shared/ipc';
 import { Button } from '../../primitives/Button';
 import { Input } from '../../primitives/Input';
 import { Select } from '../../primitives/Select';
 import { FormField } from '../../composites/FormField';
 import { useI18n } from '../../../hooks/useI18n';
+import ipcService from '../../../services/ipcService';
 import { useAppStore } from '../../../stores/appStore';
+import { createLogger } from '../../../utils/logger';
 import { mailboxOptionLabels } from '../../../utils/mailboxDisplayName';
 import { useMailSources } from './useMailSources';
+
+const logger = createLogger('CronMailEventFields');
 
 interface CronMailEventFieldsProps {
   /** 绑定的 Mail 账号名（mail connector 的账号名）；空 = 尚未选择。 */
@@ -64,6 +70,14 @@ export const CronMailEventFields: React.FC<CronMailEventFieldsProps> = ({
   const accounts = state.status === 'ready' ? state.accounts : [];
   const listedMailboxes = state.status === 'ready' ? (state.mailboxesByAccount[accountId] ?? []) : [];
   const staleAccount = state.status === 'ready' && accountId !== '' && !accounts.some((account) => account.name === accountId);
+
+  const openAutomationSettings = async () => {
+    try {
+      await ipcService.invokeDomain(IPC_DOMAINS.CONNECTOR, 'openAutomationSettings');
+    } catch (err) {
+      logger.error('Failed to open Automation settings', err);
+    }
+  };
 
   const handleAccountChange = (value: string) => {
     if (value === '__unavailable__') return;
@@ -120,12 +134,17 @@ export const CronMailEventFields: React.FC<CronMailEventFieldsProps> = ({
             {state.reason === 'read-error' && cc.eventMailReadError}
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {(state.reason === 'connector-not-enabled' || state.reason === 'not-authorized') && (
+            {state.reason === 'connector-not-enabled' && (
               <Button type="button" size="sm" variant="ghost" onClick={() => openSettingsTab('mcp')}>
                 {cc.eventMailGoSettings}
               </Button>
             )}
-            {state.reason === 'read-error' && (
+            {state.reason === 'not-authorized' && (
+              <Button type="button" size="sm" variant="ghost" onClick={() => void openAutomationSettings()}>
+                {t.settings.nativeConnectors.openAutomationSettings}
+              </Button>
+            )}
+            {(state.reason === 'not-authorized' || state.reason === 'read-error') && (
               <Button type="button" size="sm" variant="ghost" onClick={reload}>
                 {cc.eventMailRetry}
               </Button>

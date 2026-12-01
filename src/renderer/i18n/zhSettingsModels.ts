@@ -612,6 +612,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         unknownError: '未知错误',
         addServerSuccessPrefix: '服务器 "',
         addServerSuccessSuffix: '" 已添加',
+        returnToConnector: "已回到连接器页，{name} 的卡片在这里。",
         addServerFailed: '添加服务器失败',
       },
       trustSummary: {

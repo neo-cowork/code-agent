@@ -330,7 +330,7 @@ const BASE_CRON_TEMPLATES: CronTemplate[] = [
   {
     id: 'group-listen',
     name: '群监听',
-    emoji: '💬',
+    emoji: '👂',
     description: '盯住一个群，来了新消息就按你的一句话处理',
     scheduleLabel: '群里有新消息时',
     event: true,
