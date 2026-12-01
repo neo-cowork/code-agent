@@ -342,39 +342,46 @@ export async function readInboxMessage(
     // preview, only each part's lower bound), so a part that fits is never turned away by a guess.
     let left = MAILBOX_ATTACHMENT_MAX_BYTES;
     let dirReady = false;
-    for (const file of plan.files) {
-      const name = sanitizeAttachmentName(file.name);
-      if (file.atLeastBytes > left) {
-        // Cannot fit even at the smallest size its encoded length allows: not fetched at all.
-        skipped.push(overLimit(name, file.atLeastBytes));
-        continue;
+    try {
+      for (const file of plan.files) {
+        const name = sanitizeAttachmentName(file.name);
+        if (file.atLeastBytes > left) {
+          // Cannot fit even at the smallest size its encoded length allows: not fetched at all.
+          skipped.push(overLimit(name, file.atLeastBytes));
+          continue;
+        }
+        if (!saveAttachments) {
+          attachments.push({ name, path: '', bytes: null });
+          left -= file.atLeastBytes;
+          continue;
+        }
+        if (!dirReady) {
+          await fs.mkdir(attachmentDir, { recursive: true });
+          dirReady = true;
+        }
+        const target = uniqueAttachmentPath(attachmentDir, name, used);
+        // Measured up to the whole limit, not only what is left, so a part over the limit on its
+        // own is reported as that, not as not fitting beside the files before it.
+        const written = await saveFilePart(client, uid, file.part, target, MAILBOX_ATTACHMENT_MAX_BYTES);
+        if (written === null) {
+          used.delete(target);
+          skipped.push({ name, reason: 'attachment_unavailable' });
+          continue;
+        }
+        if (written > left) {
+          await fs.rm(target, { force: true });
+          used.delete(target);
+          skipped.push(overLimit(name, written));
+          continue;
+        }
+        left -= written;
+        attachments.push({ name: path.basename(target), path: target, bytes: written });
       }
-      if (!saveAttachments) {
-        attachments.push({ name, path: '', bytes: null });
-        left -= file.atLeastBytes;
-        continue;
-      }
-      if (!dirReady) {
-        await fs.mkdir(attachmentDir, { recursive: true });
-        dirReady = true;
-      }
-      const target = uniqueAttachmentPath(attachmentDir, name, used);
-      // Measured up to the whole limit, not only what is left, so a part over the limit on its
-      // own is reported as that, not as not fitting beside the files before it.
-      const written = await saveFilePart(client, uid, file.part, target, MAILBOX_ATTACHMENT_MAX_BYTES);
-      if (written === null) {
-        used.delete(target);
-        skipped.push({ name, reason: 'attachment_unavailable' });
-        continue;
-      }
-      if (written > left) {
-        await fs.rm(target, { force: true });
-        used.delete(target);
-        skipped.push(overLimit(name, written));
-        continue;
-      }
-      left -= written;
-      attachments.push({ name: path.basename(target), path: target, bytes: written });
+    } catch (error) {
+      // One save is all or nothing: files already written by this call go too, so the result can
+      // say plainly that nothing was saved.
+      await Promise.all(attachments.filter((item) => item.path).map((item) => fs.rm(item.path, { force: true })));
+      throw error;
     }
 
     const envelope = msg.envelope;

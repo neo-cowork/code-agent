@@ -877,16 +877,17 @@ describe('mailbox connector over a fake IMAP server', () => {
     }
   });
 
-  it('removes a half-written attachment when the connection drops in the middle of it', async () => {
+  it('removes a half-written attachment, and the ones saved before it, when the connection drops mid-part', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-drop-'));
     const server = await startFakeImap({
-      dropAfterFirstChunk: '9:2',
+      dropAfterFirstChunk: '9:3',
       messages: [{
         uid: 9,
         subject: 'Cut off',
         seen: false,
         parts: [
           { type: 'text/plain', text: 'One big file.' },
+          { type: 'application/pdf', filename: 'first.pdf', content: Buffer.from('%PDF-1.1 first') },
           { type: 'application/pdf', filename: 'big.pdf', content: Buffer.alloc(200_000, 7) },
         ],
       }],
@@ -894,13 +895,13 @@ describe('mailbox connector over a fake IMAP server', () => {
     open.push(server);
     const connector = useConnector(memoryStore(accountFor(server.port), CODE));
     await expect(connector.execute('read_message', { uid: 9, attachmentDir: dir })).rejects.toMatchObject({ code: 'network' });
-    // The first chunk was served before the drop, so a file had been started.
-    expect(server.fetched.filter((key) => key === '9:2').length).toBeGreaterThan(1);
+    // first.pdf was written and big.pdf started before the drop; one save is all or nothing.
+    expect(server.fetched.filter((key) => key === '9:3').length).toBeGreaterThan(1);
     expect(await fs.readdir(dir)).toEqual([]);
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  it('says an attachment could not be written on this computer, not that the mail server failed', async () => {
+  it('says attachments could not be written on this computer, not that the mail server failed', async () => {
     const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-readonly-'));
     const server = await startFakeImap({
       messages: [{
@@ -921,11 +922,13 @@ describe('mailbox connector over a fake IMAP server', () => {
         .rejects.toMatchObject({ code: 'local_file_failed' });
       const handler = await mailModule.createHandler();
       const read = await handler.execute({ action: 'read_message', account: USER, message_id: 6 }, toolCtx(parent), allowAll);
-      expect(read.ok).toBe(false);
-      if (!read.ok) {
-        expect(read.code).toBe('local_file_failed');
-        expect(read.error).toContain('could not be saved into the task folder');
-        expect(read.error).not.toContain('mail server');
+      // The message itself was read; only saving failed, and the result says so.
+      expect(read.ok).toBe(true);
+      if (read.ok) {
+        expect(read.output).toContain('One file.');
+        expect(read.output).toContain('Attachments were not saved: saving into the task folder failed on this computer.');
+        expect(read.output).not.toContain('mail server');
+        expect(read.meta).toMatchObject({ attachmentsSaved: false, saveFailure: 'local_file_failed' });
       }
     } finally {
       await fs.chmod(parent, 0o700);

@@ -254,6 +254,7 @@ async function executeDirectMailbox(
       skipped: Array<{ name: string; reason: string; atLeastBytes?: number }>;
     };
     let saved = false;
+    let saveFailure: ReturnType<typeof mailboxFailure> | null = null;
     if (message.attachments.length > 0) {
       const permit = await canUseTool(
         schema.name,
@@ -269,16 +270,25 @@ async function executeDirectMailbox(
         },
       );
       if (permit.allow) {
-        const savedResult = await connector.execute('read_message', { uid, attachmentDir });
-        message = savedResult.data as typeof message;
-        saved = true;
+        try {
+          const savedResult = await connector.execute('read_message', { uid, attachmentDir });
+          message = savedResult.data as typeof message;
+          saved = true;
+        } catch (error) {
+          // The message was read; only saving failed (nothing is left half saved), so say that
+          // instead of failing the whole read.
+          saveFailure = mailboxFailure(error, 'read', uid);
+          ctx.logger.warn('mailbox attachment save failed', { connector: 'mailbox', code: saveFailure.code });
+        }
       }
     }
     const received = message.dateMs ? formatConnectorTime(message.dateMs) : '收信时间无法解析';
     const names = message.attachments.map((item) => item.name);
     const skipped = message.skipped;
     const notSaved = names.length > 0 && !saved
-      ? '\nAttachments were not saved into the task folder because writing was not approved.'
+      ? saveFailure
+        ? `\nAttachments were not saved: ${saveFailure.text.charAt(0).toLowerCase()}${saveFailure.text.slice(1)}`
+        : '\nAttachments were not saved into the task folder because writing was not approved.'
       : '';
     const skippedText = skipped.map((item) => `\n${skippedLine(item)}`).join('');
     const cut = message.textTruncated
@@ -302,7 +312,9 @@ async function executeDirectMailbox(
         attachments: names,
         skipped,
         ...(message.textTruncated ? { textTruncated: true } : {}),
-        ...(saved && names.length > 0 ? { attachmentDir } : names.length > 0 ? { attachmentsSaved: false } : {}),
+        ...(saved && names.length > 0
+          ? { attachmentDir }
+          : names.length > 0 ? { attachmentsSaved: false, ...(saveFailure ? { saveFailure: saveFailure.code } : {}) } : {}),
       }),
     };
   } catch (error) {

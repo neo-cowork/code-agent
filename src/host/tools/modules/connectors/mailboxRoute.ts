@@ -95,7 +95,7 @@ const FAILURE_TEXT: Record<Exclude<MailboxFailureCode, 'not_found'>, { read: str
     send: 'The message was incomplete: a subject and at least one recipient are needed.',
   },
   local_file_failed: {
-    read: 'The attachments could not be saved into the task folder on this computer.',
+    read: 'Saving into the task folder failed on this computer.',
     send: 'An attachment could not be read on this computer.',
   },
   server_error: {
