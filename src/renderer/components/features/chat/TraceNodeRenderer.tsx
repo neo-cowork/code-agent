@@ -288,7 +288,7 @@ const UserNode: React.FC<{
               </div>
             )}
             {shownContent && (
-              <div className="group/user-prompt flex items-start gap-1.5">
+              <div className={`group/user-prompt flex items-start gap-1.5${delegationTitle ? ' justify-end' : ''}`}>
                 {onRewind && (
                   <button
                     type="button"
