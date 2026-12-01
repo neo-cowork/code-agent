@@ -168,8 +168,8 @@ async function executeDirectMailbox(
       const data = result.data as {
         uidValidity?: number;
         uidValidityChanged?: boolean;
-        total?: number;
-        scanned?: number;
+        total: number;
+        scanned: number;
         messages: Array<{
           uid: number;
           subject: string;
@@ -195,8 +195,8 @@ async function executeDirectMailbox(
       const notice = data.uidValidityChanged
         ? `邮箱序号已更新（UIDVALIDITY ${data.uidValidity}），下面是重新读取的邮件。\n`
         : '';
-      const scanned = data.scanned ?? 0;
-      const total = data.total ?? 0;
+      const scanned = data.scanned;
+      const total = data.total;
       const sinceUid = typeof args.since_uid === 'number' && !data.uidValidityChanged ? args.since_uid : undefined;
       const scope = query ? queryScanText(query, scanned, total, sinceUid, messages.length) : '';
       const output = messages.length > 0
@@ -229,11 +229,11 @@ async function executeDirectMailbox(
       from: string;
       dateMs: number | null;
       seen: boolean;
-      messageBytes?: number | null;
+      messageBytes: number | null;
       text: string;
-      textTruncated?: boolean;
+      textTruncated: boolean;
       attachments: Array<{ name: string; path: string }>;
-      skipped?: Array<{ name: string; reason: string; bytes?: number }>;
+      skipped: Array<{ name: string; reason: string; bytes?: number }>;
     };
     let saved = false;
     if (message.attachments.length > 0) {
@@ -258,7 +258,7 @@ async function executeDirectMailbox(
     }
     const received = message.dateMs ? formatConnectorTime(message.dateMs) : '收信时间无法解析';
     const names = message.attachments.map((item) => item.name);
-    const skipped = message.skipped ?? [];
+    const skipped = message.skipped;
     const notSaved = names.length > 0 && !saved
       ? '\nAttachments were not saved into the task folder because writing was not approved.'
       : '';
@@ -279,7 +279,7 @@ async function executeDirectMailbox(
         mailbox: MAILBOX_INBOX,
         receivedAtMs: message.dateMs,
         read: message.seen,
-        messageBytes: message.messageBytes ?? null,
+        messageBytes: message.messageBytes,
         attachmentCount: names.length,
         attachments: names,
         skipped,

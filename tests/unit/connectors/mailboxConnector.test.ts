@@ -128,6 +128,8 @@ function rawSource(message: FakeMessage): Buffer {
 
 function section(message: FakeMessage, key: string): Buffer {
   if (key === '') return rawSource(message);
+  if (key === 'HEADER') return Buffer.from(topHeader(message));
+  if (key === 'TEXT') return rawSource(message).subarray(Buffer.byteLength(topHeader(message)));
   const match = /^(\d+)(\.MIME)?$/.exec(key);
   const part = match ? partsOf(message)[Number(match[1]) - 1] : undefined;
   if (!part) return Buffer.alloc(0);
@@ -149,6 +151,8 @@ function startFakeImap(options: {
   acceptLogin?: boolean;
   /** "uid:section" whose second chunk is never sent: the connection drops instead. */
   dropAfterFirstChunk?: string;
+  /** Answer BODYSTRUCTURE NIL, as a few servers do. */
+  nilStructure?: boolean;
 }): Promise<FakeImap> {
   const commands: string[] = [];
   const fetched: string[] = [];
@@ -170,7 +174,9 @@ function startFakeImap(options: {
         const pieces: Buffer[] = [Buffer.from(`* ${index + 1} FETCH (UID ${message.uid}`)];
         if (/\bFLAGS\b/i.test(items)) pieces.push(Buffer.from(message.seen ? ' FLAGS (\\Seen)' : ' FLAGS ()'));
         if (/RFC822\.SIZE/i.test(items)) pieces.push(Buffer.from(` RFC822.SIZE ${rawSize(message)}`));
-        if (/BODYSTRUCTURE/i.test(items)) pieces.push(Buffer.from(` BODYSTRUCTURE ${bodyStructure(message)}`));
+        if (/BODYSTRUCTURE/i.test(items)) {
+          pieces.push(Buffer.from(` BODYSTRUCTURE ${options.nilStructure ? 'NIL' : bodyStructure(message)}`));
+        }
         if (/ENVELOPE/i.test(items)) pieces.push(Buffer.from(` ENVELOPE ${envelope(message)}`));
         for (const body of items.matchAll(/BODY(?:\.PEEK)?\[([^\]]*)\](?:<(\d+)\.(\d+)>)?/gi)) {
           const key = body[1].toUpperCase();
@@ -666,6 +672,24 @@ describe('mailbox connector over a fake IMAP server', () => {
     // The first chunk was served before the drop, so a file had been started.
     expect(server.fetched.filter((key) => key === '9:2').length).toBeGreaterThan(1);
     expect(await fs.readdir(dir)).toEqual([]);
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it('reads a message whose server answers BODYSTRUCTURE NIL as one text part', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-nil-'));
+    const server = await startFakeImap({
+      nilStructure: true,
+      messages: [{ uid: 5, subject: 'No structure', seen: true, parts: [{ type: 'text/plain', text: 'Body without a structure.' }] }],
+    });
+    open.push(server);
+    const connector = useConnector(memoryStore(accountFor(server.port), CODE));
+    const result = await connector.execute('read_message', { uid: 5, attachmentDir: dir });
+    const data = result.data as { text: string; attachments: unknown[]; skipped: unknown[] };
+    expect(data.text).toContain('Body without a structure.');
+    expect(data.attachments).toEqual([]);
+    expect(data.skipped).toEqual([]);
+    expect(server.fetched).toContain('5:TEXT');
+    expect(server.fetched).not.toContain('5:');
     await fs.rm(dir, { recursive: true, force: true });
   });
 

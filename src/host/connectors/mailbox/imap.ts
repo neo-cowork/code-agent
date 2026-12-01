@@ -16,8 +16,11 @@ import {
   MAILBOX_TEXT_MAX_BYTES,
   MAILBOX_TIMEOUTS,
 } from '../../../shared/constants';
+import { createLogger } from '../../services/infra/logger';
 import { classifyMailboxError, MailboxOperationError } from './errors';
 import { sanitizeAttachmentName, uniqueAttachmentPath } from './filenames';
+
+const logger = createLogger('Mailbox');
 
 export interface MailboxEndpoint {
   address: string;
@@ -286,6 +289,10 @@ export async function readInboxMessage(
       throw new MailboxOperationError('network', 'message not found');
     }
     const plan: PartPlan = { plain: [], html: [], files: [] };
+    if (!msg.bodyStructure) {
+      // The server answered BODYSTRUCTURE NIL: read the body as one text part, still capped.
+      logger.warn(`mailbox message has no BODYSTRUCTURE uid=${uid}; reading part 1 as text`);
+    }
     planParts(msg.bodyStructure ?? { type: 'text/plain' }, plan);
     const textParts = plan.plain.length > 0 ? plan.plain : plan.html;
     const texts: string[] = [];
