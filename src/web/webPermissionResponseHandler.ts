@@ -18,7 +18,9 @@ import { closeDeadParkedApproval } from '../host/agent/parkedApprovalHydration';
 import { resumeSurvivingParkedApproval } from '../host/agent/parkedApprovalResume';
 import { getSwarmLaunchApprovalGate } from '../host/agent/swarmLaunchApproval';
 import { isApprovePermissionResponse } from '../shared/contract/permission';
-import { deliverForegroundPermissionResponse } from './foregroundPermissionRegistry';
+import { deliverForegroundPermissionResponse, listForegroundPermissionRequests } from './foregroundPermissionRegistry';
+import { broadcastSSE } from './helpers/sse';
+import { envelopeWebAgentEvent } from './helpers/agentStreamCursor';
 import type { PermissionDeliveryOutcome, PermissionResponse } from '../shared/contract/permission';
 import type { PendingDevPermissionRequest } from './routes/dev';
 import type { WebRouteLogger } from './routes/routeTypes';
@@ -43,7 +45,7 @@ const FAILURE_CODES: Record<Exclude<PermissionDeliveryOutcome, 'delivered'>, str
 export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
   const { handlers, pendingDevPermissions, getCurrentSessionId, logger } = deps;
 
-  const deliver = async (_event: unknown, ...args: unknown[]) => {
+  const deliverInner = async (_event: unknown, ...args: unknown[]) => {
       const [requestId, response, sessionId] = args as [string, PermissionResponse, string | undefined];
       const pending = pendingDevPermissions.get(requestId);
       if (pending) {
@@ -274,6 +276,24 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         },
       };
     };
+  // 用户在某个窗口答了审批：同会话的其他窗口还留着这张卡（和行上的「需要授权」），没有人告诉它们
+  // 已经裁决。裁决送达后补一条不带 decision 的 resolved 事件，让它们只收卡、不记存证。
+  const deliver = async (event: unknown, ...args: unknown[]) => {
+    const requestId = args[0];
+    const answered = typeof requestId === 'string'
+      ? [...listForegroundPermissionRequests(), ...getTaskManager().listPendingPermissionRequests()]
+        .find((request) => request.id === requestId)
+      : undefined;
+    const result = await deliverInner(event, ...args);
+    const source = result.success ? (result.data as { source?: unknown } | undefined)?.source : undefined;
+    if (answered && (source === 'foreground-permission-island' || source === 'task-manager')) {
+      broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelopeWebAgentEvent(answered.sessionId ?? 'global', {
+        type: 'permission_request',
+        data: { ...answered, resolved: true },
+      }));
+    }
+    return result;
+  };
   handlers.set(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, async (event, ...args) => deliver(event, ...args));
   return (requestId: string, response: PermissionResponse, sessionId: string) => deliver(null, requestId, response, sessionId);
 }
