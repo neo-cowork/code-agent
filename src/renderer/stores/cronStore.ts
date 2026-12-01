@@ -93,6 +93,7 @@ interface CronState {
   loadRecentExecutions: (limit?: number) => Promise<void>;
   /** 有 running 执行时由面板轮询调用：一次请求同时校正「运行记录」流与各任务最近一次执行。 */
   syncRunningExecutions: () => Promise<void>;
+  syncMailSourceIssues: () => Promise<void>;
   refresh: () => Promise<void>;
   createJob: (input: CreateCronJobInput) => Promise<CronJobDefinition>;
   updateJob: (jobId: string, updates: UpdateCronJobInput) => Promise<CronJobDefinition | null>;
@@ -317,6 +318,25 @@ export const useCronStore = create<CronState>()((set, get) => ({
     const { selectedJobId } = get();
     if (selectedJobId) {
       await get().loadExecutions(selectedJobId);
+    }
+  },
+
+  syncMailSourceIssues: async () => {
+    const previous = get().jobs;
+    try {
+      const fresh = await cronClient.listJobs({ enabled: true });
+      const issues = new Map(fresh.map((job) => [job.id, job.mailSourceIssue]));
+      set((state) => {
+        // A save or another refresh won the race. The next poll reads its new binding.
+        if (state.jobs !== previous) return state;
+        const jobs = previous.map((job) => {
+          const issue = issues.get(job.id);
+          return issues.has(job.id) && job.mailSourceIssue !== issue ? { ...job, mailSourceIssue: issue } : job;
+        });
+        return jobs.some((job, index) => job !== previous[index]) ? { jobs } : state;
+      });
+    } catch (error) {
+      logger.warn('Failed to sync Mail automation access', { error });
     }
   },
 

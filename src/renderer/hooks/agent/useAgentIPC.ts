@@ -766,7 +766,7 @@ export function useAgentIPC({
             ? 'RUN_SESSION_CONFLICT'
             : resolveOfflineSendFailureCode({
                 error: sendFailure,
-                hasAttachments: Boolean(userMessage.attachments?.length),
+                attachments: userMessage.attachments,
                 replaySurface,
                 fallbackCode: SEND_REJECTED_FAILURE_CODE,
               });

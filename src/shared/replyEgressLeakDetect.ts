@@ -38,6 +38,15 @@ const MECHANISM_TALK_REGEXES: readonly RegExp[] = [
   /\bthis\s+(?:turn|run)(?:'s)?\s+tools?\b.{0,20}\b(?:unavailable|disabled|not\s+available)\b/gi,
   /\b(?:unavailable|disabled|not\s+available)\s+(?:(?:in|for)\s+)?this\s+(?:turn|run)\b/gi,
   /\b(?:Bash|ToolSearch|AskUserQuestion|spawn_agent|delegate_task|browser_action|computer_use)\s+is\s+(?:disabled|unavailable|not\s+(?:available|part\s+of))\b/gi,
+  /(?:运行槽|槽位|本槽|另一个槽|工具面|终态|子代理权限策略)/g,
+];
+
+// Latin internal tokens that are normal in plain English replies, but indicate
+// engineering jargon leakage when mixed into a CJK reply.
+// Negative lookaround prevents matching hyphenated path/branch slugs (e.g. SLOT-LANE-SEED).
+const CJK_BOUND_MECHANISM_TALK_REGEXES: readonly RegExp[] = [
+  /(?<![A-Za-z0-9_./-])(?:lane|running|accepted)(?![A-Za-z0-9_/-])/gi,
+  /(?<![A-Za-z0-9_./-])Explorer(?![A-Za-z0-9_/-])/g,
 ];
 
 // Match a causal explanation about the assistant's attempted action, not permission documentation.
@@ -129,6 +138,19 @@ export function detectReplyEgressLeaks(
       }
     }
     regex.lastIndex = 0;
+  }
+
+  if (CJK_CHAR_RE.test(outsideFences)) {
+    for (const regex of CJK_BOUND_MECHANISM_TALK_REGEXES) {
+      regex.lastIndex = 0;
+      for (const match of outsideFences.matchAll(regex)) {
+        if (match[0]) {
+          addCategory('mechanism_talk');
+          addToken(match[0]);
+        }
+      }
+      regex.lastIndex = 0;
+    }
   }
 
   // Keep causal shapes tied to an attempted action. Code examples have already been removed.

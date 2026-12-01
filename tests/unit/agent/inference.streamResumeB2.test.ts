@@ -30,7 +30,8 @@ const { mockGetApiKey, mockGetSettings, mockAddMessageToSession } = vi.hoisted((
 
 vi.mock('../../../src/host/observability/posthogNode', () => ({ trackNode: vi.fn() }));
 
-vi.mock('../../../src/host/services/infra/logger', () => ({
+vi.mock('../../../src/host/services/infra/logger', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/host/services/infra/logger')>()),
   createLogger: () => ({
     info: vi.fn(),
     warn: vi.fn(),

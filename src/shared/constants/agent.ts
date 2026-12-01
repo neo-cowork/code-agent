@@ -123,7 +123,11 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v159: integrate readable background task short names with main's task progress prompt.
 // sys-v160: inline_actions and the delegated task prompt give options in plain words, never shell commands for the user to copy.
 // sys-v161: integrate main's prompt changes with kept-page guidance.
-export const PROMPT_VERSION = 'sys-v161' as const;
+// sys-v162: strip engineering jargon (工具面/accepted/终态/并发槽/lane) from delegate_task schema descriptions, the foreground brain block, steer/cancel receipts, the background wake contract and the background run context.
+// sys-v163: keep main's lane_key description and the 才 in queue_when_full; reworded, they made the model drop lane_key and fill queue_when_full in real runs.
+// sys-v164: queue_when_full says "otherwise do not pass it" (paid for by a shorter delegate_task description, CORE tool table unchanged).
+// sys-v165: queue_when_full keys only on the user's explicit reply to queue, not on the model judging whether background tasks are full.
+export const PROMPT_VERSION = 'sys-v165' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

@@ -441,7 +441,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
   // P3-18: ! prefix executes shell command directly
   const handleSubmit = async (
     e?: React.FormEvent,
-    opts?: { steer?: boolean; content?: string; toBackground?: boolean; clientMessageId?: string },
+    opts?: { steer?: boolean; content?: string; toBackground?: boolean; clientMessageId?: string; replayAttachments?: MessageAttachment[] },
   ): Promise<boolean | void> => {
     e?.preventDefault();
     discardPendingScheduleDraft();
@@ -693,7 +693,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       : undefined;
     // Appshot：截图作为图片附件追加；窗口文本作为隐藏 XML 前置到消息内容。
     const appshotAttachment = pendingAppshot ? buildAppshotAttachment(pendingAppshot) : null;
-    const effectiveAttachments = appshotAttachment ? [...attachments, appshotAttachment] : attachments;
+    const effectiveAttachments = opts?.replayAttachments ?? (appshotAttachment ? [...attachments, appshotAttachment] : attachments);
     const appshotXml = pendingAppshot ? buildAppshotXml(pendingAppshot) : '';
     const baseEnvelope = buildEnvelope(
       contentToSend,
@@ -902,7 +902,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
             params.onOfflineSendFailed?.({
               text: opts?.content ?? draftSnapshot.value,
               clientMessageId: stampedId,
-              hasAttachments: effectiveAttachments.length > 0,
+              attachments: stampedEnvelope.attachments, composerAttachments: draftSnapshot.attachments,
             });
           }
         };
