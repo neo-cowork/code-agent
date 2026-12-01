@@ -3,12 +3,22 @@
 // 测试：skill 名规整、复盘 JSON 解析、prompt 组装、优雅降级（模型失败/超时/太短）
 // ============================================================================
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ── Mocks ──
+
+const configDir = await vi.hoisted(async () => {
+  const { mkdtemp } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'conversation-review-'));
+  vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
+  // Clear any cached app paths from the shared setup before loading ConfigService.
+  vi.resetModules();
+  return dir;
+});
 
 const quickModelMocks = vi.hoisted(() => ({
   memoryTask: vi.fn<(prompt: string, maxTokens?: number) => Promise<{ success: boolean; content?: string; error?: string }>>(),
@@ -37,11 +47,7 @@ const chineseConversation = {
   lastAssistant: '收到。',
 };
 
-let configDir: string;
-
 beforeAll(async () => {
-  configDir = await mkdtemp(join(tmpdir(), 'conversation-review-'));
-  vi.stubEnv('CODE_AGENT_DATA_DIR', configDir);
   await writeFile(join(configDir, 'config.json'), JSON.stringify({ ui: { language: 'en' } }));
   expect(await getConfigService().reloadFromDisk()).toBe(true);
 });
