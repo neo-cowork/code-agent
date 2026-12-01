@@ -11,6 +11,7 @@ import type { RunFinalizer } from '../../../src/host/agent/runtime/runFinalizer'
 import type { Message, ToolResult } from '../../../src/shared/contract';
 import { getInabilityReplyGuidance, INABILITY_REPLY_CONTRACT } from '../../../src/shared/inabilityReplyContract';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
 
 const sessionManagerState = vi.hoisted(() => ({
   addMessage: vi.fn(),
@@ -20,6 +21,11 @@ const sessionManagerState = vi.hoisted(() => ({
 const gameValidatorState = vi.hoisted(() => ({ validateGameArtifact: vi.fn() }));
 vi.mock('../../../src/host/agent/runtime/gameArtifactValidator', () => ({
   validateGameArtifact: gameValidatorState.validateGameArtifact,
+}));
+
+vi.mock('../../../src/host/config/hostUiLocale', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/host/config/hostUiLocale')>()),
+  getHostUiLocale: vi.fn(() => 'zh'),
 }));
 
 vi.mock('../../../src/host/services', () => ({
@@ -398,6 +404,7 @@ describe('declare_deliverables 不吞整批', () => {
   });
 
   it('keeps retry and shell guidance in the injected system message', async () => {
+    vi.mocked(getHostUiLocale).mockReturnValueOnce('en');
     const prompt = 'Please organize my notes folder.';
     const ctx = buildCtx({ foregroundToolFace: true, allowedToolNames: ['Read'] });
     ctx.turn.beginRun(prompt);

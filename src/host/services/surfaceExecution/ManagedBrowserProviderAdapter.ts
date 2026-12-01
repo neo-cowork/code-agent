@@ -28,7 +28,7 @@ import { importBrowserStorageStateForOrigin } from './CronBrowserLoginState';
 import { MANAGED_BROWSER_DEFAULT_LEASE_TTL_MS } from '../infra/browser/managedBrowserHelpers';
 import { getKeptBrowserRegistry, type KeptBrowserRegistry } from './keptBrowserRegistry';
 import { captureKeptResultSnapshot } from './keptResultSnapshot';
-import { releaseManagedBrowserWindow, withTakeoverHandoffNote } from './managedBrowserWindowLifecycle';
+import { releaseManagedBrowserWindow, trackPanelBindingSetup, withTakeoverHandoffNote } from './managedBrowserWindowLifecycle';
 import { compactSurfaceExecutionMetadata } from '../../../shared/utils/surfaceExecutionProjection';
 
 const DEFAULT_PROVIDER = 'system-chrome-cdp';
@@ -256,6 +256,7 @@ export class ManagedBrowserProviderAdapter {
     return binding ? { ...binding, identity: { ...binding.identity }, target: { ...binding.target } } : null;
   }
 
+  getLeaseBindingKinds(service: BrowserService): Array<'panel' | 'agent'> { return [...new Set(Array.from(this.bindings.values()).filter((binding) => binding.browserService === service).map((binding) => isUserBrowserSurfaceIdentity(binding.identity) ? 'panel' as const : 'agent' as const))]; }
   async clearConversationResumeState(conversationId: string, opts: { keepLastPage?: boolean } = {}): Promise<void> {
     await Promise.all([this.resumeStateStore.clearConversation(conversationId), opts.keepLastPage ? undefined : this.lastPageStore.clearConversation(conversationId)]);
   }
@@ -310,7 +311,7 @@ export class ManagedBrowserProviderAdapter {
 
   async execute(input: ManagedBrowserActionInput): Promise<ToolExecutionResult> {
     try {
-      const binding = await this.ensureBinding(input.identity);
+      const binding = await trackPanelBindingSetup(input.identity, () => this.ensureBinding(input.identity));
       const takeoverHandoffNote = binding.claimedTakeoverPark === true;
       if (takeoverHandoffNote && input.action !== 'get_dom_snapshot') {
         return withTakeoverHandoffNote({ success: false }, true);
@@ -825,11 +826,11 @@ export class ManagedBrowserProviderAdapter {
     if (signal.aborted) throw this.cancelledError(binding, input.operationId, signal.reason);
     const closeOnAbort = () => {
       if (binding.abortShutdown) return;
-      // Takeover aborts the in-flight action but must leave the shared window
+      // Takeover and detached panel shutdown abort the action but leave the shared window
       // open. SurfaceInterruptService.abortActive passes this reason through
       // the operation coordinator onto this signal. Every other reason still
       // exports login state and closes.
-      if (signal.reason === 'surface-human-takeover') return;
+      if (signal.reason === 'surface-human-takeover' || (signal.reason === 'surface-shell-exit' && isUserBrowserSurfaceIdentity(binding.identity))) return;
       binding.abortShutdown = this.exportResumeStateAndClose(binding);
       // releaseBinding / dispatch finally await the same promise and rethrow it. Attach a
       // handler immediately as the Surface coordinator may reject on abort before cleanup runs.

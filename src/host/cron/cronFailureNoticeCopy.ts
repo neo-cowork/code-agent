@@ -1,3 +1,4 @@
+import { cronExpertThreadReceiptCopy } from '../../shared/i18n/cronExpertThreadReceipt';
 import type { CronNotificationLocale } from '../../shared/i18n/cronNotificationTitle';
 import { classifyCronFailure, type CronFailurePresentationKind } from '../../shared/utils/cronFailureClassification';
 
@@ -34,13 +35,16 @@ export function cronFailureNoticeSentence(
 }
 
 /**
- * 写回会话的失败短句（角色线程收据、源会话的 automation 回流消息；这些消息整条是中文，不随界面语言）。
+ * 写回会话的失败短句。角色线程收据传入界面语言，源会话的 automation 回流消息默认中文。
  * 项目文件夹信任失败只写文件夹名的人话：落库的 execution.error 是内部标记
  * PROJECT_SOURCE_TRUST:<kind>:<文件夹名>（存量是英文原句 + 本机绝对路径），不能原样给用户看。
  * 其它失败返回 undefined，由调用方写各自的原文。
  */
-export function cronProjectTrustFailureText(storedError: string | undefined): string | undefined {
+export function cronProjectTrustFailureText(
+  storedError: string | undefined,
+  locale: CronNotificationLocale = 'zh',
+): string | undefined {
   const classified = classifyCronFailure(storedError ?? '');
   if (classified.kind !== 'project_trust') return undefined;
-  return classified.folderName ? `项目文件夹“${classified.folderName}”需要重新确认` : '项目文件夹需要重新确认';
+  return cronExpertThreadReceiptCopy[locale].projectTrustFailure(classified.folderName);
 }

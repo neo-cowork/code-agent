@@ -3,6 +3,7 @@
 // 支持云端优先的渐进加载策略
 // ============================================================================
 
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { AppWindow } from '../../platform';
 import { getDatabase, type StoredSession } from '../core';
 import { getToolCache } from './toolCache';
@@ -111,7 +112,7 @@ export class SessionManager implements Disposable {
   private buildWorkbenchSnapshot(session: Pick<Session, 'workingDirectory' | 'workbenchProvenance'>, messages: Message[]) {
     return deriveSessionWorkbenchSnapshot(messages.filter(isVisibleHistoryMessage), {
       workingDirectory: session.workingDirectory ?? null,
-      provenance: session.workbenchProvenance
+      provenance: session.workbenchProvenance, locale: getHostUiLocale(),
     });
   }
 

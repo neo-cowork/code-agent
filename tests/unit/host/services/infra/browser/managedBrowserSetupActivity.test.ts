@@ -87,11 +87,14 @@ function harness(releaseBrowser?: (serviceKey: string) => Promise<void>) {
   return { runtime, resume, adapter, identity, execute };
 }
 
-function expectProtected(keys: string[]) {
+function expectProtected(keys: string[], boundKeys: string[] = []) {
   for (const reason of ['shell-exit-resident', 'residency-idle', 'shutdown'] as const) {
     const result = closeIdleManagedBrowsers(reason);
     expect(result.closed).toBe(0);
-    for (const key of keys) expect(result.skipped).toContainEqual({ key, reason: 'in-use' });
+    for (const key of keys) expect(result.skipped).toContainEqual(expect.objectContaining({ key, reason: 'activity' }));
+    for (const key of boundKeys) expect(result.skipped).toContainEqual(expect.objectContaining({
+      key, reason: 'pool-in-use', guards: ['pool-in-use', 'lease'],
+    }));
   }
   for (const child of children) {
     expect(child.exitCode).toBeNull();
@@ -162,7 +165,7 @@ describe('managed browser setup activity versus production idle cleanup', () => 
     expectProtected([managedBrowserServiceKey(owner)]);
     blocked.resolve(); expect((await action).success).toBe(true);
     // Protection transfers to the real binding lease; setup completion must not clear it.
-    expectProtected([managedBrowserServiceKey(owner)]);
+    expectProtected([], [managedBrowserServiceKey(owner)]);
     await h.runtime.endRun(owner);
   });
 
@@ -208,7 +211,7 @@ describe('managed browser setup activity versus production idle cleanup', () => 
     exporting.resolve(); expect((await action).success).toBe(true);
     const result = closeIdleManagedBrowsers('residency-idle');
     expect(result.closed).toBe(wasRunning ? 1 : 0);
-    expect(result.skipped).toContainEqual({ key: managedBrowserServiceKey(owner), reason: 'in-use' });
+    expect(result.skipped).toContainEqual(expect.objectContaining({ key: managedBrowserServiceKey(owner), reason: 'pool-in-use' }));
     await h.runtime.endRun(owner);
   });
 
@@ -224,7 +227,7 @@ describe('managed browser setup activity versus production idle cleanup', () => 
     expectProtected(['__default__', managedBrowserServiceKey(a), managedBrowserServiceKey(b)]);
     exportA.resolve(); expect((await one).success).toBe(true);
     // Task A finishing must not remove B's transient reservation on the same service.
-    expectProtected(['__default__', managedBrowserServiceKey(a), managedBrowserServiceKey(b)]);
+    expectProtected(['__default__', managedBrowserServiceKey(b)], [managedBrowserServiceKey(a)]);
     exportB.resolve(); expect((await two).success).toBe(true);
     expect(closeIdleManagedBrowsers('residency-idle').closed).toBe(1);
     await h.runtime.endRun(a); await h.runtime.endRun(b);
