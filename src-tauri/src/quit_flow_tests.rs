@@ -580,6 +580,7 @@ fn assert_quit_dialog_dismissal_keeps_task_running(origin: QuitFlowOrigin) {
             assert_eq!(state, (false, false, false, true), "{case}");
             assert!(s.handle.get_webview_window("main").is_some(), "{case}: window stays open");
             assert!(!s.shutting_down(), "{case}: host cleanup never starts");
+            assert!(s.posted.lock().unwrap().is_empty(), "{case}: no background hint");
             assert!(
                 s.requests.lock().expect("requests").is_empty(),
                 "{case}: no quit-intent or detach request"
