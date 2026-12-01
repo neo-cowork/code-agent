@@ -522,8 +522,9 @@ pub fn stop_child_by_stop_intent(
 
 /// 意图已落地的附着守护停止：**不发任何信号**——intent=stop 已让 daemon 自行
 /// 排空退出（quit-intent 路由 → daemonStateReporter 联动 recheck），壳只按 pid
-/// 轮询等它消失，预算用尽先复核身份（pid 被复用时绝不能把 SIGKILL 打到无辜
-/// 进程）再 SIGKILL。身份入口核对沿用 stop_attached_daemon 的口径。
+/// 轮询等它消失。预算用尽时 unix 先复核身份再 SIGKILL（pid 被复用绝不强杀）；
+/// windows 改走身份探针轮询，身份仍吻合才 taskkill，核对不上不杀。入口身份核对
+/// 沿用 stop_attached_daemon 的口径。
 pub fn wait_attached_daemon_self_exit(
     record: &DaemonPidRecord,
     budget: Duration,
@@ -531,7 +532,19 @@ pub fn wait_attached_daemon_self_exit(
 ) -> Option<String> {
     let identity_ok = process_identity_matches(record, ps_process_identity(record.pid).as_deref());
     match decide_attached_stop(Some(record), identity_ok) {
-        AttachedStop::Signal { pid } => Some(wait_pid_self_exit(pid, record, budget, poll)),
+        AttachedStop::Signal { pid } => {
+            // 运行时平台分支，与 terminate_attached_daemon 同款：两边都在 macOS
+            // CI 上编译。Windows 轮询身份探针等自退，到不了下面的 not(unix) 存根。
+            if cfg!(windows) {
+                Some(
+                    crate::resident_host_windows::wait_attached_daemon_self_exit_windows(
+                        record, budget, poll,
+                    ),
+                )
+            } else {
+                Some(wait_pid_self_exit(pid, record, budget, poll))
+            }
+        }
         AttachedStop::Skip => None,
     }
 }
@@ -574,8 +587,8 @@ fn wait_pid_self_exit(
     _budget: Duration,
     _poll: Duration,
 ) -> String {
-    // 与 terminate_attached_daemon_unix 的存根同款：真实非 unix 目标走
-    // resident_host_windows 的分支，这里只是让两套 cfg 都能编译。
+    // 非 unix 目标里，Windows 走上面的 cfg!(windows) 分支；这个存根只覆盖「既非
+    // unix 又非 windows」的假想目标，让 wait_attached_daemon_self_exit 两边都能编译。
     "attached-stop-unsupported".to_string()
 }
 
