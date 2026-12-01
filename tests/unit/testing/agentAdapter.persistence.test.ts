@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Message } from '../../../src/shared/contract';
 import type { DatabaseService } from '../../../src/host/services/core/databaseService';
+import { formatArtifactRepairProgress } from '../../../src/shared/constants/repair';
 
 const loggerMocks = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -11,6 +12,9 @@ const loggerMocks = vi.hoisted(() => ({
   info: vi.fn(),
   warn: vi.fn(),
 }));
+const taskProgressEvents = vi.hoisted(() =>
+  vi.fn<() => Extract<AgentEvent, { type: 'task_progress' }>[]>().mockReturnValue([]),
+);
 
 const originalCliMode = vi.hoisted(() => {
   const value = process.env.CODE_AGENT_CLI_MODE;
@@ -44,6 +48,7 @@ vi.mock('../../../src/host/agent/agentLoop', () => ({
     constructor(private readonly config: FakeLoopConfig) {}
 
     async run(): Promise<void> {
+      for (const event of taskProgressEvents()) this.config.onEvent(event);
       await this.config.persistMessage?.({
         id: 'assistant-tool-call',
         role: 'assistant',
@@ -165,5 +170,35 @@ describe('StandaloneAgentAdapter isolated persistence', () => {
       { sessionId: 'test-not-ready' },
     );
     expect(getSession).toHaveBeenCalledWith('test-not-ready');
+  });
+
+  it.each([
+    { locale: 'zh', checking: '正在检查产物能否正常使用…' },
+    { locale: 'en', checking: 'Checking that the file works' },
+  ] as const)('counts only artifact repair rounds in $locale task progress', async ({ locale, checking }) => {
+    const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-repair-progress-'));
+    roots.push(isolatedRoot);
+    const isolated = await createIsolatedEvalState(isolatedRoot);
+    const adapter = new StandaloneAgentAdapter({
+      workingDirectory: '/tmp/eval-worktree',
+      modelConfig: { provider: 'fake-tool-provider', model: 'fake-tool-model' },
+      database: isolated.database,
+      telemetryCollector: isolated.telemetryCollector,
+    });
+    taskProgressEvents.mockReturnValueOnce([
+      { type: 'task_progress', data: { turnId: 'turn-1', phase: 'tool_running', step: checking } },
+      { type: 'task_progress', data: { turnId: 'turn-1', phase: 'tool_running', step: formatArtifactRepairProgress(1, locale) } },
+      { type: 'task_progress', data: { turnId: 'turn-1', phase: 'generating', step: formatArtifactRepairProgress(1, locale) } },
+      { type: 'task_progress', data: { turnId: 'turn-1', phase: 'tool_running', step: formatArtifactRepairProgress(2, locale) } },
+    ]);
+
+    try {
+      const result = await adapter.sendMessage('repair the game');
+      expect(result.errors).toEqual([]);
+      expect(result.repairRoundsUsed).toBe(2);
+    } finally {
+      await adapter.finalizeSession();
+      isolated.database.close();
+    }
   });
 });
