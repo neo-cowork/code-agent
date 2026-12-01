@@ -101,7 +101,8 @@ function listAccountResult(
 const BYTES_PER_MB = 1024 * 1024;
 
 function megabytes(bytes: number): string {
-  return (bytes / BYTES_PER_MB).toFixed(1).replace(/\.0$/, '');
+  // Rounded up, so a part just over the limit never reads as equal to it.
+  return (Math.ceil((bytes / BYTES_PER_MB) * 10) / 10).toFixed(1).replace(/\.0$/, '');
 }
 
 function skippedLine(item: { name: string; reason: string; bytes?: number }): string {
