@@ -4,7 +4,7 @@
 // 命令不点名任何文件，单文件删除保持原句。走 PermissionCard 的真实渲染路径。
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 
 const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
@@ -81,6 +81,20 @@ describe('PermissionCard delete consequence names', () => {
   });
 
   it.each([
+    ['zh', '这条命令没有指定要删除的文件，不会删除任何文件。', '更多选项与详情'],
+    ['en', 'This command names no file, so it deletes nothing.', 'More options & details'],
+  ] as const)('%s: rm --help displays the no-file consequence and keeps the command in details', (language, expected, expandLabel) => {
+    const request = {
+      ...plainRmFiveLogs,
+      id: 'delete-no-target',
+      details: { command: 'rm --help' },
+    };
+    expect(consequenceOf(request, language)).toBe(expected);
+    fireEvent.click(screen.getByRole('button', { name: expandLabel }));
+    expect(screen.getByText('rm --help', { exact: true }).textContent).toBe('rm --help');
+  });
+
+  it.each([
     ['zh', '将永久删除 a.log、b.log、c.log 等 5 个（约 5 个文件），不进回收站。'],
     ['en', 'Permanently deletes a.log, b.log, c.log and 2 more (5 files) without using Trash.'],
   ] as const)('%s: 5 个确切目标点名前 3 个并写出总数', (language, expected) => {
@@ -108,5 +122,31 @@ describe('PermissionCard delete consequence names', () => {
     ['en', 'Permanently deletes /workspace/logs/a.log (1 file) without using Trash.'],
   ] as const)('%s: 单文件删除保持原句', (language, expected) => {
     expect(consequenceOf(singleFile, language)).toBe(expected);
+  });
+
+  it.each([
+    ['zh', '将写入 notes.txt（约 1 个文件），可能覆盖现有内容。', '更多选项与详情'],
+    ['en', 'Writes notes.txt (1 file) and may overwrite existing content.', 'More options & details'],
+  ] as const)('%s: rm --help > notes.txt names the truncated file and keeps the command', (language, expected, expandLabel) => {
+    const request = {
+      ...plainRmFiveLogs,
+      id: 'delete-redirect',
+      details: { command: 'rm --help > notes.txt' },
+    };
+    expect(consequenceOf(request, language)).toBe(expected);
+    fireEvent.click(screen.getByRole('button', { name: expandLabel }));
+    expect(screen.getByText('rm --help > notes.txt', { exact: true }).textContent).toBe('rm --help > notes.txt');
+  });
+
+  it.each([
+    ['zh', '将永久删除 >（约 1 个文件），不进回收站。'],
+    ['en', 'Permanently deletes > (1 file) without using Trash.'],
+  ] as const)('%s: rm of a quoted > names that file', (language, expected) => {
+    const request = {
+      ...plainRmFiveLogs,
+      id: 'delete-quoted-gt',
+      details: { command: "rm '>'" },
+    };
+    expect(consequenceOf(request, language)).toBe(expected);
   });
 });

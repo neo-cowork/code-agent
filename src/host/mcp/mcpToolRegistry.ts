@@ -41,6 +41,7 @@ import {
 } from '../telemetry/runTraceContext';
 import { isMcpToolReadOnly } from './mcpToolSafety';
 import { MCP_TASKS_EXTENSION_ID } from './mcpTransport';
+import { isMcpToolVisibleToModel, parseMcpToolUi, withMcpAppResultMetadata } from './mcpAppTools';
 import { assertSupportedJsonSchema } from '../tools/outputSchema';
 import {
   hasPendingMcpInteraction,
@@ -200,6 +201,7 @@ function mapSdkToolToMCPTool(serverName: string, tool: Tool): MCPTool {
   const annotations = (tool as { annotations?: MCPToolAnnotations }).annotations;
   const execution = (tool as { execution?: MCPToolExecution }).execution;
   const writePathParameters = parseDeclaredWritePathParameters(tool);
+  const ui = parseMcpToolUi(tool);
   const effectiveAnnotations = writePathParameters
     ? { ...annotations, writePathParameters }
     : annotations;
@@ -210,6 +212,7 @@ function mapSdkToolToMCPTool(serverName: string, tool: Tool): MCPTool {
     serverName,
     ...(effectiveAnnotations ? { annotations: effectiveAnnotations } : {}),
     ...(execution ? { execution } : {}),
+    ...(ui ? { ui } : {}),
   };
 }
 
@@ -470,7 +473,7 @@ export class MCPToolRegistry {
       toolSearchService.unregisterMCPServer(serverName);
       const serverTools = isRawCuaToolHidden(serverName)
         ? []
-        : this.tools.filter(t => t.serverName === serverName);
+        : this.tools.filter(t => t.serverName === serverName && isMcpToolVisibleToModel(t));
 
       const mcpMetas = serverTools.map(tool => ({
         name: `mcp__${serverName}__${tool.name}`,
@@ -567,7 +570,7 @@ export class MCPToolRegistry {
    * 命名格式：mcp__serverName__toolName（双下划线，与 Claude Code 一致）
    */
   getToolDefinitions(): ToolDefinition[] {
-    return this.tools.filter((tool) => !isRawCuaToolHidden(tool.serverName)).map((tool) => {
+    return this.tools.filter((tool) => !isRawCuaToolHidden(tool.serverName) && isMcpToolVisibleToModel(tool)).map((tool) => {
       const permission =
         tool.serverName === CUA_DRIVER_SERVER_NAME
           ? mapCuaToolPermission(tool.name)
@@ -623,9 +626,11 @@ export class MCPToolRegistry {
   }
 
   getToolAnnotations(serverName: string, toolName: string): MCPToolAnnotations | undefined {
-    return this.tools.find(
-      (tool) => tool.serverName === serverName && tool.name === toolName,
-    )?.annotations;
+    return this.findTool(serverName, toolName)?.annotations;
+  }
+
+  private findTool(serverName: string, toolName: string): MCPTool | undefined {
+    return this.tools.find((tool) => tool.serverName === serverName && tool.name === toolName);
   }
 
   getTaskCapabilityDeclaration(serverName: string, toolName: string): {
@@ -743,7 +748,7 @@ export class MCPToolRegistry {
         sessionId: options.sessionId,
         toolCallId,
       });
-      const structuredMetadata = buildCuaStructuredMetadata(serverName, toolName, result);
+      const structuredMetadata = withMcpAppResultMetadata(this.findTool(serverName, toolName), result, buildCuaStructuredMetadata(serverName, toolName, result));
 
       return {
         toolCallId,
@@ -804,7 +809,7 @@ export class MCPToolRegistry {
       if (serverName === CUA_DRIVER_SERVER_NAME && toolName === 'list_windows' && !retryResult.isError) {
         output = formatCuaListWindowsText(output, retryResult.structuredContent);
       }
-      const structuredMetadata = buildCuaStructuredMetadata(serverName, toolName, retryResult);
+      const structuredMetadata = withMcpAppResultMetadata(this.findTool(serverName, toolName), retryResult, buildCuaStructuredMetadata(serverName, toolName, retryResult));
 
       return {
         toolCallId,

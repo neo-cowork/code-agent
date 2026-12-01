@@ -332,6 +332,37 @@ function multiTargetDeletionConsequence(
     .replace('{count}', deletionCountText(request, parsed, t));
 }
 
+/** 与 rmCommandTargets 的 INDETERMINATE_TARGET_CHARS 同一组：这些字展开后不是一个确定路径。 */
+const INDETERMINATE_REDIRECT_CHARS = /[*?[{`$]/u;
+
+/**
+ * 没有 rm 操作数、但有写重定向时，壳仍会截断或写入落点。用写入句点名那个文件，
+ * 不许说「不会删除任何文件」。落点不确切时不写文件个数。
+ */
+function writeRedirectConsequence(
+  parsed: RmCommandTargets,
+  t: Translations,
+  pathContext?: ApprovalPathContext,
+): string | undefined {
+  const paths = parsed.writeRedirects;
+  if (!paths || paths.length === 0) return undefined;
+  const p = t.decisionCard.permission;
+  const indeterminate = paths.some((path) => INDETERMINATE_REDIRECT_CHARS.test(path));
+  const visible = paths.slice(0, DELETE_NAMED_TARGET_LIMIT);
+  const names = visible
+    .map((path) => formatFilePath(redactCredentialText(path), pathContext))
+    .join(p.consequenceDeleteNameJoiner);
+  const named = !indeterminate && paths.length > DELETE_NAMED_TARGET_LIMIT
+    ? p.consequenceDeleteNamesMore
+      .replace('{total}', String(paths.length))
+      .replace('{rest}', String(paths.length - DELETE_NAMED_TARGET_LIMIT))
+      .replace('{names}', () => names)
+    : names;
+  return p.consequenceWrite
+    .replace('{target}', () => named)
+    .replace('{count}', indeterminate ? '' : fileCountText(paths.length, t));
+}
+
 function formatDeletionConsequence(
   request: PermissionRequest,
   parsedRmTargets: RmCommandTargets,
@@ -340,10 +371,21 @@ function formatDeletionConsequence(
   pathContext?: ApprovalPathContext,
 ): string {
   const p = t.decisionCard.permission;
-  return multiTargetDeletionConsequence(request, parsedRmTargets, t, pathContext)
-    ?? p.consequenceDelete
-      .replace('{target}', safeTarget ?? p.targetFallback)
-      .replace('{count}', deletionCountText(request, parsedRmTargets, t));
+  const multiTarget = multiTargetDeletionConsequence(request, parsedRmTargets, t, pathContext);
+  if (multiTarget !== undefined) return multiTarget;
+  if (!safeTarget) {
+    if (
+      parsedRmTargets.targets.length === 0
+      && parsedRmTargets.exact
+      && isDeleteShellCommand(request.details.command ?? '')
+    ) {
+      return writeRedirectConsequence(parsedRmTargets, t, pathContext) ?? p.consequenceDeleteNoTarget;
+    }
+    return p.consequenceDeleteUnnamed;
+  }
+  return p.consequenceDelete
+    .replace('{target}', () => safeTarget)
+    .replace('{count}', deletionCountText(request, parsedRmTargets, t));
 }
 
 export function permissionConsequence(

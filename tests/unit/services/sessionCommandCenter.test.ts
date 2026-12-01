@@ -800,7 +800,7 @@ describe('SessionCommandCenter idle expiry', () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: the command stopped responding for 30 seconds',
+      detail: 'Background task failed: the command stopped responding for 30 seconds. You can retry it.',
     });
     center.dispose();
   });
@@ -833,7 +833,7 @@ describe('SessionCommandCenter idle expiry', () => {
 
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: the command stopped responding for 30 seconds',
+      detail: 'Background task failed: the command stopped responding for 30 seconds. You can retry it.',
     });
     expect(wakeForegroundBrain).toHaveBeenCalledTimes(1);
     expect(manager.cancelBackgroundTask).toHaveBeenCalledTimes(1);
@@ -872,11 +872,11 @@ describe('SessionCommandCenter idle expiry', () => {
 
     it('appends the hint when the in-flight command is an osascript call', async () => {
       const detail = await reapAfter('osascript -e \'tell application "Reminders" to get name of every list\'');
-      expect(detail).toBe(`Background task failed: the command stopped responding for 30 seconds. ${HINT}`);
+      expect(detail).toBe(`Background task failed: the command stopped responding for 30 seconds. You can retry it. ${HINT}`);
     });
 
     it('leaves a plain command\'s failure text unchanged', async () => {
-      expect(await reapAfter('sleep 600')).toBe('Background task failed: the command stopped responding for 30 seconds');
+      expect(await reapAfter('sleep 600')).toBe('Background task failed: the command stopped responding for 30 seconds. You can retry it.');
     });
 
     it('adds no hint when the osascript command already finished before the reap', async () => {

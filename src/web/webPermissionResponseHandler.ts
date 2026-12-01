@@ -193,13 +193,26 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         };
       }
 
-      const outcome: PermissionDeliveryOutcome = targetSessionId
-        ? getTaskManager().handlePermissionResponse(targetSessionId, requestId, response, updatedArgs)
+      let deliverySessionId = targetSessionId;
+      if (!deliverySessionId) {
+        const ownerSessionId = getTaskManager().listPendingPermissionRequests()
+          .find((request) => request.id === requestId)?.sessionId;
+        if (ownerSessionId) {
+          deliverySessionId = ownerSessionId;
+          logger.info('Permission response without session routed by requestId owner (web)', {
+            requestId,
+            sessionId: ownerSessionId,
+          });
+        }
+      }
+
+      const outcome: PermissionDeliveryOutcome = deliverySessionId
+        ? getTaskManager().handlePermissionResponse(deliverySessionId, requestId, response, updatedArgs)
         : 'no_session';
 
       if (outcome === 'delivered') {
-        logger.info('Permission response delivered (web)', { requestId, response, sessionId: targetSessionId, edited: Boolean(updatedArgs) });
-        return { success: true, data: { requestId, sessionId: targetSessionId, source: 'task-manager' } };
+        logger.info('Permission response delivered (web)', { requestId, response, sessionId: deliverySessionId, edited: Boolean(updatedArgs) });
+        return { success: true, data: { requestId, sessionId: deliverySessionId, source: 'task-manager' } };
       }
 
       // 台账这一次写不进去 ≠ 宿主已死：内存 promise 还在、run 还活着，收口会把用户的
@@ -208,14 +221,14 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         logger.warn('Permission response not delivered, approval left decidable (web)', {
           requestId,
           response,
-          sessionId: targetSessionId,
+          sessionId: deliverySessionId,
           outcome,
         });
         return {
           success: false,
           error: {
             code: FAILURE_CODES[outcome],
-            message: `Permission response for ${requestId} could not be recorded (${outcome}, session=${targetSessionId ?? 'none'}); retry`,
+            message: `Permission response for ${requestId} could not be recorded (${outcome}, session=${deliverySessionId ?? 'none'}); retry`,
           },
         };
       }
@@ -232,32 +245,32 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         logger.info('Parked approval resumed from message ledger (web)', {
           requestId,
           response,
-          sessionId: targetSessionId,
+          sessionId: deliverySessionId,
           outcome: resumed.status,
         });
         return {
           success: true,
-          data: { requestId, sessionId: targetSessionId, outcome, resumed: resumed.status },
+          data: { requestId, sessionId: deliverySessionId, outcome, resumed: resumed.status },
         };
       }
       if (closeDeadParkedApproval(requestId)) {
         logger.warn('Parked approval rejected on dead resolve (web)', { requestId, outcome });
         return {
           success: true,
-          data: { requestId, sessionId: targetSessionId, outcome, closed: true },
+          data: { requestId, sessionId: deliverySessionId, outcome, closed: true },
         };
       }
       logger.warn('Permission response not delivered (web)', {
         requestId,
         response,
-        sessionId: targetSessionId,
+        sessionId: deliverySessionId,
         outcome,
       });
       return {
         success: false,
         error: {
           code: FAILURE_CODES[outcome],
-          message: `Permission response for ${requestId} not delivered (${outcome}, session=${targetSessionId ?? 'none'})`,
+          message: `Permission response for ${requestId} not delivered (${outcome}, session=${deliverySessionId ?? 'none'})`,
         },
       };
     };
