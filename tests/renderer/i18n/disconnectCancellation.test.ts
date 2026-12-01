@@ -11,6 +11,21 @@ import { resolveToolTerminalOutcomeKey } from '../../../src/renderer/utils/toolE
 
 // Match persisted ConversationRuntime markers, not an invented renderer-only reason.
 describe('disconnect and explicit Stop have distinct outcomes in both languages', () => {
+  it.each([zh, en])('explains withdrawal by a new message without claiming the user pressed Stop', (t) => {
+    const reason = streamInterruptionReasonFromContent('[approval-withdrawn]');
+    expect(reason).toBe('approval-withdrawn');
+    const outcome = resolveStreamInterruptionOutcomeKey(reason);
+    expect(t.outcomeWords[outcome].timeline.reason).toBe(t === zh
+      ? '收到新消息，已取消等待确认的后台任务'
+      : 'A new message cancelled the background task awaiting approval');
+    const projection = projectTurns([
+      { id: 'user-withdraw', role: 'user', content: 'Summarize notes', timestamp: 1 },
+      { id: 'withdraw-marker', role: 'assistant', content: '[approval-withdrawn]', timestamp: 2 },
+    ], 'session-withdraw', false);
+    expect(projection.turns.flatMap((turn) => turn.nodes)).toContainEqual(expect.objectContaining({
+      content: '', metadata: expect.objectContaining({ streamInterruptionReason: 'approval-withdrawn' }),
+    }));
+  });
   it.each([zh, en])('resolves timeline, badge and event causes consistently', (t) => {
     const disconnected = resolveStreamInterruptionOutcomeKey(streamInterruptionReasonFromContent('Summary\n\n[连接中断 — 部分回答已保留]'));
     const stopped = resolveStreamInterruptionOutcomeKey(streamInterruptionReasonFromContent('Summary\n\n[cancelled]'));

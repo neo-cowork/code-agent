@@ -443,7 +443,7 @@ export class TaskManager extends EventEmitter {
     }
   }
 
-  async cancelBackgroundTask(taskId: string, reason?: 'idle-reaped'): Promise<boolean> {
+  async cancelBackgroundTask(taskId: string, reason?: 'idle-reaped' | 'approval-withdrawn'): Promise<boolean> {
     const run = this.backgroundRuns.get(taskId);
     if (!run) return false;
     run.status = 'cancelling';
@@ -453,7 +453,7 @@ export class TaskManager extends EventEmitter {
 
   /** A new message withdraws only background tasks currently waiting for approval. */
   cancelBackgroundTasksAwaitingApproval(sessionId: string): void {
-    cancelBackgroundApprovalsForNewMessage(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId));
+    cancelBackgroundApprovalsForNewMessage(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'));
   }
 
   /** True while this background run still holds an approval resolver. */

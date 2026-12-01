@@ -14,6 +14,7 @@ export type OutcomeKey =
   | 'working'
   | 'waiting-input'
   | 'cancelled-by-user'
+  | 'approval-withdrawn'
   | 'interrupted-session-switch'
   | 'interrupted-restart'
   | 'interrupted-stream-break'
@@ -51,6 +52,7 @@ interface OutcomeWordsBundle {
 
 const STREAM_INTERRUPTION_OUTCOME_KEYS = {
   user: 'cancelled-by-user',
+  'approval-withdrawn': 'approval-withdrawn',
   'session-switch': 'interrupted-session-switch',
   'app-restart': 'interrupted-restart',
   'stream-break': 'interrupted-stream-break',
@@ -134,6 +136,13 @@ export const outcomeWordsZh: OutcomeWordsBundle = {
       detail: { label: '任务已取消', reason: '你停止了这次执行' },
       notification: { label: '任务已取消', reason: '你停止了这次执行' },
       assistant: { label: '{name} · 已取消', reason: '你停止了这次执行' },
+    },
+    'approval-withdrawn': {
+      timeline: { label: '已取消', reason: '收到新消息，已取消等待确认的后台任务' },
+      badge: { label: '已取消', reason: '收到新消息，已取消等待确认的后台任务' },
+      detail: { label: '任务已取消', reason: '收到新消息，已取消等待确认的后台任务' },
+      notification: { label: '任务已取消', reason: '收到新消息，已取消等待确认的后台任务' },
+      assistant: { label: '{name} · 已取消', reason: '收到新消息，已取消等待确认的后台任务' },
     },
     'interrupted-session-switch': {
       timeline: { label: '已中断', reason: '切换会话时中断' },
@@ -301,6 +310,13 @@ export const outcomeWordsEn: OutcomeWordsBundle = {
       detail: { label: 'Task cancelled', reason: 'You stopped this run' },
       notification: { label: 'Task cancelled', reason: 'You stopped this run' },
       assistant: { label: '{name} · was cancelled', reason: 'You stopped this run' },
+    },
+    'approval-withdrawn': {
+      timeline: { label: 'Cancelled', reason: 'A new message cancelled the background task awaiting approval' },
+      badge: { label: 'Cancelled', reason: 'A new message cancelled the background task awaiting approval' },
+      detail: { label: 'Task cancelled', reason: 'A new message cancelled the background task awaiting approval' },
+      notification: { label: 'Task cancelled', reason: 'A new message cancelled the background task awaiting approval' },
+      assistant: { label: '{name} · was cancelled', reason: 'A new message cancelled the background task awaiting approval' },
     },
     'interrupted-session-switch': {
       timeline: { label: 'Interrupted', reason: 'Interrupted when you switched conversations' },
