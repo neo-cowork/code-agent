@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, ModelProvider, ModelProviderSettings, TaskModelStrategySettings } from '../../../src/shared/contract';
+import type { AgentErrorMetadata, AppSettings, ModelProvider, ModelProviderSettings, TaskModelStrategySettings } from '../../../src/shared/contract';
+import type { TurnQualitySummary } from '../../../src/shared/contract/turnQuality';
 import {
   buildRuntimeModelOptions,
   groupRuntimeModelOptionsByProvider,
@@ -19,6 +20,10 @@ import { buildModelProviderIdentity } from '../../../src/host/model/modelDecisio
 import { FallbackBanner } from '../../../src/renderer/components/features/chat/MessageBubble/FallbackBanner';
 import { RouteTraceChip } from '../../../src/renderer/components/features/chat/RouteTraceChip';
 import { encodeModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
+import { formatProviderFallbackToast } from '../../../src/renderer/components/ProviderStatusNotice';
+import { AgentErrorPresentation } from '../../../src/renderer/components/features/chat/AgentErrorCard';
+import { TurnQualityStrip } from '../../../src/renderer/components/features/chat/TurnQualityStrip';
+import { buildCostText, buildStatusText } from '../../../src/renderer/components/features/chat/ChatInput/chatDiagnostics';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -115,6 +120,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAppStore.setState({ developerMode: false, providerDisplayNames: {} });
 });
 
 describe('customProviderLabel across switcher, tooltips, task strategy, and visual bridge', () => {
@@ -435,5 +441,117 @@ describe('provider identity ownership in route diagnostics', () => {
     expect(getByTestId('route-trace-chip').title).toBe(
       requestedProvider === resolvedProvider ? resolved : `${requested} -> ${resolved}`,
     );
+  });
+});
+
+describe('custom provider names in the fallback toast, error card, quality strip and slash diagnostics', () => {
+  // 未命名的 custom-provider / custom-provider-2 走本地化兜底名；用户起名的服务原样显示名字。
+  const cases = [
+    ['zh', 'custom-provider', undefined, '自定义模型服务'],
+    ['zh', 'custom-provider-2', undefined, '自定义模型服务 2'],
+    ['zh', 'custom-provider', '公司内网', '公司内网'],
+    ['en', 'custom-provider', undefined, 'Custom provider'],
+    ['en', 'custom-provider-2', undefined, 'Custom provider 2'],
+    ['en', 'custom-provider', '公司内网', '公司内网'],
+  ] as const;
+  const model = 'relay-model';
+  const namesFor = (provider: string, displayName: string | undefined) => (displayName ? { [provider]: displayName } : {});
+  const errorFor = (provider: string, category: AgentErrorMetadata['category'] = 'model_not_found'): AgentErrorMetadata => ({
+    category,
+    provider,
+    modelId: model,
+    code: 'RUN_FAILED',
+    httpStatus: 404,
+    rawMessage: 'Not Found',
+    timestamp: 1_720_000_000_000,
+  });
+
+  it.each(cases)('names the %s fallback toast for %s (%s)', (language, provider, displayName, label) => {
+    const dict = language === 'zh' ? zh : en;
+    const names = namesFor(provider, displayName);
+    const fromCustom = formatProviderFallbackToast({
+      from: { provider, model },
+      to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      reason: 'Relay API error: 503 service unavailable',
+      category: 'provider_unavailable',
+      strategy: 'adaptive-provider-fallback',
+    }, dict, language, names);
+    const toCustom = formatProviderFallbackToast({
+      from: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      to: { provider, model },
+      reason: 'DeepSeek API error: 503 service unavailable',
+      category: 'provider_unavailable',
+    }, dict, language, names);
+    for (const toast of [fromCustom, toCustom]) {
+      expect(toast).toContain(`${label}/${model}`);
+      expect(toast).toContain('deepseek/deepseek-v4-flash');
+      expect(toast).not.toMatch(/custom-/i);
+    }
+  });
+
+  it.each(cases)('names the %s error card provider line for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language, developerMode: true, providerDisplayNames: namesFor(provider, displayName) });
+    const dict = language === 'zh' ? zh : en;
+    const card = render(<AgentErrorPresentation error={errorFor(provider)} messageId="assistant-1" sessionId="session-1" />);
+    expect(screen.getByText(`${dict.agentError.details.provider} ${label}`)).toBeTruthy();
+    expect(card.container.textContent).not.toMatch(/custom-/i);
+    card.unmount();
+
+    const line = render(<AgentErrorPresentation error={errorFor(provider, 'rate_limited')} messageId="assistant-1" sessionId="session-1" />);
+    expect(screen.getByTestId('rate-limited-error-line').textContent).toContain(`${dict.agentError.details.provider} ${label}`);
+    expect(line.container.textContent).not.toMatch(/custom-/i);
+  });
+
+  it.each(cases)('names the %s expanded quality strip for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language, developerMode: true, providerDisplayNames: namesFor(provider, displayName) });
+    const summary = {
+      memory: { mode: 'auto', blocks: [] },
+      strategy: { provider, model, profile: 'main' },
+      score: {
+        score: 80,
+        max: 100,
+        grade: 'good',
+        breakdown: [{ dimension: 'strategy', score: 16, max: 20, status: 'good', reasons: [] }],
+      },
+    } as unknown as TurnQualitySummary;
+    const { container } = render(<TurnQualityStrip summary={summary} />);
+    fireEvent.click(container.querySelector('[aria-expanded]')!);
+    expect(container.textContent).toContain(`${label}/${model}`);
+    expect(container.textContent).not.toMatch(/custom-/i);
+  });
+
+  it.each(cases)('keeps the id next to the %s name in the copied report and /status for %s (%s)', async (language, provider, displayName, label) => {
+    const names = namesFor(provider, displayName);
+    useAppStore.setState({
+      language,
+      developerMode: true,
+      providerDisplayNames: names,
+      modelConfig: { ...useAppStore.getState().modelConfig, provider, model },
+    });
+    const dict = language === 'zh' ? zh : en;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    render(<AgentErrorPresentation error={errorFor(provider)} messageId="assistant-1" sessionId="session-1" />);
+    fireEvent.click(screen.getByRole('button', { name: dict.agentError.actions.copyReport }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain(`${dict.agentError.report.model}: ${label} (${provider}) / ${model}`);
+    expect(await buildStatusText(language, names)).toContain(`  Model:    ${label} (${provider})/${model}`);
+    expect(await buildCostText(language, names)).toContain(`  Model:    ${label} (${provider})/${model}`);
+  });
+
+  it('leaves built-in provider lines unchanged in the copied report and /status', async () => {
+    useAppStore.setState({
+      language: 'zh',
+      developerMode: true,
+      providerDisplayNames: { deepseek: '公司 DeepSeek' },
+      modelConfig: { ...useAppStore.getState().modelConfig, provider: 'deepseek', model: 'deepseek-v4-flash' },
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    render(<AgentErrorPresentation error={{ ...errorFor('deepseek'), modelId: 'deepseek-v4-flash' }} messageId="assistant-1" sessionId="session-1" />);
+    fireEvent.click(screen.getByRole('button', { name: zh.agentError.actions.copyReport }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain(`${zh.agentError.report.model}: deepseek / deepseek-v4-flash`);
+    expect(await buildStatusText('zh', { deepseek: '公司 DeepSeek' })).toContain('  Model:    deepseek/deepseek-v4-flash\n');
   });
 });
