@@ -1068,7 +1068,7 @@ export class MCPClient extends EventEmitter {
       // cua-driver：观察 get_window_state/list_apps 等结果，喂本地 AX 树缓存，
       // 供后续 click/type_text 调用反查人话文案（§10）。纯增强，不影响结果。
       if (serverName === CUA_DRIVER_SERVER_NAME && result.success && typeof result.output === 'string') {
-        recordCuaResult(toolName, args, result.output);
+        recordCuaResult(toolName, args, result.output, result.metadata?.mcpStructuredContent);
       }
       // 失败侧对称采集：进灰度统计（分类见 cuaFailureStats）
       if (serverName === CUA_DRIVER_SERVER_NAME && !result.success && result.error) {
@@ -1163,8 +1163,10 @@ export class MCPClient extends EventEmitter {
   async readResource(serverName: string, uri: string, signal?: AbortSignal): Promise<string> {
     const inProcessServer = this.inProcessServers.get(serverName);
     if (inProcessServer) return inProcessServer.readResource(uri);
-    return this.idleReaper.withExternalClient(serverName, () => this.clients.get(serverName), () => this.ensureConnected(serverName, signal), client => this.registry.readExternalResource(client, uri), signal);
+    return this.withExternalClient(serverName, client => this.registry.readExternalResource(client, uri), signal);
   }
+  /** 借一条外部连接（懒连接 + 空闲回收租用，与 readResource 同一通道）；MCP Apps 读界面资源要原始 contents（mimeType/_meta），见 mcpAppResource.ts */
+  withExternalClient<T>(serverName: string, use: (client: Client) => Promise<T>, signal?: AbortSignal): Promise<T> { return this.idleReaper.withExternalClient(serverName, () => this.clients.get(serverName), () => this.ensureConnected(serverName, signal), use, signal); }
 
   // --------------------------------------------------------------------------
   // Prompt Operations (delegated to registry)
@@ -1174,12 +1176,10 @@ export class MCPClient extends EventEmitter {
     return this.registry.getPrompts();
   }
 
-  async getPrompt(
-    serverName: string, promptName: string, args?: Record<string, string>, signal?: AbortSignal,
-  ): Promise<string> {
+  async getPrompt(serverName: string, promptName: string, args?: Record<string, string>, signal?: AbortSignal): Promise<string> {
     const inProcessServer = this.inProcessServers.get(serverName);
     if (inProcessServer) return inProcessServer.getPrompt(promptName, args);
-    return this.idleReaper.withExternalClient(serverName, () => this.clients.get(serverName), () => this.ensureConnected(serverName, signal), client => this.registry.getExternalPrompt(client, promptName, args), signal);
+    return this.withExternalClient(serverName, client => this.registry.getExternalPrompt(client, promptName, args), signal);
   }
 
   // --------------------------------------------------------------------------

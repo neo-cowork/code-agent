@@ -270,6 +270,7 @@ export function buildCanUseToolFromLegacy(
         ...(requestHint?.reasonCode ? { reasonCode: requestHint.reasonCode } : {}),
         dangerLevel: requestHint?.dangerLevel,
         decisionTrace: requestHint?.decisionTrace as never,
+        ...(requestHint?.origin ? { origin: requestHint.origin } : {}),
         ...(requestHint?.ledgerRecordedByChild ? { ledgerRecordedByChild: true } : {}),
       };
       const allowed = await legacyCtx.requestPermission(permissionRequest);

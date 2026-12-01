@@ -56,6 +56,22 @@ function isOutsideWorkspace(request: PermissionRequest): boolean {
   return request.boundary?.id === 'file.external_read' || request.boundary?.id === 'file.external_write';
 }
 
+// Only accept one bare or wholly quoted operand. Shell escapes and expansions fall back to the full command.
+const PLAIN_SINGLE_FILE_RM = /^[ \t]*rm[ \t]+(?:--[ \t]+)?(?:[^\s"'\\;&|<>$`()#]+|"[^"\\$`\r\n]+"|'[^'\\\r\n]+')[ \t]*$/u;
+
+function hasSingleFileDeleteFlag(request: PermissionRequest): boolean {
+  return request.type === 'command' && request.details.commandSecurityFlags?.includes('single_file_delete') === true;
+}
+
+export function singleFileDeleteName(request: PermissionRequest): string | undefined {
+  const command = request.details.command ?? '';
+  if (!hasSingleFileDeleteFlag(request) || !PLAIN_SINGLE_FILE_RM.test(command)) return undefined;
+  const { exact, recursive, targets } = parseRmTargets(command);
+  if (!exact || recursive || targets.length !== 1) return undefined;
+  const name = targets[0].split(/[\\/]/u).pop();
+  return name ? redactCredentialText(name) : undefined;
+}
+
 function isFlaggedOrRecursiveDeletionRequest(request: PermissionRequest): boolean {
   const flags = request.details.commandSecurityFlags ?? [];
   return request.type === 'file_delete'
@@ -115,9 +131,9 @@ export function defaultPermissionViewMode(request: PermissionRequest): DecisionC
     || request.reasonCode === PermissionRequestReason.SensitiveStepHandback
     || request.details.sensitiveStep
     || isHighRiskCommandRequest(request)
-    // 通用卡的问句只说「以下操作」，带参数预览的卡要批的内容就在预览里：都不能折叠。
+    // 通用卡靠详情披露操作。单文件旗标与命令不一致时，展开详情显示完整命令。
     || isGenericCommandRequest(request)
-    || request.argsPreview) return 'expanded';
+    || ((request.argsPreview || hasSingleFileDeleteFlag(request)) && !singleFileDeleteName(request))) return 'expanded';
   return 'compact';
 }
 
@@ -243,8 +259,10 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
       return compactTarget
         ? p.questionFileDelete.replace('{target}', `${compactTarget}${qualifier}`)
         : (actionObjectQuestion(request, t, language) ?? p.questionFallback);
-    case 'command':
-      return p.questionCommand;
+    case 'command': {
+      const name = singleFileDeleteName(request);
+      return name ? p.questionFileDelete.replace('{target}', () => name) : p.questionCommand;
+    }
     case 'dangerous_command':
       return p.questionCommand;
     case 'network': {
@@ -332,6 +350,37 @@ function multiTargetDeletionConsequence(
     .replace('{count}', deletionCountText(request, parsed, t));
 }
 
+/** 与 rmCommandTargets 的 INDETERMINATE_TARGET_CHARS 同一组：这些字展开后不是一个确定路径。 */
+const INDETERMINATE_REDIRECT_CHARS = /[*?[{`$]/u;
+
+/**
+ * 没有 rm 操作数、但有写重定向时，壳仍会截断或写入落点。用写入句点名那个文件，
+ * 不许说「不会删除任何文件」。落点不确切时不写文件个数。
+ */
+function writeRedirectConsequence(
+  parsed: RmCommandTargets,
+  t: Translations,
+  pathContext?: ApprovalPathContext,
+): string | undefined {
+  const paths = parsed.writeRedirects;
+  if (!paths || paths.length === 0) return undefined;
+  const p = t.decisionCard.permission;
+  const indeterminate = paths.some((path) => INDETERMINATE_REDIRECT_CHARS.test(path));
+  const visible = paths.slice(0, DELETE_NAMED_TARGET_LIMIT);
+  const names = visible
+    .map((path) => formatFilePath(redactCredentialText(path), pathContext))
+    .join(p.consequenceDeleteNameJoiner);
+  const named = !indeterminate && paths.length > DELETE_NAMED_TARGET_LIMIT
+    ? p.consequenceDeleteNamesMore
+      .replace('{total}', String(paths.length))
+      .replace('{rest}', String(paths.length - DELETE_NAMED_TARGET_LIMIT))
+      .replace('{names}', () => names)
+    : names;
+  return p.consequenceWrite
+    .replace('{target}', () => named)
+    .replace('{count}', indeterminate ? '' : fileCountText(paths.length, t));
+}
+
 function formatDeletionConsequence(
   request: PermissionRequest,
   parsedRmTargets: RmCommandTargets,
@@ -340,10 +389,21 @@ function formatDeletionConsequence(
   pathContext?: ApprovalPathContext,
 ): string {
   const p = t.decisionCard.permission;
-  return multiTargetDeletionConsequence(request, parsedRmTargets, t, pathContext)
-    ?? p.consequenceDelete
-      .replace('{target}', safeTarget ?? p.targetFallback)
-      .replace('{count}', deletionCountText(request, parsedRmTargets, t));
+  const multiTarget = multiTargetDeletionConsequence(request, parsedRmTargets, t, pathContext);
+  if (multiTarget !== undefined) return multiTarget;
+  if (!safeTarget) {
+    if (
+      parsedRmTargets.targets.length === 0
+      && parsedRmTargets.exact
+      && isDeleteShellCommand(request.details.command ?? '')
+    ) {
+      return writeRedirectConsequence(parsedRmTargets, t, pathContext) ?? p.consequenceDeleteNoTarget;
+    }
+    return p.consequenceDeleteUnnamed;
+  }
+  return p.consequenceDelete
+    .replace('{target}', () => safeTarget)
+    .replace('{count}', deletionCountText(request, parsedRmTargets, t));
 }
 
 export function permissionConsequence(
@@ -362,6 +422,8 @@ export function permissionConsequence(
   }
   const p = t.decisionCard.permission;
   if (isGenericCommandRequest(request)) return undefined;
+  const name = singleFileDeleteName(request);
+  if (name) return p.consequenceDelete.replace('{count}', '').replace('{target}', () => name);
   const parsedRmTargets = parseRmTargets(request.details.command ?? '');
   const target = request.details.affectedPath
     || fileTarget(request)
