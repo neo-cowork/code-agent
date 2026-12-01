@@ -64,7 +64,7 @@ const TOOL_USER_LABELS: Record<string, string> = {
   chartgenerate: '生成图表',
   closeagent: '关闭助手',
   confirmaction: '请求操作确认',
-  decide: '征询判断',
+  decide: '批量评估',
   delegatesession: '转交会话',
   delegatetask: '转交任务',
   enterplanmode: '开始规划',
@@ -106,7 +106,7 @@ const TOOL_USER_LABELS: Record<string, string> = {
   wakeonevent: '设置事件触发恢复',
   workflow: '运行工作流',
   workfloworchestrate: '协调工作流程',
-  xlwingsexecute: '在 Excel 中处理表格',
+  xlwingsexecute: '处理 Excel 表格',
   youtubetranscript: '读取 YouTube 字幕',
 };
 
@@ -145,7 +145,7 @@ const TOOL_USER_LABELS_EN: Record<string, string> = {
   chartgenerate: 'Create a chart',
   closeagent: 'Close an assistant',
   confirmaction: 'Ask for confirmation',
-  decide: 'Get a second opinion',
+  decide: 'Evaluate items in a batch',
   delegatesession: 'Hand off the conversation',
   delegatetask: 'Hand off a task',
   enterplanmode: 'Start planning',
