@@ -30,6 +30,12 @@ import { formatConnectorStatus, formatConnectorUnavailableMessage } from './conn
 import type { NativeConnectorDetailCode } from '../../../../shared/ipc/types';
 import { formatConnectorTime } from './connectorTime';
 import { MailboxOperationError } from '../../../connectors/mailbox/errors';
+import {
+  MAILBOX_ATTACHMENT_MAX_BYTES,
+  MAILBOX_INBOX,
+  MAILBOX_QUERY_SCAN,
+  MAILBOX_TEXT_MAX_BYTES,
+} from '../../../../shared/constants';
 import { mailboxAttachmentDir, readDirectMailbox, sameMailbox } from './mailboxRoute';
 
 type MailAction = 'get_status' | 'list_accounts' | 'list_mailboxes' | 'list_messages' | 'read_message';
@@ -92,6 +98,33 @@ function listAccountResult(
   };
 }
 
+const BYTES_PER_MB = 1024 * 1024;
+
+function megabytes(bytes: number): string {
+  return (bytes / BYTES_PER_MB).toFixed(1).replace(/\.0$/, '');
+}
+
+function skippedLine(item: { name: string; reason: string; bytes?: number }): string {
+  if (item.reason !== 'attachment_too_large') {
+    return `Attachment ${item.name} skipped: the mail server did not return it.`;
+  }
+  const limit = megabytes(MAILBOX_ATTACHMENT_MAX_BYTES);
+  const size = megabytes(item.bytes ?? 0);
+  return (item.bytes ?? 0) > MAILBOX_ATTACHMENT_MAX_BYTES
+    ? `Attachment ${item.name} skipped: too large (${size} MB > ${limit} MB); it was not downloaded.`
+    : `Attachment ${item.name} skipped: too large (${size} MB; with the other attachments it would pass the ${limit} MB limit per message); it was not downloaded.`;
+}
+
+/** Says how far back a query looked, so an empty page is not read as "the mailbox has none". */
+function queryScanText(query: string, scanned: number, total: number, sinceUid: number | undefined, found: number): string {
+  const range = sinceUid === undefined ? '' : ` above UID ${sinceUid}`;
+  const head = found > 0
+    ? `Matches for "${query}" in subject or sender, from the ${scanned} newest messages scanned${range} (inbox has ${total}).`
+    : `No message matching "${query}" in subject or sender was found in the ${scanned} newest messages scanned${range} (inbox has ${total}).`;
+  if (scanned >= total && sinceUid === undefined) return head;
+  return `${head} Older messages were not scanned, so the mailbox may still have such mail; pass a larger scan_limit (up to ${MAILBOX_QUERY_SCAN.maximum})${sinceUid === undefined ? '' : ' without since_uid'} to look further back.`;
+}
+
 function mailboxFailureResult(error: unknown): ToolResult<string> {
   const code = error instanceof MailboxOperationError ? error.code : 'CONNECTOR_FAILED';
   const text = code === 'auth_failed'
@@ -113,16 +146,29 @@ async function executeDirectMailbox(
   if (connector?.id !== 'mailbox') {
     return { ok: false, error: formatConnectorUnavailableMessage('mail', 'read'), code: 'NOT_INITIALIZED' };
   }
+  const folder = typeof args.mailbox === 'string' ? args.mailbox.trim() : '';
+  if (folder && folder.toUpperCase() !== MAILBOX_INBOX) {
+    return {
+      ok: false,
+      error: `The directly connected mailbox ${address} can only be read from INBOX. Folder "${folder}" is not supported; omit mailbox or pass INBOX.`,
+      code: 'MAILBOX_FOLDER_UNSUPPORTED',
+    };
+  }
   try {
     if (action === 'list_messages') {
+      const query = typeof args.query === 'string' ? args.query.trim() : '';
       const result = await connector.execute('list_messages', {
         limit: args.limit,
         uidValidity: args.uid_validity,
         sinceUid: args.since_uid,
+        query,
+        scanLimit: args.scan_limit,
       });
       const data = result.data as {
         uidValidity?: number;
         uidValidityChanged?: boolean;
+        total?: number;
+        scanned?: number;
         messages: Array<{
           uid: number;
           subject: string;
@@ -134,7 +180,7 @@ async function executeDirectMailbox(
       const messages = data.messages.map((item) => ({
         id: item.uid,
         account: address,
-        mailbox: 'INBOX',
+        mailbox: MAILBOX_INBOX,
         subject: item.subject,
         sender: item.from,
         receivedAtMs: item.dateMs,
@@ -148,9 +194,13 @@ async function executeDirectMailbox(
       const notice = data.uidValidityChanged
         ? `邮箱序号已更新（UIDVALIDITY ${data.uidValidity}），下面是重新读取的邮件。\n`
         : '';
+      const scanned = data.scanned ?? 0;
+      const total = data.total ?? 0;
+      const sinceUid = typeof args.since_uid === 'number' && !data.uidValidityChanged ? args.since_uid : undefined;
+      const scope = query ? queryScanText(query, scanned, total, sinceUid, messages.length) : '';
       const output = messages.length > 0
-        ? `${notice}${guide}邮件列表 (${messages.length})：\n${messages.map(formatMessage).join('\n')}`
-        : `${notice}${guide}没有找到匹配的邮件。`;
+        ? `${notice}${guide}${scope ? `${scope}\n` : ''}邮件列表 (${messages.length})：\n${messages.map(formatMessage).join('\n')}`
+        : `${notice}${guide}${scope || '没有找到匹配的邮件。'}`;
       return {
         ok: true,
         output,
@@ -161,6 +211,7 @@ async function executeDirectMailbox(
           messages,
           uidValidity: data.uidValidity,
           uidValidityChanged: data.uidValidityChanged === true,
+          ...(query ? { query, scanned, inboxCount: total } : {}),
         }),
       };
     }
@@ -177,8 +228,11 @@ async function executeDirectMailbox(
       from: string;
       dateMs: number | null;
       seen: boolean;
+      messageBytes?: number | null;
       text: string;
+      textTruncated?: boolean;
       attachments: Array<{ name: string; path: string }>;
+      skipped?: Array<{ name: string; reason: string; bytes?: number }>;
     };
     let saved = false;
     if (message.attachments.length > 0) {
@@ -203,10 +257,15 @@ async function executeDirectMailbox(
     }
     const received = message.dateMs ? formatConnectorTime(message.dateMs) : '收信时间无法解析';
     const names = message.attachments.map((item) => item.name);
+    const skipped = message.skipped ?? [];
     const notSaved = names.length > 0 && !saved
       ? '\nAttachments were not saved into the task folder because writing was not approved.'
       : '';
-    const output = `邮件 #${message.uid}\n主题：${message.subject}\n发件人：${message.from}\n时间：${received}\n状态：${message.seen ? '已读' : '未读'}${names.length > 0 ? `\n附件：${names.length} 个 (${names.join(', ')})` : ''}${notSaved}\n\n内容：\n${message.text}`;
+    const skippedText = skipped.map((item) => `\n${skippedLine(item)}`).join('');
+    const cut = message.textTruncated
+      ? `\n[Only the first ${megabytes(MAILBOX_TEXT_MAX_BYTES)} MB of the message text was read.]`
+      : '';
+    const output = `邮件 #${message.uid}\n主题：${message.subject}\n发件人：${message.from}\n时间：${received}\n状态：${message.seen ? '已读' : '未读'}${names.length > 0 ? `\n附件：${names.length} 个 (${names.join(', ')})` : ''}${skippedText}${notSaved}\n\n内容：\n${message.text}${cut}`;
     return {
       ok: true,
       output,
@@ -216,11 +275,14 @@ async function executeDirectMailbox(
         subject: message.subject,
         sender: message.from,
         account: address,
-        mailbox: 'INBOX',
+        mailbox: MAILBOX_INBOX,
         receivedAtMs: message.dateMs,
         read: message.seen,
+        messageBytes: message.messageBytes ?? null,
         attachmentCount: names.length,
         attachments: names,
+        skipped,
+        ...(message.textTruncated ? { textTruncated: true } : {}),
         ...(saved ? { attachmentDir } : names.length > 0 ? { attachmentsSaved: false } : {}),
       }),
     };

@@ -17,8 +17,20 @@ export const MAILBOX_TIMEOUTS = {
 
 /** Total bytes of attachments saved from one message. */
 export const MAILBOX_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+/** Bytes read from one text part of a message; a longer body is cut there. */
+export const MAILBOX_TEXT_MAX_BYTES = 1024 * 1024;
 export const MAILBOX_DEFAULT_LIST_LIMIT = 10;
 export const MAILBOX_MAX_LIST_LIMIT = 50;
+
+/**
+ * list_messages with a query checks the newest messages, the same rule as the Mac Mail
+ * path: scan_limit when given, otherwise max(limit * perResult, minimum), never above maximum.
+ */
+export const MAILBOX_QUERY_SCAN = {
+  perResult: 10,
+  minimum: 25,
+  maximum: 500,
+} as const;
 
 /** Sent with the IMAP ID command. NetEase 163 rejects SELECT INBOX without it. */
 export const MAILBOX_IMAP_CLIENT_INFO = {

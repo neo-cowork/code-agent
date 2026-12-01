@@ -14,6 +14,22 @@ function stringList(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
 }
 
+/** Same rule as the Mac Mail send path: array items are trimmed, a string is split on , ; or newlines. */
+function addressList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean);
+  }
+  if (typeof value === 'string') {
+    return value.split(/[,\n;]/).map((item) => item.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+function errorKind(error: unknown): string {
+  if (error instanceof MailboxOperationError) return error.code;
+  return error instanceof Error ? error.name : typeof error;
+}
+
 function optionalNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
@@ -45,10 +61,14 @@ async function storedEndpoint(store: MailboxStore): Promise<MailboxEndpoint> {
 function statusData(store: MailboxStore): Record<string, unknown> {
   let account: ReturnType<MailboxStore['loadAccount']>;
   let authCode: string | null;
+  let stage = 'account';
   try {
     account = store.loadAccount();
+    stage = 'auth_code';
     authCode = store.loadAuthCode();
-  } catch {
+  } catch (error) {
+    // Status stays "not configured", as before; the log says which read failed.
+    logger.warn(`mailbox status unreadable stage=${stage} error=${errorKind(error)}`);
     account = null;
     authCode = null;
   }
@@ -95,6 +115,8 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
             limit: optionalNumber(payload.limit),
             uidValidity: optionalNumber(payload.uidValidity),
             sinceUid: optionalNumber(payload.sinceUid),
+            query: typeof payload.query === 'string' ? payload.query : undefined,
+            scanLimit: optionalNumber(payload.scanLimit),
           });
           return { data: listed };
         }
@@ -114,7 +136,7 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
             throw new MailboxOperationError('auth_failed', 'mailbox authorization code is missing');
           }
           const subject = typeof payload.subject === 'string' ? payload.subject : '';
-          const to = stringList(payload.to);
+          const to = addressList(payload.to);
           if (!subject || to.length === 0) {
             throw new MailboxOperationError('network', 'subject and recipients are required');
           }
@@ -124,8 +146,8 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
             smtpPort: account.smtpPort,
             authCode,
             to,
-            cc: stringList(payload.cc),
-            bcc: stringList(payload.bcc),
+            cc: addressList(payload.cc),
+            bcc: addressList(payload.bcc),
             subject,
             content: typeof payload.content === 'string' ? payload.content : '',
             attachments: stringList(payload.attachments),
@@ -139,7 +161,9 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
           : new MailboxOperationError('network', 'mailbox request failed');
         logger.warn(`mailbox failed action=${action} code=${classified.code} response=${classified.message}`);
         if (classified.code === 'auth_failed' && action !== 'test_connection') {
-          await store.markNeedsReconnect().catch(() => undefined);
+          await store.markNeedsReconnect().catch((markError: unknown) => {
+            logger.warn(`mailbox needs-reconnect flag not saved error=${errorKind(markError)}`);
+          });
         }
         throw classified;
       }

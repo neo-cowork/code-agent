@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { getConnectorRegistry } from '../../../connectors';
+import { createLogger } from '../../../services/infra/logger';
 import { MAILBOX_CONNECTOR_ID } from '../../../../shared/constants';
+
+const logger = createLogger('Mailbox');
 
 interface DirectMailbox {
   address: string;
@@ -27,7 +30,9 @@ export async function readDirectMailbox(): Promise<DirectMailbox | null> {
       connected: data.connected === true,
       needsReconnect: data.needsReconnect === true,
     };
-  } catch {
+  } catch (error) {
+    // The mail tools then fall back to the Mac Mail path; the log says why the mailbox was not offered.
+    logger.warn(`direct mailbox status unavailable error=${error instanceof Error ? error.name : typeof error}`);
     return null;
   }
 }

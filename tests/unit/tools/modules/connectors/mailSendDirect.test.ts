@@ -30,6 +30,7 @@ describe('mail_send through the direct mailbox', () => {
   let server: SMTPServer | null = null;
   let connects = 0;
   let messages: string[] = [];
+  let recipients: string[][] = [];
 
   afterEach(async () => {
     getConnectorRegistry().unregister('mailbox');
@@ -42,6 +43,7 @@ describe('mail_send through the direct mailbox', () => {
   async function listen(): Promise<number> {
     connects = 0;
     messages = [];
+    recipients = [];
     server = new SMTPServer({
       secure: false,
       authOptional: false,
@@ -54,11 +56,12 @@ describe('mail_send through the direct mailbox', () => {
         if (auth.username === ADDRESS && auth.password === CODE) callback(null, { user: auth.username });
         else callback(new Error('invalid'));
       },
-      onData(stream, _session, callback) {
+      onData(stream, session, callback) {
         const chunks: Buffer[] = [];
         stream.on('data', (chunk: Buffer) => chunks.push(chunk));
         stream.on('end', () => {
           messages.push(Buffer.concat(chunks).toString('utf8'));
+          recipients.push(session.envelope.rcptTo.map((rcpt) => rcpt.address));
           callback();
         });
       },
@@ -158,6 +161,31 @@ describe('mail_send through the direct mailbox', () => {
     if (directed.ok) expect(directed.meta).toMatchObject({ connector: 'mailbox' });
     expect(messages).toHaveLength(1);
     expect(mailCalls).toBe(1);
+  });
+
+  it('splits comma-separated cc and bcc strings like the Mac Mail send path', async () => {
+    const port = await listen();
+    registerMailbox(port);
+    const sent = await send({
+      subject: 'Split recipients',
+      to: [ADDRESS],
+      cc: 'cc-one@example.com, cc-two@example.com',
+      bcc: 'bcc-one@example.com;bcc-two@example.com',
+    }, async () => ({ allow: true }));
+    expect(sent.ok).toBe(true);
+    if (sent.ok) {
+      expect(sent.meta).toMatchObject({
+        cc: ['cc-one@example.com', 'cc-two@example.com'],
+        bcc: ['bcc-one@example.com', 'bcc-two@example.com'],
+      });
+    }
+    expect(recipients).toEqual([[
+      ADDRESS,
+      'cc-one@example.com',
+      'cc-two@example.com',
+      'bcc-one@example.com',
+      'bcc-two@example.com',
+    ]]);
   });
 
   it('attaches only a local file that exists and does not fetch a url', async () => {
