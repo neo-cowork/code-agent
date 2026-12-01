@@ -1,8 +1,11 @@
 import type { McpAppToolResult } from '@shared/contract/mcpApp';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { ipcService } from '../../../../../services/ipcService';
+import { createLogger } from '../../../../../utils/logger';
 import { isWebMode, openExternalLink } from '../../../../../utils/platform';
 import type { useMcpAppConversation } from '../../McpAppConversation';
+
+const logger = createLogger('McpAppRequests');
 
 type RpcReply = { result: object } | { error: { code: number; message: string } };
 
@@ -39,6 +42,7 @@ export async function replyToMcpAppRequest(
   serverName: string,
   conversation: ReturnType<typeof useMcpAppConversation>,
   initialized: boolean,
+  options?: { callId?: string; signal?: AbortSignal },
 ): Promise<RpcReply> {
   const input = isRecord(params) ? params : {};
   switch (method) {
@@ -47,12 +51,29 @@ export async function replyToMcpAppRequest(
       if (typeof input.name !== 'string' || !input.name || (input.arguments !== undefined && !isRecord(input.arguments))) {
         return rpcError('Invalid tool call', -32602);
       }
+      const callId = options?.callId;
+      const signal = options?.signal;
+      if (callId && signal) {
+        const notifyCancel = () => {
+          void ipcService.invokeDomain(IPC_DOMAINS.MCP, 'cancelAppTool', {
+            sessionId: conversation.sessionId,
+            serverName,
+            callId,
+          }).catch((error: unknown) => {
+            logger.warn('Connector view tool call cancel failed', { callId, serverName, error });
+          });
+        };
+        if (signal.aborted) notifyCancel();
+        else signal.addEventListener('abort', notifyCancel, { once: true });
+      }
+      if (signal?.aborted) return rpcError('Tool call failed');
       try {
         return { result: await ipcService.invokeDomain<McpAppToolResult>(IPC_DOMAINS.MCP, 'callAppTool', {
           sessionId: conversation.sessionId,
           serverName,
           toolName: input.name,
           arguments: input.arguments ?? {},
+          ...(callId ? { callId } : {}),
         }) };
       } catch {
         return rpcError('Tool call failed');

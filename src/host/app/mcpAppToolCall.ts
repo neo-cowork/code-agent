@@ -10,7 +10,51 @@ const requestSchema = z.object({
   serverName: z.string().min(1),
   toolName: z.string().min(1),
   arguments: z.record(z.string(), z.unknown()),
+  callId: z.string().min(1).optional(),
 });
+const cancelSchema = z.object({
+  sessionId: z.string().min(1),
+  serverName: z.string().min(1),
+  callId: z.string().min(1),
+});
+
+interface AppToolCallSlot {
+  controller: AbortController;
+  withdraw: () => void;
+}
+
+const inflightAppToolCalls = new Map<string, AppToolCallSlot>();
+const armedAppToolCancels = new Set<string>();
+const ARMED_CANCEL_LIMIT = 100;
+
+function appToolCallKey(sessionId: string, serverName: string, callId: string): string {
+  return `${sessionId}\0${serverName}\0${callId}`;
+}
+
+function armAppToolCancel(key: string): void {
+  armedAppToolCancels.add(key);
+  if (armedAppToolCancels.size <= ARMED_CANCEL_LIMIT) return;
+  const oldest = armedAppToolCancels.values().next().value;
+  if (oldest) armedAppToolCancels.delete(oldest);
+}
+
+/** 界面放弃等待：撤回还挂着的审批，并让尚未开始的同一次调用直接结束。 */
+export function cancelMcpAppTool(payload: unknown): { cancelled: boolean } {
+  const parsed = cancelSchema.safeParse(payload);
+  if (!parsed.success) throw new McpAppToolCallError('MCP_APP_INVALID_REQUEST');
+  const { sessionId, serverName, callId } = parsed.data;
+  const key = appToolCallKey(sessionId, serverName, callId);
+  const active = inflightAppToolCalls.get(key);
+  if (!active) {
+    armAppToolCancel(key);
+    logger.info('MCP app tool call cancel armed', { code: 'MCP_APP_TOOL_CANCELLED', sessionId, serverName, callId });
+    return { cancelled: true };
+  }
+  active.controller.abort();
+  active.withdraw();
+  logger.info('MCP app tool call cancelled', { code: 'MCP_APP_TOOL_CANCELLED', sessionId, serverName, callId });
+  return { cancelled: true };
+}
 
 export class McpAppToolCallError extends Error {
   constructor(readonly code: string) {
@@ -22,8 +66,9 @@ export async function callMcpAppTool(payload: unknown): Promise<McpAppToolResult
   const parsed = requestSchema.safeParse(payload);
   if (!parsed.success) throw new McpAppToolCallError('MCP_APP_INVALID_REQUEST');
 
-  const { sessionId, serverName, toolName, arguments: args } = parsed.data;
+  const { sessionId, serverName, toolName, callId, arguments: args } = parsed.data;
   const client = getMCPClient();
+  const callKey = callId ? appToolCallKey(sessionId, serverName, callId) : undefined;
   const reject = (code: string): never => {
     logger.warn('MCP app tool call rejected', { code, sessionId, serverName, toolName });
     throw new McpAppToolCallError(code);
@@ -41,6 +86,22 @@ export async function callMcpAppTool(payload: unknown): Promise<McpAppToolResult
   if (!await getSessionManager().getSession(sessionId, 1)) reject('MCP_APP_SESSION_UNAVAILABLE');
   const orchestrator = getTaskManager().getOrCreateCurrentOrchestrator(sessionId)
     ?? reject('MCP_APP_SESSION_UNAVAILABLE');
+  const controller = new AbortController();
+  let permissionRequestId: string | undefined;
+  const slot: AppToolCallSlot = {
+    controller,
+    withdraw: () => {
+      if (permissionRequestId) orchestrator.cancelInteractiveToolPermission(permissionRequestId);
+    },
+  };
+  if (callKey && armedAppToolCancels.delete(callKey)) {
+    logger.info('MCP app tool call cancelled before start', { code: 'MCP_APP_TOOL_CANCELLED', sessionId, serverName, toolName, callId });
+    reject('MCP_APP_TOOL_CANCELLED');
+  }
+  if (callKey) {
+    inflightAppToolCalls.set(callKey, slot);
+    controller.signal.addEventListener('abort', () => slot.withdraw(), { once: true });
+  }
   const appToolDefinition = client.getAppToolDefinition(tool);
   const generation = client.getServerConnectionGeneration(serverName);
   const beforeCall = () => {
@@ -54,9 +115,18 @@ export async function callMcpAppTool(payload: unknown): Promise<McpAppToolResult
   const executor = new ToolExecutor({
     workingDirectory: orchestrator.getWorkingDirectory(),
     ledgerOrigin: 'desktop',
-    requestPermission: (request) => orchestrator.requestInteractiveToolPermission({ ...request, outsideAgentTurn: true }),
+    requestPermission: (request) => {
+      if (controller.signal.aborted) return Promise.resolve({ approved: false, denialSource: 'cancelled' as const });
+      const before = new Set(orchestrator.getPendingPermissionRequests().map((pending) => pending.id));
+      const pending = orchestrator.requestInteractiveToolPermission({ ...request, outsideAgentTurn: true });
+      const added = orchestrator.getPendingPermissionRequests().find((item) => !before.has(item.id));
+      if (added) permissionRequestId = added.id;
+      if (controller.signal.aborted) slot.withdraw();
+      return pending;
+    },
     appToolDefinition,
     dispatchTool: async (_name, params, context) => {
+      if (context.abortSignal?.aborted) throw new McpAppToolCallError('MCP_APP_TOOL_CANCELLED');
       beforeCall();
       const result = await client.callTool(toolCallId, serverName, toolName, params, {
         sessionId,
@@ -71,8 +141,13 @@ export async function callMcpAppTool(payload: unknown): Promise<McpAppToolResult
       return { success: result.success, output: result.output, error: result.error, metadata: result.metadata };
     },
   });
-  const result = await executor.execute(appToolDefinition.name, args, { sessionId });
-  if (appResult) return appResult;
-  if (!result.success) reject('MCP_APP_TOOL_CALL_FAILED');
-  return { content: [{ type: 'text', text: result.output ?? '' }], isError: false };
+  try {
+    const result = await executor.execute(appToolDefinition.name, args, { sessionId, abortSignal: controller.signal });
+    if (controller.signal.aborted) reject('MCP_APP_TOOL_CANCELLED');
+    if (appResult) return appResult;
+    if (!result.success) reject('MCP_APP_TOOL_CALL_FAILED');
+    return { content: [{ type: 'text', text: result.output ?? '' }], isError: false };
+  } finally {
+    if (callKey) inflightAppToolCalls.delete(callKey);
+  }
 }

@@ -203,6 +203,7 @@ describe('ToolCallDisplay · MCP app frame', () => {
     await flush();
     expect(ipc.invokeDomain).toHaveBeenCalledWith('domain:mcp', 'callAppTool', {
       sessionId: 'session-1', serverName: 'clock', toolName: 'get-time', arguments: { city: 'Shanghai' },
+      callId: expect.any(String),
     });
     expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'refresh', result }, SANDBOX_ORIGIN);
 
@@ -212,6 +213,35 @@ describe('ToolCallDisplay · MCP app frame', () => {
     expect(post).toHaveBeenLastCalledWith({
       jsonrpc: '2.0', id: 'denied', error: { code: -32000, message: 'Tool call failed' },
     }, SANDBOX_ORIGIN);
+  });
+
+  it('aborts an in-flight tool call when the view cancels and drops the late result', async () => {
+    let resolveCall: (value: unknown) => void = () => undefined;
+    const pending = new Promise((resolve) => { resolveCall = resolve; });
+    ipc.invokeDomain.mockImplementation((_domain: string, action: string) => {
+      if (action === 'readAppResource') return Promise.resolve({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+      if (action === 'cancelAppTool') return Promise.resolve({ cancelled: true });
+      if (action === 'callAppTool') return pending;
+      return Promise.reject(new Error(action));
+    });
+    const { frame, post } = await mountActionFrame();
+    fromSandbox(frame, {
+      jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'get-time', arguments: {} },
+    });
+    await flush();
+    const call = ipc.invokeDomain.mock.calls.find((entry) => entry[1] === 'callAppTool');
+    const callId = (call?.[2] as { callId?: string } | undefined)?.callId;
+    expect(callId).toEqual(expect.any(String));
+    fromSandbox(frame, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7 } });
+    await flush();
+    expect(ipc.invokeDomain).toHaveBeenCalledWith('domain:mcp', 'cancelAppTool', {
+      sessionId: 'session-1', serverName: 'clock', callId,
+    });
+    resolveCall({ content: [{ type: 'text', text: TIME }], structuredContent: { time: TIME }, isError: false });
+    await flush();
+    expect(post.mock.calls.map((entry) => entry[0])).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 7 }),
+    ]));
   });
 
   it('sends text as a sourced message and refuses a second message while a turn is running', async () => {

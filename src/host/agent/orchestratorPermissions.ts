@@ -442,6 +442,40 @@ export class OrchestratorPermissionIsland {
     logger.info(`Drained ${count} pending permission(s)`, { response });
   }
 
+  /**
+   * 解除一条还挂着的审批。连接器界面放弃等待（notifications/cancelled）时用：
+   * 机器取消，不是用户拒绝；界面收卡靠 resolved 且不带 decision。
+   */
+  cancelPendingRequest(id: string): boolean {
+    const entry = this.pendingPermissions.get(id);
+    if (!entry) return false;
+    noteCompanionApprovalSettlement({ requestId: id, outcome: 'cancelled' });
+    const repo = this.getPendingApprovalRepo();
+    if (entry.parked && repo) {
+      try {
+        const changes = repo.resolve({ id, status: 'rejected', feedback: 'run cancelled', resolvedAt: Date.now() });
+        if (changes > 0) {
+          approvalParkEvents.emit('resolved', { id, sessionId: entry.request.sessionId ?? null, status: 'rejected' });
+        }
+      } catch (err) {
+        logger.warn(`Parked approval cancel-resolve failed for ${id}`, err);
+      }
+    }
+    this.pendingPermissions.delete(id);
+    try {
+      this.onEvent({
+        type: 'permission_request',
+        data: { ...entry.request, resolved: true },
+      });
+    } catch (err) {
+      logger.warn('Cancelled permission event could not be emitted; resolving cancelled anyway', err);
+    }
+    entry.resolve('deny', 'cancelled');
+    clearAttendedApprovalLive(id);
+    logger.info('Cancelled pending permission', { requestId: id, tool: entry.request.tool });
+    return true;
+  }
+
   /** 还有未裁决的请求吗（含后台 lane 的）。run 收线后据此决定岛要不要继续注册。 */
   hasPendingRequests(): boolean {
     return this.pendingPermissions.size > 0;

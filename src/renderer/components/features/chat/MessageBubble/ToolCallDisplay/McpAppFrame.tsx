@@ -136,13 +136,39 @@ function McpAppResourceFrame({ toolCall, link, onReadyChange }: Props) {
     let initializeAnswered = false;
     let initialized = false;
     let active = true;
+    const inflightCalls = new Map<JsonRpcId, AbortController>();
     const post = (message: Record<string, unknown>) => {
       if (active) iframeRef.current?.contentWindow?.postMessage({ jsonrpc: '2.0', ...message }, sandboxOrigin);
     };
+    const abortInflightCall = (requestId: unknown) => {
+      if (typeof requestId !== 'string' && typeof requestId !== 'number') return;
+      const direct = inflightCalls.get(requestId);
+      if (direct) {
+        direct.abort();
+        return;
+      }
+      for (const [id, controller] of inflightCalls) {
+        if (String(id) === String(requestId)) {
+          controller.abort();
+          return;
+        }
+      }
+    };
     const reply = (id: JsonRpcId, method: string, params: unknown) => {
       if (method !== 'ui/initialize') {
-        void replyToMcpAppRequest(method, params, link.serverName, conversationRef.current, initialized)
-          .then((response) => post({ id, ...response }));
+        const tracked = method === 'tools/call';
+        const controller = tracked ? new AbortController() : undefined;
+        const callId = tracked ? crypto.randomUUID() : undefined;
+        if (controller) inflightCalls.set(id, controller);
+        void replyToMcpAppRequest(method, params, link.serverName, conversationRef.current, initialized, {
+          callId,
+          signal: controller?.signal,
+        }).then((response) => {
+          if (controller?.signal.aborted) return;
+          post({ id, ...response });
+        }).finally(() => {
+          if (controller) inflightCalls.delete(id);
+        });
         return;
       }
       initializeAnswered = true;
@@ -169,6 +195,10 @@ function McpAppResourceFrame({ toolCall, link, onReadyChange }: Props) {
       const message: unknown = event.data;
       if (!isRecord(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') return;
       const { method, id } = message;
+      if (method === 'notifications/cancelled') {
+        abortInflightCall(isRecord(message.params) ? message.params.requestId : undefined);
+        return;
+      }
       if (typeof id === 'string' || typeof id === 'number') {
         reply(id, method, message.params);
         return;
@@ -205,6 +235,8 @@ function McpAppResourceFrame({ toolCall, link, onReadyChange }: Props) {
     window.addEventListener('message', onMessage);
     return () => {
       active = false;
+      for (const controller of inflightCalls.values()) controller.abort();
+      inflightCalls.clear();
       window.removeEventListener('message', onMessage);
     };
   }, [link.serverName, view]);

@@ -194,6 +194,65 @@ describe('mcp readAppResource against a real stdio MCP Apps server', () => {
     }
   });
 
+  it('withdraws the pending approval and does not execute when the view cancels', async () => {
+    const sessionId = 'mcp-app-cancel-integration';
+    const sessionLookup = vi.spyOn(getSessionManager(), 'getSession')
+      .mockImplementation(async (id) => id === sessionId ? { id } as never : null);
+    const restoreUi = overrideBrowserWindowInteractionProbe(() => true);
+    const events: AgentEvent[] = [];
+    const taskManager = initTaskManager();
+    taskManager.initialize({
+      configService: {
+        getSettings: () => ({
+          ...DEFAULT_SETTINGS,
+          permissions: {
+            ...DEFAULT_SETTINGS.permissions,
+            autoApprove: { read: false, write: false, execute: false, network: false },
+          },
+        }),
+        isDevModeAutoApproveEnabled: () => false,
+      } as unknown as ConfigService,
+      onAgentEvent: (_sessionId, event) => { events.push(event); },
+    });
+    const orchestrator = taskManager.getOrCreateCurrentOrchestrator(sessionId)!;
+    const toolCalls = async () => (await readFile(eventLog, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
+      .filter((entry) => entry.direction === 'in' && entry.message?.method === 'tools/call')
+      .map((entry) => entry.message.params.name as string);
+    try {
+      const before = await toolCalls();
+      const completedBefore = loggerMocks.info.mock.calls.filter((entry) => entry[0] === 'Tool execution completed').length;
+      const result = call('callAppTool', {
+        sessionId, serverName: 'clock', toolName: 'clock-refresh', arguments: {}, callId: 'view-req-1',
+      });
+      await vi.waitFor(() => expect(orchestrator.getPendingPermissionRequests()).toHaveLength(1));
+      const [card] = orchestrator.getPendingPermissionRequests();
+      expect(card).toMatchObject({ sessionId, tool: 'mcp__clock__clock-refresh', outsideAgentTurn: true });
+      expect(await call('cancelAppTool', { sessionId, serverName: 'clock', callId: 'view-req-1' })).toMatchObject({
+        success: true, data: { cancelled: true },
+      });
+      expect(orchestrator.getPendingPermissionRequests()).toHaveLength(0);
+      const retracted = events.find((event) => {
+        if (event.type !== 'permission_request' || !event.data || typeof event.data !== 'object') return false;
+        const data = event.data as { id?: string; resolved?: boolean };
+        return data.id === card.id && data.resolved === true;
+      });
+      expect(retracted?.data).toMatchObject({ id: card.id, resolved: true });
+      expect(retracted?.data).not.toHaveProperty('decision');
+      expect(await result).toMatchObject({ success: false, error: { code: 'MCP_APP_TOOL_CANCELLED' } });
+      expect(await toolCalls()).toEqual(before);
+      expect(loggerMocks.info.mock.calls.filter((entry) => entry[0] === 'Tool execution completed')).toHaveLength(completedBefore);
+      expect(orchestrator.handlePermissionResponse(card.id, 'allow')).toBe('unknown_request');
+      expect(await toolCalls()).toEqual(before);
+    } finally {
+      for (const pending of orchestrator.getPendingPermissionRequests()) {
+        orchestrator.handlePermissionResponse(pending.id, 'deny');
+      }
+      restoreUi();
+      sessionLookup.mockRestore();
+      resetTaskManager();
+    }
+  });
+
   it('returns { html, sandboxUrl } with the spec default CSP when ui.csp is omitted', async () => {
     const response = await call('readAppResource', { serverName: 'clock', resourceUri: 'ui://fixture/clock.html' });
     expect(response.success).toBe(true);
