@@ -1011,11 +1011,11 @@ export class AgentOrchestrator {
         updateSkillWatcher(workspaceScope.primaryRoot);
       }
       const auxiliaryRun = options?.runRegistration === 'auxiliary';
-      const browserShellDetour = auxiliaryRun
-        ? this.backgroundTaskId
-          ? (this.backgroundBrowserShellDetour ??= createBrowserShellDetourScope(this.backgroundTaskId, content))
-          : createBrowserShellDetourScope(nativeRunId, content)
-        : undefined;
+      const browserShellDetour = auxiliaryRun && this.backgroundTaskId
+        ? (this.backgroundBrowserShellDetour ??= createBrowserShellDetourScope(
+          this.backgroundTaskId, content, 'auxiliary', options?.browserShellDetourUserPrompt,
+        ))
+        : createBrowserShellDetourScope(nativeRunId, content, auxiliaryRun ? 'auxiliary' : 'foreground', options?.browserShellDetourUserPrompt);
       const runLoopRef: { current?: AgentLoop } = {}; const runContext = sessionId
         ? createRunContext({
           runId: nativeRunId,
