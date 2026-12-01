@@ -69,7 +69,7 @@ describe('run-dev-slot.sh --dry-run', () => {
     expect(error).toBeDefined();
     expect((error as { status?: number }).status).toBe(1);
     expect(outputText((error as { stderr?: unknown }).stderr)).toMatch(
-      /Usage: .*--background.*--dry-run/,
+      /Usage: .*--background.*--dry-run.*--fresh-user.*--isolated-home=<dir>/,
     );
   });
 
@@ -282,8 +282,111 @@ describe('run-dev-slot.sh --fresh-user', () => {
         runDryRun(['--unknown'], env);
         expect.fail('invalid arguments must fail');
       } catch (error) {
-        expect(outputText((error as { stderr?: unknown }).stderr)).toMatch(/Usage: .*--dry-run.*--fresh-user/);
+        expect(outputText((error as { stderr?: unknown }).stderr)).toMatch(/Usage: .*--dry-run.*--fresh-user.*--isolated-home=<dir>/);
       }
     });
+  });
+});
+
+describe('run-dev-slot.sh --isolated-home', () => {
+  function withStub(callback: (env: NodeJS.ProcessEnv, root: string) => void): void {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'isolated-slot-'));
+    const bin = path.join(root, 'bin');
+    mkdirSync(bin);
+    const stub = path.join(bin, 'pgrep');
+    writeFileSync(stub, '#!/bin/bash\nprintf \'%s\\n\' "$@" > "$PGREP_ARGS"\nexit "${PGREP_STATUS:-1}"\n');
+    chmodSync(stub, 0o755);
+    try {
+      callback({
+        PATH: `${bin}:${process.env.PATH ?? ''}`,
+        PGREP_ARGS: path.join(root, 'pgrep-args'),
+      }, root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it('prints HOME and the dev data dir for a dry-run launch', () => {
+    withStub((env, root) => {
+      const home = path.join(root, 'isolated home');
+      const dataDir = path.join(home, '.code-agent-dev');
+      const output = runDryRun(['3', '--open-only', `--isolated-home=${home}`], env);
+
+      expect(output.trim()).toBe(
+        `[run-dev-slot] would run: open --env HOME="${home}" --env CODE_AGENT_DATA_DIR="${dataDir}" "/Applications/Agent Neo Dev 3.app"`,
+      );
+      expect(readFileSync(env.PGREP_ARGS!, 'utf8')).toBe(
+        '-f\n/Applications/Agent Neo Dev 3.app/Contents/MacOS/\n',
+      );
+    });
+  });
+
+  it('keeps background flags after the isolated env', () => {
+    withStub((env, root) => {
+      const home = path.join(root, 'isolated');
+      const dataDir = path.join(home, '.code-agent-dev');
+      const output = runDryRun(['3', '--open-only', '--background', `--isolated-home=${home}`], env);
+
+      expect(output.trim()).toBe(
+        `[run-dev-slot] would run: open --env HOME="${home}" --env CODE_AGENT_DATA_DIR="${dataDir}" --env NEO_VERIFY_NO_FOREGROUND=1 -g -j "/Applications/Agent Neo Dev 3.app"`,
+      );
+    });
+  });
+
+  it.each(['.code-agent', '.code-agent/nested', '.code-agent-dev', '.code-agent-x'])(
+    'refuses an isolated home inside %s',
+    (suffix) => {
+      withStub((env, root) => {
+        const home = path.join(root, suffix);
+        let error: unknown;
+        try {
+          runDryRun(['3', '--open-only', `--isolated-home=${home}`], { ...env, HOME: root });
+        } catch (caught) {
+          error = caught;
+        }
+        expect(error).toBeDefined();
+        expect((error as { status?: number }).status).toBe(1);
+        expect(outputText((error as { stderr?: unknown }).stderr)).toBe(
+          'Error: --isolated-home must be outside the user data directory\n',
+        );
+        expect(outputText((error as { stdout?: unknown }).stdout)).not.toContain('would run');
+      });
+    },
+  );
+
+  it('refuses a symlink into protected user data', () => {
+    withStub((env, root) => {
+      const protectedRoot = path.join(root, '.code-agent');
+      mkdirSync(protectedRoot);
+      symlinkSync(protectedRoot, path.join(root, 'alias'));
+      expect(() => runDryRun(['3', '--open-only', `--isolated-home=${path.join(root, 'alias', 'nested')}`], {
+        ...env, HOME: root,
+      })).toThrow();
+      expect(readdirSync(protectedRoot)).toEqual([]);
+    });
+  });
+
+  it.each(['1', '3'])('refuses a running slot %s before the dry-run exit', (slot) => {
+    withStub((env) => {
+      const appName = slot === '1' ? 'Agent Neo Dev' : `Agent Neo Dev ${slot}`;
+      const home = path.join(os.tmpdir(), `isolated-running-${slot}`);
+      let error: unknown;
+      try {
+        runDryRun([slot, '--open-only', `--isolated-home=${home}`], { ...env, PGREP_STATUS: '0' });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeDefined();
+      expect((error as { status?: number }).status).toBe(1);
+      expect(outputText((error as { stderr?: unknown }).stderr)).toBe(
+        `Error: slot ${slot} (${appName}) already running; quit it first\n`,
+      );
+      expect(outputText((error as { stdout?: unknown }).stdout)).not.toContain('would run');
+    });
+  });
+
+  it('lists the flag in the header', () => {
+    const usage = readFileSync(SCRIPT, 'utf8');
+    expect(usage).toContain('bash scripts/run-dev-slot.sh [N] --isolated-home=<dir>');
   });
 });
