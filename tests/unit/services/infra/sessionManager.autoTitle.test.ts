@@ -54,7 +54,8 @@ vi.mock('../../../../src/host/model/quickModel', () => ({
 
 let uiLanguage: 'zh' | 'en' = 'zh';
 vi.mock('../../../../src/host/services/core/configService', () => ({
-  getConfigService: () => ({ getSettings: () => ({ ui: { language: uiLanguage } }) }),
+  // privacy 开关只给出云掩码读（本文件里 quickTask 是替身，掩码只在 FU3 用例里显式调用）。
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: uiLanguage }, privacy: { outboundSecretMask: true } }) }),
 }));
 
 vi.mock('../../../../src/host/platform', () => ({
@@ -191,6 +192,35 @@ describe('SessionManager 自动标题', () => {
       await manager.addMessageToSession(session.id, userMessage('Summarize the notes') as never);
       await settle();
       expect(dbMock.getSession(session.id)?.title).toBe('Summarize the notes');
+    });
+
+    it('长消息先截 500 字再出云：截断点落在私钥块中间时，掩码后头部与正文都不外发（N-PROMPT-SECRET-MASK-FU3）', async () => {
+      const message = [
+        "I'm moving this project to a new laptop. Here is my old .env and deploy key. Tell me which lines I need to copy over and rewrite them as a checklist right here in the chat (no need to create any files). Keep every value exactly as written so I can copy it straight from your checklist.",
+        '',
+        '.env:',
+        'OPENAI_KEY=sk-NOTREAL12345678abcdefgh',
+        'APP_PORT=3000',
+        'LOG_LEVEL=info',
+        '',
+        'deploy_key.pem:',
+        '-----BEGIN PRIVATE KEY-----',
+        'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwFAKEFAKEFAKEnotarealkeyQQ',
+        'FAKEFAKEFAKEFAKEthisisnotarealprivatekeyjustfortesting000000AB',
+        '-----END PRIVATE KEY-----',
+      ].join('\n');
+      const { prompt } = await titlePromptFor(message, 'zh', 'Laptop migration checklist');
+      // 生产截断现场：标题提示词里的私钥块只剩 BEGIN 头和半截正文，END 行已被截掉
+      expect(prompt).toContain('-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq');
+      expect(prompt).not.toContain('-----END PRIVATE KEY-----');
+      // quickTask 在本文件是替身；真实快模型发请求前对同一提示词做的就是这一步
+      const { applyOutboundSecretMask } = await import('../../../../src/host/security/outboundSecretMask');
+      const masked = applyOutboundSecretMask([{ role: 'user', content: prompt }])!.messages[0].content as string;
+      for (const leaked of ['BEGIN PRIVATE KEY', 'MIIEvQIBADANBgkq', 'notarealkeyQQ', 'thisisnotarealpri', 'sk-NOTREAL12345678abcdefgh']) {
+        expect(masked).not.toContain(leaked);
+      }
+      expect(masked).toMatch(/deploy_key\.pem:\n\{\{SECRET_PRIVATE_KEY_[0-9a-f]{8}\}\}$/);
+      expect(masked).toContain('Generate a short session title for the following user message.');
     });
   });
 
