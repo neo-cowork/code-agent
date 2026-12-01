@@ -180,34 +180,8 @@ function sessionTaskOutcome(result: { ok: boolean; meta?: Record<string, unknown
 /** Returns the task's toolCallId (the key its background row carries) when the handoff succeeded. */
 async function handOffInThisTurn(ctx: RuntimeContext): Promise<HandoffTurnResult | undefined> {
   const userText = verbatimUserRequest(ctx);
-  // The registry loads the browser pool. Only load it when the foreground turn hands off.
-  const { getKeptBrowserRegistry } = await import('../../services/surfaceExecution/keptBrowserRegistry');
-  const parked = getKeptBrowserRegistry().getParkedAlive(ctx.sessionId);
-  let earlierRequest = '';
-  let plan = userText;
-  if (parked) {
-    const earlier = ctx.messages.findLast((message) => (
-      message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp < parked.keptAt
-    ));
-    earlierRequest = stripTelemetryRecoveryNoticeOrResidue(extractUserRequest(earlier?.content ?? '')).trim();
-    plan += '\n\nThe user is continuing the earlier browser task. Neo kept its browser window open for them on '
-      + `${JSON.stringify(parked.title)} <${parked.url}>. Read that page with browser actions (the window is reused) `
-      + 'and finish the earlier request from what it shows now. Do not navigate again and do not fetch the page '
-      + 'with shell commands or any other way.';
-  }
   const turnId = turnKey(ctx);
-  const title = handoffTitle(earlierRequest || userText);
   const stableKey = `fg-handoff:${ctx.sessionId}:${turnId}`;
-  const args: Record<string, unknown> = {
-    title,
-    short_name: '交接',
-    lane_key: stableKey,
-    submission_key: stableKey,
-    prompt: buildDelegatedTaskPrompt(plan, earlierRequest ? `${earlierRequest}\n\n${userText}` : userText),
-    // 槽位已满时排队。主机交接后面没有模型轮次去转述「排队 / 替换 / 暂不创建」，
-    // 那条提问没人答时不建任务，却照样以 ok 收尾。
-    queue_when_full: true,
-  };
   const delegatedWorkspace = delegationWorkspace(ctx);
   const toolContext: ToolContext = {
     sessionId: ctx.sessionId,
@@ -228,6 +202,32 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<HandoffTurnResult
     executionIntent: ctx.executionIntent,
   };
   try {
+    // Only a handoff with a workspace can spawn, and loading the registry initializes the browser pool.
+    const parked = delegatedWorkspace.workspaceScope
+      ? (await import('../../services/surfaceExecution/keptBrowserRegistry')).getKeptBrowserRegistry().getParkedAlive(ctx.sessionId)
+      : null;
+    let earlierRequest = '';
+    let plan = userText;
+    if (parked) {
+      const earlier = ctx.messages.findLast((message) => (
+        message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp < parked.keptAt
+      ));
+      earlierRequest = stripTelemetryRecoveryNoticeOrResidue(extractUserRequest(earlier?.content ?? '')).trim();
+      plan += '\n\nThe user is continuing the earlier browser task. Neo kept its browser window open for them on '
+        + `${JSON.stringify(parked.title)} <${parked.url}>. Read that page with browser actions (the window is reused) `
+        + 'and finish the earlier request from what it shows now. Do not navigate again and do not fetch the page '
+        + 'with shell commands or any other way.';
+    }
+    const args: Record<string, unknown> = {
+      title: handoffTitle(earlierRequest || userText),
+      short_name: '交接',
+      lane_key: stableKey,
+      submission_key: stableKey,
+      prompt: buildDelegatedTaskPrompt(plan, earlierRequest ? `${earlierRequest}\n\n${userText}` : userText),
+      // 槽位已满时排队。主机交接后面没有模型轮次去转述「排队 / 替换 / 暂不创建」，
+      // 那条提问没人答时不建任务，却照样以 ok 收尾。
+      queue_when_full: true,
+    };
     // Dynamic: TaskManager imports AgentOrchestrator, which must not cycle back while this module loads.
     const { executeDelegateTask } = await import('../../tools/modules/commandCenter/sessionCommandCenter');
     const { getSessionCommandCenter } = await import('../../services/commandCenter/sessionCommandCenter');
