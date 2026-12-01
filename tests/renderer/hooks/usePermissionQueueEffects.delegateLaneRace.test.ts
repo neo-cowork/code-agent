@@ -109,7 +109,7 @@ describe('delegate_task lane approval vs foreground stream_end (F06 a2 order)', 
     { source: 'delegate_task lane', identity: { backgroundLane: true as const } },
     { source: 'spawn_agent helper', identity: { agentId: 'subagent-bg-1', runId: 'reminder-helper-run' } },
   ])('restores a reminders_create card from a $source after foreground completion and a session switch', ({ identity }) => {
-    const request: PermissionRequest = {
+    const request: PermissionRequest & { details: { title: string } } = {
       ...foregroundRequest(),
       ...identity,
       id: 'perm-reminder',
