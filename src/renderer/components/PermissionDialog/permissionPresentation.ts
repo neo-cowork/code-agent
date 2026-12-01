@@ -65,7 +65,7 @@ const ECHO_WORD = String.raw`"(?:\$\?|[^"\\$\x60\r\n])*"|\$\?|${BARE_WORD}|${SIN
 const QUIET_REDIRECT = String.raw`(?:2>&1|[12]?>[ \t]*/dev/null)`;
 const DELETE_SEGMENT = new RegExp(
   String.raw`[ \t]*(?:rm[ \t]+(?:(?:-[fvrR]+|--force|--recursive)[ \t]+)*(?<endOptions>--[ \t]+)?(?<operands>(?:${DELETE_WORD})(?:[ \t]+(?:${DELETE_WORD}))*?)`
-  + String.raw`|cd[ \t]+(?<directory>${DELETE_WORD})|echo(?:[ \t]+(?:${ECHO_WORD}))*|ls(?:[ \t]+(?:${DELETE_WORD}))*|pwd|true)`
+  + String.raw`|cd[ \t]+(?<directory>${DELETE_WORD})(?=[ \t;&]|$)|echo(?:[ \t]+(?:${ECHO_WORD}))*|ls(?:[ \t]+(?:${DELETE_WORD}))*|pwd|true)`
   + String.raw`(?:[ \t]*${QUIET_REDIRECT})*[ \t]*(?<separator>&&|;|$)`,
   'gyu',
 );
@@ -82,7 +82,8 @@ function displayableDeleteTargets(command: string, parsed: RmCommandTargets) {
     if (groups.directory) {
       if (index !== 0 || groups.separator !== '&&') return undefined;
       directory = groups.directory.replace(/^(["'])(.*)\1$/u, '$2');
-      if (!/^(?:\/|~\/|\.\.?\/)/u.test(directory) || /[*?[{\x60$]/u.test(directory)) return undefined;
+      const knownDirectory = /^(?:\/|\.\.?\/)/u.test(directory) || groups.directory.startsWith('~/');
+      if (!knownDirectory || /[*?[{\x60$]/u.test(directory)) return undefined;
     }
     for (const [word] of (groups.operands ?? '').matchAll(words)) {
       const quoted = word.startsWith('"') || word.startsWith("'");
@@ -90,14 +91,16 @@ function displayableDeleteTargets(command: string, parsed: RmCommandTargets) {
       if (path !== (quoted ? word.slice(1, -1) : word)) return undefined;
       if (!groups.endOptions && path !== '-' && path.startsWith('-')) return undefined;
       if (!quoted && path.startsWith('~') && !path.startsWith('~/')) return undefined;
-      operands.push({
-        path: directory && !/^(?:\/|~\/)/u.test(path) ? `${directory.replace(/\/$/u, '')}/${path}` : path,
-        glob: !quoted && GLOB_PATTERN.test(word),
-      });
+      const usesHomePrefix = path.startsWith('~/');
+      const relative = !path.startsWith('/') && (quoted || !usesHomePrefix);
+      let displayPath = quoted && usesHomePrefix ? `./${path}` : path;
+      if (directory && relative) displayPath = `${directory.replace(/\/$/u, '')}/${path}`;
+      operands.push({ path: displayPath, glob: !quoted && GLOB_PATTERN.test(word) });
     }
     // With cd, a semicolon before rm would let deletion run after cd failed.
     if (directory && operands.length === 0 && groups.separator !== '&&') return undefined;
     consumed += segment.length;
+    if (groups.separator === '&&' && consumed === trimmed.length) return undefined;
   }
   return consumed === trimmed.length && operands.length === parsed.targets.length ? operands : undefined;
 }

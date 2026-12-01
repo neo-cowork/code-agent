@@ -123,6 +123,25 @@ describe('PermissionCard delete target fallback', () => {
   afterEach(cleanup);
 
   it.each([
+    'cd "~/Desktop" && rm a.log',
+    'cd /somedir2>&1 && rm a.log',
+    'rm a.log &&',
+  ])('keeps the full command when the delete shape is uncertain: %s', (command) => {
+    const request: PermissionRequest = {
+      id: 'delete-request',
+      tool: 'Bash',
+      type: 'command',
+      argsPreview: command,
+      details: { command },
+      timestamp: 1,
+    };
+    render(<PermissionCard requestOverride={request} sessionIdOverride="session-current" />);
+    expect(screen.getByText('运行命令', { exact: true })).toBeTruthy();
+    const details = screen.getByTestId('permission-card-details-scroll');
+    expect(within(details).getByText(command, { exact: true })).toBeTruthy();
+  });
+
+  it.each([
     'rm a.log *.log "$LOG"',
     'printf "%s" a.log | rm a.log *.log',
     'rm a.log *.log "$(pwd)"',
