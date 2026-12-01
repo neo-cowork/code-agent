@@ -46,16 +46,6 @@ function isTerminalErrorEvent(event: AgentEvent): boolean {
     && payload.terminal !== false;
 }
 
-/**
- * 直连轮里发给其他窗口的审批事件：已裁决（resolved）的只让它们收卡，不带 decision——
- * 决定记在发起窗口自己的存证里，别的窗口按 decision 再记一次会重复。
- */
-function approvalMirrorData(data: unknown): unknown {
-  if (!isRecord(data) || data.resolved !== true || !('decision' in data)) return data;
-  const { decision: _decision, ...rest } = data;
-  return rest;
-}
-
 export class AgentRunController {
   private runSettled = false;
   /** SSE 断开后 run 继续，事件改走全局广播，供重连客户端接收。 */
@@ -140,8 +130,9 @@ export class AgentRunController {
       || this.shouldBroadcastAfterStreamClosed(event);
     // 审批请求是唯一要让「同会话的其他窗口」也看到的直连轮事件：直连轮的事件只写发起窗口的
     // 响应流，别的窗口（先打开、或在审批卡出现前就连上的）永远收不到，行上就不会标「需要授权」，
-    // 静默 2 分钟后被误报「暂无进展」（N-WF-STALL-SPAWN-AGENT-RW1201）。发起窗口会收到两份，
-    // renderer 按请求 id 去重（applyPermissionQueueEvent hasPermissionRequest）。
+    // 静默 2 分钟后被误报「暂无进展」（N-WF-STALL-SPAWN-AGENT-RW1201）。发起窗口会收到两份：
+    // 镜像副本与流上那份内容、seq 完全一致，renderer 的序号派发器（ipcService）留先到的、丢后到的，
+    // 所以绝不能改内容（例如去掉 resolved 事件的 decision，先到的副本会顶掉带 decision 的流上那份）。
     const mirrorsApproval = !broadcastsEverything && event === 'permission_request';
     if (broadcastsEverything || mirrorsApproval) {
       // 必须包成 agent:event 信封再广播，不能把原始事件名当 channel 直接发。
@@ -164,7 +155,7 @@ export class AgentRunController {
         : this.deps.sessionId;
       broadcastSSE(IPC_CHANNELS.AGENT_EVENT, envelopeWebAgentEvent(sessionId, {
         type: event as AgentEvent['type'],
-        data: (mirrorsApproval ? approvalMirrorData(data) : data) as AgentEvent['data'],
+        data: data as AgentEvent['data'],
         // 这几个调用方（task_start / tool_warning / tool_call_local）不过 batcher，
         // data 里没有 sessionId；缺了它 renderer 会把事件误算到当前会话头上。
       } as AgentEvent, typeof payload?.seq === 'number' ? payload.seq : undefined));

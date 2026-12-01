@@ -82,7 +82,7 @@ describe('直连轮的审批请求镜像到全局广播', () => {
     expect(secondWindow.frames.join('')).not.toContain('tool_call_start');
   });
 
-  it('已裁决的审批镜像给别的窗口时去掉 decision（只收卡，不替它们记一笔存证）', () => {
+  it('已裁决的审批镜像副本与流上那份内容、seq 完全一致（含 decision）：renderer 序号派发器留先到的，不丢终态', () => {
     const { controller, direct, secondWindow } = setup();
     controller.emitAgentEvent({
       type: 'permission_request',
@@ -90,12 +90,16 @@ describe('直连轮的审批请求镜像到全局广播', () => {
     } as never);
     controller.flush();
 
-    const seen = parsedFrames(secondWindow.frames).filter((frame) => frame.args.type === 'permission_request');
-    expect(seen).toHaveLength(1);
-    const mirrored = seen[0].args.data as Record<string, unknown>;
-    expect(mirrored.resolved).toBe(true);
-    expect('decision' in mirrored).toBe(false);
-    // 发起窗口自己那份原样保留 decision
-    expect(direct.frames.join('')).toContain('"decision":"timeout"');
+    const mirrored = parsedFrames(secondWindow.frames).filter((frame) => frame.args.type === 'permission_request');
+    expect(mirrored).toHaveLength(1);
+    const onStream = direct.frames
+      .flatMap((frame) => frame.split('\n').filter((line) => line.startsWith('data: ')))
+      .map((line) => JSON.parse(line.slice('data: '.length)) as Record<string, unknown>);
+    expect(onStream).toHaveLength(1);
+    expect(mirrored[0].args.data).toEqual(onStream[0]);
+    expect((mirrored[0].args.data as Record<string, unknown>).decision).toBe('timeout');
+    // seq 由批处理器按会话游标派发，镜像副本沿用同一个
+    expect(typeof onStream[0].seq).toBe('number');
+    expect(mirrored[0].args.seq).toBe(onStream[0].seq);
   });
 });

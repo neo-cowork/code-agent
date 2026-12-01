@@ -26,6 +26,14 @@ vi.mock('../../../src/renderer/stores/backgroundTaskStore', () => ({
 
 import { AgentRunController } from '../../../src/web/routes/agentRunController';
 import { __resetSSEReplayBufferForTests, registerSSEClient, sseClients } from '../../../src/web/helpers/sse';
+import { installPermissionResponseHandler } from '../../../src/web/webPermissionResponseHandler';
+import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
+import {
+  listForegroundPermissionRequests,
+  registerForegroundPermissionIsland,
+  unregisterForegroundPermissionIsland,
+} from '../../../src/web/foregroundPermissionRegistry';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { applyPermissionQueueEvent } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
 import { useAgentRowStallLevels } from '../../../src/renderer/hooks/useAgentRowStallLevels';
 import { useSessionAgentRows } from '../../../src/renderer/hooks/useSessionAgentRows';
@@ -181,26 +189,53 @@ describe('第二个窗口的子代理行：等审批不被报「暂无进展」'
   });
 
   it('发起窗口答了审批：第二窗口收到不带 decision 的 resolved，行放行并重开完整软阈值窗口', async () => {
-    const { result } = renderHook(useRowLevel);
-    controller.emitAgentEvent({ type: 'permission_request', data: childWriteApproval } as never);
-    controller.flush();
-    for (const event of secondWindowEvents(secondWindow.frames)) deliverToSecondWindow(event);
-    await tick(125_000);
-    expect(result.current.hold).toBe('approval');
+    // 请求由真实权限岛发出（发起窗口的流开着），答复走真实 web handler（和点「允许」同一条链）
+    const settings = { permissions: { autoApprove: { read: true, write: false, execute: false, network: false }, devModeAutoApprove: false } };
+    const island = new OrchestratorPermissionIsland({
+      getSettings: (() => settings) as never,
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      onEvent: (event) => controller.emitAgentEvent(event as never),
+    });
+    registerForegroundPermissionIsland(SESSION_ID, island);
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+    installPermissionResponseHandler({
+      handlers,
+      pendingDevPermissions: new Map(),
+      getCurrentSessionId: () => SESSION_ID,
+      listPendingPermissionRequests: listForegroundPermissionRequests,
+      logger: { info: vi.fn(), warn: vi.fn() },
+    });
+    try {
+      const { result } = renderHook(useRowLevel);
+      const approval = island.requestPermission({
+        type: 'file_write', tool: 'Write', sessionId: SESSION_ID, agentId: AGENT_ID, runId: RUN_ID, reason: 'gate', details: {},
+      } as never);
+      controller.flush();
+      for (const event of secondWindowEvents(secondWindow.frames)) deliverToSecondWindow(event);
+      await tick(125_000);
+      expect(result.current).toEqual({ hold: 'approval', level: 'none' });
 
-    // 发起窗口点「允许」后，host 在 web handler 里补发的 resolved（无 decision）
-    const before = secondWindow.frames.length;
-    controller.emitAgentEvent({ type: 'permission_request', data: { ...childWriteApproval, resolved: true, decision: 'once' } } as never);
-    controller.flush();
-    const resolved = secondWindowEvents(secondWindow.frames.slice(before));
-    expect(resolved).toHaveLength(1);
-    expect((resolved[0].data as Record<string, unknown>).decision).toBeUndefined();
-    deliverToSecondWindow(resolved[0]);
+      const before = secondWindow.frames.length;
+      const requestId = island.listPendingRequests()[0]!.id;
+      await expect(handlers.get(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE)!(null, requestId, 'allow', SESSION_ID))
+        .resolves.toMatchObject({ success: true });
+      await expect(approval).resolves.toMatchObject({ approved: true });
+      const resolved = secondWindowEvents(secondWindow.frames.slice(before));
+      expect(resolved).toHaveLength(1);
+      expect(resolved[0].data).toMatchObject({ id: requestId, agentId: AGENT_ID, resolved: true });
+      expect((resolved[0].data as Record<string, unknown>).decision).toBeUndefined();
+      deliverToSecondWindow(resolved[0]);
 
-    expect(useAppStore.getState().pendingPermissionRequest).toBeNull();
-    expect(result.current.hold).toBeUndefined();
-    expect(result.current.level).toBe('none'); // 放行后重新计时，不是立刻亮提示
-    await tick(125_000);
-    expect(result.current.level).toBe('quiet');
+      expect(useAppStore.getState().pendingPermissionRequest).toBeNull();
+      expect(result.current.hold).toBeUndefined();
+      expect(result.current.level).toBe('none'); // 放行后重新计时，不是立刻亮提示
+      await tick(125_000);
+      expect(result.current.level).toBe('quiet');
+    } finally {
+      island.drainPendingPermissions();
+      unregisterForegroundPermissionIsland(SESSION_ID, island);
+    }
   });
 });
