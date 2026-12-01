@@ -7,7 +7,7 @@ import { createDefaultCronJobDraft } from './types';
 import { localCronTimezone } from './localTimezone';
 import type { TemplateCopy } from '../../../i18n/cronWatchTemplateCopy';
 import { cronCenterEn } from '../../../i18n/cronCenter';
-import { enAgentPrompt, enTagsText, enUnregisteredCopy } from './cronTemplatesEn';
+import { enAgentPrompt, enTagsText, enUnregisteredCopy, enUrgencyCriteria } from './cronTemplatesEn';
 import { parseSchedulePeriodWords } from './schedulePeriodWords';
 
 /** 模板草稿的语言档：zh 为存量行为；en 的 name/description 取 cronCenter.templates 英文词条，agentPrompt 取 cronTemplatesEn。 */
@@ -111,6 +111,14 @@ const MORNING_TRIAGE_DRAFTING_BLOCK =
   '不要调用 mail_send 或 mail_draft，也不要调用 calendar_create_event、calendar_update_event、calendar_delete_event，以及任何会新建、修改或删除日程的工具；草稿只写在这份晨报里，不要发出去。' +
   '最后单独一行告诉用户：想把某一封存进邮箱，在这个对话里回复「存草稿 N」，N 是草稿序号。';
 
+/**
+ * 晨间分诊缺省带的紧急判据（绑不绑角色都带）：复用 urgencyCriteria 通知门——结果显式
+ * 声明 can_wait/fyi 的早晨不弹完成通知，must_today、缺头、乱头照常通知。用户在编辑器
+ * 清空「紧急判据」即回到每轮都通知。en 档对译见 cronTemplatesEn 的 enUrgencyCriteria。
+ */
+const MORNING_TRIAGE_URGENCY_CRITERIA =
+  '今天之内必须由我本人回复、决定或到场的事（例如今天截止的事项）才算今天必须处理；只有这类事才通知我';
+
 function morningTriageDraft(values: Record<string, string> | undefined): CronJobDraft {
   const roleId = values?.roleId?.trim() ?? '';
   const draft = makeDraft({
@@ -124,6 +132,7 @@ function morningTriageDraft(values: Record<string, string> | undefined): CronJob
     actionType: 'agent',
     agentType: 'default',
     agentPrompt: MORNING_TRIAGE_BASE_PROMPT,
+    agentUrgencyCriteria: MORNING_TRIAGE_URGENCY_CRITERIA,
   });
   if (!roleId) return draft;
   return {
@@ -378,6 +387,8 @@ function withLanguage(template: CronTemplate): CronTemplate {
       // （group-listen：提示词即用户输入）保持草稿原文
       const enPrompt = enAgentPrompt(template.id, values);
       const enTags = enTagsText(template.id);
+      // 缺省紧急判据会进保存前复述卡与编辑器，en 档同样换成手写英文版
+      const enUrgency = enUrgencyCriteria(template.id);
       return {
         ...draft,
         // 生成的任务名：专用 en 名（无词条模板）优先于卡片展示名，卡片文案可以单独改而不动任务名
@@ -385,6 +396,7 @@ function withLanguage(template: CronTemplate): CronTemplate {
         description,
         ...(enTags !== undefined ? { tagsText: enTags } : {}),
         ...(enPrompt !== undefined ? { agentPrompt: enPrompt } : {}),
+        ...(enUrgency !== undefined ? { agentUrgencyCriteria: enUrgency } : {}),
       };
     },
   };

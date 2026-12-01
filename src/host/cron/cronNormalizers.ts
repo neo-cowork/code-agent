@@ -23,7 +23,7 @@ import { isCronPermissionDeniedMarker, isUserOnlyCronDenial } from '../../shared
 import type { CronPermissionDeniedMarker, CronUrgency } from '../../shared/contract/sessionAutomation';
 
 import { filterReadOnlyCronArtifacts, type CronRunArtifactContext } from './cronRunArtifacts';
-import type { UnattendedApprovalDenial } from '../agent/unattendedApprovalTerminal';
+import type { DeniedApprovalReplayResult, UnattendedApprovalDenial } from '../../shared/contract/cron';
 
 export interface CronAgentActionResult {
   agentType: string;
@@ -37,6 +37,8 @@ export interface CronAgentActionResult {
   urgencyRaw?: string;
   /** 无人值守审批 30 分钟无人批准而降级拒绝的步骤（run 仍 completed），保留原因码供执行记录追溯。 */
   unattendedApprovalDenials?: UnattendedApprovalDenial[];
+  /** 用户批准并单独重跑超时拒绝步骤后补回的结果。 */
+  deniedApprovalReplays?: DeniedApprovalReplayResult[];
   /**
    * notifyWhen 判据未满足的安静成功轮（N-CRON-RESTATE-HUMAN-WHEN）：跳过完成
    * 系统通知与通道推送。与 skipped 不同——执行仍 completed、仍进历史与待过目
