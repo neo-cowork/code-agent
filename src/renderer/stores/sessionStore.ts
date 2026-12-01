@@ -124,6 +124,7 @@ function normalizeSession(session: Session & {
     turnCount: session.turnCount || 0,
     workbenchSnapshot: session.workbenchSnapshot || deriveSessionWorkbenchSnapshot([], {
       workingDirectory: session.workingDirectory ?? null,
+      locale: useAppStore.getState().language === 'en' ? 'en' : 'zh',
     }),
   };
 }
@@ -137,6 +138,7 @@ function deriveCurrentSessionMeta(session: SessionWithMeta, messages: Message[])
     turnCount: Math.max(session.turnCount, nextTurnCount),
     workbenchSnapshot: deriveSessionWorkbenchSnapshot(visibleMessages, {
       workingDirectory: session.workingDirectory ?? null,
+      locale: useAppStore.getState().language === 'en' ? 'en' : 'zh',
     }),
   };
 }
