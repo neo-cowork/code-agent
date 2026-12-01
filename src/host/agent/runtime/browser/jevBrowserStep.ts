@@ -14,6 +14,7 @@ import {
   type JevChoiceAnswer,
   type JevNoulAnswer,
   type JevSystemOneCall,
+  type JevTypeValueMiss,
 } from '../../../../shared/constants/jevQuestions';
 import { resolveJevRoute } from '../../../model/providers/typesafeProvider';
 import { detectBrowserChallenge } from '../../../../shared/utils/browserChallengeDetection';
@@ -28,6 +29,8 @@ import {
   type PreparedJevSnapshot,
 } from '../../../services/infra/browser/jevBrowserSnapshotPrep';
 import type { ToolContext, ToolExecutionResult } from '../../../tools/types';
+import type { Logger } from '../../../protocol/tools';
+import { createLogger } from '../../../services/infra/logger';
 import { BROWSER_RISK_KEYWORD, markBrowserJevHandback } from './jevBrowserRisk';
 import {
   evaluateJevAssertions,
@@ -94,14 +97,16 @@ interface JevBrowserStepRunInput {
   browserService?: BrowserService;
 }
 
+const logger = createLogger('JevBrowserStep', { lane: 'browser' });
+
 interface JevBrowserStepDriver {
-  run(input: JevBrowserStepRunInput, context: ToolContext): Promise<ToolExecutionResult>;
+  run(input: JevBrowserStepRunInput, context: ToolContext & { logger?: Pick<Logger, 'warn'> }): Promise<ToolExecutionResult>;
 }
 
 interface JevBrowserStepLoopDeps {
   systemOne: JevSystemOneCall;
   host: JevBrowserHost;
-  quickType?: (prompt: string) => Promise<string | null>;
+  quickType?: (prompt: string) => Promise<string | JevTypeValueMiss>;
   now?: () => number;
   mutate?: 'done1' | 'empty-window';
 }
@@ -110,7 +115,7 @@ interface JevBrowserStepDriverDeps {
   systemOne: JevSystemOneCall;
   host?: JevBrowserHost;
   browserService?: BrowserService;
-  quickType?: ((prompt: string) => Promise<string | null>) | null;
+  quickType?: ((prompt: string) => Promise<string | JevTypeValueMiss>) | null;
   now?: () => number;
   mutate?: 'done1' | 'empty-window';
 }
@@ -597,7 +602,7 @@ async function runJevBrowserStepLoop(
         await deps.host.clickTargetRef(target.targetRef);
       } else if (applied.operation === 'type' && target) {
         const value = await generateTypeValue(task, target, deps.quickType);
-        if (value == null) return finish('fallback', 'type_value_unavailable');
+        if (typeof value !== 'string') return finish('fallback', value.miss);
         await deps.host.typeTargetRef(target.targetRef, value);
       } else if (applied.operation === 'scroll_down') {
         await deps.host.scroll('down');
@@ -660,8 +665,8 @@ async function runJevBrowserStepLoop(
 async function generateTypeValue(
   task: string,
   target: JevCandidate,
-  quickType?: (prompt: string) => Promise<string | null>,
-): Promise<string | null> {
+  quickType?: (prompt: string) => Promise<string | JevTypeValueMiss>,
+): Promise<string | JevTypeValueMiss> {
   if (!quickType) {
     const quoted = task.match(/`([^`]{1,80})`/);
     return quoted ? quoted[1] : task.slice(0, 80);
@@ -692,9 +697,21 @@ function createJevBrowserStepDriver(call: JevSystemOneCall, extra?: JevBrowserSt
       const host = resolveJevBrowserHost(extra, input);
       if (!host) return jevBrowserStepUnarmedResult();
       const { quickTask } = await import('../../../model/quickModel');
-      const defaultQuickType = async (prompt: string) => {
+      const defaultQuickType = async (prompt: string): Promise<string | JevTypeValueMiss> => {
         const generated = await quickTask(prompt, 64, context.abortSignal);
-        return generated.success ? (generated.content || '').trim() || null : null;
+        const stepLogger = context.logger ?? logger;
+        if (!generated.success) {
+          stepLogger.warn('browser jev step quick type failed', {
+            failureReason: generated.failureReason,
+          });
+          return { miss: 'type_value_request_failed' };
+        }
+        const value = (generated.content || '').trim();
+        if (!value) {
+          stepLogger.warn('browser jev step quick type returned blank content');
+          return { miss: 'type_value_empty' };
+        }
+        return value;
       };
       const result = await runJevBrowserStepLoop(input, context, {
         systemOne: extra?.systemOne ?? call,
@@ -717,7 +734,7 @@ export function resolveBrowserJevStep(deps?: {
   host?: JevBrowserHost;
   browserService?: BrowserService;
   mutate?: 'done1' | 'empty-window';
-  quickType?: ((prompt: string) => Promise<string | null>) | null;
+  quickType?: ((prompt: string) => Promise<string | JevTypeValueMiss>) | null;
   now?: () => number;
 }): JevBrowserStepDriver | undefined {
   if (!isBrowserJevStepEnabled()) return undefined;
