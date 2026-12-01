@@ -32,6 +32,8 @@ import type { ScriptRunAgentSnapshot, ScriptRunSnapshot } from '@shared/contract
 import type { SwarmRunAgentRecord } from '@shared/contract/swarmTrace';
 import type { Task } from '@shared/contract/backgroundTask';
 import { describeBackgroundFailure } from '@shared/taskReasonLanguage';
+import { matchProjectTrustFailure } from '@shared/utils/cronFailureClassification';
+import { cronTrustFailureGuidance } from '../i18n/cronTrustFailure';
 import type { TaskBlockedCategory } from '@shared/contract/planning';
 import {
   getLongTaskStatusLabel,
@@ -330,6 +332,7 @@ function formatOutputRefStep(ref: TaskRecordOutputRef, t: Translations): string 
 
 interface BackgroundTaskResume {
   hint?: string;
+  failureNextStep?: string;
   /** 失败原因是 raw 日志、被语义化清洗掉时的类别；渲染层用 taskBlockedReason[category] 兜底 */
   blockedCategory?: TaskBlockedCategory;
   /** 失败原因的类别（无论原因是否被清洗掉都给）；渲染层据此给「下一步」 */
@@ -342,6 +345,12 @@ function backgroundTaskResumeHint(
   // 完成产物由会话流承担唯一展示；右侧概览只保留“已完成”状态。
   // 这里若再返回 final ref/summary，TaskPanel 会把同一产物重新做成结果卡。
   if (task.status === 'completed') return {};
+  const trust = task.failure?.message && matchProjectTrustFailure(task.failure.message);
+  if (trust) {
+    const { trustKind, folderName } = trust.classification;
+    const { reason, nextStep } = cronTrustFailureGuidance(language, trustKind, folderName);
+    return { hint: reason, failureNextStep: nextStep };
+  }
   const t = languages[language];
   const recoveryPlan = recordFromMetadata(task.metadata, 'recoveryPlan');
   const recoverySummary = typeof recoveryPlan?.summary === 'string' ? recoveryPlan.summary : null;
@@ -435,7 +444,8 @@ export function buildLedgerTaskRecords(tasks: Task[], currentSessionId: string |
         resumeHint: resume.hint,
         ...(resume.blockedCategory ? { resumeHintCategory: resume.blockedCategory } : {}),
         ...(resume.failureCategory ? { failureCategory: resume.failureCategory } : {}),
-        ...(failureMessage && failureMessage !== resume.hint ? { failureDetail: failureMessage } : {}),
+        ...(resume.failureNextStep ? { failureNextStep: resume.failureNextStep } : {}),
+        ...(failureMessage && failureMessage !== resume.hint && !resume.failureNextStep ? { failureDetail: failureMessage } : {}),
         outputRefs,
       };
     });
