@@ -256,7 +256,13 @@ async function saveFilePart(
       callback(null, chunk);
     },
   });
-  await pipeline(download.content, counter, createWriteStream(target));
+  try {
+    await pipeline(download.content, counter, createWriteStream(target));
+  } catch (error) {
+    // Leave no half-written file behind when the connection drops mid-part.
+    await fs.rm(target, { force: true });
+    throw error;
+  }
   return written;
 }
 

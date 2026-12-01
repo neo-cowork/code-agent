@@ -147,6 +147,8 @@ function startFakeImap(options: {
   messages?: FakeMessage[];
   select?: 'ok' | 'unsafe-without-id' | 'imap-disabled';
   acceptLogin?: boolean;
+  /** "uid:section" whose second chunk is never sent: the connection drops instead. */
+  dropAfterFirstChunk?: string;
 }): Promise<FakeImap> {
   const commands: string[] = [];
   const fetched: string[] = [];
@@ -173,6 +175,10 @@ function startFakeImap(options: {
         for (const body of items.matchAll(/BODY(?:\.PEEK)?\[([^\]]*)\](?:<(\d+)\.(\d+)>)?/gi)) {
           const key = body[1].toUpperCase();
           fetched.push(`${message.uid}:${key}`);
+          if (options.dropAfterFirstChunk === `${message.uid}:${key}` && Number(body[2] ?? 0) > 0) {
+            socket.destroy();
+            return;
+          }
           let data = section(message, key);
           let origin = '';
           if (body[2] !== undefined) {
@@ -639,6 +645,29 @@ describe('mailbox connector over a fake IMAP server', () => {
     expect(server.fetched.filter((key) => key.startsWith('9:3'))).toEqual([]);
     await fs.rm(dir, { recursive: true, force: true });
   }, 60_000);
+
+  it('removes a half-written attachment when the connection drops in the middle of it', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-drop-'));
+    const server = await startFakeImap({
+      dropAfterFirstChunk: '9:2',
+      messages: [{
+        uid: 9,
+        subject: 'Cut off',
+        seen: false,
+        parts: [
+          { type: 'text/plain', text: 'One big file.' },
+          { type: 'application/pdf', filename: 'big.pdf', content: Buffer.alloc(200_000, 7) },
+        ],
+      }],
+    });
+    open.push(server);
+    const connector = useConnector(memoryStore(accountFor(server.port), CODE));
+    await expect(connector.execute('read_message', { uid: 9, attachmentDir: dir })).rejects.toMatchObject({ code: 'network' });
+    // The first chunk was served before the drop, so a file had been started.
+    expect(server.fetched.filter((key) => key === '9:2').length).toBeGreaterThan(1);
+    expect(await fs.readdir(dir)).toEqual([]);
+    await fs.rm(dir, { recursive: true, force: true });
+  });
 
   it('does not write direct-mailbox attachments when the write approval is denied', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mailbox-deny-'));
