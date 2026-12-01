@@ -1,5 +1,5 @@
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
 import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedReason } from '@shared/contract';
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '@shared/constants/cronErrors';
@@ -75,6 +75,7 @@ interface CronExecutionDetailProps {
   /** 等批准运行（N-CRON-UNATTENDED-BASH-PARK-STUCK）：状态 chip 换 amber 徽章 + 一句提示 + 去处理。 */
   awaitingRun?: Pick<AwaitingApprovalRun, 'executionId' | 'tool' | 'commandPreview'> | null;
   onReviewAwaiting?: () => void;
+  revealProjectTrustFailure?: boolean;
 }
 
 export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
@@ -85,6 +86,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   hasRunBudget = false,
   awaitingRun = null,
   onReviewAwaiting,
+  revealProjectTrustFailure = false,
 }) => {
   const { t, language } = useI18n();
   const cc = t.cronCenter;
@@ -98,6 +100,10 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const [isOpeningSession, setIsOpeningSession] = useState(false);
   const [isRerunning, setIsRerunning] = useState(false);
   const [stopReason, setStopReason] = useState<{ sessionId: string; text: string } | null>(null);
+  const projectTrustFailure = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (revealProjectTrustFailure) projectTrustFailure.current?.scrollIntoView({ block: 'center' });
+  }, [revealProjectTrustFailure, execution?.id, execution?.error]);
   const reasonSessionId = execution && (execution.status === 'interrupted' || execution.status === 'failed')
     ? execution.sessionId
     : undefined;
@@ -398,7 +404,11 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
       )}
 
       {failureSentence && (
-        <section className="mt-4" data-testid="cron-failure-plain">
+        <section
+          ref={classified?.kind === 'project_trust' ? projectTrustFailure : undefined}
+          className="mt-4"
+          data-testid="cron-failure-plain"
+        >
           <h5 className="mb-2 text-xs font-medium uppercase tracking-wide text-badge-danger">{cc.execError}</h5>
           <p className="text-sm text-zinc-100" data-testid="cron-failure-sentence">{failureSentence}</p>
           {action === 'model' && (

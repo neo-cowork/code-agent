@@ -25,6 +25,7 @@ import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
 import {
   BACKGROUND_HANDOFF_PENDING_REPLY,
   BACKGROUND_HANDOFF_SENTENCE,
+  BACKGROUND_STILL_RUNNING_SENTENCE,
 } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import {
   getToolLedgerSink,
@@ -190,7 +191,7 @@ function responseOf(calls: Array<{ id: string; name: string; arguments: Record<s
   return { type: 'tool_use', content: '', toolCalls: calls } as unknown as ModelResponse;
 }
 
-function prepare(prompt: string, overrides: Record<string, unknown> = {}) {
+function prepare(prompt: string, overrides: Record<string, unknown> = {}, turnId = 'turn-1') {
   const ctx = buildCtx({
     foregroundToolFace: true,
     workspaceScope: WORKSPACE,
@@ -199,7 +200,7 @@ function prepare(prompt: string, overrides: Record<string, unknown> = {}) {
     ...overrides,
   });
   (ctx.turn as TurnState).beginRun(prompt);
-  (ctx.turn as TurnState).beginTurn('turn-1', 'iteration-1');
+  (ctx.turn as TurnState).beginTurn(turnId, 'iteration-1');
   return ctx;
 }
 
@@ -529,6 +530,40 @@ describe('foreground narrowing gate', () => {
     expect(ledgerEvents.filter((row) => row.toolName === 'delegate_task')).toHaveLength(0);
   });
 
+  it('a follow-up handoff of the same deliverable does not start a second background task', async () => {
+    const firstPrompt = '生成10页门店销售汇报PPT。写成 门店销售汇报-2026Q3.pptx，请用 Bash 写到工作区';
+    const ctx1 = prepare(firstPrompt);
+    const deps1 = buildDeps(ctx1);
+    const bash = { id: 'bash-ppt-1', name: 'Bash', arguments: { command: 'python3 build_ppt.py' } };
+    const first = await settleForegroundToolDenial({
+      ctx: ctx1 as unknown as RuntimeContext,
+      contextAssembly: deps1.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([bash]),
+      toolCalls: [bash] as ToolCall[],
+      planModeActive: () => false,
+    });
+    expect(first).toBe('break');
+    expect(getSessionCommandCenter().list(ctx1.sessionId)).toHaveLength(1);
+
+    const secondPrompt = '生成10页门店销售汇报PPT。再写一次 门店销售汇报-2026Q3.pptx，请用 Bash';
+    const ctx2 = prepare(secondPrompt, { sessionId: ctx1.sessionId }, 'turn-2');
+    const deps2 = buildDeps(ctx2);
+    const bash2 = { id: 'bash-ppt-2', name: 'Bash', arguments: { command: 'python3 build_deck.py' } };
+    const second = await settleForegroundToolDenial({
+      ctx: ctx2 as unknown as RuntimeContext,
+      contextAssembly: deps2.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([bash2]),
+      toolCalls: [bash2] as ToolCall[],
+      planModeActive: () => false,
+    });
+
+    expect(second).toBe('break');
+    expect(getSessionCommandCenter().list(ctx1.sessionId)).toHaveLength(1);
+    expect(assistantTexts(ctx2)).toEqual([BACKGROUND_STILL_RUNNING_SENTENCE]);
+  });
+
   // 没选文件夹的会话（「未分类」）：从生产入口 settleForegroundToolDenial 进，用用户的原话和多行 osascript heredoc。
   // 运行时上下文上没有 Project Source，工作目录只有 run 级执行器知道（无文件夹首轮只规划路径，盘上还没建）。
   describe('no-folder session through settleForegroundToolDenial', () => {
@@ -692,10 +727,13 @@ describe('foreground narrowing gate', () => {
 
 describe('background question visibility', () => {
   it.each([
-    ['AskUserQuestion', true],
-    ['ask_user_question', true],
-    ['Read', false],
-  ])('persists and emits %s with the expected visibility before dispatch', async (name, visible) => {
+    ['AskUserQuestion', { question: 'Which cover?' }, true],
+    ['ask_user_question', { question: 'Which cover?' }, true],
+    ['ProposeVideoOps', { mode: 't2v', prompt: 'A coffee promo', durationSec: 5 }, true],
+    ['ProposeSlidesOps', { topic: 'Coffee launch', illustrate: true }, true],
+    ['ProposeSlidesOps', { topic: 'Coffee launch', illustrate: false }, false],
+    ['Read', {}, false],
+  ])('persists and emits %s %j with the expected visibility before dispatch', async (name, args, visible) => {
     const persisted: Message[] = [];
     const ctx = buildCtx({
       historyVisibility: 'meta',
@@ -707,7 +745,7 @@ describe('background question visibility', () => {
     using _ledgerWrite = vi.spyOn(ContextEventLedger.prototype, 'upsertEvents').mockImplementation(() => {});
     contextAssembly.addAndPersistMessage = vi.fn(assembly.addAndPersistMessage.bind(assembly));
 
-    const call = { id: 'call-1', name, arguments: { question: 'Which cover?' } };
+    const call = { id: 'call-1', name, arguments: args };
     const content = 'Here are the cover options. ![Warm](warm.png) ![Cool](cool.png)';
     const toolEngine = {
       executeToolsWithHooks: vi.fn(async (): Promise<ToolResult[]> => {
@@ -740,5 +778,9 @@ describe('background question visibility', () => {
       toolResults: [{ toolCallId: 'other-call', success: true, output: 'An unrelated result' }],
     });
     expect(persisted[2].isMeta).toBe(true);
+    await assembly.addAndPersistMessage({
+      id: 'plain-assistant', role: 'assistant', timestamp: 4, content: 'An ordinary background update',
+    });
+    expect(persisted[3].isMeta).toBe(true);
   });
 });

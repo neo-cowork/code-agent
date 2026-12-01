@@ -56,12 +56,14 @@ import {
 import { CronCloudRuntime } from './cronCloudRuntime';
 import { CloudNotConfiguredError } from './cronCloudErrors';
 import { CronEventTrigger, assertEventScheduleConstraints, hasExplicitChatListenBinding } from './cronEventTrigger';
+import { buildCronRuntimeScheduleState, type ActiveJob } from './cronRuntimeScheduleState';
 import { CronWebhookRelay, assertWebhookScheduleCloudConfigured } from './cronWebhookRelay';
 import { runWebhookHookOp } from './cronWebhookHookOps';
 import { setChannelListenResolver } from '../channels/channelListenRegistry';
 import { getChannelManager } from '../channels/channelManager';
 import {
   deleteCronJob,
+  deleteSettledCloudGhostExecutions,
   loadCronExecutionStatus, loadCloudManualExecutionId,
   loadCronExecutionsByJob,
   loadCronLastRunAt,
@@ -100,13 +102,6 @@ export { computeCronFireJitterMs } from './cronExecutionPolicy'; const execAsync
 // ============================================================================
 // Types
 // ============================================================================
-
-interface ActiveJob {
-  definition: CronJobDefinition;
-  cronInstance?: Cron;
-  nextRun?: Date;
-  cloudJobId?: string;
-}
 
 function cronDefinitionFingerprint(definition: CronJobDefinition): string {
   const { runCount: _runCount, updatedAt: _updatedAt, ...persisted } = definition;
@@ -186,6 +181,7 @@ export class CronService implements Disposable {
 
     // 中断可见性（maka 护栏自查 A5-④遗留）：上次运行中途被杀掉的执行记录会永远
     // 停在 running，让用户误以为还在跑。启动时先把这些残留行标记为 interrupted。
+    await deleteSettledCloudGhostExecutions();
     await markInterruptedCronExecutions();
 
     // Load jobs from database
@@ -378,6 +374,7 @@ export class CronService implements Disposable {
       this.jobs.set(jobId, { definition: updatedJob, cloudJobId: existingJob.cloudJobId });
     }
 
+    if (updates.schedule !== undefined) this.cronEventTrigger?.syncMailSource(jobId, updatedJob);
     syncCronAutomationFromJob(updatedJob, this.resolveAutomationRuntime);
     if (updates.schedule !== undefined || updates.enabled !== undefined) this.cronEventTrigger?.groupListenChecks.forget(jobId);
     // 停用，或调度离开 webhook：用改写前的定义摘 hook。改写后的 schedule 往往已不是
@@ -411,7 +408,7 @@ export class CronService implements Disposable {
       siteOrigin,
       (job) => this.persistJob(job),
     );
-    return active.definition;
+    return this.withRuntimeScheduleState(active);
   }
 
   /**
@@ -422,7 +419,7 @@ export class CronService implements Disposable {
     return grantCronWriteScope(jobId, {
       loadActiveJob: (id) => this.jobs.get(id),
       persistJob: (job) => this.persistJob(job),
-    });
+    }).then((updated) => updated && this.getJob(jobId));
   }
 
   /** 审批卡一键授权：只认 requestId，文件夹由 cronWriteGrant 从停车载荷重新推导。 */
@@ -437,7 +434,7 @@ export class CronService implements Disposable {
     return revokeCronWriteScope(jobId, {
       loadActiveJob: (id) => this.jobs.get(id),
       persistJob: (job) => this.persistJob(job),
-    });
+    }).then((updated) => updated && this.getJob(jobId));
   }
 
   /** 只能由专用授权 IPC 写入的同意类 metadata 字段；updateJob 对它们只保留存量、绝不新建/改值。 */
@@ -494,6 +491,7 @@ export class CronService implements Disposable {
 
     // Remove from memory
     this.jobs.delete(jobId);
+    this.cronEventTrigger?.syncMailSource(jobId);
     this.cronEventTrigger?.groupListenChecks.forget(jobId);
     this.cronWebhookRelay?.removeHookForJob(job.definition);
     this.executions.delete(jobId);
@@ -669,7 +667,7 @@ export class CronService implements Disposable {
       persistJob: (job) => this.persistJob(job),
       applyDefinition: (job) => { active.definition = job; },
       notifyJobsChanged: () => this.notifyJobsChanged(),
-    });
+    }).then((updated) => updated && this.getJob(jobId));
   }
 
   /** 事件自动化最近 limit 条逐事件决策（新的在前）。 */
@@ -763,11 +761,7 @@ export class CronService implements Disposable {
   }
 
   private withRuntimeScheduleState(job: ActiveJob): CronJobDefinition {
-    const nextRun = job.cronInstance?.nextRun() ?? job.nextRun;
-    return {
-      ...job.definition,
-      nextRunAt: nextRun instanceof Date ? nextRun.getTime() : undefined,
-    };
+    return buildCronRuntimeScheduleState(job, this.cronEventTrigger);
   }
 
   private createCronInstance(definition: CronJobDefinition): Cron | undefined {
@@ -1318,6 +1312,7 @@ export class CronService implements Disposable {
 
   private persistJob(job: CronJobDefinition, cloudJobId?: string): Promise<void> {
     // Normalize explicit clears and invalid limits before storing or returning the definition.
+    delete job.mailSourceIssue;
     job.timeout = typeof job.timeout === 'number' && Number.isFinite(job.timeout) && job.timeout > 0 ? job.timeout : undefined;
     return saveCronJob(job, cloudJobId ?? this.jobs.get(job.id)?.cloudJobId);
   }

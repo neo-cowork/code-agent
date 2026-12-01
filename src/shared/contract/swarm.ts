@@ -310,6 +310,8 @@ export interface SwarmLaunchRequest {
   dependencyCount: number;
   writeAgentCount: number;
   feedback?: string;
+  voidReason?: 'timeout' | 'run_ended';
+  waitedMinutes?: number;
   tasks: SwarmLaunchTaskPreview[];
 }
 

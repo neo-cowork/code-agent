@@ -90,7 +90,7 @@ function draftFrames(): string[] {
   return titles([...mocks.broadcastSSE.mock.calls, ...rendererPushes]).filter(title => title === draftTitle);
 }
 
-async function postRun(title: string, history: Message[] = []) {
+async function postRun(title: string, history: Message[] = [], prompt = PROMPT) {
   const infraSession: Session = {
     id: SESSION_ID,
     title,
@@ -107,9 +107,9 @@ async function postRun(title: string, history: Message[] = []) {
     getMessages: () => [...messages],
     getMessagesForLoad: () => [...messages],
     getTodos: () => [],
-    updateSession: (_id: string, updates: Partial<Session>) => {
+    updateSession: vi.fn((_id: string, updates: Partial<Session>) => {
       storedSession = { ...storedSession, ...updates };
-    },
+    }),
     addMessage: (_id: string, message: Message) => {
       titlesAtInsert.push(storedSession.title);
       messages.push({ ...message });
@@ -148,7 +148,7 @@ async function postRun(title: string, history: Message[] = []) {
   const response = await fetch(`http://127.0.0.1:${port}/api/run`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId: SESSION_ID, prompt: PROMPT }),
+    body: JSON.stringify({ sessionId: SESSION_ID, prompt }),
   });
   const stream = await response.text();
   expect(response.status, stream).toBe(200);
@@ -190,6 +190,17 @@ describe('POST /api/run provisional session title broadcasts', () => {
     expect(titles(mocks.broadcastSSE.mock.calls)).toEqual([draftTitle]);
     expect(titlesAtInsert).toEqual([draftTitle]);
     expect(db.getSession().title).toBe(summaryTitle);
+  });
+
+  it('persists and broadcasts a first-turn draft with the shell command removed', async () => {
+    const prompt = '请跑 ls -la 看看 Downloads 文件夹里有哪些表格文件';
+    const { db, titlesAtInsert } = await postRun(PLACEHOLDER, [], prompt);
+
+    const [draft] = titlesAtInsert;
+    expect(draft).toContain('看看 Downloads');
+    expect(draft).not.toContain('ls -la');
+    expect(db.updateSession).toHaveBeenCalledWith(SESSION_ID, expect.objectContaining({ title: draft }));
+    expect(titles(mocks.broadcastSSE.mock.calls)).toEqual([draft]);
   });
 
   it('preserves a named session without emitting the draft', async () => {

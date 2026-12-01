@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
+
+vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
+  getToolResolver: () => ({
+    getDefinition: (name: string) => (name === 'Bash' ? { permissionLevel: 'execute' } : undefined),
+  }),
+}));
+
 import { auxiliaryRunSystemContext, resolveBackgroundRunTerminal } from '../../../src/host/task/backgroundRunOutcome';
 
 const M = '__NEO_TASK_OUTCOME__';
@@ -30,5 +38,58 @@ describe('background run marker parsing (via the terminal resolver)', () => {
     expect(auxiliaryRunSystemContext('zh')).toContain(M);
     expect(auxiliaryRunSystemContext('zh')).toContain('用中文');
     expect(auxiliaryRunSystemContext('en')).toContain('in English');
+  });
+  it('the run context tells the worker it runs as a background task in plain words', () => {
+    expect(auxiliaryRunSystemContext('zh')).toContain('你已经在一个独立的后台任务里，必须亲自执行这件任务。');
+    expect(auxiliaryRunSystemContext('zh')).not.toContain('槽');
+  });
+
+  it('forwards marker-stripped conclusion on user_denied and omits it when empty', () => {
+    const deniedMessages: Message[] = [
+      { id: 'a1', role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id: 'c1', name: 'Bash', arguments: {} }] },
+      {
+        id: 't1', role: 'tool', content: '', timestamp: 2,
+        toolResults: [{ toolCallId: 'c1', success: false, error: 'denied', metadata: { hostReason: { code: HostReasonCode.PermissionDeniedByUser } } }],
+      },
+    ];
+    const withMarker = resolveBackgroundRunTerminal({
+      messages: deniedMessages,
+      finalText: `${M}{"status":"failed","reason":"用户拒绝"}\n抓取命令被拒绝，未执行，文件也没有生成。`,
+      artifactCount: 0, workingDirectory: undefined, locale: 'zh',
+    });
+    expect(withMarker).toEqual({
+      type: 'task_cancelled',
+      data: { detail: '你拒绝了这一步，任务已停止。', conclusion: '抓取命令被拒绝，未执行，文件也没有生成。' },
+    });
+
+    const markerOnly = resolveBackgroundRunTerminal({
+      messages: deniedMessages,
+      finalText: `${M}{"status":"failed","reason":"用户拒绝"}`,
+      artifactCount: 0, workingDirectory: undefined, locale: 'zh',
+    });
+    expect(markerOnly).toEqual({
+      type: 'task_cancelled',
+      data: { detail: '你拒绝了这一步，任务已停止。' },
+    });
+
+    const claimedDone = resolveBackgroundRunTerminal({
+      messages: deniedMessages,
+      finalText: `${M}{"status":"done"}\n只看了权限，任务算完成。`,
+      artifactCount: 0, workingDirectory: undefined, locale: 'zh',
+    });
+    expect(claimedDone).toEqual({
+      type: 'task_cancelled',
+      data: { detail: '你拒绝了这一步，任务已停止。' },
+    });
+
+    const unmarked = resolveBackgroundRunTerminal({
+      messages: deniedMessages,
+      finalText: '只看了权限，任务算完成。',
+      artifactCount: 0, workingDirectory: undefined, locale: 'zh',
+    });
+    expect(unmarked).toEqual({
+      type: 'task_cancelled',
+      data: { detail: '你拒绝了这一步，任务已停止。' },
+    });
   });
 });

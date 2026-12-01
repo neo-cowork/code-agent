@@ -14,6 +14,7 @@
 
 import type { Message } from '../../shared/contract';
 import type { PendingApprovalRecord, ToolApprovalPayload } from '../../shared/contract/pendingApproval';
+import { LAUNCH_RESTART_FEEDBACK_PREFIX } from '../../shared/constants/pendingApproval';
 import { getPlanApprovalGate } from './planApproval';
 import { getSwarmLaunchApprovalGate } from './swarmLaunchApproval';
 import { getDatabase } from '../services/core/databaseService';
@@ -231,7 +232,7 @@ function voidUnattendedLaunchApprovals(
     const changes = repo.resolve({
       id: row.id,
       status: 'rejected',
-      feedback: 'Auto-rejected after restart: run_ended_after_restart',
+      feedback: LAUNCH_RESTART_FEEDBACK_PREFIX,
       resolvedAt: now,
     });
     voided += changes;

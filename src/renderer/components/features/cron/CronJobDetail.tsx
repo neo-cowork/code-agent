@@ -39,16 +39,23 @@ import { CronWriteScopePanel } from './CronWriteScopePanel';
 import { CronJobWorkingFolderStatus } from './CronWorkingFolderStatus';
 import { formatDetailDuration } from './formatDetailDuration';
 import { requestConfirm } from '../../../services/confirmPrompt';
+import { IPC_DOMAINS } from '@shared/ipc';
+import { DomainInvokeError, ipcService } from '../../../services/ipcService';
+import { Button } from '../../primitives/Button';
 
 interface CronJobDetailProps {
   job: CronJobDefinition | null;
+  revealLatestRun?: boolean;
+  notificationSessionId?: string;
   /** 等批准运行（N-CRON-UNATTENDED-BASH-PARK-STUCK）：头 chip 换 amber 徽章 + 一句提示 + 去处理。 */
   awaitingRun?: AwaitingApprovalRun | null;
   onReviewAwaiting?: () => void;
   onApprovalResolved?: () => Promise<void>;
 }
 
-export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, awaitingRun = null, onReviewAwaiting, onApprovalResolved }) => {
+export const CronJobDetail: React.FC<CronJobDetailProps> = ({
+  job, revealLatestRun, notificationSessionId, awaitingRun = null, onReviewAwaiting, onApprovalResolved,
+}) => {
   const { t, language } = useI18n();
   const cc = t.cronCenter;
   const {
@@ -78,22 +85,25 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, awaitingRun =
   }, [job, loadExecutions]);
 
   useEffect(() => {
-    if (!job) {
-      setSelectedExecutionId(null);
-      return;
-    }
-    const executions = executionsByJobId[job.id] || [];
+    if (revealLatestRun) return;
+    const executions = job ? executionsByJobId[job.id] ?? [] : [];
     setSelectedExecutionId((current) =>
       current && executions.some((execution) => execution.id === current)
         ? current
-        : executions[0]?.id || null
+        : executions[0]?.id ?? null,
     );
-  }, [job, executionsByJobId]);
+  }, [job, executionsByJobId, revealLatestRun]);
 
   const executions = job ? executionsByJobId[job.id] || [] : [];
+  const notifiedExecution = notificationSessionId
+    ? executions.find((execution) => execution.sessionId === notificationSessionId)
+    : undefined;
+  const selectedId = selectedExecutionId
+    ?? notifiedExecution?.id
+    ?? (revealLatestRun && job ? latestExecutions[job.id]?.id : undefined);
   const selectedExecution = useMemo(
-    () => executions.find((execution) => execution.id === selectedExecutionId) || null,
-    [executions, selectedExecutionId]
+    () => executions.find((execution) => execution.id === selectedId) ?? (revealLatestRun ? executions[0] : undefined) ?? null,
+    [executions, selectedId, revealLatestRun]
   );
 
   if (!job) {
@@ -108,6 +118,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, awaitingRun =
   }
 
   const latest = latestExecutions[job.id];
+  const mailAccessLost = job.enabled && job.mailSourceIssue === 'not-authorized';
   const latestMeta = getLatestExecutionStatus(latest, cc, t.cronWakeCadence);
   const latestLabel = latestMeta.label;
   const awaitingApproval = awaitingRun != null;
@@ -259,10 +270,14 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, awaitingRun =
             )}
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-x-8 gap-y-1.5 border-t border-zinc-800/70 pt-2">
-            <SummaryItem label={cc.cardEnabledState} value={job.enabled ? cc.enabled : cc.disabled} />
+            <SummaryItem
+              label={cc.cardEnabledState}
+              value={mailAccessLost ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled}
+            />
             <SummaryItem label={cc.cardAction} value={formatActionSummary(job, language)} testId="cron-detail-action" />
             <CronResultChannelSummary value={job.resultChannel} />
           </div>
+          {mailAccessLost && <MailAccessRecovery key={job.id} />}
           <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-zinc-800/70 pt-2">
             <span className="text-xs text-zinc-500">{cc.cardExecutionLocation}</span>
             <CronRunsOnPill runsOn={job.runsOn} localLabel={cc.locationLocal} cloudLabel={cc.locationCloud} />
@@ -339,7 +354,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, awaitingRun =
               <CronExecutionList
                 executions={executions}
                 runsOnByJobId={{ [job.id]: job.runsOn }}
-                selectedExecutionId={selectedExecutionId}
+                selectedExecutionId={selectedExecution?.id ?? null}
                 awaitingByJobId={awaitingByJobId}
                 onSelectExecution={(executionId) => {
                   setSelectedExecutionId(executionId);
@@ -351,7 +366,13 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({ job, awaitingRun =
               />
             </section>
             <section className="min-h-0 overflow-y-auto">
-              <CronExecutionDetail execution={selectedExecution} jobName={displayName} runsOn={job.runsOn} hasRunBudget={(job.maxRunBudget ?? 0) > 0} />
+              <CronExecutionDetail
+                execution={selectedExecution}
+                jobName={displayName}
+                runsOn={job.runsOn}
+                hasRunBudget={(job.maxRunBudget ?? 0) > 0}
+                revealProjectTrustFailure={revealLatestRun && selectedExecutionId === null}
+              />
             </section>
           </div>
         )}
@@ -366,6 +387,39 @@ const InfoCard: React.FC<{ label: string; value: string; testId?: string }> = ({
     <div className="mt-1 text-sm text-zinc-200">{value}</div>
   </div>
 );
+
+function MailAccessRecovery() {
+  const { t } = useI18n();
+  const [error, setError] = useState<string | null>(null);
+  const action = 'openAutomationSettings';
+
+  const openSettings = async () => {
+    setError(null);
+    try {
+      const { opened } = await ipcService.invokeDomain<{ opened: boolean }>(
+        IPC_DOMAINS.CONNECTOR, action,
+      );
+      if (!opened) setError(t.cronMailAccess.settingsUnavailable);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setError(error instanceof DomainInvokeError && message === `${IPC_DOMAINS.CONNECTOR}:${action} failed`
+        ? t.cronMailAccess.settingsUnavailable
+        : message);
+    }
+  };
+
+  return (
+    <div className="mt-2 space-y-1.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <p className="text-xs text-badge-warning">{t.cronMailAccess.recoveryHint}</p>
+        <Button type="button" size="sm" variant="secondary" onClick={() => void openSettings()}>
+          {t.cronCenter.eventMailGoSettings}
+        </Button>
+      </div>
+      {error && <p role="alert" className="text-xs text-badge-danger">{error}</p>}
+    </div>
+  );
+}
 
 // 摘要行内项：标签小字 + 值同行，值可截断（动作摘要可能是一整段 prompt）
 const SummaryItem: React.FC<{ label: string; value: string; testId?: string }> = ({ label, value, testId }) => (

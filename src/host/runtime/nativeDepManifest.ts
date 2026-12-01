@@ -48,18 +48,22 @@ function missingManifestError(manifestPath: string, cause: unknown): Error {
   );
 }
 
-function describeInvalidManifest(parsed: unknown): string | null {
-  if (
+function hasManifestShape(parsed: unknown): parsed is Record<string, unknown> {
+  return (
     isRecord(parsed) &&
     parsed.kind === MANIFEST_KIND &&
     parsed.schemaVersion === MANIFEST_SCHEMA_VERSION &&
     isRecord(parsed.modules)
-  ) {
-    return null;
+  );
+}
+
+function describeInvalidManifest(parsed: unknown): string {
+  if (!isRecord(parsed) || Array.isArray(parsed)) {
+    return `invalid manifest: not a JSON object (${JSON.stringify(parsed)})`;
   }
-  return `invalid manifest: kind=${String(parsed && isRecord(parsed) ? parsed.kind : parsed)} schemaVersion=${
-    parsed && isRecord(parsed) ? String(parsed.schemaVersion) : 'n/a'
-  }`;
+  const kind = JSON.stringify(parsed.kind) ?? 'n/a';
+  const schemaVersion = JSON.stringify(parsed.schemaVersion) ?? 'n/a';
+  return `invalid manifest: kind=${kind} schemaVersion=${schemaVersion}`;
 }
 
 /**
@@ -90,9 +94,8 @@ export function readNativeDepManifest(
   } catch (error) {
     throw missingManifestError(manifestPath, error);
   }
-  const invalid = describeInvalidManifest(parsed);
-  if (invalid) throw missingManifestError(manifestPath, invalid);
-  const manifest = parsed as Record<string, unknown>;
+  if (!hasManifestShape(parsed)) throw missingManifestError(manifestPath, describeInvalidManifest(parsed));
+  const manifest = parsed;
 
   const platform = `${process.platform}-${process.arch}`;
   if (manifest.platform !== platform) {
@@ -143,9 +146,10 @@ export function readNativeDepManifestAt(
   } catch (error) {
     return { reason: `unreadable (${error instanceof Error ? error.message : String(error)})` };
   }
-  const invalid = describeInvalidManifest(parsed);
-  if (invalid) return { reason: invalid };
-  const manifest = parsed as Record<string, unknown>;
+  if (!hasManifestShape(parsed) || Array.isArray(parsed.modules)) {
+    return { reason: describeInvalidManifest(parsed) };
+  }
+  const manifest = parsed;
   return {
     manifest: {
       manifestPath,
