@@ -9,6 +9,27 @@ import { captureKeptResultSnapshot } from './keptResultSnapshot';
 
 const logger = createLogger('ManagedBrowserWindowLifecycle');
 
+const panelBindingSetups = new WeakMap<object, Set<Promise<unknown>>>();
+
+export function trackPanelBindingSetup<T>(
+  identity: { agentId?: string },
+  prepare: () => Promise<T>,
+): Promise<T> {
+  if (identity.agentId !== SURFACE_USER_BROWSER_AGENT_ID) return prepare();
+  const pending = panelBindingSetups.get(identity) ?? new Set<Promise<unknown>>();
+  const setup = Promise.resolve().then(prepare);
+  panelBindingSetups.set(identity, pending);
+  pending.add(setup);
+  return setup.finally(() => {
+    pending.delete(setup);
+    if (pending.size === 0) panelBindingSetups.delete(identity);
+  });
+}
+
+export async function waitForPanelBindingSetup(identity: object): Promise<void> {
+  await Promise.allSettled(panelBindingSetups.get(identity) ?? []);
+}
+
 /** The Surface session ends; only its physical window survives the handover. */
 export async function releaseManagedBrowserWindow(input: {
   binding: {
