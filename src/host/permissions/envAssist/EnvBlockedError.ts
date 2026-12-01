@@ -1,11 +1,13 @@
-import type { EnvBlockerClass } from '../../../shared/contract/envAssist';
+import type { RunEnvelope } from '../../../shared/contract/durableRun';
+
+type ToolEnvBlockerClass = Extract<NonNullable<RunEnvelope['envBlocked']>, { toolCallId: string }>['class'];
 
 /** A dispatched tool has no terminal result yet; never turn this into complete(false). */
 export class EnvBlockedError extends Error {
-  readonly class: Exclude<EnvBlockerClass, 'offline'>;
+  readonly class: ToolEnvBlockerClass;
   approvedCallArgs?: unknown;
   constructor(
-    blockerClass: Exclude<EnvBlockerClass, 'offline'>,
+    blockerClass: ToolEnvBlockerClass,
     readonly target: string,
     readonly toolCallId: string,
   ) {

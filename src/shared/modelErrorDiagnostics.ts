@@ -119,6 +119,9 @@ export function classifyModelErrorMessage(
   const quotaExhausted =
     statusCode === 402
     || lower.includes('insufficient_quota')
+    || lower.includes('quota_exceeded')
+    || lower.includes('quota exceeded')
+    || lower.includes('exceeded your current quota')
     || lower.includes('insufficient balance')
     || lower.includes('insufficient_balance')
     || lower.includes('account balance')
