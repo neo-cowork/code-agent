@@ -152,6 +152,9 @@ export class BackgroundAxBridge {
     if (!listResult.success) {
       return listResult;
     }
+    if (listResult.metadata?.windowReadCode === SYSTEM_EVENTS_NOT_GRANTED) {
+      return { ...listResult, success: false };
+    }
 
     const targetApp = action.targetApp || '';
     const elements = (listResult.metadata?.elements as BackgroundAxElement[] | undefined) || [];

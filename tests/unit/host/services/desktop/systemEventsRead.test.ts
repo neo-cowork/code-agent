@@ -146,6 +146,20 @@ it('voiceScreenContext spawns zero scripts when Automation returns -1744', async
   expect(post).toHaveBeenCalledExactlyOnceWith(...probeArgs);
 });
 
+it('passive element location preserves the read-skip code', async () => {
+  post.mockResolvedValue({ code: -1744 });
+
+  const result = await getComputerSurface().locateBackgroundElement({
+    action: 'locate_role',
+    targetApp: 'Finder',
+    role: 'button',
+  });
+
+  expect(result).toMatchObject({ success: false, metadata: { elements: [], windowReadCode: readCode } });
+  expect(result.error).toBeUndefined();
+  expect(scripts()).toHaveLength(0);
+});
+
 it('computer-use tool observe may prompt and runs its System Events script', async () => {
   post.mockResolvedValue({ code: -1744 });
 
