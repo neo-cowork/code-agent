@@ -17,7 +17,7 @@ export const unsentDraftCopyZh = {
   offlineSendCancelAuto: '不自动发送',
   offlineSendReplayFailed: '连接恢复后这条消息还是没发出去，点发送再试一次',
   offlineSendAttachmentUnavailable: '有附件无法读取，请重新添加后再发送。',
-  offlineSendAttachmentsNotSent: '网络断开，这条带附件的消息没发出去，连接恢复后请再点发送',
+  offlineSendAttachmentsNotSent: '网络断开，这条带附件的消息没发出去。请检查附件，补上缺失的文件后再发送。',
   offlineSendRetryFailedCard: '连接恢复后这条消息还是没发出去，请重试。',
 };
 
@@ -38,6 +38,6 @@ export const unsentDraftCopyEn: typeof unsentDraftCopyZh = {
   offlineSendCancelAuto: "Don't send automatically",
   offlineSendReplayFailed: "This message still couldn't be sent after reconnecting. Press Send to try again.",
   offlineSendAttachmentUnavailable: "An attachment can no longer be read. Add it again and resend.",
-  offlineSendAttachmentsNotSent: "Connection lost. This message with attachments wasn't sent — press Send again once reconnected.",
+  offlineSendAttachmentsNotSent: "Connection lost. This message wasn't sent. Check the attachments and add any missing files again before you resend.",
   offlineSendRetryFailedCard: "This message still couldn't be sent after reconnecting. Please try again.",
 };

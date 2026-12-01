@@ -1193,7 +1193,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   handleVoiceTranscriptRef.current = handleVoiceTranscript;
   const handleSubmitRef = useRef(submitWithRuntimeChoice);
   handleSubmitRef.current = submitWithRuntimeChoice;
-  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, attachments, setValue, disabled: disabled || isUploading, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard });
+  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, attachments, setValue, setAttachments, disabled: disabled || isUploading, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard });
   offlineSendRef.current = offlineSend;
   // 浏览器批注（N3）：appshotsStore 已写 pending 后，把 pin 文案塞进输入框并走主提交链路
   // （appshot 附件/XML 与用户手动发送同路径）；必须挂在 handleSubmitRef 之后。

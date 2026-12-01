@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import type { MessageAttachment } from '@shared/contract';
-import { composerDraftStorageKey, removeComposerDraft } from './composerDraftStore';
+import { composerDraftStorageKey, readComposerDraftEntry, removeComposerDraft } from './composerDraftStore';
 import {
   clearComposerOfflineFailureRevision,
   clearOfflinePendingSend,
@@ -59,6 +59,7 @@ interface UseOfflinePendingSendParams {
   value: string;
   attachments: MessageAttachment[];
   setValue: (next: string) => void;
+  setAttachments: React.Dispatch<React.SetStateAction<MessageAttachment[]>>;
   disabled?: boolean;
   isProcessing?: boolean;
   replayRef: React.RefObject<
@@ -83,6 +84,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     value,
     attachments,
     setValue,
+    setAttachments,
     disabled = false,
     isProcessing = false,
     replayRef,
@@ -112,14 +114,20 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
   useEffect(() => {
     const existing = readOfflinePendingSend(composerKey);
     setPendingRecord(existing);
-    setStatus(existing?.hasAttachments && !existing.attachmentSnapshot
-      ? 'attachments_not_sent' : existing ? 'waiting' : 'idle');
+    const needsManualSend = existing?.hasAttachments && !existing.attachmentSnapshot;
+    setStatus(needsManualSend ? 'attachments_not_sent' : existing ? 'waiting' : 'idle');
     replayingIdRef.current = null;
     if (existing && !valueRef.current.trim()) {
-      hydratedTextRef.current = existing.text;
-      setValue(existing.text);
+      // Restore the saved draft as a pair so the draft writer never sees a text-only recovery.
+      const draft = needsManualSend ? readComposerDraftEntry(composerKey) : null;
+      if (draft?.attachments.length) {
+        setAttachments((current) => current.length ? current : draft.attachments);
+      }
+      const restoredText = draft?.text ?? existing.text;
+      hydratedTextRef.current = restoredText;
+      setValue(restoredText);
     }
-  }, [composerKey, setValue]);
+  }, [composerKey, setAttachments, setValue]);
 
   // 等待期间用户修改了输入框文本 → 视为改主意，取消自动发送；失败提示同理在编辑后收起。
   useEffect(() => {

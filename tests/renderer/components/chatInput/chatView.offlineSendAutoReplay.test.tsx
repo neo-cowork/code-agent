@@ -16,8 +16,10 @@ import { useTaskStore } from '../../../../src/renderer/stores/taskStore';
 import { clearFailedSend, mergeFailedSendOutbox } from '../../../../src/renderer/stores/failedSendOutbox';
 import {
   clearComposerDraftRoundtrip,
+  COMPOSER_DRAFT_DEBOUNCE_MS,
   composerDraftStorageKey,
   readComposerDraft,
+  readComposerDraftEntry,
 } from '../../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
 import { readOfflinePendingSend } from '../../../../src/renderer/components/features/chat/ChatInput/offlinePendingSendStore';
 
@@ -801,7 +803,7 @@ describe('Offline send auto-replay (Surface A + Surface B)', { timeout: 60_000 }
       const strip = await screen.findByTestId('offline-pending-send-notice');
       expect(strip.dataset.offlineSendState).toBe('waiting');
       const originalId = readOfflinePendingSend(composerKey)!.clientMessageId;
-      // Copy only sessionStorage, as a page reload would. The new composer key has no memory snapshot.
+      // Copy both browser stores, as a reload would. The new composer key has no memory snapshot.
       if (page === 'reloaded page') {
         const key = 'neo.offlinePendingSend.v1:' + composerKey;
         const persisted = JSON.parse(sessionStorage.getItem(key)!);
@@ -810,6 +812,9 @@ describe('Offline send auto-replay (Surface A + Surface B)', { timeout: 60_000 }
         const reloadedId = 'sess-reloaded';
         const reloadedKey = composerDraftStorageKey(reloadedId, false)!;
         sessionStorage.setItem('neo.offlinePendingSend.v1:' + reloadedKey, JSON.stringify({ ...persisted, composerKey: reloadedKey }));
+        const storedDraft = localStorage.getItem(composerKey)!;
+        expect(readComposerDraftEntry(composerKey)?.attachments).toHaveLength(1);
+        localStorage.setItem(reloadedKey, storedDraft);
         transportMode = 'online';
         seedBlankProjectSession(reloadedId);
         render(<ChatView />);
@@ -828,6 +833,22 @@ describe('Offline send auto-replay (Surface A + Surface B)', { timeout: 60_000 }
       }
       await act(async () => useServerConnectionStore.getState().markEventStreamConnected());
       expect(runPayloads).toHaveLength(page === 'same page' ? 1 : 0);
+
+      if (page === 'reloaded page') {
+        const reloadedKey = composerDraftStorageKey('sess-reloaded', false)!;
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, COMPOSER_DRAFT_DEBOUNCE_MS + 20));
+        });
+        expect(readComposerDraftEntry(reloadedKey)?.attachments).toHaveLength(1);
+        const reloadedEditor = screen.getByTestId('chat-composer-textarea');
+        expect(reloadedEditor.textContent).toContain('notes.txt');
+        await act(async () => fireEvent.keyDown(reloadedEditor, { key: 'Enter', code: 'Enter' }));
+        await waitFor(() => expect(runPayloads).toHaveLength(1));
+        expect(runPayloads[0]).toMatchObject({
+          prompt: '请整理附件内容',
+          attachments: [{ name: 'notes.txt', path: '/uploads/notes.txt', data: 'notes' }],
+        });
+      }
     },
   );
 });
