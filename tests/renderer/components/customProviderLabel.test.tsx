@@ -391,3 +391,49 @@ describe('custom provider labels in chat diagnostics', () => {
     expect(getByTestId('route-trace-diagnostics').textContent).toContain(`${label} · 最近窗口`);
   });
 });
+
+describe('provider identity ownership in route diagnostics', () => {
+  it.each([
+    ['openai', 'openai', 'openai', 'openai'],
+    ['custom-beta', 'openai', 'Beta Relay', 'openai'],
+    ['openai', 'custom-beta', 'openai', 'Beta Relay'],
+  ] as const)('labels the route from %s to %s with the matching provider identity', (
+    requestedProvider,
+    resolvedProvider,
+    requestedLabel,
+    resolvedLabel,
+  ) => {
+    useAppStore.setState({ language: 'en' });
+    const providerIdentity = buildModelProviderIdentity('custom-beta', {
+      'custom-beta': { enabled: true, displayName: 'Beta Relay' },
+    });
+    const { getByTestId } = render(
+      <RouteTraceChip
+        defaultExpanded
+        defaultDiagnosticsExpanded
+        decision={{
+          requestedProvider,
+          requestedModel: 'gpt-4o',
+          resolvedProvider,
+          resolvedModel: 'gpt-4o',
+          providerIdentity,
+          reason: 'fallback-availability',
+          role: null,
+          billingMode: 'unknown',
+          fallbackFrom: 'custom-beta/gpt-4o',
+        }}
+      />,
+    );
+    const diagnostics = getByTestId('route-trace-diagnostics');
+    const modelTargets = [...diagnostics.querySelectorAll('.font-mono')].slice(0, 2);
+    expect(modelTargets.map((target) => target.textContent)).toEqual([
+      `${requestedLabel}/gpt-4o`,
+      `${resolvedLabel}/gpt-4o`,
+    ]);
+    const requested = `${requestedLabel}/gpt-4o`;
+    const resolved = `${resolvedLabel}/gpt-4o`;
+    expect(getByTestId('route-trace-chip').title).toBe(
+      requestedProvider === resolvedProvider ? resolved : `${requested} -> ${resolved}`,
+    );
+  });
+});

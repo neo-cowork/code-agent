@@ -187,8 +187,13 @@ function getToneClass(reason: ModelDecisionReason): string {
   return 'border-border-muted bg-surface-subtle text-zinc-400';
 }
 
-function formatModel(provider: string, model: string, language: Language, label = provider): string {
-  return `${resolveProviderLabel(provider, label, language)}/${model}`;
+function formatRouteProvider(
+  provider: string,
+  identity: ModelDecisionEventData['providerIdentity'],
+  language: Language,
+): string {
+  const sourceLabel = identity?.provider === provider ? identity.sourceLabel : undefined;
+  return resolveProviderLabel(provider, sourceLabel ?? provider, language);
 }
 
 function formatComplexityScore(score?: number): string | null {
@@ -216,9 +221,7 @@ function formatFailureAge(occurredAt?: number, now = Date.now()): string | null 
 function formatProviderHealth(decision: ModelDecisionEventData, language: Language): string | null {
   const snapshot = decision.providerHealthSnapshot;
   if (!snapshot) return null;
-  const identity = decision.providerIdentity;
-  const sourceLabel = identity?.provider === snapshot.provider ? identity.sourceLabel : undefined;
-  const provider = resolveProviderLabel(snapshot.provider, sourceLabel ?? snapshot.provider, language);
+  const provider = formatRouteProvider(snapshot.provider, decision.providerIdentity, language);
   if (snapshot.status === 'unknown') {
     return `${provider} · 最近窗口 ${HEALTH_LABELS.unknown} · ${formatSampleAge(snapshot.sampledAt)} · 非实时 SLA`;
   }
@@ -425,11 +428,11 @@ export const RouteTraceChip: React.FC<{
   const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(defaultDiagnosticsExpanded);
   const { t, language } = useI18n();
   const diagnosticsLabel = t.rendererHumanPipe.routeTrace.diagnostics;
-  const sourceLabel = decision.providerIdentity?.sourceLabel;
-  const sameProvider = decision.requestedProvider === decision.resolvedProvider;
-  const requested = formatModel(decision.requestedProvider, decision.requestedModel, language, sameProvider ? sourceLabel : undefined);
-  const resolved = formatModel(decision.resolvedProvider, decision.resolvedModel, language, sourceLabel);
-  const changed = !sameProvider || decision.requestedModel !== decision.resolvedModel;
+  const identity = decision.providerIdentity;
+  const requested = `${formatRouteProvider(decision.requestedProvider, identity, language)}/${decision.requestedModel}`;
+  const resolved = `${formatRouteProvider(decision.resolvedProvider, identity, language)}/${decision.resolvedModel}`;
+  const changed = decision.requestedProvider !== decision.resolvedProvider
+    || decision.requestedModel !== decision.resolvedModel;
   const label = REASON_LABELS[decision.reason];
   const summary = decision.strategySummary ?? (changed ? `${requested} -> ${resolved}` : resolved);
   const capabilityLabels = decision.capabilityNeeds?.map((need) => CAPABILITY_LABELS[need]).join(' / ');
