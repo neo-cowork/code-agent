@@ -31,6 +31,7 @@ const client = getMCPClient();
 let fake: FakeOAuthMcpServer;
 let directory: string;
 let configPath: string;
+let browserOpened: Promise<string>;
 
 async function invoke(action: string, payload?: unknown) {
   const ipcMain = { handle: vi.fn() };
@@ -56,7 +57,9 @@ async function expectEnabled(enabled: boolean) {
 }
 
 beforeEach(async () => {
-  fixtureUi.open.mockReset().mockResolvedValue(undefined);
+  browserOpened = new Promise((resolve) => {
+    fixtureUi.open.mockReset().mockImplementation(async (url: string) => resolve(url));
+  });
   fixtureUi.consent.mockReset().mockResolvedValue({ granted: true });
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'neo-oauth-enable-'));
   vi.stubEnv('CODE_AGENT_DATA_DIR', directory);
@@ -82,13 +85,12 @@ describe('first enable of OAuth MCP through IPC', () => {
     const result = beginEnable();
     const settled = vi.fn();
     void result.then(settled);
-    await vi.waitFor(() => expect(fixtureUi.open).toHaveBeenCalledOnce());
+    const url = await browserOpened;
     expect(fake.authorizeScopes).toEqual([]);
     expect(settled).not.toHaveBeenCalled();
     expect(client.getServerState(serverName)?.status).toBe('connecting');
     await expectEnabled(false);
 
-    const url = fixtureUi.open.mock.calls[0][0] as string;
     expect((await fetch(url)).ok).toBe(true);
     await expect(result).resolves.toMatchObject({ success: true, data: { status: 'connected' } });
     await expectEnabled(true);
@@ -116,8 +118,7 @@ describe('first enable of OAuth MCP through IPC', () => {
 
   it('cancels the sign-in and rejects a late browser callback', async () => {
     const result = beginEnable();
-    await vi.waitFor(() => expect(fixtureUi.open).toHaveBeenCalledOnce());
-    const url = fixtureUi.open.mock.calls[0][0] as string;
+    const url = await browserOpened;
     const authorization = await fetch(url, { redirect: 'manual' });
     const callback = authorization.headers.get('location');
     expect(callback).toBeTruthy();
