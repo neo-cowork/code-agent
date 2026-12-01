@@ -46,6 +46,8 @@ interface RunningMarker {
   terminal?: {
     status: ResultStatus;
     resultText?: string;
+    /** Public row text when resultText carries model-only details. */
+    resultDisplayText?: string;
     summary?: string;
     detail?: string;
     settledAt: number;
@@ -113,6 +115,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
   createdAt: number;
   status: ResultStatus;
   resultText?: string;
+  resultDisplayText?: string;
   summary?: string;
   detail?: string;
 }): void {
@@ -137,6 +140,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
       terminal: {
         status: task.status,
         resultText: task.resultText,
+        resultDisplayText: task.resultDisplayText,
         summary: task.summary,
         detail: task.detail,
         settledAt: Date.now(),
@@ -281,7 +285,7 @@ async function writeDeferredTerminalResultMessage(
     buildSessionTaskResultMessage(
       { id: marker.taskId, shortName: marker.shortName },
       terminal.status,
-      terminal.resultText ?? terminal.summary,
+      terminal.resultDisplayText ?? terminal.resultText ?? terminal.summary,
       `session-task-result-${marker.taskId}`,
       locale,
     ),
@@ -311,7 +315,7 @@ async function recoverDeferredTerminalResult(
         sessionId: marker.sessionId,
         runId: marker.taskId,
         title: marker.title,
-        summary: terminal.summary ?? terminal.resultText ?? '',
+        summary: terminal.summary ?? terminal.resultDisplayText ?? terminal.resultText ?? '',
         status: terminal.status,
         createdAt: marker.createdAt,
         updatedAt: terminal.settledAt,
