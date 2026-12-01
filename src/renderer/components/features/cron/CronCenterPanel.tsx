@@ -4,7 +4,7 @@
 //   * 定时任务 tab：状态条 → 推荐模板（独立成块）→ 任务列表+详情工作台
 //   * 运行记录 tab：待过目收件箱（本质是运行结果的子集）→ 跨任务执行流（点击看详情）
 // 页首四格状态条是全页状态锚点：数据复用 cronStore.stats（运行中=jobsByStatus.running、
-// 成功率=successRate）+ 收件箱回传的待过目数（与侧栏角标同一琥珀色视觉语言）。
+// 成功率=outcomeSuccessRate，缺省回落 successRate）+ 收件箱回传的待过目数（与侧栏角标同一琥珀色视觉语言）。
 // 布局契约（2026-07-27 UX 收尾 1.4）：页级横向 padding 统一 px-6（PageContent 契约），
 // 状态条卡片走统一卡片语言（rounded-lg border-zinc-800 bg-zinc-900/70）；
 // 底部列表+详情双栏为全 bleed 工作台区，padding 由页内面板自管。
@@ -404,7 +404,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
           />
           <StatusTile
             label={cc.statRate}
-            value={stats ? `${stats.successRate.toFixed(0)}%` : '—'}
+            value={stats ? `${(stats.outcomeSuccessRate ?? stats.successRate).toFixed(0)}%` : '—'}
             testId="cron-status-rate"
           />
         </div>

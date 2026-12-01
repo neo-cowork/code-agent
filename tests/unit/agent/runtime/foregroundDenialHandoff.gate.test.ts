@@ -12,6 +12,8 @@ import type { Message, ToolCall, ToolResult } from '../../../../src/shared/contr
 import type { AgentEvent } from '../../../../src/shared/contract';
 import type { TaskManagerEvent } from '../../../../src/host/task/TaskManager';
 import { settleForegroundToolDenial } from '../../../../src/host/agent/runtime/foregroundDenialHandoff';
+import { getHostUiLocale } from '../../../../src/host/config/hostUiLocale';
+import { getInabilityReplyGuidance } from '../../../../src/shared/inabilityReplyContract';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
 import { TurnState } from '../../../../src/host/agent/runtime/turnState';
 import { ControlState } from '../../../../src/host/agent/runtime/controlState';
@@ -43,6 +45,11 @@ const logState = vi.hoisted(() => ({
 vi.mock('../../../../src/host/services/infra/logger', () => ({
   logger: logState,
   createLogger: () => logState,
+}));
+
+vi.mock('../../../../src/host/config/hostUiLocale', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../src/host/config/hostUiLocale')>()),
+  getHostUiLocale: vi.fn(() => 'zh'),
 }));
 
 vi.mock('../../../../src/host/services', () => ({
@@ -232,6 +239,31 @@ describe('foreground narrowing gate', () => {
     resetSessionCommandCenterForTest();
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
+  });
+
+  it('settles a refused delegation with English step copy and Chinese model guidance', async () => {
+    vi.mocked(getHostUiLocale).mockReturnValueOnce('en');
+    const prompt = '按 corporate 风格生成 8 页季度汇报 PPT';
+    const ctx = prepare(prompt, { deniedToolNames: ['delegate_task'] });
+    const deps = buildDeps(ctx);
+    const call: ToolCall = { id: 'ppt-handoff', name: 'delegate_task', arguments: { prompt } };
+
+    expect(await settleForegroundToolDenial({
+      ctx: ctx as unknown as RuntimeContext,
+      contextAssembly: deps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([call]),
+      toolCalls: [call],
+      planModeActive: () => false,
+    })).toBe('continue');
+
+    expect(deps.persisted.find((message) => message.role === 'tool')?.toolResults).toMatchObject([{
+      toolCallId: call.id,
+      success: false,
+      metadata: { code: 'TOOL_DISABLED_FOR_RUN', bounced: true },
+      userMessage: 'This was not handed to a background task, and nothing was changed.',
+      error: getInabilityReplyGuidance(prompt),
+    }]);
   });
 
   it.each([

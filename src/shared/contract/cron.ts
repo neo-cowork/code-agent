@@ -723,6 +723,8 @@ export interface CronServiceStats {
   failedExecutions: number;
   /** Success rate percentage */
   successRate: number;
+  /** Success rate after accounting for local runs that reported an incomplete outcome. */
+  outcomeSuccessRate?: number;
   /** Total heartbeats */
   totalHeartbeats: number;
   /** Healthy heartbeats */

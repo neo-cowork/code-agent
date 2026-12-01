@@ -425,6 +425,7 @@ export function buildLedgerTaskRecords(tasks: Task[], currentSessionId: string |
         displayTitle: labels.get(task.id),
         status,
         ...(status === 'blocked' ? { failed: true } : {}),
+        ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? { outcomeKey: 'delete-incomplete' as const } : {}),
         steps: [
           {
             title: backgroundTaskStatusLabel(task, t),
