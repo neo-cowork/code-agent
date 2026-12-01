@@ -2,10 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { McpAppToolResult } from '../../shared/contract/mcpApp';
 import { getMCPClient } from '../mcp/mcpClient';
-import { getSessionManager } from '../services';
 import { createLogger } from '../services/infra/logger';
-import { getTaskManager } from '../task/TaskManager';
-import { ToolExecutor } from '../tools/toolExecutor';
 
 const logger = createLogger('McpAppToolCall', { lane: 'mcp' });
 const requestSchema = z.object({
@@ -34,6 +31,13 @@ export async function callMcpAppTool(payload: unknown): Promise<McpAppToolResult
   const findTool = () => client.getTools().find((tool) => tool.serverName === serverName && tool.name === toolName);
   const tool = findTool() ?? reject('MCP_APP_TOOL_NOT_FOUND');
   if (tool.ui && !tool.ui.visibility.includes('app')) reject('MCP_APP_TOOL_NOT_VISIBLE');
+
+  // MCP settings and discovery can register IPC before the agent runtime is loaded.
+  const [{ getSessionManager }, { getTaskManager }, { ToolExecutor }] = await Promise.all([
+    import('../services/infra/sessionManager'),
+    import('../task/TaskManager'),
+    import('../tools/toolExecutor'),
+  ]);
   if (!await getSessionManager().getSession(sessionId, 1)) reject('MCP_APP_SESSION_UNAVAILABLE');
   const orchestrator = getTaskManager().getOrCreateCurrentOrchestrator(sessionId)
     ?? reject('MCP_APP_SESSION_UNAVAILABLE');
