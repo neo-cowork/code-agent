@@ -9,6 +9,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 // ── Mocks ──
 
+// The shared Electron alias mock uses a fixed userData path. Use real platform
+// paths so the config service reads this suite's isolated directory.
+vi.unmock('electron');
+
 const configDir = await vi.hoisted(async () => {
   const { mkdtemp } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
