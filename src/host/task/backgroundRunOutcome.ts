@@ -58,7 +58,7 @@ function extractTaskOutcome(text: string | undefined): { text: string; outcome?:
 }
 
 type BackgroundRunTerminal =
-  | { type: 'task_cancelled'; data: { detail: string } }
+  | { type: 'task_cancelled'; data: { detail: string; conclusion?: string } }
   | { type: 'task_error'; data: { error: string; rawDetail?: string; outcome?: TaskOutcome; verdict?: SessionTaskDeliveryFailure } }
   | { type: 'task_completed'; data: { conclusion?: string; outcome?: TaskOutcome } };
 
@@ -77,7 +77,15 @@ export function resolveBackgroundRunTerminal(input: {
   const { messages, locale } = input;
   const { text, outcome } = extractTaskOutcome(input.finalText);
   const deliveryFailure = getTaskDeliveryFailure(messages, input.artifactCount);
-  if (deliveryFailure === 'user_denied') return { type: 'task_cancelled', data: { detail: formatSessionTaskUserDenied(locale) } };
+  if (deliveryFailure === 'user_denied') {
+    // Only forward the worker's wrap-up when its structured marker agrees the task did not finish;
+    // unmarked or self-reported "done" prose must not contradict the cancelled card (#3711).
+    const declinedConclusion = outcome && outcome.status !== 'done' && text ? text : undefined;
+    return {
+      type: 'task_cancelled',
+      data: { detail: formatSessionTaskUserDenied(locale), ...(declinedConclusion ? { conclusion: declinedConclusion } : {}) },
+    };
+  }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
   if (!deliveryFailure && !reportedNotDone) {
     return { type: 'task_completed', data: { conclusion: text || undefined, ...(outcome ? { outcome } : {}) } };

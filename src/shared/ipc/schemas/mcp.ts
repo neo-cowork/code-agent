@@ -20,6 +20,7 @@ const McpDomainRequestSchema = z.object({
     'getStatus',
     'listResources',
     'listTools',
+    'readAppResource',
     'reauthorizeServer',
     'reconnectServer',
     'refreshFromCloud',

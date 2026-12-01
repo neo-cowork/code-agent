@@ -16,17 +16,25 @@ const cronTrustFailureCopy = {
   },
 } satisfies Record<'zh' | 'en', { nextStep: string; generic: string }>;
 
+export function cronTrustFailureGuidance(
+  language: 'zh' | 'en',
+  trustKind?: ProjectSourceTrustFailureKind,
+  folderName?: string,
+): { reason: string; nextStep: string } {
+  const { generic, nextStep } = cronTrustFailureCopy[language];
+  if (!trustKind) return { reason: generic, nextStep };
+  const card = (language === 'zh' ? projectTrustTurnCardZh : projectTrustTurnCardEn).projectTrustConfirm;
+  // 文件夹名是用户起的名字：用函数替换，$&、$`、$' 原样写入，不被当成替换模式展开。
+  const reason = card.reasons[trustKind].replace('{name}', () => folderName ?? card.folder);
+  return { reason, nextStep };
+}
+
 /** 原因（带文件夹名，拿不到名字时用「此文件夹」）+ 下一步。没有具体类型时给通用句。 */
 export function cronTrustFailureSentence(
   language: 'zh' | 'en',
   trustKind?: ProjectSourceTrustFailureKind,
   folderName?: string,
 ): string {
-  const copy = cronTrustFailureCopy[language];
-  const separator = language === 'zh' ? '' : ' ';
-  if (!trustKind) return `${copy.generic}${separator}${copy.nextStep}`;
-  const card = (language === 'zh' ? projectTrustTurnCardZh : projectTrustTurnCardEn).projectTrustConfirm;
-  // 文件夹名是用户起的名字：用函数替换，$&、$`、$' 原样写入，不被当成替换模式展开。
-  const reason = card.reasons[trustKind].replace('{name}', () => folderName ?? card.folder);
-  return `${reason}${separator}${copy.nextStep}`;
+  const { reason, nextStep } = cronTrustFailureGuidance(language, trustKind, folderName);
+  return language === 'zh' ? reason + nextStep : `${reason} ${nextStep}`;
 }
