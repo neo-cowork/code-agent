@@ -46,7 +46,8 @@ function readWords(text: string, start: number): string[] {
       inWord = true;
     } else if (ch === ';' || ch === '&' || ch === '|' || ch === ')' || ch === '\n') {
       break;
-    } else if (/\s/.test(ch)) {
+    } else if (/\s/.test(ch) || ch === '<' || ch === '>') {
+      // 未加引号的重定向符也是词边界：`rm -rf>out.txt build` 里 -rf 仍是 flag
       flush();
     } else {
       word += ch;

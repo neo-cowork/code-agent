@@ -29,6 +29,10 @@ describe('hasRmRecursiveOrForce', () => {
     "rm '-rf' x",
     'rm -rf "a b"',
     'RM -RF x',
+    'rm -rf>out.txt build',
+    'rm -r>>out.txt build',
+    'rm -f<in.txt build',
+    'rm -rf>&out.txt build',
   ])('flags raw shape: %s', (command) => {
     expect(hasRmRecursiveOrForce(command)).toBe(true);
   });
@@ -47,6 +51,7 @@ describe('hasRmRecursiveOrForce', () => {
     'rm file.txt && ls -rf',
     'rm file.txt; ls -f',
     'ls -rf',
+    'rm a.txt >-f.log',
     'echo format -f',
     '',
   ])('does not flag: %s', (command) => {
