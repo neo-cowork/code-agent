@@ -104,6 +104,29 @@ export class PendingApprovalRepository {
     return info.changes;
   }
 
+  /**
+   * 无人值守超时降级拒绝后的「批准并重跑这一步」原子认领：
+   * 单条 UPDATE 校验 id + kind='tool_approval' + status='rejected' + feedback LIKE 'UNATTENDED_APPROVAL_TIMEOUT%'；
+   * changes === 1 的调用方独占执行权，其余并发或重复点击得 0，保证至多执行一次。
+   */
+  claimTimedOutDenialForReplay(input: {
+    id: string;
+    feedback: string;
+    resolvedAt: number;
+  }): number {
+    const info = this.db
+      .prepare(
+        `UPDATE pending_approvals
+            SET status = 'approved', feedback = ?, resolved_at = ?
+          WHERE id = ?
+            AND kind = 'tool_approval'
+            AND status = 'rejected'
+            AND feedback LIKE 'UNATTENDED_APPROVAL_TIMEOUT%'`,
+      )
+      .run(input.feedback, input.resolvedAt, input.id);
+    return info.changes;
+  }
+
   /** The timer wins the original approval and creates its draft in the same SQLite transaction. */
   replaceTimedOutApprovalWithDraft(input: ResolvePendingApprovalInput, draft: InsertPendingApprovalInput): number {
     return this.db.transaction(() => {

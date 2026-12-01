@@ -2,7 +2,11 @@
 // Session Automation — 会话级自动化闭环契约
 // ============================================================================
 
-import type { CronMissedReason } from './cron';
+import type {
+  CronMissedReason,
+  DeniedApprovalReplayResult,
+  UnattendedApprovalDenial,
+} from './cron';
 
 export type SessionAutomationType = 'cron' | 'heartbeat' | 'loop' | 'role_wake' | 'goal_phase' | 'external_event';
 
@@ -147,6 +151,12 @@ export interface SessionAutomationConfig extends Record<string, unknown> {
     connectorLost?: { days: Record<string, string>; summary?: string; summaryDay?: string };
     /** 有命令没获批准且无产出的运行标记（N-CRON-RUN-COMPLETED-BUT-DENIED）：收件箱据此显示「需处理」。 */
     permissionDenied?: CronPermissionDeniedMarker;
+    /** 关联的 cron 执行 id（供待过目收件箱对超时降级拒绝的步骤触发单独重跑）。 */
+    executionId?: string;
+    /** 无人值守审批超时降级拒绝的步骤（排除 mail_send 草稿），供收件箱展示「批准并重跑这一步」。 */
+    unattendedApprovalDenials?: UnattendedApprovalDenial[];
+    /** 用户批准并单独重跑后补回的结果，写回后按钮消失并展示补充结果。 */
+    deniedApprovalReplays?: DeniedApprovalReplayResult[];
   };
   /** 最近一次无人值守运行遇到登录墙；用户过目后清除。 */
   loginWall?: { siteOrigin: string; at: number };

@@ -21,6 +21,10 @@ import type {
 import { truncateSummaryAtBoundary } from '../../shared/truncateSummary';
 import { isCronUrgency } from '../../shared/cronUrgency';
 import { isIncompleteCronResult, readCronDigestReason } from '../../shared/cronRunDigest';
+import {
+  isReplayableUnattendedDenial,
+  readUnattendedApprovalDenials,
+} from '../../shared/cronDeniedApprovalReplay';
 import { readCronPermissionDenied } from './cronNormalizers';
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { resolveCronArtifactsForReview } from '../../shared/cronArtifactPath';
@@ -330,6 +334,8 @@ export async function recordCronAutomationExecution(
     const incompleteSummary = incompleteLocale
       ? [CRON_RUN_INCOMPLETE_SUMMARY[incompleteLocale], readCronDigestReason(resultRecord?.digest)].filter(Boolean).join(' ')
       : undefined;
+    const replayableDenials = readUnattendedApprovalDenials(execution.result)
+      .filter(isReplayableUnattendedDenial);
     const recordStatus: SessionAutomationStatus = keepActive
       ? 'active'
       : cancelled
@@ -351,6 +357,7 @@ export async function recordCronAutomationExecution(
           ...(urgencyRaw ? { urgencyRaw } : {}),
           ...(digest ? { digest } : {}),
           ...(permissionDenied ? { permissionDenied } : {}),
+          ...(replayableDenials.length > 0 ? { executionId: execution.id, unattendedApprovalDenials: replayableDenials } : {}),
           // 同次运行里已写入的「连接器未登录」记录：recordEvent 只做 config 浅合并，这里整体替换 pendingReview，
           // 必须带上。days（同日去重）始终保留；summary 只在仍是写入当天时保留，之后的运行不再显示过期提示。
           ...carryConnectorLost(existing?.config?.pendingReview?.connectorLost, execution.completedAt ?? execution.startedAt ?? execution.scheduledAt),

@@ -29,6 +29,7 @@ const CronDomainRequestSchema = z.object({
     'startGroupListenCheck',
     'listMailSources',
     'listJobs',
+    'replayDeniedApproval',
     'revokeWriteScope',
     'registerWebhookHook',
     'rotateWebhookHook',
