@@ -207,7 +207,7 @@ describe('needs-input 原生通知兜底（fallback B）', () => {
     expect(nativeSender).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(nativeSender).toHaveBeenCalledExactlyOnceWith({
-      id: expect.any(String), sessionId: 's1', title: '会议纪要', body: 'Waiting for your confirmation: Write file and 11 more',
+      id: expect.any(String), sessionId: 's1', title: '会议纪要', body: 'Needs your approval: Write file and 11 more',
     });
     console.info('ASSERT 12→1:', JSON.stringify(nativeSender.mock.calls));
   });
@@ -230,7 +230,7 @@ describe('needs-input 原生通知兜底（fallback B）', () => {
 
   it.each([
     ['zh', '等你确认：保存到记忆、写入文件、邮件：发送邮件，还有 1 项'],
-    ['en', 'Waiting for your confirmation: Save to memory, Write file, Mail: send an email and 1 more'],
+    ['en', 'Needs your approval: Save to memory, Write file, Mail: send an email and 1 more'],
   ] as const)('four distinct actions show three named approvals and one more (%s)', async (language, body) => {
     platformMocks.language = language;
     setDaemonQuitIntent('background');
