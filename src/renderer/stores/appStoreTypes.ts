@@ -19,6 +19,7 @@ import type { GoalGateVerificationCard } from '@shared/contract/agent';
 import type { GoalRunInput } from '@shared/contract/appService';
 import type { ContextHealthState } from '@shared/contract/contextHealth';
 import type { Language } from '../i18n';
+import type { ProviderDisplayNames } from '../i18n/providerDisplay';
 import type { SettingsTab, CapabilityHubTab } from '../utils/settingsTabs';
 import type { WorkbenchTabId, WorkbenchViewId } from '../utils/workbenchViews';
 
@@ -305,6 +306,8 @@ export interface AppState {
   // Model Config
   modelConfig: ModelConfig;
   settingsLoaded: boolean;
+  /** 回落提示、错误卡、质量条、斜杠诊断把自定义服务 id 换成用户起的名字（ProviderStatusNotice 在启动和关设置时同步）。 */
+  providerDisplayNames: ProviderDisplayNames;
 
   // Workspace State
   workingDirectory: string | null;
