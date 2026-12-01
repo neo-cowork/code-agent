@@ -18,8 +18,14 @@ import { getSessionManager } from '../../../src/host/services/infra/sessionManag
 import { notificationService } from '../../../src/host/services/infra/notificationService';
 import { recordApprovedRmSettlementTargets } from '../../../src/host/session/approvedRmSettlementTargets';
 import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
+import {
+  backgroundChildAdmitted,
+  backgroundChildSettled,
+  settleOrHoldBackgroundRun,
+} from '../../../src/host/session/backgroundSettlementHold';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 import { TaskManager } from '../../../src/host/task/TaskManager';
+import { SESSION_STOP_REQUESTED_EVENT } from '../../../src/host/task/taskManagerTypes';
 import {
   closeBackgroundRunAtTerminal,
   settleBackgroundOnTaskComplete,
@@ -199,6 +205,30 @@ describe('background settlement through the parent and delegated run entries', (
     await vi.waitFor(() => expect(center.list(sessionId).map((child) => child.status)).toEqual(['completed']));
   }
 
+  it('releases a stopped held completion as USER_CANCELLED with a stopped notification', async () => {
+    const child = { id: randomUUID(), sessionId, parentRunId };
+    const config = getConfigService();
+    const settings = config.getSettings();
+    vi.spyOn(config, 'getSettings').mockReturnValue({ ...settings, ui: { ...settings.ui, language: 'zh' } });
+    backgroundNotices.mockRestore();
+    await background.moveToBackground(sessionId);
+    backgroundChildAdmitted(child);
+    await settleOrHoldBackgroundRun(background, sessionId, parentRunId, { status: 'completed' });
+    expect(h.info).toHaveBeenCalledWith('BACKGROUND_SETTLEMENT_HELD', {
+      sessionId, runId: parentRunId, inFlightChildCount: 1,
+    });
+
+    await settleOrHoldBackgroundRun(background, sessionId, parentRunId, { status: 'interrupted' });
+    expect(background.isTaskRunning(sessionId)).toBe(true);
+    expect(backgroundChildSettled(child)).toBe(true);
+
+    expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.completionMessage).toBe('USER_CANCELLED');
+    await vi.waitFor(() => expect(notificationService.getRecentNotifications().filter((entry) => entry.sessionId === sessionId))
+      .toEqual([expect.objectContaining({
+        type: 'task_complete', title: '任务已停止 - Scratch file check', code: 'USER_CANCELLED',
+      })]));
+  });
+
   it('holds the parent and releases exactly one notice after the child', async () => {
     const finishFirst = await spawn();
     const finishLast = await spawn(parentRunId, undefined, 'notes');
@@ -211,6 +241,28 @@ describe('background settlement through the parent and delegated run entries', (
     finishLast(done);
     await expectCompletedOnce();
     expect(center.list(sessionId).map((child) => child.status)).toEqual(['completed', 'completed']);
+  });
+
+  it.each(['current', 'older'] as const)('records Stop before a listener settles the last child of a %s finished parent', async (parent) => {
+    const child = { id: randomUUID(), sessionId, parentRunId };
+    backgroundChildAdmitted(child);
+    if (parent === 'older') {
+      await closeParent();
+      await closeParent(undefined, startPrimary());
+      await background.moveToBackground(sessionId);
+    } else {
+      await background.moveToBackground(sessionId);
+      await closeParent();
+    }
+    expect(h.info).toHaveBeenCalledWith('BACKGROUND_SETTLEMENT_HELD', expect.objectContaining({ runId: parentRunId }));
+    expectRunning();
+    manager.once(SESSION_STOP_REQUESTED_EVENT, () => backgroundChildSettled(child));
+
+    await manager.cancelSessionBackgroundWork(sessionId);
+
+    await expectCompletedOnce();
+    expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.completionMessage).toBe('USER_CANCELLED');
+    expect(backgroundNotices).toHaveBeenCalledWith(expect.objectContaining({ code: 'USER_CANCELLED' }), { force: true });
   });
 
   it('keeps holding while a real child is waiting for approval', async () => {
