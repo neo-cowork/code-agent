@@ -589,7 +589,7 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
       resetSpawnGuard();
     });
 
-    it('真人拒绝 → 后台子代理以 approval-denied 中止，留一行带 agentId 与原因的日志', async () => {
+    it('真人拒绝 → 后台子代理以 permission-denied 中止，留一行带 agentId 与原因的日志', async () => {
       const controller = registerLane(true);
       logSpies.info.mockClear();
       const { island, execution } = beginBrowserUploadApproval();
@@ -598,7 +598,7 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
       expect(island.handlePermissionResponse(request.id, 'deny')).toBe('delivered');
       expect((await execution).success).toBe(false);
       expect(controller.signal.aborted).toBe(true);
-      expect(controller.signal.reason).toBe('approval-denied');
+      expect(controller.signal.reason).toBe('permission-denied');
       expect(getSpawnGuard().get('bg-agent-1')?.status).toBe('cancelled');
       expect(logSpies.info).toHaveBeenCalledWith(
         'Background sub-agent ended: its approval was not granted',
@@ -606,8 +606,9 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
       );
     });
 
-    it('同会话新消息注册新岛（整岛收回旧卡）→ 后台子代理以 approval-withdrawn 中止', async () => {
+    it('同会话新消息注册新岛（整岛收回旧卡）→ 后台子代理按用户改向中止', async () => {
       const controller = registerLane(true);
+      logSpies.info.mockClear();
       const { island, execution, events } = beginBrowserUploadApproval();
       const request = await raised(island);
       registerForegroundPermissionIsland('bg-browser-session', island);
@@ -623,8 +624,12 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
         registerForegroundPermissionIsland('bg-browser-session', nextRun);
         expect((await execution).success).toBe(false);
         expect(events).toContainEqual({ type: 'permission_request', data: { ...request, resolved: true } });
-        expect(controller.signal.reason).toBe('approval-withdrawn');
+        expect(controller.signal.reason).toBe('cancelled-by-user');
         expect(getSpawnGuard().get('bg-agent-1')?.status).toBe('cancelled');
+        expect(logSpies.info).toHaveBeenCalledWith(
+          'Background sub-agent ended: its approval was not granted',
+          { agentId: 'bg-agent-1', reason: 'approval-withdrawn', ended: true },
+        );
       } finally {
         unregisterForegroundPermissionIsland('bg-browser-session', nextRun);
       }

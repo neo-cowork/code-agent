@@ -35,6 +35,7 @@ import { buildStepCapConclusion } from './subagentStepCapConclusion';
 import {
   agentFailureCodeFromCancellationReason,
   inferAgentFailureCode,
+  isAgentFailureCode,
 } from '../../shared/contract/agentFailure';
 import { normalizeCancellationReason, type CancellationReason } from '../../shared/contract/cancellation';
 import {
@@ -190,7 +191,10 @@ export async function handleSubagentAbort(
     agentId: executionAgentId,
     contextSnapshot: latestContextSnapshot,
     cancellationReason,
-    failureCode: agentFailureCodeFromCancellationReason(cancellationReason)
+    // abort 方已经给出失败码（如后台子代理的审批被真人拒绝 → permission-denied）时以它为准：
+    // 归一化会把它压成 parent-cancel，被拒就会误记成「取消」而不唤醒父级汇报。
+    failureCode: (isAgentFailureCode(rawReason) ? rawReason : undefined)
+      ?? agentFailureCodeFromCancellationReason(cancellationReason)
       ?? inferAgentFailureCode({ error: errorMsg }),
   };
 }
