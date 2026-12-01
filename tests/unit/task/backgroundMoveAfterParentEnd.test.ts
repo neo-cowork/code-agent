@@ -345,7 +345,10 @@ describe('background settlement when moved to background after parent turn ends'
 
   it('preserves parentRunId through run-scoped ToolExecutor and protocol context (tests H2)', () => {
     const parentHandle = registry.start({ sessionId, workspace });
-    const baseExecutor = new ToolExecutor({ workingDirectory: workspace });
+    const baseExecutor = new ToolExecutor({
+      workingDirectory: workspace,
+      requestPermission: async () => true,
+    });
     const runExecutor = baseExecutor.forRun(parentHandle.context);
     const protoCtx = buildProtocolContext({
       runId: runExecutor.getRunContext()?.runId,
