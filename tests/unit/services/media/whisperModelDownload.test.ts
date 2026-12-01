@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CONFIG_DIR_NEW } from '../../../../src/shared/constants/configDir';
 import { WHISPER_DEFAULT_MODEL } from '../../../../src/shared/constants/voice';
 import { downloadDefaultWhisperModel } from '../../../../src/host/services/media/whisperModelDownload';
 import { findWhisperModel } from '../../../../src/host/services/media/whisperBinary';
@@ -27,6 +28,7 @@ describe('default Whisper model download', () => {
   beforeEach(async () => {
     home = await mkdtemp(path.join(os.tmpdir(), 'neo-whisper-download-'));
     vi.stubEnv('CODE_AGENT_HOME', home);
+    vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(home, CONFIG_DIR_NEW));
     vi.stubEnv('no_proxy', '127.0.0.1');
     dir = path.join(home, '.cache', 'whisper');
     dest = path.join(dir, WHISPER_DEFAULT_MODEL.fileName);

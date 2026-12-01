@@ -12,6 +12,7 @@ import {
 } from '../../../../src/host/runtime/runtimeAssetInstaller';
 import { findWhisperBinary, findWhisperModel, hasWhisperModel, whisperLanguageArgs } from '../../../../src/host/services/media/whisperBinary';
 import { inspectWhisperCppReadiness } from '../../../../src/host/services/media/whisperCppTranscriber';
+import { CONFIG_DIR_NEW } from '../../../../src/shared/constants/configDir';
 import { DEFAULT_SPEECH_INPUT_SETTINGS } from '../../../../src/shared/contract/speech';
 
 // 安装器靠 SQLite 写锁串行化，setup 里的全局 mock 会让它拿不到锁。
@@ -217,6 +218,7 @@ describe('whisper 模型', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-whisper-legacy-'));
     dirs.push(home);
     vi.stubEnv('CODE_AGENT_HOME', home);
+    vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(home, CONFIG_DIR_NEW));
     const dir = path.join(home, '.cache', 'whisper');
     const oldModel = path.join(dir, 'ggml-large-v3-turbo.bin');
     fs.mkdirSync(dir, { recursive: true });
@@ -254,6 +256,7 @@ describe('whisper 模型', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-whisper-bad-default-'));
     dirs.push(home);
     vi.stubEnv('CODE_AGENT_HOME', home);
+    vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(home, CONFIG_DIR_NEW));
     const dir = path.join(home, '.cache', 'whisper');
     fs.mkdirSync(dir, { recursive: true });
     const turbo = path.join(dir, 'ggml-large-v3-turbo.bin');
