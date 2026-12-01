@@ -448,13 +448,13 @@ class SpawnGuard {
   /**
    * Cancel a running agent via its AbortController.
    */
-  cancel(id: string, scope?: SpawnGuardScopeFilter): boolean {
+  cancel(id: string, scope?: SpawnGuardScopeFilter, reason = 'cancelled'): boolean {
     const agent = this.get(id, scope);
     if (!agent || !isLiveRunningStatus(agent.status)) return false;
 
-    this.cancelAgent(agent, 'cancelled');
+    this.cancelAgent(agent, reason);
     this.cancelDescendants(id, 'parent-cancel', scope);
-    logger.info(`[${id}] Cancelled with descendants`);
+    logger.info(`[${id}] Cancelled with descendants (${reason})`);
     return true;
   }
 

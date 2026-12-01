@@ -80,6 +80,11 @@ export class DurableRunReadService {
     return this.read('native_control', sessionId, legacy);
   }
 
+  async hasActiveSessionRoot(sessionId: string): Promise<boolean | undefined> {
+    const root = await this.reader?.getLatestActiveRootBySession?.(sessionId);
+    return root === undefined ? undefined : root !== null;
+  }
+
   readAgentTeamOrAutoAgent(sessionId: string, legacy: () => LegacyRunViewInput | Promise<LegacyRunViewInput>) {
     return this.read('agent_team_auto_agent', sessionId, legacy);
   }
