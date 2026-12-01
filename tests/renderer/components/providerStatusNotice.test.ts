@@ -126,6 +126,22 @@ describe('ProviderStatusNotice', () => {
     expect(toast).not.toMatch(/custom-/i);
   });
 
+  // 服务名是用户随手填的：里面带 {to} / {category} 这类字样时原样显示，不被当成模板占位。
+  it.each([
+    ['zh', 'adaptive-provider-fallback', '自动策略恢复：内网{to}节点{category}/relay-model 服务不可用，已切换到 deepseek/deepseek-v4-flash 继续任务'],
+    ['en', undefined, '内网{to}节点{category}/relay-model service unavailable; automatically switched to deepseek/deepseek-v4-flash to continue'],
+  ] as const)('keeps placeholder-like text in a %s provider name (%s)', (language, strategy, expected) => {
+    const event: ProviderFallbackEvent = {
+      from: { provider: 'custom-provider', model: 'relay-model' },
+      to: { provider: 'deepseek', model: 'deepseek-v4-flash' },
+      reason: 'Relay API error: 503 service unavailable',
+      category: 'provider_unavailable',
+      ...(strategy ? { strategy } : {}),
+    };
+    const names = { 'custom-provider': '内网{to}节点{category}' };
+    expect(formatProviderFallbackToast(event, language === 'zh' ? zh : en, language, names)).toBe(expected);
+  });
+
   it.each([
     ['zh', '已自动切换到 公司内网/relay-model'],
     ['en', 'automatically switched to 公司内网/relay-model'],

@@ -272,4 +272,24 @@ describe('SlashCommandPopover 诊断输出里的自定义服务名', () => {
       view.unmount();
     }
   });
+
+  it('/model keeps placeholder-like text in a provider name', async () => {
+    appState.modelConfig = { provider: 'custom-provider', model: 'relay-model' };
+    appState.providerDisplayNames = { 'custom-provider': '公司{model}内网' };
+    render(
+      <SlashCommandPopover
+        isOpen
+        filter="model"
+        agents={[]}
+        skillRecommendations={[]}
+        capabilityItems={[]}
+        capabilitySuggestions={[]}
+        onClose={vi.fn()}
+        onSelect={(command: SlashCommand) => command.action()}
+      />,
+    );
+    fireEvent.click(document.querySelector('[data-slash-command-id="model"]')!);
+    await waitFor(() => expect(sessionState.addMessage).toHaveBeenCalledTimes(1));
+    expect(sessionState.addMessage.mock.calls[0][0].content).toContain('当前模型: 公司{model}内网 (custom-provider)/relay-model');
+  });
 });

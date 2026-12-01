@@ -65,19 +65,11 @@ export function formatProviderFallbackToast(
   const toLabel = `${resolveProviderIdLabel(event.to.provider, providerNames, language)}/${event.to.model}`;
   const categoryLabel = fallbackCategoryLabel(event.category, pf);
   const strategyLabel = fallbackStrategyLabel(event.strategy, pf);
-  if (!strategyLabel) {
-    return pf.toastNoStrategy
-      .replace('{from}', fromLabel)
-      .replace('{category}', categoryLabel)
-      .replace('{to}', toLabel);
-  }
   const action = event.strategy === 'adaptive-main-task-recovery' ? pf.actionRecovered : pf.actionSwitched;
-  return pf.toastWithStrategy
-    .replace('{strategy}', strategyLabel)
-    .replace('{from}', fromLabel)
-    .replace('{category}', categoryLabel)
-    .replace('{action}', action)
-    .replace('{to}', toLabel);
+  const values: Record<string, string> = { strategy: strategyLabel ?? '', from: fromLabel, category: categoryLabel, action, to: toLabel };
+  // 一次替换完所有占位：用户起的服务名里带 {to} 这类字样时，不会被后面的占位替换改掉。
+  return (strategyLabel ? pf.toastWithStrategy : pf.toastNoStrategy)
+    .replace(/\{(strategy|from|category|action|to)\}/g, (placeholder, key: string) => values[key] ?? placeholder);
 }
 
 /**

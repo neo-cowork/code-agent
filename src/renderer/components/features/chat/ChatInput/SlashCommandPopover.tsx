@@ -591,7 +591,7 @@ export const SlashCommandPopover: React.FC<SlashCommandPopoverProps> = ({
       action: () => {
         const { modelConfig: mc, providerDisplayNames } = useAppStore.getState();
         const provider = formatProviderDiagnosticLabel(mc.provider, providerDisplayNames, language);
-        writeAssistant(t.slashDiagnostics.modelSwitchHint.replace('{provider}', provider).replace('{model}', mc.model));
+        writeAssistant(t.slashDiagnostics.modelSwitchHint.replace(/\{(provider|model)\}/g, (_placeholder, key: string) => (key === 'provider' ? provider : mc.model)));
       },
     },
     {
