@@ -122,7 +122,7 @@ describe('background task approval status', () => {
 
     act(() => app.setPendingPermissionRequest(approval, sessionId));
     expectWaiting();
-    act(() => app.recordPermissionDecision(approval, 'allow', sessionId));
+    act(() => app.recordPermissionDecision(approval, 'once', sessionId));
     expectWorking();
 
     const next = { ...approval, id: 'approval-2' };
