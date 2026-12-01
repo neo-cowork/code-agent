@@ -21,12 +21,14 @@ const CLAUSE_BREAK = /(?:\.(?=\s|$)|[!?;，。！？；])/;
 
 /** 最后一个空白分隔的词以文件扩展名结尾（`.md`、`.csv`）。 */
 const FILE_EXTENSION_TOKEN = /\.[A-Za-z0-9]{1,5}$/;
-// Absolute file paths can follow a colon without whitespace. A parenthetical
-// immediately after the path is explanatory text, outside the short title.
-const ABSOLUTE_FILE_PATH = /(^|[\s:："'`“‘「『])((?:[A-Za-z]:[\\/]|\/)(?![\\/])[^\s,()（）"'`“”‘’「」『』]+)(?:[（(].*)?/g;
+// Scan each path separately, including paths in a parenthetical.
+const ABSOLUTE_FILE_PATH = /(^|[\s:："'`“‘「『（(,，、。])((?:[A-Za-z]:[\\/]|\/)(?![\\/])[^\s,，、。!?！？;；()（）"'`“”‘’「」『』]+)/g;
+const FILE_PATH_NOTE = /^\s*[（(](?:文件名|相对工作区路径(?:为)?)\s*([^\s,，()（）]+)(?:[，,]\s*位于工作区根目录(?:[，,]\s*已确认存在)?)?[）)]/u;
 const CJK_LETTER = /(?=\p{Letter})[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const DIRECT_FILE_DELETE = /^(?:please\s+)?(?:(?:delete|remove|erase)(?:\s+(?:only|the|a|this|temporary|file|named|called))*|rm(?:\s+--?[\w-]*)*)$/i;
-const CHINESE_DELETE_VERB = /删除|删掉|移除|清除/u;
+const DIRECT_CHINESE_FILE_DELETE = /^(?:请\s*)?(?:只|仅)?(?:删除|删掉)\s*(?:(?:工作区(?:里|内|中)?的)?(?:这个|一个|指定的)?文件)?\s*(?:[（(]用户已明确要求删除(?:[，,]\s*走删除确认卡片即可)?[）)]\s*)?(?:[:：]\s*)?(?:绝对路径\s*)?$/u;
+const DELETE_SENTENCE_END = /[。!?！？]|\.(?=\s|$)/u;
+const CHINESE_DELETE_FOLLOW_UP = /^(?:用户已明确要求删除该文件|删除后请?确认(?:该)?文件已?不存在(?:[，,]\s*并(?:报告|汇报)结果)?|只(?:需)?删(?:除)?这一个文件(?:[，,]\s*不要动其他(?:内容|文件))?)$/u;
 
 /** 两端要去掉的引号（直弯、中西式）。 */
 const EDGE_QUOTES = /^["'`“”‘’「」『』《》〈〉]+|["'`“”‘’「」『』《》〈〉]+\s*$/g;
@@ -83,23 +85,25 @@ function truncateTopic(topic: string): string {
   return `${points.slice(0, MAX_TITLE_CODE_POINTS - 1).join('')}…`;
 }
 
-function deriveChineseTitle(line: string): string {
-  const absolutePaths = new Map<string, string>();
-  const shortLine = line.replace(ABSOLUTE_FILE_PATH, (match, prefix: string, path: string) => {
-    const name = path.split(/[/\\]/).at(-1) ?? '';
+function deriveChineseTitle(line: string, singleLine: boolean): string {
+  const files: Array<{ name: string; before: string; after: string }> = [];
+  const shortLine = line.replace(ABSOLUTE_FILE_PATH, (match, prefix: string, path: string, offset: number) => {
+    const period = path.endsWith('.') ? '.' : '';
+    const name = path.split(/[/\\]/).at(-1)?.replace(/\.$/, '') ?? '';
     if (!FILE_EXTENSION_TOKEN.test(name)) return match;
-    absolutePaths.set(path, name);
-    return `${prefix}${name}`;
+    files.push({ name, before: line.slice(0, offset + prefix.length), after: period + line.slice(offset + match.length) });
+    return `${prefix}${name}${period}`;
   });
-  const topic = readTopic(shortLine);
+  const file = files.length === 1 ? files[0] : undefined;
+  const noteMatch = file && FILE_PATH_NOTE.exec(file.after);
+  const note = file && noteMatch?.[1] === file.name ? noteMatch[0] : '';
+  const topic = readTopic(file && note ? file.before + file.name : shortLine);
   const title = truncateTopic(localizeChineseTopic(topic));
-  const name = absolutePaths.values().next().value;
-  // A qualifier can put the target after the first clause or beyond the
-  // title budget. Keep the single file identifiable in those delete titles.
-  if (name && absolutePaths.size === 1 && CHINESE_DELETE_VERB.test(topic) && !title.includes(name)) {
-    return truncateTopic(hostDelegatedSessionTitleCopy.zh.deleteFile(name));
-  }
-  return title;
+  if (!file || !singleLine || title.includes(file.name) || !DIRECT_CHINESE_FILE_DELETE.test(file.before)) return title;
+  // Text attached to the file can change the action or add another target.
+  const [attached, ...followUps] = file.after.slice(note.length).split(DELETE_SENTENCE_END);
+  if (attached.trim() || followUps.some((sentence) => sentence.trim() && !CHINESE_DELETE_FOLLOW_UP.test(sentence.trim()))) return title;
+  return truncateTopic(hostDelegatedSessionTitleCopy.zh.deleteFile(file.name));
 }
 
 /** 把任务文本压成短主题：首行 → 掐掉行首列表标记与两端引号
@@ -113,6 +117,6 @@ export function deriveDelegatedSessionTitle(taskText: string | null | undefined,
     .find((line) => line.length > 0);
   if (firstLine === undefined) return hostDelegatedSessionTitleCopy[locale].fallback;
   const line = stripEdges(firstLine);
-  if (locale === 'zh') return deriveChineseTitle(line);
+  if (locale === 'zh') return deriveChineseTitle(line, !(taskText ?? '').trim().includes('\n'));
   return truncateTopic(readTopic(line) || hostDelegatedSessionTitleCopy.en.fallback);
 }

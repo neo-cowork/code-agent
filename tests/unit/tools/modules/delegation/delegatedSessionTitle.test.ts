@@ -198,3 +198,25 @@ describe('compact and direct Chinese UI titles', () => {
     expect(deriveDelegatedSessionTitle('Do not delete design.md.', 'zh')).toBe('后台任务');
   });
 });
+
+describe('Chinese titles only summarize an explicit single-file delete', () => {
+  it.each([
+    ['negated delete', '请不要删除工作区里非常重要的最终审核文件：/var/tmp/important.pdf', 'important.pdf'],
+    ['write instructions', '请把清除缓存的说明详尽地写进新的工作区文件：/var/tmp/guide.md', 'guide.md'],
+    ['edit text', '请移除简介里的错别字。修改 /var/tmp/readme.md', 'readme.md'],
+    ['additional path in parentheses', '请删除工作区里的这个文件：绝对路径 /var/tmp/archive-a.tmp（以及 /var/tmp/b.tmp）', 'archive-a.tmp'],
+    ['additional relative file', '请删除工作区里的这个文件：绝对路径 /var/tmp/archive-a.tmp 和 b.tmp', 'archive-a.tmp'],
+    ['negated follow-up', '请删除工作区里的这个文件：绝对路径 /var/tmp/archive-a.tmp。请不要删除该文件。', 'archive-a.tmp'],
+    ['additional path on the next line', '请删除工作区里的这个文件：绝对路径 /var/tmp/archive-a.tmp\n以及 /var/tmp/b.tmp', 'archive-a.tmp'],
+  ])('retains the task wording for %s', (_case, task, name) => {
+    const title = deriveDelegatedSessionTitle(task, 'zh');
+    expect(title).not.toBe(`删除 ${name}`);
+    expect(title).toMatch(/^请/u);
+    expect(title).not.toContain('/var/tmp/');
+  });
+});
+
+it('keeps the file identifiable in the original confirmed Chinese delete task', () => {
+  const task = '请删除工作区里的一个文件：绝对路径 /var/tmp/草稿2.tmp（相对工作区路径为 草稿2.tmp）。用户已明确要求删除该文件。删除后请确认文件已不存在，并报告结果。只删这一个文件，不要动其他内容。';
+  expect(deriveDelegatedSessionTitle(task, 'zh')).toBe('删除 草稿2.tmp');
+});
