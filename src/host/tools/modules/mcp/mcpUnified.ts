@@ -31,6 +31,7 @@ import type {
 import { getMCPClient } from '../../../mcp/mcpClient';
 import { isCuaStateV2Enabled } from '../../../mcp/cuaStateConfig';
 import { CUA_DRIVER_SERVER_NAME } from '../../../mcp/types';
+import { isMcpToolVisibleToModel } from '../../../mcp/mcpAppTools';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { normalizeWorkbenchToolScope } from '../../workbenchToolScope';
 import { mcpUnifiedSchema as schema } from './mcpUnified.schema';
@@ -151,8 +152,10 @@ function actionListTools(args: Record<string, unknown>, ctx: ToolContext): ToolR
   }
 
   const scopeIds = scopeAllowedMcpServerIds(ctx);
+  // 只给连接器自带界面用的工具（MCP Apps visibility 不含 model）不列给模型，与 getToolDefinitions 同一判据
   const tools = mcpClient.getTools().filter((tool) =>
     !(isCuaStateV2Enabled() && tool.serverName === CUA_DRIVER_SERVER_NAME)
+    && isMcpToolVisibleToModel(tool)
     && (!scopeIds || scopeIds.includes(tool.serverName)));
   const visibleToolCount = tools.length;
   // connectedServers 不含进程内 server（memory-kv/code-index 在 inProcessServers 里），

@@ -22,7 +22,7 @@ import { planApprovalEn } from './planApproval';
 import { taskStatusPanelsEn } from './taskStatusPanels';
 import { noticesEn } from './notices';
 import { serverConnectionEn } from './serverConnection';
-import { envAssistEn } from './envAssist'; import { guiTakeoverEn } from './guiTakeover';
+import { envAssistEn } from './envAssist'; import { guiTakeoverEn } from './guiTakeover'; import { mcpAppViewEn } from './mcpAppView';
 import { agentErrorEn } from './agentError';
 import { labEn } from './lab';
 import { labGpt1En } from './labGpt1';
@@ -954,7 +954,7 @@ export const en = {
   ...planApprovalEn,
   ...taskStatusPanelsEn,
   ...noticesEn,
-  ...serverConnectionEn, ...agentErrorEn, env: envAssistEn, guiTakeover: guiTakeoverEn,
+  ...serverConnectionEn, ...agentErrorEn, env: envAssistEn, guiTakeover: guiTakeoverEn, mcpAppView: mcpAppViewEn,
   ...labEn,
   ...labGpt1En,
   ...labNanogptEn,
