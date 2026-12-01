@@ -124,7 +124,7 @@ describe.each(COPY)('scheduled completion notification ($locale)', (copy) => {
     await setLocale(copy.locale);
     const action = { agentType: 'default', prompt: 'Check the production build.', notifyWhen: 'the production build fails' };
     const alertOnly = normalizers.buildCronAgentActionResult(action, undefined, 'result-session',
-      'Checked the build.\n<cron_alert>生产构建失败</cron_alert>\n<cron_summary>\noutcome: not_done\n</cron_summary>');
+      'Checked the build.\n<cron_alert>生产构建失败</cron_alert>\n<cron_summary>\noutcome: not_done\n</cron_summary>', false);
     notify.notifyCronAgentExecution(definition, completedRun(alertOnly), new notify.CronFailureNoticeGate());
     const [notification] = sink.getRecentNotifications();
     expect(notification.title).toBe(`${copy.incomplete} - ${copy.scheduledTitle}`);
@@ -134,7 +134,7 @@ describe.each(COPY)('scheduled completion notification ($locale)', (copy) => {
 
     sink.clearRecentNotifications();
     const withReason = normalizers.buildCronAgentActionResult(action, undefined, 'result-session',
-      `<cron_alert>生产构建失败</cron_alert>\n<cron_summary>\nurgency: fyi\n${copy.reason}\noutcome: not_done\n</cron_summary>`);
+      `<cron_alert>生产构建失败</cron_alert>\n<cron_summary>\nurgency: fyi\n${copy.reason}\noutcome: not_done\n</cron_summary>`, false);
     notify.notifyCronAgentExecution(definition, completedRun(withReason), new notify.CronFailureNoticeGate());
     expect(sink.getRecentNotifications()[0].body).toBe(`${copy.reason} ${copy.duration}`);
   });

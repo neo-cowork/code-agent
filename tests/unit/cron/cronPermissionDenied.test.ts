@@ -361,7 +361,7 @@ describe('deriveCronPermissionDenied ③ reason 映射与脱敏', () => {
       'The deploy key Bearer sk-***REDACTED*** expires today.'],
   ])('masks secrets in %s before it is handed to the notification', (_label, reply, body) => {
     const result = buildCronAgentActionResult(
-      { agentType: 'default', prompt: 'p', notifyWhen: 'a key or upload needs attention' }, undefined, 'sess-3', reply,
+      { agentType: 'default', prompt: 'p', notifyWhen: 'a key or upload needs attention' }, undefined, 'sess-3', reply, false,
     );
     const definition: CronJobDefinition = {
       id: 'job-3', name: '上传周报', runsOn: 'local', scheduleType: 'every',
