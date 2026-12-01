@@ -6,15 +6,18 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { WHISPER_DEFAULT_MODEL } from '../../../../../src/shared/constants/voice';
 import type {
   ToolContext,
   CanUseToolFn,
   Logger,
 } from '../../../../../src/host/protocol/tools';
 
-const { existsSyncMock, unlinkSyncMock } = vi.hoisted(() => ({
+const { existsSyncMock, unlinkSyncMock, statSyncMock, readdirSyncMock } = vi.hoisted(() => ({
   existsSyncMock: vi.fn().mockReturnValue(true),
   unlinkSyncMock: vi.fn(),
+  statSyncMock: vi.fn(),
+  readdirSyncMock: vi.fn((..._args: unknown[]) => [] as string[]),
 }));
 
 vi.mock('fs', () => {
@@ -22,6 +25,8 @@ vi.mock('fs', () => {
   const mod = {
     existsSync: (...args: unknown[]) => existsSyncMock(...args),
     unlinkSync: (...args: unknown[]) => unlinkSyncMock(...args),
+    statSync: (...args: unknown[]) => statSyncMock(...args),
+    readdirSync: (...args: unknown[]) => readdirSyncMock(...args),
   };
   return { ...mod, default: mod };
 });
@@ -103,6 +108,11 @@ describe('local_speech_to_text — execute', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     existsSyncMock.mockReturnValue(true);
+    statSyncMock.mockImplementation((target: unknown) => ({
+      isFile: () => true,
+      size: String(target).endsWith(WHISPER_DEFAULT_MODEL.fileName) ? WHISPER_DEFAULT_MODEL.byteSize : 8,
+    }));
+    readdirSyncMock.mockReturnValue([]);
     execFileMock.mockReset();
   });
 
@@ -323,6 +333,12 @@ describe('local_speech_to_text — execute', () => {
       if (typeof p === 'string' && p.includes('ggml-')) return false;
       return true;
     });
+    statSyncMock.mockImplementation((target: string) => {
+      if (typeof target === 'string' && target.includes('ggml-')) {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
+      return { isFile: () => true, size: 8 };
+    });
     const result = await executeLocalSpeechToText(
       { file_path: '/abs/audio.wav' },
       makeCtx(),
@@ -359,5 +375,53 @@ describe('local_speech_to_text — execute', () => {
     );
     expect(onProgress).toHaveBeenCalledWith({ stage: 'starting', detail: 'local_speech_to_text' });
     expect(onProgress).toHaveBeenCalledWith({ stage: 'completing', percent: 100 });
+  });
+
+  it('reports NOT_INITIALIZED for an explicit model that was not downloaded', async () => {
+    existsSyncMock.mockImplementation((target: string) => !String(target).endsWith('ggml-medium.bin'));
+    statSyncMock.mockImplementation((target: string) => {
+      if (String(target).endsWith('ggml-large-v3-turbo.bin')) return { isFile: () => true, size: 64 };
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    readdirSyncMock.mockReturnValue(['ggml-large-v3-turbo.bin']);
+    mockExec(() => [null, '[00:00:00.000 --> 00:00:01.000]  你好', '']);
+
+    const result = await executeLocalSpeechToText(
+      { file_path: '/abs/audio.wav', model: 'medium' },
+      makeCtx(),
+      allowAll,
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('NOT_INITIALIZED');
+      expect(result.error).toContain('ggml-medium.bin');
+    }
+  });
+
+  it('uses the installed turbo model when the default file is empty and base is also present', async () => {
+    statSyncMock.mockImplementation((target: string) => {
+      const name = String(target);
+      if (name.endsWith(WHISPER_DEFAULT_MODEL.fileName)) return { isFile: () => true, size: 0 };
+      if (name.endsWith('ggml-base.bin')) return { isFile: () => true, size: 128 };
+      if (name.endsWith('ggml-large-v3-turbo.bin')) return { isFile: () => true, size: 8 };
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    readdirSyncMock.mockReturnValue(['ggml-base.bin', 'ggml-large-v3-turbo.bin', WHISPER_DEFAULT_MODEL.fileName]);
+    const calls: string[][] = [];
+    mockExec((_bin, args) => {
+      calls.push(args);
+      return [null, '[00:00:00.000 --> 00:00:01.000]  你好', ''];
+    });
+
+    const result = await executeLocalSpeechToText(
+      { file_path: '/abs/audio.wav' },
+      makeCtx(),
+      allowAll,
+    );
+
+    expect(result.ok).toBe(true);
+    const modelPath = calls[0]?.[calls[0].indexOf('-m') + 1];
+    expect(modelPath).toMatch(/ggml-large-v3-turbo\.bin$/);
   });
 });

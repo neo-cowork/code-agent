@@ -1,5 +1,6 @@
 // Schema-only file (P0-7 方案 A — single source of truth)
 // local_speech_to_text — 字段与 legacy inputSchema 1:1 复刻
+import { WHISPER_DEFAULT_MODEL } from '@shared/constants/voice';
 import type { ToolSchema } from '../../../protocol/tools';
 
 const SUPPORTED_FORMATS = ['.wav', '.mp3', '.m4a', '.flac', '.ogg', '.webm', '.aac', '.wma'];
@@ -13,7 +14,7 @@ export const localSpeechToTextSchema: ToolSchema = {
 参数：
 - file_path: 音频文件路径（必填）
 - language: 语言代码，如 zh/en/ja（可选，默认 zh）
-- model: 模型名称（可选，默认 large-v3-turbo）
+- model: 模型名称（可选，默认 ${WHISPER_DEFAULT_MODEL.fileName}）
 - threads: CPU 线程数（可选，默认 4）
 - output_format: 输出格式 text/srt/vtt（可选，默认 text）
 - translate: 是否翻译为英文（可选）
@@ -44,7 +45,7 @@ local_speech_to_text { "file_path": "meeting.mp3", "language": "en", "output_for
       },
       model: {
         type: 'string',
-        description: '模型名称，默认 large-v3-turbo',
+        description: `模型名称，默认 ${WHISPER_DEFAULT_MODEL.fileName}`,
       },
       threads: {
         type: 'number',
