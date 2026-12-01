@@ -1112,6 +1112,10 @@
         "parentToolUseId": {
           "type": "string"
         },
+        "outsideAgentTurn": {
+          "type": "boolean",
+          "const": true
+        },
         "forceConfirm": {
           "type": "boolean"
         },

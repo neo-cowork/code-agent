@@ -34,6 +34,7 @@ import type {
   ExternalMcpPreviewRequest,
 } from '../../shared/contract/externalImport';
 import { createLogger } from '../services/infra/logger';
+import { callMcpAppTool, cancelMcpAppTool, McpAppToolCallError } from '../app/mcpAppToolCall';
 import { McpAppResourceError, readMcpAppResource } from '../mcp/mcpAppResource';
 
 const logger = createLogger('MCP.ipc', { lane: 'mcp' });
@@ -674,6 +675,8 @@ const mcpHandlers: DomainRouteHandlers<McpDomainRequest, RegisterMcpHandlersOpti
     return await handleListResources();
   },
   // 连接器自带界面（MCP Apps）：只回 mcp-app 类型的界面，失败带稳定 code（McpAppResourceError）
+  callAppTool: async (_ctx, requestPayload) => callMcpAppTool(requestPayload),
+  cancelAppTool: async (_ctx, requestPayload) => cancelMcpAppTool(requestPayload),
   readAppResource: async (_ctx, requestPayload) => readMcpAppResource(requestPayload),
   getServerStates: async (_ctx, _requestPayload) => {
     return await handleGetServerStates();
@@ -752,7 +755,7 @@ const mcpHandlers: DomainRouteHandlers<McpDomainRequest, RegisterMcpHandlersOpti
 
 const mcpRoutes = defineDomainRoutes<McpDomainRequest, RegisterMcpHandlersOptions>(McpSchemas.REQUEST, mcpHandlers, {
   resolveErrorCode: (error) => (
-    error instanceof McpInstallInProgressError || error instanceof McpAppResourceError
+    error instanceof McpInstallInProgressError || error instanceof McpAppResourceError || error instanceof McpAppToolCallError
       ? error.code
       : isAbortError(error)
         ? 'CANCELLED'

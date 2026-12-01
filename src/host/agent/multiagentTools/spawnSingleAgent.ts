@@ -439,6 +439,7 @@ export async function executeSingleSpawnAgent(
           worktreeInfo,
           result,
           aborted: abortController.signal.aborted,
+          abortReason: abortController.signal.reason,
         });
         worktreeFinalized = worktreeFinalized || finalizedWorktree.finalized;
         const worktreeNote = finalizedWorktree.worktreeNote;

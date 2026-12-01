@@ -290,7 +290,8 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     if (!context) return undefined;
 
     const metadata: WorkbenchMessageMetadata = {};
-    if (context.memoryTainted === true) metadata.memoryTainted = true;
+    if (context.memoryTainted === true || context.mcpAppSource) metadata.memoryTainted = true;
+    if (typeof context.mcpAppSource === 'string') metadata.mcpAppSource = context.mcpAppSource;
 
     if (context.workingDirectory !== undefined) {
       metadata.workingDirectory = context.workingDirectory;
