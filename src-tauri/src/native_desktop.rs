@@ -838,41 +838,25 @@ fn frontmost_window_title_with(
 }
 
 #[cfg(target_os = "macos")]
+fn lsappinfo_string(info: &str, key: &str) -> Option<String> {
+    let (_, value) = info.split_once(&format!(r#""{key}"=""#))?;
+    let (value, _) = value.split_once('"')?;
+    trim_or_none(value)
+}
+
+#[cfg(target_os = "macos")]
 fn frontmost_app_triplet() -> Result<(String, Option<String>, Option<String>), String> {
-    // Use lsappinfo (no permission prompt) for app name + bundle ID
-    let front_output = run_command_with_timeout(
+    let front = run_command_with_timeout("lsappinfo", &["front"], Duration::from_secs(3))?;
+    // -all selects the dictionary output, so -only returns named fields.
+    let info = run_command_with_timeout(
         "lsappinfo",
-        &["info", "-only", "name", "-only", "bundleid", "-app", &{
-            let f = Command::new("lsappinfo").arg("front").output()
-                .map_err(|e| format!("lsappinfo front failed: {e}"))?;
-            String::from_utf8_lossy(&f.stdout).trim().to_string()
-        }],
+        &["-all", "info", "-only", "name", "-only", "bundleid", front.trim()],
         Duration::from_secs(3),
     )?;
 
-    let mut app_name = String::new();
-    let mut bundle_id: Option<String> = None;
-    for line in front_output.lines() {
-        let line = line.trim().trim_matches('"');
-        if let Some(val) = line.strip_prefix("LSDisplayName\"=\"") {
-            app_name = val.trim_matches('"').to_string();
-        } else if let Some(val) = line.strip_prefix("CFBundleIdentifier\"=\"") {
-            bundle_id = trim_or_none(val.trim_matches('"'));
-        } else if line.contains("LSDisplayName") {
-            if let Some(v) = line.split('=').nth(1) {
-                app_name = v.trim().trim_matches('"').to_string();
-            }
-        } else if line.contains("CFBundleIdentifier") {
-            if let Some(v) = line.split('=').nth(1) {
-                bundle_id = trim_or_none(v.trim().trim_matches('"'));
-            }
-        }
-    }
-
-    if app_name.is_empty() {
-        return Err("Could not resolve frontmost application from lsappinfo.".to_string());
-    }
-
+    let app_name = lsappinfo_string(&info, "LSDisplayName")
+        .ok_or("Could not resolve frontmost application from lsappinfo.")?;
+    let bundle_id = lsappinfo_string(&info, "CFBundleIdentifier");
     Ok((app_name, bundle_id, frontmost_window_title()))
 }
 
@@ -926,6 +910,13 @@ fn browser_context_with(
 #[cfg(all(test, target_os = "macos"))]
 mod automation_read_tests {
     use super::*;
+
+    #[test]
+    fn frontmost_app_info_reads_display_name_and_bundle_id() {
+        let info = r#"{ "CFBundleIdentifier"="com.apple.Safari", "LSASN"=ASN:0x0-0x1:, "LSDisplayName"="Safari" }"#;
+        assert_eq!(lsappinfo_string(info, "LSDisplayName").as_deref(), Some("Safari"));
+        assert_eq!(lsappinfo_string(info, "CFBundleIdentifier").as_deref(), Some("com.apple.Safari"));
+    }
 
     #[test]
     fn frontmost_window_title_skips_runner_when_permission_is_undecided() {
