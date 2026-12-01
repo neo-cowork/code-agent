@@ -331,6 +331,24 @@ describe('TaskManager message event persistence', () => {
     await run;
   });
 
+  it('keeps an auxiliary cancellation from terminating the foreground session stream', async () => {
+    const manager = new TaskManager({ maxConcurrentTasks: 1 });
+    const broadcast = vi.fn();
+    const observer = vi.fn();
+    manager.initialize({ configService: {} as never, onAgentEvent: broadcast });
+    manager.observeAgentEvents(observer);
+    sessionManagerState.getSession.mockResolvedValue({ messages: [] });
+    let finish!: () => void;
+    orchestratorMocks.sendMessage.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const run = manager.startBackgroundTask('task-cancel', 'session-1', 'background work');
+    await vi.waitFor(() => expect(orchestratorMocks.configs).toHaveLength(1));
+    await orchestratorMocks.configs[0].onEvent({ type: 'agent_cancelled', data: null });
+    expect(broadcast).not.toHaveBeenCalledWith('session-1', expect.objectContaining({ type: 'agent_cancelled' }));
+    expect(observer).toHaveBeenCalledWith('session-1', expect.objectContaining({ type: 'agent_cancelled' }), 'task-cancel');
+    finish();
+    await run;
+  });
+
   it('lists host-owned pending requests with the owning session id for renderer recovery', () => {
     const manager = new TaskManager({ maxConcurrentTasks: 1 });
     manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });

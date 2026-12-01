@@ -45,6 +45,7 @@ import { SESSION_COMMAND_CENTER_TOOL_NAMES } from '../../shared/constants/sessio
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
+import { cancelBackgroundApprovalsForNewMessage } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
 import { auxiliaryRunSystemContext, resolveBackgroundRunTerminal } from './backgroundRunOutcome';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
@@ -448,6 +449,11 @@ export class TaskManager extends EventEmitter {
     run.status = 'cancelling';
     await run.orchestrator.cancel(reason);
     return true;
+  }
+
+  /** A new message withdraws only background tasks currently waiting for approval. */
+  cancelBackgroundTasksAwaitingApproval(sessionId: string): void {
+    cancelBackgroundApprovalsForNewMessage(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId));
   }
 
   /** True while this background run still holds an approval resolver. */
@@ -1303,7 +1309,12 @@ export class TaskManager extends EventEmitter {
     if (finalSnapshot) {
       this.onAgentEvent!(sessionId, { type: 'message_snapshot', data: finalSnapshot });
     }
-    this.onAgentEvent!(sessionId, event);
+    // An auxiliary cancellation belongs to its background task, not the
+    // foreground turn that may already be processing the next user message.
+    // The task lifecycle event still reports the cancellation to its owner.
+    if (eventKey === sessionId || event.type !== 'agent_cancelled') {
+      this.onAgentEvent!(sessionId, event);
+    }
     this.notifyAgentEventObservers(sessionId, event, eventKey === sessionId ? undefined : eventKey);
 
     await this.persistEventToSession(sessionId, event, snapshot ?? finalSnapshot, eventKey);

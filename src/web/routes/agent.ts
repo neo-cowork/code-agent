@@ -75,6 +75,7 @@ import { buildSessionTitle } from '../../shared/sessionTitlePlaceholder';
 import { composeDesignCanvasSystemPrompt } from '../../shared/design/canvasSessionReminder';
 import { AgentRunController } from './agentRunController';
 import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManager';
+import { getTaskManager } from '../../host/task/TaskManager';
 import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
 import { recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
@@ -933,6 +934,13 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         return;
       }
       throw error;
+    }
+
+    // Auxiliary session-command tasks have their own permission islands, separate
+    // from the foreground registry. Withdraw their pending approvals on a new
+    // user turn; leave background work that is not awaiting approval running.
+    if (!('delegationOrigin' in transport && transport.delegationOrigin)) {
+      getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId);
     }
 
     if (transport.connectedClient) {
