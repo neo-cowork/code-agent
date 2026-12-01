@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { LocalOpsPage } from '../../../../src/renderer/components/features/localOps/LocalOpsPage';
 import { useAppStore } from '../../../../src/renderer/stores/appStore';
@@ -54,13 +54,15 @@ it.each([
 ] as const)('shows one localized window-read permission message in %s', async (language, message) => {
   useAppStore.getState().setLanguage(language);
   useAppStore.getState().openLocalOpsPanel('desktop');
-  render(<LocalOpsPage />);
+  await act(async () => {
+    render(<LocalOpsPage />);
+  });
 
-  expect(await screen.findByText(message, { exact: true })).toBeTruthy();
+  expect(screen.getByText(message, { exact: true })).toBeTruthy();
   fireEvent.click(screen.getByTestId('computer-use-diagnostics-toggle'));
 
   const elementArea = screen.getByTestId('computer-use-element-area');
-  expect(await within(elementArea).findByText(message, { exact: true })).toBeTruthy();
+  expect(within(elementArea).getByText(message, { exact: true })).toBeTruthy();
   expect(elementArea.textContent).not.toMatch(/system_events_not_granted|listComputerSurfaceElements|0 elements/);
   expect(screen.getAllByText(message, { exact: true })).toHaveLength(1);
 });
