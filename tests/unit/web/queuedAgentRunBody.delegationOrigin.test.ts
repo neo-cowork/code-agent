@@ -18,12 +18,29 @@ import type BetterSqlite3 from 'better-sqlite3';
 import { buildQueuedAgentRunBody, createAgentRouter } from '../../../src/web/routes/agent';
 import type { PendingOperation, RunCheckpoint, RunEngineRef, RunOwnerLease } from '../../../src/shared/contract/durableRun';
 import type { DurableCheckpointInput, PrepareOperationInput } from '../../../src/host/runtime/durableRunKernel';
+import { AgentLoop } from '../../../src/host/agent/agentLoop';
+import { inferenceViaAiSdk } from '../../../src/host/model/adapters/aiSdkAdapter';
+import { createLogger } from '../../../src/host/services/infra/logger';
+import type { createAgentLoop } from '../../../src/cli/bootstrap';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
 import { QueuedInputRepository } from '../../../src/host/services/core/repositories/QueuedInputRepository';
 import { SessionDelegationRepository } from '../../../src/host/services/core/repositories/SessionDelegationRepository';
+import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { commitDelegation } from '../../../src/host/services/delegation/delegationDelivery';
+import { deriveActionFingerprint } from '../../../src/host/services/delegation/delegationKeys';
 import { applySessionDelegationsSchema } from '../../../src/host/services/core/database/schemaSessionDelegations';
 import { sseClients } from '../../../src/web/helpers/sse';
 import { setDbAvailable } from '../../../src/web/helpers/sessionCache';
+
+vi.mock('../../../src/host/model/adapters/aiSdkAdapter', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/model/adapters/aiSdkAdapter')>(),
+  inferenceViaAiSdk: vi.fn(),
+}));
+
+vi.mock('../../../src/host/services/delegation/delegationFolderTrust', () => ({
+  evaluateFolderTrustForDelegation: async () => ({ state: 'trusted', blockedItems: 0 }),
+}));
 
 const mockRun = vi.fn();
 const mockCancel = vi.fn();
@@ -38,8 +55,11 @@ const configServiceMocks = vi.hoisted(() => ({
       devModeAutoApprove: false,
     },
     models: { default: 'openai', providers: {}, routing: {} },
+    ui: { language: 'en' },
   })),
   isDevModeAutoApproveEnabled: vi.fn(() => false),
+  getServiceApiKey: vi.fn(() => undefined),
+  getApiKey: vi.fn(() => undefined),
 }));
 const mockBroadcastSSE = vi.hoisted(() => vi.fn());
 const agentEngineMocks = vi.hoisted(() => ({
@@ -54,15 +74,17 @@ const projectServiceMocks = vi.hoisted(() => ({
 }));
 const mockDb = vi.hoisted(() => ({
   getDb: vi.fn(() => ({})),
-  getSession: vi.fn<() => { id: string; title: string; metadata?: Record<string, unknown> }>(() => ({
+  getSession: vi.fn<(sessionId: string) => ReturnType<SessionRepository['getSession']> | { id: string; title: string; metadata?: Record<string, unknown> }>(() => ({
     id: 'session-existing',
     title: 'Existing',
   })),
   createSessionWithId: vi.fn(),
   updateSession: vi.fn(),
   addMessage: vi.fn(),
+  appendUsageRecord: vi.fn(),
+  getTodos: vi.fn(() => []),
   updateMessage: vi.fn(),
-  getMessages: vi.fn(() => []),
+  getMessages: vi.fn<SessionRepository['getMessages']>(() => []),
   listRecordedWorkingDirectories: vi.fn(() => []),
   getSessionForkLineage: vi.fn<() => unknown>(() => null),
   getSessionForkContextSource: vi.fn<() => unknown>(() => null),
@@ -239,6 +261,7 @@ type SendNowHook = Parameters<NonNullable<Parameters<typeof createAgentRouter>[0
 
 async function startAgentApi(deps: {
   registerQueuedInputSendNowHook?: (hook: SendNowHook) => void;
+  registerQueuedInputEnqueueHook?: (hook: (sessionId: string) => void) => void;
 } = {}): Promise<void> {
   const app = express();
   app.use(express.json());
@@ -250,6 +273,7 @@ async function startAgentApi(deps: {
     tryGetCLISessionManager: async () => null,
     getSupabaseForSession: async () => null,
     registerQueuedInputSendNowHook: deps.registerQueuedInputSendNowHook,
+    registerQueuedInputEnqueueHook: deps.registerQueuedInputEnqueueHook,
   } as Parameters<typeof createAgentRouter>[0]));
   server = await new Promise<http.Server>((resolve) => {
     const nextServer = app.listen(0, '127.0.0.1', () => resolve(nextServer));
@@ -354,6 +378,83 @@ describe('buildQueuedAgentRunBody / /run 的委托标记带外纪律（ADR-072 K
     expect(config.delegationOrigin).toBeUndefined();
     controller.abort();
     await response.body?.cancel().catch(() => undefined);
+  });
+
+  it('the queue drain persists the original delegated body and sends a model-only source note', { timeout: 65_000 }, async () => {
+    const db = new Database(':memory:');
+    applySchema(db, createLogger('delegation-provenance-test'));
+    const sessions = new SessionRepository(db);
+    const targetId = 'session-target';
+    const originId = 'session-origin';
+    const modelConfig = { provider: 'xiaomi', model: 'test' } as const;
+    sessions.createSessionWithId(originId, { title: 'Weekend plans', modelConfig, workingDirectory: process.cwd() });
+    sessions.createSessionWithId(targetId, { title: 'Groceries', modelConfig, workingDirectory: process.cwd() });
+    mockDb.getDb.mockReturnValue(db);
+    mockDb.getSession.mockImplementation(sessions.getSession.bind(sessions));
+    mockDb.addMessage.mockImplementation(sessions.addMessage.bind(sessions));
+    mockDb.getMessages.mockImplementation(sessions.getMessages.bind(sessions));
+    setDbAvailable(true);
+    vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'aisdk');
+    const inference = vi.mocked(inferenceViaAiSdk).mockResolvedValue({ type: 'text', content: 'Done.' });
+    mockCreateAgentLoop.mockImplementation((...args: Parameters<typeof createAgentLoop>) => {
+      const [config, onEvent, messages = [], sessionId, , , run] = args;
+      return new AgentLoop({
+        modelConfig: config.modelConfig,
+        systemPrompt: config.systemPrompt,
+        delegationOrigin: config.delegationOrigin,
+        messages,
+        sessionId,
+        runId: run?.runId,
+        workingDirectory: run?.cwd ?? process.cwd(),
+        toolExecutor: { execute: vi.fn() } as never,
+        onEvent,
+        enableHooks: false,
+        enableToolDeferredLoading: false,
+        memoryMode: 'off',
+      });
+    });
+    try {
+      let notifyEnqueued!: (sessionId: string) => void;
+      await startAgentApi({ registerQueuedInputEnqueueHook: (hook) => { notifyEnqueued = hook; } });
+      const content = 'Add milk to the list.\nKeep the other items.';
+      const { queuedInputId } = commitDelegation(db, {
+        delegationId: 'd-source', originSessionId: originId, originTurnId: 'turn-1',
+        targetSessionId: targetId, disposition: 'delegate_existing', submissionKey: 'source-test',
+        actionFingerprint: deriveActionFingerprint({
+          action: 'delegate_existing', targetIdentity: `session:${targetId}`, content, attachmentRefs: [],
+        }),
+        envelope: { content, sessionId: targetId }, now: 1_000,
+      });
+      const queued = new QueuedInputRepository(db);
+      notifyEnqueued(targetId);
+      await vi.waitFor(() => expect(queued.getById(queuedInputId)?.status).toBe('consumed'), { timeout: 30_000 });
+      expect(sessions.getMessages(targetId).find((message) => message.role === 'user')).toMatchObject({
+        content,
+        metadata: { delegationSource: { sessionId: originId, title: 'Weekend plans' } },
+      });
+      const note = '[Forwarded from the user\'s other conversation "Weekend plans". The user did not type this here.]';
+      expect(inference.mock.calls[0][0].findLast((message) => message.role === 'user')?.content)
+        .toContain(`${note}\n${content}`);
+      inference.mockClear();
+
+      const normal = 'How much milk is on the list?';
+      queued.enqueue({ id: 'normal-input', sessionId: targetId, envelope: { sessionId: targetId, content: normal }, now: 2_000 });
+      notifyEnqueued(targetId);
+      await vi.waitFor(() => expect(queued.getById('normal-input')?.status).toBe('consumed'), { timeout: 30_000 });
+      const normalRequest = inference.mock.calls[0][0];
+      expect(normalRequest.findLast((message) => message.role === 'user')?.content).toContain(normal);
+      expect(normalRequest.some((message) => message.role === 'user' && message.content === content)).toBe(true);
+      expect(JSON.stringify(normalRequest)).not.toContain('Forwarded from');
+      expect(sessions.getMessages(targetId).find((message) => message.id === 'normal-input')?.metadata?.delegationSource).toBeUndefined();
+    } finally {
+      inference.mockReset();
+      vi.unstubAllEnvs();
+      mockDb.getDb.mockReset().mockReturnValue({});
+      mockDb.getSession.mockReset().mockReturnValue({ id: 'session-existing', title: 'Existing' });
+      mockDb.addMessage.mockReset();
+      mockDb.getMessages.mockReset().mockReturnValue([]);
+      db.close();
+    }
   });
 
   it('sendNow 空闲分支：带外标记进 config.delegationOrigin，onDurableActivated 回填 target_run_id（gap 5/INV-4）', async () => {

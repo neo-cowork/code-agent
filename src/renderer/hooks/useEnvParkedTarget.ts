@@ -1,5 +1,6 @@
 import type { DurableResumeState } from '@shared/contract/session';
 import type { EnvAssistNotice } from '@shared/contract/envAssist';
+import { getProviderDisplayName } from '@shared/constants';
 import { useEnvAssistStore } from '../stores/envAssistStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useI18n } from './useI18n';
@@ -7,11 +8,11 @@ import { useShallow } from 'zustand/react/shallow';
 
 type EnvBlock = NonNullable<DurableResumeState['envBlocked']>;
 
-/** 授权目标的人话名（日历/邮件…）；未登记的目标回落原 id，不吞掉。 */
+/** 授权目标的人话名（日历/邮件/模型显示名…）；未登记的目标回落原 id，不吞掉。 */
 export function useEnvTargetLabel(block: Pick<EnvBlock, 'target'> | undefined): string | undefined {
   const { t } = useI18n();
   if (!block || block.target === 'network') return undefined;
-  return (t.env.target as Record<string, string>)[block.target] ?? block.target;
+  return (t.env.target as Record<string, string>)[block.target] ?? getProviderDisplayName(block.target) ?? block.target;
 }
 
 /**

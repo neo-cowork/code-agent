@@ -36,7 +36,7 @@ import { AgentErrorPresentation } from './AgentErrorCard';
 import { ProjectTrustConfirmCard } from './ProjectTrustConfirmCard';
 import { SessionConflictCard } from './SessionConflictCard';
 import { OfflineSendCard } from './OfflineSendCard';
-import { OFFLINE_SEND_FAILED_CODE, OFFLINE_SEND_PENDING_CODE } from '../../../utils/offlineSend';
+import { OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE, OFFLINE_SEND_FAILED_CODE, OFFLINE_SEND_PENDING_CODE } from '../../../utils/offlineSend';
 import { VoiceCallSummaryCard } from '../voice/VoiceCallSummaryCard';
 import { useSmoothStreamingText } from '../../../hooks/useSmoothStreamingText';
 import { Archive, AudioLines, ChevronDown, ChevronRight, AlertTriangle, Copy, Check, RefreshCw, RotateCcw } from 'lucide-react';
@@ -113,6 +113,7 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           content={node.content}
           attachments={attachments}
           sourceType={node.metadata?.source}
+          delegationTitle={node.metadata?.delegationSource?.title}
           sendFailed={node.metadata?.sendFailed === true && !suppressSendFailedBadge}
           imageDataLost={node.metadata?.sendFailed === true && Boolean(attachments?.some(isImageAttachmentMissingData))}
           telemetryRecovered={isTelemetryRecoveredMessage({ role: 'user', content: node.content, metadata: node.metadata })}
@@ -196,6 +197,7 @@ const UserNode: React.FC<{
   attachments?: import('@shared/contract').MessageAttachment[];
   /** 输入来源（§8.2）：voice/dictation 的气泡加来源小标 */
   sourceType?: 'voice' | 'dictation' | 'typed';
+  delegationTitle?: string;
   /** 发送失败后留在时间线上的乐观用户气泡 */
   sendFailed?: boolean;
   /** 超配额持久化导致失败轮次的图片附件丢失字节（无 data 且无 path） */
@@ -208,7 +210,7 @@ const UserNode: React.FC<{
   onRewind?: (messageId: string, content: string) => void;
   rewindDisabled?: boolean;
   streaming?: boolean;
-}> = ({ messageId, sessionId, content, attachments, sourceType, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
+}> = ({ messageId, sessionId, content, attachments, sourceType, delegationTitle, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
   const { t } = useI18n();
   const roleLabels = useRoleLabels();
   const editAndResendMessage = useMessageActionStore((state) => state.editAndResendMessage);
@@ -240,6 +242,11 @@ const UserNode: React.FC<{
       {showUserChrome && (
         <div className="flex justify-end">
           <div className="max-w-[86%]">
+            {delegationTitle && (
+              <div data-testid="delegation-source-label" className="mb-1 break-words text-right text-2xs text-zinc-500">
+                {t.chat.delegationSource.replace('{title}', () => delegationTitle)}
+              </div>
+            )}
             {sourceType === 'voice' && !suppressVoiceBadge && (
               <div data-testid="voice-source-badge" className="mb-1 flex items-center justify-end gap-1 text-2xs text-zinc-500">
                 <AudioLines className="h-3 w-3" />
@@ -281,7 +288,7 @@ const UserNode: React.FC<{
               </div>
             )}
             {shownContent && (
-              <div className="group/user-prompt flex items-start gap-1.5">
+              <div className={`group/user-prompt flex items-start gap-1.5${delegationTitle ? ' justify-end' : ''}`}>
                 {onRewind && (
                   <button
                     type="button"
@@ -459,6 +466,7 @@ const AssistantTextNode: React.FC<{
     || node.metadata?.envAssist
     || node.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
     || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE
+    || node.metadata?.sendFailureCode === OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE
     // ADR-068 刀 4：B2 续答段刚起头时正文还空，一次性续接说明先于首字渲染
     || resumeNote
     || resumeSignal,
@@ -627,7 +635,8 @@ const AssistantTextNode: React.FC<{
 
       {/* 离线发送挂起与自动重放失败卡片 */}
       {(node.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
-        || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE) && (
+        || node.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE
+        || node.metadata?.sendFailureCode === OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE) && (
         <OfflineSendCard node={node} sessionId={sessionId} />
       )}
 
