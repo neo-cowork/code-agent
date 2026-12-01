@@ -865,7 +865,10 @@ export class ToolExecutor {
       if (subagentDenial) {
         logger.warn(subagentDenial.error, { toolName: executionToolName, policy: subagentDenial.policyName, reason: subagentDenial.reason });
         recordDecision(executionToolName, params, 'policy-deny', subagentDenial.reason, Date.now(), undefined, effectiveSessionId, this.ledgerOrigin);
-        return { success: false, error: subagentDenial.error };
+        return {
+          success: false, error: subagentDenial.error,
+          metadata: { hostReason: createHostReason(HostReasonCode.SubagentStepDenied, subagentDenial.error) },
+        };
       }
     }
 
