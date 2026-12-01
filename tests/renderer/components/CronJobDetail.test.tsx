@@ -430,11 +430,11 @@ describe('Group listener receipt check', () => {
     }) => {
       useAppStore.setState({ language });
       const { rerender } = render(<CronJobDetail job={builtinMemoryJob} />);
-      expect(screen.queryByRole('button', { name: edit, exact: true })).toBeNull();
+      expect(screen.queryByRole('button', { name: edit })).toBeNull();
       expect(screen.queryByTestId('cron-copy-by-location')).toBeNull();
-      expect(screen.queryByRole('button', { name: remove, exact: true })).toBeNull();
-      expect(screen.getByRole('button', { name: pause, exact: true })).toBeTruthy();
-      expect(screen.getByRole('button', { name: run, exact: true })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: remove })).toBeNull();
+      expect(screen.getByRole('button', { name: pause })).toBeTruthy();
+      expect(screen.getByRole('button', { name: run })).toBeTruthy();
       expect(screen.getByText(schedule, { exact: true })).toBeTruthy();
       expect(screen.getByTestId('cron-detail-builtin-note').textContent).toBe(note);
       const detailText = screen.getByTestId('cron-job-detail').textContent;
@@ -443,8 +443,8 @@ describe('Group listener receipt check', () => {
       }
 
       rerender(<CronJobDetail job={{ ...userJob, tags: ['light-memory-consolidation-notes'] }} />);
-      expect(screen.getByRole('button', { name: edit, exact: true })).toBeTruthy();
-      expect(screen.getByRole('button', { name: remove, exact: true })).toBeTruthy();
+      expect(screen.getByRole('button', { name: edit })).toBeTruthy();
+      expect(screen.getByRole('button', { name: remove })).toBeTruthy();
       expect(screen.getByTestId('cron-copy-by-location')).toBeTruthy();
       expect(screen.getByText('#light-memory-consolidation-notes', { exact: true })).toBeTruthy();
       expect(screen.queryByTestId('cron-detail-builtin-note')).toBeNull();
