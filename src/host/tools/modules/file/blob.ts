@@ -3,7 +3,6 @@
 // ============================================================================
 
 import * as fs from 'fs/promises';
-import * as os from 'os';
 import * as path from 'path';
 import type {
   ToolHandler,
@@ -16,20 +15,10 @@ import type {
 import { createFileArtifact } from '../../artifacts/artifactMeta';
 import { blobSchema as schema } from './blob.schema';
 import { guardBinaryNotText } from './binaryNotText';
+import { resolveInputPath } from '../../utils/resolveInputPath';
 
 const DEFAULT_MAX_BYTES = 64 * 1024;
 const MAX_BYTES = 2 * 1024 * 1024;
-
-function expandTilde(filePath: string): string {
-  if (filePath === '~') return os.homedir();
-  if (filePath.startsWith('~/')) return path.join(os.homedir(), filePath.slice(2));
-  return filePath;
-}
-
-function resolveInputPath(inputPath: string, workingDir: string): string {
-  const expanded = expandTilde(inputPath);
-  return path.isAbsolute(expanded) ? expanded : path.join(workingDir, expanded);
-}
 
 async function readSlice(filePath: string, offset: number, maxBytes: number): Promise<{ buffer: Buffer; truncated: boolean; sizeBytes: number }> {
   const stats = await fs.stat(filePath);

@@ -15,6 +15,10 @@ import {
 } from '../../../src/renderer/components/StatusBar/modelSwitcherTooltips';
 import { TaskStrategySettingsPanel } from '../../../src/renderer/components/features/settings/tabs/TaskStrategySettingsPanel';
 import { BuiltinModelList, type BuiltinRow } from '../../../src/renderer/components/features/settings/tabs/VisualModelsSettings';
+import { buildModelProviderIdentity } from '../../../src/host/model/modelDecision';
+import { FallbackBanner } from '../../../src/renderer/components/features/chat/MessageBubble/FallbackBanner';
+import { RouteTraceChip } from '../../../src/renderer/components/features/chat/RouteTraceChip';
+import { encodeModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -313,4 +317,123 @@ describe('customProviderLabel across switcher, tooltips, task strategy, and visu
       );
     },
   );
+});
+
+describe('custom provider labels in chat diagnostics', () => {
+  const cases = [
+    ['zh', 'custom-provider', undefined, '自定义模型服务'],
+    ['zh', 'custom-provider-2', undefined, '自定义模型服务 2'],
+    ['en', 'custom-provider', undefined, 'Custom provider'],
+    ['en', 'custom-provider-2', undefined, 'Custom provider 2'],
+    ['en', 'custom-provider', 'Company Model', 'Company Model'],
+  ] as const;
+
+  it.each(cases)('labels FallbackBanner in %s for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language });
+    const providerIdentity = buildModelProviderIdentity(provider, { [provider]: { enabled: true, displayName } });
+    expect(providerIdentity?.sourceLabel).toBe(displayName ?? provider);
+    const model = 'relay-model';
+    const { container } = render(
+      <FallbackBanner
+        defaultExpanded
+        content={encodeModelFallbackNotice({
+          from: `${provider}/${model}`,
+          to: 'backup/backup-model',
+          reason: 'Connection timed out',
+          fromIdentity: providerIdentity,
+          tried: [{ provider, model, providerIdentity, status: 'tried', reason: 'timeout' }],
+        })}
+      />,
+    );
+    const details = container.querySelector('[data-testid="fallback-diagnostics"]');
+    const titles = Array.from(container.querySelectorAll<HTMLElement>('[title]'), (element) => element.title).join('\n');
+    expect(container.textContent).not.toMatch(/custom-provider/i);
+    expect(titles).not.toMatch(/custom-provider/i);
+    expect(details?.textContent).toContain(label);
+    expect(titles).toContain(label);
+    const stepTitle = Array.from(container.querySelectorAll<HTMLElement>('[title]'))
+      .find((element) => element.title.startsWith(`${label}/${model} · `));
+    expect(stepTitle?.textContent).toBe(`${label}/${model}`);
+  });
+
+  it.each(cases)('labels RouteTraceChip in %s for %s (%s)', (language, provider, displayName, label) => {
+    useAppStore.setState({ language });
+    const providerIdentity = buildModelProviderIdentity(provider, { [provider]: { enabled: true, displayName } });
+    expect(providerIdentity?.sourceLabel).toBe(displayName ?? provider);
+    const model = 'relay-model';
+    const { container, getByTestId } = render(
+      <RouteTraceChip
+        defaultExpanded
+        defaultDiagnosticsExpanded
+        decision={{
+          requestedProvider: provider,
+          requestedModel: 'requested-model',
+          resolvedProvider: provider,
+          resolvedModel: model,
+          providerIdentity,
+          providerHealthSnapshot: {
+            provider,
+            status: provider === 'custom-provider-2' ? 'degraded' : 'unknown',
+            sampledAt: Date.now(),
+          },
+          reason: 'fallback-availability',
+          role: null,
+          billingMode: 'unknown',
+          fallbackFrom: null,
+        }}
+      />,
+    );
+    const titles = Array.from(container.querySelectorAll<HTMLElement>('[title]'), (element) => element.title).join('\n');
+    expect(container.textContent).not.toMatch(/custom-provider/i);
+    expect(titles).not.toMatch(/custom-provider/i);
+    expect(getByTestId('route-trace-diagnostics').textContent).toContain(`来源 ${label}`);
+    expect(titles).toContain(`${label}/requested-model -> ${label}/${model}`);
+    expect(getByTestId('route-trace-diagnostics').textContent).toContain(`${label} · 最近窗口`);
+  });
+});
+
+describe('provider identity ownership in route diagnostics', () => {
+  it.each([
+    ['openai', 'openai', 'openai', 'openai'],
+    ['custom-beta', 'openai', 'Beta Relay', 'openai'],
+    ['openai', 'custom-beta', 'openai', 'Beta Relay'],
+  ] as const)('labels the route from %s to %s with the matching provider identity', (
+    requestedProvider,
+    resolvedProvider,
+    requestedLabel,
+    resolvedLabel,
+  ) => {
+    useAppStore.setState({ language: 'en' });
+    const providerIdentity = buildModelProviderIdentity('custom-beta', {
+      'custom-beta': { enabled: true, displayName: 'Beta Relay' },
+    });
+    const { getByTestId } = render(
+      <RouteTraceChip
+        defaultExpanded
+        defaultDiagnosticsExpanded
+        decision={{
+          requestedProvider,
+          requestedModel: 'gpt-4o',
+          resolvedProvider,
+          resolvedModel: 'gpt-4o',
+          providerIdentity,
+          reason: 'fallback-availability',
+          role: null,
+          billingMode: 'unknown',
+          fallbackFrom: 'custom-beta/gpt-4o',
+        }}
+      />,
+    );
+    const diagnostics = getByTestId('route-trace-diagnostics');
+    const modelTargets = [...diagnostics.querySelectorAll('.font-mono')].slice(0, 2);
+    expect(modelTargets.map((target) => target.textContent)).toEqual([
+      `${requestedLabel}/gpt-4o`,
+      `${resolvedLabel}/gpt-4o`,
+    ]);
+    const requested = `${requestedLabel}/gpt-4o`;
+    const resolved = `${resolvedLabel}/gpt-4o`;
+    expect(getByTestId('route-trace-chip').title).toBe(
+      requestedProvider === resolvedProvider ? resolved : `${requested} -> ${resolved}`,
+    );
+  });
 });

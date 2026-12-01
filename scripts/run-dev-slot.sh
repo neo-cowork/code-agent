@@ -14,6 +14,7 @@
 #   bash scripts/run-dev-slot.sh [N] --background # 启动时尽量不抢前台
 #   bash scripts/run-dev-slot.sh [N] --dry-run    # 只打印将执行的启动命令
 #   bash scripts/run-dev-slot.sh [N] --fresh-user # 使用独立的新用户目录与登录身份，退出后手动清理
+#   bash scripts/run-dev-slot.sh [N] --isolated-home=<dir> # 槽进程 HOME=<dir>，数据目录 <dir>/.code-agent-dev；目录在真实 ~/.code-agent* 内则拒绝
 #   NEO_SLOT_BACKGROUND=1 bash scripts/run-dev-slot.sh [N] # 等价于 --background
 #
 # Verification limits under --background (expected, not measured):
@@ -41,19 +42,34 @@ OPEN_ONLY=0
 BACKGROUND=0
 DRY_RUN=0
 FRESH_USER=0
+ISOLATED_HOME=""
+ISOLATED_REQUESTED=0
 for arg in "$@"; do
   case "$arg" in
     --open-only) OPEN_ONLY=1 ;;
     --background) BACKGROUND=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --fresh-user) FRESH_USER=1 ;;
+    --isolated-home=*)
+      ISOLATED_REQUESTED=1
+      ISOLATED_HOME="${arg#--isolated-home=}"
+      ;;
     [1-9]) SLOT="$arg" ;;
-    *) echo "Usage: bash scripts/run-dev-slot.sh [NEO_SLOT 1-9] [--open-only] [--background] [--dry-run] [--fresh-user]" >&2; exit 1 ;;
+    *) echo "Usage: bash scripts/run-dev-slot.sh [NEO_SLOT 1-9] [--open-only] [--background] [--dry-run] [--fresh-user] [--isolated-home=<dir>]" >&2; exit 1 ;;
   esac
 done
 
 if [ "${NEO_SLOT_BACKGROUND:-}" = "1" ]; then
   BACKGROUND=1
+fi
+
+if [ "$ISOLATED_REQUESTED" = "1" ] && [ -z "$ISOLATED_HOME" ]; then
+  echo "Error: --isolated-home requires a directory" >&2
+  exit 1
+fi
+if [ "$FRESH_USER" = "1" ] && [ "$ISOLATED_REQUESTED" = "1" ]; then
+  echo "Error: --isolated-home cannot be combined with --fresh-user" >&2
+  exit 1
 fi
 
 # --open-only 没有刚生成的 .dev-slot.json 可读（它反映的是上一次构建的槽），
@@ -66,13 +82,18 @@ app_name_for_slot() {
   fi
 }
 
-FRESH_DIR=""
-if [ "$FRESH_USER" = "1" ]; then
+# --fresh-user 与 --isolated-home 共用：槽已在跑就拒绝。第二次 open 只会把旧进程
+# 拉到前台，环境变量加不进去。
+if [ "$FRESH_USER" = "1" ] || [ "$ISOLATED_REQUESTED" = "1" ]; then
   APP_NAME="$(app_name_for_slot "$SLOT")"
   if pgrep -f "/Applications/$APP_NAME.app/Contents/MacOS/" >/dev/null; then
     echo "Error: slot $SLOT ($APP_NAME) already running; quit it first" >&2
     exit 1
   fi
+fi
+
+FRESH_DIR=""
+if [ "$FRESH_USER" = "1" ]; then
   # Resolve existing ancestors too, so symlinks and ".." cannot bypass the guard.
   FRESH_ROOT="$(node -e '
     const fs = require("fs");
@@ -94,6 +115,34 @@ if [ "$FRESH_USER" = "1" ]; then
   ')"
   FRESH_NAME="fresh-$(node -e 'process.stdout.write(require("crypto").randomBytes(12).toString("hex"))')"
   FRESH_DIR="$FRESH_ROOT/neo-fresh-slot${SLOT}-$(date +%Y%m%d-%H%M%S)"
+fi
+
+ISOLATED_DATA=""
+if [ "$ISOLATED_REQUESTED" = "1" ]; then
+  # 与 fresh-user 同一道用户数据目录闸：真实 ~/.code-agent*（含符号链接落点）拒绝。
+  ISOLATED_HOME="$(ISOLATED_HOME="$ISOLATED_HOME" node -e '
+    const fs = require("fs");
+    const path = require("path");
+    function resolveRoot(value) {
+      const absolute = path.resolve(value);
+      if (fs.existsSync(absolute)) return fs.realpathSync(absolute);
+      return path.join(resolveRoot(path.dirname(absolute)), path.basename(absolute));
+    }
+    const requested = process.env.ISOLATED_HOME || "";
+    if (!requested.trim()) {
+      console.error("Error: --isolated-home requires a directory");
+      process.exit(1);
+    }
+    const forbidden = path.join(path.resolve(process.env.HOME), ".code-agent");
+    const root = resolveRoot(requested);
+    if (path.resolve(requested).startsWith(forbidden) ||
+        root.startsWith(resolveRoot(forbidden))) {
+      console.error("Error: --isolated-home must be outside the user data directory");
+      process.exit(1);
+    }
+    process.stdout.write(path.resolve(requested));
+  ')"
+  ISOLATED_DATA="$ISOLATED_HOME/.code-agent-dev"
 fi
 
 if [ "$OPEN_ONLY" = "0" ] && [ "$DRY_RUN" = "0" ]; then
@@ -133,6 +182,10 @@ if [ "$FRESH_USER" = "1" ]; then
   LAUNCH+=(--env "CODE_AGENT_DATA_DIR=$FRESH_DIR")
   LAUNCH+=(--env "CODE_AGENT_FRESH_USER=$FRESH_NAME")
 fi
+if [ "$ISOLATED_REQUESTED" = "1" ]; then
+  LAUNCH+=(--env "HOME=$ISOLATED_HOME")
+  LAUNCH+=(--env "CODE_AGENT_DATA_DIR=$ISOLATED_DATA")
+fi
 if [ "$BACKGROUND" = "1" ]; then
   LAUNCH+=(--env NEO_VERIFY_NO_FOREGROUND=1 -g -j)
 fi
@@ -143,6 +196,7 @@ print_launch_command() {
   printf '%s' "${LAUNCH[0]}"
   for arg in "${LAUNCH[@]:1}"; do
     case "$arg" in
+      HOME=*) printf ' HOME="%s"' "${arg#HOME=}" ;;
       CODE_AGENT_DATA_DIR=*) printf ' CODE_AGENT_DATA_DIR="%s"' "${arg#CODE_AGENT_DATA_DIR=}" ;;
       CODE_AGENT_FRESH_USER=*|NEO_VERIFY_NO_FOREGROUND=1) printf ' %s' "$arg" ;;
       -*) printf ' %s' "$arg" ;;
