@@ -8,11 +8,9 @@
 // ============================================================================
 
 import { inabilityGatePrompt } from './backgroundWakeMessage';
-import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
-import { extractUserRequest } from '../../../shared/utils/turnScaffold';
-import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { getInabilityReplyGuidance } from '../../../shared/inabilityReplyContract';
-import { formatForegroundShellDenialFinalMessage } from '../../../shared/i18n/foregroundShellDenial';
+import { foregroundDelegationDenialFinalMessage, formatForegroundShellDenialFinalMessage } from '../../../shared/i18n/foregroundShellDenial';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
 import type { Message, ToolCall, ToolResult } from '../../../shared/contract';
 import type { ModelResponse } from '../loopTypes';
@@ -27,6 +25,9 @@ const BOUNCE_REASONS = {
   denied: getInabilityReplyGuidance,
   repair: '本批工具调用未执行：目标产物已通过重新验证，修复模式已解除，请按需重新发起所需操作。',
 } as const;
+
+// Match the delegation steps shown by the renderer's isDelegationTool.
+const DELEGATION_TOOLS = new Set(['delegate_task', 'spawn_agent', 'delegate_session']);
 
 export async function sealBouncedToolCalls(
   deps: { ctx: RuntimeContext; contextAssembly: ContextAssembly },
@@ -72,14 +73,15 @@ export async function sealBouncedToolCalls(
       };
     }
     const skipped = deniedCallIds !== undefined && !deniedCallIds.has(toolCall.id);
-    const needsUserMessage = kind === 'denied' || skipped;
+    const locale = kind === 'denied' || skipped ? getHostUiLocale() : undefined;
+    const userMessage = locale && (DELEGATION_TOOLS.has(toolCall.name)
+      ? foregroundDelegationDenialFinalMessage[locale]
+      : formatForegroundShellDenialFinalMessage(locale));
     return {
       toolCallId: toolCall.id,
       success: false,
       error: skipped ? getInabilityReplyGuidance(userPrompt, 'zh') : reason,
-      ...(needsUserMessage
-        ? { userMessage: formatForegroundShellDenialFinalMessage(detectMessageLanguage(extractUserRequest(userPrompt)) ?? readUiLanguage()) }
-        : {}),
+      ...(userMessage ? { userMessage } : {}),
       duration: 0,
       metadata: { skipped: true, bounced: true, ...(deniedCallIds ? { code: deniedCallIds.has(toolCall.id) ? 'TOOL_DISABLED_FOR_RUN' : 'TOOL_BATCH_SKIPPED' } : {}) },
     };
