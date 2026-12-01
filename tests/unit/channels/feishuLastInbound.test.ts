@@ -33,6 +33,11 @@ vi.mock('../../../src/host/services/infra/logger', async () => {
           logLines.push(message);
           originalInfo(message, ...args);
         }) as typeof created.info;
+        const originalWarn = created.warn.bind(created);
+        created.warn = ((message: string, ...args: unknown[]) => {
+          logLines.push(message);
+          originalWarn(message, ...args);
+        }) as typeof created.warn;
       }
       return created;
     },

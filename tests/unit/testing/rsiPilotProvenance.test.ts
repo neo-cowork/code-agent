@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { realRun, RSI_RUN_PROVENANCE_KEYS } from '../../../scripts/rsi-pilot/runner';
-import { ARTIFACT_REPAIR_PROGRESS_MARKER, formatArtifactRepairProgress } from '../../../src/shared/constants/repair';
+import { formatArtifactRepairProgress } from '../../../src/shared/constants/repair';
 
 describe('rsi pilot provenance contract', () => {
   it('persists provenance on every run and summary', async () => {
@@ -68,8 +68,8 @@ describe('rsi pilot provenance contract', () => {
     expect(record.harness).toEqual({ profile: 'profile-a.json', knobs: { 'subagent.compactionThreshold': 0.7, 'context.persistentSystemContextTokens': 1200 }, budget: { timeoutMs: 600_000, maxTokens: null } });
   });
 
-  it('repair progress text carries the marker the adapter counts repairRoundsUsed by', () => {
-    expect(formatArtifactRepairProgress(1)).toContain(ARTIFACT_REPAIR_PROGRESS_MARKER);
-    expect(formatArtifactRepairProgress(1)).toContain('第 1/4');
+  it('formats the repair attempt for both UI languages', () => {
+    expect(formatArtifactRepairProgress(1, 'zh')).toContain('第 1/4 次修复');
+    expect(formatArtifactRepairProgress(1, 'en')).toBe('The file failed its check. Preparing fix 1/4');
   });
 });
