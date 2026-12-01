@@ -580,15 +580,16 @@ describe('registerAgentCancelRoute honest cancel settlement (A3)', () => {
       const db = new Database(':memory:');
       const repository = new DurableRunRepository(db);
       repository.migrate();
+      const kernelFor = (instance: string) => new DurableRunKernel({
+        stores: repository, ownerId: 'route-test', processInstanceId: instance, leaseDurationMs: 60_000,
+      });
       const registryFor = (instance: string) => {
         const registry = new RunRegistry();
-        registry.configureDurableKernel(new DurableRunKernel({
-          stores: repository, ownerId: 'route-test', processInstanceId: instance, leaseDurationMs: 60_000,
-        }));
+        registry.configureDurableKernel(kernelFor(instance));
         return registry;
       };
       const readService = new DurableRunReadService(resolveDurableRunRollout({}), repository);
-      return { workspace, db, repository, registryFor, registry: registryFor(processInstanceId), readService };
+      return { workspace, db, repository, kernelFor, registryFor, registry: registryFor(processInstanceId), readService };
     };
     const cancelSession = (sessionId: string) => fetch(`${baseUrl}/api/cancel`, {
       method: 'POST',
@@ -649,6 +650,41 @@ describe('registerAgentCancelRoute honest cancel settlement (A3)', () => {
         expect(response.status).toBe(200);
         await expect(response.json()).resolves.toEqual({ message: 'No active agent to cancel', code: 'RUN_STILL_ACTIVE' });
         expect(await repository.get(runId)).toEqual(before);
+      } finally {
+        crashed.clear();
+        restarted.clear();
+        db.close();
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    });
+
+    it('keeps polling while a newer completed child masks a leased session root', async () => {
+      const { workspace, db, repository, registry: crashed, kernelFor, registryFor, readService } = noTargetFixture('before-crash');
+      const restarted = registryFor('after-crash');
+      const sessionId = 'session-no-target-child-mask';
+      const runId = 'run-still-leased';
+      const startedAt = Date.now();
+      try {
+        await crashed.startDurable({ runId, sessionId, workspace, cwd: workspace }, startedAt);
+        const kernel = kernelFor('before-crash');
+        const childRunId = 'run-completed-child';
+        const child = await kernel.createNativeRun({ runId: childRunId, sessionId, parentRunId: runId, now: startedAt + 1 });
+        await kernel.terminal({
+          runId: childRunId, attempt: child.attempt.attempt, owner: child.owner, status: 'completed',
+          now: startedAt + 2, event: { type: 'run_completed', payload: {}, recordedAt: startedAt + 2 },
+        });
+        crashed.clear();
+        await expect(restarted.recoverDurable(startedAt + 3)).resolves.toEqual([]);
+        expect(await repository.getLatestBySession(sessionId)).toMatchObject({ runId: childRunId, status: 'completed' });
+        const rootBefore = await repository.get(runId);
+        expect(rootBefore).toMatchObject({ status: 'running', owner: { processInstanceId: 'before-crash' } });
+        await start(restarted, readService);
+
+        const response = await cancelSession(sessionId);
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({ message: 'No active agent to cancel', code: 'RUN_STILL_ACTIVE' });
+        expect(await repository.get(runId)).toEqual(rootBefore);
       } finally {
         crashed.clear();
         restarted.clear();

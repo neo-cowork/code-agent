@@ -15,6 +15,7 @@ export interface DurableRunRolloutPolicy {
 
 export interface DurableRunFactReader {
   getLatestBySession(sessionId: string): Promise<RunEnvelope | null>;
+  getLatestActiveRootBySession?(sessionId: string): Promise<RunEnvelope | null>;
 }
 
 export type DurableRunReadResult<TLegacy> =

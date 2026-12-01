@@ -58,7 +58,11 @@ async function readNoTargetCancelCode(input: {
   });
   if (view.source === 'durable') {
     if (!view.terminal) return 'RUN_STILL_ACTIVE';
-    return !runId || view.runId === runId ? 'NO_ACTIVE_RUN' : undefined;
+    if (runId) return view.runId === runId ? 'NO_ACTIVE_RUN' : undefined;
+    // 会话最新一条可能是已结束的子 run，仍有根 run 占着发送入口。
+    const hasActiveRoot = await readService.hasActiveSessionRoot(sessionId);
+    if (hasActiveRoot === undefined) return undefined;
+    return hasActiveRoot ? 'RUN_STILL_ACTIVE' : 'NO_ACTIVE_RUN';
   }
   // legacy 视图只有在 durable 优先读取下才等于「确实没有 durable 行」。
   return readService.policy.durableReadPreference && view.status === 'idle' ? 'NO_ACTIVE_RUN' : undefined;
