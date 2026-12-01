@@ -50,7 +50,7 @@ export async function callMcpAppTool(payload: unknown): Promise<McpAppToolResult
   const executor = new ToolExecutor({
     workingDirectory: orchestrator.getWorkingDirectory(),
     ledgerOrigin: 'desktop',
-    requestPermission: (request) => orchestrator.requestInteractiveToolPermission(request),
+    requestPermission: (request) => orchestrator.requestInteractiveToolPermission({ ...request, outsideAgentTurn: true }),
     appToolDefinition,
     dispatchTool: async (_name, params, context) => {
       beforeCall();

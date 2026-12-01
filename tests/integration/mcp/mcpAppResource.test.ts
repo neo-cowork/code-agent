@@ -164,7 +164,9 @@ describe('mcp readAppResource against a real stdio MCP Apps server', () => {
       const result = invoke('clock-refresh');
       await vi.waitFor(() => expect(orchestrator.getPendingPermissionRequests()).toHaveLength(1));
       const [card] = orchestrator.getPendingPermissionRequests();
-      expect(card).toMatchObject({ sessionId, type: 'network', tool: 'mcp__clock__clock-refresh' });
+      expect(card).toMatchObject({
+        sessionId, type: 'network', tool: 'mcp__clock__clock-refresh', outsideAgentTurn: true,
+      });
       expect(card.forceConfirm).not.toBe(true);
       expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'permission_request' })]));
       orchestrator.handlePermissionResponse(card.id, 'allow');

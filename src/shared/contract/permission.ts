@@ -160,6 +160,8 @@ export interface PermissionRequest {
    * 而不依赖后台任务 store 此刻刷没刷到该任务（N-FIX-E2E-NIGHTLY-F06-20261129）。
    */
   backgroundLane?: true;
+  /** Host marker for an interactive approval independent of an assistant turn. */
+  outsideAgentTurn?: true;
   forceConfirm?: boolean;
   /**
    * N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2：forceConfirm 的成因标记。
