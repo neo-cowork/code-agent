@@ -102,6 +102,22 @@ const UNINDEXED_SECURE_WINDOW = windowStateOutput([
   '  - [7] AXButton "Sign in" [actions=[press]]',
 ]);
 
+/**
+ * realrun146 原样快照（驱动 0.14.2 get_window_state，AppKit 登录窗）：「密码」是 NSSecureTextField，
+ * 驱动却报成无 subrole 的 AXTextField——窗口级 AXSecureTextField 信号不亮，只能靠元素 label。
+ */
+const RR146_PID = 21105;
+const RR146_WINDOW_ID = 12151;
+const RR146 = { name: 'RR146 测试商店', bundleId: 'com.rr146.testshop' };
+const RR146_LOGIN_WINDOW = [
+  '- [0] AXWindow "登录 · RR146 测试商店" [actions=[raise]]',
+  '  - AXStaticText = "用户名"',
+  '  - [1] AXTextField (用户名) [actions=[showmenu,confirm]]',
+  '  - AXStaticText = "密码"',
+  '  - [2] AXTextField (密码) [actions=[showmenu,confirm]]',
+  '  - [3] AXButton "登录" [actions=[press]]',
+].join('\n');
+
 /** 与 mcpToolRegistry.mapCuaToolPermission 同口径的工具定义。 */
 function cuaActionDefinition(bareTool: string) {
   return {
@@ -668,5 +684,162 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
       'cua sensitive step: no window snapshot cached, no signal (gap)',
       { tool: 'mcp__cua-driver__hotkey', pid: SHOP_PID, windowId: 999 },
     );
+  });
+
+  it('password window + press_key paste chords (cmd+v / Command+V / "cmd+v" string / ctrl+shift+v) hand back like the paste hotkey; unknown modifiers stay on the old chain', async () => {
+    resolverState.getDefinition.mockReturnValue(cuaActionDefinition('press_key'));
+    mintAppGrantStanding(SHOP, 1);
+    for (const keyParams of [
+      { key: 'v', modifiers: ['cmd'] },
+      { key: 'V', modifiers: ['Command'] },
+      { key: 'cmd+v' },
+      { key: 'v', modifiers: ['ctrl', 'shift'] },
+    ]) {
+      const { executor, requestPermission } = makeExecutor(true);
+      const result = await executor.execute(
+        'mcp__cua-driver__press_key',
+        { pid: SHOP_PID, window_id: SHOP_WINDOW_ID, ...keyParams },
+        { sessionId: 's1' },
+      );
+      expect(requestPermission).toHaveBeenCalledTimes(1);
+      expect(requestPermission.mock.calls[0][0].details).toEqual({
+        sensitiveStep: { kind: 'password', elementLabel: 'Password', appName: 'Shop' },
+        action: 'press_key',
+      });
+      expect(resolverState.execute).not.toHaveBeenCalled();
+      expect(result.success).toBe(true);
+    }
+    const { executor, requestPermission } = makeExecutor(true);
+    const result = await executor.execute(
+      'mcp__cua-driver__press_key',
+      { pid: SHOP_PID, window_id: SHOP_WINDOW_ID, key: 'v', modifiers: ['cmd', 'hyper'] },
+      { sessionId: 's1' },
+    );
+    expect(result.success).toBe(true);
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(resolverState.execute).toHaveBeenCalledTimes(1);
+  });
+
+  // --------------------------------------------------------------------------
+  // N-FIX-CUA-SCREEN-GUARDS-SENSITIVE-PROBE-FU2-FU2-FU1：驱动 0.14.2 把原生密码框报成
+  // AXTextField（无 subrole），输入类调用带 element_index 时 join 目标 label 走词表（规格 §2 二期）
+  // --------------------------------------------------------------------------
+
+  describe('realrun146 native password window (no AXSecureTextField row)', () => {
+    beforeEach(() => {
+      mcpClientState.callTool.mockImplementation(async (_id: string, _s: string, toolName: string) =>
+        toolName === 'list_apps'
+          ? {
+            success: true,
+            output: `✅ Found 1 app(s): 1 running, 0 installed-not-running.\n- ${RR146.name} (pid ${RR146_PID}) [${RR146.bundleId}]`,
+            metadata: { mcpStructuredContent: { apps: [{ pid: RR146_PID, name: RR146.name, bundle_id: RR146.bundleId }] } },
+          }
+          : { success: false, output: '' });
+      recordCuaResult('get_window_state', { pid: RR146_PID, window_id: RR146_WINDOW_ID }, RR146_LOGIN_WINDOW);
+      mintAppGrantStanding(RR146, 1);
+    });
+
+    const at = (extra: Record<string, unknown>) => ({ pid: RR146_PID, window_id: RR146_WINDOW_ID, ...extra });
+    const driverToolsCalled = () => mcpClientState.callTool.mock.calls.map((call) => call[2]);
+
+    it('① press_key {key:"v",modifiers:["cmd"],element_index:2} → hand-back card for 「密码」 despite the standing grant; no key/modifiers in the payload; driver never called', async () => {
+      resolverState.getDefinition.mockReturnValue(cuaActionDefinition('press_key'));
+      const { executor, requestPermission } = makeExecutor(true);
+      const result = await executor.execute(
+        'mcp__cua-driver__press_key',
+        at({ key: 'v', modifiers: ['cmd'], element_index: 2 }),
+        { sessionId: 's1', currentToolCallId: 'toolu_rr146_paste' },
+      );
+      expect(requestPermission).toHaveBeenCalledTimes(1);
+      const req = requestPermission.mock.calls[0][0];
+      expect(req.forceConfirm).toBe(true);
+      expect(req.type).toBe('dangerous_command');
+      expect(req.reasonCode).toBe(PermissionRequestReason.SensitiveStepHandback);
+      expect(req.details.sensitiveStep.kind).toBe('password');
+      expect(req.details.sensitiveStep.elementLabel).toBe('密码');
+      expect(req.details).toEqual({
+        sensitiveStep: { kind: 'password', elementLabel: '密码', appName: RR146.name },
+        action: 'press_key',
+      });
+      expect(JSON.stringify(req)).not.toMatch(/"key"|"modifiers"|"cmd"/);
+      expect(req.argsFingerprint).toBe(
+        computeLedgerArgsSurvival('mcp__cua-driver__press_key', at({ element_index: 2 })).argsFingerprint,
+      );
+      expect(JSON.stringify(getDecisionHistory().getRecent(5))).not.toMatch(/"key"|"modifiers"/);
+      expect(resolverState.execute).toHaveBeenCalledTimes(0);
+      expect(driverToolsCalled()).not.toContain('press_key');
+      expect(listAppGrants(Date.now())).toHaveLength(1); // 前提：夹具的长期授权在场，交回也没新增授权
+      expect(result.success).toBe(true);
+      expect(String(result.result)).toContain('SENSITIVE_STEP_DONE_BY_USER');
+      expect(String(result.result)).toContain('"密码" (password)');
+    });
+
+    it('② type_text into [2] 密码 hands back; [1] 用户名 types with no card; cmd+a / Return (incl. the realrun Return on element 2) stay on the grant chain', async () => {
+      resolverState.getDefinition.mockReturnValue(cuaActionDefinition('type_text'));
+      const { executor, requestPermission } = makeExecutor(true);
+      const pwd = await executor.execute('mcp__cua-driver__type_text', at({ element_index: 2, text: PASSWORD_TEXT }), { sessionId: 's1' });
+      expect(requestPermission).toHaveBeenCalledTimes(1);
+      expect(requestPermission.mock.calls[0][0].details.sensitiveStep).toEqual({
+        kind: 'password',
+        elementLabel: '密码',
+        appName: RR146.name,
+      });
+      expect(JSON.stringify(requestPermission.mock.calls)).not.toContain(PASSWORD_TEXT);
+      expect(resolverState.execute).not.toHaveBeenCalled();
+      expect(pwd.success).toBe(true);
+
+      requestPermission.mockClear();
+      const user = await executor.execute('mcp__cua-driver__type_text', at({ element_index: 1, text: 'leo' }), { sessionId: 's1' });
+      expect(user.success).toBe(true);
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(resolverState.execute).toHaveBeenCalledTimes(1);
+      expect(getDecisionHistory().getRecent(1)[0]).toMatchObject({
+        outcome: 'auto-approve',
+        reason: 'app_grant:bundle:com.rr146.testshop',
+      });
+
+      resolverState.getDefinition.mockReturnValue(cuaActionDefinition('press_key'));
+      for (const keyParams of [
+        { key: 'a', modifiers: ['cmd'] },
+        { key: 'Return' },
+        { key: 'return', element_index: 2, delivery_mode: 'foreground' },
+      ]) {
+        resolverState.execute.mockClear();
+        const res = await executor.execute('mcp__cua-driver__press_key', at(keyParams), { sessionId: 's1' });
+        expect(res.success).toBe(true);
+        expect(requestPermission).not.toHaveBeenCalled();
+        expect(resolverState.execute).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('③ hotkey ["cmd","v"] with element_index:2 hands back in the same window', async () => {
+      resolverState.getDefinition.mockReturnValue(cuaActionDefinition('hotkey'));
+      const { executor, requestPermission } = makeExecutor(true);
+      const result = await executor.execute(
+        'mcp__cua-driver__hotkey',
+        at({ keys: ['cmd', 'v'], element_index: 2 }),
+        { sessionId: 's1' },
+      );
+      expect(requestPermission).toHaveBeenCalledTimes(1);
+      const req = requestPermission.mock.calls[0][0];
+      expect(req.forceConfirm).toBe(true);
+      expect(req.details).toEqual({
+        sensitiveStep: { kind: 'password', elementLabel: '密码', appName: RR146.name },
+        action: 'hotkey',
+      });
+      expect(JSON.stringify(req)).not.toContain('"keys"');
+      expect(resolverState.execute).not.toHaveBeenCalled();
+      expect(driverToolsCalled()).not.toContain('hotkey');
+      expect(result.success).toBe(true);
+    });
+
+    it('without element_index the paste chord has no signal in this window (driver 0.14.2 gap, spec §8): old grant chain', async () => {
+      resolverState.getDefinition.mockReturnValue(cuaActionDefinition('press_key'));
+      const { executor, requestPermission } = makeExecutor(true);
+      const result = await executor.execute('mcp__cua-driver__press_key', at({ key: 'v', modifiers: ['cmd'] }), { sessionId: 's1' });
+      expect(result.success).toBe(true);
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(resolverState.execute).toHaveBeenCalledTimes(1);
+    });
   });
 });
