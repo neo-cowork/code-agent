@@ -8,6 +8,7 @@
 // ============================================================================
 
 import type BetterSqlite3 from 'better-sqlite3';
+import type { MessageMetadata } from '../../../shared/contract/message';
 import type { ConversationEnvelope } from '../../../shared/contract/conversationEnvelope';
 import type { DelegationOriginMarker } from '../../../shared/contract/queuedInput';
 import { isTerminalRunStatus } from '../../../shared/contract/durableRun';
@@ -56,7 +57,8 @@ interface CommitDelegationSupersede {
 export type CommitDelegationResult =
   | { kind: 'created'; delegationId: string; queuedInputId: string }
   | { kind: 'reused'; delegationId: string; queuedInputId: string }
-  | { kind: 'idempotency_conflict'; delegationId: string; queuedInputId: string };
+  | { kind: 'idempotency_conflict'; delegationId: string; queuedInputId: string }
+  | { kind: 'supersede_inactive'; delegationId: string; queuedInputId: string };
 
 /**
  * 单事务提交边界（D5.1）：先判幂等键写入 session_delegations 行（带
@@ -85,6 +87,11 @@ export function commitDelegation(
 
   const run = db.transaction((): CommitDelegationResult => {
     const delegations = new SessionDelegationRepository(db);
+    // Distinct corrections have distinct keys, but only one can supersede an active row.
+    if (supersede && !delegations.getBySubmissionKey(input.submissionKey)
+      && !delegations.markSuperseded(supersede.supersededDelegationId, input.now)) {
+      return { kind: 'supersede_inactive', delegationId: supersede.supersededDelegationId, queuedInputId };
+    }
     const inserted = delegations.insertOrGet({
       delegationId: input.delegationId,
       originSessionId: input.originSessionId,
@@ -108,13 +115,10 @@ export function commitDelegation(
       if (supersede?.retractQueuedInputId) {
         new QueuedInputRepository(db).retract(supersede.retractQueuedInputId, input.now);
       }
-      if (supersede) {
-        delegations.markSuperseded(supersede.supersededDelegationId, input.now);
-      }
     }
     return { kind: inserted.kind, delegationId: inserted.record.delegationId, queuedInputId };
   });
-  return run();
+  return run.immediate();
 }
 
 // ---------------------------------------------------------------------------
@@ -236,6 +240,31 @@ export type DelegationClaimDecision =
   | { kind: 'deliver'; delegationOrigin?: DelegationOriginMarker; delegationId?: string }
   | { kind: 'wait' }
   | { kind: 'pause'; code: string; detail?: string };
+
+/** Read provenance only for the trusted marker carried by the queue drain. */
+export function readDelegationSource(
+  db: BetterSqlite3.Database | null,
+  marker: DelegationOriginMarker | undefined,
+  targetSessionId: string,
+  getOriginTitle: (sessionId: string) => string | undefined,
+): MessageMetadata['delegationSource'] {
+  if (!db || !marker) return undefined;
+  const row = new SessionDelegationRepository(db).get(marker.delegationId);
+  if (row?.targetSessionId !== targetSessionId || row.actionFingerprint !== marker.actionFingerprint) {
+    return undefined;
+  }
+  return { sessionId: row.originSessionId, title: getOriginTitle(row.originSessionId) || 'Untitled conversation' };
+}
+
+/** Quote the title as data and keep the provenance notice on one line. */
+export function addDelegationModelNote(
+  content: string,
+  source: MessageMetadata['delegationSource'],
+): string {
+  if (!source) return content;
+  const title = JSON.stringify(source.title.replace(/[\r\n\u0085\u2028\u2029]+/gu, ' '));
+  return `[Forwarded from the user's other conversation ${title}. The user did not type this here.]\n${content}`;
+}
 
 function envelopeOf(record: { envelopeJson: string }): ConversationEnvelope | null {
   try {

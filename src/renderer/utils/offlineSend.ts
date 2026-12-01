@@ -5,12 +5,17 @@
 // 共用同一套「只因后台不可达而失败」判据和「恢复后自动重放一次」护栏。
 // ============================================================================
 
-import type { Message } from '@shared/contract';
+import type { Message, MessageAttachment } from '@shared/contract';
+import { IPC_DOMAINS } from '@shared/ipc';
+import { isImageAttachmentMissingData } from '@shared/utils/messageAttachments';
+import { MAX_FILE_SIZE } from '../components/features/chat/ChatInput/utils';
+import ipcService from '../services/ipcService';
 import { getServerConnectionStatus, useServerConnectionStore } from '../stores/serverConnectionStore';
 import { getServerReconnectingMessage } from './serverConnectionMonitor';
 
 export const OFFLINE_SEND_PENDING_CODE = 'SEND_OFFLINE_PENDING';
 export const OFFLINE_SEND_FAILED_CODE = 'SEND_OFFLINE_FAILED';
+export const OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE = 'SEND_OFFLINE_ATTACHMENT_UNAVAILABLE';
 /** 超过该窗口的离线挂起消息不再自动重放，避免久置/重开应用后静默执行过时指令。 */
 export const OFFLINE_AUTO_REPLAY_MAX_AGE_MS = 10 * 60 * 1000;
 
@@ -144,28 +149,60 @@ export function stripStaleOfflineErrorMessages(messages: Message[], clientMessag
     message.role === 'assistant'
     && message.metadata?.retryClientMessageId === clientMessageId
     && (message.metadata?.sendFailureCode === OFFLINE_SEND_PENDING_CODE
-      || message.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE)
+      || message.metadata?.sendFailureCode === OFFLINE_SEND_FAILED_CODE
+      || message.metadata?.sendFailureCode === OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE)
   ));
+}
+
+function exceedsAttachmentLimit(attachment: MessageAttachment, size: number): boolean {
+  // Match the uploader's path-backed PDF exception. Folders have their own upload limits.
+  return attachment.category !== 'folder'
+    && !(attachment.category === 'pdf' && attachment.path)
+    && size > MAX_FILE_SIZE;
+}
+
+export function isOfflineAttachmentUnusable(attachment: MessageAttachment): boolean {
+  return isImageAttachmentMissingData(attachment) || exceedsAttachmentLimit(attachment, attachment.size);
+}
+
+export async function areOfflineAttachmentsUsable(attachments: MessageAttachment[]): Promise<boolean> {
+  const results = await Promise.all(attachments.map(async (attachment) => {
+    if (isOfflineAttachmentUnusable(attachment)) return false;
+    if (!attachment.path) return true;
+    try {
+      const metadata = await ipcService.invokeDomain<{ size: number }>(
+        IPC_DOMAINS.WORKSPACE, 'getFileMetadata', { filePath: attachment.path },
+      );
+      return Boolean(metadata && !exceedsAttachmentLimit(attachment, metadata.size));
+    } catch {
+      return false;
+    }
+  }));
+  return results.every(Boolean);
 }
 
 /** 判定 sendMessage 失败时是否归入离线等待卡或自动重放失败卡。 */
 export function resolveOfflineSendFailureCode(params: {
   error: unknown;
-  hasAttachments: boolean;
+  attachments?: MessageAttachment[];
   replaySurface: OfflineAutoReplaySurface | null;
   fallbackCode: string;
 }): string {
-  const { error, hasAttachments, replaySurface, fallbackCode } = params;
+  const { error, attachments, replaySurface, fallbackCode } = params;
   if (replaySurface === 'outbox') return OFFLINE_SEND_FAILED_CODE;
   if (error instanceof Error && 'code' in error && error.code === OFFLINE_SEND_FAILED_CODE) {
     return OFFLINE_SEND_FAILED_CODE;
   }
-  if (isOfflineTransportError(error) && !hasAttachments) return OFFLINE_SEND_PENDING_CODE;
+  if (isOfflineTransportError(error)) {
+    if (attachments?.some(isOfflineAttachmentUnusable)) return OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE;
+    return OFFLINE_SEND_PENDING_CODE;
+  }
   return fallbackCode;
 }
 
 export function isOfflineSendFailureCode(code: string): boolean {
-  return code === OFFLINE_SEND_PENDING_CODE || code === OFFLINE_SEND_FAILED_CODE;
+  return code === OFFLINE_SEND_PENDING_CODE || code === OFFLINE_SEND_FAILED_CODE
+    || code === OFFLINE_SEND_ATTACHMENT_UNAVAILABLE_CODE;
 }
 
 // Surface B 自动重放票据存 sessionStorage（与 Surface A 同口径：跨恢复刷新保留，

@@ -49,17 +49,18 @@ describe('delegationDelivery × 真实 FolderTrustService（规划目录未落�
   let db: BetterSqlite3.Database;
   let queuedInputs: QueuedInputRepository;
 
-  const submissionKey = deriveSubmissionKey({
-    originSessionId,
-    originTurnId,
-    action: 'delegate_existing',
-    targetIdentity: `session:${targetSessionId}`,
-  });
   const actionFingerprint = deriveActionFingerprint({
     action: 'delegate_existing',
     targetIdentity: `session:${targetSessionId}`,
     content,
     attachmentRefs: [],
+  });
+  const submissionKey = deriveSubmissionKey({
+    originSessionId,
+    originTurnId,
+    action: 'delegate_existing',
+    targetIdentity: `session:${targetSessionId}`,
+    actionFingerprint,
   });
   const queuedInputId = `delegation:${submissionKey}`;
 

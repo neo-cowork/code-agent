@@ -51,6 +51,6 @@ export function formatDelegateTaskReceipt(locale: Locale, input: {
   if (input.outcome === 'reused') {
     return `Still tracking "${shortName}"; it is currently ${label(status)}${detail ? `: ${detail}` : '.'}${attempt > 1 ? ` This is attempt ${attempt}.` : ''}`;
   }
-  if (input.outcome === 'queued') return `"${shortName}" is queued and will start automatically when a slot is free.${retry}`;
+  if (input.outcome === 'queued') return `"${shortName}" is queued and will start automatically when an earlier task finishes.${retry}`;
   return `Background task "${shortName}" has started and is not finished yet; I will report the result here when it is done.${retry}`;
 }

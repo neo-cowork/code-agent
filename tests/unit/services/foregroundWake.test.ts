@@ -288,7 +288,8 @@ describe('foreground task-result wake', () => {
       }
       const contract = options.turnSystemContext.find((text: string) => text.startsWith('<background_task_hidden_wake>'));
       expect(contract).not.toContain('delegate_task');
-      expect(contract).toContain('不是用户消息，不代表新的请求或授权');
+      expect(contract).toContain('这一轮由后台任务结束触发，不是用户消息，不代表新的请求或授权');
+      expect(contract).not.toContain('终态');
       expect(contract).toContain('等待用户下一条消息');
     } finally {
       warn.mockRestore();

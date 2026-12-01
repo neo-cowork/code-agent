@@ -277,6 +277,11 @@ export class TaskManager extends EventEmitter {
     await this.semaphore.acquire(); this.updateSessionState(sessionId, { status: 'running', startTime: Date.now() });
     this.emitEvent('task_started', sessionId, { runId, resumed: true });
     const wrapper = this.getOrCreateOrchestrator(sessionId);
+    const checkpointState = this.runRegistry.getDurableCheckpointState(runId) as { workspace?: { cwd?: unknown } } | undefined;
+    const resumeCwd = (typeof checkpointState?.workspace?.cwd === 'string' && checkpointState.workspace.cwd.trim())
+      ? checkpointState.workspace.cwd
+      : (getDatabase().isReady ? getDatabase().getSession(sessionId)?.workingDirectory : undefined);
+    if (resumeCwd) wrapper.orchestrator.setWorkingDirectory(resumeCwd, { syncWorkspaceServices: false });
     wrapper.orchestrator.setMessages(inferenceMessages);
     try {
       const { recoveredWorkingDirectory, onRecoveredRunStart, ...runOptions } = options ?? {};
@@ -1258,6 +1263,7 @@ export class TaskManager extends EventEmitter {
       // cron/heartbeat/channel/语音会话保持它们自己的停车模式，这里恒 false。
       ...(eventKey !== sessionId ? { isDetachedRun: () => isBackgroundApprovalDetached(sessionId) } : {}),
       backgroundTaskLane: eventKey !== sessionId,
+      backgroundTaskId: eventKey !== sessionId ? eventKey : undefined,
       onEvent: async (event: AgentEvent) => this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
       getHomeDir: () => app.getPath('home'),
       broadcastDAGEvent: (event) => {
