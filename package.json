@@ -113,6 +113,7 @@
     "acceptance:posthog-dashboards:verify": "python3 scripts/observability/posthog-dashboards.py --verify-only",
     "acceptance:posthog-dashboards:dry-run": "python3 scripts/observability/posthog-dashboards.py --dry-run",
     "acceptance:posthog-live-event": "python3 scripts/acceptance/posthog-live-event-smoke.py",
+    "acceptance:cron-quota-stub": "npm run build:web && npx tsx scripts/acceptance/cron-quota-1308-stub.ts run",
     "acceptance:session-persistence": "npm run build:web && npx tsx scripts/acceptance/session-persistence-smoke.ts",
     "acceptance:session-fork": "npm run build:web && npx tsx scripts/acceptance/session-fork-smoke.ts",
     "acceptance:multi-source-project": "npx tsx scripts/acceptance/multi-source-project-e2e.ts",

@@ -162,7 +162,7 @@ describe('subagent pipeline gate & approval bubble-up (N-SUBAGENT-APPROVAL-BUBBL
     expect(resolverState.execute).toHaveBeenCalledTimes(1);
   });
 
-  it('surfaces blocked command hard-deny reason prefixed by policy name in ToolExecutor error and log', async () => {
+  it('surfaces plain subagent denial in ToolExecutor error while keeping policy name and reason in log metadata', async () => {
     const { executor, policy } = buildPipelineRuntime({
       preset: 'development',
     });
@@ -175,10 +175,10 @@ describe('subagent pipeline gate & approval bubble-up (N-SUBAGENT-APPROVAL-BUBBL
 
     expect(result.success).toBe(false);
     expect(result.error).toBe(
-      'Denied by subagent permission policy (development): Command is blocked: rm -rf / (Bash)',
+      'This background task cannot do this step. Do not retry it; report plainly what was not done and the next step.',
     );
     expect(loggerState.warn).toHaveBeenCalledWith(
-      'Denied by subagent permission policy (development): Command is blocked: rm -rf / (Bash)',
+      'This background task cannot do this step. Do not retry it; report plainly what was not done and the next step.',
       expect.objectContaining({
         toolName: 'Bash',
         policy: 'development',
