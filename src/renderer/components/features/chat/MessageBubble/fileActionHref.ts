@@ -1,5 +1,13 @@
 const FILE_ACTION = /^!(open|preview)(?:([:?])(.*))?$/;
 
+export function decodeFileActionPath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
 export function parseFileActionHref(href: string | undefined) {
   const match = href?.match(FILE_ACTION);
   if (!match) return null;
@@ -9,11 +17,7 @@ export function parseFileActionHref(href: string | undefined) {
     return { action, target: new URLSearchParams(payload.replace(/\+/g, '%2B')).get('path') };
   }
   if (separator === ':') {
-    try {
-      return { action, target: decodeURIComponent(payload) };
-    } catch {
-      return { action, target: payload };
-    }
+    return { action, target: decodeFileActionPath(payload) };
   }
   return { action, target: null };
 }

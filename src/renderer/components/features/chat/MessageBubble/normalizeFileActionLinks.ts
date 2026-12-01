@@ -3,57 +3,65 @@ import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { remarkMathPandoc } from './remarkMathPandoc';
-import { parseFileActionHref } from './fileActionHref';
+import { decodeFileActionPath, parseFileActionHref } from './fileActionHref';
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkMathPandoc);
 const actionSuffix = /\(!(?:open|preview)(?=[:?)])/y;
 const fileActionMarkup = /\(!(?:open|preview)[:?)]/;
-const pathContinuation = /[\p{L}\p{N}\p{M}._/%~+\\()\-]/u;
+const escapedDestinationPunctuation = /\\([()\\])/g;
 
-function readActionSuffix(source: string, start: number, limit: number, label: string) {
-  actionSuffix.lastIndex = start;
-  if (!actionSuffix.test(source)) return;
-
-  const payloadStart = actionSuffix.lastIndex;
-  const literalCloses: number[] = [];
-  let end: number | undefined;
+function findActionClose(source: string, start: number, limit: number): number | undefined {
   let depth = 1;
-  for (let pos = payloadStart; pos < limit; pos++) {
+  for (let pos = start; pos < limit; pos++) {
     const char = source[pos];
-    if (/[\s<>`]/.test(char)) break;
-    if (end !== undefined && !pathContinuation.test(char)) break;
+    if (/[\s<>`]/.test(char)) return;
     if (char === '\\' && /[()\\]/.test(source[pos + 1] ?? '')) {
       pos++;
     } else if (char === '(') {
       depth++;
     } else if (char === ')' && --depth === 0) {
-      if (end !== undefined) {
-        const tail = source.slice(end, pos);
-        // A bare word beside the link could be prose. Recover it only if it completes the label's path.
-        if (!/[./\\]/.test(tail) && parseFileActionHref(source.slice(start + 1, pos))?.target !== label) break;
-        literalCloses.push(end - 1);
-      } else if (parseFileActionHref(source.slice(start + 1, pos))?.target === label) {
-        // The first close already gives the exact filename. The following text is prose.
-        end = pos + 1;
-        break;
-      }
-      end = pos + 1;
-      // Only a contiguous path continuation with another close can turn this
-      // delimiter into a literal parenthesis. Bare actions have no payload.
-      const next = source[end];
-      if (pos === payloadStart || next === ')' || !pathContinuation.test(next ?? '')) break;
-      depth = 1;
+      return pos;
     }
   }
-  if (end === undefined) return;
+}
 
-  let suffix = '';
-  let cursor = start;
-  for (const pos of literalCloses) {
-    suffix += source.slice(cursor, pos) + '\\';
-    cursor = pos;
+function readActionTarget(suffix: string): string | null | undefined {
+  const markdown = '[]' + suffix;
+  const [paragraph] = parser.parse(markdown).children;
+  const link = paragraph?.type === 'paragraph' ? paragraph.children[0] : undefined;
+  if (link?.type === 'link' && link.position?.end.offset === markdown.length) {
+    return parseFileActionHref(link.url)?.target;
   }
-  return { end, suffix: suffix + source.slice(cursor, end) };
+}
+
+function readActionSuffix(source: string, start: number, limit: number, label: string) {
+  actionSuffix.lastIndex = start;
+  if (!actionSuffix.test(source)) return;
+  const firstClose = findActionClose(source, actionSuffix.lastIndex, limit);
+  if (firstClose === undefined) return;
+
+  const fallback = { end: firstClose + 1, suffix: source.slice(start, firstClose + 1) };
+  if (!label.includes(')')) return fallback;
+  const target = readActionTarget(fallback.suffix);
+  if (target == null || !label.startsWith(target + ')')) return fallback;
+
+  // Later closes can be part of the filename only if the full href target
+  // matches the label. Compare one span at a time so long input stays linear.
+  let matched = target.length;
+  let close = firstClose;
+  let suffix = source.slice(start, close);
+  while (matched < label.length) {
+    const nextClose = findActionClose(source, close + 1, limit);
+    if (nextClose === undefined) return fallback;
+    const span = source.slice(close, nextClose);
+    const decoded = decodeFileActionPath(span.replace(escapedDestinationPunctuation, '$1'));
+    if (!label.startsWith(decoded, matched)) return fallback;
+    matched += decoded.length;
+    suffix += '\\' + span;
+    close = nextClose;
+  }
+  const repaired = suffix + ')';
+  return readActionTarget(repaired) === label ? { end: close + 1, suffix: repaired } : fallback;
 }
 
 /** Repair an inline code label followed by a file action destination in prose. */

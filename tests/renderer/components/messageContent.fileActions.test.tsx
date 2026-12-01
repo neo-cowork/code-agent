@@ -75,7 +75,9 @@ describe('MessageContent file actions', () => {
 
   it.each([
     ['`notes)final.html`(!open:notes)final.html)', 'notes)final.html', 'notes)final.html'],
-    ['`Report`(!preview?path=out/q3)final.html)', 'Report', 'out/q3)final.html'],
+    ['`notes)draft)final.html`(!open:notes)draft)final.html)', 'notes)draft)final.html', 'notes)draft)final.html'],
+    ['`Report`(!preview?path=out/q3%29final.html)', 'Report', 'out/q3)final.html'],
+    ['`docs/notes))final.html`(!preview?unused=yes&path=docs%2Fnotes))final.html)', 'docs/notes))final.html', 'docs/notes))final.html'],
     ['`notes)final`(!preview:notes)final)', 'notes)final', 'notes)final'],
   ])('repairs an unmatched closing parenthesis in %s without truncating the path', async (content, label, target) => {
     const { openPreview, workingDirectory } = useAppStore.getState();
@@ -106,6 +108,8 @@ describe('MessageContent file actions', () => {
     ['(`Example`(!open:example.html)see appendix)', 'Example', 'see appendix)'],
     ['`example.html`(!open:example.html)appendix.md)', 'example.html', 'appendix.md)'],
     ['`Example`(!open:example.html)已保存。详见1.md)', 'Example', '已保存。详见1.md)'],
+    ['`Example`(!open:example.html)详见1.md)', 'Example', '详见1.md)'],
+    ['(`Example`(!open:example.html)see.appendix)', 'Example', 'see.appendix)'],
   ])('preserves prose after a complete file action: %s', async (content, label, prose) => {
     const { openPreview, workingDirectory } = useAppStore.getState();
     const preview = vi.fn();
