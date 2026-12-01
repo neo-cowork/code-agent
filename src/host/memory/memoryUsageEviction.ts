@@ -5,11 +5,13 @@
 //   注入本身不算用）。
 // 两类都只退出 buildPackedSeedMemory 的自动注入：不删行、不改排序/打分，MemoryRead 与
 // 搜索照常返回；面板显示原因，「恢复」记一次使用即回到注入集合。
+// 设置页手写的常驻偏好不吃这两类用量原因（见 MANUAL_STANDING_PREFERENCE_KINDS），用户负反馈照常。
 // fail-open：任何错误都退回空集合并 warn 带原因。
 
 import { createLogger } from '../services/infra/logger';
 import { MEMORY } from '../../shared/constants';
-import type { MemoryEntryInjectionPause } from '../../shared/contract/memory';
+import type { MemoryEntryInjectionPause, MemoryEntryKind } from '../../shared/contract/memory';
+import { memoryEntryMetadata } from './memoryEntryMetadata';
 import { storedMemoryToEntry, type MemoryEntryDatabase } from './memoryEntryRuntime';
 import { readInjectionFeedback } from './memoryInjectionFeedback';
 
@@ -18,7 +20,22 @@ const logger = createLogger('MemoryUsageEviction');
 /** 与 listUnifiedMemoryEntries 的 DB 侧候选窗口同宽：只在这个窗口内找用量淘汰 */
 const SCAN_LIMIT = 500;
 
+/**
+ * 设置页手写（source manual）的这几类条目是常驻偏好：buildPackedManualPreferences 每个新会话
+ * 全文注入，模型用不着再 MemoryRead，用量恒为 0。按用量淘汰会让它们约 30 天后静默失效，
+ * 所以 never_used / stale_used 对它们不适用；用户标记「不对/过时了」照常暂停。
+ * 注入侧（packer 的 kinds）与这里共用这一份，两边不会漂。
+ */
+export const MANUAL_STANDING_PREFERENCE_KINDS: readonly MemoryEntryKind[] = ['user', 'feedback'];
+
 type EvictionRow = ReturnType<MemoryEntryDatabase['listMemories']>[number];
+
+/** 镜像行 metadata.memoryEntry 的 sourceKind/kind 由手写创建与镜像重建写入（光文件 source: manual）。 */
+function isManualStandingPreference(row: EvictionRow): boolean {
+  const meta = memoryEntryMetadata(row);
+  return meta?.sourceKind === 'manual'
+    && MANUAL_STANDING_PREFERENCE_KINDS.includes(meta.kind as MemoryEntryKind);
+}
 
 function scanRows(db: MemoryEntryDatabase): EvictionRow[] {
   return db.listMemories({
@@ -40,6 +57,7 @@ function pauseFor(row: EvictionRow, now: number): MemoryEntryInjectionPause | nu
       since: feedback.at ?? row.updatedAt,
     };
   }
+  if (isManualStandingPreference(row)) return null;
   if (row.accessCount > 0) {
     // lastAccessedAt 判 typeof：DB 列可空，null 会被 as 掩盖，`null < cutoff` 在数值比较里成真。
     if (typeof row.lastAccessedAt === 'number' && row.lastAccessedAt < now - MEMORY.SEED_STALE_USED_MS) {
