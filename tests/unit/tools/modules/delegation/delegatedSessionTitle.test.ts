@@ -183,3 +183,18 @@ it('keeps the Chinese delete target when a qualifier pushes the absolute path pa
   const task = '请删除工作区里的这个文件（用户已明确要求删除，走删除确认卡片即可）：绝对路径 /var/tmp/workspace/草稿2.tmp 。删除后确认该文件已不存在。';
   expect(deriveDelegatedSessionTitle(task, 'zh')).toBe('删除 草稿2.tmp');
 });
+
+describe('compact and direct Chinese UI titles', () => {
+  it('keeps compact Chinese text and handles a delete verb glued to a colon', () => {
+    expect(deriveDelegatedSessionTitle('看报告.pdf', 'zh')).toBe('看报告.pdf');
+    expect(deriveDelegatedSessionTitle('请删除：/var/tmp/草稿2.tmp', 'zh')).toBe('请删除：草稿2.tmp');
+    expect(deriveDelegatedSessionTitle('Delete:草稿2.tmp', 'zh')).toBe('删除 草稿2.tmp');
+  });
+
+  it('uses the delete title when the file is the direct object', () => {
+    expect(deriveDelegatedSessionTitle('Please delete the file named 草稿2.tmp.', 'zh')).toBe('删除 草稿2.tmp');
+    expect(deriveDelegatedSessionTitle('rm -v 草稿2.tmp', 'zh')).toBe('删除 草稿2.tmp');
+    expect(deriveDelegatedSessionTitle('Remove the ambiguity in design.md.', 'zh')).toBe('后台任务');
+    expect(deriveDelegatedSessionTitle('Do not delete design.md.', 'zh')).toBe('后台任务');
+  });
+});

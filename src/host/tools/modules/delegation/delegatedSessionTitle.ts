@@ -25,7 +25,7 @@ const FILE_EXTENSION_TOKEN = /\.[A-Za-z0-9]{1,5}$/;
 // immediately after the path is explanatory text, outside the short title.
 const ABSOLUTE_FILE_PATH = /(^|[\s:："'`“‘「『])((?:[A-Za-z]:[\\/]|\/)(?![\\/])[^\s,()（）"'`“”‘’「」『』]+)(?:[（(].*)?/g;
 const CJK_LETTER = /(?=\p{Letter})[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const DELETE_VERB = /\b(?:delete|remove|erase|rm)\b/i;
+const DIRECT_FILE_DELETE = /^(?:please\s+)?(?:(?:delete|remove|erase)(?:\s+(?:only|the|a|this|temporary|file|named|called))*|rm(?:\s+--?[\w-]*)*)$/i;
 const CHINESE_DELETE_VERB = /删除|删掉|移除|清除/u;
 
 /** 两端要去掉的引号（直弯、中西式）。 */
@@ -55,17 +55,20 @@ function keepsFileExtension(topic: string, pointCount: number): boolean {
 }
 
 function localizeChineseTopic(topic: string): string {
-  const fileNames: string[] = [];
-  const words = topic.split(/[\s:：]+/).filter((token) => {
+  const tokens = topic.split(/[\s:：]+/);
+  const files: Array<{ name: string; index: number }> = [];
+  const words = tokens.filter((token, index) => {
     const name = token.replace(/,$/, '').replace(EDGE_QUOTES, '').split(/[/\\]/).at(-1) ?? '';
     if (!FILE_EXTENSION_TOKEN.test(name)) return true;
-    fileNames.push(name);
+    files.push({ name, index });
     return false;
   }).join(' ');
-  if (CJK_LETTER.test(words)) return topic;
+  // A single compact CJK topic like 看报告.pdf is also a valid short title.
+  if (CJK_LETTER.test(words) || (!words && files.length === 1 && CJK_LETTER.test(topic))) return topic;
   const copy = hostDelegatedSessionTitleCopy.zh;
-  return fileNames.length === 1 && DELETE_VERB.test(words)
-    ? copy.deleteFile(fileNames[0])
+  const [file] = files;
+  return files.length === 1 && DIRECT_FILE_DELETE.test(tokens.slice(0, file.index).join(' '))
+    ? copy.deleteFile(file.name)
     : copy.fallback;
 }
 
