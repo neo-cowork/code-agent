@@ -187,6 +187,7 @@ class BackgroundTaskManager extends EventEmitter {
     notificationService.notifyTaskComplete({
       sessionId,
       sessionTitle: task.title,
+      ...(message === BACKGROUND_TASK_CANCELLED ? { code: message } : {}),
       summary: message === BACKGROUND_TASK_CANCELLED
         ? (readUiLanguage() === 'en' ? 'Task stopped' : '任务已停止')
         : message || (readUiLanguage() === 'en' ? 'Task completed' : '任务已完成'),
