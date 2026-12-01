@@ -53,6 +53,7 @@ import { runMaxModeInference } from './inferenceMaxMode';
 import { isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy';
 import { settleOfflineInference } from '../envBlockedTurn';
 import { settleQuotaWaitInference } from './quotaWaitTurn';
+import { settleModelEnvBlockedInference } from './modelEnvBlockedTurn';
 import { createDocumentEvidenceStream } from '../documentEvidenceStream';
 import { createNarrationHold } from '../narrationSuppression';
 import { applyEffortControls } from './effortControls';
@@ -935,6 +936,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     }
 
     if (settleQuotaWaitInference(error, { runId: ctx.runtime.runId, markCancelled: () => ctx.runtime.control.markCancelled() })) return { type: 'text', content: '' };
+    if (await settleModelEnvBlockedInference({ ctx, error, failedConfig: requestConfigForRetry, messages: modelMessages, tools: effectiveTools })) return { type: 'text', content: '' };
 
     const parkedOffline = requestConfigForRetry && await settleOfflineInference(error, {
       config: requestConfigForRetry, runId: ctx.runtime.runId, sessionId: ctx.runtime.sessionId,

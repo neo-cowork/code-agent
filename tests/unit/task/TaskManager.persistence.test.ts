@@ -12,6 +12,7 @@ const dbState = vi.hoisted(() => ({
   db: {
     isReady: true,
     updateSession: vi.fn(),
+    getSession: vi.fn(() => undefined),
   },
 }));
 
@@ -151,6 +152,7 @@ describe('TaskManager message event persistence', () => {
       runRegistry: {
         hasDurableOwner: vi.fn(() => true),
         get: vi.fn(() => undefined),
+        getDurableCheckpointState: vi.fn(() => undefined),
       } as never,
       onAgentEvent: vi.fn(),
     });
