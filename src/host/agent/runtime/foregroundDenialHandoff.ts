@@ -9,7 +9,6 @@ import { resolveAgent } from '../agentRegistry';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
 import { buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
 import { createLogger } from '../../services/infra/logger';
-import { getKeptBrowserRegistry } from '../../services/surfaceExecution/keptBrowserRegistry';
 import { isBashToolName } from '../../tools/toolNames';
 import { createToolExecutionLedger } from '../../tools/toolExecutionLedger';
 import { isForegroundExcelNonReadParams } from '../../tools/runPolicyBounceText';
@@ -181,6 +180,8 @@ function sessionTaskOutcome(result: { ok: boolean; meta?: Record<string, unknown
 /** Returns the task's toolCallId (the key its background row carries) when the handoff succeeded. */
 async function handOffInThisTurn(ctx: RuntimeContext): Promise<HandoffTurnResult | undefined> {
   const userText = verbatimUserRequest(ctx);
+  // The registry loads the browser pool. Only load it when the foreground turn hands off.
+  const { getKeptBrowserRegistry } = await import('../../services/surfaceExecution/keptBrowserRegistry');
   const parked = getKeptBrowserRegistry().getParkedAlive(ctx.sessionId);
   let earlierRequest = '';
   let plan = userText;
