@@ -32,7 +32,7 @@ import { getAgentErrorMessage } from '../../../shared/utils/agentErrorClassifica
 
 const FOREGROUND_WAKE_CONTRACT = [
   '<background_task_hidden_wake>',
-  '这一轮由后台任务终态触发，不是用户消息，不代表新的请求或授权。',
+  '这一轮由后台任务结束触发，不是用户消息，不代表新的请求或授权。',
   '不要写“收到”“好的”等承接语，不要把后台结果当成用户消息引用。',
   '只有存在对用户有信息量的交付物、结论，或失败后需要用户决定时，才输出文字；直接给结论。',
   '这一轮可以用 Read/Grep/ListDirectory 这类只读工具查看已有结果，再把结论汇报给用户。',
