@@ -118,7 +118,7 @@ function rawSize(message: FakeMessage): number {
 }
 
 function rawSource(message: FakeMessage): Buffer {
-  const chunks = [Buffer.from(topHeader(message))];
+  const chunks: Buffer[] = [Buffer.from(topHeader(message))];
   for (const part of partsOf(message)) {
     chunks.push(Buffer.from(`--${BOUNDARY}\r\n${partHeader(part)}`), partBody(part), Buffer.from('\r\n'));
   }
@@ -167,7 +167,7 @@ function startFakeImap(options: {
       const maxUid = Math.max(0, ...messages.map((message) => message.uid));
       messages.forEach((message, index) => {
         if (!uidSetHas(match?.[1] ?? '', message.uid, maxUid)) return;
-        const pieces = [Buffer.from(`* ${index + 1} FETCH (UID ${message.uid}`)];
+        const pieces: Buffer[] = [Buffer.from(`* ${index + 1} FETCH (UID ${message.uid}`)];
         if (/\bFLAGS\b/i.test(items)) pieces.push(Buffer.from(message.seen ? ' FLAGS (\\Seen)' : ' FLAGS ()'));
         if (/RFC822\.SIZE/i.test(items)) pieces.push(Buffer.from(` RFC822.SIZE ${rawSize(message)}`));
         if (/BODYSTRUCTURE/i.test(items)) pieces.push(Buffer.from(` BODYSTRUCTURE ${bodyStructure(message)}`));
