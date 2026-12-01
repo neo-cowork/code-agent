@@ -166,13 +166,16 @@ describe('ToolExecutor auxiliary browser shell detours', () => {
     }
   });
 
-  it('keeps the form probe guard when only the drafted plan names curl', async () => {
-    const { tool, requestPermission } = executor(`${fetchPlan} with curl`, true, 'auxiliary', `Open the form at ${fetchUrl}`);
-    const result = await tool.execute('Bash', { command: fetchCommand }, {});
-    expect(result.metadata?.code).toBe('BROWSER_SHELL_PAGE_DETOUR');
-    expect(requestPermission).not.toHaveBeenCalled();
-    expect(approvalRows()).toEqual([]);
-  });
+  it.each([`Open the form at ${fetchUrl}`, undefined])(
+    'keeps the form probe guard when only the drafted plan names curl and original prompt is %s',
+    async (userPrompt) => {
+      const { tool, requestPermission } = executor(`${fetchPlan} with curl`, true, 'auxiliary', userPrompt);
+      const result = await tool.execute('Bash', { command: fetchCommand }, {});
+      expect(result.metadata?.code).toBe('BROWSER_SHELL_PAGE_DETOUR');
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(approvalRows()).toEqual([]);
+    },
+  );
 
   it.each([browserActionSchema, browserSchema])('records a successful $name navigate only in its own task', async (schema) => {
     const registry = getProtocolRegistry();

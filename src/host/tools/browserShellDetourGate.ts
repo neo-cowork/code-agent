@@ -36,16 +36,17 @@ export function createBrowserShellDetourScope(
   taskId: string,
   openingPrompt: string,
   mode: 'auxiliary' | 'foreground' = 'auxiliary',
-  userPrompt = openingPrompt,
+  userPrompt?: string,
 ): BrowserShellDetourScope {
   const origins = new Set<string>();
   const urls = /https?:\/\/(?:\[[\da-f:.]+\]|[^\s<>"'`()[\]，。！？；（）【】「」“”])[^\s<>"'`()[\]，。！？；（）【】「」“”]*/gi;
   // A form can be submitted directly to an API. Seed its origin only with browser intent.
   const prompt = openingPrompt.replace(urls, ' ');
-  const userText = userPrompt === openingPrompt ? prompt : userPrompt.replace(urls, ' ');
+  const userText = userPrompt === undefined || userPrompt === openingPrompt ? prompt : userPrompt.replace(urls, ' ');
   const browserIntent = BROWSER_TASK_INTENT.test(prompt) || OPEN_FORM_INTENT.test(prompt);
+  const shellFetchRequested = userPrompt !== undefined && SHELL_FETCH_INTENT.test(userText);
   const auxiliary = mode === 'auxiliary';
-  if (auxiliary && browserIntent && !SHELL_FETCH_INTENT.test(userText)) {
+  if (auxiliary && browserIntent && !shellFetchRequested) {
     for (const match of openingPrompt.matchAll(urls)) {
       const origin = httpOrigin(match[0].replace(/[.,;!?)]+$/, ''));
       if (origin) origins.add(origin);
