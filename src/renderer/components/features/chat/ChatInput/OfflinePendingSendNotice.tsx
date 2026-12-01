@@ -32,7 +32,9 @@ function OfflinePendingSendStrip({
         ? t.chatInput.offlineSendReplayFailed
         : status === 'attachments_not_sent'
           ? t.chatInput.offlineSendAttachmentsNotSent
-          : t.chatInput.offlineSendWaiting;
+          : status === 'attachment_unavailable'
+            ? t.chatInput.offlineSendAttachmentUnavailable
+            : t.chatInput.offlineSendWaiting;
 
   return (
     <div
