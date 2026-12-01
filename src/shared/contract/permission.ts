@@ -149,12 +149,13 @@ export interface PermissionRequestOrigin {
   ledgerOrigin?: import('../constants/toolLedger').ToolLedgerOrigin;
   /**
    * GAP-001 skill allowed-tools 边界强制本次审批时随身携带的边界快照。
-   * 只带 SkillToolBoundary 上真实存在的字段（skillName/allowedTools/strict），不含 source。
+   * source 仅在执行边界提供来源时记录。
    */
   skillBoundary?: {
     skillName: string;
     allowedTools: string[];
     strict?: boolean;
+    source?: import('./agentSkill').SkillSource;
   };
 }
 
