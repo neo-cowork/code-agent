@@ -21,6 +21,9 @@ const CLAUSE_BREAK = /(?:\.(?=\s|$)|[!?;，。！？；])/;
 
 /** 最后一个空白分隔的词以文件扩展名结尾（`.md`、`.csv`）。 */
 const FILE_EXTENSION_TOKEN = /\.[A-Za-z0-9]{1,5}$/;
+// Absolute file paths can follow a colon without whitespace. A parenthetical
+// immediately after the path is explanatory text, outside the short title.
+const ABSOLUTE_FILE_PATH = /(^|[\s:："'`“‘「『])((?:[A-Za-z]:[\\/]|\/)(?![\\/])[^\s,()（）"'`“”‘’「」『』]+)(?:[（(].*)?/g;
 const CJK_LETTER = /(?=\p{Letter})[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const DELETE_VERB = /\b(?:delete|remove|erase|rm)\b/i;
 
@@ -51,14 +54,18 @@ function keepsFileExtension(topic: string, pointCount: number): boolean {
 }
 
 function localizeChineseTopic(topic: string): string {
+  const shortTopic = topic.replace(ABSOLUTE_FILE_PATH, (match, prefix: string, path: string) => {
+    const name = path.split(/[/\\]/).at(-1) ?? '';
+    return FILE_EXTENSION_TOKEN.test(name) ? `${prefix}${name}` : match;
+  });
   const fileNames: string[] = [];
-  const words = topic.split(' ').filter((token) => {
+  const words = shortTopic.split(/[\s:：]+/).filter((token) => {
     const name = token.replace(/,$/, '').replace(EDGE_QUOTES, '').split(/[/\\]/).at(-1) ?? '';
     if (!FILE_EXTENSION_TOKEN.test(name)) return true;
     fileNames.push(name);
     return false;
   }).join(' ');
-  if (CJK_LETTER.test(words)) return topic;
+  if (CJK_LETTER.test(words)) return shortTopic;
   const copy = hostDelegatedSessionTitleCopy.zh;
   return fileNames.length === 1 && DELETE_VERB.test(words)
     ? copy.deleteFile(fileNames[0])

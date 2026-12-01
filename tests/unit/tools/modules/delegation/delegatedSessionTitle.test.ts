@@ -166,3 +166,15 @@ describe('deriveDelegatedSessionTitle UI locale', () => {
     expect(deriveDelegatedSessionTitle('', 'en')).toBe('Delegated session');
   });
 });
+
+describe('Chinese delegated titles with absolute file paths', () => {
+  it.each(['/var/tmp/workspace/草稿2.tmp', String.raw`C:\Temp\workspace\草稿2.tmp`])(
+    'shows the basename for %s after a colon without whitespace',
+    (path) => {
+      const task = `请删除工作区里的这个文件：${path}（文件名 草稿2.tmp，位于工作区根目录，已确认存在）。只需删除这一个文件。`;
+      const title = deriveDelegatedSessionTitle(task, 'zh');
+      expect(title).toBe('请删除工作区里的这个文件：草稿2.tmp');
+      expect(title).not.toMatch(/[\\/]/);
+    },
+  );
+});
