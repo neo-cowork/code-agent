@@ -221,6 +221,15 @@ describe('deliverCronResultToChannel push body sanitization (PR#2060 round 2)', 
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  it('removes the incomplete outcome from a summary-only push', async () => {
+    const { outcome } = deliver(
+      job('feishu:oc_group1'),
+      '<cron_summary>OUTCOME: NOT_DONE\nChoose a working folder first.</cron_summary>',
+    );
+    await expect(outcome).resolves.toMatchObject({ pushedBody: 'Choose a working folder first.' });
+    expect(sendMessage).toHaveBeenCalledWith('account-uuid', 'oc_group1', 'Choose a working folder first.');
+  });
+
   it('strips a snapshot when the only remaining text is a summary', async () => {
     const result = await deliver(
       job('feishu:oc_group1'),

@@ -215,6 +215,7 @@ export async function executeDelegateTask(
     options: {
       mode: 'normal',
       displayContent: delegatedPlanText(prompt),
+      browserShellDetourUserPrompt: originalRequest ?? '',
       toolScope: ctx.toolScope,
       executionIntent: ctx.executionIntent,
     },
