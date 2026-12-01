@@ -1,9 +1,14 @@
 import type { CalendarSettingResult, EnvAssistNotice, EnvAssistActResult } from '../../shared/contract/envAssist';
+import { getRunInterruptCause } from '../../shared/contract/durableRun';
+import type { ModelProvider } from '../../shared/contract/model';
+import { getProviderDisplayName } from '../../shared/constants';
 import { EnvAssistSchemas } from '../../shared/ipc/schemas/envAssist';
 import { ipcHost } from '../platform';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import { getDatabase } from '../services/core/databaseService';
 import { getSessionManager } from '../services/infra/sessionManager';
+import { getModelSessionState } from '../session/modelSessionState';
+import { persistModelOverride } from '../session/modelOverridePersistence';
 import { canOpenEnvSettings, openEnvSettings } from '../permissions/envAssist/settingsPane';
 
 import { createCuaHelperGrantBridge, type CuaHelperGrantBridge } from '../permissions/envAssist/grants/cuaHelperGrantBridge';
@@ -31,7 +36,7 @@ import {
 import { isRuntimeNotice, libreOfficeResumeProbe, recheckRuntimeNotice, retryRuntimeInstall } from '../permissions/envAssist/runtimeNotice';
 import { createLogger } from '../services/infra/logger';
 import { isAutomationDenialOverridden } from '../services/infra/devFaultLoader';
-import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
+import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, continueParkedEnvRun, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { getApplicationRunRegistry } from '../app/applicationRunRegistry';
 
@@ -55,8 +60,12 @@ interface EnvAssistDependencies {
   available: () => boolean;
   open: (pane: string) => Promise<boolean>;
   findNotice: (id: string) => Promise<EnvAssistNotice | undefined>;
-  /** Persists + broadcasts the notice as resolved once a probe reads granted (default: resolveEnvAssistNotice). */
-  resolve?: (notice: EnvAssistNotice) => Promise<void>;
+  /** Persists + broadcasts the notice as resolved once a probe reads granted or a model switch is confirmed (default: resolveEnvAssistNotice). */
+  resolve?: (
+    notice: EnvAssistNotice,
+    now?: number,
+    options?: { doneKey?: string; sentenceParams?: Record<string, string | number> },
+  ) => Promise<EnvAssistNotice | void | undefined>;
   /** Reads / writes the gated setting (default: configService). Only the host turns it on, after a granted probe. */
   calendarReminderSetting?: { read: () => boolean; write: (on: boolean) => Promise<void> };
   /** A probe read calendar full access: settle every calendar card in every session (default: settleCalendarGranted). */
@@ -171,6 +180,8 @@ async function withResolvedNotice<T extends EnvAssistActResult>(deps: EnvAssistD
   return stored?.phase === 'resolved' ? { ...result, notice: stored } : result;
 }
 
+const confirmingModelSwitches = new Set<string>();
+
 const defaults: EnvAssistDependencies = { available: canOpenEnvSettings, open: openEnvSettings, findNotice, runtimeRetry: retryRuntimeInstall };
 /** A cua-helper card can be reused across runs, with one grant attempt per run. */
 const consumedHelperAttempts = new Set<string>();
@@ -277,8 +288,60 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
       armEnvResumeOnSessionReturn(notice.sessionId, getApplicationRunRegistry(), 'env_assist_runtime_retry');
       return { status: 'checked', notice: next };
     }
-    if (notice?.phase !== 'needs_user' || action?.kind !== request.actionKind || !request.payload
-      || !action?.payload || !('pane' in action.payload) || action.payload.pane !== request.payload.pane) {
+    if (notice?.phase !== 'needs_user' || action?.kind !== request.actionKind || !action?.payload) {
+      return { status: 'rejected' };
+    }
+    if (request.actionKind === 'open_app_settings') {
+      if (!('route' in action.payload) || action.payload.route !== request.payload.route) {
+        return { status: 'rejected' };
+      }
+      if (notice.class !== 'quota_exhausted' && notice.class !== 'model_capability') return { status: 'opened' };
+      const resolved = await (deps.resolve ?? resolveEnvAssistNotice)(notice, deps.now?.(), {
+        doneKey: 'env.done.modelSettingsOpened',
+      });
+      return resolved ? { status: 'opened', notice: resolved } : { status: 'opened' };
+    }
+    if (request.actionKind === 'confirm_model_switch') {
+      if (!('provider' in action.payload) || !('model' in action.payload)
+        || action.payload.provider !== request.payload.provider
+        || action.payload.model !== request.payload.model) {
+        return { status: 'rejected' };
+      }
+      const registry = getApplicationRunRegistry();
+      const parked = registry.getDurableEnvelope(notice.runId);
+      if (parked?.status !== 'waiting' || parked.sessionId !== notice.sessionId
+        || getRunInterruptCause(parked) !== 'env_blocked'
+        || (notice.class !== 'quota_exhausted' && notice.class !== 'model_capability')
+        || parked.envBlocked?.class !== notice.class || parked.envBlocked.target !== notice.target?.id
+        || confirmingModelSwitches.has(notice.sessionId)) {
+        return { status: 'rejected' };
+      }
+      confirmingModelSwitches.add(notice.sessionId);
+      try {
+        const provider = action.payload.provider as ModelProvider;
+        const override = { provider, model: action.payload.model, adaptive: false };
+        getModelSessionState().setOverride(notice.sessionId, override);
+        await persistModelOverride(notice.sessionId, override);
+        const now = deps.now ? deps.now() : Date.now();
+        let resolved: EnvAssistNotice | void = undefined;
+        try {
+          resolved = await (deps.resolve ?? resolveEnvAssistNotice)(notice, now, {
+            doneKey: 'env.done.modelSwitch',
+            sentenceParams: { to: getProviderDisplayName(provider) ?? provider },
+          });
+        } catch (error) {
+          logger.warn('Env-assist model switch notice resolve failed', { noticeId: notice.id, error });
+        }
+        void continueParkedEnvRun({ sessionId: notice.sessionId, runId: notice.runId }).catch((error: unknown) => {
+          logger.warn('Model-switch continuation failed; run remains manually continuable', { noticeId: notice.id, runId: notice.runId, error });
+        });
+        if (resolved?.phase === 'resolved') return { status: 'checked', notice: resolved };
+        return await withResolvedNotice(deps, notice.id, { status: 'checked' });
+      } finally {
+        confirmingModelSwitches.delete(notice.sessionId);
+      }
+    }
+    if (!('pane' in action.payload) || action.payload.pane !== request.payload.pane) {
       return { status: 'rejected' };
     }
     if (request.actionKind === 'request_grant' && notice.target?.id.startsWith('helper')) {
