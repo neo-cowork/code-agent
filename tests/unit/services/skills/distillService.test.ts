@@ -131,7 +131,9 @@ function expectNoCandidatesGuidance(text: string) {
   expect(text).toContain(
     `at least ${DISTILL.MIN_OCCURRENCES} times in sessions from the last ${DISTILL.WINDOW_DAYS} days`,
   );
-  expect(text).toContain('This run did not use the workflow description in your current message.');
+  expect(text).toContain(
+    'It does not use the workflow description in your current message to draft a skill directly.',
+  );
   expect(text).toContain('Have Neo do this workflow a few times, then run /distill again.');
   expect(text).toContain(
     'Without /distill, say “save this workflow as a skill” and include the steps. Neo can help you draft it.',

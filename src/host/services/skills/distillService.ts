@@ -568,7 +568,7 @@ const NO_CANDIDATES_GUIDANCE = [
   '',
   '## What to tell the user',
   'There was nothing to package this time, so no draft was created.',
-  `/distill only packages workflows that appeared at least ${DISTILL.MIN_OCCURRENCES} times in sessions from the last ${DISTILL.WINDOW_DAYS} days. This run did not use the workflow description in your current message.`,
+  `/distill only packages workflows that appeared at least ${DISTILL.MIN_OCCURRENCES} times in sessions from the last ${DISTILL.WINDOW_DAYS} days. It does not use the workflow description in your current message to draft a skill directly.`,
   '- Have Neo do this workflow a few times, then run /distill again.',
   '- Without /distill, say “save this workflow as a skill” and include the steps. Neo can help you draft it.',
 ].join('\n');
