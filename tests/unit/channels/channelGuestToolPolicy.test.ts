@@ -57,17 +57,23 @@ describe('guest channel access note', () => {
     const allowed = selectGuestChannelAllowedToolNames(definitions);
     // 真注册表，不是手搓名单：网络类工具确实存在，且确实不在访客名单里。
     expect(definitions.some((definition) => definition.name === 'WebSearch')).toBe(true);
-    expect(allowed).toEqual(expect.arrayContaining(['Read', 'calendar']));
-    expect(allowed).not.toEqual(expect.arrayContaining(['WebSearch']));
+    expect(allowed).toContain('Read');
+    expect(allowed).not.toContain('WebSearch');
     expect(allowed.some((name) => /web|search_web|fetch|http|browser/i.test(name))).toBe(false);
+    // 日历 / 提醒 / 邮件是 macOS 原生连接器，只在 darwin 注册（tools/modules/index.ts）：
+    // 注册了就一定进访客名单、也一定被说明列出；Linux 上没注册就一个字都不能提。
+    const registered = (name: string) => definitions.some((definition) => definition.name === name);
+    expect(allowed.includes('calendar')).toBe(registered('calendar'));
+    expect(allowed.includes('mail')).toBe(registered('mail'));
+    expect(registered('calendar')).toBe(process.platform === 'darwin');
 
     const note = buildGuestChannelAccessNote(allowed, { senderId: '7654321', trustVia: 'allowlist' });
     const available = lineStartingWith(note, 'Available to the guest here:');
     expect(note.split('\n')[0]).toBe('[Guest access]');
     expect(note).toContain('not on this channel\'s trusted list');
     expect(available).toContain('reading files on this computer');
-    expect(available).toContain('reading the calendar and reminders');
-    expect(available).toContain('reading mail');
+    expect(available.includes('reading the calendar and reminders')).toBe(registered('calendar'));
+    expect(available.includes('reading mail')).toBe(registered('mail'));
     expect(available).toContain('recalling saved memory and earlier conversations');
     expect(available).not.toMatch(/web|online|internet|brows|search/i);
     expect(lineStartingWith(note, 'Not available to guests:')).toContain('web search or browsing');
