@@ -569,7 +569,7 @@ export function projectTurns(
         let projectedContent = streamBreakKeptSegment ? stripStreamBreakMarker(content) : content;
         let textMetadata = includeAgentError ? projectedMetadata : contentMetadata;
         if (streamInterruptionReason && !streamBreakKeptSegment && (recoveryMessage || isPersistedStreamInterruptionMessage(msg))) {
-          const partial = streamInterruptionReason === 'user' ? stoppedPartialText(msg, messages, content) : null;
+          const partial = streamInterruptionReason === 'user' || streamInterruptionReason === 'approval-withdrawn' ? stoppedPartialText(msg, messages, content) : null;
           if (partial === null) {
             const bare = bareInterruptionNode(msg, messages, streamInterruptionReason);
             if (bare) turn.nodes.push(bare);

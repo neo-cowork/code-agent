@@ -6,7 +6,7 @@ import type { TraceNode } from '@shared/contract/trace';
 import { resolveToolCallTerminalState } from './toolCallTerminalState';
 import { isStreamRecoveryMessage } from './streamRecoveryMessage';
 
-const PROTOCOL_MARKERS = /\[cancelled\]|\[未完成\s*[—-]\s*切换会话中断\]|\[连接中断\s*[—-]\s*部分回答已保留\]/giu;
+const PROTOCOL_MARKERS = /\[cancelled\]|\[approval-withdrawn\]|\[未完成\s*[—-]\s*切换会话中断\]|\[连接中断\s*[—-]\s*部分回答已保留\]/giu;
 
 function hasStreamRecoveryInSameTurn(
   msg: Message,
@@ -55,7 +55,7 @@ export function bareInterruptionNode(
   reason: StreamInterruptionReason,
 ): TraceNode | null {
   if (resolveToolCallTerminalState({ interruptionReason: reason }).state !== 'interrupted') return null;
-  if (reason !== 'user' && reason !== 'session-switch' && reason !== 'stream-break') return null;
+  if (reason !== 'user' && reason !== 'approval-withdrawn' && reason !== 'session-switch' && reason !== 'stream-break') return null;
   if (isStreamRecoveryMessage(msg) || msg.toolCalls?.length) return null;
   if (msg.content.replace(PROTOCOL_MARKERS, '').trim()) return null;
   if (hasStreamRecoveryInSameTurn(msg, all, reason)) return null;
