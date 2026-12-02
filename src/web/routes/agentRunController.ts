@@ -119,11 +119,28 @@ export class AgentRunController {
     if (this.canWriteSSE() || this.deps.mirrorToBroadcast) return false;
     // suggestions_update 在 run() 收线之后才由快模型返回。直连响应已经 end，
     // 不补广播的话打开着的页面永远等不到回复后的建议芯片。
-    return event === 'surface_execution' || event === 'permission_request' || event === 'suggestions_update';
+    // subagent_run_end（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1）：后台 lane 在前台收线后才结束，
+    // renderer 靠它收线该 lane 的成员行与残卡；不补播就只能等刷新。
+    return event === 'surface_execution' || event === 'permission_request' || event === 'suggestions_update'
+      || event === 'subagent_run_end';
   }
 
   emitSSE(event: string, data: unknown): void {
-    if (this.deps.mirrorToBroadcast || this.detachedForBackground || this.shouldBroadcastAfterStreamClosed(event)) {
+    const broadcastsEverything = this.deps.mirrorToBroadcast || this.detachedForBackground
+      || this.shouldBroadcastAfterStreamClosed(event);
+    // 审批请求是唯一要让「同会话的其他窗口」也看到的直连轮事件：直连轮的事件只写发起窗口的
+    // 响应流，别的窗口（先打开、或在审批卡出现前就连上的）永远收不到，行上就不会标「需要授权」，
+    // 静默 2 分钟后被误报「暂无进展」（N-WF-STALL-SPAWN-AGENT-RW1201）。
+    // 走独立通道 PERMISSION_SYNC、不带 seq：agent:event 共用一本会话序号账，发起窗口的派发器见到
+    // 更大的 seq 就会把还没读到的更小 seq 流事件当重复丢掉，并触发整会话重灌。发起窗口会收到两份
+    // （流上一份、同步通道一份），renderer 按请求 id 去重，decision 等内容两份一致。
+    if (!broadcastsEverything && event === 'permission_request' && isRecord(data) && typeof data.id === 'string') {
+      broadcastSSE(IPC_CHANNELS.PERMISSION_SYNC, {
+        sessionId: typeof data.sessionId === 'string' ? data.sessionId : this.deps.sessionId,
+        request: data,
+      });
+    }
+    if (broadcastsEverything) {
       // 必须包成 agent:event 信封再广播，不能把原始事件名当 channel 直接发。
       //
       // 直连轮走的是 /api/agent/run 的响应流：httpTransport 的 processStream 把流上每条
@@ -231,7 +248,7 @@ export class AgentRunController {
       // 而后台 lane 的审批（含沙箱升级确认）可以在那之后才抛——批处理器 destroy 后
       // emit 是静默丢弃。收线后的 permission_request 绕过批处理器直发：流已关时走
       // shouldBroadcastAfterStreamClosed 的补播通道进全局广播，卡必须到得了 renderer。
-      if ((event.type === 'permission_request' || event.type === 'suggestions_update') && this.runSettled) {
+      if ((event.type === 'permission_request' || event.type === 'suggestions_update' || event.type === 'subagent_run_end') && this.runSettled) {
         this.emitSSE(event.type, event.data);
       } else {
         this.agentSSEBatcher.emit(event);

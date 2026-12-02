@@ -12,6 +12,8 @@ import type { Message, ToolCall, ToolResult } from '../../../../src/shared/contr
 import type { AgentEvent } from '../../../../src/shared/contract';
 import type { TaskManagerEvent } from '../../../../src/host/task/TaskManager';
 import { settleForegroundToolDenial } from '../../../../src/host/agent/runtime/foregroundDenialHandoff';
+import { getHostUiLocale } from '../../../../src/host/config/hostUiLocale';
+import { getInabilityReplyGuidance } from '../../../../src/shared/inabilityReplyContract';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
 import { TurnState } from '../../../../src/host/agent/runtime/turnState';
 import { ControlState } from '../../../../src/host/agent/runtime/controlState';
@@ -22,9 +24,14 @@ import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScop
 import { createRunContext } from '../../../../src/host/runtime/runContext';
 import { getDefaultWorkDirectory } from '../../../../src/host/config/configPaths';
 import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
+import { createBrowserShellDetourScope } from '../../../../src/host/tools/browserShellDetourGate';
+import { browserPool } from '../../../../src/host/services/infra/browserPool';
+import { getKeptBrowserRegistry } from '../../../../src/host/services/surfaceExecution/keptBrowserRegistry';
 import {
   BACKGROUND_HANDOFF_PENDING_REPLY,
   BACKGROUND_HANDOFF_SENTENCE,
+  BACKGROUND_STILL_RUNNING_SENTENCE,
+  buildDelegatedTaskPrompt,
 } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import {
   getToolLedgerSink,
@@ -42,6 +49,11 @@ const logState = vi.hoisted(() => ({
 vi.mock('../../../../src/host/services/infra/logger', () => ({
   logger: logState,
   createLogger: () => logState,
+}));
+
+vi.mock('../../../../src/host/config/hostUiLocale', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../src/host/config/hostUiLocale')>()),
+  getHostUiLocale: vi.fn(() => 'zh'),
 }));
 
 vi.mock('../../../../src/host/services', () => ({
@@ -190,7 +202,7 @@ function responseOf(calls: Array<{ id: string; name: string; arguments: Record<s
   return { type: 'tool_use', content: '', toolCalls: calls } as unknown as ModelResponse;
 }
 
-function prepare(prompt: string, overrides: Record<string, unknown> = {}) {
+function prepare(prompt: string, overrides: Record<string, unknown> = {}, turnId = 'turn-1') {
   const ctx = buildCtx({
     foregroundToolFace: true,
     workspaceScope: WORKSPACE,
@@ -199,7 +211,7 @@ function prepare(prompt: string, overrides: Record<string, unknown> = {}) {
     ...overrides,
   });
   (ctx.turn as TurnState).beginRun(prompt);
-  (ctx.turn as TurnState).beginTurn('turn-1', 'iteration-1');
+  (ctx.turn as TurnState).beginTurn(turnId, 'iteration-1');
   return ctx;
 }
 
@@ -231,6 +243,117 @@ describe('foreground narrowing gate', () => {
     resetSessionCommandCenterForTest();
     resetSessionTaskConcurrencyPoolForTest();
     resetBackgroundTaskLedgerForTest();
+  });
+
+  describe('handoff after a browser window was parked', () => {
+    const sessionId = 'parked-browser-session';
+    const earlierRequest = '读取图书馆本周值班。等我登录后告诉我分馆、时间和人员。';
+    const continuation = '好了，继续';
+    const url = 'http://127.0.0.1:18752/late';
+    const title = '东桥图书馆 · 西馆本周值班';
+    const registry = getKeptBrowserRegistry();
+
+    async function spawnHandoff(parkedState: 'alive' | 'reclaimed' | 'absent') {
+      using _alive = vi.spyOn(browserPool, 'isServiceAlive').mockReturnValue(true);
+      if (parkedState !== 'absent') {
+        registry.register({
+          conversationId: sessionId,
+          serviceKey: 'roster-window',
+          url,
+          title,
+          keptAt: 5,
+          parkedForUser: true,
+          browserService: { listTabs: () => [{}] },
+        });
+        if (parkedState === 'reclaimed') registry.unpark(sessionId);
+      }
+      const ctx = prepare(continuation, {
+        sessionId,
+        messages: [
+          { id: 'old', role: 'user', content: 'Earlier unrelated request', timestamp: 1 },
+          { id: 'roster', role: 'user', content: earlierRequest, timestamp: 2 },
+          { id: 'rewound', role: 'user', content: 'Discarded request', visibility: 'rewound', timestamp: 3 },
+          { id: 'meta', role: 'user', content: 'Internal turn', isMeta: true, timestamp: 4 },
+          { id: 'equal', role: 'user', content: 'At parking time', timestamp: 5 },
+          { id: 'user-1', role: 'user', content: continuation, timestamp: 6 },
+        ] satisfies Message[],
+      });
+      const { contextAssembly } = buildDeps(ctx);
+      const call: ToolCall = { id: 'resume-browser', name: 'Browser', arguments: { action: 'get_content' } };
+      expect(await settleForegroundToolDenial({
+        ctx: ctx as unknown as RuntimeContext,
+        contextAssembly: contextAssembly as unknown as ContextAssembly,
+        guard: { toolCallRetryCount: 0 },
+        response: responseOf([call]),
+        toolCalls: [call],
+        planModeActive: () => false,
+      })).toBe('break');
+      expect(getSessionCommandCenter().list(sessionId)).toHaveLength(1);
+      return getSessionCommandCenter().list(sessionId)[0]!;
+    }
+
+    afterEach(() => registry.unpark(sessionId));
+
+    it('names the task after the earlier request and carries the current page into the prompt', async () => {
+      const task = await spawnHandoff('alive');
+      expect(task.title).toBe('读取图书馆本周值班');
+      expect(task.prompt).toContain(`<original_user_request context_only="true">\n${earlierRequest}\n\n${continuation}\n</original_user_request>`);
+      expect(task.prompt).toContain(`<drafted_task_plan>\n${continuation}\n\n`);
+      expect(task.prompt).toContain(`"${title}" <${url}>`);
+      expect(task.prompt).toContain('Do not navigate again');
+    });
+
+    it.each(['absent', 'reclaimed'] as const)('preserves the exact handoff prompt when the parked window is %s', async (state) => {
+      const task = await spawnHandoff(state);
+      expect(task.title).toBe('好了，继续');
+      expect(task.prompt).toBe(buildDelegatedTaskPrompt(continuation, continuation));
+    });
+
+    it('refuses a shell fetch from the spawned task before approval or dispatch', async () => {
+      const task = await spawnHandoff('alive');
+      const requestPermission = vi.fn(async () => false);
+      const dispatch = vi.fn(async () => ({ success: true }));
+      const cwd = task.workspaceScope.primaryRoot;
+      const runContext = createRunContext({
+        cwd,
+        sessionId,
+        browserShellDetour: createBrowserShellDetourScope(task.id, task.prompt, 'auxiliary', task.options?.browserShellDetourUserPrompt),
+      });
+      const executor = new ToolExecutor({ workingDirectory: cwd, requestPermission }).forRun(runContext, dispatch, undefined, true);
+      executor.setAuditEnabled(false);
+
+      expect(await executor.execute('Bash', { command: `curl ${url}` }, {})).toMatchObject({
+        success: false,
+        metadata: { code: 'BROWSER_SHELL_PAGE_DETOUR' },
+      });
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+  });
+
+  it('settles a refused delegation with English step copy and Chinese model guidance', async () => {
+    vi.mocked(getHostUiLocale).mockReturnValueOnce('en');
+    const prompt = '按 corporate 风格生成 8 页季度汇报 PPT';
+    const ctx = prepare(prompt, { deniedToolNames: ['delegate_task'] });
+    const deps = buildDeps(ctx);
+    const call: ToolCall = { id: 'ppt-handoff', name: 'delegate_task', arguments: { prompt } };
+
+    expect(await settleForegroundToolDenial({
+      ctx: ctx as unknown as RuntimeContext,
+      contextAssembly: deps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([call]),
+      toolCalls: [call],
+      planModeActive: () => false,
+    })).toBe('continue');
+
+    expect(deps.persisted.find((message) => message.role === 'tool')?.toolResults).toMatchObject([{
+      toolCallId: call.id,
+      success: false,
+      metadata: { code: 'TOOL_DISABLED_FOR_RUN', bounced: true },
+      userMessage: 'This was not handed to a background task, and nothing was changed.',
+      error: getInabilityReplyGuidance(prompt),
+    }]);
   });
 
   it.each([
@@ -527,6 +650,40 @@ describe('foreground narrowing gate', () => {
     expect(assistantTexts(ctx)).toEqual([BACKGROUND_HANDOFF_PENDING_REPLY]);
     expect(logState.warn.mock.calls.map(([line]) => line)).toContain('Foreground denial handoff failed');
     expect(ledgerEvents.filter((row) => row.toolName === 'delegate_task')).toHaveLength(0);
+  });
+
+  it('a follow-up handoff of the same deliverable does not start a second background task', async () => {
+    const firstPrompt = '生成10页门店销售汇报PPT。写成 门店销售汇报-2026Q3.pptx，请用 Bash 写到工作区';
+    const ctx1 = prepare(firstPrompt);
+    const deps1 = buildDeps(ctx1);
+    const bash = { id: 'bash-ppt-1', name: 'Bash', arguments: { command: 'python3 build_ppt.py' } };
+    const first = await settleForegroundToolDenial({
+      ctx: ctx1 as unknown as RuntimeContext,
+      contextAssembly: deps1.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([bash]),
+      toolCalls: [bash] as ToolCall[],
+      planModeActive: () => false,
+    });
+    expect(first).toBe('break');
+    expect(getSessionCommandCenter().list(ctx1.sessionId)).toHaveLength(1);
+
+    const secondPrompt = '生成10页门店销售汇报PPT。再写一次 门店销售汇报-2026Q3.pptx，请用 Bash';
+    const ctx2 = prepare(secondPrompt, { sessionId: ctx1.sessionId }, 'turn-2');
+    const deps2 = buildDeps(ctx2);
+    const bash2 = { id: 'bash-ppt-2', name: 'Bash', arguments: { command: 'python3 build_deck.py' } };
+    const second = await settleForegroundToolDenial({
+      ctx: ctx2 as unknown as RuntimeContext,
+      contextAssembly: deps2.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([bash2]),
+      toolCalls: [bash2] as ToolCall[],
+      planModeActive: () => false,
+    });
+
+    expect(second).toBe('break');
+    expect(getSessionCommandCenter().list(ctx1.sessionId)).toHaveLength(1);
+    expect(assistantTexts(ctx2)).toEqual([BACKGROUND_STILL_RUNNING_SENTENCE]);
   });
 
   // 没选文件夹的会话（「未分类」）：从生产入口 settleForegroundToolDenial 进，用用户的原话和多行 osascript heredoc。

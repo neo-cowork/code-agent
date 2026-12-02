@@ -1,11 +1,15 @@
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
 import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedReason } from '@shared/contract';
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '@shared/constants/cronErrors';
 import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
 import { readableCronRunText } from '@shared/cronRunMessage';
+import {
+  readDeniedApprovalReplays,
+  readUnattendedApprovalDenials,
+} from '@shared/cronDeniedApprovalReplay';
 import { classifyCronFailure, type CronFailurePresentationKind } from '@shared/utils/cronFailureClassification';
 import { ExternalLink, MessageSquareText } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
@@ -32,6 +36,7 @@ import { wakeSkipSentence } from './wakeSkipSentence';
 import { wakeDecisionOf } from './wakeDecision';
 import { awaitingApprovalLabel } from './awaitingApprovalLabel';
 import { cronRunResultView } from './cronRunResultView';
+import { DeniedApprovalReplaySection } from './DeniedApprovalReplaySection';
 import { localizeParkedApprovalClosureText } from '../../../utils/toolExecutionPresentation';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
 
@@ -75,6 +80,8 @@ interface CronExecutionDetailProps {
   /** 等批准运行（N-CRON-UNATTENDED-BASH-PARK-STUCK）：状态 chip 换 amber 徽章 + 一句提示 + 去处理。 */
   awaitingRun?: Pick<AwaitingApprovalRun, 'executionId' | 'tool' | 'commandPreview'> | null;
   onReviewAwaiting?: () => void;
+  onDeniedReplayed?: () => void;
+  revealProjectTrustFailure?: boolean;
 }
 
 export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
@@ -85,6 +92,8 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   hasRunBudget = false,
   awaitingRun = null,
   onReviewAwaiting,
+  onDeniedReplayed,
+  revealProjectTrustFailure = false,
 }) => {
   const { t, language } = useI18n();
   const cc = t.cronCenter;
@@ -98,6 +107,10 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const [isOpeningSession, setIsOpeningSession] = useState(false);
   const [isRerunning, setIsRerunning] = useState(false);
   const [stopReason, setStopReason] = useState<{ sessionId: string; text: string } | null>(null);
+  const projectTrustFailure = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (revealProjectTrustFailure) projectTrustFailure.current?.scrollIntoView({ block: 'center' });
+  }, [revealProjectTrustFailure, execution?.id, execution?.error]);
   const reasonSessionId = execution && (execution.status === 'interrupted' || execution.status === 'failed')
     ? execution.sessionId
     : undefined;
@@ -398,7 +411,11 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
       )}
 
       {failureSentence && (
-        <section className="mt-4" data-testid="cron-failure-plain">
+        <section
+          ref={classified?.kind === 'project_trust' ? projectTrustFailure : undefined}
+          className="mt-4"
+          data-testid="cron-failure-plain"
+        >
           <h5 className="mb-2 text-xs font-medium uppercase tracking-wide text-badge-danger">{cc.execError}</h5>
           <p className="text-sm text-zinc-100" data-testid="cron-failure-sentence">{failureSentence}</p>
           {action === 'model' && (
@@ -472,6 +489,16 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             {cc.resultAlertReason.replace('{reason}', resultView.alertReason)}
           </p>
         )}
+        <DeniedApprovalReplaySection
+          executionId={execution.id}
+          denials={readUnattendedApprovalDenials(execution.result)}
+          replays={readDeniedApprovalReplays(execution.result)}
+          onReplayed={() => {
+            void useCronStore.getState().loadRecentExecutions();
+            void useCronStore.getState().loadExecutions(execution.jobId);
+            onDeniedReplayed?.();
+          }}
+        />
         <details className="mt-3" data-testid="cron-result-technical">
           <summary className="cursor-pointer text-xs text-zinc-400">{cc.failureTechnical}</summary>
           <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300 whitespace-pre-wrap">

@@ -348,7 +348,7 @@ import { backgroundContinueDetachArmed, createDaemonExitRechecker, shouldStayRes
 import { drainPendingOpsForShutdown, isDrainWatchdogActive } from '../host/services/daemon/daemonDrain';
 import { installExitCauseProbes, markShellPipeDetached, recordShutdownCause } from './shutdownCause';
 import { getBackgroundTaskLedger } from '../host/task/backgroundTaskLedger';
-import { closeIdleManagedBrowsers } from '../host/services/infra/browser/closeIdleManagedBrowsers';
+import { closeDetachedManagedBrowsers, closeIdleManagedBrowsers } from '../host/services/infra/browser/closeIdleManagedBrowsers';
 import { listForegroundPermissionRequests, onForegroundPermissionStateChange } from './foregroundPermissionRegistry';
 import { createWebSessionContext } from './sessionDomainHandler';
 import { startDurableRunStartup } from './durableRunStartup';
@@ -357,6 +357,9 @@ import type { DurableRecoveryDispatchResult } from '../host/runtime/durableRecov
 
 // Re-export broadcastSSE for backward compatibility
 export { broadcastSSE };
+
+// 宿主当前仍可应答的审批：前台岛 + TaskManager（快照补全与「答完广播」共用同一份）
+const listPendingPermissionRequests = () => [...listForegroundPermissionRequests(), ...getTaskManager().listPendingPermissionRequests()];
 
 // Bridge: platform rendererBus → SSE clients
 onRendererPush((channel, data) => {
@@ -986,6 +989,7 @@ function registerHandlers(): void {
     handlers,
     pendingDevPermissions,
     getCurrentSessionId: () => currentSessionId,
+    listPendingPermissionRequests,
     logger,
   });
 
@@ -1143,13 +1147,14 @@ async function main(): Promise<void> {
       pluginsDir: (await import('../host/plugins/pluginLoader')).getPluginsDir(),
     },
     deliverCompanionPermission,
-    getPendingPermissionRequests: () => [...listForegroundPermissionRequests(), ...getTaskManager().listPendingPermissionRequests()],
+    getPendingPermissionRequests: listPendingPermissionRequests,
     registerQueuedInputStartupSweep: (runStartupSweep) => queuedInputStartupSweep.registerTrigger(runStartupSweep),
     registerQueuedInputEnqueueHook: (onEnqueued) => { onQueuedInputEnqueued = onEnqueued; setDelegationEnqueueSignal(onEnqueued); },
     registerQueuedInputSendNowHook: (sendNow) => { onQueuedInputSendNow = sendNow; },
     onRendererReady: () => resolveRendererWindowReady?.(),
   });
   queuedInputStartupSweep.maybeRun();
+  void import('./mcpAppSandboxOrigin').then((sandbox) => sandbox.startMcpAppSandboxOrigin()).catch((error) => logger.warn('MCP app sandbox origin unavailable', error)); // MCP Apps 独立源沙箱，起不来界面退回文字结果
 
   const server = attachHostWebSocketUpgradeDispatcher(http.createServer(app));
 
@@ -1323,10 +1328,10 @@ async function main(): Promise<void> {
       return;
     }
     logger.info('[daemon] shell exited while busy — staying resident (runs/companion/approval/armed schedules)');
-    closeIdleManagedBrowsers('shell-exit-resident');
+    void closeDetachedManagedBrowsers('shell-exit-resident');
   };
   if (daemonExitRechecker) {
-    const onResidencySignal = () => { if (!shellPipeAttached) closeIdleManagedBrowsers('residency-idle'); daemonExitRechecker.recheck(); daemonResidency?.report(); };
+    const onResidencySignal = async () => { if (!shellPipeAttached) await closeDetachedManagedBrowsers('residency-idle'); daemonExitRechecker.recheck(); daemonResidency?.report(); };
     runRegistry.onIdleTransition(onResidencySignal);
     onForegroundPermissionStateChange(onResidencySignal);
     getTaskManager().on('event', onResidencySignal);

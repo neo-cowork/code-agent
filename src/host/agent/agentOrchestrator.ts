@@ -76,6 +76,7 @@ import {
 import { runDeepResearch } from './orchestrator/researchRunner';
 import { runAutoAgentMode } from './orchestrator/autoAgentRunner';
 import { resolveNeoTagModelIntent } from '../services/project/neoTagModelIntentResolver';
+import { createBrowserShellDetourScope, type BrowserShellDetourScope } from '../tools/browserShellDetourGate';
 import { createRunContext, type RunHandle } from '../runtime/runContext';
 import { executingBackgroundPrimaryRunId } from '../session/backgroundSettlementHold';
 import { selectBackgroundWorkspaceScope } from '../runtime/workspaceAuthority';
@@ -125,6 +126,8 @@ export class AgentOrchestrator {
   private workspaceScopeAuthority?: WorkspaceScope;
   private activeRunPromise: Promise<void> | null = null;
   private readonly runRegistry?: RunRegistry;
+  private readonly backgroundTaskId?: string;
+  private backgroundBrowserShellDetour?: BrowserShellDetourScope;
 
   // setWorkingDirectory 点火的 host 级 workspace services（LSP 初始化 / skillWatcher 更新）链。
   // 火后即忘、不阻塞前台 turn，但链串在这个实例上，让生命周期边界（应用退出、测试拆除）
@@ -144,6 +147,7 @@ export class AgentOrchestrator {
     this.getHomeDir = config.getHomeDir ?? (() => process.cwd());
     this.broadcastDAGEvent = config.broadcastDAGEvent;
     this.runRegistry = config.runRegistry;
+    this.backgroundTaskId = config.backgroundTaskId;
     this.runSettings = new OrchestratorRunSettings();
     this.messageHistory = new OrchestratorMessageHistory(() => this.agentLoop);
     this.permissions = new OrchestratorPermissionIsland({
@@ -483,6 +487,15 @@ export class AgentOrchestrator {
 
   getResearchUserSettings(): Partial<ResearchUserSettings> {
     return this.runSettings.getResearchUserSettings();
+  }
+
+  requestInteractiveToolPermission(request: Parameters<OrchestratorPermissionIsland['requestPermission']>[0]): Promise<PermissionAskResult> {
+    return this.permissions.requestPermission(request);
+  }
+
+  /** 连接器界面取消了还在等的调用：只解除这一张卡，语义与运行取消相同。 */
+  cancelInteractiveToolPermission(requestId: string): boolean {
+    return this.permissions.cancelPendingRequest(requestId);
   }
 
   /** ACP 写回：每次现读档位；只读天花板或未决计划卡直接拒绝，其余强制人工确认，不吃全局自动放行。 */
@@ -997,6 +1010,12 @@ export class AgentOrchestrator {
         );
         updateSkillWatcher(workspaceScope.primaryRoot);
       }
+      const auxiliaryRun = options?.runRegistration === 'auxiliary';
+      const browserShellDetour = auxiliaryRun && this.backgroundTaskId
+        ? (this.backgroundBrowserShellDetour ??= createBrowserShellDetourScope(
+          this.backgroundTaskId, content, 'auxiliary', options?.browserShellDetourUserPrompt,
+        ))
+        : createBrowserShellDetourScope(nativeRunId, content, auxiliaryRun ? 'auxiliary' : 'foreground', options?.browserShellDetourUserPrompt);
       const runLoopRef: { current?: AgentLoop } = {}; const runContext = sessionId
         ? createRunContext({
           runId: nativeRunId,
@@ -1004,6 +1023,7 @@ export class AgentOrchestrator {
           workspace: workspaceScope?.primaryRoot,
           workspaceScope,
           cwd: runWorkingDirectory,
+          browserShellDetour,
           goalRecoverySnapshotProvider: () => runLoopRef.current?.getGoalRecoverySnapshot(),
         })
         : undefined;
@@ -1043,14 +1063,15 @@ export class AgentOrchestrator {
       historyVisibility: options?.historyVisibility,
       // ADR-068 D4 断流续接分档：调用方显式声明（loop 轮）或会话已标无人值守（cron/heartbeat/channel）
       unattendedTurn: options?.unattended === true || getPermissionModeManager().isUnattendedSession(sessionId ?? undefined),
-      auxiliaryRun: options?.runRegistration === 'auxiliary',
+      auxiliaryRun,
       deniedToolNames,
       allowedToolNames: boundaryAllowedToolNames,
       foregroundToolFace: options?.foregroundToolFace === true && !roleToolBoundary,
+      foregroundAutoMcpServerIds: options?.foregroundAutoMcpServerIds,
       telemetryAdapter,
       persistMessage: sessionId
         ? async (message: Message) => {
-            await getSessionManager().addMessageToSession(sessionId, message);
+            await getSessionManager().addMessageToSession(sessionId, this.applyHistoryVisibility(message, options));
           }
         : undefined,
       });

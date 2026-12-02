@@ -799,9 +799,7 @@ export class ToolExecutionEngine {
         {
           runId: this.ctx.runId,
           turnId: this.ctx.turn.currentTurnId,
-          sourceMessageId: [...this.ctx.messages]
-            .reverse()
-            .find((message) => message.role === 'user')?.id,
+          sourceMessageId: this.ctx.messages.findLast((message) => message.role === 'user')?.id,
           turnTrace: this.ctx.turnTrace,
           planningService: this.ctx.planningService,
           modelConfig: this.ctx.modelConfig,
@@ -837,6 +835,7 @@ export class ToolExecutionEngine {
           hookManager: this.ctx.hookManager,
           toolScope: this.ctx.toolScope,
           executionIntent: this.ctx.executionIntent,
+          foregroundAutoMcpServerIds: this.ctx.foregroundAutoMcpServerIds,
           neoTag: this.ctx.neoTag,
           suppressBackgroundSubagentIdleWake: Boolean(this.ctx.goalMode?.isPending()),
           abortSignal: toolAbortController.signal,

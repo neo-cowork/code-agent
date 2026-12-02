@@ -146,20 +146,20 @@ export class SurfaceInterruptService {
     this.sessions.transition(subject.sessionId, subject, 'waiting_human');
   }
 
-  async stop(subject: SurfaceGrantSubjectV1): Promise<void> {
+  async stop(subject: SurfaceGrantSubjectV1, reason: 'surface-stopped' | 'surface-shell-exit' = 'surface-stopped'): Promise<void> {
     const session = this.sessions.requireOwned(subject.sessionId, subject);
     if (session.state === 'completed' || session.state === 'failed') return;
     if (session.state !== 'stopping') {
       this.sessions.transition(subject.sessionId, subject, 'stopping');
     }
-    await this.abortActive(subject, 'surface-stopped');
+    await this.abortActive(subject, reason);
     await this.runCleanup(subject, session);
   }
 
-  async endSession(subject: SurfaceGrantSubjectV1): Promise<void> {
+  async endSession(subject: SurfaceGrantSubjectV1, reason?: 'surface-shell-exit'): Promise<void> {
     const before = this.sessions.requireOwned(subject.sessionId, subject);
     if (before.state === 'completed' || before.state === 'failed') return;
-    await this.stop(subject);
+    await this.stop(subject, reason);
     const after = this.sessions.requireOwned(subject.sessionId, subject);
     if (after.state === 'stopping') {
       this.sessions.transition(subject.sessionId, subject, 'completed');

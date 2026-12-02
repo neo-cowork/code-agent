@@ -25,7 +25,13 @@ import { buildCronAgentRunOptions } from './cronAgentRoleContext';
 import { BACKGROUND_AGENT_EVENT_FILTER } from '../protocol/events/eventFilter';
 import type { AgentRunOptions } from '../research/types';
 import { appendCronAgentExpertThreadReceipt } from './cronAgentExpertThreadReceipt';
-import { buildCronAgentPrompt, CRON_NO_WORKING_FOLDER_NOTICE, truncateUtf8Snapshot } from './cronAgentPrompt';
+import {
+  buildCronAgentPrompt,
+  CRON_NO_WORKING_FOLDER_NOTICE,
+  CRON_NO_WORKING_FOLDER_NOTICE_EN,
+  resolveCronReplyLanguage,
+  truncateUtf8Snapshot,
+} from './cronAgentPrompt';
 import { beginArtifactRefresh, finishArtifactRefresh } from './artifactStandingRefresh';
 import { runWithCronJobBudget } from './cronExecutionPolicy';
 import { attachCronRunCost, createCronRunCostMeterForExecution, cronFlatFeeForModel } from './cronRunCostMeter';
@@ -178,6 +184,9 @@ export async function executeCronAgentAction(
   // 与 readOnly 会话档双保险。必须在 sendMessage 前标注。
   const optInPersonalSkillIds = normalizePersonalSkillIds(action.allowedPersonalSkillIds);
   const timeZone = definition.schedule.type === 'cron' ? definition.schedule.timezone : undefined;
+  const noWorkingFolderNotice = resolveCronReplyLanguage(action.prompt) === 'en'
+    ? CRON_NO_WORKING_FOLDER_NOTICE_EN
+    : CRON_NO_WORKING_FOLDER_NOTICE;
   const previousSnapshot = ctx?.[CRON_AGENT_SNAPSHOT.CONTEXT_KEY];
   const snapshotTrackingEnabled = ctx?.[CRON_AGENT_SNAPSHOT.ENABLED_KEY] === true;
   // external_event（业务事件监听）任务：无 <cron_alert> = 无新料 = 本次安静。
@@ -197,7 +206,7 @@ export async function executeCronAgentAction(
   };
   agentRunOptions.systemInstructions = [
     UNATTENDED_TRUST_NOTICE,
-    ...(cronSession.workingDirectory ? [] : [CRON_NO_WORKING_FOLDER_NOTICE]),
+    ...(cronSession.workingDirectory ? [] : [noWorkingFolderNotice]),
   ];
 
   let result: unknown; let finalAssistantText = '';

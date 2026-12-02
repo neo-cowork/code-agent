@@ -6,7 +6,7 @@
 // 菜单挂在标题栏徽记上（versionsOpen），点开才能看到历史版本行。
 // ============================================================================
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PreviewTab } from '../../../src/renderer/stores/appStore';
 
@@ -19,6 +19,8 @@ vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
 
 import { PreviewPanel } from '../../../src/renderer/components/PreviewPanel';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useArtifactFollowStore } from '../../../src/renderer/stores/artifactFollowStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { formatDateTime } from '../../../src/renderer/utils/formatDateTime';
 
 // 本地时区构造（不跨时区换算），任何 TZ 下时分字段都是构造值本身。
@@ -37,19 +39,19 @@ const TAB: PreviewTab = {
   kind: 'file',
 };
 
-function mockDomainInvoke(): void {
+function mockDomainInvoke(hasPublishedVersions = true): void {
   (window as unknown as { domainAPI: unknown }).domainAPI = {
     invoke: vi.fn(async (_domain: string, action: string) => {
       if (action === 'getPublishInfo') {
         return {
           success: true,
-          data: {
+          data: hasPublishedVersions ? {
             publishState: { kind: 'published', version: 2, publishedAt: V1_PUBLISHED_AT },
             publishedVersions: [
               { version: 2, publishedAt: V1_PUBLISHED_AT },
               { version: 1, publishedAt: V1_PUBLISHED_AT },
             ],
-          },
+          } : { publishState: { kind: 'draft' }, publishedVersions: [] },
         };
       }
       return null;
@@ -70,6 +72,8 @@ beforeEach(() => {
 afterEach(() => {
   delete (window as unknown as { domainAPI?: unknown }).domainAPI;
   cleanup();
+  useArtifactFollowStore.getState().reset();
+  useSessionStore.setState({ currentSessionId: null });
 });
 
 describe('PreviewPanel 版本菜单历史版本时间（跟随 UI language）', () => {
@@ -95,5 +99,54 @@ describe('PreviewPanel 版本菜单历史版本时间（跟随 UI language）', 
       expect(menu.textContent).toContain(`v1 ${EN}`);
     });
     expect(menu.textContent).toMatch(/(?<!\d)2026(?!\d).*\s(?:16|4):05(?!\d)/);
+  });
+});
+
+describe('PreviewPanel artifact provenance', () => {
+  beforeEach(() => {
+    mockDomainInvoke(false);
+    useSessionStore.setState({ currentSessionId: 'preview-session' });
+  });
+
+  it.each([
+    { language: 'zh', title: 'prototype.html · 当前文件', completion: '生成完成' },
+    { language: 'en', title: 'prototype.html · Current file', completion: 'Generated' },
+  ] as const)('omits artifact badges for a manually opened file in $language', async ({ language, title, completion }) => {
+    useAppStore.setState({ language });
+    const follow = useArtifactFollowStore.getState();
+    follow.start({ sessionId: 'other-session', path: TAB.path, attention: false });
+    follow.complete('other-session', TAB.path);
+    follow.start({ sessionId: 'preview-session', path: '/tmp/other.html', attention: false });
+    follow.complete('preview-session', '/tmp/other.html');
+
+    await act(async () => { render(<PreviewPanel />); });
+
+    expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.queryByTestId('preview-publish-state')).toBeNull();
+    expect(screen.queryByText(new RegExp(completion))).toBeNull();
+  });
+
+  it.each([
+    { language: 'zh', draft: '草稿', completion: /^生成完成 · / },
+    { language: 'en', draft: 'Draft', completion: /^Generated · / },
+  ] as const)('shows a draft and completion for a followed write in $language', async ({ language, draft, completion }) => {
+    useAppStore.setState({ language });
+    const follow = useArtifactFollowStore.getState();
+    follow.start({ sessionId: 'preview-session', path: TAB.path, attention: false });
+    follow.complete('preview-session', TAB.path);
+
+    render(<PreviewPanel />);
+
+    expect((await screen.findByTestId('preview-publish-state')).textContent).toContain(draft);
+    expect(screen.getByText(completion)).toBeTruthy();
+  });
+
+  it('retains the draft badge when opened from a deliverable card', async () => {
+    useAppStore.setState({ previewTabs: [{ ...TAB, deliverableStatus: 'verified' }] });
+
+    render(<PreviewPanel />);
+
+    expect((await screen.findByTestId('preview-publish-state')).textContent).toContain('草稿');
+    expect(screen.queryByText(/^生成完成 · /)).toBeNull();
   });
 });

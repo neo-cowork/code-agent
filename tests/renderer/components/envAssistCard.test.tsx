@@ -62,7 +62,7 @@ describe('EnvAssistCard', () => {
     expect(container.innerHTML).not.toContain(rawMessage);
     expect(container.textContent).not.toMatch(/raw-env-secret|-1743|osascript|Apple events|TCC|\/login|\/model/i);
     // This existing public builder is the text source used by both copy handlers.
-    const report = buildAgentErrorReport({ error, title: 'Safe title', suggestion: 'Safe suggestion', t });
+    const report = buildAgentErrorReport({ error, title: 'Safe title', suggestion: 'Safe suggestion', t, language, providerNames: {} });
     expect(report).not.toContain(rawMessage);
     expect(report).toBe('');
   });
@@ -334,6 +334,102 @@ describe('EnvAssistCard', () => {
     await screen.findByRole('button');
     window.dispatchEvent(new Event('online'));
     expect(mocks.invoke).not.toHaveBeenCalledWith('domain:envAssist', 'recheck', expect.anything());
+  });
+
+  it.each([
+    ['zh', 'Kimi 的额度用完了，要改用 DeepSeek 接着做吗？', '改用 DeepSeek 继续', '已改用 DeepSeek 接着做。'],
+    ['en', 'Kimi ran out of quota. Switch to DeepSeek and continue?', 'Switch to DeepSeek and continue', 'Switched to DeepSeek and continuing.'],
+  ] as const)('renders model quota switch card with display names, one button, no permission wording, and resolves on click (%s)', async (language, question, buttonLabel, doneText) => {
+    mocks.language = language;
+    const openSettingsTab = vi.fn();
+    useAppStore.setState({ openSettingsTab } as never);
+    const modelNotice: EnvAssistNotice = {
+      id: 'run|quota_exhausted|moonshot',
+      sessionId: 'session',
+      runId: 'run',
+      class: 'quota_exhausted',
+      target: { id: 'moonshot', labelKey: 'env.target.moonshot' },
+      phase: 'needs_user',
+      sentenceKey: 'env.sentence.quotaSwitch',
+      sentenceParams: { from: 'Kimi', to: 'DeepSeek' },
+      action: { kind: 'confirm_model_switch', labelKey: 'env.action.confirmModelSwitch', payload: { provider: 'deepseek', model: 'deepseek-flash' } },
+      resume: { mode: 'manual' },
+      updatedAt: 1,
+    };
+    const resolvedNotice: EnvAssistNotice = {
+      ...modelNotice,
+      phase: 'resolved',
+      doneKey: 'env.done.modelSwitch',
+      action: undefined,
+      updatedAt: 2,
+    };
+    mocks.invoke.mockImplementation(async (_domain, action) => (
+      action === 'getAvailability' ? { available: false }
+        : action === 'act' ? { status: 'checked', notice: resolvedNotice }
+          : { status: 'rejected' }
+    ));
+
+    const { container } = render(<EnvAssistCard notice={modelNotice} />);
+    const btn = await screen.findByRole('button');
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(container.querySelector('p')!.textContent).toBe(question);
+    expect(btn.textContent).toBe(buttonLabel);
+    expect(container.textContent).not.toMatch(/402|429|\/model|\/login|允许后会自动接着做|picks the task back up once you allow/i);
+    expect(mocks.invoke).not.toHaveBeenCalledWith('domain:envAssist', 'recheck', expect.anything());
+
+    fireEvent.click(btn);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'act', {
+      noticeId: modelNotice.id,
+      actionKind: 'confirm_model_switch',
+      payload: { provider: 'deepseek', model: 'deepseek-flash' },
+    }));
+    await waitFor(() => expect(screen.getByTestId('env-assist-card').textContent).toBe(doneText));
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it.each([
+    ['zh', '现有的模型都用不了了，添加一个我就能继续。', '添加模型', '添加并选好模型后，点「继续」接着做。'],
+    ['en', 'None of your models can be used right now. Add a model so Neo can continue.', 'Add a model', 'Add and select a model, then choose Continue.'],
+  ] as const)('renders Add a model button when no fallback candidate exists and opens model settings (%s)', async (language, sentence, buttonLabel, doneText) => {
+    mocks.language = language;
+    const openSettingsTab = vi.fn();
+    useAppStore.setState({ openSettingsTab } as never);
+    const noModelNotice: EnvAssistNotice = {
+      id: 'run|quota_exhausted|moonshot',
+      sessionId: 'session',
+      runId: 'run',
+      class: 'quota_exhausted',
+      target: { id: 'moonshot', labelKey: 'env.target.moonshot' },
+      phase: 'needs_user',
+      sentenceKey: 'env.sentence.quotaNoModel',
+      sentenceParams: { from: 'Kimi' },
+      action: { kind: 'open_app_settings', labelKey: 'env.action.addModel', payload: { route: 'settings/models' } },
+      resume: { mode: 'manual' },
+      updatedAt: 1,
+    };
+    mocks.invoke.mockImplementation(async (_domain, action) => (
+      action === 'getAvailability' ? { available: false }
+        : action === 'act' ? {
+          status: 'opened',
+          notice: { ...noModelNotice, phase: 'resolved', action: undefined, doneKey: 'env.done.modelSettingsOpened', updatedAt: 2 },
+        }
+          : { status: 'rejected' }
+    ));
+
+    render(<EnvAssistCard notice={noModelNotice} />);
+    const btn = await screen.findByRole('button');
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByTestId('env-assist-card').querySelector('p')!.textContent).toBe(sentence);
+    expect(btn.textContent).toBe(buttonLabel);
+    fireEvent.click(btn);
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'act', {
+      noticeId: noModelNotice.id,
+      actionKind: 'open_app_settings',
+      payload: { route: 'settings/models' },
+    }));
+    expect(openSettingsTab).toHaveBeenCalledWith('model');
+    expect(screen.getByTestId('env-assist-card').textContent).toBe(doneText);
+    expect(screen.queryByRole('button')).toBeNull();
   });
 });
 

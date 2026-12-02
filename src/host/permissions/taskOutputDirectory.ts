@@ -70,6 +70,8 @@ function restoreGrant(sessionId: string): TaskOutputDirectory | undefined {
 
 type DirectiveRefusalReason = 'negation_or_fence' | 'multiple_directives' | 'invalid_path' | 'root_or_protected';
 
+const rememberedDirectiveRefusals = new Map<string, DirectiveRefusalReason>();
+
 /** Only an explicit output directive in the new user's own task can grant a folder.
  * Never scan history, attachments, model output, recovery or automated input. Ambiguous
  * prose stays on the existing confirmation path; a path mention alone is not consent. */
@@ -127,8 +129,11 @@ export async function withTaskOutputDirectory<T>(input: {
       else directiveRefusal = 'invalid_path';
     }
     if (directiveRefusal) {
+      rememberedDirectiveRefusals.set(input.sessionId, directiveRefusal);
       logger.warn('Task output directory directive refused; session grant restore skipped',
         { sessionId: input.sessionId, reason: directiveRefusal });
+    } else {
+      rememberedDirectiveRefusals.delete(input.sessionId);
     }
   }
   const manager = getPermissionModeManager();
@@ -136,8 +141,14 @@ export async function withTaskOutputDirectory<T>(input: {
     && !metadata?.automation && !metadata?.agentTeam && !metadata?.channel
     && manager.getModeForSession(input.sessionId) === 'bypassPermissions') {
     if (!directiveRefusal) {
-      grant = restoreGrant(input.sessionId);
-      if (grant) logger.info('Task output directory restored for session', { sessionId: grant.sessionId, directory: grant.directory });
+      const rememberedRefusal = input.internal ? rememberedDirectiveRefusals.get(input.sessionId) : undefined;
+      if (rememberedRefusal) {
+        logger.warn('Task output directory restore skipped for derived run after refused directive',
+          { sessionId: input.sessionId, reason: rememberedRefusal });
+      } else {
+        grant = restoreGrant(input.sessionId);
+        if (grant) logger.info('Task output directory restored for session', { sessionId: grant.sessionId, directory: grant.directory });
+      }
     }
   }
   return scope.run(grant, async () => {

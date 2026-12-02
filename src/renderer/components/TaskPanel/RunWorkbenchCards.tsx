@@ -24,7 +24,6 @@ import {
 } from 'lucide-react';
 import { EmptyState } from '../primitives';
 import { Button } from '../primitives/Button';
-import { WorkbenchPill } from '../workbench/WorkbenchPrimitives';
 import type {
   MemoryActivityEvent,
   RunWorkbenchModel,
@@ -198,12 +197,12 @@ function getTaskStatusClass(status: TaskRecord['status']): string {
   }
 }
 
-function getTaskStatusLabel(status: TaskRecord['status'], t: Translations, failed?: boolean): string {
+function getTaskStatusLabel(status: TaskRecord['status'], t: Translations, failed?: boolean, outcomeKey?: TaskRecord['outcomeKey'], waitingApproval?: boolean): string {
   const rw = t.taskStatusPanels.runWorkbench;
-  if (failed && status === 'blocked') return t.outcomeWords['failed-unknown'].badge.label;
+  if (failed && status === 'blocked') return t.outcomeWords[outcomeKey ?? 'failed-unknown'].badge.label;
   switch (status) {
     case 'in_progress':
-      return rw.statusRunning;
+      return waitingApproval ? rw.statusWaitingApproval : rw.statusRunning;
     case 'completed':
       return t.outcomeWords.completed.badge.label;
     case 'blocked':
@@ -402,6 +401,7 @@ const TaskRecordRow = ({
 }) => {
   const { t, language } = useI18n();
   const rail = deriveTaskRailView(task, run, language === 'en' ? 'en' : 'zh');
+  const waitingApproval = rail.status === 'in_progress' && task.waitingApproval;
   const dependencySummary = dependencySummaryLabel(rail.dependencySummary, t);
   const rw = t.taskStatusPanels.runWorkbench;
   const detailLabel = task.status === 'blocked'
@@ -415,7 +415,9 @@ const TaskRecordRow = ({
   // 退回 taskBlockedReason[category] 类别文案，行上永不出现报错原文。
   const currentActionCopy = rail.currentAction
     ?? (rail.currentActionCategory ? t.taskPanel.taskBlockedReason[rail.currentActionCategory] : null);
-  const detailCopy = currentActionCopy ? `${detailLabel}：${currentActionCopy}` : null;
+  const detailCopy = currentActionCopy
+    ? rw.detailLine.replace('{label}', detailLabel).replace('{value}', () => currentActionCopy)
+    : null;
   const [rawErrorOpen, setRawErrorOpen] = useState(false);
 
   return (
@@ -430,11 +432,12 @@ const TaskRecordRow = ({
         <div className="flex items-center gap-2">
           <span className="text-[10px] uppercase tracking-wide text-zinc-500">{getTaskScopeLabel(task.scope, t)}</span>
           <span
-            className={`text-[10px] ${getTaskStatusClass(rail.status)}`}
+            className={`inline-flex items-center gap-1 text-[10px] ${waitingApproval ? 'text-badge-warning' : getTaskStatusClass(rail.status)}`}
             data-testid="task-record-status"
             data-task-status={rail.status}
           >
-            {getTaskStatusLabel(rail.status, t, rail.failed)}
+            {waitingApproval && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />}
+            {getTaskStatusLabel(rail.status, t, rail.failed, task.outcomeKey, waitingApproval)}
           </span>
           <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{getDisplaySessionTitle(rail.title, language)}</span>
         </div>
@@ -465,9 +468,12 @@ const TaskRecordRow = ({
       )}
 
       {/* 后台任务失败：原因下面给一句下一步；原始报错默认不渲染，点开才出现 */}
-      {rail.mode !== 'checklist' && task.failureCategory && (
+      {rail.mode !== 'checklist' && (task.failureNextStep || task.failureCategory) && (
         <div className="mt-1 text-[11px] text-zinc-400" data-testid="task-record-next-step">
-          {t.backgroundPanel.failureNextStepLine.replace('{step}', t.backgroundPanel.failureNextStep[task.failureCategory])}
+          {t.backgroundPanel.failureNextStepLine.replace(
+            '{step}',
+            () => task.failureNextStep ?? t.backgroundPanel.failureNextStep[task.failureCategory ?? 'unknown'],
+          )}
         </div>
       )}
       {rail.mode !== 'checklist' && task.failureDetail && (

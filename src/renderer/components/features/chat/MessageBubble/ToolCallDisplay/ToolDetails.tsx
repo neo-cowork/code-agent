@@ -5,6 +5,7 @@
 import React, { useState, lazy, Suspense } from 'react';
 import { Play, Copy, Check, RotateCcw } from 'lucide-react';
 import { isHostReasonPayload, type ToolCall } from '@shared/contract';
+import { SYSTEM_EVENTS_NOT_GRANTED } from '@shared/contract/desktop';
 import {
   buildToolResultMediaAssets,
   type SessionMediaContext,
@@ -33,7 +34,7 @@ import { projectLibraryEvidence } from '../../../../../services/libraryClient';
 import {
   humanizeToolError, localizeToolUserMessage,
   isRemindersReadAuthorizationFailure,
-  buildToolErrorActions,
+  buildToolErrorActions, resolveModelFacingErrorCopy,
   isToolInterruptionPlaceholder,
 } from '../../../../../utils/toolExecutionPresentation';
 import { hasCompletenessIssues, replaceCompletenessWarningInOutput } from '../../../../../utils/toolOutputCompletenessWarning';
@@ -175,7 +176,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const { t, language } = useI18n();
   const copy = t.rendererHumanPipe.toolDetails;
 
-  const userMessage = result?.userMessage === undefined ? undefined : localizeToolUserMessage(result.userMessage, t);
+  const userMessage = result?.userMessage === undefined ? resolveModelFacingErrorCopy(result, t) : localizeToolUserMessage(result.userMessage, t);
   const displayError = userMessage ?? result?.error;
   const structuredHostReason = isHostReasonPayload(readHostReasonFromMetadata(result?.metadata));
   const humanError = userMessage === undefined
@@ -215,7 +216,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const browserComputerNextSteps = getBrowserComputerNextSteps(toolCall, copy);
   // 通用失败工具的可点 action（复制错误 + 从此重试）。浏览器/Computer 类有自己的
   // 只读 recovery actions，这里只兜底其余工具，避免两套 action 行重复。
-  const toolErrorActions = buildToolErrorActions(toolCall, mediaContext?.messageId);
+  const toolErrorActions = buildToolErrorActions(toolCall, mediaContext?.messageId, t);
   const interruptionPlaceholder = isToolInterruptionPlaceholder(result?.error);
   const showGenericErrorActions = browserComputerNextSteps.length === 0
     && toolErrorActions.show
@@ -612,6 +613,10 @@ export function getBrowserComputerNextSteps(
           includeScreenshot: false,
         });
         if (response?.success) {
+          const snapshot = isRecord(response.data) ? response.data.snapshot : null;
+          const appName = isRecord(snapshot) && typeof snapshot.appName === 'string' ? snapshot.appName : '';
+          const skipped = windowReadSkippedOutcome(snapshot, appName && `${recovery.frontmostApp}: ${appName}`, recovery);
+          if (skipped) return skipped;
           return {
             status: 'success',
             text: [
@@ -642,6 +647,9 @@ export function getBrowserComputerNextSteps(
             limit: 12,
           });
           if (response?.success) {
+            const metadata = isRecord(response.data) ? response.data.metadata : null;
+            const skipped = windowReadSkippedOutcome(metadata, `${recovery.targetApp}: ${targetApp}`, recovery);
+            if (skipped) return skipped;
             return {
               status: 'success',
               text: [
@@ -861,6 +869,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function formatRecoveryFailure(title: string): string {
   return title;
+}
+
+// 未授权时被动读取不读窗口内容，只带 windowReadCode；不能当成「已观察 / 已准备」交付。
+function windowReadSkippedOutcome(
+  read: unknown,
+  appLine: string,
+  copy: RecoveryCopy,
+): BrowserComputerRecoveryOutcome | null {
+  if (!isRecord(read) || read.windowReadCode !== SYSTEM_EVENTS_NOT_GRANTED) return null;
+  return {
+    status: 'failed',
+    text: [copy.windowReadNotGranted, appLine].filter(Boolean).join('\n'),
+  };
 }
 
 function summarizeComputerSurfaceState(data: unknown, copy: RecoveryCopy): string[] {

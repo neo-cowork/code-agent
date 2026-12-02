@@ -19,7 +19,9 @@ import { resumeSurvivingParkedApproval } from '../host/agent/parkedApprovalResum
 import { getSwarmLaunchApprovalGate } from '../host/agent/swarmLaunchApproval';
 import { isApprovePermissionResponse } from '../shared/contract/permission';
 import { deliverForegroundPermissionResponse } from './foregroundPermissionRegistry';
+import { broadcastSSE } from './helpers/sse';
 import type { PermissionDeliveryOutcome, PermissionResponse } from '../shared/contract/permission';
+import type { PermissionRequest } from '../shared/contract';
 import type { PendingDevPermissionRequest } from './routes/dev';
 import type { WebRouteLogger } from './routes/routeTypes';
 
@@ -29,6 +31,8 @@ interface PermissionResponseDeps {
   handlers: Map<string, IpcHandler>;
   pendingDevPermissions: Map<string, PendingDevPermissionRequest>;
   getCurrentSessionId: () => string | null;
+  /** 宿主当前仍可应答的审批；答完后据此给其他窗口补发 resolved。不传则不广播。 */
+  listPendingPermissionRequests?: () => PermissionRequest[];
   logger: Pick<WebRouteLogger, 'info' | 'warn'>;
 }
 
@@ -41,9 +45,9 @@ const FAILURE_CODES: Record<Exclude<PermissionDeliveryOutcome, 'delivered'>, str
 };
 
 export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
-  const { handlers, pendingDevPermissions, getCurrentSessionId, logger } = deps;
+  const { handlers, pendingDevPermissions, getCurrentSessionId, listPendingPermissionRequests, logger } = deps;
 
-  const deliver = async (_event: unknown, ...args: unknown[]) => {
+  const deliverInner = async (_event: unknown, ...args: unknown[]) => {
       const [requestId, response, sessionId] = args as [string, PermissionResponse, string | undefined];
       const pending = pendingDevPermissions.get(requestId);
       if (pending) {
@@ -193,13 +197,26 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         };
       }
 
-      const outcome: PermissionDeliveryOutcome = targetSessionId
-        ? getTaskManager().handlePermissionResponse(targetSessionId, requestId, response, updatedArgs)
+      let deliverySessionId = targetSessionId;
+      if (!deliverySessionId) {
+        const ownerSessionId = getTaskManager().listPendingPermissionRequests()
+          .find((request) => request.id === requestId)?.sessionId;
+        if (ownerSessionId) {
+          deliverySessionId = ownerSessionId;
+          logger.info('Permission response without session routed by requestId owner (web)', {
+            requestId,
+            sessionId: ownerSessionId,
+          });
+        }
+      }
+
+      const outcome: PermissionDeliveryOutcome = deliverySessionId
+        ? getTaskManager().handlePermissionResponse(deliverySessionId, requestId, response, updatedArgs)
         : 'no_session';
 
       if (outcome === 'delivered') {
-        logger.info('Permission response delivered (web)', { requestId, response, sessionId: targetSessionId, edited: Boolean(updatedArgs) });
-        return { success: true, data: { requestId, sessionId: targetSessionId, source: 'task-manager' } };
+        logger.info('Permission response delivered (web)', { requestId, response, sessionId: deliverySessionId, edited: Boolean(updatedArgs) });
+        return { success: true, data: { requestId, sessionId: deliverySessionId, source: 'task-manager' } };
       }
 
       // 台账这一次写不进去 ≠ 宿主已死：内存 promise 还在、run 还活着，收口会把用户的
@@ -208,14 +225,14 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         logger.warn('Permission response not delivered, approval left decidable (web)', {
           requestId,
           response,
-          sessionId: targetSessionId,
+          sessionId: deliverySessionId,
           outcome,
         });
         return {
           success: false,
           error: {
             code: FAILURE_CODES[outcome],
-            message: `Permission response for ${requestId} could not be recorded (${outcome}, session=${targetSessionId ?? 'none'}); retry`,
+            message: `Permission response for ${requestId} could not be recorded (${outcome}, session=${deliverySessionId ?? 'none'}); retry`,
           },
         };
       }
@@ -232,35 +249,52 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
         logger.info('Parked approval resumed from message ledger (web)', {
           requestId,
           response,
-          sessionId: targetSessionId,
+          sessionId: deliverySessionId,
           outcome: resumed.status,
         });
         return {
           success: true,
-          data: { requestId, sessionId: targetSessionId, outcome, resumed: resumed.status },
+          data: { requestId, sessionId: deliverySessionId, outcome, resumed: resumed.status },
         };
       }
       if (closeDeadParkedApproval(requestId)) {
         logger.warn('Parked approval rejected on dead resolve (web)', { requestId, outcome });
         return {
           success: true,
-          data: { requestId, sessionId: targetSessionId, outcome, closed: true },
+          data: { requestId, sessionId: deliverySessionId, outcome, closed: true },
         };
       }
       logger.warn('Permission response not delivered (web)', {
         requestId,
         response,
-        sessionId: targetSessionId,
+        sessionId: deliverySessionId,
         outcome,
       });
       return {
         success: false,
         error: {
           code: FAILURE_CODES[outcome],
-          message: `Permission response for ${requestId} not delivered (${outcome}, session=${targetSessionId ?? 'none'})`,
+          message: `Permission response for ${requestId} not delivered (${outcome}, session=${deliverySessionId ?? 'none'})`,
         },
       };
     };
+  // 用户在某个窗口答了审批：同会话的其他窗口还留着这张卡（和行上的「需要授权」），没有人告诉它们
+  // 已经裁决。裁决送达后补一条不带 decision 的 resolved 事件，让它们只收卡、不记存证。
+  const deliver = async (event: unknown, ...args: unknown[]) => {
+    const requestId = args[0];
+    const answered = typeof requestId === 'string'
+      ? listPendingPermissionRequests?.().find((request) => request.id === requestId)
+      : undefined;
+    const result = await deliverInner(event, ...args);
+    const source = result.success ? (result.data as { source?: unknown } | undefined)?.source : undefined;
+    if (answered && (source === 'foreground-permission-island' || source === 'task-manager')) {
+      broadcastSSE(IPC_CHANNELS.PERMISSION_SYNC, {
+        sessionId: answered.sessionId ?? 'global',
+        request: { ...answered, resolved: true },
+      });
+    }
+    return result;
+  };
   handlers.set(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, async (event, ...args) => deliver(event, ...args));
   return (requestId: string, response: PermissionResponse, sessionId: string) => deliver(null, requestId, response, sessionId);
 }

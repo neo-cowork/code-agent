@@ -15,6 +15,7 @@ import { connectorWriteAskClassification } from './connectorTokenWrite';
 import { isNonLocalWriteTool, requiresScheduleWriteGrant } from '../cron/cronWriteGrant';
 import { isTaskOutputPathAuthorized } from '../permissions/taskOutputDirectory';
 import { directiveMemoryGrantSkipsOutsideProjectAsk } from '../memory/directiveMemoryOutsideWriteExemption';
+import { expandTilde } from './utils/resolveInputPath';
 
 // 写入工具名映射
 const WRITE_TOOLS = new Set([
@@ -34,6 +35,17 @@ const WRITE_TOOLS = new Set([
   'docx_generate',
   'excel_generate',
 ]);
+
+// Edit/edit_file 按字面目录名解析 `~`（multiEdit）。其余写入工具先展开，
+// 分类看到的路径必须和落盘路径是同一条。
+const LITERAL_TILDE_WRITE_TOOLS = new Set(['Edit', 'edit_file']);
+
+function classifiedWritePath(toolName: string, filePath: string, workingDirectory: string): string {
+  const expanded = WRITE_TOOLS.has(toolName) && !LITERAL_TILDE_WRITE_TOOLS.has(toolName)
+    ? expandTilde(filePath)
+    : filePath;
+  return path.resolve(workingDirectory, expanded);
+}
 
 /** Host-only policy input for the subagent's outside-workdir gate. */
 export function isTaskOutputFileWriteAuthorized(toolName: string, args: Record<string, unknown>, context: ClassificationContext): boolean {
@@ -149,7 +161,7 @@ export async function classifyFileWrite(
   if (writesWorkspace && scheduled) {
     const reason = 'Scheduled workspace file writes require an explicit folder grant';
     return { decision: 'ask', reason, confidence: 1, cached: false, bypassCache: scheduled,
-      scheduleWriteTargets: targets.map((target) => path.resolve(context.workingDirectory, target)),
+      scheduleWriteTargets: targets.map((target) => classifiedWritePath(toolName, target, context.workingDirectory)),
       traceStep: createTraceStep('permission_classifier', 'schedule_write_grant', 'ask', reason, startTime) };
   }
   const { workspaceWrite: _workspaceWrite, ...result } = results[0];
@@ -185,7 +197,7 @@ async function classifyOtherScheduledWrite(
   }
   const reason = 'Scheduled workspace file writes require an explicit folder grant';
   return { decision: 'ask', reason, confidence: 1, cached: false, bypassCache: true,
-    scheduleWriteTargets: targets.map((target) => path.resolve(context.workingDirectory, target)),
+    scheduleWriteTargets: targets.map((target) => classifiedWritePath(toolName, target, context.workingDirectory)),
     traceStep: createTraceStep('permission_classifier', 'schedule_write_grant', 'ask', reason, startTime) };
 }
 
@@ -195,7 +207,7 @@ function classifyTarget(
   context: ClassificationContext,
   startTime: number
 ): ClassificationResult & { workspaceWrite?: true } {
-  const candidate = path.resolve(context.workingDirectory, filePath);
+  const candidate = classifiedWritePath(toolName, filePath, context.workingDirectory);
   const resolved = resolveCanonicalRunPath(candidate);
   const workspaceBoundary = context.workspaceRoot
     ? path.resolve(context.workspaceRoot)
@@ -206,12 +218,13 @@ function classifyTarget(
   if (isProtectedWritePath(resolved, { homeDir: CANONICAL_HOME_DIR, projectRoot: workspace })) {
     return protectedWriteAsk(toolName, resolved, startTime);
   }
-  if (isTaskOutputFileWriteAuthorized(toolName, { file_path: filePath }, context)) {
+  if (isTaskOutputFileWriteAuthorized(toolName, { file_path: candidate }, context)) {
     return { decision: 'approve', reason: 'task_output_directory', confidence: 1, cached: false, bypassCache: true,
       traceStep: createTraceStep('permission_classifier', 'task_output_directory', 'allow', 'Explicit output directory for this task', startTime) };
   }
   if (!workspaceBoundary || !workspace) return outsideProjectWriteAsk(toolName, resolved, startTime, context);
-  if (isPathInside(resolved, workspace)) {
+  // 任务目录就是家目录时，家目录里的文件不是「项目目录内」。否则 ~/x.txt 展开后仍会自动放行。
+  if (isPathInside(resolved, workspace) && workspace !== CANONICAL_HOME_DIR) {
     return { decision: 'approve', reason: '写入项目目录内', confidence: 0.95, cached: false, workspaceWrite: true };
   }
   // Symlink that looks in-workspace but resolves outside is a boundary escape;

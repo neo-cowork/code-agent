@@ -73,6 +73,7 @@ export interface ToolContext {
   allowedToolNames?: readonly string[];
   /** 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。 */
   foregroundToolFace?: boolean;
+  foregroundAutoMcpServerIds?: readonly string[];
   /** 本次 LLM 请求实际下发的工具名列表（来自 requestManifest）；缺省表示未知。 */
   requestToolNames?: readonly string[];
   /** Run-scoped discovery source; production callers omit it and use the app singleton. */
@@ -245,6 +246,12 @@ export interface PermissionRequestData {
   riskClass?: 'external';
   /** Decision trace: why this permission was requested (populated on deny/ask) */
   decisionTrace?: import('../../shared/contract/decisionTrace').DecisionTrace;
+  /**
+   * Host-internal 执行侧溯源（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：toolExecutor
+   * 在构造审批请求时打上（ledgerOrigin + skill 边界快照），只进 orchestratorPermissions 的
+   * 「Approval request raised」日志，emit/persist 前剥掉。
+   */
+  origin?: import('../../shared/contract/permission').PermissionRequestOrigin;
   /**
    * 账本形参数指纹 + 忠实标记（N-PARKED-APPROVAL-SURVIVE-RESTART-RESUME）：toolExecutor
    * 在需审批时计算，随请求上抛，parkApproval 落进停车 payload 供重启批准时比对。

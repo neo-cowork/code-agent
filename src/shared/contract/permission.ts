@@ -96,6 +96,7 @@ export enum HostReasonCode {
   UploadExpired = 'UPLOAD_EXPIRED',
   ToolArgsInvalid = 'TOOL_ARGS_INVALID',
   ForeignDataDir = 'FOREIGN_DATA_DIR',
+  SubagentStepDenied = 'SUBAGENT_STEP_DENIED',
 }
 
 export interface HostReasonPayload {
@@ -139,6 +140,26 @@ interface PermissionTurnOrigin {
   turnId?: string;
 }
 
+/**
+ * 审批请求的执行侧溯源（host 内部字段，N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）。
+ * ToolExecutor 在构造审批请求时打上，orchestratorPermissions 记进「Approval request raised」
+ * 日志后立刻剥离——绝不进 permission_request 事件，也绝不进 pending_approvals 载荷。
+ */
+export interface PermissionRequestOrigin {
+  /** 构造本次审批的执行器来源（ToolExecutorConfig.ledgerOrigin：desktop / subagent / ...）。 */
+  ledgerOrigin?: import('../constants/toolLedger').ToolLedgerOrigin;
+  /**
+   * GAP-001 skill allowed-tools 边界强制本次审批时随身携带的边界快照。
+   * source 仅在执行边界提供来源时记录。
+   */
+  skillBoundary?: {
+    skillName: string;
+    allowedTools: string[];
+    strict?: boolean;
+    source?: import('./agentSkill').SkillSource;
+  };
+}
+
 // 权限请求
 export interface PermissionRequest {
   id: string;
@@ -160,6 +181,8 @@ export interface PermissionRequest {
    * 而不依赖后台任务 store 此刻刷没刷到该任务（N-FIX-E2E-NIGHTLY-F06-20261129）。
    */
   backgroundLane?: true;
+  /** Host marker for an interactive approval independent of an assistant turn. */
+  outsideAgentTurn?: true;
   forceConfirm?: boolean;
   /**
    * N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2：forceConfirm 的成因标记。
@@ -305,6 +328,11 @@ export interface PermissionRequest {
   riskClass?: 'external';
   /** Decision trace: why this permission was requested (populated on deny/ask) */
   decisionTrace?: import('./decisionTrace').DecisionTrace;
+  /**
+   * Host-internal 执行侧溯源（PermissionRequestOrigin）：只在 orchestratorPermissions 的
+   * 「Approval request raised」日志里消费，emit/persist 前剥掉；渲染端契约与停车载荷都不含它。
+   */
+  origin?: PermissionRequestOrigin;
   /** host/renderer 已完成本次裁决；同一 permission_request 事件以加法字段回传终态。 */
   resolved?: boolean;
   /** 用户选择，或 host 的 timeout / superseded 结果；仅 resolved=true 时有意义。 */

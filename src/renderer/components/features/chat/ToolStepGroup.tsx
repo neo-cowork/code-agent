@@ -1,4 +1,5 @@
 import { CalendarDeleteUndo, canUndoCalendarDelete } from './MessageBubble/ToolCallDisplay/CalendarDeleteUndo';
+import { McpAppFrame, readMcpAppLink } from './MessageBubble/ToolCallDisplay/McpAppFrame';
 import { backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import { readHelperOutcomes } from '../../../utils/helperOutcomeCopy';
 import { getToolPreflightKind, toolPreflightCopy } from '../../../utils/toolPreflightPresentation';
@@ -22,6 +23,7 @@ import {
   classifyToolName,
   humanizeToolGroupLabel,
   humanizeToolStep,
+  humanizeApprovedToolAction,
   classifyToolCall,
   parseDelegateSessionReceipt,
   isInternalStreamTool,
@@ -310,14 +312,17 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     const statusLabel = superseded
       ? p.settledSuperseded
       : timedOut ? p.settledTimeout : denied ? p.settledDenied : p.settledAllowed;
-    const humanizedStep = humanizeToolStep(
-      request.tool,
-      requestDetails,
-      t,
-      toolCall.shortDescription,
-      denied || timedOut ? 'failed' : 'completed',
-      toolCall.stepLabel,
-    );
+    // 批了但没成功（失败或还没结果）：回执只说批准了什么，不用完成时；结论由失败行给一次。
+    const humanizedStep = denied || timedOut || toolCall.success === true
+      ? humanizeToolStep(
+        request.tool,
+        requestDetails,
+        t,
+        toolCall.shortDescription,
+        denied || timedOut ? 'failed' : 'completed',
+        toolCall.stepLabel,
+      )
+      : humanizeApprovedToolAction(request.tool, requestDetails, t, toolCall.stepLabel);
     const connectorLabel = getHumanToolLabel({
       toolName: request.tool,
       labels: t.receiptPresentation.humanToolLabels,
@@ -634,6 +639,17 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           <CalendarDeleteUndo toolCall={toolCall} sessionId={sessionId ?? undefined} />
         </div>
       ))}
+
+      {/* 连接器自带界面同理挂在组这一层：组默认收起，界面卡藏进展开后的步骤里就等于没出现；
+          展开后由 ToolCallDisplay 自己渲染，这里不重复。 */}
+      {tier !== 'expanded' && toolCalls.map((toolCall) => {
+        const link = readMcpAppLink(toolCall);
+        return link ? (
+          <div key={`mcp-app-${toolCall.id}`} className="ml-4 pl-3">
+            <McpAppFrame toolCall={toolCall} link={link} />
+          </div>
+        ) : null;
+      })}
 
       {tier === 'truncated' && (
         <div className="ml-4 mt-1 space-y-1 pl-3">

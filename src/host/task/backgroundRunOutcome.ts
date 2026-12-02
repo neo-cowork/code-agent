@@ -22,7 +22,7 @@ const OUTCOME_REASON_MAX_CHARS = 300;
 
 export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLocale): string {
   return [
-    '你已经在一个独立后台任务槽里，必须亲自执行这件任务。',
+    '你已经在一个独立的后台任务里，必须亲自执行这件任务。',
     '禁止调用、搜索或建议 Task、TaskManager、spawn_agent、AgentSpawn、delegate_task、steer_task、cancel_task、task_status 等任务拆分或指挥台工具；上层已经完成任务拆分。',
     'AskUserQuestion 是已经加载的核心工具。用户要求它时，第一步直接调用；不得先用 ToolSearch 查它或任何任务拆分工具，也不要把工具名或 JSON 当文字输出。',
     `收尾要求：你最后一条回复的第一行必须是结局标记 ${OUTCOME_MARKER}{"status":"done|partial|failed","reason":"一句大白话原因"}，下一行起才是写给用户的说明。`,
@@ -58,7 +58,7 @@ function extractTaskOutcome(text: string | undefined): { text: string; outcome?:
 }
 
 type BackgroundRunTerminal =
-  | { type: 'task_cancelled'; data: { detail: string } }
+  | { type: 'task_cancelled'; data: { detail: string; conclusion?: string } }
   | { type: 'task_error'; data: { error: string; rawDetail?: string; outcome?: TaskOutcome; verdict?: SessionTaskDeliveryFailure } }
   | { type: 'task_completed'; data: { conclusion?: string; outcome?: TaskOutcome } };
 
@@ -77,7 +77,15 @@ export function resolveBackgroundRunTerminal(input: {
   const { messages, locale } = input;
   const { text, outcome } = extractTaskOutcome(input.finalText);
   const deliveryFailure = getTaskDeliveryFailure(messages, input.artifactCount);
-  if (deliveryFailure === 'user_denied') return { type: 'task_cancelled', data: { detail: formatSessionTaskUserDenied(locale) } };
+  if (deliveryFailure === 'user_denied') {
+    // Only forward the worker's wrap-up when its structured marker agrees the task did not finish;
+    // unmarked or self-reported "done" prose must not contradict the cancelled card (#3711).
+    const declinedConclusion = outcome && outcome.status !== 'done' && text ? text : undefined;
+    return {
+      type: 'task_cancelled',
+      data: { detail: formatSessionTaskUserDenied(locale), ...(declinedConclusion ? { conclusion: declinedConclusion } : {}) },
+    };
+  }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
   if (!deliveryFailure && !reportedNotDone) {
     return { type: 'task_completed', data: { conclusion: text || undefined, ...(outcome ? { outcome } : {}) } };

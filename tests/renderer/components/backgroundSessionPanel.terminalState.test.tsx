@@ -154,11 +154,21 @@ describe('面板终态渲染（spinner 必须停 + 结果行必须给）', () =>
       .toBe('已达轮次上限，已停止（部分结果已保留）');
   });
 
-  it('用户取消（USER_CANCELLED code）：spinner 停 + 已取消行', () => {
-    renderPanelWith(backgroundTask({ status: 'completed', completionMessage: BACKGROUND_TASK_CANCELLED }));
-    expect(screen.getByTestId('background-session-item').querySelector('.animate-spin')).toBeNull();
-    expect(screen.getByTestId('background-session-item-line').textContent).toBe('已取消');
-  });
+  it.each([['zh', '已取消'], ['en', 'Cancelled']] as const)(
+    'shows a %s cancelled row without a spinner or a green check',
+    (language, label) => {
+      const previousLanguage = useAppStore.getState().language;
+      useAppStore.setState({ language });
+      try {
+        renderPanelWith(backgroundTask({ status: 'completed', completionMessage: BACKGROUND_TASK_CANCELLED }));
+        const row = screen.getByTestId('background-session-item');
+        expect(row.querySelector('.animate-spin, .text-badge-success')).toBeNull();
+        expect(itemLine()).toBe(label);
+      } finally {
+        useAppStore.setState({ language: previousLanguage });
+      }
+    },
+  );
 
   it('成功：spinner 停 + 已完成行；失败空消息：执行失败行', () => {
     renderPanelWith(backgroundTask({ status: 'completed' }));

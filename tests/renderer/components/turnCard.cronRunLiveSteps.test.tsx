@@ -4,6 +4,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobExecution } from '../../../src/shared/contract/cron';
 import type { Message, ToolResult } from '../../../src/shared/contract';
+import type { SwarmLaunchRequest } from '../../../src/shared/contract/swarm';
 import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
@@ -80,9 +81,9 @@ function storedRunMessages(results: ToolResult[] = toolResults, unfinishedCalls 
   ];
 }
 
-const StoredRunView: React.FC = () => {
+const StoredRunView: React.FC<{ launches: SwarmLaunchRequest[] }> = ({ launches }) => {
   const messages = useSessionStore((state) => state.messages);
-  const projection = projectTurns(messages, SESSION_ID, false);
+  const projection = projectTurns(messages, SESSION_ID, false, launches);
   expect(projection.turns).toHaveLength(1);
   return (
     <TurnCard
@@ -93,7 +94,7 @@ const StoredRunView: React.FC = () => {
   );
 };
 
-function renderStoredRun(messages: Message[]): void {
+function renderStoredRun(messages: Message[], launches: SwarmLaunchRequest[] = []): void {
   const hydrated = hydrateToolCallResults(messages);
   useSessionStore.setState({
     sessions: [runSession],
@@ -102,7 +103,7 @@ function renderStoredRun(messages: Message[]): void {
     isHydratingSession: false,
     error: null,
   });
-  render(<StoredRunView />);
+  render(<StoredRunView launches={launches} />);
 }
 
 describe('TurnCard live cron run steps', () => {
@@ -226,5 +227,30 @@ describe('TurnCard live cron run steps', () => {
     expect(screen.getByText('Scheduled run summary')).toBeTruthy();
     expect(screen.queryByTestId('tool-call-row-Write')).toBeNull();
     expect(screen.queryByTestId('tool-group-head-label')).toBeNull();
+  });
+
+  it('keeps the voided launch decision visible when an interrupted run folds its work steps', async () => {
+    vi.spyOn(cronClient, 'getExecutions').mockResolvedValue([execution('interrupted')]);
+    renderStoredRun(storedRunMessages(), [{
+      id: 'launch-before-restart',
+      sessionId: SESSION_ID,
+      runId: 'team-run',
+      treeId: 'team-tree',
+      status: 'rejected',
+      requestedAt: 2_500,
+      resolvedAt: 5_000,
+      summary: 'Draft the weekly report',
+      agentCount: 2,
+      dependencyCount: 0,
+      writeAgentCount: 2,
+      tasks: [],
+      voidReason: 'run_ended',
+    }]);
+
+    await waitFor(() => expect(screen.getByTestId('cron-run-status').dataset.state).toBe('interrupted'));
+    expect(screen.queryByTestId('tool-call-row-Write')).toBeNull();
+    const card = screen.getByTestId('swarm-launch-history');
+    expect(card.textContent).toContain('Expired');
+    expect(card.textContent).toContain('This run ended when the app restarted, so no team members were sent.');
   });
 });

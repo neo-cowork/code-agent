@@ -129,6 +129,8 @@ interface ToolStepVerbBundle {
     INVALID_ARGS: string;
     FS_ERROR: string;
     COMMAND_FAILED: string;
+    /** mail_draft 没有真实收件人：审批卡前就拦下，Neo 会先问用户要地址 */
+    MAIL_RECIPIENT_REQUIRED: string;
   };
   /** 登记表外仍未翻译的全大写码（^[A-Z][A-Z0-9_]*$）的兜底句；数字退出码 / HTTP nnn 不走这里 */
   rawFailureCodeFallback: string;
@@ -286,6 +288,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
     INVALID_ARGS: '这一步准备的内容不完整，Neo 会调整后再试',
     FS_ERROR: '文件读写失败，请确认文件没被占用且有权限',
     COMMAND_FAILED: '命令运行失败，可展开查看输出',
+    MAIL_RECIPIENT_REQUIRED: '还缺收件人的邮箱地址，Neo 会先问你',
   },
   rawFailureCodeFallback: '这一步没有成功，展开可查看详情',
   connectorFailureCodes: {
@@ -440,6 +443,7 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
     INVALID_ARGS: 'This step was set up incompletely; Neo will adjust and try again',
     FS_ERROR: 'Reading or writing the file failed; make sure it is not in use and you have access',
     COMMAND_FAILED: 'The command failed to run; expand to see its output',
+    MAIL_RECIPIENT_REQUIRED: 'The recipient’s email address is missing; Neo will ask you for it',
   },
   rawFailureCodeFallback: 'This step did not succeed; expand for details',
   connectorFailureCodes: {

@@ -19,6 +19,7 @@ import type { GoalGateVerificationCard } from '@shared/contract/agent';
 import type { GoalRunInput } from '@shared/contract/appService';
 import type { ContextHealthState } from '@shared/contract/contextHealth';
 import type { Language } from '../i18n';
+import type { ProviderDisplayNames } from '../i18n/providerDisplay';
 import type { SettingsTab, CapabilityHubTab } from '../utils/settingsTabs';
 import type { WorkbenchTabId, WorkbenchViewId } from '../utils/workbenchViews';
 
@@ -206,6 +207,7 @@ export interface AppState {
   showCronCenter: boolean;
   /** 一次性请求：自动化中心切到「运行」页（通知点击落到待审批卡）；面板消费后清空。 */
   cronCenterRunsRequested: boolean;
+  cronCenterJobDetailRequested: { jobId: string; sessionId?: string } | null;
   showTimeCapabilityCenter: boolean;
   showFileExplorer: boolean;
   voicePasteStatus: 'idle' | 'recording' | 'transcribing' | 'processing';
@@ -304,6 +306,8 @@ export interface AppState {
   // Model Config
   modelConfig: ModelConfig;
   settingsLoaded: boolean;
+  /** 回落提示、错误卡、质量条、斜杠诊断把自定义服务 id 换成用户起的名字（ProviderStatusNotice 在启动和关设置时同步）。 */
+  providerDisplayNames: ProviderDisplayNames;
 
   // Workspace State
   workingDirectory: string | null;
@@ -376,6 +380,8 @@ export interface AppState {
   setShowCronCenter: (show: boolean) => void;
   openCronCenterRuns: () => void;
   clearCronCenterRunsRequest: () => void;
+  openCronCenterJobDetail: (jobId: string, sessionId?: string) => void;
+  clearCronCenterJobDetailRequest: () => void;
   setShowTimeCapabilityCenter: (show: boolean) => void;
   setShowFileExplorer: (show: boolean) => void;
   setVoicePasteStatus: (status: 'idle' | 'recording' | 'transcribing' | 'processing') => void;

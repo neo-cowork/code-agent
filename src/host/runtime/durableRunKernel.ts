@@ -14,9 +14,9 @@ import {
   assertChildRunProjection,
   assertRunEnvelope,
   getRunInterruptCause,
+  isValidEnvBlockedMetadata,
   MAX_AUTO_RESUME_COUNT,
 } from '../../shared/contract/durableRun';
-import { isEnvBlockerClass } from '../../shared/contract/envAssist';
 import type {
   DurableRunStores,
   RunEventAppend,
@@ -571,8 +571,7 @@ export class DurableRunKernel implements RunKernelAdapter {
 function pendingEnvResume(envelope: RunEnvelope, checkpoint: RunCheckpoint | null): RunEnvelope['envBlocked'] {
   if (envelope.engine.kind !== 'native' || envelope.status === 'waiting' || checkpoint?.status !== 'running') return;
   const note = (checkpoint.state as Partial<NativeRecoveryDescriptor> | null)?.envResumePending;
-  if (note && isEnvBlockerClass(note.class) && typeof note.target === 'string' && note.target.trim()
-    && typeof note.toolCallId === 'string' && note.toolCallId.trim()) return note;
+  if (isValidEnvBlockedMetadata(note)) return note;
 }
 
 /** listParkedForReclaim 只会带出 crash_or_quit 的预算耗尽行（running/recovering），停靠时改记 budget_exhausted；显式停靠原因原样保留。 */

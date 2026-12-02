@@ -5,7 +5,7 @@
 // 步骤计数只在有 TODO 时出现，完成态定格「已完成 · 共 N 步」，异常态出人话结局。
 
 import React from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildOverviewRunHeaderModel,
@@ -13,6 +13,8 @@ import {
 } from '../../../src/renderer/utils/overviewRunHeader';
 import type { RunUiState, RunUiStatus } from '../../../src/renderer/types/runWorkbench';
 import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProjection';
+import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
+import type { Task } from '../../../src/shared/contract/backgroundTask';
 
 const runModel = vi.hoisted(() => ({ current: null as unknown }));
 
@@ -25,8 +27,10 @@ vi.mock('../../../src/renderer/hooks/useRunWorkbenchModel', () => ({
 }));
 
 import { OverviewRunHeader } from '../../../src/renderer/components/TaskPanel/OverviewRunHeader';
+import { TaskDashboardSummary } from '../../../src/renderer/components/TaskPanel/RunWorkbenchCards';
 import { useRunControlStore } from '../../../src/renderer/stores/runControlStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useCronStore } from '../../../src/renderer/stores/cronStore';
 
 const START = 1_700_000_000_000;
 
@@ -268,6 +272,36 @@ describe('OverviewRunHeader 细进度线', () => {
     expect(screen.queryByTestId('overview-run-header-phase')).toBeNull();
   });
 
+  it('updates the completed-looking steps when the current cron execution reports failure', () => {
+    const { sessions } = useSessionStore.getState();
+    const { executionsByJobId } = useCronStore.getState();
+    useSessionStore.setState({
+      sessions: [{ id: 'session-a', status: 'idle', sourceRunId: 'execution-a', origin: { kind: 'cron', id: 'job-a' } }] as never,
+    });
+    useCronStore.setState({ executionsByJobId: {} });
+    const loadExecutions = vi.spyOn(useCronStore.getState(), 'loadExecutions').mockResolvedValue(undefined);
+    setRun(run({ status: 'completed' }), sessionTask([{ title: '整理成文', status: 'completed' }]));
+    render(<OverviewRunHeader />);
+    try {
+      expect(loadExecutions).toHaveBeenCalledExactlyOnceWith('job-a');
+      expect(screen.getByTestId('overview-run-header-steps').textContent).toContain('已完成');
+      const failed = { id: 'execution-other', jobId: 'job-a', sessionId: 'session-other', status: 'failed', scheduledAt: START, retryAttempt: 0 } as const;
+      act(() => useCronStore.setState({ executionsByJobId: { 'job-a': [failed] } }));
+      expect(screen.getByTestId('overview-run-header-steps').textContent).toContain('已完成');
+      act(() => useCronStore.setState({
+        executionsByJobId: { 'job-a': [failed, { ...failed, id: 'execution-a', sessionId: 'session-a' }] },
+      }));
+      expect(screen.getByTestId('overview-run-header').getAttribute('data-run-status')).toBe('blocked');
+      expect(screen.getByTestId('overview-run-header').textContent).not.toContain('已完成');
+      expect(screen.getByTestId('overview-run-header-dot').getAttribute('data-tone')).toBe('error');
+    } finally {
+      cleanup();
+      loadExecutions.mockRestore();
+      useCronStore.setState({ executionsByJobId });
+      useSessionStore.setState({ sessions });
+    }
+  });
+
   it('工具阶段旧式 step「执行 calendar」渲染成人话，不外露工具 id', () => {
     const live = buildRunUiState({
       projection: { sessionId: 'session-a', turns: [], activeTurnIndex: -1 },
@@ -332,5 +366,46 @@ describe('OverviewRunHeader 细进度线', () => {
     );
     render(<OverviewRunHeader />);
     expect(screen.getByTestId('overview-run-header-steps').textContent).toBe('已完成 · 共 1 步');
+  });
+
+  it('本轮交给后台的删除没成功：表头与后台行都是「未完成」+ 同一原因，任何地方都没有「已完成」', async () => {
+    const { buildLedgerTaskRecords } = await vi.importActual<typeof import('../../../src/renderer/hooks/useRunWorkbenchModel')>(
+      '../../../src/renderer/hooks/useRunWorkbenchModel',
+    );
+    const ledgerTask: Task = {
+      id: 'session-work-1', kind: 'session_command_task', source: 'session_command_center', sessionId: 'session-a',
+      toolCallId: 'call_1', runId: 'session-work-1', title: '删除旧报告草稿', status: 'failed', summary: '删除没有成功，文件还在',
+      failure: { message: '删除没有成功，文件还在', reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
+      createdAt: START, updatedAt: START + 22_000, events: [], outputRefs: [],
+    };
+    const state = buildRunUiState({
+      projection: { sessionId: 'session-a', activeTurnIndex: -1, turns: [{
+        turnId: 'turn-1', turnNumber: 1, status: 'completed', startTime: START, endTime: START + 22_000,
+        nodes: [
+          { id: 'u-1', type: 'user', content: '帮我在后台删掉这个没用的旧文件，删完告诉我结果', timestamp: START },
+          { id: 'n-1', type: 'tool_call', content: '', timestamp: START + 1_000, toolCall: {
+            id: 'call_1', name: 'delegate_task', args: { title: '删除旧报告草稿', prompt: '删除 old-report-draft.txt' }, success: true, result: '已交给后台任务',
+          } },
+        ],
+      }] },
+      sessionId: 'session-a',
+      sessionStatus: 'idle',
+      language: 'zh',
+      backgroundTasks: [ledgerTask],
+    });
+    const tasks = buildLedgerTaskRecords([ledgerTask], 'session-a', 'zh');
+    setRun(state, tasks);
+    render(<><OverviewRunHeader /><TaskDashboardSummary tasks={tasks} run={state} /></>);
+
+    const header = screen.getByTestId('overview-run-header');
+    expect(header.textContent).toContain('未完成');
+    expect(header.textContent).toContain('删除没有成功，文件还在');
+    expect(header.textContent).not.toContain('已完成');
+    expect(screen.getByTestId('overview-run-header-steps').textContent).toBe('未完成');
+    expect(screen.getByTestId('overview-run-header-phase').textContent).toBe('未完成 · 删除没有成功，文件还在');
+    expect(screen.getByTestId('overview-run-header-dot').getAttribute('data-tone')).toBe('error');
+    expect(screen.getByTestId('task-record-status').textContent).toBe('未完成');
+    expect(screen.getByTestId('task-record-row').textContent).toContain('删除没有成功，文件还在');
+    expect(document.body.textContent).not.toContain('已完成');
   });
 });

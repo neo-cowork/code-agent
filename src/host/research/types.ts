@@ -187,6 +187,8 @@ export interface AgentRunOptions {
   allowedToolNames?: string[];
   /** 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。 */
   foregroundToolFace?: boolean;
+  /** User MCP ids exposed by the foreground face without an explicit selection. */
+  foregroundAutoMcpServerIds?: readonly string[];
   toolScope?: import('../../shared/contract/conversationEnvelope').WorkbenchToolScope;
   executionIntent?: import('../../shared/contract/conversationEnvelope').ConversationExecutionIntent;
   runtimeInput?: import('../../shared/contract/conversationEnvelope').RuntimeInputIntent;
@@ -210,6 +212,8 @@ export interface AgentRunOptions {
   neoTag?: import('../../shared/contract/tag').NeoTagRunContext;
   /** Optional source text persisted for this run; the current model turn still receives the raw task input. */
   displayContent?: string;
+  /** Host-resolved user request for a delegated browser shell detour check. An empty string means no user request was available. */
+  browserShellDetourUserPrompt?: string;
   /** 同一会话内的后台执行槽使用 auxiliary RunHandle，不替换会话主 run。 */
   runRegistration?: 'primary' | 'auxiliary';
   /** 后台槽预分配的稳定 run id；与任务台账 id 共用。 */

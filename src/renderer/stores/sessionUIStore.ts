@@ -1,12 +1,11 @@
 import { create } from 'zustand';
-import { IPC_DOMAINS } from '@shared/ipc';
 import type {
   AgentTrajectoryGateFailure,
   AgentTrajectoryQualityTier,
 } from '@shared/contract/agentTrajectory';
 import { useAppStore } from './appStore';
 import { useSessionStore, type SessionFilter } from './sessionStore';
-import { useSurfaceExecutionStore } from './surfaceExecutionStore';
+import { commitPendingDeletes, forgetPendingDeleteIds, recordPendingDeleteIds } from './sessionPendingDeletes';
 import type { SidebarSessionTier } from '../utils/sidebarSessionTiers';
 import { createLogger } from '../utils/logger';
 import { languages } from '../i18n';
@@ -15,24 +14,7 @@ import {
   getSidebarGroupKeyForSession,
   UNCATEGORIZED_WORKSPACE_KEY,
 } from '../utils/workspaceGrouping';
-import { composerDraftStorageKey, removeComposerDraft } from '../components/features/chat/ChatInput/composerDraftStore';
-
-import { notifyProjectSpaceList } from '../services/projectSpaceListEvents';
-
 const logger = createLogger('SessionUIStore');
-
-async function deleteSession(id: string): Promise<void> {
-  const response = await window.domainAPI?.invoke(IPC_DOMAINS.SESSION, 'delete', { sessionId: id });
-  if (!response?.success) {
-    throw new Error(response?.error?.message || 'Failed to delete session');
-  }
-  // 乐观移除早于落库（softDelete 5 秒后才删）：落库后再通知侧栏空空间目录重拉。
-  notifyProjectSpaceList('sessions');
-  // 终态留影的内存半跟会话一起删（盘上那一半由 host 会话删除收敛点负责）
-  useSurfaceExecutionStore.getState().clearConversation(id);
-  // 已删会话的未发送草稿（含 base64 附件）不再占 localStorage 配额
-  removeComposerDraft(composerDraftStorageKey(id, false));
-}
 
 export type { SessionFilter };
 
@@ -200,6 +182,8 @@ export const useSessionUIStore = create<SessionUIStore>()((set, get) => ({
     const { sessions } = sessionStore;
     const { pendingDelete } = get();
 
+    recordPendingDeleteIds(ids);
+
     if (pendingDelete) {
       if (pendingDelete.timer) clearTimeout(pendingDelete.timer);
       // Snapshot IDs and clear pendingDelete first to prevent double deletion
@@ -207,13 +191,7 @@ export const useSessionUIStore = create<SessionUIStore>()((set, get) => ({
       set({ pendingDelete: null });
       (async () => {
         if (pendingDelete.replacement && !await pendingDelete.replacement) return;
-        for (const id of prevIds) {
-          try {
-            await deleteSession(id);
-          } catch (error) {
-            logger.error('Failed to delete session in previous batch', error);
-          }
-        }
+        await commitPendingDeletes(prevIds);
       })();
     }
 
@@ -257,6 +235,7 @@ export const useSessionUIStore = create<SessionUIStore>()((set, get) => ({
               set({ pendingDelete: null });
             }
             const otherPendingIds = new Set(get().pendingDelete?.ids);
+            forgetPendingDeleteIds(ids.filter((id) => !otherPendingIds.has(id)));
             const live = useSessionStore.getState();
             const visibleIds = new Set(live.sessions.map((session) => session.id));
             const restored = sessions.filter(({ id }) =>
@@ -288,6 +267,7 @@ export const useSessionUIStore = create<SessionUIStore>()((set, get) => ({
 
     if (pendingDelete.timer) clearTimeout(pendingDelete.timer);
 
+    forgetPendingDeleteIds(pendingDelete.ids);
     set({ pendingDelete: null });
     useSessionStore.getState().loadSessions();
     logger.info('Delete undone', { count: pendingDelete.ids.length });
@@ -306,15 +286,7 @@ export const useSessionUIStore = create<SessionUIStore>()((set, get) => ({
     const idsToDelete = [...pendingDelete.ids];
     set({ pendingDelete: null });
 
-    for (const id of idsToDelete) {
-      try {
-        await deleteSession(id);
-      } catch (error) {
-        logger.error('Failed to confirm delete session', error);
-      }
-    }
-
-    logger.info('Sessions permanently deleted', { count: idsToDelete.length });
+    await commitPendingDeletes(idsToDelete);
   },
 
   addToInputHistory: (input: string) => {

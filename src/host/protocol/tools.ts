@@ -27,7 +27,7 @@ import type {
   ConversationExecutionIntent,
   WorkbenchToolScope,
 } from '@shared/contract/conversationEnvelope';
-import type { PermissionApprovalSource, PermissionDenialSource, PermissionRequestReason } from '@shared/contract/permission';
+import type { PermissionApprovalSource, PermissionDenialSource, PermissionRequestReason, PermissionRequestOrigin } from '@shared/contract/permission';
 import type { SwarmRunScope } from '@shared/contract/swarm';
 import type { WorkspaceScope } from '@shared/contract/project';
 import type { AgentEvent } from './events';
@@ -231,6 +231,7 @@ export interface ToolContext {
   readonly allowedToolNames?: readonly string[];
   /** 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。 */
   readonly foregroundToolFace?: boolean;
+  readonly foregroundAutoMcpServerIds?: readonly string[];
   /** 本次 LLM 请求实际下发的工具名列表（来自 requestManifest）；缺省表示未知。 */
   readonly requestToolNames?: readonly string[];
   /** Opaque run-scoped SkillDiscoveryService handle. */
@@ -412,6 +413,8 @@ export interface CanUseToolRequestHint {
   readonly reasonCode?: PermissionRequestReason;
   readonly dangerLevel?: 'normal' | 'warning' | 'danger';
   readonly decisionTrace?: unknown;
+  /** Host-internal 执行侧溯源（ledgerOrigin / skill 边界快照）；只进审批日志，不进 renderer 事件。 */
+  readonly origin?: PermissionRequestOrigin;
   /** True when a child ToolExecutor records its own ledger row for this forwarded ask. */
   readonly ledgerRecordedByChild?: boolean;
 }
