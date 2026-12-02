@@ -242,10 +242,18 @@ describe('requested format: a path the user names as the source is not the reque
     ['导出 csv', 'csv'],
     ['export data.csv into an Excel spreadsheet', 'xlsx'],
     ['export report.docx to PDF', 'pdf'],
+    ['export data.csv to PDF', 'pdf'],
     ['把这个 Excel 导出成 report.csv', 'csv'],
     ['把 data.csv 做成一份 Excel 表格', 'xlsx'],
+    ['把 data.csv 导出成 `report.xlsx`', 'xlsx'],
     ['Excel 报告帮我生成一下', 'xlsx'],
     ['make me a csv from data.xlsx', 'csv'],
+    ['save the file as out.csv next to data.xlsx', 'csv'],
+    // 点名了产出路径，后面又说来源没动：来源的格式词不让它抢走（真跑后台唤醒摘要里的形状）。
+    // 第二条里 csv 后面紧跟的「做」（未做任何改动）管不着前面的 csv；第三条里目录名 CSV 不是在说格式。
+    ['导出 /Users/me/记账/11月流水.xlsx，原 csv 不要动', 'xlsx'],
+    ['导出完成，输出文件：`/Users/me/记账/11月流水.xlsx`（约 7KB），原始 CSV 未做任何改动', 'xlsx'],
+    ['导出到 /Users/me/Documents/CSV/11月流水.xlsx', 'xlsx'],
   ])('%j → requested format %s', async (request, format) => {
     const result = await appendRequestedNoneProduced(
       { claims: [], evidenceRefs: [], missing: [] },

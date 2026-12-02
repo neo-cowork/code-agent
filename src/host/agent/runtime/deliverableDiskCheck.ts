@@ -348,21 +348,19 @@ function isChartAssetImage(text: string, foundAt: number): boolean {
   return /matplotlib|\bchart\b|图表|插入|原生/.test(around);
 }
 
-/** 一次格式词命中：在原文里的位置，以及它是不是某个文件路径的一部分。 */
+/** 一次格式词命中：在原文里的起止位置。 */
 interface FormatMention {
   format: string;
   index: number;
-  /** 路径里的格式词：扩展名（11月流水.csv）或文件名主干（image.png 里的 image）。 */
-  pathBound: boolean;
+  end: number;
 }
 
 /**
- * 这次命中是不是文件路径的一部分：前面紧挨一个点、点前还有字符（扩展名形态），
- * 或者后面紧挨 `.扩展名`（文件名主干形态）。单独写的 `.xlsx`、空格后的 `csv` 都不算。
+ * 命中是路径里除扩展名以外的成分（…/CSV/11月流水.xlsx 里的目录名、…/image/photo.jpg 里的目录名）：
+ * 紧挨着路径分隔符，说的是位置，不是在说要哪种文件。
  */
-function isPathBoundMention(text: string, index: number, length: number): boolean {
-  if (index >= 2 && text[index - 1] === '.' && !/\s/.test(text[index - 2])) return true;
-  return /^\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(text.slice(index + length));
+function isPathComponentMention(text: string, index: number, length: number): boolean {
+  return /[/\\]/.test(text[index + length] ?? '') || (index > 0 && /[/\\]/.test(text[index - 1]));
 }
 
 function requestedFormatMentions(text: string): FormatMention[] {
@@ -372,38 +370,62 @@ function requestedFormatMentions(text: string): FormatMention[] {
       const index = match.index ?? -1;
       if (index < 0) continue;
       if (format === 'image' && isChartAssetImage(text, index)) continue;
-      mentions.push({ format, index, pathBound: isPathBoundMention(text, index, match[0].length) });
+      if (isPathComponentMention(text, index, match[0].length)) continue;
+      mentions.push({ format, index, end: index + match[0].length });
     }
   }
-  return mentions;
+  return mentions.sort((left, right) => left.index - right.index);
 }
+
+/** 动词与格式词之间只隔连接成分（导出成一份 Excel、导出到 out.csv、export to pdf）：格式词就是这个动词的宾语。 */
+const VERB_OBJECT_BRIDGE = new RegExp(`^(?:${REQUESTED_DELIVERABLE_VERB_PATTERN.source})[\\s\\p{P}]*(?:(?:出|成|为|到|至|一份|一个|一张|一套|to|into|as|a|an|the|some|new|named|called)\\s*)*$`, 'iu');
+/** 两个格式词之间只隔指向词（data.csv 导出成 Excel、export data.csv to PDF）：前一个是来源，后一个才是要的。 */
+const FORMAT_REDIRECT = /^[\s\p{P}]*(?:转成|转为|转换成|转换为|变成|做成|改成|另存为|命名为|成|为|到|至|to|into|as)(?:\s*(?:一份|一个|an|a|the|some))?[\s\p{P}]*$/u;
 
 /**
  * 用户点名某个路径时（「把 …/11月流水.csv 导出成一份 Excel 表格」），那个路径是要处理的来源，
- * 不是要的格式——只按「离动词最近」取会取到来路路径的扩展名。两条规矩：
- *   · 动词之后出现的格式词是动词的宾语（导出成 Excel、save as out.csv）；动词之前的是把字句
+ * 不是要的格式——只按「离动词最近」取会取到来路路径的扩展名。三条规矩：
+ *   · 动词之后出现的格式词才是动词的宾语（导出成 Excel、save as out.csv）；动词之前的是把字句
  *     里的来源，或整个请求的前置宾语（「Excel 报告帮我生成」）。有宾语侧候选时只看宾语侧。
- *   · 宾语侧里，口头说的格式词（Excel、PDF）压过某个路径的扩展名（data.csv）：
- *     export data.csv into an Excel spreadsheet 要的是 Excel。
+ *     宾语量的是离**前面**最近那个动词的距离——「原始 CSV 未做任何改动」里 csv 后面紧跟的「做」
+ *     管不着它。
+ *   · 宾语侧里紧跟动词的优先（中间只隔连接成分），其余按离动词最近。
+ *   · 宾语后面顺着「成 / 为 / to / into」再出现一个格式词时让给后一个：export data.csv to PDF、
+ *     把 data.csv 导出成 Excel，前一个是来源。隔着别的字（「导出了 …/11月流水.xlsx，原 csv 不要动」）
+ *     不让，那是在说来源没动。
  * 宾语侧没有候选时退回全部命中按最近取（前置宾语的请求照旧认）。
  */
 function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]): string | undefined {
-  const distanceToVerb = (mention: FormatMention) => Math.min(...verbIndexes.map((verbIndex) => Math.abs(verbIndex - mention.index)));
-  let pool = requestedFormatMentions(text).filter((mention) => distanceToVerb(mention) <= 120);
-  const objectSide = pool.filter((mention) => verbIndexes.some((verbIndex) => verbIndex < mention.index));
-  if (objectSide.length > 0) {
-    const spoken = objectSide.filter((mention) => !mention.pathBound);
-    pool = spoken.length > 0 ? spoken : objectSide;
-  }
-  const closest = pool.reduce<FormatMention | undefined>(
-    (best, mention) => (!best || distanceToVerb(mention) < distanceToVerb(best) ? mention : best),
+  const mentions = requestedFormatMentions(text);
+  const objects = mentions.flatMap((mention) => {
+    const verbIndex = verbIndexes.filter((candidate) => candidate < mention.index).pop();
+    return verbIndex === undefined || mention.index - verbIndex > 120 ? [] : [{ mention, verbIndex, distance: mention.index - verbIndex }];
+  });
+  const nearest = <T extends { distance: number }>(candidates: readonly T[]) => candidates.reduce<T | undefined>(
+    (best, candidate) => (!best || candidate.distance < best.distance ? candidate : best),
     undefined,
   );
+  const target = nearest(objects.filter((object) => VERB_OBJECT_BRIDGE.test(text.slice(object.verbIndex, object.mention.index))))
+    ?? nearest(objects);
+  if (target) {
+    let redirected = target.mention;
+    for (let index = mentions.indexOf(redirected) + 1; index < mentions.length; index += 1) {
+      const next = mentions[index];
+      if (next.index < redirected.end || !FORMAT_REDIRECT.test(text.slice(redirected.end, next.index))) break;
+      redirected = next;
+    }
+    return redirected.format;
+  }
+  const distanceToVerb = (position: number) => Math.min(...verbIndexes.map((verbIndex) => Math.abs(verbIndex - position)));
+  const closest = mentions.filter((mention) => distanceToVerb(mention.index) <= 120)
+    .reduce<FormatMention | undefined>(
+      (best, mention) => (!best || distanceToVerb(mention.index) < distanceToVerb(best.index) ? mention : best),
+      undefined,
+    );
   if (closest) return closest.format;
   const phraseAt = text.match(EXPLICIT_FILE_PHRASE)?.index;
   if (phraseAt === undefined) return undefined;
-  const distance = Math.min(...verbIndexes.map((verbIndex) => Math.abs(verbIndex - phraseAt)));
-  return distance <= 120 ? 'file' : undefined;
+  return distanceToVerb(phraseAt) <= 120 ? 'file' : undefined;
 }
 
 function requestedDeliverableFormat(messages: readonly Message[]): string | undefined {
