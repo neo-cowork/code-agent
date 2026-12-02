@@ -9,12 +9,21 @@
 // 后续事件才能自然命中同一条消息无缝续接，不需要额外映射表。
 // ============================================================================
 
-import type { Message, SessionStatus, StreamInterruptionReason, ToolCall } from '@shared/contract';
+import type { Message, MessageMetadata, SessionStatus, StreamInterruptionReason, ToolCall } from '@shared/contract';
 import type { StreamRecoverySnapshot } from '@shared/contract/session';
 import { deriveStreamInterruptionReason } from './streamInterruptionPresentation';
 
 /** metadata 标记：这条 assistant 消息是从 streamSnapshot 回填的（非 DB 落库消息）。 */
 const STREAM_RECOVERY_META_KEY = 'streamRecovery';
+
+/** A live snapshot can carry the recovery marker while the run continues. */
+export function resolveRecoveryInterruptionReason(
+  metadata: MessageMetadata | undefined,
+  sessionLive: boolean,
+): StreamInterruptionReason | undefined {
+  return metadata?.streamInterruptionReason
+    ?? (!sessionLive && metadata?.[STREAM_RECOVERY_META_KEY] ? 'app-restart' : undefined);
+}
 
 const TERMINAL_RECOVERY_SESSION_STATUSES: ReadonlySet<SessionStatus> = new Set([
   'completed',

@@ -50,6 +50,7 @@ import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPromp
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { getStreamInterruptionReasonLabel } from '../../../utils/streamInterruptionPresentation';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
+import { resolveRecoveryInterruptionReason } from '../../../utils/streamRecoveryMessage';
 import { useAppStore } from '../../../stores/appStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import { formatRoleHistoryLine } from '../expert/roleHistoryPresentation';
@@ -664,8 +665,9 @@ const AssistantTextNode: React.FC<{
 
 // ---- Tool Call Node ----
 const ToolCallNode: React.FC<{ node: TraceNode; sessionId?: string; unfinishedToolIsLive?: boolean }> = ({ node, sessionId, unfinishedToolIsLive }) => {
+  const sessionProcessing = useAppStore(state => Boolean(sessionId && state.processingSessionIds.has(sessionId)));
+  const sessionLive = Boolean(unfinishedToolIsLive || sessionProcessing);
   if (!node.toolCall) return null;
-  const interruptionReason = node.metadata?.streamInterruptionReason;
 
   // Reconstruct ToolCall object for ToolCallDisplay
   // 必须把语义字段（shortDescription / targetContext / expectedOutcome）一起带回来，
@@ -677,9 +679,9 @@ const ToolCallNode: React.FC<{ node: TraceNode; sessionId?: string; unfinishedTo
       toolCall={toolCall}
       index={0}
       total={1}
-      sessionLive={unfinishedToolIsLive}
+      sessionLive={sessionLive}
       agentId={node.metadata?.agentTeam?.agentId}
-      interruptionReason={interruptionReason ?? (node.metadata?.streamRecovery ? 'app-restart' : undefined)}
+      interruptionReason={resolveRecoveryInterruptionReason(node.metadata, sessionLive)}
       mediaContext={{ sessionId, messageId: node.messageId || node.id }}
     />
   );
