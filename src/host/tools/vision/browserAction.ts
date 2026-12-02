@@ -515,7 +515,7 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
           return { success: true, output: `Tab closed: ${tabId}` };
 
         case 'list_tabs': {
-          const tabs = browserService.listTabs();
+          const tabs = await browserService.listLiveTabs();
           if (tabs.length === 0) {
             return { success: true, output: 'No tabs open. Use "launch" and "new_tab" first.' };
           }
@@ -729,6 +729,7 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
         }
 
         case 'get_workbench_state': {
+          await browserService.refreshLiveTabMetadata();
           const state = browserService.getSessionState();
           const safeState = summarizeManagedBrowserStateForTool(state);
           return {
