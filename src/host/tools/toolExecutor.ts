@@ -73,7 +73,7 @@ import { formatRunPolicyDenial, isForegroundExcelNonReadParams } from './runPoli
 import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/subagentToolRuntime';
 import { finalizeSurfaceAwareToolResult } from './artifacts/surfaceExecutionToolResultPipeline';
 import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk } from './toolExecutorDecisionTrace';
-import { checkBrowserShellDetour, recordBrowserShellNavigation } from './browserShellDetourGate';
+import { checkBrowserShellDetour, checkKeptWindowShellFetch, recordBrowserShellNavigation } from './browserShellDetourGate';
 import { checkNeoTagToolGuard } from './neoTagToolGuard';
 import type { PermissionMode } from '../permissions/modes';
 import {
@@ -920,6 +920,13 @@ export class ToolExecutor {
 
     const browserShellDetour = checkBrowserShellDetour(this.runContext?.browserShellDetour, policyToolName, params.command, bashWorkingDirectory);
     if (browserShellDetour) return browserShellDetour;
+    const keptWindowDetour = await checkKeptWindowShellFetch(policyToolName, params.command, async () => {
+      if (!effectiveSessionId) return undefined;
+      // Dynamic: loading the registry initializes the browser pool.
+      const { getKeptBrowserRegistry } = await import('../services/surfaceExecution/keptBrowserRegistry');
+      return getKeptBrowserRegistry().getParkedAlive(effectiveSessionId)?.url;
+    }, this.runContext?.browserShellDetour?.userShellFetchOrigins);
+    if (keptWindowDetour) return keptWindowDetour;
 
     // 槽隔离：默认拒读其它 CODE_AGENT_HOME / 数据目录槽。folder-trust 不管这件事。
     // 放在审批之前，避免先弹确认再硬拒；覆盖 Read/Glob/Grep/LS 这类结构化参数工具。
@@ -2958,13 +2965,13 @@ export class ToolExecutor {
         });
       }
 
-      if (parkedReuseNotice && result.success) await publishParkedReuseNotice({ sessionId: effectiveSessionId, runId: effectiveRunId, toolCallId: options.currentToolCallId });
+      if (parkedReuseNotice && result.success && executionToolName === 'mail_draft') await publishParkedReuseNotice({ sessionId: effectiveSessionId, runId: effectiveRunId, toolCallId: options.currentToolCallId });
       executionLedger.complete(result.success ? 'success' : 'error', result.error);
       await durableCheckpoint.complete(result.success);
       return { ...appendUserEditedArgsNote(result, params, userEditedKeys), metadata: { ...result.metadata, executionStarted, ...(userApproved ? { userApproved: true } : {}) } };
     } catch (error) {
       if (error instanceof EnvBlockedError) {
-        error.approvedCallArgs = userApproved && executionToolName === 'mail_draft' ? params : undefined;
+        error.approvedCallArgs = userApproved && (executionToolName === 'mail_draft' || error.class === 'login_expired') ? params : undefined;
         throw error;
       }
       const duration = Date.now() - startTime;

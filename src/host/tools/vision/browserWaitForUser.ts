@@ -62,14 +62,15 @@ function validateReason(raw: unknown): { reason: string } | { error: string } {
  * Timed-out wait: park the window in the kept-browser registry so the run's cleanup does not close it and
  * the conversation's next agent run reclaims the same page. False (nothing parked) for the shared personal
  * profile or when the window is already gone; the result text then stops promising the window.
+ * The record takes the live title: the user may have logged in by script while we waited.
  */
-function parkWindowForUser(
+async function parkWindowForUser(
   identity: SurfaceRuntimeIdentityV1,
   binding: ReturnType<ManagedBrowserProviderAdapter['getBinding']> & object,
   registry: Pick<KeptBrowserRegistry, 'register'> = getKeptBrowserRegistry(),
-): boolean {
+): Promise<boolean> {
   if (binding.serviceKey === MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY) return false;
-  const tab = binding.browserService.getActiveTab();
+  const tab = await binding.browserService.getLiveActiveTab();
   if (!tab) return false;
   registry.register({
     conversationId: identity.conversationId,
@@ -140,7 +141,7 @@ export async function executeWaitForUser(input: WaitForUserInput): Promise<ToolE
     };
   }
   if (resolution === 'timed_out') {
-    const parked = parkWindowForUser(input.identity as SurfaceRuntimeIdentityV1, binding, input.keptRegistry);
+    const parked = await parkWindowForUser(input.identity as SurfaceRuntimeIdentityV1, binding, input.keptRegistry);
     return {
       success: false,
       error: parked
