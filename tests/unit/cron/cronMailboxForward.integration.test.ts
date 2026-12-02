@@ -177,6 +177,12 @@ const blockOf = (prompt: string) => prompt.slice(prompt.lastIndexOf(`<${TAG}>`),
 let neoSentMessageId = '';
 
 beforeAll(async () => {
+  // Routing imports the expert list on first use; load it once here so no test races a cold import against fake time.
+  await Promise.all([
+    import('../../../src/host/agent/agentRegistry'),
+    import('../../../src/host/services/roleAssets/builtinRoles'),
+    import('../../../src/host/services/roleAssets/rolePersonalization'),
+  ]);
   state.dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-forward-'));
   process.env.CODE_AGENT_DATA_DIR = path.join(state.dataDir, 'data');
   // A real SMTP send through createMailboxConnector: its Message-ID is what Neo remembers.
@@ -281,6 +287,8 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
       mail(5, 'second request', { body: 'Second body.' }),
     );
     await nextPoll();
+    // Routing loads the expert list on first use (a real dynamic import): wait for it before moving the clock.
+    await vi.waitFor(() => expect(forwardLogs().filter((line) => line.includes('mail-forward routed'))).toHaveLength(2), { timeout: 15_000 });
     await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
     await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed']));
     await vi.advanceTimersByTimeAsync(RUN_GAP_MS);
@@ -424,7 +432,7 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     expect(state.orchestrator.sendMessage.mock.calls[0][2].toolScope.allowedConnectorIds).toEqual(['mail']);
   });
 
-  it("keeps mail tools out when the routed expert's own boundary forbids external sending, reply or not", async () => {
+  it("withholds the reply and the mail tools when the routed expert's own boundary forbids external sending", async () => {
     const roleDir = path.join(process.env.CODE_AGENT_DATA_DIR!, 'roles', 'writer');
     fs.mkdirSync(roleDir, { recursive: true });
     fs.writeFileSync(path.join(roleDir, 'BOUNDARIES.json'), JSON.stringify({ disallowExternalSending: true }));
@@ -435,8 +443,11 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
       await nextPoll();
       await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
       await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed']));
-      expect(state.sessions[0].mailForward?.replyTo).toBe(ADDRESS);
+      expect(forwardLogs()).toContain('INFO mail-forward reply withheld uid=4 role=writer cause=expert-cannot-send-mail');
+      expect(state.sessions[0].mailForward?.replyTo).toBeUndefined();
+      expect(state.orchestrator.sendMessage.mock.calls[0][2]).toMatchObject({ deniedToolNames: ['mail_send', 'mail_draft'] });
       expect(state.orchestrator.sendMessage.mock.calls[0][2].toolScope.allowedConnectorIds).toBeUndefined();
+      expect(promptOf(0)).toContain('这位专家没有发邮件的工具');
     } finally {
       fs.rmSync(roleDir, { recursive: true, force: true });
     }

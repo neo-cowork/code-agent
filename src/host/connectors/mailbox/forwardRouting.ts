@@ -9,6 +9,11 @@ export interface ForwardRole {
   roleId: string;
   /** Lower-case names the subject may use for this expert. */
   names: string[];
+  /**
+   * Whether a run as this expert can mail a result back: its declared tools (which cap a role run's
+   * tool face) include mail_send or declare nothing, and its own "no external sending" boundary is off.
+   */
+  canSendMail: boolean;
 }
 
 export type ForwardRouteReason = 'mention' | 'default' | 'unknown-name';
@@ -26,13 +31,15 @@ const MENTION_PATTERN = /(^|\s)@([^\s@]+)/g;
 /** ASCII and full-width closing punctuation typed right after a name (`@Ada,` / `@Ada\uFF0C`). */
 const TRAILING_PUNCTUATION = /[,.;:!?)\]"'\u3001\u3002\u3011\u201C\u201D\u2018\u2019\uFF01\uFF09\uFF0C\uFF1A\uFF1B\uFF1F]+$/u;
 const MAX_NAME_CHARS = 40;
+const MAIL_SEND_TOOL = 'mail_send';
 
 /** Loaded on use: the mail poller should not pull the role stack into its module graph. */
 export async function listForwardRoles(): Promise<ForwardRole[]> {
-  const [{ listAllAgents }, { listPersistentRoles }, { getBuiltinRoleVisual }] = await Promise.all([
+  const [{ listAllAgents }, { listPersistentRoles }, { getBuiltinRoleVisual }, { isExternalSendingBlockedForRole }] = await Promise.all([
     import('../../agent/agentRegistry'),
     import('../../services/roleAssets/roleAssetService'),
     import('../../services/roleAssets/builtinRoles'),
+    import('../../services/roleAssets/rolePersonalization'),
   ]);
   const agents = new Map(listAllAgents().map((agent) => [agent.id, agent]));
   return (await listPersistentRoles()).map((roleId) => {
@@ -42,7 +49,9 @@ export async function listForwardRoles(): Promise<ForwardRole[]> {
     const names = [roleId, displayName, agent?.name, english]
       .map((name) => name?.trim().toLowerCase())
       .filter((name): name is string => Boolean(name));
-    return { roleId, names: [...new Set(names)] };
+    const declared = agent?.tools ?? [];
+    const canSendMail = (declared.length === 0 || declared.includes(MAIL_SEND_TOOL)) && !isExternalSendingBlockedForRole(roleId);
+    return { roleId, names: [...new Set(names)], canSendMail };
   });
 }
 

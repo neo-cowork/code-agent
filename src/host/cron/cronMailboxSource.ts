@@ -61,6 +61,8 @@ export interface MailForwardFields {
   unknownName?: string;
   title: string;
   reply: boolean;
+  /** The user wants the result mailed back, but the routed expert cannot send mail. */
+  replyWithheld?: true;
   /** Set when the run starts: the folder made for this mail and the files saved in it. */
   workingDirectory?: string;
   attachments?: string[];
@@ -279,6 +281,10 @@ export async function pollMailboxJob(
     }
     const route = routeForwardedMail(message.subject, roles, forward.defaultRoleId);
     logger.info(`mail-forward routed uid=${message.uid} role=${route.roleId ?? 'none'} reason=${route.reason}`);
+    const expertCanSend = !route.roleId || roles.find((role) => role.roleId === route.roleId)?.canSendMail === true;
+    if (forward.replyWithResult && !expertCanSend) {
+      logger.info(`mail-forward reply withheld uid=${message.uid} role=${route.roleId} cause=expert-cannot-send-mail`);
+    }
     deps.enqueue(definition, {
       messageId: key,
       senderName: message.from,
@@ -295,7 +301,8 @@ export async function pollMailboxJob(
           reason: route.reason,
           ...(route.unknownName ? { unknownName: route.unknownName } : {}),
           title: route.title,
-          reply: forward.replyWithResult,
+          reply: forward.replyWithResult && expertCanSend,
+          ...(forward.replyWithResult && !expertCanSend ? { replyWithheld: true as const } : {}),
         },
       },
     });
@@ -383,8 +390,11 @@ export function forwardedMailBlockExtra(forward: MailForwardFields | undefined):
 /** Host lines before a forwarded mail's block (outside it): what the mail is and whether a reply may go out. */
 export function forwardedMailInstructions(forward: MailForwardFields): string[] {
   const reply = forward.reply
-    ? `完成后可以用 mail_send 把结果发给原发件人 ${forward.senderAddress}：只发这一封，只发给这个地址，发送前会先等用户批准。不要给其他任何地址发邮件。`
-    : '这次不要发送任何邮件，结果只写在回复里。';
+    ? `完成后调用 mail_send 把结果发给原发件人 ${forward.senderAddress}：只发这一封，只发给这个地址，不要给其他任何地址发邮件。`
+      + '直接调用即可：系统会先把这封信停在审批卡上，用户批准后才真正发出，你不需要事先征得同意。'
+    : forward.replyWithheld
+      ? '这次不要发送任何邮件，结果只写在回复里；用户希望结果发回邮箱，但这位专家没有发邮件的工具，请在回复末尾用一句话说明结果没有发回邮箱。'
+      : '这次不要发送任何邮件，结果只写在回复里。';
   const files = forward.attachments && forward.attachments.length > 0
     ? '附件已存进本次会话的工作文件夹，完整路径列在块末 attachments 一节：直接用读取文件的工具打开，不用再去查看文件夹。'
     : '这封邮件没有附件。';

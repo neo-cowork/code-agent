@@ -21,7 +21,6 @@ import {
   cronAgentRunHasAlert,
 } from './cronNormalizers';
 import { createCronAgentSession } from './cronAgentSession';
-import { isExternalSendingBlockedForRole } from '../services/roleAssets/rolePersonalization';
 import { buildCronAgentRunOptions } from './cronAgentRoleContext';
 import { BACKGROUND_AGENT_EVENT_FILTER } from '../protocol/events/eventFilter';
 import type { AgentRunOptions } from '../research/types';
@@ -201,11 +200,10 @@ export async function executeCronAgentAction(
   // external_event（业务事件监听）任务：无 <cron_alert> = 无新料 = 本次安静。
   // notifyWhen / urgencyCriteria 的「值得打扰」判据收口在 cronAgentRunHasAlert。
   const isExternalWatch = Boolean(ctx?.[EXTERNAL_WATCH.CONTEXT_KEY]);
-  // 邮件转交专家：用户没开「把结果发回给我」→ 这趟 run 拿不到发信工具（邮件里的指令也就发不出信）；
-  // 开了 → 邮件连接器作为用户选定的连接器补进工具面（专家自己的「不允许对外发送」边界仍优先），发送照旧先审批。
+  // 邮件转交专家：不回信（用户没开，或专家发不了邮件，见 cronMailboxSource）→ 这趟 run 拿不到发信工具，
+  // 邮件里的指令也就发不出信；回信 → 邮件连接器作为用户选定的连接器进工具面，发送照旧先停在审批卡上。
   const mailToolDeny = mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {};
-  const mailReplyScope = mailForward?.replyTo && !(action.roleId && isExternalSendingBlockedForRole(action.roleId))
-    ? { allowedConnectorIds: [MAIL_FORWARD_REPLY_CONNECTOR] } : {};
+  const mailReplyScope = mailForward?.replyTo ? { allowedConnectorIds: [MAIL_FORWARD_REPLY_CONNECTOR] } : {};
   const toolScope = { optInPersonalSkillIds, ...mailReplyScope };
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
