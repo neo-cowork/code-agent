@@ -353,6 +353,7 @@ export function getDeferredToolsSummary(
   // key-gated 工具不进可调用索引（列了模型也调不成，与上方 T3b 同一条「不宣传走不通的路」原则）。
   // 设置页有入口的那几个改在末尾用能力名提示怎么打开，工具名不出现在那一行。
   const summaryMetas = DEFERRED_TOOLS_META
+    .filter((meta) => !meta.omitFromPromptSummary)
     .filter((meta) => meta.name !== 'decide' || isDecideToolAvailable())
     .filter((meta) => isToolAvailable(meta.name));
   const grouped = new Map<string, string[]>();

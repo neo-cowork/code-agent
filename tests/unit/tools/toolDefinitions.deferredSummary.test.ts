@@ -132,6 +132,11 @@ describe('getDeferredToolsSummary MCP name index (GAP-008)', () => {
     expect(getDeferredToolsSummary([], [])).toContain('Browser');
   });
 
+  it('advertises no deferred tools or setup hints for an empty guest list', () => {
+    expect(getDeferredToolsSummary([], [], undefined, true)).toBe('');
+    expect(getDeferredToolsSummary([], undefined, undefined, true)).toBe('');
+  });
+
   // 压测预算须卡在名字档与全量档之间，且对 keyless（CI 形）与 keyed 两态都成立
   // （2026-10-17 实测：名字档两态 ~604 / ~476，全量档两态均 ~2.5k+；600→700 的
   // 重校准史见 #2495）。key 状态由文件级 configService mock 钉死，本测试不读真机。
