@@ -133,6 +133,8 @@ export interface RuntimeContext {
   readonly allowedToolNames?: string[];
   readonly foregroundToolFace?: boolean;
   readonly foregroundAutoMcpServerIds?: readonly string[];
+  /** 通道访客轮标记（见 AgentRunOptions.channelGuest）。 */
+  readonly channelGuest?: import('../../../shared/contract/channel').ChannelGuestTurn;
 
   // --- Turn 级状态切片（ADR-038 批3a，写操作走 TurnState 方法）---
   readonly turn: TurnState;

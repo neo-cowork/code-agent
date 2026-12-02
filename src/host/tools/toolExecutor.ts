@@ -73,7 +73,7 @@ import { formatRunPolicyDenial, isForegroundExcelNonReadParams } from './runPoli
 import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/subagentToolRuntime';
 import { finalizeSurfaceAwareToolResult } from './artifacts/surfaceExecutionToolResultPipeline';
 import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk } from './toolExecutorDecisionTrace';
-import { checkBrowserShellDetour, recordBrowserShellNavigation } from './browserShellDetourGate';
+import { checkBrowserShellDetour, checkKeptWindowShellFetch, recordBrowserShellNavigation } from './browserShellDetourGate';
 import { checkNeoTagToolGuard } from './neoTagToolGuard';
 import type { PermissionMode } from '../permissions/modes';
 import {
@@ -419,6 +419,8 @@ export interface ExecuteOptions {
   foregroundToolFace?: boolean;
   foregroundAutoMcpServerIds?: readonly string[];
   requestToolNames?: readonly string[];
+  // 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。
+  channelGuest?: import('../../shared/contract/channel').ChannelGuestTurn;
   // strict skill 流程面（create-role/edit-role）的 canonical 工具名：白名单判定的
   // 合法补充（与 toolScope 同档，不放宽显式 deny）。边界内工具不被前台白名单拦（FB-327）。
   skillBoundaryAllowedTools?: readonly string[];
@@ -918,6 +920,13 @@ export class ToolExecutor {
 
     const browserShellDetour = checkBrowserShellDetour(this.runContext?.browserShellDetour, policyToolName, params.command, bashWorkingDirectory);
     if (browserShellDetour) return browserShellDetour;
+    const keptWindowDetour = await checkKeptWindowShellFetch(policyToolName, params.command, async () => {
+      if (!effectiveSessionId) return undefined;
+      // Dynamic: loading the registry initializes the browser pool.
+      const { getKeptBrowserRegistry } = await import('../services/surfaceExecution/keptBrowserRegistry');
+      return getKeptBrowserRegistry().getParkedAlive(effectiveSessionId)?.url;
+    }, this.runContext?.browserShellDetour?.userShellFetchOrigins);
+    if (keptWindowDetour) return keptWindowDetour;
 
     // 槽隔离：默认拒读其它 CODE_AGENT_HOME / 数据目录槽。folder-trust 不管这件事。
     // 放在审批之前，避免先弹确认再硬拒；覆盖 Read/Glob/Grep/LS 这类结构化参数工具。
@@ -1423,6 +1432,7 @@ export class ToolExecutor {
       foregroundToolFace: options.foregroundToolFace,
       foregroundAutoMcpServerIds: options.foregroundAutoMcpServerIds,
       requestToolNames: options.requestToolNames,
+      channelGuest: options.channelGuest,
       skillDiscoveryService: options.skillDiscoveryService,
       telemetryCollector: this.telemetryCollector,
       planningService: options.planningService,

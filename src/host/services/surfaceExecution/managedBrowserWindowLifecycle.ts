@@ -47,7 +47,7 @@ export async function releaseManagedBrowserWindow(input: {
 }): Promise<void> {
   const { binding, stillShared, keptRegistry } = input;
   const { browserService, serviceKey, identity } = binding;
-  const activeTab = browserService.getActiveTab();
+  let activeTab = browserService.getActiveTab();
   if (
     input.lastPageStore
     && identity.agentId !== SURFACE_USER_BROWSER_AGENT_ID
@@ -67,8 +67,13 @@ export async function releaseManagedBrowserWindow(input: {
     .some((entry) => entry?.serviceKey === serviceKey && entry.state === 'kept');
   // Record the park even if the panel currently has a user binding to this window.
   // Explicit Stop and timeout do not set parkForTakeover; only endRun does.
-  if (input.parkForTakeover && !alreadyParked && serviceKey !== input.personalServiceKey
-    && browserService.isRunning() && activeTab?.url) {
+  const parkTakeover = Boolean(input.parkForTakeover && !alreadyParked && serviceKey !== input.personalServiceKey
+    && browserService.isRunning() && activeTab?.url);
+  // Both records below keep the title for reopen and handoff wording: take it from the live page.
+  if (activeTab && (parkTakeover || (!stillShared && keptRegistry.isKeptServiceAlive(serviceKey)))) {
+    activeTab = await browserService.getLiveActiveTab() ?? activeTab;
+  }
+  if (parkTakeover && activeTab) {
     keptRegistry.register({
       conversationId: identity.conversationId,
       serviceKey,
