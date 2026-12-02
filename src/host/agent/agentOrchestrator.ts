@@ -1068,6 +1068,7 @@ export class AgentOrchestrator {
       allowedToolNames: boundaryAllowedToolNames,
       foregroundToolFace: options?.foregroundToolFace === true && !roleToolBoundary,
       foregroundAutoMcpServerIds: options?.foregroundAutoMcpServerIds,
+      channelGuest: options?.channelGuest,
       telemetryAdapter,
       persistMessage: sessionId
         ? async (message: Message) => {
