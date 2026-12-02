@@ -15,6 +15,7 @@ import { encodeModelFallbackNotice } from '../../src/renderer/components/feature
 import { formatProviderFallbackToast } from '../../src/renderer/components/ProviderStatusNotice.tsx';
 import type { ProviderFallbackEvent } from '../../src/shared/ipc';
 import { zh } from '../../src/renderer/i18n/zh';
+import { en } from '../../src/renderer/i18n/en';
 
 const fallbackCopy = zh.rendererHumanPipe.fallbackBanner;
 
@@ -134,7 +135,7 @@ export function buildModelStrategyFallbackVisibilityResult(): ModelStrategyFallb
     reason: 'Moonshot API error: 503 service unavailable',
     category: 'provider_unavailable',
     strategy: 'adaptive-provider-fallback',
-  } satisfies ProviderFallbackEvent, zh);
+  } satisfies ProviderFallbackEvent, zh, 'zh', {});
 
   const mainTaskToast = formatProviderFallbackToast({
     from: { provider: 'zhipu', model: 'glm-4.7-flash' },
@@ -142,7 +143,16 @@ export function buildModelStrategyFallbackVisibilityResult(): ModelStrategyFallb
     reason: 'Zhipu API error: 429 rate limit exceeded',
     category: 'rate_limit',
     strategy: 'adaptive-main-task-recovery',
-  } satisfies ProviderFallbackEvent, zh);
+  } satisfies ProviderFallbackEvent, zh, 'zh', {});
+
+  // 自定义服务：未命名的显示本地化兜底名，起了名的显示名字，两种语言都不露 custom-* id。
+  const customProviderToasts = (['zh', 'en'] as const).map((language) => formatProviderFallbackToast({
+    from: { provider: 'custom-provider', model: 'relay-model' },
+    to: { provider: 'custom-provider-2', model: 'backup-model' },
+    reason: 'Relay API error: 503 service unavailable',
+    category: 'provider_unavailable',
+    strategy: 'adaptive-provider-fallback',
+  } satisfies ProviderFallbackEvent, language === 'zh' ? zh : en, language, { 'custom-provider-2': '公司内网' }));
 
   const checks: Record<string, boolean> = {
     // 2026-08-27：#1409 把 FallbackBanner 文案整体进 i18n 人话词表，这里改为引用词表而不是钉技术串——
@@ -187,6 +197,8 @@ export function buildModelStrategyFallbackVisibilityResult(): ModelStrategyFallb
       && !capabilityCollapsedHtml.includes('zhipu/glm-4.5v'),
     providerToastUsesStrategyMode: providerToast === '自动策略恢复：moonshot/kimi-k2.5 服务不可用，已切换到 deepseek/deepseek-v4-flash 继续任务',
     providerToastShowsMainTaskRecovery: mainTaskToast === '回到主任务模型：zhipu/glm-4.7-flash 触发限流，已回到 moonshot/kimi-k2.5 继续任务',
+    providerToastNamesCustomProviders: customProviderToasts[0] === '自动策略恢复：自定义模型服务/relay-model 服务不可用，已切换到 公司内网/backup-model 继续任务'
+      && customProviderToasts[1] === 'Auto strategy recovery: Custom provider/relay-model service unavailable, switched to 公司内网/backup-model to continue',
   };
   const failedChecks = Object.entries(checks)
     .filter(([, passed]) => !passed)
@@ -200,6 +212,7 @@ export function buildModelStrategyFallbackVisibilityResult(): ModelStrategyFallb
     evidence: [
       'FallbackBanner renders strategy label, provider identity, trace groups, exhausted chain, and disabled tool policy',
       'ProviderStatusNotice uses the same strategy labels for provider fallback and main-task recovery toasts',
+      'ProviderStatusNotice names custom providers by their display name in zh and en toasts',
     ],
   };
 }

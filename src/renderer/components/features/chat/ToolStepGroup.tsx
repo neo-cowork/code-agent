@@ -23,6 +23,7 @@ import {
   classifyToolName,
   humanizeToolGroupLabel,
   humanizeToolStep,
+  humanizeApprovedToolAction,
   classifyToolCall,
   parseDelegateSessionReceipt,
   isInternalStreamTool,
@@ -311,14 +312,17 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     const statusLabel = superseded
       ? p.settledSuperseded
       : timedOut ? p.settledTimeout : denied ? p.settledDenied : p.settledAllowed;
-    const humanizedStep = humanizeToolStep(
-      request.tool,
-      requestDetails,
-      t,
-      toolCall.shortDescription,
-      denied || timedOut ? 'failed' : 'completed',
-      toolCall.stepLabel,
-    );
+    // 批了但没成功（失败或还没结果）：回执只说批准了什么，不用完成时；结论由失败行给一次。
+    const humanizedStep = denied || timedOut || toolCall.success === true
+      ? humanizeToolStep(
+        request.tool,
+        requestDetails,
+        t,
+        toolCall.shortDescription,
+        denied || timedOut ? 'failed' : 'completed',
+        toolCall.stepLabel,
+      )
+      : humanizeApprovedToolAction(request.tool, requestDetails, t, toolCall.stepLabel);
     const connectorLabel = getHumanToolLabel({
       toolName: request.tool,
       labels: t.receiptPresentation.humanToolLabels,

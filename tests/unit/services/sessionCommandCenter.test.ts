@@ -1026,7 +1026,7 @@ describe('SessionCommandCenter idle expiry', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: waited more than 30 seconds for your approval, cancelled',
+      detail: 'Background task failed: waited more than 30 seconds for your approval and was cancelled. You can retry it.',
     });
     expect(manager.cancelBackgroundTask).toHaveBeenCalledTimes(1);
     expect(manager.cancelBackgroundTask).toHaveBeenCalledWith(spawned.task.id, 'idle-reaped');
@@ -1065,7 +1065,7 @@ describe('SessionCommandCenter idle expiry', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: waited more than 30 seconds for your approval, cancelled',
+      detail: 'Background task failed: waited more than 30 seconds for your approval and was cancelled. You can retry it.',
     });
     center.dispose();
   });
@@ -1096,7 +1096,7 @@ describe('SessionCommandCenter idle expiry', () => {
     }
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: waited more than 30 seconds for your approval, cancelled',
+      detail: 'Background task failed: waited more than 30 seconds for your approval and was cancelled. You can retry it.',
     });
     expect(manager.cancelBackgroundTask).toHaveBeenCalledTimes(1);
     center.dispose();

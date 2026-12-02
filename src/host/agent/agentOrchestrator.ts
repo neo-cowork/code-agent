@@ -1067,6 +1067,7 @@ export class AgentOrchestrator {
       deniedToolNames,
       allowedToolNames: boundaryAllowedToolNames,
       foregroundToolFace: options?.foregroundToolFace === true && !roleToolBoundary,
+      foregroundAutoMcpServerIds: options?.foregroundAutoMcpServerIds,
       telemetryAdapter,
       persistMessage: sessionId
         ? async (message: Message) => {
