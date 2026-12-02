@@ -1,15 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ToolDefinition } from '../../../src/shared/contract';
+import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 
 const infoSpy = vi.fn();
-vi.mock('../../../src/host/services/infra/logger', () => ({
-  createLogger: () => ({
-    info: infoSpy,
-    debug: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  }),
-}));
+vi.mock(import('../../../src/host/services/infra/logger'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    createLogger: (...args: Parameters<typeof actual.createLogger>) => Object.assign(actual.createLogger(...args), {
+      info: infoSpy,
+      debug: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    }),
+  };
+});
 vi.mock('../../../src/host/observability/posthogNode', () => ({ trackNode: vi.fn() }));
 
 const {
@@ -36,6 +41,31 @@ const tool = (name: string): ToolDefinition => ({
 });
 
 describe('toolRunPolicy', () => {
+  it.each([
+    { list: 'empty', allowedToolNames: [] },
+    { list: 'absent', allowedToolNames: undefined },
+  ])('keeps the guest list exact when it is $list', async ({ allowedToolNames }) => {
+    const { AgentLoop } = await import('../../../src/host/agent/agentLoop');
+    const loop = new AgentLoop({
+      modelConfig: { provider: 'openai', model: 'test-model', apiKey: 'test' },
+      toolExecutor: {} as RuntimeContext['toolExecutor'],
+      messages: [], onEvent: vi.fn(), sessionId: 'guest-tool-policy',
+      workingDirectory: '/tmp', memoryMode: 'off', enableHooks: false, persistLongTermMemory: false,
+      allowedToolNames,
+      channelGuest: { senderId: 'guest', trustVia: 'pairing' },
+      toolScope: { allowedConnectorIds: ['tmeet'] },
+    });
+    const guest = (loop as unknown as { ctx: RuntimeContext }).ctx;
+    const trusted = { ...guest, channelGuest: undefined };
+    const tools = [tool('Read'), tool('ToolSearch'), tool('tmeetMeetingList')];
+
+    expect(filterToolsByRunPolicy(tools, guest)).toEqual([]);
+    expect(isToolDeniedForRun(guest, 'Read')).toBe(true);
+    expect(isToolDeniedForRun(guest, 'tmeetMeetingList')).toBe(true);
+    expect(filterToolsByRunPolicy(tools, trusted)).toEqual(tools);
+    expect(isToolDeniedForRun(trusted, 'Read')).toBe(false);
+  });
+
   it('filters denied tools case-insensitively for a run', () => {
     const ctx = {
       deniedToolNames: ['ask_user_question', 'AskUserQuestion'],

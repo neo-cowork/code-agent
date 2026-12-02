@@ -6,6 +6,7 @@ import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_I
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
+import { isSkillDraftChatIntent } from './skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
 import { isRoleProactivityChatIntent } from './roleProactivityChatIntent';
 import { createLogger } from '../services/infra/logger';
@@ -129,6 +130,11 @@ export function getSessionCommandCenterTurnRulesForPrompt(prompt: string): strin
     '若只是询问如何创建、解释功能、讨论故障或开发工作，直接回答或处理原请求，不调用 schedule_task；启用、删除、列出已有任务也不调用。单次提醒联系某人等提醒事项仍走提醒事项路径。',
     '</schedule_task_draft>',
   ].join('\n'));
+  if (isSkillDraftChatIntent(prompt)) rules.push(
+    'When the user describes a workflow and asks to draft or preview a skill, call propose_skill with the workflow in the user’s language. ' +
+    'Use the tool result to explain what is ready and that saving requires the user’s confirmation. ' +
+    'Use this draft workflow instead of writing files, delegating, or pasting a text-only draft.',
+  );
   return rules;
 }
 
@@ -204,6 +210,7 @@ export function getTextForegroundToolNamesForPrompt(
   // 只在相关请求命中时进 allowlist，避免每轮挂载写工具 schema。
   if (isRoleProactivityChatIntent(prompt)) extras.push('set_role_proactivity');
   if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');
+  if (isSkillDraftChatIntent(prompt)) extras.push('propose_skill');
   // 无意图命中时零副作用（不触 configService/registry）。
   extras.push(...getNativeConnectorToolNamesForIntent({ userText: prompt, allowedConnectorIds, priorMessages }));
   extras.push(...getImageAnalyzeToolNamesForTurn(imageTurn));

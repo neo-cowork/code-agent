@@ -1,29 +1,21 @@
 import type { ChannelGuestTurn, ToolDefinition } from '../../shared/contract';
 import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
 
-const GUEST_FORBIDDEN_TOOL_NAME = /(?:bash|browser|computer|mcp|cron|schedul|delegate|spawn|agent|workflow|terminal|shell)/i;
-
-function isGuestChannelToolAllowed(tool: ToolDefinition): boolean {
-  return tool.permissionLevel === 'read'
-    && tool.source !== 'mcp'
-    && !GUEST_FORBIDDEN_TOOL_NAME.test(tool.name);
-}
+const GUEST_ALLOWED_TOOL_NAMES = [] as const;
+const guestAllowedNames = new Set(GUEST_ALLOWED_TOOL_NAMES.map((name: string) => name.toLowerCase()));
 
 /** Selects the strict allowlist consumed by the existing run-policy tool gate. */
 export function selectGuestChannelAllowedToolNames(tools: readonly ToolDefinition[]): string[] {
-  return tools.filter(isGuestChannelToolAllowed).map((tool) => tool.name);
+  return tools.filter((tool) => guestAllowedNames.has(tool.name.toLowerCase())).map((tool) => tool.name);
 }
 
-/** Abilities a guest may be told about; each is named only when one of its tools is on this turn's allowlist. */
-const GUEST_ABILITIES: ReadonlyArray<{ readonly ability: string; readonly tools: readonly string[] }> = [
-  { ability: 'reading files on this computer', tools: ['Read', 'Glob', 'ListDirectory', 'ReadDocument', 'read_pdf', 'read_docx', 'read_xlsx'] },
-  { ability: 'reading the calendar and reminders', tools: ['calendar', 'reminders'] },
-  { ability: 'reading mail', tools: ['mail'] },
-  { ability: 'recalling saved memory and earlier conversations', tools: ['MemoryRead', 'memory_search', 'EpisodicRecall', 'History'] },
-];
+type GuestAllowedToolName = typeof GUEST_ALLOWED_TOOL_NAMES[number];
+/** Each ability is named only when all of its tools are on this turn's allowlist. */
+const GUEST_ABILITIES: ReadonlyArray<{ readonly ability: string; readonly tools: readonly GuestAllowedToolName[] }> = [];
 
 const GUEST_UNAVAILABLE = 'web search or browsing, running commands, operating the computer, '
-  + 'creating, changing or sending anything, background or scheduled tasks';
+  + 'creating, changing or sending anything, background or scheduled tasks, '
+  + 'reading this computer\'s files, mail, calendar, reminders, clipboard, saved memory or earlier conversations';
 
 /**
  * Worded to the guest ("you"): the refusal reply talks to them, not about them.
@@ -58,7 +50,7 @@ export function buildGuestChannelAccessNote(
   const language = detectMessageLanguage(userText) ?? (uiLocale === 'en-US' ? 'en' : 'zh');
   const allowed = new Set(allowedToolNames.map((name) => name.toLowerCase()));
   const abilities = GUEST_ABILITIES
-    .filter(({ tools }) => tools.some((tool) => allowed.has(tool.toLowerCase())))
+    .filter(({ tools }) => tools.length > 0 && tools.every((tool: string) => allowed.has(tool.toLowerCase())))
     .map(({ ability }) => ability);
   return [
     '[Guest access]',

@@ -106,7 +106,7 @@ type ToolCategory =
   | 'webSearch' | 'webFetch' | 'mcpChannel' | 'mcp'
   | 'subagentSpawn' | 'subagentMessage' | 'agentConversation' | 'todo' | 'planUpdate' | 'planRead'
   | 'delegateSession' | 'listSessionCandidates' | 'delegateTask' | 'taskStatus' | 'steerTask' | 'cancelTask'
-  | 'taskManager' | 'skill' | 'screenshot' | 'computerUse' | 'browserAction'
+  | 'taskManager' | 'skill' | 'skillDraft' | 'screenshot' | 'computerUse' | 'browserAction'
   | 'askUser' | 'memoryStore' | 'memorySearch' | 'toolSearch' | 'unknown';
 
 const READ_TOOLS = new Set(['Read', 'read_file', 'read_pdf', 'read_xlsx', 'ReadDocument']);
@@ -206,6 +206,7 @@ export function classifyToolName(name: string): ToolCategory {
   if (PLAN_READ_TOOLS.has(name)) return 'planRead';
   if (TASK_MANAGER_TOOLS.has(name)) return 'taskManager';
   if (SKILL_TOOLS.has(name)) return 'skill';
+  if (name === 'propose_skill') return 'skillDraft';
   if (SCREENSHOT_TOOLS.has(name)) return 'screenshot';
   if (COMPUTER_TOOLS.has(name)) return 'computerUse';
   if (BROWSER_TOOLS.has(name)) return 'browserAction';
@@ -743,6 +744,8 @@ function buildToolStep(
       return h.planRead;
     case 'taskManager':
       return h.taskManager;
+    case 'skillDraft':
+      return t.toolStepHumanize.skillDraft[status];
     case 'skill': {
       // Skill schema 用 command 传技能名；历史/别名可能用 skill / name
       const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';
