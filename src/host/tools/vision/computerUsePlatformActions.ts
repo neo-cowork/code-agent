@@ -247,7 +247,7 @@ export async function executeMacOSAction(rawAction: ComputerAction): Promise<Too
       let postBatchObserve: unknown = null;
       if (action.observeAfter) {
         postBatchObserve = await getComputerSurface()
-          .observe({ includeScreenshot: false })
+          .observe({ includeScreenshot: false, consent: 'may-prompt' })
           .catch(() => null);
       }
       return {

@@ -34,6 +34,7 @@ import {
   type ComputerSurfacePreflightBlock,
 } from './computerSurfaceSafety';
 import { BackgroundAxBridge } from './backgroundAxBridge';
+import type { SystemEventsReadConsent } from './systemEventsReadGuard';
 import {
   backgroundCgEventMetadata,
   formatAppDiagnosis,
@@ -154,7 +155,7 @@ class DesktopComputerSurface {
     return this.lastAnalyzedImageDims;
   }
 
-  async observe(options: { includeScreenshot?: boolean; targetApp?: string } = {}): Promise<ComputerSurfaceSnapshot> {
+  async observe(options: { includeScreenshot?: boolean; targetApp?: string; consent?: SystemEventsReadConsent } = {}): Promise<ComputerSurfaceSnapshot> {
     if (options.targetApp && this.isReadBlockedApp(options.targetApp)) {
       const blocked = this.buildDeniedAppBlock('observe');
       const snapshot = {
@@ -172,8 +173,8 @@ class DesktopComputerSurface {
     const snapshot: ComputerSurfaceSnapshot = {
       capturedAtMs: Date.now(),
       ...(options.targetApp && this.canUseBackgroundSurface()
-        ? await getTargetComputerSurfaceContext(options.targetApp)
-        : await getFrontmostComputerSurfaceContext()),
+        ? await getTargetComputerSurfaceContext(options.targetApp, options.consent)
+        : await getFrontmostComputerSurfaceContext(options.consent)),
     };
 
     if (options.includeScreenshot && process.platform === 'darwin') {
@@ -216,7 +217,7 @@ class DesktopComputerSurface {
     return this.backgroundAxBridge.executeAction(action);
   }
 
-  async listBackgroundElements(action: ComputerSurfaceAction): Promise<ComputerSurfaceActionResult> {
+  async listBackgroundElements(action: ComputerSurfaceAction, consent?: SystemEventsReadConsent): Promise<ComputerSurfaceActionResult> {
     const targetApp = action.targetApp;
     if (!targetApp) {
       return {
@@ -236,10 +237,10 @@ class DesktopComputerSurface {
       return this.deniedAppActionResult('accessibility read');
     }
 
-    return this.backgroundAxBridge.listElements(action);
+    return this.backgroundAxBridge.listElements(action, consent);
   }
 
-  async locateBackgroundElement(action: ComputerSurfaceAction): Promise<ComputerSurfaceActionResult> {
+  async locateBackgroundElement(action: ComputerSurfaceAction, consent?: SystemEventsReadConsent): Promise<ComputerSurfaceActionResult> {
     const targetApp = action.targetApp;
     if (!targetApp) {
       return {
@@ -254,7 +255,7 @@ class DesktopComputerSurface {
       };
     }
 
-    const listResult = await this.listBackgroundElements(action);
+    const listResult = await this.listBackgroundElements(action, consent);
     return this.backgroundAxBridge.locateElementFromList(action, listResult);
   }
 
@@ -494,6 +495,7 @@ class DesktopComputerSurface {
     }
 
     const before = await this.observe({
+      consent: 'may-prompt',
       targetApp: actionMode === 'background_ax' || actionMode === 'background_cgevent'
         ? action.targetApp
         : undefined,
@@ -773,7 +775,7 @@ class DesktopComputerSurface {
     }
 
     if (action.targetApp && !isComputerSurfaceLaunchAction(action.action)) {
-      const targetStatus = await getComputerSurfaceProcessStatus(action.targetApp);
+      const targetStatus = await getComputerSurfaceProcessStatus(action.targetApp, 'may-prompt');
       if (targetStatus.permissionDenied) {
         return {
           failureKind: 'permission_denied',
@@ -817,6 +819,7 @@ class DesktopComputerSurface {
   ): Promise<WorkbenchActionTrace> {
     const targetApp = typeof trace.params?.targetApp === 'string' ? trace.params.targetApp : undefined;
     const after = await this.observe({
+      consent: 'may-prompt',
       targetApp: trace.mode === 'background_ax' || trace.mode === 'background_cgevent'
         ? targetApp || trace.before?.appName || undefined
         : undefined,

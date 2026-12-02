@@ -5,6 +5,7 @@
 import React, { useState, lazy, Suspense } from 'react';
 import { Play, Copy, Check, RotateCcw } from 'lucide-react';
 import { isHostReasonPayload, type ToolCall } from '@shared/contract';
+import { SYSTEM_EVENTS_NOT_GRANTED } from '@shared/contract/desktop';
 import {
   buildToolResultMediaAssets,
   type SessionMediaContext,
@@ -612,6 +613,10 @@ export function getBrowserComputerNextSteps(
           includeScreenshot: false,
         });
         if (response?.success) {
+          const snapshot = isRecord(response.data) ? response.data.snapshot : null;
+          const appName = isRecord(snapshot) && typeof snapshot.appName === 'string' ? snapshot.appName : '';
+          const skipped = windowReadSkippedOutcome(snapshot, appName && `${recovery.frontmostApp}: ${appName}`, recovery);
+          if (skipped) return skipped;
           return {
             status: 'success',
             text: [
@@ -642,6 +647,9 @@ export function getBrowserComputerNextSteps(
             limit: 12,
           });
           if (response?.success) {
+            const metadata = isRecord(response.data) ? response.data.metadata : null;
+            const skipped = windowReadSkippedOutcome(metadata, `${recovery.targetApp}: ${targetApp}`, recovery);
+            if (skipped) return skipped;
             return {
               status: 'success',
               text: [
@@ -861,6 +869,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function formatRecoveryFailure(title: string): string {
   return title;
+}
+
+// 未授权时被动读取不读窗口内容，只带 windowReadCode；不能当成「已观察 / 已准备」交付。
+function windowReadSkippedOutcome(
+  read: unknown,
+  appLine: string,
+  copy: RecoveryCopy,
+): BrowserComputerRecoveryOutcome | null {
+  if (!isRecord(read) || read.windowReadCode !== SYSTEM_EVENTS_NOT_GRANTED) return null;
+  return {
+    status: 'failed',
+    text: [copy.windowReadNotGranted, appLine].filter(Boolean).join('\n'),
+  };
 }
 
 function summarizeComputerSurfaceState(data: unknown, copy: RecoveryCopy): string[] {
