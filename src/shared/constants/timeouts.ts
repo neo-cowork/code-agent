@@ -86,6 +86,12 @@ export const AUTH_TIMEOUTS = {
    * getSession() 全部排队到 undici 默认的 300 s；必须小于 SESSION_FETCH_MS，「重试」才能在预算内发出新的刷新。
    */
   SUPABASE_AUTH_REQUEST_MS: 3_000,
+  /**
+   * 按需重校验超出 SESSION_FETCH_MS 但认证后端连得上时，再等同一个 getSession() 的时长。
+   * auth-js 在会话锁里按 200 ms 起翻倍的退避重试刷新（30 s 窗口内两次之间最长 12.8 s），
+   * 网络刚恢复时的「重试」可能正好落在退避里；5 s + 10 s 覆盖最长一次退避。
+   */
+  REVALIDATE_REACHABLE_EXTRA_MS: 10_000,
 } as const;
 
 /** 服务初始化超时 */

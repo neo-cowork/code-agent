@@ -764,6 +764,7 @@ export interface Database {
 
 let supabaseInstance: SupabaseClient<Database> | null = null;
 let supabaseConfig: { url: string; anonKey: string } | null = null;
+let supabaseFetch: typeof globalThis.fetch | null = null;
 
 export type SupabaseConfigSource = 'env' | 'settings' | 'default';
 
@@ -868,6 +869,8 @@ export function initSupabase(url: string, anonKey: string): SupabaseClient<Datab
   }
 
   supabaseConfig = { url: normalizedUrl, anonKey: normalizedAnonKey };
+  const fetchImpl = createSupabaseFetch(normalizedUrl);
+  supabaseFetch = fetchImpl;
   const secureStorage = getSecureStorage();
 
   supabaseInstance = createClient<Database, 'public', 'public'>(normalizedUrl, normalizedAnonKey, {
@@ -919,7 +922,7 @@ export function initSupabase(url: string, anonKey: string): SupabaseClient<Datab
       transport: realtimeTransport,
     },
     global: {
-      fetch: createSupabaseFetch(normalizedUrl),
+      fetch: fetchImpl,
       headers: {
         'X-Client-Info': 'code-agent-electron',
       },
@@ -965,6 +968,23 @@ export function isSupabaseInitialized(): boolean {
 
 export function getSupabaseConfig(): { url: string; anonKey: string } | null {
   return supabaseConfig;
+}
+
+/**
+ * 认证后端此刻连不连得上：任何 HTTP 响应都算（401/404 也说明网络通）。直接发请求、不经过 auth-js 的
+ * 会话锁；走 createSupabaseFetch，挂住时按 SUPABASE_AUTH_REQUEST_MS 截断。未初始化返回 null。
+ */
+export async function isAuthBackendReachable(): Promise<boolean | null> {
+  if (!supabaseConfig || !supabaseFetch) return null;
+  try {
+    const res = await supabaseFetch(new URL('auth/v1/health', `${supabaseConfig.url.replace(/\/+$/, '')}/`).href, {
+      headers: { apikey: supabaseConfig.anonKey },
+    });
+    await res.body?.cancel();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Helper types
