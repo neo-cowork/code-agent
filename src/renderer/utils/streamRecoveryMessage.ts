@@ -48,7 +48,9 @@ export function isSessionActiveForStreamRecovery(session: {
   activeRun?: boolean;
   status?: SessionStatus;
 }): boolean {
-  return Boolean(session.activeRun) && !isTerminalRecoverySessionStatus(session.status);
+  // Background session-work runs can be running outside the primary run registry.
+  const isRunning = session.activeRun === true || session.status === 'running';
+  return isRunning && !isTerminalRecoverySessionStatus(session.status);
 }
 
 export function isStreamRecoveryMessage(message: Message, turnId?: string): boolean {
@@ -164,10 +166,9 @@ export function mergeStreamSnapshotIntoMessages(
     ...turnPrefix,
     buildStreamRecoveryMessage(
       snapshot,
-      // 运行中也会追加用户行（如改道或通话字幕），只有宿主已无 active run 才判回放终态。
-      isSessionActive
-        ? null
-        : snapshot.interruptionReason ?? deriveStreamInterruptionReason(turnPrefix, snapshot.turnId),
+      // Preserve explicit settlement, including when another run is live for this session.
+      snapshot.interruptionReason
+        ?? (isSessionActive ? null : deriveStreamInterruptionReason(turnPrefix, snapshot.turnId)),
     ),
     ...messages.slice(turnEnd),
   ];
