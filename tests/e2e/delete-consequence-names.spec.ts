@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Page } from './fixtures/axeT
 import type { AgentEvent } from '../../src/shared/contract';
 
 // N-FIX-APPROVAL-CARD-DELETE-CONSEQUENCE-NAMES-ONLY-FIRST-FILE（FB-1618）：删除审批卡的
-// 后果行对多目标 rm 点名前 3 个目标并写「等 N 个」，混了通配符的命令一个名字都不写，
+// 后果行对多目标 rm 点名前 3 个目标并写「等 N 个」，混了通配符的命令同时显示确切目标与匹配范围，
 // 单文件删除保持原句。zh/en 各走一遍真实 web 构建（非视觉基线比对），截图前先在页面里
 // 断言 [data-testid="permission-consequence"] 的文本。
 //
@@ -94,7 +94,7 @@ interface DeleteScenario {
   affectedFileCount?: number;
   consequence: string;
   /** 后果行里不许出现的名字（混通配符：第一个目标不许被点名）。 */
-  mustNotName?: string;
+  pattern?: string;
 }
 
 const COPY = {
@@ -114,8 +114,8 @@ const COPY = {
         key: 'mixed-wildcard',
         command: 'rm -rf 旧日志-1.log *.log',
         affectedPath: '/workspace/logs/旧日志-1.log',
-        consequence: '将永久删除多个文件，不进回收站。',
-        mustNotName: '旧日志-1.log',
+        consequence: '将永久删除 旧日志-1.log 和 *.log 匹配的文件，不进回收站。',
+        pattern: '*.log',
       },
       {
         key: 'single-file',
@@ -142,8 +142,8 @@ const COPY = {
         key: 'mixed-wildcard',
         command: 'rm -rf old-log-1.log *.log',
         affectedPath: '/workspace/logs/old-log-1.log',
-        consequence: 'Permanently deletes multiple files without using Trash.',
-        mustNotName: 'old-log-1.log',
+        consequence: 'Permanently deletes old-log-1.log and files matching *.log without using Trash.',
+        pattern: '*.log',
       },
       {
         key: 'single-file',
@@ -208,7 +208,7 @@ for (const language of ['zh', 'en'] as const) {
       const consequence = permissionCard.getByTestId('permission-consequence');
       await expect(consequence).toBeVisible({ timeout: 15_000 });
       await expect(consequence).toHaveText(scenario.consequence);
-      if (scenario.mustNotName) await expect(consequence).not.toContainText(scenario.mustNotName);
+      if (scenario.pattern) await expect(consequence).toContainText(scenario.pattern);
       // 证据行：截图前页面里实际读到的后果行文本。
       console.log(`[delete-consequence-names] ${language} ${scenario.key} permission-consequence = ${JSON.stringify(await consequence.textContent())}`);
 

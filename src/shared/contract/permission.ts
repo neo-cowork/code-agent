@@ -96,6 +96,7 @@ export enum HostReasonCode {
   UploadExpired = 'UPLOAD_EXPIRED',
   ToolArgsInvalid = 'TOOL_ARGS_INVALID',
   ForeignDataDir = 'FOREIGN_DATA_DIR',
+  SubagentStepDenied = 'SUBAGENT_STEP_DENIED',
 }
 
 export interface HostReasonPayload {
