@@ -1077,6 +1077,28 @@ describe('ContextAssembly.buildModelMessages()', () => {
     }
   });
 
+  // 通道访客轮（N-FIX-GUEST-DENIED-TOOL-REPLY）：能力发现块只宣传访客名单里的工具；
+  // 非访客轮（含带白名单的指挥台前台面）照旧，不传 onlyAllowed。
+  it('asks the deferred-tool summary for allowlisted tools only in a channel guest turn', async () => {
+    const allowlist = ['ToolSearch', 'Read', 'ReadDocument'];
+    for (const [channelGuest, onlyAllowed] of [
+      [{ senderId: '7654321', trustVia: 'allowlist' }, true],
+      [undefined, false],
+    ] as const) {
+      vi.mocked(getDeferredToolsSummary).mockClear();
+      const ctx = buildRuntimeContext({
+        enableToolDeferredLoading: true,
+        allowedToolNames: allowlist,
+        channelGuest,
+        messages: [buildMessage(`user-guest-${onlyAllowed}`, 'user', '你能帮我做些什么？')],
+      });
+      await new ContextAssembly(ctx as never).buildModelMessages();
+      const call = vi.mocked(getDeferredToolsSummary).mock.calls.at(-1);
+      expect(call?.[1]).toEqual(allowlist);
+      expect(call?.[3] === true).toBe(onlyAllowed);
+    }
+  });
+
   it('places capability discovery blocks before nice-to-have blocks in the prompt (GAP-023)', async () => {
     // 预算充足时全部块都注入，但顺序必须是能力发现块在前
     vi.mocked(getDeferredToolsSummary).mockReturnValueOnce('browser: deferred tools entry');
