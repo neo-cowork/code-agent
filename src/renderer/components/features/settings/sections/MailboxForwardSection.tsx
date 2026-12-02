@@ -35,14 +35,14 @@ export function MailboxForwardSection(props: { connected: boolean }) {
     let cancelled = false;
     void ipcService.invokeDomain<ForwardState>(IPC_DOMAINS.CONNECTOR, 'mailboxForwardGet')
       .then((loaded) => {
-        if (!cancelled && loaded) setState(loaded);
+        if (!cancelled && Array.isArray(loaded?.allowedSenders)) setState(loaded);
       })
       .catch(() => {
         if (!cancelled) setProblem('saveFailed');
       });
     listRoles()
       .then((entries) => {
-        if (!cancelled) setRoles(entries);
+        if (!cancelled) setRoles(Array.isArray(entries) ? entries : []);
       })
       .catch(() => {
         if (!cancelled) setRoles([]);

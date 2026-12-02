@@ -1,0 +1,429 @@
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import type net from 'node:net';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { SMTPServer } from 'smtp-server';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CRON_EVENT_TRIGGER } from '../../../src/shared/constants/cronEventTrigger';
+import { MAILBOX_FORWARD } from '../../../src/shared/constants/mailbox';
+import type { CronMailForwardRoute } from '../../../src/shared/contract/cron';
+import type { MailboxConnectionSettings, MailboxForwardSettings } from '../../../src/shared/contract/settings';
+import type { IPCRequest, IPCResponse } from '../../../src/shared/ipc';
+
+vi.unmock('better-sqlite3');
+
+const UID_VALIDITY = 7;
+
+interface FakeMail { uid: number; subject: string; from: string; seen: boolean; messageId: string; body?: string; pdf?: boolean }
+
+const state = vi.hoisted(() => ({
+  address: 'self@example.com',
+  db: null as Database.Database | null,
+  dataDir: '',
+  inbox: [] as FakeMail[],
+  uidValidity: 7,
+  ignoreSinceUid: false,
+  forward: undefined as MailboxForwardSettings | undefined,
+  logs: [] as string[],
+  connectorCalls: [] as Array<{ action: string; args: Record<string, unknown> }>,
+  sessions: [] as Array<{ action: { roleId?: string }; mailForward?: CronMailForwardRoute }>,
+  roleContext: [] as Array<string | undefined>,
+  orchestrator: {
+    setExecutionTopology: () => undefined,
+    sendMessage: null as unknown as ReturnType<typeof import('vitest')['vi']['fn']>,
+    getMessages: null as unknown as ReturnType<typeof import('vitest')['vi']['fn']>,
+  },
+}));
+state.orchestrator.sendMessage = vi.fn();
+state.orchestrator.getMessages = vi.fn();
+const ADDRESS = state.address;
+
+// Only the mailbox connector (its IMAP side) is faked. CronService, CronEventTrigger,
+// CronMailPoller, the mailbox source and the host-managed job sync are production code.
+vi.mock('../../../src/host/connectors/registry', () => ({
+  getConnectorRegistry: () => ({
+    get: (id: string) => id !== 'mailbox' ? undefined : {
+      id: 'mailbox',
+      execute: async (action: string, args: Record<string, unknown>) => {
+        state.connectorCalls.push({ action, args });
+        if (action === 'get_status') return { data: { configured: true, connected: true, address: state.address } };
+        if (action === 'list_messages') {
+          const sameValidity = args.uidValidity === undefined || args.uidValidity === state.uidValidity;
+          const since = !state.ignoreSinceUid && sameValidity && typeof args.sinceUid === 'number' ? args.sinceUid : 0;
+          const messages = state.inbox
+            .filter((mail) => mail.uid > since)
+            .sort((left, right) => right.uid - left.uid)
+            .slice(0, Number(args.limit))
+            .map(({ uid, subject, from, seen, messageId }) => ({ uid, subject, from, seen, messageId, dateMs: Date.now() }));
+          return { data: { uidValidity: state.uidValidity, uidValidityChanged: !sameValidity, messages } };
+        }
+        if (action === 'read_message') {
+          const mail = state.inbox.find((item) => item.uid === args.uid);
+          const dir = String(args.attachmentDir);
+          const attachments = [];
+          if (mail?.pdf) {
+            const file = path.join(dir, 'contract.pdf');
+            fs.writeFileSync(file, '%PDF-1.4 hermetic contract');
+            attachments.push({ name: 'contract.pdf', path: file, bytes: 26 });
+          }
+          return { data: { uid: args.uid, text: mail?.body ?? '', attachments, skipped: [] } };
+        }
+        throw new Error(`unexpected mailbox action ${action}`);
+      },
+    },
+  }),
+}));
+vi.mock('../../../src/host/platform', () => ({
+  ipcHost: { handle: (_channel: string, _handler: (event: unknown, request: IPCRequest) => Promise<IPCResponse>) => undefined },
+}));
+vi.mock('../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({ getDb: () => state.db, listRecordedWorkingDirectories: () => [] }),
+}));
+vi.mock('../../../src/host/channels/channelManager', () => ({ getChannelManager: () => new EventEmitter() }));
+vi.mock('../../../src/host/services/infra/logger', () => {
+  const record = (level: string) => (message: string) => { state.logs.push(`${level} ${message}`); };
+  const logger = { info: record('INFO'), warn: record('WARN'), error: record('ERROR'), debug: () => undefined };
+  return { createLogger: () => logger, logger, default: logger };
+});
+vi.mock('../../../src/host/services/core/configService', () => {
+  const mailbox: MailboxConnectionSettings = {
+    address: state.address, imapHost: '127.0.0.1', imapPort: 993, smtpHost: '127.0.0.1', smtpPort: 465, authCodeRef: 'secureref:mailbox.authCode',
+  };
+  return {
+    getConfigService: () => ({
+      onSettingsUpdated: () => undefined,
+      getSettings: () => ({ ui: { language: 'zh' }, connectors: { enabledNative: [], mailbox, mailboxForward: state.forward } }),
+      updateSettings: async (patch: { connectors?: { mailboxForward?: MailboxForwardSettings } }) => {
+        if (patch.connectors?.mailboxForward) state.forward = patch.connectors.mailboxForward;
+      },
+      getIntegration: () => null,
+    }),
+  };
+});
+vi.mock('../../../src/host/services/serviceRegistry', () => ({ getServiceRegistry: () => ({ register: () => undefined }) }));
+vi.mock('../../../src/host/services/sessionAutomation', () => ({
+  getSessionAutomationService: () => ({
+    recordCreated: async () => undefined, recordEvent: async () => true, getBySourceRef: () => null, upsert: () => undefined,
+  }),
+}));
+vi.mock('../../../src/host/services/infra/notificationService', () => ({
+  notificationService: { notifyTaskComplete: () => undefined, notifyNeedsInput: () => undefined },
+}));
+vi.mock('../../../src/host/services/wake/wakeService', () => ({
+  getWakeService: () => ({ onJobCompleted: async () => undefined, onEvent: async () => undefined }),
+}));
+// Experts on this machine: one custom expert "writer" and the built-in contract advisor.
+vi.mock('../../../src/host/services/roleAssets/roleAssetService', () => ({
+  listPersistentRoles: async () => ['writer', '持衡'],
+  buildRoleContextBlock: async () => null,
+}));
+vi.mock('../../../src/host/cron/cronAgentRoleContext', () => ({
+  buildCronAgentRunOptions: async (roleId: string | undefined) => {
+    state.roleContext.push(roleId);
+    return roleId ? { agentOverrideId: roleId } : undefined;
+  },
+}));
+vi.mock('../../../src/host/cron/cronAgentExpertThreadReceipt', () => ({
+  appendCronAgentExpertThreadReceipt: async () => ({ expertThreadSessionId: 'expert-thread' }),
+}));
+// Script only the session row and the model turn; cron still executes and settles each run.
+vi.mock('../../../src/host/cron/cronAgentSession', () => ({
+  createCronAgentSession: async (_definition: unknown, action: { roleId?: string }, executionId: string, mailForward?: CronMailForwardRoute) => {
+    const id = `session-${executionId}`;
+    state.sessions.push({ action, mailForward });
+    state.db!.prepare(`INSERT INTO sessions
+      (id, title, model_provider, model_name, working_directory, origin, read_only, created_at, updated_at)
+      VALUES (?, ?, 'scripted', 'scripted', ?, ?, 1, ?, ?)`)
+      .run(id, mailForward?.title ?? 'untitled', mailForward?.workingDirectory ?? null,
+        JSON.stringify({ kind: 'cron', metadata: mailForward?.roleId ? { roleId: mailForward.roleId } : {} }), Date.now(), Date.now());
+    return { id, workingDirectory: mailForward?.workingDirectory };
+  },
+}));
+vi.mock('../../../src/host/task', () => ({
+  getTaskManager: () => ({
+    waitUntilReady: async () => true,
+    getOrCreateCurrentOrchestrator: () => state.orchestrator,
+    setWorkingDirectory: () => undefined,
+    cleanup: () => undefined,
+  }),
+}));
+
+import { getCronService } from '../../../src/host/cron/cronService';
+import { saveMailboxForwardCard } from '../../../src/host/cron/cronMailboxForwardJob';
+import { createMailboxConnector } from '../../../src/host/connectors/mailbox/mailboxConnector';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { createLogger } from '../../../src/host/services/infra/logger';
+
+const TAG = CRON_EVENT_TRIGGER.UNTRUSTED_BLOCK_TAG;
+const POLL_MS = CRON_EVENT_TRIGGER.MIN_POLL_INTERVAL_SEC * 1000;
+const BATCH_MS = MAILBOX_FORWARD.BATCH_WINDOW_SEC * 1000;
+const RUN_GAP_MS = CRON_EVENT_TRIGGER.MIN_MIN_RUN_INTERVAL_SEC * 1000;
+
+const keyOf = (uid: number, validity = UID_VALIDITY) => `${ADDRESS}|INBOX|${validity}:${uid}`;
+const mail = (uid: number, subject: string, extra: Partial<FakeMail> = {}): FakeMail => ({
+  uid, subject, from: `Me <${ADDRESS}>`, seen: false, messageId: `<m${uid}@example.com>`, ...extra,
+});
+const executions = (jobId: string) => state.db!.prepare('SELECT * FROM cron_executions WHERE job_id = ? ORDER BY started_at')
+  .all(jobId) as Array<{ status: string; trigger_json: string; session_id: string | null }>;
+const forwardLogs = () => state.logs.filter((line) => line.includes('mail-forward'));
+const promptOf = (call: number) => String(state.orchestrator.sendMessage.mock.calls[call]?.[0] ?? '');
+const blockOf = (prompt: string) => prompt.slice(prompt.lastIndexOf(`<${TAG}>`), prompt.lastIndexOf(`</${TAG}>`) + TAG.length + 3);
+
+let neoSentMessageId = '';
+
+beforeAll(async () => {
+  state.dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-forward-'));
+  process.env.CODE_AGENT_DATA_DIR = path.join(state.dataDir, 'data');
+  // A real SMTP send through createMailboxConnector: its Message-ID is what Neo remembers.
+  const server = new SMTPServer({
+    secure: false, authOptional: true, disabledCommands: ['STARTTLS'],
+    onAuth(auth, _session, callback) { callback(null, { user: auth.username }); },
+    onData(stream, _session, callback) { stream.on('data', () => undefined); stream.on('end', () => callback()); },
+  });
+  const listening = await new Promise<net.Server>((resolve) => { const bound = server.listen(0, '127.0.0.1', () => resolve(bound)); });
+  const port = (listening.address() as AddressInfo).port;
+  const connector = createMailboxConnector({
+    loadAccount: () => ({ address: ADDRESS, imapHost: '127.0.0.1', imapPort: 993, smtpHost: '127.0.0.1', smtpPort: port, authCodeRef: 'x' }),
+    loadAuthCode: () => 'hermetic-code',
+    saveConnection: async () => undefined,
+    markNeedsReconnect: async () => undefined,
+    clear: async () => undefined,
+  });
+  const sent = await connector.execute('send_message', { to: [ADDRESS], subject: 'Re: Q3 contract', content: 'summary' });
+  neoSentMessageId = (sent.data as { messageId: string }).messageId;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+afterAll(() => {
+  delete process.env.CODE_AGENT_DATA_DIR;
+  fs.rmSync(state.dataDir, { recursive: true, force: true });
+});
+
+async function enable(settings: Partial<MailboxForwardSettings> = {}): Promise<string> {
+  const saved = await saveMailboxForwardCard({
+    enabled: true, allowedSenders: [ADDRESS], defaultRoleId: '', replyWithResult: false, ...settings,
+  });
+  expect(saved.ok).toBe(true);
+  const job = getCronService().listJobs().find((item) => item.metadata?.[MAILBOX_FORWARD.JOB_METADATA_KEY] === true);
+  expect(job).toBeDefined();
+  return job!.id;
+}
+
+/** First poll after the tick: it only seeds. */
+async function seed(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS);
+  await vi.waitFor(() => expect(forwardLogs().some((line) => line.includes('mail-forward seeded'))).toBe(true));
+  await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+}
+
+async function nextPoll(): Promise<void> {
+  const before = state.connectorCalls.filter((call) => call.action === 'list_messages').length;
+  await vi.advanceTimersByTimeAsync(POLL_MS + CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS);
+  await vi.waitFor(() => expect(state.connectorCalls.filter((call) => call.action === 'list_messages').length).toBeGreaterThan(before));
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+  state.db = new Database(':memory:');
+  state.db.pragma('foreign_keys = ON');
+  applySchema(state.db, createLogger('CronMailboxForwardTest'));
+  state.inbox = [mail(1, 'old one'), mail(2, 'old two @writer'), mail(3, 'old three')];
+  state.uidValidity = UID_VALIDITY;
+  state.ignoreSinceUid = false;
+  state.forward = undefined;
+  state.logs = [];
+  state.connectorCalls = [];
+  state.sessions = [];
+  state.roleContext = [];
+  state.orchestrator.sendMessage.mockReset();
+  state.orchestrator.getMessages.mockImplementation(() => {
+    const calls = state.orchestrator.sendMessage.mock.calls;
+    const prompt = String(calls[calls.length - 1]?.[0] ?? '');
+    const ids = [...prompt.matchAll(/\] id=(\S+)/g)].map((match) => match[1]);
+    return [{
+      role: 'assistant',
+      content: `Summary written.\n${ids.map((id) => `<cron_event_decision id="${id}" action="act">done</cron_event_decision>`).join('\n')}`,
+    }];
+  });
+  await getCronService().initialize();
+});
+
+afterEach(async () => {
+  await getCronService().shutdown();
+  vi.useRealTimers();
+  state.db?.close();
+  state.db = null;
+});
+
+describe('mail forwarded to the direct mailbox becomes an expert task', () => {
+  it('seeds the existing inbox with 0 runs, then runs each new mail alone, read or unread, as its routed expert', async () => {
+    const jobId = await enable();
+    const job = getCronService().getJob(jobId)!;
+    expect(job.actionMode).toBe('auto');
+    expect(job.schedule).toMatchObject({ type: 'event', source: 'connector', connector: 'mailbox', accountId: ADDRESS });
+
+    await seed();
+    const seeded = state.db!.prepare('SELECT binding, seen_keys FROM cron_mail_watermarks WHERE job_id = ?').get(jobId) as { binding: string; seen_keys: string };
+    process.stdout.write(`[SEED] watermark=${JSON.stringify(seeded)} executions=${executions(jobId).length}\n`);
+    expect(seeded.binding).toBe(`${ADDRESS}|INBOX|${UID_VALIDITY}`);
+    expect(JSON.parse(seeded.seen_keys)).toEqual([keyOf(1), keyOf(2), keyOf(3)]);
+    expect(executions(jobId)).toEqual([]);
+
+    // uid 4 is already marked read (Mail.app syncs the same account); uid 5 names no expert.
+    state.inbox.push(
+      mail(4, 'Fwd: Q3 contract @writer please summarize', { seen: true, pdf: true, body: 'Please summarize the attached contract.' }),
+      mail(5, 'second request', { body: 'Second body.' }),
+    );
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+    await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed']));
+    await vi.advanceTimersByTimeAsync(RUN_GAP_MS);
+    await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed', 'completed']));
+
+    const rows = executions(jobId);
+    const triggers = rows.map((row) => JSON.parse(row.trigger_json) as { connector: string; eventIds: string[]; mailForward?: CronMailForwardRoute });
+    process.stdout.write(`[RUNS] ${JSON.stringify(triggers)}\n[LOGS]\n${forwardLogs().join('\n')}\n`);
+    expect(triggers.map((trigger) => trigger.eventIds)).toEqual([[keyOf(4)], [keyOf(5)]]);
+    expect(triggers.every((trigger) => trigger.connector === 'mailbox')).toBe(true);
+    expect(forwardLogs()).toEqual(expect.arrayContaining([
+      'INFO mail-forward routed uid=4 role=writer reason=mention',
+      'INFO mail-forward routed uid=5 role=none reason=default',
+    ]));
+
+    const [first, second] = state.sessions;
+    expect(first.action.roleId).toBe('writer');
+    expect(first.mailForward).toMatchObject({ roleId: 'writer', title: 'Fwd: Q3 contract please summarize' });
+    expect(state.roleContext).toEqual(['writer', undefined]);
+    expect(second.action.roleId).toBeUndefined();
+    expect(second.mailForward?.title).toBe('second request');
+    const folder = first.mailForward?.workingDirectory ?? '';
+    expect(folder.startsWith(`${process.env.CODE_AGENT_DATA_DIR}-work${path.sep}`)).toBe(true);
+    expect(fs.readdirSync(folder)).toEqual(['contract.pdf']);
+    const session = state.db!.prepare('SELECT title, working_directory, origin FROM sessions WHERE id = ?').get(rows[0].session_id) as Record<string, string>;
+    process.stdout.write(`[SESSION] ${JSON.stringify(session)}\n`);
+    expect(session.title).toBe('Fwd: Q3 contract please summarize');
+
+    // Body and saved file only inside the untrusted block; mail tools withheld (no result reply).
+    const prompt = promptOf(0);
+    const block = blockOf(prompt);
+    process.stdout.write(`[BLOCK]\n${block}\n`);
+    expect(block).toContain('Please summarize the attached contract.');
+    expect(block).toContain(path.join(folder, 'contract.pdf'));
+    expect(prompt.slice(0, prompt.lastIndexOf(`<${TAG}>`))).not.toContain('Please summarize the attached contract.');
+    expect(promptOf(1)).not.toContain('Please summarize the attached contract.');
+    expect(state.orchestrator.sendMessage.mock.calls[0][2]).toMatchObject({ deniedToolNames: ['mail_send', 'mail_draft'] });
+  });
+
+  it('drops mail from a sender not on the list: decision row, log line, no run', async () => {
+    const jobId = await enable({ allowedSenders: ['boss@example.com'] });
+    await seed();
+    state.inbox.push(mail(4, 'not from the boss @writer'));
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + RUN_GAP_MS);
+
+    const decisions = state.db!.prepare('SELECT event_id, event_label, decision, reason FROM cron_event_decisions WHERE job_id = ?').all(jobId);
+    process.stdout.write(`[DROPPED] ${JSON.stringify(decisions)}\n`);
+    expect(forwardLogs()).toContain('INFO mail-forward skipped uid=4 reason=sender-not-allowed');
+    expect(decisions).toEqual([{
+      event_id: keyOf(4), event_label: `Me <${ADDRESS}> · not from the boss @writer`, decision: 'dropped', reason: 'sender not allowed',
+    }]);
+    expect(executions(jobId)).toEqual([]);
+    expect(state.orchestrator.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('never runs the same UID twice when the server lists it again', async () => {
+    const jobId = await enable();
+    await seed();
+    state.ignoreSinceUid = true;
+    state.inbox.push(mail(4, 'only once'));
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+    await vi.waitFor(() => expect(executions(jobId)).toHaveLength(1));
+    await nextPoll();
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + RUN_GAP_MS);
+    expect(executions(jobId)).toHaveLength(1);
+    expect(state.orchestrator.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips Neo's own sent mail by Message-ID", async () => {
+    expect(neoSentMessageId).toMatch(/^<.+>$/);
+    const jobId = await enable();
+    await seed();
+    state.inbox.push(mail(4, 'Re: Q3 contract', { messageId: neoSentMessageId.toUpperCase() }));
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + RUN_GAP_MS);
+    expect(forwardLogs()).toContain('INFO mail-forward skipped uid=4 reason=sent-by-neo');
+    expect(executions(jobId)).toEqual([]);
+  });
+
+  it('runs mail that arrived while Neo was off once each after a restart, and none after a second restart', async () => {
+    const jobId = await enable();
+    await seed();
+    await getCronService().shutdown();
+    state.inbox.push(mail(4, 'while off one'), mail(5, 'while off two'));
+    await getCronService().initialize();
+    await vi.advanceTimersByTimeAsync(CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS + BATCH_MS + 1);
+    await vi.waitFor(() => expect(executions(jobId)).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(RUN_GAP_MS);
+    await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed', 'completed']));
+
+    await getCronService().shutdown();
+    await getCronService().initialize();
+    await vi.advanceTimersByTimeAsync(CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS + BATCH_MS + RUN_GAP_MS);
+    expect(executions(jobId)).toHaveLength(2);
+    expect(forwardLogs().filter((line) => line.includes('routed'))).toHaveLength(2);
+  });
+
+  it('only seeds again when UIDVALIDITY changes', async () => {
+    const jobId = await enable();
+    await seed();
+    state.uidValidity = UID_VALIDITY + 1;
+    state.inbox = [mail(1, 'renumbered one'), mail(2, 'renumbered two')];
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + RUN_GAP_MS);
+    expect(forwardLogs()).toContain(`INFO mail-forward seeded job=${jobId} uidValidity=${UID_VALIDITY + 1} count=2 cause=uidvalidity-changed`);
+    expect(executions(jobId)).toEqual([]);
+  });
+
+  it('routes no and unknown @names to the default expert, and offers mail_send only when a reply is allowed', async () => {
+    const jobId = await enable({ defaultRoleId: '持衡', replyWithResult: true });
+    await seed();
+    state.inbox.push(mail(4, 'contract @nobody please check'), mail(5, 'Chiheng: no mention here'), mail(6, 'by name @Chiheng'));
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+    await vi.waitFor(() => expect(executions(jobId)).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(RUN_GAP_MS);
+    await vi.waitFor(() => expect(executions(jobId)).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(RUN_GAP_MS);
+    await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed', 'completed', 'completed']));
+
+    expect(forwardLogs()).toEqual(expect.arrayContaining([
+      'INFO mail-forward routed uid=4 role=持衡 reason=unknown-name',
+      'INFO mail-forward routed uid=5 role=持衡 reason=default',
+      'INFO mail-forward routed uid=6 role=持衡 reason=mention',
+    ]));
+    expect(state.sessions.map((session) => session.mailForward)).toEqual([
+      expect.objectContaining({ roleId: '持衡', title: 'contract please check', replyTo: ADDRESS }),
+      expect.objectContaining({ roleId: '持衡', title: 'Chiheng: no mention here', replyTo: ADDRESS }),
+      expect.objectContaining({ roleId: '持衡', title: 'by name', replyTo: ADDRESS }),
+    ]);
+    expect(blockOf(promptOf(0))).toContain('mention=@nobody (no expert has this name)');
+    expect(promptOf(0)).toContain(`mail_send 把结果发给原发件人 ${ADDRESS}`);
+    expect(state.orchestrator.sendMessage.mock.calls[0][2]).not.toHaveProperty('deniedToolNames');
+  });
+
+  it('turning the feature off disables the job and no more mail runs', async () => {
+    const jobId = await enable();
+    await seed();
+    await saveMailboxForwardCard({ enabled: false, allowedSenders: [ADDRESS], defaultRoleId: '', replyWithResult: false });
+    expect(getCronService().getJob(jobId)?.enabled).toBe(false);
+    state.inbox.push(mail(4, 'after off'));
+    await vi.advanceTimersByTimeAsync(POLL_MS * 2 + BATCH_MS + RUN_GAP_MS);
+    expect(executions(jobId)).toEqual([]);
+  });
+});

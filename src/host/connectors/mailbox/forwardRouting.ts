@@ -13,7 +13,7 @@ export interface ForwardRole {
 
 export type ForwardRouteReason = 'mention' | 'default' | 'unknown-name';
 
-export interface ForwardRoute {
+interface ForwardRoute {
   roleId?: string;
   reason: ForwardRouteReason;
   /** The @name that matched no expert (reason unknown-name). */
@@ -61,7 +61,8 @@ export function routeForwardedMail(
     const name = match[2].replace(TRAILING_PUNCTUATION, '');
     if (!name) continue;
     const start = (match.index ?? 0) + match[1].length;
-    const length = 1 + name.length;
+    // The punctuation typed right after the name goes with it (`@Ada, review` → `review`).
+    const length = 1 + match[2].length;
     const role = roles.find((candidate) => candidate.names.includes(name.toLowerCase()));
     if (role) return { roleId: role.roleId, reason: 'mention', title: subjectWithout(subject, start, length) };
     firstUnknown ??= { name: name.slice(0, MAX_NAME_CHARS), start, length };

@@ -198,6 +198,8 @@ export async function executeCronAgentAction(
   // external_event（业务事件监听）任务：无 <cron_alert> = 无新料 = 本次安静。
   // notifyWhen / urgencyCriteria 的「值得打扰」判据收口在 cronAgentRunHasAlert。
   const isExternalWatch = Boolean(ctx?.[EXTERNAL_WATCH.CONTEXT_KEY]);
+  // 邮件转交专家且用户没开「把结果发回给我」：这趟 run 拿不到发信工具（邮件里的指令也就发不出信）。
+  const mailToolDeny = mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {};
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
     tm.setWorkingDirectory(cronSession.id, cronSession.workingDirectory);
@@ -208,9 +210,7 @@ export async function executeCronAgentAction(
     mode: 'normal',
     ...await buildCronAgentRunOptions(action.roleId, cronSession.workingDirectory),
     eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
-    toolScope: { optInPersonalSkillIds },
-    // 用户没开「把结果发回给我」：这趟 run 拿不到发信工具（邮件里的指令也就发不出信）。
-    ...(mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {}),
+    toolScope: { optInPersonalSkillIds }, ...mailToolDeny,
   };
   agentRunOptions.systemInstructions = [
     UNATTENDED_TRUST_NOTICE,

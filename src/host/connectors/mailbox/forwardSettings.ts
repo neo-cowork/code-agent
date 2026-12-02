@@ -7,7 +7,7 @@ import { MAILBOX_FORWARD } from '../../../shared/constants';
 import { getConfigService } from '../../services/core/configService';
 
 /** What the mailbox card shows and the poller applies. Sender addresses are lower-case. */
-export interface MailboxForwardState {
+interface MailboxForwardState {
   connectedAddress: string | null;
   enabled: boolean;
   allowedSenders: string[];
