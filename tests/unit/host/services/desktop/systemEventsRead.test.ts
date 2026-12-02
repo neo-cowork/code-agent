@@ -176,7 +176,7 @@ it('computer-use tool observe may prompt and runs its System Events script', asy
 });
 
 async function runChatRecoveryReads(copy: typeof zh) {
-  const routes: Record<string, (desktop: typeof service, payload: unknown) => Promise<unknown>> = {
+  const routes: Record<string, typeof observeComputerSurface> = {
     observeComputerSurface,
     listComputerSurfaceElements,
   };
