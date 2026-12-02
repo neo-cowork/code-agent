@@ -3,15 +3,18 @@ import type { ToolDefinition } from '../../../src/shared/contract';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 
 const infoSpy = vi.fn();
-vi.mock(import('../../../src/host/services/infra/logger'), async (importOriginal) => ({
-  ...await importOriginal(),
-  createLogger: () => ({
-    info: infoSpy,
-    debug: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  }),
-}));
+vi.mock(import('../../../src/host/services/infra/logger'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    createLogger: (...args: Parameters<typeof actual.createLogger>) => Object.assign(actual.createLogger(...args), {
+      info: infoSpy,
+      debug: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    }),
+  };
+});
 vi.mock('../../../src/host/observability/posthogNode', () => ({ trackNode: vi.fn() }));
 
 const {
