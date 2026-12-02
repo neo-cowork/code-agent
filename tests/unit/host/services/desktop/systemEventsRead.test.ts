@@ -4,6 +4,9 @@ import { getNativeDesktopService } from '../../../../../src/host/services/deskto
 import { getComputerSurface } from '../../../../../src/host/services/desktop/computerSurface';
 import { captureVoiceScreenContext } from '../../../../../src/host/services/voice/voiceScreenContext';
 import { executeSurfaceReadAction } from '../../../../../src/host/tools/vision/computerUseSurfaceRuntime';
+import { getBrowserComputerNextSteps } from '../../../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/ToolDetails';
+import { en } from '../../../../../src/renderer/i18n/en';
+import { zh } from '../../../../../src/renderer/i18n/zh';
 
 const { execFile, resolveBridge, post } = vi.hoisted(() => ({
   execFile: vi.fn(),
@@ -64,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   if (macPlatform) Object.defineProperty(process, 'platform', macPlatform);
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -169,4 +173,51 @@ it('computer-use tool observe may prompt and runs its System Events script', asy
   expect(commands()).toEqual(['osascript']);
   expect(scripts()[0][1]).toContain('tell application id "com.apple.systemevents" to set frontApp to first application process whose frontmost is true');
   expect(post).not.toHaveBeenCalled();
+});
+
+async function runChatRecoveryReads(copy: typeof zh) {
+  const routes: Record<string, (desktop: typeof service, payload: unknown) => Promise<unknown>> = {
+    observeComputerSurface,
+    listComputerSurfaceElements,
+  };
+  vi.stubGlobal('window', {
+    domainAPI: { invoke: (_domain: string, action: string, payload: unknown) => routes[action](service, payload) },
+  });
+  const actions = getBrowserComputerNextSteps({
+    id: 'tool-1',
+    name: 'computer_use',
+    arguments: { action: 'click', targetApp: 'Finder', x: 120, y: 80 },
+    result: { toolCallId: 'tool-1', success: false, error: 'Computer Surface blocked', metadata: { code: 'COMPUTER_SURFACE_BLOCKED' } },
+  }, copy.rendererHumanPipe.toolDetails);
+  const run = (id: string) => actions.find((action) => action.id === id)?.run?.();
+  return { observed: await run('observe_current_window'), listed: await run('list_ax_candidates') };
+}
+
+it.each([
+  ['zh', zh, 'Neo 还没有读取窗口内容的权限。操作电脑前，Neo 会先征求你的同意。'],
+  ['en', en, "Neo isn't allowed to read window contents yet. Neo will ask you before it operates your computer."],
+] as const)('chat recovery reads report the missing permission for -1744, not an empty success (%s)', async (_language, copy, sentence) => {
+  post.mockResolvedValue({ code: -1744 });
+  const recovery = copy.rendererHumanPipe.toolDetails.recovery;
+
+  const outcomes = await runChatRecoveryReads(copy);
+
+  expect(scripts()).toHaveLength(0);
+  expect(outcomes).toEqual({
+    observed: { status: 'failed', text: `${sentence}\n${recovery.frontmostApp}: Finder` },
+    listed: { status: 'failed', text: `${sentence}\n${recovery.targetApp}: Finder` },
+  });
+});
+
+it('chat recovery reads still report the observed window and controls after 0', async () => {
+  post.mockResolvedValue({ code: 0 });
+  const recovery = zh.rendererHumanPipe.toolDetails.recovery;
+
+  const { observed, listed } = await runChatRecoveryReads(zh);
+
+  expect(scripts()).toHaveLength(2);
+  expect(observed?.status).toBe('success');
+  expect(observed?.text).toContain(`${recovery.observeWindowSuccess}\n${recovery.frontmostApp}: Finder\n${recovery.windowTitle}: Desktop`);
+  expect(listed?.status).toBe('success');
+  expect(listed?.text).toContain(`${recovery.listCandidatesSuccess}\n${recovery.targetApp}: Finder`);
 });
