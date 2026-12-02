@@ -7,7 +7,7 @@ import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
 import { resolveAgent } from '../agentRegistry';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
-import { buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
+import { bouncedExcelCallsNote, buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
 import { createLogger } from '../../services/infra/logger';
 import { isBashToolName } from '../../tools/toolNames';
 import { createToolExecutionLedger } from '../../tools/toolExecutionLedger';
@@ -177,8 +177,15 @@ function sessionTaskOutcome(result: { ok: boolean; meta?: Record<string, unknown
   return typeof outcome === 'string' ? outcome : undefined;
 }
 
+/** The bounced ExcelAutomate calls ride along verbatim so the task does them instead of re-planning. */
+function bouncedExcelArguments(calls: readonly ToolCall[]): Array<Record<string, unknown>> {
+  return calls
+    .filter((call) => resolveToolAlias(call.name).toLowerCase() === 'excelautomate')
+    .map((call) => call.arguments ?? {});
+}
+
 /** Returns the task's toolCallId (the key its background row carries) when the handoff succeeded. */
-async function handOffInThisTurn(ctx: RuntimeContext): Promise<HandoffTurnResult | undefined> {
+async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly ToolCall[]): Promise<HandoffTurnResult | undefined> {
   const userText = verbatimUserRequest(ctx);
   const turnId = turnKey(ctx);
   const stableKey = `fg-handoff:${ctx.sessionId}:${turnId}`;
@@ -219,6 +226,8 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<HandoffTurnResult
         + 'and finish the earlier request from what it shows now. Do not navigate again and do not fetch the page '
         + 'with shell commands or any other way.';
     }
+    const excelCalls = bouncedExcelArguments(handedOffCalls);
+    if (excelCalls.length > 0) plan += bouncedExcelCallsNote(excelCalls);
     const args: Record<string, unknown> = {
       title: handoffTitle(earlierRequest || userText),
       short_name: '交接',
@@ -306,7 +315,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   const eligible = deniedToolCalls.filter((call) => isHandoffEligible(ctx, call, planModeActive));
   if (eligible.length > 0 && !alreadyAttempted(ctx)) {
     markAttempted(ctx);
-    const handoff = await handOffInThisTurn(ctx);
+    const handoff = await handOffInThisTurn(ctx, eligible);
     if (handoff) {
       // The whole request went to the background task: the handed-off calls and their same-batch
       // siblings (skipped, not themselves denied) are both "handed off". Other denials keep their code.

@@ -432,6 +432,20 @@ describe('getTextForegroundToolNamesForPrompt — 文件交付扩展', () => {
       .toEqual(getTextForegroundToolNames());
   });
 
+  it('跑宏轮（.xlsm / 宏 / macro）把 ExcelAutomate 放进前台面，交接才带得上前台点名的那次调用', () => {
+    for (const prompt of [
+      'Please run the RefreshTotals macro in budget.xlsm so the totals are recalculated.',
+      '帮我运行 budget.xlsm 里的 RefreshTotals 宏，把合计重新算一遍。',
+      'Run the VBA macro in the Excel workbook so the totals update.',
+    ]) {
+      const face = getTextForegroundToolNamesForPrompt(prompt);
+      expect(face, prompt).toContain('ExcelAutomate');
+      expect(face, prompt).not.toContain('Bash');
+    }
+    // 只提 .xlsm 文件名、没有读/改/跑宏的意图：基础面不变。
+    expect(getTextForegroundToolNamesForPrompt('budget.xlsm 在哪个文件夹？')).toEqual(getTextForegroundToolNames());
+  });
+
   it('非交付轮的前台面保持基础面不变', () => {
     expect(getTextForegroundToolNamesForPrompt('你好，帮我看看今天有什么安排'))
       .toEqual(getTextForegroundToolNames());

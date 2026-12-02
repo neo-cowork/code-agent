@@ -413,6 +413,53 @@ describe('foreground narrowing gate', () => {
     expect(logState.info.mock.calls.map(([line]) => line)).toContain('Foreground denial handed off in the same turn');
   });
 
+  // 前台点名的 Excel 调用原样交给后台任务：否则后台按用户原话重新规划、先拿 Bash 探环境，
+  // 用户先看到一张命令卡，而不是那张宏审批卡（N-FIX-EXCEL-READ-APPROVAL-PER-CALL-REDESIGN-FU1 真跑 att4）。
+  it.each([
+    ['automate run_macro', 'Please run the RefreshTotals macro in budget.xlsm so the totals are recalculated.',
+      { action: 'automate', operation: 'run_macro', macro_name: 'RefreshTotals', file_path: '/tmp/budget.xlsm' }],
+    ['edit', 'Read sales.xlsx and add a Total row at the bottom of that sheet.',
+      { action: 'edit', file_path: '/tmp/sales.xlsx', operations: [{ action: 'set_cell', cell: 'A14', value: 'Total' }] }],
+  ] as const)('前台被打回的 ExcelAutomate %s 原样带进后台任务', async (_label, prompt, args) => {
+    const ctx = prepare(prompt);
+    expect(ctx.allowedToolNames).toContain('ExcelAutomate');
+    const deps = buildDeps(ctx);
+    const toolEngine = { executeToolsWithHooks: vi.fn(async (): Promise<ToolResult[]> => []) };
+    const processor = new MessageProcessor(
+      ctx as unknown as RuntimeContext,
+      deps.contextAssembly as unknown as ContextAssembly,
+      deps.runFinalizer as unknown as RunFinalizer,
+      toolEngine as unknown as ToolExecutionEngine,
+    );
+
+    const action = await processor.handleToolResponse(responseOf([{ id: 'xl-1', name: 'ExcelAutomate', arguments: { ...args } }]), false, 1, EVENT_PROC);
+    const tasks = getSessionCommandCenter().list(ctx.sessionId);
+
+    expect(action).toBe('break');
+    expect(toolEngine.executeToolsWithHooks).not.toHaveBeenCalled();
+    expect(tasks).toHaveLength(1);
+    const plan = tasks[0]!.prompt.slice(tasks[0]!.prompt.lastIndexOf('<drafted_task_plan>\n'));
+    expect(plan).toContain(`Start with exactly this ExcelAutomate call, with the same arguments, before any other step:\n${JSON.stringify(args)}\n`);
+    expect(plan).toContain('Do not check the computer, Excel or Python with shell commands or scripts first');
+  });
+
+  it('Bash 被打回时不附 Excel 调用', async () => {
+    const prompt = '明天上午 9 点提醒我交报告，请用 Bash 执行多行 osascript 建提醒';
+    const ctx = prepare(prompt);
+    const deps = buildDeps(ctx);
+    const toolEngine = { executeToolsWithHooks: vi.fn(async (): Promise<ToolResult[]> => []) };
+    const processor = new MessageProcessor(
+      ctx as unknown as RuntimeContext,
+      deps.contextAssembly as unknown as ContextAssembly,
+      deps.runFinalizer as unknown as RunFinalizer,
+      toolEngine as unknown as ToolExecutionEngine,
+    );
+    await processor.handleToolResponse(responseOf([{ id: 'bash-x', name: 'Bash', arguments: { command: 'osascript' } }]), false, 1, EVENT_PROC);
+    const tasks = getSessionCommandCenter().list(ctx.sessionId);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]!.prompt).toBe(buildDelegatedTaskPrompt(prompt, prompt));
+  });
+
   // 全权限（bypassPermissions）会话：前台工具面不含 Bash / 非读 Excel（ADR-059），拒绝与权限档无关。
   // 交接成功后封口码必须是 HANDED_OFF_TO_BACKGROUND；交接失败仍是 TOOL_DISABLED_FOR_RUN。
   describe('bypassPermissions session', () => {

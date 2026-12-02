@@ -74,6 +74,20 @@ export function keptBrowserWindowNote(window: { title: string; url: string }): s
 }
 
 /**
+ * Appended to the host handoff plan when the foreground had already chosen ExcelAutomate calls that its
+ * read-only face cannot run (automate / edit / generate). Without them the background task re-plans from
+ * the user's words and tends to probe the computer with shell commands first, so the user is asked about
+ * a probe instead of the workbook action they requested.
+ */
+export function bouncedExcelCallsNote(calls: ReadonlyArray<Record<string, unknown>>): string {
+  return `\n\nNeo already chose the workbook step for this request. Start with exactly ${calls.length > 1 ? 'these ExcelAutomate calls, in order' : 'this ExcelAutomate call'}, `
+    + 'with the same arguments, before any other step:\n'
+    + calls.map((args) => JSON.stringify(args)).join('\n')
+    + '\nExcelAutomate reports by itself when Excel or xlwings is unavailable. Do not check the computer, Excel or Python '
+    + 'with shell commands or scripts first, and do not replace this call with another method.';
+}
+
+/**
  * The drafted plan is the task's scope (one request may be split across several tasks);
  * the user's message rides along only so a drafted fallback cannot replace the named method.
  */
