@@ -991,9 +991,10 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       );
       // 命令输出里报告的文件也挂上：工作目录之外写出的、或者不是 office 类型的，上面的快照看不到
       // （脚本把 Excel 存到用户点名的文件夹，只在输出里打印了路径）。盘上核对过才算。
-      const reportedArtifacts = await commandReportedFileArtifacts({
+      // 快照已经挂过的（工作目录里的 office 文件），输出里再报一遍也不重复挂。
+      const reportedArtifacts = (await commandReportedFileArtifacts({
         output, cwd: workingDirectory, sinceMs: commandStartedAt, sourceTool: schema.name, ctx,
-      });
+      }))?.filter((artifact) => !officeArtifacts.some((office) => office.path && office.path === artifact.path));
 
       onProgress?.({ stage: 'completing', percent: 100 });
       ctx.logger.debug('Bash done', { command: normalizedCommand.slice(0, 80), hasStderr: !!stderr });

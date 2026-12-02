@@ -209,6 +209,18 @@ describe('Bash tool: files the command reported writing', () => {
     expect(artifact?.sha256).toBeTruthy();
   });
 
+  it('a workbook written inside the working directory and also reported in the output is attached once', async () => {
+    // 工作目录里的 office 文件本来就走快照那一条（officeArtifacts）；输出里又报了一遍时不重复挂
+    // （realrun 实录：同一条工具结果里同一个 artifactId 出现两次）。
+    const result = await run(`printf '${XLSX_BYTES}' > 11月流水.xlsx && echo "saved: $PWD/11月流水.xlsx ${XLSX_BYTES.length} bytes"`);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect((result.meta as { artifacts?: unknown[] }).artifacts).toHaveLength(1);
+    expect(fileArtifacts(result.meta as Record<string, unknown>)).toEqual([
+      expect.objectContaining({ kind: 'spreadsheet', role: 'deliverable', sourceTool: 'Bash', label: '11月流水.xlsx', path: join(workDir, '11月流水.xlsx') }),
+    ]);
+  });
+
   it('also attaches non-office deliverables the command wrote inside the working directory', async () => {
     const result = await run("printf '%%PDF-1.4 fake' > report.pdf && echo \"saved: $PWD/report.pdf\"");
     expect(result.ok).toBe(true);
