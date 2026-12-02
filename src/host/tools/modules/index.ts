@@ -51,6 +51,7 @@ import {
 import { toolSearchSchema } from './search/toolSearch.schema';
 
 // skill/
+import { proposeSkillSchema } from './skill/proposeSkill.schema';
 import { skillCreateSchema } from './skill/skillCreate.schema';
 import { skillSchema } from './skill/skill.schema';
 
@@ -292,6 +293,10 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
     async () => (await import('./search/toolSearch')).toolSearchModule,
   );
 
+  registry.register(
+    proposeSkillSchema,
+    async () => (await import('./skill/proposeSkill')).proposeSkillModule,
+  );
   registry.register(
     skillCreateSchema,
     async () => (await import('./skill/skillCreate')).skillCreateModule,
