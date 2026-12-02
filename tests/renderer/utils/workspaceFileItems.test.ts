@@ -8,6 +8,7 @@
 // ============================================================================
 import { describe, expect, it } from 'vitest';
 import type { Message, TraceTurn } from '../../../src/shared/contract';
+import type { ToolArtifact } from '../../../src/shared/contract/artifactBlob';
 import { buildWorkspacePreviewSections } from '../../../src/renderer/utils/workspacePreview';
 import { buildArtifactOwnershipItems } from '../../../src/renderer/utils/artifactOwnership';
 
@@ -16,7 +17,7 @@ const LEDGER = '/Users/me/工作/记账';
 const XLSX = `${LEDGER}/11月流水.xlsx`;
 const SCRIPT = `${WORKSPACE}/make_xlsx.py`;
 
-const XLSX_ARTIFACT = {
+const XLSX_ARTIFACT: ToolArtifact = {
   artifactId: 'artifact_xlsx',
   kind: 'spreadsheet',
   role: 'deliverable',
@@ -25,6 +26,7 @@ const XLSX_ARTIFACT = {
   path: XLSX,
   mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   sizeBytes: 7353,
+  createdAt: '2026-11-29T11:22:01.352Z',
 };
 
 function toolMessage(id: string, name: string, result: Record<string, unknown>, timestamp = 10): Message {
@@ -70,7 +72,7 @@ describe('buildWorkspacePreviewSections lists files written by commands', () => 
       file: { path: XLSX, name: '11月流水.xlsx', size: 7353 },
       source: { kind: 'tool', toolName: 'Bash' },
     });
-    expect(xlsx?.actions.map((action) => action.kind)).toContain('open');
+    expect(xlsx?.actions?.map((action) => action.kind)).toContain('open');
   });
 
   it('a file written by a spawned background task is listed from the task-result row', () => {
@@ -79,7 +81,7 @@ describe('buildWorkspacePreviewSections lists files written by commands', () => 
       role: 'system',
       content: '[任务结果] 转把11｜已完成｜Excel 已经做好了',
       timestamp: 30,
-      metadata: { backgroundTaskResult: { source: 'agent-result', taskId: 'task-1', shortName: '转把11', status: 'completed', summary: 'Excel 已经做好了', artifacts: [XLSX_ARTIFACT] } },
+      metadata: { backgroundTaskResult: { source: 'agent-result', taskId: 'task-1', shortName: '转把11', status: 'completed', summary: 'Excel 已经做好了', artifacts: [{ ...XLSX_ARTIFACT, label: '11月流水.xlsx' }] } },
     };
     const files = fileItems([toolMessage('write-1', 'Write', { outputPath: SCRIPT }), taskResult]);
     expect(files.map((item) => item.file?.path)).toEqual([XLSX, SCRIPT]);

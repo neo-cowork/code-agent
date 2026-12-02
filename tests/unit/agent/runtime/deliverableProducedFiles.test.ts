@@ -154,8 +154,14 @@ function closeOutTrace() {
   return call ? (call[1] as { requestedFormat: string | null; reportedFiles: string[]; outcome: string }) : undefined;
 }
 
-async function gate(messages: Message[], text: string, repairsUsed = TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS) {
+async function gate(messages: Message[], text: string, repairsUsed: number = TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS) {
   return runDeliverableDiskCheckGate({ workingDirectory: workRoot, messages, finalText: text, repairsUsed });
+}
+
+/** 收尾闸落定后的正文：补轮（repair）不是落定，直接判失败。 */
+function settledContent(result: Awaited<ReturnType<typeof gate>>): string {
+  if (result.action !== 'pass') throw new Error(`expected the close-out gate to settle, got ${result.action}`);
+  return result.content;
 }
 
 beforeEach(() => {
@@ -226,7 +232,7 @@ describe('requested format: a path the user names as the source is not the reque
     expect(result.action).toBe('pass');
     if (result.action !== 'pass') return;
     expect(result.content).toContain(NOT_GENERATED);
-    expect(result.content).toContain('xlsx 文件没有生成');
+    expect(settledContent(result)).toContain('xlsx 文件没有生成');
     expect(result.content).not.toContain('csv 文件没有生成');
     expect(result.missing).toEqual([expect.objectContaining({ kind: 'none_produced', requestedFormat: 'xlsx' })]);
   });
@@ -264,7 +270,7 @@ describe('requested format: a path the user names as the source is not the reque
 
   it('a csv that is the destination ("save as out.csv") is still the requested format', async () => {
     const result = await gate(scriptOnly('把这份表格另存为 out.csv'), '没有生成。');
-    expect(result.content).toContain('csv 文件没有生成');
+    expect(settledContent(result)).toContain('csv 文件没有生成');
   });
 });
 
@@ -282,7 +288,7 @@ describe('a file reported by a command counts as written only when it is on disk
     expect(result.action).toBe('pass');
     if (result.action !== 'pass') return;
     expect(result.content).toContain(NOTE_HEADING);
-    expect(result.content).toContain('xlsx 文件没有生成');
+    expect(settledContent(result)).toContain('xlsx 文件没有生成');
     expect(result.content).not.toContain('csv 文件没有生成');
     // 回复原样在最前面，说明追加在末尾。
     expect(result.content.startsWith(finalText())).toBe(true);
@@ -296,26 +302,26 @@ describe('a file reported by a command counts as written only when it is on disk
     const result = await gate(batch141Run(workRoot), finalText());
     expect(result.action).toBe('pass');
     if (result.action !== 'pass') return;
-    expect(result.content).toContain('xlsx 文件没有生成');
+    expect(settledContent(result)).toContain('xlsx 文件没有生成');
     expect(result.missing).toEqual([expect.objectContaining({ kind: 'none_produced', requestedFormat: 'xlsx' })]);
   });
 
   it('a path printed by a command but not on disk does not count', async () => {
     const result = await gate(bashPrinting(`saved: ${path.join(ledgerDir, '11月流水.xlsx')} 7353 bytes`), '没有生成。');
-    expect(result.content).toContain('xlsx 文件没有生成');
+    expect(settledContent(result)).toContain('xlsx 文件没有生成');
   });
 
   it('an empty (0-byte) xlsx does not count', async () => {
     writeFileSync(xlsxPath(), '');
     const result = await gate(batch141Run(workRoot), finalText());
-    expect(result.content).toContain('xlsx 文件没有生成');
+    expect(settledContent(result)).toContain('xlsx 文件没有生成');
   });
 
   it('a script reported by a command is not a produced file', async () => {
     mkdirSync(workRoot, { recursive: true });
     writeFileSync(path.join(workRoot, 'make_xlsx.py'), 'print(1)');
     const result = await gate(bashPrinting(`wrote ${path.join(workRoot, 'make_xlsx.py')}`), '没有生成。');
-    expect(result.content).toContain('xlsx 文件没有生成');
+    expect(settledContent(result)).toContain('xlsx 文件没有生成');
   });
 
   it('a template office file dropped by an installed dependency is not a produced file', async () => {
@@ -325,7 +331,7 @@ describe('a file reported by a command counts as written only when it is on disk
     mkdirSync(path.join(packageDir, 'templates'), { recursive: true });
     writeFileSync(path.join(packageDir, 'templates', 'default.docx'), 'x');
     const result = await gate(bashPrinting(`saved: ${path.join(packageDir, 'templates', 'default.docx')}`), '没有生成。');
-    expect(result.content).toContain('xlsx 文件没有生成');
+    expect(settledContent(result)).toContain('xlsx 文件没有生成');
   });
 
   it('appendRequestedNoneProduced reaches the same conclusion on its own (stamp path)', async () => {
@@ -362,7 +368,7 @@ describe('a file linked in the final reply', () => {
   it('a reply link to a file that does not exist does not count', async () => {
     const messages = [userMessage(ORIGINAL_REQUEST, false), ...writeScript(workRoot)];
     const result = await gate(messages, `Excel 已经做好了：[11月流水.xlsx](${xlsxPath()})。`);
-    expect(result.content).toContain('xlsx 文件没有生成');
+    expect(settledContent(result)).toContain('xlsx 文件没有生成');
   });
 
   it('a reply link to a stale file (mtime before the turn) does not count', async () => {
@@ -371,7 +377,7 @@ describe('a file linked in the final reply', () => {
     utimesSync(xlsxPath(), earlier, earlier);
     const messages = [userMessage(ORIGINAL_REQUEST, false), ...writeScript(workRoot)];
     const result = await gate(messages, `Excel 已经做好了：[11月流水.xlsx](${xlsxPath()})。`);
-    expect(result.content).toContain('xlsx 文件没有生成');
+    expect(settledContent(result)).toContain('xlsx 文件没有生成');
   });
 });
 

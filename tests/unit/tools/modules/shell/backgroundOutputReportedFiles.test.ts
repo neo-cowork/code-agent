@@ -82,8 +82,9 @@ function fileArtifacts(meta: Record<string, unknown>) {
 
 type Run = (ctx: ToolContext) => Promise<unknown>;
 
-const runTaskOutput: Run = async (ctx) => taskOutputModule.createHandler().execute({ task_id: 'task-1' }, ctx, allowAll);
-const runProcess = (action: 'output' | 'poll'): Run => async (ctx) => processModule.createHandler()
+const runTaskOutput: Run = async (ctx) => (await taskOutputModule.createHandler())
+  .execute({ task_id: 'task-1' }, ctx, allowAll);
+const runProcess = (action: 'output' | 'poll'): Run => async (ctx) => (await processModule.createHandler())
   .execute({ action, task_id: 'task-1', session_id: 'task-1' }, ctx, allowAll);
 
 const READERS: [string, Run][] = [
