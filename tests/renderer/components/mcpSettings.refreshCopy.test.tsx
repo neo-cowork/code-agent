@@ -105,6 +105,11 @@ vi.mock('../../../src/renderer/components/features/settings/sections', () => ({
     { 'data-testid': 'saas-connector-feishu' },
     'FeishuCard',
   ),
+  MailboxConnectorCard: () => React.createElement(
+    'div',
+    { 'data-testid': 'mailbox-connector-card' },
+    'MailboxCard',
+  ),
 }));
 
 vi.mock('../../../src/renderer/components/features/settings/McpServerEditor', () => ({

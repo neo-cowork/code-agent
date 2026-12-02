@@ -11,7 +11,7 @@ import { mailConnector, resetMailConnectorReadiness } from './native/mail';
 import { remindersConnector, resetRemindersConnectorReadiness } from './native/reminders';
 import { photosConnector, resetPhotosConnectorReadiness } from './native/photos';
 import { devFaultWrapConnector } from '../services/infra/devFaultLoader';
-import { NATIVE_CONNECTOR_IDS, type NativeConnectorId } from '../../shared/constants';
+import { MAILBOX_CONNECTOR_ID, NATIVE_CONNECTOR_IDS, type NativeConnectorId } from '../../shared/constants';
 
 type ConnectorFactory = () => Connector;
 
@@ -85,6 +85,9 @@ export class ConnectorRegistry {
     }
 
     for (const id of Array.from(this.connectors.keys())) {
+      // The direct mailbox is not a native AppleScript connector. configure()
+      // only syncs the macOS set and must not drop it.
+      if (id === MAILBOX_CONNECTOR_ID) continue;
       if (!nextIds.has(id)) {
         resetNativeConnectorReadiness(id);
         this.connectors.delete(id);

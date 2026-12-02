@@ -481,7 +481,7 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
   { name: 'feishuMinutesRead', shortDescription: '读一条飞书妙记的转写、AI 摘要和待办', tags: ['planning', 'search'], aliases: ['Feishu Minutes transcript', 'read lark minutes', '妙记转写', '妙记逐字稿', '妙记链接'], source: 'builtin' },
   {
     name: 'mail',
-    shortDescription: '读取 macOS Mail 中的本地邮件账户、邮箱和邮件内容',
+    shortDescription: '读取邮件账户和邮件，包括直接连接的邮箱',
     tags: ['planning', 'search'],
     aliases: ['mail', 'email', 'mailbox', 'read email'],
     source: 'builtin',
@@ -495,7 +495,7 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
   },
   {
     name: 'mail_send',
-    shortDescription: '通过 macOS Mail 发送真实邮件',
+    shortDescription: '发送真实邮件，也可从直接连接的邮箱发出',
     tags: ['planning'],
     aliases: ['send email', 'mail send', 'send mail'],
     source: 'builtin',
