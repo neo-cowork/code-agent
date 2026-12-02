@@ -346,7 +346,8 @@ export async function executeCronAgentAction(
         finalAssistantText,
         error: runError,
         automationType: getCronAutomationType(definition),
-        workingDirectory: cronSession.workingDirectory,
+        // 一封转交邮件的文件夹只属于那次任务：专家的常驻线程不在那里安家。
+        workingDirectory: mailForward ? undefined : cronSession.workingDirectory,
       });
       logger.info('Named-agent cron receipt saved', { executionId, cronSessionId: cronSession.id, expertThreadSessionId });
     } catch (receiptError) {

@@ -1,4 +1,5 @@
 import type { CronJobAction, CronJobDefinition, CronMailForwardRoute } from '../../shared/contract/cron';
+import { MAILBOX_FORWARD } from '../../shared/constants';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import { readCronSourceSessionId } from './cronAutomationBridge';
 import { formatCronAgentSessionTitle, getCronAgentSessionType } from './cronNormalizers';
@@ -76,6 +77,8 @@ export async function createCronAgentSession(
         sourceSessionId,
         ...(loginGatedSiteOrigin ? { loginPassThroughOrigin: loginGatedSiteOrigin } : {}),
         ...(writeGrantRoot ? { writeGrantRoot } : {}),
+        // 每封转交邮件是一项独立任务：侧栏据此不把它折进同一自动化的「xN 次运行」。
+        ...(mailForward ? { [MAILBOX_FORWARD.JOB_METADATA_KEY]: true } : {}),
         ...(mailForward?.roleId ? { roleId: mailForward.roleId } : {}),
       },
     },
