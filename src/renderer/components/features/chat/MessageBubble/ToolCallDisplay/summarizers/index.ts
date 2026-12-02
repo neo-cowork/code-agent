@@ -15,6 +15,19 @@ import { formatSessionTaskOutput } from '../../../../../../utils/sessionTaskPres
 import { summarizeBrowserComputerActionResult } from '../../../../../../utils/browserComputerActionPreview';
 import { interpolatePlural } from '../../../../../../i18n/interpolate';
 
+function stripPairedEmphasis(text: string): string {
+  // Mask code spans at their original offsets so only surrounding emphasis can match.
+  const withoutCode = text.replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/gs, (code) => 'x'.repeat(code.length));
+  let summary = '';
+  let cursor = 0;
+  for (const match of withoutCode.matchAll(/(\*\*|__)(?=\S)(.*?\S)\1/gs)) {
+    const end = match.index + match[0].length;
+    summary += text.slice(cursor, match.index) + text.slice(match.index + 2, end - 2);
+    cursor = end;
+  }
+  return summary + text.slice(cursor);
+}
+
 /**
  * Generate a smart summary for a tool call result
  * Returns null if no summary is available
@@ -25,7 +38,7 @@ export function summarizeTool(toolCall: ToolCall, t: Translations, locale?: Lang
   const { name, result } = toolCall;
   if (result.success && typeof result.output === 'string') {
     const sessionTaskOutput = formatSessionTaskOutput(result.metadata, result.output, t);
-    if (sessionTaskOutput !== result.output) return sessionTaskOutput;
+    if (sessionTaskOutput !== result.output) return stripPairedEmphasis(sessionTaskOutput);
   }
   const browserComputerSummary = summarizeBrowserComputerActionResult(toolCall, locale);
 
