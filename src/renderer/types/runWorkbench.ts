@@ -94,6 +94,7 @@ export interface TaskRecord {
     blockedReason?: string;
     blockedReasonCategory?: TaskBlockedCategory;
   }>;
+  waitingApproval?: boolean;
   ownerRunId?: string | null;
   sourceThreadId?: string | null;
   resumeHint?: string;
