@@ -52,4 +52,22 @@ describe('user-facing error boundary', () => {
   ])('hides the absolute path in %s', (text, expected) => {
     expect(scrubUserFacingText(text)).toBe(expected);
   });
+
+  it.each([
+    ['/System/Volumes/Data/Users/alice/secret.txt', '/System/Volumes/Data[path hidden]'],
+    ['/Volumes/Backup/Users/john.doe/x.txt', '/Volumes/Backup[path hidden]'],
+    ['/Volumes/移动硬盘/Users/alice/x.txt', '/Volumes/移动硬盘[path hidden]'],
+    ['/mnt/x/home/alice/notes.md', '/mnt/x[path hidden]'],
+    ['/opt/data/tmp/build-1/out.log', '/opt/data[path hidden]'],
+  ])('hides the system directory nested in %s', (text, expected) => {
+    expect(scrubUserFacingText(text)).toBe(expected);
+  });
+
+  it('hides a nested home directory in a channel error summary', () => {
+    const { summary } = summarizeUserFacingError(
+      new Error('ENOENT: no such file or directory, open /System/Volumes/Data/Users/alice/secret.txt'),
+      { surface: 'channel_reply' },
+    );
+    expect(summary).toBe('ENOENT: no such file or directory, open /System/Volumes/Data[path hidden]');
+  });
 });
