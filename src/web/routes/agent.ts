@@ -1657,21 +1657,6 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         runController.emitSSE('message', { ...userMsg, sessionId });
       }
 
-      // An already requested Stop may write and publish its marker during attach.
-      if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_run_attach');
-      await runHandle.attach({
-        cancel: (reason) => {
-          // Abort the loop before releasing its approval wait. A stopped run must
-          // never remain parked on a permission Promise until route finalization.
-          const cancellation = agentLoop.cancel(reason);
-          foregroundPermissionIsland?.drainPendingPermissions();
-          return cancellation;
-        },
-        pause: () => agentLoop.pause(),
-        resume: () => agentLoop.resume(),
-        steer: (...args) => agentLoop.steer(...args),
-      });
-
       try {
         const sb = await getSupabaseForSession();
         if (sb) {
@@ -1700,6 +1685,21 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       } catch (err) {
         logger.warn('Pre-persist user message to Supabase failed (continuing run):', (err as Error).message);
       }
+
+      // An already requested Stop may write and publish its marker during attach.
+      if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_run_attach');
+      await runHandle.attach({
+        cancel: (reason) => {
+          // Abort the loop before releasing its approval wait. A stopped run must
+          // never remain parked on a permission Promise until route finalization.
+          const cancellation = agentLoop.cancel(reason);
+          foregroundPermissionIsland?.drainPendingPermissions();
+          return cancellation;
+        },
+        pause: () => agentLoop.pause(),
+        resume: () => agentLoop.resume(),
+        steer: (...args) => agentLoop.steer(...args),
+      });
 
       // 失败收口的 commit 装配点：此后任何一步抛错（含 agentLoop.run），catch 里都能
       // 用这组块内 const 补落失败终态。
