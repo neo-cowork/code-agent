@@ -625,6 +625,8 @@ export class CronEventTrigger {
       return;
     }
     const schedule = current.schedule;
+    // 邮件转交专家：一封邮件一趟 run、一个会话（不合批）；彼此独立，一趟停在审批上不挡后面的邮件。
+    const onePerRun = schedule.source === 'connector' && schedule.connector === 'mailbox';
 
     const now = this.now();
     const sinceLastRun = state.lastRunStartAt === undefined
@@ -633,7 +635,7 @@ export class CronEventTrigger {
     const minIntervalMs = scheduleMinRunIntervalMs(schedule);
     // 限频 + 与在跑 run 互斥：不丢事件，把整批推迟到间隔边界（期间新事件继续并入）。
     // in-flight 但限频已放行时按固定间隔探测（0 延迟重挂会自旋）。
-    const inFlight = this.host.isJobInFlight(jobId) || state.prefiltering;
+    const inFlight = (!onePerRun && this.host.isJobInFlight(jobId)) || state.prefiltering;
     if (sinceLastRun < minIntervalMs || inFlight) {
       const waitMs = inFlight
         ? Math.max(minIntervalMs - sinceLastRun, CRON_EVENT_TRIGGER.IN_FLIGHT_RETRY_MS)
@@ -670,8 +672,7 @@ export class CronEventTrigger {
 
     // 单 run 携带上限：超出部分里，被每小时上限推迟过的事件放回队首等下一趟（承诺「不会丢」）；
     // 其余超出的计入 droppedCount（与队列溢出合并报告，不静默丢）。
-    // 邮件转交专家：一封邮件一趟 run，其余原样回到队首等下一趟（不合批、不丢）。
-    const onePerRun = schedule.source === 'connector' && schedule.connector === 'mailbox';
+    // 邮件转交专家：其余邮件原样回到队首等下一趟（不合批、不丢）。
     const carried = batch.slice(0, onePerRun ? 1 : CRON_EVENT_TRIGGER.MAX_EVENTS_PER_RUN);
     const overflow = batch.slice(carried.length);
     const requeued = overflow.filter((event) => onePerRun || state.heldIds.has(event.messageId));

@@ -417,6 +417,22 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     expect(state.orchestrator.sendMessage.mock.calls[0][2]).not.toHaveProperty('deniedToolNames');
   });
 
+  it('a mail whose run waits on an approval does not hold back the next mail', async () => {
+    const jobId = await enable();
+    await seed();
+    let release: () => void = () => undefined;
+    state.orchestrator.sendMessage.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    state.inbox.push(mail(4, 'waits on an approval'), mail(5, 'should not wait'));
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+    await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['running']));
+    await vi.advanceTimersByTimeAsync(RUN_GAP_MS);
+    await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['running', 'completed']));
+    expect(JSON.parse(executions(jobId)[1].trigger_json).eventIds).toEqual([keyOf(5)]);
+    release();
+    await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed', 'completed']));
+  });
+
   it('turning the feature off disables the job and no more mail runs', async () => {
     const jobId = await enable();
     await seed();
