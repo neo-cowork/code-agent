@@ -182,6 +182,14 @@ describe('ChannelAgentBridge event declaration', () => {
     expect(note).toContain('user ID 7654321');
   });
 
+  it('writes the screen names in the language the guest wrote in', async () => {
+    const options = await runSync({ ...guestDm, content: 'Look up the news for today' }, 'telegram');
+    const note = options?.turnSystemContext?.[0] ?? '';
+
+    expect(note).toContain('Neo Settings → Channels → edit this channel → Allowlisted user IDs');
+    expect(note).not.toMatch(/[\u3400-\u9fff]/);
+  });
+
   it('routes a Feishu all_members guest to direct-message pairing', async () => {
     const options = await runSync({ ...guestDm, channelId: 'feishu-1', sender: { id: 'ou_guest', name: 'Guest' } }, 'feishu');
 

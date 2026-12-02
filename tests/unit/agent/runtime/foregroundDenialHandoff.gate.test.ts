@@ -933,7 +933,7 @@ describe('channel guest refusal after the retries run out', () => {
     });
     // 与生产同形：访客说明 + IM 回复纪律拼在 <user_request> 之前。
     (ctx.turn as TurnState).beginRun(wrapWithTurnSystemContext(
-      [buildGuestChannelAccessNote(GUEST_TOOLS, GUEST), CHANNEL_REPLY_STYLE_INSTRUCTION], userText,
+      [buildGuestChannelAccessNote(GUEST_TOOLS, GUEST, userText, 'zh-CN'), CHANNEL_REPLY_STYLE_INSTRUCTION], userText,
     ));
     (ctx.turn as TurnState).beginTurn('turn-guest', 'iteration-1');
     const deps = buildDeps(ctx);

@@ -456,7 +456,7 @@ export class ChannelAgentBridge {
           mode: 'normal',
           eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
           allowedToolNames: guestTools,
-          ...(guestTools ? { turnSystemContext: [buildGuestChannelAccessNote(guestTools, guest)], channelGuest: guest, disableAutoAgent: true } : {}),
+          ...(guestTools ? { turnSystemContext: [buildGuestChannelAccessNote(guestTools, guest, message.content, this.resolveChannelLocale())], channelGuest: guest, disableAutoAgent: true } : {}),
         },
         this.buildChannelMessageMetadata(accountId, message),
       );

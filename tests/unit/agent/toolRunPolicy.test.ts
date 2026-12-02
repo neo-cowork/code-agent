@@ -465,7 +465,7 @@ describe('toolRunPolicy', () => {
     // 与生产同形：访客说明（英文）+ IM 回复纪律（中文）拼在 <user_request> 前面。
     const channelPrompt = (userText: string, guest?: { senderId: string; trustVia: 'allowlist' | 'pairing' }) =>
       wrapWithTurnSystemContext([
-        ...(guest ? [buildGuestChannelAccessNote(['Read', 'calendar'], guest)] : []),
+        ...(guest ? [buildGuestChannelAccessNote(['Read', 'calendar'], guest, userText, 'zh-CN')] : []),
         CHANNEL_REPLY_STYLE_INSTRUCTION,
       ], userText);
     const ctxFor = (prompt: string, extra: Record<string, unknown> = {}) =>
