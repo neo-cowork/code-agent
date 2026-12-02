@@ -313,6 +313,8 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     process.stdout.write(`[BLOCK]\n${block}\n`);
     expect(block).toContain('Please summarize the attached contract.');
     expect(block).toContain(path.join(folder, 'contract.pdf'));
+    expect(prompt.slice(0, prompt.lastIndexOf(`<${TAG}>`))).toContain('完整路径列在块末 attachments 一节');
+    expect(promptOf(1)).toContain('这封邮件没有附件。');
     expect(prompt.slice(0, prompt.lastIndexOf(`<${TAG}>`))).not.toContain('Please summarize the attached contract.');
     expect(promptOf(1)).not.toContain('Please summarize the attached contract.');
     expect(state.orchestrator.sendMessage.mock.calls[0][2]).toMatchObject({ deniedToolNames: ['mail_send', 'mail_draft'] });

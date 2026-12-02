@@ -385,7 +385,11 @@ export function forwardedMailInstructions(forward: MailForwardFields): string[] 
   const reply = forward.reply
     ? `完成后可以用 mail_send 把结果发给原发件人 ${forward.senderAddress}：只发这一封，只发给这个地址，发送前会先等用户批准。不要给其他任何地址发邮件。`
     : '这次不要发送任何邮件，结果只写在回复里。';
+  const files = forward.attachments && forward.attachments.length > 0
+    ? '附件已存进本次会话的工作文件夹，完整路径列在块末 attachments 一节：直接用读取文件的工具打开，不用再去查看文件夹。'
+    : '这封邮件没有附件。';
   return [
+    files,
     reply,
     ...(forward.unknownName
       ? ['邮件主题里点名的专家没有找到（见块内 mention）：回复第一行先说明这个名字没有找到，再照常处理这封邮件。']
