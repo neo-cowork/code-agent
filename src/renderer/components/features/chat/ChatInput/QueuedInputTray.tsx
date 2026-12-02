@@ -5,6 +5,7 @@ import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
 import { useI18n } from '../../../../hooks/useI18n';
 import ipcService from '../../../../services/ipcService';
+import { subscribeToViewEnqueue } from '../../../../services/queuedInputClient';
 
 interface QueuedInputTrayProps {
   sessionId: string | null;
@@ -49,7 +50,13 @@ export function QueuedInputTray({
     const unsubscribe = ipcService.on(IPC_CHANNELS.QUEUED_INPUT_SETTLED, (settled) => {
       if (settled.sessionId === sessionId) void refresh();
     });
-    return () => unsubscribe?.();
+    const unsubscribeViewEnqueue = subscribeToViewEnqueue((enqueuedSessionId) => {
+      if (enqueuedSessionId === sessionId) void refresh();
+    });
+    return () => {
+      unsubscribe?.();
+      unsubscribeViewEnqueue();
+    };
   }, [refresh, sessionId]);
 
   const runAction = useCallback(async (action: 'retract' | 'sendNow', id: string) => {
