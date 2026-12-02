@@ -117,36 +117,39 @@ export const StallNoticeLine: React.FC<{ hidden?: boolean; agentRowFlagged?: boo
   if (!notice || hidden || !notice.level) return null;
   if (agentRowFlagged && notice.detail === 'spawn_agent') return null;
   const target = notice.sessionId ?? sessionId ?? undefined;
+  // 与待决卡同一套聊天列外壳（chat-col-pad + max-w-3xl 居中），不再贴在主区最左边。
   return (
-    <div
-      data-testid="stall-notice"
-      className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-zinc-500"
-    >
-      <span>{stallNoticeText(notice, t)}</span>
-      {notice.phase === 'model' && target && (
+    <div className="w-full shrink-0 chat-col-pad">
+      <div
+        data-testid="stall-notice"
+        className="mx-auto flex max-w-3xl items-center gap-2 px-1 py-1.5 text-[12px] text-zinc-500"
+      >
+        <span>{stallNoticeText(notice, t)}</span>
+        {notice.phase === 'model' && target && (
+          <Button
+            size="sm"
+            variant="ghost"
+            data-testid="stall-notice-retry"
+            onClick={() => {
+              setNotice(null);
+              void stopAndAskAgain(target);
+            }}
+          >
+            {t.stallNotice.retry}
+          </Button>
+        )}
         <Button
           size="sm"
           variant="ghost"
-          data-testid="stall-notice-retry"
+          data-testid="stall-notice-stop"
           onClick={() => {
+            void ipcService.invoke(IPC_CHANNELS.AGENT_CANCEL, { sessionId: target });
             setNotice(null);
-            void stopAndAskAgain(target);
           }}
         >
-          {t.stallNotice.retry}
+          {t.stallNotice.stop}
         </Button>
-      )}
-      <Button
-        size="sm"
-        variant="ghost"
-        data-testid="stall-notice-stop"
-        onClick={() => {
-          void ipcService.invoke(IPC_CHANNELS.AGENT_CANCEL, { sessionId: target });
-          setNotice(null);
-        }}
-      >
-        {t.stallNotice.stop}
-      </Button>
+      </div>
     </div>
   );
 };
