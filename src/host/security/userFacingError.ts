@@ -55,7 +55,7 @@ export function scrubUserFacingText(
   options: Pick<UserFacingErrorOptions, 'surface' | 'maxLength'> = {},
 ): string {
   const preScrubbed = String(value ?? '')
-    .replace(/(?<![\w~.\/-])(?:\/Users|\/private|\/tmp|\/var|\/home)\/[^\s,;:)]+/g, '[path hidden]')
+    .replace(/(?<![\w~./-])(?:\/Users|\/private|\/tmp|\/var|\/home)\/[^\s,;:)]+/g, '[path hidden]')
     .replace(/\bBearer\s+[a-zA-Z0-9._~+/=-]{6,}/gi, 'Bearer ***REDACTED***')
     .replace(/\bgh[pousr]_[a-zA-Z0-9_]{12,}/g, '[secret hidden]')
     .replace(/\bsk-(?:proj-)?[a-zA-Z0-9_-]{20,}/g, '[secret hidden]');
@@ -67,7 +67,7 @@ export function scrubUserFacingText(
     preserveLines: false,
   });
   return compactErrorText(guarded)
-    .replace(/(?<![\w~.\/-])(?:\/Users|\/private|\/tmp|\/var|\/home)(?:\/[^\s,;:)]+)?/g, '[path hidden]')
+    .replace(/(?<![\w~./-])(?:\/Users|\/private|\/tmp|\/var|\/home)(?:\/[^\s,;:)]+)?/g, '[path hidden]')
     .replace(/\bgh[pousr]_(?:[a-zA-Z0-9_]+|\.\.\.[a-zA-Z0-9_]+)/g, '[secret hidden]')
     .replace(/\bBearer\s+\*\*\*REDACTED\*\*\*\s+[^\s,;:)]+/gi, 'Bearer ***REDACTED***')
     .replace(/\bBearer\s+[a-zA-Z0-9._~+/=-]{6,}/gi, 'Bearer ***REDACTED***')
