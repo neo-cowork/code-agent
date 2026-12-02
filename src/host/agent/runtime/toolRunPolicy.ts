@@ -2,10 +2,12 @@ import {
   BACKGROUND_HANDOFF_GUIDANCE, BACKGROUND_HANDOFF_PENDING_REPLY, BACKGROUND_HANDOFF_PENDING_REPLY_EN,
   BACKGROUND_HANDOFF_SENTENCE, BACKGROUND_HANDOFF_SENTENCE_EN,
   BACKGROUND_STILL_RUNNING_SENTENCE, BACKGROUND_STILL_RUNNING_SENTENCE_EN,
+  GUEST_OUT_OF_SCOPE_REPLY, GUEST_OUT_OF_SCOPE_REPLY_EN, GUEST_PAIRING_OUT_OF_SCOPE_REPLY, GUEST_PAIRING_OUT_OF_SCOPE_REPLY_EN,
   OUT_OF_SCOPE_REPLY, OUT_OF_SCOPE_REPLY_EN,
 } from '../../services/commandCenter/delegationGuidance';
 import { inabilityGatePrompt } from './backgroundWakeMessage';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
 import { resolveTurnToolFace } from './turnToolFace';
 import { resolveAgent } from '../agentRegistry';
@@ -96,21 +98,34 @@ export function canHandOffToBackground(ctx: RuntimeContext): boolean {
   return ctx.foregroundToolFace === true && !ctx.unattendedTurn && !isToolDeniedForRun(ctx, 'delegate_task');
 }
 
+/**
+ * Reply language follows the user's own words. The run prompt may carry host turn context
+ * (channel reply rules, the guest note) ahead of <user_request>; that text must not decide it.
+ */
+function repliesInChinese(ctx: RuntimeContext): boolean {
+  return (detectMessageLanguage(extractUserRequest(ctx.turn?.runUserPrompt ?? '')) ?? readUiLanguage()) === 'zh';
+}
+
 /** The one sentence the user sees after a same-turn handoff. Names no tool. */
 export function backgroundHandoffUserSentence(ctx: RuntimeContext): string {
-  const zh = (detectMessageLanguage(ctx.turn?.runUserPrompt ?? '') ?? readUiLanguage()) === 'zh';
-  return zh ? BACKGROUND_HANDOFF_SENTENCE : BACKGROUND_HANDOFF_SENTENCE_EN;
+  return repliesInChinese(ctx) ? BACKGROUND_HANDOFF_SENTENCE : BACKGROUND_HANDOFF_SENTENCE_EN;
 }
 
 /** Shown when the same deliverable is already running, so this turn did not start another copy. */
 export function backgroundStillRunningUserSentence(ctx: RuntimeContext): string {
-  const zh = (detectMessageLanguage(ctx.turn?.runUserPrompt ?? '') ?? readUiLanguage()) === 'zh';
-  return zh ? BACKGROUND_STILL_RUNNING_SENTENCE : BACKGROUND_STILL_RUNNING_SENTENCE_EN;
+  return repliesInChinese(ctx) ? BACKGROUND_STILL_RUNNING_SENTENCE : BACKGROUND_STILL_RUNNING_SENTENCE_EN;
 }
 
-/** User-visible last word once denied calls exhaust the retries: names no tool, grants none. */
+/**
+ * User-visible last word once denied calls exhaust the retries: names no tool, grants none,
+ * and says why plus what the user can do next. A channel guest learns it is the guest identity
+ * and how the computer's owner can trust them; nothing is handed to the background for a guest.
+ */
 export function deniedToolFinalReply(ctx: RuntimeContext): string {
-  const zh = (detectMessageLanguage(ctx.turn?.runUserPrompt ?? '') ?? readUiLanguage()) === 'zh';
+  const zh = repliesInChinese(ctx);
+  const guest = ctx.channelGuest;
+  if (guest?.trustVia === 'pairing') return zh ? GUEST_PAIRING_OUT_OF_SCOPE_REPLY : GUEST_PAIRING_OUT_OF_SCOPE_REPLY_EN;
+  if (guest) return (zh ? GUEST_OUT_OF_SCOPE_REPLY : GUEST_OUT_OF_SCOPE_REPLY_EN).replace('{userId}', guest.senderId);
   if (canHandOffToBackground(ctx)) return zh ? BACKGROUND_HANDOFF_PENDING_REPLY : BACKGROUND_HANDOFF_PENDING_REPLY_EN;
   return zh ? OUT_OF_SCOPE_REPLY : OUT_OF_SCOPE_REPLY_EN;
 }
