@@ -18,11 +18,12 @@ import { isToolResultEcho } from './toolResultEcho';
 /** host 写在中断正文尾部的协议标记；剥掉后剩下的才是用户看得到的正文。 */
 export const PROTOCOL_MARKERS = /\[cancelled\]|\[approval-withdrawn\]|\[未完成\s*[—-]\s*切换会话中断\]|\[连接中断\s*[—-]\s*部分回答已保留\]/giu;
 
+/** 正文优先看 content；content 为空（正文只落在 content_parts 里）才看文本分片。 */
 function visibleAnswerText(message: Message): string {
-  const partText = (message.contentParts ?? [])
-    .map((part) => (part.type === 'text' ? part.text : ''))
-    .join('\n');
-  return `${message.content ?? ''}\n${partText}`.replace(PROTOCOL_MARKERS, '').trim();
+  const raw = message.content?.trim()
+    ? message.content
+    : (message.contentParts ?? []).map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+  return raw.replace(PROTOCOL_MARKERS, '').trim();
 }
 
 /**
@@ -41,6 +42,11 @@ function isRerunAnswerText(message: Message): boolean {
 /**
  * 这条停止行的半截正文是否已被同一条源消息的重跑回答取代：往后扫到第一段重跑正文即取代；
  * 先碰到用户行（运行中补充除外，它属于在跑的这次重跑）就不是同一次重跑。
+ *
+ * 判据是结构性的，不核对 runId / 源消息 id（库里的消息行没有这两个键）。前提：续跑不写用户行，
+ * 停止行之后、下一条用户行之前的普通助手正文只会来自重跑。宿主以后若新增「不经用户输入、
+ * 直接落一条带正文的助手行」的通知，必须带 metadata 标记（见 isRerunAnswerText；source 不落库，
+ * 只在直播里有效），否则会被当成重跑回答、把半截顶掉。
  */
 export function isStoppedPartialSuperseded(msg: Message, all: Message[]): boolean {
   const start = all.indexOf(msg);
