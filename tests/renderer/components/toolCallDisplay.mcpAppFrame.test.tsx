@@ -7,11 +7,13 @@
 // - 握手超时 / 读取错误码 / 非 mcp-app 类型：都留在文字结果，不出框
 // ============================================================================
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import type { TraceTurn } from '../../../src/shared/contract/trace';
+import type { QueuedInput } from '../../../src/shared/contract/queuedInput';
 import { MCP_APP_FRAME_MAX_HEIGHT_PX, MCP_TIMEOUTS } from '../../../src/shared/constants';
+import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
 const ipc = vi.hoisted(() => ({ invokeDomain: vi.fn() }));
 
@@ -29,6 +31,7 @@ vi.mock('../../../src/renderer/stores/sessionStore', () => ({
 }));
 
 import { McpAppConversationProvider } from '../../../src/renderer/components/features/chat/McpAppConversation';
+import { QueuedInputTray } from '../../../src/renderer/components/features/chat/ChatInput/QueuedInputTray';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import * as platform from '../../../src/renderer/utils/platform';
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
@@ -40,6 +43,11 @@ const SANDBOX_ORIGIN = 'http://127.0.0.1:47123';
 const SANDBOX_URL = `${SANDBOX_ORIGIN}/mcp-app-sandbox.html`;
 const TIME = '2026-11-29T08:30:00.000Z';
 const APP_HTML = '<!doctype html><main>clock</main>';
+const VIEW_MESSAGE = {
+  jsonrpc: '2.0', id: 'send', method: 'ui/message', params: {
+    role: 'user', content: [{ type: 'text', text: 'Please explain the displayed time.' }],
+  },
+};
 
 function appToolCall(overrides: Partial<ToolCall> = {}): ToolCall {
   return {
@@ -89,12 +97,13 @@ function fromSandbox(frame: HTMLIFrameElement, data: unknown, overrides: Partial
   });
 }
 
-async function mountActionFrame(send = vi.fn().mockResolvedValue(true)) {
+async function mountActionFrame(send = vi.fn().mockResolvedValue(true), sibling?: React.ReactNode) {
   render(
     <McpAppConversationProvider sessionId="session-1" buildEnvelope={(content) => ({ content })} send={send}>
       <ToolCallDisplay toolCall={appToolCall()} index={0} total={1} />
     </McpAppConversationProvider>,
   );
+  if (sibling) render(sibling);
   await flush();
   const frame = frameElement();
   const post = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => undefined);
@@ -112,6 +121,12 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+function markTurnActive() {
+  const prior = useAppStore.getState().processingSessionIds;
+  act(() => useAppStore.setState({ processingSessionIds: new Set([...prior, 'session-1']) }));
+  return () => act(() => useAppStore.setState({ processingSessionIds: prior }));
+}
 
 describe('ToolCallDisplay · MCP app frame', () => {
   it('keeps the text result until initialized, then sends tool-input before tool-result and takes over', async () => {
@@ -244,14 +259,11 @@ describe('ToolCallDisplay · MCP app frame', () => {
     ]));
   });
 
-  it('sends text as a sourced message and refuses a second message while a turn is running', async () => {
+  it('sends text directly as a sourced message while the turn is idle', async () => {
     ipc.invokeDomain.mockResolvedValueOnce({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
     const send = vi.fn().mockResolvedValue(true);
     const { frame, post } = await mountActionFrame(send);
-    const request = { jsonrpc: '2.0', id: 'send', method: 'ui/message', params: {
-      role: 'user', content: [{ type: 'text', text: 'Please explain the displayed time.' }],
-    } };
-    fromSandbox(frame, request);
+    fromSandbox(frame, VIEW_MESSAGE);
     await flush();
     expect(send).toHaveBeenCalledExactlyOnceWith({
       content: 'Please explain the displayed time.',
@@ -259,18 +271,71 @@ describe('ToolCallDisplay · MCP app frame', () => {
       context: { mcpAppSource: 'clock', memoryTainted: true },
     });
     expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'send', result: {} }, SANDBOX_ORIGIN);
+    expect(ipc.invokeDomain).toHaveBeenCalledTimes(1); // readAppResource only
+  });
 
-    const prior = useAppStore.getState().processingSessionIds;
-    useAppStore.setState({ processingSessionIds: new Set([...prior, 'session-1']) });
+  it('acknowledges and enqueues a sourced view message during an active turn', async () => {
+    ipc.invokeDomain.mockResolvedValueOnce({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+    const send = vi.fn();
+    const { frame, post } = await mountActionFrame(send);
+    let finishEnqueue!: () => void;
+    ipc.invokeDomain.mockImplementationOnce(() => new Promise<void>((resolve) => { finishEnqueue = resolve; }));
+    const restoreTurn = markTurnActive();
     try {
-      fromSandbox(frame, { ...request, id: 'busy' });
+      fromSandbox(frame, VIEW_MESSAGE);
       await flush();
-      expect(send).toHaveBeenCalledTimes(1);
-      expect(post).toHaveBeenLastCalledWith({
-        jsonrpc: '2.0', id: 'busy', error: { code: -32000, message: 'Message sending denied' },
-      }, SANDBOX_ORIGIN);
+      expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'send' }), SANDBOX_ORIGIN);
+      const enqueues = ipc.invokeDomain.mock.calls.filter(([domain, action]) =>
+        domain === IPC_DOMAINS.QUEUED_INPUT && action === 'enqueue');
+      expect(enqueues).toHaveLength(1);
+      expect(enqueues[0][2]).toEqual({
+        id: expect.any(String),
+        sessionId: 'session-1',
+        envelope: {
+          content: 'Please explain the displayed time.',
+          sessionId: 'session-1',
+          clientMessageId: enqueues[0][2].id,
+          context: { mcpAppSource: 'clock', memoryTainted: true },
+        },
+      });
+      finishEnqueue();
+      await flush();
+      expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'send', result: {} }, SANDBOX_ORIGIN);
+      expect(send).not.toHaveBeenCalled();
     } finally {
-      useAppStore.setState({ processingSessionIds: prior });
+      restoreTurn();
+    }
+  });
+
+  it('refreshes the real queue tray after a view enqueue without composer input', async () => {
+    const items: QueuedInput[] = [];
+    ipc.invokeDomain.mockImplementation(async (_domain, action, payload) => {
+      if (action === 'readAppResource') return { html: APP_HTML, sandboxUrl: SANDBOX_URL };
+      if (action === 'list') return [...items];
+      if (action === 'enqueue') {
+        const row: QueuedInput = {
+          ...payload, status: 'queued', retryCount: 0, position: 0,
+          pausedReason: null, createdAt: 1, updatedAt: 1,
+        };
+        items.push(row);
+        return row;
+      }
+      throw new Error(action);
+    });
+    const { frame } = await mountActionFrame(
+      vi.fn(),
+      <QueuedInputTray sessionId="session-1" revision={0} editingId={null} onEdit={vi.fn()} />,
+    );
+    expect(screen.queryByTestId('queued-input-tray')).toBeNull();
+    const restoreTurn = markTurnActive();
+    try {
+      fromSandbox(frame, VIEW_MESSAGE);
+      const tray = await screen.findByTestId('queued-input-tray');
+      expect(within(tray).getByText('Please explain the displayed time.')).toBeTruthy();
+      expect(ipc.invokeDomain.mock.calls.filter(([domain, action]) =>
+        domain === IPC_DOMAINS.QUEUED_INPUT && action === 'list')).toHaveLength(2);
+    } finally {
+      restoreTurn();
     }
   });
 

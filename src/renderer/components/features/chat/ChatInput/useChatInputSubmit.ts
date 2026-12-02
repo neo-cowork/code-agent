@@ -29,6 +29,7 @@ import { buildPendingScheduleDraft, type ScheduleDraftController } from './useSc
 import { loopClient } from '../../../../services/loopClient';
 import { flushPendingSessionPins } from '../../../../services/sessionPinQueue';
 import ipcService, { invoke, DomainInvokeError } from '../../../../services/ipcService';
+import { enqueueQueuedInput } from '../../../../services/queuedInputClient';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useTeamRecipeStore } from '../../../../stores/teamRecipeStore';
 import { launchTeamRecipe } from '../../../../utils/launchTeamRecipe';
@@ -89,18 +90,6 @@ export function parseCompactCommand(input: string): ParsedCompactCommand | null 
   if (!match) return null;
   const focusText = match[1]?.trim();
   return focusText ? { focusText } : {};
-}
-
-async function enqueueQueuedInput(
-  id: string,
-  sessionId: string,
-  envelope: ConversationEnvelope,
-): Promise<QueuedInput> {
-  return ipcService.invokeDomain<QueuedInput>(
-    IPC_DOMAINS.QUEUED_INPUT,
-    'enqueue',
-    { id, sessionId, envelope: { ...envelope, clientMessageId: id } },
-  );
 }
 
 export interface UseChatInputSubmitParams {
