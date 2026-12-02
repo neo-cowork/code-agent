@@ -422,7 +422,7 @@ describe('foreground narrowing gate', () => {
       { action: 'edit', file_path: '/tmp/sales.xlsx', operations: [{ action: 'set_cell', cell: 'A14', value: 'Total' }] }],
   ] as const)('前台被打回的 ExcelAutomate %s 原样带进后台任务', async (_label, prompt, args) => {
     const ctx = prepare(prompt);
-    expect(ctx.allowedToolNames).toContain('ExcelAutomate');
+    expect(getTextForegroundToolNamesForPrompt(prompt)).toContain('ExcelAutomate');
     const deps = buildDeps(ctx);
     const toolEngine = { executeToolsWithHooks: vi.fn(async (): Promise<ToolResult[]> => []) };
     const processor = new MessageProcessor(
