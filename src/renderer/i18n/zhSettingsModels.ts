@@ -569,6 +569,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
           connectionFailed: '连接失败',
           connecting: '连接中',
           notConnected: '未连接',
+          registrationRejected: '这项服务不允许 Neo 自动接入，暂时没法在这里连接。可以改用该服务的官网或它提供的其他方式。',
         },
         sections: {
           saas: {
