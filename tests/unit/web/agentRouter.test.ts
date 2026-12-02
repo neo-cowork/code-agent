@@ -527,6 +527,7 @@ describe('createAgentRouter', () => {
       };
     });
     if (delegated) {
+      mockDb.getDb.mockReturnValue({ prepare: () => ({ get: () => undefined }) } as never);
       await closeServer();
       let sendNow: Parameters<NonNullable<Parameters<typeof createAgentRouter>[0]['registerQueuedInputSendNowHook']>>[0] | undefined;
       await startAgentApi({ registerQueuedInputSendNowHook: (handler) => { sendNow = handler; } });
