@@ -247,6 +247,7 @@ describe('humanizeInternalText', () => {
     '~/work/tmp/旧导出/a.txt',
     '~/projects/var/tmp/x',
     '放到后台帮我把 ~/work/tmp/r',
+    '~/文档/tmp/x',
   ];
 
   it.each(userOwnedTmpPathFixtures)('keeps user-owned tmp/var path unchanged in zh: %s', (raw) => {
@@ -278,6 +279,16 @@ describe('humanizeInternalText', () => {
       raw: '已保存到/tmp/neo-x/out.png',
       zh: '已保存到临时文件（out.png）',
       en: '已保存到temporary file (out.png)',
+    },
+    {
+      raw: '已用Python/Node生成图片，保存在/tmp/neo-1/out.png',
+      zh: '已用Python/Node生成图片，保存在临时文件（out.png）',
+      en: '已用Python/Node生成图片，保存在temporary file (out.png)',
+    },
+    {
+      raw: '输出：docs/a.md、/tmp/neo/b.png',
+      zh: '输出：docs/a.md、临时文件（b.png）',
+      en: '输出：docs/a.md、temporary file (b.png)',
     },
     {
       raw: '"/var/tmp/x.log"',
