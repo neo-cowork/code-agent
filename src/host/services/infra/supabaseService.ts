@@ -972,7 +972,7 @@ export function getSupabaseConfig(): { url: string; anonKey: string } | null {
 
 /**
  * 认证后端此刻连不连得上：任何 HTTP 响应都算（401/404 也说明网络通）。直接发请求、不经过 auth-js 的
- * 会话锁；走 createSupabaseFetch，挂住时按 SUPABASE_AUTH_REQUEST_MS 截断。未初始化返回 null。
+ * 会话锁；走 createSupabaseFetch，挂住时按 AUTH_BACKEND_PROBE_MS 截断。未初始化返回 null。
  */
 export async function isAuthBackendReachable(): Promise<boolean | null> {
   if (!supabaseConfig || !supabaseFetch) return null;

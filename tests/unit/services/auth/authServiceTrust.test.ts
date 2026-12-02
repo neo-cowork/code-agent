@@ -426,6 +426,21 @@ describe('authService session trust', () => {
     expect(authService.getSessionTrustState()).toBe('cached');
   });
 
+  it('revalidateSession does not wait for the reachability probe when the session fetch fails outright', async () => {
+    vi.useFakeTimers();
+    mocks.isSupabaseInitialized.mockReturnValue(true);
+    mocks.supabase.auth.getSession.mockReturnValueOnce(new Promise(() => {}));
+    const { getAuthService } = await import('../../../../src/host/services/auth/authService');
+    const authService = getAuthService();
+    await authService.initialize();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    mocks.isAuthBackendReachable.mockReturnValue(new Promise(() => {}));
+    mocks.supabase.auth.getSession.mockRejectedValueOnce(new Error('socket hang up'));
+
+    await expect(authService.revalidateSession()).resolves.toBe('deferred');
+  });
+
   it('expired outcome also reachable through revalidateSession after a deferred startup', async () => {
     mocks.isSupabaseInitialized.mockReturnValue(true);
     mocks.supabase.auth.getSession.mockReturnValueOnce(new Promise(() => {})); // 启动后台校验挂起 → deferred

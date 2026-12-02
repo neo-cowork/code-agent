@@ -95,16 +95,20 @@ export function supabaseAuthUrl(supabaseUrl: string, path = ''): string {
 }
 
 /**
- * 只有会占住 auth-js 会话锁的后台请求（refresh_token 刷新、取用户）和健康探测才设上限：
+ * 只给会占住 auth-js 会话锁的后台请求（refresh_token 刷新、取用户）和健康探测设上限，返回该用的上限（ms）：
  * 一个被挂住的刷新会让之后所有 getSession()（包括「重试」触发的重校验）都排到 undici 默认的 300 s。
- * 用户主动的登录/注册/找回密码等不设上限——GoTrue 在 /signup、/recover 里同步发信，
+ * 用户主动的登录/注册/找回密码等返回 null（不设上限）——GoTrue 在 /signup、/recover 里同步发信，
  * 经代理访问时超过几秒是正常的，截断会让界面报失败而服务端其实已经建号/发信。
  */
-function isBoundedAuthRequest(url: string, method: string, authPrefix: string): boolean {
-  if (!url.startsWith(authPrefix)) return false;
+function authRequestTimeoutMs(url: string, method: string, authPrefix: string): number | null {
+  if (!url.startsWith(authPrefix)) return null;
   const [path, query = ''] = url.slice(authPrefix.length).split('?');
-  if (method === 'POST' && path === 'token') return new URLSearchParams(query).get('grant_type') === 'refresh_token';
-  return method === 'GET' && (path === 'user' || path === 'health');
+  if (method === 'GET' && path === 'health') return AUTH_TIMEOUTS.AUTH_BACKEND_PROBE_MS;
+  if (method === 'GET' && path === 'user') return AUTH_TIMEOUTS.SUPABASE_AUTH_REFRESH_MS;
+  if (method === 'POST' && path === 'token' && new URLSearchParams(query).get('grant_type') === 'refresh_token') {
+    return AUTH_TIMEOUTS.SUPABASE_AUTH_REFRESH_MS;
+  }
+  return null;
 }
 
 /**
@@ -115,16 +119,12 @@ function withAuthRequestTimeout(baseFetch: typeof globalThis.fetch, supabaseUrl:
   const authPrefix = supabaseAuthUrl(supabaseUrl);
   return ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (!isBoundedAuthRequest(url, (init?.method ?? 'GET').toUpperCase(), authPrefix)) return baseFetch(input, init);
-    const timeout = AbortSignal.timeout(AUTH_TIMEOUTS.SUPABASE_AUTH_REQUEST_MS);
+    const timeoutMs = authRequestTimeoutMs(url, (init?.method ?? 'GET').toUpperCase(), authPrefix);
+    if (timeoutMs === null) return baseFetch(input, init);
+    const timeout = AbortSignal.timeout(timeoutMs);
     const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     return baseFetch(input, { ...init, signal }).catch((error: unknown) => {
-      if (timeout.aborted) {
-        logger.warn('Supabase auth request timed out', {
-          path: new URL(url).pathname,
-          timeoutMs: AUTH_TIMEOUTS.SUPABASE_AUTH_REQUEST_MS,
-        });
-      }
+      if (timeout.aborted) logger.warn('Supabase auth request timed out', { path: new URL(url).pathname, timeoutMs });
       throw error;
     });
   }) as typeof globalThis.fetch;

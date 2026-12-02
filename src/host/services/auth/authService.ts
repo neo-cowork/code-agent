@@ -306,8 +306,9 @@ class AuthService {
         rawResult = await withTimeout(sessionFetch, AUTH_TIMEOUTS.SESSION_FETCH_MS, 'Session fetch timeout');
       } catch (error) {
         // auth-js 在会话锁里按退避重试刷新，网络刚恢复时的「重试」可能正落在退避里：
-        // 认证后端连得上就再等同一个 getSession() 一会儿，连不上照旧按 deferred 处理。
-        if ((await backendReachable) !== true) throw error;
+        // 超时且认证后端连得上就再等同一个 getSession() 一会儿；连不上或不是超时照旧按 deferred 处理。
+        const timedOut = error instanceof Error && error.message === 'Session fetch timeout';
+        if (!timedOut || (await backendReachable) !== true) throw error;
         logger.info(' Session fetch over budget but auth backend is reachable; waiting for the auth refresh');
         rawResult = await withTimeout(sessionFetch, AUTH_TIMEOUTS.REVALIDATE_REACHABLE_EXTRA_MS, 'Session fetch timeout');
       }

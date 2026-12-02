@@ -97,17 +97,57 @@ describe('Supabase auth request timeout (hung GoTrue refresh)', () => {
     const elapsed = Date.now() - startedAt;
 
     expect(outcome).toBe('verified');
-    expect(elapsed).toBeLessThan(AUTH_TIMEOUTS.SESSION_FETCH_MS);
+    expect(elapsed).toBeLessThan(AUTH_TIMEOUTS.SESSION_FETCH_MS + AUTH_TIMEOUTS.REVALIDATE_REACHABLE_EXTRA_MS);
     expect(answeredRefreshes).toBeGreaterThanOrEqual(1);
     expect(hungClosedByClient).toBeGreaterThanOrEqual(1);
     expect(auth.hasVerifiedSession()).toBe(true);
     expect(auth.getCurrentUser()?.isAdmin).toBe(true);
   }, 30_000);
 
+  it('a slow but alive refresh is not cut short (no retry with the already-rotated refresh token)', async () => {
+    vi.stubEnv('DISABLE_PROXY', 'true');
+    // Slower than the probe cap, well inside the refresh cap: GoTrue rotates the token on receipt, so aborting
+    // here and retrying with the old token risks refresh-token reuse detection on a slow (proxied) link.
+    const slowMs = AUTH_TIMEOUTS.AUTH_BACKEND_PROBE_MS + 1_500;
+    const sentRefreshTokens: string[] = [];
+    const s = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        res.setHeader('content-type', 'application/json');
+        if (req.url?.startsWith('/auth/v1/token?grant_type=refresh_token')) {
+          sentRefreshTokens.push(JSON.parse(body).refresh_token);
+          setTimeout(() => {
+            res.end(JSON.stringify({ access_token: 'rotated-access', refresh_token: 'rotated-refresh', token_type: 'bearer',
+              expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user }));
+          }, slowMs);
+          return;
+        }
+        res.end(JSON.stringify({ id: user.id, username: 'slow-admin', is_admin: true }));
+      });
+    });
+    servers.push(s);
+    await new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve));
+    const address = s.address();
+    if (!address || typeof address === 'string') throw new Error('stub missing port');
+    state.values.set('auth.user', JSON.stringify({ ...user, username: 'slow-admin', isAdmin: true }));
+    state.values.set('sb-127-auth-token', JSON.stringify({ access_token: 'expired-access', refresh_token: 'retained-refresh',
+      expires_at: 1, token_type: 'bearer', user }));
+    const { initSupabase } = await import('../../../../src/host/services/infra/supabaseService');
+    client = initSupabase(`http://127.0.0.1:${address.port}`, 'local-anon');
+    const { getAuthService } = await import('../../../../src/host/services/auth/authService');
+    const auth = getAuthService();
+    await auth.initialize();
+
+    await expect(auth.revalidateSession()).resolves.toBe('verified');
+    expect(sentRefreshTokens).toEqual(['retained-refresh']);
+    expect(state.values.has('sb-127-auth-token')).toBe(true);
+  }, 30_000);
+
   it('does not cap user-initiated GoTrue calls: a slow password sign-in still succeeds', async () => {
     vi.stubEnv('DISABLE_PROXY', 'true');
     // GoTrue behind a proxy can take several seconds for /token?grant_type=password (and /signup, /recover)
-    const slowMs = AUTH_TIMEOUTS.SUPABASE_AUTH_REQUEST_MS + 1_500;
+    const slowMs = AUTH_TIMEOUTS.SUPABASE_AUTH_REFRESH_MS + 1_500;
     const s = http.createServer((req, res) => {
       req.resume();
       res.setHeader('content-type', 'application/json');
@@ -173,11 +213,11 @@ describe('Supabase auth request timeout (hung GoTrue refresh)', () => {
     const startedAt = Date.now();
     const outcome = await Promise.race([
       client.auth.getUser('some-access-token').then(({ error }) => (error ? `error:${error.name}` : 'ok')),
-      sleep(AUTH_TIMEOUTS.SESSION_FETCH_MS).then(() => 'still-hanging'),
+      sleep(AUTH_TIMEOUTS.SUPABASE_AUTH_REFRESH_MS + 2_000).then(() => 'still-hanging'),
     ]);
 
     expect(outcome).toBe('error:AuthRetryableFetchError');
-    expect(Date.now() - startedAt).toBeLessThan(AUTH_TIMEOUTS.SESSION_FETCH_MS);
+    expect(Date.now() - startedAt).toBeLessThan(AUTH_TIMEOUTS.SUPABASE_AUTH_REFRESH_MS + 2_000);
     await vi.waitFor(() => expect(targetClosed).toBeGreaterThanOrEqual(1));
   }, 30_000);
 });
