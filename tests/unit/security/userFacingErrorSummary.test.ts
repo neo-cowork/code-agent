@@ -36,4 +36,20 @@ describe('user-facing error boundary', () => {
     expect(scrubbed).not.toContain('/private/tmp/file.log');
     expect(scrubbed).not.toContain('secret-token-value');
   });
+
+  it('preserves a home-relative path containing a tmp directory', () => {
+    const text = '需要授权：~/work/tmp/记账.csv';
+    expect(scrubUserFacingText(text)).toBe(text);
+  });
+
+  it.each([
+    ['/Users/x/a', '[path hidden]'],
+    ['/tmp/x', '[path hidden]'],
+    ['/var/folders/..', '[path hidden]'],
+    ['/home/x', '[path hidden]'],
+    ['see /tmp/x', 'see [path hidden]'],
+    ['已保存到/tmp/x', '已保存到[path hidden]'],
+  ])('hides the absolute path in %s', (text, expected) => {
+    expect(scrubUserFacingText(text)).toBe(expected);
+  });
 });
