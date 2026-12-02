@@ -57,6 +57,7 @@ import {
   countConnectedMcpServers,
   isConnectorCardConnected,
   getConnectorCardPresentation,
+  localizeMcpServerError,
 } from '../../../../utils/connectorCardPresentation';
 import type { WorkbenchMcpRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import {
@@ -828,8 +829,8 @@ export const MCPSettings: React.FC = () => {
                         <td className="max-w-[220px] px-3 py-3 align-middle">
                           {server.error ? (
                             <div>
-                              <span className="block truncate text-badge-danger" title={server.error}>
-                                {server.error}
+                              <span className="block truncate text-badge-danger" title={localizeMcpServerError(server.error, mcpText.grid.cardStatus)}>
+                                {localizeMcpServerError(server.error, mcpText.grid.cardStatus)}
                               </span>
                               {requiresReauthorization && (
                                 <span className="mt-1 block text-[11px] text-badge-warning">

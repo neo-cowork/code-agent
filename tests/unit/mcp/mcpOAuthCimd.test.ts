@@ -32,7 +32,9 @@ function createFakeCoordinator(serverIdentity: string) {
       authorizationServerIssuer: string;
       serverUrl?: string;
       configSource?: string;
+      loopbackPort?: number;
     }) => {
+      // 与真协调器一致：要求固定端口就监听那个端口，否则给一个随机端口（这里固定写 54321）。
       activeFlow = {
         flowId: 'flow-cimd-1',
         serverName: input.serverName,
@@ -41,7 +43,7 @@ function createFakeCoordinator(serverIdentity: string) {
         serverUrl: input.serverUrl,
         configSource: input.configSource,
         state: 'state-cimd-1',
-        redirectUrl: 'http://127.0.0.1:54321/callback',
+        redirectUrl: `http://127.0.0.1:${input.loopbackPort ?? 54321}/callback`,
       };
       return activeFlow;
     }),
@@ -65,6 +67,10 @@ function findProviderRegistrationLogs(calls: readonly unknown[][]): readonly unk
       call[0].includes('[McpOAuthProvider]') &&
       call[0].includes('Saving MCP OAuth client information'),
   );
+}
+
+function findLogs(calls: readonly unknown[][], text: string): readonly unknown[][] {
+  return calls.filter((call) => typeof call[0] === 'string' && call[0].includes(text));
 }
 
 function recordEvidence(line: string): void {
@@ -191,6 +197,83 @@ describe('MCP OAuth Client ID Metadata Document (CIMD)', () => {
     recordEvidence(
       `case(c): authorizeClientIds=${JSON.stringify(fakeServer.authorizeClientIds)} registerCount=${fakeServer.registerCount} tokensKeyPresent=${secureStorageState.values.has(tokensKey)} tokensKey=${tokensKey} log=${String(logs[0][0])} ${JSON.stringify(logs[0][1])}`,
     );
+  });
+
+  it('(d) DCR registers the exact loopback redirect the authorize request uses, and a reconnect reuses client and port', async () => {
+    fakeServer = await startFakeOAuthMcpServer(0);
+    const serverIdentity = 'atlassian:cimd-case-d';
+    const connect = () => createOAuthProviderForServer(
+      { name: 'atlassian', type: 'http-streamable', serverUrl: fakeServer!.url, enabled: true, auth: 'oauth' },
+      serverIdentity,
+      createFakeCoordinator(serverIdentity),
+    );
+
+    await expect(auth(connect(), { serverUrl: fakeServer.url })).resolves.toBe('REDIRECT');
+    await expect(auth(connect(), { serverUrl: fakeServer.url })).resolves.toBe('REDIRECT');
+
+    expect(fakeServer.registerCount).toBe(1);
+    expect(fakeServer.authorizeRedirectUris).toHaveLength(2);
+    expect(fakeServer.authorizeRedirectUris[0]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+    expect(fakeServer.registeredRedirectUris).toEqual([[fakeServer.authorizeRedirectUris[0]]]);
+    expect(fakeServer.authorizeRedirectUris[1]).toBe(fakeServer.authorizeRedirectUris[0]);
+    expect(fakeServer.authorizeClientIds).toEqual(['fake-client', 'fake-client']);
+    expect(findProviderRegistrationLogs(consoleErrorSpy.mock.calls).map((call) => call[1])).toEqual([
+      { issuer: fakeServer.issuer, registration: 'dynamic-registration' },
+    ]);
+    recordEvidence(
+      `case(d): registeredRedirectUris=${JSON.stringify(fakeServer.registeredRedirectUris)} authorizeRedirectUris=${JSON.stringify(fakeServer.authorizeRedirectUris)} authorizeClientIds=${JSON.stringify(fakeServer.authorizeClientIds)} registerCount=${fakeServer.registerCount}`,
+    );
+  });
+
+  it('(e) discards a stored registration made with the legacy pending redirect and registers again', async () => {
+    fakeServer = await startFakeOAuthMcpServer(0);
+    const serverIdentity = 'notion:cimd-case-e';
+    const clientInfoKey = `mcp-oauth:${serverIdentity}:issuer:${encodeURIComponent(fakeServer.issuer)}:client-info`;
+    secureStorageState.values.set(clientInfoKey, JSON.stringify({
+      client_id: 'legacy-pending-client',
+      redirect_uris: ['http://127.0.0.1/oauth-flow-pending'],
+    }));
+    const provider = createOAuthProviderForServer(
+      { name: 'notion', type: 'http-streamable', serverUrl: fakeServer.url, enabled: true, auth: 'oauth' },
+      serverIdentity,
+      createFakeCoordinator(serverIdentity),
+    );
+
+    await expect(auth(provider, { serverUrl: fakeServer.url })).resolves.toBe('REDIRECT');
+
+    expect(fakeServer.registerCount).toBe(1);
+    expect(fakeServer.authorizeClientIds).toEqual(['fake-client']);
+    expect(fakeServer.registeredRedirectUris).toEqual([[fakeServer.authorizeRedirectUris[0]]]);
+    expect(findLogs(consoleErrorSpy.mock.calls, 'Discarding MCP OAuth client registered with the legacy pending redirect')).toHaveLength(1);
+    expect(findProviderRegistrationLogs(consoleErrorSpy.mock.calls).map((call) => call[1])).toEqual([
+      { issuer: fakeServer.issuer, registration: 'dynamic-registration' },
+    ]);
+    recordEvidence(
+      `case(e): authorizeClientIds=${JSON.stringify(fakeServer.authorizeClientIds)} registerCount=${fakeServer.registerCount} registeredRedirectUris=${JSON.stringify(fakeServer.registeredRedirectUris)}`,
+    );
+  });
+
+  it('(f) keeps a legacy pending-redirect registration that already has tokens', async () => {
+    fakeServer = await startFakeOAuthMcpServer(0);
+    const serverIdentity = 'notion:cimd-case-f';
+    secureStorageState.values.set(
+      `mcp-oauth:${serverIdentity}:issuer:${encodeURIComponent(fakeServer.issuer)}:client-info`,
+      JSON.stringify({ client_id: 'legacy-pending-client', redirect_uris: ['http://127.0.0.1/oauth-flow-pending'] }),
+    );
+    secureStorageState.values.set(
+      `mcp-oauth:${serverIdentity}:tokens`,
+      JSON.stringify({ access_token: 'stored-access-token', token_type: 'Bearer' }),
+    );
+    const provider = createOAuthProviderForServer(
+      { name: 'notion', type: 'http-streamable', serverUrl: fakeServer.url, enabled: true, auth: 'oauth' },
+      serverIdentity,
+      createFakeCoordinator(serverIdentity),
+    );
+
+    await expect(auth(provider, { serverUrl: fakeServer.url })).resolves.toBe('REDIRECT');
+
+    expect(fakeServer.registerCount).toBe(0);
+    expect(fakeServer.authorizeClientIds).toEqual(['legacy-pending-client']);
   });
 
   it('hosted client-metadata.json matches MCP_OAUTH_CLIENT_METADATA_URL, clientMetadata, and real coordinator redirect URL', async () => {
