@@ -681,7 +681,8 @@ export class OrchestratorPermissionIsland {
     // 交互路径的 30min 计时器只留泄漏诊断，不删除请求、不发 timeout 终态。
     const PERMISSION_TIMEOUT = isEditableTool(request.tool) ? EDITABLE_PERMISSION_TIMEOUT_MS : 60000;
 
-    const releaseHold = holdStallClock(fullRequest.sessionId);
+    // 视图里按钮发起的审批（outsideAgentTurn）不挡这一轮，不停主轮的卡住时钟。
+    const releaseHold = fullRequest.outsideAgentTurn === true ? () => {} : holdStallClock(fullRequest.sessionId);
     return new Promise<PermissionAskResult>((resolve) => {
       // 免超时是一个**可撤回**的决定，不是 t=0 那一次问出来就永久生效的结论。
       // 判据既要对空间（这条请求渲染得出卡片吗——见 hasApprovalUi 的入参），也要对时间：

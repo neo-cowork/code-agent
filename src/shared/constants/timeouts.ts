@@ -546,6 +546,20 @@ export const CANCELLATION_TIMEOUTS = {
   SESSION_BACKGROUND_SETTLE_WAIT: 2_500,
 } as const;
 
+/**
+ * 前台一轮的「卡住了」提示节拍（stallObserver）。工具阶段的提示阈值仍是
+ * WORKFLOW_STALL_THRESHOLDS.N_SOFT_MS（与专家行「暂无进展」对齐）；模型阶段
+ * 没有回答进展（思考增量不算）到 MODEL_HINT_MS 就提示，最迟再晚一个检查间隔。
+ */
+export const FOREGROUND_STALL_TIMEOUTS = {
+  /** 模型阶段（等首字、或只在思考不出正文）多久没有回答进展就提示。 */
+  MODEL_HINT_MS: 90_000,
+  /** 观察器检查间隔：提示最多比阈值晚这么久。 */
+  CHECK_INTERVAL_MS: 5_000,
+  /** 任一阶段多久没有进展升级为「还是卡住」。 */
+  ESCALATE_MS: 300_000,
+} as const;
+
 /** Subagent 执行生命周期预算。 */
 export const SUBAGENT_EXECUTION_TIMEOUTS = {
   /** 前台阻塞 spawn 超过该预算后转入后台继续跑，不 abort 子 agent。 */
