@@ -10,14 +10,12 @@ import {
   Session,
   type RealtimeClientOptions,
 } from '@supabase/supabase-js';
-import { HttpsProxyAgent } from 'https-proxy-agent';
 import WebSocket from 'ws';
-import https from 'https';
-import http from 'http';
 import { getSecureStorage } from '../core';
 import { warnSessionStorageTrace } from '../auth/sessionStorageTrace';
 import { createLogger } from './logger';
 import { DEFAULT_SUPABASE_ANON_KEY, DEFAULT_SUPABASE_URL } from '../../../shared/constants';
+import { createSupabaseFetch } from './supabaseFetch';
 
 const logger = createLogger('SupabaseService');
 const realtimeTransport = WebSocket as unknown as NonNullable<RealtimeClientOptions['transport']>;
@@ -847,74 +845,6 @@ export function resolveSupabaseInitConfig(
 }
 
 /**
- * 创建带代理支持的 fetch —— Electron main 进程的 Node.js fetch 不走系统代理，
- * 在 Clash TUN 等场景下会导致 TLS 握手失败（fake-ip DNS + 直连 = ECONNRESET）。
- * 使用 https-proxy-agent（项目已有依赖）通过 http.request 代理所有请求。
- */
-function createProxyFetch(): typeof globalThis.fetch | undefined {
-  const proxyUrl = process.env.HTTP_PROXY || process.env.HTTPS_PROXY;
-  if (!proxyUrl || process.env.NO_PROXY === 'true' || process.env.DISABLE_PROXY === 'true') {
-    logger.info('Proxy fetch disabled (no proxy env var)');
-    return undefined;
-  }
-  try {
-    const agent = new HttpsProxyAgent(proxyUrl);
-    logger.info('Proxy fetch enabled', { proxyUrl });
-
-    return ((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url;
-      const method = init?.method || 'GET';
-      const headers = init?.headers
-        ? (init.headers instanceof Headers
-          ? Object.fromEntries(init.headers.entries())
-          : init.headers as Record<string, string>)
-        : {};
-      const body = init?.body;
-
-      return new Promise<Response>((resolve, reject) => {
-        // URL 用 try-catch 兜底，畸形 url 走 reject 而非 throw
-        let parsedUrl: URL;
-        try {
-          parsedUrl = new URL(url);
-        } catch (e) {
-          return reject(new TypeError(`Invalid URL: ${url}`, { cause: e }));
-        }
-        const mod = parsedUrl.protocol === 'https:' ? https : http;
-        const req = mod.request(url, { method, headers, agent: agent as never }, (res) => {
-          const chunks: Buffer[] = [];
-          res.on('data', (c: Buffer) => chunks.push(c));
-          res.on('end', () => {
-            const buf = Buffer.concat(chunks);
-            const status = res.statusCode || 200;
-            // Null-body status codes (204, 304) must not have a body per spec
-            const nullBodyStatuses = [101, 204, 205, 304];
-            const responseBody = nullBodyStatuses.includes(status) ? null : buf;
-            resolve(new Response(responseBody, {
-              status,
-              statusText: res.statusMessage || '',
-              headers: new Headers(res.headers as Record<string, string>),
-            }));
-          });
-        });
-        req.on('error', (err) => {
-          logger.error('Proxy fetch error', { url, error: err.message });
-          reject(err);
-        });
-        if (body) {
-          if (typeof body === 'string') req.write(body);
-          else if (body instanceof ArrayBuffer) req.write(Buffer.from(body));
-          else req.write(String(body));
-        }
-        req.end();
-      });
-    }) as typeof globalThis.fetch;
-  } catch (err) {
-    logger.error('Failed to create proxy fetch', { error: (err as Error).message });
-    return undefined;
-  }
-}
-
-/**
  * 是否是 supabase-js 存放 auth session 的 storageKey。
  * 默认形如 'sb-<projectRef>-auth-token'（未显式设 storageKey 时）。storage adapter 的
  * Keychain 存活特例须据此匹配，否则永不触发（2b/ADR-030）。
@@ -939,7 +869,6 @@ export function initSupabase(url: string, anonKey: string): SupabaseClient<Datab
 
   supabaseConfig = { url: normalizedUrl, anonKey: normalizedAnonKey };
   const secureStorage = getSecureStorage();
-  const proxyFetch = createProxyFetch();
 
   supabaseInstance = createClient<Database, 'public', 'public'>(normalizedUrl, normalizedAnonKey, {
     auth: {
@@ -990,7 +919,7 @@ export function initSupabase(url: string, anonKey: string): SupabaseClient<Datab
       transport: realtimeTransport,
     },
     global: {
-      ...(proxyFetch ? { fetch: proxyFetch } : {}),
+      fetch: createSupabaseFetch(normalizedUrl),
       headers: {
         'X-Client-Info': 'code-agent-electron',
       },
