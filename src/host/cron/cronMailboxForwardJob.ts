@@ -12,7 +12,9 @@ import type { CronJobDefinition, EventConnectorMailScheduleConfig } from '../../
 import { CRON_EVENT_TRIGGER, MAILBOX_FORWARD, MAILBOX_INBOX } from '../../shared/constants';
 import { resolveCronEventActionMode } from '../../shared/cronEventActionMode';
 import { mailboxForwardCopy } from '../../shared/i18n/mailboxForward';
-import { getHostUiLocale } from '../config/hostUiLocale';
+import { isMailboxForwardJob } from '../../shared/mailboxForwardJob';
+import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
+import { getConfigService } from '../services/core/configService';
 import { parseMailboxForwardInput, readMailboxForward, saveMailboxForward } from '../connectors/mailbox/forwardSettings';
 import { getMailboxStore } from '../connectors/mailbox/store';
 import { createLogger } from '../services/infra/logger';
@@ -22,8 +24,56 @@ const logger = createLogger('MailForward');
 /** Saved in place of a real binding when the feature is switched on again: never matches, so the next poll seeds. */
 const REARMED_BINDING = 'rearmed';
 
-function isForwardJob(job: CronJobDefinition): boolean {
-  return job.metadata?.[MAILBOX_FORWARD.JOB_METADATA_KEY] === true;
+const COPY_LOCALES: readonly HostUiLocale[] = ['zh', 'en'];
+
+/**
+ * Name and prompt in the given UI language. Only text this module wrote is replaced: a name or
+ * prompt the user rewrote (not one of the copies) stays as it is.
+ */
+function localizedUpdates(job: CronJobDefinition, locale: HostUiLocale): Partial<Pick<CronJobDefinition, 'name' | 'action'>> {
+  const copy = mailboxForwardCopy[locale];
+  const managedName = COPY_LOCALES.some((each) => mailboxForwardCopy[each].jobName === job.name);
+  const action = job.action;
+  const managedPrompt = action.type === 'agent' && COPY_LOCALES.some((each) => mailboxForwardCopy[each].prompt === action.prompt);
+  return {
+    ...(managedName && job.name !== copy.jobName ? { name: copy.jobName } : {}),
+    ...(managedPrompt && action.type === 'agent' && action.prompt !== copy.prompt ? { action: { ...action, prompt: copy.prompt } } : {}),
+  };
+}
+
+async function relocalizeMailboxForwardJob(locale: HostUiLocale): Promise<void> {
+  const { getCronService } = await import('./cronService');
+  const service = getCronService();
+  const job = service.listJobs().find(isMailboxForwardJob);
+  if (!job) return;
+  const updates = localizedUpdates(job, locale);
+  if (Object.keys(updates).length === 0) return;
+  await service.updateJob(job.id, updates);
+  logger.info(`mail-forward job relocalized job=${job.id} locale=${locale}`);
+}
+
+let languageWatched = false;
+
+/**
+ * The automation's stored name and standing prompt follow the UI language: approval cards, run
+ * receipts and notifications are written from them. Called on the first mailbox poll and on every
+ * card save; it brings the job to the current language once, then follows each language switch.
+ */
+export function ensureMailboxForwardLanguageSync(): void {
+  if (languageWatched) return;
+  languageWatched = true;
+  let current = getHostUiLocale();
+  void relocalizeMailboxForwardJob(current).catch((error: unknown) => {
+    logger.warn(`mail-forward job not relocalized cause=${error instanceof Error ? error.name : typeof error}`);
+  });
+  getConfigService().onSettingsUpdated((settings) => {
+    const next: HostUiLocale = settings.ui?.language === 'en' ? 'en' : 'zh';
+    if (next === current) return;
+    current = next;
+    void relocalizeMailboxForwardJob(next).catch((error: unknown) => {
+      logger.warn(`mail-forward job not relocalized cause=${error instanceof Error ? error.name : typeof error}`);
+    });
+  });
 }
 
 function forwardSchedule(address: string): EventConnectorMailScheduleConfig {
@@ -47,7 +97,7 @@ async function syncMailboxForwardJob(): Promise<void> {
   const address = getMailboxStore().loadAccount()?.address ?? null;
   const forward = readMailboxForward(address);
   const wanted = forward.enabled && Boolean(address);
-  const existing = service.listJobs().find(isForwardJob);
+  const existing = service.listJobs().find(isMailboxForwardJob);
 
   if (!existing) {
     if (!wanted || !address) return;
@@ -104,6 +154,7 @@ export async function saveMailboxForwardCard(
   if (!parsed) return { ok: false, code: 'invalid_args' };
   await saveMailboxForward(parsed);
   await syncMailboxForwardJob();
+  ensureMailboxForwardLanguageSync();
   return { ok: true, state: readMailboxForwardCard() };
 }
 

@@ -27,6 +27,8 @@ const state = vi.hoisted(() => ({
   uidValidity: 7,
   ignoreSinceUid: false,
   forward: undefined as MailboxForwardSettings | undefined,
+  language: 'zh' as 'zh' | 'en',
+  settingsListeners: [] as Array<(settings: unknown) => void>,
   logs: [] as string[],
   connectorCalls: [] as Array<{ action: string; args: Record<string, unknown> }>,
   sessions: [] as Array<{ action: { roleId?: string }; mailForward?: CronMailForwardRoute }>,
@@ -96,8 +98,8 @@ vi.mock('../../../src/host/services/core/configService', () => {
   };
   return {
     getConfigService: () => ({
-      onSettingsUpdated: () => undefined,
-      getSettings: () => ({ ui: { language: 'zh' }, connectors: { enabledNative: [], mailbox, mailboxForward: state.forward } }),
+      onSettingsUpdated: (listener: (settings: unknown) => void) => { state.settingsListeners.push(listener); },
+      getSettings: () => ({ ui: { language: state.language }, connectors: { enabledNative: [], mailbox, mailboxForward: state.forward } }),
       updateSettings: async (patch: { connectors?: { mailboxForward?: MailboxForwardSettings } }) => {
         if (patch.connectors?.mailboxForward) state.forward = patch.connectors.mailboxForward;
       },
@@ -155,6 +157,7 @@ vi.mock('../../../src/host/task', () => ({
 
 import { getCronService } from '../../../src/host/cron/cronService';
 import { saveMailboxForwardCard } from '../../../src/host/cron/cronMailboxForwardJob';
+import { mailboxForwardCopy } from '../../../src/shared/i18n/mailboxForward';
 import { createMailboxConnector } from '../../../src/host/connectors/mailbox/mailboxConnector';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { createLogger } from '../../../src/host/services/infra/logger';
@@ -451,6 +454,33 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
       expect(promptOf(0)).toContain('这位专家没有发邮件的工具');
     } finally {
       fs.rmSync(roleDir, { recursive: true, force: true });
+    }
+  });
+
+  it("the automation's stored name and standing prompt follow a UI language switch", async () => {
+    const jobId = await enable();
+    await seed();
+    const stored = () => getCronService().getJob(jobId)!;
+    expect(stored().name).toBe(mailboxForwardCopy.zh.jobName);
+    const switchTo = (language: 'zh' | 'en') => {
+      state.language = language;
+      for (const listener of state.settingsListeners) listener({ ui: { language } });
+    };
+    try {
+      switchTo('en');
+      await vi.waitFor(() => expect(stored().name).toBe(mailboxForwardCopy.en.jobName));
+      expect(stored().action).toMatchObject({ type: 'agent', prompt: mailboxForwardCopy.en.prompt });
+      expect(stored().actionMode).toBe('auto');
+      expect(forwardLogs()).toContain(`INFO mail-forward job relocalized job=${jobId} locale=en`);
+      // A run after the switch carries the English name into the session and the English prompt to the model.
+      state.inbox.push(mail(4, 'quarterly numbers'));
+      await nextPoll();
+      await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+      await vi.waitFor(() => expect(executions(jobId)).toHaveLength(1));
+      expect(promptOf(0).startsWith(mailboxForwardCopy.en.prompt)).toBe(true);
+    } finally {
+      switchTo('zh');
+      await vi.waitFor(() => expect(stored().name).toBe(mailboxForwardCopy.zh.jobName));
     }
   });
 

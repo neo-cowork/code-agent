@@ -18,6 +18,7 @@ import {
   cronWriteScopeFolder,
   writeGrantRootFromMetadata,
 } from '@shared/cronWriteScope';
+import { isMailboxForwardJob } from '@shared/mailboxForwardJob';
 import { useI18n } from '../../../hooks/useI18n';
 import { useCronStore } from '../../../stores/cronStore';
 import { useSessionStore } from '../../../stores/sessionStore';
@@ -32,7 +33,8 @@ function applyJobToStore(job: CronJobDefinition): void {
 }
 
 export const CronWriteScopePanel: React.FC<{ job: CronJobDefinition }> = ({ job }) => {
-  const cc = useI18n().t.cronCenter;
+  const { t } = useI18n();
+  const cc = t.cronCenter;
   const [isBusy, setIsBusy] = useState(false);
   // 授权点击解析不出文件夹时切到提示态（面板渲染时解析不出也会走到同一提示）。
   const [noFolderHint, setNoFolderHint] = useState(false);
@@ -75,6 +77,8 @@ export const CronWriteScopePanel: React.FC<{ job: CronJobDefinition }> = ({ job 
   };
 
   const canGrant = Boolean(candidate) && !noFolderHint;
+  // 邮件转交专家：每封邮件各有文件夹，没有一个可以预先授权的文件夹，也不该叫用户去编辑任务。
+  const perMail = isMailboxForwardJob(job);
 
   return (
     <div
@@ -83,7 +87,11 @@ export const CronWriteScopePanel: React.FC<{ job: CronJobDefinition }> = ({ job 
     >
       <FolderOpen className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
       <span className="shrink-0 text-xs text-zinc-500">{cc.writeScope.label}</span>
-      {grantedRoot ? (
+      {perMail ? (
+        <span className="min-w-0 flex-1 text-sm text-zinc-400" data-testid="cron-write-scope-per-mail">
+          {t.cronWorkingFolder.perMailWriteScope}
+        </span>
+      ) : grantedRoot ? (
         <>
           <span
             className="min-w-0 flex-1 truncate text-sm text-zinc-200"

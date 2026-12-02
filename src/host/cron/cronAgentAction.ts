@@ -316,7 +316,11 @@ export async function executeCronAgentAction(
     // 必须在 tm.cleanup 前扫——getMessages() 随会话清理一起没；失败路径也照扫
     // （下面 runFailed 会 throw，标记随之丢弃，扫描零副作用）。
     try {
-      artifactContext = { messages: orchestrator.getMessages(), workingDirectory: cronSession.workingDirectory };
+      artifactContext = {
+        messages: orchestrator.getMessages(),
+        workingDirectory: cronSession.workingDirectory,
+        ...(mailForward?.inputFiles ? { inputFiles: mailForward.inputFiles } : {}),
+      };
       permissionDenied = deriveCronPermissionDenied(
         artifactContext.messages,
         filterReadOnlyCronArtifacts(parseCronRunDigest(finalAssistantText), artifactContext).artifacts.length > 0,

@@ -26,6 +26,7 @@ import { wasSentByNeo } from '../connectors/mailbox/sentMessageIds';
 import { MailboxOperationError } from '../connectors/mailbox/errors';
 import { createLogger } from '../services/infra/logger';
 import type { CronMailWatermarkStore } from './cronMailWatermarkStore';
+import { ensureMailboxForwardLanguageSync } from './cronMailboxForwardJob';
 
 const logger = createLogger('MailForward');
 
@@ -215,6 +216,7 @@ export async function pollMailboxJob(
   state: MailboxPollState,
   isCurrent: () => boolean,
 ): Promise<void> {
+  ensureMailboxForwardLanguageSync();
   const prefix = bindingPrefix(schedule.accountId);
   const restored = state.seededFor === undefined ? restore(deps, definition.id, state, prefix) : 'kept';
   const knownValidity = uidValidityOf(state.seededFor, prefix);
@@ -420,6 +422,7 @@ export function forwardedMailRoute(forward: MailForwardFields): CronMailForwardR
     ...(forward.roleId ? { roleId: forward.roleId } : {}),
     title: forward.title,
     ...(forward.workingDirectory ? { workingDirectory: forward.workingDirectory } : {}),
+    ...(forward.attachments && forward.attachments.length > 0 ? { inputFiles: [...forward.attachments] } : {}),
     ...(forward.reply ? { replyTo: forward.senderAddress } : {}),
   };
 }

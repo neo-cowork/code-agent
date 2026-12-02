@@ -514,6 +514,8 @@ export interface CronMailForwardRoute {
   title: string;
   /** Working folder made for this mail; attachments are saved in it. */
   workingDirectory?: string;
+  /** The attachments saved there before the run: the mail's input, never the run's output. */
+  inputFiles?: string[];
   /**
    * Original sender, present only when the user allowed a result reply: the run may then
    * mail_send it one result (approval first). Absent = the run's mail tools are withheld.
