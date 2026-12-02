@@ -1132,6 +1132,7 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     shortDescription: '用户描述工作流程并要求先预览、确认后再保存为技能时，起草待确认的技能草稿',
     tags: ['planning', 'file'],
     aliases: ['技能草稿', '先预览技能', '预览草稿', '存成技能', 'draft skill', 'preview skill', 'propose skill'],
+    omitFromPromptSummary: true,
     source: 'builtin',
   },
   {
