@@ -258,8 +258,10 @@ function truncate(text: string, maxChars: number): string {
 function buildUntrustedChannelEventBlock(events: readonly ChannelEventRecord[]): string {
   const [preamble, ...wrapped] = wrapUntrustedEvents(events);
   // 邮件转交专家的批恰好一封：回复与否按用户设置，说明行在块外（见 cronMailboxSource）。
-  const forward = events[0]?.mail?.forward;
-  if (forward) return [preamble, buildEventDecisionInstruction(), ...forwardedMailInstructions(forward), ...wrapped].join('\n');
+  const forwarded = events[0]?.mail;
+  if (forwarded?.forward) {
+    return [preamble, buildEventDecisionInstruction(), ...forwardedMailInstructions(forwarded.forward, forwarded.account), ...wrapped].join('\n');
+  }
   // 回复出口说明（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：通道事件先走 host-owned 的
   // reply_to_event（目的地由宿主按入站事件绑定），把「找发送工具」的能力探寻掐在起跑线；
   // mail 事件保留 mail_send（本身已按出站审批）。两行都是块外固定说明，不进 untrusted 块。

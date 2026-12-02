@@ -31,6 +31,14 @@ const state = vi.hoisted(() => ({
   settingsListeners: [] as Array<(settings: unknown) => void>,
   logs: [] as string[],
   connectorCalls: [] as Array<{ action: string; args: Record<string, unknown> }>,
+  mailboxConnected: true,
+  /** The real mailbox connector on a local SMTP server: what it sends, and the Message-ID it remembers. */
+  smtp: null as null | { execute: (action: string, args: Record<string, unknown>) => Promise<{ data: unknown }> },
+  smtpMessages: [] as string[],
+  /** The Mac Mail connector, set up only where a test turns it on. */
+  macMailOn: false,
+  macMailCalls: [] as Array<Record<string, unknown>>,
+  currentSessionId: '',
   sessions: [] as Array<{ action: { roleId?: string }; mailForward?: CronMailForwardRoute }>,
   roleContext: [] as Array<string | undefined>,
   orchestrator: {
@@ -43,15 +51,27 @@ state.orchestrator.sendMessage = vi.fn();
 state.orchestrator.getMessages = vi.fn();
 const ADDRESS = state.address;
 
-// Only the mailbox connector (its IMAP side) is faked. CronService, CronEventTrigger,
+// Only the mailbox connector's IMAP side (and, where a test turns it on, the Mac Mail connector) is
+// faked; sending goes through the real mailbox connector and SMTP. CronService, CronEventTrigger,
 // CronMailPoller, the mailbox source and the host-managed job sync are production code.
 vi.mock('../../../src/host/connectors/registry', () => ({
   getConnectorRegistry: () => ({
-    get: (id: string) => id !== 'mailbox' ? undefined : {
+    get: (id: string) => id === 'mail' ? (!state.macMailOn ? undefined : {
+      id: 'mail',
+      execute: async (action: string, args: Record<string, unknown>) => {
+        state.macMailCalls.push({ action, ...args });
+        return { data: { subject: args.subject, to: args.to, cc: [], bcc: [], attachments: [], sent: true } };
+      },
+    }) : id !== 'mailbox' ? undefined : {
       id: 'mailbox',
       execute: async (action: string, args: Record<string, unknown>) => {
         state.connectorCalls.push({ action, args });
-        if (action === 'get_status') return { data: { configured: true, connected: true, address: state.address } };
+        if (action === 'get_status') {
+          return { data: state.mailboxConnected
+            ? { configured: true, connected: true, address: state.address }
+            : { configured: false, connected: false, address: null } };
+        }
+        if (action === 'send_message') return state.smtp!.execute(action, args);
         if (action === 'list_messages') {
           const sameValidity = args.uidValidity === undefined || args.uidValidity === state.uidValidity;
           const since = !state.ignoreSinceUid && sameValidity && typeof args.sinceUid === 'number' ? args.sinceUid : 0;
@@ -81,9 +101,16 @@ vi.mock('../../../src/host/connectors/registry', () => ({
 vi.mock('../../../src/host/platform', () => ({
   ipcHost: { handle: (_channel: string, _handler: (event: unknown, request: IPCRequest) => Promise<IPCResponse>) => undefined },
 }));
-vi.mock('../../../src/host/services/core/databaseService', () => ({
-  getDatabase: () => ({ getDb: () => state.db, listRecordedWorkingDirectories: () => [] }),
-}));
+vi.mock('../../../src/host/services/core/databaseService', async () => {
+  const { SessionRepository } = await import('../../../src/host/services/core/repositories/SessionRepository');
+  return {
+    getDatabase: () => ({
+      getDb: () => state.db,
+      listRecordedWorkingDirectories: () => [],
+      getSession: (id: string, options?: { includeDeleted?: boolean }) => new SessionRepository(state.db!).getSession(id, options),
+    }),
+  };
+});
 vi.mock('../../../src/host/channels/channelManager', () => ({
   getChannelManager: () => Object.assign(new EventEmitter(), { getAccount: () => undefined }),
 }));
@@ -134,22 +161,31 @@ vi.mock('../../../src/host/cron/cronAgentExpertThreadReceipt', () => ({
   appendCronAgentExpertThreadReceipt: async () => ({ expertThreadSessionId: 'expert-thread' }),
 }));
 // Script only the session row and the model turn; cron still executes and settles each run.
+// The session row carries the same origin the real factory writes (cronAgentSession.workingFolder.test.ts).
 vi.mock('../../../src/host/cron/cronAgentSession', () => ({
-  createCronAgentSession: async (_definition: unknown, action: { roleId?: string }, executionId: string, mailForward?: CronMailForwardRoute) => {
+  createCronAgentSession: async (definition: { id: string }, action: { roleId?: string }, executionId: string, mailForward?: CronMailForwardRoute) => {
+    const { MAILBOX_FORWARD: forwardMark } = await import('../../../src/shared/constants/mailbox');
     const id = `session-${executionId}`;
     state.sessions.push({ action, mailForward });
+    const metadata = {
+      ...(mailForward ? { [forwardMark.JOB_METADATA_KEY]: true } : {}),
+      ...(mailForward?.roleId ? { roleId: mailForward.roleId } : {}),
+    };
     state.db!.prepare(`INSERT INTO sessions
       (id, title, model_provider, model_name, working_directory, origin, read_only, created_at, updated_at)
       VALUES (?, ?, 'scripted', 'scripted', ?, ?, 1, ?, ?)`)
       .run(id, mailForward?.title ?? 'untitled', mailForward?.workingDirectory ?? null,
-        JSON.stringify({ kind: 'cron', metadata: mailForward?.roleId ? { roleId: mailForward.roleId } : {} }), Date.now(), Date.now());
+        JSON.stringify({ kind: 'cron', id: definition.id, metadata }), Date.now(), Date.now());
     return { id, workingDirectory: mailForward?.workingDirectory };
   },
 }));
 vi.mock('../../../src/host/task', () => ({
   getTaskManager: () => ({
     waitUntilReady: async () => true,
-    getOrCreateCurrentOrchestrator: () => state.orchestrator,
+    getOrCreateCurrentOrchestrator: (sessionId: string) => {
+      state.currentSessionId = sessionId;
+      return state.orchestrator;
+    },
     setWorkingDirectory: () => undefined,
     cleanup: () => undefined,
   }),
@@ -159,8 +195,10 @@ import { getCronService } from '../../../src/host/cron/cronService';
 import { saveMailboxForwardCard } from '../../../src/host/cron/cronMailboxForwardJob';
 import { mailboxForwardCopy } from '../../../src/shared/i18n/mailboxForward';
 import { createMailboxConnector } from '../../../src/host/connectors/mailbox/mailboxConnector';
+import type { ToolContext, ToolResult } from '../../../src/host/protocol/tools';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { createLogger } from '../../../src/host/services/infra/logger';
+import { mailSendModule } from '../../../src/host/tools/modules/connectors/mailSend';
 
 const TAG = CRON_EVENT_TRIGGER.UNTRUSTED_BLOCK_TAG;
 const POLL_MS = CRON_EVENT_TRIGGER.MIN_POLL_INTERVAL_SEC * 1000;
@@ -178,6 +216,7 @@ const promptOf = (call: number) => String(state.orchestrator.sendMessage.mock.ca
 const blockOf = (prompt: string) => prompt.slice(prompt.lastIndexOf(`<${TAG}>`), prompt.lastIndexOf(`</${TAG}>`) + TAG.length + 3);
 
 let neoSentMessageId = '';
+let smtpServer: SMTPServer | null = null;
 
 beforeAll(async () => {
   // Routing imports the expert list on first use; load it once here so no test races a cold import against fake time.
@@ -192,8 +231,13 @@ beforeAll(async () => {
   const server = new SMTPServer({
     secure: false, authOptional: true, disabledCommands: ['STARTTLS'],
     onAuth(auth, _session, callback) { callback(null, { user: auth.username }); },
-    onData(stream, _session, callback) { stream.on('data', () => undefined); stream.on('end', () => callback()); },
+    onData(stream, _session, callback) {
+      const chunks: Buffer[] = [];
+      stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+      stream.on('end', () => { state.smtpMessages.push(Buffer.concat(chunks).toString('utf8')); callback(); });
+    },
   });
+  smtpServer = server;
   const listening = await new Promise<net.Server>((resolve) => { const bound = server.listen(0, '127.0.0.1', () => resolve(bound)); });
   const port = (listening.address() as AddressInfo).port;
   const connector = createMailboxConnector({
@@ -203,12 +247,15 @@ beforeAll(async () => {
     markNeedsReconnect: async () => undefined,
     clear: async () => undefined,
   });
+  state.smtp = connector;
   const sent = await connector.execute('send_message', { to: [ADDRESS], subject: 'Re: Q3 contract', content: 'summary' });
   neoSentMessageId = (sent.data as { messageId: string }).messageId;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
-afterAll(() => {
+afterAll(async () => {
+  const server = smtpServer;
+  smtpServer = null;
+  if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   delete process.env.CODE_AGENT_DATA_DIR;
   fs.rmSync(state.dataDir, { recursive: true, force: true });
 });
@@ -248,6 +295,11 @@ beforeEach(async () => {
   state.forward = undefined;
   state.logs = [];
   state.connectorCalls = [];
+  state.mailboxConnected = true;
+  state.smtpMessages = [];
+  state.macMailOn = false;
+  state.macMailCalls = [];
+  state.currentSessionId = '';
   state.sessions = [];
   state.roleContext = [];
   state.orchestrator.sendMessage.mockReset();
@@ -376,6 +428,76 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     await vi.advanceTimersByTimeAsync(BATCH_MS + RUN_GAP_MS);
     expect(forwardLogs()).toContain('INFO mail-forward skipped uid=4 reason=sent-by-neo');
     expect(executions(jobId)).toEqual([]);
+  });
+
+  it("mails the result back from the mailbox the mail came in on, even with the Mail app set up, so the reply never returns as a task", async () => {
+    // The Mac Mail connector is set up as well; its default account may be this very mailbox.
+    state.macMailOn = true;
+    const jobId = await enable({ replyWithResult: true });
+    await seed();
+    const asked: Array<Record<string, unknown>> = [];
+    const results: Array<ToolResult<string>> = [];
+    const toolContext = (sessionId: string) => ({
+      sessionId, workingDir: state.dataDir, abortSignal: new AbortController().signal,
+      logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+    }) as unknown as ToolContext;
+    // The model sends the result as told, but leaves from out.
+    const sendResult = async (sessionId: string) => {
+      const handler = await mailSendModule.createHandler();
+      results.push(await handler.execute(
+        { to: [ADDRESS], subject: 'Re: quarterly numbers', content: 'Revenue is up 12%.' },
+        toolContext(sessionId),
+        async (_tool, input) => { asked.push(input); return { allow: true }; },
+      ));
+    };
+    state.orchestrator.sendMessage.mockImplementationOnce(() => sendResult(state.currentSessionId));
+    state.inbox.push(mail(4, 'quarterly numbers', { body: 'Please sum up Q3.' }));
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+    await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed']), { timeout: 10_000 });
+    const sessionId = executions(jobId)[0].session_id!;
+
+    // The reply's copy lands in this inbox, from this address. Sent by the Mail app it would carry an id Neo never saw.
+    const replyId = /^Message-ID:\s*(\S+)/im.exec(state.smtpMessages[0] ?? '')?.[1] ?? '<sent-by-the-mail-app@example.com>';
+    state.inbox.push(mail(5, 'Re: quarterly numbers', { messageId: replyId }));
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + RUN_GAP_MS);
+    process.stdout.write(`[REPLY] ${JSON.stringify({ connector: results[0]?.meta?.connector, macMail: state.macMailCalls, smtp: state.smtpMessages.length, replyId })}\n`
+      + `[LOGS]\n${state.logs.filter((line) => line.includes('mail-forward') || line.includes('smtp sent')).join('\n')}\n`);
+    expect(forwardLogs()).toContain('INFO mail-forward skipped uid=5 reason=sent-by-neo');
+    expect(executions(jobId)).toHaveLength(1);
+    expect(results[0]).toMatchObject({ ok: true, meta: { connector: 'mailbox', sent: true } });
+    expect(state.macMailCalls).toEqual([]);
+    expect(state.smtpMessages).toHaveLength(1);
+    // Approval was asked once, for the model's own call (the tool's check matches the approved call).
+    expect(asked).toEqual([{ to: [ADDRESS], subject: 'Re: quarterly numbers', content: 'Revenue is up 12%.' }]);
+    expect(promptOf(0)).toContain(`from 填转来这封邮件的邮箱 ${ADDRESS}`);
+
+    // SMTP on the fake clock only moves while time moves: let these sends run the way the run's send did.
+    const sendLater = async (laterSessionId: string) => {
+      const count = results.length;
+      const pending = sendResult(laterSessionId);
+      await vi.waitFor(() => expect(results).toHaveLength(count + 1), { timeout: 10_000 });
+      await pending;
+    };
+    // Later in the same session (a parked approval answered after a restart, or the saved draft sent): the mailbox again.
+    await sendLater(sessionId);
+    expect(results[1]).toMatchObject({ ok: true, meta: { connector: 'mailbox' } });
+    expect(state.smtpMessages).toHaveLength(2);
+    // With the mailbox disconnected, the Mail app does not send it instead.
+    state.mailboxConnected = false;
+    await sendLater(sessionId);
+    expect(results[2]).toMatchObject({ ok: false, code: 'ACCOUNT_NOT_CONNECTED' });
+    expect(state.macMailCalls).toEqual([]);
+    state.mailboxConnected = true;
+
+    // An ordinary chat keeps the Mail app when from is left out.
+    state.db!.prepare(`INSERT INTO sessions (id, title, model_provider, model_name, origin, created_at, updated_at)
+      VALUES ('chat-1', 'chat', 'scripted', 'scripted', '{"kind":"manual"}', ?, ?)`).run(Date.now(), Date.now());
+    await sendLater('chat-1');
+    expect(results[3]).toMatchObject({ ok: true, meta: { connector: 'mail' } });
+    expect(state.macMailCalls).toHaveLength(1);
+    expect(state.smtpMessages).toHaveLength(2);
   });
 
   it('runs mail that arrived while Neo was off once each after a restart, and none after a second restart', async () => {

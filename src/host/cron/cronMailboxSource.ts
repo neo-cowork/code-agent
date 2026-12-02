@@ -389,10 +389,13 @@ export function forwardedMailBlockExtra(forward: MailForwardFields | undefined):
   return lines.length > 0 ? `\n\n${lines.join('\n')}` : '';
 }
 
-/** Host lines before a forwarded mail's block (outside it): what the mail is and whether a reply may go out. */
-export function forwardedMailInstructions(forward: MailForwardFields): string[] {
+/**
+ * Host lines before a forwarded mail's block (outside it): what the mail is and whether a reply may go out.
+ * A reply goes from the mailbox the mail came in on (mail_send holds this session to it as well).
+ */
+export function forwardedMailInstructions(forward: MailForwardFields, mailboxAddress: string): string[] {
   const reply = forward.reply
-    ? `完成后调用 mail_send 把结果发给原发件人 ${forward.senderAddress}：只发这一封，只发给这个地址，不要给其他任何地址发邮件。`
+    ? `完成后调用 mail_send 把结果发给原发件人 ${forward.senderAddress}，from 填转来这封邮件的邮箱 ${mailboxAddress}：只发这一封，只发给这个地址，不要给其他任何地址发邮件。`
       + '直接调用即可：系统会先把这封信停在审批卡上，用户批准后才真正发出，你不需要事先征得同意。'
     : forward.replyWithheld
       ? '这次不要发送任何邮件，结果只写在回复里；用户希望结果发回邮箱，但这位专家没有发邮件的工具，请在回复末尾用一句话说明结果没有发回邮箱。'
