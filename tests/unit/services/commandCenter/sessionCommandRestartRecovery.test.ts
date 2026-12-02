@@ -23,7 +23,7 @@ import { SqliteBackgroundTaskStore } from '../../../../src/host/task/backgroundT
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { runStartupSweeps } from '../../../../src/web/startupSweeps';
 import type { TaskManager } from '../../../../src/host/task/TaskManager';
-import type { Message } from '../../../../src/shared/contract';
+import type { AgentEvent, Message } from '../../../../src/shared/contract';
 
 const coreDatabase = vi.hoisted(() => ({ current: null as unknown }));
 const uiLanguage = vi.hoisted(() => ({ value: 'zh' as 'zh' | 'en' }));
@@ -71,7 +71,7 @@ class HangingTaskManager extends EventEmitter {
   startBackgroundTask = vi.fn().mockReturnValue(new Promise(() => undefined));
   interruptBackgroundTask = vi.fn().mockResolvedValue(true);
   cancelBackgroundTask = vi.fn().mockResolvedValue(true);
-  observeAgentEvents(): () => void { return () => undefined; }
+  observeAgentEvents = vi.fn((_observer: (sessionId: string, event: AgentEvent, taskId: string) => void) => () => undefined);
 }
 
 describe('指挥台任务：宿主重启后的收口', () => {
@@ -194,6 +194,40 @@ describe('指挥台任务：宿主重启后的收口', () => {
     const messages = await transcript();
     expect(messages).toHaveLength(1);
     expect(messages[0].content).toContain('restarted');
+  });
+
+  it('projects distinct tool calls across iterations and persists the count at settlement', async () => {
+    const manager = new HangingTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      wakeForegroundBrain: vi.fn().mockResolvedValue(undefined),
+    });
+    try {
+      await center.spawn({
+        sessionId: SESSION_ID, title: 'Weekly report', shortName: 'report', laneKey: 'report',
+        submissionKey: 'report', prompt: 'Summarize the notes',
+        workspaceScope: createWorkspaceScope('p', [{ sourceId: 's', path: tmpDir, role: 'primary', access: 'read_write' }]),
+      });
+      const taskId = center.list(SESSION_ID)[0].id;
+      const [observe] = manager.observeAgentEvents.mock.calls[0];
+      for (const toolCallId of ['1', '2', '3', '4', '5', '6', '7', '1', undefined]) {
+        observe(SESSION_ID, {
+          type: 'task_progress',
+          data: { turnId: 'turn-a', phase: 'tool_running', tool: 'Read', toolIndex: 0, toolTotal: 1, toolCallId },
+        }, taskId);
+      }
+      expect(getBackgroundTaskLedger().getTask(taskId)?.progress).toMatchObject({ toolSteps: 7, current: 1, total: 1 });
+
+      manager.emit('task_completed', {
+        type: 'task_completed', sessionId: SESSION_ID, data: { taskId, conclusion: 'Report written' },
+      });
+      await vi.waitFor(async () => expect(await transcript()).toHaveLength(1));
+      closeDatabase();
+      openDatabase();
+      const stored = new SqliteBackgroundTaskStore(connection).loadTerminalTask(taskId);
+      expect(stored).toMatchObject({ status: 'completed', progress: { toolSteps: 7, current: 1, total: 1 } });
+    } finally {
+      center.dispose();
+    }
   });
 
   it('正常结算的任务不留标记：重启后不会再补消息', async () => {
