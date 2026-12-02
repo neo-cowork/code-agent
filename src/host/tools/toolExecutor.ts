@@ -923,7 +923,7 @@ export class ToolExecutor {
       // Dynamic: loading the registry initializes the browser pool.
       const { getKeptBrowserRegistry } = await import('../services/surfaceExecution/keptBrowserRegistry');
       return getKeptBrowserRegistry().getParkedAlive(effectiveSessionId)?.url;
-    });
+    }, this.runContext?.browserShellDetour?.userShellFetchOrigins);
     if (keptWindowDetour) return keptWindowDetour;
 
     // 槽隔离：默认拒读其它 CODE_AGENT_HOME / 数据目录槽。folder-trust 不管这件事。

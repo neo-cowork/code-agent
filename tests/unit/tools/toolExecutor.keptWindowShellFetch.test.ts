@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { createRunContext } from '../../../src/host/runtime/runContext';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { createBrowserShellDetourScope, type BrowserShellDetourScope } from '../../../src/host/tools/browserShellDetourGate';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import type { AppSettings } from '../../../src/shared/contract';
 
@@ -47,8 +48,8 @@ describe('ToolExecutor refuses shell fetches of the page kept open for the user'
     await rm(cwd, { recursive: true, force: true });
   });
 
-  // A run with no browser task scope, like the spawned helper in the real run.
-  function executor() {
+  // Without a scope: a run with no browser task scope, like the spawned helper in the real run.
+  function executor(browserShellDetour?: BrowserShellDetourScope) {
     const island = new OrchestratorPermissionIsland({
       getSettings: () => ({
         permissions: { autoApprove: { read: false, write: false, execute: false, network: false } },
@@ -67,7 +68,7 @@ describe('ToolExecutor refuses shell fetches of the page kept open for the user'
     });
     const requestPermission = vi.fn(island.requestPermission.bind(island));
     const dispatchTool = vi.fn(async () => ({ success: true, output: 'fetched' }));
-    const runContext = createRunContext({ cwd, sessionId: 'kept-window-session' });
+    const runContext = createRunContext({ cwd, sessionId: 'kept-window-session', browserShellDetour });
     const tool = new ToolExecutor({ workingDirectory: runContext.cwd, requestPermission })
       .forRun(runContext, dispatchTool, undefined, true);
     tool.setAuditEnabled(false);
@@ -99,6 +100,51 @@ describe('ToolExecutor refuses shell fetches of the page kept open for the user'
     expect(requestPermission).toHaveBeenCalled();
     expect(dispatchTool).not.toHaveBeenCalled();
     expect(approvalRows()).toHaveLength(1);
+  });
+
+  it('the kept page asked for with a query string is still refused', async () => {
+    const { tool, requestPermission } = executor();
+
+    const result = await tool.execute('Bash', { command: `curl -s '${PAGE}?week=48'` }, {});
+
+    expect(result).toMatchObject({ success: false, metadata: { code: 'BROWSER_SHELL_PAGE_DETOUR' } });
+    expect(requestPermission).not.toHaveBeenCalled();
+  });
+
+  // ai-review prereview: refusing the whole site blocked downloads and health checks the user can approve on main.
+  it('another page of the same site still goes to approval as before', async () => {
+    const { tool, requestPermission, dispatchTool } = executor();
+
+    const result = await tool.execute('Bash', { command: 'curl -s -o report.csv http://127.0.0.1:58216/files/report.csv' }, {});
+
+    expect(result.metadata?.code).not.toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(dispatchTool).not.toHaveBeenCalled();
+    expect(approvalRows()).toHaveLength(1);
+  });
+
+  it('a curl the user asks for in their own words goes to approval as before', async () => {
+    const { tool, requestPermission } = executor(
+      createBrowserShellDetourScope('foreground-run', `用 curl 看看 ${PAGE} 现在返回什么`, 'foreground'),
+    );
+
+    const result = await tool.execute('Bash', { command: `curl -s ${PAGE}` }, {});
+
+    expect(result.metadata?.code).not.toBe('BROWSER_SHELL_PAGE_DETOUR');
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(approvalRows()).toHaveLength(1);
+  });
+
+  it('a drafted plan that names curl does not lift the refusal', async () => {
+    const { tool, requestPermission } = executor(
+      createBrowserShellDetourScope('background-task', `用 curl 读取 ${PAGE} 的内容`, 'auxiliary', '好了，继续'),
+    );
+
+    const result = await tool.execute('Bash', { command: `curl -s ${PAGE}` }, {});
+
+    expect(result).toMatchObject({ success: false, metadata: { code: 'BROWSER_SHELL_PAGE_DETOUR' } });
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(approvalRows()).toEqual([]);
   });
 
   it('a fetch of another site is not refused by the kept window', async () => {
