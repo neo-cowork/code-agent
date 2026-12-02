@@ -944,6 +944,12 @@ export function appendRequestedNoneProduced(
     ...collectCommandProducedPaths(input),
     ...(finalText ? collectReplyProducedPaths({ messages: input.messages, workingDirectory: input.workingDirectory, finalText }) : []),
   ];
+  if (reported.length > 0) {
+    logger.info('files reported by command output or the reply, verified on disk this run', {
+      event: 'deliverable_reported_files_written',
+      files: reported,
+    });
+  }
   if (!requestedFormat
     || runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported)
     || runSucceededWithDeliveredArtifactTool(input.messages)
@@ -958,6 +964,10 @@ export function appendRequestedNoneProduced(
   // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（上面已返回）。
   if (!hasNoneProducedProducingPremise(input.messages, input.nudgeManager)) return check;
   const claim: DeliverableClaim = { claimed: requestedFormat, resolved: '', source: 'inferred' };
+  logger.info('requested file not produced this run: recorded as missing', {
+    event: 'deliverable_none_produced',
+    requestedFormat,
+  });
   return {
     ...check,
     missing: [...check.missing, { claim, kind: 'none_produced', requestedFormat }],
