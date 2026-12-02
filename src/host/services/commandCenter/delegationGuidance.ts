@@ -55,6 +55,17 @@ export function delegatedPlanText(text: string): string {
 }
 
 /**
+ * Appended to a model-written plan while wait_for_user's kept window is alive in the chat. That plan
+ * does not know the window is open on the page the user signed in to, and asks to reopen or refresh it.
+ */
+export function keptBrowserWindowNote(window: { title: string; url: string }): string {
+  return '\n\nNeo kept a browser window open in this chat for the user while they signed in or acted on a page; '
+    + `it was left on ${JSON.stringify(window.title)} <${window.url}>. If this task continues that page, read it with `
+    + 'browser actions (the window is reused) and work from what it shows now. Do not navigate to it again, reload it, '
+    + 'or fetch it with shell commands.';
+}
+
+/**
  * The drafted plan is the task's scope (one request may be split across several tasks);
  * the user's message rides along only so a drafted fallback cannot replace the named method.
  */
