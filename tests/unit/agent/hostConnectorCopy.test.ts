@@ -181,6 +181,8 @@ describe('mail, reminders and Calendar read receipts', () => {
     sent: true,
     saved: true,
   };
+  // mail_draft 拒收保留域名收件人（RFC 2606），草稿用真实形态的地址。
+  const draft = { ...mail, to: ['teammate@acme.com'] };
   const reminder = {
     id: 'opaque-reminder-42',
     title: 'Project Review',
@@ -191,7 +193,7 @@ describe('mail, reminders and Calendar read receipts', () => {
   const reminderArgs = { title: reminder.title, list: reminder.list, reminder_id: reminder.id };
   const writes = [
     [mailSendModule, mail, mail, 'Email sent', '已发送邮件：Project Review\nTo: teammate@example.com'],
-    [mailDraftModule, mail, mail, 'Email draft created', '已创建邮件草稿：Project Review\nTo: teammate@example.com\n状态：已保存到草稿'],
+    [mailDraftModule, draft, draft, 'Email draft created', '已创建邮件草稿：Project Review\nTo: teammate@acme.com\n状态：已保存到草稿'],
     [remindersCreateModule, reminderArgs, reminder, 'Reminder created', '已创建提醒：\n- [Work] Project Review\n提醒时间：未设置'],
     [remindersUpdateModule, reminderArgs, reminder, 'Reminder updated', '已更新提醒：\n- #opaque-reminder-42 [Work] Project Review'],
     [remindersDeleteModule, reminderArgs, reminder, 'Reminder deleted', '已删除提醒：\n- #opaque-reminder-42 [Work] Project Review'],

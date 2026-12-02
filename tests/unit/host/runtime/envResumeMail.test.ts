@@ -152,7 +152,7 @@ describe('③ the grant resumes the same run; the draft is saved once, without a
   });
 
   it('a changed recipient / subject / body asks again (2 cards)', async () => {
-    for (const change of [{ to: ['b@example.com'] }, { subject: 'Rollback plan!' }, { content: 'Steps to roll back' }, { attachments: ['/tmp/meeting.txt'] }]) {
+    for (const change of [{ to: ['b@acme.com'] }, { subject: 'Rollback plan!' }, { content: 'Steps to roll back' }, { attachments: ['/tmp/meeting.txt'] }]) {
       const f = await resumed((x) => { x.reissue.args = { ...MAIL_DRAFT_ARGS, ...change }; });
       expect(f.approvalCards()).toEqual(['mail_draft', 'mail_draft']);
       expect(emitted.filter((e) => e.type === 'env_assist_notice')).toHaveLength(0);

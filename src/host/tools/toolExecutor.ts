@@ -2,6 +2,7 @@ import { EnvBlockedError } from '../permissions/envAssist/EnvBlockedError';
 import { normalizeReminderCreateTime } from './reminderCreateTime';
 import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
 import { normalizeCalendarEventTime } from './calendarEventTime';
+import { mailDraftRecipientError } from './modules/connectors/mailRecipientCheck';
 import { isEmergencyStopActive } from '../security/emergencyStop';
 import { emergencyStopMessage } from '../../shared/i18n/emergencyStop';
 import { getLocale } from '../platform/appPaths';
@@ -2326,6 +2327,9 @@ export class ToolExecutor {
         try { Object.assign(permissionRequest.details, await remindersApprovalDetails(executionToolName, params)); }
         catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
       }
+      // 邮件草稿没有真实收件人：不弹一张批了也必然失败的卡，直接让模型去问用户要地址。
+      const mailRecipientError = executionToolName === 'mail_draft' ? mailDraftRecipientError(params) : null;
+      if (mailRecipientError) return { success: false, error: mailRecipientError, metadata: { code: 'MAIL_RECIPIENT_REQUIRED' } };
       // Never trust an identically named model argument in the default request branch.
       delete permissionRequest.details.scheduleWriteTargets;
       if (scheduleWriteGrantRequired) permissionRequest.details.scheduleWriteTargets = scheduledWrite?.scheduleWriteTargets;
