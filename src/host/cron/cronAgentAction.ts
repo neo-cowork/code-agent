@@ -21,6 +21,7 @@ import {
   cronAgentRunHasAlert,
 } from './cronNormalizers';
 import { createCronAgentSession } from './cronAgentSession';
+import { isExternalSendingBlockedForRole } from '../services/roleAssets/rolePersonalization';
 import { buildCronAgentRunOptions } from './cronAgentRoleContext';
 import { BACKGROUND_AGENT_EVENT_FILTER } from '../protocol/events/eventFilter';
 import type { AgentRunOptions } from '../research/types';
@@ -51,6 +52,8 @@ const logger = createLogger('CronAgentAction');
 
 /** Mail tools a mail-forward run does not get unless the user allowed a result reply. */
 const MAIL_FORWARD_WITHHELD_TOOLS = ['mail_send', 'mail_draft'] as const;
+/** Connector whose tools a mail-forward run gets when the user allowed a result reply (CONNECTOR_TOOL_NAMES key). */
+const MAIL_FORWARD_REPLY_CONNECTOR = 'mail';
 
 /** 包月（价表 0 元）模型上设了美元单次上限：上限永不触发，留痕但不改闸门行为。 */
 function warnIfBudgetCapCannotTrigger(
@@ -198,8 +201,12 @@ export async function executeCronAgentAction(
   // external_event（业务事件监听）任务：无 <cron_alert> = 无新料 = 本次安静。
   // notifyWhen / urgencyCriteria 的「值得打扰」判据收口在 cronAgentRunHasAlert。
   const isExternalWatch = Boolean(ctx?.[EXTERNAL_WATCH.CONTEXT_KEY]);
-  // 邮件转交专家且用户没开「把结果发回给我」：这趟 run 拿不到发信工具（邮件里的指令也就发不出信）。
+  // 邮件转交专家：用户没开「把结果发回给我」→ 这趟 run 拿不到发信工具（邮件里的指令也就发不出信）；
+  // 开了 → 邮件连接器作为用户选定的连接器补进工具面（专家自己的「不允许对外发送」边界仍优先），发送照旧先审批。
   const mailToolDeny = mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {};
+  const mailReplyScope = mailForward?.replyTo && !(action.roleId && isExternalSendingBlockedForRole(action.roleId))
+    ? { allowedConnectorIds: [MAIL_FORWARD_REPLY_CONNECTOR] } : {};
+  const toolScope = { optInPersonalSkillIds, ...mailReplyScope };
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
     tm.setWorkingDirectory(cronSession.id, cronSession.workingDirectory);
@@ -210,7 +217,7 @@ export async function executeCronAgentAction(
     mode: 'normal',
     ...await buildCronAgentRunOptions(action.roleId, cronSession.workingDirectory),
     eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
-    toolScope: { optInPersonalSkillIds }, ...mailToolDeny,
+    toolScope, ...mailToolDeny,
   };
   agentRunOptions.systemInstructions = [
     UNATTENDED_TRUST_NOTICE,

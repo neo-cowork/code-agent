@@ -82,7 +82,9 @@ vi.mock('../../../src/host/platform', () => ({
 vi.mock('../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({ getDb: () => state.db, listRecordedWorkingDirectories: () => [] }),
 }));
-vi.mock('../../../src/host/channels/channelManager', () => ({ getChannelManager: () => new EventEmitter() }));
+vi.mock('../../../src/host/channels/channelManager', () => ({
+  getChannelManager: () => Object.assign(new EventEmitter(), { getAccount: () => undefined }),
+}));
 vi.mock('../../../src/host/services/infra/logger', () => {
   const record = (level: string) => (message: string) => { state.logs.push(`${level} ${message}`); };
   const logger = { info: record('INFO'), warn: record('WARN'), error: record('ERROR'), debug: () => undefined };
@@ -318,6 +320,7 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     expect(prompt.slice(0, prompt.lastIndexOf(`<${TAG}>`))).not.toContain('Please summarize the attached contract.');
     expect(promptOf(1)).not.toContain('Please summarize the attached contract.');
     expect(state.orchestrator.sendMessage.mock.calls[0][2]).toMatchObject({ deniedToolNames: ['mail_send', 'mail_draft'] });
+    expect(state.orchestrator.sendMessage.mock.calls[0][2].toolScope.allowedConnectorIds).toBeUndefined();
   });
 
   it('drops mail from a sender not on the list: decision row, log line, no run', async () => {
@@ -417,6 +420,26 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     expect(blockOf(promptOf(0))).toContain('mention=@nobody (no expert has this name)');
     expect(promptOf(0)).toContain(`mail_send 把结果发给原发件人 ${ADDRESS}`);
     expect(state.orchestrator.sendMessage.mock.calls[0][2]).not.toHaveProperty('deniedToolNames');
+    // The expert's own tools do not include mail; the user's reply choice adds the mail connector for this run.
+    expect(state.orchestrator.sendMessage.mock.calls[0][2].toolScope.allowedConnectorIds).toEqual(['mail']);
+  });
+
+  it("keeps mail tools out when the routed expert's own boundary forbids external sending, reply or not", async () => {
+    const roleDir = path.join(process.env.CODE_AGENT_DATA_DIR!, 'roles', 'writer');
+    fs.mkdirSync(roleDir, { recursive: true });
+    fs.writeFileSync(path.join(roleDir, 'BOUNDARIES.json'), JSON.stringify({ disallowExternalSending: true }));
+    try {
+      const jobId = await enable({ replyWithResult: true });
+      await seed();
+      state.inbox.push(mail(4, 'notes @writer'));
+      await nextPoll();
+      await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+      await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed']));
+      expect(state.sessions[0].mailForward?.replyTo).toBe(ADDRESS);
+      expect(state.orchestrator.sendMessage.mock.calls[0][2].toolScope.allowedConnectorIds).toBeUndefined();
+    } finally {
+      fs.rmSync(roleDir, { recursive: true, force: true });
+    }
   });
 
   it('a mail whose run waits on an approval does not hold back the next mail', async () => {
