@@ -4,6 +4,7 @@
 // use this (origin kind cron or heartbeat).
 // ============================================================================
 
+import { CRON_EVENT_DECISIONS } from './constants/cronEventTrigger';
 import { stripCronOutcomeLine } from './cronRunDigest';
 
 interface CronRunMessageSegment {
@@ -80,9 +81,15 @@ export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
   return segments;
 }
 
+/** Per-event decision lines an event run ends with: ledger data, never prose. */
+const EVENT_DECISION_BLOCK = new RegExp(
+  `<${CRON_EVENT_DECISIONS.DECISION_TAG}\\b[^>]*>[\\s\\S]*?</${CRON_EVENT_DECISIONS.DECISION_TAG}\\s*>`,
+  'gi',
+);
+
 /** Flatten a cron reply into user-facing prose without machine metadata. */
 export function readableCronRunText(source: string): string {
-  return splitCronRunMessage(source).map((segment) => (
+  return splitCronRunMessage(source.replace(EVENT_DECISION_BLOCK, '')).map((segment) => (
     segment.text
       .split(/\r?\n/)
       .filter((line) => !URGENCY_LINE.test(line) && !ARTIFACT_HEADER.test(line))

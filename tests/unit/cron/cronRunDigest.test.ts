@@ -18,6 +18,12 @@ describe('parseCronRunDigest', () => {
     expect(readableCronRunText('<cron_summary>outcome: not_done\nNo folder.</cron_summary>')).toBe('No folder.');
   });
 
+  it('drops the per-event decision lines of an event run from the readable text', () => {
+    const reply = 'Summary of the contract.\n\n<cron_event_decision id="a@b.com|INBOX|1:7" action="act" rule="mail">done</cron_event_decision>\n'
+      + '<CRON_EVENT_DECISION id="x" action="ignore">skip</CRON_EVENT_DECISION>\n<cron_summary>urgency: fyi\nShort summary.</cron_summary>';
+    expect(readableCronRunText(reply)).toBe('Summary of the contract.\n\nShort summary.');
+  });
+
   it('only interprets the exact outcome line inside a digest', () => {
     expect(parseCronRunDigest('outcome: not_done\n<cron_summary>No new items.</cron_summary>'))
       .toEqual({ artifacts: [], summary: 'No new items.' });
