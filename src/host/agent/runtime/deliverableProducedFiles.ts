@@ -64,7 +64,7 @@ function commandOutputText(result: ToolResult): string {
  * 本轮命令/脚本输出里报告的、盘上核对过的新文件（绝对路径）。
  * 失败的命令也看：脚本先存盘、后在别的行报错是常事，文件在不在由盘决定。
  */
-export function collectCommandProducedPaths(input: ProducedFileInput): string[] {
+function collectCommandProducedPaths(input: ProducedFileInput): string[] {
   const names = toolNamesById(input.messages);
   const window = currentMessages(input.messages);
   const sinceMs = window.find((message) => message.role === 'user')?.timestamp ?? 0;
@@ -99,11 +99,21 @@ function replyFreshnessAnchor(messages: readonly Message[]): number {
 }
 
 /** 最终回复里链接到的、盘上核对过的本轮新文件（绝对路径）。 */
-export function collectReplyProducedPaths(input: ProducedFileInput & { finalText: string }): string[] {
+function collectReplyProducedPaths(input: ProducedFileInput & { finalText: string }): string[] {
   return collectReportedFilesOnDisk(input.finalText, {
     cwd: input.workingDirectory,
     sinceMs: replyFreshnessAnchor(input.messages),
   }).map((file) => file.path);
+}
+
+/** 本轮写出的文件里「命令输出 / 最终回复报告的」那一部分：两处来源合并去重后的绝对路径。 */
+export function collectProducedPathsThisRun(input: ProducedFileInput & { finalText?: string }): string[] {
+  const paths = collectCommandProducedPaths(input);
+  if (!input.finalText) return paths;
+  for (const filePath of collectReplyProducedPaths({ messages: input.messages, workingDirectory: input.workingDirectory, finalText: input.finalText })) {
+    if (!paths.includes(filePath)) paths.push(filePath);
+  }
+  return paths;
 }
 
 /** 本会话工具结果已经挂过的文件路径（NFC 归一化）：回复再链接到它们时不重复挂。 */

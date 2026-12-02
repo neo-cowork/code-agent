@@ -24,7 +24,7 @@ import type { Message } from '../../../shared/contract';
 import type { DeclaredDeliverables } from './artifactState';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
-import { collectCommandProducedPaths, collectReplyProducedPaths } from './deliverableProducedFiles';
+import { collectProducedPathsThisRun } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
@@ -608,10 +608,7 @@ export function collectDeliverableClaims(input: {
   const seen = new Set<string>();
   const finalText = input.finalText ?? finalReplyText(input.messages);
   // 命令输出/最终回复里报告、盘上核对过的本轮新文件：Bash/脚本写出的交付物走同一条账。
-  const reported = [
-    ...collectCommandProducedPaths(input),
-    ...(finalText ? collectReplyProducedPaths({ messages: input.messages, workingDirectory: input.workingDirectory, finalText }) : []),
-  ];
+  const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
   const basenames = runTouchedBasenames(input.messages, input.workingDirectory, input.nudgeManager, reported);
   const push = (raw: string, source: DeliverableClaim['source']) => {
     const trimmed = raw.trim();
@@ -940,34 +937,33 @@ export function appendRequestedNoneProduced(
   if (check.claims.some((claim) => claim.source !== 'written') || check.missing.some((item) => item.kind === 'none_produced')) return check;
   const requestedFormat = requestedDeliverableFormat(input.messages);
   const finalText = input.finalText ?? finalReplyText(input.messages);
-  const reported = [
-    ...collectCommandProducedPaths(input),
-    ...(finalText ? collectReplyProducedPaths({ messages: input.messages, workingDirectory: input.workingDirectory, finalText }) : []),
-  ];
-  if (reported.length > 0) {
-    logger.info('files reported by command output or the reply, verified on disk this run', {
-      event: 'deliverable_reported_files_written',
-      files: reported,
+  const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
+  // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（函数开头已返回）。
+  const outcome = !requestedFormat
+    ? 'no_requested_format'
+    : runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported)
+      ? 'written_this_run'
+      : runSucceededWithDeliveredArtifactTool(input.messages)
+        ? 'artifact_tool'
+        : namedRequestedFileWrittenThisTurn(
+          latestCurrentUserText(input.messages),
+          input.workingDirectory,
+          requestedFormat,
+          lastUserTimestamp(input.messages),
+        )
+          ? 'named_file_written'
+          : hasNoneProducedProducingPremise(input.messages, input.nudgeManager) ? 'missing' : 'no_producing_premise';
+  // 真机排查用：请求的文件在不在、是哪一处账认出来的，留一条可检索的痕。
+  if (requestedFormat || reported.length > 0) {
+    logger.info(`close-out: requested file this run → ${outcome}`, {
+      event: 'deliverable_none_produced_check',
+      requestedFormat: requestedFormat ?? null,
+      reportedFiles: reported,
+      outcome,
     });
   }
-  if (!requestedFormat
-    || runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported)
-    || runSucceededWithDeliveredArtifactTool(input.messages)
-    || namedRequestedFileWrittenThisTurn(
-      latestCurrentUserText(input.messages),
-      input.workingDirectory,
-      requestedFormat,
-      lastUserTimestamp(input.messages),
-    )) {
-    return check;
-  }
-  // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（上面已返回）。
-  if (!hasNoneProducedProducingPremise(input.messages, input.nudgeManager)) return check;
+  if (!requestedFormat || outcome !== 'missing') return check;
   const claim: DeliverableClaim = { claimed: requestedFormat, resolved: '', source: 'inferred' };
-  logger.info('requested file not produced this run: recorded as missing', {
-    event: 'deliverable_none_produced',
-    requestedFormat,
-  });
   return {
     ...check,
     missing: [...check.missing, { claim, kind: 'none_produced', requestedFormat }],

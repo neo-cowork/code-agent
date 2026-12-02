@@ -17,9 +17,11 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import os from 'node:os';
 import path from 'node:path';
 
+const logInfo = vi.hoisted(() => vi.fn());
+
 vi.mock('../../../../src/host/services/infra/logger', () => ({
-  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  logger: { info: logInfo, warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  createLogger: () => ({ info: logInfo, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 
 import {
@@ -146,11 +148,18 @@ function finalText(): string {
 const NOTE_HEADING = '⚠️ 交付物核对说明：';
 const NOT_GENERATED = '本轮实际未交付';
 
+/** 收尾核对那一条可检索的痕：请求的格式、哪一处账认出来的（真跑日志里的路径证明就是它）。 */
+function closeOutTrace() {
+  const call = logInfo.mock.calls.find(([, data]) => data?.event === 'deliverable_none_produced_check');
+  return call ? (call[1] as { requestedFormat: string | null; reportedFiles: string[]; outcome: string }) : undefined;
+}
+
 async function gate(messages: Message[], text: string, repairsUsed = TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS) {
   return runDeliverableDiskCheckGate({ workingDirectory: workRoot, messages, finalText: text, repairsUsed });
 }
 
 beforeEach(() => {
+  logInfo.mockClear();
   turnStart = Date.now() - 60_000;
   workRoot = mkdtempSync(path.join(os.tmpdir(), 'neo-deliverable-ws-'));
   // 工作区之外、系统临时目录之外：收尾核对把临时目录里的文件当「写到 /tmp」，不算交付。
@@ -175,6 +184,11 @@ describe('repro: batch-141 export task no longer gets a false "not generated" no
     expect(result.content).not.toContain(NOT_GENERATED);
     expect(result.content).not.toContain('文件没有生成');
     expect(result.missing).toEqual([]);
+    expect(closeOutTrace()).toMatchObject({
+      requestedFormat: 'xlsx',
+      reportedFiles: [xlsxPath()],
+      outcome: 'written_this_run',
+    });
   });
 
   it('the script-written xlsx is a written claim of this run (same chain as Write outputs)', async () => {
@@ -264,6 +278,7 @@ describe('a file reported by a command counts as written only when it is on disk
     expect(result.content).not.toContain('csv 文件没有生成');
     // 回复原样在最前面，说明追加在末尾。
     expect(result.content.startsWith(finalText())).toBe(true);
+    expect(closeOutTrace()).toMatchObject({ requestedFormat: 'xlsx', reportedFiles: [], outcome: 'missing' });
   });
 
   it('a stale xlsx from an earlier turn, merely listed by ls → still missing', async () => {
