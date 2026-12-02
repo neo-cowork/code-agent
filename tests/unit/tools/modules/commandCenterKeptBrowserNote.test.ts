@@ -57,6 +57,7 @@ describe('delegate_task tells a background task about the window kept for the us
     expect(task.prompt).toContain(`it was left on "东桥图书馆 · 西馆本周值班" <${URL}>`);
     expect(task.prompt).toContain('Do not navigate to it again, reload it, or fetch it with shell commands.');
     expect(spawn.mock.calls[0][0].options?.displayContent).toBe(modelPlan);
+    expect(ctx.logger.info).toHaveBeenCalledWith('Delegated task told about the browser window kept for the user', { sessionId: SESSION, laneKey: 'duty' });
   });
 
   it('no kept window: the plan is passed as written', async () => {

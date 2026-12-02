@@ -208,7 +208,10 @@ export async function executeDelegateTask(
     // Dynamic: loading the registry initializes the browser pool.
     const { getKeptBrowserRegistry } = await import('../../../services/surfaceExecution/keptBrowserRegistry');
     const parked = getKeptBrowserRegistry().getParkedAlive(session);
-    if (parked) plan += keptBrowserWindowNote(parked);
+    if (parked) {
+      plan += keptBrowserWindowNote(parked);
+      ctx.logger.info('Delegated task told about the browser window kept for the user', { sessionId: session, laneKey });
+    }
   }
   onProgress?.({ stage: 'starting', detail: shortName });
   const spawnInput: SpawnSessionTaskInput = {
