@@ -338,11 +338,12 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     await nextPoll();
     await vi.advanceTimersByTimeAsync(BATCH_MS + RUN_GAP_MS);
 
-    const decisions = state.db!.prepare('SELECT event_id, event_label, decision, reason FROM cron_event_decisions WHERE job_id = ?').all(jobId);
+    const decisions = state.db!.prepare('SELECT event_id, event_label, decision, reason, matched_rule FROM cron_event_decisions WHERE job_id = ?').all(jobId);
     process.stdout.write(`[DROPPED] ${JSON.stringify(decisions)}\n`);
     expect(forwardLogs()).toContain('INFO mail-forward skipped uid=4 reason=sender-not-allowed');
     expect(decisions).toEqual([{
       event_id: keyOf(4), event_label: `Me <${ADDRESS}> · not from the boss @writer`, decision: 'dropped', reason: 'sender not allowed',
+      matched_rule: `mail message · account ${ADDRESS} · mailbox INBOX`,
     }]);
     expect(executions(jobId)).toEqual([]);
     expect(state.orchestrator.sendMessage).not.toHaveBeenCalled();

@@ -137,7 +137,7 @@ export interface CronMailboxPollDeps {
   now: () => number;
   enqueue: (definition: CronJobDefinition, record: MailboxEventRecord) => void;
   /** A mail that reached the job but was not let in (sender not on the list). */
-  recordDropped: (jobId: string, eventId: string, eventLabel: string) => void;
+  recordDropped: (definition: CronJobDefinition, eventId: string, eventLabel: string) => void;
 }
 
 function bindingPrefix(address: string): string {
@@ -268,7 +268,7 @@ export async function pollMailboxJob(
     const senderAddress = senderAddressOf(message.from);
     if (!senderAddress || !forward.allowedSenders.includes(senderAddress)) {
       logger.info(`mail-forward skipped uid=${message.uid} reason=sender-not-allowed`);
-      deps.recordDropped(definition.id, key, [message.from, message.subject].map((part) => part.trim()).filter(Boolean).join(' · '));
+      deps.recordDropped(definition, key, [message.from, message.subject].map((part) => part.trim()).filter(Boolean).join(' · '));
       continue;
     }
     if (!roles) {

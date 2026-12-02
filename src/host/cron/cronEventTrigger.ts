@@ -425,8 +425,10 @@ export class CronEventTrigger {
       }),
       mailReader: this.mailReader,
       mailboxReader: this.mailboxReader,
-      recordDropped: (jobId, eventId, eventLabel) => this.decisionStore.record(
-        droppedEventDecisions(jobId, [{ eventId, cause: 'sender_not_allowed' }]).map((row) => ({
+      recordDropped: (definition, eventId, eventLabel) => this.decisionStore.record(
+        droppedEventDecisions(definition.id, [{ eventId, cause: 'sender_not_allowed' }], undefined, definition.schedule.type === 'event'
+          ? describeBatchRule(definition.schedule, [])
+          : undefined).map((row) => ({
           ...row,
           ...(eventLabel ? { eventLabel: truncateObserveText(eventLabel, CRON_EVENT_DECISIONS.MAX_EVENT_LABEL_CHARS) } : {}),
         })),
