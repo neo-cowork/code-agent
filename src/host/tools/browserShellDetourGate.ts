@@ -139,6 +139,33 @@ function opensHttpUrl({ program, args }: ShellExecution): boolean {
   return false;
 }
 
+/**
+ * wait_for_user kept a browser window open on this page for the user, who signed in there. No run of the chat
+ * (a subagent without browser task scope too) may fetch that page with a shell command: curl does not see the
+ * sign-in and would ask the user to approve a command for a page Neo already has open. The kept page is looked
+ * up only for commands that fetch over http.
+ */
+export async function checkKeptWindowShellFetch(
+  toolName: string,
+  command: unknown,
+  keptPageUrl: () => Promise<string | undefined>,
+): Promise<ToolExecutionResult | undefined> {
+  if (!isBashToolName(toolName) || typeof command !== 'string') return undefined;
+  const targets = extractHttpEgressTargets(parseShellCommand(command)).map(httpOrigin);
+  if (!targets.some(Boolean)) return undefined;
+  const url = await keptPageUrl();
+  const origin = url ? httpOrigin(url) : undefined;
+  if (!origin || !targets.includes(origin)) return undefined;
+  logger.warn('Browser shell detour refused (kept window)', { origin });
+  return {
+    success: false,
+    error: `Neo's browser window is still open on ${url}, kept for the user, who signed in there. Read that page `
+      + 'with browser actions (get_content or get_dom_snapshot); a shell command does not see their sign-in. '
+      + 'If you have no browser actions, stop and say in one plain sentence that the page has to be read in Neo\'s browser.',
+    metadata: { code: 'BROWSER_SHELL_PAGE_DETOUR' },
+  };
+}
+
 export function checkBrowserShellDetour(
   scope: BrowserShellDetourScope | undefined,
   toolName: string,
