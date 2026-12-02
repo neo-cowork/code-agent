@@ -119,4 +119,17 @@ describe('isDangerousCommand rm flag variants', () => {
   it.each(['rm file.txt', 'grep -rn rm', 'docker rm'])('not flagged: %s', (command) => {
     expect(isDangerousCommand(command)).toBe(false);
   });
+
+  // 展开 / 通配粘在 flag 或 rm 上：`-rf{,}` 展开成 `-rf -rf`，`-rf$x` 在 x 为空时就是 `-rf`
+  it.each([
+    'rm -rf{,} ./build',
+    'rm -rf$empty ./build',
+    'rm -rf"$empty" ./build',
+    'rm -v -rf{,} ./build',
+    'rm ./build --force{,}',
+    '${x}rm -rf ./build',
+    'grm -rf ./build',
+  ])('dangerous with glued expansion: %s', (command) => {
+    expect(isDangerousCommand(command)).toBe(true);
+  });
 });

@@ -28,4 +28,33 @@ describe('PermissionDialog isDangerousCommand rm flag variants', () => {
   it.each(['rm file.txt', 'grep -rn rm', 'docker rm', '', undefined])('not flagged: %s', (command) => {
     expect(isDangerousCommand(command)).toBe(false);
   });
+
+  // 展开 / 通配粘在 flag 或 rm 上：旧 /rm\s+-rf/i 按子串判危险，换成共享判定后不许漏
+  it.each([
+    'rm -rf{,} ./build',
+    'rm -rf$empty ./build',
+    'rm -rf"$empty" ./build',
+    'rm -rf$(true) ./build',
+    'rm -v -rf{,} ./build',
+    'rm ./build --force{,}',
+    '${x}rm -rf ./build',
+    '$(true)rm -rf ./build',
+    'grm -rf ./build',
+  ])('dangerous with glued expansion: %s', (command) => {
+    expect(isDangerousCommand(command)).toBe(true);
+  });
+
+  it('no narrowing vs the replaced /rm\\s+-rf/i on glued shapes', () => {
+    const replaced = /rm\s+-rf/i;
+    const heads = ['rm', 'sudo rm', '/bin/rm', '\\rm', 'grm', '${x}rm', '{,}rm', '$(true)rm', '"$x"rm', '/bin/*rm', 'xargs rm'];
+    const flags = ['-rf', '-RF', '-Rf', '-rfv'];
+    const glued = ['', '{,}', '$x', '"$x"', '${x}', '$(true)', '`true`', '*', '?', '.', '1'];
+    const operands = ['', ' ./build', ' /'];
+    const corpus = heads.flatMap((head) => flags.flatMap((flag) => glued.flatMap((tail) =>
+      operands.map((operand) => `${head} ${flag}${tail}${operand}`))));
+    const narrowed = corpus
+      .filter((command) => replaced.test(command))
+      .filter((command) => !isDangerousCommand(command));
+    expect(narrowed).toEqual([]);
+  });
 });
