@@ -24,6 +24,7 @@ import type { Message } from '../../../shared/contract';
 import type { DeclaredDeliverables } from './artifactState';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
+import { collectCommandProducedPaths, collectReplyProducedPaths } from './deliverableProducedFiles';
 import { readbackFileEvidence } from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
@@ -193,10 +194,12 @@ function finalReplyText(messages: readonly Message[]): string {
  * workingDirectory 根 resolve 会误判 not_on_disk，诱导模型在根目录造重复/空文件
  * （ai-review #2007 第四轮 Important）。先按 basename 对到本 run 真写出的文件。
  * bash/脚本产出没有 outputPath 可报，只进 nudgeManager 修改账（turnOutcomeStamp 同口径）。
+ * reported 是第四处来源：命令输出/最终回复里报告、盘上核对过的本轮新文件（deliverableProducedFiles）。
  */
 function runTouchedPathValues(
   messages: readonly Message[],
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
+  reported: readonly string[] = [],
 ): string[] {
   const values: string[] = [];
   const add = (value: unknown) => {
@@ -214,6 +217,7 @@ function runTouchedPathValues(
   if (typeof nudgeManager?.getModifiedFilesSince === 'function') {
     nudgeManager.getModifiedFilesSince(lastUserTimestamp(messages)).forEach(add);
   }
+  reported.forEach(add);
   return values;
 }
 
@@ -246,9 +250,10 @@ function runTouchedBasenames(
   messages: readonly Message[],
   workingDirectory: string,
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
+  reported: readonly string[] = [],
 ): Map<string, string> {
   const map = new Map<string, string>();
-  for (const value of runTouchedPathValues(messages, nudgeManager)) {
+  for (const value of runTouchedPathValues(messages, nudgeManager, reported)) {
     const resolved = normalizeDeliverablePath(value, workingDirectory);
     // 两种分隔符都切：win32 上 resolve 产出反斜杠路径，split('/') 取到的是整条路径，
     // 裸文件名声称永远对不上本 run 真写出的子目录文件（ai-review #2007 第六轮 Important）。
@@ -343,15 +348,57 @@ function isChartAssetImage(text: string, foundAt: number): boolean {
   return /matplotlib|\bchart\b|图表|插入|原生/.test(around);
 }
 
-function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]): string | undefined {
-  let closest: { format: string; distance: number } | undefined;
+/** 一次格式词命中：在原文里的位置，以及它是不是某个文件路径的一部分。 */
+interface FormatMention {
+  format: string;
+  index: number;
+  /** 路径里的格式词：扩展名（11月流水.csv）或文件名主干（image.png 里的 image）。 */
+  pathBound: boolean;
+}
+
+/**
+ * 这次命中是不是文件路径的一部分：前面紧挨一个点、点前还有字符（扩展名形态），
+ * 或者后面紧挨 `.扩展名`（文件名主干形态）。单独写的 `.xlsx`、空格后的 `csv` 都不算。
+ */
+function isPathBoundMention(text: string, index: number, length: number): boolean {
+  if (index >= 2 && text[index - 1] === '.' && !/\s/.test(text[index - 2])) return true;
+  return /^\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/.test(text.slice(index + length));
+}
+
+function requestedFormatMentions(text: string): FormatMention[] {
+  const mentions: FormatMention[] = [];
   for (const { format, pattern } of REQUESTED_FILE_FORMATS) {
-    const foundAt = text.match(pattern)?.index;
-    if (foundAt === undefined) continue;
-    if (format === 'image' && isChartAssetImage(text, foundAt)) continue;
-    const distance = Math.min(...verbIndexes.map((verbIndex) => Math.abs(verbIndex - foundAt)));
-    if (distance <= 120 && (!closest || distance < closest.distance)) closest = { format, distance };
+    for (const match of text.matchAll(new RegExp(pattern.source, 'gi'))) {
+      const index = match.index ?? -1;
+      if (index < 0) continue;
+      if (format === 'image' && isChartAssetImage(text, index)) continue;
+      mentions.push({ format, index, pathBound: isPathBoundMention(text, index, match[0].length) });
+    }
   }
+  return mentions;
+}
+
+/**
+ * 用户点名某个路径时（「把 …/11月流水.csv 导出成一份 Excel 表格」），那个路径是要处理的来源，
+ * 不是要的格式——只按「离动词最近」取会取到来路路径的扩展名。两条规矩：
+ *   · 动词之后出现的格式词是动词的宾语（导出成 Excel、save as out.csv）；动词之前的是把字句
+ *     里的来源，或整个请求的前置宾语（「Excel 报告帮我生成」）。有宾语侧候选时只看宾语侧。
+ *   · 宾语侧里，口头说的格式词（Excel、PDF）压过某个路径的扩展名（data.csv）：
+ *     export data.csv into an Excel spreadsheet 要的是 Excel。
+ * 宾语侧没有候选时退回全部命中按最近取（前置宾语的请求照旧认）。
+ */
+function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]): string | undefined {
+  const distanceToVerb = (mention: FormatMention) => Math.min(...verbIndexes.map((verbIndex) => Math.abs(verbIndex - mention.index)));
+  let pool = requestedFormatMentions(text).filter((mention) => distanceToVerb(mention) <= 120);
+  const objectSide = pool.filter((mention) => verbIndexes.some((verbIndex) => verbIndex < mention.index));
+  if (objectSide.length > 0) {
+    const spoken = objectSide.filter((mention) => !mention.pathBound);
+    pool = spoken.length > 0 ? spoken : objectSide;
+  }
+  const closest = pool.reduce<FormatMention | undefined>(
+    (best, mention) => (!best || distanceToVerb(mention) < distanceToVerb(best) ? mention : best),
+    undefined,
+  );
   if (closest) return closest.format;
   const phraseAt = text.match(EXPLICIT_FILE_PHRASE)?.index;
   if (phraseAt === undefined) return undefined;
@@ -392,16 +439,20 @@ function runWroteNonScriptFile(
   messages: readonly Message[],
   workingDirectory: string,
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
+  reported: readonly string[] = [],
 ): boolean {
   const tempRoot = normalizeNfc(resolve(os.tmpdir())).replace(/[\\/]$/, '');
-  return runTouchedPathValues(messages, nudgeManager).some((raw) => {
+  const root = normalizeNfc(resolve(workingDirectory));
+  return runTouchedPathValues(messages, nudgeManager, reported).some((raw) => {
     const resolved = normalizeDeliverablePath(raw, workingDirectory);
     const normalizedRaw = normalizeNfc(raw).replaceAll('\\', '/');
     // 相对 outputPath 是相对工作区的产物；测试工作区和用户工作区都可能本身位于
-    // 系统临时目录，不能因为 resolve 后落在 os.tmpdir() 下就把它误当成 /tmp 逃逸。
+    // 系统临时目录，不能因为 resolve 后落在 os.tmpdir() 下就把它误当成 /tmp 逃逸——
+    // 工作区内的绝对路径（命令输出里报告的）同理。
     const rawIsAbsolute = isAbsolute(raw) || raw.startsWith('~');
-    const underTmp = normalizedRaw === '/tmp' || normalizedRaw.startsWith('/tmp/')
-      || (rawIsAbsolute && (resolved === tempRoot || resolved.startsWith(`${tempRoot}/`)));
+    const insideRoot = resolved === root || resolved.startsWith(`${root}${sep}`);
+    const underTmp = (normalizedRaw === '/tmp' || normalizedRaw.startsWith('/tmp/')
+      || (rawIsAbsolute && (resolved === tempRoot || resolved.startsWith(`${tempRoot}/`)))) && !insideRoot;
     if (underTmp) return false;
     return !SCRIPT_EXTENSIONS.has(extname(normalizedRaw).toLowerCase());
   });
@@ -555,7 +606,13 @@ export function collectDeliverableClaims(input: {
 }): DeliverableClaim[] {
   const claims: DeliverableClaim[] = [];
   const seen = new Set<string>();
-  const basenames = runTouchedBasenames(input.messages, input.workingDirectory, input.nudgeManager);
+  const finalText = input.finalText ?? finalReplyText(input.messages);
+  // 命令输出/最终回复里报告、盘上核对过的本轮新文件：Bash/脚本写出的交付物走同一条账。
+  const reported = [
+    ...collectCommandProducedPaths(input),
+    ...(finalText ? collectReplyProducedPaths({ messages: input.messages, workingDirectory: input.workingDirectory, finalText }) : []),
+  ];
+  const basenames = runTouchedBasenames(input.messages, input.workingDirectory, input.nudgeManager, reported);
   const push = (raw: string, source: DeliverableClaim['source']) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
@@ -574,13 +631,12 @@ export function collectDeliverableClaims(input: {
   }
 
   if (runHasProducingActivity(input.messages)) {
-    const text = input.finalText ?? finalReplyText(input.messages);
-    for (const candidate of extractClaimedDeliverablePaths(text)) push(candidate, 'inferred');
+    for (const candidate of extractClaimedDeliverablePaths(finalText)) push(candidate, 'inferred');
   }
 
   // 第三来源：本 run 真写出的可扫描文件，与回复措辞无关；排在最后，MAX_DELIVERABLE_CLAIMS
   // 截断时不会挤掉 declared/inferred。
-  for (const raw of runTouchedPathValues(input.messages, input.nudgeManager)) {
+  for (const raw of runTouchedPathValues(input.messages, input.nudgeManager, reported)) {
     if (!isPlaceholderScannablePath(raw.trim()) || referencesInputMaterials(raw)) continue;
     push(raw, 'written');
   }
@@ -870,6 +926,7 @@ function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: strin
  * 声明/声称都为空、本 run 没写出非脚本文件、也没有成功的非 Write/Edit/Bash 产物工具时，
  * 把“请求了但没产出”并入同一 missing 账。
  * 收尾闸和印章的现场核对共用这一处，避免闸被跳过时问题码丢失。
+ * 命令输出/最终回复里报告、盘上核对过的本轮新文件也算「写过」（finalText 缺省时读 messages 里的最终回复）。
  */
 export function appendRequestedNoneProduced(
   check: DeliverableDiskCheckResult,
@@ -877,12 +934,18 @@ export function appendRequestedNoneProduced(
     messages: readonly Message[];
     workingDirectory: string;
     nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
+    finalText?: string;
   },
 ): DeliverableDiskCheckResult {
   if (check.claims.some((claim) => claim.source !== 'written') || check.missing.some((item) => item.kind === 'none_produced')) return check;
   const requestedFormat = requestedDeliverableFormat(input.messages);
+  const finalText = input.finalText ?? finalReplyText(input.messages);
+  const reported = [
+    ...collectCommandProducedPaths(input),
+    ...(finalText ? collectReplyProducedPaths({ messages: input.messages, workingDirectory: input.workingDirectory, finalText }) : []),
+  ];
   if (!requestedFormat
-    || runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager)
+    || runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported)
     || runSucceededWithDeliveredArtifactTool(input.messages)
     || namedRequestedFileWrittenThisTurn(
       latestCurrentUserText(input.messages),
@@ -940,6 +1003,7 @@ export async function runDeliverableDiskCheckGate(input: {
       messages: input.messages,
       workingDirectory: input.workingDirectory,
       nudgeManager: input.nudgeManager,
+      finalText: input.finalText,
     },
   );
   // Owner decision B（realrun105）：用户本轮亲手批准写入的文件，正文残留（placeholder /
