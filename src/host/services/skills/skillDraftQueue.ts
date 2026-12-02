@@ -24,8 +24,6 @@ import {
   registerDistilledSkillPromotion,
 } from './distillSignalStore';
 
-export type { SkillDraftOrigin };
-
 const logger = createLogger('SkillDraftQueue');
 
 const DRAFT_META_FILENAME = 'draft.json';
@@ -63,7 +61,7 @@ export interface SkillDraftMeta {
   status: 'pending';
 }
 
-export interface SkillDraftStep {
+interface SkillDraftStep {
   toolName: string;
   args: Record<string, unknown>;
 }
@@ -319,7 +317,7 @@ export async function listSkillDrafts(): Promise<SkillDraftMeta[]> {
 }
 
 /**
- * 把成功模式入队为草稿。同一 patternKey 已在队列中、已被接受，或仍在拒绝冷却期则跳过。
+ * 草稿入队所需的描述、来源与正文。
  */
 type SkillDraftInput = {
   name: string;
@@ -332,7 +330,7 @@ type SkillDraftInput = {
   toolSequence?: string[];
   occurrences?: number;
   exampleSteps?: SkillDraftStep[];
-  /** LLM 复盘路径用：直接采用的 skill 正文（Markdown） */
+  /** LLM 复盘或用户描述路径用：直接采用的 skill 正文（Markdown） */
   body?: string;
   /** LLM 复盘生成的机器可判适用字段；语义 [IF] 已固化在 body */
   applicability?: ReviewedSkillApplicability;
