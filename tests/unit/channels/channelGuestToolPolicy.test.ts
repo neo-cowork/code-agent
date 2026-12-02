@@ -27,9 +27,22 @@ function lineStartingWith(note: string, prefix: string): string {
   return note.split('\n').find((line) => line.startsWith(prefix)) ?? '';
 }
 
+const EXPLICIT_GUEST_TOOL_NAMES: readonly string[] = [];
+const OWNER_DATA_TOOLS = [
+  'mail', 'calendar', 'reminders', 'MemoryRead', 'memory_search', 'EpisodicRecall', 'History',
+  'SessionManager', 'read_clipboard', 'Read', 'Glob', 'Grep', 'ListDirectory', 'Blob',
+  'ReadDocument', 'read_pdf', 'read_docx', 'read_xlsx', 'local_speech_to_text', 'meeting_records',
+  'tmeetMeetingList', 'tmeetMeetingSearch', 'tmeetRecordList', 'tmeetRecordRead',
+  'feishuMinutesSearch', 'feishuMinutesRead', 'space_list', 'space_query',
+  'task_status', 'task_output', 'task_list', 'task_get', 'plan_review', 'plan_read',
+  'plan_recover_recent_work', 'read_tool_result_archive', 'Skill', 'lsp', 'diagnostics',
+];
+
 describe('guest channel tool policy', () => {
-  it('keeps read-only conversation helpers and removes every forbidden capability family', () => {
+  it('matches the explicit list on the real registry and defaults new read-only tools to denied', () => {
+    expect(selectGuestChannelAllowedToolNames(getAllToolDefinitions())).toEqual(EXPLICIT_GUEST_TOOL_NAMES);
     const visible = selectGuestChannelAllowedToolNames([
+      tool('FutureReadOnlyTool'),
       tool('Read'),
       tool('Grep'),
       tool('AskUserQuestion'),
@@ -43,40 +56,36 @@ describe('guest channel tool policy', () => {
       tool('spawn_agent'),
     ]);
 
-    expect(visible).toEqual(['Read', 'Grep', 'AskUserQuestion']);
-    expect(visible).not.toEqual(expect.arrayContaining([
-      'Bash', 'BrowserNavigate', 'ComputerUse', 'Write', 'mcp__lark__send_message',
-      'CronCreate', 'delegate_task', 'spawn_agent',
-    ]));
+    expect(visible).toEqual([]);
+  });
+
+  it('excludes each named owner-data tool, including platform-specific tools', () => {
+    expect(selectGuestChannelAllowedToolNames(OWNER_DATA_TOOLS.map((name) => tool(name)))).toEqual([]);
+  });
+
+  it('rejects guest allowlist entries in the registered owner-data tool families', () => {
+    const ownerDataNames = new Set(OWNER_DATA_TOOLS.map((name) => name.toLowerCase()));
+    const ownerDataTools = getAllToolDefinitions().filter(({ name }) => (
+      ownerDataNames.has(name.toLowerCase()) || /^(tmeet|feishuMinutes|space_|task_|plan_)/i.test(name)
+    ));
+
+    expect(ownerDataTools.map(({ name }) => name)).toContain('Read');
+    expect(selectGuestChannelAllowedToolNames(ownerDataTools), 'registered owner-data tools must never be available to guests').toEqual([]);
   });
 });
 
 describe('guest channel access note', () => {
-  it('describes exactly what the real guest allowlist can do: files and calendar yes, web lookup no', () => {
-    const definitions = getAllToolDefinitions();
-    const allowed = selectGuestChannelAllowedToolNames(definitions);
-    // 真注册表，不是手搓名单：网络类工具确实存在，且确实不在访客名单里。
-    expect(definitions.some((definition) => definition.name === 'WebSearch')).toBe(true);
-    expect(allowed).toContain('Read');
-    expect(allowed).not.toContain('WebSearch');
-    expect(allowed.some((name) => /web|search_web|fetch|http|browser/i.test(name))).toBe(false);
-    // 日历 / 提醒 / 邮件是 macOS 原生连接器，只在 darwin 注册（tools/modules/index.ts）：
-    // 注册了就一定进访客名单、也一定被说明列出；Linux 上没注册就一个字都不能提。
-    const registered = (name: string) => definitions.some((definition) => definition.name === name);
-    expect(allowed.includes('calendar')).toBe(registered('calendar'));
-    expect(allowed.includes('mail')).toBe(registered('mail'));
-    expect(registered('calendar')).toBe(process.platform === 'darwin');
-
+  it('describes the real guest allowlist as conversation only', () => {
+    const allowed = selectGuestChannelAllowedToolNames(getAllToolDefinitions());
     const note = buildGuestChannelAccessNote(allowed, { senderId: '7654321', trustVia: 'allowlist' }, '帮我查一下今天的新闻', 'zh-CN');
     const available = lineStartingWith(note, 'Available to the guest here:');
     expect(note.split('\n')[0]).toBe('[Guest access]');
     expect(note).toContain('not on this channel\'s trusted list');
-    expect(available).toContain('reading files on this computer');
-    expect(available.includes('reading the calendar and reminders')).toBe(registered('calendar'));
-    expect(available.includes('reading mail')).toBe(registered('mail'));
-    expect(available).toContain('recalling saved memory and earlier conversations');
-    expect(available).not.toMatch(/web|online|internet|brows|search/i);
-    expect(lineStartingWith(note, 'Not available to guests:')).toContain('web search or browsing');
+    expect(available).toBe('Available to the guest here: conversation only.');
+    expect(available).not.toMatch(/files|mail|calendar|earlier conversations|web|online|internet|brows|search/i);
+    const unavailable = lineStartingWith(note, 'Not available to guests:');
+    expect(unavailable).toContain('web search or browsing');
+    expect(unavailable).toContain("reading this computer's files, mail, calendar, reminders, clipboard, saved memory or earlier conversations");
     expect(note).toContain('mention only the available abilities');
     expect(note).toContain('do not try any tool');
     expect(note).toContain('user ID 7654321');
@@ -89,13 +98,15 @@ describe('guest channel access note', () => {
     expect(note).toContain('then send the request again');
   });
 
-  it('names an ability only when one of its tools is on the allowlist the turn actually runs with', () => {
-    const note = buildGuestChannelAccessNote(['read_pdf', 'Grep'], { senderId: '42', trustVia: 'allowlist' }, 'hello', 'zh-CN');
-    const available = lineStartingWith(note, 'Available to the guest here:');
-    expect(available).toBe('Available to the guest here: reading files on this computer.');
-
-    const bare = buildGuestChannelAccessNote(['Grep'], { senderId: '42', trustVia: 'allowlist' }, 'hello', 'zh-CN');
-    expect(lineStartingWith(bare, 'Available to the guest here:')).toBe('Available to the guest here: conversation only.');
+  it('only describes abilities backed by the explicit guest tool list', () => {
+    const definitions = getAllToolDefinitions();
+    const guest = { senderId: '42', trustVia: 'allowlist' } as const;
+    const allowed = selectGuestChannelAllowedToolNames(definitions);
+    const prefix = 'Available to the guest here:';
+    const listed = lineStartingWith(buildGuestChannelAccessNote(allowed, guest, 'hello', 'en-US'), prefix);
+    // Passing every registered name must not activate any ability missing from the guest list.
+    const allTools = lineStartingWith(buildGuestChannelAccessNote(definitions.map(({ name }) => name), guest, 'hello', 'en-US'), prefix);
+    expect(allTools).toBe(listed);
   });
 
   // 真跑 v4：说明里中英两套界面名都给时，模型把「设置 → 通道 …」原样抄进了英文回复。

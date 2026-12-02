@@ -517,6 +517,14 @@ describe('toolSearchModule (native)', () => {
     }
     type Meta = { results: Array<{ name: string }>; loadedTools: string[]; totalCount: number };
 
+    it('an empty guest list stops ToolSearch before discovery or loading', async () => {
+      const result = await run({ query: 'mail' }, makeCtx({ allowedToolNames: [], channelGuest: GUEST }));
+
+      expect(result).toEqual({ ok: false, error: 'Tool search is unavailable to guests.', code: 'PERMISSION_DENIED' });
+      expect(discoverLazyServersForSearchMock).not.toHaveBeenCalled();
+      expect(searchToolsMock).not.toHaveBeenCalled();
+    });
+
     it('drops every hit outside the guest allowlist (case-insensitive) and rolls back what the search loaded', async () => {
       searchToolsMock.mockResolvedValue(webHits());
       const result = await run({ query: 'web search news', max_results: 5 }, makeCtx({ allowedToolNames: GUEST_ALLOWED, channelGuest: GUEST }));
