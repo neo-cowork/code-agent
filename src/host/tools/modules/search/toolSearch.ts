@@ -112,6 +112,19 @@ export async function executeToolSearch(
       }
     }
 
+    // 通道访客轮：白名单外的工具不搜出来（访客看得见却调不动，只会白挨拒绝），本次顺手
+    // 载入的也退回去。非访客轮不动——会话指挥台前台面要靠搜到名单外的工具触发后台交接。
+    if (ctx.channelGuest) {
+      const allowed = new Set((ctx.allowedToolNames ?? []).map((name) => name.trim().toLowerCase()));
+      const isAllowed = (name: string) => allowed.has(name.trim().toLowerCase());
+      const hiddenLoads = (result.insertedLoads ?? []).filter((claim) => !isAllowed(claim.name));
+      if (hiddenLoads.length > 0) service.rollbackInserted(hiddenLoads, ctx.sessionId);
+      result.insertedLoads = result.insertedLoads?.filter((claim) => isAllowed(claim.name));
+      result.tools = result.tools.filter((tool) => isAllowed(tool.name));
+      result.loadedTools = result.loadedTools.filter(isAllowed);
+      result.totalCount = result.tools.length;
+    }
+
     // ToolSearch 返回的蒸馏 skill 是本轮真实进入候选集的技能。先记 selected，
     // turn 收尾时若没有后续 Skill 激活就形成 skipped -1；若激活则同 turn 覆盖为 adopted +1。
     if (ctx.turnId) {

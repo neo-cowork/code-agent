@@ -76,6 +76,8 @@ export interface ToolContext {
   foregroundAutoMcpServerIds?: readonly string[];
   /** 本次 LLM 请求实际下发的工具名列表（来自 requestManifest）；缺省表示未知。 */
   requestToolNames?: readonly string[];
+  /** 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。 */
+  channelGuest?: import('../../shared/contract/channel').ChannelGuestTurn;
   /** Run-scoped discovery source; production callers omit it and use the app singleton. */
   skillDiscoveryService?: SkillDiscoveryService;
   /** Run-scoped telemetry owner propagated to spawned agents. */

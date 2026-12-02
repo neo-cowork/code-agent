@@ -235,6 +235,7 @@ export class AgentLoop {
       allowedToolNames: config.allowedToolNames,
       foregroundToolFace: config.foregroundToolFace,
       foregroundAutoMcpServerIds: config.foregroundAutoMcpServerIds,
+      channelGuest: config.channelGuest,
       hookMessageBuffer: new HookMessageBuffer(),
       messageHistoryCompressor: new MessageHistoryCompressor(),
       autoCompressor: getAutoCompressor(),
