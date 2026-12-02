@@ -154,6 +154,7 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     foregroundToolFace: legacy?.foregroundToolFace === true ? true : undefined,
     foregroundAutoMcpServerIds: input.legacyCtx.foregroundAutoMcpServerIds,
     requestToolNames: legacy?.requestToolNames as readonly string[] | undefined,
+    channelGuest: input.legacyCtx.channelGuest,
     skillDiscoveryService: legacy?.skillDiscoveryService,
     telemetryCollector: legacy?.telemetryCollector,
     neoTag: input.legacyCtx.neoTag,
