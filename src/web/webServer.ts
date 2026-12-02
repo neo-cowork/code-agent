@@ -358,6 +358,9 @@ import type { DurableRecoveryDispatchResult } from '../host/runtime/durableRecov
 // Re-export broadcastSSE for backward compatibility
 export { broadcastSSE };
 
+// 宿主当前仍可应答的审批：前台岛 + TaskManager（快照补全与「答完广播」共用同一份）
+const listPendingPermissionRequests = () => [...listForegroundPermissionRequests(), ...getTaskManager().listPendingPermissionRequests()];
+
 // Bridge: platform rendererBus → SSE clients
 onRendererPush((channel, data) => {
   broadcastSSE(channel, data);
@@ -986,6 +989,7 @@ function registerHandlers(): void {
     handlers,
     pendingDevPermissions,
     getCurrentSessionId: () => currentSessionId,
+    listPendingPermissionRequests,
     logger,
   });
 
@@ -1143,7 +1147,7 @@ async function main(): Promise<void> {
       pluginsDir: (await import('../host/plugins/pluginLoader')).getPluginsDir(),
     },
     deliverCompanionPermission,
-    getPendingPermissionRequests: () => [...listForegroundPermissionRequests(), ...getTaskManager().listPendingPermissionRequests()],
+    getPendingPermissionRequests: listPendingPermissionRequests,
     registerQueuedInputStartupSweep: (runStartupSweep) => queuedInputStartupSweep.registerTrigger(runStartupSweep),
     registerQueuedInputEnqueueHook: (onEnqueued) => { onQueuedInputEnqueued = onEnqueued; setDelegationEnqueueSignal(onEnqueued); },
     registerQueuedInputSendNowHook: (sendNow) => { onQueuedInputSendNow = sendNow; },
