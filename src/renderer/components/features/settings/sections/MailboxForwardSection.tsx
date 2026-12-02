@@ -85,6 +85,8 @@ export function MailboxForwardSection(props: { connected: boolean }) {
     void save({ ...current, allowedSenders: [...current.allowedSenders, address] });
   }
 
+  // Select value only; what the user sees is the localized expert name in roleOptions.
+  const selectedExpert = current.defaultRoleId ?? '';
   const roleOptions = [
     { value: '', label: copy.defaultExpertNone },
     ...roles.map((role) => ({
@@ -153,7 +155,7 @@ export function MailboxForwardSection(props: { connected: boolean }) {
             <Select
               selectSize="sm"
               data-testid="mailbox-forward-default-expert"
-              value={current.defaultRoleId ?? ''}
+              value={selectedExpert}
               disabled={busy}
               options={roleOptions}
               onChange={(event) => void save({ ...current, defaultRoleId: event.target.value || null })}
