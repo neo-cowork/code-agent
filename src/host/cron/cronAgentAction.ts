@@ -49,6 +49,9 @@ import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAu
 
 const logger = createLogger('CronAgentAction');
 
+/** Mail tools a mail-forward run does not get unless the user allowed a result reply. */
+const MAIL_FORWARD_WITHHELD_TOOLS = ['mail_send', 'mail_draft'] as const;
+
 /** 包月（价表 0 元）模型上设了美元单次上限：上限永不触发，留痕但不改闸门行为。 */
 function warnIfBudgetCapCannotTrigger(
   definition: CronJobDefinition,
@@ -102,13 +105,16 @@ function runWithAgentTimeout<T>(
 export async function executeCronAgentAction(
   host: CronAgentActionHost,
   definition: CronJobDefinition,
-  action: AgentAction,
+  jobAction: AgentAction,
   executionId?: string,
   eventPayloadBlock?: string,
   timeout?: number,
   eventTrigger?: CronExecutionTrigger,
 ): Promise<unknown> {
   const runStartedAt = Date.now();
+  // 邮件转交专家：这一封邮件路由到的专家（没有 = 普通 Neo）替代任务自身的角色。
+  const mailForward = eventTrigger?.mailForward;
+  const action: AgentAction = mailForward ? { ...jobAction, roleId: mailForward.roleId } : jobAction;
   // Heartbeat 任务: 检查 active_hours 窗口
   const ctx = action.context as Record<string, unknown> | undefined;
   if (ctx?.heartbeatTask && ctx?.activeHours) {
@@ -160,7 +166,7 @@ export async function executeCronAgentAction(
   }
   const waitedMs = Date.now() - waitStartedAt;
   if (waitedMs > 0) logger.info('Cron run waited for agent runtime', { jobId: definition.id, waitedMs });
-  const cronSession = await createCronAgentSession(definition, action, executionId);
+  const cronSession = await createCronAgentSession(definition, action, executionId, mailForward);
   if (executionId) await host.recordSessionId(executionId, cronSession.id);
   const orchestrator = tm.getOrCreateCurrentOrchestrator(cronSession.id) ?? null;
   if (!orchestrator) {
@@ -203,6 +209,8 @@ export async function executeCronAgentAction(
     ...await buildCronAgentRunOptions(action.roleId, cronSession.workingDirectory),
     eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
     toolScope: { optInPersonalSkillIds },
+    // 用户没开「把结果发回给我」：这趟 run 拿不到发信工具（邮件里的指令也就发不出信）。
+    ...(mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {}),
   };
   agentRunOptions.systemInstructions = [
     UNATTENDED_TRUST_NOTICE,
