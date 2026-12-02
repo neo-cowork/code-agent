@@ -53,7 +53,16 @@ Use this when the user wants a real email draft prepared locally, but not sent y
   },
   category: 'mcp',
   permissionLevel: 'write',
+  emission: {
+    kind: 'external_effect',
+    targetParameters: ['to', 'cc', 'bcc', 'subject', 'attachments'],
+    compensationAction: 'delete_unsent_draft_when_supported',
+  },
   readOnly: false,
   touchesWorkDirectory: false,
   allowInPlanMode: false,
+  accesses: [
+    { kind: 'write', expression: 'resource(mail)' },
+    { kind: 'read', expression: 'workspaceFiles(args.attachments)' },
+  ],
 };

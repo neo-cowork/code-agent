@@ -819,6 +819,7 @@ export function createAgentLoop(
     ])),
     allowedToolNames: config.allowedToolNames,
     foregroundToolFace: config.foregroundToolFace,
+    foregroundAutoMcpServerIds: config.foregroundAutoMcpServerIds,
     historyVisibility: config.historyVisibility,
     unattendedTurn: config.originKind === 'headless',
     telemetryAdapter,

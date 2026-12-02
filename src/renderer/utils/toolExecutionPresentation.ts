@@ -615,6 +615,10 @@ export function localizeToolUserMessage(message: string, t: Translations): strin
 }
 
 export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'result'>, t: Translations): string {
+  if (toolCall.result?.userMessage === FOREIGN_SLOT_DENIAL_ZH) {
+    const { summary, detail } = t.agentError.hostReasons[HostReasonCode.ForeignDataDir];
+    return `${summary} · ${detail}`;
+  }
   if (toolCall.result?.userMessage !== undefined) return localizeToolUserMessage(toolCall.result.userMessage, t);
   const closure = resolveParkedApprovalClosureCopy(toolCall, t);
   if (closure) return closure;
@@ -640,7 +644,12 @@ export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'res
   // 审批被拒绝」的兜底一起提前：那一档命中的多半是 CLI auto 档 fail-closed、从没到过人眼，
   // 说成「审批被拒绝」同样是把机器判定冒充成人的决定（demoAcceptance.presentation 的
   // 「mixed group」用例正是钉这个）。所以那一档仍然排在 preflight 之后。
-  if (resolveHostReasonCopy(readHostReasonFromMetadata(metadata), t)) {
+  const hostReason = readHostReasonFromMetadata(metadata);
+  if (typeof hostReason !== 'string' && hostReason?.code === HostReasonCode.SubagentStepDenied) {
+    const { summary, detail } = t.agentError.hostReasons[HostReasonCode.SubagentStepDenied];
+    return `${summary} · ${detail}`;
+  }
+  if (resolveHostReasonCopy(hostReason, t)) {
     const hostCopy = humanizeToolError(undefined, toolCall.name, t, metadata);
     if (hostCopy) return hostCopy.detail ?? hostCopy.summary;
   }
