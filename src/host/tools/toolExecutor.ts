@@ -2965,13 +2965,13 @@ export class ToolExecutor {
         });
       }
 
-      if (parkedReuseNotice && result.success) await publishParkedReuseNotice({ sessionId: effectiveSessionId, runId: effectiveRunId, toolCallId: options.currentToolCallId });
+      if (parkedReuseNotice && result.success && executionToolName === 'mail_draft') await publishParkedReuseNotice({ sessionId: effectiveSessionId, runId: effectiveRunId, toolCallId: options.currentToolCallId });
       executionLedger.complete(result.success ? 'success' : 'error', result.error);
       await durableCheckpoint.complete(result.success);
       return { ...appendUserEditedArgsNote(result, params, userEditedKeys), metadata: { ...result.metadata, executionStarted, ...(userApproved ? { userApproved: true } : {}) } };
     } catch (error) {
       if (error instanceof EnvBlockedError) {
-        error.approvedCallArgs = userApproved && executionToolName === 'mail_draft' ? params : undefined;
+        error.approvedCallArgs = userApproved && (executionToolName === 'mail_draft' || error.class === 'login_expired') ? params : undefined;
         throw error;
       }
       const duration = Date.now() - startTime;
