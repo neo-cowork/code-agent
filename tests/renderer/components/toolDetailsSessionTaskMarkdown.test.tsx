@@ -55,6 +55,12 @@ describe('background task progress details', () => {
     expect(summary).not.toMatch(/\*\*|__/);
   });
 
+  it('preserves literal emphasis characters in inline code', () => {
+    const call = statusCall('**Deliverable:** **`__init__.py`**. `src/**/*.ts` and `tests/**/*.ts`.');
+    const summary = summarizeTool(call, en);
+    expect(summary).toContain('Deliverable: `__init__.py`. `src/**/*.ts` and `tests/**/*.ts`.');
+  });
+
   it('preserves literal markdown in shell output', async () => {
     const bash: ToolCall = {
       id: 'bash',
