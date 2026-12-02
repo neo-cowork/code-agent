@@ -348,6 +348,17 @@ describe('a file linked in the final reply', () => {
     expect(result.content).not.toContain(NOT_GENERATED);
   });
 
+  it('a reply link written from the home folder (~/.…) resolves to the file (models abbreviate the home path this way)', async () => {
+    await writeXlsx(xlsxPath());
+    const fromHome = `~/${path.relative(os.homedir(), xlsxPath())}`;
+    const messages = [userMessage(ORIGINAL_REQUEST, false), ...writeScript(workRoot)];
+    const result = await gate(messages, `已经帮你导出好了：[11月流水.xlsx](${fromHome})`);
+    expect(result.action).toBe('pass');
+    if (result.action !== 'pass') return;
+    expect(result.content).not.toContain(NOT_GENERATED);
+    expect(result.check.claims).toEqual([expect.objectContaining({ resolved: xlsxPath(), source: 'written' })]);
+  });
+
   it('a reply link to a file that does not exist does not count', async () => {
     const messages = [userMessage(ORIGINAL_REQUEST, false), ...writeScript(workRoot)];
     const result = await gate(messages, `Excel 已经做好了：[11月流水.xlsx](${xlsxPath()})。`);

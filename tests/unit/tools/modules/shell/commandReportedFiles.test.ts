@@ -15,7 +15,6 @@ import type { CanUseToolFn, Logger, ToolContext } from '../../../../../src/host/
 import { bashModule } from '../../../../../src/host/tools/modules/shell/bash';
 import {
   collectReportedFilesOnDisk,
-  extractReportedFilePaths,
   isCommandOutputTool,
 } from '../../../../../src/host/tools/artifacts/commandProducedFiles';
 import { collectToolArtifactsFromMetadata } from '../../../../../src/shared/contract/artifactBlob';
@@ -52,46 +51,6 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(workDir, { recursive: true, force: true });
   rmSync(join(ledgerDir, '..'), { recursive: true, force: true });
-});
-
-describe('extractReportedFilePaths', () => {
-  it('absolute path with Chinese characters', () => {
-    expect(extractReportedFilePaths('saved: /Users/me/记账/11月流水.xlsx 7353 bytes\nsheets: 2')).toEqual([
-      '/Users/me/记账/11月流水.xlsx',
-    ]);
-  });
-
-  it('home-relative and cwd-relative paths', () => {
-    expect(extractReportedFilePaths('保存在 ~/Desktop/report.pdf。')).toEqual(['~/Desktop/report.pdf']);
-    expect(extractReportedFilePaths('wrote out/report.docx')).toEqual(['out/report.docx']);
-  });
-
-  it('markdown link in a reply keeps the absolute target', () => {
-    const raws = extractReportedFilePaths('做好了：[11月流水.xlsx](/Users/me/记账/11月流水.xlsx)，共两页。');
-    expect(raws).toContain('/Users/me/记账/11月流水.xlsx');
-  });
-
-  it('quoted path with spaces', () => {
-    expect(extractReportedFilePaths('saved: `/Users/me/My Report.xlsx` (2 sheets)')).toEqual(['/Users/me/My Report.xlsx']);
-  });
-
-  it('Chinese prose glued in front of an path is tried both ways (the disk decides)', () => {
-    expect(extractReportedFilePaths('已保存到/Users/me/a.xlsx，共两页')).toEqual(['已保存到/Users/me/a.xlsx', '/Users/me/a.xlsx']);
-  });
-
-  it('keeps a Windows drive-letter path in one piece', () => {
-    expect(extractReportedFilePaths('saved: C:\\Users\\me\\report.xlsx\r\nok')).toEqual(['C:\\Users\\me\\report.xlsx']);
-  });
-
-  it.each([
-    ['console.log v1.2.3', []],
-    ['Node.js and Vue.js', []],
-    ['open a.html5 in the browser', []],
-    ['backup report.xlsx.bak written', []],
-    ['生成一个 .xlsx 文件', []],
-  ])('%j has no deliverable path', (text, expected) => {
-    expect(extractReportedFilePaths(text)).toEqual(expected);
-  });
 });
 
 describe('isCommandOutputTool', () => {
@@ -167,6 +126,57 @@ describe('collectReportedFilesOnDisk', () => {
       `wrote ${join(workDir, 'make_xlsx.py')}`,
     ].join('\n');
     expect(collectReportedFilesOnDisk(text, { cwd: workDir, sinceMs })).toHaveLength(1);
+  });
+
+  // 下面几条验的是「文字里哪个 token 算文件路径」：都从生产入口 collectReportedFilesOnDisk 走，
+  // 把文件真建出来，解析对了才认得出；解析歪了（切错、截断）就对不上盘上的文件。
+  it('a quoted path with spaces stays in one piece', () => {
+    const file = join(ledgerDir, 'My Report.xlsx');
+    writeFileSync(file, XLSX_BYTES);
+    expect(collectReportedFilesOnDisk(`saved: \`${file}\` (2 sheets)`, { cwd: workDir, sinceMs }).map((entry) => entry.path))
+      .toEqual([file]);
+  });
+
+  it('a markdown link keeps the absolute target, not the link text', () => {
+    const file = join(ledgerDir, '11月流水.xlsx');
+    writeFileSync(file, XLSX_BYTES);
+    expect(collectReportedFilesOnDisk(`做好了：[11月流水.xlsx](${file})，共两页。`, { cwd: workDir, sinceMs }).map((entry) => entry.path))
+      .toEqual([file]);
+  });
+
+  it('Chinese prose glued in front of the path: the disk decides which reading is the file', () => {
+    const file = join(ledgerDir, 'a.xlsx');
+    writeFileSync(file, XLSX_BYTES);
+    expect(collectReportedFilesOnDisk(`已保存到${file}，共两页`, { cwd: workDir, sinceMs }).map((entry) => entry.path))
+      .toEqual([file]);
+  });
+
+  it('a Windows drive-letter path is not cut at the backslashes', () => {
+    const file = join(workDir, 'C:', 'Users', 'me', 'report.xlsx');
+    mkdirSync(join(workDir, 'C:', 'Users', 'me'), { recursive: true });
+    writeFileSync(file, XLSX_BYTES);
+    // 盘符路径在非 Windows 主机上按「相对当前目录」解析，只能落到当前目录下。
+    const startCwd = process.cwd();
+    try {
+      process.chdir(workDir);
+      expect(collectReportedFilesOnDisk('saved: C:\\Users\\me\\report.xlsx\r\nok', { cwd: workDir, sinceMs }).map((entry) => entry.path))
+        .toEqual([file]);
+    } finally {
+      process.chdir(startCwd);
+    }
+  });
+
+  it.each([
+    ['backup report.xlsx.bak written', 'report.xlsx'],
+    ['open a.html5 in the browser', 'a.html'],
+  ])('%j is not a path to %s even when that file exists', (text, lookAlike) => {
+    const file = join(workDir, lookAlike);
+    writeFileSync(file, XLSX_BYTES);
+    expect(collectReportedFilesOnDisk(text, { cwd: workDir, sinceMs })).toEqual([]);
+  });
+
+  it.each(['console.log v1.2.3', 'Node.js and Vue.js', '生成一个 .xlsx 文件'])('%j carries no deliverable path', (text) => {
+    expect(collectReportedFilesOnDisk(text, { cwd: workDir, sinceMs })).toEqual([]);
   });
 });
 

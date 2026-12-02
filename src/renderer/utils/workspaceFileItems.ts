@@ -26,7 +26,7 @@ export function resolvePath(filePath: string, workingDirectory?: string | null):
   return workingDirectory ? `${workingDirectory.replace(/\/+$/, '')}/${trimmed}` : trimmed;
 }
 
-export interface MessageFileArtifact {
+interface MessageFileArtifact {
   messageId: string;
   createdAt: number;
   /** 解析后的路径（相对路径按工作目录补全），也是产物列表里同一条去重键的依据 */

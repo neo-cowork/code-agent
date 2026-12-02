@@ -63,7 +63,7 @@ const NON_DELIVERABLE_DIRECTORY_NAMES = new Set([
   'deriveddata', 'pods', '.gradle', '.m2', '.cargo', 'caches',
 ]);
 
-export interface ReportedProducedFile {
+interface ReportedProducedFile {
   /** 盘上真实命中的路径（macOS 可能是 NFD 形态，读文件要用它） */
   path: string;
   sizeBytes: number;
@@ -96,7 +96,7 @@ function candidateRaws(token: string): string[] {
 }
 
 /** 从一段文本里抽出「像文件路径、且以交付物扩展名结尾」的 token（原样，未解析）。 */
-export function extractReportedFilePaths(text: string): string[] {
+function extractReportedFilePaths(text: string): string[] {
   const drivePaths = text.match(WINDOWS_DRIVE_PATH) ?? [];
   // 先把盘符路径整段认走并抹平，通用扫描才不会把它的最后一段当成相对路径。
   const scanned = drivePaths.length > 0 ? text.replace(WINDOWS_DRIVE_PATH, (match) => ' '.repeat(match.length)) : text;
