@@ -44,14 +44,14 @@ import { useI18n } from '../../../../../hooks/useI18n';
 import type { Translations } from '../../../../../i18n';
 import { useMessageActionStore } from '../../../../../stores/messageActionStore';
 import { copyPathToClipboard } from '../../../../../utils/platform';
-import { formatSessionTaskOutput } from '../../../../../utils/sessionTaskPresentation';
+import { formatSessionTaskOutput, readSessionTask } from '../../../../../utils/sessionTaskPresentation';
 import {
   ImageResultDisplay,
   GenericMediaResultDisplay,
   FileResultDisplay,
   VideoResultDisplay,
 } from './ToolResultMediaDisplays';
-import { interpolatePlural } from '../../../../../i18n/interpolate';
+import { CappedResultBody } from './CappedResultBody';
 // Shiki 高亮内核按需动态加载,只在真的渲染 JSON 高亮时才下载。
 const LazyShikiCodeBlock = lazy(() => import('../ShikiCodeBlock'));
 
@@ -123,40 +123,6 @@ type RecoveryCopy = ToolDetailsCopy['recovery'];
 
 function isShellTool(name: string): boolean {
   return name === 'Bash' || name === 'bash';
-}
-
-function CappedResultBody({
-  text,
-  lineCap,
-  className,
-  copy,
-}: {
-  text: string;
-  lineCap: number;
-  className: string;
-  copy: ToolDetailsCopy;
-}) {
-  const [showAll, setShowAll] = useState(false);
-  const allLines = text.split('\n');
-  const overflow = allLines.length - lineCap;
-  const display = overflow > 0 && !showAll ? allLines.slice(0, lineCap).join('\n') : text;
-
-  return (
-    <>
-      <pre className={className}>{display}</pre>
-      {overflow > 0 && (
-        <button
-          type="button"
-          onClick={() => setShowAll((v) => !v)}
-          className="mt-1 block text-[11px] text-zinc-500 transition-colors hover:text-zinc-300"
-        >
-          {showAll
-            ? copy.collapse
-            : interpolatePlural(copy.expandRemaining, overflow)}
-        </button>
-      )}
-    </>
-  );
 }
 
 interface Props {
@@ -418,6 +384,8 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                 <JsonHighlight code={JSON.stringify(result.output, null, 2)} error={!result.success} />
               ) : (
                 <CappedResultBody
+                  markdown={result.success && userMessage === undefined && !displayError && !safeBrowserComputerResult
+                    && typeof result.output === 'string' && readSessionTask(result.metadata)?.outcome === 'status'}
                   text={
                     userMessage !== undefined || (!safeBrowserComputerResult && displayError)
                       ? stripAnsiCodes(displayError ?? '')
