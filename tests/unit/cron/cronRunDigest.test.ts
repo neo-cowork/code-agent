@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { buildCronAgentPrompt } from '../../../src/host/cron/cronAgentPrompt';
 import { countPendingReviewByTask, extractCronAlertText, groupRunsByTask, parseCronRunDigest } from '../../../src/shared/cronRunDigest';
-import { readableCronRunText } from '../../../src/shared/cronRunMessage';
+import { readableCronRunText, splitCronRunMessage } from '../../../src/shared/cronRunMessage';
 
 describe('parseCronRunDigest', () => {
   it('strips a case-insensitive outcome anywhere in both the preview and full summary', () => {
@@ -22,6 +22,13 @@ describe('parseCronRunDigest', () => {
     const reply = 'Summary of the contract.\n\n<cron_event_decision id="a@b.com|INBOX|1:7" action="act" rule="mail">done</cron_event_decision>\n'
       + '<CRON_EVENT_DECISION id="x" action="ignore">skip</CRON_EVENT_DECISION>\n<cron_summary>urgency: fyi\nShort summary.</cron_summary>';
     expect(readableCronRunText(reply)).toBe('Summary of the contract.\n\nShort summary.');
+    expect(splitCronRunMessage(reply).map((segment) => segment.kind)).toEqual(['text', 'summary']);
+    expect(JSON.stringify(splitCronRunMessage(reply))).not.toContain('cron_event_decision');
+  });
+
+  it('hides a bare outcome: done line the model adds, like outcome: not_done', () => {
+    expect(readableCronRunText('<cron_summary>urgency: fyi\nAll mail handled.\noutcome: done</cron_summary>')).toBe('All mail handled.');
+    expect(parseCronRunDigest('<cron_summary>All mail handled.\noutcome: done</cron_summary>').notDone).toBeUndefined();
   });
 
   it('only interprets the exact outcome line inside a digest', () => {
