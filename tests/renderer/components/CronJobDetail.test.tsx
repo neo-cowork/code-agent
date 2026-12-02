@@ -370,6 +370,7 @@ describe('Group listener receipt check', () => {
       id: 'builtin-mem',
       name: '[Maintenance] Light Memory consolidation',
       description: 'Compress ~/.code-agent/memory without losing information (quick model).',
+      schedule: { type: 'cron', expression: '0 0 4 * * 1' },
       action: { type: 'memory-consolidation', dryRun: true },
       tags: [MEMORY_CONSOLIDATION.JOB_TAG],
     });
@@ -398,7 +399,7 @@ describe('Group listener receipt check', () => {
       tags: ['study'],
     });
 
-    it('中文界面下内置记忆任务详情显示「记忆整理」、一句无路径中文描述、动作「整理记忆」，删除确认使用中文名', () => {
+    it('中文界面下内置记忆任务详情显示「记忆整理」、一句无路径中文描述、动作「整理记忆」', () => {
       useAppStore.setState({ language: 'zh' });
       const { container } = render(<CronJobDetail job={builtinMemoryJob} />);
 
@@ -411,18 +412,41 @@ describe('Group listener receipt check', () => {
       expect(container.textContent).not.toContain('~/.code-agent/memory');
 
       expect(screen.queryByText('删除')).toBeNull();
-      expect(screen.getByTestId('cron-detail-builtin-note').textContent).toBe('这是系统自动维护任务，不是你创建的；可以暂停或立即运行，不能删除。');
+      expect(screen.getByTestId('cron-detail-builtin-note').textContent).toBe('这是系统自动维护任务，不是你创建的；可以暂停或立即运行，不能修改或删除。');
       expect(screen.getByText('手动触发')).toBeTruthy();
     });
 
-    it('英文界面下内置任务没有 Delete 按钮并显示系统维护说明；用户任务仍有删除', () => {
-      useAppStore.setState({ language: 'en' });
-      const { unmount } = render(<CronJobDetail job={builtinMemoryJob} />);
-      expect(screen.queryByText('Delete')).toBeNull();
-      expect(screen.getByTestId('cron-detail-builtin-note').textContent).toContain('not created by you');
-      unmount();
-      render(<CronJobDetail job={userJob} />);
-      expect(screen.getByText('Delete')).toBeTruthy();
+    it.each([
+      {
+        language: 'zh', edit: '编辑', remove: '删除', pause: '停用', run: '手动触发', schedule: '每周一 04:00',
+        note: '这是系统自动维护任务，不是你创建的；可以暂停或立即运行，不能修改或删除。',
+      },
+      {
+        language: 'en', edit: 'Edit', remove: 'Delete', pause: 'Disable', run: 'Run now', schedule: 'Weekly on Monday at 04:00',
+        note: 'Automatic system maintenance, not created by you. You can pause or run it now, but not change or delete it.',
+      },
+    ] as const)('built-in memory job hides Edit, Copy, Delete and internal identity; user job keeps actions and tags ($language)', ({
+      language, edit, remove, pause, run, schedule, note,
+    }) => {
+      useAppStore.setState({ language });
+      const { rerender } = render(<CronJobDetail job={builtinMemoryJob} />);
+      expect(screen.queryByRole('button', { name: edit })).toBeNull();
+      expect(screen.queryByTestId('cron-copy-by-location')).toBeNull();
+      expect(screen.queryByRole('button', { name: remove })).toBeNull();
+      expect(screen.getByRole('button', { name: pause })).toBeTruthy();
+      expect(screen.getByRole('button', { name: run })).toBeTruthy();
+      expect(screen.getByText(schedule, { exact: true })).toBeTruthy();
+      expect(screen.getByTestId('cron-detail-builtin-note').textContent).toBe(note);
+      const detailText = screen.getByTestId('cron-job-detail').textContent;
+      for (const forbidden of [MEMORY_CONSOLIDATION.JOB_TAG, '0 0 4 * * 1', '[Maintenance]', 'memory-consolidation', '~/.code-agent']) {
+        expect(detailText).not.toContain(forbidden);
+      }
+
+      rerender(<CronJobDetail job={{ ...userJob, tags: ['light-memory-consolidation-notes'] }} />);
+      expect(screen.getByRole('button', { name: edit })).toBeTruthy();
+      expect(screen.getByRole('button', { name: remove })).toBeTruthy();
+      expect(screen.getByTestId('cron-copy-by-location')).toBeTruthy();
+      expect(screen.getByText('#light-memory-consolidation-notes', { exact: true })).toBeTruthy();
       expect(screen.queryByTestId('cron-detail-builtin-note')).toBeNull();
     });
 
