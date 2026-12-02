@@ -26,6 +26,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
 });
 
 vi.mock('../../../src/renderer/hooks/useMcpStatus', () => ({
+  requestMcpStatusReload: vi.fn(),
   useMcpStatus: () => ({
     status: { connectedServers: [], toolCount: 0, resourceCount: 0 },
     serverStates: [],

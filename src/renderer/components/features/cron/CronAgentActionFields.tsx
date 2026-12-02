@@ -75,7 +75,7 @@ export const CronAgentActionFields: React.FC<CronAgentActionFieldsProps> = ({ dr
           data-testid="cron-agent-urgency-criteria"
         />
       </FormField>
-      <CronPersonalSkillFields draft={draft} setField={setField} />
+      <CronPersonalSkillFields draft={draft} runsOn={draft.runsOn} setField={setField} />
       <CronWorkingFolderRow
         runsOn={draft.runsOn}
         locationLocked={isEditing}
