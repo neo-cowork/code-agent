@@ -74,15 +74,16 @@ export function describeLastToolStep(
 // ============================================================================
 // 后台代理活动行的状态推导（N-APPROVAL-PENDING-STATUS-COPY）
 // ----------------------------------------------------------------------------
-// LastToolStep 由 host 在工具 START 时写（task_progress），不带结果态，套 completed
-// 词形会在审批卡还挂着时谎报「发送了邮件」。这里一处推导供两个消费方共用
+// LastToolStep 由 host 在工具 START 时写（task_progress），结果到达后按同一 callId
+// 补 failed/notRun。这里一处推导供两个消费方共用
 // （DelegationReceipt 工作态 / MemberConversationView 普通代理页）：
 //   1. 审批未决（pending 或本会话 queued，口径同 useSessionAgentRows.approvalIdsForSession）
 //      且请求点名的就是这个任务/代理（agentId/runId 命中关联键）且工具一致
 //      → pending-approval；
-//   2. 其余连接器写工具（findConnectorToolMetadata 带 action 的写档）在目标还在干活时
+//   2. 调用已返回 success=false → failed；
+//   3. 其余连接器写工具（findConnectorToolMetadata 带 action 的写档）在目标还在干活时
 //      → running；
-//   3. 其余（读类工具、终态目标）维持 completed 旧词形——读类文案本单不动。
+//   4. 其余（读类工具、终态目标）维持 completed 旧词形。
 // ============================================================================
 
 /** 终态判定：任务不再产生新的工具步。 */
@@ -142,6 +143,7 @@ export function resolveAgentActivityStepStatus(input: {
   if (hasPendingActivityApproval(activityIds, sessionId, permission, (request) => request.tool === step.tool)) {
     return 'pending-approval';
   }
+  if (step.failed) return 'failed';
   if (working && findConnectorToolMetadata(step.tool)?.action) return 'running';
   return 'completed';
 }
