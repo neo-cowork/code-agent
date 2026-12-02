@@ -89,6 +89,7 @@ function runtimeToolPolicy(ctx: RuntimeContext): RunToolPolicy {
   return {
     deniedToolNames: ctx.deniedToolNames,
     allowedToolNames: ctx.allowedToolNames,
+    channelGuest: ctx.channelGuest,
     toolScope: ctx.toolScope,
     skillBoundaryAllowedTools: canonicalStrictBoundaryToolNames(ctx.turn?.skillToolBoundary),
   };
@@ -153,8 +154,9 @@ export function filterToolsByRunPolicy(
   const oneTurnFileDeliverable = detectTaskFeatures(latestUserPrompt(ctx)).isOneTurnFileDeliverable === true;
   const boundedComparison = isBoundedComparisonTurn(ctx);
   const role = ctx.agentId ? resolveAgent(ctx.agentId) : undefined;
-  const hasPolicy = (ctx.deniedToolNames?.length ?? 0) > 0 || (ctx.allowedToolNames?.length ?? 0) > 0;
+  const hasPolicy = ctx.channelGuest || (ctx.deniedToolNames?.length ?? 0) > 0 || (ctx.allowedToolNames?.length ?? 0) > 0;
   if (!hasPolicy && !askUnattended && !oneTurnFileDeliverable && !boundedComparison && !role?.tools?.length) return tools;
+  const policy = runtimeToolPolicy(ctx);
   const names = resolveTurnToolFace({
     baseToolNames: tools.filter((tool) => !isOneTurnDelegationBypassTool(tool.name, ctx)).map((tool) => tool.name),
     prompt: currentTurnUserPrompt(ctx),
@@ -164,7 +166,7 @@ export function filterToolsByRunPolicy(
     roleId: role?.id,
     foreground: ctx.foregroundToolFace,
     hardBoundary: (name) => !(askUnattended && ASK_USER_QUESTION_TOOL_NAMES.some((ask) => ask === name))
-      && !isToolDeniedByRunPolicy(runtimeToolPolicy(ctx), name),
+      && !isToolDeniedByRunPolicy(policy, name),
   });
   const allowed = new Set(names?.map((name) => name.toLowerCase()));
   return tools.filter((tool) => allowed.has(tool.name.toLowerCase()));

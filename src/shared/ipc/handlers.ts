@@ -362,6 +362,7 @@ export interface IpcInvokeHandlers {
     createdAt: number;
     status: 'pending';
   }>>;
+  [SKILL_CHANNELS.DRAFT_READ]: (draftId: string) => Promise<string | null>;
   [SKILL_CHANNELS.DRAFT_CONFIRM]: (draftId: string, workingDirectory?: string) => Promise<{
     success: boolean;
     skillPath?: string;

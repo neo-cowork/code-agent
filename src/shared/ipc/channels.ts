@@ -108,6 +108,7 @@ export const SKILL_CHANNELS = {
 
   /** 列出待确认草稿 */
   DRAFT_LIST: 'skill:draft:list',
+  DRAFT_READ: 'skill:draft:read',
   /** 确认草稿（移入 skills 目录） */
   DRAFT_CONFIRM: 'skill:draft:confirm',
   /** 拒绝草稿（删除并记入 rejected ledger，不再重复打扰） */

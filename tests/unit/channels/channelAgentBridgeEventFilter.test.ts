@@ -89,7 +89,7 @@ describe('ChannelAgentBridge event declaration', () => {
     expect(shouldDeliverAgentEvent('subagent_run_end', declaredFilter)).toBe(true);
   });
 
-  it('passes guest sessions a physically narrowed read-only tool allowlist', async () => {
+  it('passes guest sessions an explicit empty tool allowlist', async () => {
     let allowedToolNames: string[] | undefined;
     const orchestrator = {
       getMessages: vi.fn()
@@ -121,11 +121,7 @@ describe('ChannelAgentBridge event declaration', () => {
       'account-1', message, orchestrator, undefined, responseCallback,
     );
 
-    expect(allowedToolNames).toEqual(['Read']);
-    expect(allowedToolNames).not.toEqual(expect.arrayContaining([
-      'Bash', 'BrowserNavigate', 'ComputerUse', 'Write', 'mcp__demo__read',
-      'CronCreate', 'delegate_task',
-    ]));
+    expect(allowedToolNames).toEqual([]);
   });
 
   type GuestRunOptions = {
@@ -171,14 +167,14 @@ describe('ChannelAgentBridge event declaration', () => {
   it('tells the model it is serving a Telegram guest, from the same allowlist the run is gated by', async () => {
     const options = await runSync(guestDm, 'telegram');
 
-    expect(options?.allowedToolNames).toEqual(['Read']);
+    expect(options?.allowedToolNames).toEqual([]);
     expect(options?.channelGuest).toEqual({ senderId: '7654321', trustVia: 'allowlist' });
     // 深度研究/自动代理分支不走这份白名单，访客轮不许被分析器改道过去。
     expect(options?.disableAutoAgent).toBe(true);
     expect(options?.turnSystemContext).toHaveLength(1);
     const note = options?.turnSystemContext?.[0] ?? '';
     expect(note.startsWith('[Guest access]')).toBe(true);
-    expect(note).toContain('Available to the guest here: reading files on this computer.');
+    expect(note).toContain('Available to the guest here: conversation only.');
     expect(note).toContain('user ID 7654321');
   });
 
@@ -191,9 +187,16 @@ describe('ChannelAgentBridge event declaration', () => {
   });
 
   it('routes a Feishu all_members guest to direct-message pairing', async () => {
-    const options = await runSync({ ...guestDm, channelId: 'feishu-1', sender: { id: 'ou_guest', name: 'Guest' } }, 'feishu');
+    const options = await runSync({
+      ...guestDm,
+      channelId: 'feishu-1',
+      sender: { id: 'ou_guest', name: 'Guest' },
+      context: { chatId: 'group-1', chatType: 'group' },
+    }, 'feishu');
 
+    expect(options?.allowedToolNames).toEqual([]);
     expect(options?.channelGuest).toEqual({ senderId: 'ou_guest', trustVia: 'pairing' });
+    expect(options?.turnSystemContext?.[0]).toContain('Available to the guest here: conversation only.');
     expect(options?.turnSystemContext?.[0]).toContain('pairing code');
   });
 
