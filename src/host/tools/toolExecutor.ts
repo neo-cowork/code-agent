@@ -419,6 +419,8 @@ export interface ExecuteOptions {
   foregroundToolFace?: boolean;
   foregroundAutoMcpServerIds?: readonly string[];
   requestToolNames?: readonly string[];
+  // 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。
+  channelGuest?: import('../../shared/contract/channel').ChannelGuestTurn;
   // strict skill 流程面（create-role/edit-role）的 canonical 工具名：白名单判定的
   // 合法补充（与 toolScope 同档，不放宽显式 deny）。边界内工具不被前台白名单拦（FB-327）。
   skillBoundaryAllowedTools?: readonly string[];
@@ -1423,6 +1425,7 @@ export class ToolExecutor {
       foregroundToolFace: options.foregroundToolFace,
       foregroundAutoMcpServerIds: options.foregroundAutoMcpServerIds,
       requestToolNames: options.requestToolNames,
+      channelGuest: options.channelGuest,
       skillDiscoveryService: options.skillDiscoveryService,
       telemetryCollector: this.telemetryCollector,
       planningService: options.planningService,

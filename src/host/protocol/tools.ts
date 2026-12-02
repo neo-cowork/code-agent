@@ -234,6 +234,8 @@ export interface ToolContext {
   readonly foregroundAutoMcpServerIds?: readonly string[];
   /** 本次 LLM 请求实际下发的工具名列表（来自 requestManifest）；缺省表示未知。 */
   readonly requestToolNames?: readonly string[];
+  /** 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。 */
+  readonly channelGuest?: import('../../shared/contract/channel').ChannelGuestTurn;
   /** Opaque run-scoped SkillDiscoveryService handle. */
   readonly skillDiscoveryService?: unknown;
   /** Opaque run-scoped telemetry owner for spawned agents. */

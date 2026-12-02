@@ -187,6 +187,8 @@ export interface AgentRunOptions {
   allowedToolNames?: string[];
   /** 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。 */
   foregroundToolFace?: boolean;
+  /** 通道访客轮标记：ToolSearch 不搜白名单外的工具，被拒收尾说清访客原因与下一步。 */
+  channelGuest?: import('../../shared/contract/channel').ChannelGuestTurn;
   /** User MCP ids exposed by the foreground face without an explicit selection. */
   foregroundAutoMcpServerIds?: readonly string[];
   toolScope?: import('../../shared/contract/conversationEnvelope').WorkbenchToolScope;

@@ -33,6 +33,9 @@ import {
   BACKGROUND_STILL_RUNNING_SENTENCE,
   buildDelegatedTaskPrompt,
 } from '../../../../src/host/services/commandCenter/delegationGuidance';
+import { buildGuestChannelAccessNote } from '../../../../src/host/channels/channelGuestToolPolicy';
+import { CHANNEL_REPLY_STYLE_INSTRUCTION } from '../../../../src/host/channels/channelReplyBrevity';
+import { wrapWithTurnSystemContext } from '../../../../src/shared/utils/turnScaffold';
 import {
   getToolLedgerSink,
   setToolLedgerSink,
@@ -904,5 +907,78 @@ describe('background question visibility', () => {
       id: 'plain-assistant', role: 'assistant', timestamp: 4, content: 'An ordinary background update',
     });
     expect(persisted[3].isMeta).toBe(true);
+  });
+});
+
+// 通道访客（realrun140）：被拒的调用耗尽重试后，收尾那句要说清访客身份、谁能放开、在哪放开，
+// 并带上访客自己的用户 ID；访客没有后台任务可交，也不点名任何工具。
+describe('channel guest refusal after the retries run out', () => {
+  const GUEST = { senderId: '7654321', trustVia: 'allowlist' as const };
+  const GUEST_TOOLS = ['Read', 'Glob', 'calendar', 'reminders', 'mail', 'MemoryRead', 'ToolSearch'];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetSessionCommandCenterForTest();
+    taskManagerHolder.manager = new FakeTaskManager();
+  });
+  afterEach(() => resetSessionCommandCenterForTest());
+
+  async function denyUntilClosed(userText: string): Promise<{ actions: string[]; closing: string[]; sessionId: string; persisted: Message[] }> {
+    const ctx = buildCtx({
+      sessionId: 'guest-session',
+      allowedToolNames: GUEST_TOOLS,
+      channelGuest: GUEST,
+      unattendedTurn: true,
+      messages: [{ id: 'user-1', role: 'user', content: userText, timestamp: Date.now() }] as Message[],
+    });
+    // 与生产同形：访客说明 + IM 回复纪律拼在 <user_request> 之前。
+    (ctx.turn as TurnState).beginRun(wrapWithTurnSystemContext(
+      [buildGuestChannelAccessNote(GUEST_TOOLS, GUEST), CHANNEL_REPLY_STYLE_INSTRUCTION], userText,
+    ));
+    (ctx.turn as TurnState).beginTurn('turn-guest', 'iteration-1');
+    const deps = buildDeps(ctx);
+    const guard = { toolCallRetryCount: 0 };
+    const actions: string[] = [];
+    for (let attempt = 1; attempt <= ctx.maxToolCallRetries + 1; attempt++) {
+      const call: ToolCall = { id: `web-${attempt}`, name: 'mcp__brave-search__brave_web_search', arguments: { query: 'AI news today' } };
+      actions.push(String(await settleForegroundToolDenial({
+        ctx: ctx as unknown as RuntimeContext,
+        contextAssembly: deps.contextAssembly as unknown as ContextAssembly,
+        guard,
+        response: responseOf([call]),
+        toolCalls: [call],
+        planModeActive: () => false,
+      })));
+    }
+    return { actions, closing: assistantTexts(ctx), sessionId: ctx.sessionId, persisted: deps.persisted };
+  }
+
+  it('tells a Chinese guest why, who can unlock it, where in Settings, and their own user ID', async () => {
+    const { actions, closing, sessionId, persisted } = await denyUntilClosed('帮我查一下今天 AI 圈最重要的 3 条新闻，每条两句要点');
+
+    expect(actions).toEqual(['continue', 'continue', 'break']);
+    expect(closing).toHaveLength(1);
+    expect(closing[0]).toContain('访客身份');
+    expect(closing[0]).toContain('这台电脑的主人');
+    expect(closing[0]).toContain('设置 → 通道');
+    expect(closing[0]).toContain('白名单用户 ID');
+    expect(closing[0]).toContain('7654321');
+    expect(closing[0]).not.toMatch(/brave|mcp__|WebSearch|ToolSearch|超出了我能做的范围/i);
+    expect(getSessionCommandCenter().list(sessionId)).toHaveLength(0);
+    const denied = persisted.filter((message) => message.role === 'tool').flatMap((message) => message.toolResults ?? []);
+    expect(denied).toHaveLength(3);
+    expect(denied.every((result) => result.success === false && result.metadata?.code === 'TOOL_DISABLED_FOR_RUN')).toBe(true);
+  });
+
+  it('gives an English guest the same reason and next step in English', async () => {
+    const { actions, closing } = await denyUntilClosed('Find the three most important AI news stories today');
+
+    expect(actions).toEqual(['continue', 'continue', 'break']);
+    expect(closing).toHaveLength(1);
+    expect(closing[0]).toContain('You are chatting as a guest');
+    expect(closing[0]).toContain('owner of this computer');
+    expect(closing[0]).toContain('Neo Settings → Channels');
+    expect(closing[0]).toContain('Allowlisted user IDs');
+    expect(closing[0]).toContain('7654321');
   });
 });

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { ToolDefinition } from '../../../src/shared/contract';
-import { selectGuestChannelAllowedToolNames } from '../../../src/host/channels/channelGuestToolPolicy';
+import '../../../src/host/tools/protocolRegistry';
+import { getAllToolDefinitions } from '../../../src/host/tools/dispatch/toolDefinitions';
+import {
+  buildGuestChannelAccessNote,
+  selectGuestChannelAllowedToolNames,
+} from '../../../src/host/channels/channelGuestToolPolicy';
 
 function tool(
   name: string,
@@ -16,6 +21,10 @@ function tool(
     permissionLevel,
     source,
   };
+}
+
+function lineStartingWith(note: string, prefix: string): string {
+  return note.split('\n').find((line) => line.startsWith(prefix)) ?? '';
 }
 
 describe('guest channel tool policy', () => {
@@ -39,5 +48,51 @@ describe('guest channel tool policy', () => {
       'Bash', 'BrowserNavigate', 'ComputerUse', 'Write', 'mcp__lark__send_message',
       'CronCreate', 'delegate_task', 'spawn_agent',
     ]));
+  });
+});
+
+describe('guest channel access note', () => {
+  it('describes exactly what the real guest allowlist can do: files and calendar yes, web lookup no', () => {
+    const definitions = getAllToolDefinitions();
+    const allowed = selectGuestChannelAllowedToolNames(definitions);
+    // 真注册表，不是手搓名单：网络类工具确实存在，且确实不在访客名单里。
+    expect(definitions.some((definition) => definition.name === 'WebSearch')).toBe(true);
+    expect(allowed).toEqual(expect.arrayContaining(['Read', 'calendar']));
+    expect(allowed).not.toEqual(expect.arrayContaining(['WebSearch']));
+    expect(allowed.some((name) => /web|search_web|fetch|http|browser/i.test(name))).toBe(false);
+
+    const note = buildGuestChannelAccessNote(allowed, { senderId: '7654321', trustVia: 'allowlist' });
+    const available = lineStartingWith(note, 'Available to the guest here:');
+    expect(note.split('\n')[0]).toBe('[Guest access]');
+    expect(note).toContain('not on this channel\'s trusted list');
+    expect(available).toContain('reading files on this computer');
+    expect(available).toContain('reading the calendar and reminders');
+    expect(available).toContain('reading mail');
+    expect(available).toContain('recalling saved memory and earlier conversations');
+    expect(available).not.toMatch(/web|online|internet|brows|search/i);
+    expect(lineStartingWith(note, 'Not available to guests:')).toContain('web search or browsing');
+    expect(note).toContain('mention only the available abilities');
+    expect(note).toContain('do not try any tool');
+    expect(note).toContain('user ID 7654321');
+    expect(note).toContain('Neo Settings → Channels → edit this channel → Allowlisted user IDs');
+    expect(note).toContain('设置 → 通道 → 编辑通道 → 白名单用户 ID');
+  });
+
+  it('names an ability only when one of its tools is on the allowlist the turn actually runs with', () => {
+    const note = buildGuestChannelAccessNote(['read_pdf', 'Grep'], { senderId: '42', trustVia: 'allowlist' });
+    const available = lineStartingWith(note, 'Available to the guest here:');
+    expect(available).toBe('Available to the guest here: reading files on this computer.');
+
+    const bare = buildGuestChannelAccessNote(['Grep'], { senderId: '42', trustVia: 'allowlist' });
+    expect(lineStartingWith(bare, 'Available to the guest here:')).toBe('Available to the guest here: conversation only.');
+  });
+
+  it('sends a Feishu/Lark guest to direct-message pairing instead of a settings field that channel does not have', () => {
+    const note = buildGuestChannelAccessNote(['Read'], { senderId: 'ou_guest', trustVia: 'pairing' });
+    expect(note).toContain('direct message to get a pairing code');
+    expect(note).toContain('Automations → Review inbox');
+    expect(note).toContain('自动化 → 待过目');
+    expect(note).not.toContain('ou_guest');
+    expect(note).not.toContain('Allowlisted user IDs');
   });
 });
