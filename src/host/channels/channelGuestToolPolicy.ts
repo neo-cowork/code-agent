@@ -24,12 +24,13 @@ const GUEST_ABILITIES: ReadonlyArray<{ readonly ability: string; readonly tools:
 const GUEST_UNAVAILABLE = 'web search or browsing, running commands, operating the computer, '
   + 'creating, changing or sending anything, background or scheduled tasks';
 
+/** Worded to the guest ("you"): the refusal reply talks to them, not about them. */
 function guestNextStep(guest: ChannelGuestTurn): string {
   return guest.trustVia === 'allowlist'
-    ? `the owner of this computer can add the sender's user ID ${guest.senderId} in Neo Settings → Channels → `
+    ? `the owner of this computer can add your user ID ${guest.senderId} in Neo Settings → Channels → `
       + 'edit this channel → Allowlisted user IDs (Chinese UI: 设置 → 通道 → 编辑通道 → 白名单用户 ID)'
-    : 'the sender can send this bot a direct message to get a pairing code, and the owner of this computer '
-      + 'approves it in Neo Automations → Review inbox (Chinese UI: 自动化 → 待过目)';
+    : 'you can send this bot a direct message to get a pairing code and ask the owner of this computer '
+      + 'to approve it in Neo Automations → Review inbox (Chinese UI: 自动化 → 待过目)';
 }
 
 /**
@@ -48,6 +49,7 @@ export function buildGuestChannelAccessNote(allowedToolNames: readonly string[],
     `Not available to guests: ${GUEST_UNAVAILABLE}.`,
     'When asked what you can do, mention only the available abilities.',
     'When asked for something that is not available, do not try any tool. Reply in the user\'s language with '
-      + `one sentence as the whole reply: guests cannot use that here, and ${guestNextStep(guest)}.`,
+      + `one sentence as the whole reply, speaking to them as "you": guests cannot use that here, and ${guestNextStep(guest)}, `
+      + 'then send the request again.',
   ].join('\n');
 }

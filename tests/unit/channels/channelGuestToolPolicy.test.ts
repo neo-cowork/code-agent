@@ -76,6 +76,11 @@ describe('guest channel access note', () => {
     expect(note).toContain('user ID 7654321');
     expect(note).toContain('Neo Settings → Channels → edit this channel → Allowlisted user IDs');
     expect(note).toContain('设置 → 通道 → 编辑通道 → 白名单用户 ID');
+    // 拒绝那句是对访客本人说的：「你的用户 ID」，不是「该发送者的用户 ID」（realrun 首轮实测措辞）。
+    expect(note).toContain('speaking to them as "you"');
+    expect(note).toContain('add your user ID 7654321');
+    expect(note).not.toContain('the sender\'s user ID');
+    expect(note).toContain('then send the request again');
   });
 
   it('names an ability only when one of its tools is on the allowlist the turn actually runs with', () => {
@@ -89,7 +94,7 @@ describe('guest channel access note', () => {
 
   it('sends a Feishu/Lark guest to direct-message pairing instead of a settings field that channel does not have', () => {
     const note = buildGuestChannelAccessNote(['Read'], { senderId: 'ou_guest', trustVia: 'pairing' });
-    expect(note).toContain('direct message to get a pairing code');
+    expect(note).toContain('you can send this bot a direct message to get a pairing code');
     expect(note).toContain('Automations → Review inbox');
     expect(note).toContain('自动化 → 待过目');
     expect(note).not.toContain('ou_guest');
