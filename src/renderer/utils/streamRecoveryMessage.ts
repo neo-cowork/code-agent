@@ -166,9 +166,11 @@ export function mergeStreamSnapshotIntoMessages(
     ...turnPrefix,
     buildStreamRecoveryMessage(
       snapshot,
-      // Preserve explicit settlement, including when another run is live for this session.
-      snapshot.interruptionReason
-        ?? (isSessionActive ? null : deriveStreamInterruptionReason(turnPrefix, snapshot.turnId)),
+      // A resumed run can inherit its previous stop cause. An explicit restart
+      // still settles the snapshot even when the loaded session is running.
+      isSessionActive && snapshot.interruptionReason !== 'app-restart'
+        ? null
+        : snapshot.interruptionReason ?? deriveStreamInterruptionReason(turnPrefix, snapshot.turnId),
     ),
     ...messages.slice(turnEnd),
   ];
