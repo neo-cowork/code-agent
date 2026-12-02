@@ -135,3 +135,98 @@ describe('deriveDelegatedSessionTitle', () => {
     expect(title.endsWith('...')).toBe(false);
   });
 });
+
+describe('deriveDelegatedSessionTitle UI locale', () => {
+  it.each(['Delete', 'remove', 'erase', 'rm'])('zh: localizes an English single-file %s task', (verb) => {
+    expect(deriveDelegatedSessionTitle(`${verb} "草稿2.tmp" from the Desktop folder.`, 'zh')).toBe('删除 草稿2.tmp');
+  });
+
+  it('zh: uses the generic title for other English tasks', () => {
+    expect(deriveDelegatedSessionTitle('Summarize 草稿2.tmp for the team.', 'zh')).toBe('后台任务');
+    expect(deriveDelegatedSessionTitle('Delete 草稿2.tmp and 草稿3.tmp.', 'zh')).toBe('后台任务');
+    expect(deriveDelegatedSessionTitle('Read delete.tmp.', 'zh')).toBe('后台任务');
+  });
+
+  it('zh: uses the generic title for empty text', () => {
+    expect(deriveDelegatedSessionTitle('   ', 'zh')).toBe('后台任务');
+  });
+
+  it('zh: preserves truncation for Chinese text outside the file name', () => {
+    const task = '请把本周会议纪要整理成三个要点，再写一段简短的总结。';
+    expect(deriveDelegatedSessionTitle(task, 'zh')).toBe('请把本周会议纪要整理成三个要点');
+  });
+
+  it('zh: keeps the extension within the 24-code-point title limit', () => {
+    expect(deriveDelegatedSessionTitle(`Delete ${'拟'.repeat(17)}.tmp.`, 'zh')).toBe(`删除 ${'拟'.repeat(17)}.tmp`);
+    expect(deriveDelegatedSessionTitle(`Delete ${'拟'.repeat(18)}.tmp.`, 'zh')).toBe(`删除 ${'拟'.repeat(16)}…`);
+  });
+
+  it('en: retains the English title and fallback', () => {
+    expect(deriveDelegatedSessionTitle('Turn our weekly meeting notes into three key points.', 'en')).toBe('Turn our weekly mee…');
+    expect(deriveDelegatedSessionTitle('', 'en')).toBe('Delegated session');
+  });
+});
+
+describe('Chinese delegated titles with absolute file paths', () => {
+  it.each(['/var/tmp/workspace/草稿2.tmp', String.raw`C:\Temp\workspace\草稿2.tmp`])(
+    'shows the basename for %s after a colon without whitespace',
+    (path) => {
+      const task = `请删除工作区里的这个文件：${path}（文件名 草稿2.tmp，位于工作区根目录，已确认存在）。只需删除这一个文件。`;
+      const title = deriveDelegatedSessionTitle(task, 'zh');
+      expect(title).toBe('请删除工作区里的这个文件：草稿2.tmp');
+      expect(title).not.toMatch(/[\\/]/);
+    },
+  );
+});
+
+it('keeps the Chinese delete target when a qualifier pushes the absolute path past the first clause', () => {
+  const task = '请删除工作区里的这个文件（用户已明确要求删除，走删除确认卡片即可）：绝对路径 /var/tmp/workspace/草稿2.tmp 。删除后确认该文件已不存在。';
+  expect(deriveDelegatedSessionTitle(task, 'zh')).toBe('删除 草稿2.tmp');
+});
+
+describe('compact and direct Chinese UI titles', () => {
+  it('keeps compact Chinese text and handles a delete verb glued to a colon', () => {
+    expect(deriveDelegatedSessionTitle('看报告.pdf', 'zh')).toBe('看报告.pdf');
+    expect(deriveDelegatedSessionTitle('请删除：/var/tmp/草稿2.tmp', 'zh')).toBe('请删除：草稿2.tmp');
+    expect(deriveDelegatedSessionTitle('Delete:草稿2.tmp', 'zh')).toBe('删除 草稿2.tmp');
+  });
+
+  it('uses the delete title when the file is the direct object', () => {
+    expect(deriveDelegatedSessionTitle('Please delete the file named 草稿2.tmp.', 'zh')).toBe('删除 草稿2.tmp');
+    expect(deriveDelegatedSessionTitle('rm -v 草稿2.tmp', 'zh')).toBe('删除 草稿2.tmp');
+    expect(deriveDelegatedSessionTitle('Remove the ambiguity in design.md.', 'zh')).toBe('后台任务');
+    expect(deriveDelegatedSessionTitle('Do not delete design.md.', 'zh')).toBe('后台任务');
+  });
+});
+
+describe('Chinese titles only summarize an explicit single-file delete', () => {
+  it.each([
+    ['negated delete', '请不要删除工作区里非常重要的最终审核文件：/var/tmp/important.pdf', 'important.pdf'],
+    ['write instructions', '请把清除缓存的说明详尽地写进新的工作区文件：/var/tmp/guide.md', 'guide.md'],
+    ['edit text', '请移除简介里的错别字。修改 /var/tmp/readme.md', 'readme.md'],
+    ['additional path in parentheses', '请删除工作区里的这个文件：绝对路径 /var/tmp/archive-a.tmp（以及 /var/tmp/b.tmp）', 'archive-a.tmp'],
+    ['additional relative file', '请删除工作区里的这个文件：绝对路径 /var/tmp/archive-a.tmp 和 b.tmp', 'archive-a.tmp'],
+    ['negated follow-up', '请删除工作区里的这个文件：绝对路径 /var/tmp/archive-a.tmp。请不要删除该文件。', 'archive-a.tmp'],
+    ['additional path on the next line', '请删除工作区里的这个文件：绝对路径 /var/tmp/archive-a.tmp\n以及 /var/tmp/b.tmp', 'archive-a.tmp'],
+  ])('retains the task wording for %s', (_case, task, name) => {
+    const title = deriveDelegatedSessionTitle(task, 'zh');
+    expect(title).not.toBe(`删除 ${name}`);
+    expect(title).toMatch(/^请/u);
+    expect(title).not.toContain('/var/tmp/');
+  });
+});
+
+it('keeps the file identifiable in the original confirmed Chinese delete task', () => {
+  const task = '请删除工作区里的一个文件：绝对路径 /var/tmp/草稿2.tmp（相对工作区路径为 草稿2.tmp）。用户已明确要求删除该文件。删除后请确认文件已不存在，并报告结果。只删这一个文件，不要动其他内容。';
+  expect(deriveDelegatedSessionTitle(task, 'zh')).toBe('删除 草稿2.tmp');
+});
+
+describe('Chinese UI titles with paths joined by a conjunction', () => {
+  it('keeps both files when Chinese text joins paths without spaces', () => {
+    expect(deriveDelegatedSessionTitle('整理 /tmp/周报.md和/tmp/附录.md', 'zh')).toBe('整理 周报.md和附录.md');
+  });
+
+  it('uses the generic title for an English delete with multiple joined paths', () => {
+    expect(deriveDelegatedSessionTitle('Delete /tmp/a.tmp和/tmp/b.tmp', 'zh')).toBe('后台任务');
+  });
+});
