@@ -16,39 +16,43 @@ vi.mock('../../../src/renderer/hooks/useI18n', () => ({
   useI18n: () => ({ t: locale.language === 'en' ? en : zh, language: locale.language }),
 }));
 
-const statusCall: ToolCall = {
-  id: 'status',
-  name: 'task_status',
-  arguments: {},
-  result: {
-    toolCallId: 'status',
-    success: true,
-    output: 'Background task completed',
-    metadata: {
-      sessionTask: {
-        outcome: 'status',
-        tasks: [{
-          shortName: 'Pricing V2',
-          status: 'completed',
-          detail: 'Done.\n\n**Deliverable:** `pricing-v2.html`\n\n**Plans covered: 4**',
-        }],
+function statusCall(detail: string): ToolCall {
+  return {
+    id: 'status',
+    name: 'task_status',
+    arguments: {},
+    result: {
+      toolCallId: 'status',
+      success: true,
+      output: 'Background task completed',
+      metadata: {
+        sessionTask: {
+          outcome: 'status',
+          tasks: [{
+            shortName: 'Pricing V2',
+            status: 'completed',
+            detail,
+          }],
+        },
       },
     },
-  },
-};
+  };
+}
 
 describe('background task progress details', () => {
   it.each(['en', 'zh'] as const)('renders the report as markdown in %s', async (language) => {
     locale.language = language;
-    const html = await renderToStaticMarkupAsync(<ToolDetails toolCall={statusCall} />);
+    const call = statusCall('Done.\n\n**Deliverable:** `pricing-v2.html`\n\n**Plans covered: 4**');
+    const html = await renderToStaticMarkupAsync(<ToolDetails toolCall={call} />);
     expect(html).not.toContain('**');
     expect(html).toMatch(/<strong\b[^>]*>Deliverable:<\/strong>/);
   });
 
   it('keeps the words and removes paired emphasis in the collapsed summary', () => {
-    const summary = summarizeTool(statusCall, en);
-    expect(summary).not.toContain('**');
-    expect(summary).toContain('Deliverable:');
+    const call = statusCall('**A** and **B**. __C__ and __D__. **Deliverable:\npricing-v2.html**');
+    const summary = summarizeTool(call, en);
+    expect(summary).toContain('A and B. C and D. Deliverable:\npricing-v2.html');
+    expect(summary).not.toMatch(/\*\*|__/);
   });
 
   it('preserves literal markdown in shell output', async () => {

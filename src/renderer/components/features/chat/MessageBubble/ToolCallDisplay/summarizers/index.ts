@@ -16,7 +16,7 @@ import { summarizeBrowserComputerActionResult } from '../../../../../../utils/br
 import { interpolatePlural } from '../../../../../../i18n/interpolate';
 
 function stripPairedEmphasis(text: string): string {
-  return text.replace(/(\*\*|__)(\S(?:.*?\S)?)\1/g, '$2');
+  return text.replace(/(\*\*|__)(?=\S)(.*?\S)\1/gs, '$2');
 }
 
 /**
