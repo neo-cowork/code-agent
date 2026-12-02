@@ -1598,20 +1598,6 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         }
       }, messages, sessionId, undefined, runToolExecutor, runContext, runHandle.traceContext);
 
-      if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_run_attach');
-      await runHandle.attach({
-        cancel: (reason) => {
-          // Abort the loop before releasing its approval wait. A stopped run must
-          // never remain parked on a permission Promise until route finalization.
-          const cancellation = agentLoop.cancel(reason);
-          foregroundPermissionIsland?.drainPendingPermissions();
-          return cancellation;
-        },
-        pause: () => agentLoop.pause(),
-        resume: () => agentLoop.resume(),
-        steer: (...args) => agentLoop.steer(...args),
-      });
-
       // 新会话时立即通知前端刷新列表（不等 agentLoop 完成）。
       // 只覆盖占位标题：手机/用户起过名的会话不能被首条 prompt 改写。
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_session_title');
@@ -1670,6 +1656,21 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (!transport.connectedClient) {
         runController.emitSSE('message', { ...userMsg, sessionId });
       }
+
+      // An already requested Stop may write and publish its marker during attach.
+      if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_run_attach');
+      await runHandle.attach({
+        cancel: (reason) => {
+          // Abort the loop before releasing its approval wait. A stopped run must
+          // never remain parked on a permission Promise until route finalization.
+          const cancellation = agentLoop.cancel(reason);
+          foregroundPermissionIsland?.drainPendingPermissions();
+          return cancellation;
+        },
+        pause: () => agentLoop.pause(),
+        resume: () => agentLoop.resume(),
+        steer: (...args) => agentLoop.steer(...args),
+      });
 
       try {
         const sb = await getSupabaseForSession();

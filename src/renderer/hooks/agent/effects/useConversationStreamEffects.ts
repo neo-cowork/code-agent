@@ -46,6 +46,7 @@ import ipcService from '../../../services/ipcService';
 import type { AgentEffectsProps } from '../useAgentEffects';
 import { getAgentEventSessionId, isAgentEventForCurrentSession } from '../agentEventSession';
 import type { AgentEvent, ConversationStreamEventActions } from './streamEventTypes';
+import { applyOwnedStopMarker } from './ownedStopMarker';
 import { buildCloseAfterSealedTools, isSealedToolResultsMessage, resolveUndraftedQuestionMessage } from './hostSealedTurnMessage';
 import {
   getBooleanField,
@@ -562,15 +563,14 @@ export function applyConversationStreamEvent(
           break;
         }
 
-        // Host-owned rows and questions without a draft keep their own position and metadata.
+        if (applyOwnedStopMarker(event.data, actions)) break;
         const standaloneMessage = normalizeStandaloneMessagePayload(event.data)
           ?? resolveUndraftedQuestionMessage(event.data, getFreshMessages());
         if (standaloneMessage) {
           if (!getFreshMessages().some((message) => message.id === standaloneMessage.id)) actions.addMessage(standaloneMessage);
           break;
         }
-
-        // 结果由 addMessage 回填到工具调用上；当正文提交会把结果 JSON 写进草稿、盖掉模型前言。
+        // Tool results belong to their calls and must not overwrite assistant prose.
         const sealedResults = isSealedToolResultsMessage(event.data) ? event.data : undefined;
         if (sealedResults) {
           if (!getFreshMessages().some((message) => message.id === sealedResults.id)) actions.addMessage(sealedResults);
