@@ -440,7 +440,34 @@ describe('foreground narrowing gate', () => {
     expect(tasks).toHaveLength(1);
     const plan = tasks[0]!.prompt.slice(tasks[0]!.prompt.lastIndexOf('<drafted_task_plan>\n'));
     expect(plan).toContain(`Start with exactly this ExcelAutomate call, with the same arguments, before any other step:\n${JSON.stringify(args)}\n`);
-    expect(plan).toContain('Do not check the computer, Excel or Python with shell commands or scripts first');
+    expect(plan).toContain('do not check the computer, Excel or Python as a separate first step: not with the ExcelAutomate check operation, shell commands or scripts');
+  });
+
+  // 真跑 r1：前台先拿 automate check 探 Excel（与列表工作表同一批），被打回后若原样交给后台，
+  // 用户第一张卡问的是「检查 Excel」而不是宏。可用性检查不随交接下发，只叫后台直接做请求要的那一步。
+  it('前台被打回的只是 Excel 可用性检查：不把检查交给后台任务，改叫它直接做请求要的那一步', async () => {
+    const prompt = 'Please run the RefreshTotals macro in budget.xlsm so the totals are recalculated.';
+    const ctx = prepare(prompt);
+    const deps = buildDeps(ctx);
+    const toolEngine = { executeToolsWithHooks: vi.fn(async (): Promise<ToolResult[]> => []) };
+    const processor = new MessageProcessor(
+      ctx as unknown as RuntimeContext,
+      deps.contextAssembly as unknown as ContextAssembly,
+      deps.runFinalizer as unknown as RunFinalizer,
+      toolEngine as unknown as ToolExecutionEngine,
+    );
+    const action = await processor.handleToolResponse(responseOf([
+      { id: 'xl-sheets', name: 'ExcelAutomate', arguments: { action: 'list_sheets', file_path: 'budget.xlsm' } },
+      { id: 'xl-check', name: 'ExcelAutomate', arguments: { action: 'automate', operation: 'check' } },
+    ]), false, 1, EVENT_PROC);
+    const tasks = getSessionCommandCenter().list(ctx.sessionId);
+
+    expect(action).toBe('break');
+    expect(tasks).toHaveLength(1);
+    const plan = tasks[0]!.prompt.slice(tasks[0]!.prompt.lastIndexOf('<drafted_task_plan>\n'));
+    expect(plan).toContain('Make the ExcelAutomate call this request needs directly instead.');
+    expect(plan).not.toContain('"operation":"check"');
+    expect(plan).not.toContain('Start with exactly');
   });
 
   it('Bash 被打回时不附 Excel 调用', async () => {

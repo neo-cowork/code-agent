@@ -177,11 +177,20 @@ function sessionTaskOutcome(result: { ok: boolean; meta?: Record<string, unknown
   return typeof outcome === 'string' ? outcome : undefined;
 }
 
-/** The bounced ExcelAutomate calls ride along verbatim so the task does them instead of re-planning. */
-function bouncedExcelArguments(calls: readonly ToolCall[]): Array<Record<string, unknown>> {
-  return calls
+/** An Excel availability check: every other ExcelAutomate operation already checks this itself. */
+function isExcelAvailabilityCheck(args: Record<string, unknown>): boolean {
+  return args.action === 'automate' && args.operation === 'check';
+}
+
+/**
+ * The bounced ExcelAutomate calls ride along verbatim so the task does them instead of re-planning;
+ * a bounced availability check does not, it would only put a second card in front of the real step.
+ */
+function bouncedExcelNote(calls: readonly ToolCall[]): string {
+  const excel = calls
     .filter((call) => resolveToolAlias(call.name).toLowerCase() === 'excelautomate')
     .map((call) => call.arguments ?? {});
+  return excel.length > 0 ? bouncedExcelCallsNote(excel.filter((args) => !isExcelAvailabilityCheck(args))) : '';
 }
 
 /** Returns the task's toolCallId (the key its background row carries) when the handoff succeeded. */
@@ -226,8 +235,7 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
         + 'and finish the earlier request from what it shows now. Do not navigate again and do not fetch the page '
         + 'with shell commands or any other way.';
     }
-    const excelCalls = bouncedExcelArguments(handedOffCalls);
-    if (excelCalls.length > 0) plan += bouncedExcelCallsNote(excelCalls);
+    plan += bouncedExcelNote(handedOffCalls);
     const args: Record<string, unknown> = {
       title: handoffTitle(earlierRequest || userText),
       short_name: '交接',

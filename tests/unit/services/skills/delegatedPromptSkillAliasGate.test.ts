@@ -18,6 +18,7 @@ describe('delegated prompt static text vs builtin skill aliases (gate)', () => {
     // 前台被打回的 Excel 调用随交接附上：附注的静态句同样不得命中技能别名（参数用中性值）。
     ['with a bounced spreadsheet call', buildDelegatedTaskPrompt(`${NEUTRAL_PLAN}${bouncedExcelCallsNote([{ action: 'a' }])}`, NEUTRAL_ORIGINAL_REQUEST)],
     ['with two bounced spreadsheet calls', buildDelegatedTaskPrompt(`${NEUTRAL_PLAN}${bouncedExcelCallsNote([{ action: 'a' }, { action: 'b' }])}`, NEUTRAL_ORIGINAL_REQUEST)],
+    ['with only a bounced availability check', buildDelegatedTaskPrompt(`${NEUTRAL_PLAN}${bouncedExcelCallsNote([])}`, NEUTRAL_ORIGINAL_REQUEST)],
   ];
 
   for (const [label, prompt] of promptShapes) {
