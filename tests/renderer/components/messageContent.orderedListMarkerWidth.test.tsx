@@ -108,7 +108,11 @@ describe('MessageContent ordered-list marker width', () => {
         probe.style.position = 'absolute';
         probe.style.visibility = 'hidden';
         probe.style.whiteSpace = 'pre';
-        probe.style.font = liStyle.font;
+        probe.style.fontFamily = liStyle.fontFamily;
+        probe.style.fontSize = liStyle.fontSize;
+        probe.style.fontWeight = liStyle.fontWeight;
+        probe.style.fontStyle = liStyle.fontStyle;
+        probe.style.letterSpacing = liStyle.letterSpacing;
         li.appendChild(probe);
         const markerWidth = probe.getBoundingClientRect().width;
         probe.remove();
@@ -116,7 +120,7 @@ describe('MessageContent ordered-list marker width', () => {
           className: ol.className,
           paddingLeft: parseFloat(getComputedStyle(ol).paddingLeft),
           markerWidth,
-          font: liStyle.font,
+          font: { family: liStyle.fontFamily, size: liStyle.fontSize, weight: liStyle.fontWeight, style: liStyle.fontStyle, letterSpacing: liStyle.letterSpacing },
         };
       });
       expect(geometry.className).toContain('pl-7');
