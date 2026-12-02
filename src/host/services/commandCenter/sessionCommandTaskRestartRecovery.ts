@@ -18,12 +18,13 @@ import { getDatabase } from '../core';
 import { closeInterruptedCommandTaskChild } from '../../agent/parkedApprovalRunClosure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { SqliteBackgroundTaskStore } from '../../task/backgroundTaskStore';
-import { formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
+import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
 import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
 import { clampTaskResultCardSummary } from './taskResultHandback';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionCommandTaskMarker';
+import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
 
 const logger = createLogger('SessionCommandRestartRecovery');
 
@@ -46,6 +47,9 @@ interface RunningMarker {
   terminal?: {
     status: ResultStatus;
     resultText?: string;
+    /** Public row text when resultText carries model-only details. */
+    resultDisplayText?: string;
+    hasRawDetail?: true;
     summary?: string;
     detail?: string;
     settledAt: number;
@@ -107,6 +111,8 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
   createdAt: number;
   status: ResultStatus;
   resultText?: string;
+  resultDisplayText?: string;
+  rawDetail?: string;
   summary?: string;
   detail?: string;
 }): void {
@@ -131,6 +137,8 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
       terminal: {
         status: task.status,
         resultText: task.resultText,
+        resultDisplayText: task.resultDisplayText,
+        ...(task.rawDetail ? { hasRawDetail: true } : {}),
         summary: task.summary,
         detail: task.detail,
         settledAt: Date.now(),
@@ -147,7 +155,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
 
 /** 正常终态与重启中断共用的「[任务结果]」系统消息形状（正文用人话状态词，metadata 保持机器可读）。 */
 export function buildSessionTaskResultMessage(
-  task: { id: string; shortName: string },
+  task: { id: string; shortName: string; resultDisplayText?: string },
   status: ResultStatus,
   resultText: string | undefined,
   id: string = `session-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -156,6 +164,13 @@ export function buildSessionTaskResultMessage(
   outcome?: TaskOutcome,
 ): Message {
   const cleanResultText = resultText === undefined ? undefined : stripCardToolCallMarkup(resultText);
+  const cardText = task.resultDisplayText === undefined
+    ? cleanResultText
+    : stripCardToolCallMarkup(task.resultDisplayText);
+  // Some terminal failures carry the worker's full report as detail without a separate rawDetail.
+  const summary = status === 'failed' && cardText && matchRawExecutionDetails(cardText).length > 0
+    ? formatSessionTaskOutcomeNotDone(locale, 'failed')
+    : clampTaskResultCardSummary(cardText ?? '');
   return {
     id,
     role: 'system',
@@ -167,7 +182,7 @@ export function buildSessionTaskResultMessage(
         taskId: task.id,
         shortName: task.shortName,
         status,
-        summary: cleanResultText === undefined ? '' : clampTaskResultCardSummary(cleanResultText),
+        summary,
         ...(outcome ? { outcome } : {}),
         ...(artifacts.length ? { artifacts } : {}),
       },
@@ -270,12 +285,18 @@ async function writeDeferredTerminalResultMessage(
   terminal: NonNullable<RunningMarker['terminal']>,
   locale: 'zh' | 'en',
 ): Promise<void> {
+  // Older failed markers have the collapsed sentence in detail even without hasRawDetail.
+  const resultDisplayText = terminal.resultDisplayText
+    ?? (terminal.hasRawDetail ? terminal.detail ?? '' : terminal.status === 'failed' ? terminal.detail : undefined);
+  const resultText = terminal.hasRawDetail || (terminal.status === 'failed' && terminal.resultDisplayText === undefined)
+    ? terminal.resultText ?? terminal.summary
+    : terminal.resultDisplayText ?? terminal.resultText ?? terminal.summary;
   await getSessionManager().addMessageToSession(
     marker.sessionId,
     buildSessionTaskResultMessage(
-      { id: marker.taskId, shortName: marker.shortName },
+      { id: marker.taskId, shortName: marker.shortName, resultDisplayText },
       terminal.status,
-      terminal.resultText ?? terminal.summary,
+      resultText,
       `session-task-result-${marker.taskId}`,
       locale,
     ),
@@ -305,7 +326,7 @@ async function recoverDeferredTerminalResult(
         sessionId: marker.sessionId,
         runId: marker.taskId,
         title: marker.title,
-        summary: terminal.summary ?? terminal.resultText ?? '',
+        summary: terminal.summary ?? terminal.resultDisplayText ?? terminal.resultText ?? '',
         status: terminal.status,
         createdAt: marker.createdAt,
         updatedAt: terminal.settledAt,

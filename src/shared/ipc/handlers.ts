@@ -11,7 +11,7 @@ import type {
 } from '../contract/queuedInput';
 import type { SkillDraftOrigin } from '../contract/agent';
 import type { ParsedSkill } from '../contract/agentSkill';
-import type { Message, PermissionResponse, Session, FileInfo, AppSettings, AgentEventEnvelope, TaskPlan, Finding, ErrorRecord, PlanningState, UserQuestionRequest, UserQuestionResponse, CanvasOpProposal, CanvasProposalDecision, CanvasVideoRequest, CanvasVideoDecision, AutonomyEnvelopeRequest, AutonomyEnvelopeDecision, MCPElicitationRequest, MCPElicitationResponse, MCPOAuthConsentRequest, MCPOAuthConsentResponse, AuthUser, AuthStatus, AuthSessionTrustState, SyncStatus, DeviceInfo, UpdateInfo, DownloadProgress } from '../contract';
+import type { Message, PermissionRequest, PermissionResponse, Session, FileInfo, AppSettings, AgentEventEnvelope, TaskPlan, Finding, ErrorRecord, PlanningState, UserQuestionRequest, UserQuestionResponse, CanvasOpProposal, CanvasProposalDecision, CanvasVideoRequest, CanvasVideoDecision, AutonomyEnvelopeRequest, AutonomyEnvelopeDecision, MCPElicitationRequest, MCPElicitationResponse, MCPOAuthConsentRequest, MCPOAuthConsentResponse, AuthUser, AuthStatus, AuthSessionTrustState, SyncStatus, DeviceInfo, UpdateInfo, DownloadProgress } from '../contract';
 import type { MemberFollowUpFailure } from '../contract/memberInput';
 import type { ServiceApiKey } from '../contract/configService';
 import type { DownloadResult, LocalSkillLibrary, SessionSkillMount, SkillCatalogPayload, SkillRecommendation, SkillRepository, StageRepositoryResult, UpdateResult } from '../contract/skillRepository';
@@ -362,6 +362,7 @@ export interface IpcInvokeHandlers {
     createdAt: number;
     status: 'pending';
   }>>;
+  [SKILL_CHANNELS.DRAFT_READ]: (draftId: string) => Promise<string | null>;
   [SKILL_CHANNELS.DRAFT_CONFIRM]: (draftId: string, workingDirectory?: string) => Promise<{
     success: boolean;
     skillPath?: string;
@@ -759,6 +760,8 @@ export interface IpcEventHandlers {
   ) => void;
   // In-App validation request (main → renderer broadcast)
   [IPC_CHANNELS.IN_APP_VALIDATION_REQUEST]: (request: InAppValidationRequest) => void;
+  /** 审批请求/裁决的跨窗口同步（resolved 且无 decision = 只收卡）。 */
+  [IPC_CHANNELS.PERMISSION_SYNC]: (payload: { sessionId: string; request: PermissionRequest }) => void;
   [IPC_CHANNELS.STALL_NOTICE]: (notice: { sessionId?: string; level?: 'hint' | 'escalated'; phase?: 'tool' | 'model'; detail?: string; clear?: boolean }) => void;
   // DAG Visualization events
   [DAG_CHANNELS.EVENT]: (event: DAGVisualizationEvent) => void;

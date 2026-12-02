@@ -88,7 +88,7 @@ function belongsToBackgroundTask(
 
 /**
  * run 终态（agent_complete / agent_cancelled / error / stream_end）的会话内清理：
- * 只收该会话里没有 run 身份（前台）的请求；后台任务的 pending 与队列卡原样保留。
+ * 只收归属该会话前台轮次的请求；后台任务和独立交互的审批继续等待各自裁决。
  * global 伪会话的挂起特例与 clear 语义一致，只是同样让有身份的请求存活。
  */
 export function buildForegroundRunEndState(
@@ -97,13 +97,15 @@ export function buildForegroundRunEndState(
   globalSessionId: string,
   taskStatusOf: (runId: string) => TaskStatus | undefined = () => undefined,
 ): Pick<PermissionDecisionState, 'queuedPermissionRequests' | 'pendingPermissionRequest' | 'pendingPermissionSessionId'> {
+  const survivesRunEnd = (request: PermissionRequest) =>
+    request.outsideAgentTurn === true || belongsToBackgroundTask(request, taskStatusOf);
   const queuedPermissionRequests: Record<string, PermissionRequest[]> = {};
   for (const [key, queue] of Object.entries(state.queuedPermissionRequests)) {
     if (key !== sessionId) {
       queuedPermissionRequests[key] = queue;
       continue;
     }
-    const remaining = queue.filter((item) => belongsToBackgroundTask(item, taskStatusOf));
+    const remaining = queue.filter(survivesRunEnd);
     if (remaining.length > 0) queuedPermissionRequests[key] = remaining;
   }
 
@@ -115,7 +117,7 @@ export function buildForegroundRunEndState(
     );
   const clearsPending = considersPending
     && state.pendingPermissionRequest !== null
-    && !belongsToBackgroundTask(state.pendingPermissionRequest, taskStatusOf);
+    && !survivesRunEnd(state.pendingPermissionRequest);
 
   return {
     queuedPermissionRequests,

@@ -107,6 +107,17 @@ export function enAgentPrompt(templateId: string, values: Record<string, string>
   return `${prompt}${EN_OUTPUT_LANGUAGE_SUFFIX}`;
 }
 
+/** en 档缺省紧急判据：与中文草稿的 agentUrgencyCriteria 逐句对译，只登记带缺省判据的模板。 */
+const EN_URGENCY_CRITERIA: Record<string, string> = {
+  'morning-triage':
+    'Only things I must personally reply to, decide on, or attend today (for example, anything due today) count as must-do today; notify me only for these',
+};
+
+/** en 档缺省紧急判据；没登记的模板返回 undefined（草稿保持不带判据）。 */
+export function enUrgencyCriteria(templateId: string): string | undefined {
+  return EN_URGENCY_CRITERIA[templateId];
+}
+
 // ============================================================================
 // en 档的标签与（无 i18n 词条模板的）名称/描述（FU1 rework r2）
 // ============================================================================

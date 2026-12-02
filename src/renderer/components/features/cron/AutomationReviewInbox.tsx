@@ -19,6 +19,7 @@ import type { CronUrgency, PermissionResponse, SessionAutomationRecord } from '@
 import type { OutboundDraftInboxItem, ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import { isCronUrgency } from '@shared/cronUrgency';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
+import { isIncompleteCronResult } from '@shared/cronRunDigest';
 import { Check, CircleCheck, Cloud, ExternalLink, Inbox, MessageSquareText, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { cronClient } from '../../../services/cronClient';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
@@ -39,6 +40,7 @@ import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
 import { openCronLoginWallSite } from './cronLoginWallNotice';
 import { CronReviewDigest } from './CronReviewDigest';
+import { DeniedApprovalReplaySection } from './DeniedApprovalReplaySection';
 import { OutboundDraftCard } from './OutboundDraftCard';
 import { AutomationRoleChip } from './AutomationRoleChip';
 import { folderDisplayName, ParkedArgsDisclosure } from './parkedArgsDisclosure';
@@ -592,6 +594,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                         const maxRunsReached = record.config?.pendingReview?.maxRunsReached;
                         // 需处理（N-CRON-RUN-COMPLETED-BUT-DENIED）：被拒且无产出的运行带琥珀徽章。
                         const permissionDenied = isCronPermissionDeniedMarker(record.config?.pendingReview?.permissionDenied);
+                        const incomplete = !isCloud && isIncompleteCronResult(record.config?.pendingReview);
                         const resultSessionId = reviewResultSessionId(record);
                         const hasPendingApproval = Boolean(
                           resultSessionId
@@ -615,12 +618,12 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                                   {cc.inboxUrgencyBadge}
                                 </span>
                               )}
-                              {permissionDenied && (
+                              {(permissionDenied || incomplete) && (
                                 <span
                                   className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-badge-warning"
-                                  data-testid="automation-review-permission-denied"
+                                  data-testid={permissionDenied ? 'automation-review-permission-denied' : 'automation-review-incomplete'}
                                 >
-                                  {cc.permissionDeniedBadge}
+                                  {permissionDenied ? cc.permissionDeniedBadge : cc.incompleteBadge}
                                 </span>
                               )}
                               {isCloud && (
@@ -641,6 +644,18 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                                     {cc.inboxDigestApprovalBadge}
                                   </span>
                                 ) : undefined}
+                              />
+                            )}
+                            {record.config?.pendingReview?.executionId && (
+                              <DeniedApprovalReplaySection
+                                compact
+                                executionId={record.config.pendingReview.executionId}
+                                denials={record.config.pendingReview.unattendedApprovalDenials ?? []}
+                                replays={record.config.pendingReview.deniedApprovalReplays ?? []}
+                                onReplayed={() => {
+                                  load();
+                                  void useCronStore.getState().loadRecentExecutions();
+                                }}
                               />
                             )}
                             {maxRunsReached && (

@@ -37,7 +37,7 @@ import {
   validateWritebackDraft,
   type WritebackDraft,
 } from './WritebackFields';
-import { defaultPermissionViewMode, isDangerousRequestShape, isHighRiskCommandRequest, isSafeDefaultDeny, permissionSummary } from './permissionPresentation';
+import { defaultPermissionViewMode, isDangerousRequestShape, isHighRiskCommandRequest, isSafeDefaultDeny, permissionSummary, singleFileDeleteName } from './permissionPresentation';
 import { isSandboxEscalation, sandboxEscalationDeniedPath, sandboxEscalationQuestion } from './sandboxEscalationPresentation';
 import { resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
@@ -86,7 +86,7 @@ function normalizeRequest(
       toolName: request.details.toolName,
       connectorAccess: request.details.connectorAccess,
       purpose: request.details.purpose,
-      userRequest: request.details.userRequest,
+      userRequest: request.outsideAgentTurn ? undefined : request.details.userRequest,
       startedByAutomation: request.details.startedByAutomation,
       startedByFirstWake: request.details.startedByFirstWake,
       scheduledTaskName: request.details.scheduledTaskName,
@@ -548,6 +548,8 @@ export function PermissionCard({
     request.details.url ||
     request.details.changes
   );
+  const deleteName = singleFileDeleteName(request);
+  const shellTitle = deleteName ? p.titleDeleteFile.replace('{name}', () => deleteName) : p.titleCommand;
   const title = handback
     ? NL_RULE_K2_TEXT.card.title
     : connector ? p.titleExternal : (sandboxEscalation
@@ -572,7 +574,7 @@ export function PermissionCard({
               ? w.remindersDeleteTitle
               : editable
               ? w.mailSendTitle
-              : described.kind === 'shell' ? p.titleCommand : described.title);
+              : described.kind === 'shell' ? shellTitle : described.title);
   const icon = isMeetingCreate || isCalendarWrite
     ? <CalendarPlus size={20} />
     : isRemindersWrite

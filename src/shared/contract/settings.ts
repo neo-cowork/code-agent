@@ -55,6 +55,18 @@ export interface CustomRealtimeVoiceProviderSettings {
 /** 未配置实时语音总开关时的产品默认；显式 false 仍表示用户主动关闭。 */
 export const VOICE_LIVE_ENABLED_DEFAULT = true;
 
+/** Non-secret direct-mailbox fields. The authorization code is never stored here. */
+export interface MailboxConnectionSettings {
+  address: string;
+  imapHost: string;
+  imapPort: number;
+  smtpHost: string;
+  smtpPort: number;
+  authCodeRef: string;
+  inboxCount?: number;
+  needsReconnect?: boolean;
+}
+
 export function resolveVoiceLiveEnabled(
   live: Pick<VoiceLiveSettings, 'enabled'> | undefined,
 ): boolean {
@@ -431,9 +443,11 @@ export interface AppSettings {
       stateless?: boolean;
     }>;
   };
-  // 原生连接器（macOS Calendar/Mail/Reminders）— 默认全关，按需激活
+  // 原生连接器（macOS Calendar/Mail/Reminders）— 默认全关，按需激活。
+  // mailbox 是直连邮箱的非机密字段；授权码只在 SecureStorage，这里只留 authCodeRef。
   connectors?: {
     enabledNative: string[];
+    mailbox?: MailboxConnectionSettings | null;
   };
   // Session 配置
   session?: {

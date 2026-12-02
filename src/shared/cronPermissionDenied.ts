@@ -59,3 +59,21 @@ export function cronPermissionDeniedReasonText(
 ): string {
   return (language === 'en' ? REASON_TEXT_EN : REASON_TEXT_ZH)[reason];
 }
+
+const RUN_SENTENCE = {
+  zh: '有操作没有获批准（{reason}），这次运行没有产出。',
+  en: 'An action was not approved ({reason}); this run produced nothing.',
+} as const;
+
+/**
+ * 运行记录行与完成通知共用的一句话：每种被拒原因一句，不引用被拒步骤原文
+ * （步骤摘要常是整条 shell 命令或路径，只在运行详情里给出）。
+ */
+export function cronPermissionDeniedRunSentence(
+  marker: CronPermissionDeniedMarker,
+  language: 'zh' | 'en',
+): string {
+  return [...new Set(marker.steps.map((step) => step.reason))]
+    .map((reason) => RUN_SENTENCE[language].replace('{reason}', cronPermissionDeniedReasonText(reason, language)))
+    .join(' ');
+}

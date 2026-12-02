@@ -400,11 +400,14 @@ export type ComputerSurfaceMode =
   | 'foreground_fallback'
   | 'background_surface_unavailable';
 
+export const SYSTEM_EVENTS_NOT_GRANTED = 'system_events_not_granted';
+
 export interface ComputerSurfaceSnapshot {
   capturedAtMs: number;
   appName?: string | null;
   windowTitle?: string | null;
   screenshotPath?: string | null;
+  windowReadCode?: typeof SYSTEM_EVENTS_NOT_GRANTED;
   failureKind?: ComputerSurfaceFailureKind | null;
   blockingReasons?: string[];
   recommendedAction?: string | null;

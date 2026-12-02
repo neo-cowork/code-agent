@@ -2,6 +2,7 @@ import { EnvBlockedError } from '../permissions/envAssist/EnvBlockedError';
 import { normalizeReminderCreateTime } from './reminderCreateTime';
 import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
 import { normalizeCalendarEventTime } from './calendarEventTime';
+import { mailDraftRecipientError } from './modules/connectors/mailRecipientCheck';
 import { isEmergencyStopActive } from '../security/emergencyStop';
 import { emergencyStopMessage } from '../../shared/i18n/emergencyStop';
 import { getLocale } from '../platform/appPaths';
@@ -72,6 +73,7 @@ import { formatRunPolicyDenial, isForegroundExcelNonReadParams } from './runPoli
 import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/subagentToolRuntime';
 import { finalizeSurfaceAwareToolResult } from './artifacts/surfaceExecutionToolResultPipeline';
 import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk } from './toolExecutorDecisionTrace';
+import { checkBrowserShellDetour, checkKeptWindowShellFetch, recordBrowserShellNavigation } from './browserShellDetourGate';
 import { checkNeoTagToolGuard } from './neoTagToolGuard';
 import type { PermissionMode } from '../permissions/modes';
 import {
@@ -314,6 +316,8 @@ export interface ToolExecutorConfig {
   spawnParentRunId?: string;
   /** Optional final dispatch hop. Returning null falls back to the protocol resolver. */
   dispatchTool?: ToolExecutionDelegate;
+  /** A single host-resolved MCP App tool, scoped to this executor. */
+  appToolDefinition?: ToolDefinition;
   /** 账本来源由所有构造入口显式声明。 */
   ledgerOrigin?: ToolLedgerOrigin;
   /** Run-scoped telemetry owner propagated through subagent tools. */
@@ -414,7 +418,10 @@ export interface ExecuteOptions {
   allowedToolNames?: readonly string[];
   // 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。
   foregroundToolFace?: boolean;
+  foregroundAutoMcpServerIds?: readonly string[];
   requestToolNames?: readonly string[];
+  // 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。
+  channelGuest?: import('../../shared/contract/channel').ChannelGuestTurn;
   // strict skill 流程面（create-role/edit-role）的 canonical 工具名：白名单判定的
   // 合法补充（与 toolScope 同档，不放宽显式 deny）。边界内工具不被前台白名单拦（FB-327）。
   skillBoundaryAllowedTools?: readonly string[];
@@ -480,7 +487,10 @@ export class ToolExecutor {
   private readonly telemetryCollector?: TelemetryCollector;
   private readonly spawnMaxDepth?: number;
 
+  private readonly appToolDefinition?: ToolDefinition;
+
   constructor(config: ToolExecutorConfig) {
+    this.appToolDefinition = config.appToolDefinition;
     this.restrictWritesToWorkspace = config.restrictWritesToWorkspace === true;
     this.requestPermission = config.requestPermission;
     this.workingDirectory = nodePath.resolve(config.workingDirectory);
@@ -589,6 +599,7 @@ export class ToolExecutor {
   ): Promise<ToolExecutionResult> {
     const invoke = async (): Promise<ToolExecutionResult> => {
       const result = await this.executeInCorrelationContext(toolName, rawParams, options);
+      recordBrowserShellNavigation(this.runContext?.browserShellDetour, toolName, rawParams, result);
       return { ...result, metadata: { ...result.metadata,
         executionStarted: result.fromCache ? false : result.metadata?.executionStarted === true } };
     };
@@ -655,7 +666,9 @@ export class ToolExecutor {
     });
 
     const resolver = getToolResolver();
-    let toolDef = resolver.getDefinition(requestedToolName)
+    let toolDef = this.appToolDefinition?.name === requestedToolName
+      ? this.appToolDefinition
+      : resolver.getDefinition(requestedToolName)
       ?? (normalizedRequestedToolName !== requestedToolName
         ? resolver.getDefinition(normalizedRequestedToolName)
         : undefined);
@@ -835,7 +848,7 @@ export class ToolExecutor {
     // AgentLoop 已在 schema 面过滤 + messageProcessor 拦截模型直调；这里兜底
     // 嵌套调用（PTC executeTool）与直接 executor 调用，保证被裁剪工具永不静默执行。
     // 与 recordDecision 配对（policy-deny），权限账本不断流。
-    const runPolicy = { deniedToolNames: options.deniedToolNames, allowedToolNames: options.allowedToolNames, toolScope: options.toolScope, skillBoundaryAllowedTools: options.skillBoundaryAllowedTools };
+    const runPolicy = { deniedToolNames: options.deniedToolNames, allowedToolNames: options.allowedToolNames, channelGuest: options.channelGuest, toolScope: options.toolScope, skillBoundaryAllowedTools: options.skillBoundaryAllowedTools };
     if (isToolDeniedByRunPolicy(runPolicy, executionToolName) || isForegroundExcelNonReadParams(options.foregroundToolFace, executionToolName, params)) {
       logger.warn('Tool blocked by run tool policy', { toolName: executionToolName });
       recordDecision(executionToolName, params, 'policy-deny', 'run tool policy (--tools/--disallowed-tools)', Date.now(), undefined, effectiveSessionId, this.ledgerOrigin);
@@ -856,7 +869,10 @@ export class ToolExecutor {
       if (subagentDenial) {
         logger.warn(subagentDenial.error, { toolName: executionToolName, policy: subagentDenial.policyName, reason: subagentDenial.reason });
         recordDecision(executionToolName, params, 'policy-deny', subagentDenial.reason, Date.now(), undefined, effectiveSessionId, this.ledgerOrigin);
-        return { success: false, error: subagentDenial.error };
+        return {
+          success: false, error: subagentDenial.error,
+          metadata: { hostReason: createHostReason(HostReasonCode.SubagentStepDenied, subagentDenial.error) },
+        };
       }
     }
 
@@ -902,6 +918,16 @@ export class ToolExecutor {
       && params.working_directory.trim()
       ? nodePath.resolve(this.executionCwd, params.working_directory)
       : this.executionCwd;
+
+    const browserShellDetour = checkBrowserShellDetour(this.runContext?.browserShellDetour, policyToolName, params.command, bashWorkingDirectory);
+    if (browserShellDetour) return browserShellDetour;
+    const keptWindowDetour = await checkKeptWindowShellFetch(policyToolName, params.command, async () => {
+      if (!effectiveSessionId) return undefined;
+      // Dynamic: loading the registry initializes the browser pool.
+      const { getKeptBrowserRegistry } = await import('../services/surfaceExecution/keptBrowserRegistry');
+      return getKeptBrowserRegistry().getParkedAlive(effectiveSessionId)?.url;
+    }, this.runContext?.browserShellDetour?.userShellFetchOrigins);
+    if (keptWindowDetour) return keptWindowDetour;
 
     // 槽隔离：默认拒读其它 CODE_AGENT_HOME / 数据目录槽。folder-trust 不管这件事。
     // 放在审批之前，避免先弹确认再硬拒；覆盖 Read/Glob/Grep/LS 这类结构化参数工具。
@@ -1405,7 +1431,9 @@ export class ToolExecutor {
       deniedToolNames: options.deniedToolNames,
       allowedToolNames: options.allowedToolNames,
       foregroundToolFace: options.foregroundToolFace,
+      foregroundAutoMcpServerIds: options.foregroundAutoMcpServerIds,
       requestToolNames: options.requestToolNames,
+      channelGuest: options.channelGuest,
       skillDiscoveryService: options.skillDiscoveryService,
       telemetryCollector: this.telemetryCollector,
       planningService: options.planningService,
@@ -2038,7 +2066,7 @@ export class ToolExecutor {
           sourceMessageId: options.sourceMessageId, runId: effectiveRunId,
           ledgerOrigin: this.ledgerOrigin, auditEnabled: this.auditEnabled, hookManager: options.hookManager,
         });
-      } else if (!guardFabricForcesApproval || guardFabricAskRuleOnly) {
+      } else if (!guardFabricForcesApproval || guardFabricAskRuleOnly || isBashToolName(policyToolName)) {
         try {
           // 三分支解析 + readOnly/档位改写规则见 toolPermissionClassification.ts
           // Protected write means "cannot auto-approve", not "skip the classifier".
@@ -2296,7 +2324,9 @@ export class ToolExecutor {
       // Only the host enrichment may label display-only calendar snapshot fields.
       delete permissionRequest.details.calendarApprovalSnapshotFields;
       if (executionToolName.startsWith('calendar_')) {
-        const { calendarApprovalDetails } = await import('./modules/connectors/calendarApprovalDetails');
+        const { calendarApprovalDetails, calendarUpdateNoChangeError } = await import('./modules/connectors/calendarApprovalDetails');
+        const noChangeError = executionToolName === 'calendar_update_event' ? calendarUpdateNoChangeError(params) : null;
+        if (noChangeError) return { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } };
         try {
           Object.assign(permissionRequest.details, await calendarApprovalDetails(executionToolName, params));
         } catch (error) {
@@ -2313,6 +2343,9 @@ export class ToolExecutor {
         try { Object.assign(permissionRequest.details, await remindersApprovalDetails(executionToolName, params)); }
         catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
       }
+      // 邮件草稿没有真实收件人：不弹一张批了也必然失败的卡，直接让模型去问用户要地址。
+      const mailRecipientError = executionToolName === 'mail_draft' ? mailDraftRecipientError(params) : null;
+      if (mailRecipientError) return { success: false, error: mailRecipientError, metadata: { code: 'MAIL_RECIPIENT_REQUIRED' } };
       // Never trust an identically named model argument in the default request branch.
       delete permissionRequest.details.scheduleWriteTargets;
       if (scheduleWriteGrantRequired) permissionRequest.details.scheduleWriteTargets = scheduledWrite?.scheduleWriteTargets;
@@ -2469,6 +2502,21 @@ export class ToolExecutor {
       }
 
       permissionRequest.decisionTrace = traceBuilder.build('ask');
+
+      // 执行侧溯源随请求上抛（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：orchestratorPermissions
+      // 记进「Approval request raised」日志后剥掉——不进 permission_request 事件/停车 payload。
+      // skillBoundary 仅在执行边界提供 source 时记录它。
+      permissionRequest.origin = {
+        ledgerOrigin: this.ledgerOrigin,
+        ...(boundaryViolation ? {
+          skillBoundary: {
+            skillName: boundaryViolation.skillName,
+            allowedTools: [...boundaryViolation.allowedTools],
+            ...(boundaryViolation.strict ? { strict: true } : {}),
+            ...(boundaryViolation.source !== undefined ? { source: boundaryViolation.source } : {}),
+          },
+        } : {}),
+      };
 
       // E2: 确认门控 - 为高风险写操作附加预览并强制确认
       if (executionToolName === 'Process' && exactCommandTarget) permissionRequest.details.preview = { type: 'command', summary: exactCommandTarget };
@@ -2928,13 +2976,13 @@ export class ToolExecutor {
         });
       }
 
-      if (parkedReuseNotice && result.success) await publishParkedReuseNotice({ sessionId: effectiveSessionId, runId: effectiveRunId, toolCallId: options.currentToolCallId });
+      if (parkedReuseNotice && result.success && executionToolName === 'mail_draft') await publishParkedReuseNotice({ sessionId: effectiveSessionId, runId: effectiveRunId, toolCallId: options.currentToolCallId });
       executionLedger.complete(result.success ? 'success' : 'error', result.error);
       await durableCheckpoint.complete(result.success);
       return { ...appendUserEditedArgsNote(result, params, userEditedKeys), metadata: { ...result.metadata, executionStarted, ...(userApproved ? { userApproved: true } : {}) } };
     } catch (error) {
       if (error instanceof EnvBlockedError) {
-        error.approvedCallArgs = userApproved && executionToolName === 'mail_draft' ? params : undefined;
+        error.approvedCallArgs = userApproved && (executionToolName === 'mail_draft' || error.class === 'login_expired') ? params : undefined;
         throw error;
       }
       const duration = Date.now() - startTime;

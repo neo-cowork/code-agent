@@ -106,7 +106,7 @@ type ToolCategory =
   | 'webSearch' | 'webFetch' | 'mcpChannel' | 'mcp'
   | 'subagentSpawn' | 'subagentMessage' | 'agentConversation' | 'todo' | 'planUpdate' | 'planRead'
   | 'delegateSession' | 'listSessionCandidates' | 'delegateTask' | 'taskStatus' | 'steerTask' | 'cancelTask'
-  | 'taskManager' | 'skill' | 'screenshot' | 'computerUse' | 'browserAction'
+  | 'taskManager' | 'skill' | 'skillDraft' | 'screenshot' | 'computerUse' | 'browserAction'
   | 'askUser' | 'memoryStore' | 'memorySearch' | 'toolSearch' | 'unknown';
 
 const READ_TOOLS = new Set(['Read', 'read_file', 'read_pdf', 'read_xlsx', 'ReadDocument']);
@@ -206,6 +206,7 @@ export function classifyToolName(name: string): ToolCategory {
   if (PLAN_READ_TOOLS.has(name)) return 'planRead';
   if (TASK_MANAGER_TOOLS.has(name)) return 'taskManager';
   if (SKILL_TOOLS.has(name)) return 'skill';
+  if (name === 'propose_skill') return 'skillDraft';
   if (SCREENSHOT_TOOLS.has(name)) return 'screenshot';
   if (COMPUTER_TOOLS.has(name)) return 'computerUse';
   if (BROWSER_TOOLS.has(name)) return 'browserAction';
@@ -515,6 +516,27 @@ export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): str
   return humanizeInternalText(step, language).text;
 }
 
+/**
+ * 「你已允许」回执在工具没有成功时的动作句：只说批准了什么（「邮件 · 保存邮件草稿」），不用完成时，
+ * 也不下结论——结论只在失败行给一次。取请求式，剥掉带 intentWrap 外壳的那一段（连接器句是
+ * 「邮件 · 请求保存邮件草稿」，外壳在分隔符之后）；没有这一段的保持请求式。
+ */
+export function humanizeApprovedToolAction(
+  name: string,
+  args: Record<string, unknown> | undefined,
+  t: Translations,
+  stepLabel?: ToolStepLabelKey,
+): string {
+  const parts = humanizeToolStep(name, args, t, undefined, 'pending-approval', stepLabel).split(' · ');
+  const [prefix = '', suffix = ''] = t.toolStepHumanize.intentWrap['pending-approval'].split('{action}');
+  const index = parts.findIndex((part) => part.startsWith(prefix) && part.endsWith(suffix));
+  if (index >= 0) {
+    const action = parts[index].slice(prefix.length, parts[index].length - suffix.length);
+    parts[index] = `${action.charAt(0).toUpperCase()}${action.slice(1)}`;
+  }
+  return parts.join(' · ');
+}
+
 function buildToolStep(
   name: string,
   args: Record<string, unknown> | undefined,
@@ -722,6 +744,8 @@ function buildToolStep(
       return h.planRead;
     case 'taskManager':
       return h.taskManager;
+    case 'skillDraft':
+      return t.toolStepHumanize.skillDraft[status];
     case 'skill': {
       // Skill schema 用 command 传技能名；历史/别名可能用 skill / name
       const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';

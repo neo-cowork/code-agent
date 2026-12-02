@@ -19,6 +19,8 @@ import { handleServerError } from '../../../src/web/middleware/serverErrors';
 import { ProjectSourceTrustError } from '../../../src/host/services/project/projectSourceTrustError';
 import { getAuthService } from '../../../src/host/services/auth/authService';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
+import { getTaskManager } from '../../../src/host/task/TaskManager';
+import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { HostReasonCode, type Message } from '../../../src/shared/contract';
 import { getModelAuthFailureMarker } from '../../../src/host/model/errorClassifier';
 import type { PendingOperation, RunCheckpoint, RunEngineRef, RunOwnerLease } from '../../../src/shared/contract/durableRun';
@@ -573,6 +575,64 @@ describe('createAgentRouter', () => {
       logs: logger.info.mock.calls.slice(logStart).map(([message]) => String(message))
         .filter(message => message.startsWith('Foreground brain budget')),
     };
+  });
+
+  it('a new /api/run cancels a previous background task awaiting approval without cancelling unrelated work', async () => {
+    const sessionId = 'background-approval-new-message';
+    const post = () => fetch(`${baseUrl}/api/run`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Summarize the meeting notes', sessionId }),
+    });
+    mockRun.mockResolvedValue(undefined);
+    const first = await post();
+    expect(first.status).toBe(200);
+    await first.text(); // foreground run finalized before its auxiliary task asks
+
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE pending_approvals (id TEXT PRIMARY KEY, kind TEXT, agent_id TEXT, agent_name TEXT,
+      coordinator_id TEXT, payload_json TEXT, status TEXT, submitted_at INTEGER, resolved_at INTEGER, feedback TEXT)`);
+    const repo = new PendingApprovalRepository(db);
+    const events: Array<{ type: string; data: unknown }> = [];
+    const island = new OrchestratorPermissionIsland({
+      getSettings: () => baseSettings as never,
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      backgroundTaskLane: true,
+      injectedPendingApprovalRepo: repo,
+      onEvent: (event) => events.push(event),
+    });
+    const approval = island.requestPermission({
+      type: 'file_write', tool: 'Write', sessionId, parentToolUseId: 'background-write',
+      forceConfirm: true, details: { path: '/tmp/summary.md' },
+    });
+    const request = island.listPendingRequests()[0]!;
+    expect(db.prepare('SELECT status FROM pending_approvals WHERE id = ?').get(request.id)).toEqual({ status: 'pending' });
+    let cancelled = false;
+    const cancel = vi.fn(async () => { cancelled = true; island.drainPendingPermissions('deny'); });
+    const unrelatedCancel = vi.fn();
+    const manager = getTaskManager();
+    const runs = (manager as unknown as { backgroundRuns: Map<string, unknown> }).backgroundRuns;
+    runs.set('waiting-task', { taskId: 'waiting-task', sessionId, status: 'running', orchestrator: {
+      getPendingPermissionRequests: () => island.listPendingRequests(), cancel,
+    } });
+    runs.set('unrelated-task', { taskId: 'unrelated-task', sessionId, status: 'running', orchestrator: {
+      getPendingPermissionRequests: () => [], cancel: unrelatedCancel,
+    } });
+    try {
+      const second = await post();
+      expect(second.status).toBe(200);
+      await second.text();
+      expect(cancelled).toBe(true);
+      expect(unrelatedCancel).not.toHaveBeenCalled();
+      await expect(approval).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(db.prepare('SELECT status, feedback FROM pending_approvals WHERE id = ?').get(request.id))
+        .toEqual({ status: 'rejected', feedback: 'run cancelled' });
+      expect(events).toContainEqual({ type: 'permission_request', data: { ...request, resolved: true } });
+    } finally {
+      island.drainPendingPermissions();
+      runs.delete('waiting-task'); runs.delete('unrelated-task'); db.close();
+    }
   });
 
   it('restores queued modelSpec into the explicit web run body', () => {

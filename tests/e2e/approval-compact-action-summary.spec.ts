@@ -164,7 +164,7 @@ const COPY = {
     skipButton: '跳过，稍后在设置里配置',
     narration: '正在帮你建提醒、存邮件草稿、建日程。',
     reminder: { list: '提醒事项', title: '提交周报' },
-    mail: { to: ['alice@example.com'], subject: '本周进度同步', content: '附件是本周进度' },
+    mail: { to: ['alice@acme.com'], subject: '本周进度同步', content: '附件是本周进度' },
     calendar: { calendar: '工作', title: '产品评审' },
     // 展示顺序由 DecisionSlot.priorityOf 决定：可编辑写回卡（提醒、日程）排在邮件草稿前。
     cards: [
@@ -181,7 +181,7 @@ const COPY = {
     skipButton: 'Skip for now, set up later in Settings',
     narration: 'Creating the reminder, saving the email draft and adding the event.',
     reminder: { list: 'Reminders', title: 'Submit weekly report' },
-    mail: { to: ['alice@example.com'], subject: 'Weekly progress sync', content: 'Attached is this week’s progress' },
+    mail: { to: ['alice@acme.com'], subject: 'Weekly progress sync', content: 'Attached is this week’s progress' },
     calendar: { calendar: 'Work', title: 'Product review' },
     cards: [
       { tool: 'reminders_create', question: 'Create reminder “Submit weekly report”?', remaining: '2 more', approve: /^Create\s*y?$/u, viewMode: 'expanded' },

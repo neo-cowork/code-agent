@@ -5,7 +5,7 @@ import { parkedApprovalVoidedEn, parkedApprovalVoidedZh } from './parkedApproval
 import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels'; import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 import type { EventScheduleValidationReason } from '@shared/cronEventValidation';
 import { cronPermissionDeniedReasonText } from '@shared/cronPermissionDenied'; import { cronEditorChromeEn, cronEditorChromeZh } from './cronEditorChrome'; import { cronEventLimitsEn, cronEventLimitsZh } from './cronEventLimits';
-import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCopy';
+import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCopy'; import { cronRunIncompleteEn, cronRunIncompleteZh } from './cronRunIncomplete';
 // 自动化面板词条（features/cron 全家桶）—— zh/en 同文件相邻维护。
 // 独立文件避免 zh.ts/en.ts 撞 max-lines 棘轮（同 sidebar.ts / chatInput.ts 先例）。
 // 注：types.ts 里的 formatActionSummary/formatDateTime 等格式化函数文案暂未迁移
@@ -15,7 +15,7 @@ import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCop
 export const cronCenterZh = {
   ...automationPresentationZh,
   cronCenter: {
-    ...cronEditorChromeZh, ...cronEventLimitsZh,
+    ...cronEditorChromeZh, ...cronEventLimitsZh, ...cronRunIncompleteZh,
     ...cronCloudZh,
     parkedVoided: parkedApprovalVoidedZh,
     ...parkedApprovalInboxZh,
@@ -129,7 +129,6 @@ export const cronCenterZh = {
     permissionDeniedBadge: '需处理',
     permissionDeniedTitle: '有命令没获批准',
     permissionDeniedSentence: '「{summary}」没有获批准（{reason}），这次运行没有产出。',
-    permissionDeniedListSentence: '有操作没有获批准（{reason}），这次运行没有产出。',
     // 四条原因措辞与 host 完成通知同源（shared/cronPermissionDenied，Rework r2）
     permissionDeniedReasonUser: cronPermissionDeniedReasonText('user', 'zh'),
     permissionDeniedReasonTimeout: cronPermissionDeniedReasonText('timeout', 'zh'),
@@ -339,7 +338,7 @@ export const cronCenterZh = {
     eventMailboxDefaultLabel: '收件箱（默认）',
     eventMailNoAccounts: '已连接 Mail，但没有找到可用的邮件账户。',
     eventMailUnavailableNotEnabled: '还没有启用邮件连接器。先去设置里启用 Mail 连接器，再回来选择账号。',
-    eventMailUnavailableNotAuthorized: '邮件连接器还没有通过授权。去设置里点「检查/授权」，允许访问「邮件」后再回来。',
+    eventMailUnavailableNotAuthorized: '还没有允许 Agent Neo 读取「邮件」。点「打开系统设置」，在「隐私与安全性 > 自动化」里打开 Agent Neo 下面的「邮件」开关，然后回到这里点「重试」。',
     eventMailUnavailablePlatform: '邮件触发只在 macOS 的「邮件」应用上可用，当前平台不支持。',
     eventMailReadError: '读取邮件账户失败，稍后可以重试。',
     eventMailGoSettings: '去设置',
@@ -545,7 +544,7 @@ export const cronCenterZh = {
 export const cronCenterEn: typeof cronCenterZh = {
   ...automationPresentationEn,
   cronCenter: {
-    ...cronEditorChromeEn, ...cronEventLimitsEn,
+    ...cronEditorChromeEn, ...cronEventLimitsEn, ...cronRunIncompleteEn,
     ...cronCloudEn,
     parkedVoided: parkedApprovalVoidedEn,
     ...parkedApprovalInboxEn,
@@ -655,7 +654,6 @@ export const cronCenterEn: typeof cronCenterZh = {
     permissionDeniedBadge: 'Needs attention',
     permissionDeniedTitle: 'A command was not approved',
     permissionDeniedSentence: '“{summary}” was not approved ({reason}); this run produced nothing.',
-    permissionDeniedListSentence: 'An action was not approved ({reason}); this run produced nothing.',
     permissionDeniedReasonUser: cronPermissionDeniedReasonText('user', 'en'),
     permissionDeniedReasonTimeout: cronPermissionDeniedReasonText('timeout', 'en'),
     permissionDeniedReasonCancelled: cronPermissionDeniedReasonText('cancelled', 'en'),
@@ -856,7 +854,7 @@ export const cronCenterEn: typeof cronCenterZh = {
     eventMailboxDefaultLabel: 'INBOX (inbox, default)',
     eventMailNoAccounts: 'Mail is connected, but no accessible mail accounts were found.',
     eventMailUnavailableNotEnabled: 'The Mail connector is not enabled yet. Enable the Mail connector in settings first, then come back to pick an account.',
-    eventMailUnavailableNotAuthorized: 'The Mail connector has not been authorized yet. Open settings, run "Check / Authorize" and allow access to Mail, then come back.',
+    eventMailUnavailableNotAuthorized: 'Agent Neo is not allowed to read Mail yet. Click "Open System Settings", turn on "Mail" under Agent Neo in Privacy & Security > Automation, then come back and click "Retry".',
     eventMailUnavailablePlatform: 'New-mail triggers work only with the Mail app on macOS; this platform is not supported.',
     eventMailReadError: 'Reading mail accounts failed — you can retry in a moment.',
     eventMailGoSettings: 'Open settings',

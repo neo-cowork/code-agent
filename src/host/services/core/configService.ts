@@ -993,6 +993,12 @@ export class ConfigService implements IReadConfigService {
     storage.set(key, JSON.stringify(config));
   }
 
+  async deleteIntegration(integration: string): Promise<void> {
+    const storage = getSecureStorage();
+    const key = `integration.${integration}` as `integration.${string}`;
+    storage.delete(key);
+  }
+
   async addRecentDirectory(dir: string): Promise<void> {
     const recent = this.settings.workspace.recentDirectories;
     const index = recent.indexOf(dir);

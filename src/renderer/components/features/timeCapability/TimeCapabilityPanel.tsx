@@ -448,7 +448,7 @@ const TimeCapabilityPanel: React.FC = () => {
               <Metric label="活跃任务" value={String(stats?.activeJobs ?? activeJobs.length)} />
               <Metric label="全部任务" value={String(stats?.totalJobs ?? jobs.length)} />
               <Metric label="失败任务" value={String(failedJobs.length)} tone={failedJobs.length > 0 ? 'error' : 'neutral'} />
-              <Metric label="成功率" value={`${(stats?.successRate ?? 0).toFixed(0)}%`} />
+              <Metric label="成功率" value={`${(stats?.outcomeSuccessRate ?? stats?.successRate ?? 0).toFixed(0)}%`} />
             </div>
 
             {error && (

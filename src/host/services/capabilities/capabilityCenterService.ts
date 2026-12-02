@@ -52,7 +52,7 @@ import { readCuratedRegistry } from './curatedCapabilityRegistry';
 import {
   normalizeMcpSettingsServerConfig,
   persistMcpSettingsServerConfig,
-  updateMcpServerEnabledInConfigFiles,
+  setMcpServerEnabled,
   removeMcpSettingsServerDraftConfig,
 } from '../../ipc/mcp.ipc';
 import { resolveInstallDraftConfig } from './capabilityDraftResolver';
@@ -562,7 +562,7 @@ class CapabilityCenterService {
         await this.setSkillEnabled(request.id, request.enabled);
         break;
       case 'mcp_template':
-        await this.setMcpEnabled(request.id, request.enabled);
+        await this.setMcpEnabled(request.id, request.enabled, options.workingDirectory);
         break;
       case 'connector':
         await this.setConnectorEnabled(request.id, request.enabled, options.configService);
@@ -1011,11 +1011,9 @@ class CapabilityCenterService {
     await getSkillDiscoveryService().refreshLibraries();
   }
 
-  private async setMcpEnabled(id: string, enabled: boolean): Promise<void> {
+  private async setMcpEnabled(id: string, enabled: boolean, workingDirectory?: string): Promise<void> {
     const serverName = decodeCapabilityId(id, 'mcp');
-    await getMCPClient().setServerEnabled(serverName, enabled);
-    // 持久化 enabled（连接器住 user scope），否则重启读回旧值 → 飞书重启变 disabled、Tool not found。
-    await updateMcpServerEnabledInConfigFiles(serverName, enabled);
+    await setMcpServerEnabled(serverName, enabled, workingDirectory);
   }
 
   private async setConnectorEnabled(

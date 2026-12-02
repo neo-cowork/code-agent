@@ -152,7 +152,9 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     deniedToolNames: legacy?.deniedToolNames as readonly string[] | undefined,
     allowedToolNames: legacy?.allowedToolNames as readonly string[] | undefined,
     foregroundToolFace: legacy?.foregroundToolFace === true ? true : undefined,
+    foregroundAutoMcpServerIds: input.legacyCtx.foregroundAutoMcpServerIds,
     requestToolNames: legacy?.requestToolNames as readonly string[] | undefined,
+    channelGuest: input.legacyCtx.channelGuest,
     skillDiscoveryService: legacy?.skillDiscoveryService,
     telemetryCollector: legacy?.telemetryCollector,
     neoTag: input.legacyCtx.neoTag,
@@ -270,6 +272,7 @@ export function buildCanUseToolFromLegacy(
         ...(requestHint?.reasonCode ? { reasonCode: requestHint.reasonCode } : {}),
         dangerLevel: requestHint?.dangerLevel,
         decisionTrace: requestHint?.decisionTrace as never,
+        ...(requestHint?.origin ? { origin: requestHint.origin } : {}),
         ...(requestHint?.ledgerRecordedByChild ? { ledgerRecordedByChild: true } : {}),
       };
       const allowed = await legacyCtx.requestPermission(permissionRequest);

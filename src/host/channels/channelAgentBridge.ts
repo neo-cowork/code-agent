@@ -7,7 +7,7 @@ import { getTaskManager } from '../task';
 import type { ConfigService } from '../services/core/configService';
 import { getSessionManager } from '../services';
 import { getChannelManager } from './channelManager';
-import type { ChannelMessage, ChannelAttachment, ChannelContext, ChannelSender } from '../../shared/contract/channel';
+import type { ChannelMessage, ChannelAttachment, ChannelContext, ChannelGuestTurn, ChannelSender } from '../../shared/contract/channel';
 import type { AttachmentCategory, MessageAttachment, AgentEvent, ModelConfig, MessageMetadata } from '../../shared/contract';
 import { createLogger } from '../services/infra/logger';
 import { logCollector } from '../mcp/logCollector';
@@ -23,7 +23,7 @@ import { sanitizeChannelText } from './privacy/channelPrivacyFirewall';
 import { stripInterruptionMarkers } from '../services/companion/projectCompanionEvent';
 import { BACKGROUND_AGENT_EVENT_FILTER } from '../protocol/events/eventFilter';
 import { getAllToolDefinitions } from '../tools/dispatch/toolDefinitions';
-import { selectGuestChannelAllowedToolNames } from './channelGuestToolPolicy';
+import { buildGuestChannelAccessNote, selectGuestChannelAllowedToolNames } from './channelGuestToolPolicy';
 import {
   ChannelSessionBindingStore,
   type ChannelSessionBindingKey,
@@ -445,15 +445,18 @@ export class ChannelAgentBridge {
       const messageCountBefore = messagesBefore.length;
       logCollector.log('agent', 'INFO', `[Channel] Processing message, count before: ${messageCountBefore}`);
 
+      // 访客轮：工具面收成只读白名单，模型按同一份名单知道自己是在跟访客说话、能做什么；
+      // 运行时拿访客标记给出拒绝原因和下一步。禁自动扇出：深度研究/自动代理不走这份白名单。
+      const guestTools = message.ingressAuth === 'guest' ? selectGuestChannelAllowedToolNames(getAllToolDefinitions()) : undefined;
+      const guest: ChannelGuestTurn = { senderId: message.sender.id, trustVia: this.channelManager.getAccount(accountId)?.config?.type === 'telegram' ? 'allowlist' : 'pairing' };
       await orchestrator.sendMessage(
         message.content,
         attachments,
         {
           mode: 'normal',
           eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
-          allowedToolNames: message.ingressAuth === 'guest'
-            ? selectGuestChannelAllowedToolNames(getAllToolDefinitions())
-            : undefined,
+          allowedToolNames: guestTools,
+          ...(guestTools ? { turnSystemContext: [buildGuestChannelAccessNote(guestTools, guest, message.content, this.resolveChannelLocale())], channelGuest: guest, disableAutoAgent: true } : {}),
         },
         this.buildChannelMessageMetadata(accountId, message),
       );

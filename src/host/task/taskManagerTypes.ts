@@ -73,6 +73,7 @@ export interface BackgroundTaskRun {
   orchestrator: AgentOrchestrator;
   status: BackgroundTaskRunStatus;
   delegatedRole?: { roleId?: string };
+  cancellationReason?: 'approval-withdrawn';
 }
 
 // ============================================================================

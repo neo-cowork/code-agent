@@ -47,6 +47,8 @@ vi.mock('../../../src/renderer/stores/sessionStore', () => ({
 import { CronExecutionList } from '../../../src/renderer/components/features/cron/CronExecutionList';
 import { CronExecutionDetail } from '../../../src/renderer/components/features/cron/CronExecutionDetail';
 import { AutomationReviewInbox } from '../../../src/renderer/components/features/cron/AutomationReviewInbox';
+import { getLatestExecutionStatus } from '../../../src/renderer/components/features/cron/types';
+import { languages } from '../../../src/renderer/i18n';
 
 const NOW = new Date(2026, 10, 3, 9, 0).getTime();
 const originalTriggerJob = useCronStore.getState().triggerJob;
@@ -91,6 +93,40 @@ afterEach(() => {
   useCronStore.setState({ triggerJob: originalTriggerJob });
   listPendingReview.mockReset();
   listPendingReview.mockResolvedValue([]);
+});
+
+describe('incomplete cron runs', () => {
+  it.each([
+    ['zh', '未完成', '需处理', '完成', '请先选择工作文件夹。'],
+    ['en', 'Incomplete', 'Needs attention', 'Done', 'Choose a working folder first.'],
+  ] as const)('shows the amber status and plain reason (%s)', (language, incomplete, denied, done, reason) => {
+    useAppStore.setState({ language });
+    const copy = languages[language].cronCenter;
+    const result = { digest: { notDone: true, summary: `urgency: fyi\n${reason}` } };
+    const run = execution({ result });
+    const warning = 'text-badge-warning bg-amber-500/10';
+    expect(getLatestExecutionStatus(run, copy)).toEqual({ label: incomplete, className: warning });
+    expect(getLatestExecutionStatus(execution({ result: { ...result, permissionDenied: DENIED_MARKER } }), copy))
+      .toEqual({ label: denied, className: warning });
+    expect(getLatestExecutionStatus(execution(), copy).label).toBe(done);
+    render(<CronExecutionList executions={[run]} selectedExecutionId={null} onSelectExecution={() => undefined} />);
+    expect(screen.getByText(incomplete).className).toContain('text-badge-warning');
+    expect(screen.getByTestId('cron-execution-incomplete-reason').textContent).toBe(reason);
+  });
+
+  it('shows the incomplete badge and reason in the inbox', async () => {
+    const reason = '还没有选择工作文件夹。';
+    listPendingReview.mockResolvedValue([makeRecord({
+      config: { pendingReview: {
+        resultSessionId: 'result-1', at: NOW, digest: { notDone: true, artifactCount: 0, summaryLine: reason },
+      } },
+    })]);
+    render(<AutomationReviewInbox />);
+    const badge = await screen.findByTestId('automation-review-incomplete');
+    expect(badge.textContent).toBe('未完成');
+    expect(badge.className).toContain('text-badge-warning');
+    expect(screen.getByTestId('automation-review-summary').textContent).toContain(reason);
+  });
 });
 
 describe('CronExecutionList 需处理徽章', () => {

@@ -21,6 +21,7 @@ import type { RuntimeContext } from './runtimeContext';
 import { getToolAttemptTrace } from './toolAttemptTrace';
 import {
   backgroundHandoffUserSentence,
+  backgroundStillRunningUserSentence,
   canHandOffToBackground,
   deniedToolFinalReply,
   deniedToolRetryGuidance,
@@ -163,22 +164,24 @@ function handoffTitle(userText: string): string {
   return chars.slice(0, cut).join('').trimEnd() || 'Background task';
 }
 
+interface HandoffTurnResult {
+  toolCallId: string;
+  /** The same deliverable was already running, so this turn did not start another copy. */
+  stillRunning: boolean;
+}
+
+function sessionTaskOutcome(result: { ok: boolean; meta?: Record<string, unknown> }): string | undefined {
+  const sessionTask = result.meta?.sessionTask;
+  if (!result.ok || !sessionTask || typeof sessionTask !== 'object') return undefined;
+  const outcome = (sessionTask as { outcome?: unknown }).outcome;
+  return typeof outcome === 'string' ? outcome : undefined;
+}
+
 /** Returns the task's toolCallId (the key its background row carries) when the handoff succeeded. */
-async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefined> {
+async function handOffInThisTurn(ctx: RuntimeContext): Promise<HandoffTurnResult | undefined> {
   const userText = verbatimUserRequest(ctx);
   const turnId = turnKey(ctx);
-  const title = handoffTitle(userText);
   const stableKey = `fg-handoff:${ctx.sessionId}:${turnId}`;
-  const args: Record<string, unknown> = {
-    title,
-    short_name: '交接',
-    lane_key: stableKey,
-    submission_key: stableKey,
-    prompt: buildDelegatedTaskPrompt(userText, userText),
-    // 槽位已满时排队。主机交接后面没有模型轮次去转述「排队 / 替换 / 暂不创建」，
-    // 那条提问没人答时不建任务，却照样以 ok 收尾。
-    queue_when_full: true,
-  };
   const delegatedWorkspace = delegationWorkspace(ctx);
   const toolContext: ToolContext = {
     sessionId: ctx.sessionId,
@@ -192,6 +195,7 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefine
     emit: (event) => ctx.onEvent(event),
     currentToolCallId: `host-handoff:${turnId}`,
     foregroundToolFace: ctx.foregroundToolFace,
+    foregroundAutoMcpServerIds: ctx.foregroundAutoMcpServerIds,
     allowedToolNames: ctx.allowedToolNames,
     // 与 toolExecutionEngine 的生产调用同形：工作台收窄范围与结构化意图必须随交接下传，
     // 否则后台任务拿到无限制工具面，能调用户没选的连接器 / MCP。
@@ -199,6 +203,32 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefine
     executionIntent: ctx.executionIntent,
   };
   try {
+    // Only a handoff with a workspace can spawn, and loading the registry initializes the browser pool.
+    const parked = delegatedWorkspace.workspaceScope
+      ? (await import('../../services/surfaceExecution/keptBrowserRegistry')).getKeptBrowserRegistry().getParkedAlive(ctx.sessionId)
+      : null;
+    let earlierRequest = '';
+    let plan = userText;
+    if (parked) {
+      const earlier = ctx.messages.findLast((message) => (
+        message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp < parked.keptAt
+      ));
+      earlierRequest = stripTelemetryRecoveryNoticeOrResidue(extractUserRequest(earlier?.content ?? '')).trim();
+      plan += '\n\nThe user is continuing the earlier browser task. Neo kept its browser window open for them on '
+        + `${JSON.stringify(parked.title)} <${parked.url}>. Read that page with browser actions (the window is reused) `
+        + 'and finish the earlier request from what it shows now. Do not navigate again and do not fetch the page '
+        + 'with shell commands or any other way.';
+    }
+    const args: Record<string, unknown> = {
+      title: handoffTitle(earlierRequest || userText),
+      short_name: '交接',
+      lane_key: stableKey,
+      submission_key: stableKey,
+      prompt: buildDelegatedTaskPrompt(plan, earlierRequest ? `${earlierRequest}\n\n${userText}` : userText),
+      // 槽位已满时排队。主机交接后面没有模型轮次去转述「排队 / 替换 / 暂不创建」，
+      // 那条提问没人答时不建任务，却照样以 ok 收尾。
+      queue_when_full: true,
+    };
     // Dynamic: TaskManager imports AgentOrchestrator, which must not cycle back while this module loads.
     const { executeDelegateTask } = await import('../../tools/modules/commandCenter/sessionCommandCenter');
     const { getSessionCommandCenter } = await import('../../services/commandCenter/sessionCommandCenter');
@@ -207,7 +237,8 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefine
     // 真有这次交接的任务、而且还在跑或还在排队，才能对用户说「交给后台任务了」。
     const handedOff = getSessionCommandCenter().list(ctx.sessionId)
       .some((task) => task.submissionKey === stableKey && (task.status === 'running' || task.status === 'queued'));
-    if (!result.ok || !handedOff) {
+    const stillRunning = !handedOff && sessionTaskOutcome(result) === 'reused';
+    if (!result.ok || (!handedOff && !stillRunning)) {
       logger.warn('Foreground denial handoff failed', {
         sessionId: ctx.sessionId,
         turnId,
@@ -228,8 +259,8 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefine
     });
     ledger.begin();
     ledger.complete('success');
-    logger.info('Foreground denial handed off in the same turn', { sessionId: ctx.sessionId, turnId });
-    return toolContext.currentToolCallId;
+    logger.info('Foreground denial handed off in the same turn', { sessionId: ctx.sessionId, turnId, stillRunning });
+    return { toolCallId: toolContext.currentToolCallId ?? `host-handoff:${turnId}`, stillRunning };
   } catch (error) {
     logger.warn('Foreground denial handoff failed', {
       sessionId: ctx.sessionId,
@@ -275,15 +306,20 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   const eligible = deniedToolCalls.filter((call) => isHandoffEligible(ctx, call, planModeActive));
   if (eligible.length > 0 && !alreadyAttempted(ctx)) {
     markAttempted(ctx);
-    const handoffToolCallId = await handOffInThisTurn(ctx);
-    if (handoffToolCallId) {
+    const handoff = await handOffInThisTurn(ctx);
+    if (handoff) {
       // The whole request went to the background task: the handed-off calls and their same-batch
       // siblings (skipped, not themselves denied) are both "handed off". Other denials keep their code.
       const handedOffIds = new Set(toolCalls
         .filter((call) => !deniedIds.has(call.id) || eligible.includes(call))
         .map((call) => call.id));
-      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoffToolCallId);
-      await emitAssistantClose(ctx, contextAssembly, response, backgroundHandoffUserSentence(ctx));
+      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoff.toolCallId);
+      await emitAssistantClose(
+        ctx,
+        contextAssembly,
+        response,
+        handoff.stillRunning ? backgroundStillRunningUserSentence(ctx) : backgroundHandoffUserSentence(ctx),
+      );
       return 'break';
     }
   }

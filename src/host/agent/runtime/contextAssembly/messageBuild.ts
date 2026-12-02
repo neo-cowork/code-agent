@@ -68,6 +68,7 @@ import { countTraceEntries, recordMemoryInjectionTrace } from '../../../memory/m
 import { recordTurnMemoryBlock } from '../turnQuality';
 import { createHash } from 'crypto';
 import type { ContextAssemblyCtx, ContextTranscriptEntry, ModelMessagesWithSources } from './shared';
+import { isMainSessionCheckpointAgent } from '../../../context/checkpoint/runtimeBoundary';
 import { logger } from './shared';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { appendNativeGenerativeUIPromptBlocks } from './nativeGenerativeUIPrompt';
@@ -393,7 +394,10 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
 
   // 注入延迟工具提示（能力发现块，GAP-023 提前到锦上添花块之前）
   if (!artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.enableToolDeferredLoading) {
-    const deferredToolsSummary = getDeferredToolsSummary(ctx.runtime.deniedToolNames, ctx.runtime.allowedToolNames);
+    // 通道访客轮只宣传访客名单里的工具；其余轮次（含指挥台前台面）调用形状不变。
+    const deferredToolsSummary = ctx.runtime.channelGuest
+      ? getDeferredToolsSummary(ctx.runtime.deniedToolNames, ctx.runtime.allowedToolNames, undefined, true)
+      : getDeferredToolsSummary(ctx.runtime.deniedToolNames, ctx.runtime.allowedToolNames);
     if (deferredToolsSummary) {
       const deferredToolsBlock = `<deferred-tools>
 除了核心工具外，以下工具可通过 ToolSearch 发现和加载。当核心工具无法完成任务时（例如需要浏览器操作、截图、PPT/Excel 生成、图片分析等），你必须先用 ToolSearch 加载对应工具。
@@ -1003,7 +1007,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     }
   }
 
-  if (!ctx.runtime.agentId) {
+  if (isMainSessionCheckpointAgent(ctx.runtime)) {
     try {
       getCheckpointWriterService().maybeTriggerPeriodic({
         sessionId: ctx.runtime.sessionId,
