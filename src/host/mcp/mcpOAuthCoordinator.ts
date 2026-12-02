@@ -14,6 +14,8 @@ export interface BeginMcpOAuthFlowInput {
   authorizationServerIssuer: string;
   serverUrl?: string;
   configSource?: string;
+  /** 固定回环端口：与已登记（或即将登记）的 redirect_uri 一致；缺省为随机端口。 */
+  loopbackPort?: number;
 }
 
 export interface McpOAuthFlow {
@@ -79,7 +81,9 @@ export class McpOAuthCoordinator {
       accountLabel: input.serverName,
       accountId: input.serverIdentity,
       authorizationServerIssuer: input.authorizationServerIssuer,
-      redirect: { mode: 'loopback-random' },
+      redirect: input.loopbackPort !== undefined
+        ? { mode: 'loopback-fixed', port: input.loopbackPort }
+        : { mode: 'loopback-random' },
       ...(input.serverUrl !== undefined ? { resourceUrl: input.serverUrl } : {}),
       ...(input.configSource !== undefined ? { configSource: input.configSource } : {}),
     });

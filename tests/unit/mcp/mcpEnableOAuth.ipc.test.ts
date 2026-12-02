@@ -160,4 +160,33 @@ describe('first enable of OAuth MCP through IPC', () => {
     await client.waitForPendingOAuthAuthorization(serverName);
     await expectEnabled(false);
   });
+
+  it.each([
+    { label: 'plain-text 403', response: { status: 403, body: 'Forbidden' }, loggedBody: 'Forbidden' },
+    {
+      label: 'JSON 400 carrying a secret',
+      response: { status: 400, body: JSON.stringify({ error: 'invalid_client_metadata', client_secret: 'leaked-secret-value' }) },
+      loggedBody: { error: 'invalid_client_metadata', client_secret: '***REDACTED***' },
+    },
+  ])('reports a rejected client registration ($label) as registration_rejected and logs it', async ({ response, loggedBody }) => {
+    fake.rejectRegistration(response);
+    const consoleErrorSpy = vi.spyOn(console, 'error');
+    try {
+      await expect(beginEnable()).resolves.toEqual({
+        success: true, data: { success: true, status: 'registration_rejected' },
+      });
+      await expectEnabled(false);
+      expect(fake.registerCount).toBe(1);
+      expect(fixtureUi.consent).not.toHaveBeenCalled();
+      expect(fixtureUi.open).not.toHaveBeenCalled();
+      const logs = consoleErrorSpy.mock.calls.filter(
+        (call) => typeof call[0] === 'string' && call[0].includes(`MCP OAuth dynamic client registration rejected for ${serverName}`),
+      );
+      expect(logs).toHaveLength(1);
+      expect(logs[0][1]).toEqual({ reason: 'mcp-oauth-registration-rejected', status: response.status, body: loggedBody });
+      expect(JSON.stringify(consoleErrorSpy.mock.calls)).not.toContain('leaked-secret-value');
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });

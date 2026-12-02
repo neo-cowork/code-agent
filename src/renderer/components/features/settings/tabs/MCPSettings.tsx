@@ -31,7 +31,7 @@ import { createLogger } from '../../../../utils/logger';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { WebModeBanner } from '../WebModeBanner';
 import { LocalBridgeSection } from '../sections/localBridge';
-import { NativeConnectorsSection, SaaSConnectorsSection } from '../sections';
+import { MailboxConnectorCard, NativeConnectorsSection, SaaSConnectorsSection } from '../sections';
 import {
   McpServerEditor,
   type McpServerConfig,
@@ -57,6 +57,7 @@ import {
   countConnectedMcpServers,
   isConnectorCardConnected,
   getConnectorCardPresentation,
+  localizeMcpServerError,
 } from '../../../../utils/connectorCardPresentation';
 import type { WorkbenchMcpRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import {
@@ -615,6 +616,7 @@ export const MCPSettings: React.FC = () => {
             className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
           >
             <NativeConnectorsSection presentation="grid" />
+            <MailboxConnectorCard />
             {localMcpServers.map(renderMcpServerCard)}
           </div>
         </SettingsSection>
@@ -828,8 +830,8 @@ export const MCPSettings: React.FC = () => {
                         <td className="max-w-[220px] px-3 py-3 align-middle">
                           {server.error ? (
                             <div>
-                              <span className="block truncate text-badge-danger" title={server.error}>
-                                {server.error}
+                              <span className="block truncate text-badge-danger" title={localizeMcpServerError(server.error, mcpText.grid.cardStatus)}>
+                                {localizeMcpServerError(server.error, mcpText.grid.cardStatus)}
                               </span>
                               {requiresReauthorization && (
                                 <span className="mt-1 block text-[11px] text-badge-warning">
