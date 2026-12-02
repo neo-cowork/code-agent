@@ -82,8 +82,9 @@ export const AUTH_TIMEOUTS = {
   /** 拉取 supabase session 的超时（启动后台校验与按需重校验共用） */
   SESSION_FETCH_MS: 5_000,
   /**
-   * 单个 GoTrue（/auth/v1/*）请求的上限。auth-js 在会话锁里刷新 token，挂住的请求会让后面的
-   * getSession() 全部排队到 undici 默认的 300 s；必须小于 SESSION_FETCH_MS，「重试」才能在预算内发出新的刷新。
+   * 会占住 auth-js 会话锁的 GoTrue 后台请求（refresh_token 刷新、取用户）与健康探测的单次上限。挂住的刷新
+   * 会让后面的 getSession() 全部排队到 undici 默认的 300 s；必须小于 SESSION_FETCH_MS，「重试」才能在预算内
+   * 发出新的刷新。用户主动的登录/注册/找回密码不受此限。
    */
   SUPABASE_AUTH_REQUEST_MS: 3_000,
   /**

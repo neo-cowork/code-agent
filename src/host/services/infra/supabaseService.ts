@@ -15,7 +15,7 @@ import { getSecureStorage } from '../core';
 import { warnSessionStorageTrace } from '../auth/sessionStorageTrace';
 import { createLogger } from './logger';
 import { DEFAULT_SUPABASE_ANON_KEY, DEFAULT_SUPABASE_URL } from '../../../shared/constants';
-import { createSupabaseFetch } from './supabaseFetch';
+import { createSupabaseFetch, supabaseAuthUrl } from './supabaseFetch';
 
 const logger = createLogger('SupabaseService');
 const realtimeTransport = WebSocket as unknown as NonNullable<RealtimeClientOptions['transport']>;
@@ -977,7 +977,7 @@ export function getSupabaseConfig(): { url: string; anonKey: string } | null {
 export async function isAuthBackendReachable(): Promise<boolean | null> {
   if (!supabaseConfig || !supabaseFetch) return null;
   try {
-    const res = await supabaseFetch(new URL('auth/v1/health', `${supabaseConfig.url.replace(/\/+$/, '')}/`).href, {
+    const res = await supabaseFetch(supabaseAuthUrl(supabaseConfig.url, 'health'), {
       headers: { apikey: supabaseConfig.anonKey },
     });
     await res.body?.cancel();

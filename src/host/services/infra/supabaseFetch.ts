@@ -1,5 +1,5 @@
 // ============================================================================
-// Supabase fetch — proxy-aware fetch with a bounded GoTrue request budget
+// Supabase fetch — proxy-aware fetch; lock-holding GoTrue requests are bounded
 // ============================================================================
 
 import { HttpsProxyAgent } from 'https-proxy-agent';
@@ -8,7 +8,7 @@ import http from 'http';
 import { createLogger } from './logger';
 import { AUTH_TIMEOUTS } from '../../../shared/constants';
 
-const logger = createLogger('SupabaseService');
+const logger = createLogger('SupabaseFetch');
 
 /**
  * 创建带代理支持的 fetch —— Electron main 进程的 Node.js fetch 不走系统代理，
@@ -89,17 +89,33 @@ function createProxyFetch(): typeof globalThis.fetch | undefined {
   }
 }
 
+/** GoTrue 端点的绝对地址（与 supabase-js 的 authUrl 同一拼法）。 */
+export function supabaseAuthUrl(supabaseUrl: string, path = ''): string {
+  return new URL(`auth/v1/${path}`, supabaseUrl.endsWith('/') ? supabaseUrl : `${supabaseUrl}/`).href;
+}
+
 /**
- * 给 GoTrue（/auth/v1/*）请求加上限。auth-js 在进程内会话锁里刷新 token，一个被挂住的刷新请求
- * 会占着锁，之后所有 getSession()（包括「重试」触发的重校验）都排在它后面，直到 undici 默认的
- * 300 s 超时。超时按网络错误处理：auth-js 视为可重试、保留会话并释放锁，下一次 getSession() 会发新的刷新。
- * REST 请求在锁外发出，且同步批量写入可能很慢，不套这个上限。
+ * 只有会占住 auth-js 会话锁的后台请求（refresh_token 刷新、取用户）和健康探测才设上限：
+ * 一个被挂住的刷新会让之后所有 getSession()（包括「重试」触发的重校验）都排到 undici 默认的 300 s。
+ * 用户主动的登录/注册/找回密码等不设上限——GoTrue 在 /signup、/recover 里同步发信，
+ * 经代理访问时超过几秒是正常的，截断会让界面报失败而服务端其实已经建号/发信。
+ */
+function isBoundedAuthRequest(url: string, method: string, authPrefix: string): boolean {
+  if (!url.startsWith(authPrefix)) return false;
+  const [path, query = ''] = url.slice(authPrefix.length).split('?');
+  if (method === 'POST' && path === 'token') return new URLSearchParams(query).get('grant_type') === 'refresh_token';
+  return method === 'GET' && (path === 'user' || path === 'health');
+}
+
+/**
+ * 给上面那类 GoTrue 请求加上限。超时按网络错误处理：auth-js 视为可重试、保留会话并释放锁，
+ * 下一次 getSession() 会发新的刷新。REST 请求在锁外发出，且同步批量写入可能很慢，不套这个上限。
  */
 function withAuthRequestTimeout(baseFetch: typeof globalThis.fetch, supabaseUrl: string): typeof globalThis.fetch {
-  const authPrefix = new URL('auth/v1/', supabaseUrl.endsWith('/') ? supabaseUrl : `${supabaseUrl}/`).href;
+  const authPrefix = supabaseAuthUrl(supabaseUrl);
   return ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (!url.startsWith(authPrefix)) return baseFetch(input, init);
+    if (!isBoundedAuthRequest(url, (init?.method ?? 'GET').toUpperCase(), authPrefix)) return baseFetch(input, init);
     const timeout = AbortSignal.timeout(AUTH_TIMEOUTS.SUPABASE_AUTH_REQUEST_MS);
     const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     return baseFetch(input, { ...init, signal }).catch((error: unknown) => {
@@ -114,7 +130,7 @@ function withAuthRequestTimeout(baseFetch: typeof globalThis.fetch, supabaseUrl:
   }) as typeof globalThis.fetch;
 }
 
-/** supabase-js 的 global.fetch：有代理走代理，GoTrue 请求加上限。 */
+/** supabase-js 的 global.fetch：有代理走代理，会占锁的 GoTrue 后台请求加上限。 */
 export function createSupabaseFetch(supabaseUrl: string): typeof globalThis.fetch {
   const baseFetch = createProxyFetch() ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
   return withAuthRequestTimeout(baseFetch, supabaseUrl);

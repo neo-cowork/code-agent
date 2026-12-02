@@ -104,6 +104,37 @@ describe('Supabase auth request timeout (hung GoTrue refresh)', () => {
     expect(auth.getCurrentUser()?.isAdmin).toBe(true);
   }, 30_000);
 
+  it('does not cap user-initiated GoTrue calls: a slow password sign-in still succeeds', async () => {
+    vi.stubEnv('DISABLE_PROXY', 'true');
+    // GoTrue behind a proxy can take several seconds for /token?grant_type=password (and /signup, /recover)
+    const slowMs = AUTH_TIMEOUTS.SUPABASE_AUTH_REQUEST_MS + 1_500;
+    const s = http.createServer((req, res) => {
+      req.resume();
+      res.setHeader('content-type', 'application/json');
+      if (req.url?.startsWith('/auth/v1/token?grant_type=password')) {
+        setTimeout(() => {
+          res.end(JSON.stringify({ access_token: 'slow-access', refresh_token: 'slow-refresh', token_type: 'bearer',
+            expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user }));
+        }, slowMs);
+        return;
+      }
+      res.end('{}');
+    });
+    servers.push(s);
+    await new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve));
+    const address = s.address();
+    if (!address || typeof address === 'string') throw new Error('stub missing port');
+
+    const { initSupabase } = await import('../../../../src/host/services/infra/supabaseService');
+    client = initSupabase(`http://127.0.0.1:${address.port}`, 'local-anon');
+    const startedAt = Date.now();
+    const { data, error } = await client.auth.signInWithPassword({ email: user.email, password: 'stub-password' });
+
+    expect(error).toBeNull();
+    expect(data.user?.id).toBe(user.id);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(slowMs);
+  }, 30_000);
+
   it('bounds GoTrue requests sent through the proxy fetch too (hung tunnelled request is closed by the client)', async () => {
     let targetClosed = 0;
     const target = http.createServer((req) => {
