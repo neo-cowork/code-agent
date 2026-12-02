@@ -34,6 +34,12 @@ const EXTENSION_ANCHOR = new RegExp(
   'gi',
 );
 
+/** 盘符路径（C:\Users\me\report.xlsx）：反斜杠在通用扫描里是边界，整段单独认。 */
+const WINDOWS_DRIVE_PATH = new RegExp(
+  String.raw`[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/:*?"<>|\r\n]*?\.(?:${PRODUCED_FILE_EXTENSION_SOURCE})(?![A-Za-z0-9_]|\.[A-Za-z0-9])`,
+  'gi',
+);
+
 /** 路径 token 的左边界：空白、引号、括号、中英文标点。反斜杠也算边界（盘符路径单独认）。 */
 const PATH_DELIMITER = /[\s"'`<>|*?()[\]{}，。；：！？、：「」『』【】《》（）；;！？,，=\\]/u;
 
@@ -91,20 +97,23 @@ function candidateRaws(token: string): string[] {
 
 /** 从一段文本里抽出「像文件路径、且以交付物扩展名结尾」的 token（原样，未解析）。 */
 export function extractReportedFilePaths(text: string): string[] {
-  const raws: string[] = [];
-  for (const match of text.matchAll(EXTENSION_ANCHOR)) {
+  const drivePaths = text.match(WINDOWS_DRIVE_PATH) ?? [];
+  // 先把盘符路径整段认走并抹平，通用扫描才不会把它的最后一段当成相对路径。
+  const scanned = drivePaths.length > 0 ? text.replace(WINDOWS_DRIVE_PATH, (match) => ' '.repeat(match.length)) : text;
+  const raws: string[] = [...drivePaths];
+  for (const match of scanned.matchAll(EXTENSION_ANCHOR)) {
     const dotIndex = match.index ?? -1;
     if (dotIndex < 0) continue;
     const end = dotIndex + match[0].length;
-    const quotePair = CLOSING_OPENING_QUOTES.find(([closing]) => text[end] === closing);
+    const quotePair = CLOSING_OPENING_QUOTES.find(([closing]) => scanned[end] === closing);
     let start = dotIndex;
     if (quotePair) {
       // 引号里允许空格：`/Users/me/My Report.xlsx`。
-      const open = text.lastIndexOf(quotePair[1], dotIndex);
-      if (open >= 0 && dotIndex - open <= 300 && !text.slice(open, end).includes('\n')) start = open + 1;
+      const open = scanned.lastIndexOf(quotePair[1], dotIndex);
+      if (open >= 0 && dotIndex - open <= 300 && !scanned.slice(open, end).includes('\n')) start = open + 1;
     }
-    while (start > 0 && !PATH_DELIMITER.test(text[start - 1]) && dotIndex - start < 400) start -= 1;
-    const token = text.slice(start, end);
+    while (start > 0 && !PATH_DELIMITER.test(scanned[start - 1]) && dotIndex - start < 400) start -= 1;
+    const token = scanned.slice(start, end);
     // 点前要有文件名（`.xlsx`、`…/..` 这种不算路径）。
     if (token.length <= match[0].length || /^\.+$/.test(token.slice(0, -match[0].length))) continue;
     raws.push(...candidateRaws(token));
