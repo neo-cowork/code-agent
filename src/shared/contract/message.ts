@@ -573,7 +573,7 @@ export interface MessageMetadata {
   streamResumeNote?: { attempt: number; maxReconnects: number };
 }
 
-export type StreamInterruptionReason = 'user' | 'session-switch' | 'app-restart' | 'stream-break' | 'idle-reaped';
+export type StreamInterruptionReason = 'user' | 'session-switch' | 'app-restart' | 'stream-break' | 'idle-reaped' | 'approval-withdrawn';
 
 export interface Message {
   id: string;

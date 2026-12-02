@@ -740,6 +740,16 @@ describe('ConversationRuntime', () => {
       expect(ctx.turn.lastStreamedContent).toBe('');
     });
 
+    it('records withdrawal by a new message separately from a user Stop', async () => {
+      const persistMessage = vi.fn();
+      ctx.persistMessage = persistMessage;
+      ctx.turn.beginTurn('background-turn', '');
+      await runtime.cancel('approval-withdrawn');
+      expect(ctx.messages.at(-1)).toMatchObject({ role: 'assistant', content: '[approval-withdrawn]' });
+      expect(persistMessage).toHaveBeenCalledWith(ctx.messages.at(-1));
+      expect(ctx.onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'message' }));
+    });
+
     it('persists the session-switch marker after cancelling an unsettled text stream', async () => {
       const persistMessage = vi.fn();
       ctx.turn.appendStreamedContent('partial response before switching');

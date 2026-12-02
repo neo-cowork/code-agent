@@ -23,6 +23,7 @@ import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../task/TaskManager';
 import { SESSION_STOP_REQUESTED_EVENT } from '../../task/taskManagerTypes';
+import { getBackgroundApprovalWithdrawalText } from '../../../shared/i18n/backgroundApprovalWithdrawal';
 import {
   SessionTaskSlotLedger,
   getSessionTaskConcurrencyPool,
@@ -603,6 +604,7 @@ export class SessionCommandCenter {
       conclusion?: unknown;
       detail?: unknown;
       artifacts?: unknown;
+      cancellationReason?: unknown;
     } | undefined;
     const id = typeof data?.taskId === 'string' ? data.taskId : undefined;
     if (!id) return;
@@ -656,7 +658,9 @@ export class SessionCommandCenter {
     }
     if (event.type === 'task_cancelled') {
       if (!TERMINAL.has(task.status) && typeof data?.conclusion === 'string' && data.conclusion.trim()) task.conclusion = data.conclusion;
-      await this.settle(task, 'cancelled', typeof data?.detail === 'string' ? data.detail : '任务已取消。');
+      await this.settle(task, 'cancelled', data?.cancellationReason === 'approval-withdrawn'
+        ? getBackgroundApprovalWithdrawalText(resolveSessionTaskResultLocale())
+        : typeof data?.detail === 'string' ? data.detail : '任务已取消。');
     }
   }
 

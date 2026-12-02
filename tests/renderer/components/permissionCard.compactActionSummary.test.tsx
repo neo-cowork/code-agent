@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract';
 import type { PermissionRequest } from '../../../src/renderer/components/PermissionDialog/types';
 import { en } from '../../../src/renderer/i18n/en';
@@ -251,5 +251,34 @@ describe('compact approval bar action+object one-liner', () => {
     expect(cardEn.textContent).not.toContain('Allow this operation?');
     expect(cardEn.textContent).not.toContain('Allow the following operation?');
     expect(cardEn.textContent).not.toContain('mail_draft');
+  });
+
+  it('compact editable reminder card shows the remaining count in zh and en', () => {
+    const request: ContractPermissionRequest = {
+      id: 'perm-reminders-compact',
+      sessionId: 'session-current',
+      tool: 'reminders_create',
+      type: 'file_write',
+      details: { title: 'submit weekly report' } as ContractPermissionRequest['details'],
+      timestamp: 9,
+    };
+    i18nState.language = 'zh';
+    const { rerender } = render(
+      <PermissionCard requestOverride={request} sessionIdOverride="session-current" remainingCount={2} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '收起▴' }));
+    const rowZh = screen.getByTestId('permission-card-compact-row');
+    expect(rowZh.textContent).toContain('新建提醒「submit weekly report」？');
+    expect(rowZh.textContent).toContain('还有 2 项');
+    expect(rowZh.textContent).not.toContain('reminders_create');
+
+    i18nState.language = 'en';
+    rerender(
+      <PermissionCard requestOverride={request} sessionIdOverride="session-current" remainingCount={2} />,
+    );
+    const rowEn = screen.getByTestId('permission-card-compact-row');
+    expect(rowEn.textContent).toContain('Create reminder “submit weekly report”?');
+    expect(rowEn.textContent).toContain('2 more');
+    expect(rowEn.textContent).not.toContain('reminders_create');
   });
 });
