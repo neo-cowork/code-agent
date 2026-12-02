@@ -32,7 +32,8 @@ const out = (label: string, value: unknown) => process.stdout.write(`${label} ${
 
 export const databasePorts: { current: Record<string, unknown> } = { current: {} };
 
-export const MAIL_DRAFT_ARGS = { subject: 'Rollback plan 3', to: ['a@example.com'], content: 'Steps to roll back.' };
+// mail_draft 拒收保留域名收件人（RFC 2606），夹具用真实形态的地址。
+export const MAIL_DRAFT_ARGS = { subject: 'Rollback plan 3', to: ['a@acme.com'], content: 'Steps to roll back.' };
 
 /** mail: the real mail_draft tool over a fake Mail connector that refuses (-1743) until green(), then saves one draft. */
 export async function harness(workspace: string, file = ':memory:', sideEffect = false, calendar = false, mail = false, beforeResumedTurn?: () => Promise<void>) {
