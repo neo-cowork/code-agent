@@ -93,7 +93,7 @@ describe('MessageContent ordered-list marker width', () => {
     afterAll(async () => {
       await browser?.close();
       await vite?.close();
-      if (cacheDir) rmSync(cacheDir, { recursive: true, force: true });
+      if (cacheDir) rmSync(cacheDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     });
 
     it('for a 12-item list, the ordered list left padding is not smaller than a measured two-digit marker', async () => {
