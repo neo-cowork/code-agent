@@ -1,9 +1,11 @@
 import React, { createContext, useContext, useMemo, useRef, type ReactNode } from 'react';
 import type { ConversationEnvelope } from '@shared/contract/conversationEnvelope';
+import { generateMessageId } from '@shared/utils/id';
 import { ErrorBoundary } from '../../ErrorBoundary';
 import { ChatTraceFallback } from './ChatTraceFallback';
 import { isSessionTurnActiveNow } from '../../../hooks/useSessionTurnActive';
 import { useSessionStore } from '../../../stores/sessionStore';
+import { enqueueQueuedInput, notifyViewEnqueue } from '../../../services/queuedInputClient';
 
 interface McpAppConversation {
   sessionId: string;
@@ -29,14 +31,20 @@ export function McpAppConversationProvider({ children, sessionId, buildEnvelope,
       sessionId,
       async sendText(serverName, text) {
         if (useSessionStore.getState().currentSessionId !== sessionId
-          || isSessionTurnActiveNow(sessionId) || sending.current.has(sessionId)) return false;
+          || sending.current.has(sessionId)) return false;
         sending.current.add(sessionId);
         try {
-          return await send({
+          const envelope: ConversationEnvelope = {
             ...buildEnvelope(text),
             sessionId,
             context: { mcpAppSource: serverName, memoryTainted: true },
-          });
+          };
+          if (isSessionTurnActiveNow(sessionId)) {
+            await enqueueQueuedInput(generateMessageId(), sessionId, envelope);
+            notifyViewEnqueue(sessionId);
+            return true;
+          }
+          return await send(envelope);
         } finally {
           sending.current.delete(sessionId);
         }
