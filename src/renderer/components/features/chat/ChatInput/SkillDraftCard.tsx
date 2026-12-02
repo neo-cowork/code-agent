@@ -31,8 +31,8 @@ interface SkillDraftSummary {
 
 /** 标题展示上限（含末尾省略号），超出时英文按词边界截断，CJK 按字截断 */
 const MAX_TITLE_CHARS = 40;
-const CLAUSE_BREAK_RE = /(?:[。；;！!？?—，,]|\.(?=\s|$))/;
-const LEADING_CLAUSE_PUNCT_RE = /^[。；;！!？?—，,.\s]+/;
+const CLAUSE_BREAK_RE = /(?:[。；;！!？?—，,：:]|\.(?=\s|$))/;
+const LEADING_CLAUSE_PUNCT_RE = /^[。；;！!？?—，,：:.\s]+/;
 const LATIN_WORD_CHAR_RE = /[A-Za-z0-9\u00C0-\u024F'-]/;
 const TRAILING_LATIN_WORD_RE = /[A-Za-z0-9\u00C0-\u024F'-]+$/;
 
@@ -166,7 +166,7 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
       return;
     }
     setExpandedId(draftId);
-    if (typeof bodies[draftId] === 'string') return;
+    if (Object.hasOwn(bodies, draftId) && bodies[draftId] !== null) return;
     setBodies((prev) => ({ ...prev, [draftId]: undefined }));
     try {
       const body = await ipcService.invoke(SKILL_CHANNELS.DRAFT_READ, draftId);
@@ -266,7 +266,7 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
               <Button
                 type="button"
                 size="sm"
-                leftIcon={<Check />}
+                leftIcon={<Check className="size-3.5" />}
                 loading={busyId === draft.id}
                 disabled={busyId !== null}
                 onClick={() => void handleConfirm(draft.id)}

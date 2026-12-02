@@ -184,7 +184,7 @@ describe('SkillDraftCard', () => {
 const previewDraft = {
   id: 'quotes-draft',
   name: 'compare-quotes',
-  description: '采购比价流程',
+  description: '采购比价流程：核对报价与付款条件',
   toolSequence: [],
   occurrences: 0,
   origin: 'user-described' as const,
@@ -202,6 +202,7 @@ it('loads the body on Preview and hides it without resolving the draft', async (
   const onResolved = vi.fn();
   renderDom(<SkillDraftCard drafts={[previewDraft]} onResolved={onResolved} onDismiss={() => {}} />);
   expect(screen.getByText('根据你的描述起草')).toBeTruthy();
+  expect(screen.getByTestId('skill-draft-title').textContent).toBe('采购比价流程');
   expect(invoke).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole('button', { name: '预览' }));

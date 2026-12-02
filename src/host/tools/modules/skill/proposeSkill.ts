@@ -61,8 +61,9 @@ export const proposeSkillModule: ToolModule<Record<string, unknown>, string> = {
           ok: true,
           output:
             'The skill draft is ready and will be saved as a skill only after the user confirms. ' +
-            'Explain this in the user’s language, using the workflow’s readable title. ' +
-            'Do not assert that the card is visible. Ask the user to tell you if they cannot see the preview.',
+            'Use the workflow’s readable title and the user’s language. Tell the user to use the draft’s Accept action (采纳 in Chinese) to save it. ' +
+            'Do not ask them to confirm by replying in chat. Do not assert that the card is visible. ' +
+            'Ask the user to tell you if they cannot see the preview.',
         };
       },
     };
