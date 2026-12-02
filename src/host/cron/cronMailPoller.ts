@@ -245,7 +245,8 @@ export class CronMailPoller {
     const state = this.states.get(jobId);
     if (!state) return;
     const schedule = definition && mailScheduleOf(definition);
-    if (!schedule) {
+    // 邮件转交专家关掉期间不留内存水位：再打开时从持久水位重来（打开那一刻收件箱里的邮件只播种）。
+    if (!schedule || (schedule.connector === 'mailbox' && !definition?.enabled)) {
       this.states.delete(jobId);
       return;
     }

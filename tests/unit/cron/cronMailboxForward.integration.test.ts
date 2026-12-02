@@ -470,7 +470,7 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed', 'completed']));
   });
 
-  it('turning the feature off disables the job and no more mail runs', async () => {
+  it('turning the feature off stops runs; turning it on again only seeds what arrived meanwhile', async () => {
     const jobId = await enable();
     await seed();
     await saveMailboxForwardCard({ enabled: false, allowedSenders: [ADDRESS], defaultRoleId: '', replyWithResult: false });
@@ -478,5 +478,18 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     state.inbox.push(mail(4, 'after off'));
     await vi.advanceTimersByTimeAsync(POLL_MS * 2 + BATCH_MS + RUN_GAP_MS);
     expect(executions(jobId)).toEqual([]);
+
+    state.logs = [];
+    expect(await enable()).toBe(jobId);
+    await vi.advanceTimersByTimeAsync(CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS);
+    await vi.waitFor(() => expect(forwardLogs().some((line) => line.includes('mail-forward seeded'))).toBe(true));
+    expect(forwardLogs()).toContain(`INFO mail-forward seeded job=${jobId} uidValidity=${UID_VALIDITY} count=4 cause=binding-changed`);
+    await vi.advanceTimersByTimeAsync(BATCH_MS + RUN_GAP_MS);
+    expect(executions(jobId)).toEqual([]);
+    state.inbox.push(mail(5, 'after on again'));
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+    await vi.waitFor(() => expect(executions(jobId)).toHaveLength(1));
+    expect(JSON.parse(executions(jobId)[0].trigger_json).eventIds).toEqual([keyOf(5)]);
   });
 });

@@ -16,8 +16,11 @@ import { getHostUiLocale } from '../config/hostUiLocale';
 import { parseMailboxForwardInput, readMailboxForward, saveMailboxForward } from '../connectors/mailbox/forwardSettings';
 import { getMailboxStore } from '../connectors/mailbox/store';
 import { createLogger } from '../services/infra/logger';
+import { sqliteCronMailWatermarkStore } from './cronMailWatermarkStore';
 
 const logger = createLogger('MailForward');
+/** Saved in place of a real binding when the feature is switched on again: never matches, so the next poll seeds. */
+const REARMED_BINDING = 'rearmed';
 
 function isForwardJob(job: CronJobDefinition): boolean {
   return job.metadata?.[MAILBOX_FORWARD.JOB_METADATA_KEY] === true;
@@ -68,6 +71,11 @@ async function syncMailboxForwardJob(): Promise<void> {
     schedule.type !== 'event' || schedule.source !== 'connector' || schedule.connector !== 'mailbox'
     || schedule.accountId.toLowerCase() !== address?.toLowerCase()
   );
+  if (wanted && !existing.enabled) {
+    // Switched on again: what arrived while it was off is "mail already in the inbox" too. Unbind the
+    // saved watermark so the first poll only seeds (the poller dropped its in-memory state when it went off).
+    sqliteCronMailWatermarkStore.save(existing.id, REARMED_BINDING, [], Date.now());
+  }
   if (rebind || existing.enabled !== wanted) {
     await service.updateJob(existing.id, {
       ...(rebind && address ? { schedule: forwardSchedule(address), scheduleType: 'event' as const } : {}),
