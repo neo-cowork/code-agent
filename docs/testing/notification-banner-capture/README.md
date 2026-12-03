@@ -65,7 +65,7 @@ rg 'Notification dispatched to renderer|Notification delivered natively|Client O
   ~/.code-agent-dev/logs/code-agent-YYYY-MM-DD.log
 ```
 
-记录同一时间窗中 `NotificationService` 的派送行及其 `intent`。走渲染层时，再看同一时间窗的 `Client OS notification delivery`。安装包的系统派送应有 `dispatched:true`。出现 `suppressed-focused` 表示对应窗口当时仍有焦点，保持 Dev 在后台再试。自动化浏览器也可能单独报 `mode:web`，需以桌面系统派送记录和实际通知为准。
+记录同一时间窗中 `NotificationService` 的派送行及其 `intent`。走渲染层时，再看同一时间窗的 `Client OS notification delivery`。安装包的系统派送应有 `dispatched:true`。如果桌面只报 `suppressed-focused`，让 Dev 失去焦点后再试。多个窗口会分别回报，可能同窗出现 `suppressed-focused` 或 `mode:web`。以桌面 `dispatched:true` 和实际通知确认截图所对应的派送。
 
 ## 4. 实点菜单栏时钟，截取通知卡片
 
@@ -102,7 +102,7 @@ mini 的 `~/bin/as-node.sh` 引用的 Node 路径已经不存在。实测通过�
 
 2026-12-02，Dev 1 安装包提交为 `36c99c1`。当前包收到额度或限流响应（1308/429）后，`cron_executions` 仍写入 `status=completed`、`error=null`，只派送 `task_complete`。因此目前无法截到额度或限流失败横幅。预计由 `N-FIX-TASK-COMPLETED-STATUS-IGNORES-OUTCOME-SYSTEMIC` 修复。修复随安装包发布后，由父单 `N-CRON-FAIL-PLAIN-FU1` 的真机验收截取 `cron-quota-banner.png`。
 
-[实拍完成通知样图](agent-neo-dev-banner-sample.png)来自上述 Dev 1 安装包。逐字抄录如下。
+[实拍完成通知样图](agent-neo-dev-banner-sample.png)来自上述 Dev 1 安装包。为复核 1308/429，本次还按[额度失败取证流程](../notification-banner-capture.md)把智谱临时接到了本机 stub。样图逐字抄录如下。
 
 - 标题 `任务完成 - [定时] 通知截图测试`
 - 正文 `定时任务已完成 耗时: 28 秒`
