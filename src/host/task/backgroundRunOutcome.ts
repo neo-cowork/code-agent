@@ -16,8 +16,9 @@ import {
   type SessionTaskResultStatusWordLocale,
 } from '../../shared/constants/sessionCommandCenter';
 import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
+import { dropOutcomeMarkerLines, TASK_OUTCOME_MARKER } from './taskOutcomeMarkerStrip';
 
-const OUTCOME_MARKER = '__NEO_TASK_OUTCOME__';
+const OUTCOME_MARKER = TASK_OUTCOME_MARKER;
 const OUTCOME_REASON_MAX_CHARS = 300;
 
 export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLocale): string {
@@ -34,6 +35,67 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
 }
 
 const OUTCOME_STATUSES = new Set(['done', 'partial', 'failed']);
+
+/** 剥掉含结局标记的行；若标记独占一个代码块围栏，连同变空的围栏一起去掉。 */
+export function stripTaskOutcomeMarker(text: string): string {
+  if (!text.includes(OUTCOME_MARKER)) return text;
+  return dropOutcomeMarkerLines(text).trim();
+}
+
+function cloneWithDescriptors<T extends object>(source: T): T {
+  return Object.create(
+    Object.getPrototypeOf(source) as object | null,
+    Object.getOwnPropertyDescriptors(source),
+  ) as T;
+}
+
+/**
+ * 返回剥掉结局标记后的助手消息副本（绝不原地修改调用方对象，且保留不可枚举 symbol 标记）。
+ * 用于持久化入口与事件出口：orchestrator 内存里的原始消息仍保留标记供 resolveBackgroundRunTerminal 读取。
+ */
+export function withoutTaskOutcomeMarker<T extends Partial<Message>>(message: T): T {
+  if (message.role !== undefined && message.role !== 'assistant') return message;
+
+  const content = typeof message.content === 'string' ? stripTaskOutcomeMarker(message.content) : message.content;
+  const thinking = typeof message.thinking === 'string' ? stripTaskOutcomeMarker(message.thinking) : message.thinking;
+  const reasoning = typeof message.reasoning === 'string' ? stripTaskOutcomeMarker(message.reasoning) : message.reasoning;
+
+  let contentParts = message.contentParts;
+  let partsChanged = false;
+  if (Array.isArray(message.contentParts)) {
+    const nextParts: NonNullable<Message['contentParts']> = [];
+    for (const part of message.contentParts) {
+      if (part.type === 'text' && part.text.includes(OUTCOME_MARKER)) {
+        const stripped = stripTaskOutcomeMarker(part.text);
+        if (stripped !== part.text) {
+          partsChanged = true;
+          if (stripped.length > 0) {
+            nextParts.push({ ...part, text: stripped });
+          }
+          continue;
+        }
+      }
+      nextParts.push(part);
+    }
+    if (partsChanged) contentParts = nextParts;
+  }
+
+  if (
+    content === message.content
+    && thinking === message.thinking
+    && reasoning === message.reasoning
+    && !partsChanged
+  ) {
+    return message;
+  }
+
+  const copy = cloneWithDescriptors(message);
+  if (content !== message.content) copy.content = content;
+  if (thinking !== message.thinking) copy.thinking = thinking;
+  if (reasoning !== message.reasoning) copy.reasoning = reasoning;
+  if (partsChanged) copy.contentParts = contentParts;
+  return copy;
+}
 
 /** 剥掉含标记的行；能读出结局时一并返回。标记只认第一行，别处出现的标记行只剥不认。 */
 function extractTaskOutcome(text: string | undefined): { text: string; outcome?: TaskOutcome } {
@@ -53,7 +115,7 @@ function extractTaskOutcome(text: string | undefined): { text: string; outcome?:
       // 标记坏了：仍然剥掉，不当作任何结局。
     }
   }
-  const kept = lines.filter((line) => !line.includes(OUTCOME_MARKER)).join('\n').trim();
+  const kept = stripTaskOutcomeMarker(source);
   return { text: kept, ...(outcome ? { outcome } : {}) };
 }
 

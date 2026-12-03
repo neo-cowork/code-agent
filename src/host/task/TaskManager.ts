@@ -46,6 +46,7 @@ import { stopSessionBackgroundWork } from './sessionBackgroundStop';
 import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
 import { resolveBackgroundRunTerminal } from './backgroundRunOutcome';
+import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
 import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
@@ -149,6 +150,7 @@ export class TaskManager extends EventEmitter {
   // Per-session turnState for message aggregation (moved from createAgentRuntime)
   private turnStateBySession: Map<string, TurnState> = new Map();
   private messageDeltaAccumulator = new MessageDeltaAccumulator();
+  private outcomeEventFilter = new BackgroundRunEventFilter();
 
   constructor(config: Partial<TaskManagerConfig> = {}) {
     super();
@@ -426,6 +428,7 @@ export class TaskManager extends EventEmitter {
       }
     } finally {
       this.backgroundRuns.delete(taskId);
+      this.outcomeEventFilter.clear(taskId);
       for (const [requestId, ownerTaskId] of this.backgroundPermissionOwners) {
         if (ownerTaskId === taskId) this.backgroundPermissionOwners.delete(requestId);
       }
@@ -1275,25 +1278,30 @@ export class TaskManager extends EventEmitter {
     if (event.type === 'message_delta' && !snapshot) {
       return;
     }
+    const outbound = this.outcomeEventFilter.apply(eventKey, event);
+    if (outbound.length === 0) return;
+
     const finalSnapshot = (
       event.type === 'turn_end'
       || event.type === 'agent_complete'
       || event.type === 'agent_cancelled'
     )
-      ? this.messageDeltaAccumulator.getSnapshot(eventKey, true)
+      ? stripTaskOutcomeSnapshot(this.messageDeltaAccumulator.getSnapshot(eventKey, true))
       : null;
+    const cleanSnapshot = stripTaskOutcomeSnapshot(snapshot) ?? finalSnapshot;
 
-    if (finalSnapshot) {
-      this.onAgentEvent!(sessionId, { type: 'message_snapshot', data: finalSnapshot });
+    for (const out of outbound) {
+      if (out === outbound[outbound.length - 1] && finalSnapshot) {
+        this.onAgentEvent?.(sessionId, { type: 'message_snapshot', data: finalSnapshot });
+      }
+      // Auxiliary lifecycle events must not change the foreground session's
+      // running state; task observers still receive the complete lifecycle.
+      if (!isAuxiliaryLifecycle(sessionId, eventKey, out)) {
+        this.onAgentEvent?.(sessionId, out);
+      }
+      this.notifyAgentEventObservers(sessionId, out, eventKey === sessionId ? undefined : eventKey);
+      await this.persistEventToSession(sessionId, out, cleanSnapshot, eventKey);
     }
-    // Auxiliary lifecycle events must not change the foreground session's
-    // running state; task observers still receive the complete lifecycle.
-    if (!isAuxiliaryLifecycle(sessionId, eventKey, event)) {
-      this.onAgentEvent!(sessionId, event);
-    }
-    this.notifyAgentEventObservers(sessionId, event, eventKey === sessionId ? undefined : eventKey);
-
-    await this.persistEventToSession(sessionId, event, snapshot ?? finalSnapshot, eventKey);
 
     if (finalSnapshot) {
       this.messageDeltaAccumulator.clear(eventKey);
@@ -1355,6 +1363,7 @@ export class TaskManager extends EventEmitter {
 
     // 清理 turn state，防止内存泄漏
     this.turnStateBySession.delete(sessionId);
+    this.outcomeEventFilter.clear(sessionId);
     this.activeModelSpecs.delete(sessionId);
 
     // 更新状态
