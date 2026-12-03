@@ -4798,6 +4798,8 @@ fn main() {
                 );
                 // 默认 `cargo tauri dev`（beforeDevCommand 先起 webServer）走的就是这条：
                 // 不记预检的话 boot 诊断的 resources 恒为空。只记诊断，不拦启动。
+                // 根按 candidate_roots 推断（与 spawn 路径同一解析），不保证就是在跑的那个
+                // webServer 的根：8180 上是别的服务时，这里记的只是本工程的资源状态。
                 let resource_dir = app.path().resource_dir().ok().map(strip_verbatim_prefix);
                 let resolved = resolve_server_script(app.handle());
                 let (resources, issue) =
