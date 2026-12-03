@@ -454,49 +454,17 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
 }));
 
 let authSubscriptions: Array<(() => void) | undefined> = [];
+/** 每应用一次带身份的 auth 事件（signed_in / signed_out / user_updated）就 +1 */
+let appliedAuthEventGeneration = 0;
 
 // Initialize auth store: load status and set up event listeners
 export async function initializeAuthStore(): Promise<void> {
   const store = useAuthStore.getState();
 
-  // Load current auth status
-  try {
-    const status = await invokeDomain<AuthStatus>(IPC_DOMAINS.AUTH, 'getStatus');
-    if (status) {
-      const wasResolved = useAuthStore.getState().hasResolvedStatus;
-      const prevUserId = useAuthStore.getState().user?.id ?? null;
-      store.setUser(status.user);
-      store.setAuthStatusMeta(status);
-      if (status.user) {
-        if (status.analyticsDistinctId) identifyRenderer(status.analyticsDistinctId);
-        void reloadSessionsForAuthenticatedUser({
-          principalChanged: wasResolved ? prevUserId !== status.user.id : false,
-        });
-      } else {
-        resetRendererIdentity();
-      }
-    }
-  } catch (error) {
-    useAuthStore.setState((state) => ({
-      statusLoadFailed: true,
-      statusLoadFailureCount: state.statusLoadFailureCount + 1,
-    }));
-    logger.error('Failed to load auth status', error);
-  } finally {
-    store.setLoading(false);
-    useAuthStore.setState({ hasResolvedStatus: true });
-  }
-
-  // Load sync status
-  try {
-    const syncStatus = await invokeDomain<SyncStatus>(IPC_DOMAINS.SYNC, 'getStatus');
-    if (syncStatus) {
-      store.setSyncStatus(syncStatus);
-    }
-  } catch (error) {
-    logger.error('Failed to load sync status', error);
-  }
-
+  // 先订阅、后读状态。SSE 不重放：旧顺序是「读完 AUTH / SYNC getStatus 才订阅」，冷启动时 host
+  // 恰在这两次读在途期间把过期登录降级成 signed_out（refresh_rejected_session_removed）的话，
+  // 那次广播就落在缝里丢了——过期提示照弹（SessionExpiredNotice 挂载即订阅），侧栏却一直挂着
+  // 已失效的账号，「登录」要先点「退出登录」才出现（N-AUTH-SIGNOUT-LOOP-FU1）。
   authSubscriptions.forEach((unsubscribe) => unsubscribe?.());
   authSubscriptions = [];
 
@@ -505,7 +473,10 @@ export async function initializeAuthStore(): Promise<void> {
     if (event.type === 'signed_in' && event.user) {
       // 启动时 host 会对同一用户重复推 signed_in（缓存用户 → profile 验证完成）。
       // 只有登录主体真的变了才允许破坏性的会话清空重载，否则窗口可见后会闪。
+      // 订阅先于首次 getStatus：身份也可能先由事件落地，这「第一次」同上不算主体变化。
+      const wasResolved = useAuthStore.getState().hasResolvedStatus;
       const prevUserId = useAuthStore.getState().user?.id ?? null;
+      appliedAuthEventGeneration += 1;
       store.setUser(event.user);
       store.setLoading(false);
       useAuthStore.setState({ hasResolvedStatus: true });
@@ -515,9 +486,12 @@ export async function initializeAuthStore(): Promise<void> {
         authBackendAvailable: event.authBackendAvailable ?? true,
         hasCachedAdminClaim: event.hasCachedAdminClaim ?? false,
       });
-      void reloadSessionsForAuthenticatedUser({ principalChanged: prevUserId !== event.user.id });
+      void reloadSessionsForAuthenticatedUser({
+        principalChanged: prevUserId !== event.user.id && (wasResolved || prevUserId !== null),
+      });
     } else if (event.type === 'signed_out') {
       const prevUserId = useAuthStore.getState().user?.id ?? null;
+      appliedAuthEventGeneration += 1;
       store.setUser(null);
       useAuthStore.setState({ hasResolvedStatus: true });
       store.setAuthStatusMeta({
@@ -527,6 +501,7 @@ export async function initializeAuthStore(): Promise<void> {
       });
       void reloadSessionsForAuthenticatedUser({ principalChanged: prevUserId !== null });
     } else if (event.type === 'user_updated' && event.user) {
+      appliedAuthEventGeneration += 1;
       store.setUser(event.user);
     }
   }));
@@ -544,4 +519,48 @@ export async function initializeAuthStore(): Promise<void> {
       store.handlePasswordResetCallback(data.accessToken, data.refreshToken);
     }
   ));
+
+  // Load current auth status
+  const statusGeneration = appliedAuthEventGeneration;
+  try {
+    const status = await invokeDomain<AuthStatus>(IPC_DOMAINS.AUTH, 'getStatus');
+    // 这份快照早于在途期间应用的事件（订阅先于请求，事件一定更新）：采纳它会把刚被 signed_out
+    // 清掉的账号写回来。状态以事件为准，这次读作废。
+    if (appliedAuthEventGeneration === statusGeneration && status) {
+      const wasResolved = useAuthStore.getState().hasResolvedStatus;
+      const prevUserId = useAuthStore.getState().user?.id ?? null;
+      store.setUser(status.user);
+      store.setAuthStatusMeta(status);
+      if (status.user) {
+        if (status.analyticsDistinctId) identifyRenderer(status.analyticsDistinctId);
+        void reloadSessionsForAuthenticatedUser({
+          principalChanged: wasResolved ? prevUserId !== status.user.id : false,
+        });
+      } else {
+        resetRendererIdentity();
+      }
+    }
+  } catch (error) {
+    // 失败若已被其后的事件越过，身份其实已知（事件带来的），不算「账号服务不可达」。
+    if (appliedAuthEventGeneration === statusGeneration) {
+      useAuthStore.setState((state) => ({
+        statusLoadFailed: true,
+        statusLoadFailureCount: state.statusLoadFailureCount + 1,
+      }));
+    }
+    logger.error('Failed to load auth status', error);
+  } finally {
+    store.setLoading(false);
+    useAuthStore.setState({ hasResolvedStatus: true });
+  }
+
+  // Load sync status
+  try {
+    const syncStatus = await invokeDomain<SyncStatus>(IPC_DOMAINS.SYNC, 'getStatus');
+    if (syncStatus) {
+      store.setSyncStatus(syncStatus);
+    }
+  } catch (error) {
+    logger.error('Failed to load sync status', error);
+  }
 }
