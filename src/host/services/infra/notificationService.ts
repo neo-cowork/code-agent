@@ -139,6 +139,7 @@ interface NotificationDeliveryPayload {
   body: string;
   sessionId: string;
   jobId?: string;
+  connectorId?: string;
   markSessionUnread?: boolean;
   code?: string;
   siteOrigin?: string;
@@ -655,7 +656,7 @@ class NotificationService implements Disposable {
       type: 'cron_connector_lost',
       sessionId: '',
       ...text,
-      delivery: { urgent: true, code: CRON_CONNECTOR_LOST },
+      delivery: { urgent: true, code: CRON_CONNECTOR_LOST, connectorId: data.connectorId },
     });
   }
 

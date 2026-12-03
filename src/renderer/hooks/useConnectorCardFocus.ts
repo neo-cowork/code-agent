@@ -42,11 +42,14 @@ function getConnectorFocusDisplayName(id: string, t: I18nText): string {
   return id;
 }
 
-/** 落页横幅文案：引导来源用引导措辞（显示名），会话页保持原前缀但同样只展示显示名 */
+/** 落页横幅文案：按深链来源选择文案，只展示连接器显示名 */
 export function getConnectorFocusBannerText(focus: SettingsCapabilityFocus, t: I18nText): string {
   const name = getConnectorFocusDisplayName(focus.id, t);
   if (focus.source === 'onboarding') {
     return interpolate(t.onboarding.focusFromOnboarding, { name });
+  }
+  if (focus.source === 'cron-connector-lost') {
+    return t.connectorRequired.cronLostFocusBanner.replaceAll('{name}', () => name);
   }
   return `${t.settings.mcp.focusPromptPrefix}${name}`;
 }
