@@ -299,6 +299,11 @@ export function cronNotifyQuietRound(
   return true;
 }
 
+function firstCronReasonSentence(reason: string): string {
+  const boundary = /[。！？]|[.!?](?=\s|$)|\r?\n/.exec(reason);
+  return boundary ? reason.slice(0, boundary.index + (boundary[0].endsWith('\n') ? 0 : 1)).trim() : reason;
+}
+
 /**
  * 定时 agent 任务跑完后发完成通知（从 cronService 平移，逻辑不变）。
  * 只对生成了会话的 agent action 发——点击通知经 NOTIFICATION_CLICKED 跳到该 session。
@@ -347,7 +352,11 @@ export function notifyCronAgentExecution(
     const incomplete = succeeded && definition.runsOn !== 'cloud' && isIncompleteCronResult(execution.result);
     const digest = (execution.result as { digest?: unknown } | undefined)?.digest;
     // 模型写的原因（未完成时先摘要原因、再打扰原因）进系统通知前，过与被拒步骤摘要同一套脱敏。
-    const modelReason = (incomplete ? readCronDigestReason(digest) : undefined) ?? readCronAlertReason(execution.result);
+    const digestReason = incomplete ? readCronDigestReason(digest) : undefined;
+    const sentence = digestReason === undefined ? undefined : firstCronReasonSentence(digestReason);
+    const modelReason = sentence === undefined
+      ? readCronAlertReason(execution.result)
+      : sentence || CRON_RUN_INCOMPLETE_SUMMARY[locale];
     notificationService.notifyTaskComplete(
       {
         sessionId: execution.sessionId ?? '',
@@ -364,7 +373,7 @@ export function notifyCronAgentExecution(
               ? execution.error ?? copy.unknownError
               : cronFailureNoticeSentence(presentation.kind, locale)}`
             : undefined,
-        duration: execution.duration ?? 0,
+        duration: !permissionDenied && digestReason !== undefined ? undefined : execution.duration ?? 0,
         toolsUsed: [],
         succeeded,
         ...(incomplete ? { incomplete: true } : {}),

@@ -13,7 +13,7 @@ interface CronRunMessageSegment {
 }
 
 const CRON_MACHINE_BLOCK_SOURCE =
-  '<cron_(snapshot|alert|summary)\\s*>([\\s\\S]*?)<\\/cron_\\1\\s*>|<cron_(snapshot|alert|summary)\\b[^>]*>[\\s\\S]*$';
+  '<cron_(snapshot|alert|summary)\\s*>([\\s\\S]*?)<\\/cron_\\1\\s*>|<cron_(snapshot|alert|summary)\\b[^>]*>[\\s\\S]*$|\\[cron_summary\\s*\\]([\\s\\S]*?)\\[\\/cron_summary\\s*\\]';
 
 const ARTIFACT_LINE = /^\s*artifact:\s*(\S.*)?\s*$/i;
 const ARTIFACT_HEADER = /^\s*artifact:\s*/i;
@@ -58,9 +58,9 @@ export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
   let cursor = 0;
   for (const match of source.matchAll(pattern)) {
     const index = match.index ?? 0;
-    const closedKind = match[1]?.toLowerCase();
+    const closedKind = match[1]?.toLowerCase() ?? (match[4] === undefined ? undefined : 'summary');
     const kind = closedKind || match[3]?.toLowerCase() || '';
-    const summary = kind === 'summary' && closedKind ? summarySegment(match[2] ?? '') : null;
+    const summary = kind === 'summary' && closedKind ? summarySegment(match[2] ?? match[4]) : null;
     const hasSummary = summary && (summary.text || summary.artifacts.length > 0);
     if (index > cursor) {
       const prose = source.slice(cursor, index);
