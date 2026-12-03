@@ -81,6 +81,22 @@ export const DAG_SCHEDULER = {
 export const AUTH_TIMEOUTS = {
   /** 拉取 supabase session 的超时（启动后台校验与按需重校验共用） */
   SESSION_FETCH_MS: 5_000,
+  /**
+   * 会占住 auth-js 会话锁的 GoTrue 后台请求（refresh_token 刷新、取用户）的单次上限。挂住的刷新会让后面的
+   * getSession() 全部排队到 undici 默认的 300 s，所以要截断；但服务端可能已经轮换了 refresh token 只是回包慢，
+   * 中断后 auth-js 会用旧 token 重试，必须让第一次重试（上限 + 200 ms 退避）落在 GoTrue 的 refresh token
+   * 复用窗口（默认 10 s）内，否则会触发复用检测把整组会话作废。用户主动的登录/注册/找回密码不受此限。
+   */
+  SUPABASE_AUTH_REFRESH_MS: 8_000,
+  /** 认证后端健康探测（不占锁）的上限；须小于 SESSION_FETCH_MS，断网时「重试」仍在 5 s 预算内给出结果。 */
+  AUTH_BACKEND_PROBE_MS: 3_000,
+  /**
+   * 按需重校验超出 SESSION_FETCH_MS 但认证后端连得上时，再等同一个 getSession() 的时长。
+   * auth-js 在会话锁里按 200 ms 起翻倍的退避重试刷新（30 s 窗口内两次之间最长 12.8 s），
+   * 网络刚恢复时的「重试」可能正好落在退避里，或排在一个尚未到 SUPABASE_AUTH_REFRESH_MS 的挂起刷新后面；
+   * 5 s + 10 s 覆盖最长一次退避（12.8 s），也覆盖 8 s 上限 + 其后的退避（≤ 0.8 s）。
+   */
+  REVALIDATE_REACHABLE_EXTRA_MS: 10_000,
 } as const;
 
 /** 服务初始化超时 */
