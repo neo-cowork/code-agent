@@ -168,7 +168,12 @@ function OutboundMaskReceiptCard(props: {
   const receiptText = t.settings.outboundMaskReceipt;
   const lastRecord = props.records.length > 0 ? props.records[props.records.length - 1] : undefined;
   const replacements = lastRecord?.replacements ?? [];
-  // 汇总按种类计数（保持首次出现顺序）：「OPENAI_KEY 2, ENV_SECRET_ASSIGNMENT 1」。
+  // 种类 id 是内部名，用户只看人话；表里没有的（含 constructor 这类原型键）统一落「其他敏感信息」。
+  const kindLabel = (kind: string): string =>
+    Object.prototype.hasOwnProperty.call(receiptText.kindLabels, kind)
+      ? (receiptText.kindLabels as Record<string, string>)[kind]
+      : receiptText.otherKind;
+  // 汇总按种类计数（保持首次出现顺序）：「OpenAI 密钥 2, 配置里的密钥 1」；分组仍按原始种类 id。
   const kindCounts: Array<[string, number]> = [];
   for (const replacement of replacements) {
     const existing = kindCounts.find(([kind]) => kind === replacement.kind);
@@ -180,7 +185,7 @@ function OutboundMaskReceiptCard(props: {
     .replace(
       '{breakdown}',
       kindCounts
-        .map(([kind, count]) => receiptText.kindCount.replace('{kind}', kind).replace('{count}', String(count)))
+        .map(([kind, count]) => receiptText.kindCount.replace('{kind}', kindLabel(kind)).replace('{count}', String(count)))
         .join(', '),
     );
   const metaLine = [
@@ -218,7 +223,7 @@ function OutboundMaskReceiptCard(props: {
               <ul className="space-y-1">
                 {replacements.map((replacement, index) => (
                   <li key={`${replacement.placeholder}-${index}`} className="flex flex-wrap items-baseline gap-2 text-xs">
-                    <span className="font-mono text-zinc-300">{replacement.kind}</span>
+                    <span className="text-zinc-300">{kindLabel(replacement.kind)}</span>
                     <span className="text-zinc-600">→</span>
                     <span className="break-all font-mono text-zinc-400">{replacement.placeholder}</span>
                   </li>
