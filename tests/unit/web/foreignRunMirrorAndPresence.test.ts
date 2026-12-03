@@ -13,8 +13,7 @@ import {
 import { AgentRunController } from '../../../src/web/routes/agentRunController';
 import { registerAdminChannels } from '../../../src/host/ipc/channelAccessPolicy';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
-import { DEFAULT_SETTINGS } from '../../../src/shared/constants';
-import type { AgentEvent } from '../../../src/shared/contract';
+import type { AgentEvent, AppSettings } from '../../../src/shared/contract';
 
 function fakeResponse(): { res: Response; frames: string[] } {
   const frames: string[] = [];
@@ -154,9 +153,14 @@ describe('N-FIX-WEB-CLIENT-FOREIGN-RUN-CARD-NOT-RENDERED: SSE exclusion, direct-
     vi.useFakeTimers();
     const events: AgentEvent[] = [];
     const island = new OrchestratorPermissionIsland({
-      getSettings: () => ({ ...DEFAULT_SETTINGS }),
+      getSettings: () => ({
+        permissions: {
+          autoApprove: { read: true, write: false, execute: false, network: false },
+          devModeAutoApprove: false,
+        },
+      }) as unknown as AppSettings,
       isDevModeAutoApproveEnabled: () => false,
-      getExecutionTopology: () => ({ kind: 'local' }),
+      getExecutionTopology: () => 'main',
       hasApprovalUi: () => hasInteractiveSSEClient(),
       onEvent: (event) => events.push(event),
     });
@@ -170,7 +174,7 @@ describe('N-FIX-WEB-CLIENT-FOREIGN-RUN-CARD-NOT-RENDERED: SSE exclusion, direct-
       forceConfirm: true,
       details: { path: '/tmp/outside.md' },
       timestamp: Date.now(),
-    });
+    } as Parameters<typeof island.requestPermission>[0]);
 
     // Advance past the unattended fail-closed timeout (60s)
     await vi.advanceTimersByTimeAsync(65_000);
