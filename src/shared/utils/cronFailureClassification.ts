@@ -221,6 +221,7 @@ export function stripCronModelHttpStatus(text: string): string {
  * 落库用的失败原文。重试包装只留 "Retry stopped…"，服务商报文在 cause.responseBody 上；
  * 不把那段拼回来，执行详情就看不到 1308 / next_flush_time。
  * 普通 Error 没有 cause 时结果等于 message，登录墙码保持原样。
+ * 与模型错误诊断共用 statusCode/status 的读取口径，覆盖中间包装器和服务商错误。
  * 例外：云端调度器不可用的固定句是终点——cause 里是英文原始报文，拼进 execution.error
  * 会让中文界面中英混排（FB-547）；底因由 CronCloudRuntime.runJob 落 console.warn。
  */
