@@ -18,7 +18,7 @@ const GLM_WITH_FLUSH = [
 ].join('\n');
 
 const GLM_WITHOUT_FLUSH = '{"error":{"code":"1308","message":"usage limit reached"}}';
-const ZHIPU_AUTH_BODY = '{"error":{"code":"1000","message":"身份认证失败"}}';
+const ZHIPU_AUTH_BODY = '{"error":{"code":"1000","message":"身份验证失败。"}}';
 
 function providerError(statusCode: number, message = 'Request rejected', responseBody?: string, cause?: Error) {
   return new APICallError({
@@ -33,7 +33,7 @@ function providerError(statusCode: number, message = 'Request rejected', respons
 
 describe('cronFailureSourceText HTTP status', () => {
   it('classifies a Zhipu APICallError 401 as auth, including when wrapped', () => {
-    const error = providerError(401, '身份认证失败', ZHIPU_AUTH_BODY);
+    const error = providerError(401, '身份验证失败。', ZHIPU_AUTH_BODY);
     for (const failure of [error, new Error('Scheduled run failed', { cause: error })]) {
       const text = cronFailureSourceText(failure);
       expect(classifyCronFailure(text)).toEqual({ kind: 'auth' });
@@ -70,7 +70,7 @@ describe('cronFailureSourceText HTTP status', () => {
 
   it('stops at the cloud-unavailable sentence before a 401 cause', () => {
     const text = cronFailureSourceText(new Error(CRON_CLOUD_UNAVAILABLE_MESSAGE_EN, {
-      cause: providerError(401, '身份认证失败', ZHIPU_AUTH_BODY),
+      cause: providerError(401, '身份验证失败。', ZHIPU_AUTH_BODY),
     }));
     expect(text).toBe(CRON_CLOUD_UNAVAILABLE_MESSAGE_EN);
     expect(classifyCronFailure(text)).toEqual({ kind: 'cloud_unavailable' });

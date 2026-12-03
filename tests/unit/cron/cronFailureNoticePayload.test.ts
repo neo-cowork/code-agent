@@ -200,11 +200,11 @@ describe('notifyCronAgentExecution 失败载荷', () => {
     });
     try {
       const error = new APICallError({
-        message: '身份认证失败',
+        message: '身份验证失败。',
         url: 'https://api.example.test/v1/chat/completions',
         requestBodyValues: {},
         statusCode: 401,
-        responseBody: '{"error":{"code":"1000","message":"身份认证失败"}}',
+        responseBody: '{"error":{"code":"1000","message":"身份验证失败。"}}',
       });
       for (const failure of [error, new Error('Scheduled run failed', { cause: error })]) {
         notifyCronAgentExecution(
