@@ -599,6 +599,7 @@ export class SessionCommandCenter {
         },
         undefined,
         task.workspaceScope,
+        task.title,
       ).catch(failLaunch);
     } catch (error) {
       failLaunch(error);
