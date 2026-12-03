@@ -378,7 +378,7 @@ describe('outboundSecretMask ② 流式还原与尾巴驻留', () => {
     // reasoning 到来不冲文本尾巴：`hello ` 先发，`{{SEC` 仍扣着等下一条 text，最后拼回
     expect(reasoningChunks(chunks)).toEqual(['thinking hard']);
     expect(chunkTypes(chunks)).toEqual(['text', 'reasoning', 'text', 'complete']);
-    expect(chunks.filter((chunk) => typeof chunk !== 'string' && chunk.type === 'text').map((chunk) => chunk.content))
+    expect(chunks.filter((chunk): chunk is StreamChunk => typeof chunk !== 'string' && chunk.type === 'text').map((chunk) => chunk.content))
       .toEqual(['hello ', '{{SECRET_X}}']);
     // 未知完整占位符不还原，原样拼回
     expect(joinedText(chunks)).toBe('hello {{SECRET_X}}');
