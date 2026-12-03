@@ -92,6 +92,12 @@ describe('useConnectorCardFocus', () => {
     expect(view.queryByText(/From the session page/)).toBeNull();
   });
 
+  it('scrolls the cron target only as far as needed to keep the banner in view', () => {
+    render(<FocusHarness focus={{ kind: 'connector', id: 'feishu', nonce: 4, source: 'cron-connector-lost' }} />);
+
+    expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ behavior: 'smooth', block: 'nearest' });
+  });
+
   it('focus 清空后撤高亮环', async () => {
     const { rerender } = render(React.createElement(FocusHarness, {
       focus: { kind: 'connector', id: 'mail', nonce: 3 },

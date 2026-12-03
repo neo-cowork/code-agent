@@ -58,6 +58,7 @@ export function useConnectorCardFocus(focus: SettingsCapabilityFocus | null): vo
   const connectorFocus = focus?.kind === 'connector' ? focus : null;
   const connectorId = connectorFocus?.id ?? null;
   const nonce = connectorFocus?.nonce ?? null;
+  const scrollBlock = connectorFocus?.source === 'cron-connector-lost' ? 'nearest' : 'center';
 
   useEffect(() => {
     if (!connectorId) return;
@@ -81,7 +82,7 @@ export function useConnectorCardFocus(focus: SettingsCapabilityFocus | null): vo
       decorated = card;
       card.setAttribute('data-connector-focus', 'true');
       card.classList.add(CONNECTOR_FOCUS_RING_CLASS);
-      card.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      card.scrollIntoView?.({ behavior: 'smooth', block: scrollBlock });
     };
     settle();
     if (!decorated) timer = window.setInterval(settle, CONNECTOR_CARD_POLL_MS);
@@ -90,5 +91,5 @@ export function useConnectorCardFocus(focus: SettingsCapabilityFocus | null): vo
       decorated?.classList.remove(CONNECTOR_FOCUS_RING_CLASS);
       decorated?.removeAttribute('data-connector-focus');
     };
-  }, [connectorId, nonce]);
+  }, [connectorId, nonce, scrollBlock]);
 }
