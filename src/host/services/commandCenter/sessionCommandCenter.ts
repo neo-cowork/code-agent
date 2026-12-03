@@ -661,7 +661,7 @@ export class SessionCommandCenter {
         ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap })
         : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.outcome || task.rawDetail) });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
-      await this.settle(task, 'failed', rawError);
+      await this.settle(task, 'failed', rawError, undefined, true);
       return;
     }
     if (event.type === 'task_cancelled') {
