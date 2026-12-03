@@ -138,6 +138,7 @@ export class OrchestratorPermissionIsland {
     hasApprovalUi,
     isDetachedRun = () => false,
     backgroundTaskLane = false,
+    backgroundTask,
     onEvent,
     injectedPendingApprovalRepo,
   }: {
@@ -147,6 +148,7 @@ export class OrchestratorPermissionIsland {
     hasApprovalUi: (request: PermissionRequest) => boolean;
     isDetachedRun?: () => boolean;
     backgroundTaskLane?: boolean;
+    backgroundTask?: PermissionRequest['backgroundTask'];
     onEvent: (event: AgentEvent) => void;
     injectedPendingApprovalRepo?: PendingApprovalRepository;
   }) {
@@ -156,6 +158,7 @@ export class OrchestratorPermissionIsland {
     this.hasApprovalUi = hasApprovalUi;
     this.isDetachedRun = isDetachedRun;
     this.backgroundTaskLane = backgroundTaskLane;
+    this.backgroundTask = backgroundTask;
     this.onEvent = onEvent;
     this.injectedPendingApprovalRepo = injectedPendingApprovalRepo;
   }
@@ -165,6 +168,7 @@ export class OrchestratorPermissionIsland {
   private readonly getExecutionTopology: () => ExecutionTopology;
   private readonly isDetachedRun: () => boolean;
   private readonly backgroundTaskLane: boolean;
+  private readonly backgroundTask: PermissionRequest['backgroundTask'];
   private readonly hasApprovalUi: (request: PermissionRequest) => boolean;
   private readonly onEvent: (event: AgentEvent) => void;
 
@@ -534,6 +538,7 @@ export class OrchestratorPermissionIsland {
       id: generatePermissionRequestId(),
       timestamp: Date.now(),
       ...(this.backgroundTaskLane ? { backgroundLane: true as const } : {}),
+      ...(this.backgroundTask ? { backgroundTask: this.backgroundTask } : {}),
     };
 
     // 执行侧溯源（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：host 内部字段，只喂
