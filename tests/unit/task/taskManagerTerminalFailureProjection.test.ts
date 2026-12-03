@@ -196,6 +196,26 @@ describe('background terminal failure projection', () => {
     expect(wakeForegroundBrain).not.toHaveBeenCalled();
   });
 
+  it('reports a separate completed desktop action alongside the recorded payment', async () => {
+    const handback = sensitiveStepHandbackResolution({ kind: 'payment', elementLabel: 'Pay now' }, 'done_by_user');
+    const { card } = await runProjectedTask(runMessages({
+      calls: [
+        { id: 'favourite-click', name: 'mcp__cua-driver__click', success: true,
+          output: '✅ Performed AXPress on [1] AXButton "Add to favourites".' },
+        { id: 'payment-click', name: 'mcp__cua-driver__click', success: true, output: handback.result,
+          metadata: { ...handback.metadata, executionStarted: false } },
+      ],
+      conclusion: '__NEO_TASK_OUTCOME__{"status":"done","reason":"Both steps are done."}\nI added the headphones to favourites and clicked Pay now. Want me to click it again?',
+    }), 'completed', 'en');
+
+    expect(modelVisibleTaskResultContent(card)).toContain('Add to favourites');
+    expect(projectionState.addMessage.mock.calls.map((call) => call[1])).toContainEqual(expect.objectContaining({
+      role: 'assistant',
+      content: expect.stringMatching(/You completed the payment yourself\.[\s\S]*Add to favourites/),
+    }));
+    expect(card.content).not.toMatch(/clicked Pay now|click it again/);
+  });
+
   it.each([
     { outcome: 'done_by_user', expectedStatus: 'completed', receipt: '你亲手完成了付款。' },
     { outcome: 'skipped', expectedStatus: 'failed', receipt: '付款步骤已跳过。' },
@@ -227,7 +247,11 @@ describe('background terminal failure projection', () => {
     }), 'failed', 'en');
 
     expect(card.content).toContain('You completed the payment yourself.');
-    expect(card.content).toContain('The full request is still unfinished.');
+    expect(card.content).toContain('The receipt was unavailable.');
+    expect(projectionState.addMessage.mock.calls.map((call) => call[1])).toContainEqual(expect.objectContaining({
+      role: 'assistant',
+      content: expect.stringMatching(/You completed the payment yourself\.[\s\S]*The receipt was unavailable\./),
+    }));
   });
 
   it('does not count a hand-back as successful execution that clears a separate command failure', async () => {

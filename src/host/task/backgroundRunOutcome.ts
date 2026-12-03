@@ -7,6 +7,8 @@
 
 import type { Message } from '../../shared/contract';
 import type { TaskOutcome } from '../../shared/contract/backgroundTask';
+import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
+import { matchRawExecutionDetails } from '../../shared/replyEgressLeakDetect';
 import {
   formatSessionTaskDeliveryFailure,
   formatSessionTaskOutcomeNotDone,
@@ -29,7 +31,7 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
     'AskUserQuestion 是已经加载的核心工具。用户要求它时，第一步直接调用；不得先用 ToolSearch 查它或任何任务拆分工具，也不要把工具名或 JSON 当文字输出。',
     `收尾要求：你最后一条回复的第一行必须是结局标记 ${OUTCOME_MARKER}{"status":"done|partial|failed","reason":"一句大白话原因"}，下一行起才是写给用户的说明。`,
     'status：done = 交代的事全部做成；partial = 只做成一部分；failed = 没做成（文件不存在、命令失败、缺权限等）。reason 不含命令、路径、错误码。写完回复不等于任务完成，没做成就如实写 failed。',
-    '交回给用户的步骤：用户已亲手完成的步骤算已完成。你没有派发该动作，汇报时必须把它明确归给用户，不得重做或建议重做。若另有未完成工作，在结局 JSON 中加 "remainingWork":true，只说明该项工作。',
+    '交回给用户的步骤：用户已亲手完成的步骤算已完成。你没有派发该动作，不得重做或建议重做。宿主会另写交回回执。把你做成的其他事项与读到的结果写进结局 JSON 的 "otherWork":"给用户看的说明"，不提已交回的动作。若另有未完成工作，写 "remainingWork":true，并在 reason 只说哪项没完成。',
     locale === 'en'
       ? 'Write the reason and the note to the user in English.'
       : '结局标记里的 reason 和写给用户的说明都用中文。',
@@ -39,50 +41,95 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
 const OUTCOME_STATUSES = new Set(['done', 'partial', 'failed']);
 
 /** 剥掉含标记的行；能读出结局时一并返回。标记只认第一行，别处出现的标记行只剥不认。 */
-function extractTaskOutcome(text: string | undefined): { text: string; outcome?: TaskOutcome; remainingWork?: true } {
+function extractTaskOutcome(text: string | undefined): { text: string; outcome?: TaskOutcome; remainingWork?: true; otherWork?: string } {
   const source = text?.trim() ?? '';
   if (!source.includes(OUTCOME_MARKER)) return { text: source };
   const lines = source.split('\n');
   let outcome: TaskOutcome | undefined;
   let remainingWork: true | undefined;
+  let otherWork: string | undefined;
   const first = lines[0]?.trim() ?? '';
   if (first.startsWith(OUTCOME_MARKER)) {
     try {
-      const parsed = JSON.parse(first.slice(OUTCOME_MARKER.length)) as { status?: unknown; reason?: unknown; remainingWork?: unknown };
+      const parsed = JSON.parse(first.slice(OUTCOME_MARKER.length)) as Partial<Record<'status' | 'reason' | 'remainingWork' | 'otherWork', unknown>>;
       if (typeof parsed.status === 'string' && OUTCOME_STATUSES.has(parsed.status)) {
         const reason = typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, OUTCOME_REASON_MAX_CHARS) : '';
         outcome = { status: parsed.status as TaskOutcome['status'], ...(reason ? { reason } : {}) };
         if (parsed.remainingWork === true) remainingWork = true;
+        if (typeof parsed.otherWork === 'string') otherWork = parsed.otherWork.trim();
       }
     } catch {
       // 标记坏了：仍然剥掉，不当作任何结局。
     }
   }
   const kept = lines.filter((line) => !line.includes(OUTCOME_MARKER)).join('\n').trim();
-  return { text: kept, ...(outcome ? { outcome } : {}), ...(remainingWork ? { remainingWork } : {}) };
+  return { text: kept, outcome, remainingWork, otherWork };
+}
+
+const SENSITIVE_REPORT_TOPICS = {
+  payment: /付款|支付|扣款|付了|下单|订单已提交|\b(?:pay(?:ment|ing)?|paid|charged|(?:place[ds]?|submit(?:ted)?|confirm(?:ed)?)\s+(?:the\s+|your\s+|\d+\s+)?(?:test\s+)?orders?)\b/iu,
+  password: /密码|口令|\b(?:password|passphrase|passcode)\b/iu,
+  verification_code: /验证码|动态码|\b(?:verification code|security code|otp|2fa)\b/iu,
+  generic: /敏感步骤|\bsensitive step\b/iu,
+};
+const UNSAFE_HAND_BACK_REPORT = /再(?:点|试|做|执行)|重试|重复|确认点中|\b(?:retry|repeat|try again|(?:click|press|tap|submit) (?:it|again)|(?:clicked|pressed|tapped) (?:it|once|there)|click landed)\b/iu;
+const INTERNAL_CUA_REPORT = /元素编号|界面快照|坐标定位|控件树|终端命令|\b(?:AXPress|AXButton|element_index|element (?:index|number)|cua-driver|desktop accessibility|coordinates?|terminal commands?)\b/iu;
+
+function cleanIndependentReport(text: string | undefined, isSensitive: (text: string) => boolean): string {
+  return stripCardToolCallMarkup(text ?? '')
+    .split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/u)
+    .map((line) => line.trim())
+    .filter((line) => /[\p{L}\p{N}]/u.test(line) && !isSensitive(line)
+      && !UNSAFE_HAND_BACK_REPORT.test(line) && !INTERNAL_CUA_REPORT.test(line)
+      && !matchRawExecutionDetails(line).length)
+    .join('\n');
 }
 
 function resolveSensitiveStepReport(messages: readonly Message[], locale: SessionTaskResultStatusWordLocale) {
   const seen = new Set<string>();
   const lines: string[] = [];
+  const clickCalls = new Set<string>();
+  const clickedLabels = new Set<string>();
+  const sensitiveLabels = new Set<string>();
+  const sensitiveTopics = new Set<RegExp>();
   let onlyCompletedHandbacks = true;
   let hasIndependentWork = false;
   for (const message of messages) {
-    if (message.toolCalls?.some((call) => call.name !== 'ToolSearch' && !parseCuaToolName(call.name))) {
-      hasIndependentWork = true;
+    for (const call of message.toolCalls ?? []) {
+      const name = parseCuaToolName(call.name);
+      if (name === 'click') clickCalls.add(call.id);
+      if (!name && call.name !== 'ToolSearch') hasIndependentWork = true;
     }
     if (message.role !== 'tool') continue;
     for (const result of message.toolResults ?? []) {
       if (!result.success) hasIndependentWork = true;
       const { code, outcome, executionStarted, sensitiveStepKind } = result.metadata ?? {};
+      if (clickCalls.has(result.toolCallId) && result.success && code !== 'SENSITIVE_STEP_HANDBACK') {
+        const button = result.output?.match(/^✅ Performed AXPress on \[\d+\] AXButton "([^"\r\n]{1,100})"\.$/u)?.[1];
+        if (button) clickedLabels.add(button);
+      }
       if (!result.success || code !== 'SENSITIVE_STEP_HANDBACK' || executionStarted !== false
         || (outcome !== 'done_by_user' && outcome !== 'skipped') || seen.has(result.toolCallId)) continue;
       seen.add(result.toolCallId);
       onlyCompletedHandbacks &&= outcome === 'done_by_user';
+      const label = result.output?.match(/^SENSITIVE_STEP_[A-Z_]+ — I did NOT perform this step\. The user (?:completed|chose to skip) "([^"\r\n]+)" \(/u)?.[1];
+      if (label) sensitiveLabels.add(label.toLowerCase());
+      const topic = sensitiveStepKind === 'payment' || sensitiveStepKind === 'password' || sensitiveStepKind === 'verification_code'
+        ? sensitiveStepKind : 'generic';
+      sensitiveTopics.add(SENSITIVE_REPORT_TOPICS[topic]);
       lines.push(formatCuaSensitiveStepReport(locale, sensitiveStepKind, outcome));
     }
   }
-  return lines.length ? { report: lines.join('\n\n'), canSettleAsCompleted: onlyCompletedHandbacks && !hasIndependentWork } : undefined;
+  if (!lines.length) return undefined;
+  const isSensitive = (text: string) => [...sensitiveTopics].some((topic) => topic.test(text))
+    || [...sensitiveLabels].some((label) => text.toLowerCase().includes(label));
+  return {
+    receipt: lines.join('\n\n'),
+    clickedLabels: [...clickedLabels].filter((label) => cleanIndependentReport(label, isSensitive) === label),
+    isSensitive,
+    onlyCompletedHandbacks,
+    canSettleAsCompleted: onlyCompletedHandbacks && !hasIndependentWork,
+  };
 }
 
 type BackgroundRunTerminal = (
@@ -107,13 +154,20 @@ export function resolveBackgroundRunTerminal(input: {
   const parsed = extractTaskOutcome(input.finalText);
   const deliveryFailure = getTaskDeliveryFailure(messages, input.artifactCount);
   const handback = resolveSensitiveStepReport(messages, locale);
-  const sensitiveStepReport = handback?.report;
+  const independentDetail = handback && cleanIndependentReport(parsed.otherWork ?? parsed.text, handback.isSensitive);
+  const unfinishedDetail = handback && parsed.remainingWork && cleanIndependentReport(parsed.outcome?.reason, handback.isSensitive);
+  const clickDetails = handback?.clickedLabels
+    .filter((label) => !independentDetail?.toLowerCase().includes(label.toLowerCase()))
+    .map((label) => locale === 'zh' ? `Neo 已点选「${label}」。` : `Neo selected “${label}”.`);
+  const sensitiveStepReport = handback && [handback.receipt, ...(clickDetails ?? []), independentDetail, unfinishedDetail]
+    .filter(Boolean).join('\n\n');
   const reportField = sensitiveStepReport ? { sensitiveStepReport } : {};
   // A hand-back receipt proves the user's part only. Keep host failures and
   // independently unfinished work ahead of any correction to the child verdict.
   const outcome: TaskOutcome | undefined = handback
-    ? { status: parsed.remainingWork ? 'partial'
-      : !deliveryFailure && handback.canSettleAsCompleted ? 'done'
+    ? { status: parsed.remainingWork || !handback.onlyCompletedHandbacks ? 'partial'
+      : !deliveryFailure && handback.canSettleAsCompleted && parsed.outcome?.status === 'partial'
+        && parsed.outcome.reason && handback.isSensitive(parsed.outcome.reason) ? 'done'
         : parsed.outcome?.status ?? (deliveryFailure ? 'failed' : 'done') }
     : parsed.outcome;
   const text = sensitiveStepReport ?? parsed.text;
