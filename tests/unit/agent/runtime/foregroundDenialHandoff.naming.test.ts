@@ -98,13 +98,13 @@ describe('same-turn foreground handoff naming', () => {
     const task = await taskFromHandoff(CHINESE_REQUEST, ['  ', ' 删除桌面临时草稿 ', '整理会议纪要']);
     expect(task.title).toBe('把沙盒主目录桌面上的临时草稿删掉');
     expect(task.title).not.toMatch(/~\/|[~/\\]$/u);
-    expect(task.shortName).toBe('删除桌面');
+    expect(task.shortName).toBe('删除草稿');
     expect(task.shortName).not.toBe('交接');
   });
 
   it('uses the Chinese title without 把 when no description is provided', async () => {
     const task = await taskFromHandoff(CHINESE_REQUEST);
-    expect(task.shortName).toBe('沙盒主目');
+    expect(task.shortName).toBe('删掉草稿');
     expect(task.shortName).not.toBe('交接');
   });
 
@@ -114,7 +114,7 @@ describe('same-turn foreground handoff naming', () => {
     expect(task.title).toBe('delete the temp draft');
     expect(Array.from(task.title).length).toBeLessThanOrEqual(24);
     expect(task.title).not.toMatch(/[~/\\]/u);
-    expect(task.shortName).toBe('delete the');
+    expect(task.shortName).toBe('delete draft');
     expect(task.shortName).not.toMatch(/\p{Script=Han}/u);
   });
 
@@ -142,6 +142,12 @@ describe('same-turn foreground handoff naming', () => {
 
   it('skips a generic handoff description and names the action in the title', async () => {
     const task = await taskFromHandoff('请将桌面草稿归档', ['交接']);
-    expect(task.shortName).toBe('桌面草稿');
+    expect(task.shortName).toBe('归档草稿');
+  });
+
+  it('keeps the action and object from an English description with an article', async () => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(ENGLISH_REQUEST, ['Check the temp draft exists before deleting']);
+    expect(task.shortName).toBe('Check draft');
   });
 });

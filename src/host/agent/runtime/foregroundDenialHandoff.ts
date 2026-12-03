@@ -156,6 +156,11 @@ const HANDOFF_PATH = new RegExp(
   'giu',
 );
 const CJK_SPACE = /(?<=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]) (?=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}])/gu;
+const HANDOFF_WORDS = new Intl.Segmenter('zh', { granularity: 'word' });
+const SHORT_NAME_MAX_COMPACT = 4;
+const SHORT_NAME_MAX_LATIN = 24;
+const ENGLISH_OBJECT_END = /\b(?:to|at|from|in|under|into|on|with|of|for|before|after|then|and|exists?|contains?)\b/i;
+const ENGLISH_FILLER_WORD = /^(?:a|an|the|this|that|my|your|it|if|whether)$/i;
 
 function fallbackHandoffName(): string {
   return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
@@ -183,14 +188,49 @@ function handoffTitle(userText: string): string {
   return title.replace(/[\s\p{P}~]+$/u, '') || fallbackHandoffName();
 }
 
+/** Feed the delegate normalizer whole action and object words within its word and character limits. */
+function compactHandoffShortName(text: string): string {
+  const phrase = text.replace(HANDOFF_PATH, ' ').split(/[，、；：。！？,;!?]/u, 1)[0].trim();
+  if (/^\p{sc=Han}/u.test(phrase)) {
+    const objectFirst = /^[把将]/u.test(phrase);
+    const clause = phrase.replace(/^[把将]\s*/u, '').split(/(?:是否|并且?|然后)/u, 1)[0];
+    const words = Array.from(HANDOFF_WORDS.segment(clause))
+      .filter(({ isWordLike, segment }) => isWordLike && /^\p{sc=Han}+$/u.test(segment) && !/^[的了我你]$/u.test(segment))
+      .map(({ segment }) => segment);
+    const actionEdge = objectFirst ? words.reverse() : words;
+    let action = actionEdge.shift() ?? '';
+    if (action.length === 1 && actionEdge.length > 1 && actionEdge[0].length === 1) {
+      const adjacent = actionEdge.shift();
+      action = objectFirst ? adjacent + action : action + adjacent;
+    }
+    const object = objectFirst ? actionEdge[0] : actionEdge.at(-1);
+    const pair = action + (object ?? '');
+    if (Array.from(pair).length <= SHORT_NAME_MAX_COMPACT && pair.length >= 2) return pair;
+    return action.length >= 2 && Array.from(action).length <= SHORT_NAME_MAX_COMPACT ? action : '';
+  }
+
+  const clause = phrase.split(ENGLISH_OBJECT_END, 1)[0];
+  const [action, ...objects] = Array.from(HANDOFF_WORDS.segment(clause))
+    .map(({ segment }) => segment.match(/^[\p{sc=Latin}\p{N}]+/u)?.[0])
+    .filter((word): word is string => !!word && !ENGLISH_FILLER_WORD.test(word));
+  if (!action) return '';
+  const object = objects.at(-1) ?? '';
+  const pair = `${action} ${object}`.trimEnd();
+  if (action.length + object.length > SHORT_NAME_MAX_COMPACT && Array.from(pair).length <= SHORT_NAME_MAX_LATIN) return pair;
+  return action.length >= 2 && Array.from(action).length <= SHORT_NAME_MAX_LATIN ? action : '';
+}
+
 function handoffShortName(calls: readonly ToolCall[], title: string): string {
   for (const call of calls) {
     const value = call.arguments?.description;
     const description = typeof value === 'string' ? value.trim() : '';
-    if (description && description.replace(/\s+/g, '') !== '交接') return description;
+    if (description && description.replace(/\s+/g, '') !== '交接') {
+      const name = compactHandoffShortName(description);
+      if (name) return name;
+    }
   }
-  const action = title.replace(/^[把将]\s*/u, '');
-  return action && action.replace(/\s+/g, '') !== '交接' ? action : fallbackHandoffName();
+  const name = compactHandoffShortName(title);
+  return name && name !== '交接' ? name : fallbackHandoffName();
 }
 
 interface HandoffTurnResult {
