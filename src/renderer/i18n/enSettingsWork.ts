@@ -819,13 +819,17 @@ export const enSettingsWork = {
         body: 'When you paste a .env, key, login token, card number or email address into chat, the vendor request body only contains placeholders, and your device restores them in the reply. If masking fails, that request is not sent.',
       },
       evaluation: {
-        title: 'Evaluation feedback-pool hook',
-        description: 'Command run by the "Send to feedback pool" button in the evaluation drawer. Empty means the button falls back to copying an fb add command.',
-        label: 'Hook command',
-        body: 'The host writes the evidence as JSON under the app data directory first, then runs this command in the system shell with the evidence directory passed through the NEO_EVAL_FEEDBACK_DIR environment variable (the case id is never concatenated into the command). The command is killed after 30 seconds; the evidence is kept either way.',
-        placeholder: 'e.g. ~/Downloads/ai/fleet-console/cli/fb add --from-dir "$NEO_EVAL_FEEDBACK_DIR"',
+        // The six default-visible keys stay plain (N-FIX-PRIVACY-EVAL-FEEDBACK-HOOK-JARGON):
+        // env var, JSON, shell and the example command live only in advancedBody, collapsed by default.
+        title: 'Evaluation feedback',
+        description: 'When you send an evaluation issue to the feedback pool, Neo hands it to the command filled in below.',
+        label: 'Feedback command',
+        body: 'Leave it empty and the button only copies a text note for you; no command is run.',
+        placeholder: 'Leave empty, or paste the command your administrator gave you',
         savedHint: 'Saved',
-        adminHint: 'The host runs this command in a system shell; only an administrator can change it.',
+        adminHint: 'This command runs on the computer where Neo is running; only an administrator can change it.',
+        advancedToggle: 'Advanced',
+        advancedBody: 'For administrators: when you click "Send to feedback pool", the evidence for this issue is first saved as a JSON file under the app data directory, and then this command runs in the system shell. The folder holding the evidence is passed to the command through the NEO_EVAL_FEEDBACK_DIR environment variable; the case id is never added into the command itself. A command that runs longer than 30 seconds is stopped, and the saved evidence is kept either way. Example: fb add --from-dir "$NEO_EVAL_FEEDBACK_DIR"',
       },
       status: {
         title: 'Status',
