@@ -14,14 +14,15 @@ async function runType(generated: QuickModelResult) {
     ? answers({ operation: 'type', target: 'tref_note' })
     : answers({ operation: 'stop', done: 0.95 }));
   const warn = vi.fn();
-  const ctx = { ...context(), logger: { warn } };
+  const abortSignal = new AbortController().signal;
+  const ctx = { ...context(), logger: { warn }, abortSignal };
   const driver = resolveBrowserJevStep({ systemOne, host });
   if (!driver) throw new Error('driver unarmed');
 
   vi.mocked(quickTask).mockResolvedValueOnce(generated);
   const result = await driver.run({ task: 'Fill the note field' }, ctx);
   expect(quickTask).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining('Field: Note'), 64, undefined,
+    expect.stringContaining('Field: Note'), 64, abortSignal, { literalText: true },
   );
   return { result, warn, types: host.types };
 }
@@ -40,6 +41,12 @@ describe('browser Jev step production quick type', () => {
       generated: { success: false, failureReason: 'empty_response' } satisfies QuickModelResult,
       reason: 'type_value_request_failed',
       warning: ['browser jev step quick type failed', { failureReason: 'empty_response' }],
+    },
+    {
+      name: 'truncated response',
+      generated: { success: false, failureReason: 'truncated_response' } satisfies QuickModelResult,
+      reason: 'type_value_truncated',
+      warning: ['browser jev step quick type returned truncated content', { failureReason: 'truncated_response' }],
     },
     {
       name: 'blank content',
