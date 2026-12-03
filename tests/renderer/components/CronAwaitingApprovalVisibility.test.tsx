@@ -185,6 +185,24 @@ describe('无人值守等批准可见性（N-CRON-UNATTENDED-BASH-PARK-STUCK-VIS
     expect(toast.info.mock.calls[0][0]).toBe('该审批已失效（发起它的运行已结束），已标记过期');
   });
 
+  // N-FIX-PARKED-APPROVAL-CHANNEL-WRITE-VOIDED-ON-RESTART-FU1 r2：重启后由台账执行了的批准不是「已失效」。
+  it('Jobs inline approval executed from the ledger after restart shows no stale toast', async () => {
+    awaitingRunsMock = [{ jobId: 'job-1', executionId: 'exec-1', requestId: 'req-resumed', requestedAt: 1 }];
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel !== IPC_CHANNELS.AGENT_PERMISSION_RESPONSE) return [];
+      awaitingRunsMock = [];
+      return { requestId: 'req-resumed', outcome: 'no_orchestrator', resumed: 'executed' };
+    });
+    render(<CronCenterPanel onClose={() => undefined} />);
+    fireEvent.click(await screen.findByTestId('cron-detail-parked-approve'));
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId('cron-detail-awaiting-approval-hint')).toBeNull();
+      expect(inboxSignals.at(-1)).toBe(':1');
+    }, { timeout: 900 });
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it('Jobs inline IPC failure shows the inbox error toast, refreshes and re-enables controls', async () => {
     awaitingRunsMock = [{ jobId: 'job-1', executionId: 'exec-1', requestId: 'req-1', requestedAt: 1 }];
     invoke.mockImplementation(async (channel: string) => {
