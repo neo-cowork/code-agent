@@ -18,8 +18,6 @@ import { summarizeUserFacingError } from '../security/userFacingError';
 import type { ChannelResponseCallback } from './channelInterface';
 import { summarizeChannelError } from './channelErrorSummary';
 import { CHANNEL_INGRESS } from '../../shared/constants';
-import { UNSORTED_PROJECT_ID } from '../../shared/contract/project';
-import { getDefaultWorkDirectory } from '../config/configPaths';
 import { transcribeAudioFile } from '../services/media/audioTranscriptionService';
 import { sanitizeChannelText } from './privacy/channelPrivacyFirewall';
 import { stripInterruptionMarkers } from '../services/companion/projectCompanionEvent';
@@ -787,10 +785,6 @@ export class ChannelAgentBridge {
     const session = await sessionManager.createSession({
       title: this.buildChannelSessionTitle(accountId, message),
       modelConfig: this.getChannelModelConfig(),
-      // 与「未分类」快速对话同口径落默认工作目录：重启后停车审批要按它从台账重放。
-      // 归属显式钉在未分类，默认目录不隐式铸造可写项目——IM 发来的写操作照旧逐次停车等批准。
-      workingDirectory: getDefaultWorkDirectory(),
-      projectId: UNSORTED_PROJECT_ID,
       origin: {
         kind: 'channel',
         id: accountId,
@@ -832,6 +826,7 @@ export class ChannelAgentBridge {
 
     const existing = taskManager.getOrchestrator(sessionId);
     if (existing) {
+      await this.rememberChannelWorkingDirectory(sessionId, existing, (await getSessionManager().getSession(sessionId, 1))?.workingDirectory);
       return existing;
     }
 
@@ -851,11 +846,39 @@ export class ChannelAgentBridge {
       return null;
     }
 
-    if (session.workingDirectory?.trim()) {
-      orchestrator.setWorkingDirectory(session.workingDirectory);
+    const recorded = session.workingDirectory?.trim();
+    // 记下的就是编排器本来的目录时不重设：重设会在主目录上重启 LSP / 技能监听。
+    if (recorded && recorded !== orchestrator.getWorkingDirectory()) {
+      orchestrator.setWorkingDirectory(recorded);
     }
+    await this.rememberChannelWorkingDirectory(sessionId, orchestrator, recorded);
 
     return orchestrator;
+  }
+
+  /**
+   * 渠道会话记下编排器实际在用的工作目录（只补空）：重启后停车审批要按同一目录从台账重放，
+   * 没记的会话 hydrate 时按 args_unavailable 作废。记的就是本来的目录（缺省是主目录），不换成
+   * 默认工作目录 ~/Neo——run 的 cwd 会兜底成写边界，IM 发来的写操作就免批准直接执行了
+   * （主目录这类兜底永远不当无人值守写边界，见 resolveBackgroundWorkspaceAuthority）。
+   */
+  private async rememberChannelWorkingDirectory(
+    sessionId: string,
+    orchestrator: AgentOrchestrator,
+    recorded: string | undefined,
+  ): Promise<void> {
+    if (recorded?.trim()) return;
+    try {
+      await getSessionManager().updateSession(sessionId, {
+        workingDirectory: orchestrator.getWorkingDirectory(),
+        updatedAt: Date.now(),
+      });
+    } catch (error) {
+      logger.warn('Channel session working directory not recorded; parked approvals will not survive a restart', {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private buildChannelSessionTitle(accountId: string, message: ChannelMessage): string {

@@ -2,7 +2,6 @@ import type { Session } from '@shared/contract';
 import {
   SESSION_PROJECT_PINNED_METADATA_KEY,
   SESSION_PROJECT_UNAVAILABLE,
-  UNSORTED_PROJECT_ID,
 } from '@shared/contract/project';
 import { getProjectService } from '../project/projectService';
 
@@ -33,10 +32,7 @@ export async function applySessionProjectOnCreate(
 ): Promise<void> {
   const explicitProjectId = requestedProjectId?.trim();
   if (explicitProjectId) {
-    // 「未分类」是内置桶：新库里它的行要等第一次隐式归桶才建出来，显式指定时就地建出，不按「不可用」拒绝。
-    const project = explicitProjectId === UNSORTED_PROJECT_ID
-      ? await getProjectService().ensureProjectForWorkspace(undefined, now)
-      : resolveExplicitSessionProject(explicitProjectId);
+    const project = resolveExplicitSessionProject(explicitProjectId);
     session.projectId = project.id;
     session.metadata = pinSessionProjectMetadata(session.metadata);
     return;
