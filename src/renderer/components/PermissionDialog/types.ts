@@ -120,6 +120,11 @@ export interface PermissionRequestDetails {
   subject?: string;
   to?: unknown;
   name?: string;
+  /** ExcelAutomate 卡：automate 的具体操作、宏名与工作簿路径（问句按它们说人话，原名不上卡）。 */
+  operation?: string;
+  macro_name?: string;
+  file_path?: string;
+  output_path?: string;
 }
 
 // 权限请求

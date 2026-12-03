@@ -358,6 +358,7 @@ export function ToolCallDisplay({
               envWaitingTarget={envWaiting?.target}
               envWaitingLogin={envWaiting?.login}
               envWaitingRuntime={envWaiting?.isRuntime}
+              handoffTask={terminal.handoffTask}
               showDetailName={canExpand && expanded}
               hideStatusLabel={Boolean(receipt) || status === 'error'}
             />}
