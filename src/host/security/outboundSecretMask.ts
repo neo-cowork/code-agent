@@ -22,9 +22,11 @@
 // 原样回放给 /responses，里面本就是厂商自己给的形态）。
 //
 // 失败语义 fail-closed：掩码或还原抛错时以带稳定 code 的用户可读错误上抛，请求中
-// 止，绝不静默明文外发。接线点两处同语义：ModelRouter._callProvider（legacy 引擎）
-// 与 adapters/aiSdkAdapter.inferenceViaAiSdk（默认引擎的主 loop / provider fallback /
-// 子代理公共入口）。占位符文本二次掩码是 no-op，两路叠加不会双重替换。
+// 止，绝不静默明文外发。接线点同语义：ModelRouter._callProvider（legacy 引擎）、
+// adapters/aiSdkAdapter.inferenceViaAiSdk（默认引擎的主 loop / provider fallback /
+// 子代理公共入口）与 quickModel（后续建议 / 归档判断这类快模型旁路）。
+// 每份出云消息只过一次掩码。规则只吃明文：占位符文本再过一遍 env-secret 规则会被掩成
+// 嵌套占位符，所以 maskOutboundText 里反查排在规则之后（见该函数注释）。
 
 import { createHmac, randomBytes } from 'node:crypto';
 import {
