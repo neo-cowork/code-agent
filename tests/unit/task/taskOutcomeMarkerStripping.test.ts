@@ -5,7 +5,7 @@ import path from 'path';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import type { AgentEvent, Message } from '../../../src/shared/contract';
-import type { TelemetryModelCall } from '../../../src/shared/contract/telemetry';
+import type { TelemetryModelCall, TelemetryTurn } from '../../../src/shared/contract/telemetry';
 import type { TaskManagerEvent } from '../../../src/host/task/taskManagerTypes';
 
 const MARKER = '__NEO_TASK_OUTCOME__';
@@ -114,6 +114,8 @@ import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SessionManager } from '../../../src/host/services/infra/sessionManager';
 import { getStreamSnapshotPath, loadStreamSnapshot, saveStreamSnapshot } from '../../../src/host/session/streamSnapshot';
 import { redactTelemetryModelCall } from '../../../src/host/telemetry/telemetryCollectorQueries';
+import { TelemetryStorage } from '../../../src/host/telemetry/telemetryStorage';
+import { applyTestTelemetrySchema } from '../../utils/telemetrySchema';
 import { DatabaseService } from '../../../src/host/services/core/databaseService';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { applySessionsMigrations } from '../../../src/host/services/core/database/migrations';
@@ -572,5 +574,33 @@ describe('task outcome marker across SessionManager, TaskManager, stream snapsho
       prompt: '[user] 把三份笔记汇总成周报\n---\n周报已生成。',
       completion: '周报已生成。',
     });
+  });
+
+  it('telemetry turns shown by the session replay store neither a marker line in the response nor in the thinking text', () => {
+    const sqlite = new Database(':memory:');
+    applyTestTelemetrySchema(sqlite);
+    const storage = new TelemetryStorage(sqlite);
+    const base: TelemetryTurn = {
+      id: 'turn-1', sessionId: 's-tele', turnNumber: 1, startTime: 1, endTime: 2, durationMs: 1,
+      userPrompt: '把三份笔记汇总成周报', userPromptTokens: 1, hasAttachments: false, attachmentCount: 0,
+      agentMode: 'normal', effortLevel: 'high', modelCalls: [], toolCalls: [], assistantResponse: '', assistantResponseTokens: 1,
+      totalInputTokens: 1, totalOutputTokens: 1, events: [],
+      intent: { primary: 'code_generation', confidence: 0.9, method: 'rule', keywords: [] },
+      outcome: {
+        status: 'success', confidence: 0.9, method: 'rule',
+        signals: { toolSuccessRate: 1, toolCallCount: 0, retryCount: 0, errorCount: 0, errorRecovered: 0, compactionTriggered: false, circuitBreakerTripped: false, nudgesInjected: 0 },
+      },
+      compactionOccurred: false, iterationCount: 1, turnType: 'iteration',
+    };
+    try {
+      storage.insertTurn({ ...base, assistantResponse: `\n\n${DONE_REPLY}`, thinkingContent: `想了想\n${MARKER}{"status":"done"}\n可以收尾` });
+      storage.insertTurn({ ...base, id: 'turn-2', turnNumber: 2, assistantResponse: '没带标记的回复', thinkingContent: '没带标记的思考' });
+      expect(storage.getTurnsBySession('s-tele').map((turn) => [turn.assistantResponse, turn.thinkingContent])).toEqual([
+        ['周报已生成。', '想了想\n可以收尾'],
+        ['没带标记的回复', '没带标记的思考'],
+      ]);
+    } finally {
+      sqlite.close();
+    }
   });
 });
