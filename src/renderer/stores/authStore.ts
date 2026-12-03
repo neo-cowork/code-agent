@@ -525,7 +525,10 @@ export async function initializeAuthStore(): Promise<void> {
   try {
     const status = await invokeDomain<AuthStatus>(IPC_DOMAINS.AUTH, 'getStatus');
     // 这份快照早于在途期间应用的事件（订阅先于请求，事件一定更新）：采纳它会把刚被 signed_out
-    // 清掉的账号写回来。状态以事件为准，这次读作废。
+    // 清掉的账号写回来。状态以事件为准，这次读作废。作废时下面的 identifyRenderer /
+    // resetRendererIdentity 也一并不跑：埋点身份不靠这里兜，host 在登录态变化时广播
+    // posthog:identity（webStartupServices 的 wirePostHogIdentity），由 index.tsx 装的
+    // installPostHogIdentityListener 统一落地。
     if (appliedAuthEventGeneration === statusGeneration && status) {
       const wasResolved = useAuthStore.getState().hasResolvedStatus;
       const prevUserId = useAuthStore.getState().user?.id ?? null;
