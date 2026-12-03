@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { VISION_IMAGE } from '../../../shared/constants/vision';
 import type { ModelMessage } from '../../agent/loopTypes';
 import { loadSharp, type SharpModule } from '../../runtime/sharpRuntime';
 import { createLogger } from '../infra/logger';
@@ -28,6 +29,12 @@ async function flattenToPng(bytes: Buffer, mimeType: string, site: VisionSite): 
     if (!hasAlpha) return null;
 
     const png = await image.flatten({ background: '#ffffff' }).png().toBuffer();
+    // Allow already-admitted large inputs to get smaller, but never grow them
+    // past the vision limit.
+    if (png.length > Math.max(bytes.length, VISION_IMAGE.MAX_BYTES)) {
+      logger.warn(`[${site}] per-image-budget: forwarding original image`, { mimeType, width, height });
+      return null;
+    }
     logger.info(`[${site}] flattened image alpha onto white`, { mimeType, width, height });
     return png;
   } catch {
@@ -44,8 +51,15 @@ export async function flattenImageAlphaForVision(bytes: Buffer, mimeType: string
     : { bytes, mimeType, flattened: false };
 }
 
-export async function flattenTransparentImagesInModelMessages(messages: ModelMessage[]): Promise<void> {
-  for (const message of messages) {
+export async function flattenTransparentImagesInModelMessages(
+  messages: ModelMessage[],
+  remainingRequestBytes: number,
+): Promise<void> {
+  // The attachment budget already reserved the original base64 bytes.
+  // Give newer images first use of the remaining headroom.
+  let availableGrowth = Math.max(0, remainingRequestBytes);
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
     if (!Array.isArray(message.content)) continue;
 
     for (const part of message.content) {
@@ -65,8 +79,16 @@ export async function flattenTransparentImagesInModelMessages(messages: ModelMes
       }
 
       const png = await pending;
-      if (png) part.source = { type: 'base64', media_type: 'image/png', data: png };
       if (png === undefined && modelImageMemo.get(key) === pending) modelImageMemo.delete(key);
+      if (!png) continue;
+
+      const growth = png.length - source.data.length + 'image/png'.length - source.media_type.length;
+      if (growth > availableGrowth) {
+        logger.warn('[model_messages] request-budget: forwarding original image', { mimeType: source.media_type });
+        continue;
+      }
+      availableGrowth -= growth;
+      part.source = { type: 'base64', media_type: 'image/png', data: png };
     }
   }
 }

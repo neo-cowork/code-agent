@@ -1,4 +1,5 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -11,6 +12,7 @@ import {
   flattenTransparentImagesInModelMessages,
 } from '../../../../../src/host/services/media/visionImageAlpha';
 import { executeImageAnalyze } from '../../../../../src/host/tools/modules/network/imageAnalyze';
+import { VISION_IMAGE } from '../../../../../src/shared/constants/vision';
 
 const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
 
@@ -137,7 +139,7 @@ it('flattens converter output in place and reuses the result for rebuilt history
   const messages = [{ role: 'user', content }, { role: 'user', content: makeContent() }];
   expect(content.find((part) => part.type === 'image')?.source?.data).toBe(originalData);
   vi.mocked(loadSharp).mockClear();
-  await flattenTransparentImagesInModelMessages(messages);
+  await flattenTransparentImagesInModelMessages(messages, 1_000_000);
 
   expect(messages[0].content).toBe(content);
   expect(loadSharp).toHaveBeenCalledTimes(1);
@@ -145,6 +147,40 @@ it('flattens converter output in place and reuses the result for rebuilt history
   expect(firstImage?.media_type).toBe('image/png');
   await expectWhiteBackgroundAndBlackBar(Buffer.from(firstImage?.data ?? '', 'base64'));
   expect(messages[1].content.find((part) => part.type === 'image')?.source).toEqual(firstImage);
+});
+
+it('keeps the original history payload when a flattened image would exceed the request budget', async () => {
+  const webp = await sharp(transparentPng).webp({ lossless: true }).toBuffer();
+  const source = { type: 'base64' as const, media_type: 'image/webp', data: webp.toString('base64') };
+  const messages = [{ role: 'user', content: [{ type: 'image' as const, source }] }];
+
+  const result = await flattenImageAlphaForVision(webp, 'image/webp');
+  expect(result.bytes.length).toBeGreaterThan(webp.length);
+  await flattenTransparentImagesInModelMessages(messages, 0);
+  expect(messages[0].content[0].source).toBe(source);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('request-budget'), { mimeType: 'image/webp' });
+
+  await flattenTransparentImagesInModelMessages(messages, result.bytes.length * 2);
+  expect(messages[0].content[0].source.media_type).toBe('image/png');
+});
+
+it('does not introduce an over-budget per-image payload', async () => {
+  const width = 1600;
+  const height = 1600;
+  const pixels = randomBytes(width * height * 4);
+  for (let index = 3; index < pixels.length; index += 4) pixels[index] = 240;
+  const webp = await sharp(pixels, { raw: { width, height, channels: 4 } }).webp().toBuffer();
+  const flattened = await sharp(webp).flatten({ background: '#ffffff' }).png().toBuffer();
+  expect(webp.length).toBeLessThan(VISION_IMAGE.MAX_BYTES);
+  expect(flattened.length).toBeGreaterThan(VISION_IMAGE.MAX_BYTES);
+
+  const result = await flattenImageAlphaForVision(webp, 'image/webp');
+  expect(result.bytes).toBe(webp);
+  expect(result.mimeType).toBe('image/webp');
+  expect(warn).toHaveBeenCalledWith(
+    expect.stringContaining('per-image-budget'),
+    { mimeType: 'image/webp', width, height },
+  );
 });
 
 it('returns the original bytes and warns when sharp is unavailable', async () => {

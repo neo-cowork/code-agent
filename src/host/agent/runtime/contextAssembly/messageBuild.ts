@@ -1134,7 +1134,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     });
   }
 
-  await flattenTransparentImagesInModelMessages(modelMessages);
+  await flattenTransparentImagesInModelMessages(modelMessages,
+    imageBudgetResult.budget.maxRequestBytes - imageBudgetResult.estimatedRequestBytes);
   flushPromptLayerRecords(ctx);
   Object.defineProperty(modelMessages, 'modelMessageSourceIds', {
     value: Object.freeze([...modelMessageSourceIds]),
