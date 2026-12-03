@@ -127,7 +127,9 @@ it('flattens converter output in place and reuses the result for rebuilt history
   const makeContent = () => buildMultimodalContent('What does the logo say?', [{
     id: 'northwind',
     type: 'image',
+    category: 'image',
     name: 'northwind.png',
+    size: transparentPng.length,
     mimeType: 'image/png',
     data: `data:image/png;base64,${originalData}`,
   }]);
