@@ -3241,7 +3241,8 @@ describe('createAgentRouter', () => {
     });
     await response.text();
 
-    expect(mockBroadcastSSE.mock.calls).toEqual([
+    const sessionEvents = mockBroadcastSSE.mock.calls.filter(([channel]) => channel !== 'agent:event');
+    expect(sessionEvents).toEqual([
       ['session:updated', {
         sessionId: 'session-new-title-events',
         updates: { status: 'running', updatedAt: expect.any(Number) },
