@@ -72,7 +72,10 @@ async function flushMicrotasks(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function installDomainAPI(invoke: DomainInvoke): void {
+/** 按「域名 + action」分发的 invoke 桩，签名与真实的 domainAPI.invoke 一致（返回类型由调用方的泛型定） */
+function installDomainAPI(route: (domain: string, action: string) => unknown): void {
+  const invoke: DomainInvoke = <T>(domain: string, action: string) =>
+    Promise.resolve(route(domain, action)) as Promise<IPCResponse<T>>;
   (globalThis as Record<string, unknown>).window = { domainAPI: { invoke } };
 }
 
@@ -109,12 +112,11 @@ describe('authStore 冷启动：signed_out 广播落在 getStatus 在途期间',
 
   it('变体 A：AUTH getStatus 已带回缓存账号、SYNC getStatus 还在途时收到 signed_out（sessionExpired）→ 最终未登录', async () => {
     const syncRead = deferred<InvokeResponse>();
-    const invoke = vi.fn<DomainInvoke>((domain, action) => {
-      if (domain === IPC_DOMAINS.AUTH && action === 'getStatus') return Promise.resolve(ok(cachedStatus));
+    installDomainAPI((domain, action) => {
+      if (domain === IPC_DOMAINS.AUTH && action === 'getStatus') return ok(cachedStatus);
       if (domain === IPC_DOMAINS.SYNC && action === 'getStatus') return syncRead.promise;
-      return Promise.resolve(ok(null));
+      return ok(null);
     });
-    installDomainAPI(invoke);
 
     const initialization = initializeAuthStore();
     await flushMicrotasks();
@@ -131,11 +133,10 @@ describe('authStore 冷启动：signed_out 广播落在 getStatus 在途期间',
 
   it('变体 B：AUTH getStatus 还在途时收到 signed_out，getStatus 随后才带回缓存账号 → 仍是未登录（过期读不许把账号写回来）', async () => {
     const authRead = deferred<InvokeResponse>();
-    const invoke = vi.fn<DomainInvoke>((domain, action) => {
+    installDomainAPI((domain, action) => {
       if (domain === IPC_DOMAINS.AUTH && action === 'getStatus') return authRead.promise;
-      return Promise.resolve(ok(syncOff));
+      return ok(syncOff);
     });
-    installDomainAPI(invoke);
 
     const initialization = initializeAuthStore();
     broadcast(signedOutExpired);
@@ -151,7 +152,7 @@ describe('authStore 冷启动：signed_out 广播落在 getStatus 在途期间',
     const authRead = deferred<InvokeResponse>();
     installDomainAPI((domain, action) => {
       if (domain === IPC_DOMAINS.AUTH && action === 'getStatus') return authRead.promise;
-      return Promise.resolve(ok(syncOff));
+      return ok(syncOff);
     });
 
     const initialization = initializeAuthStore();
@@ -167,7 +168,7 @@ describe('authStore 冷启动：signed_out 广播落在 getStatus 在途期间',
     const authRead = deferred<InvokeResponse>();
     installDomainAPI((domain, action) => {
       if (domain === IPC_DOMAINS.AUTH && action === 'getStatus') return authRead.promise;
-      return Promise.resolve(ok(syncOff));
+      return ok(syncOff);
     });
 
     const initialization = initializeAuthStore();
@@ -183,7 +184,7 @@ describe('authStore 冷启动：signed_out 广播落在 getStatus 在途期间',
     const authRead = deferred<InvokeResponse>();
     installDomainAPI((domain, action) => {
       if (domain === IPC_DOMAINS.AUTH && action === 'getStatus') return authRead.promise;
-      return Promise.resolve(ok(syncOff));
+      return ok(syncOff);
     });
 
     const initialization = initializeAuthStore();
@@ -200,7 +201,7 @@ describe('authStore 冷启动：signed_out 广播落在 getStatus 在途期间',
   });
 
   it('重试路径（SidebarAccountStatus 再调一次）：旧订阅拆干净，每个频道只留 1 个监听器，重复 signed_out 只重载一次', async () => {
-    installDomainAPI(() => Promise.resolve(ok(null)));
+    installDomainAPI(() => ok(null));
 
     await initializeAuthStore();
     expect([...boundary.listeners.keys()].sort()).toEqual([...AUTH_CHANNELS].sort());
