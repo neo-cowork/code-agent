@@ -28,7 +28,9 @@ describe.each([
     const resolver = getToolResolver();
     const driverExecute = vi.spyOn(resolver, 'execute').mockResolvedValue({ success: true, output: 'Launched TextEdit' });
     const mcpClient = getMCPClient();
-    const driverLookup = vi.spyOn(mcpClient, 'callTool').mockResolvedValue({ success: false, output: '' });
+    const driverLookup = vi.spyOn(mcpClient, 'callTool').mockImplementation(
+      (toolCallId) => Promise.resolve({ toolCallId, success: false, output: '' }),
+    );
     const driverRegistry = new MCPToolRegistry();
     const definition = driverRegistry.getAppToolDefinition({
       serverName: 'cua-driver',
