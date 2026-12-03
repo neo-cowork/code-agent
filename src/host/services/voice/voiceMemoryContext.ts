@@ -209,7 +209,10 @@ async function sessionsInWindow(now: number, neoSessionId: string): Promise<List
 export async function loadVoiceMemoryContext(neoSessionId: string): Promise<VoiceMemoryFacts | null> {
   let reason = 'settings';
   try {
-    if (getConfigService().getSettings().voice?.userProfile?.enabled === false) return null;
+    if (getConfigService().getSettings().voice?.userProfile?.enabled === false) {
+      logger.info('voice memory context skipped', { reason: 'disabled' });
+      return null;
+    }
     const now = Date.now();
     reason = 'sessions';
     const sessions = await sessionsInWindow(now, neoSessionId);
@@ -230,12 +233,20 @@ export async function loadVoiceMemoryContext(neoSessionId: string): Promise<Voic
     const projectId = current.projectId?.trim();
     const topicsProject = projectId && projectId !== UNSORTED_PROJECT_ID ? projectId : UNSCOPED_PROJECT;
     const recentTopics = await buildRecentConversationsBlock({ projectId: topicsProject });
-    return {
+    const facts: VoiceMemoryFacts = {
       now,
       earlierCalls: collectCalls(bundles.flatMap((bundle) => bundle.messages), now, skipCallId),
       recentChat: collectChat(currentMessages, now),
       recentTopics,
     };
+    logger.info('voice memory context loaded', {
+      earlierCalls: facts.earlierCalls.length,
+      earlierLines: facts.earlierCalls.reduce((count, call) => count + call.lines.length, 0),
+      recentChat: facts.recentChat.length,
+      recentTopics: Boolean(facts.recentTopics),
+      chars: buildVoiceMemoryBlock(facts).length,
+    });
+    return facts;
   } catch (err) {
     logger.warn('voice memory context unavailable', {
       reason,
