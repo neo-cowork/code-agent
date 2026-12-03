@@ -1,5 +1,8 @@
 import type { Response } from 'express';
 import type { AgentEvent, SessionStatus } from '../../shared/contract';
+import { HostReasonCode } from '../../shared/contract';
+import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
+import type { BackgroundRunSettlementInput } from '../../host/session/backgroundRunSettlement';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { notificationService } from '../../host/services/infra/notificationService';
 import { buildApprovalNotification } from '../../host/services/infra/approvalNotification';
@@ -51,6 +54,7 @@ export class AgentRunController {
   /** SSE 断开后 run 继续，事件改走全局广播，供重连客户端接收。 */
   private detachedForBackground = false;
   private runHadTerminalError = false;
+  private goalAbortCode?: string;
   private terminalFailure: unknown = null;
   private terminalErrorData: Record<string, unknown> | null = null;
   private terminalCompletionEmitted = false;
@@ -96,6 +100,13 @@ export class AgentRunController {
    */
   get lastTerminalErrorData(): Record<string, unknown> | null {
     return this.terminalErrorData;
+  }
+
+  backgroundSettlementInput(input: BackgroundRunSettlementInput): BackgroundRunSettlementInput {
+    if (input.status !== 'interrupted' && this.goalAbortCode === HostReasonCode.GoalAbortTurnLimit) {
+      return { status: 'error', errorCode: RUN_ERROR_CODE_MAX_ITERATIONS };
+    }
+    return input;
   }
 
   canWriteSSE(): boolean {
@@ -209,6 +220,9 @@ export class AgentRunController {
 
   emitAgentEvent(event: AgentEvent): boolean {
     this.maybeNotifyNeedsInput(event);
+    if (event.type === 'goal_complete' && event.data.status === 'aborted') {
+      this.goalAbortCode = typeof event.data.reason === 'object' ? event.data.reason.code : undefined;
+    }
     if (isTerminalErrorEvent(event)) {
       this.runHadTerminalError = true;
       const payload = event.data && typeof event.data === 'object'
