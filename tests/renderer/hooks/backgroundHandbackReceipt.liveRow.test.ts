@@ -199,4 +199,22 @@ describe('background hand-back receipt reaches the open chat as its own row', ()
     expect(messageById('foreground-turn')?.content).toBe('还在处理');
     expect(messageById(note.id)?.content).toBe(note.content);
   });
+
+  // Slot-1 run: while only the background task ran, reloads reported the session as running and lit Stop.
+  it('clears a running state left by background work once the receipt arrives after the foreground run ended', async () => {
+    startForegroundTurn('earlier-turn', '我把这件事交给后台任务去做。');
+    deliverToWindow(SESSION_ID, { type: 'agent_complete', data: null });
+    const shown = useSessionStore.getState().messages;
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => (action === 'load'
+      ? { success: true, data: { ...CHECKOUT_SESSION, status: 'running', activeRun: true, messages: shown } }
+      : { success: true, data: [] }));
+    await act(async () => { await useSessionStore.getState().switchSession(SESSION_ID, { force: true }); });
+    expect(isRunning()).toBe(true);
+
+    const reply = announceReceipt(hostTaskManager());
+
+    expect(isRunning()).toBe(false);
+    expect(messageById('earlier-turn')?.content).toBe('我把这件事交给后台任务去做。');
+    expect(messageById(reply.id)?.content).toBe(RECEIPT);
+  });
 });

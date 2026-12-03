@@ -71,12 +71,13 @@ export function attachAgentErrorToLatestAssistant(agentError: AgentErrorMetadata
  * 把它当轮末就是当场显示空闲、停止按钮消失，而后台还在跑（C3 那一族的老症状）。
  * 带 toolCalls 的 assistant 也不算——那是这一轮中间的工具调用。
  */
-export function endsTheTurn(data: unknown): boolean {
+export function endsTheTurn(data: unknown, foregroundRunInFlight = false): boolean {
   if (!data || typeof data !== 'object') return false;
   const message = data as { role?: string; toolCalls?: unknown[] };
   if (message.role === 'user') return false;
-  // Host-owned standalone rows (notes, setup cards, hand-back receipts) often arrive while another turn runs.
-  if (normalizeStandaloneMessagePayload(data)) return false;
+  // Host-owned standalone rows (notes, setup cards, hand-back receipts) belong to no turn: they never end
+  // a foreground run this page saw start, but may still settle a running state left by background work.
+  if (foregroundRunInFlight && normalizeStandaloneMessagePayload(data)) return false;
   return !message.toolCalls || message.toolCalls.length === 0;
 }
 
@@ -178,7 +179,7 @@ export const useSessionLifecycleEffects = ({
       switch (event.type) {
         case 'message':
           lastEventAtRef.current = Date.now();
-          if (endsTheTurn(event.data)) {
+          if (endsTheTurn(event.data, Boolean(eventSessionId && useTerminalRunGuardStore.getState().hasUnendedRun(eventSessionId)))) {
             clearSessionProcessing();
           }
           break;
