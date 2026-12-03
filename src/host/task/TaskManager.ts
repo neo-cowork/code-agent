@@ -1300,11 +1300,14 @@ export class TaskManager extends EventEmitter {
         this.onAgentEvent?.(sessionId, out);
       }
       this.notifyAgentEventObservers(sessionId, out, eventKey === sessionId ? undefined : eventKey);
-      await this.persistEventToSession(sessionId, out, cleanSnapshot, eventKey);
     }
 
     if (finalSnapshot) {
       this.messageDeltaAccumulator.clear(eventKey);
+    }
+
+    for (const out of outbound) {
+      await this.persistEventToSession(sessionId, out, cleanSnapshot, eventKey);
     }
   }
 

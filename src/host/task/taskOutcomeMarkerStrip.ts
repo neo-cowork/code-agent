@@ -38,20 +38,29 @@ export function outcomeMarkerPrefixTailLength(text: string): number {
   return 0;
 }
 
+/** 含标记的开围栏只保留围栏定界符本身，去掉夹带标记的信息串。 */
+function cleanFenceOpening(line: string): string {
+  return /^(\s*[`~]{3,})/.exec(line)?.[1] ?? '';
+}
+
 /**
  * 含标记的行整行去掉。标记独占一个代码块围栏时（去掉标记后围栏里只剩空白），围栏两行也一起去掉，
- * 否则会给用户留下一个空代码块。
+ * 否则会给用户留下一个空代码块。开围栏那一行本身带标记时，围栏仍有正文就只留干净的定界符（闭合时）
+ * 或省去未闭合的开围栏，绝不把信息串里的标记放出去。
  */
 function dropOutcomeMarkerLines(source: string): string {
   const lines = source.split('\n');
   const kept: string[] = [];
-  let fence: { opening: FenceOpening; open: string; inner: string[]; hadMarker: boolean } | null = null;
+  let fence: { opening: FenceOpening; open: string; openHadMarker: boolean; inner: string[]; hadMarker: boolean } | null = null;
 
   const closeFence = (closeLine?: string): void => {
     if (!fence) return;
     const markerOnly = fence.hadMarker && fence.inner.every((line) => line.trim() === '');
     if (!markerOnly) {
-      kept.push(fence.open, ...fence.inner);
+      if (!fence.openHadMarker || closeLine !== undefined) {
+        kept.push(fence.open);
+      }
+      kept.push(...fence.inner);
       if (closeLine !== undefined) kept.push(closeLine);
     }
     fence = null;
@@ -70,7 +79,14 @@ function dropOutcomeMarkerLines(source: string): string {
     }
     const opening = findFenceOpening(line);
     if (opening) {
-      fence = { opening, open: line, inner: [], hadMarker: line.includes(TASK_OUTCOME_MARKER) };
+      const openHadMarker = line.includes(TASK_OUTCOME_MARKER);
+      fence = {
+        opening,
+        open: openHadMarker ? cleanFenceOpening(line) : line,
+        openHadMarker,
+        inner: [],
+        hadMarker: openHadMarker,
+      };
     } else if (!line.includes(TASK_OUTCOME_MARKER)) {
       kept.push(line);
     }

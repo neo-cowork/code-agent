@@ -108,7 +108,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
   },
 }));
 
-import { stripTaskOutcomeMarker } from '../../../src/host/task/backgroundRunOutcome';
+import { resolveBackgroundRunTerminal, stripTaskOutcomeMarker } from '../../../src/host/task/backgroundRunOutcome';
 import { BackgroundRunEventFilter } from '../../../src/host/task/backgroundRunEventFilter';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SessionManager } from '../../../src/host/services/infra/sessionManager';
@@ -145,6 +145,31 @@ describe('stripTaskOutcomeMarker (public helper)', () => {
   it('strips a marker followed by broken JSON', () => {
     expect(stripTaskOutcomeMarker(`${MARKER}{not valid json\n周报已写好。`)).toBe('周报已写好。');
     expect(stripTaskOutcomeMarker(`\`\`\`\n${MARKER}{broken\n\`\`\`\n周报已写好。`)).toBe('周报已写好。');
+  });
+
+  it('strips a marker written right on the fence opening line across closed, bare, tilde, and unclosed fences', () => {
+    const done = `${MARKER}{"status":"done","reason":"ok"}`;
+    // Closed fence with real body: drop the marker info string, keep the fence and body.
+    expect(stripTaskOutcomeMarker(`\`\`\`${done}\n周报已写好。\n\`\`\``)).toBe('```\n周报已写好。\n```');
+    expect(stripTaskOutcomeMarker(`\`\`\`json ${done}\n{"ok":true}\n\`\`\``)).toBe('```\n{"ok":true}\n```');
+    expect(stripTaskOutcomeMarker(`~~~${done}\n周报已写好。\n~~~`)).toBe('~~~\n周报已写好。\n~~~');
+    // Closed fence with no real body: drop the whole fence.
+    expect(stripTaskOutcomeMarker(`\`\`\`${done}\n\`\`\`\n周报已写好。`)).toBe('周报已写好。');
+    expect(stripTaskOutcomeMarker(`~~~${done}\n~~~`)).toBe('');
+    // Unclosed fence with marker on opening line: drop the contaminated opening line.
+    expect(stripTaskOutcomeMarker(`\`\`\`${done}\n周报已写好。`)).toBe('周报已写好。');
+    expect(stripTaskOutcomeMarker(`\`\`\`${done}`)).toBe('');
+    // Conclusion path never leaks a fence-opening marker either.
+    const terminal = resolveBackgroundRunTerminal({
+      messages: [],
+      finalText: `\`\`\`${done}\n周报已写好。\n\`\`\``,
+      artifactCount: 1,
+      workingDirectory: '/tmp',
+      locale: 'zh',
+    });
+    expect(terminal.type).toBe('task_completed');
+    expect(JSON.stringify(terminal)).not.toContain(MARKER);
+    expect(terminal.type === 'task_completed' ? terminal.data.conclusion : '').toBe('```\n周报已写好。\n```');
   });
 
   it('returns text without the marker exactly as given', () => {
@@ -185,6 +210,9 @@ describe('event filter on a streamed reply', () => {
     ['marker on line 1', `${DONE}\n周报已生成。`, '周报已生成。'],
     ['blank lines then marker', `\n\n${DONE}\n\n周报已经做好了，放在 weekly.md。`, '周报已经做好了，放在 weekly.md。'],
     ['marker inside a ``` fence', `\n\`\`\`json\n${DONE}\n\`\`\`\n\n周报已生成。`, '周报已生成。'],
+    ['marker on a ``` fence opening line with body', `\`\`\`${DONE}\n周报已生成。\n\`\`\``, '```\n周报已生成。\n```'],
+    ['marker on a ``` fence opening line without body', `\`\`\`${DONE}\n\`\`\`\n\n周报已生成。`, '周报已生成。'],
+    ['marker on an unclosed ``` fence opening line', `\`\`\`${DONE}\n周报已生成。`, '周报已生成。'],
     ['broken JSON after the marker', `${MARKER}{"status":"done", broken\n周报已生成。`, '周报已生成。'],
     ['marker on a later line', `先说明一句。\n${DONE}\n周报已生成。`, '先说明一句。\n周报已生成。'],
   ])('%s: streamed text equals the stored text whatever the chunk boundaries', (_name, text, expected) => {
@@ -232,11 +260,12 @@ describe('event filter on a streamed reply', () => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       return seed / 2 ** 32;
     };
-    const pieces = ['正文', ' ', '\n', '\n\n', '  ', '__', 'NEO', '_TASK_', 'OUTCOME__', '{"status":"done"}', '```', '```js', '~~~', '`', '~~', 'x_', '_', 'a b', '周报\n'];
+    const pieces = ['正文', ' ', '\n', '\n\n', '  ', '__', 'NEO', '_TASK_', 'OUTCOME__', DONE, '{"status":"done"}', '```', '```js', '~~~', '`', '~~', 'x_', '_', 'a b', '周报\n'];
     for (let round = 0; round < 600; round++) {
       let text = '';
       const pieceCount = 1 + Math.floor(next() * 12);
       for (let i = 0; i < pieceCount; i++) text += pieces[Math.floor(next() * pieces.length)];
+      expect(stripTaskOutcomeMarker(text)).not.toContain(MARKER);
       const chunks: string[] = [];
       for (let at = 0; at < text.length;) {
         const end = Math.min(text.length, at + 1 + Math.floor(next() * 6));
@@ -602,5 +631,32 @@ describe('task outcome marker across SessionManager, TaskManager, stream snapsho
     } finally {
       sqlite.close();
     }
+  });
+
+  it('TaskManager emits flushed delta, single final snapshot, turn_end, and agent_complete synchronously in order', async () => {
+    const observedTypes: string[] = [];
+    const forwardedTypes: string[] = [];
+    const manager = new TaskManager({ maxConcurrentTasks: 1 });
+    manager.initialize({ configService: {} as never, onAgentEvent: (_sessionId, event) => { forwardedTypes.push(event.type); } });
+    manager.observeAgentEvents((_sessionId, event) => { observedTypes.push(event.type); });
+
+    runtime.scriptedRuns.push(async ({ onEvent }) => {
+      const turnId = 'turn-sync-order';
+      await onEvent({ type: 'turn_start', data: { turnId } });
+      await onEvent({
+        type: 'message_delta',
+        data: { role: 'assistant', path: 'content', op: 'append', text: '周报在 weekly_', turnId, messageId: 'm-sync', deltaSeq: 1 },
+      });
+      // Fire turn_end and agent_complete back to back without awaiting between them, matching synchronous emitter callers.
+      const p1 = onEvent({ type: 'turn_end', data: { turnId } });
+      const p2 = onEvent({ type: 'agent_complete', data: null });
+      await Promise.all([p1, p2]);
+    });
+
+    await manager.startBackgroundTask('task-sync-order', 's1', '同步发射顺序');
+
+    expect(observedTypes).toEqual(['turn_start', 'message_delta', 'message_delta', 'turn_end', 'agent_complete']);
+    expect(forwardedTypes.filter((t) => t === 'message_snapshot')).toHaveLength(1);
+    expect(forwardedTypes).toEqual(['message_delta', 'message_delta', 'message_snapshot']);
   });
 });

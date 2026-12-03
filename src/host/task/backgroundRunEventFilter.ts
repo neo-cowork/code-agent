@@ -158,12 +158,12 @@ class DeltaOutcomeBuffer {
     const couldBecomeMarker = line.includes(TASK_OUTCOME_MARKER) || outcomeMarkerPrefixTailLength(line) > 0;
 
     if (this.fence) {
-      if (couldBecomeMarker || line.trim() === '' || couldCloseFence(line, this.fence.opening.char)) return;
+      if (this.fence.hadMarker || couldBecomeMarker || line.trim() === '' || couldCloseFence(line, this.fence.opening.char)) return;
       const fence = this.fence;
       this.fence = null;
       this.partialLine = '';
       this.emittedPrefixOnCurrentLine = true;
-      this.emitBlock([...fence.lines, line].join('\n'), fence.hadMarker, out, false);
+      this.emitBlock([...fence.lines, line].join('\n'), false, out, false);
       return;
     }
 
