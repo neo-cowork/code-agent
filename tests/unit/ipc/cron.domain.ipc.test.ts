@@ -100,7 +100,7 @@ describe('attended schedule drafts through the cron IPC route', () => {
       call('createJob', { ...input, scheduleDraftRequest: ref }),
     ]);
     expect(confirmations.filter(({ success }) => success)).toHaveLength(1);
-    expect(h.service.createJob).toHaveBeenCalledExactlyOnceWith(input);
+    expect(h.service.createJob).toHaveBeenCalledExactlyOnceWith(input, null);
     expect(await call('getScheduleDraftRequest', { sessionId })).toEqual({ success: true, data: null });
   });
 
