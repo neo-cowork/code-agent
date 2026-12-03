@@ -1792,12 +1792,12 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const leftoverPaths = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web',
         isBackground && finalStatus === 'completed');
       const errorData = runController.lastTerminalErrorData;
-      const settlementInput = {
+      const settlementInput = runController.backgroundSettlementInput({
         status: finalStatus,
         leftoverPaths,
         errorMessage: typeof errorData?.message === 'string' ? errorData.message : undefined,
         errorCode: typeof errorData?.code === 'string' ? errorData.code : undefined,
-      };
+      });
       if (isBackground) {
         await settleOrHoldBackgroundRun(backgroundManager, sessionId, runContext.runId, settlementInput);
       } else {
