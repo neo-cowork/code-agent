@@ -774,7 +774,7 @@ export class RunFinalizer {
   }
 
   emitTaskComplete(): void {
-    const duration = Date.now() - this.ctx.turn.turnStartTime;
+    const duration = Date.now() - this.ctx.stats.runStartTime;
     this.ctx.onEvent({
       type: 'task_complete',
       data: {
