@@ -40,13 +40,16 @@ export function usePendingRoutineGate(persist: (pending: PendingRoutineSave) => 
   const [pending, setPending] = useState<PendingRoutineSave | null>(null);
 
   const gateOrPersist = useCallback(async (input: SavedRoutineJobSource, mode: PendingRoutineMode = 'create', jobId?: string) => {
-    if (!isRoleBoundCronJob(input) || input.action.type !== 'agent') {
+    if (!isRoleBoundCronJob(input)) {
       setPending({ input, mode });
       return;
     }
-    // Preserve the role's immediate save when no separate confirmation is needed.
-    const preview = window.domainAPI ? await cronClient.getSchedulePreapproval(input.action.prompt, input.action.roleId, jobId) : null;
-    if (preview?.rules.length) {
+    // The confirmation card can retry a failed rules lookup without losing the edit.
+    const action = input.action;
+    const preview = action.type === 'agent' && window.domainAPI
+      ? await cronClient.getSchedulePreapproval(action.prompt, action.roleId, jobId).catch(() => undefined)
+      : null;
+    if (preview === undefined || preview?.rules.length) {
       setPending({ input, mode });
       return;
     }

@@ -74,7 +74,7 @@ export function CronPreapprovalReview({ review, disabled }: {
         const pattern = match?.[2];
         const toolLabel = getHumanToolLabel({ toolName, labels: t.receiptPresentation.humanToolLabels, fallback: () => toolName });
         return (
-          <label key={JSON.stringify([rule, roleId])} className="flex items-start gap-2 rounded border border-amber-500/20 px-2 py-1.5">
+          <label key={JSON.stringify([rule, roleId, phrases, index])} className="flex items-start gap-2 rounded border border-amber-500/20 px-2 py-1.5">
             <input type="checkbox" checked={review.checked.includes(index)} onChange={() => review.toggle(index)} className="mt-0.5" />
             <span className="min-w-0 break-words">
               <span className="block font-medium text-zinc-100">
