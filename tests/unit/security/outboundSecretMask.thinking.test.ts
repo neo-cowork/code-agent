@@ -3,7 +3,9 @@
 // 回包方向：ModelResponse.thinking（非流式）与流式 reasoning 分片里的占位符还原成原值——
 // 落库与展示用的都是用户原值。出云方向：还原后的 thinking 随历史回放（legacy 引擎的
 // reasoning_content）前，规则形态的密钥换成占位符，裸值按本进程的反查表换回同一个占位符。
-// 全部经生产入口 applyOutboundSecretMask。
+// 全部经生产入口 applyOutboundSecretMask（回执用例另读 getOutboundMaskRecords）。
+// 已知原值反查作用于所有出云文本（正文 / 工具参数 / 各角色消息）：还原过的文本会随历史与
+// 后续建议、归档判断的提示词再次出云，规则认不出模型裸写的值。
 // ============================================================================
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +16,7 @@ vi.mock('../../../src/host/services/core/configService', () => ({
 }));
 
 import { applyOutboundSecretMask } from '../../../src/host/security/outboundSecretMask';
+import { getOutboundMaskRecords } from '../../../src/host/security/outboundSecretMaskRecorder';
 import type { ModelMessage, StreamChunk } from '../../../src/host/model/types';
 
 const PLACEHOLDER_RE = /\{\{SECRET_[A-Z0-9_]+_[0-9a-f]{8}\}\}/;
@@ -287,5 +290,120 @@ describe('outboundSecretMask thinking：回包还原、回放再掩码', () => {
     expect(out).toMatch(/^Authorization: Bearer \{\{SECRET_BEARER_TOKEN_[0-9a-f]{8}\}\} for \{\{SECRET_EMAIL_[0-9a-f]{8}\}\}$/);
     expect(out).not.toContain(TOKEN);
     expect(out).not.toContain(EMAIL);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 已知原值反查：还原过的文本不只出现在 assistant 消息里——正文、工具参数、后续建议 /
+// 归档判断这类带着对话原文的提示词都会把它再发一遍
+// ---------------------------------------------------------------------------
+
+describe('outboundSecretMask 已知原值反查：正文 / 工具参数 / 非 assistant 文本', () => {
+  const TOKEN = 'hT7xQ2mVb9Lc4Rd6Ws8Yp3Zn5K';
+  const BEARER_PH = /\{\{SECRET_BEARER_TOKEN_[0-9a-f]{8}\}\}/;
+  const QTOKEN_PH = /\{\{SECRET_URL_QUERY_TOKEN_[0-9a-f]{8}\}\}/;
+
+  beforeEach(maskOn);
+
+  /** 掩一句带 Bearer 令牌的用户原话，返回厂商视角的占位符。 */
+  function maskToken(): string {
+    const masked = applyOutboundSecretMask([{ role: 'user', content: `Authorization: Bearer ${TOKEN}` }])!
+      .messages[0].content as string;
+    const bearer = masked.match(BEARER_PH)?.[0];
+    if (!bearer) throw new Error(`placeholder missing in: ${masked}`);
+    return bearer;
+  }
+
+  it('还原后落库的 assistant content 里模型裸写的令牌，回放时换回同一个占位符', () => {
+    const bearer = maskToken();
+    const replay = applyOutboundSecretMask([
+      { role: 'user', content: `Authorization: Bearer ${TOKEN}` },
+      { role: 'assistant', content: `The check that matters: whether the literal \`${TOKEN}\` is what the server saw.` },
+      { role: 'user', content: 'Now write the check-list as three bullets.' },
+    ])!.messages;
+    expect(replay[1].content).toBe(`The check that matters: whether the literal \`${bearer}\` is what the server saw.`);
+    expect(replay[2].content).toBe('Now write the check-list as three bullets.');
+    expect(JSON.stringify(replay)).not.toContain(TOKEN);
+  });
+
+  it('content 数组的 text 部件与 toolCallText 同样反查；thinking 类型的部件不动', () => {
+    const bearer = maskToken();
+    const thinkingPart = { type: 'thinking' as const, thinking: `bare ${TOKEN}` };
+    const out = applyOutboundSecretMask([{
+      role: 'assistant',
+      content: [{ type: 'text', text: `the token ${TOKEN}` }, thinkingPart],
+      toolCallText: `Ran: echo ${TOKEN}`,
+    }])!.messages[0];
+    const parts = out.content as Array<{ type: string; text?: string; thinking?: string }>;
+    expect(parts[0].text).toBe(`the token ${bearer}`);
+    expect(parts[1]).toBe(thinkingPart);
+    expect(out.toolCallText).toBe(`Ran: echo ${bearer}`);
+  });
+
+  it('工具参数（JSON 文本）里以 JSON 转义形态出现的原值也换回占位符，参数仍是合法 JSON', () => {
+    // 值里带反斜杠：JSON 文本现场写作两个反斜杠
+    const masked = applyOutboundSecretMask([{ role: 'user', content: 'go https://example.com/api?token=ab\\cdef12345 now' }])!
+      .messages[0].content as string;
+    const placeholder = masked.match(QTOKEN_PH)![0];
+    expect(masked).toBe(`go https://example.com/api?token=${placeholder} now`);
+    const args = JSON.stringify({ note: 'the value is ab\\cdef12345' });
+    const out = applyOutboundSecretMask([
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'write', arguments: args }] },
+    ])!.messages[0].toolCalls![0].arguments;
+    expect(out).toBe(JSON.stringify({ note: `the value is ${placeholder}` }));
+    expect(out).not.toContain('cdef12345');
+  });
+
+  it('非 assistant 文本（后续建议 / 归档判断这类带着对话原文的提示词）里的原值同样换回占位符', () => {
+    const bearer = maskToken();
+    const prompt = `对话：\n用户: Authorization: Bearer ${TOKEN}\n助手: The literal token is ${TOKEN}.`;
+    const out = applyOutboundSecretMask([{ role: 'user', content: prompt }])!.messages[0].content as string;
+    expect(out).toBe(`对话：\n用户: Authorization: Bearer ${bearer}\n助手: The literal token is ${bearer}.`);
+  });
+
+  it('同一份历史里，前面消息刚掩出来的原值，后面消息就能反查（重启后的首个请求 / 中途打开开关）', async () => {
+    vi.resetModules();
+    const fresh = await import('../../../src/host/security/outboundSecretMask');
+    const out = fresh.applyOutboundSecretMask([
+      { role: 'user', content: `Authorization: Bearer ${TOKEN}` },
+      { role: 'assistant', content: `literal ${TOKEN}`, thinking: `token ${TOKEN}` },
+      { role: 'tool', toolCallId: 'c1', content: `server saw ${TOKEN}` },
+    ])!.messages;
+    const bearer = (out[0].content as string).match(BEARER_PH)![0];
+    expect(out[0].content).toBe(`Authorization: Bearer ${bearer}`);
+    expect(out[1].content).toBe(`literal ${bearer}`);
+    expect(out[1].thinking).toBe(`token ${bearer}`);
+    expect(out[2].content).toBe(`server saw ${bearer}`);
+  });
+
+  it('弱值不做反查：纯单词 / 纯标识符 / 纯数字在别处出现时原样（规则形态的位置仍被掩）', () => {
+    const word = applyOutboundSecretMask([{ role: 'user', content: 'MY_PASSWORD=password' }])!.messages[0].content as string;
+    const identifier = applyOutboundSecretMask([{ role: 'user', content: 'go https://example.com/api?token=some_value now' }])!.messages[0].content as string;
+    const digits = applyOutboundSecretMask([{ role: 'user', content: 'go https://example.com/api?token=12345678 now' }])!.messages[0].content as string;
+    expect(word).toMatch(/^MY_PASSWORD=\{\{SECRET_ENV_SECRET_[0-9a-f]{8}\}\}$/);
+    expect(identifier).toMatch(/\?token=\{\{SECRET_URL_QUERY_TOKEN_[0-9a-f]{8}\}\} now$/);
+    expect(digits).toMatch(/\?token=\{\{SECRET_URL_QUERY_TOKEN_[0-9a-f]{8}\}\} now$/);
+    const out = applyOutboundSecretMask([{
+      role: 'assistant',
+      content: 'Reset your password in settings; set some_value here; order 12345678 shipped. Also MY_PASSWORD=password here.',
+    }])!.messages[0].content as string;
+    expect(out).toBe(`Reset your password in settings; set some_value here; order 12345678 shipped. Also ${word} here.`);
+    expect(word).not.toContain('=password');
+  });
+
+  it('只靠反查发生替换的请求也进掩码回执（kind + placeholder，不含原值）', () => {
+    const bearer = maskToken();
+    applyOutboundSecretMask(
+      [{ role: 'user', content: `助手: The literal token is ${TOKEN}.` }],
+      undefined,
+      { provider: 'xiaomi', model: 'm' },
+    );
+    // 回执是最近 20 次请求的环形缓冲：只看最新一条
+    const records = getOutboundMaskRecords();
+    const latest = records[records.length - 1];
+    expect(latest.provider).toBe('xiaomi');
+    expect(latest.model).toBe('m');
+    expect(latest.replacements).toEqual([{ kind: 'BEARER_TOKEN', placeholder: bearer }]);
+    expect(JSON.stringify(records)).not.toContain(TOKEN);
   });
 });

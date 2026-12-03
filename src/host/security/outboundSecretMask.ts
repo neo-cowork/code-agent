@@ -12,9 +12,12 @@
 //
 // thinking 字符串字段两个方向都过掩码（N-FIX-OUTBOUND-MASK-THINKING-PLACEHOLDER-SHOWN）：
 // 回包方向 ModelResponse.thinking 与流式 reasoning 分片里的占位符换回原值——用户在「思考」
-// 折叠区看到的是自己的原值，不是 {{SECRET_…}}；出云方向 ModelMessage.thinking 掩码——还原
-// 后的 thinking 会落库，并随历史再次发给厂商（legacy 引擎的 reasoning_content），所以跑完
-// 规则再把本进程已知的原值换回占位符（见 maskModelMessages）。
+// 折叠区看到的是自己的原值，不是 {{SECRET_…}}。
+//
+// 出云方向在规则之后多一步反查：回包还原过的文本会落库，并随历史、后续建议 / 归档判断这类
+// 带着对话原文的提示词再次出云，而模型写下的占位符还原后未必还在规则形态里（`令牌 {{SECRET_…}}`
+// 没有 `Bearer ` 前缀）。反查把本进程已知的原值换回各自的占位符，厂商拿到的仍是它当初收到
+// 的那一串（见 maskOutboundText）。
 // thinking 类型的 content 部件 / responsesOutput / image 部件两个方向都不动（responsesOutput
 // 原样回放给 /responses，里面本就是厂商自己给的形态）。
 //
@@ -254,13 +257,16 @@ function restoreJsonText(text: string): string {
   });
 }
 
-function maskContent(content: string | MessageContent[]): string | MessageContent[] {
-  if (typeof content === 'string') return maskText(content);
+/** 占位符 → 原值映射里可反查的条目，按值长降序。 */
+type KnownValues = Array<[placeholder: string, value: string]>;
+
+function maskContent(content: string | MessageContent[], knownValues: KnownValues): string | MessageContent[] {
+  if (typeof content === 'string') return maskOutboundText(content, knownValues);
   let changed = false;
   const parts = content.map((part) => {
     // 只掩 text 部件；thinking / compaction / image 部件一律不动。
     if (part.type === 'text' && typeof part.text === 'string') {
-      const masked = maskText(part.text);
+      const masked = maskOutboundText(part.text, knownValues);
       if (masked !== part.text) {
         changed = true;
         return { ...part, text: masked };
@@ -272,29 +278,47 @@ function maskContent(content: string | MessageContent[]): string | MessageConten
 }
 
 /**
- * 回放 thinking 反查的原值长度下限：url-query-token / session-cookie-assignment 这类规则的值
- * 可以只有一两个字符（`?token=1`），按子串替换会把推理正文里的普通字符也换成占位符。
+ * 反查的原值门槛：本进程被规则认出过一次的原值，至少 8 位、且形如令牌——含字母，并含数字或
+ * 标识符字符（字母 / 数字 / 下划线）之外的符号。纯单词 / 纯标识符 / 纯数字不反查：
+ * `MY_PASSWORD=password` 这类弱值若按子串替换，之后每一轮出云文本里的「password」都会变成
+ * 占位符；url-query-token / session-cookie-assignment 的值还可以只有一两个字符（`?token=1`）。
  * 8 与 registry 里 env-secret-assignment / openai-key 的值下限一致。
  */
 const REVERSE_LOOKUP_MIN_VALUE_LENGTH = 8;
 
+function isReverseLookupValue(value: string): boolean {
+  return value.length >= REVERSE_LOOKUP_MIN_VALUE_LENGTH
+    && /[A-Za-z]/.test(value)
+    && (/\d/.test(value) || /[^A-Za-z0-9_]/.test(value));
+}
+
+/** 占位符里嵌的种类：`{{SECRET_<KIND>_<8hex>}}` → `<KIND>`（回执用）。 */
+function placeholderKind(placeholder: string): string {
+  return placeholder.slice('{{SECRET_'.length, placeholder.length - '_'.length - 8 - '}}'.length);
+}
+
 /**
- * 回放的 thinking：先跑规则掩码，再把剩下的已知原值换回各自的占位符。
- * 回包还原过的 thinking 里，原值未必还在规则形态里（模型写「令牌 {{SECRET_…}}」，还原后
- * 没有 `Bearer ` 前缀），规则认不出来——反查补上这一段，占位符与厂商当初收到的是同一串
- * （同值同占位符）。knownValues 按值长降序：短值是长值的一部分时，长的先替，免得短值把
- * 长值截胡成半截。进程重启后映射为空，只剩规则掩码兜住形态仍完整的密钥。
+ * 出云文本掩码：先规则，后反查。
+ * 反查 = 把本进程已知的原值换回各自的占位符。回包还原过的文本会落库，并随历史、后续建议 /
+ * 归档判断这类带着对话原文的提示词再次出云；模型把占位符写在规则形态之外（`令牌 {{SECRET_…}}`），
+ * 还原后规则认不出裸值，下一轮就原样出云了。反查补上这一段：占位符与厂商当初收到的是同一串
+ * （同值同占位符），模型看到的是它自己写过的那串。knownValues 按值长降序：短值是长值的一部分时，
+ * 长的先替，免得短值把长值截胡成半截。进程重启后映射为空，只剩规则掩码兜住形态仍完整的密钥。
  *
  * 顺序不能反：规则只该吃明文。env-secret 的值字符集含 `{` 不含 `}`，`KEY={{SECRET_…}}`
  * 再过一遍规则会被掩成嵌套占位符（`KEY={{SECRET_ENV_SECRET_…}}}}`）并把半截占位符记成原值。
+ * json：文本是 JSON 串（toolCalls.arguments）时原值以 JSON 转义形态出现，按转义形态找。
  */
-function maskReplayedThinking(
-  text: string,
-  knownValues: ReadonlyArray<readonly [placeholder: string, value: string]>,
-): string {
+function maskOutboundText(text: string, knownValues: KnownValues, json = false): string {
   let output = maskText(text);
   for (const [placeholder, value] of knownValues) {
-    if (output.includes(value)) output = output.replaceAll(value, placeholder);
+    const escaped = json ? JSON.stringify(value).slice(1, -1) : value;
+    const forms = escaped === value ? [value] : [escaped, value];
+    for (const form of forms) {
+      if (!output.includes(form)) continue;
+      output = output.replaceAll(form, placeholder);
+      replacementReceipt?.push({ kind: placeholderKind(placeholder), placeholder });
+    }
   }
   return output;
 }
@@ -305,10 +329,19 @@ function maskReplayedThinking(
  */
 function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
   let changed = false;
-  let knownValues: Array<[placeholder: string, value: string]> | undefined;
+  // 反查表：映射一变就重排——本请求里排在前面的消息刚掩出来的原值，排在后面的消息就要用得上
+  // （重启后的首个请求、中途打开开关时，密钥的原话和模型对它的裸写都在这一份历史里）。
+  let knownValues: KnownValues = [];
+  let knownSize = -1;
   const masked = messages.map((message) => {
+    if (knownSize !== placeholderToValue.size) {
+      knownSize = placeholderToValue.size;
+      knownValues = [...placeholderToValue]
+        .filter(([, value]) => isReverseLookupValue(value))
+        .sort(([, a], [, b]) => b.length - a.length);
+    }
     let next = message;
-    const content = maskContent(message.content);
+    const content = maskContent(message.content, knownValues);
     if (content !== message.content) {
       next = { ...next, content };
       changed = true;
@@ -316,7 +349,7 @@ function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
     if (message.toolCalls) {
       const sourceToolCalls = message.toolCalls;
       const toolCalls = sourceToolCalls.map((toolCall) => {
-        const args = maskText(toolCall.arguments);
+        const args = maskOutboundText(toolCall.arguments, knownValues, true);
         return args === toolCall.arguments ? toolCall : { ...toolCall, arguments: args };
       });
       if (toolCalls.some((toolCall, index) => toolCall !== sourceToolCalls[index])) {
@@ -325,20 +358,14 @@ function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
       }
     }
     if (typeof message.toolCallText === 'string') {
-      const toolCallText = maskText(message.toolCallText);
+      const toolCallText = maskOutboundText(message.toolCallText, knownValues);
       if (toolCallText !== message.toolCallText) {
         next = { ...next, toolCallText };
         changed = true;
       }
     }
     if (typeof message.thinking === 'string' && message.thinking !== '') {
-      // 反查表每次掩码只排一次序（到第一条带 thinking 的消息才建）：按会话顺序，密钥的原话
-      // 排在回放它的 thinking 前面，本请求前面几条消息刚掩出来的原值此时已在表里——重启后
-      // 映射为空，但原话还在上下文里时，回放的 thinking 照样认得出。
-      knownValues ??= [...placeholderToValue]
-        .filter(([, value]) => value.length >= REVERSE_LOOKUP_MIN_VALUE_LENGTH)
-        .sort(([, a], [, b]) => b.length - a.length);
-      const thinking = maskReplayedThinking(message.thinking, knownValues);
+      const thinking = maskOutboundText(message.thinking, knownValues);
       if (thinking !== message.thinking) {
         next = { ...next, thinking };
         changed = true;

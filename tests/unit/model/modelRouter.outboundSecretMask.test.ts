@@ -184,7 +184,7 @@ describe('ModelRouter × outboundSecretMask 接线', () => {
     expect(result.content).toBe(`you typed ${value} right?`);
   });
 
-  it('回放的 thinking：还原后落库的 assistant thinking（带 tool calls）再次出云时，provider 只收到占位符', async () => {
+  it('回放的 assistant 消息（thinking / content / tool calls）与工具结果：还原后落库的原值再次出云时，provider 只收到占位符', async () => {
     maskOn();
     const token = 'hT7xQ2mVb9Lc4Rd6Ws8Yp3Zn5K';
     const email = 'ops@acme-corp.io';
@@ -192,7 +192,8 @@ describe('ModelRouter × outboundSecretMask 接线', () => {
     const EMAIL_PH = /\{\{SECRET_EMAIL_[0-9a-f]{8}\}\}/;
     const userText = `deploy curl -H 'Authorization: Bearer ${token}' contact ${email}`;
 
-    // 第一轮：厂商只见占位符；回包的 thinking 带占位符 → router 还原成用户原值交给上层（随后落库）
+    // 第一轮：厂商只见占位符；回包的 thinking / content / 工具参数带着占位符（含规则形态之外的裸写）
+    // → router 还原成用户原值交给上层（随后落库）
     let vendorBearer = '';
     let vendorEmail = '';
     moonshotInference.mockImplementation(async (msgs: ModelMessage[]) => {
@@ -203,21 +204,29 @@ describe('ModelRouter × outboundSecretMask 接线', () => {
       vendorEmail = text.match(EMAIL_PH)![0];
       return {
         type: 'tool_use',
-        content: '',
+        content: `The literal token is ${vendorBearer}; header Authorization: Bearer ${vendorBearer} ends here.`,
         thinking: `The header is Authorization: Bearer ${vendorBearer}; the token ${vendorBearer} may be expired; contact ${vendorEmail}.`,
-        toolCalls: [{ id: 'c1', name: 'bash', arguments: '{"cmd":"curl -I https://api.acme-corp.io/v1/items"}' }],
+        toolCalls: [{
+          id: 'c1',
+          name: 'bash',
+          arguments: JSON.stringify({ cmd: `echo "checking ${vendorBearer}" ; curl -I -H 'Authorization: Bearer ${vendorBearer}' https://api.acme-corp.io/v1/items` }),
+        }],
       } satisfies ModelResponse;
     });
     const router = new ModelRouter();
     const first = await router.inference([{ role: 'user', content: userText }], [], CONFIG);
     const restoredThinking = `The header is Authorization: Bearer ${token}; the token ${token} may be expired; contact ${email}.`;
     expect(first.thinking).toBe(restoredThinking);
+    expect(first.content).toBe(`The literal token is ${token}; header Authorization: Bearer ${token} ends here.`);
+    expect(first.toolCalls![0].arguments).toBe(JSON.stringify({
+      cmd: `echo "checking ${token}" ; curl -I -H 'Authorization: Bearer ${token}' https://api.acme-corp.io/v1/items`,
+    }));
 
-    // 第二轮：还原后的 thinking 随历史（assistant + tool calls）回放 → provider 收到的 thinking 只有占位符
+    // 第二轮：还原后的 assistant 消息（thinking + content + tool calls）与带着原值的工具结果随历史回放
     const history: ModelMessage[] = [
       { role: 'user', content: userText },
       { role: 'assistant', content: first.content, thinking: first.thinking, toolCalls: first.toolCalls },
-      { role: 'tool', toolCallId: 'c1', content: 'HTTP/1.1 401 Unauthorized' },
+      { role: 'tool', toolCallId: 'c1', content: `HTTP/1.1 401 Unauthorized; the server saw ${token}` },
     ];
     const snapshot = JSON.stringify(history);
     let providerSaw: ModelMessage[] | undefined;
@@ -227,11 +236,14 @@ describe('ModelRouter × outboundSecretMask 接线', () => {
     });
     const second = await router.inference(history, [], CONFIG);
     expect(second.content).toBe('rotate the token');
-    const thinking = providerSaw![1].thinking as string;
+    const assistant = providerSaw![1];
     // 与第一轮厂商收到的占位符逐字节相同（裸值也换回了同一个占位符）
-    expect(thinking).toBe(`The header is Authorization: Bearer ${vendorBearer}; the token ${vendorBearer} may be expired; contact ${vendorEmail}.`);
-    expect(thinking).not.toContain(token);
-    expect(thinking).not.toContain(email);
+    expect(assistant.thinking).toBe(`The header is Authorization: Bearer ${vendorBearer}; the token ${vendorBearer} may be expired; contact ${vendorEmail}.`);
+    expect(assistant.content).toBe(`The literal token is ${vendorBearer}; header Authorization: Bearer ${vendorBearer} ends here.`);
+    expect(assistant.toolCalls![0].arguments).toBe(JSON.stringify({
+      cmd: `echo "checking ${vendorBearer}" ; curl -I -H 'Authorization: Bearer ${vendorBearer}' https://api.acme-corp.io/v1/items`,
+    }));
+    expect(providerSaw![2].content).toBe(`HTTP/1.1 401 Unauthorized; the server saw ${vendorBearer}`);
     expect(JSON.stringify(providerSaw)).not.toContain(token);
     expect(JSON.stringify(providerSaw)).not.toContain(email);
     // 入参（库里读出来的原值）不被改
