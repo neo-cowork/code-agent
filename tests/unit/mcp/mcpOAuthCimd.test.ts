@@ -293,7 +293,7 @@ describe('MCP OAuth Client ID Metadata Document (CIMD)', () => {
     const clientInfoKey = `mcp-oauth:${serverIdentity}:issuer:${encodeURIComponent(fakeServer.issuer)}:client-info`;
     const storedClientInfo = JSON.stringify({ client_id: clientId, redirect_uris: [LEGACY_PENDING_REDIRECT], issuer: fakeServer.issuer });
     secureStorageState.values.set(clientInfoKey, storedClientInfo);
-    secureStorageState.values.set(`mcp-oauth:${serverIdentity}:tokens`, JSON.stringify({ access_token: accessToken, token_type: 'Bearer' }));
+    secureStorageState.values.set(`mcp-oauth:${serverIdentity}:tokens`, JSON.stringify({ access_token: accessToken, token_type: 'Bearer', issuer: fakeServer.issuer }));
     const coordinator = createFakeCoordinator(serverIdentity);
     const provider = createOAuthProviderForServer(
       { name: 'notion', type: 'http-streamable', serverUrl: fakeServer.url, enabled: true, auth: 'oauth' },
@@ -326,7 +326,7 @@ describe('MCP OAuth Client ID Metadata Document (CIMD)', () => {
     );
     secureStorageState.values.set(
       `mcp-oauth:${serverIdentity}:tokens`,
-      JSON.stringify({ access_token: 'expired-access-token', refresh_token: 'stored-refresh-token', token_type: 'Bearer' }),
+      JSON.stringify({ access_token: 'expired-access-token', refresh_token: 'stored-refresh-token', token_type: 'Bearer', issuer }),
     );
     const coordinator = createFakeCoordinator(serverIdentity);
     const provider = createOAuthProviderForServer(
@@ -348,7 +348,7 @@ describe('MCP OAuth Client ID Metadata Document (CIMD)', () => {
     const clientId = await registerLegacyClient(fakeServer);
     const clientInfoKey = `mcp-oauth:${serverIdentity}:issuer:${encodeURIComponent(fakeServer.issuer)}:client-info`;
     secureStorageState.values.set(clientInfoKey, JSON.stringify({ client_id: clientId, redirect_uris: [LEGACY_PENDING_REDIRECT], issuer: fakeServer.issuer }));
-    secureStorageState.values.set(`mcp-oauth:${serverIdentity}:tokens`, JSON.stringify({ access_token: 'revoked-access-token', token_type: 'Bearer' }));
+    secureStorageState.values.set(`mcp-oauth:${serverIdentity}:tokens`, JSON.stringify({ access_token: 'revoked-access-token', token_type: 'Bearer', issuer: fakeServer.issuer }));
     const provider = createOAuthProviderForServer(
       { name: 'atlassian', type: 'http-streamable', serverUrl: fakeServer.url, enabled: true, auth: 'oauth' },
       serverIdentity,
