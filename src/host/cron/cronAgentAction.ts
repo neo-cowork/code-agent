@@ -229,22 +229,18 @@ export async function executeCronAgentAction(
     try {
       // 事件触发时通道载荷只以 untrusted 定界块追加在 prompt 尾部，并给该条
       // 用户消息标 memoryTainted（跳过自动记忆写）。调度触发的 run 字节不变。
-      const sendMessage = () => {
-        // Only the stored prompt can provide phrases. Snapshots and event payloads are model input.
-        const preapproval = ctx?.heartbeatTask ? undefined : cronRunPreapproval(action, definition.metadata);
-        return orchestrator.sendMessage(
-          buildCronAgentPrompt(action.prompt, previousSnapshot, snapshotTrackingEnabled, undefined, action.urgencyCriteria, action.notifyWhen,
-            timeZone, action.allowedPersonalSkillIds)
-            + (eventPayloadBlock === undefined ? '' : `\n\n${eventPayloadBlock}`),
-          undefined,
-          {
-            ...agentRunOptions,
-            initiatingUserText: preapproval?.initiatingUserText,
-            cronPreapprovedRuleIds: preapproval?.ruleIds,
-          },
-          eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
-        );
-      };
+      const sendMessage = () => orchestrator.sendMessage(
+        buildCronAgentPrompt(action.prompt, previousSnapshot, snapshotTrackingEnabled, undefined, action.urgencyCriteria, action.notifyWhen,
+          timeZone, action.allowedPersonalSkillIds)
+          + (eventPayloadBlock === undefined ? '' : `\n\n${eventPayloadBlock}`),
+        undefined,
+        {
+          ...agentRunOptions,
+          // Only the stored prompt can supply phrases. Snapshots and event payloads are model input.
+          ...(!ctx?.heartbeatTask && cronRunPreapproval(action, definition.metadata)),
+        },
+        eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
+      );
       result = await runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
         effectiveAgentTimeoutMs(timeout), () => orchestrator.cancel(), () => costMeter.run(sendMessage),
       ));

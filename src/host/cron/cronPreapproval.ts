@@ -77,7 +77,7 @@ export function cronRunPreapproval(action: PromptAction, metadata: Record<string
       ? [rule.id] : [])
     : [];
   return {
-    ruleIds,
+    cronPreapprovedRuleIds: ruleIds,
     initiatingUserText: matchingRules(action, getPolicyEngine().getRules()).every(({ id }) => ruleIds.includes(id))
       ? action.prompt
       : null,
