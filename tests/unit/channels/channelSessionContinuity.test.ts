@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
 import { ChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
+import { getDefaultWorkDirectory } from '../../../src/host/config/configPaths';
+import { UNSORTED_PROJECT_ID } from '../../../src/shared/contract/project';
 
 const sessionManager = vi.hoisted(() => ({
   createSession: vi.fn(),
@@ -93,6 +95,26 @@ describe('ChannelAgentBridge session continuity', () => {
 
     expect(firstId).not.toBe(secondId);
     expect(sessionManager.createSession).toHaveBeenCalledTimes(2);
+  });
+
+  // N-FIX-PARKED-APPROVAL-CHANNEL-WRITE-VOIDED-ON-RESTART-FU1 r2：真飞书会话此前 working_directory 为空，
+  // 重启 hydrate 按 args_unavailable（session working directory unavailable）把忠实的停车写审批作废。
+  it('creates the channel session with the default work directory, pinned to 未分类', async () => {
+    const bridge = new ChannelAgentBridge({ configService, bindingStore: createBindingStore() } as never);
+    const harness = bridge as unknown as {
+      getSessionKey(accountId: string, message: ChannelMessage): string;
+      getOrCreateChannelSessionId(sessionKey: string, accountId: string, message: ChannelMessage): Promise<string>;
+    };
+    const message = createMessage('thread-1');
+
+    await harness.getOrCreateChannelSessionId(harness.getSessionKey('account-1', message), 'account-1', message);
+
+    expect(sessionManager.createSession).toHaveBeenCalledTimes(1);
+    const [options] = sessionManager.createSession.mock.calls[0] as [Record<string, unknown>];
+    expect(options.workingDirectory).toBe(getDefaultWorkDirectory());
+    // 显式未分类：默认目录不能隐式铸造可写项目，渠道写操作仍逐次停车等批准。
+    expect(options.projectId).toBe(UNSORTED_PROJECT_ID);
+    expect(options.origin).toMatchObject({ kind: 'channel', id: 'account-1' });
   });
 
   it('restores the persisted session in a fresh bridge instance', async () => {

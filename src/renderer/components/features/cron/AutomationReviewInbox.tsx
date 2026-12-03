@@ -33,6 +33,7 @@ import { useAppStore } from '../../../stores/appStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { UserRequestQuote } from '../../PermissionDialog/UserRequestQuote';
+import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDelivery';
 import { interpolatePlural } from '../../../i18n/interpolate';
 import { toast } from '../../../hooks/useToast';
 import { Button } from '../../primitives/Button';
@@ -239,13 +240,13 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
       }
       // 复用会话审批 IPC：同一 requestId 命中内存 pending，走 first-responder-wins 裁决口。
       // 宿主已死（进程重启）时 host 会把行标 orphaned 并回报 outcome——必须告知用户，
-      // 不能让点击看起来「没反应」（2026-07-26 真机 D0）。
-      const result = (await ipcService.invoke(
+      // 不能让点击看起来「没反应」（2026-07-26 真机 D0）。重启后由台账接手执行了的
+      // （resumed=executed 等）是送达，不能再报「已失效」——判据统一走 classifyPermissionDelivery。
+      const delivery = classifyPermissionDelivery(await ipcService.invoke(
         IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, item.id, response, item.sessionId ?? undefined,
-      )) as { outcome?: string; orphaned?: boolean } | undefined;
-      if (result && (result.orphaned === true || (result.outcome && result.outcome !== 'delivered'))) {
-        toast.info(cc.parkedResolveStale);
-      }
+      ));
+      if (delivery === 'stale') toast.info(cc.parkedResolveStale);
+      if (delivery === 'retryable') toast.error(cc.parkedResolveFailed);
     } catch {
       toast.error(cc.parkedResolveFailed);
     } finally {

@@ -602,6 +602,31 @@ describe('AutomationReviewInbox', () => {
     });
   });
 
+  // N-FIX-PARKED-APPROVAL-CHANNEL-WRITE-VOIDED-ON-RESTART-FU1 r2：重启后点「批准」由台账执行了一次，
+  // 宿主回 { outcome: 非 delivered, resumed: 'executed' }；此前只看 outcome，在文件已写出时报「已失效，已标记过期」。
+  it.each(['executed', 'denied', 'already_present'])('重启后由台账接手落定（resumed=%s）：不提示已失效', async (resumed) => {
+    listParkedApprovals.mockResolvedValueOnce([
+      makeParked({ id: 'perm_resumed', sessionId: 'session-1', tool: 'Write', riskClass: null }),
+    ]).mockResolvedValue([]);
+    ipcInvoke.mockResolvedValueOnce({ requestId: 'perm_resumed', sessionId: 'session-1', outcome: 'unknown_request', resumed });
+    render(<AutomationReviewInbox />);
+    fireEvent.click(await screen.findByTestId('parked-approve'));
+    await waitFor(() => {
+      expect(ipcInvoke).toHaveBeenCalledWith('agent:permission-response', 'perm_resumed', 'allow', 'session-1');
+      expect(listParkedApprovals.mock.calls.length).toBeGreaterThan(1);
+    });
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('重启后台账收口没执行（resumed=closed）：照旧提示已失效', async () => {
+    listParkedApprovals.mockResolvedValueOnce([makeParked({ id: 'perm_closed', sessionId: 'session-1' })]).mockResolvedValue([]);
+    ipcInvoke.mockResolvedValueOnce({ requestId: 'perm_closed', sessionId: 'session-1', outcome: 'unknown_request', resumed: 'closed' });
+    render(<AutomationReviewInbox />);
+    fireEvent.click(await screen.findByTestId('parked-approve'));
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledWith('该审批已失效（发起它的运行已结束），已标记过期'));
+  });
+
   it('响应失败（invoke 拒绝）：浮错误 toast 并恢复可点，不再吞掉', async () => {
     listParkedApprovals.mockResolvedValue([makeParked({ id: 'perm_fail', sessionId: 'session-1' })]);
     ipcInvoke.mockRejectedValueOnce(new Error('PENDING_PERMISSION_NOT_FOUND'));

@@ -182,6 +182,26 @@ describe('SessionManager project attribution', () => {
     expect(ensureProjectForWorkspace).not.toHaveBeenCalled();
   });
 
+  // 渠道会话（IM 入站）显式钉未分类并带默认工作目录：新库里未分类行还没建出来也不能拒，
+  // 且工作目录不得反查铸造项目（否则默认目录成了可写边界，IM 写操作会免批准直接执行）。
+  it('resolves an explicit 未分类 before its row exists and never mints a project from the working directory', async () => {
+    const manager = new SessionManager();
+    const session = await manager.createSession({
+      title: '[Channel] Feishu · chat',
+      modelConfig: { provider: 'openai', model: 'gpt-5' },
+      workingDirectory: '/home/someone/Neo',
+      projectId: UNSORTED_PROJECT_ID,
+    });
+
+    expect(session.projectId).toBe(UNSORTED_PROJECT_ID);
+    expect(session.workingDirectory).toBe('/home/someone/Neo');
+    expect(session.metadata).toMatchObject({ [SESSION_PROJECT_PINNED_METADATA_KEY]: true });
+    expect(ensureProjectForWorkspace).not.toHaveBeenCalledWith('/home/someone/Neo', expect.anything());
+
+    await manager.updateSession(session.id, { workingDirectory: '/home/someone/Neo' });
+    expect(dbMock.getSession(session.id)?.projectId).toBe(UNSORTED_PROJECT_ID);
+  });
+
   it('rejects an unknown, archived, or deleted explicit project before writing a session', async () => {
     const manager = new SessionManager();
     const modelConfig = { provider: 'openai', model: 'gpt-5' };

@@ -18,6 +18,8 @@ import { summarizeUserFacingError } from '../security/userFacingError';
 import type { ChannelResponseCallback } from './channelInterface';
 import { summarizeChannelError } from './channelErrorSummary';
 import { CHANNEL_INGRESS } from '../../shared/constants';
+import { UNSORTED_PROJECT_ID } from '../../shared/contract/project';
+import { getDefaultWorkDirectory } from '../config/configPaths';
 import { transcribeAudioFile } from '../services/media/audioTranscriptionService';
 import { sanitizeChannelText } from './privacy/channelPrivacyFirewall';
 import { stripInterruptionMarkers } from '../services/companion/projectCompanionEvent';
@@ -785,6 +787,10 @@ export class ChannelAgentBridge {
     const session = await sessionManager.createSession({
       title: this.buildChannelSessionTitle(accountId, message),
       modelConfig: this.getChannelModelConfig(),
+      // 与「未分类」快速对话同口径落默认工作目录：重启后停车审批要按它从台账重放。
+      // 归属显式钉在未分类，默认目录不隐式铸造可写项目——IM 发来的写操作照旧逐次停车等批准。
+      workingDirectory: getDefaultWorkDirectory(),
+      projectId: UNSORTED_PROJECT_ID,
       origin: {
         kind: 'channel',
         id: accountId,
