@@ -16,7 +16,7 @@ import { getMaxIterations } from '../services/cloud/featureFlagService';
 import { createLogger } from '../services/infra/logger';
 import { AGENT_RUNTIME_DEFAULTS } from './agentRuntimeDefaults';
 import { HookManager } from '../hooks';
-import { MAX_MODE } from '../../shared/constants';
+import { FOREGROUND_STALL_MODEL_DETAIL, MAX_MODE } from '../../shared/constants';
 
 // Import refactored modules
 import type {
@@ -38,7 +38,7 @@ import { getAutoCompressor } from '../context/autoCompressor';
 import { CompressionState } from '../context/compressionState';
 import { CompressionPipeline } from '../context/compressionPipeline';
 import { stampAssistantMessageCorrelation } from '../session/assistantCorrelation';
-import { clearStreamProgress, stallClockHeld, startForegroundStallWatch, streamProgressOf, type StallPhase } from './stallObserver';
+import { clearStreamProgress, stallClockHeld, startForegroundStallWatch, streamProgressOf, streamThinkingOf, type StallPhase } from './stallObserver';
 import { broadcastToRenderer } from '../platform/windowBridge';
 import { IPC_CHANNELS } from '../../shared/ipc';
 
@@ -98,6 +98,8 @@ export class AgentLoop {
   private runFinalizer: RunFinalizer;
   private learningPipeline: LearningPipeline;
   private promptProfile: PromptProfile = 'interactive';
+  /** 卡住快照：上次回答进展时的思考计数，之后再涨才算「在想、还没开始回答」。 */
+  private stallThinkingMark = { progressKey: '', thinking: 0 };
 
   getGoalRecoverySnapshot() {
     return this.ctx.goalMode?.snapshot(
@@ -449,7 +451,12 @@ export class AgentLoop {
     if (last?.role === 'assistant' && lastCall?.name) {
       return { progressKey, phase: 'tool', detail: lastCall.name, held };
     }
-    return { progressKey, phase: 'model', detail: '等模型回响', held };
+    const thinking = streamThinkingOf(this.ctx.sessionId);
+    if (progressKey !== this.stallThinkingMark.progressKey) this.stallThinkingMark = { progressKey, thinking };
+    const detail = thinking > this.stallThinkingMark.thinking
+      ? FOREGROUND_STALL_MODEL_DETAIL.THINKING
+      : FOREGROUND_STALL_MODEL_DETAIL.WAITING;
+    return { progressKey, phase: 'model', detail, held };
   }
 
   private async injectPersistentRoleContext(userMessage: string): Promise<string> {

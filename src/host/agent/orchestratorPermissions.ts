@@ -29,6 +29,7 @@ import {
   noteUnattendedApprovalTimeout,
   UNATTENDED_APPROVAL_TIMEOUT,
 } from './unattendedApprovalTerminal';
+import { NL_RULE_K2_TEXT } from '../../shared/nlRuleRestate';
 import { connectorApprovalDetails } from '../permissions/connectorApprovalDetails';
 import { withUserRequestQuote } from '../permissions/approvalUserRequest';
 import { commandGrantKey } from '../permissions/commandGrantTarget';
@@ -92,6 +93,11 @@ function toAskResult(
   updatedArgs?: Record<string, unknown>,
   message?: string,
 ): PermissionAskResult {
+  // N-PERM-NL-RULES-K2：handback「我做完了」——不执行，把「用户亲自做、勿重试、继续
+  // 别的活」的说明带给模型；userDidIt 让消费端以成功形落结果，不记失败。
+  if (response === 'user_did_it') {
+    return { approved: false, denialSource: machineDenial ?? 'user', userDidIt: true, ...(message ? { message } : {}) };
+  }
   if (isApproveResponse(response)) {
     if (!updatedArgs) return { approved: true, approvalSource: 'user' };
     // N-WRITEBACK-EDIT：改过的参数只配一次性放行。配会话/长期授权 = 把改过的内容当成
@@ -321,7 +327,7 @@ export class OrchestratorPermissionIsland {
         const settlement = {
           id,
           status,
-          feedback: feedbackOverride ?? null,
+          feedback: feedbackOverride ?? (response === 'user_did_it' ? 'user did it themselves' : null),
           resolvedAt: Date.now(),
         } as const;
         changes = draft ? repo.replaceTimedOutApprovalWithDraft(settlement, draft) : repo.resolve(settlement);
@@ -681,7 +687,8 @@ export class OrchestratorPermissionIsland {
     // 交互路径的 30min 计时器只留泄漏诊断，不删除请求、不发 timeout 终态。
     const PERMISSION_TIMEOUT = isEditableTool(request.tool) ? EDITABLE_PERMISSION_TIMEOUT_MS : 60000;
 
-    const releaseHold = holdStallClock(fullRequest.sessionId);
+    // 视图里按钮发起的审批（outsideAgentTurn）不挡这一轮，不停主轮的卡住时钟。
+    const releaseHold = fullRequest.outsideAgentTurn === true ? () => {} : holdStallClock(fullRequest.sessionId);
     return new Promise<PermissionAskResult>((resolve) => {
       // 免超时是一个**可撤回**的决定，不是 t=0 那一次问出来就永久生效的结论。
       // 判据既要对空间（这条请求渲染得出卡片吗——见 hasApprovalUi 的入参），也要对时间：
@@ -799,9 +806,9 @@ export class OrchestratorPermissionIsland {
           recordHumanGrant(response, fullRequest, updatedArgs);
           settleMirror(
             isApproveResponse(response) ? 'approved' : 'rejected',
-            attendedFeedback ?? (machineDenial === 'cancelled' ? 'run cancelled' : null),
+            attendedFeedback ?? (response === 'user_did_it' ? 'user did it themselves' : machineDenial === 'cancelled' ? 'run cancelled' : null),
           );
-          resolve(toAskResult(response, machineDenial, updatedArgs));
+          resolve(toAskResult(response, machineDenial, updatedArgs, response === 'user_did_it' ? NL_RULE_K2_TEXT.handbackDoneModelText(fullRequest.tool) : undefined));
         },
         request: fullRequest,
       });
@@ -892,7 +899,7 @@ export class OrchestratorPermissionIsland {
         resolve: (response, machineDenial, _updatedArgs, message) => {
           clearTimeout(timeoutId);
           recordHumanGrant(response, fullRequest);
-          resolve(toAskResult(response, machineDenial, undefined, message));
+          resolve(toAskResult(response, machineDenial, undefined, response === 'user_did_it' ? NL_RULE_K2_TEXT.handbackDoneModelText(fullRequest.tool) : message));
         },
         request: fullRequest,
       });
@@ -913,12 +920,16 @@ export class OrchestratorPermissionIsland {
           && !modes.isLiveVoiceSession(fullRequest.sessionId);
         const noticeContext = modes.isFirstWakeSession(fullRequest.sessionId) ? 'first_wake' : ownChat ? 'approval' : 'parked';
         try {
+          // 停车口先发；同一条请求随后经 permission_request 事件再进落库通知口，
+          // 同键去重，用户只看到这一条更具体的横幅。
+          // N-PERM-NL-RULES-K2：handback 停车用专属文案（这一步要你亲手做，不是等你批准），
+          // 优先于通用「需要授权」。
           notificationService.notifyNeedsInput({
             sessionId: fullRequest.sessionId,
-            ...buildApprovalNotification(fullRequest.tool, noticeContext, fullRequest.sessionId),
+            ...(fullRequest.handback
+              ? { title: NL_RULE_K2_TEXT.notify.title, body: NL_RULE_K2_TEXT.notify.body(fullRequest.tool) }
+              : buildApprovalNotification(fullRequest.tool, noticeContext, fullRequest.sessionId)),
             tool: fullRequest.tool,
-            // 停车口先发；同一条请求随后经 permission_request 事件再进落库通知口，
-            // 同键去重，用户只看到这一条更具体的「到自动化的运行记录处理」横幅。
             dedupeKey: fullRequest.id,
           });
         } catch (err) {
