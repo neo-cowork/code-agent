@@ -150,7 +150,7 @@ describe('web background goal settlement', () => {
         type: 'goal_complete',
         data: {
           status: testCase.goalStatus,
-          reason: 'reason' in testCase ? createHostReason(testCase.reason, 'Goal stopped') : undefined,
+          reason: testCase.reason ? createHostReason(testCase.reason, 'Goal stopped') : undefined,
           turns: 1,
           tokensUsed: 0,
         },
