@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthStatus } from '../../../src/shared/contract';
 import { IPC_CHANNELS, IPC_DOMAINS, type AuthEvent, type DomainAPI, type IPCResponse } from '../../../src/shared/ipc';
 
@@ -37,6 +37,8 @@ import { initializeAuthStore, useAuthStore } from '../../../src/renderer/stores/
 import { reloadSessionsForAuthChange } from '../../../src/renderer/stores/sessionStore';
 
 const mockReload = vi.mocked(reloadSessionsForAuthChange);
+/** installDomainAPI 会往 globalThis 上装 window；记下原样，用例结束后还回去，别把桩漏给同 worker 里后跑的文件 */
+const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 
 type DomainInvoke = DomainAPI['invoke'];
 type InvokeResponse = Awaited<ReturnType<DomainInvoke>>;
@@ -108,6 +110,11 @@ describe('authStore 冷启动：signed_out 广播落在 getStatus 在途期间',
     vi.clearAllMocks();
     boundary.listeners.clear();
     useAuthStore.setState(useAuthStore.getInitialState());
+  });
+
+  afterEach(() => {
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
   });
 
   it('变体 A：AUTH getStatus 已带回缓存账号、SYNC getStatus 还在途时收到 signed_out（sessionExpired）→ 最终未登录', async () => {

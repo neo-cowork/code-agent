@@ -501,6 +501,9 @@ export async function initializeAuthStore(): Promise<void> {
       });
       void reloadSessionsForAuthenticatedUser({ principalChanged: prevUserId !== null });
     } else if (event.type === 'user_updated' && event.user) {
+      // 也计代：事件带的资料比在途的那次 getStatus 新，读回来会把旧资料盖回去。这条事件不带
+      // 信任态（sessionTrustState 等），host 目前也不发它（webServer 只把 auth 变化映成
+      // signed_in / signed_out），所以作废读不会漏掉信任态。
       appliedAuthEventGeneration += 1;
       store.setUser(event.user);
     }
