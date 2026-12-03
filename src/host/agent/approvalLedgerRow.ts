@@ -106,8 +106,8 @@ export function buildApprovalLedgerRow(
   return {
     id: fullRequest.id,
     kind,
-    agentId: null,
-    agentName: null,
+    agentId: fullRequest.agentId ?? fullRequest.backgroundTask?.id ?? null,
+    agentName: fullRequest.backgroundTask?.title ?? null,
     coordinatorId: fullRequest.sessionId ?? null,
     payload,
     submittedAt: fullRequest.timestamp,

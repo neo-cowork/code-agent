@@ -181,6 +181,8 @@ export interface PermissionRequest {
    * 而不依赖后台任务 store 此刻刷没刷到该任务（N-FIX-E2E-NIGHTLY-F06-20261129）。
    */
   backgroundLane?: true;
+  /** Requester stamped by the host for a background task lane. */
+  backgroundTask?: { id: string; title?: string };
   /** Host marker for an interactive approval independent of an assistant turn. */
   outsideAgentTurn?: true;
   forceConfirm?: boolean;

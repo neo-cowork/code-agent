@@ -134,6 +134,7 @@ describe('SessionCommandCenter', () => {
       }),
       undefined,
       PROJECT_SCOPE,
+      '任务 1',
     );
     expect(getBackgroundTaskLedger().listTasks({ sessionId: 'session-a' })).toEqual([
       expect.objectContaining({
