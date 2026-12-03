@@ -140,6 +140,14 @@ describe('same-turn foreground handoff naming', () => {
     expect((await taskFromHandoff(prompt)).title).toBe(title);
   });
 
+  it.each([
+    ['帮我用Python写一个脚本把所有的图片批量压缩到一半大小并保存', '用Python写一个脚本把所有的图片批量压缩到一'],
+    ['帮我用 Python 写一个脚本把所有的图片批量压缩到一半大小并保存', '用 Python 写一个脚本把所有的图片批量压缩'],
+    ['整理项目说明文档并核对所有示例里的Internationalization配置', '整理项目说明文档并核对所有示例里的'],
+  ])('retains the Chinese action in a mixed-language title: %s', async (prompt, title) => {
+    expect((await taskFromHandoff(prompt)).title).toBe(title);
+  });
+
   it('skips a generic handoff description and names the action in the title', async () => {
     const task = await taskFromHandoff('请将桌面草稿归档', ['交接']);
     expect(task.shortName).toBe('归档草稿');

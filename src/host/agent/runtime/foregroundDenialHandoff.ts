@@ -156,6 +156,8 @@ const HANDOFF_PATH = new RegExp(
   'giu',
 );
 const CJK_SPACE = /(?<=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]) (?=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}])/gu;
+const CJK_CHARACTER = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u;
+const LATIN_CHARACTER = /\p{sc=Latin}/u;
 const HANDOFF_WORDS = new Intl.Segmenter('zh', { granularity: 'word' });
 const SHORT_NAME_MAX_COMPACT = 4;
 const SHORT_NAME_MAX_LATIN = 24;
@@ -178,11 +180,17 @@ function handoffTitle(userText: string): string {
     const clause = prefix.search(/[，、；：,;:][^，、；：,;:]*$/u);
     if (clause > 0) {
       title = prefix.slice(0, clause);
-    } else if (/\p{Script=Latin}/u.test(prefix)) {
+    } else if (!LATIN_CHARACTER.test(prefix)) {
+      title = prefix;
+    } else if (CJK_CHARACTER.test(prefix)) {
+      // Mixed-language requests do not require spaces around Latin words.
+      const segment = HANDOFF_WORDS.segment(cleaned).containing(prefix.length);
+      title = segment?.isWordLike && segment.index < prefix.length && LATIN_CHARACTER.test(segment.segment)
+        ? prefix.slice(0, segment.index)
+        : prefix;
+    } else {
       const boundary = chars[HANDOFF_TITLE_MAX_CODE_POINTS] === ' ' ? prefix.length : prefix.lastIndexOf(' ');
       title = boundary > 0 ? prefix.slice(0, boundary) : '';
-    } else {
-      title = prefix;
     }
   }
   return title.replace(/[\s\p{P}~]+$/u, '') || fallbackHandoffName();
