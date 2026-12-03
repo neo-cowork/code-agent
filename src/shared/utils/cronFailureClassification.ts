@@ -12,6 +12,7 @@ import { parseCronLoginWallStop } from './browserLoginWall';
 import { classifyAgentError } from './agentErrorClassification';
 import { isCronCloudUnavailableError } from './cronCloudUnavailable';
 import { isCronRuntimeNotReadyError } from './cronRuntimeNotReady';
+import { hasInsufficientBalanceSignal } from './providerError';
 import type { ProjectSourceTrustFailureKind } from '../contract/project';
 import { getModelErrorStatus } from '../modelErrorDiagnostics';
 
@@ -196,7 +197,9 @@ export function classifyCronFailure(error?: string): CronFailureClassification {
   const modelStatus = statusLine?.[1];
   if (modelStatus === '401' || modelStatus === '403') return { kind: 'auth' };
   if (modelStatus === '402') return quotaResult(text);
-  if (modelStatus === '429') return { kind: 'rate_limit' };
+  if (modelStatus === '429') {
+    return hasInsufficientBalanceSignal(text) ? quotaResult(text) : { kind: 'rate_limit' };
+  }
   const message = statusLine ? source.slice(0, statusLine.index).trim() : text;
   if (AUTH_TEXT.test(message)) return { kind: 'auth' };
 

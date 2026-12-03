@@ -46,6 +46,8 @@ describe('cronFailureSourceText HTTP status', () => {
     [403, undefined, 'auth'],
     [402, undefined, 'quota'],
     [429, '{"error":{"code":"1308"}}', 'quota'],
+    [429, '{"error":{"code":"insufficient_quota"}}', 'quota'],
+    [429, '{"error":{"code":"1113","message":"余额不足"}}', 'quota'],
     [429, undefined, 'rate_limit'],
     [500, undefined, 'other'],
   ] as const)('classifies status %i and body %s as %s', (status, body, kind) => {
