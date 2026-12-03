@@ -8,6 +8,7 @@ import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetry
 import { resolveAgent } from '../agentRegistry';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
 import { bouncedExcelCallsNote, buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
+import { resolveSessionTaskResultLocale } from '../../services/commandCenter/sessionTaskResultLocale';
 import { createLogger } from '../../services/infra/logger';
 import { isBashToolName } from '../../tools/toolNames';
 import { createToolExecutionLedger } from '../../tools/toolExecutionLedger';
@@ -146,22 +147,50 @@ function delegationWorkspace(ctx: RuntimeContext): Pick<ToolContext, 'workspace'
   return { workspace: workspaceScope.primaryRoot, workspaceScope };
 }
 
-/** 任务名最长 24 个码点。 */
 const HANDOFF_TITLE_MAX_CODE_POINTS = 24;
-const SENTENCE_ENDINGS = new Set(['。', '！', '？', '!', '?']);
+const HANDOFF_FILLER = /^(?:(?:请先|请|麻烦|帮我|帮忙|先|在前台)\s*|(?:please|can you|could you|help me)\b\s*[,，]?\s*)+/i;
+const PATH_PREFIX = String.raw`(?:https?://|[~.]/|[a-z]:\\|/)`;
+const HANDOFF_PATH = new RegExp(
+  String.raw`(?<![\p{Script=Latin}\d/])(?:(?:at|in|from|to|under) )?` +
+  String.raw`(?:(["'\x60])${PATH_PREFIX}[^"'\x60]+\1|${PATH_PREFIX}[^\s"'\x60“”‘’<>()\[\]{}，、；：。！？,;!?]*)`,
+  'giu',
+);
+const CJK_SPACE = /(?<=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]) (?=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}])/gu;
 
-/**
- * 任务名取用户原话的第一句，折叠空白；第一句长过 24 个码点才按 24 截。
- * 「明天上午 9 点提醒我交报告。请用 Bash 工具…」按 24 截是「…请用 Bash 工」：半截词，
- * 还把用户点名的工具带进了任务名。
- */
+function fallbackHandoffName(): string {
+  return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
+}
+
 function handoffTitle(userText: string): string {
-  const chars = Array.from(userText.replace(/\s+/g, ' ').trim());
-  const firstSentenceEnd = chars.findIndex((char) => SENTENCE_ENDINGS.has(char));
-  const cut = firstSentenceEnd > 0 && firstSentenceEnd < HANDOFF_TITLE_MAX_CODE_POINTS
-    ? firstSentenceEnd
-    : HANDOFF_TITLE_MAX_CODE_POINTS;
-  return chars.slice(0, cut).join('').trimEnd() || 'Background task';
+  const text = userText.replace(/\s+/g, ' ').replace(HANDOFF_PATH, ' ').replace(/ +/g, ' ').trim();
+  const sentenceEnd = text.search(/[。！？!?]/u);
+  const sentence = sentenceEnd > 0 ? text.slice(0, sentenceEnd) : text;
+  const cleaned = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
+  const chars = Array.from(cleaned);
+  let title = cleaned;
+  if (chars.length > HANDOFF_TITLE_MAX_CODE_POINTS) {
+    const prefix = chars.slice(0, HANDOFF_TITLE_MAX_CODE_POINTS).join('');
+    const clause = prefix.search(/[，、；：,;:][^，、；：,;:]*$/u);
+    if (clause > 0) {
+      title = prefix.slice(0, clause);
+    } else if (/\p{Script=Latin}/u.test(prefix)) {
+      const boundary = chars[HANDOFF_TITLE_MAX_CODE_POINTS] === ' ' ? prefix.length : prefix.lastIndexOf(' ');
+      title = boundary > 0 ? prefix.slice(0, boundary) : '';
+    } else {
+      title = prefix;
+    }
+  }
+  return title.replace(/[\s\p{P}~]+$/u, '') || fallbackHandoffName();
+}
+
+function handoffShortName(calls: readonly ToolCall[], title: string): string {
+  for (const call of calls) {
+    const value = call.arguments?.description;
+    const description = typeof value === 'string' ? value.trim() : '';
+    if (description && description.replace(/\s+/g, '') !== '交接') return description;
+  }
+  const action = title.replace(/^[把将]\s*/u, '');
+  return action && action.replace(/\s+/g, '') !== '交接' ? action : fallbackHandoffName();
 }
 
 interface HandoffTurnResult {
@@ -236,9 +265,10 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
         + 'with shell commands or any other way.';
     }
     plan += bouncedExcelNote(handedOffCalls);
+    const title = handoffTitle(earlierRequest || userText);
     const args: Record<string, unknown> = {
-      title: handoffTitle(earlierRequest || userText),
-      short_name: '交接',
+      title,
+      short_name: handoffShortName(handedOffCalls, title),
       lane_key: stableKey,
       submission_key: stableKey,
       prompt: buildDelegatedTaskPrompt(plan, earlierRequest ? `${earlierRequest}\n\n${userText}` : userText),
