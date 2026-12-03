@@ -22,8 +22,8 @@ export function kickoffSurfaceProfileRetention(): void {
 }
 
 /** After a non-personal surface released its browser: reclaim that surface's own dir if it is an empty shell. */
-export function sweepEndedSurfaceProfile(profileDir: string | null | undefined): void {
+export async function sweepEndedSurfaceProfile(profileDir: string | null | undefined): Promise<void> {
   if (!profileDir || !path.basename(profileDir).startsWith('managed-browser-profile-surface-')) return;
-  void sweepSurfaceBrowserProfiles({ userDataDir: path.dirname(profileDir), endedProfileDir: profileDir, logger: surfaceProfileSweepLogger })
+  await sweepSurfaceBrowserProfiles({ userDataDir: path.dirname(profileDir), endedProfileDir: profileDir, logger: surfaceProfileSweepLogger })
     .catch((error) => logger.warn(`Surface profile sweep failed: ${error}`));
 }
