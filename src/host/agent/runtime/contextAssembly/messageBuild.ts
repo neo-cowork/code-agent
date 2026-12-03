@@ -553,7 +553,7 @@ ${deferredToolsSummary}
   }
 
   // 注入 Session Metadata（使用频率/行为模式，借鉴 ChatGPT Layer 2）
-  if (!artifactRepairMode && !shouldInjectArtifactBrief) {
+  if (!artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.memoryMode !== 'off') {
     systemPrompt = appendPromptBlockWithinBudget(
       systemPrompt,
       await buildSessionMetadataBlock(),
