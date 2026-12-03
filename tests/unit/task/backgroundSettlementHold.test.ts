@@ -451,6 +451,28 @@ describe('background settlement through the parent and delegated run entries', (
     );
   });
 
+  it('marks the moved-to-background parent DELETE_INCOMPLETE when its child self-reports failure and leaves an approved rm target', async () => {
+    const leftoverFile = join(workspace, 'scratch.txt');
+    await spawn(parentRunId);
+    const childTask = center.active(sessionId)[0];
+    expect(childTask).toBeDefined();
+    recordApprovedRmSettlementTargets(sessionId, childTask!.id, [leftoverFile]);
+    await background.moveToBackground(sessionId);
+    await closeParent();
+    expectRunning();
+    resumeModel({ ...done, content: '__NEO_TASK_OUTCOME__{"status":"failed","reason":"删除被安全规则拦下"}\n没删掉，目录还在。' });
+    await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('failed'));
+    expect(center.list(sessionId)).toMatchObject([{ status: 'failed', leftoverPaths: [leftoverFile] }]);
+    const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
+    expect(row?.completionMessage).toBe(BACKGROUND_TASK_DELETE_INCOMPLETE);
+    expect(row?.leftoverPaths).toEqual([leftoverFile]);
+    await vi.waitFor(() => expect(backgroundNotices).toHaveBeenCalledTimes(1));
+    expect(backgroundNotices).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
+      { force: true },
+    );
+  });
+
   it('settles a web session moved to background after parent turn ends when its bounced child leaves an approved rm target', async () => {
     registry.unregister(parentRunId);
     const leftoverFile = join(workspace, 'scratch.txt');
