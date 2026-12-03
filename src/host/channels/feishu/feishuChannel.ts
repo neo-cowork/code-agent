@@ -817,8 +817,9 @@ export class FeishuChannel extends BaseChannelPlugin {
       let mentionedBot = false;
       let mentionReason: MentionDropReason | undefined;
       let parentRead: FeishuParentRead | undefined;
+      let botOpenId: string | null = null;
       if (msg.chat_type === 'group') {
-        const botOpenId = await this.resolveBotOpenId();
+        botOpenId = await this.resolveBotOpenId();
         mentionedBot = Boolean(botOpenId && msg.mentions?.some((mention) => mention.id.open_id === botOpenId));
         if (!mentionedBot && msg.parent_id) {
           parentRead = await readFeishuReplyParent(this.client, msg.parent_id);
@@ -876,6 +877,7 @@ export class FeishuChannel extends BaseChannelPlugin {
           parentRead,
           msg,
           sender,
+          botOpenId,
           raw: event,
         });
         this.emit('listen_message', listenMessage);
@@ -897,6 +899,8 @@ export class FeishuChannel extends BaseChannelPlugin {
         threadId: msg.thread_id,
         parentRead,
         renderPost: extractFeishuPostText,
+        mentions: msg.mentions,
+        botOpenId,
       });
       const content = assembled.content;
       const attachments = assembled.attachments;
