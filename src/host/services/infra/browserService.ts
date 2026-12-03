@@ -379,8 +379,13 @@ export class BrowserService implements Disposable {
       }
       this.closingBrowser = false;
       this.logger.log('INFO', 'Browser closed, all tabs cleared');
-      if (this.profileMode === 'persistent') void import('./browserSurfaceProfileRetention').then(({ sweepEndedSurfaceProfile }) => sweepEndedSurfaceProfile(this.profileDir)).catch((error) => this.logger.log('WARN', `Surface profile sweep failed: ${error}`));
+      const endedProfileDir = this.profileMode === 'persistent' ? this.profileDir : null;
       this.emitSessionChanged('close');
+      if (endedProfileDir) {
+        await import('./browserSurfaceProfileRetention')
+          .then(({ sweepEndedSurfaceProfile }) => sweepEndedSurfaceProfile(endedProfileDir))
+          .catch((error) => this.logger.log('WARN', `Surface profile sweep failed: ${error}`));
+      }
     } else {
       this.leaseController.release();
       this.logger.log('WARN', 'No browser to close');

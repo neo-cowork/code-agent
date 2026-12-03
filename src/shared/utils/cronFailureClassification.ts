@@ -15,11 +15,13 @@ import { isCronRuntimeNotReadyError } from './cronRuntimeNotReady';
 import type { ProjectSourceTrustFailureKind } from '../contract/project';
 
 export const CRON_FAILURE_CODE = 'CRON_FAILURE' as const;
+export const ROLE_WAKE_GOAL_PAUSED_PREFIX = 'ROLE_WAKE_GOAL_PAUSED:';
 
 export type CronFailurePresentationKind =
   | 'quota'
   | 'rate_limit'
   | 'timeout'
+  | 'goal_paused'
   | 'auth'
   | 'network'
   | 'login_wall'
@@ -177,6 +179,8 @@ function parseResetAt(text: string): string | undefined {
 export function classifyCronFailure(error?: string): CronFailureClassification {
   const text = error?.trim() ?? '';
   if (!text) return { kind: 'other' };
+  if (text.startsWith(ROLE_WAKE_GOAL_PAUSED_PREFIX)) return { kind: 'goal_paused' };
+  if (/^Role wake timed out after \d+ms \(/.test(text)) return { kind: 'timeout' };
   const projectTrust = matchProjectTrustFailure(text);
   if (projectTrust) return projectTrust.classification;
   if (parseCronLoginWallStop(text)) return { kind: 'login_wall' };
