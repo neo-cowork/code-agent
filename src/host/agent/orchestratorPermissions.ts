@@ -576,15 +576,15 @@ export class OrchestratorPermissionIsland {
       path: request.details?.path ?? request.details?.filePath,
     });
 
-    // 无人值守（async_agent）会话：连接器显式声明为只读的 MCP 工具免交互审批直接放行。
+    // 无人值守（async_agent）会话：连接器显式声明为只读的工具免交互审批直接放行。
     // 这条既有豁免须在停车前生效；否则读飞书日历/表格会被停车等人，无人值守 cron 永远跑不完
-    // （真机 dogfood 2026-07-24 实证）。判据是我方 catalog 声明，不信第三方 server 自报。
+    // （真机 dogfood 2026-07-24 实证）。判据是我方 catalog 或原生工具 schema 声明。
     if (
       !forceConfirm
       && this.getExecutionTopology() === 'async_agent'
-      && isUnattendedAllowedReadOnlyTool(request.tool)
+      && isUnattendedAllowedReadOnlyTool(request.tool, request)
     ) {
-      logger.info(`[Unattended] Auto-approving declared read-only MCP tool: ${request.tool}`);
+      logger.info(`[Unattended] Auto-approving declared read-only ${request.tool.startsWith('mcp__') ? 'MCP ' : ''}tool: ${request.tool}`);
       return { approved: true, approvalSource: 'unattended-readonly' };
     }
 
