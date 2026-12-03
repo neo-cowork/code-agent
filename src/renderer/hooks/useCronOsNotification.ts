@@ -58,7 +58,13 @@ export function useCronOsNotification(
     // 原生点击读「最近一条」事件；toast 动作必须绑定自己那条，否则连续两条失败时点 A 会开 B。
     const openForEvent = (event: NotificationShowEvent | null) => {
       if (event?.code === CRON_CONNECTOR_LOST) {
-        useAppStore.getState().openCapabilityHub('connectors');
+        const app = useAppStore.getState();
+        if (event.connectorId) {
+          app.openCapabilitySettingsTarget({ kind: 'connector', id: event.connectorId, source: 'cron-connector-lost' });
+        } else {
+          console.warn('[useCronOsNotification] connector-lost notification without connectorId; opening Connectors page');
+          app.openCapabilityHub('connectors');
+        }
         return;
       }
       if (event?.failureKind === 'project_trust' && event.jobId) {
