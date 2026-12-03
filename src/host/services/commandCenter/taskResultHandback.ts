@@ -1,7 +1,7 @@
 // 后台任务结果交给前台模型的文本：预算内整段送达；超预算 = 开头 + 存档指针（模型用
 // read_tool_result_archive 读全文）。存档失败不静默：warn 可区分原因并保留旧的截断标记。
 import type { Message } from '../../../shared/contract';
-import { CUA_HAND_BACK_REMAINING_WORK } from '../../../shared/constants/cuaSensitiveStep';
+import { CUA_HAND_BACK_REMAINING_WORK, CUA_HAND_BACK_REPLY_ID_PREFIX } from '../../../shared/constants/cuaSensitiveStep';
 import { createLogger } from '../infra/logger';
 import { buildSpillNotice, spillToolResultArchive } from '../../utils/toolResultSpill';
 import {
@@ -50,7 +50,7 @@ export function buildSensitiveStepTaskReply(
   locale: 'zh' | 'en',
 ): Message {
   return {
-    id: `session-task-sensitive-step-${taskId}`,
+    id: `${CUA_HAND_BACK_REPLY_ID_PREFIX}${taskId}`,
     role: 'assistant',
     content: status === 'failed' ? `${report}\n\n${CUA_HAND_BACK_REMAINING_WORK[locale]}` : report,
     timestamp: Date.now(),

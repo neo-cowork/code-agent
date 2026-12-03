@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Message } from '../../../src/shared/contract';
+import type { AgentEvent, Message } from '../../../src/shared/contract';
 import { HostReasonCode } from '../../../src/shared/contract/permission';
 import type { SessionCommandTask } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 
@@ -66,7 +66,7 @@ vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
 
 import { sensitiveStepHandbackResolution } from '../../../src/host/permissions/cuaSensitiveStep';
 import { modelVisibleTaskResultContent } from '../../../src/host/services/commandCenter/taskResultHandback';
-import { TaskManager } from '../../../src/host/task/TaskManager';
+import { TaskManager, getTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { projectTerminalResult } from '../../../src/host/services/commandCenter/terminalResultProjection';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
@@ -194,6 +194,31 @@ describe('background terminal failure projection', () => {
       content: report,
     }));
     expect(wakeForegroundBrain).not.toHaveBeenCalled();
+  });
+
+  // Foreground wake, background-agent wake and voice runs read an assistant message without a task id as their own reply.
+  it('announces the stored hand-back receipt to the chat window only, never to run observers', async () => {
+    const windowEvents: Array<{ sessionId: string; event: AgentEvent }> = [];
+    const observed: AgentEvent[] = [];
+    getTaskManager().initialize({ configService: {} as never, onAgentEvent: (sessionId, event) => windowEvents.push({ sessionId, event }) });
+    const stopObserving = getTaskManager().observeAgentEvents((_sessionId, event) => observed.push(event));
+    try {
+      const handback = sensitiveStepHandbackResolution({ kind: 'payment', elementLabel: 'Pay now' }, 'done_by_user');
+      await runProjectedTask(runMessages({
+        calls: [{ id: 'payment-click', name: 'mcp__cua-driver__click', success: true, output: handback.result,
+          metadata: { ...handback.metadata, executionStarted: false } }],
+        conclusion: '__NEO_TASK_OUTCOME__{"status":"done"}\nI clicked Pay now.',
+      }), 'completed');
+
+      const stored = projectionState.addMessage.mock.calls.map((call) => call[1] as Message)
+        .filter((message) => message.role === 'assistant');
+      expect(stored).toEqual([expect.objectContaining({ content: '你亲手完成了付款。Neo 没有点击付款按钮。' })]);
+      expect(windowEvents).toEqual([{ sessionId: 'session-1', event: { type: 'message', data: stored[0] } }]);
+      expect(observed).toEqual([]);
+    } finally {
+      stopObserving();
+      resetTaskManager();
+    }
   });
 
   it('reports a separate completed desktop action alongside the recorded payment', async () => {

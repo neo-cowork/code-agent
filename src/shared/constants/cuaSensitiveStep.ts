@@ -46,6 +46,9 @@ export function formatCuaSensitiveStepReport(
   return SENSITIVE_STEP_REPORTS[locale][step][outcome === 'done_by_user' ? 0 : 1];
 }
 
+/** Host-written hand-back reply of a background task: open windows add it as its own row, never as a model turn's reply. */
+export const CUA_HAND_BACK_REPLY_ID_PREFIX = 'session-task-sensitive-step-';
+
 export const CUA_HAND_BACK_REMAINING_WORK = {
   en: 'The full request is still unfinished.',
   zh: '这项请求尚未全部完成。',
