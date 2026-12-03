@@ -64,6 +64,8 @@ function normalizeRequest(
     id: request.id,
     sessionId: request.sessionId,
     agentId: request.agentId,
+    backgroundTask: request.backgroundTask,
+    backgroundLane: request.backgroundLane,
     forceConfirm: request.forceConfirm,
     tool: request.tool,
     type: request.type as PermissionType,
@@ -210,10 +212,15 @@ export function PermissionCard({
   const role = agentId
     ? snapshot?.nodes.find((node) => node.id === agentId || node.backgroundAgentId === agentId)?.role
     : undefined;
-  const requesterLine = agentId ? t.decisionCard.permission.requestedBy.replace(
-    '{name}',
-    role && role !== 'background' ? agentNodeLabel({ role }, t.agentRoleLabels) : t.agentRoleLabels.assistant,
-  ) : undefined;
+  const requesterCopy = t.decisionCard.permission;
+  const backgroundTitle = request?.backgroundTask?.title;
+  const requesterLine = role && role !== 'background'
+    ? requesterCopy.requestedBy.replace('{name}', agentNodeLabel({ role }, t.agentRoleLabels))
+    : backgroundTitle
+      ? requesterCopy.requestedByBackgroundTask.replace('{title}', () => backgroundTitle)
+      : request?.backgroundLane
+        ? requesterCopy.requestedByBackgroundTaskGeneric
+        : agentId ? requesterCopy.requestedBy.replace('{name}', t.agentRoleLabels.assistant) : undefined;
   const sandboxEscalation = request !== null && isSandboxEscalation(request);
   // ADR-088 敏感步骤交回卡：reasonCode 与 details.sensitiveStep 双判据（与 host 收口同口径）
   const sensitiveHandback = request !== null
