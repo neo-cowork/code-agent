@@ -305,7 +305,7 @@ function firstCronReasonSentence(reason: string): string {
 }
 
 /**
- * 定时 agent 任务跑完后发完成通知（从 cronService 平移，逻辑不变）。
+ * 定时 agent 任务结束后发送通知。
  * agent action 的通知优先跳到本地会话。没有本地会话的手动失败（含云端执行）、
  * 云端调度不可用和运行时启动超时可用 jobId 跳到自动化中心。
  * 自动失败告警走 noticeGate（jobId+归一化错误 + 1h 冷却）。

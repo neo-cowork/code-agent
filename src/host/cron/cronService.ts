@@ -160,7 +160,7 @@ export class CronService implements Disposable {
         notifyCronAgentExecution(definition, execution, this.failureNoticeGate, { manual: manualCloudRun });
         void this.notifyWakeOnJobCompleted(definition, execution);
       },
-      // 云端侧失败（云端调度器不可用）落库后发失败告警（FU1：无会话也发，见策略文件）。
+      // 云端注册、同步等失败不属于执行轮次，落库后发受冷却限制的告警。
       onFailureRecorded: (definition, execution) => notifyCronAgentExecution(definition, execution, this.failureNoticeGate),
     },
   );
