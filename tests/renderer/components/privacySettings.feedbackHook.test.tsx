@@ -159,15 +159,22 @@ describe('PrivacySettings 评测反馈池钩子命令', () => {
     const section = screen.getByTestId('eval-feedback-hook-section');
     const toggle = screen.getByTestId('eval-feedback-hook-advanced-toggle');
     expect(section.textContent).not.toContain('NEO_EVAL_FEEDBACK_DIR');
+    // 说明段没渲染时按钮不带 aria-controls，不留指向空处的引用。
+    expect(toggle.getAttribute('aria-controls')).toBeNull();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     const advancedBody = screen.getByTestId('eval-feedback-hook-advanced-body');
     expect(advancedBody.textContent).toContain('NEO_EVAL_FEEDBACK_DIR');
     expect(section.textContent).toContain(zh.settings.privacy.evaluation.advancedBody);
+    // 读屏要能顺着 aria-controls 找到被展开的那一段。
+    const controls = toggle.getAttribute('aria-controls');
+    expect(controls).toBeTruthy();
+    expect(document.getElementById(controls as string)).toBe(advancedBody);
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('aria-controls')).toBeNull();
     expect(screen.queryByTestId('eval-feedback-hook-advanced-body')).toBeNull();
   });
 

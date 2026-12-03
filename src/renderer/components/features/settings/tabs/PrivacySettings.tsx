@@ -12,7 +12,7 @@
 //   4. 完成后再调一次 isReady,显示「已生效」绿勾
 // ============================================================================
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useId } from 'react';
 import { ShieldCheck, Loader2, AlertTriangle, RefreshCw, XCircle, Activity, ArrowRight, KeyRound, Mic, ChevronDown, ChevronRight } from 'lucide-react';
 import { IPC_DOMAINS, IPC_CHANNELS } from '@shared/ipc';
 import {
@@ -264,6 +264,8 @@ const PrivacySettings: React.FC<PrivacySettingsProps> = ({ onNavigateSettings })
   const [feedbackHookSaved, setFeedbackHookSaved] = useState(false);
   // 「高级」折叠：环境变量名、JSON、命令示例只放在折叠里，默认不展开（不落盘，重开页面回到折叠）。
   const [feedbackHookAdvancedOpen, setFeedbackHookAdvancedOpen] = useState(false);
+  // 折叠时说明段不渲染，所以 aria-controls 只在展开时给，免得指向一个不在页面上的节点。
+  const feedbackHookAdvancedBodyId = useId();
   const [privacySaving, setPrivacySaving] = useState(false);
   const privacyCfgRef = useRef<NonNullable<AppSettings['privacy']> | undefined>(undefined);
   const pluginUiCfgRef = useRef<NonNullable<AppSettings['pluginUi']> | undefined>(undefined);
@@ -529,6 +531,7 @@ const PrivacySettings: React.FC<PrivacySettingsProps> = ({ onNavigateSettings })
             size="sm"
             className="-ml-3 mt-1"
             aria-expanded={feedbackHookAdvancedOpen}
+            aria-controls={feedbackHookAdvancedOpen ? feedbackHookAdvancedBodyId : undefined}
             data-testid="eval-feedback-hook-advanced-toggle"
             onClick={() => setFeedbackHookAdvancedOpen((current) => !current)}
             rightIcon={feedbackHookAdvancedOpen ? <ChevronDown /> : <ChevronRight />}
@@ -536,7 +539,11 @@ const PrivacySettings: React.FC<PrivacySettingsProps> = ({ onNavigateSettings })
             {privacyText.evaluation.advancedToggle}
           </Button>
           {feedbackHookAdvancedOpen ? (
-            <p className="mt-1 text-xs leading-5 text-zinc-500" data-testid="eval-feedback-hook-advanced-body">
+            <p
+              id={feedbackHookAdvancedBodyId}
+              className="mt-1 text-xs leading-5 text-zinc-500"
+              data-testid="eval-feedback-hook-advanced-body"
+            >
               {privacyText.evaluation.advancedBody}
             </p>
           ) : null}
