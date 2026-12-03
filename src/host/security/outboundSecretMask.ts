@@ -18,6 +18,9 @@
 // 带着对话原文的提示词再次出云，而模型写下的占位符还原后未必还在规则形态里（`令牌 {{SECRET_…}}`
 // 没有 `Bearer ` 前缀）。反查把本进程已知的原值换回各自的占位符，厂商拿到的仍是它当初收到
 // 的那一串（见 maskOutboundText）。
+// 回放的 thinking 只认「本进程还原过的」：还原后的原值落库，反查表只活在内存，重启后为空，
+// 模型裸写的值（没有规则形态的上下文）谁也认不出；来历不明的 thinking（重启前落库的、开关中途
+// 打开的）出云时置空——reasoning_content 字段仍在（协议要求在场，空串合法），内容不外发。
 // thinking 类型的 content 部件 / responsesOutput / image 部件两个方向都不动（responsesOutput
 // 原样回放给 /responses，里面本就是厂商自己给的形态）。
 //
@@ -28,7 +31,7 @@
 // 每份出云消息只过一次掩码。规则只吃明文：占位符文本再过一遍 env-secret 规则会被掩成
 // 嵌套占位符，所以 maskOutboundText 里反查排在规则之后（见该函数注释）。
 
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import {
   secretPatternRegistry,
   type SecretPatternEntry,
@@ -42,11 +45,14 @@ import type {
   StreamChunk,
 } from '../model/types';
 import { getConfigService } from '../services/core/configService';
+import { createLogger } from '../services/infra/logger';
 import {
   recordOutboundMaskedRequest,
   type OutboundMaskReplacementRecord,
   type OutboundMaskRequestMeta,
 } from './outboundSecretMaskRecorder';
+
+const logger = createLogger('OutboundSecretMask');
 
 /** redact 回调里标记「值在这里」的哨兵——真实文本里不会出现（NUL 包裹）。 */
 const MASK_SENTINEL = '\u0000__NEO_OUTBOUND_SECRET__\u0000';
@@ -68,6 +74,29 @@ const UNFINISHED_PLACEHOLDER_TAIL = /\{\{?[A-Z0-9a-f_]*\}?\}?$/;
 const processMaskKey = randomBytes(32);
 /** 占位符→原值映射。只在内存；进程重启即失效（重启后旧占位符本来就不再产生）。 */
 const placeholderToValue = new Map<string, string>();
+
+/**
+ * 本进程还原过的 thinking（sha256，先进先出封顶）。回放的 thinking 只有在这里的才可信：它里面的
+ * 占位符都是本进程还原的，原值都在 placeholderToValue 里，反查能整串换回。不在这里的（进程重启前
+ * 落库的、掩码开关中途才打开的）没人能证明里面没有裸写的密钥，出云时置空。只存摘要，不存原文。
+ */
+const TRUSTED_THINKING_MAX = 4096;
+const trustedThinking = new Set<string>();
+
+function thinkingDigest(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function trustThinking(text: string): void {
+  if (text === '') return;
+  const digest = thinkingDigest(text);
+  if (trustedThinking.has(digest)) return;
+  trustedThinking.add(digest);
+  if (trustedThinking.size > TRUSTED_THINKING_MAX) {
+    const oldest = trustedThinking.values().next().value;
+    if (oldest !== undefined) trustedThinking.delete(oldest);
+  }
+}
 
 /**
  * 本次 applyOutboundSecretMask 的替换回执收集槽（N-PROMPT-SECRET-MASK-FU2）：非 null
@@ -305,7 +334,7 @@ function placeholderKind(placeholder: string): string {
  * 归档判断这类带着对话原文的提示词再次出云；模型把占位符写在规则形态之外（`令牌 {{SECRET_…}}`），
  * 还原后规则认不出裸值，下一轮就原样出云了。反查补上这一段：占位符与厂商当初收到的是同一串
  * （同值同占位符），模型看到的是它自己写过的那串。knownValues 按值长降序：短值是长值的一部分时，
- * 长的先替，免得短值把长值截胡成半截。进程重启后映射为空，只剩规则掩码兜住形态仍完整的密钥。
+ * 长的先替，免得短值把长值截胡成半截。进程重启后映射为空，反查与规则都管不到模型裸写的值——所以 thinking 只回放本进程还原过的（见 trustedThinking），正文 / 工具参数不在此列。
  *
  * 顺序不能反：规则只该吃明文。env-secret 的值字符集含 `{` 不含 `}`，`KEY={{SECRET_…}}`
  * 再过一遍规则会被掩成嵌套占位符（`KEY={{SECRET_ENV_SECRET_…}}}}`）并把半截占位符记成原值。
@@ -327,7 +356,7 @@ function maskOutboundText(text: string, knownValues: KnownValues, json = false):
 
 /**
  * 出云掩码：任何角色（含 system）的 content / toolCalls[].arguments / toolCallText /
- * thinking（字符串字段）。不改动入参。
+ * thinking（字符串字段；来历不明的置空）。不改动入参。
  */
 function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
   let changed = false;
@@ -335,6 +364,7 @@ function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
   // （重启后的首个请求、中途打开开关时，密钥的原话和模型对它的裸写都在这一份历史里）。
   let knownValues: KnownValues = [];
   let knownSize = -1;
+  let untrustedThinking = 0;
   const masked = messages.map((message) => {
     if (knownSize !== placeholderToValue.size) {
       knownSize = placeholderToValue.size;
@@ -367,7 +397,10 @@ function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
       }
     }
     if (typeof message.thinking === 'string' && message.thinking !== '') {
-      const thinking = maskOutboundText(message.thinking, knownValues);
+      // 来历不明的 thinking 置空而不是尽力掩：见 trustedThinking 注释（fail-closed）。
+      const trusted = trustedThinking.has(thinkingDigest(message.thinking));
+      if (!trusted) untrustedThinking += 1;
+      const thinking = trusted ? maskOutboundText(message.thinking, knownValues) : '';
       if (thinking !== message.thinking) {
         next = { ...next, thinking };
         changed = true;
@@ -375,6 +408,9 @@ function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
     }
     return next;
   });
+  if (untrustedThinking > 0) {
+    logger.warn('Outbound mask: replayed thinking not restored by this process was blanked', { count: untrustedThinking });
+  }
   return changed ? masked : messages;
 }
 
@@ -418,6 +454,8 @@ function restoreModelResponse(response: ModelResponse): ModelResponse {
   if (typeof response.thinking === 'string') {
     const restored = restoreText(response.thinking);
     if (restored !== response.thinking) next = { ...next, thinking: restored };
+    // 落库的就是这一串（response.thinking 原样入库），回放时凭它认出「本进程还原过」。
+    trustThinking(restored);
   }
   if (response.contentParts) {
     let changed = false;

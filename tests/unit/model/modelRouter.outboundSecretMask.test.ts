@@ -247,4 +247,27 @@ describe('ModelRouter × outboundSecretMask 接线', () => {
     // 入参（库里读出来的原值）不被改
     expect(JSON.stringify(history)).toBe(snapshot);
   });
+
+  it('来历不明的回放 thinking（重启前落库 / 本进程没还原过）：provider 收到空 thinking，裸写的原值不外发', async () => {
+    maskOn();
+    const token = 'qW8eR3tY6uI1oP4aS7dF0gH2jK';
+    let providerSaw: ModelMessage[] | undefined;
+    moonshotInference.mockImplementation(async (msgs: ModelMessage[]) => {
+      providerSaw = msgs;
+      return { type: 'text', content: 'ok' } satisfies ModelResponse;
+    });
+    const history: ModelMessage[] = [
+      { role: 'user', content: 'check the deploy' },
+      {
+        role: 'assistant',
+        content: '',
+        thinking: `the literal ${token} is what the server saw`,
+        toolCalls: [{ id: 'c1', name: 'bash', arguments: '{"cmd":"echo hi"}' }],
+      },
+      { role: 'tool', toolCallId: 'c1', content: 'hi' },
+    ];
+    await new ModelRouter().inference(history, [], CONFIG);
+    expect(providerSaw![1].thinking).toBe('');
+    expect(JSON.stringify(providerSaw)).not.toContain(token);
+  });
 });

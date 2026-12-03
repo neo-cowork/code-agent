@@ -33,6 +33,16 @@ function session(): NonNullable<ReturnType<typeof applyOutboundSecretMask>> {
   return s;
 }
 
+/**
+ * 模拟「本进程回包还原后落库」：回放的 thinking 只有经过 restore() 才是本进程认得的来历
+ * （生产里 response.thinking 原样入库，随历史回放）。
+ */
+function persisted(thinking: string): string {
+  const out = session().restore({ type: 'thinking', content: '', thinking }).thinking;
+  if (out === undefined) throw new Error('restore dropped thinking');
+  return out;
+}
+
 /** 掩一段文本，返回掩后的文本与占位符。 */
 function maskOne(text: string): { masked: string; placeholder: string } {
   maskOn();
@@ -183,8 +193,8 @@ describe('outboundSecretMask thinking：回包还原、回放再掩码', () => {
   it('出云方向：thinking 里的密钥换成占位符、入参不被改；没有可掩内容的 thinking 保持同引用', async () => {
     const { bearer } = maskSecrets();
     const messages: ModelMessage[] = [
-      { role: 'assistant', content: '', thinking: 'Plain reasoning about a 401.' },
-      { role: 'assistant', content: '', thinking: `Authorization: Bearer ${TOKEN}`, toolCallText: 'token here' },
+      { role: 'assistant', content: '', thinking: persisted('Plain reasoning about a 401.') },
+      { role: 'assistant', content: '', thinking: persisted(`Authorization: Bearer ${TOKEN}`), toolCallText: 'token here' },
     ];
     const snapshot = JSON.stringify(messages);
     const masked = applyOutboundSecretMask(messages)!.messages;
@@ -263,7 +273,7 @@ describe('outboundSecretMask thinking：回包还原、回放再掩码', () => {
     const long = maskOne('key sk-Abc123defGHI789xyz'); // 值 Abc123defGHI789xyz（18 位）
     const short = maskOne('MY_TOKEN=123defGHI789xyz'); // 值 123defGHI789xyz（15 位，长值的尾段）
     const out = applyOutboundSecretMask([
-      { role: 'assistant', content: '', thinking: `the key value is Abc123defGHI789xyz here` },
+      { role: 'assistant', content: '', thinking: persisted('the key value is Abc123defGHI789xyz here') },
     ])!.messages[0].thinking as string;
     expect(out).toBe(`the key value is ${long.placeholder} here`);
     expect(out).not.toContain('Abc123defGHI789xyz');
@@ -275,21 +285,44 @@ describe('outboundSecretMask thinking：回包还原、回放再掩码', () => {
       .messages[0].content as string;
     expect(masked).toMatch(/^go https:\/\/example\.com\/api\?token=\{\{SECRET_URL_QUERY_TOKEN_[0-9a-f]{8}\}\} now$/);
     const out = applyOutboundSecretMask([
-      { role: 'assistant', content: '', thinking: 'HTTP 401 means the token is wrong; retry 1 time.' },
+      { role: 'assistant', content: '', thinking: persisted('HTTP 401 means the token is wrong; retry 1 time.') },
     ])!.messages[0];
     expect(out.thinking).toBe('HTTP 401 means the token is wrong; retry 1 time.');
   });
 
-  it('映射为空（进程重启后）：形态仍完整的密钥照样被规则掩码', async () => {
-    // 全新模块实例 = 全新的进程随机 key 与空的占位符映射
+  it('映射为空（进程重启后）：重启前落库的 thinking 来历不明，出云时置空，规则认不认得都不外发', async () => {
+    // 全新模块实例 = 全新的进程随机 key、空的占位符映射、空的「本进程还原过」登记
     vi.resetModules();
     const fresh = await import('../../../src/host/security/outboundSecretMask');
-    const out = fresh.applyOutboundSecretMask([
+    const history: ModelMessage[] = [
       { role: 'assistant', content: '', thinking: `Authorization: Bearer ${TOKEN} for ${EMAIL}` },
-    ])!.messages[0].thinking as string;
-    expect(out).toMatch(/^Authorization: Bearer \{\{SECRET_BEARER_TOKEN_[0-9a-f]{8}\}\} for \{\{SECRET_EMAIL_[0-9a-f]{8}\}\}$/);
-    expect(out).not.toContain(TOKEN);
-    expect(out).not.toContain(EMAIL);
+      // 没有规则形态上下文的裸值：规则与（空的）反查表都认不出它
+      { role: 'assistant', content: '', thinking: `the literal ${TOKEN} is what the server saw` },
+    ];
+    const snapshot = JSON.stringify(history);
+    const out = fresh.applyOutboundSecretMask(history)!.messages;
+    // reasoning_content 字段仍在（空串合法），内容不外发
+    expect(out[0].thinking).toBe('');
+    expect(out[1].thinking).toBe('');
+    expect(JSON.stringify(out)).not.toContain(TOKEN);
+    expect(JSON.stringify(out)).not.toContain(EMAIL);
+    expect(JSON.stringify(history)).toBe(snapshot);
+  });
+
+  it('本进程还原过的 thinking 才回放：裸写的值换回同一个占位符；同一串文本换个进程就置空', async () => {
+    vi.resetModules();
+    const fresh = await import('../../../src/host/security/outboundSecretMask');
+    const first = fresh.applyOutboundSecretMask([{ role: 'user', content: `Authorization: Bearer ${TOKEN}` }])!;
+    const bearer = (first.messages[0].content as string).match(BEARER_PH)![0];
+    const restored = first.restore({ type: 'thinking', content: '', thinking: `the literal ${bearer} is what the server saw` });
+    expect(restored.thinking).toBe(`the literal ${TOKEN} is what the server saw`);
+    const replay = fresh.applyOutboundSecretMask([{ role: 'assistant', content: '', thinking: restored.thinking }])!.messages[0];
+    expect(replay.thinking).toBe(`the literal ${bearer} is what the server saw`);
+    // 「重启」：同一串落库文本，新进程里没人认得它的来历
+    vi.resetModules();
+    const restarted = await import('../../../src/host/security/outboundSecretMask');
+    const after = restarted.applyOutboundSecretMask([{ role: 'assistant', content: '', thinking: restored.thinking }])!.messages[0];
+    expect(after.thinking).toBe('');
   });
 });
 
@@ -372,7 +405,8 @@ describe('outboundSecretMask 已知原值反查：正文 / 工具参数 / 非 as
     const bearer = (out[0].content as string).match(BEARER_PH)![0];
     expect(out[0].content).toBe(`Authorization: Bearer ${bearer}`);
     expect(out[1].content).toBe(`literal ${bearer}`);
-    expect(out[1].thinking).toBe(`token ${bearer}`);
+    // 重启后的首个请求：history 里的 thinking 来历不明，置空（其余文本照常反查）
+    expect(out[1].thinking).toBe('');
     expect(out[2].content).toBe(`server saw ${bearer}`);
   });
 
