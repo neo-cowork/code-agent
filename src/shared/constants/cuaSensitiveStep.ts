@@ -47,6 +47,6 @@ export function formatCuaSensitiveStepReport(
 }
 
 export const CUA_HAND_BACK_REMAINING_WORK = {
-  en: 'Other requested work is still unfinished.',
-  zh: '其余要求还有未完成的部分。',
+  en: 'The full request is still unfinished.',
+  zh: '这项请求尚未全部完成。',
 } as const;

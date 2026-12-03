@@ -227,7 +227,7 @@ describe('background terminal failure projection', () => {
     }), 'failed', 'en');
 
     expect(card.content).toContain('You completed the payment yourself.');
-    expect(card.content).toContain('Other requested work is still unfinished.');
+    expect(card.content).toContain('The full request is still unfinished.');
   });
 
   it('does not count a hand-back as successful execution that clears a separate command failure', async () => {
