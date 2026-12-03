@@ -534,7 +534,9 @@ const PrivacySettings: React.FC<PrivacySettingsProps> = ({ onNavigateSettings })
             aria-controls={feedbackHookAdvancedOpen ? feedbackHookAdvancedBodyId : undefined}
             data-testid="eval-feedback-hook-advanced-toggle"
             onClick={() => setFeedbackHookAdvancedOpen((current) => !current)}
-            rightIcon={feedbackHookAdvancedOpen ? <ChevronDown /> : <ChevronRight />}
+            rightIcon={feedbackHookAdvancedOpen
+              ? <ChevronDown className="h-3.5 w-3.5" />
+              : <ChevronRight className="h-3.5 w-3.5" />}
           >
             {privacyText.evaluation.advancedToggle}
           </Button>

@@ -161,9 +161,16 @@ describe('PrivacySettings 评测反馈池钩子命令', () => {
     expect(section.textContent).not.toContain('NEO_EVAL_FEEDBACK_DIR');
     // 说明段没渲染时按钮不带 aria-controls，不留指向空处的引用。
     expect(toggle.getAttribute('aria-controls')).toBeNull();
+    // sm 按钮图标槽为 14px（h-3.5 w-3.5）；未设尺寸时 Lucide 默认 24px 会往下撑出按钮底边。
+    const collapsedIcon = toggle.querySelector('svg');
+    expect(collapsedIcon?.getAttribute('class')).toContain('h-3.5');
+    expect(collapsedIcon?.getAttribute('class')).toContain('w-3.5');
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const expandedIcon = toggle.querySelector('svg');
+    expect(expandedIcon?.getAttribute('class')).toContain('h-3.5');
+    expect(expandedIcon?.getAttribute('class')).toContain('w-3.5');
     const advancedBody = screen.getByTestId('eval-feedback-hook-advanced-body');
     expect(advancedBody.textContent).toContain('NEO_EVAL_FEEDBACK_DIR');
     expect(section.textContent).toContain(zh.settings.privacy.evaluation.advancedBody);
