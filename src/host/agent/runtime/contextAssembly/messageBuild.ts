@@ -95,6 +95,7 @@ import type { AgentNoticeEvent } from '../../../../shared/ipc/handlers';
 import { applyHistoricalImageBudget } from './imageBudget';
 import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
+import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
 
 export { formatArtifactRepairToolResultContent } from './artifactRepairProjection';
 export {
@@ -1133,6 +1134,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     });
   }
 
+  await flattenTransparentImagesInModelMessages(modelMessages);
   flushPromptLayerRecords(ctx);
   Object.defineProperty(modelMessages, 'modelMessageSourceIds', {
     value: Object.freeze([...modelMessageSourceIds]),
