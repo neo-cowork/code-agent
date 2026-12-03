@@ -5,6 +5,7 @@
 // - fail-closed：掩码抛错 → provider.inference 一次都没被调；错误带稳定 code 且指向
 //   Settings > Privacy。
 // - 流式：经 router 包装的 onStream 把劈开的占位符还原后下发。
+// - 回放的 thinking：还原后落库的 thinking 随历史再次出云时换成占位符（N-FIX-OUTBOUND-MASK-THINKING-PLACEHOLDER-SHOWN）。
 // ============================================================================
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -181,5 +182,59 @@ describe('ModelRouter × outboundSecretMask 接线', () => {
     expect(text).toBe(`you typed ${value} right?`);
     expect(seen[seen.length - 1].type).toBe('complete');
     expect(result.content).toBe(`you typed ${value} right?`);
+  });
+
+  it('回放的 thinking：还原后落库的 assistant thinking（带 tool calls）再次出云时，provider 只收到占位符', async () => {
+    maskOn();
+    const token = 'hT7xQ2mVb9Lc4Rd6Ws8Yp3Zn5K';
+    const email = 'ops@acme-corp.io';
+    const BEARER_PH = /\{\{SECRET_BEARER_TOKEN_[0-9a-f]{8}\}\}/;
+    const EMAIL_PH = /\{\{SECRET_EMAIL_[0-9a-f]{8}\}\}/;
+    const userText = `deploy curl -H 'Authorization: Bearer ${token}' contact ${email}`;
+
+    // 第一轮：厂商只见占位符；回包的 thinking 带占位符 → router 还原成用户原值交给上层（随后落库）
+    let vendorBearer = '';
+    let vendorEmail = '';
+    moonshotInference.mockImplementation(async (msgs: ModelMessage[]) => {
+      const text = msgs[0].content as string;
+      expect(text).not.toContain(token);
+      expect(text).not.toContain(email);
+      vendorBearer = text.match(BEARER_PH)![0];
+      vendorEmail = text.match(EMAIL_PH)![0];
+      return {
+        type: 'tool_use',
+        content: '',
+        thinking: `The header is Authorization: Bearer ${vendorBearer}; the token ${vendorBearer} may be expired; contact ${vendorEmail}.`,
+        toolCalls: [{ id: 'c1', name: 'bash', arguments: '{"cmd":"curl -I https://api.acme-corp.io/v1/items"}' }],
+      } satisfies ModelResponse;
+    });
+    const router = new ModelRouter();
+    const first = await router.inference([{ role: 'user', content: userText }], [], CONFIG);
+    const restoredThinking = `The header is Authorization: Bearer ${token}; the token ${token} may be expired; contact ${email}.`;
+    expect(first.thinking).toBe(restoredThinking);
+
+    // 第二轮：还原后的 thinking 随历史（assistant + tool calls）回放 → provider 收到的 thinking 只有占位符
+    const history: ModelMessage[] = [
+      { role: 'user', content: userText },
+      { role: 'assistant', content: first.content, thinking: first.thinking, toolCalls: first.toolCalls },
+      { role: 'tool', toolCallId: 'c1', content: 'HTTP/1.1 401 Unauthorized' },
+    ];
+    const snapshot = JSON.stringify(history);
+    let providerSaw: ModelMessage[] | undefined;
+    moonshotInference.mockImplementation(async (msgs: ModelMessage[]) => {
+      providerSaw = msgs;
+      return { type: 'text', content: 'rotate the token' } satisfies ModelResponse;
+    });
+    const second = await router.inference(history, [], CONFIG);
+    expect(second.content).toBe('rotate the token');
+    const thinking = providerSaw![1].thinking as string;
+    // 与第一轮厂商收到的占位符逐字节相同（裸值也换回了同一个占位符）
+    expect(thinking).toBe(`The header is Authorization: Bearer ${vendorBearer}; the token ${vendorBearer} may be expired; contact ${vendorEmail}.`);
+    expect(thinking).not.toContain(token);
+    expect(thinking).not.toContain(email);
+    expect(JSON.stringify(providerSaw)).not.toContain(token);
+    expect(JSON.stringify(providerSaw)).not.toContain(email);
+    // 入参（库里读出来的原值）不被改
+    expect(JSON.stringify(history)).toBe(snapshot);
   });
 });

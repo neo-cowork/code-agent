@@ -8,7 +8,15 @@
 //
 // 规则复用 shared/security/secretPatternRegistry 的 high confidence 条目；值提取复用
 // 条目自己的 redact(match, SENTINEL)——前缀/后缀（如 `API_KEY=`、`sk-`）留在明文，
-// 只掩值本身。thinking / responsesOutput / image 部件两个方向都不动。
+// 只掩值本身。
+//
+// thinking 字符串字段两个方向都过掩码（N-FIX-OUTBOUND-MASK-THINKING-PLACEHOLDER-SHOWN）：
+// 回包方向 ModelResponse.thinking 与流式 reasoning 分片里的占位符换回原值——用户在「思考」
+// 折叠区看到的是自己的原值，不是 {{SECRET_…}}；出云方向 ModelMessage.thinking 掩码——还原
+// 后的 thinking 会落库，并随历史再次发给厂商（legacy 引擎的 reasoning_content），所以跑完
+// 规则再把本进程已知的原值换回占位符（见 maskModelMessages）。
+// thinking 类型的 content 部件 / responsesOutput / image 部件两个方向都不动（responsesOutput
+// 原样回放给 /responses，里面本就是厂商自己给的形态）。
 //
 // 失败语义 fail-closed：掩码或还原抛错时以带稳定 code 的用户可读错误上抛，请求中
 // 止，绝不静默明文外发。接线点两处同语义：ModelRouter._callProvider（legacy 引擎）
@@ -263,9 +271,41 @@ function maskContent(content: string | MessageContent[]): string | MessageConten
   return changed ? parts : content;
 }
 
-/** 出云掩码：任何角色（含 system）的 content / toolCalls[].arguments / toolCallText。不改动入参。 */
+/**
+ * 回放 thinking 反查的原值长度下限：url-query-token / session-cookie-assignment 这类规则的值
+ * 可以只有一两个字符（`?token=1`），按子串替换会把推理正文里的普通字符也换成占位符。
+ * 8 与 registry 里 env-secret-assignment / openai-key 的值下限一致。
+ */
+const REVERSE_LOOKUP_MIN_VALUE_LENGTH = 8;
+
+/**
+ * 回放的 thinking：先跑规则掩码，再把剩下的已知原值换回各自的占位符。
+ * 回包还原过的 thinking 里，原值未必还在规则形态里（模型写「令牌 {{SECRET_…}}」，还原后
+ * 没有 `Bearer ` 前缀），规则认不出来——反查补上这一段，占位符与厂商当初收到的是同一串
+ * （同值同占位符）。knownValues 按值长降序：短值是长值的一部分时，长的先替，免得短值把
+ * 长值截胡成半截。进程重启后映射为空，只剩规则掩码兜住形态仍完整的密钥。
+ *
+ * 顺序不能反：规则只该吃明文。env-secret 的值字符集含 `{` 不含 `}`，`KEY={{SECRET_…}}`
+ * 再过一遍规则会被掩成嵌套占位符（`KEY={{SECRET_ENV_SECRET_…}}}}`）并把半截占位符记成原值。
+ */
+function maskReplayedThinking(
+  text: string,
+  knownValues: ReadonlyArray<readonly [placeholder: string, value: string]>,
+): string {
+  let output = maskText(text);
+  for (const [placeholder, value] of knownValues) {
+    if (output.includes(value)) output = output.replaceAll(value, placeholder);
+  }
+  return output;
+}
+
+/**
+ * 出云掩码：任何角色（含 system）的 content / toolCalls[].arguments / toolCallText /
+ * thinking（字符串字段）。不改动入参。
+ */
 function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
   let changed = false;
+  let knownValues: Array<[placeholder: string, value: string]> | undefined;
   const masked = messages.map((message) => {
     let next = message;
     const content = maskContent(message.content);
@@ -288,6 +328,19 @@ function maskModelMessages(messages: ModelMessage[]): ModelMessage[] {
       const toolCallText = maskText(message.toolCallText);
       if (toolCallText !== message.toolCallText) {
         next = { ...next, toolCallText };
+        changed = true;
+      }
+    }
+    if (typeof message.thinking === 'string' && message.thinking !== '') {
+      // 反查表每次掩码只排一次序（到第一条带 thinking 的消息才建）：按会话顺序，密钥的原话
+      // 排在回放它的 thinking 前面，本请求前面几条消息刚掩出来的原值此时已在表里——重启后
+      // 映射为空，但原话还在上下文里时，回放的 thinking 照样认得出。
+      knownValues ??= [...placeholderToValue]
+        .filter(([, value]) => value.length >= REVERSE_LOOKUP_MIN_VALUE_LENGTH)
+        .sort(([, a], [, b]) => b.length - a.length);
+      const thinking = maskReplayedThinking(message.thinking, knownValues);
+      if (thinking !== message.thinking) {
+        next = { ...next, thinking };
         changed = true;
       }
     }
@@ -323,12 +376,19 @@ function restoreStringLeaves(value: unknown): unknown {
   return value;
 }
 
-/** 回包还原：content / contentParts 文本件 / toolCalls 参数。thinking 与 responsesOutput 不动。 */
+/**
+ * 回包还原：content / contentParts 文本件 / toolCalls 参数 / thinking（落库与展示用的原值）。
+ * responsesOutput 不动：它原样回放给 /responses，保持厂商给的形态。
+ */
 function restoreModelResponse(response: ModelResponse): ModelResponse {
   let next = response;
   if (typeof response.content === 'string') {
     const restored = restoreText(response.content);
     if (restored !== response.content) next = { ...next, content: restored };
+  }
+  if (typeof response.thinking === 'string') {
+    const restored = restoreText(response.thinking);
+    if (restored !== response.thinking) next = { ...next, thinking: restored };
   }
   if (response.contentParts) {
     let changed = false;
@@ -373,13 +433,16 @@ function splitUnfinishedTail(text: string): SplitTail {
 }
 
 /**
- * 流回调包装：text 与 tool_call_delta.argumentsDelta 里的占位符还原后下发；疑似被
- * 分片劈开的占位符尾巴扣到下一个 chunk 或 complete/error 再冲刷。reasoning 不还原。
+ * 流回调包装：text / reasoning / tool_call_delta.argumentsDelta 里的占位符还原后下发；疑似被
+ * 分片劈开的占位符尾巴扣到下一个同类 chunk 或 complete/error/stream_break 再冲刷。reasoning
+ * 与 text 各有各的缓冲（两条通道不会互相续完占位符）：reasoning 尾巴只等下一条 reasoning，
+ * 其余携带可还原文本的 chunk（text / tool_call_*）到来前先冲刷，保持「思考在前」的顺序。
  */
 function createStreamRestorer(onStream: StreamCallback): StreamCallback {
   let pendingText = '';
   let pendingArguments = '';
   let pendingArgumentsIndex: number | undefined;
+  let pendingReasoning = '';
 
   const emit = (chunk: string | StreamChunk): void | Promise<void> => onStream(chunk);
 
@@ -389,6 +452,13 @@ function createStreamRestorer(onStream: StreamCallback): StreamCallback {
     pendingText = '';
     // 走 text 通道形状（与正常下发一致），别发裸字符串让只认 typed chunk 的消费方丢字。
     await emit({ type: 'text', content: tail });
+  };
+
+  const flushReasoning = async (): Promise<void> => {
+    if (pendingReasoning === '') return;
+    const tail = pendingReasoning;
+    pendingReasoning = '';
+    await emit({ type: 'reasoning', content: tail });
   };
 
   const flushArguments = async (): Promise<void> => {
@@ -401,13 +471,23 @@ function createStreamRestorer(onStream: StreamCallback): StreamCallback {
 
   return async (chunk: string | StreamChunk): Promise<void> => {
     if (typeof chunk === 'string') {
+      await flushReasoning();
       const { emit: toEmit, hold } = splitUnfinishedTail(restoreText(pendingText + chunk));
       pendingText = hold;
       if (toEmit !== '') await emit(toEmit);
       return;
     }
     switch (chunk.type) {
+      case 'reasoning': {
+        const { emit: toEmit, hold } = splitUnfinishedTail(
+          restoreText(pendingReasoning + (chunk.content ?? '')),
+        );
+        pendingReasoning = hold;
+        if (toEmit !== '') await emit({ ...chunk, content: toEmit });
+        return;
+      }
       case 'text': {
+        await flushReasoning();
         const { emit: toEmit, hold } = splitUnfinishedTail(restoreText(pendingText + (chunk.content ?? '')));
         pendingText = hold;
         if (toEmit !== '') await emit({ ...chunk, content: toEmit });
@@ -415,11 +495,13 @@ function createStreamRestorer(onStream: StreamCallback): StreamCallback {
       }
       case 'tool_call_start': {
         // 工具参数不可能续完文本占位符，先冲文本尾巴。
+        await flushReasoning();
         await flushText();
         await emit(chunk);
         return;
       }
       case 'tool_call_delta': {
+        await flushReasoning();
         await flushText();
         const toolCall = chunk.toolCall ?? { index: 0 };
         if (pendingArgumentsIndex !== undefined && toolCall.index !== pendingArgumentsIndex) {
@@ -438,13 +520,15 @@ function createStreamRestorer(onStream: StreamCallback): StreamCallback {
       case 'complete':
       case 'error':
       case 'stream_break': {
+        await flushReasoning();
         await flushText();
         await flushArguments();
         await emit(chunk);
         return;
       }
       default:
-        // reasoning / usage / token_estimate / reconnecting：不携带可还原文本，直通。
+        // usage / token_estimate / reconnecting：不携带可还原文本，直通（也不冲刷尾巴——
+        // 断流续接后同一条通道还会接着来）。
         await emit(chunk);
         return;
     }
