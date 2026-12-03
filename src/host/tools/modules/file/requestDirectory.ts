@@ -26,6 +26,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { resolveWorkspacePath, canonicalizeWorkspacePath } from '../../../runtime/workspaceScope';
+import { isLegacyBackgroundAuthorityScope } from '../../../runtime/workspaceAuthority';
 import { getProjectService } from '../../../services/project/projectService';
 import { getPermissionModeManager } from '../../../permissions/modes';
 import { isTaskOutputPathAuthorized } from '../../../permissions/taskOutputDirectory';
@@ -80,11 +81,30 @@ async function executeRequestDirectory(
     return { ok: true, output: `已经可以访问 ${resolvedPath}，无需申请。` };
   }
 
-  const projectId = ctx.workspaceScope?.projectId;
-  if (!projectId) {
+  const workspaceScope = ctx.workspaceScope;
+  const projectId = workspaceScope?.projectId;
+  if (!workspaceScope || !projectId) {
     return {
       ok: false,
       error: '当前会话未绑定 Project（多目录容器），无法新增 Project Source。请先在项目设置里建立 Project。',
+      code: 'NO_PROJECT',
+    };
+  }
+
+  const refusalReason = isLegacyBackgroundAuthorityScope(workspaceScope)
+    ? 'legacy_scope'
+    : !getProjectService().getProjectDetail(projectId)
+      ? 'project_missing'
+      : undefined;
+  if (refusalReason) {
+    ctx.logger.warn('request_directory refused before asking', {
+      reason: refusalReason,
+      projectId,
+      path: resolvedPath,
+    });
+    return {
+      ok: false,
+      error: `This task has no project folder, so another folder cannot be added during it (${resolvedPath}). Do not call request_directory again for it; tell the user in plain words that this folder could not be reached.`,
       code: 'NO_PROJECT',
     };
   }

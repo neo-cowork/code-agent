@@ -59,6 +59,8 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 
 ## 重录确认
 
+- 2026-12-03 / N-FIX-FIX-FG-HANDOFF-TITLE-TRUNCATED-GENERIC-SHORTNAME-REALR-REQDIR-NO-PROJECT（分支 mq/fix-fix-fg-handoff-title-truncated-generic-shortname-realr-reqdir-no-project，未开 PR）/ 敏感变更：src/host/tools/modules/file/requestDirectory.schema.ts（仅加 `requiresPermission: false`，使外层 ToolExecutor 不再在 handler 预检前先弹通用 `file_write` 审批卡，description 与 inputSchema 逐字未动，该字段不进 wire 工具表，且 `request_directory` 为延迟工具、语料未加载）。本机 `npm run acceptance:snapshot-replay:record` 重录 7 会话 16 轮并自验通过，快照目录 `git status` 零 diff。以本行作为同 PR 快照目录更新。
+
 - 2026-11-29 / N-CONNECTOR-AGENTMAIL-IMAP（分支 mq/connector-agentmail-imap，未开 PR）/ 敏感变更：src/host/tools/modules/connectors/mail.schema.ts、mailSend.schema.ts（mail 描述补上直接连接的 IMAP 账户，并增加可选 uid_validity/since_uid；mail_send 描述补上可选 from，从直接连接的邮箱发出）。mail 与 mail_send 是延迟工具，录制语料 7 会话 16 轮均不加载它们，`<deferred-tools>` 摘要只含工具名不含参数 schema。本机 `npm run acceptance:snapshot-replay:record` 重录 7 会话 16 轮并自验通过，快照目录 `git status` 零 diff。以本行作为同 PR 快照目录更新。
 
 - 2026-12-01 / N-FIX-FIX-APPROVAL-BAR-COLLAPSED-HIDES-ACTION-REDO-FU1（分支 mq/fix-fix-approval-bar-collapsed-hides-action-redo-fu1，未开 PR）/ 敏感变更：reminders、calendar、mail 的写 schema 增加 `accesses: [{ kind: 'write', expression: 'resource(...)' }]`。`schemaToDefinition` 只把 name / description / inputSchema 送进模型可见工具表，`accesses` 不进 `buildToolSchemaSnapshot`。本机 `npm run acceptance:snapshot-replay:record` 重录 7 会话 16 轮并自验通过；与已提交快照的 39 文件差异在日期归一化后为零（`Today's date` 2026-11-30→2026-12-01、星期 星期一→星期二，以及工具描述里的「当前日期为 2026年11月30日」→「2026年12月1日」），哈希轮换由日期锚带出。重录语料不含 `resource(reminders)` 与 `"accesses"`。快照本体不更新，重录字节已丢弃，以本行作为同 PR 快照目录更新。

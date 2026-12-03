@@ -100,6 +100,7 @@ describe('requestDirectoryModule (native)', () => {
     it('has correct metadata', () => {
       expect(requestDirectoryModule.schema.name).toBe('request_directory');
       expect(requestDirectoryModule.schema.permissionLevel).toBe('write');
+      expect(requestDirectoryModule.schema.requiresPermission).toBe(false);
       expect(requestDirectoryModule.schema.readOnly).toBe(false);
       expect(requestDirectoryModule.schema.inputSchema.required).toEqual(['path', 'reason']);
     });
@@ -154,13 +155,45 @@ describe('requestDirectoryModule (native)', () => {
       if (!result.ok) expect(result.code).toBe('NO_PROJECT');
       expect(askSpy).not.toHaveBeenCalled();
     });
+
+    it('refuses legacy-background-authority scope with NO_PROJECT before asking permission', async () => {
+      const legacyScope: WorkspaceScope = { ...scope, projectId: 'legacy-background-authority' };
+      const logger = makeLogger();
+      const askSpy = vi.fn(allowAll);
+      const result = await run(
+        { path: outsideDir, reason: 'need desktop' },
+        makeCtx({ workspaceScope: legacyScope, logger }),
+        askSpy,
+      );
+      expect(result.ok).toBe(false);
+      expect(askSpy).not.toHaveBeenCalled();
+      expect(getProjectDetailMock).not.toHaveBeenCalled();
+      expect(setFolderTrustMock).not.toHaveBeenCalled();
+      expect(updateProjectMock).not.toHaveBeenCalled();
+      if (!result.ok) {
+        expect(result.code).toBe('NO_PROJECT');
+        expect(result.error).toContain(outsideDir);
+        expect(result.error).not.toContain('legacy-background-authority');
+      }
+      expect(logger.warn).toHaveBeenCalledWith('request_directory refused before asking', {
+        reason: 'legacy_scope',
+        projectId: 'legacy-background-authority',
+        path: outsideDir,
+      });
+    });
   });
 
   describe('permission gate — this is the actual root-admission chokepoint', () => {
     it('denied: does NOT grant access (no folder-trust write, no Project Source update)', async () => {
-      const result = await run({ path: outsideDir, reason: 'need it' }, makeCtx({ workspaceScope: scope }), denyAll);
+      getProjectDetailMock.mockReturnValue({
+        project: { id: 'proj_test', name: 'Test', description: null, sourceRevision: 0 },
+        sources: [],
+      });
+      const denySpy = vi.fn(denyAll);
+      const result = await run({ path: outsideDir, reason: 'need it' }, makeCtx({ workspaceScope: scope }), denySpy);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.code).toBe('PERMISSION_DENIED');
+      expect(denySpy).toHaveBeenCalledTimes(1);
       expect(setFolderTrustMock).not.toHaveBeenCalled();
       expect(updateProjectMock).not.toHaveBeenCalled();
     });
@@ -173,15 +206,26 @@ describe('requestDirectoryModule (native)', () => {
         ],
       });
       updateProjectMock.mockResolvedValue({ project: { sourceRevision: 4 } });
+      const askSpy = vi.fn(allowAll);
 
       const result = await run(
         { path: outsideDir, reason: 'need to read sibling config', access: 'read_write' },
         makeCtx({ workspaceScope: scope }),
-        allowAll,
+        askSpy,
       );
 
       expect(result.ok).toBe(true);
       if (result.ok) expect(result.output).toContain(outsideDir);
+      expect(askSpy).toHaveBeenCalledTimes(1);
+      expect(askSpy).toHaveBeenCalledWith(
+        'request_directory',
+        { path: outsideDir, reason: 'need to read sibling config', access: 'read_write' },
+        'need to read sibling config',
+        expect.objectContaining({
+          type: 'directory_access',
+          details: expect.objectContaining({ path: outsideDir, requestedAccess: 'read_write' }),
+        }),
+      );
       expect(setFolderTrustMock).toHaveBeenCalledWith(outsideDir, 'trusted', 'request_directory');
       expect(updateProjectMock).toHaveBeenCalledTimes(1);
       const [input] = updateProjectMock.mock.calls[0];
@@ -209,9 +253,37 @@ describe('requestDirectoryModule (native)', () => {
       );
     });
 
-    it('approved but Project not found: fails without throwing', async () => {
+    it('Project not found: refuses with NO_PROJECT before asking permission', async () => {
       getProjectDetailMock.mockReturnValue(undefined);
-      const result = await run({ path: outsideDir, reason: 'x' }, makeCtx({ workspaceScope: scope }), allowAll);
+      const logger = makeLogger();
+      const askSpy = vi.fn(allowAll);
+      const result = await run({ path: outsideDir, reason: 'x' }, makeCtx({ workspaceScope: scope, logger }), askSpy);
+      expect(result.ok).toBe(false);
+      expect(askSpy).not.toHaveBeenCalled();
+      expect(setFolderTrustMock).not.toHaveBeenCalled();
+      expect(updateProjectMock).not.toHaveBeenCalled();
+      if (!result.ok) {
+        expect(result.code).toBe('NO_PROJECT');
+        expect(result.error).toContain(outsideDir);
+        expect(result.error).not.toContain('proj_test');
+      }
+      expect(logger.warn).toHaveBeenCalledWith('request_directory refused before asking', {
+        reason: 'project_missing',
+        projectId: 'proj_test',
+        path: outsideDir,
+      });
+    });
+
+    it('approved but Project disappears while card waits: post-approval re-check returns NO_PROJECT', async () => {
+      getProjectDetailMock
+        .mockReturnValueOnce({
+          project: { id: 'proj_test', name: 'Test', description: null, sourceRevision: 1 },
+          sources: [],
+        })
+        .mockReturnValueOnce(undefined);
+      const askSpy = vi.fn(allowAll);
+      const result = await run({ path: outsideDir, reason: 'x' }, makeCtx({ workspaceScope: scope }), askSpy);
+      expect(askSpy).toHaveBeenCalledTimes(1);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.code).toBe('NO_PROJECT');
       expect(updateProjectMock).not.toHaveBeenCalled();

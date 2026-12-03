@@ -32,6 +32,10 @@ Only request 'read_write' when the task actually needs to write into that direct
   },
   category: 'fs',
   permissionLevel: 'write',
+  // Handler owns the single directory_access approval after pre-checks (path exists,
+  // not already in scope, session bound to a real Project). Leaving the executor gate
+  // on raises a generic file_write card first, even when no grant can ever take effect.
+  requiresPermission: false,
   readOnly: false,
   allowInPlanMode: false,
 };
