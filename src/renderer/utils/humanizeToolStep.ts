@@ -16,6 +16,7 @@ import { formatDisplayPath } from './displayPath';
 import type { Translations } from '../i18n';
 import type { OfficeToolKind } from '../i18n/toolStepVerbs';
 import type { ToolCallTargetContext, ToolStepLabelKey, ToolStepStatus } from '@shared/contract';
+import type { Task } from '@shared/contract/backgroundTask';
 import { getHumanToolLabel } from './toolHumanLabel';
 import { isComputerUseMcpServer, parseMcpToolName, shouldHideMcpServerSlug } from './mcpServerLabel';
 import {
@@ -168,6 +169,9 @@ export function classifyToolCall(name: string, args: Record<string, unknown> | u
   if (name === 'Blob') return args?.action === 'stat' ? 'fileStat' : 'read';
   return classifyToolName(name);
 }
+
+/** The background task a handed-off call went to: only its outcome and recorded outputs matter here. */
+type HandoffTaskOutcome = Pick<Task, 'status' | 'outputRefs'>;
 
 /** ExcelAutomate 的步骤只显示文件名（不露完整路径）；generate 用 output_path。 */
 function excelFileName(args: Record<string, unknown>): string {
@@ -500,6 +504,17 @@ export function parseDelegateSessionReceipt(result?: { success?: boolean; output
   }
 }
 
+/**
+ * A handed-off ExcelAutomate write reads as the write itself once the background task it went to
+ * finished and recorded that very workbook among its outputs. Until then, or when the task wrote
+ * something else, the row keeps saying it was handed off.
+ */
+function handedOffExcelWriteDone(name: string, args: Record<string, unknown> | undefined, task: HandoffTaskOutcome | undefined): boolean {
+  if (name !== 'ExcelAutomate' || classifyToolCall(name, args) !== 'write' || task?.status !== 'completed') return false;
+  const target = excelFileName(args ?? {});
+  return Boolean(target) && task.outputRefs.some((ref) => ref.path?.split(/[\\/]/).filter(Boolean).pop() === target);
+}
+
 export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): string {
   const t = args[2];
   const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';
@@ -507,7 +522,9 @@ export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): str
   const notRun = args[4] === 'failed' && args[6]?.notRun === true;
   const skippedBash = args[6]?.skipped === true && classifyToolName(args[0]) === 'bash';
   const step = args[6]?.handedOff === true
-    ? t.toolStepHumanize.handedOffStep
+    ? handedOffExcelWriteDone(args[0], args[1], args[6].handoffTask)
+      ? buildToolStep(args[0], args[1], t, args[3], 'completed', args[5])
+      : t.toolStepHumanize.handedOffStep
     : skippedBash
     ? t.toolStepHumanize.skippedCommands.one
     : notRun
@@ -544,7 +561,7 @@ function buildToolStep(
   shortDescription?: string,
   status: ToolStepStatus = 'completed',
   stepLabel?: ToolStepLabelKey,
-  renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt> } = {},
+  renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; handoffTask?: HandoffTaskOutcome; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt> } = {},
 ): string {
   // Both an observed reply and a sent reply can complete this step.
   if (name === 'reply_to_event') return t.toolStepHumanize.eventReply[status];

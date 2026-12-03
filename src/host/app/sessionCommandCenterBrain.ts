@@ -67,10 +67,12 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
 const OFFICE_DOC_DELIVERABLE_RE = /\.docx\b|\bword\s*文档|\bword\s+(?:document|file|report)\b/i;
 const OFFICE_SHEET_DELIVERABLE_RE = /\.xlsx\b|\bexcel\s*(?:工作簿|表格|文件)|\bexcel\s+(?:workbook|spreadsheet|file)\b/i;
 
-// 非交付轮的表格阅读/改写：ExcelAutomate 只作为意图附加项进面，其他轮次的 schema 字节不变。
+// 非交付轮的表格阅读/改写/跑宏：ExcelAutomate 只作为意图附加项进面，其他轮次的 schema 字节不变。
 // 生成轮仍走上面的 excel_generate + DocEdit，不把自动化工具塞进交付卡。
-const SPREADSHEET_TOKEN_RE = /\.xlsx\b|\.xls\b|\bspreadsheet\b|工作簿|工作表|\bexcel\b/i;
-const SPREADSHEET_USE_VERB_RE = /说明|解释|讲了|讲什么|看看|看一下|看下|读一下|读取|总结|打开|内容|summarize|explain|describe|read\b|look at|改写|改一下|修改|重写|公式|rewrite|edit\b/i;
+// 跑宏（.xlsm / 宏 / macro / VBA）也进面：前台点名 automate 后由交接把这次调用原样交给后台任务，
+// 否则前台只能拿 Bash 探路，后台任务照着重新规划，用户先看到的是一张命令卡而不是宏审批卡。
+const SPREADSHEET_TOKEN_RE = /\.xlsx\b|\.xlsm\b|\.xls\b|\bspreadsheet\b|工作簿|工作表|\bexcel\b/i;
+const SPREADSHEET_USE_VERB_RE = /说明|解释|讲了|讲什么|看看|看一下|看下|读一下|读取|总结|打开|内容|summarize|explain|describe|read\b|look at|改写|改一下|修改|重写|公式|rewrite|edit\b|宏|\bmacros?\b|\bvba\b/i;
 
 function isSpreadsheetReadOrRevisePrompt(prompt: string): boolean {
   return SPREADSHEET_TOKEN_RE.test(prompt) && SPREADSHEET_USE_VERB_RE.test(prompt);

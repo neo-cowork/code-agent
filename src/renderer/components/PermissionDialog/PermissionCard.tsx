@@ -122,6 +122,10 @@ function normalizeRequest(
       subject: stringField(request.details, 'subject'),
       to: unknownField(request.details, 'to'),
       name: stringField(request.details, 'name'),
+      operation: stringField(request.details, 'operation'),
+      macro_name: stringField(request.details, 'macro_name'),
+      file_path: stringField(request.details, 'file_path'),
+      output_path: stringField(request.details, 'output_path'),
     },
     // 可编辑工具才带原参数（host 默认分支 details = {...params} + 透传字段）；其余不背这份
     rawArgs: isEditableTool(request.tool) ? (request.details as Record<string, unknown>) : undefined,
@@ -158,6 +162,8 @@ interface PermissionCardProps {
 const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
   'shell', 'file_read', 'file_write', 'file_edit', 'file_delete', 'network',
   'web_action', 'web_upload', 'web_clipboard', 'folder_access',
+  // 跑宏 / 经 Excel 写工作簿会改动用户的文件，卡面说一句。
+  'excel_workbook',
 ]);
 
 export function PermissionCard({
