@@ -20,6 +20,7 @@ import {
   resolveSavedRoutineChannelLabel,
   type SavedRoutineJobSource,
 } from './savedRoutineRows';
+import { CronPreapprovalReview, useCronPreapprovalReview } from './CronPreapprovalReview';
 import type { PendingRoutineMode } from './usePendingRoutineGate';
 
 interface PendingRoutineRestateProps {
@@ -31,7 +32,9 @@ interface PendingRoutineRestateProps {
   confirming: boolean;
   /** create/update 抛错的用户可读文案：卡顶横幅呈现；返回修改后仍在表单错误框里。 */
   error?: string | null;
-  onConfirm: () => void;
+  onConfirm: (preapprovalConfirmation?: string) => void;
+  jobId?: string;
+  preapprovalRevision?: number;
   onBack: () => void;
 }
 
@@ -41,10 +44,13 @@ export const PendingRoutineRestate: React.FC<PendingRoutineRestateProps> = ({
   confirming,
   error,
   onConfirm,
+  jobId,
+  preapprovalRevision,
   onBack,
 }) => {
   const { t, language } = useI18n();
   const sc = t.scheduleConfirm;
+  const preapproval = useCronPreapprovalReview(input.action, jobId, preapprovalRevision);
   const cc = t.cronCenter;
   const { accounts, conversationsByAccount } = useChannelCatalog();
   const channelLabel = useMemo(
@@ -111,11 +117,17 @@ export const PendingRoutineRestate: React.FC<PendingRoutineRestateProps> = ({
           </div>
         ))}
       </div>
+      <CronPreapprovalReview review={preapproval} disabled={confirming} />
       <div className="flex items-center justify-end gap-2 pt-1">
         <Button variant="ghost" onClick={onBack} disabled={confirming} data-testid="cron-pending-routine-back">
           {cc.pendingRestateBack}
         </Button>
-        <Button onClick={onConfirm} loading={confirming} data-testid="cron-pending-routine-confirm">
+        <Button
+          onClick={() => { if (!preapproval.blocked) onConfirm(preapproval.confirmation); }}
+          disabled={preapproval.blocked}
+          loading={confirming}
+          data-testid="cron-pending-routine-confirm"
+        >
           {cc.pendingRestateConfirm}
         </Button>
       </div>

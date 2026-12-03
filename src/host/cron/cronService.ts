@@ -40,6 +40,7 @@ import {
   assertSupportedEveryScheduleUnit,
   type SupportedEveryTimeUnit,
 } from './cronNormalizers';
+import { cronPreapprovalMetadata } from './cronPreapproval';
 import { executeCronAgentAction } from './cronAgentAction';
 import { applyCronRunOutcome, attachCronRunCost, createCronRunCostMeterForExecution, markWakeFlatFee } from './cronRunCostMeter';
 import { getEventBus } from '../services/eventing/bus';
@@ -267,7 +268,8 @@ export class CronService implements Disposable {
    * Create a new cron job
    */
   async createJob(
-    definition: CreateCronJobDefinition
+    definition: CreateCronJobDefinition,
+    preapprovalConfirmation?: string | null,
   ): Promise<CronJobDefinition> {
     const now = Date.now();
 
@@ -303,7 +305,10 @@ export class CronService implements Disposable {
       ...definition,
       runsOn,
       // 写授权字段只能由专用授权 IPC 写入；创建载荷夹带的一律剥掉（no-self-grant）。
-      metadata: stripWriteGrantRoot(cronLoginWallMetadata({ action: definition.action }, definition.metadata)),
+      metadata: cronPreapprovalMetadata(
+        definition.action, stripWriteGrantRoot(cronLoginWallMetadata({ action: definition.action }, definition.metadata)),
+        undefined, preapprovalConfirmation,
+      ),
       // 新建 event 自动化一律仅观察（入参 actionMode 忽略）；切到自动执行只走 setEventActionMode。
       actionMode: actionModeForNewJob(definition.schedule),
       id: uuidv4(), createdAt: now, updatedAt: now,
@@ -336,7 +341,8 @@ export class CronService implements Disposable {
    */
   async updateJob(
     jobId: string,
-    updates: Partial<Omit<CronJobDefinition, 'id' | 'createdAt'>>
+    updates: Partial<Omit<CronJobDefinition, 'id' | 'createdAt'>>,
+    preapprovalConfirmation?: string | null,
   ): Promise<CronJobDefinition | null> {
     const existingJob = this.jobs.get(jobId);
     if (!existingJob) return null;
@@ -345,16 +351,15 @@ export class CronService implements Disposable {
       throw new Error('runsOn is immutable after creation; create a new job to change execution location.');
     }
 
-    // Stop existing cron instance
-    if (existingJob.cronInstance) {
-      existingJob.cronInstance.stop();
-    }
-
-    const metadata = this.sanitizeConsentMetadata(existingJob.definition.metadata, updates.metadata);
+    const action = updates.action ?? existingJob.definition.action;
+    const metadata = cronPreapprovalMetadata(
+      action, this.sanitizeConsentMetadata(existingJob.definition.metadata, updates.metadata),
+      existingJob.definition, preapprovalConfirmation,
+    );
     const updatedJob: CronJobDefinition = {
       ...existingJob.definition,
       ...updates,
-      metadata: cronLoginWallMetadata({ action: updates.action ?? existingJob.definition.action }, metadata), updatedAt: Date.now(),
+      metadata: cronLoginWallMetadata({ action }, metadata), updatedAt: Date.now(),
       // 执行档不随普通更新改写（只收窄：改绑/改成 event 回落 observe），见 cronEventActionModeChange。
       actionMode: carryEventActionMode(existingJob.definition, { schedule: updates.schedule ?? existingJob.definition.schedule }),
     };
@@ -363,6 +368,11 @@ export class CronService implements Disposable {
     assertSupportedEveryScheduleUnit(updatedJob.schedule); assertAgentTypeOnSave(updates.action, existingJob.definition.action);
     assertExecutionLocationConstraints(updatedJob); if (updates.enabled === true || updates.action !== undefined) assertCloudRunnableAction(updatedJob);
     assertEventScheduleConstraints(updatedJob);
+
+    // Stop existing cron instance
+    if (existingJob.cronInstance) {
+      existingJob.cronInstance.stop();
+    }
 
     // Save to database
     await this.persistJob(updatedJob);
