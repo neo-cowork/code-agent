@@ -12,7 +12,8 @@
 // 中段可恢复 error（terminal:false / warning 级）不再单独决定失败。判据与
 // createTerminalEventTracker（durableRunTerminal）同形：isTerminalAgentError。
 
-import type { AgentEvent } from '../../shared/contract';
+import { RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
+import { HostReasonCode, type AgentEvent } from '../../shared/contract';
 import type { SessionStatus } from '../../shared/contract/session';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
@@ -30,6 +31,8 @@ const logger = createLogger('BackgroundTaskTerminal');
 export interface BackgroundRunErrorRecord {
   message?: string;
   code?: string;
+  goalAbortCode?: typeof RUN_ERROR_CODE_MAX_ITERATIONS;
+  hasTerminalError?: boolean;
 }
 
 /**
@@ -43,11 +46,12 @@ export async function settleBackgroundOnTaskComplete(
   data: { summary?: string; duration?: number; toolsUsed?: string[] },
   isPrimaryRunActive?: () => boolean,
   runId?: string,
+  error?: BackgroundRunErrorRecord,
 ): Promise<void> {
   const isSubTask = eventKey !== sessionId;
   const backgroundManager = getBackgroundTaskManager();
   if (!isSubTask && backgroundManager.isInBackground(sessionId)) {
-    if (hasApprovedRmSettlementTargets(sessionId, runId)) return;
+    if (error?.goalAbortCode || hasApprovedRmSettlementTargets(sessionId, runId)) return;
     await settleOrHoldBackgroundRun(backgroundManager, sessionId, runId, { status: 'completed' }, { summary: data.summary, duration: data.duration });
     return;
   }
@@ -83,9 +87,20 @@ export function trackBackgroundRunTerminalError(
   if (!data || typeof data !== 'object' || !isTerminalAgentError(data)) return;
   const { message, code } = data as { message?: unknown; code?: unknown };
   errors.set(sessionId, {
+    ...errors.get(sessionId),
+    hasTerminalError: true,
     message: typeof message === 'string' ? message : undefined,
     code: typeof code === 'string' ? code : undefined,
   });
+}
+
+export function trackBackgroundRunGoalAbort(
+  errors: Map<string, BackgroundRunErrorRecord>,
+  sessionId: string,
+  data: Extract<AgentEvent, { type: 'goal_complete' }>['data'],
+): void {
+  if (data.status !== 'aborted' || typeof data.reason !== 'object' || data.reason.code !== HostReasonCode.GoalAbortTurnLimit) return;
+  errors.set(sessionId, { ...errors.get(sessionId), goalAbortCode: RUN_ERROR_CODE_MAX_ITERATIONS });
 }
 
 /**
@@ -113,7 +128,7 @@ export async function closeBackgroundRunAtTerminal(
   const settlementInput = eventType === 'agent_cancelled'
     ? { status: 'interrupted' as const }
     : runError
-      ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.code }
+      ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.goalAbortCode ?? runError.code }
       : { status: 'completed' as const, leftoverPaths };
   if (!backgroundManager.isInBackground(sessionId)) {
     recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput);
@@ -145,7 +160,7 @@ export async function settlePrimaryRunSessionStatus(
   const runError = errors.get(sessionId);
   const status: SessionStatus = eventType === 'agent_cancelled'
     ? 'interrupted'
-    : runError ? 'error' : 'completed';
+    : runError?.hasTerminalError ? 'error' : 'completed';
   const updatedAt = Date.now();
   try {
     await getSessionManager().updateSession(sessionId, { status, updatedAt });
