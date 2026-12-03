@@ -32,7 +32,7 @@ export interface BackgroundRunErrorRecord {
   message?: string;
   code?: string;
   goalAbortCode?: typeof RUN_ERROR_CODE_MAX_ITERATIONS;
-  hasTerminalError?: boolean;
+  goalAbortOnly?: boolean;
 }
 
 /**
@@ -88,7 +88,7 @@ export function trackBackgroundRunTerminalError(
   const { message, code } = data as { message?: unknown; code?: unknown };
   errors.set(sessionId, {
     ...errors.get(sessionId),
-    hasTerminalError: true,
+    goalAbortOnly: false,
     message: typeof message === 'string' ? message : undefined,
     code: typeof code === 'string' ? code : undefined,
   });
@@ -100,7 +100,12 @@ export function trackBackgroundRunGoalAbort(
   data: Extract<AgentEvent, { type: 'goal_complete' }>['data'],
 ): void {
   if (data.status !== 'aborted' || typeof data.reason !== 'object' || data.reason.code !== HostReasonCode.GoalAbortTurnLimit) return;
-  errors.set(sessionId, { ...errors.get(sessionId), goalAbortCode: RUN_ERROR_CODE_MAX_ITERATIONS });
+  const previous = errors.get(sessionId);
+  errors.set(sessionId, {
+    ...previous,
+    goalAbortCode: RUN_ERROR_CODE_MAX_ITERATIONS,
+    goalAbortOnly: previous === undefined || previous.goalAbortOnly === true,
+  });
 }
 
 /**
@@ -160,7 +165,7 @@ export async function settlePrimaryRunSessionStatus(
   const runError = errors.get(sessionId);
   const status: SessionStatus = eventType === 'agent_cancelled'
     ? 'interrupted'
-    : runError?.hasTerminalError ? 'error' : 'completed';
+    : runError && !runError.goalAbortOnly ? 'error' : 'completed';
   const updatedAt = Date.now();
   try {
     await getSessionManager().updateSession(sessionId, { status, updatedAt });
