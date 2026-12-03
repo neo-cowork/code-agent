@@ -820,7 +820,7 @@ export const enSettingsWork = {
       },
       evaluation: {
         // The six default-visible keys stay plain (N-FIX-PRIVACY-EVAL-FEEDBACK-HOOK-JARGON):
-        // env var, JSON, shell and the example command live only in advancedBody, collapsed by default.
+        // technical details (env var, evidence format, runtime, example command) live only in advancedBody, collapsed by default.
         title: 'Evaluation feedback',
         description: 'When you send an evaluation issue to the feedback pool, Neo hands it to the command filled in below.',
         label: 'Feedback command',

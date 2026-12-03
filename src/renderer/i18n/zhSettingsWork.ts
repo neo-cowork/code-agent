@@ -822,7 +822,7 @@ export const zhSettingsWork = {
       },
       evaluation: {
         // 默认可见的六个键只说人话（N-FIX-PRIVACY-EVAL-FEEDBACK-HOOK-JARGON）：
-        // 环境变量、JSON、shell、命令示例只进 advancedBody，默认折叠。
+        // 技术细节（环境变量名、证据格式、运行环境、命令示例）只进 advancedBody，默认折叠。
         title: '评测问题反馈',
         description: '在评测里把问题送进反馈池时，Neo 会把这条问题交给下面填写的命令处理。',
         label: '反馈命令',
