@@ -135,7 +135,7 @@ describe('PrivacySettings 评测反馈池钩子命令', () => {
   it.each([
     ['zh', zh],
     ['en', en],
-  ] as const)('%s：默认渲染时整段文字和输入框占位提示都不含黑话，「高级」说明没渲染', async (language) => {
+  ] as const)('%s：默认渲染时整段文字和输入框占位提示都不含黑话，「高级」说明没渲染', async (language, _translations) => {
     uiLanguage.value = language;
     mockIpc({});
     render(<PrivacySettings />);
