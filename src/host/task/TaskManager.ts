@@ -850,6 +850,13 @@ export class TaskManager extends EventEmitter {
     void this.handleAgentEvent(sessionId, event);
   }
 
+  /** Announce a standalone stored reply without merging it into an active model turn. */
+  broadcastPersistedMessage(sessionId: string, message: Message): void {
+    const event: AgentEvent = { type: 'message', data: message };
+    this.onAgentEvent?.(sessionId, event);
+    this.notifyAgentEventObservers(sessionId, event);
+  }
+
   /**
    * 获取或创建当前会话的 Orchestrator（公开版本，供外部消费方使用）
    *
