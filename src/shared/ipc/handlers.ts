@@ -619,6 +619,8 @@ export interface NotificationShowEvent {
   sessionId: string;
   /** Source cron job for explicit login-wall consent from the notification. */
   jobId?: string;
+  /** Signed-out connector card to focus when the notification is opened. */
+  connectorId?: string;
   /**
    * 这条通知同时代表目标会话出现了用户尚未查看的新结果。
    * Renderer 只把它接到既有 session unread 状态，不另建通知账本。
