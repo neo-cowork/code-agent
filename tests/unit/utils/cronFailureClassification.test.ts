@@ -53,6 +53,11 @@ describe('cronFailureSourceText HTTP status', () => {
       .toEqual({ kind });
   });
 
+  it('keeps the existing text classification for unhandled statuses', () => {
+    const text = cronFailureSourceText(providerError(404, 'fetch failed'));
+    expect(classifyCronFailure(text)).toEqual({ kind: 'network' });
+  });
+
   it('keeps the first status after truncating the diagnostic text', () => {
     const error = providerError(403, 'x'.repeat(5000), undefined, providerError(429));
     expect(cronFailureSourceText(error)).toBe(`${'x'.repeat(4000)}…\nMODEL_HTTP_STATUS:403`);

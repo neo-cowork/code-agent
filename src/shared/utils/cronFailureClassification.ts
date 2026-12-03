@@ -177,7 +177,8 @@ function parseResetAt(text: string): string | undefined {
 }
 
 export function classifyCronFailure(error?: string): CronFailureClassification {
-  const text = error?.trim() ?? '';
+  const source = error ?? '';
+  const text = source.trim();
   if (!text) return { kind: 'other' };
   if (text.startsWith(ROLE_WAKE_GOAL_PAUSED_PREFIX)) return { kind: 'goal_paused' };
   if (/^Role wake timed out after \d+ms \(/.test(text)) return { kind: 'timeout' };
@@ -191,18 +192,20 @@ export function classifyCronFailure(error?: string): CronFailureClassification {
   if (CRON_TIME_LIMIT_TEXT.test(text)) return { kind: 'timeout' };
   // 额度报文经常带着 HTTP 429。先认额度，避免被 classifyAgentError 收成 rate_limited。
   if (QUOTA_TEXT.test(text)) return quotaResult(text);
-  const modelStatus = error?.match(MODEL_HTTP_STATUS_LINE)?.[1];
+  const statusLine = source.match(MODEL_HTTP_STATUS_LINE);
+  const modelStatus = statusLine?.[1];
   if (modelStatus === '401' || modelStatus === '403') return { kind: 'auth' };
   if (modelStatus === '402') return quotaResult(text);
   if (modelStatus === '429') return { kind: 'rate_limit' };
-  if (AUTH_TEXT.test(text)) return { kind: 'auth' };
+  const message = statusLine ? source.slice(0, statusLine.index).trim() : text;
+  if (AUTH_TEXT.test(message)) return { kind: 'auth' };
 
-  const category = classifyAgentError({ message: text })?.category;
+  const category = classifyAgentError({ message })?.category;
   if (category === 'insufficient_balance') return quotaResult(text);
   if (category === 'rate_limited' || category === 'concurrency') return { kind: 'rate_limit' };
   if (category === 'auth') return { kind: 'auth' };
   if (category === 'network') {
-    const normalized = text.toLowerCase();
+    const normalized = message.toLowerCase();
     if (normalized.includes('timeout') || normalized.includes('timed out')) return { kind: 'timeout' };
     return { kind: 'network' };
   }
