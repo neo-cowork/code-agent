@@ -114,6 +114,18 @@ describe('notifyCronAgentExecution 无会话云端失败', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it('notifies when a linked manual cloud run finishes with a sessionless failure', () => {
+    const record = { ...sessionlessExecution('fetch failed'), runsOn: 'cloud' as const };
+    notifyCronAgentExecution({ ...definition(), runsOn: 'cloud' }, record, new CronFailureNoticeGate(), { manual: true });
+
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: '',
+      jobId: record.jobId,
+      succeeded: false,
+    }), { force: true, urgent: false });
+  });
+
   it('无 sessionId 的启动期运行时未就绪失败放行通知，带 runtime_starting 类别与 jobId', () => {
     notifyCronAgentExecution(definition(), sessionlessExecution(CRON_RUNTIME_NOT_READY_MESSAGE_EN), new CronFailureNoticeGate());
     expect(notify).toHaveBeenCalledTimes(1);

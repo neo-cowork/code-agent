@@ -158,6 +158,7 @@ export class AgentOrchestrator {
       hasApprovalUi: config.hasApprovalUi,
       isDetachedRun: config.isDetachedRun,
       backgroundTaskLane: config.backgroundTaskLane,
+      backgroundTask: config.backgroundTaskId ? { id: config.backgroundTaskId, title: config.backgroundTaskTitle } : undefined,
       onEvent: (event) => this.onEvent(event),
       injectedPendingApprovalRepo: config.pendingApprovalRepo,
     });
