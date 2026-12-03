@@ -1,30 +1,32 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createLogger } from '../services/infra/logger';
 import { resolveBackgroundRunSettlement, settleBackgroundRun, type BackgroundRunSettlementInput } from './backgroundRunSettlement';
+import type { DeletePrivacyFolder } from '../../shared/contract/backgroundTask';
 import type { getBackgroundTaskManager } from './backgroundTaskManager';
 
 const logger = createLogger('BackgroundSettlementHold');
 const childLogger = createLogger('BackgroundChildSettlement');
 type SettlementManager = Pick<ReturnType<typeof getBackgroundTaskManager>, 'isTaskRunning' | 'markCompleted' | 'markFailed'>;
 type Completion = { summary?: string; duration?: number };
-type Outcome = { manager: SettlementManager; input: BackgroundRunSettlementInput; completion?: Completion };
-type Child = { id: string; sessionId: string; parentRunId?: string; leftoverPaths?: readonly string[] };
+type DeleteLeftovers = { leftoverPaths?: readonly string[]; deletePrivacyFolder?: DeletePrivacyFolder };
+type SettlementInput = BackgroundRunSettlementInput & DeleteLeftovers;
+type Outcome = { manager: SettlementManager; input: SettlementInput; completion?: Completion };
+type Child = { id: string; sessionId: string; parentRunId?: string } & DeleteLeftovers;
 
 const executingPrimaryRun = new AsyncLocalStorage<{ sessionId: string; runId: string; active: boolean }>();
 const activePrimaryRunBySession = new Map<string, string>();
 const latestRunBySession = new Map<string, string>();
 const holdsBySession = new Map<string, Map<string, Outcome>>();
 const completionsByRun = new Map<string, { manager: SettlementManager; completion: Completion }>();
-const foregroundTerminalByRun = new Map<string, BackgroundRunSettlementInput>();
+const foregroundTerminalByRun = new Map<string, SettlementInput>();
 const childrenBySession = new Map<string, Map<string, Child>>();
-const childLeftoversByRun = new Map<string, string[]>();
+const childLeftoversByRun = new Map<string, DeleteLeftovers>();
 
-function mergeLeftoverPaths(a?: readonly string[], b?: readonly string[]): string[] | undefined {
-  if (!a?.length && !b?.length) return undefined;
-  const merged = new Set<string>();
-  for (const p of a ?? []) merged.add(p);
-  for (const p of b ?? []) merged.add(p);
-  return [...merged];
+function mergeLeftovers<T extends DeleteLeftovers>(base: T, child?: DeleteLeftovers): T {
+  if (!child?.leftoverPaths?.length) return base;
+  const leftoverPaths = [...new Set([...(base.leftoverPaths ?? []), ...child.leftoverPaths])];
+  const deletePrivacyFolder = base.deletePrivacyFolder ?? child.deletePrivacyFolder;
+  return { ...base, leftoverPaths, ...(deletePrivacyFolder ? { deletePrivacyFolder } : {}) };
 }
 
 function inFlightChildren(sessionId: string, runId?: string): number {
@@ -92,6 +94,9 @@ export function backgroundChildAdmitted(child: Child): void {
 
 function applyOutcome(sessionId: string, { manager, input, completion }: Outcome): Promise<void> {
   const settlement = resolveBackgroundRunSettlement(input);
+  if (settlement.leftoverPaths && input.deletePrivacyFolder) {
+    return Promise.resolve(manager.markFailed(sessionId, settlement.message, undefined, settlement.leftoverPaths, input.deletePrivacyFolder));
+  }
   const target = completion && input.status === 'completed' ? {
     markFailed: manager.markFailed.bind(manager),
     markCompleted: (id: string) => manager.markCompleted(id, completion.summary, completion.duration),
@@ -118,7 +123,7 @@ export function interruptHeldBackgroundRuns(sessionId: string, runId?: string): 
 export function recordForegroundPrimaryRunTerminal(
   sessionId: string,
   runId: string | undefined,
-  input: BackgroundRunSettlementInput,
+  input: SettlementInput,
 ): void {
   if (!runId) return;
   const latest = latestRunBySession.get(sessionId);
@@ -132,7 +137,7 @@ export async function settleOrHoldBackgroundRun(
   manager: SettlementManager,
   sessionId: string,
   runId: string | undefined,
-  input: BackgroundRunSettlementInput,
+  input: SettlementInput,
   completion?: Completion,
 ): Promise<void> {
   const holds = holdsBySession.get(sessionId);
@@ -166,8 +171,7 @@ export async function settleOrHoldBackgroundRun(
   }
   const staged = runId ? completionsByRun.get(runId) : undefined;
   const childLeftovers = runId ? childLeftoversByRun.get(runId) : undefined;
-  const mergedLeftovers = mergeLeftoverPaths(input.leftoverPaths, childLeftovers);
-  const mergedInput = mergedLeftovers ? { ...input, leftoverPaths: mergedLeftovers } : input;
+  const mergedInput = mergeLeftovers(input, childLeftovers);
   const outcome = { manager, input: mergedInput, completion: completion ?? staged?.completion };
   if (runId) {
     completionsByRun.delete(runId);
@@ -229,11 +233,8 @@ export function holdBackgroundSessionOnMove(
 
   const pending = holds ?? new Map<string, Outcome>();
   // A successful child cannot establish the outcome of an unrecorded parent run.
-  const baseInput: BackgroundRunSettlementInput = recordedTerminal ?? { status: 'error' };
-  const mergedLeftovers = mergeLeftoverPaths(baseInput.leftoverPaths, childLeftoversByRun.get(runId));
-  const input: BackgroundRunSettlementInput = mergedLeftovers
-    ? { ...baseInput, leftoverPaths: mergedLeftovers }
-    : baseInput;
+  const baseInput: SettlementInput = recordedTerminal ?? { status: 'error' };
+  const input = mergeLeftovers(baseInput, childLeftoversByRun.get(runId));
   pending.set(runId, { manager, input });
   holdsBySession.set(sessionId, pending);
   logger.info('BACKGROUND_SETTLEMENT_HELD', {
@@ -256,7 +257,7 @@ export function backgroundParentOwnsChildNotice(sessionId: string, childId: stri
 }
 
 /** Returns whether the running background row owns this child's success notice. */
-export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPaths }: Child): boolean {
+export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPaths, deletePrivacyFolder }: Child): boolean {
   const children = childrenBySession.get(sessionId);
   if (!children?.delete(id)) {
     logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'unknown_child', sessionId, runId: parentRunId, childId: id });
@@ -272,8 +273,7 @@ export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPat
     return false;
   }
   if (leftoverPaths?.length) {
-    const merged = mergeLeftoverPaths(childLeftoversByRun.get(runId), leftoverPaths);
-    if (merged) childLeftoversByRun.set(runId, merged);
+    childLeftoversByRun.set(runId, mergeLeftovers(childLeftoversByRun.get(runId) ?? {}, { leftoverPaths, deletePrivacyFolder }));
   }
   const outcome = heldOutcome;
   const manager = outcome?.manager ?? (runId === latest ? completionsByRun.get(runId)?.manager : undefined);
@@ -294,12 +294,10 @@ export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPat
     holds?.delete(runId);
     if (holds?.size === 0) holdsBySession.delete(sessionId);
     foregroundTerminalByRun.delete(runId);
-    const mergedLeftovers = mergeLeftoverPaths(outcome.input.leftoverPaths, childLeftoversByRun.get(runId));
+    const input = mergeLeftovers(outcome.input, childLeftoversByRun.get(runId));
     childLeftoversByRun.delete(runId);
     if (background) {
-      const finalOutcome = mergedLeftovers
-        ? { ...outcome, input: { ...outcome.input, leftoverPaths: mergedLeftovers } }
-        : outcome;
+      const finalOutcome = { ...outcome, input };
       logger.info('BACKGROUND_SETTLEMENT_RELEASED', { sessionId, runId, inFlightChildCount: 0 });
       void applyOutcome(sessionId, finalOutcome).catch((error: unknown) => {
         logger.warn('Unable to settle completed background run', { sessionId, runId, error: String(error) });

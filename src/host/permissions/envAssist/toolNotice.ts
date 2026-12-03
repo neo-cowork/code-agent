@@ -111,13 +111,19 @@ export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (
       notice.id = `${notice.runId}|${notice.class}|${randomUUID()}|${notice.target?.id ?? ''}`;
       persisted = undefined;
     }
+    const previous = persisted?.metadata?.envAssist;
+    if (previous?.runId === notice.runId && previous.sentenceKey === 'env.sentence.filesDelete'
+      && notice.sentenceKey === 'env.sentence.files') {
+      notice.sentenceKey = previous.sentenceKey;
+    }
     const messageId = `env-assist:${notice.id}`;
     const message: Message = {
       id: messageId, role: 'assistant', content: '', timestamp: persisted?.timestamp ?? notice.updatedAt,
       metadata: { ...persisted?.metadata, envAssist: notice },
     };
     await manager.addMessageToSession(notice.sessionId, message);
-    if (!persisted || notice.class === 'offline' || (live && notice.id !== computedId)) {
+    if (!persisted || notice.class === 'offline' || (live && notice.id !== computedId)
+      || (notice.sentenceKey === 'env.sentence.filesDelete' && previous?.sentenceKey !== notice.sentenceKey)) {
       onEvent({ type: 'env_assist_notice', data: notice });
     }
     if (!persisted) onEvent({ type: 'message', data: message });

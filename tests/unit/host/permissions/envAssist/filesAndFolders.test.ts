@@ -1,6 +1,14 @@
 // Evidence class: hermetic-protocol (mocked session store; production notice entry point). Not real-device proof.
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const fakeHome = vi.hoisted(() => ({ path: undefined as string | undefined }));
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, homedir: () => fakeHome.path ?? actual.homedir() };
+});
 
 const saved = vi.hoisted(() => ({ messages: [] as Array<{ id: string; metadata?: Record<string, unknown> }>, opened: [] as string[] }));
 vi.mock('node:child_process', () => ({
@@ -24,6 +32,9 @@ vi.mock('../../../../../src/host/tools/shell/sandboxFailureDiagnostics', async (
 import { publishEnvAssistToolNotice } from '../../../../../src/host/permissions/envAssist/toolNotice';
 import { registerEnvAssistHandlers } from '../../../../../src/host/ipc/envAssist.ipc';
 import { openEnvSettings } from '../../../../../src/host/permissions/envAssist/settingsPane';
+import { takeApprovedRmLeftovers } from '../../../../../src/host/session/approvedRmSettlementTargets';
+import { approvedSingleFileRmGrantForToolApproval } from '../../../../../src/host/tools/shell/approvedRmGrant';
+import { getDeleteIncompleteText } from '../../../../../src/shared/i18n/deleteIncomplete';
 import { sandboxDeniedWritePath } from '../../../../../src/host/tools/shell/sandboxFailureDiagnostics';
 import { ipcHost, type HandlerFn } from '../../../../../src/host/platform';
 import type { EnvAssistNotice } from '../../../../../src/shared/contract/envAssist';
@@ -32,9 +43,9 @@ const home = homedir();
 const platform = process.platform;
 const setPlatform = (value: string) => Object.defineProperty(process, 'platform', { value });
 
-async function run(toolName: string, result: Record<string, unknown>) {
+async function run(toolName: string, result: Record<string, unknown>, sessionId = `s-${Math.random()}`) {
   const events: Array<{ type: string }> = [];
-  await publishEnvAssistToolNotice({ toolName, result: result as never, sessionId: `s-${Math.random()}`, runId: 'r', onEvent: (e) => events.push(e) });
+  await publishEnvAssistToolNotice({ toolName, result: result as never, sessionId, runId: 'r', onEvent: (e) => events.push(e) });
   return { notice: (result.metadata as { envAssist?: EnvAssistNotice } | undefined)?.envAssist, events };
 }
 // Shapes copied from read.ts (code FS_ERROR + e.message) and bash.ts (stderr text in error).
@@ -90,6 +101,97 @@ describe('perm_files classification', () => {
   it('③d no card on non-darwin', async () => {
     setPlatform('linux');
     expect((await run('Read', readFailure(`${home}/Desktop/a.txt`))).notice).toBeUndefined();
+  });
+});
+
+describe('approved rm blocked by macOS privacy', () => {
+  let sessionId: string;
+  let target: string;
+
+  beforeEach(() => {
+    saved.messages = [];
+    setPlatform('darwin');
+    sessionId = `approved-rm-${Math.random()}`;
+    fakeHome.path = realpathSync(mkdtempSync(join(tmpdir(), 'neo-tcc-')));
+    mkdirSync(join(fakeHome.path, 'Desktop'));
+    target = join(fakeHome.path, 'Desktop', 'temp-draft.txt');
+    writeFileSync(target, 'draft');
+  });
+
+  afterEach(() => {
+    takeApprovedRmLeftovers(sessionId, 'r', 'delegated', false);
+    rmSync(fakeHome.path!, { recursive: true });
+    fakeHome.path = undefined;
+    setPlatform(platform);
+    vi.useRealTimers();
+  });
+
+  function mint() {
+    expect(approvedSingleFileRmGrantForToolApproval({
+      approvalSource: 'user', toolName: 'Bash', params: { command: 'rm -v ~/Desktop/temp-draft.txt; echo "exit=$?"' },
+      permissionRequest: { tool: 'Bash', type: 'command', details: { sandbox: { applied: true } } },
+      sessionId, runId: 'r', context: {}, workingDirectory: fakeHome.path!, policyEnforcer: null,
+    })).toBe(target);
+  }
+
+  const expectedNotice = {
+    class: 'perm_files', sentenceKey: 'env.sentence.filesDelete',
+    action: { kind: 'open_settings_pane', labelKey: 'env.allow.files', payload: { pane: 'filesAndFolders' } },
+  };
+
+  const rmDiagnostic = () => `rm: ${target}: Operation not permitted`;
+  const echoResult = () => ({ success: true, output: `exit=1\n\n[stderr]: ${rmDiagnostic()}` });
+
+  it('shows the Files and Folders card after an approved rm fails behind a successful exit-status echo', async () => {
+    mint();
+    expect((await run('Bash', echoResult(), sessionId)).notice).toMatchObject(expectedNotice);
+    expect(saved.messages.at(-1)?.metadata?.envAssist).toMatchObject(expectedNotice);
+  });
+
+  it('shows the Files and Folders card for a failed approved rm and replaces the sandbox failure code', async () => {
+    mint();
+    const result = { success: false, error: `Command failed\n[stderr]: rm: cannot remove '${target}': Operation not permitted`,
+      metadata: { failureCode: 'sandbox-approved-rm-still-denied' } };
+    expect((await run('Bash', result, sessionId)).notice).toMatchObject(expectedNotice);
+    expect(result.metadata).not.toHaveProperty('failureCode');
+  });
+
+  it('preserves the sandbox classification when no grant was minted for the path in this session', async () => {
+    const result = bashFailure(rmDiagnostic());
+    expect((await run('Bash', result, sessionId)).notice).toBeUndefined();
+    expect(result.error).toBe(rmDiagnostic());
+    expect(sandboxDeniedWritePath(rmDiagnostic())).toBe(target);
+    expect((await run('Bash', echoResult(), sessionId)).notice).toBeUndefined();
+
+    mint();
+    expect((await run('Bash', echoResult(), 'another-session')).notice).toBeUndefined();
+    expect((await run('Bash', bashFailure(rmDiagnostic().replace('temp-draft', 'different')), sessionId)).notice).toBeUndefined();
+  });
+
+  it('does not attribute a denial to macOS after the grant expires or on another platform', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    mint();
+    setPlatform('linux');
+    expect((await run('Bash', echoResult(), sessionId)).notice).toBeUndefined();
+    setPlatform('darwin');
+    vi.setSystemTime(Date.now() + 5 * 60 * 1000);
+    expect((await run('Bash', echoResult(), sessionId)).notice).toBeUndefined();
+  });
+
+  it('settles the leftover with the System Settings reason in Chinese and English', async () => {
+    mint();
+    await run('Bash', echoResult(), sessionId);
+    const { leftoverPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(sessionId, 'r', 'delegated', true);
+    expect(leftoverPaths).toEqual([target]);
+    expect(getDeleteIncompleteText('zh', deletePrivacyFolder).reason).toMatch(/系统设置.*桌面.*重试.*重新打开 Neo/);
+    expect(getDeleteIncompleteText('en', deletePrivacyFolder).reason).toMatch(/Desktop in System Settings.*Retry.*reopen Neo/);
+  });
+
+  it('drops the privacy cause when the file is gone at settlement', async () => {
+    mint();
+    await run('Bash', echoResult(), sessionId);
+    rmSync(target);
+    expect(takeApprovedRmLeftovers(sessionId, 'r', 'delegated', true)).toEqual({ leftoverPaths: [] });
   });
 });
 
