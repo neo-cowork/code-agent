@@ -667,27 +667,27 @@ describe('foreground narrowing gate', () => {
 
     it('english request keeps single spaces, <=24 code points, no glued run', async () => {
       const title = await titleFromHandoff('Run one shell command that watches the downloads folder');
-      expect(title).toBe('Run one shell command th');
+      expect(title).toBe('Run one shell command');
       expect(Array.from(title).length).toBeLessThanOrEqual(24);
       expect(title).toContain(' ');
       expect(title).not.toContain('Runoneshell');
     });
 
-    it('pure chinese prompt keeps its first 24 code points unchanged', async () => {
+    it('pure chinese prompt without a clause boundary cuts at 24 after removing filler', async () => {
       const prompt = '请帮我整理项目根目录下面的所有临时文件并且把结果汇总成一份简短的报告发给我';
       const title = await titleFromHandoff(prompt);
-      expect(title).toBe(Array.from(prompt).slice(0, 24).join(''));
+      expect(title).toBe('整理项目根目录下面的所有临时文件并且把结果汇总成');
     });
 
     it('mixed zh/en prompt keeps single spaces around latin words', async () => {
       const title = await titleFromHandoff('帮我把 README 里面的安装步骤   翻译成英文，然后写到 notes.txt');
-      expect(title).toBe('帮我把 README 里面的安装步骤 翻译成英文');
+      expect(title).toBe('把 README 里面的安装步骤翻译成英文');
       expect(Array.from(title).length).toBeLessThanOrEqual(24);
     });
 
     it('newlines, tabs and space runs collapse to single spaces without edge spaces', async () => {
       const title = await titleFromHandoff('  Run\tone  shell\ncommand  that   watches\tthe folder  ');
-      expect(title).toBe('Run one shell command th');
+      expect(title).toBe('Run one shell command');
       expect(title.startsWith(' ')).toBe(false);
       expect(title.endsWith(' ')).toBe(false);
       expect(title).not.toMatch(/\s{2,}/);
