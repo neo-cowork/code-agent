@@ -14,7 +14,10 @@ import type { ToolCall } from '../../../src/shared/contract';
 import { CompressionPipeline } from '../../../src/host/context/compressionPipeline';
 import { CompressionState } from '../../../src/host/context/compressionState';
 import { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
+import type { ContextAssemblyCtx } from '../../../src/host/agent/runtime/contextAssembly/shared';
+import { buildContextTranscriptEntries } from '../../../src/host/agent/runtime/contextAssembly/transcriptProjection';
 import { MessageProcessor } from '../../../src/host/agent/runtime/messageProcessor';
+import { createLogger } from '../../../src/host/services/infra/logger';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { applySessionsMigrations } from '../../../src/host/services/core/database/migrations';
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
@@ -32,6 +35,10 @@ vi.mock('../../../src/host/services', () => ({
   getSessionManager: vi.fn(),
   getLangfuseService: () => ({ startNestedSpan: vi.fn(), endSpan: vi.fn() }),
   BudgetAlertLevel: {},
+}));
+
+vi.mock('../../../src/host/context/contextEventLedger', () => ({
+  getContextEventLedger: () => ({ upsertEvents: vi.fn() }),
 }));
 
 vi.mock('../../../src/host/services/citation/citationService', () => ({
@@ -189,7 +196,6 @@ describe('CUA sensitive click hand-back tool result', () => {
     const executor = new ToolExecutor({ requestPermission, workingDirectory: ROOT });
     const ctx = makeRuntimeContext(executor, persistMessage);
     const assembly = new ContextAssembly(ctx);
-    vi.spyOn(assembly, 'recordContextEventsForMessage').mockImplementation(() => {});
     vi.spyOn(assembly, 'flushHookMessageBuffer').mockImplementation(() => {});
     vi.spyOn(assembly, 'updateContextHealth').mockImplementation(() => {});
     vi.spyOn(assembly, 'checkAndAutoCompress').mockResolvedValue(undefined);
@@ -225,7 +231,7 @@ describe('CUA sensitive click hand-back tool result', () => {
   it('stores the hand-back output in SQLite and replays it from the loaded tool message', async () => {
     const db = new Database(':memory:');
     try {
-      const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const logger = createLogger('CuaHandbackTest');
       applySchema(db, logger);
       applySessionsMigrations(db, logger);
       const sessions = new SessionRepository(db);
@@ -251,7 +257,11 @@ describe('CUA sensitive click hand-back tool result', () => {
       expect(output).toContain('I did NOT perform this step');
       expect(output).toContain('The user completed "Pay now" (payment) by hand');
       expect(ctx.messages.find((message) => message.role === 'tool')?.toolResults?.[0]?.output).toBe(output);
-      const transcript = assembly.buildContextTranscriptEntries(loaded);
+      const projectionContext: Pick<ContextAssemblyCtx, 'runtime' | 'getBudgetedPersistentSystemContext'> = {
+        runtime: ctx,
+        getBudgetedPersistentSystemContext: () => [],
+      };
+      const transcript = buildContextTranscriptEntries(projectionContext as unknown as ContextAssemblyCtx, loaded);
       const { apiView } = await new CompressionPipeline().evaluate(transcript, new CompressionState(), {
         maxTokens: 8_192,
         currentTurnIndex: 0,
