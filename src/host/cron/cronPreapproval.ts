@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
-import type { AgentAction, CronJobAction } from '../../shared/contract/cron';
+import type { CronJobAction, CronJobDefinition } from '../../shared/contract/cron';
 import { CRON_PREAPPROVAL_CHANGED, type CronPreapprovalPreview } from '../../shared/cronPreapproval';
 import { getPolicyEngine, type PolicyRule } from '../permissions/policyEngine';
 import { matchingPreapprovalPhrases } from '../permissions/preapprovalPhrases';
 
 const CONSENT_KEY = 'preapprovedPrompt';
 type PromptAction = { prompt: string; roleId?: string };
+type StoredCronAction = Pick<CronJobDefinition, 'action' | 'metadata'>;
 
 interface ConfirmedPrompt {
   fingerprint: string;
@@ -20,8 +21,17 @@ function fingerprint(action: PromptAction): string {
   return hash([action.prompt, action.roleId || null]);
 }
 
-export function needsCronPreapprovalReview(action: CronJobAction | undefined, previous?: CronJobAction): action is AgentAction {
-  return action?.type === 'agent' && (previous?.type !== 'agent' || fingerprint(action) !== fingerprint(previous));
+function hasSamePrompt(action: PromptAction, previous?: CronJobAction): boolean {
+  return previous?.type === 'agent' && fingerprint(action) === fingerprint(previous);
+}
+
+function confirmedRuleIds(action: PromptAction, metadata: Record<string, unknown> | undefined): string[] {
+  const confirmed = metadata?.[CONSENT_KEY] as Partial<ConfirmedPrompt> | undefined;
+  return confirmed?.fingerprint === fingerprint(action) && Array.isArray(confirmed.rules)
+    ? confirmed.rules.flatMap((rule) => typeof rule?.id === 'string' && Array.isArray(rule.phrases)
+      && rule.phrases.every((phrase) => typeof phrase === 'string' && action.prompt.includes(phrase))
+      ? [rule.id] : [])
+    : [];
 }
 
 function matchingRules(action: PromptAction, rules: readonly PolicyRule[]) {
@@ -33,7 +43,7 @@ function matchingRules(action: PromptAction, rules: readonly PolicyRule[]) {
   }).sort((a, b) => a.id.localeCompare(b.id));
 }
 
-export function getCronPreapprovalReview(action: PromptAction) {
+export function getCronPreapprovalReview(action: PromptAction, previous?: StoredCronAction | null) {
   const rules = matchingRules(action, getPolicyEngine().getRules());
   const confirmed: ConfirmedPrompt = {
     fingerprint: fingerprint(action),
@@ -43,17 +53,19 @@ export function getCronPreapprovalReview(action: PromptAction) {
     confirmation: hash(confirmed),
     rules: rules.map(({ rule, roleId, phrases }) => ({ rule, roleId, phrases })),
   };
-  return { preview, confirmed };
+  const ruleIds = confirmedRuleIds(action, previous?.metadata);
+  const alreadyReviewed = hasSamePrompt(action, previous?.action) && rules.every(({ id }) => ruleIds.includes(id));
+  return { preview, confirmed, alreadyReviewed };
 }
 
 /** The ordinary job payload cannot create or replace consent. */
 export function cronPreapprovalMetadata(
   action: CronJobAction,
   metadata: Record<string, unknown> | undefined,
-  previous?: { action: CronJobAction; metadata?: Record<string, unknown> },
+  previous?: StoredCronAction,
   confirmation?: string | null,
 ): Record<string, unknown> | undefined {
-  let confirmed: unknown = action.type === 'agent' && !needsCronPreapprovalReview(action, previous?.action)
+  let confirmed: unknown = action.type === 'agent' && hasSamePrompt(action, previous?.action)
     ? previous?.metadata?.[CONSENT_KEY]
     : undefined;
   if (action.type === 'agent' && confirmation !== undefined) {
@@ -70,12 +82,7 @@ export function cronPreapprovalMetadata(
 }
 
 export function cronRunPreapproval(action: PromptAction, metadata: Record<string, unknown> | undefined) {
-  const confirmed = metadata?.[CONSENT_KEY] as Partial<ConfirmedPrompt> | undefined;
-  const ruleIds = confirmed?.fingerprint === fingerprint(action) && Array.isArray(confirmed.rules)
-    ? confirmed.rules.flatMap((rule) => typeof rule?.id === 'string' && Array.isArray(rule.phrases)
-      && rule.phrases.every((phrase) => typeof phrase === 'string' && action.prompt.includes(phrase))
-      ? [rule.id] : [])
-    : [];
+  const ruleIds = confirmedRuleIds(action, metadata);
   return {
     cronPreapprovedRuleIds: ruleIds,
     initiatingUserText: matchingRules(action, getPolicyEngine().getRules()).every(({ id }) => ruleIds.includes(id))

@@ -11,7 +11,7 @@ import { CronSchemas, ScheduleDraftAckSchema, ScheduleDraftRefSchema, SchedulePr
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import { acknowledgeScheduleDraft, confirmScheduleDraftRequest, getScheduleDraftRequest } from '../cron/scheduleDraftRequests';
 import { getSessionManager } from '../services/infra/sessionManager';
-import { getCronPreapprovalReview, needsCronPreapprovalReview } from '../cron/cronPreapproval';
+import { getCronPreapprovalReview } from '../cron/cronPreapproval';
 import { CRON_PREAPPROVAL_CHANGED } from '../../shared/cronPreapproval';
 import { getCronService } from '../cron/cronService';
 import { parkedSiblingsCoveredByGrant } from '../cron/cronWriteGrant';
@@ -321,12 +321,9 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
   },
   getSchedulePreapproval: async (_ctx, payload) => {
     const { jobId, ...prompt } = SchedulePreapprovalInputSchema.parse(payload);
-    const previous = jobId ? getCronService().getJob(jobId)?.action : undefined;
-    const action = { type: 'agent' as const, agentType: '', ...prompt };
-    return {
-      success: true,
-      data: needsCronPreapprovalReview(action, previous) ? getCronPreapprovalReview(action).preview : null,
-    } satisfies IPCResponse;
+    const previous = jobId ? getCronService().getJob(jobId) : undefined;
+    const { preview, alreadyReviewed } = getCronPreapprovalReview(prompt, previous);
+    return { success: true, data: alreadyReviewed ? null : preview } satisfies IPCResponse;
   },
   createJob: async (_ctx, payload) => {
     const input = getCreateCronJobPayload(payload);
