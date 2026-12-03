@@ -4,20 +4,34 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskManager, TaskManagerEvent } from '../../../../src/host/task/TaskManager';
-import type { AgentEvent } from '../../../../src/shared/contract';
+import type { AgentEvent, Message } from '../../../../src/shared/contract';
+import { IPC_DOMAINS } from '../../../../src/shared/ipc';
+import type { IpcMain } from '../../../../src/host/platform';
 import {
+  getSessionCommandCenter,
   SessionCommandCenter,
   type SessionCommandTask,
 } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { createForegroundWake } from '../../../../src/host/services/commandCenter/foregroundWake';
+import { recoverInterruptedSessionCommandTasks } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
+import { getSessionManager } from '../../../../src/host/services/infra/sessionManager';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
+import { installBackgroundTaskEventAdapters, resetBackgroundTaskEventAdaptersForTest } from '../../../../src/host/task/backgroundTaskSnapshotAdapters';
+import { registerTaskHandlers } from '../../../../src/host/ipc/task.ipc';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
+import { executeTaskStatus } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
+import type { ToolContext } from '../../../../src/host/protocol/tools';
 import {
   getBackgroundTask,
   killBackgroundTask,
   startBackgroundTask,
 } from '../../../../src/host/tools/shell/backgroundTasks';
+
+vi.mock('../../../../src/host/services/commandCenter/sessionCommandCenter', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/host/services/commandCenter/sessionCommandCenter')>(),
+  getSessionCommandCenter: vi.fn(),
+}));
 
 const SCOPE = createWorkspaceScope('project-hold', [{
   sourceId: 'source-hold',
@@ -70,6 +84,39 @@ async function waitFor(check: () => boolean): Promise<void> {
   expect(check()).toBe(true);
 }
 
+/** The production foreground wake; `sendMessage` records the hidden wake prompt it hands the parent model. */
+function recordingForegroundWake() {
+  const sendMessage = vi.fn().mockResolvedValue(undefined);
+  const orchestrator = { isProcessing: () => false, sendMessage };
+  const wakeManager = {
+    getSessionState: () => ({ status: 'idle' }),
+    getWaitingQueue: () => [] as string[],
+    hasActivePrimaryRun: () => false,
+    getOrCreateCurrentOrchestrator: () => orchestrator,
+    setSessionContext: vi.fn(),
+    setWorkingDirectory: vi.fn(),
+    on: vi.fn(),
+    onRunIdle: vi.fn(),
+    observeAgentEvents: vi.fn(() => () => undefined),
+  };
+  const wake = createForegroundWake({
+    getTaskManager: () => wakeManager as never,
+    loadSession: vi.fn(async () => ({
+      id: 'session-hold', title: '会话', modelConfig: { provider: 'openai', model: 'test' }, type: 'chat',
+      workingDirectory: '/tmp/hold-project', createdAt: 1, updatedAt: 1,
+      messages: [{ id: 'user-1', role: 'user', content: '开始', timestamp: 1 }], todos: [], messageCount: 1,
+    }) as never),
+    hasQueuedUserInput: () => false,
+    isVoiceSession: () => false,
+    recordWakeFailureNote: vi.fn(async () => undefined),
+    recordWakeDeferredNote: vi.fn(async () => undefined),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    logger: { info: vi.fn(), warn: vi.fn() },
+  });
+  return { wake, sendMessage };
+}
+
 interface Harness {
   manager: FakeTaskManager;
   center: SessionCommandCenter;
@@ -81,11 +128,31 @@ interface Harness {
   complete(conclusion?: string): void;
 }
 
-async function harness(wakeOverride?: (task: SessionCommandTask, status: string) => Promise<void>): Promise<Harness> {
+type ProjectTerminalResult = NonNullable<NonNullable<ConstructorParameters<typeof SessionCommandCenter>[1]>['projectTerminalResult']>;
+
+/** The expert panel's row stop: the production task IPC handler cancels the shell's ledger row. */
+async function stopFromPanel(shellId: string): Promise<unknown> {
+  const handlers = new Map<string, Parameters<IpcMain['handle']>[1]>();
+  const ipc: IpcMain = {
+    handle: (channel, handler) => { handlers.set(channel, handler); },
+    on: vi.fn(),
+    removeHandler: vi.fn(),
+    removeAllListeners: vi.fn(),
+  };
+  registerTaskHandlers(ipc, () => null);
+  const handler = handlers.get(IPC_DOMAINS.TASK);
+  expect(handler).toBeDefined();
+  return handler!(null, { action: 'cancelBackgroundTask', payload: { taskId: `shell:${shellId}` }, requestId: 'stop' });
+}
+
+async function harness(
+  wakeOverride?: (task: SessionCommandTask, status: string) => Promise<void>,
+  projectTerminalResult: ProjectTerminalResult = vi.fn(),
+): Promise<Harness> {
   const manager = new FakeTaskManager();
   const woken: Harness['woken'] = [];
   const center = new SessionCommandCenter(manager as unknown as TaskManager, {
-    projectTerminalResult: vi.fn(),
+    projectTerminalResult,
     wakeForegroundBrain: vi.fn(async (task, status) => {
       woken.push({ task: { ...task }, status, resultText: task.resultText });
       await wakeOverride?.(task, status);
@@ -145,8 +212,94 @@ describe('SessionCommandCenter holds settle while the child own background shell
     resetBackgroundTaskLedgerForTest();
   });
   afterEach(() => {
+    resetBackgroundTaskEventAdaptersForTest();
     current?.center.dispose();
     current = undefined;
+  });
+
+  it('reports a panel-stopped held shell as intentionally stopped in settlement and task_status', async () => {
+    const { wake, sendMessage } = recordingForegroundWake();
+    const h = current = await harness((task, status) => wake(task, status as 'completed'));
+    vi.mocked(getSessionCommandCenter).mockReturnValue(h.center);
+    installBackgroundTaskEventAdapters();
+    const shellId = startShell('printf "%s\\n" "First result"; sleep 30');
+    try {
+      h.callBash(shellId, 'call-bg');
+      // Same turn throughout: the answer before the hold must not mask the held-shell note afterwards.
+      const readStatus = () => executeTaskStatus({}, { sessionId: h.task.sessionId, turnId: 'turn-status' } as ToolContext,
+        async () => ({ allow: true }));
+      expect(await readStatus()).toMatchObject({ ok: true, output: expect.not.stringContaining('命令仍在运行') });
+      h.complete('The countdown is running.');
+      expect(h.status()).toBe('running');
+      const running = await readStatus();
+      expect(running).toMatchObject({ ok: true, output: expect.stringContaining('命令仍在运行') });
+      expect(running).toMatchObject({ ok: true, output: expect.stringContaining(shellId) });
+      await vi.waitFor(() => expect(getBackgroundTask(shellId)?.output.join('')).toContain('First result'));
+
+      expect(await stopFromPanel(shellId)).toMatchObject({ success: true, data: { cancelled: true } });
+      expect(getBackgroundTaskLedger().getTask(`shell:${shellId}`)?.status).toBe('cancelled');
+
+      await waitFor(() => h.woken.length === 1);
+      const { resultText } = h.woken[0];
+      expect(resultText).toContain('用户随后主动停止了该命令');
+      expect(resultText).toContain('已启动该命令并取得运行标识');
+      expect(resultText).toContain(shellId);
+      expect(resultText).toContain('停止前的输出\nFirst result');
+      expect(resultText).not.toMatch(/没有成功完成|没启动|没拿到运行标识/);
+      await waitFor(() => sendMessage.mock.calls.length === 1);
+      const wakePrompt = String(sendMessage.mock.calls[0][0]);
+      expect(wakePrompt).toContain('用户随后主动停止了该命令');
+      expect(wakePrompt).toContain(shellId);
+      expect(wakePrompt).toContain('本通知不提供审批统计，子任务自身也看不到是否弹过确认卡');
+      const stopped = await readStatus();
+      expect(stopped).toMatchObject({ ok: true, output: expect.stringContaining('用户随后主动停止了该命令') });
+      expect(stopped).toMatchObject({ ok: true, output: expect.stringContaining(shellId) });
+      expect(stopped.ok && stopped.output).not.toMatch(/没有成功完成|没启动|没拿到运行标识/);
+      expect(stopped.ok && JSON.stringify(stopped.meta)).not.toContain(shellId);
+      expect(getBackgroundTaskLedger().getTask(h.task.id)?.summary)
+        .toBe('后台协作者启动了命令，随后按你的要求停止。 停止前的输出 First result');
+    } finally {
+      if (getBackgroundTask(shellId)?.status === 'running') await killBackgroundTask(shellId);
+    }
+  });
+
+  it('replays a panel-stopped result after a restart with the public text only', async () => {
+    const projection = vi.fn<ProjectTerminalResult>()
+      .mockRejectedValueOnce(new Error('Session session-hold not found'))
+      .mockRejectedValue(new Error('projection unavailable in this test'));
+    const h = current = await harness(undefined, projection);
+    installBackgroundTaskEventAdapters();
+    const shellId = startShell('sleep 30');
+    const rows: Message[] = [];
+    const addMessage = vi.spyOn(getSessionManager(), 'addMessageToSession')
+      .mockImplementation(async (_sessionId, message) => { rows.push(message); });
+    try {
+      h.callBash(shellId, 'call-bg');
+      h.complete('The countdown is running.');
+      expect(await stopFromPanel(shellId)).toMatchObject({ success: true, data: { cancelled: true } });
+      // The session is unreadable, so settle keeps the running marker stamped with the outcome for the next start.
+      await waitFor(() => projection.mock.calls.length === 1 && h.status() === 'completed');
+      await recoverInterruptedSessionCommandTasks();
+      const row = rows.find((message) => message.id === `session-task-result-${h.task.id}`);
+      expect(row?.content).toBe('[任务结果] RR50｜已完成｜后台协作者启动了命令，随后按你的要求停止。');
+      expect(JSON.stringify(row)).not.toContain(shellId);
+      expect(JSON.stringify(row)).not.toContain('Shell task ID');
+      // The in-process retry stops at its next attempt, so no timer outlives the test.
+      await vi.waitFor(() => expect(projection).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+    } finally {
+      addMessage.mockRestore();
+      if (getBackgroundTask(shellId)?.status === 'running') await killBackgroundTask(shellId);
+    }
+  });
+
+  it('keeps the existing failure wording when the held shell exits non-zero on its own', async () => {
+    const h = current = await harness();
+    const shellId = startShell('sleep 0.2; exit 7');
+    h.callBash(shellId, 'call-bg');
+    h.complete('The command is running.');
+    expect(h.status()).toBe('running');
+    await waitFor(() => h.woken.length === 1);
+    expect(h.woken[0].resultText).toBe('后台命令已结束，但没有成功完成。没有输出内容。');
   });
 
   it.each(LAUNCH_SENTENCES)('defers a launch-only ending (%s) and wakes with the shell result', async (sentence) => {
@@ -169,34 +322,7 @@ describe('SessionCommandCenter holds settle while the child own background shell
   });
 
   it('the first wake prompt carries the shell result, not the launch sentence alone', async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined);
-    const orchestrator = { isProcessing: () => false, sendMessage };
-    const wakeManager = {
-      getSessionState: () => ({ status: 'idle' }),
-      getWaitingQueue: () => [] as string[],
-      hasActivePrimaryRun: () => false,
-      getOrCreateCurrentOrchestrator: () => orchestrator,
-      setSessionContext: vi.fn(),
-      setWorkingDirectory: vi.fn(),
-      on: vi.fn(),
-      onRunIdle: vi.fn(),
-      observeAgentEvents: vi.fn(() => () => undefined),
-    };
-    const wake = createForegroundWake({
-      getTaskManager: () => wakeManager as never,
-      loadSession: vi.fn(async () => ({
-        id: 'session-hold', title: '会话', modelConfig: { provider: 'openai', model: 'test' }, type: 'chat',
-        workingDirectory: '/tmp/hold-project', createdAt: 1, updatedAt: 1,
-        messages: [{ id: 'user-1', role: 'user', content: '开始', timestamp: 1 }], todos: [], messageCount: 1,
-      }) as never),
-      hasQueuedUserInput: () => false,
-      isVoiceSession: () => false,
-      recordWakeFailureNote: vi.fn(async () => undefined),
-      recordWakeDeferredNote: vi.fn(async () => undefined),
-      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      logger: { info: vi.fn(), warn: vi.fn() },
-    });
+    const { wake, sendMessage } = recordingForegroundWake();
     const h = current = await harness((task, status) => wake(task, status as 'completed'));
     const shellId = startShell('sleep 1; echo BG-RR50-DONE-1');
     h.callBash(shellId, 'call-bg');

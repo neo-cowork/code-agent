@@ -36,18 +36,19 @@ import { getModelSessionState } from '../session/modelSessionState';
 import { RunSessionConflictError, type RunRegistry } from '../runtime/runRegistry';
 import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
-import { executingBackgroundPrimaryRunId, withBackgroundPrimaryRun } from '../session/backgroundSettlementHold';
+import { executingBackgroundPrimaryRunId, interruptHeldBackgroundRuns, withBackgroundPrimaryRun } from '../session/backgroundSettlementHold';
 import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
-import { MULTIAGENT_TOOL_NAMES } from '../../shared/constants/tools';
-import { SESSION_COMMAND_CENTER_TOOL_NAMES } from '../../shared/constants/sessionCommandCenter';
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
+import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
-import { auxiliaryRunSystemContext, resolveBackgroundRunTerminal } from './backgroundRunOutcome';
+import { resolveBackgroundRunTerminal } from './backgroundRunOutcome';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
+import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
+import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
 import {
   DEFAULT_CONFIG,
   SESSION_STOP_REQUESTED_EVENT,
@@ -277,6 +278,11 @@ export class TaskManager extends EventEmitter {
     await this.semaphore.acquire(); this.updateSessionState(sessionId, { status: 'running', startTime: Date.now() });
     this.emitEvent('task_started', sessionId, { runId, resumed: true });
     const wrapper = this.getOrCreateOrchestrator(sessionId);
+    const checkpointState = this.runRegistry.getDurableCheckpointState(runId) as { workspace?: { cwd?: unknown } } | undefined;
+    const resumeCwd = (typeof checkpointState?.workspace?.cwd === 'string' && checkpointState.workspace.cwd.trim())
+      ? checkpointState.workspace.cwd
+      : (getDatabase().isReady ? getDatabase().getSession(sessionId)?.workingDirectory : undefined);
+    if (resumeCwd) wrapper.orchestrator.setWorkingDirectory(resumeCwd, { syncWorkspaceServices: false });
     wrapper.orchestrator.setMessages(inferenceMessages);
     try {
       const { recoveredWorkingDirectory, onRecoveredRunStart, ...runOptions } = options ?? {};
@@ -340,15 +346,17 @@ export class TaskManager extends EventEmitter {
     options?: AgentRunOptions,
     messageMetadata?: MessageMetadata,
     workspaceScope?: WorkspaceScope,
+    title?: string,
   ): Promise<void> {
     if (!this.configService || !this.onAgentEvent) {
       throw new Error('TaskManager not initialized. Call initialize() first.');
     }
     if (this.backgroundRuns.has(taskId)) throw new Error(`Background task ${taskId} is already running`);
 
-    const orchestrator = this.createOrchestrator(sessionId, taskId);
+    const orchestrator = this.createOrchestrator(sessionId, taskId, title);
     const { getBackgroundTaskSessionContext } = await import('./backgroundTaskSessionContext');
     const session = await getBackgroundTaskSessionContext(sessionId);
+    const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
 
     // workspaceScope 仍可缺省：无项目后台 run 可以继续执行读任务，但不会获得写边界。
     if (workspaceScope) orchestrator.setWorkspaceScopeAuthority(workspaceScope);
@@ -359,34 +367,21 @@ export class TaskManager extends EventEmitter {
       orchestrator.setWorkingDirectory(session.workingDirectory, { syncWorkspaceServices: false });
     }
 
-    this.backgroundRuns.set(taskId, { taskId, sessionId, orchestrator, status: 'running' });
+    this.backgroundRuns.set(taskId, {
+      taskId, sessionId, orchestrator, status: 'running',
+      delegatedRole: delegatedContext && { roleId: delegatedContext.roleId },
+    });
     this.emitEvent('task_started', sessionId, { taskId });
     try {
-      const deniedToolNames = Array.from(new Set([
-        ...(options?.deniedToolNames ?? []),
-        ...MULTIAGENT_TOOL_NAMES,
-        ...SESSION_COMMAND_CENTER_TOOL_NAMES,
-      ]));
       await orchestrator.sendMessage(
         message,
         attachments,
-        {
-          ...options,
-          mode: options?.mode ?? 'normal',
-          runRegistration: 'auxiliary',
-          historyVisibility: 'meta',
-          disableAutoAgent: true,
-          deniedToolNames,
-          turnSystemContext: [
-            ...(options?.turnSystemContext ?? []),
-            auxiliaryRunSystemContext(resolveSessionTaskResultLocale()),
-          ],
-        },
+        backgroundTaskRunOptions(options, delegatedContext, delegatedContext ? taskId : undefined),
         messageMetadata,
       );
       const live = this.backgroundRuns.get(taskId);
       if (live?.status === 'cancelling') {
-        this.emitEvent('task_cancelled', sessionId, { taskId });
+        this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
         const messages = typeof orchestrator.getMessages === 'function'
           ? orchestrator.getMessages().filter((message) => !inheritedMessageIds.has(message.id))
@@ -419,7 +414,7 @@ export class TaskManager extends EventEmitter {
     } catch (error) {
       const live = this.backgroundRuns.get(taskId);
       if (live?.status === 'cancelling') {
-        this.emitEvent('task_cancelled', sessionId, { taskId });
+        this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
         const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
@@ -437,12 +432,17 @@ export class TaskManager extends EventEmitter {
     }
   }
 
-  async cancelBackgroundTask(taskId: string, reason?: 'idle-reaped'): Promise<boolean> {
+  async cancelBackgroundTask(taskId: string, reason?: 'idle-reaped' | 'approval-withdrawn'): Promise<boolean> {
     const run = this.backgroundRuns.get(taskId);
     if (!run) return false;
-    run.status = 'cancelling';
+    Object.assign(run, { status: 'cancelling', ...(reason === 'approval-withdrawn' ? { cancellationReason: reason } : {}) });
     await run.orchestrator.cancel(reason);
     return true;
+  }
+
+  /** A new message withdraws only background tasks currently waiting for approval. */
+  cancelBackgroundTasksAwaitingApproval(sessionId: string): void {
+    cancelBackgroundApprovalsForNewMessage(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'));
   }
 
   /** True while this background run still holds an approval resolver. */
@@ -462,26 +462,10 @@ export class TaskManager extends EventEmitter {
   ): Promise<SteerOrQueueOutcome | null> {
     const run = this.backgroundRuns.get(taskId);
     if (run?.status !== 'running') return null;
-    const deniedToolNames = Array.from(new Set([
-      ...(options?.deniedToolNames ?? []),
-      ...MULTIAGENT_TOOL_NAMES,
-      ...SESSION_COMMAND_CENTER_TOOL_NAMES,
-    ]));
     return run.orchestrator.interruptAndContinue(
       message,
       attachments,
-      {
-        ...options,
-        mode: options?.mode ?? 'normal',
-        runRegistration: 'auxiliary',
-        historyVisibility: 'meta',
-        disableAutoAgent: true,
-        deniedToolNames,
-        turnSystemContext: [
-          ...(options?.turnSystemContext ?? []),
-          auxiliaryRunSystemContext(resolveSessionTaskResultLocale()),
-        ],
-      },
+      backgroundTaskRunOptions(options, run.delegatedRole),
       messageMetadata,
     );
   }
@@ -606,6 +590,7 @@ export class TaskManager extends EventEmitter {
    * 无前台 orchestrator 的入口（web /api/cancel 的 idle 会话）直接调用本方法。
    */
   cancelSessionBackgroundWork(sessionId: string, persistUserStop = true): Promise<void> {
+    if (persistUserStop) interruptHeldBackgroundRuns(sessionId);
     this.emit(SESSION_STOP_REQUESTED_EVENT, { type: SESSION_STOP_REQUESTED_EVENT, sessionId });
     return stopSessionBackgroundWork({
       sessionId,
@@ -1246,7 +1231,7 @@ export class TaskManager extends EventEmitter {
     return wrapper;
   }
 
-  private createOrchestrator(sessionId: string, eventKey: string): AgentOrchestrator {
+  private createOrchestrator(sessionId: string, eventKey: string, title?: string): AgentOrchestrator {
     const configService = this.configService;
     if (!configService) throw new Error('TaskManager not initialized. Call initialize() first.');
     const orchestrator = new AgentOrchestrator({
@@ -1258,6 +1243,8 @@ export class TaskManager extends EventEmitter {
       // cron/heartbeat/channel/语音会话保持它们自己的停车模式，这里恒 false。
       ...(eventKey !== sessionId ? { isDetachedRun: () => isBackgroundApprovalDetached(sessionId) } : {}),
       backgroundTaskLane: eventKey !== sessionId,
+      backgroundTaskId: eventKey !== sessionId ? eventKey : undefined,
+      backgroundTaskTitle: eventKey !== sessionId ? title : undefined,
       onEvent: async (event: AgentEvent) => this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
       getHomeDir: () => app.getPath('home'),
       broadcastDAGEvent: (event) => {
@@ -1281,6 +1268,9 @@ export class TaskManager extends EventEmitter {
    * Handles message aggregation, tool call results, and desktop notifications.
    */
   private async handleAgentEvent(sessionId: string, event: AgentEvent, eventKey = sessionId): Promise<void> {
+    // Auxiliary cancellation markers belong only to the task's meta history;
+    // never project them as a message in the active foreground conversation.
+    if (isAuxiliaryWithdrawalMarker(sessionId, eventKey, event)) return;
     const snapshot = this.messageDeltaAccumulator.apply(eventKey, event);
     if (event.type === 'message_delta' && !snapshot) {
       return;
@@ -1296,7 +1286,11 @@ export class TaskManager extends EventEmitter {
     if (finalSnapshot) {
       this.onAgentEvent!(sessionId, { type: 'message_snapshot', data: finalSnapshot });
     }
-    this.onAgentEvent!(sessionId, event);
+    // Auxiliary lifecycle events must not change the foreground session's
+    // running state; task observers still receive the complete lifecycle.
+    if (!isAuxiliaryLifecycle(sessionId, eventKey, event)) {
+      this.onAgentEvent!(sessionId, event);
+    }
     this.notifyAgentEventObservers(sessionId, event, eventKey === sessionId ? undefined : eventKey);
 
     await this.persistEventToSession(sessionId, event, snapshot ?? finalSnapshot, eventKey);

@@ -82,6 +82,25 @@ describe('PermissionCard user request quote (whole card, normalizeRequest whitel
       .toBe(messages.decisionCard.permission.userRequestQuote.replace('{text}', 'add Weekly sync tomorrow…'));
   });
 
+  it.each([['zh', zh], ['en', en]] as const)('%s omits the last chat quote on a connector-view approval', (language, messages) => {
+    state.language = language;
+    const request: PermissionRequest = {
+      ...connectorRequest(),
+      tool: 'mcp__clock__get-time',
+      type: 'network',
+      details: { userRequest: { text: 'previous chat message', truncated: false } },
+    };
+    state.request = { ...request, outsideAgentTurn: true };
+    const view = render(<PermissionCard />);
+    expect(screen.getByTestId('permission-card')).toBeTruthy();
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
+
+    state.request = { ...request, id: 'model-turn-approval' };
+    view.rerender(<PermissionCard />);
+    expect(screen.getByTestId('user-request-quote').textContent)
+      .toBe(messages.decisionCard.permission.userRequestQuote.replace('{text}', 'previous chat message'));
+  });
+
   it.each([
     ['zh', zh, '由定时任务「每日飞书日历周会」启动', '由定时任务启动'],
     ['en', en, 'Started by scheduled task “每日飞书日历周会”', 'Started by a scheduled task'],

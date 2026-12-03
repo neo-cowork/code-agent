@@ -1,6 +1,7 @@
 import type { PermissionLevel } from '@shared/contract/tool';
 import type { LongTaskUiStatus } from '@shared/contract/productClosure';
 import type { TaskBlockedCategory } from '@shared/contract/planning';
+import type { OutcomeKey } from '../i18n/outcomeWords';
 
 export type RunUiStatus =
   | 'planning'
@@ -38,6 +39,8 @@ export interface RunUiState {
   terminalReason?: 'idle_reaped' | 'client_disconnect';
   /** 本轮已收尾工具步骤里未恢复失败的条数 / 总数；后续同目标成功会恢复失败，终态词的唯一输入 */
   toolStepOutcome?: { failed: number; total: number };
+  /** 本轮交给后台的任务（按 toolCallId 对上）全部结束且有失败/取消时的终态词键；仍有在跑或都成功时缺省 */
+  delegatedTerminal?: OutcomeKey;
   /** 当前轮起止时间（来自 TraceTurn），Overview Run header 的用时来源 */
   startedAt?: number;
   endedAt?: number;
@@ -91,6 +94,7 @@ export interface TaskRecord {
     blockedReason?: string;
     blockedReasonCategory?: TaskBlockedCategory;
   }>;
+  waitingApproval?: boolean;
   ownerRunId?: string | null;
   sourceThreadId?: string | null;
   resumeHint?: string;
@@ -99,8 +103,11 @@ export interface TaskRecord {
   outputRefs?: TaskRecordOutputRef[];
   /** 终态失败（后台任务 failed/expired/orphaned）：status 仍为 blocked，面板标签显示「失败」 */
   failed?: boolean;
+  /** 失败行的终态词键：有就按它取徽章词（删除没成功 → 未完成），缺省仍是「失败」 */
+  outcomeKey?: OutcomeKey;
   /** 后台任务失败原因的类别；渲染层据此给出「下一步」一句 */
   failureCategory?: TaskBlockedCategory;
+  failureNextStep?: string;
   /** 失败的原始报错全文；行上默认不显示，点开「查看原始报错」才渲染 */
   failureDetail?: string;
 }

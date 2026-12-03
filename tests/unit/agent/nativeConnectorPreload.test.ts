@@ -36,6 +36,7 @@ import {
   preloadDeferredToolsForTurn,
 } from '../../../src/host/agent/runtime/contextAssembly/deferredToolPreload';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
+import { getNativeConnectorToolNamesForIntent } from '../../../src/host/connectors/nativeConnectorIntent';
 import { getConnectorRegistry } from '../../../src/host/connectors/registry';
 import { resetCalendarConnectorReadiness } from '../../../src/host/connectors/native/calendar';
 import { resetToolSearchService } from '../../../src/host/services/toolSearch';
@@ -81,6 +82,26 @@ describe.skipIf(!darwin)('native connector preload from enabledNative', () => {
     resetToolSearchService();
     enable([]);
   });
+
+  it('exposes both read tools for an inbox reminder with neither connector enabled', () => {
+    expect(getNativeConnectorToolNamesForIntent({ userText: '163 收件箱里那封提醒' }))
+      .toEqual(['reminders', 'mail']);
+  });
+
+  it.each([
+    '看下收件箱', '发件箱里那封', '看看信箱', 'check my inbox',
+    'check both inboxes', 'check my mailbox', 'check both mailboxes',
+    '看看我的邮件', '163 邮箱', '保存草稿',
+  ])('exposes the mail read tool for %s', (userText) => {
+    expect(getNativeConnectorToolNamesForIntent({ userText })).toEqual(['mail']);
+  });
+
+  it.each(['express', 'notes.md', 'inboxer', 'mailboxing', '整理一下这个 express 项目'])(
+    'does not expose the mail tool for %s',
+    (userText) => {
+      expect(getNativeConnectorToolNamesForIntent({ userText })).not.toContain('mail');
+    },
+  );
 
   it('enabled + ready: write tools are preloaded without a composer selection', async () => {
     enable(ALL);

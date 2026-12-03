@@ -16,6 +16,7 @@ const SessionAutomationDomainRequestSchema = z.object({
     'getRoleWakeRun',
     'getVoidedApprovalReason',
     'listBySession',
+    'listLaunchApprovalsBySession',
     'listAwaitingApprovalRuns',
     'listParkedApprovals',
     'listOutboundDrafts',

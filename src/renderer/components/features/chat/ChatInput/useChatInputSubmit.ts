@@ -22,11 +22,14 @@ import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useAppshotsStore } from '../../../../stores/appshotsStore';
 import { useLoopStore } from '../../../../stores/loopStore';
-import { CRON_CLOUD_NOT_CONFIGURED } from '@shared/constants/cronErrors';
-import { cronClient } from '../../../../services/cronClient';
+import { CRON_CLOUD_NOT_CONFIGURED, SCHEDULE_GENERATION_FAILURE } from '@shared/constants/cronErrors';
+import { cronClient, CronHookError } from '../../../../services/cronClient';
+import { createLogger } from '../../../../utils/logger';
 import { buildPendingScheduleDraft, type ScheduleDraftController } from './useScheduleDraft';
 import { loopClient } from '../../../../services/loopClient';
+import { flushPendingSessionPins } from '../../../../services/sessionPinQueue';
 import ipcService, { invoke, DomainInvokeError } from '../../../../services/ipcService';
+import { enqueueQueuedInput } from '../../../../services/queuedInputClient';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useTeamRecipeStore } from '../../../../stores/teamRecipeStore';
 import { launchTeamRecipe } from '../../../../utils/launchTeamRecipe';
@@ -71,6 +74,8 @@ import { useStepLimitContinue } from '../StepLimitContinue';
 import { consumeLastSendOfflineFailure, isOfflineTransportError } from '../../../../utils/offlineSend';
 import type { OfflineSendFailurePayload } from './useOfflinePendingSend';
 
+const logger = createLogger('ScheduleCreation');
+
 type VoiceInputContextValue = {
   anchor: string;
   metadata: ConversationVoiceInputMetadata;
@@ -85,18 +90,6 @@ export function parseCompactCommand(input: string): ParsedCompactCommand | null 
   if (!match) return null;
   const focusText = match[1]?.trim();
   return focusText ? { focusText } : {};
-}
-
-async function enqueueQueuedInput(
-  id: string,
-  sessionId: string,
-  envelope: ConversationEnvelope,
-): Promise<QueuedInput> {
-  return ipcService.invokeDomain<QueuedInput>(
-    IPC_DOMAINS.QUEUED_INPUT,
-    'enqueue',
-    { id, sessionId, envelope: { ...envelope, clientMessageId: id } },
-  );
 }
 
 export interface UseChatInputSubmitParams {
@@ -278,9 +271,18 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         throw new Error(cs.scheduleDraftInvalid);
       }
       return storePendingScheduleDraft(pending);
-    } catch {
+    } catch (error) {
       // 草案无效是我们自己抛的可读文案；其余（IPC/模型）错误不透传内部 message，只给可读提示。
-      toast.error(cs.scheduleCreateFailedPrefix + (draftInvalid ? cs.scheduleDraftInvalid : cs.scheduleGenerateFailedReason));
+      // 截断（重试后仍撞输出上限）/ 回复解析不了 / 解析出来不是定时任务，三类分开留痕。
+      const code = error instanceof CronHookError ? error.code : undefined;
+      const truncated = code === SCHEDULE_GENERATION_FAILURE.TRUNCATED;
+      const reason = draftInvalid ? 'no_schedule_intent'
+        : truncated ? 'truncated'
+          : code === SCHEDULE_GENERATION_FAILURE.PARSE ? 'parse_failed' : 'generate_failed';
+      logger.warn('Schedule draft not created', { reason, code });
+      toast.error(cs.scheduleCreateFailedPrefix + (draftInvalid
+        ? cs.scheduleDraftInvalid
+        : truncated ? cs.scheduleTruncatedReason : cs.scheduleGenerateFailedReason));
       return false;
     } finally {
       setCreatingSchedule(false);
@@ -416,6 +418,8 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     closeGoalConfirm();
     const resetSentSelection = captureSuccessfulSendReset();
     try {
+      const pinFlush = flushPendingSessionPins(currentSessionId);
+      if (pinFlush) await pinFlush;
       const sent = await onSend(goalEnvelope);
       if (sent === false) {
         onComposerDraftSendSettled?.('failure');
@@ -438,7 +442,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
   // P3-18: ! prefix executes shell command directly
   const handleSubmit = async (
     e?: React.FormEvent,
-    opts?: { steer?: boolean; content?: string; toBackground?: boolean; clientMessageId?: string },
+    opts?: { steer?: boolean; content?: string; toBackground?: boolean; clientMessageId?: string; replayAttachments?: MessageAttachment[] },
   ): Promise<boolean | void> => {
     e?.preventDefault();
     discardPendingScheduleDraft();
@@ -549,11 +553,21 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         return;
       }
       addToInputHistory(commandValue);
+      // 与普通发送同一套草稿保管：解析期间存稿不被当成「上次输入框里还有一段内容」亮出来，
+      // 出了确认卡才删稿，失败保留（还回输入框的原命令重发时也不会闪那条提示）。
+      onComposerDraftOptimisticClear?.();
       clearDraft();
       discardPendingResend();
       clearPendingCommand();
       setVoiceInputContext(null);
-      await runScheduleCreation(parsed.description);
+      const sessionAtSubmit = useSessionStore.getState().currentSessionId;
+      const created = await runScheduleCreation(parsed.description);
+      onComposerDraftSendSettled?.(created ? 'success' : 'failure');
+      if (!created && useSessionStore.getState().currentSessionId === sessionAtSubmit) {
+        // 没出确认卡：原命令还回输入框，用户改短后可直接重发。等待期间已经打了新字不覆盖；
+        // 已切到别的会话不还（输入框按会话清空，见 useChatInputSessionScope）。
+        setValue((current) => (current.trim() ? current : commandValue));
+      }
       return;
     }
 
@@ -690,7 +704,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       : undefined;
     // Appshot：截图作为图片附件追加；窗口文本作为隐藏 XML 前置到消息内容。
     const appshotAttachment = pendingAppshot ? buildAppshotAttachment(pendingAppshot) : null;
-    const effectiveAttachments = appshotAttachment ? [...attachments, appshotAttachment] : attachments;
+    const effectiveAttachments = opts?.replayAttachments ?? (appshotAttachment ? [...attachments, appshotAttachment] : attachments);
     const appshotXml = pendingAppshot ? buildAppshotXml(pendingAppshot) : '';
     const baseEnvelope = buildEnvelope(
       contentToSend,
@@ -874,7 +888,17 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           if (outcome?.outcome === 'queued') onQueuedInputChanged?.();
           return outcome !== undefined;
         }
-        return settleSendWithinTimeout(onSend(stamped));
+        // 发送前等 @ 引用的 pin 落库；等待也算在 15 秒发送窗口内，pin 迟迟不返回时走同一条超时回滚。
+        // 超时后放弃这次发送，避免 pin 之后落库又把已回滚的消息补发出去
+        let abandoned = false;
+        const sendAfterPins = async (): Promise<boolean> => {
+          const pinFlush = flushPendingSessionPins(currentSessionId);
+          if (pinFlush) await pinFlush;
+          return abandoned ? false : onSend(stamped);
+        };
+        const settled = await settleSendWithinTimeout(sendAfterPins());
+        if (settled === SEND_TIMED_OUT) abandoned = true;
+        return settled;
       };
 
       const settleComposerSend = async (envelope: ConversationEnvelope): Promise<boolean> => {
@@ -889,7 +913,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
             params.onOfflineSendFailed?.({
               text: opts?.content ?? draftSnapshot.value,
               clientMessageId: stampedId,
-              hasAttachments: effectiveAttachments.length > 0,
+              attachments: stampedEnvelope.attachments, composerAttachments: draftSnapshot.attachments,
             });
           }
         };

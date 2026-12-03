@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TraceProjection } from '../../../src/shared/contract/trace';
 import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProjection';
 import {
+  classifyToolSteps,
   countToolSteps,
   resolveBackgroundTerminalKey,
   resolveRunTerminalKey,
@@ -82,6 +83,57 @@ for (const source of ['foreground projection', 'background stored results', 'bac
   });
 }
 
+it('a sealed bash that never ran does not mark the finished deliverable incomplete', () => {
+  const projection: TraceProjection = {
+    sessionId: 'deck', activeTurnIndex: 0,
+    turns: [{
+      turnId: 'deck-turn', turnNumber: 1, startTime: 100, status: 'completed',
+      nodes: [
+        { id: 'user', type: 'user', content: '把表做成汇报', timestamp: 100 },
+        {
+          id: 'bash', type: 'tool_call', content: '', timestamp: 101,
+          toolCall: {
+            id: 'bash-1', name: 'Bash',
+            args: { command: 'ls 门店销售汇报-2026Q3.pptx' },
+            success: false, result: '未执行',
+            metadata: { skipped: true, bounced: true, code: 'TOOL_DISABLED_FOR_RUN' },
+          },
+        },
+        {
+          id: 'glob', type: 'tool_call', content: '', timestamp: 102,
+          toolCall: {
+            id: 'glob-1', name: 'Glob', args: { pattern: '**/*.pptx' },
+            success: true, result: '门店销售汇报-2026Q3.pptx',
+          },
+        },
+      ],
+    }],
+  };
+  const run = buildRunUiState({ projection, sessionId: 'deck', sessionStatus: 'idle' });
+  expect(run.toolStepOutcome).toEqual({ failed: 0, total: 2 });
+  expect(resolveRunTerminalKey(run)).toBe('completed');
+});
+
+it('a bash that actually ran and failed still warns even if the seal flag is also set', () => {
+  const projection: TraceProjection = {
+    sessionId: 'deck', activeTurnIndex: 0,
+    turns: [{
+      turnId: 'deck-turn', turnNumber: 1, startTime: 100, status: 'completed',
+      nodes: [{
+        id: 'bash', type: 'tool_call', content: '', timestamp: 101,
+        toolCall: {
+          id: 'bash-1', name: 'Bash', args: { command: 'python3 build.py' },
+          success: false, result: 'exit 1',
+          metadata: { skipped: true, executed: true },
+        },
+      }],
+    }],
+  };
+  const run = buildRunUiState({ projection, sessionId: 'deck', sessionStatus: 'idle' });
+  expect(run.toolStepOutcome).toEqual({ failed: 1, total: 1 });
+  expect(resolveRunTerminalKey(run)).toBe('failed-tool');
+});
+
 it('background result arrival order cannot turn an earlier success into a later retry', () => {
   const result = countToolSteps([
     { toolCalls: [
@@ -153,6 +205,44 @@ describe('failed foreground read recovered by a background delegate_task', () =>
 
   it('a delegation that came before the failure recovers nothing', () => {
     expect(run([delegate('Read a.pdf'), failedRead], [task()])).toBe('completed-with-warnings');
+  });
+});
+
+describe('delegate prompt with a read verb glued to the file name', () => {
+  const delegate = (prompt: string) => ({ id: 'deleg-1', name: 'delegate_task', arguments: { prompt }, success: true });
+  const tasks = [{ toolCallId: 'deleg-1', status: 'completed' }];
+  const outcome = (steps: Array<{ id?: string; name: string; arguments: Record<string, unknown>; success: boolean }>) =>
+    resolveRunTerminalKey({ status: 'completed', toolStepOutcome: classifyToolSteps(steps, tasks) });
+
+  it('glued 读取 names and recovers the failed 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('读取合同.pdf')])).toBe('completed');
+  });
+
+  it('glued 打开 names and recovers the failed 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('打开合同.pdf')])).toBe('completed');
+  });
+
+  it('glued noun prefix 备份合同.pdf still does not name 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('备份合同.pdf')])).toBe('completed-with-warnings');
+  });
+
+  it('a verb glued to a longer name 读取备份合同.pdf does not name 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('读取备份合同.pdf')])).toBe('completed-with-warnings');
+  });
+
+  it('a longer name ending in verb characters 未读合同.pdf does not name 合同.pdf', () => {
+    expect(outcome([read('合同.pdf', false), delegate('未读合同.pdf')])).toBe('completed-with-warnings');
+  });
+
+  it('a 读-compound does not name the file starting with its second character', () => {
+    expect(outcome([read('取数据.csv', false), delegate('读取数据.csv')])).toBe('completed-with-warnings');
+    expect(outcome([read('完数据.csv', false), delegate('读完数据.csv')])).toBe('completed-with-warnings');
+    expect(outcome([read('者来信.csv', false), delegate('读者来信.csv')])).toBe('completed-with-warnings');
+  });
+
+  it('a verb phrase with an aspect or agent suffix does not name the glued file', () => {
+    expect(outcome([read('完合同.pdf', false), delegate('打开完合同.pdf')])).toBe('completed-with-warnings');
+    expect(outcome([read('者合同.pdf', false), delegate('审阅者合同.pdf')])).toBe('completed-with-warnings');
   });
 });
 

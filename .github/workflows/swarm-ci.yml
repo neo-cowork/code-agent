@@ -834,9 +834,11 @@ jobs:
           node scripts/ci/vitest-with-flake-ledger.mjs --job "Darwin-gated vitest" -- npx vitest run \
             tests/agent/agentOrchestrator.test.ts \
             tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts \
+            tests/scripts/axTree.test.ts \
             tests/scripts/tauriInstallSignAnchor.test.ts \
             tests/unit/connectors/nativeConnectorStatus.test.ts \
             tests/unit/connectors/appleScriptFailure.test.ts \
+            tests/unit/permissions/nativeConnectorUnattendedRead.test.ts \
             tests/unit/connectors/remindersBulkRead.test.ts \
             tests/unit/app/sessionCommandCenterBrain.test.ts \
             tests/unit/tools/toolExecutor.safeCommandPermission.test.ts \

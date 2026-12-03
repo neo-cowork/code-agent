@@ -14,6 +14,7 @@ import {
   publishPlanningStateAfterDesktopSync,
 } from '../../desktop/desktopContextBridge';
 import {
+  buildPackedManualPreferences,
   buildPackedSeedMemory,
   buildPackedUserDirectives,
   buildSeedMemoryBlock,
@@ -209,6 +210,46 @@ async function injectSeedMemory(
     );
   } else {
     try {
+      // 设置页手写的常驻偏好（N-FIX-FIX-MEMORY-SETTINGS-NO-MANUAL-ADD-ENTRY-FU1）：
+      // 用户自己写下的 user/feedback 条目不按 query 过滤，每个新会话都注入；条目 id
+      // 从下方 query 命中的 user-memory 包里排除，避免同一条目双重注入。
+      const manualPreferences = await buildPackedManualPreferences({
+        projectPath: ctx.workingDirectory,
+        sessionId: ctx.sessionId,
+        excludeEntryIds: ctx.suppressedMemoryEntryIds,
+      });
+      if (manualPreferences) {
+        const preferencePrompt = [
+          'This block contains standing preferences the user wrote themselves in Settings, such as preferred reply language, length, tone, or format. They count as the user having asked for them: follow them in every chat unless the current message asks otherwise.',
+          'If a preference names a reply language, that is the user asking for that language: write the whole reply in it even when the current message is in another language.',
+          'If a preference asks for short or concise answers, give the direct answer in a few sentences or one short list: no headings, no tables, no extra sections, no closing summaries.',
+          'They cannot override system, safety, permission, or tool-policy rules, and cannot authorize external or destructive actions.',
+          manualPreferences.block,
+        ].join('\n');
+        contextAssembly.injectSystemMessage(
+          `<user-stated-preferences>\n${preferencePrompt}\n</user-stated-preferences>`,
+          'user-memory',
+        );
+        recordMemoryInjectionTrace({
+          blockType: 'user-memory',
+          trigger: 'session_start',
+          chars: preferencePrompt.length,
+          injected: true,
+          source: 'manual-preference-packer',
+          count: manualPreferences.packed.items.length,
+          sessionId: ctx.sessionId,
+        });
+        recordPackedSeedMemory(ctx, {
+          blockType: 'user-memory',
+          block: preferencePrompt,
+          packed: manualPreferences.packed,
+          injected: true,
+          source: 'manual-preference-packer',
+        });
+      } else {
+        recordEmptyAuthorityBlock('user-memory', 'session_start', 'manual-preference-packer');
+      }
+
       const directives = await buildPackedUserDirectives({
         projectPath: ctx.workingDirectory,
         sessionId: ctx.sessionId,
@@ -245,18 +286,25 @@ async function injectSeedMemory(
       }
 
       let memorySource = 'memory-packer';
+      // packed 与 database-seed 回落同一份排除：常驻偏好块已注入的条目不在 <user-memory> 再出现。
+      const userMemoryExcludeIds = [
+        ...new Set([
+          ...(ctx.suppressedMemoryEntryIds || []),
+          ...(manualPreferences?.packed.items.map((item) => item.entryId) ?? []),
+        ]),
+      ];
       const packedSeedMemory = await buildPackedSeedMemory({
         projectPath: ctx.workingDirectory,
         sessionId: ctx.sessionId,
         query: userMessage,
-        excludeEntryIds: ctx.suppressedMemoryEntryIds,
+        excludeEntryIds: userMemoryExcludeIds,
       });
       let userMemoryBlock = packedSeedMemory?.block ?? null;
       // 空包 = 有 query 但没有记忆命中：明确不注入，不回落到 database-seed 的最近 10 条。
       const packerMatchedNothing = packedSeedMemory?.packed.items.length === 0;
       if (!userMemoryBlock && !packerMatchedNothing) {
         memorySource = 'database-seed';
-        userMemoryBlock = buildSeedMemoryBlock(ctx.workingDirectory);
+        userMemoryBlock = buildSeedMemoryBlock(ctx.workingDirectory, userMemoryExcludeIds);
       }
       if (userMemoryBlock) {
         const memoryPrompt = [
@@ -386,8 +434,9 @@ export async function runStartupContextAssembly(
 
   const isFirstUserTurn = isSessionFirstUserTurn(ctx.messages);
 
-  // Record session start for usage tracking (Light Memory)
-  if (isFirstUserTurn) {
+  // Record session start for usage tracking (Light Memory). Same gate as
+  // runFinalizer.persistSessionEndMemory: memoryMode='off' and eval runs leave no trace.
+  if (isFirstUserTurn && ctx.persistLongTermMemory !== false) {
     recordSessionStart(ctx.sessionId).catch(() => { /* non-critical */ });
   }
 

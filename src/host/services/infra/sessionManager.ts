@@ -3,6 +3,7 @@
 // 支持云端优先的渐进加载策略
 // ============================================================================
 
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { AppWindow } from '../../platform';
 import { getDatabase, type StoredSession } from '../core';
 import { getToolCache } from './toolCache';
@@ -111,7 +112,7 @@ export class SessionManager implements Disposable {
   private buildWorkbenchSnapshot(session: Pick<Session, 'workingDirectory' | 'workbenchProvenance'>, messages: Message[]) {
     return deriveSessionWorkbenchSnapshot(messages.filter(isVisibleHistoryMessage), {
       workingDirectory: session.workingDirectory ?? null,
-      provenance: session.workbenchProvenance
+      provenance: session.workbenchProvenance, locale: getHostUiLocale(),
     });
   }
 
@@ -261,7 +262,7 @@ export class SessionManager implements Disposable {
         if (originKind !== 'channel') permissionManager.markUnattendedApprovalDegrade(session.id);
         if (originKind === 'cron' && session.origin?.metadata?.trigger === 'first_wake') permissionManager.markFirstWakeSession(session.id);
       }
-      permissionManager.initSessionMode(session.id);
+      permissionManager.initSessionMode(session.id, !session.parentSessionId && !session.retryOfSessionId && !session.readOnly && (originKind === undefined || originKind === 'manual') && !('useSettingsPermissionDefault' in options && options.useSettingsPermissionDefault === true) ? { userTask: true, isAdmin: (await import('../../ipc/adminGuard')).isCurrentUserAdmin } : undefined);
     } catch (err) {
       logger.warn('[SessionManager] 初始化会话权限档失败（不阻塞）:', err instanceof Error ? err.message : String(err));
     }

@@ -2,10 +2,11 @@
 // SessionConflictCard - 「会话被旧任务占着」失败说明下的唯一「重试」按钮
 // ============================================================================
 // 宿主对 409 RUN_SESSION_CONFLICT 的人话说明（httpFailureMessage）只点名「重试」：
-// 一次点击 = 先结束停靠的旧 run（agent:cancel + abandonParked，重启后租约回收前会回
-// "No active agent to cancel"，每 3 秒重复一次，最长约 25 秒，直到回 "Cancelled"），
-// 再走既有失败重发路径（messageActionStore.regenerateMessage，原 clientMessageId 原样重发）
-// 且只重发一次；等满 25 秒仍没放行也照样重发一次，再被拒时新说明替换它（始终只有一条可重试说明）。
+// 一次点击 = 先结束停靠的旧 run（agent:cancel + abandonParked），再走既有失败重发路径
+// （messageActionStore.regenerateMessage，原 clientMessageId 原样重发）且只重发一次。
+// 取消回 "Cancelled"，或带 code NO_ACTIVE_RUN（旧 run 已经结束，没有可取消的）：立刻重发。
+// 其余回复（code RUN_STILL_ACTIVE = 旧 run 还在，重启后租约没回收；或不带 code）每 3 秒再取消
+// 一次，最长约 25 秒；等满仍没放行也照样重发一次，再被拒时新说明替换它（始终只有一条可重试说明）。
 // 取消调用抛错则结束等待并给出失败说明；卡片卸载则停止循环。
 // ============================================================================
 
@@ -65,12 +66,13 @@ export function SessionConflictCard({ node, sessionId }: {
     setState('waiting');
     try {
       for (let attempt = 0; attempt < CANCEL_MAX_ATTEMPTS; attempt += 1) {
-        // web 取消路由对「没找到可终态化的 run」也回 200（message 不是 Cancelled，旧任务仍在）：
-        // 租约还没回收的窗口里真机撞到过。桌面 IPC 无返回体，按成功算。
+        // web 取消路由对「没找到可终态化的 run」也回 200，message 相同，靠 code 区分：
+        // NO_ACTIVE_RUN = 旧 run 已结束，不用再等；RUN_STILL_ACTIVE 或不带 code = 旧 run 可能还占着
+        // （租约还没回收的窗口里真机撞到过），继续等。桌面 IPC 无返回体，按成功算。
         const result = await ipcService.invoke(IPC_CHANNELS.AGENT_CANCEL, { sessionId: anchorSessionId, abandonParked: true }) as unknown;
         if (!mountedRef.current) return;
-        const message = (result as { message?: unknown } | null | undefined)?.message;
-        if (typeof message !== 'string' || message === 'Cancelled') break;
+        const { message, code } = (result ?? {}) as { message?: unknown; code?: unknown };
+        if (typeof message !== 'string' || message === 'Cancelled' || code === 'NO_ACTIVE_RUN') break;
         if (attempt < CANCEL_MAX_ATTEMPTS - 1) {
           await sleep(CANCEL_POLL_INTERVAL_MS);
           if (!mountedRef.current) return;

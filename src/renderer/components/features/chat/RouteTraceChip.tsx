@@ -14,6 +14,8 @@ import type {
 } from '@shared/contract';
 import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
+import type { Language } from '../../../i18n';
+import { resolveProviderLabel } from '../../../i18n/providerDisplay';
 import { mcpServerDisplayName } from '../../../utils/mcpServerLabel';
 
 const REASON_LABELS: Record<ModelDecisionReason, string> = {
@@ -185,8 +187,13 @@ function getToneClass(reason: ModelDecisionReason): string {
   return 'border-border-muted bg-surface-subtle text-zinc-400';
 }
 
-function formatModel(provider: string, model: string): string {
-  return `${provider}/${model}`;
+function formatRouteProvider(
+  provider: string,
+  identity: ModelDecisionEventData['providerIdentity'],
+  language: Language,
+): string {
+  const sourceLabel = identity?.provider === provider ? identity.sourceLabel : undefined;
+  return resolveProviderLabel(provider, sourceLabel ?? provider, language);
 }
 
 function formatComplexityScore(score?: number): string | null {
@@ -211,14 +218,15 @@ function formatFailureAge(occurredAt?: number, now = Date.now()): string | null 
   return `${Math.floor(ageMs / (24 * 60 * 60_000))} 天前失败`;
 }
 
-function formatProviderHealth(decision: ModelDecisionEventData): string | null {
+function formatProviderHealth(decision: ModelDecisionEventData, language: Language): string | null {
   const snapshot = decision.providerHealthSnapshot;
   if (!snapshot) return null;
+  const provider = formatRouteProvider(snapshot.provider, decision.providerIdentity, language);
   if (snapshot.status === 'unknown') {
-    return `${snapshot.provider} · 最近窗口 ${HEALTH_LABELS.unknown} · ${formatSampleAge(snapshot.sampledAt)} · 非实时 SLA`;
+    return `${provider} · 最近窗口 ${HEALTH_LABELS.unknown} · ${formatSampleAge(snapshot.sampledAt)} · 非实时 SLA`;
   }
   const parts = [
-    `${snapshot.provider} · 最近窗口 ${HEALTH_LABELS[snapshot.status]}`,
+    `${provider} · 最近窗口 ${HEALTH_LABELS[snapshot.status]}`,
     formatSampleAge(snapshot.sampledAt),
     snapshot.latencyP50 !== undefined ? `p50 ${snapshot.latencyP50}ms` : null,
     snapshot.latencyP95 !== undefined ? `p95 ${snapshot.latencyP95}ms` : null,
@@ -228,12 +236,12 @@ function formatProviderHealth(decision: ModelDecisionEventData): string | null {
   return parts.join(' · ');
 }
 
-function formatProviderIdentity(decision: ModelDecisionEventData): string | null {
+function formatProviderIdentity(decision: ModelDecisionEventData, language: Language): string | null {
   const identity = decision.providerIdentity;
   if (!identity) return null;
   const parts = [
     identity.sourceLabel
-      ? `来源 ${identity.sourceLabel}`
+      ? `来源 ${resolveProviderLabel(identity.provider, identity.sourceLabel, language)}`
       : identity.displayName
         ? `名称 ${identity.displayName}`
         : null,
@@ -418,17 +426,19 @@ export const RouteTraceChip: React.FC<{
 }> = ({ decision, defaultExpanded = false, defaultDiagnosticsExpanded = false }) => {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(defaultDiagnosticsExpanded);
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const diagnosticsLabel = t.rendererHumanPipe.routeTrace.diagnostics;
-  const requested = formatModel(decision.requestedProvider, decision.requestedModel);
-  const resolved = formatModel(decision.resolvedProvider, decision.resolvedModel);
-  const changed = requested !== resolved;
+  const identity = decision.providerIdentity;
+  const requested = `${formatRouteProvider(decision.requestedProvider, identity, language)}/${decision.requestedModel}`;
+  const resolved = `${formatRouteProvider(decision.resolvedProvider, identity, language)}/${decision.resolvedModel}`;
+  const changed = decision.requestedProvider !== decision.resolvedProvider
+    || decision.requestedModel !== decision.resolvedModel;
   const label = REASON_LABELS[decision.reason];
   const summary = decision.strategySummary ?? (changed ? `${requested} -> ${resolved}` : resolved);
   const capabilityLabels = decision.capabilityNeeds?.map((need) => CAPABILITY_LABELS[need]).join(' / ');
   const complexityScore = formatComplexityScore(decision.complexityScore);
-  const providerHealth = formatProviderHealth(decision);
-  const providerIdentity = formatProviderIdentity(decision);
+  const providerHealth = formatProviderHealth(decision, language);
+  const providerIdentity = formatProviderIdentity(decision, language);
   const visibleTools = formatVisibleTools(decision);
   const mcpTools = formatMcpTools(decision, t.receiptPresentation.humanToolLabels.tools.computerUse);
   const programmaticTools = formatProgrammaticTools(decision);

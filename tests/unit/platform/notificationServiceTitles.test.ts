@@ -1,4 +1,4 @@
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
+import { BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const language = vi.hoisted(() => ({ value: 'zh' as 'zh' | 'en' }));
@@ -19,6 +19,22 @@ describe('NotificationService recorded finish notice (production route)', () => 
   });
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ['zh', '步行环境改善方案', '任务已停止 - 步行环境改善方案'],
+    ['en', 'Neighbourhood walking plan', 'Task stopped - Neighbourhood walking plan'],
+  ] as const)('uses the %s stopped title while retaining the completion intent', async (lang, sessionTitle, title) => {
+    language.value = lang;
+    vi.resetModules();
+    const { notificationService: service } = await import('../../../src/host/services/infra/notificationService');
+    service.notifyTaskComplete({
+      sessionId: 'stopped-session',
+      sessionTitle,
+      toolsUsed: [],
+      code: BACKGROUND_TASK_CANCELLED,
+    }, { force: true });
+    expect(service.getRecentNotifications().at(-1)).toMatchObject({ type: 'task_complete', title });
   });
 
   it.each([

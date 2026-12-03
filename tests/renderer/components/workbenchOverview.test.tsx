@@ -94,10 +94,10 @@ describe('WorkbenchOverview', () => {
     expect(recent.className).toContain('text-center');
   });
 
-  it('does not treat a plain-chat snapshot as a deliverable scene', () => {
+  it.each(['纯对话', 'Chat only'])('does not treat %s as a deliverable scene', (summary) => {
     sessionState.currentSessionId = 'session-1';
     sessionState.sessions = [
-      { id: 'session-1', workbenchSnapshot: { summary: '纯对话' } },
+      { id: 'session-1', workbenchSnapshot: { summary } },
     ];
     render(<WorkbenchOverview />);
 

@@ -106,6 +106,7 @@ export class WakeService {
   /** 到点的时间型醒来逐条投递。任何一条失败不阻断其余条。 */
   async tick(): Promise<number> {
     const due = this.repo.listDueTimeWakes(this.now());
+    if (due.length === 0 || !await this.waitForRuntime(due)) return 0;
     let delivered = 0;
     for (const record of due) {
       if (await this.fire(record)) delivered += 1;
@@ -129,11 +130,25 @@ export class WakeService {
   }
 
   private async fireAll(records: AgentWakeRecord[]): Promise<number> {
+    if (records.length === 0 || !await this.waitForRuntime(records)) return 0;
     let delivered = 0;
     for (const record of records) {
       if (await this.fire(record)) delivered += 1;
     }
     return delivered;
+  }
+
+  private async waitForRuntime(records: AgentWakeRecord[]): Promise<boolean> {
+    const { getTaskManager } = await import('../../task');
+    const waitedMs = AGENT_WAKE.RUNTIME_READY_WAIT_MS;
+    if (await getTaskManager().waitUntilReady(waitedMs)) return true;
+
+    logger.warn('Wake deferred: agent runtime not ready', {
+      ids: records.map((record) => record.id),
+      count: records.length,
+      waitedMs,
+    });
+    return false;
   }
 
   /**

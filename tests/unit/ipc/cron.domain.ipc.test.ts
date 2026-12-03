@@ -1,8 +1,9 @@
 import { getInferenceCache } from '../../../src/host/model/inferenceCache';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../../src/shared/constants';
+import { DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_MAX_OUTPUT_TOKENS, MODEL_MAX_TOKENS } from '../../../src/shared/constants';
 import { getConnectorRegistry } from '../../../src/host/connectors/registry';
+import { sanitizeLogOutput } from '../../../src/host/security/secretRedaction';
 import type { Connector } from '../../../src/host/connectors/base';
 
 // cron.ipc.ts 的 CRON domain dispatch 特征测试（RQ-183 续作·CRON 刀迁表前先钉住现状）：
@@ -15,7 +16,8 @@ const h = vi.hoisted(() => ({
   getSession: vi.fn(async (_sessionId: string) => ({} as object | null)),
   logError: vi.fn(),
   logWarn: vi.fn(),
-  chat: vi.fn(async (..._a: unknown[]) => ({ content: '{"name":"日报"}' as string | undefined })),
+  // router.chat 的真实返回形状（modelRouter.ts chat()）：{ content, finishReason }。
+  chat: vi.fn(async (..._a: unknown[]): Promise<{ content: string | undefined; finishReason?: string }> => ({ content: '{"name":"日报"}' })),
   settings: {
     models: {
       default: '' as string,
@@ -68,7 +70,8 @@ const call = (action: string, payload?: unknown) =>
 beforeEach(() => {
   vi.clearAllMocks();
   h.handlers.clear();
-  h.chat.mockImplementation(async () => ({ content: '{"name":"日报"}' }));
+  // mockReset 清掉上一条用例没消费完的 mockResolvedValueOnce 队列：一条用例失败不连坐后面的用例。
+  h.chat.mockReset().mockImplementation(async () => ({ content: '{"name":"日报"}' }));
   h.settings.models.default = '';
   h.settings.models.providers = {};
   registerCronHandlers();
@@ -181,7 +184,7 @@ describe('generateFromPrompt', () => {
     expect(h.chat).not.toHaveBeenCalled();
   });
 
-  it('成功：用户配置的默认 provider/model、maxTokens 1024、用户输入 trim、system 带当前时间锚点；从回复中抠出 JSON', async () => {
+  it('成功：用户配置的默认 provider/model、maxTokens MODEL_MAX_TOKENS.COMPACT、用户输入 trim、system 带当前时间锚点；从回复中抠出 JSON', async () => {
     h.settings.models.default = 'deepseek';
     h.settings.models.providers = { deepseek: { model: 'deepseek-chat' } };
     h.chat.mockResolvedValueOnce({ content: '好的：{"name":"每日简报","enabled":true} 以上' });
@@ -189,7 +192,7 @@ describe('generateFromPrompt', () => {
     const req = h.chat.mock.calls[0][0] as { provider: string; model: string; maxTokens: number; messages: Array<{ role: string; content: string }> };
     expect(req.provider).toBe('deepseek');
     expect(req.model).toBe('deepseek-chat');
-    expect(req.maxTokens).toBe(1024);
+    expect(req.maxTokens).toBe(MODEL_MAX_TOKENS.COMPACT);
     expect(req.messages[1]).toEqual({ role: 'user', content: '每天早上八点给我简报' });
     expect(req.messages[0].role).toBe('system');
     expect(req.messages[0].content).toContain('【当前时间】');
@@ -269,6 +272,109 @@ describe('generateFromPrompt', () => {
     h.chat.mockRejectedValueOnce(new Error('model down'));
     expect(await call('generateFromPrompt', { prompt: 'x' })).toEqual({ success: false, error: { code: 'CRON_ERROR', message: 'model down' } });
     expect(h.logError).toHaveBeenCalledWith('Cron IPC error:', expect.any(Error));
+  });
+});
+
+// N-FIX-SCHEDULE-CMD-SWALLOWED-ON-TRUNCATION：realrun143 实测 neohorse-1.5-flash-preview 在旧的 1024 上限下
+// 两次 finishReason "length"（contentLength 629 / 369），半截 JSON 落进 PARSE_ERROR，日志零痕迹。
+describe('generateFromPrompt：回复撞 max_tokens 截断', () => {
+  type ChatRequest = { maxTokens: number; messages: Array<{ role: string; content: string }> };
+  const request = (index: number) => h.chat.mock.calls[index][0] as ChatRequest;
+  const warnsOf = (message: string) => h.logWarn.mock.calls.filter(([logged]) => logged === message);
+  const truncatedWarns = () => warnsOf('Schedule draft reply truncated');
+  const prompt = '每周一上午9点把上周未读邮件汇总成周报';
+  // 截断夹具照 router.chat 的真实返回形状：半截 JSON + finishReason "length"。
+  const truncated = {
+    content: '{"name":"每周邮件周报","description":"每周一上午 9 点汇总上周未读邮件","enabled":true,"scheduleType":"cron","schedule":{"type":"cron","expression":"0 9 * * 1","timezone":"Asia/Sh',
+    finishReason: 'length',
+  };
+  const completeDraft = { name: '每周邮件周报', enabled: true, scheduleType: 'cron', schedule: { type: 'cron', expression: '0 9 * * 1', timezone: 'Asia/Shanghai' } };
+  const complete = { content: JSON.stringify(completeDraft), finishReason: 'stop' };
+
+  it('(a) 首答截断 → 上限放大到 MODEL_MAX_TOKENS.DEFAULT、system 追加截断说明重试一次；重试完整 → 返回草案', async () => {
+    h.chat.mockResolvedValueOnce(truncated).mockResolvedValueOnce(complete);
+    expect(await call('generateFromPrompt', { prompt })).toEqual({ success: true, data: completeDraft });
+    expect(h.chat).toHaveBeenCalledTimes(2);
+    expect(request(0).maxTokens).toBe(MODEL_MAX_TOKENS.COMPACT);
+    expect(request(1).maxTokens).toBe(MODEL_MAX_TOKENS.DEFAULT);
+    expect(request(1).messages[0].content).not.toBe(request(0).messages[0].content);
+    expect(request(1).messages[0].content.startsWith(request(0).messages[0].content)).toBe(true);
+    expect(request(1).messages[1]).toEqual(request(0).messages[1]);
+    // 上限相同时只靠 system 的改动也要换 InferenceCache key（逐字相同的请求会回放被截断的首答）
+    const cache = getInferenceCache();
+    const keyOf = (r: ChatRequest) => cache.computeKey(r.messages as never, { provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL, maxTokens: MODEL_MAX_TOKENS.DEFAULT } as never, [], undefined);
+    expect(keyOf(request(1))).not.toBe(keyOf(request(0)));
+    expect(truncatedWarns()).toEqual([[
+      'Schedule draft reply truncated',
+      { reason: 'truncated', attempt: 1, provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL, outputCap: MODEL_MAX_TOKENS.COMPACT, contentLength: truncated.content.length, jsonComplete: false },
+    ]]);
+    // 日志只带长度，不带用户原话或回复原文；真实日志脱敏也不能吞掉字段（键名含 token 会被打成 ***REDACTED***）
+    expect(JSON.stringify(h.logWarn.mock.calls)).not.toContain('未读邮件');
+    expect(sanitizeLogOutput(truncatedWarns()[0][1])).toEqual(truncatedWarns()[0][1]);
+  });
+
+  it.each(['length', 'max_tokens'])('(b) 重试仍截断（finishReason %s）→ TRUNCATED_RESPONSE，不落成 PARSE_ERROR；整次调用只重试一次', async (finishReason) => {
+    h.chat.mockResolvedValueOnce({ ...truncated, finishReason }).mockResolvedValueOnce({ ...truncated, finishReason });
+    expect(await call('generateFromPrompt', { prompt })).toEqual({
+      success: false,
+      error: { code: 'TRUNCATED_RESPONSE', message: 'The model reply was cut off before the schedule draft was complete' },
+    });
+    expect(h.chat).toHaveBeenCalledTimes(2);
+    expect(truncatedWarns().map(([, data]) => [data.reason, data.attempt, data.outputCap])).toEqual([
+      ['truncated', 1, MODEL_MAX_TOKENS.COMPACT],
+      ['truncated', 2, MODEL_MAX_TOKENS.DEFAULT],
+    ]);
+    expect(warnsOf('Schedule draft reply unparsable')).toEqual([]);
+  });
+
+  it('撞上限但 JSON 对象已经完整（只截掉后面的多余文字）→ 直接用这份草案，不重试；warn 记 jsonComplete', async () => {
+    h.chat.mockResolvedValueOnce({ content: `${complete.content}\n\n以上配置会在每周一上午九点`, finishReason: 'length' });
+    expect(await call('generateFromPrompt', { prompt })).toEqual({ success: true, data: completeDraft });
+    expect(h.chat).toHaveBeenCalledTimes(1);
+    expect(truncatedWarns().map(([, data]) => [data.attempt, data.jsonComplete])).toEqual([[1, true]]);
+  });
+
+  it('(c) 完整回复但没写 JSON / JSON 不合法 / at 时间换算失败 → PARSE_ERROR 不重试，warn 记 parse_failed 并分开 detail', async () => {
+    h.chat.mockResolvedValueOnce({ content: '好的，我会每周一提醒你。', finishReason: 'stop' });
+    expect(await call('generateFromPrompt', { prompt })).toEqual({ success: false, error: { code: 'PARSE_ERROR', message: 'AI 返回格式异常，请重试或换个描述方式' } });
+    h.chat.mockResolvedValueOnce({ content: '{name: 每周周报}', finishReason: 'stop' });
+    expect(await call('generateFromPrompt', { prompt })).toEqual({ success: false, error: { code: 'PARSE_ERROR', message: 'AI 返回的 JSON 解析失败，请重试' } });
+    h.chat.mockResolvedValueOnce({ content: '{"name":"x","schedule":{"type":"at","datetime":"next monday"}}', finishReason: 'stop' });
+    expect(await call('generateFromPrompt', { prompt })).toEqual({ success: false, error: { code: 'PARSE_ERROR', message: 'AI 返回的 JSON 解析失败，请重试' } });
+    expect(h.chat).toHaveBeenCalledTimes(3);
+    expect(warnsOf('Schedule draft reply unparsable').map(([, data]) => [data.reason, data.detail])).toEqual([
+      ['parse_failed', 'no_json'],
+      ['parse_failed', 'invalid_json'],
+      ['parse_failed', 'invalid_datetime'],
+    ]);
+    expect(truncatedWarns()).toEqual([]);
+  });
+
+  it('英文复述重试也查截断：重试撞上限 → 放大一次；首答已放大过、复述重试又截断 → TRUNCATED_RESPONSE 不再放大', async () => {
+    const zhReply = { content: JSON.stringify({ ...completeDraft, restatement: { what: '检查上周未读邮件', notifyWhen: '有需要回复的邮件时' } }), finishReason: 'stop' };
+    const enDraft = { ...completeDraft, restatement: { what: 'Checks last week unread mail', notifyWhen: 'A mail needs a reply' } };
+    h.chat.mockResolvedValueOnce(zhReply).mockResolvedValueOnce(truncated).mockResolvedValueOnce({ content: JSON.stringify(enDraft), finishReason: 'stop' });
+    expect(await call('generateFromPrompt', { prompt, language: 'en' })).toEqual({ success: true, data: enDraft });
+    expect([0, 1, 2].map((index) => request(index).maxTokens)).toEqual([MODEL_MAX_TOKENS.COMPACT, MODEL_MAX_TOKENS.COMPACT, MODEL_MAX_TOKENS.DEFAULT]);
+    expect(request(2).messages[0].content).toContain('Rewrite both sentences in English only.');
+    expect(request(2).messages[0].content).not.toBe(request(1).messages[0].content);
+
+    h.chat.mockClear();
+    h.logWarn.mockClear();
+    h.chat.mockResolvedValueOnce(truncated).mockResolvedValueOnce(zhReply).mockResolvedValueOnce(truncated);
+    expect(await call('generateFromPrompt', { prompt, language: 'en' })).toMatchObject({ success: false, error: { code: 'TRUNCATED_RESPONSE' } });
+    expect([0, 1, 2].map((index) => request(index).maxTokens)).toEqual([MODEL_MAX_TOKENS.COMPACT, MODEL_MAX_TOKENS.DEFAULT, MODEL_MAX_TOKENS.DEFAULT]);
+    expect(h.chat).toHaveBeenCalledTimes(3);
+    expect(truncatedWarns().map(([, data]) => data.attempt)).toEqual([1, 3]);
+  });
+
+  it('放大后的上限不超过当前模型的输出上限（deepseek-chat 8K < DEFAULT）', async () => {
+    h.settings.models.default = 'deepseek';
+    h.settings.models.providers = { deepseek: { model: 'deepseek-chat' } };
+    expect(MODEL_MAX_OUTPUT_TOKENS['deepseek-chat']).toBeLessThan(MODEL_MAX_TOKENS.DEFAULT);
+    h.chat.mockResolvedValueOnce(truncated).mockResolvedValueOnce(complete);
+    expect(await call('generateFromPrompt', { prompt })).toEqual({ success: true, data: completeDraft });
+    expect(request(1).maxTokens).toBe(MODEL_MAX_OUTPUT_TOKENS['deepseek-chat']);
   });
 });
 
