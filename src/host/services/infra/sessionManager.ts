@@ -35,7 +35,7 @@ import { clearScheduleDraftRequest } from '../../cron/scheduleDraftRequests';
 import { clearSessionRuntimeCaches } from '../../session/sessionCacheLifecycle';
 import { trackPendingSessionTitle } from '../../session/pendingSessionTitle';
 import { removeToolScreenshotDir } from '../../tools/utils/toolScreenshotDir';
-import { withoutTaskOutcomeMarker } from '../../task/backgroundRunOutcome';
+import { withoutTaskOutcomeMarker } from '../../task/taskOutcomeMarkerStrip';
 
 import { Disposable, getServiceRegistry } from '../serviceRegistry';
 const logger = createLogger('SessionManager');

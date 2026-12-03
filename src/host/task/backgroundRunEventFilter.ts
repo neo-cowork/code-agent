@@ -1,54 +1,52 @@
 // ============================================================================
-// backgroundRunEventFilter - 阻止内部 __NEO_TASK_OUTCOME__ 标记从事件流外泄
-// 放在独立小模块中，避免给 TaskManager.ts 增加行数负担。
+// backgroundRunEventFilter - 后台助手结局标记（__NEO_TASK_OUTCOME__）的事件出口过滤
+// TaskManager.handleAgentEvent 把事件先交给这里再转发：整条消息和快照直接剥标记；流式增量里
+// 还可能是半截标记的文字先暂扣，等能确定了再放行，所以标记被拆进两段增量也发不出去。
+// 缓冲逻辑放在这个独立模块，不给 TaskManager.ts 加行数。
 // ============================================================================
 
 import type { AgentEvent, MessageSnapshotData } from '../../shared/contract';
-import { stripTaskOutcomeMarker, withoutTaskOutcomeMarker } from './backgroundRunOutcome';
+import { stripTaskOutcomeMarker } from './backgroundRunOutcome';
 import {
-  isOutcomeFenceClose,
-  markerPrefixTailLength,
-  matchOutcomeFenceOpen,
+  findFenceOpening,
+  isFenceClosing,
+  outcomeMarkerPrefixTailLength,
   TASK_OUTCOME_MARKER,
+  withoutTaskOutcomeMarker,
+  type FenceOpening,
 } from './taskOutcomeMarkerStrip';
 
-const OUTCOME_MARKER = TASK_OUTCOME_MARKER;
+type TextEvent = Extract<AgentEvent, { type: 'message_delta' | 'stream_chunk' | 'stream_reasoning' }>;
 
-function couldStartFenceLine(line: string): boolean {
-  return /^\s*(?:`{1,2}|~{1,2}|`{3,}[^`]*|~{3,}.*)?$/.test(line);
+/** 这半行再长一点就可能变成围栏的开头：只有空白，或只有一两个围栏字符，或已经是合法的开围栏。 */
+function couldStartFence(line: string): boolean {
+  return /^\s*[`~]{0,2}$/.test(line) || findFenceOpening(line) !== null;
 }
 
-function couldBeClosingFencePrefix(line: string, char: '`' | '~'): boolean {
+function couldCloseFence(line: string, char: '`' | '~'): boolean {
   const trimmed = line.trim();
-  if (trimmed.length === 0) return true;
   for (let i = 0; i < trimmed.length; i++) {
     if (trimmed[i] !== char) return false;
   }
   return true;
 }
 
-/** 剥掉 MessageSnapshotData 的 content/reasoning 中的结局标记。 */
+/** 剥掉流式快照正文与思考原文里的结局标记；没有标记时返回原对象。 */
 export function stripTaskOutcomeSnapshot(snapshot: MessageSnapshotData | null): MessageSnapshotData | null {
   if (!snapshot) return null;
   const content = stripTaskOutcomeMarker(snapshot.content);
-  const reasoning = typeof snapshot.reasoning === 'string'
-    ? stripTaskOutcomeMarker(snapshot.reasoning)
-    : undefined;
-  if (content === snapshot.content && reasoning === snapshot.reasoning) {
-    return snapshot;
-  }
+  const reasoning = typeof snapshot.reasoning === 'string' ? stripTaskOutcomeMarker(snapshot.reasoning) : undefined;
+  if (content === snapshot.content && reasoning === snapshot.reasoning) return snapshot;
   const next: MessageSnapshotData = { ...snapshot, content };
-  if (reasoning) {
-    next.reasoning = reasoning;
-  } else {
-    delete next.reasoning;
-  }
+  if (reasoning) next.reasoning = reasoning;
+  else delete next.reasoning;
   return next;
 }
 
 /**
- * 增量流缓冲器：只在文本仍可能是结局标记或其外层空围栏时暂扣，
- * 一旦换行或明确不可能是标记即刻放行；真正剥除统一委托给 stripTaskOutcomeMarker。
+ * 一路流式文字的缓冲器：只暂扣「后面的文字一来就可能变成结局标记」的那一小截——开头的空行、
+ * 可能是围栏开头的行、行尾可能是标记开头的几个字符；其余文字照常放行。
+ * 真正的剥除交给 stripTaskOutcomeMarker，和落库时用的是同一份规则。
  */
 class DeltaOutcomeBuffer {
   private atStart = true;
@@ -56,10 +54,7 @@ class DeltaOutcomeBuffer {
   private leadingBlanks = '';
   private partialLine = '';
   private emittedPrefixOnCurrentLine = false;
-  private pendingFenceLines: string[] | null = null;
-  private fenceChar: '`' | '~' = '`';
-  private fenceLen = 3;
-  private pendingFenceHadMarker = false;
+  private fence: { opening: FenceOpening; lines: string[]; hadMarker: boolean } | null = null;
 
   reset(): void {
     this.atStart = true;
@@ -67,42 +62,30 @@ class DeltaOutcomeBuffer {
     this.leadingBlanks = '';
     this.partialLine = '';
     this.emittedPrefixOnCurrentLine = false;
-    this.pendingFenceLines = null;
-    this.fenceChar = '`';
-    this.fenceLen = 3;
-    this.pendingFenceHadMarker = false;
+    this.fence = null;
   }
 
+  /** 喂进一段增量，返回现在就可以放行的文字。 */
   push(chunk: string): string {
     if (!chunk) return '';
     const out: string[] = [];
-    const combined = this.partialLine + chunk;
-    const parts = combined.split('\n');
-    const completeCount = parts.length - 1;
-    this.partialLine = parts[completeCount];
-
-    for (let i = 0; i < completeCount; i++) {
-      this.processCompleteLine(parts[i], out);
-    }
+    const parts = (this.partialLine + chunk).split('\n');
+    this.partialLine = parts.pop() ?? '';
+    for (const part of parts) this.processCompleteLine(part, out);
     this.processIncompleteLine(out);
     return out.join('');
   }
 
+  /** 流结束：把还扣着的文字按最终形态放行。 */
   flush(): string {
     const out: string[] = [];
-    if (this.pendingFenceLines !== null) {
-      const all = this.partialLine ? [...this.pendingFenceLines, this.partialLine] : [...this.pendingFenceLines];
-      const block = all.join('\n');
-      const hasMarker = this.pendingFenceHadMarker || this.partialLine.includes(OUTCOME_MARKER);
-      const text = hasMarker ? stripTaskOutcomeMarker(block) : block;
-      if (text) this.emit(text, out);
-      else if (this.atStart && !this.droppedLeadingMarker && !hasMarker && this.leadingBlanks) out.push(this.leadingBlanks);
+    if (this.fence) {
+      const { lines, hadMarker } = this.fence;
+      this.fence = null;
+      this.emitBlock([...lines, this.partialLine].join('\n'), hadMarker || this.partialLine.includes(TASK_OUTCOME_MARKER), out, false);
     } else if (this.partialLine !== '') {
-      const hasMarker = this.partialLine.includes(OUTCOME_MARKER);
-      const text = hasMarker ? stripTaskOutcomeMarker(this.partialLine) : this.partialLine;
-      if (text) this.emit(text, out);
-      else if (this.atStart && !this.droppedLeadingMarker && !hasMarker && this.leadingBlanks) out.push(this.leadingBlanks);
-    } else if (this.atStart && !this.droppedLeadingMarker && this.leadingBlanks) {
+      this.emitBlock(this.partialLine, this.partialLine.includes(TASK_OUTCOME_MARKER), out, false);
+    } else if (this.atStart && !this.droppedLeadingMarker) {
       out.push(this.leadingBlanks);
     }
     this.reset();
@@ -112,244 +95,190 @@ class DeltaOutcomeBuffer {
   private emit(text: string, out: string[]): void {
     if (!text) return;
     if (this.atStart) {
-      if (!this.droppedLeadingMarker && this.leadingBlanks) {
-        out.push(this.leadingBlanks);
-      }
+      if (!this.droppedLeadingMarker) out.push(this.leadingBlanks);
       this.leadingBlanks = '';
       this.atStart = false;
     }
     out.push(text);
   }
 
+  /** 放行一段完整的围栏或一行；标记独占的围栏整块去掉，正文开头的标记行连带它前面的空行一起去掉。 */
+  private emitBlock(block: string, hadMarker: boolean, out: string[], lineComplete: boolean): void {
+    const text = hadMarker ? stripTaskOutcomeMarker(block) : block;
+    if (text) {
+      this.emit(lineComplete ? `${text}\n` : text, out);
+    } else if (this.atStart) {
+      this.droppedLeadingMarker = true;
+      this.leadingBlanks = '';
+    }
+  }
+
   private processCompleteLine(line: string, out: string[]): void {
     const alreadyEmittedPartOfLine = this.emittedPrefixOnCurrentLine;
     this.emittedPrefixOnCurrentLine = false;
 
-    if (this.pendingFenceLines !== null) {
-      if (isOutcomeFenceClose(line, this.fenceChar, this.fenceLen)) {
-        const block = [...this.pendingFenceLines, line].join('\n');
-        const hadMarker = this.pendingFenceHadMarker;
-        this.pendingFenceLines = null;
-        this.pendingFenceHadMarker = false;
-        const text = hadMarker ? stripTaskOutcomeMarker(block) : block;
-        if (text) {
-          this.emit(`${text}\n`, out);
-        } else if (this.atStart) {
-          this.droppedLeadingMarker = true;
-          this.leadingBlanks = '';
-        }
+    if (this.fence) {
+      const fence = this.fence;
+      if (isFenceClosing(line, fence.opening)) {
+        this.fence = null;
+        this.emitBlock([...fence.lines, line].join('\n'), fence.hadMarker, out, true);
         return;
       }
-      if (line.includes(OUTCOME_MARKER)) {
-        this.pendingFenceHadMarker = true;
-        this.pendingFenceLines.push(line);
-        return;
-      }
-      if (line.trim() === '') {
-        this.pendingFenceLines.push(line);
-        return;
-      }
-      const block = [...this.pendingFenceLines, line].join('\n');
-      const hadMarker = this.pendingFenceHadMarker;
-      this.pendingFenceLines = null;
-      this.pendingFenceHadMarker = false;
-      const text = hadMarker ? stripTaskOutcomeMarker(block) : block;
-      if (text) this.emit(`${text}\n`, out);
+      // 围栏里先攒着：要等看到第一行正经内容，才知道它是不是只装了标记的空围栏。
+      fence.lines.push(line);
+      if (line.includes(TASK_OUTCOME_MARKER)) fence.hadMarker = true;
+      if (fence.hadMarker || line.trim() === '') return;
+      this.fence = null;
+      this.emitBlock(fence.lines.join('\n'), false, out, true);
       return;
     }
 
-    if (!alreadyEmittedPartOfLine) {
-      const opening = matchOutcomeFenceOpen(line);
-      if (opening) {
-        this.pendingFenceLines = [line];
-        this.fenceChar = opening.char;
-        this.fenceLen = opening.len;
-        this.pendingFenceHadMarker = line.includes(OUTCOME_MARKER);
-        return;
-      }
+    const opening = alreadyEmittedPartOfLine ? null : findFenceOpening(line);
+    if (opening) {
+      this.fence = { opening, lines: [line], hadMarker: line.includes(TASK_OUTCOME_MARKER) };
+      return;
     }
 
-    if (line.includes(OUTCOME_MARKER)) {
-      const stripped = stripTaskOutcomeMarker(line);
-      if (stripped) {
-        this.emit(`${stripped}\n`, out);
-      } else if (alreadyEmittedPartOfLine) {
-        this.emit('\n', out);
-      } else if (this.atStart) {
-        this.droppedLeadingMarker = true;
-        this.leadingBlanks = '';
-      }
+    if (line.includes(TASK_OUTCOME_MARKER)) {
+      if (alreadyEmittedPartOfLine) this.emit('\n', out);
+      else if (this.atStart) this.droppedLeadingMarker = true;
       return;
     }
 
     if (this.atStart && !alreadyEmittedPartOfLine && line.trim() === '') {
-      if (!this.droppedLeadingMarker) {
-        this.leadingBlanks += `${line}\n`;
-      }
+      if (!this.droppedLeadingMarker) this.leadingBlanks += `${line}\n`;
       return;
     }
-
     this.emit(`${line}\n`, out);
   }
 
   private processIncompleteLine(out: string[]): void {
-    if (!this.partialLine) return;
+    const line = this.partialLine;
+    if (!line) return;
+    const couldBecomeMarker = line.includes(TASK_OUTCOME_MARKER) || outcomeMarkerPrefixTailLength(line) > 0;
 
-    if (this.pendingFenceLines !== null) {
-      if (
-        this.partialLine.trim() !== ''
-        && !this.partialLine.includes(OUTCOME_MARKER)
-        && markerPrefixTailLength(this.partialLine) === 0
-        && !couldBeClosingFencePrefix(this.partialLine, this.fenceChar)
-      ) {
-        const block = [...this.pendingFenceLines, this.partialLine].join('\n');
-        const hadMarker = this.pendingFenceHadMarker;
-        this.pendingFenceLines = null;
-        this.pendingFenceHadMarker = false;
-        this.partialLine = '';
-        this.emittedPrefixOnCurrentLine = true;
-        const text = hadMarker ? stripTaskOutcomeMarker(block) : block;
-        if (text) this.emit(text, out);
-      }
+    if (this.fence) {
+      if (couldBecomeMarker || line.trim() === '' || couldCloseFence(line, this.fence.opening.char)) return;
+      const fence = this.fence;
+      this.fence = null;
+      this.partialLine = '';
+      this.emittedPrefixOnCurrentLine = true;
+      this.emitBlock([...fence.lines, line].join('\n'), fence.hadMarker, out, false);
       return;
     }
 
-    if (this.partialLine.includes(OUTCOME_MARKER)) return;
-    if (!this.emittedPrefixOnCurrentLine && couldStartFenceLine(this.partialLine)) return;
+    if (line.includes(TASK_OUTCOME_MARKER)) return;
+    if (!this.emittedPrefixOnCurrentLine && couldStartFence(line)) return;
 
-    const tail = markerPrefixTailLength(this.partialLine);
-    const safe = tail > 0 ? this.partialLine.slice(0, this.partialLine.length - tail) : this.partialLine;
+    const tail = outcomeMarkerPrefixTailLength(line);
+    const safe = tail > 0 ? line.slice(0, -tail) : line;
     if (!safe) return;
+    // 这一行还一个字没放出去时，开头的空白可能是标记前面的缩进，扣着等下一段。
     if (!this.emittedPrefixOnCurrentLine && safe.trim() === '') return;
-
     this.emit(safe, out);
     this.emittedPrefixOnCurrentLine = true;
-    this.partialLine = tail > 0 ? this.partialLine.slice(this.partialLine.length - tail) : '';
+    this.partialLine = tail > 0 ? line.slice(-tail) : '';
   }
 }
 
 interface StreamSlot {
   buffer: DeltaOutcomeBuffer;
-  lastEvent: AgentEvent | null;
-  lastEventEmitted: boolean;
+  /** 最近一段还没放完文字的增量：扣着的文字挂在它后面补发。 */
+  pending: TextEvent | null;
+  /** pending 那段增量已经发出过一部分。 */
+  pendingPartlyEmitted: boolean;
 }
 
-function flushSlot(slot: StreamSlot): AgentEvent | null {
-  const remaining = slot.buffer.flush();
-  const base = slot.lastEvent;
-  const alreadyEmitted = slot.lastEventEmitted;
-  slot.lastEvent = null;
-  slot.lastEventEmitted = false;
-  if (!remaining || !base) return null;
-
-  if (base.type === 'message_delta') {
-    const { deltaSeq, ...rest } = base.data;
-    const data = alreadyEmitted
-      ? { ...rest, text: remaining }
-      : { ...rest, ...(deltaSeq !== undefined ? { deltaSeq } : {}), text: remaining };
-    return { ...base, data };
-  }
-  if (base.type === 'stream_chunk' || base.type === 'stream_reasoning') {
-    return { ...base, data: { ...base.data, content: remaining } };
-  }
-  return null;
-}
-
-/** TaskManager.handleAgentEvent 的出口过滤：缓冲/剥除流式与整条消息中的结局标记。 */
+/** TaskManager.handleAgentEvent 的出口：返回该按顺序转发、落库的事件（可能为空，也可能多于一条）。 */
 export class BackgroundRunEventFilter {
   private streamsByKey = new Map<string, Map<string, StreamSlot>>();
 
   apply(eventKey: string, event: AgentEvent): AgentEvent[] {
-    if (event.type === 'turn_start') {
-      this.streamsByKey.delete(eventKey);
-      return [event];
-    }
-
-    if (event.type === 'message_delta' && event.data.role === 'assistant') {
-      const slotKey = `delta:${event.data.path}|${event.data.turnId ?? ''}|${event.data.messageId ?? ''}`;
-      const slot = this.getOrCreateSlot(eventKey, slotKey);
-      if (event.data.op === 'replace') {
-        slot.buffer.reset();
-        slot.lastEvent = null;
-        slot.lastEventEmitted = false;
-        const text = stripTaskOutcomeMarker(event.data.text);
-        return text === event.data.text ? [event] : [{ ...event, data: { ...event.data, text } }];
+    switch (event.type) {
+      case 'turn_start':
+        return [...this.flushKey(eventKey), event];
+      case 'message_delta': {
+        if (event.data.role !== 'assistant') return [event];
+        const slot = this.slot(eventKey, `delta:${event.data.path}|${event.data.turnId ?? ''}|${event.data.messageId ?? ''}`);
+        if (event.data.op === 'replace') slot.buffer.reset();
+        const emitted = this.buffered(slot, event, event.data.text);
+        if (emitted === undefined) return [event];
+        return emitted ? [{ ...event, data: { ...event.data, text: emitted } }] : [];
       }
-      const emitted = slot.buffer.push(event.data.text);
-      slot.lastEvent = event;
-      if (!emitted) {
-        slot.lastEventEmitted = false;
-        return [];
+      case 'stream_chunk':
+      case 'stream_reasoning': {
+        const slot = this.slot(eventKey, `${event.type}:${event.data.turnId ?? ''}`);
+        const emitted = this.buffered(slot, event, event.data.content ?? '');
+        if (emitted === undefined) return [event];
+        return emitted ? [{ ...event, data: { ...event.data, content: emitted } }] : [];
       }
-      slot.lastEventEmitted = true;
-      return emitted === event.data.text ? [event] : [{ ...event, data: { ...event.data, text: emitted } }];
-    }
-
-    if (event.type === 'stream_chunk' || event.type === 'stream_reasoning') {
-      const slotKey = `${event.type}:${event.data.turnId ?? ''}`;
-      const slot = this.getOrCreateSlot(eventKey, slotKey);
-      const emitted = slot.buffer.push(event.data.content);
-      slot.lastEvent = event;
-      if (!emitted) {
-        slot.lastEventEmitted = false;
-        return [];
+      case 'message': {
+        const flushed = this.flushKey(eventKey);
+        const data = withoutTaskOutcomeMarker(event.data);
+        return [...flushed, data === event.data ? event : { ...event, data }];
       }
-      slot.lastEventEmitted = true;
-      return emitted === event.data.content ? [event] : [{ ...event, data: { ...event.data, content: emitted } }];
+      case 'message_snapshot': {
+        const data = stripTaskOutcomeSnapshot(event.data);
+        if (!data || data === event.data) return [event];
+        return [{ ...event, data }];
+      }
+      case 'turn_end':
+      case 'agent_complete':
+      case 'agent_cancelled':
+      case 'error':
+        return [...this.flushKey(eventKey), event];
+      default:
+        return [event];
     }
-
-    if (event.type === 'message') {
-      const flushed = this.flushKey(eventKey);
-      const data = withoutTaskOutcomeMarker(event.data);
-      const nextEvent: AgentEvent = data === event.data ? event : { ...event, data };
-      return [...flushed, nextEvent];
-    }
-
-    if (event.type === 'message_snapshot') {
-      const data = stripTaskOutcomeSnapshot(event.data);
-      if (!data || data === event.data) return [event];
-      return [{ ...event, data }];
-    }
-
-    if (
-      event.type === 'turn_end'
-      || event.type === 'agent_complete'
-      || event.type === 'agent_cancelled'
-      || event.type === 'error'
-    ) {
-      const flushed = this.flushKey(eventKey);
-      return [...flushed, event];
-    }
-
-    return [event];
   }
 
   clear(eventKey: string): void {
     this.streamsByKey.delete(eventKey);
   }
 
-  private getOrCreateSlot(eventKey: string, slotKey: string): StreamSlot {
+  private slot(eventKey: string, slotKey: string): StreamSlot {
     let slots = this.streamsByKey.get(eventKey);
     if (!slots) {
       slots = new Map();
       this.streamsByKey.set(eventKey, slots);
     }
-    let slot = slots.get(slotKey);
-    if (!slot) {
-      slot = { buffer: new DeltaOutcomeBuffer(), lastEvent: null, lastEventEmitted: false };
-      slots.set(slotKey, slot);
+    let current = slots.get(slotKey);
+    if (!current) {
+      current = { buffer: new DeltaOutcomeBuffer(), pending: null, pendingPartlyEmitted: false };
+      slots.set(slotKey, current);
     }
-    return slot;
+    return current;
   }
 
+  /** 把一段增量喂进缓冲，返回现在能放行的文字；空增量不碰缓冲（返回 undefined），原样放行。 */
+  private buffered(slot: StreamSlot, event: TextEvent, chunk: string): string | undefined {
+    if (chunk === '') return undefined;
+    const emitted = slot.buffer.push(chunk);
+    slot.pending = event;
+    slot.pendingPartlyEmitted = emitted.length > 0;
+    return emitted;
+  }
+
+  /** 这一路流结束：把扣着的文字补发出去；调用方接着处理触发收尾的那条事件。 */
   private flushKey(eventKey: string): AgentEvent[] {
     const slots = this.streamsByKey.get(eventKey);
     this.streamsByKey.delete(eventKey);
     if (!slots) return [];
     const flushed: AgentEvent[] = [];
     for (const slot of slots.values()) {
-      const event = flushSlot(slot);
-      if (event) flushed.push(event);
+      const remaining = slot.buffer.flush();
+      const base = slot.pending;
+      if (!remaining || !base) continue;
+      if (base.type === 'message_delta') {
+        const { deltaSeq, op, ...rest } = base.data;
+        // 原增量已经发出去过一部分：补发的尾巴不带序号、按追加算，渲染端不会当成重放丢掉。
+        const data = slot.pendingPartlyEmitted
+          ? { ...rest, op: 'append' as const, text: remaining }
+          : { ...rest, op, ...(deltaSeq !== undefined ? { deltaSeq } : {}), text: remaining };
+        flushed.push({ ...base, data });
+      } else {
+        flushed.push({ ...base, data: { ...base.data, content: remaining } });
+      }
     }
     return flushed;
   }

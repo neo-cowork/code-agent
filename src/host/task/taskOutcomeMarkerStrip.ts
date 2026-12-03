@@ -1,12 +1,18 @@
 // ============================================================================
-// taskOutcomeMarkerStrip - 无运行时依赖的 __NEO_TASK_OUTCOME__ 剥除原语
-// 放在叶子模块供 streamSnapshot / backgroundRunOutcome / backgroundRunEventFilter 共享，
-// 避免把 taskDeliveryVerdict / toolResolver / services/core 引入轻量级运行态恢复链。
+// taskOutcomeMarkerStrip - 后台助手结局标记（__NEO_TASK_OUTCOME__）的剥除原语
+// 后台助手最后一条回复的第一行是这条内部协议标记；host 读完结局后要把它从一切对外文字里去掉
+// （落库的消息、转发的事件、流式快照、遥测里的模型原文）。
+// 本模块零运行时依赖：会话、快照、遥测这些轻量模块都要用，不能把 task 层别的依赖带进去。
 // ============================================================================
+
+import type { Message } from '../../shared/contract';
 
 export const TASK_OUTCOME_MARKER = '__NEO_TASK_OUTCOME__';
 
-export function matchOutcomeFenceOpen(line: string): { char: '`' | '~'; len: number } | null {
+export type FenceOpening = { char: '`' | '~'; len: number };
+
+/** 这一行是不是代码块围栏的开头（Markdown 写法：三个及以上的反引号或波浪号）。 */
+export function findFenceOpening(line: string): FenceOpening | null {
   const backtick = /^\s*(`{3,})[^`]*$/.exec(line);
   if (backtick) return { char: '`', len: backtick[1].length };
   const tilde = /^\s*(~{3,}).*$/.exec(line);
@@ -14,38 +20,38 @@ export function matchOutcomeFenceOpen(line: string): { char: '`' | '~'; len: num
   return null;
 }
 
-export function isOutcomeFenceClose(line: string, char: '`' | '~', len: number): boolean {
+export function isFenceClosing(line: string, opening: FenceOpening): boolean {
   const trimmed = line.trim();
-  if (trimmed.length < len) return false;
+  if (trimmed.length < opening.len) return false;
   for (let i = 0; i < trimmed.length; i++) {
-    if (trimmed[i] !== char) return false;
+    if (trimmed[i] !== opening.char) return false;
   }
   return true;
 }
 
-export function markerPrefixTailLength(text: string): number {
+/** 文本末尾可能是标记开头的最长字符数；这一截要等后面的文字到了才知道是不是标记。 */
+export function outcomeMarkerPrefixTailLength(text: string): number {
   const maxLen = Math.min(text.length, TASK_OUTCOME_MARKER.length - 1);
   for (let len = maxLen; len >= 1; len--) {
-    if (TASK_OUTCOME_MARKER.startsWith(text.slice(text.length - len))) {
-      return len;
-    }
+    if (TASK_OUTCOME_MARKER.startsWith(text.slice(text.length - len))) return len;
   }
   return 0;
 }
 
-export function dropOutcomeMarkerLines(source: string): string {
+/**
+ * 含标记的行整行去掉。标记独占一个代码块围栏时（去掉标记后围栏里只剩空白），围栏两行也一起去掉，
+ * 否则会给用户留下一个空代码块。
+ */
+function dropOutcomeMarkerLines(source: string): string {
   const lines = source.split('\n');
   const kept: string[] = [];
-  let fence: { openLine: string; char: '`' | '~'; len: number; inner: string[]; hadMarker: boolean } | null = null;
+  let fence: { opening: FenceOpening; open: string; inner: string[]; hadMarker: boolean } | null = null;
 
-  const flushFence = (closeLine?: string): void => {
+  const closeFence = (closeLine?: string): void => {
     if (!fence) return;
-    const isEmpty = fence.inner.every((l) => l.trim() === '');
-    if (!(fence.hadMarker && isEmpty)) {
-      const openLine = fence.openLine.includes(TASK_OUTCOME_MARKER)
-        ? fence.char.repeat(fence.len)
-        : fence.openLine;
-      kept.push(openLine, ...fence.inner);
+    const markerOnly = fence.hadMarker && fence.inner.every((line) => line.trim() === '');
+    if (!markerOnly) {
+      kept.push(fence.open, ...fence.inner);
       if (closeLine !== undefined) kept.push(closeLine);
     }
     fence = null;
@@ -53,40 +59,86 @@ export function dropOutcomeMarkerLines(source: string): string {
 
   for (const line of lines) {
     if (fence) {
-      if (isOutcomeFenceClose(line, fence.char, fence.len)) {
-        flushFence(line);
-        continue;
-      }
-      if (line.includes(TASK_OUTCOME_MARKER)) {
+      if (isFenceClosing(line, fence.opening)) {
+        closeFence(line);
+      } else if (line.includes(TASK_OUTCOME_MARKER)) {
         fence.hadMarker = true;
-        continue;
+      } else {
+        fence.inner.push(line);
       }
-      fence.inner.push(line);
       continue;
     }
-
-    const opening = matchOutcomeFenceOpen(line);
+    const opening = findFenceOpening(line);
     if (opening) {
-      fence = { openLine: line, char: opening.char, len: opening.len, inner: [], hadMarker: line.includes(TASK_OUTCOME_MARKER) };
-      continue;
+      fence = { opening, open: line, inner: [], hadMarker: line.includes(TASK_OUTCOME_MARKER) };
+    } else if (!line.includes(TASK_OUTCOME_MARKER)) {
+      kept.push(line);
     }
-
-    if (line.includes(TASK_OUTCOME_MARKER)) continue;
-    kept.push(line);
   }
-  flushFence();
+  closeFence();
   return kept.join('\n');
 }
 
-/** 剥掉进行中流式快照里的完整结局标记行及尾部未完的标记前缀，避免重水合/切会话时露出半截标记。 */
+/** 剥掉含结局标记的行；文本里没有标记时原样返回。 */
+export function stripTaskOutcomeMarker(text: string): string {
+  if (!text.includes(TASK_OUTCOME_MARKER)) return text;
+  return dropOutcomeMarkerLines(text).trim();
+}
+
+/** 进行中的流式文本：除了完整标记行，末尾那半截可能是标记的文字也先不显示。 */
 export function stripStreamingTaskOutcomeMarker(text: string, isFinal = false): string {
-  const stripped = text.includes(TASK_OUTCOME_MARKER) ? dropOutcomeMarkerLines(text).trim() : text;
+  const stripped = stripTaskOutcomeMarker(text);
   if (isFinal) return stripped;
-  const tail = markerPrefixTailLength(stripped);
+  const tail = outcomeMarkerPrefixTailLength(stripped);
   if (tail === 0) return stripped;
-  const withoutTail = stripped.slice(0, stripped.length - tail);
-  const nonBlank = withoutTail.split('\n').filter((l) => l.trim() !== '');
-  if (nonBlank.length === 0) return '';
-  if (nonBlank.length === 1 && matchOutcomeFenceOpen(nonBlank[0])) return '';
-  return withoutTail;
+  const head = stripped.slice(0, stripped.length - tail);
+  const nonBlank = head.split('\n').filter((line) => line.trim() !== '');
+  // 切掉半截标记后只剩一个开围栏：这个围栏同样先不显示。
+  if (nonBlank.length === 1 && findFenceOpening(nonBlank[0])) return '';
+  return head;
+}
+
+function cloneWithPropertyDescriptors<T extends object>(source: T): T {
+  return Object.create(Object.getPrototypeOf(source) as object | null, Object.getOwnPropertyDescriptors(source)) as T;
+}
+
+/**
+ * 助手消息去掉结局标记后的副本：正文、分段正文、思考原文里的标记行都剥掉。
+ * 需要改时返回新对象，绝不原地改调用方传入的消息（编排器内存里那份还要留给结局判定读标记）；
+ * 没有标记时返回原对象。不可枚举属性原样带过去（含「已由上下文装配落库」的 symbol 标记）。
+ * 没带 role 的补丁按助手正文处理。
+ */
+export function withoutTaskOutcomeMarker<T extends Partial<Message>>(message: T): T {
+  if (message.role !== undefined && message.role !== 'assistant') return message;
+
+  const content = typeof message.content === 'string' ? stripTaskOutcomeMarker(message.content) : message.content;
+  const thinking = typeof message.thinking === 'string' ? stripTaskOutcomeMarker(message.thinking) : message.thinking;
+  const reasoning = typeof message.reasoning === 'string' ? stripTaskOutcomeMarker(message.reasoning) : message.reasoning;
+
+  let contentParts = message.contentParts;
+  if (message.contentParts) {
+    const nextParts: NonNullable<Message['contentParts']> = [];
+    let partsChanged = false;
+    for (const part of message.contentParts) {
+      if (part.type !== 'text') {
+        nextParts.push(part);
+        continue;
+      }
+      const text = stripTaskOutcomeMarker(part.text);
+      partsChanged ||= text !== part.text;
+      if (text) nextParts.push(text === part.text ? part : { ...part, text });
+    }
+    if (partsChanged) contentParts = nextParts;
+  }
+
+  if (content === message.content && thinking === message.thinking && reasoning === message.reasoning && contentParts === message.contentParts) {
+    return message;
+  }
+
+  const copy = cloneWithPropertyDescriptors(message);
+  if (content !== message.content) copy.content = content;
+  if (thinking !== message.thinking) copy.thinking = thinking;
+  if (reasoning !== message.reasoning) copy.reasoning = reasoning;
+  if (contentParts !== message.contentParts) copy.contentParts = contentParts;
+  return copy;
 }

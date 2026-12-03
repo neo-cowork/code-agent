@@ -5,11 +5,8 @@ import path from 'path';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import type { AgentEvent, Message } from '../../../src/shared/contract';
+import type { TelemetryModelCall } from '../../../src/shared/contract/telemetry';
 import type { TaskManagerEvent } from '../../../src/host/task/taskManagerTypes';
-import { DatabaseService } from '../../../src/host/services/core/databaseService';
-import { applySchema } from '../../../src/host/services/core/database/schema';
-import { applySessionsMigrations } from '../../../src/host/services/core/database/migrations';
-import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
 
 const MARKER = '__NEO_TASK_OUTCOME__';
 const PERSISTED_BY_CONTEXT_ASSEMBLY = Symbol.for('code-agent.contextAssembly.persistedMessage');
@@ -92,12 +89,9 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
   AgentOrchestrator: class {
     private sessionId = '';
     private messages: Message[] = [];
-    private readonly onEvent: (event: AgentEvent) => Promise<void>;
     private readonly runner = runtime.scriptedRuns.shift();
 
-    constructor(config: { onEvent: (event: AgentEvent) => Promise<void> }) {
-      this.onEvent = config.onEvent;
-    }
+    constructor(private readonly config: { onEvent: (event: AgentEvent) => Promise<void> }) {}
 
     setSessionId = (id: string) => { this.sessionId = id; };
     setMessages = (msgs: Message[]) => { this.messages = [...msgs]; };
@@ -109,56 +103,152 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
 
     sendMessage = async () => {
       if (!this.runner) return;
-      await this.runner({
-        sessionId: this.sessionId,
-        onEvent: this.onEvent,
-        messages: this.messages,
-      });
+      await this.runner({ sessionId: this.sessionId, onEvent: this.config.onEvent, messages: this.messages });
     };
   },
 }));
 
 import { stripTaskOutcomeMarker } from '../../../src/host/task/backgroundRunOutcome';
+import { BackgroundRunEventFilter } from '../../../src/host/task/backgroundRunEventFilter';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SessionManager } from '../../../src/host/services/infra/sessionManager';
-import { saveStreamSnapshot, loadStreamSnapshot, getStreamSnapshotPath } from '../../../src/host/session/streamSnapshot';
+import { getStreamSnapshotPath, loadStreamSnapshot, saveStreamSnapshot } from '../../../src/host/session/streamSnapshot';
+import { redactTelemetryModelCall } from '../../../src/host/telemetry/telemetryCollectorQueries';
+import { DatabaseService } from '../../../src/host/services/core/databaseService';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { applySessionsMigrations } from '../../../src/host/services/core/database/migrations';
+import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
 
 const noopLogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
-function markPersistedByContextAssembly(msg: Message): Message {
-  Object.defineProperty(msg, PERSISTED_BY_CONTEXT_ASSEMBLY, {
-    value: true,
-    enumerable: false,
-    configurable: true,
-  });
-  return msg;
+function markPersistedByContextAssembly(message: Message): Message {
+  Object.defineProperty(message, PERSISTED_BY_CONTEXT_ASSEMBLY, { value: true, enumerable: false, configurable: true });
+  return message;
 }
 
-describe('stripTaskOutcomeMarker helper', () => {
-  it('strips marker on line 1 and leaves user-facing body', () => {
+describe('stripTaskOutcomeMarker (public helper)', () => {
+  it('strips a marker on line 1 and keeps the text written for the user', () => {
     expect(stripTaskOutcomeMarker(`${MARKER}{"status":"done","reason":"ok"}\n周报已写好。`)).toBe('周报已写好。');
   });
 
-  it('strips marker after blank lines or inside a ``` fence and drops the now-empty fence', () => {
+  it('strips a marker after blank lines or inside a ``` fence, dropping the fence that became empty', () => {
     expect(stripTaskOutcomeMarker(`\n\n${MARKER}{"status":"done"}\n\n周报已写好。`)).toBe('周报已写好。');
     expect(stripTaskOutcomeMarker(`\`\`\`json\n${MARKER}{"status":"done","reason":"ok"}\n\`\`\`\n周报已写好。`)).toBe('周报已写好。');
     expect(stripTaskOutcomeMarker(`\n\`\`\`\n\n${MARKER}{"status":"done"}\n\n\`\`\`\n\n周报已写好。`)).toBe('周报已写好。');
-    // Non-empty fence keeps its non-marker code; unrelated empty fence is untouched.
+    // A fence that still has code of its own stays; an empty fence the model wrote on purpose stays too.
     expect(stripTaskOutcomeMarker(`\`\`\`js\n${MARKER}{"status":"done"}\nconst a = 1;\n\`\`\``)).toBe('```js\nconst a = 1;\n```');
     expect(stripTaskOutcomeMarker(`${MARKER}{"status":"done"}\n\`\`\`\n\`\`\`\n正文`)).toBe('```\n```\n正文');
   });
 
-  it('strips marker with broken JSON', () => {
+  it('strips a marker followed by broken JSON', () => {
     expect(stripTaskOutcomeMarker(`${MARKER}{not valid json\n周报已写好。`)).toBe('周报已写好。');
     expect(stripTaskOutcomeMarker(`\`\`\`\n${MARKER}{broken\n\`\`\`\n周报已写好。`)).toBe('周报已写好。');
   });
 
-  it('leaves normal text without marker untouched', () => {
+  it('returns text without the marker exactly as given', () => {
     expect(stripTaskOutcomeMarker('  普通正文\n第二行  ')).toBe('  普通正文\n第二行  ');
   });
 });
 
-describe('Task outcome marker stripping across SessionManager, TaskManager, and stream snapshots', () => {
+describe('event filter on a streamed reply', () => {
+  const DONE = `${MARKER}{"status":"done"}`;
+
+  function stream(chunks: string[]): string {
+    const filter = new BackgroundRunEventFilter();
+    let deltaSeq = 1;
+    const emitted: string[] = [];
+    const forward = (events: AgentEvent[]) => {
+      for (const event of events) {
+        expect(JSON.stringify(event)).not.toContain(MARKER);
+        if (event.type === 'message_delta') emitted.push(event.data.text);
+      }
+    };
+    for (const chunk of chunks) {
+      forward(filter.apply('run-1', {
+        type: 'message_delta',
+        data: { role: 'assistant', path: 'content', op: 'append', text: chunk, turnId: 'turn-1', messageId: 'msg-1', deltaSeq: deltaSeq++ },
+      }));
+    }
+    forward(filter.apply('run-1', { type: 'turn_end', data: { turnId: 'turn-1' } }));
+    return emitted.join('');
+  }
+
+  function splitEverywhere(text: string, widths: number[]): string[] {
+    const chunks: string[] = [];
+    for (let i = 0; i < text.length; i += widths[i % widths.length]) chunks.push(text.slice(i, i + widths[i % widths.length]));
+    return chunks;
+  }
+
+  it.each([
+    ['marker on line 1', `${DONE}\n周报已生成。`, '周报已生成。'],
+    ['blank lines then marker', `\n\n${DONE}\n\n周报已经做好了，放在 weekly.md。`, '周报已经做好了，放在 weekly.md。'],
+    ['marker inside a ``` fence', `\n\`\`\`json\n${DONE}\n\`\`\`\n\n周报已生成。`, '周报已生成。'],
+    ['broken JSON after the marker', `${MARKER}{"status":"done", broken\n周报已生成。`, '周报已生成。'],
+    ['marker on a later line', `先说明一句。\n${DONE}\n周报已生成。`, '先说明一句。\n周报已生成。'],
+  ])('%s: streamed text equals the stored text whatever the chunk boundaries', (_name, text, expected) => {
+    expect(stream(splitEverywhere(text, [1]))).toBe(expected);
+    expect(stream(splitEverywhere(text, [2, 5, 1, 11]))).toBe(expected);
+    expect(stream(splitEverywhere(text, [3, 1, 7]))).toBe(expected);
+    expect(stream([text])).toBe(expected);
+  });
+
+  it('a marker that starts mid-line drops the rest of that line and never leaks', () => {
+    // The part of the line that already went out stays; the marker and what follows it on that line do not.
+    expect(stream([`正文 ${DONE} 同一行\n下一行`])).toBe('下一行');
+    expect(stream(splitEverywhere(`正文 ${DONE} 同一行\n下一行`, [1]))).toBe('正文 \n下一行');
+    expect(stream(splitEverywhere(`正文 ${DONE} 同一行\n下一行`, [2, 5, 1, 11]))).not.toContain(MARKER);
+  });
+
+  it('marker split across two message_delta chunks never leaves in either chunk', () => {
+    const filter = new BackgroundRunEventFilter();
+    const delta = (text: string, deltaSeq: number): AgentEvent => ({
+      type: 'message_delta',
+      data: { role: 'assistant', path: 'content', op: 'append', text, turnId: 'turn-1', messageId: 'msg-1', deltaSeq },
+    });
+    expect(filter.apply('run-1', delta('__NEO_TASK_', 1))).toEqual([]);
+    expect(filter.apply('run-1', delta('OUTCOME__{"status":"done"}\n周报已生成。', 2))).toEqual([delta('周报已生成。', 2)]);
+    const tail = filter.apply('run-1', { type: 'turn_end', data: { turnId: 'turn-1' } });
+    expect(tail).toEqual([{ type: 'turn_end', data: { turnId: 'turn-1' } }]);
+  });
+
+  it('keeps a held tail and re-sends it without a sequence number so the renderer does not drop it', () => {
+    const filter = new BackgroundRunEventFilter();
+    const delta = (text: string, deltaSeq: number): AgentEvent => ({
+      type: 'message_delta',
+      data: { role: 'assistant', path: 'content', op: 'append', text, turnId: 'turn-1', messageId: 'msg-1', deltaSeq },
+    });
+    expect(filter.apply('run-1', delta('周报在 weekly_', 1))).toEqual([delta('周报在 weekly', 1)]);
+    expect(filter.apply('run-1', { type: 'turn_end', data: { turnId: 'turn-1' } })).toEqual([
+      { type: 'message_delta', data: { role: 'assistant', path: 'content', op: 'append', text: '_', turnId: 'turn-1', messageId: 'msg-1' } },
+      { type: 'turn_end', data: { turnId: 'turn-1' } },
+    ]);
+  });
+
+  it('random chunking: text without the marker comes out byte for byte, text with it never leaks', () => {
+    let seed = 20261203;
+    const next = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const pieces = ['正文', ' ', '\n', '\n\n', '  ', '__', 'NEO', '_TASK_', 'OUTCOME__', '{"status":"done"}', '```', '```js', '~~~', '`', '~~', 'x_', '_', 'a b', '周报\n'];
+    for (let round = 0; round < 600; round++) {
+      let text = '';
+      const pieceCount = 1 + Math.floor(next() * 12);
+      for (let i = 0; i < pieceCount; i++) text += pieces[Math.floor(next() * pieces.length)];
+      const chunks: string[] = [];
+      for (let at = 0; at < text.length;) {
+        const end = Math.min(text.length, at + 1 + Math.floor(next() * 6));
+        chunks.push(text.slice(at, end));
+        at = end;
+      }
+      const streamed = stream(chunks);
+      expect(streamed).not.toContain(MARKER);
+      if (!text.includes(MARKER)) expect(streamed).toBe(text);
+    }
+  });
+});
+
+describe('task outcome marker across SessionManager, TaskManager, stream snapshots and telemetry', () => {
   let tmpDir: string;
   let workspaceDir: string;
   let previousDataDir: string | undefined;
@@ -203,134 +293,110 @@ describe('Task outcome marker stripping across SessionManager, TaskManager, and 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  function readRawDbMessages(sessionId: string): Array<{ id: string; role: string; content: string; content_parts: string | null; thinking: string | null }> {
+  function storedRows(): Array<{ id: string; role: string; content: string; content_parts: string | null; thinking: string | null }> {
     return conn
       .prepare('SELECT id, role, content, content_parts, thinking FROM messages WHERE session_id = ?')
-      .all(sessionId) as Array<{ id: string; role: string; content: string; content_parts: string | null; thinking: string | null }>;
+      .all('s1') as Array<{ id: string; role: string; content: string; content_parts: string | null; thinking: string | null }>;
   }
 
-  it('SessionManager.addMessageToSession and updateMessage strip on a copy without mutating caller or leaking to cache/DB', async () => {
-    await sessionManager.getSession('s1'); // warm sessionCache
-    const callerMsg: Message = {
+  it('SessionManager.addMessageToSession and updateMessage store a stripped copy and leave the caller object untouched', async () => {
+    const callerMessage: Message = {
       id: 'm-add',
       role: 'assistant',
       content: `${MARKER}{"status":"done","reason":"完成"}\n正文内容`,
       contentParts: [{ type: 'text', text: `${MARKER}{"status":"done","reason":"完成"}\n正文内容` }],
-      thinking: `plan:\n${MARKER}{"status":"done"}\nready`,
+      thinking: `先想一下。\n${MARKER}{"status":"done"}\n可以了`,
       isMeta: true,
       timestamp: 100,
     };
 
-    await sessionManager.addMessageToSession('s1', callerMsg);
+    await sessionManager.addMessageToSession('s1', callerMessage);
 
-    // Caller's in-memory message is untouched so resolveBackgroundRunTerminal can still read the marker.
-    expect(callerMsg.content).toContain(MARKER);
-    expect(callerMsg.contentParts?.[0]?.type === 'text' ? callerMsg.contentParts[0].text : '').toContain(MARKER);
-    expect(callerMsg.thinking).toContain(MARKER);
+    // The caller's message keeps the marker: resolveBackgroundRunTerminal still reads it from the orchestrator's copy.
+    expect(callerMessage.content).toBe(`${MARKER}{"status":"done","reason":"完成"}\n正文内容`);
+    expect(callerMessage.contentParts?.[0]).toEqual({ type: 'text', text: callerMessage.content });
+    expect(callerMessage.thinking).toContain(MARKER);
 
-    // DB and cache hold the stripped copy.
-    const rowsAfterAdd = readRawDbMessages('s1');
-    expect(rowsAfterAdd).toHaveLength(1);
-    expect(rowsAfterAdd[0].content).toBe('正文内容');
-    expect(rowsAfterAdd[0].content_parts).not.toContain(MARKER);
-    expect(rowsAfterAdd[0].thinking).not.toContain(MARKER);
-    const cachedAfterAdd = await sessionManager.getSession('s1');
-    expect(cachedAfterAdd?.messages[0].content).toBe('正文内容');
+    // The database row and the session cache hold the stripped copy.
+    expect(storedRows()).toEqual([
+      { id: 'm-add', role: 'assistant', content: '正文内容', content_parts: JSON.stringify([{ type: 'text', text: '正文内容' }]), thinking: '先想一下。\n可以了' },
+    ]);
+    expect((await sessionManager.getSession('s1'))?.messages).toEqual([expect.objectContaining({ id: 'm-add', content: '正文内容' })]);
 
-    // updateMessage also strips on a copy without mutating the caller's patch.
     const callerPatch: Partial<Message> = {
       content: `\`\`\`json\n${MARKER}{"status":"failed","reason":"缺文件"}\n\`\`\`\n更新后的说明`,
-      reasoning: `check ${MARKER}{"status":"failed"}\n原因说明`,
+      reasoning: `核对 ${MARKER}{"status":"failed"}\n原因说明`,
     };
     await sessionManager.updateMessage('m-add', callerPatch);
     expect(callerPatch.content).toContain(MARKER);
     expect(callerPatch.reasoning).toContain(MARKER);
 
-    const rowsAfterUpdate = readRawDbMessages('s1');
-    expect(rowsAfterUpdate[0].content).toBe('更新后的说明');
-    expect(rowsAfterUpdate[0].thinking).toBe('原因说明');
-    const cachedAfterUpdate = await sessionManager.getSession('s1');
-    expect(cachedAfterUpdate?.messages[0].content).toBe('更新后的说明');
+    expect(storedRows()[0]).toMatchObject({ content: '更新后的说明', thinking: '原因说明' });
+    expect((await sessionManager.getSession('s1'))?.messages[0]).toMatchObject({ content: '更新后的说明' });
 
-    // User messages quoting the marker are preserved untouched.
-    await sessionManager.addMessageToSession('s1', {
-      id: 'm-user',
-      role: 'user',
-      content: `why did ${MARKER} show up?`,
-      timestamp: 101,
-    });
-    const userRow = readRawDbMessages('s1').find((r) => r.id === 'm-user');
-    expect(userRow?.content).toBe(`why did ${MARKER} show up?`);
+    // Messages that are not the assistant's are stored exactly as given.
+    await sessionManager.addMessageToSession('s1', { id: 'm-user', role: 'user', content: `为什么出现了 ${MARKER}？`, timestamp: 101 });
+    expect(storedRows().find((row) => row.id === 'm-user')?.content).toBe(`为什么出现了 ${MARKER}？`);
   });
 
   async function runScriptedBackgroundTask(input: {
     taskId: string;
     deltas: Array<{ path?: 'content' | 'reasoning'; text: string }>;
     finalMessage: Message;
-    persistViaOrchestrator?: boolean;
-    secondMessageInTurn?: Message;
+    /** True = the orchestrator persists the message itself (the real flow); false = only TaskManager's event path persists it. */
+    persistedByOrchestrator: boolean;
+    laterMessageInTurn?: Message;
   }) {
-    const forwardedToOnAgentEvent: AgentEvent[] = [];
-    const forwardedToObserver: AgentEvent[] = [];
+    const forwarded: AgentEvent[] = [];
+    const observed: AgentEvent[] = [];
     const terminalEvents: TaskManagerEvent[] = [];
-    const taskManagerAddPayloads: unknown[] = [];
-    const taskManagerUpdatePayloads: unknown[] = [];
+    const addPayloads: unknown[] = [];
+    const updatePayloads: unknown[] = [];
 
-    const origAdd = sessionManager.addMessageToSession.bind(sessionManager);
-    const origUpdate = sessionManager.updateMessage.bind(sessionManager);
-    let insideOrchestratorPersist = false;
-    const addSpy = vi.spyOn(sessionManager, 'addMessageToSession').mockImplementation(async (sid, msg) => {
-      if (!insideOrchestratorPersist) taskManagerAddPayloads.push(msg);
-      return origAdd(sid, msg);
+    const originalAdd = sessionManager.addMessageToSession.bind(sessionManager);
+    const originalUpdate = sessionManager.updateMessage.bind(sessionManager);
+    let orchestratorPersisting = false;
+    const addSpy = vi.spyOn(sessionManager, 'addMessageToSession').mockImplementation(async (id, message) => {
+      if (!orchestratorPersisting) addPayloads.push(message);
+      return originalAdd(id, message);
     });
-    const updateSpy = vi.spyOn(sessionManager, 'updateMessage').mockImplementation(async (id, patch) => {
-      if (!insideOrchestratorPersist) taskManagerUpdatePayloads.push(patch);
-      return origUpdate(id, patch);
+    const updateSpy = vi.spyOn(sessionManager, 'updateMessage').mockImplementation(async (id, updates) => {
+      if (!orchestratorPersisting) updatePayloads.push(updates);
+      return originalUpdate(id, updates);
     });
 
     try {
       const manager = new TaskManager({ maxConcurrentTasks: 1 });
-      manager.initialize({
-        configService: {} as never,
-        onAgentEvent: (_sid, event) => { forwardedToOnAgentEvent.push(event); },
-      });
-      manager.observeAgentEvents((_sid, event) => { forwardedToObserver.push(event); });
+      manager.initialize({ configService: {} as never, onAgentEvent: (_sessionId, event) => { forwarded.push(event); } });
+      manager.observeAgentEvents((_sessionId, event) => { observed.push(event); });
       manager.on('event', (event: TaskManagerEvent) => {
-        if (event.type === 'task_completed' || event.type === 'task_error' || event.type === 'task_cancelled') {
-          terminalEvents.push(event);
-        }
+        if (event.type === 'task_completed' || event.type === 'task_error' || event.type === 'task_cancelled') terminalEvents.push(event);
       });
 
       runtime.scriptedRuns.push(async ({ sessionId, onEvent, messages }) => {
         const turnId = `turn-${input.taskId}`;
-        await onEvent({ type: 'turn_start', data: { turnId, isMeta: true } });
-        let seq = 1;
+        await onEvent({ type: 'turn_start', data: { turnId } });
+        let deltaSeq = 1;
         for (const chunk of input.deltas) {
           await onEvent({
             type: 'message_delta',
             data: {
-              role: 'assistant',
-              path: chunk.path ?? 'content',
-              op: 'append',
-              text: chunk.text,
-              turnId,
-              messageId: input.finalMessage.id,
-              deltaSeq: seq++,
-              isMeta: true,
+              role: 'assistant', path: chunk.path ?? 'content', op: 'append', text: chunk.text,
+              turnId, messageId: input.finalMessage.id, deltaSeq: deltaSeq++,
             },
           });
         }
-        if (input.persistViaOrchestrator) {
-          insideOrchestratorPersist = true;
+        if (input.persistedByOrchestrator) {
+          orchestratorPersisting = true;
           await sessionManager.addMessageToSession(sessionId, input.finalMessage);
-          insideOrchestratorPersist = false;
+          orchestratorPersisting = false;
           markPersistedByContextAssembly(input.finalMessage);
         }
         messages.push(input.finalMessage);
         await onEvent({ type: 'message', data: input.finalMessage });
-        if (input.secondMessageInTurn) {
-          messages.push(input.secondMessageInTurn);
-          await onEvent({ type: 'message', data: input.secondMessageInTurn });
+        if (input.laterMessageInTurn) {
+          messages.push(input.laterMessageInTurn);
+          await onEvent({ type: 'message', data: input.laterMessageInTurn });
         }
         await onEvent({ type: 'turn_end', data: { turnId } });
         await onEvent({ type: 'agent_complete', data: null });
@@ -341,229 +407,170 @@ describe('Task outcome marker stripping across SessionManager, TaskManager, and 
       addSpy.mockRestore();
       updateSpy.mockRestore();
     }
-    return {
-      forwardedToOnAgentEvent,
-      forwardedToObserver,
-      terminalEvents,
-      taskManagerAddPayloads,
-      taskManagerUpdatePayloads,
-      dbRows: readRawDbMessages('s1'),
-    };
+
+    return { forwarded, observed, terminalEvents, addPayloads, updatePayloads, rows: storedRows() };
   }
+
+  const DONE_REPLY = `${MARKER}{"status":"done","reason":"汇总完成"}\n周报已生成。`;
 
   it.each([
     {
-      name: 'marker on line 1',
-      deltas: [{ text: `${MARKER}{"status":"done","reason":"汇总完成"}\n周报已生成。` }],
-      content: `${MARKER}{"status":"done","reason":"汇总完成"}\n周报已生成。`,
-      expectedContent: '周报已生成。',
+      case: 'marker on line 1',
+      deltas: [{ text: DONE_REPLY }],
+      content: DONE_REPLY,
+      terminal: { type: 'task_completed', data: { conclusion: '周报已生成。', outcome: { status: 'done', reason: '汇总完成' } } },
     },
     {
-      name: 'blank lines and ``` fence before marker',
+      case: 'blank lines and a ``` fence before the marker',
       deltas: [{ text: `\n\n\`\`\`json\n${MARKER}{"status":"done","reason":"汇总完成"}\n\`\`\`\n\n周报已生成。` }],
       content: `\n\n\`\`\`json\n${MARKER}{"status":"done","reason":"汇总完成"}\n\`\`\`\n\n周报已生成。`,
-      expectedContent: '周报已生成。',
+      // The outcome is still read from the first line only, so a fenced marker reports none (unchanged rule).
+      terminal: { type: 'task_completed', data: { conclusion: '周报已生成。' } },
     },
     {
-      name: 'broken JSON after marker',
+      case: 'broken JSON after the marker',
       deltas: [{ text: `${MARKER}{"status":"done", broken\n周报已生成。` }],
       content: `${MARKER}{"status":"done", broken\n周报已生成。`,
-      expectedContent: '周报已生成。',
+      terminal: { type: 'task_completed', data: { conclusion: '周报已生成。' } },
     },
     {
-      name: 'marker split across two message_delta chunks',
-      deltas: [
-        { text: '__NEO_TASK_' },
-        { text: 'OUTCOME__{"status":"done","reason":"汇总完成"}\n周报已生成。' },
-      ],
-      content: `${MARKER}{"status":"done","reason":"汇总完成"}\n周报已生成。`,
-      expectedContent: '周报已生成。',
+      case: 'marker split across two message_delta chunks',
+      deltas: [{ text: '__NEO_TASK_' }, { text: 'OUTCOME__{"status":"done","reason":"汇总完成"}\n周报已生成。' }],
+      content: DONE_REPLY,
+      terminal: { type: 'task_completed', data: { conclusion: '周报已生成。', outcome: { status: 'done', reason: '汇总完成' } } },
     },
-  ])('strips marker from stored row and every forwarded event: $name', async (tc) => {
+  ])('startBackgroundTask, $case: stored row and every forwarded event are free of the marker', async (tc) => {
     const finalMessage: Message = {
-      id: `msg-${tc.name.replace(/\W+/g, '-')}`,
-      role: 'assistant',
-      content: tc.content,
-      contentParts: [{ type: 'text', text: tc.content }],
-      isMeta: true,
-      timestamp: 200,
+      id: 'msg-final', role: 'assistant', content: tc.content,
+      contentParts: [{ type: 'text', text: tc.content }], isMeta: true, timestamp: 200,
     };
 
-    const res = await runScriptedBackgroundTask({
-      taskId: `task-${tc.name.replace(/\W+/g, '-')}`,
-      deltas: tc.deltas,
-      finalMessage,
-      persistViaOrchestrator: true,
+    const result = await runScriptedBackgroundTask({
+      taskId: 'task-strip', deltas: tc.deltas, finalMessage, persistedByOrchestrator: true,
     });
 
-    // Stored DB row is clean and preserves user-facing content.
-    expect(res.dbRows).toHaveLength(1);
-    expect(res.dbRows[0].content).toBe(tc.expectedContent);
-    expect(JSON.stringify(res.dbRows)).not.toContain(MARKER);
-
-    // Every event forwarded to onAgentEvent and observers contains no marker.
-    expect(res.forwardedToOnAgentEvent.length).toBeGreaterThan(0);
-    expect(JSON.stringify(res.forwardedToOnAgentEvent)).not.toContain(MARKER);
-    expect(JSON.stringify(res.forwardedToObserver)).not.toContain(MARKER);
-
-    // User-facing streamed body still came through on message_delta.
-    const streamedText = res.forwardedToOnAgentEvent
-      .filter((e): e is Extract<AgentEvent, { type: 'message_delta' }> => e.type === 'message_delta' && e.data.path === 'content')
-      .map((e) => e.data.text)
+    expect(result.rows).toEqual([
+      { id: 'msg-final', role: 'assistant', content: '周报已生成。', content_parts: JSON.stringify([{ type: 'text', text: '周报已生成。' }]), thinking: null },
+    ]);
+    expect(result.forwarded.map((event) => event.type)).toEqual(['message_delta', 'message', 'message_snapshot']);
+    expect(result.observed.map((event) => event.type)).toEqual([
+      'turn_start', 'message_delta', 'message', 'turn_end', 'agent_complete',
+    ]);
+    const streamed = result.forwarded
+      .filter((event): event is Extract<AgentEvent, { type: 'message_delta' }> => event.type === 'message_delta')
+      .map((event) => event.data.text)
       .join('');
-    expect(streamedText).toBe(tc.expectedContent);
+    expect(streamed).toBe('周报已生成。');
+    expect(JSON.stringify(result.forwarded)).not.toContain(MARKER);
+    expect(JSON.stringify(result.observed)).not.toContain(MARKER);
+    // The message the orchestrator keeps in memory is what the outcome was read from.
+    expect(finalMessage.content).toContain(MARKER);
+    expect(result.terminalEvents).toEqual([expect.objectContaining({ ...tc.terminal, data: expect.objectContaining(tc.terminal.data) })]);
   });
 
-  it('preserves non-marker markdown (like __bold__ and normal code fences) split across message_delta chunks', async () => {
-    const content = '重点是 __已完成__\n```ts\nconst ok = true;\n```';
-    const finalMessage: Message = {
-      id: 'msg-normal-md',
-      role: 'assistant',
-      content,
-      isMeta: true,
-      timestamp: 250,
-    };
-
-    const res = await runScriptedBackgroundTask({
-      taskId: 'task-normal-md',
-      deltas: [
-        { text: '重点是 __' },
-        { text: '已完成__\n```' },
-        { text: 'ts\nconst ok = true;\n```' },
-      ],
-      finalMessage,
-      persistViaOrchestrator: true,
-    });
-
-    const streamedText = res.forwardedToOnAgentEvent
-      .filter((e): e is Extract<AgentEvent, { type: 'message_delta' }> => e.type === 'message_delta' && e.data.path === 'content')
-      .map((e) => e.data.text)
-      .join('');
-    expect(streamedText).toBe(content);
-    expect(res.dbRows[0].content).toBe(content);
-  });
-
-  it('keeps reading outcome.status partial and failed while stored rows and forwarded events stay clean', async () => {
+  it('startBackgroundTask still reports outcome.status partial and failed from the marker while the stored row is clean', async () => {
+    const rowsByKey = new Map<string, { status: string; row: string }>();
     for (const status of ['partial', 'failed'] as const) {
-      const msg: Message = {
-        id: `msg-${status}`,
-        role: 'assistant',
-        content: `${MARKER}{"status":"${status}","reason":"文件缺失"}\n未找到目标笔记。`,
-        contentParts: [{ type: 'text', text: `${MARKER}{"status":"${status}","reason":"文件缺失"}\n未找到目标笔记。` }],
-        isMeta: true,
-        timestamp: 300,
+      const content = `${MARKER}{"status":"${status}","reason":"文件缺失"}\n未找到目标笔记。`;
+      const finalMessage: Message = {
+        id: `msg-${status}`, role: 'assistant', content,
+        contentParts: [{ type: 'text', text: content }], isMeta: true, timestamp: 300,
       };
-      const res = await runScriptedBackgroundTask({
+      const result = await runScriptedBackgroundTask({
         taskId: `task-${status}`,
-        deltas: [
-          { text: '__NEO_TASK_' },
-          { text: `OUTCOME__{"status":"${status}","reason":"文件缺失"}\n未找到目标笔记。` },
-        ],
-        finalMessage: msg,
-        persistViaOrchestrator: true,
+        deltas: [{ text: '__NEO_TASK_' }, { text: `OUTCOME__{"status":"${status}","reason":"文件缺失"}\n未找到目标笔记。` }],
+        finalMessage,
+        persistedByOrchestrator: true,
       });
 
-      expect(res.terminalEvents).toHaveLength(1);
-      expect(res.terminalEvents[0].type).toBe('task_error');
-      expect((res.terminalEvents[0].data as { outcome?: { status: string; reason?: string } }).outcome).toEqual({
-        status,
-        reason: '文件缺失',
-      });
-      // Original in-memory message still holds the marker; DB row and events do not.
-      expect(msg.content).toContain(MARKER);
-      const row = res.dbRows.find((r) => r.id === `msg-${status}`);
-      expect(row?.content).toBe('未找到目标笔记。');
-      expect(JSON.stringify(row)).not.toContain(MARKER);
-      expect(JSON.stringify(res.forwardedToOnAgentEvent)).not.toContain(MARKER);
+      expect(result.terminalEvents).toEqual([
+        expect.objectContaining({ type: 'task_error', data: expect.objectContaining({ outcome: { status, reason: '文件缺失' } }) }),
+      ]);
+      const row = result.rows.find((candidate) => candidate.id === `msg-${status}`);
+      if (!row) throw new Error(`stored row for msg-${status} missing`);
+      expect(row.content).toBe('未找到目标笔记。');
+      expect(JSON.stringify(result.forwarded)).not.toContain(MARKER);
+      rowsByKey.set(status, { status, row: row.content });
     }
+    expect([...rowsByKey.values()]).toEqual([
+      { status: 'partial', row: '未找到目标笔记。' },
+      { status: 'failed', row: '未找到目标笔记。' },
+    ]);
   });
 
-  it('regression gate: TaskManager.startBackgroundTask never passes marker in addMessageToSession/updateMessage payloads or forwarded events', async () => {
-    const firstMsg: Message = {
+  it('regression gate: no addMessageToSession / updateMessage payload or forwarded event ever carries the marker', async () => {
+    const firstMessage: Message = {
       id: 'msg-gate-1',
       role: 'assistant',
       content: `${MARKER}{"status":"done","reason":"完成"}\n初稿`,
       contentParts: [{ type: 'text', text: `${MARKER}{"status":"done","reason":"完成"}\n初稿` }],
-      thinking: `First line must be ${MARKER}{"status":"done"}\n开始整理`,
+      thinking: `第一行必须是 ${MARKER}{"status":"done"}\n开始整理`,
       isMeta: true,
       timestamp: 400,
     };
-    const secondMsg: Message = {
+    const laterMessage: Message = {
       id: 'msg-gate-2',
       role: 'assistant',
       content: `\`\`\`json\n${MARKER}{"status":"done","reason":"完成"}\n\`\`\`\n终稿`,
-      reasoning: `Remember ${MARKER}{"status":"done"}\n已校对`,
+      reasoning: `记住 ${MARKER}{"status":"done"}\n已校对`,
       isMeta: true,
       timestamp: 401,
     };
 
-    const res = await runScriptedBackgroundTask({
+    const result = await runScriptedBackgroundTask({
       taskId: 'task-gate',
       deltas: [
-        { path: 'reasoning', text: 'First line must be __NEO_TASK_' },
+        { path: 'reasoning', text: '第一行必须是 __NEO_TASK_' },
         { path: 'reasoning', text: 'OUTCOME__{"status":"done"}\n开始整理' },
         { path: 'content', text: '```json\n__NEO_TASK_' },
         { path: 'content', text: 'OUTCOME__{"status":"done","reason":"完成"}\n```\n终稿' },
       ],
-      finalMessage: firstMsg,
-      persistViaOrchestrator: false, // exercises persistTaskManagerEvent -> addMessageToSession AND updateMessage
-      secondMessageInTurn: secondMsg,
+      finalMessage: firstMessage,
+      persistedByOrchestrator: false,
+      laterMessageInTurn: laterMessage,
     });
 
-    expect(res.taskManagerAddPayloads.length).toBeGreaterThan(0);
-    expect(res.taskManagerUpdatePayloads.length).toBeGreaterThan(0);
-    expect(JSON.stringify(res.taskManagerAddPayloads)).not.toContain(MARKER);
-    expect(JSON.stringify(res.taskManagerUpdatePayloads)).not.toContain(MARKER);
-    expect(JSON.stringify(res.forwardedToOnAgentEvent)).not.toContain(MARKER);
-    expect(JSON.stringify(res.forwardedToObserver)).not.toContain(MARKER);
-    expect(JSON.stringify(res.dbRows)).not.toContain(MARKER);
-    expect(res.dbRows[0].content).toBe('终稿');
-    expect(res.dbRows[0].thinking).toBe('已校对');
+    expect(result.addPayloads.length).toBeGreaterThan(0);
+    expect(result.updatePayloads.length).toBeGreaterThan(0);
+    expect(JSON.stringify(result.addPayloads)).not.toContain(MARKER);
+    expect(JSON.stringify(result.updatePayloads)).not.toContain(MARKER);
+    expect(JSON.stringify(result.forwarded)).not.toContain(MARKER);
+    expect(JSON.stringify(result.observed)).not.toContain(MARKER);
+    expect(JSON.stringify(result.rows)).not.toContain(MARKER);
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]).toMatchObject({ id: 'msg-gate-1', content: '终稿', thinking: '已校对' });
   });
 
-  it('streamSnapshot strips full and trailing partial markers from content and reasoning', () => {
-    const identity = { sessionId: 's1', runId: 'session-work-1', turnId: 't1', workingDir: workspaceDir };
-    saveStreamSnapshot(
-      {
-        content: '```json\n__NEO_TASK_',
-        reasoning: `Format: ${MARKER}{"status":"done"}\nchecking notes`,
-        toolCalls: [],
-        timestamp: Date.now(),
-        isFinal: false,
-      },
-      identity,
-    );
-    const partial = loadStreamSnapshot({ sessionId: 's1', workingDir: workspaceDir });
-    expect(partial?.content).toBe('');
-    expect(partial?.reasoning).toBe('checking notes');
-    expect(JSON.stringify(partial)).not.toContain('__NEO_TASK_');
+  it('stream snapshots written for the parent session carry no marker, full or half-received', () => {
+    const identity = { sessionId: 's1', runId: 'session-work-1', turnId: 'turn-1', workingDir: workspaceDir };
+    const snapshot = (content: string, reasoning: string, isFinal: boolean) => ({
+      content, reasoning, toolCalls: [], estimatedTokens: 0, timestamp: Date.now(), isFinal,
+    });
 
-    saveStreamSnapshot(
-      {
-        content: `${MARKER}{"status":"done","reason":"ok"}\n周报完成`,
-        reasoning: `Line 1 ${MARKER}{"status":"done"}\nready`,
-        toolCalls: [],
-        timestamp: Date.now(),
-        isFinal: false,
-      },
-      identity,
-    );
-    const mid = loadStreamSnapshot({ sessionId: 's1', workingDir: workspaceDir });
-    expect(mid?.content).toBe('周报完成');
-    expect(mid?.reasoning).toBe('ready');
-    expect(JSON.stringify(mid)).not.toContain(MARKER);
+    saveStreamSnapshot(snapshot('```json\n__NEO_TASK_', `格式：${MARKER}{"status":"done"}\n正在看笔记`, false), identity);
+    expect(loadStreamSnapshot({ sessionId: 's1', workingDir: workspaceDir })).toMatchObject({
+      content: '', reasoning: '正在看笔记',
+    });
 
-    saveStreamSnapshot(
-      {
-        content: `${MARKER}{"status":"done","reason":"ok"}\n周报完成`,
-        reasoning: `Line 1 ${MARKER}{"status":"done"}\nready`,
-        toolCalls: [],
-        timestamp: Date.now(),
-        isFinal: true,
-      },
-      identity,
-    );
-    const persistedRaw = fs.readFileSync(getStreamSnapshotPath(identity), 'utf8');
-    expect(persistedRaw).not.toContain(MARKER);
+    saveStreamSnapshot(snapshot(`\n\n${DONE_REPLY}`, `第一行 ${MARKER}{"status":"done"}\n可以收尾`, false), identity);
+    expect(loadStreamSnapshot({ sessionId: 's1', workingDir: workspaceDir })).toMatchObject({
+      content: '周报已生成。', reasoning: '可以收尾',
+    });
+
+    saveStreamSnapshot(snapshot(DONE_REPLY, `第一行 ${MARKER}{"status":"done"}\n可以收尾`, true), identity);
+    expect(fs.readFileSync(getStreamSnapshotPath(identity), 'utf8')).not.toContain(MARKER);
+  });
+
+  it('telemetry model calls keep neither a marker line in the completion nor in the prompt summary', () => {
+    const call = {
+      id: 'mc-1', timestamp: 1, provider: 'zhipu', model: 'glm-5', inputTokens: 1, outputTokens: 1, latencyMs: 1,
+      responseType: 'text', toolCallCount: 0, truncated: false,
+      prompt: `[user] 把三份笔记汇总成周报\n---\n[assistant] ${DONE_REPLY}`,
+      completion: `\n\n${DONE_REPLY}`,
+    } satisfies TelemetryModelCall;
+    expect(redactTelemetryModelCall(call)).toMatchObject({
+      prompt: '[user] 把三份笔记汇总成周报\n---\n周报已生成。',
+      completion: '周报已生成。',
+    });
   });
 });
