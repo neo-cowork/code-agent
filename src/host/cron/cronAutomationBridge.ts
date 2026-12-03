@@ -38,6 +38,7 @@ import { CRON_RUN_INCOMPLETE_HEADING, CRON_RUN_INCOMPLETE_SUMMARY } from '../../
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { redactCommandSecrets } from '../security/secretRedaction';
 import { cronProjectTrustFailureText } from './cronFailureNoticeCopy';
+import { stripCronModelHttpStatus } from '../../shared/utils/cronFailureClassification';
 import { getDatabase } from '../services/core/databaseService';
 
 /**
@@ -381,7 +382,8 @@ export async function recordCronAutomationExecution(
       // 运营方取消已在 summary 写人话，不把稳定码作为错误透传。
       error: operatorCancelled
         ? undefined
-        : cronProjectTrustFailureText(execution.error) ?? execution.error,
+        : cronProjectTrustFailureText(execution.error)
+          ?? (execution.error === undefined ? undefined : stripCronModelHttpStatus(execution.error)),
       eventId: `execution:${execution.id}`,
       nextRunAt,
       lastRunAt: execution.completedAt,

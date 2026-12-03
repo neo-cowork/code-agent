@@ -1,8 +1,8 @@
 // ============================================================================
 // 定时 / 云端失败的人话分类（N-CRON-FAIL-PLAIN）
 //
-// 纯函数，host 通知和执行详情共用同一份。只认报文字面：
-// 登录墙码、classifyAgentError 的类别，以及额度报文里写明的窗口和重置时间。
+// 纯函数，host 通知和执行详情共用同一份。识别落库的 HTTP 状态码和报文信号，
+// 包括登录墙码、classifyAgentError 的类别，以及额度报文里写明的窗口和重置时间。
 // 429 常和 GLM 1308/1310 叠在同一段文字里，额度信号必须先于限流，否则额度会被吞成限流。
 // 重置时间只从 next_flush_time / "reset(s) at <datetime>" / "将在 <datetime> 重置" 解析，
 // 解析不到就留空，调用方写「以服务商为准」，不许推算。
@@ -13,6 +13,7 @@ import { classifyAgentError } from './agentErrorClassification';
 import { isCronCloudUnavailableError } from './cronCloudUnavailable';
 import { isCronRuntimeNotReadyError } from './cronRuntimeNotReady';
 import type { ProjectSourceTrustFailureKind } from '../contract/project';
+import { getModelErrorStatus } from '../modelErrorDiagnostics';
 
 export const CRON_FAILURE_CODE = 'CRON_FAILURE' as const;
 export const ROLE_WAKE_GOAL_PAUSED_PREFIX = 'ROLE_WAKE_GOAL_PAUSED:';
@@ -122,10 +123,9 @@ const QUOTA_TEXT = /\b1308\b|\b1310\b|usage limit/i;
 // 国内 provider 的 401 文案是中文（GLM 实测「令牌已过期或验证不正确」），classifyAgentError
 // 的英文关键词认不出就会漏成 other，这里补认这些**成句的鉴权措辞**。裸 401 不扫：错误原文是
 // 上游自由文本（R2 教训），「请 401 秒后重试」/回显的 URL、shell 输出都可能带独立 401，裸扫会把
-// 限流误判成鉴权、引着用户去改没坏的 key。401 的结构化判定在 host 侧 getModelAuthFailureMarker
-// （只读 status/code 字段）；落到文本层时 classifyAgentError 也只在 401 搭配 invalid api key /
-// unauthorized 等措辞时才认 auth，两边口径一致。
+// 限流误判成鉴权。带结构化状态的报文优先识别末行标记，旧报文仍靠完整措辞识别。
 const AUTH_TEXT = /令牌已过期|验证不正确|鉴权失败|api\s*key\s*(无效|过期|不正确)/i;
+const MODEL_HTTP_STATUS_LINE = /(?:^|\r?\n)MODEL_HTTP_STATUS:(\d{3})$/;
 const LIMIT_TEXT = /(\d+\s*-?\s*hours?(?:\s+window)?)|(\d+\s*小时(?:窗口|额度)?)|(每周|每月|周额度|月额度)|\b(weekly|monthly|per week|per month)\b/i;
 const ISO_LIKE = /(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)/;
 const SOURCE_TEXT_LIMIT = 4000;
@@ -191,6 +191,10 @@ export function classifyCronFailure(error?: string): CronFailureClassification {
   if (CRON_TIME_LIMIT_TEXT.test(text)) return { kind: 'timeout' };
   // 额度报文经常带着 HTTP 429。先认额度，避免被 classifyAgentError 收成 rate_limited。
   if (QUOTA_TEXT.test(text)) return quotaResult(text);
+  const modelStatus = error?.match(MODEL_HTTP_STATUS_LINE)?.[1];
+  if (modelStatus === '401' || modelStatus === '403') return { kind: 'auth' };
+  if (modelStatus === '402') return quotaResult(text);
+  if (modelStatus === '429') return { kind: 'rate_limit' };
   if (AUTH_TEXT.test(text)) return { kind: 'auth' };
 
   const category = classifyAgentError({ message: text })?.category;
@@ -203,6 +207,11 @@ export function classifyCronFailure(error?: string): CronFailureClassification {
     return { kind: 'network' };
   }
   return { kind: 'other' };
+}
+
+/** 去掉仅供运行详情和分类使用的末行状态，保留原有的失败说明。 */
+export function stripCronModelHttpStatus(text: string): string {
+  return text.replace(MODEL_HTTP_STATUS_LINE, '');
 }
 
 /**
@@ -221,6 +230,7 @@ export function cronFailureSourceText(error: unknown): string {
 
   const parts: string[] = [];
   const seen = new Set<unknown>();
+  let status: number | undefined;
   let cursor: unknown = error;
   for (let depth = 0; depth < 6 && cursor != null && typeof cursor === 'object' && !seen.has(cursor); depth += 1) {
     seen.add(cursor);
@@ -231,6 +241,7 @@ export function cronFailureSourceText(error: unknown): string {
       // 界面语言句子上（FB-547 中英混排）。存量混排行仍靠 classifyCronFailure 认固定句。
       if (isCronCloudUnavailableError(record.message)) break;
     }
+    status ??= getModelErrorStatus(cursor);
     if (typeof record.responseBody === 'string') {
       const body = record.responseBody.trim();
       if (body && !parts.join('\n').includes(body)) parts.push(body);
@@ -238,5 +249,7 @@ export function cronFailureSourceText(error: unknown): string {
     cursor = record.cause;
   }
   const text = parts.join('\n');
-  return text.length > SOURCE_TEXT_LIMIT ? `${text.slice(0, SOURCE_TEXT_LIMIT)}…` : text;
+  const truncated = text.length > SOURCE_TEXT_LIMIT ? `${text.slice(0, SOURCE_TEXT_LIMIT)}…` : text;
+  if (status === undefined || isCronCloudUnavailableError(text)) return truncated;
+  return `${truncated}\nMODEL_HTTP_STATUS:${status}`;
 }
