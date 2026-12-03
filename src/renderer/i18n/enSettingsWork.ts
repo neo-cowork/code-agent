@@ -824,7 +824,7 @@ export const enSettingsWork = {
         title: 'Evaluation feedback',
         description: 'When you send an evaluation issue to the feedback pool, Neo hands it to the command filled in below.',
         label: 'Feedback command',
-        body: 'Leave it empty and the button only copies a text note for you; no command is run.',
+        body: 'Leave it empty and the button only copies a ready-made command to your clipboard; no command is run.',
         placeholder: 'Leave empty, or paste the command your administrator gave you',
         savedHint: 'Saved',
         adminHint: 'This command runs on the computer where Neo is running; only an administrator can change it.',
