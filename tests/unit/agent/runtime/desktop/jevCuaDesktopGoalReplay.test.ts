@@ -386,7 +386,7 @@ it('suppresses an explicit Calculator retry after an inferred click in the same 
   if (useModels) {
     process.stdout.write(JSON.stringify({
       fixture: 'AR1', retryTarget: { pid: 611, windowId: 38 }, totalClicks: driver.actions.length,
-      displayed: driver.readout, retryResult: { ...repeated?.meta?.cuaJevStepV1, stateId: retry.observe.stateId },
+      displayed: driver.readout, retryResult: repeated?.meta?.cuaJevStepV1, stateId: retry.observe.stateId,
     }) + '\n');
   }
 }, 120_000);
