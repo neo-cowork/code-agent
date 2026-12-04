@@ -356,7 +356,7 @@ export function normalizeSchedule(value: unknown): CronScheduleConfig | null {
         // connector 源（N-TRIGGER-CONNECTOR-MAIL）：目前只有 mail；mailbox 缺省由
         // 轮询器按 DEFAULT_MAILBOX 兜底，这里只收显式非空值。
         if (
-          value.connector !== 'mail'
+          (value.connector !== 'mail' && value.connector !== 'mailbox')
           || value.eventName !== 'message'
           || typeof value.accountId !== 'string'
           || !value.accountId.trim()
@@ -367,7 +367,7 @@ export function normalizeSchedule(value: unknown): CronScheduleConfig | null {
         return {
           type: 'event',
           source: 'connector',
-          connector: 'mail',
+          connector: value.connector,
           accountId: value.accountId,
           ...(mailbox ? { mailbox } : {}),
           eventName: 'message',
@@ -700,7 +700,7 @@ export function parseCronExecutionTrigger(raw: unknown): CronExecutionTrigger | 
   return {
     kind: value.kind,
     ...(source === 'channel' || source === 'connector' || source === 'webhook' ? { source } : {}),
-    ...(source === 'connector' && connector === 'mail' ? { connector: 'mail' } : {}),
+    ...(source === 'connector' && (connector === 'mail' || connector === 'mailbox') ? { connector } : {}),
     ...(accountId ? { accountId } : {}),
     ...(eventCount !== undefined ? { eventCount } : {}),
     ...(droppedCount !== undefined ? { droppedCount } : {}),

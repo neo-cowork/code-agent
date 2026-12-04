@@ -21,7 +21,7 @@ import { SqliteBackgroundTaskStore } from '../../task/backgroundTaskStore';
 import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
 import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
-import { clampTaskResultCardSummary } from './taskResultHandback';
+import { buildSensitiveStepTaskReply, clampTaskResultCardSummary } from './taskResultHandback';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionCommandTaskMarker';
 import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
@@ -49,6 +49,7 @@ interface RunningMarker {
     resultText?: string;
     /** Public row text when resultText carries model-only details. */
     resultDisplayText?: string;
+    sensitiveStepReport?: string;
     hasRawDetail?: true;
     summary?: string;
     detail?: string;
@@ -112,6 +113,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
   status: ResultStatus;
   resultText?: string;
   resultDisplayText?: string;
+  sensitiveStepReport?: string;
   rawDetail?: string;
   summary?: string;
   detail?: string;
@@ -138,6 +140,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
         status: task.status,
         resultText: task.resultText,
         resultDisplayText: task.resultDisplayText,
+        ...(task.sensitiveStepReport ? { sensitiveStepReport: task.sensitiveStepReport } : {}),
         ...(task.rawDetail ? { hasRawDetail: true } : {}),
         summary: task.summary,
         detail: task.detail,
@@ -288,7 +291,7 @@ async function writeDeferredTerminalResultMessage(
   // Older failed markers have the collapsed sentence in detail even without hasRawDetail.
   const resultDisplayText = terminal.resultDisplayText
     ?? (terminal.hasRawDetail ? terminal.detail ?? '' : terminal.status === 'failed' ? terminal.detail : undefined);
-  const resultText = terminal.hasRawDetail || (terminal.status === 'failed' && terminal.resultDisplayText === undefined)
+  const resultText = terminal.hasRawDetail || terminal.sensitiveStepReport || (terminal.status === 'failed' && terminal.resultDisplayText === undefined)
     ? terminal.resultText ?? terminal.summary
     : terminal.resultDisplayText ?? terminal.resultText ?? terminal.summary;
   await getSessionManager().addMessageToSession(
@@ -301,6 +304,11 @@ async function writeDeferredTerminalResultMessage(
       locale,
     ),
   );
+  if (terminal.sensitiveStepReport) {
+    await getSessionManager().addMessageToSession(marker.sessionId, buildSensitiveStepTaskReply(
+      marker.taskId, terminal.sensitiveStepReport, terminal.status, locale,
+    ));
+  }
 }
 
 /**
