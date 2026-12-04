@@ -2,27 +2,28 @@
 import React from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Session, UserQuestionRequest } from '../../../src/shared/contract';
+import type { UserQuestionRequest } from '../../../src/shared/contract';
 import { IPC_CHANNELS, type NotificationShowEvent } from '../../../src/shared/ipc';
 import { UserQuestionCard } from '../../../src/renderer/components/UserQuestionCard';
 import { SettingsShell } from '../../../src/renderer/components/features/settings/SettingsShell';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
-import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { type SessionWithMeta, useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useWorkbenchFocusStore } from '../../../src/renderer/stores/workbenchFocusStore';
 import { openNotificationSession } from '../../../src/renderer/utils/openNotificationSession';
 
-const sessions = ['welcome', 'follow-up'].map((id): Session => ({
-  id, title: id, modelConfig: useAppStore.getState().modelConfig, createdAt: 1, updatedAt: 1,
+const sessions = ['welcome', 'follow-up'].map((id): SessionWithMeta => ({
+  id, title: id, modelConfig: useAppStore.getState().modelConfig,
+  createdAt: 1, updatedAt: 1, messageCount: 0, turnCount: 0,
 }));
 const requests = ['欢迎新同事的会议安排在什么时候？', '欢迎会要邀请哪些同事？']
-  .map((question, index): UserQuestionRequest => ({
+  .map((question, index) => ({
     id: `question-${index}`,
     sessionId: sessions[index].id,
     questions: [{ question, header: '欢迎会', options: [{ label: '周五下午', description: '' }] }],
     timestamp: 1,
-  }));
+  } satisfies UserQuestionRequest));
 
 const notices: BrowserNotification[] = [];
 class BrowserNotification extends EventTarget {
