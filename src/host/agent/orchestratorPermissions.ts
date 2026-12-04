@@ -703,7 +703,8 @@ export class OrchestratorPermissionIsland {
       // 停在 t=0 的 true 上，就等于这条 run 永久挂在一个两端都看不见的 tool call 上——
       // 比不接这个功能更糟（同样输入在没有 companion 时是到点 fail-closed 拒绝、run 继续）。
       // 所以按节拍重新问：有面就把 fail-closed 时钟清零，面没了就让它接着走完。
-      // 探针和日志可能抛错，定时器回调必须就地处理以免打断进程。
+      // hasApprovalUi 读 SQLite、探测交互面时可能抛错，onEvent 和日志也可能失败。
+      // 定时器回调没有上层异常处理，必须就地兜底以免 webServer 退出。
       let withoutUiMs = 0;
       let withUiMs = 0;
 

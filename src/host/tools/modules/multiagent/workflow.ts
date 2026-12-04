@@ -529,7 +529,7 @@ async function runWorkflow(
     // 独立于本回合 ctx.abortSignal。用户停掉发起回合不会取消这次 workflow；
     // workflow 自己的 cancelRun / GraphRunner.cancel 仍走脚本运行时，这里不接过去。
     const runAbort = new AbortController();
-    const pendingApprovals = new Set<string>();
+    const pendingApprovals = new Map<string, string>();
     const childObservers = new Map<string, () => void>();
     let childSignal: AbortSignal | undefined;
     let graphWaiting = false;
@@ -580,7 +580,7 @@ async function runWorkflow(
           }
           childObservers.set(agentId, observeWorkflowChildApprovals(ctx.sessionId, agentId, (requestId, pending) => {
             if (pending) {
-              pendingApprovals.add(requestId);
+              pendingApprovals.set(requestId, agentId);
               approvalWait = true;
             } else {
               pendingApprovals.delete(requestId);
@@ -654,6 +654,11 @@ async function runWorkflow(
           if (typeof agentId === 'string') {
             childObservers.get(agentId)?.();
             childObservers.delete(agentId);
+            const pendingBefore = pendingApprovals.size;
+            for (const [requestId, owner] of pendingApprovals) {
+              if (owner === agentId) pendingApprovals.delete(requestId);
+            }
+            if (pendingApprovals.size !== pendingBefore) syncParked(event.ts);
           }
         }
         // ① 进度树事件通道（P3a）：把【全部】8 类 ScriptRunEvent publish 到 'workflow' domain，
