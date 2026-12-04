@@ -14,6 +14,9 @@ export const sleepUntilSchema: ToolSchema = {
     'Park the current task until a given time, then continue automatically. '
     + 'If the user returns before then, this time-based wake is cancelled. '
     + 'Use when the next useful step simply cannot happen yet (a deadline, a scheduled export, "check back in 2 hours"). '
+    + 'For a relative request ("in two hours", "in 30 minutes"), pass until as an ISO 8601 duration such as "PT2H": '
+    + 'you are not told the current time of day, so do not work out a clock time yourself. '
+    + 'The result gives the wake time in the user\'s local time; use that time when you tell the user. '
     + 'This ends the current turn — you are not blocking or polling, and nothing runs while you wait. '
     + 'You will be woken with your own reason text. The wake fires around the requested time, give or take a few '
     + 'minutes while the app is running; if the app is asleep or closed, it is delivered on the next launch, '
@@ -25,7 +28,8 @@ export const sleepUntilSchema: ToolSchema = {
     properties: {
       until: {
         type: 'string',
-        description: 'Absolute wake-up time as an ISO 8601 timestamp, e.g. "2026-07-26T09:00:00+08:00".',
+        description: 'Absolute wake-up time as an ISO 8601 timestamp, e.g. "2026-07-26T09:00:00+08:00"; '
+          + 'for a relative request, an ISO 8601 duration from now, e.g. "PT2H" or "PT45M".',
       },
       reason: COMMON_REASON,
     },
