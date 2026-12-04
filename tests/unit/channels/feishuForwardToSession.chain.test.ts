@@ -48,7 +48,7 @@ const botId = 'ou_bot';
 const question = '你能接一下吗';
 const followUp = '请再确认一下两个人分别提了什么。';
 const recapCue = '以下是多人讨论，回复时请按发言人说明谁要求了什么';
-const reply = '收到，我会整理这两项请求。';
+const replyLead = '收到讨论。我按发言人核对了发布前需要准备的材料以及上线后的风险控制要求，并把两个人的分工分开记录。每句话也和转发里的上下文做了核对，避免把追加的内容算到另一个人头上。下面列的是各自提出的具体要求，便于后续逐项确认交付以及核对哪些内容需要独立准备：';
 const discussion = [
   { sender: 'ou_alpha', text: '发布前请整理一份上线步骤清单。' },
   { sender: 'ou_beta', text: '请把验收测试用例单独列出来。' },
@@ -144,8 +144,15 @@ describe('Feishu forwarded discussion through the channel session bridge', () =>
     const channel = new FeishuChannel(accountId);
     const sessionId = 'session-1';
     const messages: { role: 'assistant'; content: string }[] = [];
+    const recap = [
+      `${speakers[0]}：发布前整理上线步骤清单，并写上回滚条件。`,
+      `${speakers[1]}：单独列出验收测试用例。`,
+    ].join('\n');
+    const emphasized = recap.replaceAll(/^([^：]+)/gm, '**$1**');
     const sendMessage = vi.fn(async (_content: string) => {
-      messages.push({ role: 'assistant', content: reply });
+      messages.push({ role: 'assistant', content: messages.length === 0
+        ? `${replyLead}\n\n${emphasized}\n\n${'实施细节。'.repeat(35)}`
+        : recap.replaceAll(/^([^：]+)/gm, '*$1*') });
     });
     const orchestrator = {
       sendMessage,
@@ -269,14 +276,14 @@ describe('Feishu forwarded discussion through the channel session bridge', () =>
       const secondRows = selectBindings.all();
       expect(secondRows).toEqual(firstRows);
       const sentReplies = api.create.mock.calls.map(([request]) => request.data)
-        .filter(({ content }) => content.includes(reply));
+        .filter(({ content }) => !content.includes('收到，开始处理'));
       expect(api.create.mock.calls.map(([request]) => request.data.content).join('\n')).not.toContain(recapCue);
       expect(sentReplies).toHaveLength(2);
-      for (const sentReply of sentReplies) {
-        expect(sentReply).toMatchObject({
+      for (const [index, sentReply] of sentReplies.entries()) {
+        expect.soft(sentReply).toMatchObject({
           receive_id: chatId,
           msg_type: 'text',
-          content: JSON.stringify({ text: `[fixture-forwarder] ${reply}` }),
+          content: JSON.stringify({ text: `[fixture-forwarder] ${recap}${index === 0 ? '\n\n（完整内容见 Neo 会话）' : ''}` }),
         });
       }
 

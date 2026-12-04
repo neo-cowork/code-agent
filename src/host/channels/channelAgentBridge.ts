@@ -32,7 +32,8 @@ import {
 import { clearStoppedChannelRuns, consumeStoppedChannelRun, deliverChannelCommandText, parseChannelCommand } from './channelCommandRuntime';
 import { channelCommandText } from './channelCommandI18n';
 import { buildChannelAckText, resolveChannelReplyLimit, softLimitChannelReply } from './channelReplyBrevity';
-import { feishuForwardAckPreview } from './feishu/feishuInboundContext';
+import { feishuForwardAckPreview, isFeishuForwardDiscussion } from './feishu/feishuInboundContext';
+import { formatFeishuForwardReply } from './feishu/feishuForwardReply';
 import { getChannelCloudRunPort } from './channelCloudRunPort';
 import { admitChannelIngressThroughCloud, runChannelCloudTurn, type ChannelBridgeCloudSurface, type ChannelCloudRunPayload } from './channelCloudAdmission';
 
@@ -426,7 +427,8 @@ export class ChannelAgentBridge {
     // 出站文本统一在这一处加发起人前缀，覆盖成功/兜底/失败三条 sendText 路径
     const account = this.channelManager.getAccount(accountId);
     const replyLimit = resolveChannelReplyLimit(account?.config?.replyCharLimit);
-    const send = (text: string) => responseCallback.sendText(withSenderAttribution(message, softLimitChannelReply(text, replyLimit)));
+    const send = (text: string, format = softLimitChannelReply) =>
+      responseCallback.sendText(withSenderAttribution(message, format(text, replyLimit)));
     const busyHinted = this.busyHintedSessions.delete(this.channelSessions.get(this.getSessionKey(accountId, message)) ?? '');
     try {
       // ③ 开跑回执：整轮只此一条（指令与访客不回执；刚发过「正在处理上一条」的轮次
@@ -491,7 +493,8 @@ export class ChannelAgentBridge {
       if (fullResponse) {
         const body = stripInterruptionMarkers(fullResponse);
         if (!body.trim()) return true;
-        const result = await send(body);
+        const format = isFeishuForwardDiscussion(account?.type, message.content) ? formatFeishuForwardReply : softLimitChannelReply;
+        const result = await send(body, format);
         logCollector.log('agent', 'INFO', `[Channel] Response sent: success=${result.success}, error=${result.error || 'none'}`);
       } else {
         const result = await send('处理完成，但没有生成响应。');
