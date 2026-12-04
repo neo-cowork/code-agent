@@ -33,7 +33,8 @@ const out = (label: string, value: unknown) => process.stdout.write(`${label} ${
 
 export const databasePorts: { current: Record<string, unknown> } = { current: {} };
 
-export const MAIL_DRAFT_ARGS = { subject: 'Rollback plan 3', to: ['a@example.com'], content: 'Steps to roll back.' };
+// mail_draft 拒收保留域名收件人（RFC 2606），夹具用真实形态的地址。
+export const MAIL_DRAFT_ARGS = { subject: 'Rollback plan 3', to: ['a@acme.com'], content: 'Steps to roll back.' };
 
 export interface CuaHarnessOptions {
   toolName: `mcp__cua-driver__${string}`;

@@ -1,3 +1,4 @@
+import { getSessionWorkbenchLabels } from '../i18n/sessionWorkbenchLabels';
 import type {
   BrowserSessionMode,
   ConversationRoutingMode,
@@ -43,6 +44,8 @@ const WORKSPACE_TOOL_PATTERNS = [
   /^read_file$/i,
   /^write_file$/i,
 ];
+
+type WorkbenchLabels = ReturnType<typeof getSessionWorkbenchLabels>;
 
 type SurfaceKind = NonNullable<SessionWorkbenchSnapshot['primarySurface']>;
 type EvidenceSource = NonNullable<SessionWorkbenchSnapshot['evidenceSource']>;
@@ -166,34 +169,36 @@ function isWorkspaceToolCall(toolCall: NonNullable<Message['toolCalls']>[number]
 
 function getBrowserLabelFromMode(
   mode: Exclude<BrowserSessionMode, 'none'>,
-  metadata?: WorkbenchMessageMetadata,
+  metadata: WorkbenchMessageMetadata,
+  copy: WorkbenchLabels,
 ): string {
   if (mode === 'managed') {
-    return 'Browser(托管)';
+    return copy.managedBrowser;
   }
 
-  if (metadata?.executionIntent?.browserSessionSnapshot?.ready === false) {
-    return 'Browser(桌面待就绪)';
+  if (metadata.executionIntent?.browserSessionSnapshot?.ready === false) {
+    return copy.desktopBrowserNotReady;
   }
 
-  return 'Browser(桌面)';
+  return copy.desktopBrowser;
 }
 
 function getBrowserLabelFromToolCall(
   toolCall: NonNullable<Message['toolCalls']>[number],
   toolResults: NonNullable<Message['toolResults']>,
+  copy: WorkbenchLabels,
 ): string {
   const result = toolResults.find((item) => item.toolCallId === toolCall.id);
   if (result?.metadata && typeof result.metadata === 'object' && result.metadata.workbenchBlocked === true) {
-    return 'Browser(受阻)';
+    return copy.blockedBrowser;
   }
 
   const name = toolCall.name.toLowerCase();
   if (name === 'browser_action') {
-    return 'Browser(托管)';
+    return copy.managedBrowser;
   }
   if (name === 'browser_navigate') {
-    return 'Browser(系统)';
+    return copy.systemBrowser;
   }
   if (name === 'computer_use') {
     return isComputerUseSmartAction(toolCall.arguments?.action) ? 'Browser' : 'Desktop';
@@ -249,7 +254,8 @@ function collectSurfaceEvidence(
   options: {
     workingDirectory?: string | null;
     provenance?: SessionWorkbenchProvenance;
-  } = {},
+  },
+  copy: WorkbenchLabels,
 ): SurfaceEvidence[] {
   const evidence: SurfaceEvidence[] = [];
 
@@ -260,7 +266,7 @@ function collectSurfaceEvidence(
     if (metadata?.executionIntent?.browserSessionMode) {
       evidence.push({
         kind: 'browser',
-        label: getBrowserLabelFromMode(metadata.executionIntent.browserSessionMode, metadata),
+        label: getBrowserLabelFromMode(metadata.executionIntent.browserSessionMode, metadata, copy),
         timestamp,
         source: 'message_metadata',
       });
@@ -276,7 +282,7 @@ function collectSurfaceEvidence(
     if (metadata?.selectedConnectorIds?.length) {
       evidence.push({
         kind: 'connector',
-        label: '连接器',
+        label: copy.connector,
         timestamp,
         source: 'message_metadata',
       });
@@ -285,7 +291,7 @@ function collectSurfaceEvidence(
     if (metadata?.workingDirectory?.trim()) {
       evidence.push({
         kind: 'workspace',
-        label: '工作区',
+        label: copy.workspace,
         timestamp,
         source: 'message_metadata',
       });
@@ -296,7 +302,7 @@ function collectSurfaceEvidence(
       if (isBrowserToolCall(toolCall)) {
         evidence.push({
           kind: 'browser',
-          label: getBrowserLabelFromToolCall(toolCall, toolResults),
+          label: getBrowserLabelFromToolCall(toolCall, toolResults, copy),
           timestamp,
           source: 'tool_history',
         });
@@ -317,7 +323,7 @@ function collectSurfaceEvidence(
       if (reference?.kind === 'connector') {
         evidence.push({
           kind: 'connector',
-          label: '连接器',
+          label: copy.connector,
           timestamp,
           source: 'tool_history',
         });
@@ -327,7 +333,7 @@ function collectSurfaceEvidence(
       if (isWorkspaceToolCall(toolCall)) {
         evidence.push({
           kind: 'workspace',
-          label: '工作区',
+          label: copy.workspace,
           timestamp,
           source: 'tool_history',
         });
@@ -340,7 +346,7 @@ function collectSurfaceEvidence(
     if (provenance.executionIntent?.browserSessionMode) {
       evidence.push({
         kind: 'browser',
-        label: getBrowserLabelFromMode(provenance.executionIntent.browserSessionMode, provenance),
+        label: getBrowserLabelFromMode(provenance.executionIntent.browserSessionMode, provenance, copy),
         timestamp: provenance.capturedAt,
         source: 'session_provenance',
       });
@@ -356,7 +362,7 @@ function collectSurfaceEvidence(
     if (provenance.selectedConnectorIds?.length) {
       evidence.push({
         kind: 'connector',
-        label: '连接器',
+        label: copy.connector,
         timestamp: provenance.capturedAt,
         source: 'session_provenance',
       });
@@ -365,7 +371,7 @@ function collectSurfaceEvidence(
     if (provenance.workingDirectory?.trim()) {
       evidence.push({
         kind: 'workspace',
-        label: '工作区',
+        label: copy.workspace,
         timestamp: provenance.capturedAt,
         source: 'session_provenance',
       });
@@ -375,7 +381,7 @@ function collectSurfaceEvidence(
   if (options.workingDirectory?.trim()) {
     evidence.push({
       kind: 'workspace',
-      label: '工作区',
+      label: copy.workspace,
       timestamp: 0,
       source: 'session_metadata',
     });
@@ -417,9 +423,9 @@ function formatNamedCapability(label: string, values: string[]): string | undefi
 // 对外说「电脑操作」（与右栏 TaskPanel 上下文行同词）；其余 slug 统一转词组人话
 // （与 renderer mcpServerLabel.formatMcpServerName 同口径）。只影响展示字段，
 // mcpServerIds 数据字段保留原始 id。
-function formatMcpServerLabel(id: string): string {
+function formatMcpServerLabel(id: string, copy: WorkbenchLabels): string {
   if (id === 'cua-driver') {
-    return '电脑操作';
+    return copy.computerUse;
   }
   return id
     .split(/[-_]/)
@@ -428,11 +434,11 @@ function formatMcpServerLabel(id: string): string {
     .join(' ');
 }
 
-function buildCapabilitySummary(args: CapabilityEvidence): string | undefined {
+function buildCapabilitySummary(args: CapabilityEvidence, copy: WorkbenchLabels): string | undefined {
   const parts = [
-    formatNamedCapability('连接器', args.connectorIds),
-    formatNamedCapability('MCP', args.mcpServerIds.map(formatMcpServerLabel)),
-    formatNamedCapability('技能', args.skillIds),
+    formatNamedCapability(copy.connectors, args.connectorIds),
+    formatNamedCapability('MCP', args.mcpServerIds.map((id) => formatMcpServerLabel(id, copy))),
+    formatNamedCapability(copy.skills, args.skillIds),
   ].filter((value): value is string => Boolean(value));
 
   return parts.length > 0 ? parts.join(' / ') : undefined;
@@ -460,16 +466,15 @@ function buildRoutingSummary(metadata?: WorkbenchMessageMetadata): string | unde
   return 'Direct';
 }
 
-/** workbench snapshot 的「纯对话」哨兵值——renderer 判空/降噪时必须引用本常量，别复写字面量 */
-export const PLAIN_CHAT_SUMMARY_LABEL = '纯对话';
-
 export function deriveSessionWorkbenchSnapshot(
   messages: Array<Pick<Message, 'toolCalls' | 'toolResults' | 'metadata' | 'timestamp'>> = [],
   options: {
     workingDirectory?: string | null;
     provenance?: SessionWorkbenchProvenance;
+    locale?: 'zh' | 'en';
   } = {},
 ): SessionWorkbenchSnapshot {
+  const copy = getSessionWorkbenchLabels(options.locale ?? 'zh');
   const recentToolNames = collectRecentToolNames(messages);
   const latestMetadata = findLatestWorkbenchMetadata(messages) || options.provenance;
   const inferredCapabilities = collectCapabilityEvidence(messages);
@@ -484,7 +489,7 @@ export function deriveSessionWorkbenchSnapshot(
       ? dedupe(latestMetadata.selectedMcpServerIds)
       : inferredCapabilities.mcpServerIds,
   };
-  const capabilitySummary = buildCapabilitySummary(capabilities);
+  const capabilitySummary = buildCapabilitySummary(capabilities, copy);
   const routingSummary = buildRoutingSummary(latestMetadata);
   const workspaceLabel = getWorkspaceLabel(
     latestMetadata?.workingDirectory ?? options.workingDirectory,
@@ -492,12 +497,12 @@ export function deriveSessionWorkbenchSnapshot(
   const surfaceEvidence = collectSurfaceEvidence(messages, {
     workingDirectory: options.workingDirectory,
     provenance: options.provenance,
-  });
+  }, copy);
   const primarySurface = choosePrimarySurface(surfaceEvidence)
     || (workspaceLabel
       ? {
           kind: 'workspace' as const,
-          label: '工作区',
+          label: copy.workspace,
           timestamp: 0,
           source: 'session_metadata' as const,
         }
@@ -509,7 +514,7 @@ export function deriveSessionWorkbenchSnapshot(
     labels.push(primarySurface.label);
   }
   if (surfaceKinds.has('workspace')) {
-    labels.push('工作区');
+    labels.push(copy.workspace);
   }
   if (surfaceKinds.has('browser')) {
     labels.push('Browser');
@@ -518,17 +523,17 @@ export function deriveSessionWorkbenchSnapshot(
     labels.push('Desktop');
   }
   if (surfaceKinds.has('connector')) {
-    labels.push('连接器');
+    labels.push(copy.connector);
   }
   if (routingSummary) {
     labels.push(routingSummary);
   }
-  labels.push(...capabilities.connectorIds.map((id) => `连接器:${id}`));
-  labels.push(...capabilities.mcpServerIds.map((id) => `MCP:${formatMcpServerLabel(id)}`));
-  labels.push(...capabilities.skillIds.map((id) => `技能:${id}`));
+  labels.push(...capabilities.connectorIds.map((id) => `${copy.connector}:${id}`));
+  labels.push(...capabilities.mcpServerIds.map((id) => `MCP:${formatMcpServerLabel(id, copy)}`));
+  labels.push(...capabilities.skillIds.map((id) => `${copy.skill}:${id}`));
 
   const summarySegments: string[] = [];
-  summarySegments.push(primarySurface?.label || PLAIN_CHAT_SUMMARY_LABEL);
+  summarySegments.push(primarySurface?.label || copy.plainChat);
   if (routingSummary) {
     summarySegments.push(routingSummary);
   }
@@ -536,12 +541,12 @@ export function deriveSessionWorkbenchSnapshot(
     summarySegments.push(capabilitySummary);
   }
   if ((primarySurface?.kind !== 'workspace') && workspaceLabel) {
-    summarySegments.push('工作区');
+    summarySegments.push(copy.workspace);
   }
 
   return {
     summary: summarySegments.join(' · '),
-    labels: labels.length > 0 ? dedupe(labels) : [PLAIN_CHAT_SUMMARY_LABEL],
+    labels: labels.length > 0 ? dedupe(labels) : [copy.plainChat],
     recentToolNames,
     primarySurface: primarySurface?.kind || 'chat',
     evidenceSource: primarySurface?.source || 'session_metadata',

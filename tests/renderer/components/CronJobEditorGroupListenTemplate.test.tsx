@@ -84,6 +84,14 @@ describe('group-listen template fill step', () => {
     vi.clearAllMocks();
   });
 
+  it('opens the group listen fill step with budget 0.5 directly from Add automation', async () => {
+    render(<CronJobEditor isOpen job={null} onClose={() => undefined} />);
+    expect(screen.getByText('有事发生时运行：')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '👂 群监听' }));
+    expect(await waitFor(() => controlForLabel(/^要做什么/))).toBeTruthy();
+    expect((screen.getByLabelText(/^单次预算上限/) as HTMLInputElement).value).toBe('0.5');
+  });
+
   it('shows account/group/budget and the one-liner only — no expert fields', async () => {
     await openGroupListenFillStep();
 

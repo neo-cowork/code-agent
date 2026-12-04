@@ -1,4 +1,5 @@
 import { BACKGROUND_TASK_PREANNOUNCE } from '@shared/constants/backgroundTaskPreannounce';
+import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
 import { truncateAtWordBoundary } from '../../../utils/truncate';
 import { extractUserRequest } from '../../turnScaffold';
 import type { ModelResponse } from '../../loopTypes';
@@ -34,7 +35,11 @@ function looksLikeToolOrCommandText(request: string): boolean {
 }
 
 function preannounceTitle(userMessage: string): string | undefined {
-  const request = extractUserRequest(userMessage);
+  const unwrappedOnce = extractUserRequest(userMessage);
+  if (TURN_SCAFFOLD_TAG_PATTERN.test(unwrappedOnce)) {
+    return undefined;
+  }
+  const request = stripTelemetryRecoveryNoticeOrResidue(unwrappedOnce);
   const normalized = request.replace(/\s+/g, ' ').trim();
   if (!normalized || TURN_SCAFFOLD_TAG_PATTERN.test(normalized) || looksLikeToolOrCommandText(request)) {
     return undefined;

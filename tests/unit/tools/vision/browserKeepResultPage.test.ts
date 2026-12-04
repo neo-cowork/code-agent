@@ -25,6 +25,7 @@ function createBrowser(tabs: Array<{ id: string; url: string; title: string }>, 
   return {
     listTabs: () => Array.from(openTabs.values()).map((tab) => ({ ...tab })),
     getActiveTab: () => (openTabs.get(activeId) ? { ...openTabs.get(activeId)! } : null),
+    getLiveActiveTab: async () => (openTabs.get(activeId) ? { ...openTabs.get(activeId)! } : null),
     closeTab: vi.fn(async (tabId: string) => {
       openTabs.delete(tabId);
     }),

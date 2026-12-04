@@ -7,7 +7,7 @@
 // endpoint。语义要点：
 //   起播种子 —— 每个绑定 (accountId, mailbox) 的首个「成功」轮询只登记现有未读、
 //     不触发（存量未读不洪水；updateJob 改绑账号/邮箱后对新绑定重新播种）；
-//   失败不吞 —— 轮询失败只告警（原因可区分：缺连接器 / 未就绪 / 读取失败），
+//   失败不吞 —— 轮询失败会告警，授权拒绝同时记录为任务的运行时状态；
 //     不把任何邮件记为已见、不当「没有新邮件」，下一趟照常把期间到达的送进来；
 //   幂等去重 —— key = mail 订阅 id + account|mailbox|id，共用 BoundedDedupeSet。
 // ============================================================================
@@ -17,6 +17,7 @@ import type { CronJobDefinition, EventConnectorMailScheduleConfig } from '../../
 import { CRON_EVENT_TRIGGER } from '../../shared/constants';
 import { BoundedDedupeSet } from '../channels/inboundDedupe';
 import { getConnectorRegistry } from '../connectors/registry';
+import { isAppleEventsDenied } from '../connectors/native/appleScriptFailure';
 import {
   sqliteCronMailWatermarkStore,
   type CronMailWatermarkStore,
@@ -32,7 +33,7 @@ interface CronMailPollMessage {
 }
 
 /** mail 轮询失败的可区分原因（降级必须留可区分的痕：缺件 ≠ 未就绪 ≠ 读取失败）。 */
-type CronMailPollFailureCause = 'connector-missing' | 'connector-not-ready' | 'read-error';
+type CronMailPollFailureCause = 'connector-missing' | 'connector-not-ready' | 'read-error' | 'not-authorized';
 
 /** mail 轮询错误：cause 携带可区分失败原因（本模块与测试经公开入口观测日志分类）。 */
 class CronMailPollError extends Error {
@@ -86,7 +87,7 @@ export function mailErrorMessage(error: unknown): string {
  * 生产缺省 mail 读取器：registry 的 mail 连接器（AppleScript，仅 macOS）。
  * 未注册（设置里没启用）= connector-missing；已注册但探测未通过 = connector-not-ready
  * （重启后 readiness 回 unchecked，这里自动补探测，不逼用户每次手动点授权）；
- * list_messages 抛错 = read-error。
+ * list_messages 抛错 = read-error；两处的 Apple Events 授权拒绝单独分类。
  */
 export function createDefaultMailReader(): CronMailReader {
   const mailConnector = () => {
@@ -107,8 +108,9 @@ export function createDefaultMailReader(): CronMailReader {
         try {
           await connector.execute('probe_access', {});
         } catch (error) {
+          const denied = isAppleEventsDenied(error) || connector.getCachedStatus?.().errorCode === 'not_authorized';
           throw new CronMailPollError(
-            'connector-not-ready',
+            denied ? 'not-authorized' : 'connector-not-ready',
             `Mail connector is not ready (${readiness ?? 'unknown'}): ${mailErrorMessage(error)}`,
           );
         }
@@ -117,7 +119,8 @@ export function createDefaultMailReader(): CronMailReader {
         const result = await connector.execute('list_messages', { account, mailbox, limit });
         return Array.isArray(result.data) ? (result.data as CronMailPollMessage[]) : [];
       } catch (error) {
-        throw new CronMailPollError('read-error', `Mail list_messages failed: ${mailErrorMessage(error)}`);
+        const cause = isAppleEventsDenied(error) ? 'not-authorized' : 'read-error';
+        throw new CronMailPollError(cause, `Mail list_messages failed: ${mailErrorMessage(error)}`);
       }
     },
     async readMessage(account, mailbox, messageId) {
@@ -161,6 +164,8 @@ function scheduleMailPollIntervalMs(schedule: EventConnectorMailScheduleConfig):
 
 /** mail 源轮询状态（per job；失败轮询不推进种子，也不把任何邮件记为已见）。 */
 interface MailPollState {
+  subscriptionId: string;
+  issue?: CronJobDefinition['mailSourceIssue'];
   /** 下次轮询时刻（ms epoch）；到点由轮询 tick 驱动。 */
   nextPollAt: number;
   /**
@@ -216,6 +221,25 @@ export class CronMailPoller {
     this.scheduleTick();
   }
 
+  getMailSourceIssue(jobId: string): CronJobDefinition['mailSourceIssue'] {
+    return this.states.get(jobId)?.issue;
+  }
+
+  syncJob(jobId: string, definition?: CronJobDefinition): void {
+    const state = this.states.get(jobId);
+    if (!state) return;
+    const schedule = definition && mailScheduleOf(definition);
+    if (!schedule) {
+      this.states.delete(jobId);
+      return;
+    }
+    const subscriptionId = mailSubscriptionId(jobId, schedule);
+    if (state.subscriptionId !== subscriptionId) {
+      // Keep the poll cadence, but detach any pending read for the old mailbox.
+      this.states.set(jobId, { ...state, subscriptionId, issue: undefined });
+    }
+  }
+
   dispose(): void {
     // 先立终态标志再清 timer：dispose 只能清掉「当前挂着的」tick，挡不住已进入
     // list_messages（osascript 秒级）的在飞轮询——那趟 settle 后若再 scheduleTick，
@@ -237,16 +261,18 @@ export class CronMailPoller {
   private async pollDueJobs(): Promise<void> {
     try {
       const now = this.now();
-      const due = this.host.getJobDefinitions().filter((definition) => {
-        if (!definition.enabled) return false;
-        if (mailScheduleOf(definition) === undefined) return false;
-        const state = this.states.get(definition.id);
-        return state === undefined || now >= state.nextPollAt;
+      const definitions = this.host.getJobDefinitions();
+      const byId = new Map(definitions.map((definition) => [definition.id, definition]));
+      for (const jobId of this.states.keys()) this.syncJob(jobId, byId.get(jobId));
+      const due = definitions.flatMap((definition) => {
+        const schedule = mailScheduleOf(definition);
+        if (!definition.enabled || !schedule || now < (this.states.get(definition.id)?.nextPollAt ?? 0)) return [];
+        return [{ definition, state: this.stateFor(definition.id, mailSubscriptionId(definition.id, schedule)) }];
       });
-      for (const definition of due) {
+      for (const { definition, state } of due) {
         // dispose 发生在某个任务轮询在飞时：同趟剩余任务不再发起新轮询。
         if (this.disposed) return;
-        await this.pollJob(definition);
+        if (this.states.get(definition.id) === state) await this.pollJob(definition, state);
       }
     } finally {
       // 无论本轮成败，链不断（失败任务的下一次轮询照常到点重试）；dispose 是例外。
@@ -255,13 +281,13 @@ export class CronMailPoller {
   }
 
   /**
-   * 轮询单个 mail 任务。失败只告警（带可区分原因）并按间隔重试：不标记任何邮件
+   * 轮询单个 mail 任务。失败按间隔重试：不标记任何邮件
    * 已见、不当「没有新邮件」，下一趟轮询照常把期间到达的邮件送进来。
    */
-  private async pollJob(definition: CronJobDefinition): Promise<void> {
+  private async pollJob(definition: CronJobDefinition, state: MailPollState): Promise<void> {
     const schedule = mailScheduleOf(definition);
     if (!schedule) return;
-    const state = this.stateFor(definition.id);
+    const { subscriptionId } = state;
     const mailbox = schedule.mailbox ?? CRON_EVENT_TRIGGER.DEFAULT_MAILBOX;
     // 先排下一趟：成败都按节奏走（失败按原间隔重试，不空转也不把失败当空轮询）。
     state.nextPollAt = this.now() + scheduleMailPollIntervalMs(schedule);
@@ -270,15 +296,17 @@ export class CronMailPoller {
     try {
       messages = await this.mailReader.listMessages(schedule.accountId, mailbox, CRON_EVENT_TRIGGER.MAIL_POLL_LIST_LIMIT);
     } catch (error) {
-      const cause = error instanceof CronMailPollError ? error.cause : 'read-error';
+      const cause = error instanceof CronMailPollError
+        ? error.cause
+        : isAppleEventsDenied(error) ? 'not-authorized' : 'read-error';
+      if (cause === 'not-authorized') state.issue = cause;
       console.error(`[CronMailPoller] Mail poll failed for job ${definition.id} (cause: ${cause}): ${mailErrorMessage(error)}`);
       return;
     }
-    // dispose 落在这趟 list_messages 在飞期间：结果作废——不标记已见、不入队
-    //（不往已 dispose 的 CronEventTrigger 喂事件；标记了也只会丢给死实例）。
-    if (this.disposed) return;
+    // Drop the result if the job was removed or rebound, or the poller was disposed.
+    if (this.disposed || this.states.get(definition.id) !== state) return;
+    state.issue = undefined;
     const unread = messages.filter((message) => message.read === false);
-    const subscriptionId = mailSubscriptionId(definition.id, schedule);
     // 起播种子：每个绑定 (accountId, mailbox) 的首个成功轮询只登记现有未读、不触发
     // （存量未读不洪水）。种子按绑定键控——updateJob 改绑账号/邮箱后二元组变了，
     // 对新绑定重新播种（只记水位、不触发）。失败轮询不推进种子——基线以最终成功
@@ -364,10 +392,10 @@ export class CronMailPoller {
     }
   }
 
-  private stateFor(jobId: string): MailPollState {
+  private stateFor(jobId: string, subscriptionId: string): MailPollState {
     let state = this.states.get(jobId);
     if (!state) {
-      state = { nextPollAt: 0, seenKeys: [] };
+      state = { subscriptionId, nextPollAt: 0, seenKeys: [] };
       this.states.set(jobId, state);
     }
     return state;

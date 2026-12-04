@@ -1,3 +1,4 @@
+import type { Message } from '../../../src/shared/contract/message';
 import { describe, expect, it } from 'vitest';
 import { deriveSessionWorkbenchSnapshot } from '../../../src/shared/contract/sessionWorkspace';
 
@@ -84,5 +85,47 @@ describe('deriveSessionWorkbenchSnapshot', () => {
     expect(snapshot.summary).not.toContain('totally-unknown-server');
     expect(snapshot.labels).toContain('MCP:电脑操作');
     expect(snapshot.labels).not.toContain('MCP:cua-driver');
+  });
+});
+
+describe('localized workbench labels', () => {
+  const workingDirectory = '/tmp/demo';
+  const messages: Array<Pick<Message, 'timestamp' | 'metadata'>> = [{
+    timestamp: 100,
+    metadata: {
+      workbench: {
+        workingDirectory,
+        selectedConnectorIds: ['mail'],
+        selectedSkillIds: ['report'],
+        selectedMcpServerIds: ['cua-driver'],
+        executionIntent: { browserSessionMode: 'managed' },
+      },
+    },
+  }];
+
+  it('localizes a workspace-only snapshot and preserves the default Chinese copy', () => {
+    const english = deriveSessionWorkbenchSnapshot([], { workingDirectory, locale: 'en' });
+    expect([english.summary, ...english.labels].join(' ')).not.toMatch(/[一-鿿]/);
+    expect(english.summary).toBe('Workspace');
+    expect(english.labels).toEqual(['Workspace']);
+
+    const chinese = deriveSessionWorkbenchSnapshot([], { workingDirectory });
+    expect(chinese.summary).toBe('工作区');
+    expect(chinese.labels).toEqual(['工作区']);
+  });
+
+  it('localizes capability and browser labels and preserves the default Chinese copy', () => {
+    const english = deriveSessionWorkbenchSnapshot(messages, { workingDirectory, locale: 'en' });
+    expect([english.summary, ...english.labels].join(' ')).not.toMatch(/[一-鿿]/);
+    expect(english.summary).toBe('Browser (managed) · Connectors mail / MCP Computer use / Skills report · Workspace');
+    expect(english.labels).toEqual([
+      'Browser (managed)', 'Workspace', 'Browser', 'Connector', 'Connector:mail', 'MCP:Computer use', 'Skill:report',
+    ]);
+
+    const chinese = deriveSessionWorkbenchSnapshot(messages, { workingDirectory });
+    expect(chinese.summary).toBe('Browser(托管) · 连接器 mail / MCP 电脑操作 / 技能 report · 工作区');
+    expect(chinese.labels).toEqual([
+      'Browser(托管)', '工作区', 'Browser', '连接器', '连接器:mail', 'MCP:电脑操作', '技能:report',
+    ]);
   });
 });

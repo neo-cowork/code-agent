@@ -774,7 +774,7 @@ export class RunFinalizer {
   }
 
   emitTaskComplete(): void {
-    const duration = Date.now() - this.ctx.turn.turnStartTime;
+    const duration = Date.now() - this.ctx.stats.runStartTime;
     this.ctx.onEvent({
       type: 'task_complete',
       data: {
@@ -913,7 +913,7 @@ export class RunFinalizer {
     this.enlistPostTerminal((async () => {
       try {
         const { generateContextSuggestions } = await import('../../services/core/promptSuggestions');
-        const suggestions = await generateContextSuggestions(this.ctx.messages);
+        const suggestions = await generateContextSuggestions(this.ctx.messages, { sessionId: this.ctx.sessionId, runId: this.ctx.runId, auxiliaryRun: this.ctx.auxiliaryRun === true });
         if (suggestions.length > 0) {
           this.ctx.onEvent({ type: 'suggestions_update', data: suggestions });
         }

@@ -25,6 +25,7 @@ import {
   formatBackgroundTaskMeta,
   formatBlockDetail,
   formatBlockLabel,
+  formatReplayGateCode,
   formatDuration,
   formatEvidenceControlTitle,
   formatEvidenceLabel,
@@ -179,7 +180,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
       header={
         <>
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-medium uppercase tracking-wide text-badge-accent">Replay</div>
+            <div className="text-xs font-medium tracking-wide text-badge-accent">{labels.dialog.header}</div>
             <h2 className="mt-1 truncate text-sm font-semibold text-zinc-100">{getDisplaySessionTitle(sessionTitle, language)}</h2>
             <p className="mt-1 truncate text-[11px] text-zinc-500">{replay.traceIdentity.replayKey}</p>
           </div>
@@ -268,7 +269,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
         </div>
         <div className="rounded-md border border-zinc-800 bg-zinc-900/60 p-2">
           <dt className="text-zinc-500">{labels.source}</dt>
-          <dd className="mt-1 font-medium text-zinc-200">{replay.dataSource}</dd>
+          <dd className="mt-1 font-medium text-zinc-200">{formatReplayGateCode(replay.dataSource, t)}</dd>
         </div>
         <div className="rounded-md border border-zinc-800 bg-zinc-900/60 p-2">
           <dt className="text-zinc-500">{labels.duration}</dt>
@@ -298,7 +299,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                 key={failure}
                 className="rounded border border-badge-warning/20 bg-zinc-950/30 px-1.5 py-0.5 text-[10px] text-badge-warning/80"
               >
-                {failure}
+                {formatReplayGateCode(failure, t)}
               </span>
             ))}
           </div>
@@ -697,10 +698,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
                           key={`${turn.turnNumber}:${block.type}:${block.timestamp}:${index}`}
                           className={`rounded border px-2 py-1 text-[11px] ${getBlockToneClassName(block)}`}
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="min-w-0 whitespace-normal break-words font-medium leading-4">{label}</span>
-                            <span className="shrink-0 text-[10px] opacity-70">{block.type}</span>
-                          </div>
+                          <span className="min-w-0 whitespace-normal break-words font-medium leading-4">{label}</span>
                           {shouldRenderBlockDetail(label, detail) && (
                             <div className="mt-1 whitespace-pre-wrap break-words opacity-80">{detail}</div>
                           )}
@@ -721,7 +719,7 @@ export const SessionReplaySummaryDialog: React.FC<SessionReplaySummaryDialogProp
       {incompleteReasons.length > 0 && (
         <div className="mt-3 rounded-md border border-badge-warning/20 bg-amber-500/10 p-2 text-xs text-badge-warning">
           {labels.incompletePrefix}
-          {incompleteReasons.join(' · ')}
+          {incompleteReasons.map((reason) => formatReplayGateCode(reason, t)).join(' · ')}
         </div>
       )}
     </Modal>

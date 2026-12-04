@@ -42,7 +42,8 @@ import { createTmeetCliDriver } from '../connectors/tmeet/tmeetCli';
 import { getCachedStatus } from '../connectors/cli/cliConnector';
 import { readDevCliConnectorStatusShim } from '../connectors/cli/devCliConnectorStatusShim';
 import { validateProviderDescriptor, type ProviderDescriptor } from '../connectors/oauth/providerDescriptor';
-import { NATIVE_CONNECTOR_IDS, type NativeConnectorId } from '../../shared/constants';
+import { MAILBOX_CONNECTOR_ID, NATIVE_CONNECTOR_IDS, type NativeConnectorId } from '../../shared/constants';
+import { connectMailbox, disconnectMailbox, readMailboxCardState } from '../connectors/mailbox/mailboxService';
 import type { ConfigService } from '../services';
 import {
   registerCliConnectorStatusProbeStarter,
@@ -131,7 +132,8 @@ export function serializeConnectorStatuses(statuses: ConnectorStatusSummary[]): 
 }
 
 async function handleListStatuses(): Promise<ConnectorStatusSummary[]> {
-  const connectors = getConnectorRegistry().list();
+  const connectors = getConnectorRegistry().list()
+    .filter((connector) => connector.id !== MAILBOX_CONNECTOR_ID);
   return Promise.all(connectors.map(async (connector) => {
     const status = await connector.getStatus();
     return {
@@ -887,6 +889,16 @@ const connectorHandlers: DomainRouteHandlers<ConnectorDomainRequest, ConnectorRo
       (payload as { connectorId?: string } | undefined)?.connectorId,
     );
   },
+  mailboxGet: async () => readMailboxCardState(),
+  mailboxConnect: async (_ctx, payload) => connectMailbox((payload ?? {}) as {
+    address?: unknown;
+    authCode?: unknown;
+    imapHost?: unknown;
+    imapPort?: unknown;
+    smtpHost?: unknown;
+    smtpPort?: unknown;
+  }),
+  mailboxDisconnect: async () => disconnectMailbox(),
   /** 结果卡上的「撤销」：按会话 + 工具调用 id 用宿主自存的删除前快照重建那条日程 */
   undoCalendarDelete: async (_ctx, payload) => {
     const { sessionId, toolCallId } = (payload ?? {}) as { sessionId?: unknown; toolCallId?: unknown };

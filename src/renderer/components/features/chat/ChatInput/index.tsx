@@ -24,7 +24,7 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import { InputArea, InputAreaRef } from './InputArea';
 import { ComposerSlot, SlotEntry } from './ComposerSlot';
 import { InputAddMenu } from './InputAddMenu';
-import { SuggestionBar } from './SuggestionBar';
+import { SuggestionBar, keepRenderableSuggestions } from './SuggestionBar';
 import { ComposerCoreActions, type ComposerCoreAction } from './ComposerCoreActions';
 import { BackgroundHandoffButton } from './BackgroundHandoffButton';
 import { DraftingStopButton } from './DraftingStopButton';
@@ -803,12 +803,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     const unsubscribe = ipcService.on('agent:event', (event: { type: string; data: unknown; sessionId?: string }) => {
       // 芯片属于事件里的那个会话。agent:event 是全局广播（收线后补播、镜像轮、别的窗口的轮都
       // 走它），停在别的会话上的输入框不能收：点了就把与当前会话无关的指令发了出去。
+      // 收线前发出的（拒绝后的固定建议不等快模型）走直连响应流，数组载荷被包成 { items, sessionId, seq }。
+      const items = Array.isArray(event.data) ? event.data : (event.data as { items?: unknown } | null)?.items;
       if (
         event.type === 'suggestions_update'
-        && Array.isArray(event.data)
+        && Array.isArray(items)
         && isAgentEventForCurrentSession(event, sessionless ? null : useSessionStore.getState().currentSessionId)
       ) {
-        setSuggestions(event.data as Array<{ id: string; text: string; source: string }>);
+        setSuggestions(keepRenderableSuggestions(items as Array<{ id: string; text: string; source: string }>));
       }
       // Combo Skill suggestion from backend
       if (event.type === 'combo_skill_suggestion' && event.data) {
@@ -1138,7 +1140,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     replayRef: pendingUploadReplayRef,
   });
 
-  const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string }) => {
+  const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string; replayAttachments?: MessageAttachment[] }) => {
     event?.preventDefault();
     if (editingQueuedInputId) {
       const content = (opts?.content ?? value).trim();
@@ -1191,7 +1193,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   handleVoiceTranscriptRef.current = handleVoiceTranscript;
   const handleSubmitRef = useRef(submitWithRuntimeChoice);
   handleSubmitRef.current = submitWithRuntimeChoice;
-  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, setValue, disabled, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard });
+  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, attachments, setValue, setAttachments, disabled: disabled || isUploading, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard });
   offlineSendRef.current = offlineSend;
   // 浏览器批注（N3）：appshotsStore 已写 pending 后，把 pin 文案塞进输入框并走主提交链路
   // （appshot 附件/XML 与用户手动发送同路径）；必须挂在 handleSubmitRef 之后。

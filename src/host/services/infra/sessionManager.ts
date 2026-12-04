@@ -3,6 +3,7 @@
 // 支持云端优先的渐进加载策略
 // ============================================================================
 
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { AppWindow } from '../../platform';
 import { getDatabase, type StoredSession } from '../core';
 import { getToolCache } from './toolCache';
@@ -34,6 +35,7 @@ import { clearScheduleDraftRequest } from '../../cron/scheduleDraftRequests';
 import { clearSessionRuntimeCaches } from '../../session/sessionCacheLifecycle';
 import { trackPendingSessionTitle } from '../../session/pendingSessionTitle';
 import { removeToolScreenshotDir } from '../../tools/utils/toolScreenshotDir';
+import { withoutTaskOutcomeMarker } from '../../task/taskOutcomeMarkerStrip';
 
 import { Disposable, getServiceRegistry } from '../serviceRegistry';
 const logger = createLogger('SessionManager');
@@ -111,7 +113,7 @@ export class SessionManager implements Disposable {
   private buildWorkbenchSnapshot(session: Pick<Session, 'workingDirectory' | 'workbenchProvenance'>, messages: Message[]) {
     return deriveSessionWorkbenchSnapshot(messages.filter(isVisibleHistoryMessage), {
       workingDirectory: session.workingDirectory ?? null,
-      provenance: session.workbenchProvenance
+      provenance: session.workbenchProvenance, locale: getHostUiLocale(),
     });
   }
 
@@ -261,7 +263,7 @@ export class SessionManager implements Disposable {
         if (originKind !== 'channel') permissionManager.markUnattendedApprovalDegrade(session.id);
         if (originKind === 'cron' && session.origin?.metadata?.trigger === 'first_wake') permissionManager.markFirstWakeSession(session.id);
       }
-      permissionManager.initSessionMode(session.id);
+      permissionManager.initSessionMode(session.id, !session.parentSessionId && !session.retryOfSessionId && !session.readOnly && (originKind === undefined || originKind === 'manual') && !('useSettingsPermissionDefault' in options && options.useSettingsPermissionDefault === true) ? { userTask: true, isAdmin: (await import('../../ipc/adminGuard')).isCurrentUserAdmin } : undefined);
     } catch (err) {
       logger.warn('[SessionManager] 初始化会话权限档失败（不阻塞）:', err instanceof Error ? err.message : String(err));
     }
@@ -948,33 +950,31 @@ export class SessionManager implements Disposable {
    * 添加消息到指定会话（支持多会话并发）
    */
   async addMessageToSession(sessionId: string, message: Message): Promise<void> {
-    stampAssistantMessageCorrelation(message);
+    const stored = withoutTaskOutcomeMarker(message);
+    stampAssistantMessageCorrelation(stored);
     const db = getDatabase();
     this.assertAccessibleSession(sessionId);
     let inserted = false;
     try {
-      db.addMessage(sessionId, message);
+      db.addMessage(sessionId, stored);
       inserted = true;
     } catch (error) {
       if (!this.isDuplicateMessageError(error)) {
         throw error;
       }
 
-      logger.debug('Message already exists; treating addMessageToSession as idempotent', {
-        sessionId,
-        messageId: message.id
-      });
-      db.updateMessage(message.id, message, sessionId);
+      logger.debug('Message already exists; treating addMessageToSession as idempotent', { sessionId, messageId: stored.id });
+      db.updateMessage(stored.id, stored, sessionId);
     }
 
-    const provenance = this.maybePersistWorkbenchProvenance(sessionId, message);
+    const provenance = this.maybePersistWorkbenchProvenance(sessionId, stored);
 
     const captureForkAnchor = db.captureSessionForkAnchorEvidence?.bind(db);
-    if (inserted && isSessionForkAnchorCandidate(message) && captureForkAnchor) {
-      await captureForkAnchor(sessionId, message.id).catch((error) => {
+    if (inserted && isSessionForkAnchorCandidate(stored) && captureForkAnchor) {
+      await captureForkAnchor(sessionId, stored.id).catch((error) => {
         logger.warn('[SessionManager] Session Fork anchor capture failed closed:', {
           sessionId,
-          messageId: message.id,
+          messageId: stored.id,
           error: error instanceof Error ? error.message : String(error),
         });
       });
@@ -983,19 +983,16 @@ export class SessionManager implements Disposable {
     // 更新缓存
     if (this.sessionCache.has(sessionId)) {
       const cached = this.sessionCache.get(sessionId)!;
-      const existingIndex = cached.messages.findIndex((cachedMessage) => cachedMessage.id === message.id);
+      const existingIndex = cached.messages.findIndex((cachedMessage) => cachedMessage.id === stored.id);
       if (existingIndex >= 0) {
-        cached.messages[existingIndex] = {
-          ...cached.messages[existingIndex],
-          ...message
-        };
+        cached.messages[existingIndex] = { ...cached.messages[existingIndex], ...stored };
       } else {
-        cached.messages.push(message);
-        if (inserted && isVisibleHistoryMessage(message)) {
+        cached.messages.push(stored);
+        if (inserted && isVisibleHistoryMessage(stored)) {
           cached.messageCount++;
         }
       }
-      if (isVisibleHistoryMessage(message)) {
+      if (isVisibleHistoryMessage(stored)) {
         cached.updatedAt = Date.now();
       }
       if (provenance) {
@@ -1005,8 +1002,8 @@ export class SessionManager implements Disposable {
     }
 
     // 第一条用户消息时自动生成会话标题（webServer 多会话路径走这里）
-    if (inserted && isVisibleHistoryMessage(message) && message.role === 'user' && typeof message.content === 'string' && message.content.trim()) {
-      trackPendingSessionTitle(sessionId, this.maybeUpdateTitleForSession(sessionId, message.content).catch(() => {
+    if (inserted && isVisibleHistoryMessage(stored) && stored.role === 'user' && typeof stored.content === 'string' && stored.content.trim()) {
+      trackPendingSessionTitle(sessionId, this.maybeUpdateTitleForSession(sessionId, stored.content).catch(() => {
         /* 静默降级 */
       }));
     }
@@ -1016,17 +1013,15 @@ export class SessionManager implements Disposable {
    * 更新消息
    */
   async updateMessage(messageId: string, updates: Partial<Message>): Promise<void> {
+    const stored = withoutTaskOutcomeMarker(updates);
     const db = getDatabase();
-    db.updateMessage(messageId, updates);
+    db.updateMessage(messageId, stored);
 
     // 更新缓存中的消息：多会话并发时，被更新的消息不一定属于 currentSessionId。
     for (const [cachedSessionId, cached] of this.sessionCache.entries()) {
       const msgIndex = cached.messages.findIndex((m) => m.id === messageId);
       if (msgIndex !== -1) {
-        cached.messages[msgIndex] = {
-          ...cached.messages[msgIndex],
-          ...updates
-        };
+        cached.messages[msgIndex] = { ...cached.messages[msgIndex], ...stored };
         const provenance = this.maybePersistWorkbenchProvenance(cachedSessionId, cached.messages[msgIndex]);
         if (provenance) {
           cached.workbenchProvenance = provenance;

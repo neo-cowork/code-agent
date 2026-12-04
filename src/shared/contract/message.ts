@@ -328,6 +328,8 @@ export interface InputRedirectReceiptMetadata {
 }
 
 export interface MessageMetadata {
+  /** Host-verified provenance of a delivered cross-session delegation. */
+  delegationSource?: { sessionId: string; title: string };
   /** Host-generated preamble only; never infer this marker from assistant prose. */
   backgroundTaskPreannounce?: { text: string; title?: string; toolCallId?: string };
   /** Derived by the renderer for the handoff reply; never persisted. */
@@ -571,7 +573,7 @@ export interface MessageMetadata {
   streamResumeNote?: { attempt: number; maxReconnects: number };
 }
 
-export type StreamInterruptionReason = 'user' | 'session-switch' | 'app-restart' | 'stream-break' | 'idle-reaped';
+export type StreamInterruptionReason = 'user' | 'session-switch' | 'app-restart' | 'stream-break' | 'idle-reaped' | 'approval-withdrawn';
 
 export interface Message {
   id: string;

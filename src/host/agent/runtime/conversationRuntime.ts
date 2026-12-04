@@ -1207,14 +1207,14 @@ export class ConversationRuntime {
     // 这时再标 cancelled / preserve partial 会把同一条完整回复追加标记后写成第二行。
     if (this.ctx.control.isSettled || this.ctx.control.isCancelled) return;
 
-    markStreamSnapshotInterruptionReason({ workingDir: this.ctx.workingDirectory, sessionId: this.ctx.sessionId }, reason === 'client-disconnect' ? 'stream-break' : reason === 'session-switch' || reason === 'idle-reaped' ? reason : 'user');
+    markStreamSnapshotInterruptionReason({ workingDir: this.ctx.workingDirectory, sessionId: this.ctx.sessionId }, reason === 'client-disconnect' ? 'stream-break' : reason === 'session-switch' || reason === 'idle-reaped' || reason === 'approval-withdrawn' ? reason : 'user');
     this.ctx.control.markCancelled(reason);
 
     await this.preserveStreamedPartial(
-      reason === 'client-disconnect' ? '\n\n[连接中断 — 部分回答已保留]' : reason === 'session-switch' ? '\n\n[未完成 — 切换会话中断]' : '\n\n[cancelled]',
+      reason === 'client-disconnect' ? '\n\n[连接中断 — 部分回答已保留]' : reason === 'session-switch' ? '\n\n[未完成 — 切换会话中断]' : reason === 'approval-withdrawn' ? '\n\n[approval-withdrawn]' : '\n\n[cancelled]',
       // tool-only 流也落 marker；中断投影会过滤它，不形成第三行。用户 Stop 的
       // [cancelled] marker 同步广播给 renderer（断流/切换会话各有自己的投影链路，不广播）。
-      { persistMarkerWithoutText: true, ...(reason !== 'client-disconnect' && reason !== 'session-switch' ? { broadcast: true } : {}), ...(reason === 'client-disconnect' ? { metadata: { streamInterruptionReason: 'stream-break' as const, workbench: { runCancellation: { status: 'cancelled' as const, cancelledAt: Date.now(), reason: 'client_disconnect' } } } } : {}) },
+      { persistMarkerWithoutText: true, ...(reason !== 'client-disconnect' && reason !== 'session-switch' && reason !== 'approval-withdrawn' ? { broadcast: true } : {}), ...(reason === 'client-disconnect' ? { metadata: { streamInterruptionReason: 'stream-break' as const, workbench: { runCancellation: { status: 'cancelled' as const, cancelledAt: Date.now(), reason: 'client_disconnect' } } } } : {}) },
     );
     this.ctx.control.abortInference();
     this.ctx.control.abortRun();

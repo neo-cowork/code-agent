@@ -16,13 +16,17 @@ import {
   type SessionTaskResultStatusWordLocale,
 } from '../../shared/constants/sessionCommandCenter';
 import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
+import {
+  removeTaskOutcomeMarkerTokens,
+  stripTaskOutcomeMarker,
+  TASK_OUTCOME_MARKER as OUTCOME_MARKER,
+} from './taskOutcomeMarkerStrip';
 
-const OUTCOME_MARKER = '__NEO_TASK_OUTCOME__';
 const OUTCOME_REASON_MAX_CHARS = 300;
 
 export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLocale): string {
   return [
-    '你已经在一个独立后台任务槽里，必须亲自执行这件任务。',
+    '你已经在一个独立的后台任务里，必须亲自执行这件任务。',
     '禁止调用、搜索或建议 Task、TaskManager、spawn_agent、AgentSpawn、delegate_task、steer_task、cancel_task、task_status 等任务拆分或指挥台工具；上层已经完成任务拆分。',
     'AskUserQuestion 是已经加载的核心工具。用户要求它时，第一步直接调用；不得先用 ToolSearch 查它或任何任务拆分工具，也不要把工具名或 JSON 当文字输出。',
     `收尾要求：你最后一条回复的第一行必须是结局标记 ${OUTCOME_MARKER}{"status":"done|partial|failed","reason":"一句大白话原因"}，下一行起才是写给用户的说明。`,
@@ -35,6 +39,10 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
 
 const OUTCOME_STATUSES = new Set(['done', 'partial', 'failed']);
 
+// 读结局（下面的 extractTaskOutcome）和剥标记是同一套协议的两半，一并从这里对外。
+// 实现放在零依赖的 taskOutcomeMarkerStrip：落库、事件、快照、遥测共用同一份剥除规则。
+export { stripTaskOutcomeMarker };
+
 /** 剥掉含标记的行；能读出结局时一并返回。标记只认第一行，别处出现的标记行只剥不认。 */
 function extractTaskOutcome(text: string | undefined): { text: string; outcome?: TaskOutcome } {
   const source = text?.trim() ?? '';
@@ -46,19 +54,22 @@ function extractTaskOutcome(text: string | undefined): { text: string; outcome?:
     try {
       const parsed = JSON.parse(first.slice(OUTCOME_MARKER.length)) as { status?: unknown; reason?: unknown };
       if (typeof parsed.status === 'string' && OUTCOME_STATUSES.has(parsed.status)) {
-        const reason = typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, OUTCOME_REASON_MAX_CHARS) : '';
+        // 助手会在 reason 里再提一次标记：status 照常读，reason 只抠掉标记、其余的话保留。
+        const reason = typeof parsed.reason === 'string'
+          ? removeTaskOutcomeMarkerTokens(parsed.reason).trim().slice(0, OUTCOME_REASON_MAX_CHARS)
+          : '';
         outcome = { status: parsed.status as TaskOutcome['status'], ...(reason ? { reason } : {}) };
       }
     } catch {
       // 标记坏了：仍然剥掉，不当作任何结局。
     }
   }
-  const kept = lines.filter((line) => !line.includes(OUTCOME_MARKER)).join('\n').trim();
+  const kept = stripTaskOutcomeMarker(source);
   return { text: kept, ...(outcome ? { outcome } : {}) };
 }
 
 type BackgroundRunTerminal =
-  | { type: 'task_cancelled'; data: { detail: string } }
+  | { type: 'task_cancelled'; data: { detail: string; conclusion?: string } }
   | { type: 'task_error'; data: { error: string; rawDetail?: string; outcome?: TaskOutcome; verdict?: SessionTaskDeliveryFailure } }
   | { type: 'task_completed'; data: { conclusion?: string; outcome?: TaskOutcome } };
 
@@ -77,7 +88,15 @@ export function resolveBackgroundRunTerminal(input: {
   const { messages, locale } = input;
   const { text, outcome } = extractTaskOutcome(input.finalText);
   const deliveryFailure = getTaskDeliveryFailure(messages, input.artifactCount);
-  if (deliveryFailure === 'user_denied') return { type: 'task_cancelled', data: { detail: formatSessionTaskUserDenied(locale) } };
+  if (deliveryFailure === 'user_denied') {
+    // Only forward the worker's wrap-up when its structured marker agrees the task did not finish;
+    // unmarked or self-reported "done" prose must not contradict the cancelled card (#3711).
+    const declinedConclusion = outcome && outcome.status !== 'done' && text ? text : undefined;
+    return {
+      type: 'task_cancelled',
+      data: { detail: formatSessionTaskUserDenied(locale), ...(declinedConclusion ? { conclusion: declinedConclusion } : {}) },
+    };
+  }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
   if (!deliveryFailure && !reportedNotDone) {
     return { type: 'task_completed', data: { conclusion: text || undefined, ...(outcome ? { outcome } : {}) } };

@@ -12,14 +12,14 @@ function durationText(durationMs: number, locale: SessionTaskSlotLocale): string
 const messages = {
   zh: {
     detail: (taskLabel: string, duration: string) => (
-      `「${taskLabel}」已经 ${duration}没有进展，可能中途异常退出，我已把它标记为失败。`
+      `「${taskLabel}」已经 ${duration}没有进展，可能中途异常退出，我已把它标记为失败。可以重试。`
     ),
     screen: '任务长时间没有回报结束状态，系统已释放它占用的任务队列，请重试',
     spoken: '任务长时间没有回报结束状态，系统已经释放任务队列。这件事没有完成，请重试。',
   },
   en: {
     detail: (taskLabel: string, duration: string) => (
-      `“${taskLabel}” has made no progress for ${duration} and may have stopped unexpectedly. I’ve marked it as failed.`
+      `“${taskLabel}” has made no progress for ${duration} and may have stopped unexpectedly. I’ve marked it as failed. You can retry it.`
     ),
     screen: 'The task has made no progress for a long time. Please retry',
     spoken: 'The task has made no progress for a long time. It did not finish. Please retry.',
@@ -27,14 +27,14 @@ const messages = {
 } as const;
 
 const idleFailure = {
-  zh: (duration: string) => `后台任务失败：命令已 ${duration}没有响应`,
-  en: (duration: string) => `Background task failed: the command stopped responding for ${duration}`,
+  zh: (duration: string) => `后台任务失败：命令已 ${duration}没有响应，可以重试`,
+  en: (duration: string) => `Background task failed: the command stopped responding for ${duration}. You can retry it.`,
 } as const;
 
 /** 未答审批等到上限的失败句：说清是「等你确认等太久」，不是任务本身没响应。 */
 const approvalWaitFailure = {
   zh: (duration: string) => `后台任务失败：等待你的批准已超过 ${duration}，已取消并释放任务位，可重试`,
-  en: (duration: string) => `Background task failed: waited more than ${duration} for your approval, cancelled`,
+  en: (duration: string) => `Background task failed: waited more than ${duration} for your approval and was cancelled. You can retry it.`,
 } as const;
 
 export function formatSessionTaskSlotRecoveryDetail(input: {
@@ -81,7 +81,9 @@ export function withAutomationPromptTimeoutHint(
 }
 
 function withSystemPromptHint(text: string, locale: SessionTaskSlotLocale, flag?: boolean): string {
-  return flag ? `${text}${locale === 'zh' ? '。' : '. '}${getSystemPromptHint(locale)}` : text;
+  if (!flag) return text;
+  const joiner = /[.。]$/.test(text) ? ' ' : (locale === 'zh' ? '。' : '. ');
+  return `${text}${joiner}${getSystemPromptHint(locale)}`;
 }
 
 export function formatSessionCommandTaskIdleFailure(input: {

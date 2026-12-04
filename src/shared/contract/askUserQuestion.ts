@@ -4,6 +4,12 @@ export interface UserQuestionOption {
   recommended?: boolean;
 }
 
+export interface UserQuestionAnswer {
+  header: string;
+  question: string;
+  answer: string;
+}
+
 const RECOMMENDED_LABEL_SUFFIX = /\s*\((?:推荐|Recommended)\)\s*$/iu;
 
 /**

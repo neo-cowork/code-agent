@@ -1,6 +1,38 @@
 // 「由运行记录还原的用户消息」的共享口径：宿主写入标记、模型上下文补回免责声明、
 // 界面剥掉历史行里已拼进正文的旧前缀，三处共用同一段文本。
 import type { Message } from './contract';
+import { extractUserRequest, TURN_SCAFFOLD_BLOCK_TAGS } from './utils/turnScaffold';
+
+const REGISTERED_SCAFFOLD_BLOCK_PATTERNS = TURN_SCAFFOLD_BLOCK_TAGS.map((openTag) => {
+  const tagName = openTag.slice(1, -1);
+  return {
+    prefix: `<${tagName}`,
+    regex: new RegExp(`\\s*<${tagName}(?:\\s[^>]*)?>[\\s\\S]*?<\\/${tagName}>\\s*`, 'g'),
+  };
+});
+
+const USER_REQUEST_ENVELOPE_RE = /(?:^|\n)<user_request>[\s\S]*<\/user_request>/;
+
+function stripRemainingTurnScaffoldBlocks(content: string): string {
+  let next = content;
+  for (const { prefix, regex } of REGISTERED_SCAFFOLD_BLOCK_PATTERNS) {
+    if (!next.includes(prefix)) continue;
+    next = next.replace(regex, '\n\n');
+  }
+  return next.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function extractRequestWithAppendedText(content: string): string {
+  const envelope = USER_REQUEST_ENVELOPE_RE.exec(content);
+  if (!envelope) return content;
+  const prefix = content.slice(0, envelope.index);
+  const suffix = content.slice(envelope.index + envelope[0].length);
+  return [
+    stripRemainingTurnScaffoldBlocks(prefix),
+    extractUserRequest(envelope[0]),
+    stripRemainingTurnScaffoldBlocks(suffix),
+  ].filter(Boolean).join('\n\n');
+}
 
 /** 旧版提示全文：只用于识别/剥掉已落库的历史行，不再发给模型。 */
 const LEGACY_TELEMETRY_RECOVERY_NOTICE =
@@ -31,11 +63,18 @@ export function isTelemetryRecoveryNoticeResidue(text: string): boolean {
 }
 
 /**
- * 派生类出口（标题 / 规则摘要 / 技能复盘草稿）共用的用户文本入口：
- * 先剥完整旧前缀留下用户原话；剥完仍以提示开头说明是截断残留，整条丢弃（空串 = 该消息视为没有正文）。
+ * 派生类出口（标题 / 规则摘要 / 技能复盘草稿 / 蒸馏信号 / 目标检查点）共用的用户文本入口：
+ * 先剥外层旧恢复前缀，再拆掉模型面 turn 脚手架（包装及原话范围之外的系统规则块），
+ * 最后兜底剥内层旧恢复前缀；只剩恢复提示截断残留的消息整条丢弃（空串 = 该消息视为没有正文）。
  */
 export function stripTelemetryRecoveryNoticeOrResidue(content: string): string {
-  const stripped = stripTelemetryRecoveryNotice(content);
+  const withoutOuterNotice = stripTelemetryRecoveryNotice(content);
+  if (isTelemetryRecoveryNoticeResidue(withoutOuterNotice)) return '';
+  if (!USER_REQUEST_ENVELOPE_RE.test(withoutOuterNotice)) return withoutOuterNotice;
+  const extracted = withoutOuterNotice.trimEnd().endsWith('</user_request>')
+    ? extractUserRequest(withoutOuterNotice)
+    : extractRequestWithAppendedText(withoutOuterNotice);
+  const stripped = stripTelemetryRecoveryNotice(extracted);
   return isTelemetryRecoveryNoticeResidue(stripped) ? '' : stripped;
 }
 

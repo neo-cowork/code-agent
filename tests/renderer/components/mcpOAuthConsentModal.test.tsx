@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { MCPOAuthConsentRequest } from '../../../src/shared/contract';
 import { MCPOAuthConsentModal } from '../../../src/renderer/components/MCPOAuthConsentModal';
+import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const { invokeMock, invokeDomainMock } = vi.hoisted(() => ({
@@ -42,6 +43,21 @@ describe('MCPOAuthConsentModal', () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it('renders the MCP consent field labels in zh', () => {
+    useAppStore.setState({ language: 'zh' });
+    render(<MCPOAuthConsentModal request={makeRequest()} onClose={vi.fn()} />);
+
+    const fields = zh.settings.mcp.oauthConsent.fields;
+    expect(fields.serverUrl).toBe('服务器地址');
+    expect(fields.scope).toBe('授权范围');
+    expect(screen.getByText('服务器地址')).toBeTruthy();
+    expect(screen.getByText('授权范围')).toBeTruthy();
+    expect(screen.getByText(fields.serverUrl)).toBeTruthy();
+    expect(screen.getByText(fields.scope)).toBeTruthy();
+    expect(screen.getByText('https://mcp.example.com/mcp')).toBeTruthy();
+    expect(screen.getByText('repo user:email')).toBeTruthy();
   });
 
   it('renders the six required consent fields with literal values', () => {

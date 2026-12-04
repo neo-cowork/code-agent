@@ -4,10 +4,11 @@ import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
 import { deriveSessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { createLogger } from '../utils/logger';
+import { invokeDomain } from '../services/ipcService';
 import { useAppStore } from './appStore';
 import { useAppshotsStore } from './appshotsStore';
 import { useComposerStore } from './composerStore';
-import { isDraftOrSpaceScopeKey } from './composerScopeModel';
+import { isDraftOrSpaceScopeKey, type ComposerScopeKey } from './composerScopeModel';
 import { excludeBusySessions, type DraftBusySignals } from './sessionDraftBusyGuard';
 import { toast } from '../hooks/useToast';
 import { languages } from '../i18n';
@@ -22,9 +23,12 @@ const logger = createLogger('SessionCreate');
  * 草稿/空间 composer 发起会话时，把发起槽的 skill/pin/专家意图移交给新会话。
  * 已在会话槽内 create 则只 activate 新会话空槽，不抄上一会话配置。
  */
-async function handoffComposerScopeIfNeeded(sessionId: string): Promise<void> {
+async function handoffComposerScopeIfNeeded(
+  sessionId: string,
+  sourceScopeKey?: ComposerScopeKey,
+): Promise<void> {
   try {
-    await useComposerStore.getState().handoffActiveScopeToSession(sessionId);
+    await useComposerStore.getState().handoffActiveScopeToSession(sessionId, sourceScopeKey);
   } catch (error) {
     logger.warn('Failed to handoff composer scope to new session', { sessionId, error });
   }
@@ -94,6 +98,7 @@ function normalizeSession(session: Session & {
     turnCount: session.turnCount || 0,
     workbenchSnapshot: session.workbenchSnapshot || deriveSessionWorkbenchSnapshot([], {
       workingDirectory: session.workingDirectory ?? null,
+      locale: useAppStore.getState().language === 'en' ? 'en' : 'zh',
     }),
   };
 }
@@ -185,7 +190,9 @@ export async function executeCreateSession(
   // 新任务级「不用记忆」意图：只在草稿/空间发起时生效（会话内新建是另一台戏，
   // 档位真源在 host 侧 session.memoryMode）。发起后 handoff 会清掉槽内标记。
   const composerState = useComposerStore.getState();
-  const memoryOffIntent = isDraftOrSpaceScopeKey(composerState.activeScopeKey)
+  const initialScopeKey = composerState.activeScopeKey;
+  const initiatedFromDraftOrSpace = isDraftOrSpaceScopeKey(initialScopeKey);
+  const memoryOffIntent = initiatedFromDraftOrSpace
     && composerState.draftMemoryOff === true;
   // 普通新建会话回到会话区；工作流创建目标会话时保留宿主页面，
   // 这样后续失败仍能在提交入口显示错误。
@@ -236,8 +243,12 @@ export async function executeCreateSession(
         }
         useAppStore.getState().setWorkingDirectory(reusableSession.workingDirectory ?? null);
         // 草稿/空间槽上「新任务」复用空白会话：同样移交 pin/专家/技能意图
-        if (isDraftOrSpaceScopeKey(useComposerStore.getState().activeScopeKey)) {
-          await handoffComposerScopeIfNeeded(reusableSession.id);
+        // switchSession 可能已把 activeScopeKey 切到会话槽，优先使用发起时捕获的源槽
+        const reuseSourceKey = initiatedFromDraftOrSpace
+          ? initialScopeKey
+          : useComposerStore.getState().activeScopeKey;
+        if (isDraftOrSpaceScopeKey(reuseSourceKey)) {
+          await handoffComposerScopeIfNeeded(reusableSession.id, reuseSourceKey);
         }
         // 复用空白草稿时刷新时间戳，避免侧边栏显示旧草稿的"3 天前"。
         // 「不用记忆」意图同样要落上：复用绕过了 create 载荷路径，空白会话
@@ -256,6 +267,11 @@ export async function executeCreateSession(
               error,
             });
           }
+        }
+        try {
+          await invokeDomain(IPC_DOMAINS.AGENT, 'applyNewTaskPermissionModeToDraft', { sessionId: reusableSession.id });
+        } catch (error) {
+          logger.warn('Failed to apply permission mode to reused draft', { sessionId: reusableSession.id, error });
         }
         set((state) => ({
           isLoading: false,
@@ -295,11 +311,12 @@ export async function executeCreateSession(
       useAppStore.getState().setWorkingDirectory(newSessionWithMeta.workingDirectory ?? null);
       // 草稿/空间 → 新会话：composer 分槽移交（pin 物化 + 专家 bind + turn 选择）
       // 须在 syncActiveAgent 之前，handoff 会先写 per-session agent map
-      const handedOffFromDraftOrSpace = isDraftOrSpaceScopeKey(
-        useComposerStore.getState().activeScopeKey,
-      );
+      const createSourceKey = initiatedFromDraftOrSpace
+        ? initialScopeKey
+        : useComposerStore.getState().activeScopeKey;
+      const handedOffFromDraftOrSpace = isDraftOrSpaceScopeKey(createSourceKey);
       if (handedOffFromDraftOrSpace) {
-        await handoffComposerScopeIfNeeded(session.id);
+        await handoffComposerScopeIfNeeded(session.id, createSourceKey);
       }
       // 新会话继承 draft 期（无会话时）的 agent 选择，其余情况从 per-session map 读取。
       // 已 handoff 时 map 已写好，inheritCurrent 再抄一次也无害；空间发起时 previousSessionId

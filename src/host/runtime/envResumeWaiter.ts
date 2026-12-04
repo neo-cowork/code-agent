@@ -22,6 +22,19 @@ let probeFactory: EnvResumeProbeFactory | undefined;
 const pendingReclaims = new Map<string, ReturnType<typeof setTimeout>>();
 const loops = new Map<string, { poll?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> }>();
 
+/** Model switch asks the user once and waits for their click — never auto-polls or auto-switches. */
+export function requiresEnvResumePolling(block: Block): boolean {
+  return block.class !== 'quota_exhausted' && block.class !== 'model_capability';
+}
+
+/** Explicit user-confirmed continuation (e.g. model switch click) goes through the registered production continue route. */
+export async function continueParkedEnvRun(input: { sessionId: string; runId: string }): Promise<void> {
+  clearEnvResumeWaiter(input.runId);
+  const fn = continuer;
+  if (!fn) throw new Error('Environment continuation route is unavailable');
+  await fn(input);
+}
+
 /** Registered once by the continue route; arming happens on session return (armEnvResumeOnSessionReturn), never at startup recovery. */
 export function registerEnvResumeContinuer(next: Continuer | null, probe?: EnvResumeProbeFactory): void {
   continuer = next;
@@ -159,6 +172,7 @@ export function armEnvResumeOnSessionReturn(
     const envelope = registry.getDurableEnvelope(recovered.runId);
     if (!envelope || getRunInterruptCause(envelope) !== 'env_blocked' || !envelope.envBlocked) return;
     if (envelope.envBlocked.class === 'offline' && envelope.envBlocked.deadlineAt <= Date.now()) return;
+    if (!requiresEnvResumePolling(envelope.envBlocked)) return;
     armEnvResumeOnPark({ runId: recovered.runId, sessionId: recovered.sessionId, envBlocked: envelope.envBlocked });
     logger.info('Environment auto-continue armed on session return', { runId: recovered.runId, sessionId: recovered.sessionId, entry });
   } catch (error) {

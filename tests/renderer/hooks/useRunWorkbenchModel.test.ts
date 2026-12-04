@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import {
   buildGlobalTaskRecords,
@@ -5,6 +7,7 @@ import {
   buildLedgerTaskRecords,
   buildWorkflowSubagentViews,
   buildWorkflowTaskRecord,
+  useRunWorkbenchModel,
 } from '../../../src/renderer/hooks/useRunWorkbenchModel';
 import type { ScriptRunSnapshot } from '../../../src/shared/contract/scriptRun';
 import type { SessionState } from '../../../src/renderer/stores/taskStore';
@@ -15,6 +18,8 @@ import { backgroundTaskFailureCopy } from '../../../src/renderer/utils/agentFail
 import { deriveTaskRailView } from '../../../src/renderer/utils/taskRailPresentation';
 import { buildAgentRows } from '../../../src/renderer/utils/agentRows';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { buildSessionReplayContext } from '../../../src/renderer/utils/sessionReplayContext';
 
 describe('buildGlobalTaskRecords', () => {
@@ -571,5 +576,34 @@ describe('buildLedgerTaskRecords — 失败原因语义化清洗（FB-746）', (
     expect(record.resumeHint).not.toMatch(/补上缺少的内容|Add what is missing/);
     // 助手的 reason 是中文，en 界面的提示里一个字都不能带出来
     if (language === 'en') expect(record.resumeHint).not.toMatch(/[一-鿿]/);
+  });
+});
+
+describe('useRunWorkbenchModel project-folder failure', () => {
+  it.each([
+    ['zh', '记账', '项目文件夹“记账”已被替换，请重新选择并确认。', '请打开项目设置，重新确认这个文件夹，然后再运行一次。'],
+    ['en', 'Expenses', 'Project folder “Expenses” has been replaced. Re-select and confirm it.', "Open the project's settings, re-confirm the folder, then run again."],
+  ] as const)('gives the folder and recovery instruction in %s', (language, folder, reason, nextStep) => {
+    const { language: previousLanguage } = useAppStore.getState();
+    const { tasks: previousTasks } = useBackgroundTaskStore.getState();
+    const { currentSessionId: previousSession } = useSessionStore.getState();
+    useAppStore.setState({ language });
+    useSessionStore.setState({ currentSessionId: 'cron-session' });
+    useBackgroundTaskStore.setState({ tasks: [makeLedgerTask({
+      id: 'cron-task', source: 'cron', sessionId: 'cron-session', status: 'failed',
+      failure: { message: `PROJECT_SOURCE_TRUST:identity_changed:${folder}`, category: 'agent_engine' },
+    })] });
+    const { result, unmount } = renderHook(() => useRunWorkbenchModel());
+    try {
+      const task = result.current.tasks.find((item) => item.id === 'background:cron-task');
+      expect(task).toMatchObject({ status: 'blocked', resumeHint: reason, failureNextStep: nextStep });
+      expect(task?.failureCategory).toBeUndefined();
+      expect(JSON.stringify(task)).not.toContain('PROJECT_SOURCE_TRUST');
+    } finally {
+      unmount();
+      useAppStore.setState({ language: previousLanguage });
+      useBackgroundTaskStore.setState({ tasks: previousTasks });
+      useSessionStore.setState({ currentSessionId: previousSession });
+    }
   });
 });

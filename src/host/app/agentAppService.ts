@@ -290,7 +290,8 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     if (!context) return undefined;
 
     const metadata: WorkbenchMessageMetadata = {};
-    if (context.memoryTainted === true) metadata.memoryTainted = true;
+    if (context.memoryTainted === true || context.mcpAppSource) metadata.memoryTainted = true;
+    if (typeof context.mcpAppSource === 'string') metadata.mcpAppSource = context.mcpAppSource;
 
     if (context.workingDirectory !== undefined) {
       metadata.workingDirectory = context.workingDirectory;
@@ -829,8 +830,9 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       },
     );
     await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
-    const optionsWithTurnSettings: AppServiceRunOptions = {
+    const optionsWithTurnSettings = {
       ...(workbenchOptions ?? {}),
+      foregroundAutoMcpServerIds: undefined,
       searchEnabled: envelope.searchEnabled ?? true,
       thinkingEnabled: envelope.thinkingEnabled ?? true,
       ...(envelope.effortLevel !== undefined ? { effortLevel: envelope.effortLevel } : {}),
@@ -842,7 +844,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       ? withSessionCommandCenterBrain(
         {
           ...optionsWithTurnSettings,
-          toolScope: await resolveForegroundMcpToolScope(optionsWithTurnSettings.toolScope),
+          ...await resolveForegroundMcpToolScope(optionsWithTurnSettings.toolScope),
         },
         envelope.content,
         resolveForegroundImageTurn(resolvedSessionId, envelope.attachments, optionsWithTurnSettings.modelSpec),
@@ -1075,14 +1077,14 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       ? withSessionCommandCenterBrain(
         {
           ...(workbenchOptions ?? {}),
-          toolScope: await resolveForegroundMcpToolScope(workbenchOptions?.toolScope),
+          ...await resolveForegroundMcpToolScope(workbenchOptions?.toolScope),
         },
         envelope.content,
         resolveForegroundImageTurn(resolvedSessionId, envelope.attachments, workbenchOptions?.modelSpec),
         (await getSessionManager().getMessages(resolvedSessionId)).slice().reverse().find(message => message.role === 'assistant' && !message.isMeta && message.visibility !== 'rewound')?.metadata?.stoppedByStepLimit === true,
         await getSessionManager().getMessages(resolvedSessionId),
       )
-      : workbenchOptions;
+      : workbenchOptions && { ...workbenchOptions, foregroundAutoMcpServerIds: undefined };
     return tm.interruptAndContinue(
       resolvedSessionId,
       envelope.content,

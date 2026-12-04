@@ -12,6 +12,10 @@
 //!   大小写不固定，node.exe / NODE.EXE 按小写比对）；
 //! - 停止：`taskkill /PID <pid> /T`（请求关闭）→ 轮询 tasklist → 宽限用尽
 //!   再 `/T /F` 强杀，镜像 unix 侧 SIGTERM → poll → SIGKILL 的节奏。
+//! - 停机意图已落地的附着守护：不发信号，按 tick 用身份探针等它自行退出；
+//!   预算用尽且身份仍吻合才落入上面的 taskkill，宽限是
+//!   `GRACEFUL_SHUTDOWN_TIMEOUT`（3s），不再占用 65s 意图预算。探针给不出
+//!   可解析身份且 tasklist 仍见 pid 时不杀。
 //!
 //! **开关保持关闭**（[`WINDOWS_ATTACH_ENABLED`] = false）：探针输出形状是文档
 //! 口径的夹具，还没在真 Windows 机上验过。WIN-ATTACH-REALDEVICE 单独翻开关
@@ -208,9 +212,9 @@ fn tasklist_reports_pid(output: &str, expected_pid: u32) -> bool {
     false
 }
 
-/// pid 是否仍活着（薄 runner，只读）。tasklist 查询失败按不在场处理（身份在
-/// 调用前已核对过，误判的后果只是提前进入强杀，与 unix 侧 kill(pid,0) 失败
-/// 同款）。
+/// pid 是否仍活着（薄 runner，只读）。tasklist 查询失败按不在场处理。
+/// terminate 路径上误判的后果只是提前进入强杀（与 unix 侧 kill(pid,0) 失败
+/// 同款）。自退轮询只在身份探针没有可解析输出时才问它，失败同样当成「已经不在」。
 fn windows_process_is_alive(pid: u32) -> bool {
     let Ok(output) = windows_command_no_window("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
@@ -284,6 +288,113 @@ fn windows_command_no_window(program: &str) -> Command {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 停机意图已落地：等附着守护自行退出（纯决策 + 可注入 IO 的 runner）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 一个 tick 的结论。runner 把它译成退出原因；本枚举不碰进程。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowsAttachedSelfExitTick {
+    /// 身份仍吻合，或身份未知但 pid 还在，且预算未尽。
+    KeepWaiting,
+    /// 守护已经不在：探针显示 pid 被复用，或没有可解析身份且 tasklist 说不在。
+    SelfExited,
+    /// 预算用尽且身份仍吻合：交给 terminate_attached_daemon_windows。
+    Terminate,
+    /// 预算用尽，探针给不出可核对的身份，但 pid 还在：不杀。
+    IdentityUnknownTimeout,
+}
+
+/// 附着守护自退的单 tick 纯决策。`tasklist_alive` 只在探针没有可解析身份时调用
+/// （`None`、空串、乱码都算）。解析成功但不吻合（启动时间不同 / 不是 node）
+/// 直接判 pid 被复用，不问 tasklist，也不杀。
+fn decide_windows_attached_self_exit_tick(
+    record: &DaemonPidRecord,
+    probe: Option<&str>,
+    tasklist_alive: impl FnOnce() -> bool,
+    budget_exhausted: bool,
+) -> WindowsAttachedSelfExitTick {
+    if windows_identity_matches(record, probe) {
+        return if budget_exhausted {
+            WindowsAttachedSelfExitTick::Terminate
+        } else {
+            WindowsAttachedSelfExitTick::KeepWaiting
+        };
+    }
+    // 有输出且能解析，但不是当初那个 node：pid 已被复用，守护已经自退。
+    if probe.and_then(parse_windows_identity).is_some() {
+        return WindowsAttachedSelfExitTick::SelfExited;
+    }
+    if !tasklist_alive() {
+        return WindowsAttachedSelfExitTick::SelfExited;
+    }
+    if budget_exhausted {
+        WindowsAttachedSelfExitTick::IdentityUnknownTimeout
+    } else {
+        WindowsAttachedSelfExitTick::KeepWaiting
+    }
+}
+
+/// 按 [`decide_windows_attached_self_exit_tick`] 轮询，直到自退、强杀或放弃。
+/// IO 全是闭包：生产包装传入真实探针 / tasklist / taskkill。tick 之间睡 `poll`。
+/// Terminate 用壳的 3s 优雅停宽限，不把 65s 意图预算再传给 taskkill。
+fn run_windows_attached_self_exit<Probe, Alive, Terminate>(
+    record: &DaemonPidRecord,
+    budget: Duration,
+    poll: Duration,
+    mut probe_identity: Probe,
+    mut process_alive: Alive,
+    mut terminate: Terminate,
+) -> String
+where
+    Probe: FnMut(u32) -> Option<String>,
+    Alive: FnMut(u32) -> bool,
+    Terminate: FnMut(u32, Duration, Duration) -> String,
+{
+    let deadline = std::time::Instant::now() + budget;
+    let pid = record.pid;
+    loop {
+        let budget_exhausted = std::time::Instant::now() >= deadline;
+        let probe = probe_identity(pid);
+        let decision = decide_windows_attached_self_exit_tick(
+            record,
+            probe.as_deref(),
+            || process_alive(pid),
+            budget_exhausted,
+        );
+        match decision {
+            WindowsAttachedSelfExitTick::KeepWaiting => std::thread::sleep(poll),
+            WindowsAttachedSelfExitTick::SelfExited => return "graceful-self-exit".to_string(),
+            WindowsAttachedSelfExitTick::Terminate => {
+                return terminate(pid, crate::GRACEFUL_SHUTDOWN_TIMEOUT, poll);
+            }
+            WindowsAttachedSelfExitTick::IdentityUnknownTimeout => {
+                return "attached-identity-unknown-timeout".to_string();
+            }
+        }
+    }
+}
+
+/// 停机意图已落地后等附着守护自行退出（Windows）。
+/// 自退返回 `graceful-self-exit`。预算用尽且身份仍吻合时，原因字符串是
+/// [`terminate_attached_daemon_windows`] 的原文（`graceful-taskkill` /
+/// `forced-taskkill-*` / `attached-already-gone`）。身份一直核对不上且
+/// tasklist 仍见 pid → `attached-identity-unknown-timeout`，不杀。
+pub(crate) fn wait_attached_daemon_self_exit_windows(
+    record: &DaemonPidRecord,
+    budget: Duration,
+    poll: Duration,
+) -> String {
+    run_windows_attached_self_exit(
+        record,
+        budget,
+        poll,
+        windows_process_identity,
+        windows_process_is_alive,
+        terminate_attached_daemon_windows,
+    )
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 测试
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -294,6 +405,8 @@ mod tests {
         decide_startup, is_attach_supported, quit_dialog_button_set, DaemonPidRecord,
         QuitDialogButtonSet, StartupDecision,
     };
+    use std::cell::Cell;
+    use std::time::Instant;
 
     const WIN_TS: &str = "2026-10-23T08:15:42.1234567Z";
     const WIN_NODE_LINE: &str = concat!(
@@ -537,5 +650,211 @@ mod tests {
         assert!(!tasklist_reports_pid(output, 9999));
         // 空输出
         assert!(!tasklist_reports_pid("", 4242));
+    }
+
+    /// 纯决策的一次调用，并报告 tasklist 闭包有没有被问到。
+    fn tick(
+        record: &DaemonPidRecord,
+        probe: Option<&str>,
+        alive: bool,
+        budget_exhausted: bool,
+    ) -> (WindowsAttachedSelfExitTick, bool) {
+        let mut consulted = false;
+        let decision = decide_windows_attached_self_exit_tick(
+            record,
+            probe,
+            || {
+                consulted = true;
+                alive
+            },
+            budget_exhausted,
+        );
+        (decision, consulted)
+    }
+
+    #[test]
+    fn windows_attached_self_exit_tick_truth_table() {
+        let live = record(4242, Some(WIN_TS));
+        let reused = concat!(
+            "2020-01-02T03:04:05.0000000Z ",
+            r#""C:\Program Files\Agent Neo\resources\node.exe" C:\Users\x\AppData\Local\com.linchen.code-agent\resources\webServer.cjs"#
+        );
+        let not_node = format!("{WIN_TS} C:\\Windows\\System32\\svchost.exe");
+
+        // 探针吻合：不问 tasklist。预算未尽继续等，用尽才 Terminate。
+        assert_eq!(
+            tick(&live, Some(WIN_NODE_LINE), true, false),
+            (WindowsAttachedSelfExitTick::KeepWaiting, false)
+        );
+        assert_eq!(
+            tick(&live, Some(WIN_NODE_LINE), false, true),
+            (WindowsAttachedSelfExitTick::Terminate, false),
+            "预算用尽且身份仍吻合必须 Terminate，不能当成自退"
+        );
+
+        // 解析成功但不吻合（启动时间不同 / 不是 node）：不问 tasklist，直接自退。
+        for budget_exhausted in [false, true] {
+            assert_eq!(
+                tick(&live, Some(reused), true, budget_exhausted),
+                (WindowsAttachedSelfExitTick::SelfExited, false),
+                "reused pid budget_exhausted={budget_exhausted}"
+            );
+            assert_eq!(
+                tick(&live, Some(&not_node), false, budget_exhausted),
+                (WindowsAttachedSelfExitTick::SelfExited, false),
+                "not node budget_exhausted={budget_exhausted}"
+            );
+        }
+
+        // 空串、空白、乱码、None：没有可解析身份，才问 tasklist。
+        let unknown = [
+            None,
+            Some(""),
+            Some("   \r\n"),
+            Some("Get-CimInstance : 拒绝访问。"),
+        ];
+        for probe in unknown {
+            assert_eq!(
+                tick(&live, probe, false, false),
+                (WindowsAttachedSelfExitTick::SelfExited, true),
+                "probe={probe:?} tasklist absent → self-exited"
+            );
+            assert_eq!(
+                tick(&live, probe, false, true),
+                (WindowsAttachedSelfExitTick::SelfExited, true),
+                "probe={probe:?} tasklist absent stays self-exited when the budget is gone"
+            );
+            assert_eq!(
+                tick(&live, probe, true, false),
+                (WindowsAttachedSelfExitTick::KeepWaiting, true),
+                "probe={probe:?} tasklist alive → keep waiting"
+            );
+            assert_eq!(
+                tick(&live, probe, true, true),
+                (WindowsAttachedSelfExitTick::IdentityUnknownTimeout, true),
+                "probe={probe:?} tasklist alive + budget exhausted → do not kill"
+            );
+        }
+    }
+
+    #[test]
+    fn attached_self_exit_when_probe_matches_then_pid_gone() {
+        // poll 用 0：tick 之间仍会 sleep，但不把墙钟睡出 300ms 预算。
+        // 并行套件里 20ms 的 sleep 会被拖过预算，消失那一拍还没到就误走强杀。
+        let ticks = Cell::new(0u32);
+        let alive_calls = Cell::new(0u32);
+        let terminate_calls = Cell::new(0u32);
+        let started = Instant::now();
+        let budget = Duration::from_millis(300);
+        let result = run_windows_attached_self_exit(
+            &record(4242, Some(WIN_TS)),
+            budget,
+            Duration::ZERO,
+            |_pid| {
+                let seen = ticks.get();
+                ticks.set(seen + 1);
+                if seen < 3 {
+                    Some(WIN_NODE_LINE.to_string())
+                } else {
+                    None
+                }
+            },
+            |_pid| {
+                alive_calls.set(alive_calls.get() + 1);
+                false
+            },
+            |_pid, _timeout, _poll| {
+                terminate_calls.set(terminate_calls.get() + 1);
+                "forced-taskkill-timeout".to_string()
+            },
+        );
+        assert_eq!(result, "graceful-self-exit");
+        assert_eq!(terminate_calls.get(), 0, "pid 已消失，不得 taskkill");
+        assert!(ticks.get() >= 4, "先吻合若干 tick，再看到 pid 消失");
+        assert_eq!(
+            alive_calls.get(),
+            1,
+            "只有探针返回 None 的那一拍才问 tasklist"
+        );
+        assert!(
+            started.elapsed() < budget,
+            "self-exit returns before the budget, elapsed={:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn attached_self_exit_terminate_once_after_budget_when_probe_stays_matched() {
+        let started = Instant::now();
+        let terminate_calls = Cell::new(0u32);
+        let seen_pid = Cell::new(None);
+        let seen_timeout = Cell::new(None);
+        let seen_poll = Cell::new(None);
+        let elapsed_at_terminate = Cell::new(None);
+        let poll = Duration::from_millis(50);
+        let budget = Duration::from_millis(300);
+        let result = run_windows_attached_self_exit(
+            &record(4242, Some(WIN_TS)),
+            budget,
+            poll,
+            |_pid| Some(WIN_NODE_LINE.to_string()),
+            |_pid| panic!("identity probe matched; tasklist must not be consulted"),
+            |pid, timeout, poll_arg| {
+                terminate_calls.set(terminate_calls.get() + 1);
+                seen_pid.set(Some(pid));
+                seen_timeout.set(Some(timeout));
+                seen_poll.set(Some(poll_arg));
+                elapsed_at_terminate.set(Some(started.elapsed()));
+                "forced-taskkill-timeout".to_string()
+            },
+        );
+        assert_eq!(result, "forced-taskkill-timeout");
+        assert_eq!(terminate_calls.get(), 1);
+        assert_eq!(seen_pid.get(), Some(4242));
+        assert_eq!(seen_timeout.get(), Some(crate::GRACEFUL_SHUTDOWN_TIMEOUT));
+        assert_eq!(seen_timeout.get(), Some(Duration::from_secs(3)));
+        assert_eq!(seen_poll.get(), Some(poll));
+        let elapsed = elapsed_at_terminate.get().expect("terminate ran");
+        assert!(
+            elapsed >= budget,
+            "terminate only after the budget, elapsed={elapsed:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "must not wait out the 65s stop-intent budget"
+        );
+    }
+
+    #[test]
+    fn attached_identity_unknown_timeout_when_probe_none_and_tasklist_alive() {
+        let started = Instant::now();
+        let terminate_calls = Cell::new(0u32);
+        let alive_calls = Cell::new(0u32);
+        let budget = Duration::from_millis(300);
+        let result = run_windows_attached_self_exit(
+            &record(4242, Some(WIN_TS)),
+            budget,
+            Duration::from_millis(50),
+            |_pid| None,
+            |_pid| {
+                alive_calls.set(alive_calls.get() + 1);
+                true
+            },
+            |_pid, _timeout, _poll| {
+                terminate_calls.set(terminate_calls.get() + 1);
+                "forced-taskkill-timeout".to_string()
+            },
+        );
+        assert_eq!(result, "attached-identity-unknown-timeout");
+        assert_eq!(terminate_calls.get(), 0, "未核对上的 pid 不得被杀");
+        assert!(alive_calls.get() >= 1, "探针为 None 时必须问 tasklist");
+        assert!(
+            started.elapsed() >= budget,
+            "identity unknown waits out the budget before giving up"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "must not wait out the 65s stop-intent budget"
+        );
     }
 }

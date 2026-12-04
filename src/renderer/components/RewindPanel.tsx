@@ -12,6 +12,7 @@ import { Button, Modal } from './primitives';
 import { ConfirmDialog } from './composites/ConfirmDialog';
 import { useI18n } from '../hooks/useI18n';
 import { formatDateTime } from '../utils/formatDateTime';
+import { formatPathForDisplay } from '../utils/formatPathForDisplay';
 import { undeclaredToolDisplayName } from '../utils/humanizeToolStep';
 import { interpolatePlural } from '../i18n/interpolate';
 
@@ -270,7 +271,7 @@ export const RewindPanel: React.FC<RewindPanelProps> = ({ isOpen, onClose, onChe
                 }>
                   {f.status === 'added' ? '+' : f.status === 'deleted' ? '-' : '~'}
                 </span>
-                <span className="text-zinc-400 font-mono truncate">{f.filePath}</span>
+                <span className="text-zinc-400 font-mono truncate">{formatPathForDisplay(f.filePath)}</span>
               </div>
             ))}
           </div>

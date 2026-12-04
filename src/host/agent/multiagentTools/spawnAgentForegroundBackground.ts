@@ -8,7 +8,8 @@ import { scheduleBackgroundSubagentIdleWake } from '../backgroundSubagentIdleWak
 import { getSwarmEventEmitter } from '../swarmEventPublisher';
 import { registerSingleSpawnVisibility } from '../singleSpawnVisibilityRegistry';
 import { cleanupAgentWorktree, discardAgentWorktree } from '../agentWorktree';
-import { AgentFailureCode } from '../../../shared/contract/agentFailure';
+import { AgentFailureCode, isAgentFailureCode } from '../../../shared/contract/agentFailure';
+import { isKnownCancellationReason } from '../../../shared/contract/cancellation';
 import { SUBAGENT_EXECUTION_TIMEOUTS } from '../../../shared/constants';
 import { getSubagentExecutionTimeout } from '../subagentExecutorCancellation';
 import { createLogger } from '../../services/infra/logger';
@@ -211,6 +212,14 @@ export function registerDetachedSubagent(options: {
   }
 }
 
+/**
+ * 审批被真人拒绝 / 被收回而结束的子代理（abort 原因是失败码，见 subagentToolRuntime.requestPermission）不是
+ * 「取消」：它在 worktree 里已经写下的改动按正常收尾保留待合并，不能像用户 Stop 那样整棵丢弃。
+ */
+function endedByWithheldApproval(abortReason: unknown): boolean {
+  return isAgentFailureCode(abortReason) && !isKnownCancellationReason(abortReason);
+}
+
 export function delegateSpawnAgentWorktreeCleanup(options: {
   guard: { onComplete(callback: (agent: ManagedAgent) => void | Promise<void>): void };
   agentId: string;
@@ -224,7 +233,8 @@ export function delegateSpawnAgentWorktreeCleanup(options: {
   const { guard, agentId, repoPath, worktreeInfo, isFinalized, markFinalized, onSettled } = options;
   guard.onComplete(async (completedAgent) => {
     if (completedAgent.id !== agentId || isFinalized()) return;
-    if (completedAgent.status === 'cancelled' || completedAgent.status === 'killed') {
+    if ((completedAgent.status === 'cancelled' || completedAgent.status === 'killed')
+      && !endedByWithheldApproval(completedAgent.abortController?.signal.reason)) {
       await discardAgentWorktree(agentId, worktreeInfo.worktreePath, repoPath);
       markFinalized();
       onSettled?.('\n- Worktree: discarded after cancellation');
@@ -274,10 +284,11 @@ export async function finalizeForegroundSpawnAgentWorktree(options: {
   worktreeInfo?: { worktreePath: string; branchName: string; baseCommit: string };
   result: SubagentResult;
   aborted: boolean;
+  abortReason?: unknown;
 }): Promise<{ worktreeNote: string; finalized: boolean }> {
-  const { agentId, repoPath, worktreeInfo, result, aborted } = options;
+  const { agentId, repoPath, worktreeInfo, result, aborted, abortReason } = options;
   if (!worktreeInfo) return { worktreeNote: '', finalized: false };
-  if (result.cancellationReason || aborted) {
+  if ((result.cancellationReason || aborted) && !endedByWithheldApproval(abortReason)) {
     await discardAgentWorktree(agentId, worktreeInfo.worktreePath, repoPath);
     return { worktreeNote: '\n- Worktree: discarded after cancellation', finalized: true };
   }

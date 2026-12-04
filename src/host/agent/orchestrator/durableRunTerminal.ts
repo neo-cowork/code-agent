@@ -1,5 +1,6 @@
 import { getSpawnGuard } from '../spawnGuard';
 import { peekEnvBlockedNote, clearEnvBlockedNote } from '../runtime/envBlockedTurn';
+import { clearExhaustedProvidersForRun } from './modelConfigResolver';
 // ============================================================================
 // durableRunTerminal — orchestrator 一侧的 durable run 终态收口
 //
@@ -38,6 +39,7 @@ export interface DurableRunTerminalInput {
 
 async function finalizeDurableRun(input: DurableRunTerminalInput): Promise<void> {
   const { registry, runId, handle, sessionId, completed, cancelled, registration, parentRunId } = input;
+  clearExhaustedProvidersForRun(runId);
   const isAuxiliary = registration === 'auxiliary';
   const status = cancelled ? 'cancelled' : completed ? 'completed' : 'failed';
   const reason = status === 'completed'

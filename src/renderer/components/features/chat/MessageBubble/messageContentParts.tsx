@@ -34,21 +34,11 @@ import {
   getCodeBlockDeferredContentKind,
   getDeferredContentStyle,
 } from '../../../../utils/turnContentVisibility';
+import { useMarkdownCore } from './markdownCoreLoader';
 
-// react-markdown + katex/remark 插件家族(vendor-markdown/vendor-katex)与
-// Shiki core/主题/语法按需动态加载,只在真正渲染消息正文/代码块时才下载,
-// 移出首屏关键路径(同 mermaidLoader.ts 的设计动机)。
-// 冷启动首条消息撞上宿主已死时,chunk/CSS 拉取会拒绝;降级为与 Suspense fallback 同源的纯文本渲染,
-// 避免穿透到会话级 ErrorBoundary 把失败提示气泡替换成报错面板。
 const PlainTextMarkdownCoreFallback = ({ content }: { content: string }) => (
   <div className="whitespace-pre-wrap break-words">{sanitizePlainTextFallback(content)}</div>
 );
-const LazyMarkdownCore = lazy(() => (
-  import('./MarkdownCore').catch((error: unknown) => {
-    console.warn('[MarkdownCore] chunk load failed, using plain text', error);
-    return { default: PlainTextMarkdownCoreFallback };
-  })
-));
 const LazyShikiCodeBlock = lazy(() => import('./ShikiCodeBlock'));
 
 // Language display names and colors
@@ -427,6 +417,7 @@ const SYSTEM_TAG_PATTERNS = [
   // host 为保住流式 partial 写入正文尾部的内部终止标记。落库格式不动，所有新旧会话
   // 都在渲染层剥离，避免运行时协议串作为助手正文上屏。
   /\[cancelled\]/gi,
+  /\[approval-withdrawn\]/gi,
   /\[未完成\s*[—-]\s*切换会话中断\]/g,
   /<critical-warning>[\s\S]*?<\/critical-warning>/g,
   /<duplicate-call-warning>[\s\S]*?<\/duplicate-call-warning>/g,
@@ -579,16 +570,20 @@ export const IACTNavCard: React.FC<{ href: string; children: React.ReactNode }> 
 // neo:// 是自定义 scheme，react-markdown 默认 urlTransform 白名单仅 http/https/mailto/xmpp，
 // 会把 neo:// 剥成空 href 导致卡片不渲染；放行 neo://，其余仍走默认净化（实现见 MarkdownCore）。
 const NEO_URL_SCHEMES = ['neo://'];
+const FILE_ACTION_HREF_PREFIXES = ['!open:', '!open?', '!preview:', '!preview?'];
 
 const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
+  markdownCore,
   content,
   components,
   sourceOffset,
 }: {
+  markdownCore: NonNullable<ReturnType<typeof useMarkdownCore>>;
   content: string;
   components: Components;
   sourceOffset: number;
 }) {
+  const MarkdownCore = markdownCore;
   const offsetComponents = useMemo<Components>(() => {
     if (sourceOffset === 0 || !components.code) return components;
     const CodeComponent = components.code;
@@ -622,26 +617,30 @@ const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
   }, [components, sourceOffset]);
 
   return (
-    <LazyMarkdownCore
+    <MarkdownCore
       content={content}
       gfm
       math
       breaks
       allowSchemes={NEO_URL_SCHEMES}
+      allowHrefPrefixes={FILE_ACTION_HREF_PREFIXES}
       components={offsetComponents}
     />
   );
 });
 
-export const MarkdownRenderer = memo(function markdownRenderer({
-  content,
-  components,
-  isStreaming = false,
-}: {
+type MarkdownRendererProps = {
   content: string;
   components: Components;
   isStreaming?: boolean;
-}) {
+};
+
+function MarkdownContent({
+  content,
+  components,
+  isStreaming = false,
+}: MarkdownRendererProps) {
+  const MarkdownCore = useMarkdownCore(content);
   const renderStartedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
     ? performance.now()
     : Date.now();
@@ -667,27 +666,35 @@ export const MarkdownRenderer = memo(function markdownRenderer({
     recordStreamingPerformanceTiming('stream.markdown.render_ms', now - renderStartedAt);
   });
 
+  if (!MarkdownCore) return <PlainTextMarkdownCoreFallback content={content} />;
+
+  return blocks
+    ? blocks.map((block) => (
+        <MemoizedMarkdownBlock
+          key={block.key}
+          markdownCore={MarkdownCore}
+          content={block.content}
+          components={components}
+          sourceOffset={block.sourceOffset}
+        />
+      ))
+    : (
+        <MarkdownCore
+          content={content}
+          gfm
+          math
+          breaks
+          allowSchemes={NEO_URL_SCHEMES}
+          allowHrefPrefixes={FILE_ACTION_HREF_PREFIXES}
+          components={components}
+        />
+      );
+}
+
+export const MarkdownRenderer = memo(function markdownRenderer(props: MarkdownRendererProps) {
   return (
-    <Suspense fallback={<div className="whitespace-pre-wrap break-words">{sanitizePlainTextFallback(content)}</div>}>
-      {blocks
-        ? blocks.map((block) => (
-            <MemoizedMarkdownBlock
-              key={block.key}
-              content={block.content}
-              components={components}
-              sourceOffset={block.sourceOffset}
-            />
-          ))
-        : (
-            <LazyMarkdownCore
-              content={content}
-              gfm
-              math
-              breaks
-              allowSchemes={NEO_URL_SCHEMES}
-              components={components}
-            />
-          )}
+    <Suspense fallback={<PlainTextMarkdownCoreFallback content={props.content} />}>
+      <MarkdownContent {...props} />
     </Suspense>
   );
 });

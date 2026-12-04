@@ -410,7 +410,22 @@ describe('readModule (native)', () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error).toContain('read_pdf');
+        expect(result.error).toContain('call it before you answer; do not stop at this refusal');
         expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
+      }
+    });
+
+    it('rejects .pptx without naming a fake text reader', async () => {
+      const file = path.join(tmpDir, 'deck.pptx');
+      const handler = await readModule.createHandler();
+      const result = await handler.execute({ file_path: file }, makeCtx(), allowAll);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
+        expect(result.error).toContain('no text reader for .pptx is available here; tell the user plainly.');
+        expect(result.error).toContain("If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.");
+        expect(result.error).not.toContain('read_file 不支持此格式');
+        expect(result.error).not.toMatch(/Use \S+ tool instead/);
       }
     });
 
@@ -428,14 +443,13 @@ describe('readModule (native)', () => {
       for (const name of ['screenshot.png', 'a.JPG', 'a.jpeg', 'a.gif', 'a.webp', 'a.bmp']) {
         const target = path.join(tmpDir, name);
         if (name !== 'screenshot.png') await fs.copyFile(file, target);
-        const ext = path.extname(name).toLowerCase();
         const result = await handler.execute({ file_path: target }, makeCtx({ requestToolNames }), allowAll);
         expect(result.ok).toBe(false);
         if (!result.ok) {
           expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
           expect(result.error.length).toBeLessThan(1024);
           expect(result.error).toBe(
-            `Cannot read ${ext} file as text. This is an image, not text. To understand a picture use image_analyze.\nPath: ${target}`,
+            `This is an image, not text. To understand a picture use image_analyze. If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.\nPath: ${target}`,
           );
         }
       }
@@ -454,7 +468,7 @@ describe('readModule (native)', () => {
         if (!result.ok) {
           expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
           expect(result.error).toBe(
-            `Cannot read .png file as text. This is an image, not text. For what is on a web page use browser_action get_content / get_dom_snapshot; to understand a picture use image_analyze.\nPath: ${target}`,
+            `This is an image, not text. For what is on a web page use browser_action get_content / get_dom_snapshot; to understand a picture use image_analyze. If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.\nPath: ${target}`,
           );
           expect(result.error).not.toContain('ToolSearch');
           expect(result.error).not.toContain('select:image_analyze');
@@ -475,7 +489,7 @@ describe('readModule (native)', () => {
       if (!result.ok) {
         expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
         expect(result.error).toBe(
-          `Cannot read .png file as text. This is an image, not text. To understand a picture use image_analyze.\nPath: ${target}`,
+          `This is an image, not text. To understand a picture use image_analyze. If an alternative is named above, call it before you answer; do not stop at this refusal. When you reply, restate in the user's language and do not quote this message or name tools.\nPath: ${target}`,
         );
         expect(result.error).not.toContain('ToolSearch');
         expect(result.error).not.toContain('browser_action');

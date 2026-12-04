@@ -2,6 +2,8 @@ import { createHmac } from 'node:crypto';
 import { WEB_BOOT_CHALLENGE } from '../../shared/constants/webServer';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
+import { IPC_CHANNELS } from '../../shared/ipc';
+import { CLIENT_INSTANCE_ID_QUERY } from '../../shared/ipc/clientInstance';
 import type { HandlerFn } from '../electronMock';
 import {
   getSSEStreamCursor,
@@ -18,6 +20,7 @@ import type {
   PermissionRequest,
   PersistenceHealth,
   RendererServeDecision,
+  UserQuestionRequest,
   WebHealthDetail,
   WebHealthPublic,
 } from '../../shared/contract';
@@ -29,6 +32,7 @@ interface HealthDeps {
   getDurableRunReady: () => boolean;
   getRendererServeDecision?: () => RendererServeDecision | null;
   getPendingPermissionRequests?: () => PermissionRequest[];
+  getPendingUserQuestions?: () => UserQuestionRequest[];
   onRendererReady?: () => void;
 }
 
@@ -111,7 +115,10 @@ export function createHealthRouter(deps: HealthDeps): Router {
       'Cache-Control': 'no-cache',
       'Connection': 'keep-alive',
     });
-    registerSSEClient(res, isCurrentUserAdmin());
+    const clientInstanceId = typeof _req.query[CLIENT_INSTANCE_ID_QUERY] === 'string'
+      ? _req.query[CLIENT_INSTANCE_ID_QUERY]
+      : undefined;
+    registerSSEClient(res, isCurrentUserAdmin(), clientInstanceId);
 
     // ADR-010 #6: 客户端重连时通过 Last-Event-ID header 或 lastEventId query 带上
     // 已见过的最大事件 id，服务端用 replay buffer 补发断线窗口内错过的事件。
@@ -152,6 +159,13 @@ export function createHealthRouter(deps: HealthDeps): Router {
         sendPendingPermissionSnapshots(res, deps.getPendingPermissionRequests?.() ?? []);
       } catch {
         // SSE 主连接仍可继续；后续实时 permission_request 不受一次快照读取失败影响。
+      }
+      try {
+        for (const request of deps.getPendingUserQuestions?.() ?? []) {
+          sendSSEPayload(res, IPC_CHANNELS.USER_QUESTION_ASK, request);
+        }
+      } catch {
+        // Keep the connection and the remaining snapshots available.
       }
       try {
         for (const summary of getSessionStateManager().getAllSummariesArray()) {
