@@ -8,6 +8,7 @@ import { useAppStore } from './appStore';
 import type { AuthSessionTrustState, AuthStatus, AuthUser, SyncStatus } from '../../shared/contract';
 import { IPC_CHANNELS, IPC_DOMAINS } from '../../shared/ipc';
 import { createLogger } from '../utils/logger';
+import { registerSettingsAccessSubjectReader } from '../utils/settingsTabs';
 import ipcService from '../services/ipcService';
 import { reloadSessionsForAuthChange } from './sessionStore';
 import { identifyRenderer, resetRendererIdentity } from '../observability/posthogRenderer';
@@ -452,6 +453,11 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     }
   },
 }));
+
+registerSettingsAccessSubjectReader(() => {
+  const { user, sessionTrustState } = useAuthStore.getState();
+  return { isAdmin: user?.isAdmin, sessionTrustState };
+});
 
 let authSubscriptions: Array<(() => void) | undefined> = [];
 /** 每应用一次带身份的 auth 事件（signed_in / signed_out / user_updated）就 +1 */
