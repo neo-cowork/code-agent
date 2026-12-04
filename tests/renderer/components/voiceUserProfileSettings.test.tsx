@@ -9,7 +9,7 @@ import type { VoiceUserProfileView } from '../../../src/shared/contract/voice';
 
 const state = vi.hoisted(() => ({ invoke: vi.fn(), language: 'zh' }));
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({
-  useI18n: () => ({ t: state.language === 'zh' ? zh : en }),
+  useI18n: () => ({ t: state.language === 'zh' ? zh : en, language: state.language }),
 }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { invokeDomain: (...args: unknown[]) => state.invoke(...args) },
@@ -18,11 +18,12 @@ import { VoiceUserProfileSettings } from '../../../src/renderer/components/featu
 
 const header = '[Context — User profile]';
 const generatedContent = '- 用户从事策展工作\n最近在做：秋季图录';
-const automatic = `${header}\n${generatedContent}`;
 const savedContent = '用户正在准备出版图录。';
+let automatic: string;
 let saved: VoiceUserProfileView;
 beforeEach(() => {
   state.language = 'zh';
+  automatic = `${header}\n${generatedContent}`;
   saved = { enabled: true, override: null, text: automatic };
   state.invoke.mockReset().mockImplementation(async (_domain, action, payload) => {
     if (action === 'setUserProfile') {
@@ -130,6 +131,31 @@ it('localizes the editor and its controls in English', async () => {
   screen.getByRole('switch', { name: 'Use information about you, earlier calls, and recent chat in calls' });
   screen.getByRole('button', { name: 'Save changes' });
   screen.getByRole('button', { name: 'Regenerate' });
+});
+
+it('omits the generated Chinese project label in English on load and regenerate', async () => {
+  state.language = 'en';
+  const fact = '- The user curates museum exhibitions';
+  const projects = 'Ocean Life Exhibition、Autumn Exhibition Catalogue';
+  automatic = `${header}\n${fact}\n最近在做：${projects}`;
+  saved = { enabled: true, override: null, text: automatic };
+  render(<VoiceUserProfileSettings />);
+  const editor = await screen.findByRole<HTMLTextAreaElement>('textbox');
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save changes' });
+  const display = `${fact}\n${projects}`;
+  expect(editor.value).toBe(display);
+  expect(save.disabled).toBe(true);
+
+  const authored = `${fact}\n最近在做：${projects}`;
+  fireEvent.change(editor, { target: { value: authored } });
+  fireEvent.click(save);
+  await waitFor(() => expect(save.disabled).toBe(true));
+  expect(editor.value).toBe(authored);
+  expect(saved.override).toBe(authored);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+  await waitFor(() => expect(editor.value).toBe(display));
+  expect(save.disabled).toBe(true);
 });
 
 it('reports load failures in English', async () => {
