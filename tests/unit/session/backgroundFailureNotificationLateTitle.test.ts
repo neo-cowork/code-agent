@@ -180,7 +180,12 @@ it.each([
     const result = { atMs: Date.now(), status: response.status, background: background.isInBackground(sessionId) };
     responses.push(result);
     console.info(JSON.stringify({ event: 'conversation HTTP response', sessionId, runId, request: responses.length, ...result }));
-    return response;
+    return {
+      ok: response.ok,
+      status: response.status,
+      text: () => response.text(),
+      json: () => response.json(),
+    };
   });
 
   await sessions.addMessageToSession(sessionId, { id: `${sessionId}-user`, role: 'user', content: PROMPT, timestamp: Date.now() });
