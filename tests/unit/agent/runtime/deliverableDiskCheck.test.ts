@@ -71,6 +71,7 @@ describe('extractClaimedDeliverablePaths (via collectDeliverableClaims)', () => 
   it('recognizes a file location immediately following a claim comma', () => {
     expect(extract('简报已生成，文件在工作目录下的 `brief.docx`。')).toEqual(['brief.docx']);
     expect(extract('简报已完成，文件在工作区根目录：`brief.docx`。')).toEqual(['brief.docx']);
+    expect(extract('简报已生成，保存在工作区：[brief.docx](!open)。')).toEqual(['brief.docx']);
   });
 
   it('extracts bare path tokens with CJK segments', () => {

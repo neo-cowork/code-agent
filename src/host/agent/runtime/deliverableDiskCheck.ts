@@ -49,6 +49,7 @@ const CLAIM_VERB_PATTERN = /已(?:写入|创建|生成|保存|落盘|交付|完�
  * 引号形态抓得到，裸 token 正则被空格截断）。
  */
 const QUOTED_PATH_PATTERN = /[`"'「『]([^`"'」』\n]{1,200}\.[A-Za-z0-9]{1,8})[`"'」』]/g;
+const OPEN_LINK_PATH_PATTERN = /\[([^\]\n]{1,200}\.[A-Za-z0-9]{1,8})\]\(!open\)/g;
 
 /** 裸路径 token：字符集带 CJK（\w 不含汉字），仍要求有分隔符或 ~/./.. 开头才算路径。 */
 const BARE_PATH_TOKEN_PATTERN = /(?:~|\.{1,2})?(?:[\w.\\/-]|[\u4e00-\u9fff])*[\w\u4e00-\u9fff-]\.[A-Za-z0-9]{1,8}/g;
@@ -134,8 +135,9 @@ function extractClaimedDeliverablePaths(text: string): string[] {
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
     .replace(/[a-zA-Z][\w.-]*:\d+\S*/g, ' ')
     .replace(/```[\s\S]*?```/g, '\n')
+    .replace(OPEN_LINK_PATH_PATTERN, '`$1`')
     // 交付动词与紧随其后的文件位置常被逗号隔开，其他子句仍保持独立。
-    .replace(/[，,]\s*(?=(?:文件|文档|产物)(?:位置|路径|在|是|为|：|:))/g, ' ');
+    .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)(?:位置|路径|在|是|为|：|:)|保存在))/g, ' ');
   const found: string[] = [];
   for (const clause of prose.split(CLAUSE_BOUNDARY)) {
     if (!CLAIM_VERB_PATTERN.test(clause) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
