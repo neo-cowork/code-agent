@@ -167,6 +167,17 @@ describe('composerRichTextModel', () => {
     expect(extractComposerPlainText(root)).toBe('文本');
   });
 
+  it('同一 key 的重复挂载点（原生 ⌘Z 放回的旧节点）只留第一个，FB-3308', () => {
+    const first = createChipMount(goalChip);
+    const restored = createChipMount(goalChip);
+    const root = buildRoot(first, document.createTextNode('文本'), restored);
+
+    syncChipMounts(root, [goalChip]);
+
+    expect(listChipMounts(root)).toEqual([first]);
+    expect(extractComposerPlainText(root)).toBe('文本');
+  });
+
   it('删除含换行的区间', () => {
     const root = buildRoot(document.createTextNode('甲\n乙\n丙'));
     deletePlainTextRange(root, 1, 4);
