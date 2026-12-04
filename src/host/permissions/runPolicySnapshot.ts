@@ -42,6 +42,7 @@ import {
 export interface RunUserRuleContext {
   roleId?: string;
   initiatingText?: string;
+  cronPreapprovedRuleIds?: readonly string[];
 }
 
 interface RunPolicySnapshot {

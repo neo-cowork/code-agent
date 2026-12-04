@@ -95,8 +95,8 @@ interface CronState {
   syncRunningExecutions: () => Promise<void>;
   syncMailSourceIssues: () => Promise<void>;
   refresh: () => Promise<void>;
-  createJob: (input: CreateCronJobInput) => Promise<CronJobDefinition>;
-  updateJob: (jobId: string, updates: UpdateCronJobInput) => Promise<CronJobDefinition | null>;
+  createJob: (input: CreateCronJobInput, preapprovalConfirmation?: string) => Promise<CronJobDefinition>;
+  updateJob: (jobId: string, updates: UpdateCronJobInput, preapprovalConfirmation?: string) => Promise<CronJobDefinition | null>;
   deleteJob: (jobId: string) => Promise<boolean>;
   triggerJob: (jobId: string) => Promise<CronJobExecution | null>;
   /** 事件自动化执行档切换（调用方负责先弹确认框）；成功后刷新任务表。 */
@@ -340,8 +340,10 @@ export const useCronStore = create<CronState>()((set, get) => ({
     }
   },
 
-  createJob: async (input) => {
-    const created = await cronClient.createJob(input);
+  createJob: async (input, confirmation) => {
+    const created = confirmation === undefined
+      ? await cronClient.createJob(input)
+      : await cronClient.createJob(input, undefined, confirmation);
     await get().refresh();
     set((state) => {
       const candidateJobs = state.jobs.some((job) => job.id === created.id)
@@ -366,8 +368,10 @@ export const useCronStore = create<CronState>()((set, get) => ({
     return created;
   },
 
-  updateJob: async (jobId, updates) => {
-    const updated = await cronClient.updateJob(jobId, updates);
+  updateJob: async (jobId, updates, confirmation) => {
+    const updated = confirmation === undefined
+      ? await cronClient.updateJob(jobId, updates)
+      : await cronClient.updateJob(jobId, updates, confirmation);
     await get().refresh();
     set({
       ...(updated && isRoleBoundCronJob(updated)

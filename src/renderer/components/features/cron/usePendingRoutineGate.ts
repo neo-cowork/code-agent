@@ -8,6 +8,7 @@
 
 import { useCallback, useState } from 'react';
 import { isRoleBoundCronJob } from '@shared/cronRoleBinding';
+import { cronClient } from '../../../services/cronClient';
 import type { SavedRoutineJobSource } from './savedRoutineRows';
 
 export type PendingRoutineMode = 'create' | 'update';
@@ -15,6 +16,7 @@ export type PendingRoutineMode = 'create' | 'update';
 export interface PendingRoutineSave {
   input: SavedRoutineJobSource;
   mode: PendingRoutineMode;
+  preapprovalConfirmation?: string;
 }
 
 /**
@@ -27,9 +29,9 @@ export function usePendingRoutineGate(persist: (pending: PendingRoutineSave) => 
   /** 挂起待确认的输入；非 null 时调用方渲染 PendingRoutineRestate。 */
   pending: PendingRoutineSave | null;
   /** 提交入口：角色绑定直存，无角色挂起等确认。 */
-  gateOrPersist: (input: SavedRoutineJobSource, mode?: PendingRoutineMode) => Promise<void>;
+  gateOrPersist: (input: SavedRoutineJobSource, mode?: PendingRoutineMode, jobId?: string) => Promise<void>;
   /** 确认卡「确认保存」：对挂起输入执行 persist；成功才清空。 */
-  confirm: () => Promise<void>;
+  confirm: (preapprovalConfirmation?: string) => Promise<void>;
   /** 确认卡「返回修改」：丢弃挂起输入（表单状态不动）。 */
   back: () => void;
   /** 弹窗重开（关→开）时清残留的挂起输入。 */
@@ -37,18 +39,27 @@ export function usePendingRoutineGate(persist: (pending: PendingRoutineSave) => 
 } {
   const [pending, setPending] = useState<PendingRoutineSave | null>(null);
 
-  const gateOrPersist = useCallback(async (input: SavedRoutineJobSource, mode: PendingRoutineMode = 'create') => {
+  const gateOrPersist = useCallback(async (input: SavedRoutineJobSource, mode: PendingRoutineMode = 'create', jobId?: string) => {
     if (!isRoleBoundCronJob(input)) {
       setPending({ input, mode });
       return;
     }
-    const saved = await persist({ input, mode });
+    // The confirmation card can retry a failed rules lookup without losing the edit.
+    const action = input.action;
+    const preview = action.type === 'agent' && window.domainAPI
+      ? await cronClient.getSchedulePreapproval(action.prompt, action.roleId, jobId).catch(() => undefined)
+      : null;
+    if (preview === undefined || preview?.rules.length) {
+      setPending({ input, mode });
+      return;
+    }
+    const saved = await persist({ input, mode, preapprovalConfirmation: preview?.confirmation });
     if (saved) setPending(null);
   }, [persist]);
 
-  const confirm = useCallback(async () => {
+  const confirm = useCallback(async (preapprovalConfirmation?: string) => {
     if (pending == null) return;
-    const saved = await persist(pending);
+    const saved = await persist({ ...pending, preapprovalConfirmation });
     if (saved) setPending(null);
   }, [pending, persist]);
 
