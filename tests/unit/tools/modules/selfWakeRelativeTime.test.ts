@@ -20,7 +20,7 @@ vi.mock('../../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({ getAgentWakeRepo: () => state.repo }),
 }));
 
-import { sleepUntilModule } from '../../../../src/host/tools/modules/selfwake/selfWake';
+import { sleepUntilModule, wakeOnEventModule, wakeOnModule } from '../../../../src/host/tools/modules/selfwake/selfWake';
 
 const NOW = Date.parse('2026-12-04T23:20:00.000Z');
 const SESSION = 'session-relative-wake';
@@ -96,6 +96,9 @@ describe('sleep_until 的相对时间由宿主换算', () => {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     expect(result.ok && result.output).toContain(`(${local} local time, ${zone})`);
     expect(result.ok && result.output).toContain(new Date(dueAt).toISOString());
+    // 回执直接给出要对用户说的话：大约几点（Neo 开着的时候）+ 再发消息会取消这次定时唤醒
+    expect(result.ok && result.output).toContain(`Tell the user you will be back around ${local} while Neo is running`);
+    expect(result.ok && result.output).toContain('a new message from them in this conversation before then cancels this wake');
   });
 
   it('绝对时间照旧按时间戳落库', async () => {
@@ -117,5 +120,21 @@ describe('sleep_until 的相对时间由宿主换算', () => {
     expect(result.ok).toBe(false);
     expect(!result.ok && result.error).toContain('more than 30 days out');
     expect(pendingDueAt()).toEqual([]);
+  });
+});
+
+// 与 services/wake/userReturn.ts 同口径：用户回来只取消定时唤醒。真跑里模型曾把
+// 「再发消息会取消」也说给了等自动化的唤醒，回执里写明它们会保留。
+describe('等自动化的唤醒回执写明用户再发消息不会取消', () => {
+  it.each([
+    ['wake_on', () => wakeOnModule.createHandler().execute({ job_id: 'job-sales-export', reason: '导出跑完后补汇总' }, ctx, allow), 'job'],
+    ['wake_on_event', () => wakeOnEventModule.createHandler().execute({ event: '每日销售导出', reason: '导出跑完后补汇总' }, ctx, allow), 'event'],
+  ] as const)('%s', async (_name, call, kind) => {
+    const result = await call();
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(result.ok && result.output).toContain('A new message from the user does not cancel this wait.');
+    expect(result.ok && result.output).not.toContain('cancels this wake');
+    const rows = db.prepare('SELECT kind, status FROM agent_wakes WHERE session_id = ?').all(SESSION);
+    expect(rows).toEqual([{ kind, status: 'pending' }]);
   });
 });

@@ -111,19 +111,28 @@ function timeWake(reason: string, args: Record<string, unknown>) {
     return { error: `until is more than ${Math.floor(AGENT_WAKE.MAX_SLEEP_MS / 86_400_000)} days out; set up an automation instead of parking a turn that long` };
   }
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const local = formatHostLocal(dueAt);
+  // 回执里写明对用户要说的两件事：模型读回执紧接着就回复用户，写在这里比系统提示词更稳。
+  // 「发消息会取消」与 services/wake/userReturn.ts 同口径——用户回来只取消定时唤醒。
   return {
     input: { kind: 'time' as AgentWakeKind, dueAt, reason },
-    confirmation: `Parked until ${new Date(dueAt).toISOString()} (${formatHostLocal(dueAt)} local time, ${zone}). `
+    confirmation: `Parked until ${new Date(dueAt).toISOString()} (${local} local time, ${zone}). `
+      + `Tell the user you will be back around ${local} while Neo is running, and that a new message from them `
+      + 'in this conversation before then cancels this wake. '
       + `This turn ends here; you will be resumed then with your reason: ${reason}`,
   };
 }
+
+/** 等自动化的唤醒不随用户回来取消（userReturn 只撤定时唤醒）；回执写明，免得模型照搬定时唤醒的说法。 */
+const AUTOMATION_WAIT_KEPT = 'A new message from the user does not cancel this wait.';
 
 function jobWake(reason: string, args: Record<string, unknown>) {
   const jobId = readString(args, 'job_id');
   if (!jobId) return { error: 'job_id is required' };
   return {
     input: { kind: 'job' as AgentWakeKind, jobId, reason },
-    confirmation: `Parked until automation "${jobId}" finishes. This turn ends here; you will be resumed then with your reason: ${reason}`,
+    confirmation: `Parked until automation "${jobId}" finishes. ${AUTOMATION_WAIT_KEPT} `
+      + `This turn ends here; you will be resumed then with your reason: ${reason}`,
   };
 }
 
@@ -132,7 +141,8 @@ function eventWake(reason: string, args: Record<string, unknown>) {
   if (!eventName) return { error: 'event is required' };
   return {
     input: { kind: 'event' as AgentWakeKind, eventName, reason },
-    confirmation: `Parked until event "${eventName}" happens. This turn ends here; you will be resumed then with your reason: ${reason}`,
+    confirmation: `Parked until event "${eventName}" happens. ${AUTOMATION_WAIT_KEPT} `
+      + `This turn ends here; you will be resumed then with your reason: ${reason}`,
   };
 }
 
