@@ -21,7 +21,7 @@ import { useAgentTreeSnapshot } from '../../../hooks/useAgentTreeSnapshot';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../utils/agentRoleLabel';
-import { agentOutputAfterFailure } from '../../../utils/agentFailureCopy';
+import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import { isStandaloneSpawnTrace } from '../../../utils/agentNodeLifecycle';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
 import {
@@ -338,7 +338,10 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     const taskResultMarkdown = plainTask?.metadata?.resultMarkdown;
     const nodeOutput = plainNode && (plainNode.status === 'failed' || plainNode.status === 'cancelled')
       ? agentOutputAfterFailure(plainNode, t, tracedMember?.agent?.finalOutput) : plainNode?.progress;
-    const finalOutput = nodeOutput
+    const directoryRefusal = plainTask?.failure?.verdict === 'directory_no_project'
+      ? backgroundTaskFailureCopy(plainTask, t)
+      : undefined;
+    const finalOutput = directoryRefusal ?? nodeOutput
       ?? (typeof taskResultMarkdown === 'string' && taskResultMarkdown ? taskResultMarkdown : plainTask?.summary)
       ?? '';
     const outputRefs = plainTask?.outputRefs ?? [];
