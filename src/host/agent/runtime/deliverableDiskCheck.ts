@@ -42,7 +42,7 @@ import {
 const logger = createLogger('DeliverableDiskCheck');
 
 /** 声称产物的动词；词表与 postLaunchSignals.CLAIM_VERB_PATTERN 同源，另补「已交付/交付了」。 */
-const CLAIM_VERB_PATTERN = /已(?:写入|创建|生成|保存|落盘|交付|完成)|写到|保存到|生成了|交付了|created|wrote|written to|saved to|generated/i;
+const CLAIM_VERB_PATTERN = /已(?:写入|创建|生成|保存|落盘|交付)|写到|保存到|生成了|交付了|created|wrote|written to|saved to|generated/i;
 
 /**
  * 引号/反引号包住的路径（容忍空格与中文——「已保存为 `周报 最终版.md`」这种形状只有
@@ -137,7 +137,7 @@ function extractClaimedDeliverablePaths(text: string): string[] {
     .replace(/```[\s\S]*?```/g, '\n')
     .replace(OPEN_LINK_PATH_PATTERN, '`$1`')
     // 交付动词与紧随其后的文件位置常被逗号隔开，其他子句仍保持独立。
-    .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)(?:位置|路径|在|是|为|：|:)|保存在))/g, ' ');
+    .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)(?:位置|路径|在|为|：|:)|保存在))/g, ' ');
   const found: string[] = [];
   for (const clause of prose.split(CLAUSE_BOUNDARY)) {
     if (!CLAIM_VERB_PATTERN.test(clause) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
@@ -203,6 +203,8 @@ function runTouchedPathValues(
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
 ): string[] {
   const values: string[] = [];
+  const artifactCallIds = new Set(currentMessages(messages).flatMap((message) =>
+    (message.toolCalls ?? []).filter((call) => ARTIFACT_PRODUCING_TOOLS.has(call.name.toLowerCase())).map((call) => call.id)));
   const add = (value: unknown) => {
     if (typeof value === 'string' && value.trim()) values.push(value);
   };
@@ -212,6 +214,7 @@ function runTouchedPathValues(
       if (Array.isArray(result.metadata?.changedFiles)) result.metadata.changedFiles.forEach(add);
       add(result.outputPath);
       add(result.metadata?.outputPath);
+      if (artifactCallIds.has(result.toolCallId)) add(result.metadata?.filePath);
     }
   }
   // 防御：DeepPartial mock 里这个方法可能缺（messageProcessor 各测试文件的局部 mock）。
@@ -509,7 +512,7 @@ function isReadOnlyBashActivity(messages: readonly Message[], nudgeManager?: Nud
   if (nudgeTouchedPaths(messages, nudgeManager) || runReportedFileTouch(messages) || succeededNonBashWrite(messages)) {
     return false;
   }
-  return runHasProducingActivity(messages) || runCalledArtifactProducingTool(messages);
+  return runHasProducingActivity(messages);
 }
 
 /**
@@ -527,9 +530,7 @@ function hasNoneProducedProducingPremise(messages: readonly Message[], nudgeMana
   }
   if (isReadOnlyBashActivity(messages, nudgeManager)) return false;
   // 模型声称/声明了带扩展名的文件时，调用方已经按 claims 落盘核对返回，不会进到这里。
-  const premise = runHasProducingActivity(messages)
-    || runCalledArtifactProducingTool(messages)
-    || nudgeTouchedPaths(messages, nudgeManager);
+  const premise = runHasProducingActivity(messages) || nudgeTouchedPaths(messages, nudgeManager);
   if (!premise) return false;
   if (vocabularyHit) return true;
   if (!text || QUESTION_CUE.test(text) || TOPICAL_FORMAT_MENTION.test(text)) return false;

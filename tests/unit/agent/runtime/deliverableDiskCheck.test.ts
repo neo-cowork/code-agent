@@ -70,7 +70,6 @@ describe('extractClaimedDeliverablePaths (via collectDeliverableClaims)', () => 
 
   it('recognizes a file location immediately following a claim comma', () => {
     expect(extract('简报已生成，文件在工作目录下的 `brief.docx`。')).toEqual(['brief.docx']);
-    expect(extract('简报已完成，文件在工作区根目录：`brief.docx`。')).toEqual(['brief.docx']);
     expect(extract('简报已生成，保存在工作区：[brief.docx](!open)。')).toEqual(['brief.docx']);
   });
 
@@ -153,6 +152,16 @@ describe('collectDeliverableClaims', () => {
     expect(claims.filter((claim) => claim.source !== 'written')).toEqual([
       { claimed: 'brief.docx', resolved: '/wd/brief.docx', source: 'inferred' },
     ]);
+  });
+
+  it('resolves a generated bare filename to its reported subdirectory and ignores read paths', () => {
+    const messages = [message(), message({ role: 'assistant', content: '',
+      toolCalls: [{ id: 'read', name: 'Read', arguments: {} }, { id: 'gen', name: 'docx_generate', arguments: {} }],
+      toolResults: [{ toolCallId: 'read', success: true, metadata: { filePath: 'input/brief.docx' } },
+        { toolCallId: 'gen', success: true, metadata: { filePath: 'output/brief.docx' } }],
+    })];
+    expect(collectDeliverableClaims({ messages, workingDirectory: '/wd', finalText: '已生成 `brief.docx`。' }))
+      .toEqual([{ claimed: 'brief.docx', resolved: '/wd/output/brief.docx', source: 'inferred' }]);
   });
 
   it('includes declared deliverables only when declared in this run', () => {
