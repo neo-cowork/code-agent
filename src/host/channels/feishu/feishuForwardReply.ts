@@ -8,9 +8,11 @@ export const FEISHU_FORWARD_REPLY_STYLE = [
 ].join('\n');
 
 export function formatFeishuForwardReply(text: string, limit: number): string {
-  const plain = text
-    .replace(/(\*\*|__)(\S[^\n]*?)\1/g, '$2')
-    .replace(/(?<![\w*_])([*_])(?=\S)([^*_\n]+?)\1(?![\w*_])/g, '$2');
+  // Remove emphasis around the speaker label, leaving the request text intact.
+  const plain = text.replace(
+    /^([ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?)(\*\*|__|\*|_)(\S[^：:\r\n]*?)(?:\2(?=[ \t]*[：:])|([：:])\2(?=[ \t]|$))/gm,
+    '$1$3$4',
+  );
   const limited = softLimitChannelReply(plain, limit);
   if (limited === plain) return plain;
 

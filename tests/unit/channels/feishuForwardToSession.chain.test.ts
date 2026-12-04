@@ -51,7 +51,7 @@ const recapCue = '以下是多人讨论，回复时请按发言人说明谁要�
 const replyLead = '收到讨论。我按发言人核对了发布前需要准备的材料以及上线后的风险控制要求，并把两个人的分工分开记录。每句话也和转发里的上下文做了核对，避免把追加的内容算到另一个人头上。下面列的是各自提出的具体要求，便于后续逐项确认交付以及核对哪些内容需要独立准备：';
 const discussion = [
   { sender: 'ou_alpha', text: '发布前请整理一份上线步骤清单。' },
-  { sender: 'ou_beta', text: '请把验收测试用例单独列出来。' },
+  { sender: 'ou_beta', text: '请核对 __init__.py 的加载顺序，并列出匹配 *test* 的文件。' },
   { sender: 'ou_alpha', text: '上线步骤清单里也请写上回滚条件。' },
 ];
 
@@ -146,7 +146,7 @@ describe('Feishu forwarded discussion through the channel session bridge', () =>
     const messages: { role: 'assistant'; content: string }[] = [];
     const recap = [
       `${speakers[0]}：发布前整理上线步骤清单，并写上回滚条件。`,
-      `${speakers[1]}：单独列出验收测试用例。`,
+      `${speakers[1]}：核对 __init__.py 的加载顺序，并列出匹配 *test* 的文件。`,
     ].join('\n');
     const emphasized = recap.replaceAll(/^([^：]+)/gm, '**$1**');
     const sendMessage = vi.fn(async (_content: string) => {
@@ -293,6 +293,7 @@ describe('Feishu forwarded discussion through the channel session bridge', () =>
         writeFileSync(join(evidenceDir, `${variant}-send-2.txt`), secondContent);
         writeFileSync(join(evidenceDir, `${variant}-select-1.json`), JSON.stringify(firstRows));
         writeFileSync(join(evidenceDir, `${variant}-select-2.json`), JSON.stringify(secondRows));
+        writeFileSync(join(evidenceDir, `${variant}-outbound.json`), JSON.stringify(sentReplies, null, 2));
       }
     } finally {
       for (const created of bridges) await created.shutdown();
