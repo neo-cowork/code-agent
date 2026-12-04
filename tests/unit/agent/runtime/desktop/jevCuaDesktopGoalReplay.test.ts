@@ -220,6 +220,7 @@ async function runFixture(
     const { status, steps, reason, verified_outcome, done_signals, observe } = payload;
     process.stdout.write(JSON.stringify({
       fixture: id, fault: options.fault ?? null, fromSourceMessage: !!sourceMessageId,
+      judge: options.mockJudge ? 'scripted' : 'systemOne',
       task: options.task ?? driver.recorded.task,
       approvals: driver.approvals.map(({ stateId, mutation }) => ({ stateId, mutation })),
       actions: driver.actions, before: driver.diskBody, after: driver.body, displayed: driver.readout,
@@ -315,7 +316,12 @@ it.each(['missing', 'keypad', 'stale', 'no_new_image', 'contradictory'] as const
     expect(driver.actions).toHaveLength(1);
     expect(payload).toMatchObject({ status: 'fallback', reason: 'outcome_unverified', steps: 1, done_signals: 1,
       observe: { stateId: expect.any(String), hostRevision: 1 } });
-  },
+    if (useModels) {
+      const real = await runFixture('AR1', { fault });
+      expect(real.driver.actions).toHaveLength(1);
+      expect(real.payload).toMatchObject({ status: 'fallback', reason: 'outcome_unverified', steps: 1 });
+    }
+  }, 120_000,
 );
 
 it('rejects a confident stop and done score with no observed outcome', async () => {
