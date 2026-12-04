@@ -8,6 +8,7 @@ import crypto from 'crypto';
 import {
   ensureSupabaseInitialized,
   getSupabase,
+  isAuthBackendReachable,
   isSupabaseInitialized,
   type ProfileRow,
   type InviteCodeRow,
@@ -291,17 +292,27 @@ class AuthService {
   }
 
   /**
-   * 后台验证 session，不阻塞启动
+   * 后台验证 session，不阻塞启动。backendReachable 只由按需重校验传入：见下方超时分支。
    */
-  private async validateSessionInBackground(): Promise<SessionValidationOutcome> {
+  private async validateSessionInBackground(
+    backendReachable?: Promise<boolean | null>,
+  ): Promise<SessionValidationOutcome> {
     try {
       const supabase = getSupabase();
-      // withTimeout 自动清理 timer，避免胜者侧 leak
-      const result = (await withTimeout(
-        supabase.auth.getSession(),
-        AUTH_TIMEOUTS.SESSION_FETCH_MS,
-        'Session fetch timeout',
-      )) as {
+      const sessionFetch = supabase.auth.getSession();
+      let rawResult: unknown;
+      try {
+        // withTimeout 自动清理 timer，避免胜者侧 leak
+        rawResult = await withTimeout(sessionFetch, AUTH_TIMEOUTS.SESSION_FETCH_MS, 'Session fetch timeout');
+      } catch (error) {
+        // auth-js 在会话锁里按退避重试刷新，网络刚恢复时的「重试」可能正落在退避里：
+        // 超时且认证后端连得上就再等同一个 getSession() 一会儿；连不上或不是超时照旧按 deferred 处理。
+        const timedOut = error instanceof Error && error.message === 'Session fetch timeout';
+        if (!timedOut || (await backendReachable) !== true) throw error;
+        logger.info(' Session fetch over budget but auth backend is reachable; waiting for the auth refresh');
+        rawResult = await withTimeout(sessionFetch, AUTH_TIMEOUTS.REVALIDATE_REACHABLE_EXTRA_MS, 'Session fetch timeout');
+      }
+      const result = rawResult as {
         data: { session: { user?: SupabaseUser } | null };
         error?: { message?: unknown; status?: unknown };
       } | null;
@@ -377,7 +388,7 @@ class AuthService {
    */
   revalidateSession(): Promise<SessionValidationOutcome> {
     if (!this.revalidateInFlight) {
-      this.revalidateInFlight = this.validateSessionInBackground()
+      this.revalidateInFlight = this.validateSessionInBackground(isAuthBackendReachable())
         .then((outcome) => {
           logger.info(' Session revalidation finished:', { outcome, trust: this.sessionTrustState });
           return outcome;

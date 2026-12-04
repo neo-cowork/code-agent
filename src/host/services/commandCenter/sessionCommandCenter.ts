@@ -65,6 +65,8 @@ import {
   linkPlanningTasksToHandoff,
 } from './sessionWorkHandoff';
 
+import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
+
 const logger = createLogger('SessionCommandCenter');
 
 type SessionCommandTaskStatus = 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
@@ -203,6 +205,7 @@ export class SessionCommandCenter {
   private readonly persistMemberInput: NonNullable<SessionCommandCenterDependencies['persistMemberInput']>;
   private readonly wakeForegroundBrain: NonNullable<SessionCommandCenterDependencies['wakeForegroundBrain']>;
   private readonly slotLedgerOptions: NonNullable<SessionCommandCenterDependencies['slotLedgerOptions']>;
+  private readonly userRuleContexts = new WeakMap<SessionCommandTask, RunUserRuleContext>();
   private readonly slotRecoveryLocale?: SessionCommandCenterDependencies['slotRecoveryLocale'];
   private readonly stopAgentEventObservation?: () => void;
   private readonly onTaskEvent = (event: TaskManagerEvent): void => {
@@ -242,6 +245,7 @@ export class SessionCommandCenter {
   }
 
   async spawn(input: SpawnSessionTaskInput, priority = false): Promise<SpawnSessionTaskResult> {
+    const delegatedUserRuleContext = resolveRunUserRuleContext(input.sessionId, input.parentRunId);
     const alreadyRunning = findRunningSameDeliverable(this.list(input.sessionId), input);
     if (alreadyRunning) {
       this.linkPlanningRow(alreadyRunning);
@@ -299,6 +303,7 @@ export class SessionCommandCenter {
       parentTurnId: input.parentTurnId,
       toolCallId: input.toolCallId,
     };
+    this.userRuleContexts.set(task, delegatedUserRuleContext);
     this.tasks(input.sessionId).set(id, task);
     backgroundChildAdmitted(task);
     registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId);
@@ -572,7 +577,9 @@ export class SessionCommandCenter {
     task.status = 'running';
     task.updatedAt = Date.now();
     this.projectTask(task);
-    markSessionCommandTaskRunning(task);
+    const delegatedUserRuleContext = this.userRuleContexts.get(task) ?? {};
+    this.userRuleContexts.set(task, { roleId: delegatedUserRuleContext.roleId });
+    markSessionCommandTaskRunning({ ...task, permissionRoleId: delegatedUserRuleContext.roleId });
     const failLaunch = (error: unknown): void => {
       void this.settle(task, 'failed', error instanceof Error ? error.message : String(error));
     };
@@ -586,11 +593,13 @@ export class SessionCommandCenter {
           ...task.options,
           mode: task.options?.mode ?? 'normal',
           runRegistration: 'auxiliary',
+          delegatedUserRuleContext,
           runId: task.id,
           parentRunId: task.parentRunId,
         },
         undefined,
         task.workspaceScope,
+        task.title,
       ).catch(failLaunch);
     } catch (error) {
       failLaunch(error);
@@ -653,7 +662,7 @@ export class SessionCommandCenter {
         ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap })
         : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.outcome || task.rawDetail) });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
-      await this.settle(task, 'failed', rawError);
+      await this.settle(task, 'failed', rawError, undefined, true);
       return;
     }
     if (event.type === 'task_cancelled') {
@@ -928,6 +937,7 @@ export class SessionCommandCenter {
     this.approvalWaitStartedAtByTask.delete(task.id);
     this.lastUrlByTask.delete(task.id);
     this.stepCapHitTasks.delete(task.id);
+    this.userRuleContexts.set(task, { roleId: this.userRuleContexts.get(task)?.roleId });
     releaseRunGrantScope(task.sessionId, task.id);
     task.status = status;
     task.detail = detail;
@@ -1071,6 +1081,7 @@ export class SessionCommandCenter {
           retryOf: task.retryOf,
           parentRunId: task.parentRunId,
           childRunId: task.id,
+          permissionRoleId: this.userRuleContexts.get(task)?.roleId,
           ...(TERMINAL.has(task.status) && task.detail
             ? { resultMarkdown: composeExpandedDetailText(task) }
             : {}),

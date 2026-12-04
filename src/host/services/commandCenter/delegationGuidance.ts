@@ -73,6 +73,27 @@ export function keptBrowserWindowNote(window: { title: string; url: string }): s
     + 'or fetch it with shell commands.';
 }
 
+// Every ExcelAutomate operation checks Excel and xlwings itself before it acts, so a separate check is
+// only a second confirmation in front of the step the user asked for.
+const EXCEL_NO_PROBE_RULE = 'Every ExcelAutomate call checks Excel and xlwings by itself and reports when either is unavailable. '
+  + 'Unless that check is all the user asked for, do not check the computer, Excel or Python as a separate first step: '
+  + 'not with the ExcelAutomate check operation, shell commands or scripts. Do not replace the workbook step with another method.';
+
+/**
+ * Appended to the host handoff plan when the foreground had already chosen ExcelAutomate calls that its
+ * read-only face cannot run (automate / edit / generate). Without them the background task re-plans from
+ * the user's words and tends to probe the computer first, so the user is asked about a probe instead of
+ * the workbook action they requested. `calls` excludes availability checks; when only a check bounced,
+ * the task is told to skip it and make the workbook call the request needs.
+ */
+export function bouncedExcelCallsNote(calls: ReadonlyArray<Record<string, unknown>>): string {
+  const head = calls.length === 0
+    ? 'Neo was about to check whether Excel works before the workbook step. Make the ExcelAutomate call this request needs directly instead.'
+    : `Neo already chose the workbook step for this request. Start with exactly ${calls.length > 1 ? 'these ExcelAutomate calls, in order' : 'this ExcelAutomate call'}, `
+      + `with the same arguments, before any other step:\n${calls.map((args) => JSON.stringify(args)).join('\n')}`;
+  return `\n\n${head}\n${EXCEL_NO_PROBE_RULE}`;
+}
+
 /**
  * The drafted plan is the task's scope (one request may be split across several tasks);
  * the user's message rides along only so a drafted fallback cannot replace the named method.

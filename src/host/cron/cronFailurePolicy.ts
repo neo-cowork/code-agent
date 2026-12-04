@@ -299,14 +299,16 @@ export function cronNotifyQuietRound(
   return true;
 }
 
+function firstCronReasonSentence(reason: string): string {
+  const boundary = /[。！？]|[.!?](?=\s|$)|\r?\n/.exec(reason);
+  return boundary ? reason.slice(0, boundary.index + (boundary[0].endsWith('\n') ? 0 : 1)).trim() : reason;
+}
+
 /**
- * 定时 agent 任务跑完后发完成通知（从 cronService 平移，逻辑不变）。
- * 只对生成了会话的 agent action 发——点击通知经 NOTIFICATION_CLICKED 跳到该 session。
- * 例外（N-CRON-FAIL-PLAIN-CLOUD-DOWN-FU1）：云端执行不带 sessionId（外键指向本地
- * sessions，云端 run 照抄会撞 FK），但云端调度器不可用的失败再按无会话早退就永远
- * 没有系统信号——仅这类失败（报文分类 cloud_unavailable）放行无会话告警，点击由
- * renderer 落到 Cron Center 选中该任务；其余无会话执行保持静默（没有落点）。
- * 失败告警走 noticeGate（jobId+归一化错误 去重 + 1h 冷却）；完成通知不受门约束。
+ * 定时 agent 任务结束后发送通知。
+ * agent action 的通知优先跳到本地会话。没有本地会话的手动失败（含云端执行）、
+ * 云端调度不可用和运行时启动超时可用 jobId 跳到自动化中心。
+ * 自动失败告警走 noticeGate（jobId+归一化错误 + 1h 冷却）。
  * notifyWhen 未满足的安静成功轮除外（N-CRON-RESTATE-HUMAN-WHEN）：结果带
  * notifySuppressed 标记时跳过完成通知——安静正是用户要的行为。
  * 满足判据的成功轮（N-CRON-RESTATE-HUMAN-WHEN-FU1）正文改用结果里的 alertReason
@@ -316,14 +318,14 @@ export function notifyCronAgentExecution(
   definition: CronJobDefinition,
   execution: CronJobExecution,
   noticeGate: CronFailureNoticeGate,
+  options?: { manual?: boolean },
 ): void {
-  // 无会话放行仅限 cloud_unavailable 失败：这类失败的执行没有本地 session（云端 FK
-  // 约束），早退会把它静默吞掉；判据与载荷 failureKind 同源（同一个分类函数）。
-  // runtime_starting（启动期等运行时超时，会话尚未创建）同理放行，点击落点用 event.jobId。
   const sessionlessKind = execution.status === 'failed' && !execution.sessionId
     ? classifyCronFailurePresentation(execution.error).kind : undefined;
-  const cloudDownNotice = sessionlessKind === 'cloud_unavailable' || sessionlessKind === 'runtime_starting';
-  if (definition.action.type !== 'agent' || (!execution.sessionId && !cloudDownNotice)) return;
+  const allowSessionlessFailure = sessionlessKind === 'cloud_unavailable'
+    || sessionlessKind === 'runtime_starting'
+    || (options?.manual === true && execution.status === 'failed');
+  if (definition.action.type !== 'agent' || (!execution.sessionId && !allowSessionlessFailure)) return;
   // cancelled = 等容量被中断，不是失败，不发失败告警
   if (execution.status !== 'completed' && execution.status !== 'failed') return;
   try {
@@ -332,9 +334,10 @@ export function notifyCronAgentExecution(
       return; // notifyWhen 未满足：本轮不打扰（留痕在 cronNotifyQuietRound）
     }
     // Keep the dedupe key stable if the UI language changes during the cooldown.
-    if (!succeeded
+    if (!succeeded && !options?.manual
       && !noticeGate.shouldNotify(definition.id, execution.error ?? cronNoticeCopy.zh.unknownError)) {
-      return; // 同因失败冷却中：这次不重复告警
+      console.warn(`[CronService] Job ${definition.id} failure notice suppressed by same-cause cooldown`);
+      return;
     }
     const locale = readCronNoticeLocale();
     const copy = cronNoticeCopy[locale];
@@ -347,7 +350,11 @@ export function notifyCronAgentExecution(
     const incomplete = succeeded && definition.runsOn !== 'cloud' && isIncompleteCronResult(execution.result);
     const digest = (execution.result as { digest?: unknown } | undefined)?.digest;
     // 模型写的原因（未完成时先摘要原因、再打扰原因）进系统通知前，过与被拒步骤摘要同一套脱敏。
-    const modelReason = (incomplete ? readCronDigestReason(digest) : undefined) ?? readCronAlertReason(execution.result);
+    const digestReason = incomplete ? readCronDigestReason(digest) : undefined;
+    const sentence = digestReason === undefined ? undefined : firstCronReasonSentence(digestReason);
+    const modelReason = sentence === undefined
+      ? readCronAlertReason(execution.result)
+      : sentence || CRON_RUN_INCOMPLETE_SUMMARY[locale];
     notificationService.notifyTaskComplete(
       {
         sessionId: execution.sessionId ?? '',
@@ -364,7 +371,7 @@ export function notifyCronAgentExecution(
               ? execution.error ?? copy.unknownError
               : cronFailureNoticeSentence(presentation.kind, locale)}`
             : undefined,
-        duration: execution.duration ?? 0,
+        duration: !permissionDenied && digestReason !== undefined ? undefined : execution.duration ?? 0,
         toolsUsed: [],
         succeeded,
         ...(incomplete ? { incomplete: true } : {}),

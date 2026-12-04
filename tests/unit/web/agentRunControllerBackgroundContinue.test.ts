@@ -3,6 +3,12 @@
 // ============================================================================
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { Response } from 'express';
+import { createHostReason, HostReasonCode } from '../../../src/shared/contract';
+import { BACKGROUND_TASK_CANCELLED, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../src/shared/constants';
+import {
+  resolveBackgroundRunSettlement,
+  settleBackgroundRun,
+} from '../../../src/host/session/backgroundRunSettlement';
 import type { RunHandle } from '../../../src/host/runtime/runContext';
 
 const broadcastSSE = vi.fn();
@@ -125,5 +131,45 @@ describe('cancelForDisconnect × quit intent', () => {
     setDaemonQuitIntent('stop');
     controller.cancelForDisconnect();
     expect(loggedDisconnect(logger)).toBe(1);
+  });
+});
+
+
+describe('web background goal settlement', () => {
+  it.each([
+    { name: 'a turn-limit goal abort fails without an error event', goalStatus: 'aborted', reason: HostReasonCode.GoalAbortTurnLimit, expectedError: RUN_ERROR_CODE_MAX_ITERATIONS },
+    { name: 'a met goal completes', goalStatus: 'met' },
+    { name: 'a plain run completes', goalStatus: undefined },
+    { name: 'a different goal abort completes', goalStatus: 'aborted', reason: HostReasonCode.GoalAbortTimeBudget },
+    { name: 'cancellation takes precedence over a turn-limit abort', goalStatus: 'aborted', reason: HostReasonCode.GoalAbortTurnLimit, cancelled: true },
+  ] as const)('$name', async (testCase) => {
+    const { controller } = setup();
+    const manager = { markCompleted: vi.fn(), markFailed: vi.fn() };
+    if (testCase.goalStatus) {
+      controller.emitAgentEvent({
+        type: 'goal_complete',
+        data: {
+          status: testCase.goalStatus,
+          reason: testCase.reason ? createHostReason(testCase.reason, 'Goal stopped') : undefined,
+          turns: 1,
+          tokensUsed: 0,
+        },
+      });
+    }
+    expect(controller.hadTerminalError).toBe(false);
+    const input = controller.backgroundSettlementInput({
+      status: 'cancelled' in testCase ? 'interrupted' : 'completed',
+    });
+    await settleBackgroundRun(manager, 'session-1', resolveBackgroundRunSettlement(input));
+
+    if ('expectedError' in testCase) {
+      expect(manager.markFailed).toHaveBeenCalledExactlyOnceWith('session-1', testCase.expectedError);
+      expect(manager.markCompleted).not.toHaveBeenCalled();
+    } else {
+      expect(manager.markCompleted).toHaveBeenCalledExactlyOnceWith(
+        'session-1', 'cancelled' in testCase ? BACKGROUND_TASK_CANCELLED : undefined,
+      );
+      expect(manager.markFailed).not.toHaveBeenCalled();
+    }
   });
 });

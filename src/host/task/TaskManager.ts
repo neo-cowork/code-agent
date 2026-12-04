@@ -40,15 +40,15 @@ import { executingBackgroundPrimaryRunId, interruptHeldBackgroundRuns, withBackg
 import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
-import { MULTIAGENT_TOOL_NAMES } from '../../shared/constants/tools';
-import { SESSION_COMMAND_CENTER_TOOL_NAMES } from '../../shared/constants/sessionCommandCenter';
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
 import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
-import { auxiliaryRunSystemContext, resolveBackgroundRunTerminal } from './backgroundRunOutcome';
+import { resolveBackgroundRunTerminal } from './backgroundRunOutcome';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
+import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
+import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
 import {
   DEFAULT_CONFIG,
   SESSION_STOP_REQUESTED_EVENT,
@@ -346,15 +346,17 @@ export class TaskManager extends EventEmitter {
     options?: AgentRunOptions,
     messageMetadata?: MessageMetadata,
     workspaceScope?: WorkspaceScope,
+    title?: string,
   ): Promise<void> {
     if (!this.configService || !this.onAgentEvent) {
       throw new Error('TaskManager not initialized. Call initialize() first.');
     }
     if (this.backgroundRuns.has(taskId)) throw new Error(`Background task ${taskId} is already running`);
 
-    const orchestrator = this.createOrchestrator(sessionId, taskId);
+    const orchestrator = this.createOrchestrator(sessionId, taskId, title);
     const { getBackgroundTaskSessionContext } = await import('./backgroundTaskSessionContext');
     const session = await getBackgroundTaskSessionContext(sessionId);
+    const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
 
     // workspaceScope 仍可缺省：无项目后台 run 可以继续执行读任务，但不会获得写边界。
     if (workspaceScope) orchestrator.setWorkspaceScopeAuthority(workspaceScope);
@@ -365,29 +367,16 @@ export class TaskManager extends EventEmitter {
       orchestrator.setWorkingDirectory(session.workingDirectory, { syncWorkspaceServices: false });
     }
 
-    this.backgroundRuns.set(taskId, { taskId, sessionId, orchestrator, status: 'running' });
+    this.backgroundRuns.set(taskId, {
+      taskId, sessionId, orchestrator, status: 'running',
+      delegatedRole: delegatedContext && { roleId: delegatedContext.roleId },
+    });
     this.emitEvent('task_started', sessionId, { taskId });
     try {
-      const deniedToolNames = Array.from(new Set([
-        ...(options?.deniedToolNames ?? []),
-        ...MULTIAGENT_TOOL_NAMES,
-        ...SESSION_COMMAND_CENTER_TOOL_NAMES,
-      ]));
       await orchestrator.sendMessage(
         message,
         attachments,
-        {
-          ...options,
-          mode: options?.mode ?? 'normal',
-          runRegistration: 'auxiliary',
-          historyVisibility: 'meta',
-          disableAutoAgent: true,
-          deniedToolNames,
-          turnSystemContext: [
-            ...(options?.turnSystemContext ?? []),
-            auxiliaryRunSystemContext(resolveSessionTaskResultLocale()),
-          ],
-        },
+        backgroundTaskRunOptions(options, delegatedContext, delegatedContext ? taskId : undefined),
         messageMetadata,
       );
       const live = this.backgroundRuns.get(taskId);
@@ -473,26 +462,10 @@ export class TaskManager extends EventEmitter {
   ): Promise<SteerOrQueueOutcome | null> {
     const run = this.backgroundRuns.get(taskId);
     if (run?.status !== 'running') return null;
-    const deniedToolNames = Array.from(new Set([
-      ...(options?.deniedToolNames ?? []),
-      ...MULTIAGENT_TOOL_NAMES,
-      ...SESSION_COMMAND_CENTER_TOOL_NAMES,
-    ]));
     return run.orchestrator.interruptAndContinue(
       message,
       attachments,
-      {
-        ...options,
-        mode: options?.mode ?? 'normal',
-        runRegistration: 'auxiliary',
-        historyVisibility: 'meta',
-        disableAutoAgent: true,
-        deniedToolNames,
-        turnSystemContext: [
-          ...(options?.turnSystemContext ?? []),
-          auxiliaryRunSystemContext(resolveSessionTaskResultLocale()),
-        ],
-      },
+      backgroundTaskRunOptions(options, run.delegatedRole),
       messageMetadata,
     );
   }
@@ -1258,7 +1231,7 @@ export class TaskManager extends EventEmitter {
     return wrapper;
   }
 
-  private createOrchestrator(sessionId: string, eventKey: string): AgentOrchestrator {
+  private createOrchestrator(sessionId: string, eventKey: string, title?: string): AgentOrchestrator {
     const configService = this.configService;
     if (!configService) throw new Error('TaskManager not initialized. Call initialize() first.');
     const orchestrator = new AgentOrchestrator({
@@ -1271,6 +1244,7 @@ export class TaskManager extends EventEmitter {
       ...(eventKey !== sessionId ? { isDetachedRun: () => isBackgroundApprovalDetached(sessionId) } : {}),
       backgroundTaskLane: eventKey !== sessionId,
       backgroundTaskId: eventKey !== sessionId ? eventKey : undefined,
+      backgroundTaskTitle: eventKey !== sessionId ? title : undefined,
       onEvent: async (event: AgentEvent) => this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
       getHomeDir: () => app.getPath('home'),
       broadcastDAGEvent: (event) => {

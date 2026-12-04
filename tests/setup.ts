@@ -9,6 +9,8 @@ import { configureFolderTrustService } from '../src/host/security/folderTrustSer
 // 标记为 CLI 模式，跳过 secureStorage.ts 中的 require('keytar')
 // keytar 为 Electron headers 编译，在系统 Node.js 中 SIGSEGV (exit 139)
 process.env.CODE_AGENT_CLI_MODE = '1';
+// 测试一律不碰真登录钥匙串：打开网页模式的测试会绕过 CLI 判断加载 keytar，读 code-agent 条目就弹授权框（12-03 mini 门弹几十个）
+process.env.CODE_AGENT_KEYCHAIN_DISABLED = '1';
 // Runtime availability tests opt in explicitly; existing tests must never start a network install.
 process.env.CODE_AGENT_NO_RUNTIME_AUTOINSTALL = '1';
 
