@@ -267,6 +267,12 @@ export function evaluateClarifyAnswer(input: {
       ? { kind: 'proceed' }
       : clarify(input.rule, input.candidates);
   }
+  // A full title can itself contain words such as 「全部」; only treat these
+  // words as multi-target intent when the answer is not exactly one title.
+  const isExactTitle = input.candidates.some((candidate) => normalize(candidate.shortName) === normalize(answer));
+  if (!isExactTitle && /都发|都要|都给|全部|两(?:个|条|边|家).*发|\b(?:both|all)\b/i.test(answer)) {
+    return clarifyNonSingleAnswer(input.rule, input.candidates);
+  }
   const scores = scoreCandidates(answer, input.candidates);
   const top = Math.max(0, ...scores);
   if (top > 0) {

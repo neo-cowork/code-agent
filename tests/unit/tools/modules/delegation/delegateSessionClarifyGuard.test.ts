@@ -287,6 +287,34 @@ describe('delegate_session clarify guard (needs_clarification)', () => {
       { label: '两个都发', description: '同一条备注同时转达给官网改版-首页设计稿和官网改版-落地页文案' },
     ];
 
+    it('normalizes a model-initiated destination card to actual chat titles before display', async () => {
+      process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
+      const { db } = setupRealUi('把这条备注发给官网改版那边的会话：周五前统一核对一下底部版权年份');
+      const modelOptions = [
+        { label: '首页设计稿', description: '官网改版-首页设计稿' },
+        { label: '落地页文案', description: '官网改版-落地页文案' },
+        { label: '两个都发', description: '两个会话都收到' },
+      ];
+      await clickRealCardOption(modelOptions, '官网改版-首页设计稿');
+      const questions = promptUserInChat.mock.calls.at(-1)?.[0];
+      expect(questions?.[0].options.map((option: { label: string }) => option.label)).toEqual([
+        '官网改版-首页设计稿', '官网改版-落地页文案',
+      ]);
+      expect(questions?.[0].multiSelect).toBe(false);
+      db.close();
+    });
+
+    it('rejects an Other answer that names one chat while asking to send to both', async () => {
+      process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
+      const { db, projection, refOf, rows } = setupRealUi('把这条备注发给官网改版那边的会话：周五前统一核对一下底部版权年份');
+      const call = { action: 'delegate_existing', candidateSetId: projection.candidateSetId, candidateRef: refOf('官网改版-首页设计稿'), text: '周五前统一核对一下底部版权年份' };
+      expect(await executeDelegateSession(call, ctx, allow)).toMatchObject({ ok: false, meta: { code: 'needs_clarification' } });
+      await clickRealCardOption(cardOptions.slice(0, 2), '官网改版-首页设计稿和另一条都发');
+      expect(await executeDelegateSession(call, ctx, allow)).toMatchObject({ ok: false, meta: { code: 'needs_clarification' } });
+      expect(rows()).toEqual({ delegations: 0, targets: [] });
+      db.close();
+    });
+
     it('releases exactly the clicked session when UserQuestionCard sends option.label only (full display name or shortened suffix)', async () => {
       process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
       const { db, projection, refOf, rows } = setupRealUi('把这条备注发给官网改版那边的会话：周五前要把配色再对一遍');
