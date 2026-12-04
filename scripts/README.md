@@ -5,7 +5,7 @@
 | 目录 | 用途 |
 |------|------|
 | `nightly/` | 按私档 cases 执行夜跑、采证、生成离线验收包与回写缺陷 |
-| `acceptance/` | 真实 App、浏览器、外部服务和产物闭环验收 |
+| `acceptance/` | 真实 App、浏览器、外部服务和产物闭环验收（含 `acceptance/windows-realrun/` Windows 已安装包 GUI 取证入口，用法见 `docs/testing/windows-gui-realrun.md`） |
 | `ci/` | GitHub Actions 和本地都可运行的轻量治理门 |
 | `perf/` | 性能基线、浏览器 harness 和长会话烟测 |
 | `security/`、`pii/` | 安全扫描、敏感信息和 PII 工具链 |

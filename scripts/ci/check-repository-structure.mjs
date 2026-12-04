@@ -113,7 +113,11 @@ const limits = {
   // 和完整构建，或让泄漏扫描漏掉 paths 之外的文件。不能折进 repository-structure.yml：
   // 那个门是 3 分钟导航棘轮，浅克隆、不装依赖。不设 paths：密钥可以出现在任意路径
   // 和提交说明里，按目录收窄会漏检。
-  workflows: 22,
+  // 23: windows-realrun.yml — N-CI-WINDOWS-GUI-REALRUN-HARNESS-IMPLEMENT 手动触发的
+  // Windows 已安装桌面端 GUI 取证工作流（仅 workflow_dispatch，windows-latest）。不能折进
+  // build-windows-test.yml（该工作流面向朋友测试包签名/OSS 分发、不静默装机也不驱动桌面窗口）
+  // 或 desktop-lifecycle.yml（nightly cron + 双平台 headless webServer，无 NSIS 安装包与 WebView2 驱动）。
+  workflows: 23,
 };
 
 const navigationFiles = [
