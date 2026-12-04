@@ -692,6 +692,11 @@ export function normalizeStandaloneMessagePayload(data: unknown): Message | null
   return { id, role: 'assistant', content, timestamp, metadata: { ...data.metadata, envAssist: notice.data } };
 }
 
+/** Timeline rows and hidden messages are neutral to the visible turn's lifecycle. */
+export function isTurnNeutralMessage(data: unknown): boolean {
+  return isRecord(data) && (data.isMeta === true || normalizeStandaloneMessagePayload(data) !== null);
+}
+
 export function normalizeMessageDeltaPayload(data: unknown): MessageDeltaPayload | null {
   if (!isRecord(data) || data.role !== 'assistant') return null;
   const text = getStringField(data, 'text');

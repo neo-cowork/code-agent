@@ -19,7 +19,7 @@ import type { AgentEffectsProps } from '../useAgentEffects';
 import { getAgentEventSessionId, isAgentEventForCurrentSession } from '../agentEventSession';
 // 草稿清理规则只有一份：这里原来复制了一个同名函数，改了流式那份也修不到停止这条路。
 import { removeUncommittedAssistantDraft } from './useConversationStreamEffects';
-import { normalizeStandaloneMessagePayload } from './streamEventNormalizers';
+import { isTurnNeutralMessage } from './streamEventNormalizers';
 
 const logger = createLogger('useAgent');
 
@@ -71,13 +71,11 @@ export function attachAgentErrorToLatestAssistant(agentError: AgentErrorMetadata
  * 把它当轮末就是当场显示空闲、停止按钮消失，而后台还在跑（C3 那一族的老症状）。
  * 带 toolCalls 的 assistant 也不算——那是这一轮中间的工具调用。
  */
-export function endsTheTurn(data: unknown, foregroundRunInFlight = false): boolean {
+export function endsTheTurn(data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
   const message = data as { role?: string; toolCalls?: unknown[] };
   if (message.role === 'user') return false;
-  // Host-owned standalone rows (notes, setup cards, hand-back receipts) belong to no turn: they never end
-  // a foreground run this page saw start, but may still settle a running state left by background work.
-  if (foregroundRunInFlight && normalizeStandaloneMessagePayload(data)) return false;
+  if (isTurnNeutralMessage(data)) return false;
   return !message.toolCalls || message.toolCalls.length === 0;
 }
 
@@ -179,7 +177,7 @@ export const useSessionLifecycleEffects = ({
       switch (event.type) {
         case 'message':
           lastEventAtRef.current = Date.now();
-          if (endsTheTurn(event.data, Boolean(eventSessionId && useTerminalRunGuardStore.getState().hasUnendedRun(eventSessionId)))) {
+          if (endsTheTurn(event.data)) {
             clearSessionProcessing();
           }
           break;

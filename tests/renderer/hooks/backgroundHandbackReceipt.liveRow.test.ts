@@ -9,6 +9,7 @@ import type { AgentEvent, Message } from '../../../src/shared/contract';
 import type { SystemEventMessageMetadata } from '../../../src/shared/contract/systemEventRegistry';
 import { formatCuaSensitiveStepReport } from '../../../src/shared/constants/cuaSensitiveStep';
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../../src/shared/constants';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { buildSensitiveStepTaskReply } from '../../../src/host/services/commandCenter/taskResultHandback';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import type { AgentEffectsProps } from '../../../src/renderer/hooks/agent/useAgentEffects';
@@ -101,7 +102,7 @@ function mountEffects(): void {
 }
 
 function resetWindow(messages: Message[] = []): void {
-  useTerminalRunGuardStore.setState({ terminalBySession: new Map() });
+  useTerminalRunGuardStore.setState({ terminalBySession: new Map(), unendedRuns: new Set() });
   useAppStore.setState({ processingSessionIds: new Set(), isProcessing: false });
   useTaskStore.setState({ sessionStates: {} });
   useSessionStore.setState({
@@ -159,6 +160,57 @@ describe('background hand-back receipt reaches the open chat as its own row', ()
     expect(messageById(reply.id)?.content).toBe(RECEIPT);
   });
 
+  it('preserves a streaming foreground draft across a background meta message and receipt', () => {
+    startForegroundTurn('foreground-turn', '正在整理第二份报告');
+    deliverToWindow(SESSION_ID, {
+      type: 'message',
+      data: {
+        id: 'background-meta', role: 'assistant', isMeta: true, content: '后台任务的内部回复', timestamp: 2,
+        metadata: { correlation: { traceId: 'background-trace', turnId: 'background-turn' } },
+      },
+    });
+    const reply = announceReceipt(hostTaskManager());
+
+    expect(messageById('foreground-turn')?.content).toBe('正在整理第二份报告');
+    expect(messageById('background-meta')).toBeUndefined();
+    expect(messageById(reply.id)?.content).toBe(RECEIPT);
+    expect(isRunning()).toBe(true);
+
+    deliverToWindow(SESSION_ID, { type: 'stream_chunk', data: { turnId: 'foreground-turn', content: '，快好了。' } });
+    expect(messageById('foreground-turn')?.content).toBe('正在整理第二份报告，快好了。');
+    deliverToWindow(SESSION_ID, {
+      type: 'message',
+      data: { role: 'assistant', turnId: 'foreground-turn', content: '正在整理第二份报告，快好了。已完成。' },
+    });
+    deliverToWindow(SESSION_ID, { type: 'turn_end', data: { turnId: 'foreground-turn' } });
+    deliverToWindow(SESSION_ID, { type: 'agent_complete', data: null });
+
+    expect(messageById('foreground-turn')?.content).toBe('正在整理第二份报告，快好了。已完成。');
+    expect(messageById(reply.id)?.content).toBe(RECEIPT);
+    expect(isRunning()).toBe(false);
+  });
+
+  it('keeps a foreground run restored by session.load running until its terminal event', async () => {
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => (action === 'load'
+      ? { success: true, data: { ...CHECKOUT_SESSION, status: 'running', activeRun: true, messages: [
+        { id: 'foreground-user', role: 'user', content: '整理报告', timestamp: 1 },
+      ] } }
+      : { success: true, data: [] }));
+    await act(async () => { await useSessionStore.getState().switchSession(SESSION_ID, { force: true }); });
+    expect(isRunning()).toBe(true);
+    expect(useTerminalRunGuardStore.getState().hasUnendedRun(SESSION_ID)).toBe(false);
+
+    const reply = announceReceipt(hostTaskManager());
+
+    expect(useAppStore.getState().isSessionProcessing(SESSION_ID)).toBe(true);
+    expect(isRunning()).toBe(true);
+    expect(messageById(reply.id)?.content).toBe(RECEIPT);
+
+    deliverToWindow(SESSION_ID, { type: 'turn_end', data: { turnId: 'foreground-turn' } });
+    deliverToWindow(SESSION_ID, { type: 'agent_complete', data: null });
+    expect(isRunning()).toBe(false);
+  });
+
   it('keeps an earlier completed reply intact and adds the receipt once', () => {
     startForegroundTurn('earlier-turn', '我已经把耳机加入收藏。');
     deliverToWindow(SESSION_ID, { type: 'agent_complete', data: null });
@@ -201,7 +253,7 @@ describe('background hand-back receipt reaches the open chat as its own row', ()
   });
 
   // Slot-1 run: while only the background task ran, reloads reported the session as running and lit Stop.
-  it('clears a running state left by background work once the receipt arrives after the foreground run ended', async () => {
+  it('lets the host terminal status settle background-only processing after the receipt arrives', async () => {
     startForegroundTurn('earlier-turn', '我把这件事交给后台任务去做。');
     deliverToWindow(SESSION_ID, { type: 'agent_complete', data: null });
     const shown = useSessionStore.getState().messages;
@@ -212,6 +264,13 @@ describe('background hand-back receipt reaches the open chat as its own row', ()
     expect(isRunning()).toBe(true);
 
     const reply = announceReceipt(hostTaskManager());
+    expect(isRunning()).toBe(true);
+
+    act(() => {
+      for (const callback of ipcListeners.get(IPC_CHANNELS.SESSION_UPDATED) ?? []) {
+        callback({ sessionId: SESSION_ID, updates: { status: 'completed', updatedAt: 2 } });
+      }
+    });
 
     expect(isRunning()).toBe(false);
     expect(messageById('earlier-turn')?.content).toBe('我把这件事交给后台任务去做。');
