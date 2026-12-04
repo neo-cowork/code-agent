@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-// FB-2387：输入框里 ⌘A 后粘贴 / 删除 / 剪切，只改文字，已上传的附件 chip 不许被连带清掉。
+// FB-2387：输入框里 ⌘A 后粘贴，只改文字，已上传的附件 chip 不许被连带清掉。
+// FB-3308（11-30 拍板选项 A）：⌘A 后删除 / 剪切改为 chip 随文字一起清掉（⌘Z 一步撤销）。
 import React, { createRef } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -69,10 +70,11 @@ function paste(text: string) {
   });
 }
 
-/** jsdom 没有原生编辑：用 Range.deleteContents 复现浏览器对 ⌘A+Delete / 剪切的 DOM 结果。 */
-function deleteSelection() {
+/** jsdom 没有原生编辑：按浏览器顺序派发 beforeinput，再用 Range.deleteContents 复现 ⌘A+Delete / 剪切的 DOM 结果。 */
+function deleteSelection(inputType: string) {
+  fireEvent(editor(), new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }));
   window.getSelection()!.getRangeAt(0).deleteContents();
-  fireEvent.input(editor());
+  fireEvent.input(editor(), { inputType });
 }
 
 async function expectAttached() {
@@ -98,26 +100,28 @@ describe('⌘A 后文本编辑不丢附件', () => {
     expect(envelope.attachments?.map((a) => a.id)).toEqual([FILE.id]);
   });
 
-  it('⌘A + Delete：文字清空，附件仍在并随信封发出', async () => {
+  it('FB-3308 ⌘A + Delete：文字和附件 chip 一起清掉，再输入一句发送时信封不再带该附件', async () => {
     const { onSend } = await withDraft();
     selectAll();
-    deleteSelection();
-    await expectAttached();
+    deleteSelection('deleteContentForward');
+    await waitFor(() => expect(chipMounts()).toHaveLength(0));
+    expect(screen.queryByRole('button', { name: REMOVE_NAME })).toBeNull();
     expect(plainText()).toBe('');
     // 再输入一句后发送
     const root = editor();
     root.insertBefore(document.createTextNode('看一下附件'), root.firstChild);
     fireEvent.input(root);
     const envelope = await sendAndGetEnvelope(onSend);
-    expect(envelope.attachments?.map((a) => a.id)).toEqual([FILE.id]);
+    expect(envelope.attachments ?? []).toEqual([]);
   });
 
-  it('⌘A + 剪切：文字被剪走，附件仍在', async () => {
+  it('FB-3308 ⌘A + 剪切：附件 chip 随文字一起被剪走', async () => {
     await withDraft();
     selectAll();
     fireEvent.cut(editor());
-    deleteSelection();
-    await expectAttached();
+    deleteSelection('deleteByCut');
+    await waitFor(() => expect(chipMounts()).toHaveLength(0));
+    expect(screen.queryByRole('button', { name: REMOVE_NAME })).toBeNull();
     expect(plainText()).toBe('');
   });
 

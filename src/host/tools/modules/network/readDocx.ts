@@ -114,6 +114,8 @@ export async function executeReadDocx(
       meta: {
         artifact: await createFileArtifact(absPath, schema.name, ctx, {
           kind: 'document',
+          // The document it read is source material, not something this turn produced (same as read_xlsx).
+          role: 'material',
           preview: result.slice(0, 500),
           metadata: {
             format,
