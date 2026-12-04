@@ -8,6 +8,7 @@ import {
   type AccessControlledFeature,
   type AccessSubject,
 } from './accessControl';
+import type { AuthSessionTrustState } from '@shared/contract/auth';
 import type { BundledHostCapabilityId } from '@shared/contract/bundledHostCapability';
 
 const BUILT_IN_SETTINGS_TAB_IDS = [
@@ -42,6 +43,9 @@ const BUILT_IN_SETTINGS_TAB_IDS = [
   'privacy',
   'update',
   'about',
+  'adminUsers',
+  'adminEntitlements',
+  'adminRelays',
 ] as const;
 
 export type SettingsTab = typeof BUILT_IN_SETTINGS_TAB_IDS[number];
@@ -116,20 +120,20 @@ export const DEFAULT_SETTINGS_TAB: SettingsTab = 'model';
 
 // Settings IA 收敛（maka⑤批 v2 拍板 2026-07-03）：面向非程序员协作者，
 // 默认 5 组 19 项；技术项收进默认折叠的「高级」组（点开即用，不设开关）。
-// 2026-07 导航去重（方案 9C）：原 admin「管理」组（users/invites/controlPlane/capabilities）
-// 整体迁往独立 admin-console，桌面 app 不再提供——组定义删除，
-// users/invites/controlPlane 深链一并移除，capabilities 仅留 id 作深链重定向（进能力中心）。
+// 2026-12: the verified Admin group includes Users, Entitlements and Shared relays.
 export type SettingsTabGroupId =
   | 'models'
   | 'basics'
   | 'work'
   | 'memory'
   | 'system'
-  | 'advanced';
+  | 'advanced'
+  | 'admin';
 
 // 组标签单一真源在 i18n：t.settings.tabGroups（zh/en 对齐），此处不再维护文案副本
 
 export const SETTINGS_TAB_GROUP_ORDER: SettingsTabGroupId[] = [
+  'admin',
   'models',
   'basics',
   'work',
@@ -181,6 +185,9 @@ export const SETTINGS_TAB_GROUP_BY_TAB: Record<SettingsTab, SettingsTabGroupId> 
   cache: 'advanced',
   // capabilities 仅作深链落点（重定向能力中心），不会出现在设置导航；组归属仅为注册表完整性
   capabilities: 'advanced',
+  adminUsers: 'admin',
+  adminEntitlements: 'admin',
+  adminRelays: 'admin',
 };
 
 // 插件配置只对管理员开放；tab id 继续保留，供管理员深链与能力中心映射使用。
@@ -188,7 +195,16 @@ const SETTINGS_TAB_ACCESS_FEATURES: Partial<Record<SettingsTab, AccessControlled
   plugins: 'settings.plugins',
 };
 
-export function canAccessSettingsTab(tab: SettingsTab, subject?: AccessSubject | null): boolean {
+export interface SettingsAccessSubject extends AccessSubject {
+  sessionTrustState?: AuthSessionTrustState;
+}
+
+export function isAdminSettingsTab(tab: SettingsTab): tab is 'adminUsers' | 'adminEntitlements' | 'adminRelays' {
+  return SETTINGS_TAB_GROUP_BY_TAB[tab] === 'admin';
+}
+
+export function canAccessSettingsTab(tab: SettingsTab, subject?: SettingsAccessSubject | null): boolean {
+  if (isAdminSettingsTab(tab)) return subject?.isAdmin === true && subject.sessionTrustState === 'verified';
   const feature = SETTINGS_TAB_ACCESS_FEATURES[tab];
   if (!feature) return true;
   return canAccessFeature(feature, subject);

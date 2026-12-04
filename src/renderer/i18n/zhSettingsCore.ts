@@ -11,6 +11,9 @@ export const zhSettingsCore = {
     pageLoadFailed: '这个设置页面暂时无法打开。',
     reloadPage: '重新载入',
     tabs: {
+      adminUsers: '用户',
+      adminEntitlements: '授权',
+      adminRelays: '共享中转站',
       general: '权限与安全',
       model: '通用模型',
       visualModels: '多模态模型',
@@ -51,6 +54,7 @@ export const zhSettingsCore = {
       capabilities: '能力中心',
     },
     tabGroups: {
+      admin: '管理',
       models: '模型与能力',
       basics: '基础偏好',
       work: '工作与协作',
@@ -69,6 +73,9 @@ export const zhSettingsCore = {
       stay: '继续编辑',
     },
     searchIndex: {
+      adminUsage: '云端评估用量',
+      adminEntitlements: '授权',
+      adminRelays: '共享中转站',
       permissionMode: '安全模式',
       osSandbox: '操作系统沙箱',
       modelRoutingStrategy: '模型路由策略',

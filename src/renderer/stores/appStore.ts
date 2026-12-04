@@ -35,7 +35,8 @@ import {
 } from '@shared/constants';
 import { IPC_DOMAINS } from '@shared/ipc/domains';
 import { invokeDomain } from '../services/ipcService';
-import { resolveSettingsDeepLink } from '../utils/settingsTabs';
+import { canAccessSettingsTab, isAdminSettingsTab, resolveSettingsDeepLink, type SettingsTab } from '../utils/settingsTabs';
+import { useAuthStore } from './authStore';
 import {
   dropLegacyActiveAgentKey,
   readActiveAgentSessionMap,
@@ -107,6 +108,12 @@ let _settingsCapabilityFocusTick = 0;
 const nextSettingsCapabilityFocusNonce = () => ++_settingsCapabilityFocusTick;
 const SETTINGS_MODAL_FOCUS_CLEARED = { settingsModelFocus: null, settingsMemoryFocus: null } as const;
 const ALL_SETTINGS_FOCUS_CLEARED = { ...SETTINGS_MODAL_FOCUS_CLEARED, settingsCapabilityFocus: null } as const;
+
+function canOpenSettingsTab(tab: SettingsTab): boolean {
+  if (!isAdminSettingsTab(tab)) return true;
+  const { user, sessionTrustState } = useAuthStore.getState();
+  return canAccessSettingsTab(tab, { isAdmin: user?.isAdmin, sessionTrustState });
+}
 
 const GLOBAL_PERMISSION_REQUEST_SESSION_ID = 'global';
 
@@ -251,6 +258,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
   // 带返回落点打开设置（Stripe portal return_url 模式）：深链落点不在设置页时退化为普通深链。
   openSettingsWithReturn: (tab, returnTo) => {
+    if (!canOpenSettingsTab(tab)) return;
     const target = resolveSettingsDeepLink(tab, installedBundledCapabilityIds());
     if (target.kind !== 'settings') {
       get().openSettingsTab(tab);
@@ -275,6 +283,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setShowPromptManager: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showPromptManager: show }),
   // 落点判定收在 resolveSettingsDeepLink 一处（ADR-049 §收窄），store 只负责应用
   openSettingsTab: (tab) => {
+    if (!canOpenSettingsTab(tab)) return;
     const target = resolveSettingsDeepLink(tab, installedBundledCapabilityIds());
     if (target.kind === 'cronCenter') {
       // 深链直达自动化（设置页搜索）：也算「回去了」，返回落点就地清掉，草稿留给编辑器取。
