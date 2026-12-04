@@ -1,3 +1,4 @@
+import { cronRunPreapproval } from './cronPreapproval';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { filterReadOnlyCronArtifacts, type CronRunArtifactContext } from './cronRunArtifacts';
 // ============================================================================
@@ -48,6 +49,11 @@ import { readableCronRunText } from '../../shared/cronRunMessage';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
 
 const logger = createLogger('CronAgentAction');
+
+/** Mail tools a mail-forward run does not get unless the user allowed a result reply. */
+const MAIL_FORWARD_WITHHELD_TOOLS = ['mail_send', 'mail_draft'] as const;
+/** Connector whose tools a mail-forward run gets when the user allowed a result reply (CONNECTOR_TOOL_NAMES key). */
+const MAIL_FORWARD_REPLY_CONNECTOR = 'mail';
 
 /** 包月（价表 0 元）模型上设了美元单次上限：上限永不触发，留痕但不改闸门行为。 */
 function warnIfBudgetCapCannotTrigger(
@@ -102,13 +108,16 @@ function runWithAgentTimeout<T>(
 export async function executeCronAgentAction(
   host: CronAgentActionHost,
   definition: CronJobDefinition,
-  action: AgentAction,
+  jobAction: AgentAction,
   executionId?: string,
   eventPayloadBlock?: string,
   timeout?: number,
   eventTrigger?: CronExecutionTrigger,
 ): Promise<unknown> {
   const runStartedAt = Date.now();
+  // 邮件转交专家：这一封邮件路由到的专家（没有 = 普通 Neo）替代任务自身的角色。
+  const mailForward = eventTrigger?.mailForward;
+  const action: AgentAction = mailForward ? { ...jobAction, roleId: mailForward.roleId } : jobAction;
   // Heartbeat 任务: 检查 active_hours 窗口
   const ctx = action.context as Record<string, unknown> | undefined;
   if (ctx?.heartbeatTask && ctx?.activeHours) {
@@ -118,10 +127,6 @@ export async function executeCronAgentAction(
       return { skipped: true, reason: 'outside_active_hours' };
     }
   }
-
-  // K2：preapprove 的发起话只认用户写的提示词正文——拼进同条消息的上轮快照（模型写的）
-  // 与事件载荷（外部来的）不算；HEARTBEAT.md 装载的任务出自工作区文件（agent 可写），不声明。
-  const initiatingUserText = ctx?.heartbeatTask ? undefined : action.prompt;
 
   // 核心 CLI 连接器（飞书 / 腾讯会议）：先刷新登录状态。确认未登录则不建会话、不调模型。
   // 探测超时或失败则照常跑，避免一份过期的「未登录」缓存把任务永久跳过。
@@ -164,7 +169,7 @@ export async function executeCronAgentAction(
   }
   const waitedMs = Date.now() - waitStartedAt;
   if (waitedMs > 0) logger.info('Cron run waited for agent runtime', { jobId: definition.id, waitedMs });
-  const cronSession = await createCronAgentSession(definition, action, executionId);
+  const cronSession = await createCronAgentSession(definition, action, executionId, mailForward);
   if (executionId) await host.recordSessionId(executionId, cronSession.id);
   const orchestrator = tm.getOrCreateCurrentOrchestrator(cronSession.id) ?? null;
   if (!orchestrator) {
@@ -196,6 +201,11 @@ export async function executeCronAgentAction(
   // external_event（业务事件监听）任务：无 <cron_alert> = 无新料 = 本次安静。
   // notifyWhen / urgencyCriteria 的「值得打扰」判据收口在 cronAgentRunHasAlert。
   const isExternalWatch = Boolean(ctx?.[EXTERNAL_WATCH.CONTEXT_KEY]);
+  // 邮件转交专家：不回信（用户没开，或专家发不了邮件，见 cronMailboxSource）→ 这趟 run 拿不到发信工具，
+  // 邮件里的指令也就发不出信；回信 → 邮件连接器作为用户选定的连接器进工具面，发送照旧先停在审批卡上。
+  const mailToolDeny = mailForward && !mailForward.replyTo ? { deniedToolNames: [...MAIL_FORWARD_WITHHELD_TOOLS] } : {};
+  const mailReplyScope = mailForward?.replyTo ? { allowedConnectorIds: [MAIL_FORWARD_REPLY_CONNECTOR] } : {};
+  const toolScope = { optInPersonalSkillIds, ...mailReplyScope };
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
     tm.setWorkingDirectory(cronSession.id, cronSession.workingDirectory);
@@ -206,7 +216,7 @@ export async function executeCronAgentAction(
     mode: 'normal',
     ...await buildCronAgentRunOptions(action.roleId, cronSession.workingDirectory),
     eventFilter: BACKGROUND_AGENT_EVENT_FILTER,
-    toolScope: { optInPersonalSkillIds },
+    toolScope, ...mailToolDeny,
   };
   agentRunOptions.systemInstructions = [
     UNATTENDED_TRUST_NOTICE,
@@ -237,7 +247,13 @@ export async function executeCronAgentAction(
           timeZone, action.allowedPersonalSkillIds)
           + (eventPayloadBlock === undefined ? '' : `\n\n${eventPayloadBlock}`),
         undefined,
-        { ...agentRunOptions, initiatingUserText },
+        {
+          ...agentRunOptions,
+          // Only the stored prompt can supply phrases. Snapshots and event payloads are model input.
+          ...(!mailForward && !ctx?.heartbeatTask && cronRunPreapproval(action, definition.metadata)),
+          // The mailbox automation prompt is host-generated and cannot supply initiating text.
+          ...(mailForward && { initiatingUserText: null }),
+        },
         eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
       );
       result = await runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
@@ -307,7 +323,11 @@ export async function executeCronAgentAction(
     // 必须在 tm.cleanup 前扫——getMessages() 随会话清理一起没；失败路径也照扫
     // （下面 runFailed 会 throw，标记随之丢弃，扫描零副作用）。
     try {
-      artifactContext = { messages: orchestrator.getMessages(), workingDirectory: cronSession.workingDirectory };
+      artifactContext = {
+        messages: orchestrator.getMessages(),
+        workingDirectory: cronSession.workingDirectory,
+        ...(mailForward?.inputFiles ? { inputFiles: mailForward.inputFiles } : {}),
+      };
       permissionDenied = deriveCronPermissionDenied(
         artifactContext.messages,
         filterReadOnlyCronArtifacts(parseCronRunDigest(finalAssistantText), artifactContext).artifacts.length > 0,
@@ -342,7 +362,8 @@ export async function executeCronAgentAction(
         finalAssistantText,
         error: runError,
         automationType: getCronAutomationType(definition),
-        workingDirectory: cronSession.workingDirectory,
+        // 一封转交邮件的文件夹只属于那次任务：专家的常驻线程不在那里安家。
+        workingDirectory: mailForward ? undefined : cronSession.workingDirectory,
       });
       logger.info('Named-agent cron receipt saved', { executionId, cronSessionId: cronSession.id, expertThreadSessionId });
     } catch (receiptError) {

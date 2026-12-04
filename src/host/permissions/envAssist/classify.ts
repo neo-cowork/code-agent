@@ -59,13 +59,18 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 /** Which pane a denied cua call needs: the helper's own state wins, the error text is the fallback. */
-function cuaPane(errorText: string, state: CuaHelperPermissionState | undefined): 'screenCapture' | 'accessibility' | null {
+function cuaPane(
+  errorText: string,
+  state: CuaHelperPermissionState | undefined,
+  allowGrantedFallback?: (pane: 'screenCapture' | 'accessibility') => boolean,
+): 'screenCapture' | 'accessibility' | null {
   const hint = /screen[ _-]?(?:recording|capture)/i.test(errorText) ? 'screenCapture'
     : /accessibility/i.test(errorText) ? 'accessibility' : null;
   if (state?.status !== 'known') return hint;
   const denied = [state.screenRecording === false && 'screenCapture', state.accessibility === false && 'accessibility']
     .filter((pane): pane is 'screenCapture' | 'accessibility' => pane !== false);
-  return hint && denied.includes(hint) ? hint : denied[0] ?? null;
+  if (hint && (denied.includes(hint) || allowGrantedFallback?.(hint))) return hint;
+  return denied[0] ?? null;
 }
 
 /** Only S1's three permission classes are actionable; other failures remain with their owners. */
@@ -73,6 +78,8 @@ export function classifyEnvBlocker(input: {
   toolName: string; result: unknown; sessionId: string; runId: string;
   /** Helper-identity state for mcp__cua-driver__* denials; absent when the probe was unavailable. */
   cuaPermissions?: CuaHelperPermissionState;
+  /** When a previously parked helper blocker is refused again even though the probe reads true (e.g. helper needs restart), keep the hint card. */
+  allowGrantedCuaFallback?: (pane: 'screenCapture' | 'accessibility') => boolean;
 }): EnvAssistNotice | null {
   const result = record(input.result);
   const metadata = record(result.metadata ?? result.meta);
@@ -107,7 +114,7 @@ export function classifyEnvBlocker(input: {
       blocker = 'perm_accessibility'; target = 'computer'; pane = 'accessibility';
     } else return null;
   } else if (parseCuaToolName(input.toolName) !== null && classifyCuaFailure(cuaFailureText(result)) === 'permission') {
-    const cuaTarget = cuaPane(cuaFailureText(result), input.cuaPermissions);
+    const cuaTarget = cuaPane(cuaFailureText(result), input.cuaPermissions, input.allowGrantedCuaFallback);
     if (!cuaTarget) return null;
     const screen = cuaTarget === 'screenCapture';
     blocker = screen ? 'perm_screen_recording' : 'perm_accessibility';
