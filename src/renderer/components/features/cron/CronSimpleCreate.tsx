@@ -4,6 +4,7 @@
 // 不走 LLM；聊天侧 /schedule 的 LLM 解析入口保持不变。
 // ============================================================================
 
+import { CRON_PREAPPROVAL_CHANGED } from '@shared/cronPreapproval';
 import React, { useEffect, useMemo, useState } from 'react';
 import type { CronJobDefinition } from '@shared/contract';
 import type { RolePanelEntry } from '@shared/contract/roleAssets';
@@ -149,6 +150,7 @@ export const CronSimpleCreate: React.FC<CronSimpleCreateProps> = ({ onDone, onDr
   const localizeRole = useLocalizeRole();
   const [projects, setProjects] = useState<Project[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [preapprovalRevision, setPreapprovalRevision] = useState(0);
   const [cloudUnconfigured, setCloudUnconfigured] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const periodWords = useMemo(() => parseSchedulePeriodWords(goal), [goal]);
@@ -166,7 +168,9 @@ export const CronSimpleCreate: React.FC<CronSimpleCreateProps> = ({ onDone, onDr
     setSubmitting(true);
     setError(null);
     try {
-      const created = await createJob(pending.input);
+      const created = pending.preapprovalConfirmation === undefined
+        ? await createJob(pending.input)
+        : await createJob(pending.input, pending.preapprovalConfirmation);
       showCronLoginWallWarning(created, { warning: cc.loginWallWarning, openSite: cc.loginWallOpenSite });
       if (isRoleBoundCronJob(created)) {
         setSavedJob(created);
@@ -175,6 +179,11 @@ export const CronSimpleCreate: React.FC<CronSimpleCreateProps> = ({ onDone, onDr
       onDone();
       return true;
     } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === CRON_PREAPPROVAL_CHANGED) {
+        setPreapprovalRevision((value) => value + 1);
+        setError(t.cronPreapproval.preapprovalChanged);
+        return false;
+      }
       if (err instanceof Error && 'code' in err && err.code === CRON_CLOUD_NOT_CONFIGURED) {
         setCloudUnconfigured(true);
         backToEdit();
@@ -267,7 +276,8 @@ export const CronSimpleCreate: React.FC<CronSimpleCreateProps> = ({ onDone, onDr
         mode={pendingSave.mode}
         confirming={submitting}
         error={error}
-        onConfirm={() => void confirmPending()}
+        onConfirm={(confirmation) => void confirmPending(confirmation)}
+        preapprovalRevision={preapprovalRevision}
         onBack={backToEdit}
       />
     );
