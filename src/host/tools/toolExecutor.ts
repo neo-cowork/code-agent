@@ -2642,7 +2642,7 @@ export class ToolExecutor {
           outcome,
           kind: cuaSensitiveStep.kind,
         });
-        return { success: true, result: resolution.result, metadata: resolution.metadata };
+        return { success: true, output: resolution.result, metadata: resolution.metadata };
       }
       if (approved) {
         const approvalSource = ask.approvalSource ?? 'unspecified';
