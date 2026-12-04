@@ -2,11 +2,13 @@
 // Native Reminders Connector - macOS Reminders via AppleScript
 // ============================================================================
 
+import { AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
 import { getHostConnectorCopy } from '../../../shared/i18n/hostConnectorCopy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
 import { appleScriptFailureLogDetail, isAppleScriptFailure, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
+import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
 import {
   buildAppleScriptDateVar,
   escapeAppleScriptString,
@@ -40,12 +42,40 @@ let remindersProbeCheckedAt: number | undefined;
 // ready 分支作为 noAccessibleItems 结构化信号下发，渲染层不做文案匹配
 let remindersProbeListEmpty = false;
 
-export function resetRemindersConnectorReadiness(): void {
+function clearRemindersReadinessState(): void {
   remindersReadiness = initialRemindersReadiness();
   remindersProbeDetailCode = undefined;
   remindersProbeErrorCode = undefined;
   remindersProbeCheckedAt = undefined;
   remindersProbeListEmpty = false;
+}
+
+export function resetRemindersConnectorReadiness(): void {
+  clearRemindersReadinessState();
+  resetPassiveAutomationBridge();
+}
+
+async function syncRemindersPassiveAuthorization(): Promise<void> {
+  const status = await readPassiveAutomationStatus(AUTOMATION_BUNDLE_IDS.reminders);
+  if (status === 'denied') {
+    if (remindersReadiness !== 'failed' || remindersProbeDetailCode !== 'automation_not_authorized') {
+      remindersProbeCheckedAt = Date.now();
+    }
+    remindersReadiness = 'failed';
+    remindersProbeDetailCode = 'automation_not_authorized';
+    remindersProbeErrorCode = 'not_authorized';
+    remindersProbeListEmpty = false;
+    return;
+  }
+  if (status === 'undecided') {
+    if (remindersReadiness === 'ready' || remindersProbeDetailCode === 'automation_not_authorized') {
+      clearRemindersReadinessState();
+    }
+    return;
+  }
+  if (status === 'granted' && remindersProbeDetailCode === 'automation_not_authorized') {
+    clearRemindersReadinessState();
+  }
 }
 
 function markRemindersReadReady(noAccessibleLists = false): void {
@@ -133,7 +163,7 @@ async function listReminderLists(): Promise<string[]> {
     'end repeat',
     'return my joinLines(outputLines)',
     'end tell',
-  ]);
+  ], { permissionTarget: AUTOMATION_BUNDLE_IDS.reminders });
 
   return output
     .split('\n')
@@ -455,6 +485,7 @@ export const remindersConnector: Connector = {
     return buildRemindersStatus(this.capabilities);
   },
   async getStatus(): Promise<ConnectorStatus> {
+    if (process.platform === 'darwin') await syncRemindersPassiveAuthorization();
     return buildRemindersStatus(this.capabilities);
   },
   async execute(action: string, payload: Record<string, unknown>): Promise<ConnectorExecutionResult> {
