@@ -32,6 +32,7 @@ import {
 import { clearStoppedChannelRuns, consumeStoppedChannelRun, deliverChannelCommandText, parseChannelCommand } from './channelCommandRuntime';
 import { channelCommandText } from './channelCommandI18n';
 import { buildChannelAckText, resolveChannelReplyLimit, softLimitChannelReply } from './channelReplyBrevity';
+import { feishuForwardAckPreview } from './feishu/feishuInboundContext';
 import { getChannelCloudRunPort } from './channelCloudRunPort';
 import { admitChannelIngressThroughCloud, runChannelCloudTurn, type ChannelBridgeCloudSurface, type ChannelCloudRunPayload } from './channelCloudAdmission';
 
@@ -423,14 +424,18 @@ export class ChannelAgentBridge {
     // 收集响应
     let fullResponse = '';
     // 出站文本统一在这一处加发起人前缀，覆盖成功/兜底/失败三条 sendText 路径
-    const replyLimit = resolveChannelReplyLimit(this.channelManager.getAccount(accountId)?.config?.replyCharLimit);
+    const account = this.channelManager.getAccount(accountId);
+    const replyLimit = resolveChannelReplyLimit(account?.config?.replyCharLimit);
     const send = (text: string) => responseCallback.sendText(withSenderAttribution(message, softLimitChannelReply(text, replyLimit)));
     const busyHinted = this.busyHintedSessions.delete(this.channelSessions.get(this.getSessionKey(accountId, message)) ?? '');
     try {
       // ③ 开跑回执：整轮只此一条（指令与访客不回执；刚发过「正在处理上一条」的轮次
       // 也不回执，连发两句是噪音）。回执失败不挡运行。
       if (message.ingressAuth !== 'guest' && !busyHinted && message.content.trim()) {
-        const ack = buildChannelAckText(this.resolveChannelLocale(), message.content);
+        const preview = account?.type === 'feishu' || account?.type === 'lark'
+          ? feishuForwardAckPreview(message.content)
+          : message.content;
+        const ack = buildChannelAckText(this.resolveChannelLocale(), preview);
         if (ack) {
           try {
             await send(ack);
