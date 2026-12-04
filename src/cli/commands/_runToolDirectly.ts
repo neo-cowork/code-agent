@@ -5,7 +5,9 @@
 
 import fs from 'fs';
 import path from 'path';
-import { cleanup, getToolExecutor, initializeCLIServices } from '../bootstrap';
+import { HostReasonCode, isHostReasonPayload } from '../../shared/contract/permission';
+import { permissionDenialCopy } from '../../shared/permissionDenialCopy';
+import { cleanup, getConfigService, getToolExecutor, initializeCLIServices } from '../bootstrap';
 import { jsonOutput, terminalOutput } from '../output';
 import type { CLIRunResult } from '../types';
 
@@ -97,7 +99,11 @@ export async function runToolDirectly(
         terminalOutput.success('工具执行成功');
       }
     } else {
-      terminalOutput.error(result.error || `工具 ${tool} 执行失败`);
+      const reason = result.metadata?.hostReason;
+      const language = getConfigService().getSettings().ui.language === 'en' ? 'en' : 'zh';
+      terminalOutput.error(isHostReasonPayload(reason) && reason.code === HostReasonCode.PermissionDeniedNoApprovalUi
+        ? permissionDenialCopy[reason.code][language]
+        : result.error || `工具 ${tool} 执行失败`);
     }
 
     await cleanup();
