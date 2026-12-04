@@ -521,6 +521,8 @@ describe('denial copy regressions for completed read-only rejection and private 
     const restored = { ...result, toolCallId: 'old-rule', metadata: { hostReason: oldReason } };
     expect(modelVisibleToolOutput(restored)).not.toContain(path.dirname(target));
     expect(serializeToolResultsForModel([restored])).not.toContain(path.dirname(target));
+    expect(humanizeToolError(result.error, 'Write', en, result.metadata)?.summary).not.toContain('Wrote a file');
+    expect(humanizeToolError(result.error, 'Write', zh, result.metadata)?.summary).not.toContain('写入了一个文件');
   });
 
   it.each(['Write', 'Read', 'Edit', 'Bash', 'WebSearch'])('renders a natural Chinese denial for %s', (toolName) => {

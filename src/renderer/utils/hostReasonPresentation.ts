@@ -18,7 +18,12 @@ function sanitizeMetadataValue(key: string, value: unknown, t: Translations, rea
   // eslint-disable-next-line no-control-regex -- Host metadata must not inject control characters into UI copy.
   const cleaned = String(value).split('\n')[0].replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!cleaned) return null;
-  if (key === 'toolName') return humanizeToolStep(cleaned, undefined, t, undefined, reasonCode === HostReasonCode.PermissionDeniedByUser ? 'pending-approval' : 'completed');
+  if (key === 'toolName') {
+    const denied = reasonCode === HostReasonCode.PermissionDeniedByUser
+      || reasonCode === HostReasonCode.PermissionDeniedUserRule
+      || reasonCode === HostReasonCode.PermissionDeniedSafetyRule;
+    return humanizeToolStep(cleaned, undefined, t, undefined, denied ? 'pending-approval' : 'completed');
+  }
   if (key.toLowerCase().includes('path')) return basename(cleaned);
   return cleaned.length > 80 ? `${cleaned.slice(0, 77)}...` : cleaned;
 }
