@@ -44,8 +44,8 @@ function describeAppleScriptFailureText(
   english: boolean,
   label: string,
   code: AppleScriptFailureCode,
-  timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write',
   app: string,
+  timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write',
 ): string {
   if (english) {
     switch (code) {
@@ -118,8 +118,8 @@ export function describeAppleScriptFailure(
       english,
       typeof connectorLabel === 'string' ? connectorLabel : connectorLabel[english ? 'en' : 'zh'],
       code,
-      options?.timeoutContext,
       app,
+      options?.timeoutContext,
     ),
     code,
   };
