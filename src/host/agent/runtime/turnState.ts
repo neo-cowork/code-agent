@@ -38,6 +38,7 @@ const ADVISORY_TAIL_ORDER: readonly AdvisoryTailKey[] = [
  */
 export class TurnState {
   // --- turn/iteration 生命周期 ---
+  private _browserBusyResults = 0;
   private _currentTurnId = '';
   private _messageDeltaSeq = 0;
   private _currentIterationSpanId = '';
@@ -118,11 +119,17 @@ export class TurnState {
 
   /** run 开始：清 turn 标识与上一轮 run 残留的 advisory 注记，并记下本轮开跑 prompt */
   beginRun(runUserPrompt?: string): void {
+    this._browserBusyResults = 0;
     this._currentTurnId = '';
     this._requestToolNames = undefined;
     this._deferredPreloadWarnings.clear();
     this._advisoryTailBlocks.clear();
     this._runUserPrompt = runUserPrompt ?? '';
+  }
+
+  recordBrowserCapacityFailure(): boolean {
+    this._browserBusyResults += 1;
+    return this._browserBusyResults >= 2;
   }
 
   setAdvisoryTailBlock(key: AdvisoryTailKey, content: string): void {

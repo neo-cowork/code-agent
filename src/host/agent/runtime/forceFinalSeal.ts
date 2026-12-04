@@ -160,7 +160,7 @@ export async function concludeForceFinalAfterToolBatch(
   const finalMessage: Message = {
     id: contextAssembly.generateId(),
     role: 'assistant',
-    content: buildForcedFinalAssistantContent(reason),
+    content: buildForcedFinalAssistantContent(reason, ctx),
     timestamp: Date.now(),
     effortLevel: ctx.turn.effortLevel,
     metadata: attachTurnQualityMetadata(ctx, undefined, response),

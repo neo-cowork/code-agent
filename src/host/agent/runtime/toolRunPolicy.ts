@@ -107,6 +107,12 @@ function repliesInChinese(ctx: RuntimeContext): boolean {
   return (detectMessageLanguage(extractUserRequest(ctx.turn?.runUserPrompt ?? '')) ?? readUiLanguage()) === 'zh';
 }
 
+export function browserCapacityWaitReply(ctx: RuntimeContext): string {
+  return repliesInChinese(ctx)
+    ? '浏览器正在处理其他会话。请等其中一个会话结束后再试。'
+    : 'The browser is busy with other conversations. Please try again after one finishes.';
+}
+
 /** The one sentence the user sees after a same-turn handoff. Names no tool. */
 export function backgroundHandoffUserSentence(ctx: RuntimeContext): string {
   return repliesInChinese(ctx) ? BACKGROUND_HANDOFF_SENTENCE : BACKGROUND_HANDOFF_SENTENCE_EN;

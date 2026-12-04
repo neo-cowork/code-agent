@@ -72,7 +72,7 @@ import {
 import { registerArtifactRepairBlockedToolTurn } from './artifactRepairAdmission';
 import { maybeRepairArtifactContractEditAnchors } from './toolArtifactContractAnchors';
 import { handleModifiedArtifactValidation } from './toolArtifactValidationLifecycle';
-import { handleToolResultBookkeeping } from './toolResultLifecycle';
+import { handleToolResultBookkeeping, projectBrowserCapacityFailure } from './toolResultLifecycle';
 import {
   isWorkspaceDiscoveryMutationTool,
   trackFileMutationSideEffects,
@@ -889,7 +889,7 @@ export class ToolExecutionEngine {
               normalizedStructuredError: true,
             },
           }
-        : result;
+        : projectBrowserCapacityFailure(this.ctx, toolCall.name, result);
 
       const toolResult: ToolResult = {
         toolCallId: toolCall.id,

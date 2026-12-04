@@ -7,6 +7,8 @@ import { getInputSanitizer } from '../../security/inputSanitizer';
 import { scanWithJevInjection } from '../../security/jevInjectionScan';
 import { buildSecurityWarningMessage } from '../../security/untrustedContentBoundary';
 import { getCitationService } from '../../services/citation/citationService';
+import { BROWSER_POOL_BUSY } from '../../services/infra/browserPool';
+import { browserCapacityWaitReply } from './toolRunPolicy';
 import { createLogger } from '../../services/infra/logger';
 import type { ContextAssembly } from './contextAssembly';
 import type { RuntimeContext } from './runtimeContext';
@@ -19,6 +21,21 @@ import {
 import { registerArtifactRepairBlockedToolTurn } from './artifactRepairAdmission';
 
 const logger = createLogger('AgentLoop');
+
+export function projectBrowserCapacityFailure(
+  ctx: RuntimeContext,
+  toolName: string,
+  result: ToolExecutionResult,
+): ToolExecutionResult {
+  const canonicalName = canonicalToolName(toolName);
+  if (result.metadata?.code !== BROWSER_POOL_BUSY || (canonicalName !== 'Browser' && canonicalName !== 'browser_action')) {
+    return result;
+  }
+  if (ctx.turn.recordBrowserCapacityFailure() && !ctx.control.forceFinalResponseReason) {
+    ctx.control.forceFinalResponse(BROWSER_POOL_BUSY);
+  }
+  return { ...result, userMessage: browserCapacityWaitReply(ctx) };
+}
 
 // 子代理产出回填父上下文前的注入扫描：任何 category 'multiagent' 的工具（spawn_agent/
 // Task/collect_agent/wait_agent/teammate 等）都可能把子代理消费过外部数据后产出的文本
