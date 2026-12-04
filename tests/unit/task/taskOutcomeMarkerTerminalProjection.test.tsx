@@ -2,6 +2,8 @@
 // ============================================================================
 // 回归门（Rework r2）：后台助手把结局标记写进结局 reason（或异常文案里带着标记）时，
 // 终态投影的每一个面都不带 __NEO_TASK_OUTCOME__，结局 status 与其余干净文字照常保留。
+// reason 在读出结局的地方抠（extractTaskOutcome）；异常文案在 TaskManager 取出错文案的地方抠，
+// 所以 task_error 事件本身、会话状态里的出错文案就是干净的，订阅方（指挥台、语音卡片）不必各自再抠。
 // 链路全走生产代码：SessionCommandCenter.spawn → TaskManager.startBackgroundTask →
 // resolveBackgroundRunTerminal → task_error 事件 → SessionCommandCenter.settle → 账本（真 SQLite 行）、
 // [任务结果] 与停止说明两条落库行、前台唤醒参数 → renderer：父会话（projectTurns + TraceNodeRenderer
@@ -16,6 +18,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import type { TaskManagerEvent } from '../../../src/host/task/taskManagerTypes';
+import type { RunRegistry } from '../../../src/host/runtime/runRegistry';
 
 const host = vi.hoisted(() => ({
   replies: [] as Array<string | Error>,
@@ -36,7 +39,7 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 
-// 脚本化的后台助手：排到的那一条是字符串就当它最后一条回复；是 Error 就让运行直接抛出去。
+// 脚本化的助手：排到的那一条是字符串就当它最后一条回复；是 Error 就让运行直接抛出去。
 vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
   AgentOrchestrator: class {
     private readonly reply = host.replies.shift();
@@ -44,6 +47,9 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
       ? [{ id: 'assistant-final', role: 'assistant', content: this.reply, timestamp: 3 }]
       : [];
     sendMessage = vi.fn(async () => {
+      if (this.reply instanceof Error) throw this.reply;
+    });
+    resumeExistingDurableRun = vi.fn(async () => {
       if (this.reply instanceof Error) throw this.reply;
     });
     setSessionId = vi.fn();
@@ -139,6 +145,8 @@ const TITLE = '把三份笔记汇总成周报';
 const REASON_WITH_MARKER = `源文件是乱码，读不出访谈内容，没法整理 ${MARKER} 要求的周报`;
 const CLEAN_REASON = '源文件是乱码，读不出访谈内容，没法整理 要求的周报';
 const NOTE = '周四客户访谈记录.txt 打不开，周报没有生成。';
+const THROWN_WITH_MARKER = `后台运行中断：模型把 ${MARKER}${JSON.stringify({ status: 'failed' })} 当成了工具名`;
+const THROWN_CLEAN = '后台运行中断：模型把 当成了工具名';
 
 /** 后台助手最后一条回复：第一行是结局标记，下一行起是写给用户的说明。 */
 function reply(status: string, reason: string, note: string): string {
@@ -268,11 +276,8 @@ async function project(modelReply: string | Error, expectedStatus: 'completed' |
   };
 }
 
-/**
- * 每一个面各自断言：哪个面漏了就报哪个面。terminalEventCarriesMarker：这条路径的终态事件本身就是带着
- * 标记进来的（异常原文），正因如此才轮到投影边界来抠——事件不在这个用例的干净面里，但要先证明它确实带标记。
- */
-function expectNoMarkerOnAnySurface(projection: Projection, options: { terminalEventCarriesMarker?: boolean } = {}): void {
+/** 每一个面各自断言：哪个面漏了就报哪个面。终态事件本身也算一面。 */
+function expectNoMarkerOnAnySurface(projection: Projection): void {
   const surfaces: Record<string, string> = {
     terminalEvent: JSON.stringify(projection.event),
     taskRecord: JSON.stringify(projection.task),
@@ -283,10 +288,6 @@ function expectNoMarkerOnAnySurface(projection: Projection, options: { terminalE
     parentChat: projection.parentChat,
     expandedDetail: projection.expandedDetail,
   };
-  if (options.terminalEventCarriesMarker) {
-    expect(JSON.stringify(projection.event)).toContain(MARKER);
-    delete surfaces.terminalEvent;
-  }
   for (const [surface, text] of Object.entries(surfaces)) {
     expect.soft(text, `${surface} must not carry the outcome marker`).not.toContain(MARKER_CORE);
   }
@@ -447,22 +448,61 @@ describe('terminal projection of a background reply whose outcome reason repeats
     expectNoMarkerOnAnySurface(projection);
   });
 
-  it('a failed run whose thrown error text carries the marker: the projection boundary strips it before any row, card or detail', async () => {
-    // 这条路径没有结局标记行可读，标记在异常原文里：事件原样带着它进来，投影边界负责抠掉。
-    const projection = await project(new Error(`后台运行中断：模型把 ${MARKER}${JSON.stringify({ status: 'failed' })} 当成了工具名`), 'failed');
-    const cleanError = '后台运行中断：模型把 当成了工具名';
+  it('a failed run whose thrown error text carries the marker: the event is clean at the source and so is every row, card and detail', async () => {
+    // 这条路径没有结局标记行可读，标记在异常原文里：TaskManager 取出错文案的那一处抠掉。
+    const projection = await project(new Error(THROWN_WITH_MARKER), 'failed');
 
     expect(projection.event.type).toBe('task_error');
     expect(projection.task.status).toBe('failed');
     expect(projection.row.status).toBe('failed');
     expect(projection.result.metadata?.backgroundTaskResult?.status).toBe('failed');
 
-    expect.soft(projection.task.detail, 'task record keeps the clean error').toBe(cleanError);
-    expect.soft(projection.stored.failure?.message, 'stored row keeps the clean error').toBe(cleanError);
-    expect.soft(projection.result.content, '[任务结果] row keeps the clean error').toContain(cleanError);
-    expect.soft(projection.card, 'parent chat card shows the clean error').toBe(cleanError);
+    expect.soft(projection.event.data, 'task_error event already carries the clean error').toMatchObject({ error: THROWN_CLEAN });
+    expect.soft(projection.task.detail, 'task record keeps the clean error').toBe(THROWN_CLEAN);
+    expect.soft(projection.stored.failure?.message, 'stored row keeps the clean error').toBe(THROWN_CLEAN);
+    expect.soft(projection.result.content, '[任务结果] row keeps the clean error').toContain(THROWN_CLEAN);
+    expect.soft(projection.card, 'parent chat card shows the clean error').toBe(THROWN_CLEAN);
     expect.soft(projection.stopNoteBlock, 'parent chat red block is written').toBeDefined();
-    expect.soft(projection.expandedDetail, 'expanded detail keeps the clean error').toContain(cleanError);
-    expectNoMarkerOnAnySurface(projection, { terminalEventCarriesMarker: true });
+    expect.soft(projection.expandedDetail, 'expanded detail keeps the clean error').toContain(THROWN_CLEAN);
+    expectNoMarkerOnAnySurface(projection);
+  });
+});
+
+// 异常文案是直接给用户看的（语音卡片、会话出错状态都取这一份）：前台运行和续做运行在 TaskManager 里
+// 各有一处取出错文案的地方，和后台运行那一处同样先抠掉结局标记。
+describe('a thrown error text that carries the marker, on the foreground and the resumed run', () => {
+  function managerThatThrows() {
+    host.replies = [new Error(THROWN_WITH_MARKER)];
+    const manager = new TaskManager({ maxConcurrentTasks: 1 });
+    const runRegistry = {
+      hasDurableOwner: () => true,
+      hasSession: () => false,
+      get: () => undefined,
+      getDurableCheckpointState: () => undefined,
+    } as unknown as RunRegistry;
+    manager.initialize({ configService: {} as never, onAgentEvent: vi.fn(), runRegistry });
+    const errors: TaskManagerEvent[] = [];
+    manager.on('event', (event: TaskManagerEvent) => {
+      if (event.type === 'task_error') errors.push(event);
+    });
+    return { manager, errors };
+  }
+
+  it.each([
+    ['foreground', (manager: TaskManager) => manager.startTask(SESSION_ID, TITLE)],
+    ['resumed durable', (manager: TaskManager) => manager.resumeExistingDurableRun(
+      SESSION_ID, 'run-1', [{ id: 'user-1', role: 'user', content: TITLE, timestamp: 1 }], undefined, undefined, 'user-1',
+    )],
+  ])('%s run: the session error and the task_error event keep the clean text', async (_entry, run) => {
+    const { manager, errors } = managerThatThrows();
+    await run(manager);
+
+    const state = manager.getSessionState(SESSION_ID);
+    expect(errors).toHaveLength(1);
+    // 前台运行停在「出错」，续做运行收尾时回到「空闲」并留住出错文案：两条路取的都是同一份干净文案。
+    expect.soft(state, 'session state keeps the clean error').toMatchObject({ error: THROWN_CLEAN });
+    expect.soft(errors[0]?.data, 'task_error event carries the clean error to every subscriber').toMatchObject({ error: THROWN_CLEAN });
+    expect.soft(`${JSON.stringify(state)}${JSON.stringify(errors[0])}`, 'session state and task_error event must not carry the outcome marker')
+      .not.toContain(MARKER_CORE);
   });
 });

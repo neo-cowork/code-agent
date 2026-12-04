@@ -134,6 +134,16 @@ export function removeTaskOutcomeMarkerTokens(text: string): string {
   return kept.join('\n').trim();
 }
 
+/**
+ * 出错文案里的结局标记抠掉。异常文案会引到助手原话（把助手回复当 JSON 解析时的报错就带原文片段），
+ * 而出错文案是直接给用户看的：进会话状态、终态事件之前先抠，订阅出错事件的每一方拿到的都是干净文字。
+ * 没有标记时原样返回（空串也原样）；抠完什么都不剩时用 fallback。
+ */
+export function stripTaskOutcomeMarkerFromError(message: string, fallback = 'Unknown error'): string {
+  if (!message.includes(TASK_OUTCOME_MARKER)) return message;
+  return removeTaskOutcomeMarkerTokens(message) || fallback;
+}
+
 /** 进行中的流式文本：除了完整标记行，末尾那半截可能是标记的文字也先不显示。 */
 export function stripStreamingTaskOutcomeMarker(text: string, isFinal = false): string {
   const stripped = stripTaskOutcomeMarker(text);

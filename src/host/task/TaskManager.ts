@@ -46,6 +46,7 @@ import { stopSessionBackgroundWork } from './sessionBackgroundStop';
 import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
 import { resolveBackgroundRunTerminal } from './backgroundRunOutcome';
+import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
@@ -319,7 +320,7 @@ export class TaskManager extends EventEmitter {
         this.finishCancelledSession(sessionId, { clearMarker: true });
         return;
       }
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      const errorMessage = error instanceof Error ? stripTaskOutcomeMarkerFromError(error.message) : 'Unknown error';
       const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
       this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); await settleBackgroundRunOnRejection(sessionId, errorMessage, runId);
       this.emitEvent('task_error', sessionId, {
@@ -418,7 +419,7 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+        const errorMessage = error instanceof Error ? stripTaskOutcomeMarkerFromError(error.message) : 'Unknown error';
         const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
         this.emitEvent('task_error', sessionId, {
           taskId,
@@ -1076,7 +1077,8 @@ export class TaskManager extends EventEmitter {
       // 等于让它每次都退化成兜底文案「执行失败」，真实原因（如「服务认证异常」）
       // 全程丢失（2026-07-28 G1 真机：用户只可能看到四个字的废话）。
       // 与下面 session state 的 error 同一份归一化，别各算各的。
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      // 文案里引到的助手原话结局标记也在这里抠掉：会话状态、终态事件、等这一轮的后台运行拿到的都是干净文字。
+      const errorMessage = error instanceof Error ? stripTaskOutcomeMarkerFromError(error.message) : 'Unknown error';
       // 结构化失败标记：message 已被归一成字符串，能救回来的原因只剩生产者带的字段。
       const failure = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
       this.updateSessionState(sessionId, { status: 'error', error: errorMessage }); await settleBackgroundRunOnRejection(sessionId, errorMessage, runId);

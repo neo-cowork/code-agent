@@ -109,7 +109,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
 }));
 
 import { resolveBackgroundRunTerminal, stripTaskOutcomeMarker } from '../../../src/host/task/backgroundRunOutcome';
-import { removeTaskOutcomeMarkerTokens } from '../../../src/host/task/taskOutcomeMarkerStrip';
+import { removeTaskOutcomeMarkerTokens, stripTaskOutcomeMarkerFromError } from '../../../src/host/task/taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter } from '../../../src/host/task/backgroundRunEventFilter';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SessionManager } from '../../../src/host/services/infra/sessionManager';
@@ -208,6 +208,27 @@ describe('removeTaskOutcomeMarkerTokens (a sentence that repeats the marker)', (
   it('returns text without the marker exactly as given', () => {
     expect(removeTaskOutcomeMarkerTokens('  原样\n 返回  ')).toBe('  原样\n 返回  ');
     expect(removeTaskOutcomeMarkerTokens('')).toBe('');
+  });
+});
+
+// 异常文案会引到助手原话（把助手回复当 JSON 解析时的报错就带原文片段），而出错文案是直接给用户看的。
+describe('stripTaskOutcomeMarkerFromError (text of a thrown error)', () => {
+  const FAILED = `${MARKER}${JSON.stringify({ status: 'failed' })}`;
+
+  it('keeps every other word of the message', () => {
+    expect(stripTaskOutcomeMarkerFromError(`后台运行中断：模型把 ${FAILED} 当成了工具名`)).toBe('后台运行中断：模型把 当成了工具名');
+    expect(stripTaskOutcomeMarkerFromError(`Unexpected token '__NEO_TASK_OUTCOME__' in reply`)).toBe("Unexpected token '' in reply");
+    expect(stripTaskOutcomeMarkerFromError(`第一行\n${FAILED}\n第三行`)).toBe('第一行\n第三行');
+  });
+
+  it('falls back when the message was nothing but the marker', () => {
+    expect(stripTaskOutcomeMarkerFromError(FAILED)).toBe('Unknown error');
+    expect(stripTaskOutcomeMarkerFromError(`  ${FAILED}  `, '执行失败')).toBe('执行失败');
+  });
+
+  it('returns a message without the marker exactly as given, the empty message included', () => {
+    expect(stripTaskOutcomeMarkerFromError('  服务认证异常 \n第二行')).toBe('  服务认证异常 \n第二行');
+    expect(stripTaskOutcomeMarkerFromError('')).toBe('');
   });
 });
 
