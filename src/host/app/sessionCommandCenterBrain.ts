@@ -120,7 +120,7 @@ export function getSessionCommandCenterTurnRulesForPrompt(prompt: string): strin
   const rules = isMorningBriefSaveDraftReply(prompt) ? [MORNING_BRIEF_SAVE_DRAFT_CONTEXT] : [];
   const { isOneTurnFileDeliverable, isWordFileDeliverable } = detectTaskFeatures(prompt);
   if (isOneTurnFileDeliverable && isWordFileDeliverable) {
-    rules.push('单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。工具返回成功后，根据返回的文件和已整理的内容直接交付，无需用命令再次核验或重命名。');
+    rules.push('单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。工具返回成功后，用生成的文件卡片交付，回复写出文件名和一句内容摘要即可。无需再写打开文件的指令，也无需用命令核验或重命名。');
   }
   if (isScheduleTaskChatIntent(prompt)) rules.push([
     '<schedule_task_draft>',

@@ -261,6 +261,7 @@ describe('foreground Word minutes delivery', () => {
       expect.soft(detectTaskFeatures(prompt).isOneTurnFileDeliverable).toBe(true);
       expect.soft(options.allowedToolNames).toContain(call.name);
       expect.soft(options.turnSystemContext?.join('\n')).toContain('用 output_path 指定易懂的 .docx 文件名');
+      expect.soft(options.turnSystemContext?.join('\n')).toContain('用生成的文件卡片交付');
       expect.soft(visibleToolNames).toContain(call.name);
       const persistedResult = deps.persisted.find((m) => m.role === 'tool')?.toolResults?.[0];
       expect.soft(persistedResult, persistedResult?.error)
