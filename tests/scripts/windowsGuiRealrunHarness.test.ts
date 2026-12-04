@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -5,7 +7,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
-import { JSDOM } from 'jsdom';
 import { load as loadYaml } from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -414,7 +415,7 @@ describe('windows-realrun workflow static and wiring contracts', () => {
   it('script: reads Ctrl+F proof from the production chat scope even with lookalikes outside it', () => {
     const snippet = readRepoText(PS_SCRIPT_REL).match(/\$dom3 = Invoke-DomScript[^\n]+@"\r?\n([\s\S]+?)^"@/m)?.[1];
     expect(snippet).toBeDefined();
-    const { window } = new JSDOM(`
+    document.body.innerHTML = `
       <aside>Weekly product sync meeting notes
         <div data-virtuoso-first-item-index>MNOTE-4821</div>
         <div><input placeholder="Search this session…" value="MNOTE-4821"><span>1/1</span></div>
@@ -423,9 +424,8 @@ describe('windows-realrun workflow static and wiring contracts', () => {
         <div data-virtuoso-first-item-index>Unrelated conversation</div>
         <div><input placeholder="Search this session…" value="MNOTE-4821"></div>
       </div>
-    `);
+    `;
     try {
-      const document = window.document;
       // jsdom has no layout engine to compute visible text.
       for (const el of document.querySelectorAll<HTMLElement>('body, [data-virtuoso-first-item-index]')) {
         el.innerText = el.textContent ?? '';
@@ -445,7 +445,7 @@ describe('windows-realrun workflow static and wiring contracts', () => {
         activeSessionId: 'win-realrun-meeting-notes-01', conversationContainsKnownMessage: true, matchCount: 1, inputFocused: true,
       });
     } finally {
-      window.close();
+      document.body.replaceChildren();
     }
   });
 
