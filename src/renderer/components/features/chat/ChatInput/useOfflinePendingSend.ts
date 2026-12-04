@@ -4,7 +4,7 @@
 // 覆盖无气泡回滚路径（新会话预检离线、ProjectComposer 建会话离线等）：
 // - 纯文本离线失败 → 保留输入框回滚文本 + sessionStorage 记 { composerKey, text, clientMessageId, at }
 // - 带附件离线失败 → 同页复用附件快照；刷新后提示手动发送
-// - 连接恢复（eventStreamRevision 推进，或刷新后挂载即达）→ 先按 clientMessageId 对账历史消息；
+// - 连接恢复（eventStreamRevision 推进、浏览器恢复在线，或刷新后挂载即达）→ 先按 clientMessageId 对账历史消息；
 //   已在历史中则静默清记录和草稿；否则沿正常提交路径复用原 clientMessageId 发送一次
 // - 重放失败不再自动重武装，改出「连接恢复后仍未发出去，点发送再试」提示
 // - 编辑文本 / 点「不自动发送」/ 丢弃草稿 → 清挂起记录
@@ -34,6 +34,7 @@ import {
   markOfflineAutoReplayAttempt,
   OFFLINE_AUTO_REPLAY_MAX_AGE_MS,
 } from '../../../../utils/offlineSend';
+import { useOfflineSendOnlineTick } from '../../../../utils/offlineSendOnline';
 
 const logger = createLogger('OfflineSendReplay');
 
@@ -93,6 +94,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
 
   const composerKey = composerDraftStorageKey(sessionId, sessionless, scopeProjectId);
   const eventStreamRevision = useServerConnectionStore((state) => state.eventStreamRevision);
+  const onlineTick = useOfflineSendOnlineTick();
   const serverStatus = useServerConnectionStore((state) => state.status);
   const sessionMessages = useSessionStore((state) => state.messages);
   const isHydratingSession = useSessionStore((state) => state.isHydratingSession);
@@ -242,17 +244,17 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
       }
     }
 
-    // 2. 可达判定：非浏览器明确 offline；同页未刷新须等 eventStreamRevision 推进（SSE 重连本身即证明可达，
-    //    不与 /api/health 2s 轮询竞态）；刷新后新堆无记录，挂载且 status === 'ok' 且事件流已连上即触发。
+    // A reconnect proves reachability. A newer browser online event also works
+    // while the server is healthy. Reloads keep the existing mount gate.
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    if (eventStreamRevision < 1) return;
 
-    const recordedRevision = getComposerOfflineFailureRevision(pendingRecord.composerKey);
-    if (recordedRevision !== undefined) {
-      if (eventStreamRevision <= recordedRevision) return;
-    } else if (serverStatus !== 'ok') {
-      return;
-    }
+    const failure = getComposerOfflineFailureRevision(pendingRecord.composerKey);
+    const cameBackOnline = failure !== undefined && onlineTick > failure.onlineTick && serverStatus === 'ok';
+    const streamReady = eventStreamRevision >= 1 && (
+      failure ? eventStreamRevision > failure.eventStreamRevision : serverStatus === 'ok'
+    );
+    if (!streamReady && !cameBackOnline) return;
+    const trigger = streamReady ? 'event_stream' : 'online';
 
     // 3. 同页未刷新场景下同样复核 TTL（与 Surface B 同口径）：超期不再静默执行旧指令。
     if (Date.now() - pendingRecord.at > OFFLINE_AUTO_REPLAY_MAX_AGE_MS) {
@@ -274,6 +276,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
         composerKey: record.composerKey,
         clientMessageId: record.clientMessageId,
         eventStreamRevision,
+        trigger,
       });
 
       void (async () => {
@@ -346,6 +349,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     isProcessing,
     pendingRecord,
     replayRef,
+    onlineTick,
     serverStatus,
     sessionMessages,
     sessionless,
