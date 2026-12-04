@@ -133,9 +133,9 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v169: mail draft/send also declare a read of args.attachments. Name, description and input schema are unchanged; the read is omitted when the list is empty.
 // sys-v170: mail / mail_send descriptions cover a mailbox connected directly over IMAP/SMTP; mail gains uid_validity / since_uid, mail_send gains from.
 // sys-v171: expose propose_skill and its confirmation guidance for skill draft requests.
-// sys-v176: use request-language Word delivery guidance and recognize destination-position exports.
-// sys-v177: keep Word delivery replies to the filename and a summary.
-export const PROMPT_VERSION = 'sys-v177' as const;
+// sys-v172: integrate automatic memory indexing with main's sys-v171 prompt surface.
+// sys-v173: integrate main's sys-v172 memory indexing with one-turn Word minutes delivery (request-language guidance, destination-position exports, filename-plus-summary reply).
+export const PROMPT_VERSION = 'sys-v173' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
