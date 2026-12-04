@@ -6,10 +6,11 @@
 // jsdom 没有原生编辑与撤销栈：按浏览器顺序派发 beforeinput → 改 DOM → input；
 // ⌘Z 时把删掉的原节点放回原位（Chromium / WebKit 原生撤销的实测行为，见 FB-3308 证据档探针）。
 import React, { createRef } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MessageAttachment } from '../../../src/shared/contract';
 import type { ConversationEnvelope } from '../../../src/shared/contract/conversationEnvelope';
+import type { AgentListEntry } from '../../../src/shared/contract/agentRegistry';
 import type { LibraryItem } from '../../../src/shared/contract/library';
 import type { InlineChipsEdit } from '../../../src/renderer/components/features/chat/ChatInput/InputArea';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -44,9 +45,9 @@ vi.mock('../../../src/renderer/components/features/chat/ChatInput/useSelectionCh
       const api = actual.useSelectionChipDelete(params);
       return {
         ...api,
-        handleInlineChipsEdited: (edit: InlineChipsEdit) => {
+        handleInlineChipsEdited: (edit: InlineChipsEdit, text: string) => {
           mocks.inlineChipsEdited(edit);
-          api.handleInlineChipsEdited(edit);
+          api.handleInlineChipsEdited(edit, text);
         },
       };
     },
@@ -57,6 +58,7 @@ import { ChatInput, type ChatInputHandle } from '../../../src/renderer/component
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useAgentRegistryStore } from '../../../src/renderer/stores/agentRegistryStore';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
 const SESSION_ID = 'session-fb3308';
@@ -721,5 +723,82 @@ describe('FB-3308 r3：系统同步写回同一 key 不作废一步撤销快照�
     const envelope = await sendAndGetEnvelope(onSend);
     expect(envelope.content).toBe(DRAFT);
     expect(envelope.attachments?.map((attachment) => attachment.id)).toEqual([FILE.id]);
+  });
+});
+
+describe('FB-3308 r5：撤销快照跟随草稿文字（PR#4238 I4）', () => {
+  const expert: AgentListEntry = {
+    id: 'expert-alpha', name: 'AlphaExpert', description: 'Test expert',
+    source: 'user', modelTier: 'balanced', readonly: false, tools: [],
+  };
+
+  beforeEach(() => {
+    useAgentRegistryStore.getState().setEntries([expert]);
+    useAppStore.setState({ activeAgentId: expert.id });
+  });
+
+  afterEach(() => {
+    useAgentRegistryStore.getState().setEntries([]);
+    useAppStore.setState({ activeAgentId: null });
+  });
+
+  function deleteDraftKeepingTrigger(trigger: string): ChildNode[] {
+    typeText(trigger, 'start');
+    const root = editor();
+    const range = document.createRange();
+    // Keep the trigger so the open picker can still consume the next action.
+    range.setStart(root, 1);
+    range.setEnd(root, root.childNodes.length);
+    select(range);
+    const removed = nativeDelete('deleteContentBackward').slice(1);
+    expect(plainText()).toBe(trigger);
+    expect(chipMounts(FILE_KEY)).toHaveLength(0);
+    return removed;
+  }
+
+  async function expectStaleAttachmentIgnored(mount: HTMLElement, currentText: string) {
+    expect(plainText()).toBe(currentText);
+    // Replay the stale mount alone to check what the composer restores independently of browser text history.
+    nativeHistory('historyUndo', restoreNodes([mount]));
+    expect(plainText()).toBe(currentText);
+    await waitFor(() => expect(allChipMounts()).toHaveLength(0));
+  }
+
+  it('全选删除后点底栏专家 chip，再 ⌘Z：保留新 /agent 文字，不恢复附件', async () => {
+    await withDraft({ file: true });
+    const mount = chipMounts(FILE_KEY)[0];
+    selectAll();
+    nativeDelete('deleteContentBackward');
+    expect(chipMounts(FILE_KEY)).toHaveLength(0);
+
+    fireEvent.click(screen.getByTestId('chat-input-agent-chip'));
+    await expectStaleAttachmentIgnored(mount, '/agent ');
+  });
+
+  it.each([
+    { trigger: '@alph', panel: 'agent-mention-autocomplete' },
+    { trigger: '/agent alph', panel: 'agent-command-autocomplete' },
+  ])('删掉正文和附件后在 $trigger 面板选专家，再 ⌘Z：不恢复附件', async ({ trigger, panel }) => {
+    await withDraft({ file: true });
+    const mount = chipMounts(FILE_KEY)[0];
+    deleteDraftKeepingTrigger(trigger);
+
+    const picker = document.querySelector<HTMLElement>(`[data-${panel}]`)!;
+    fireEvent.click(within(picker).getByRole('button', { name: /AlphaExpert/ }));
+    await expectStaleAttachmentIgnored(mount, '');
+  });
+
+  it('在仍打开的 @ 专家面板按 Esc 只收起面板，⌘Z 仍恢复正文和附件', async () => {
+    await withDraft({ file: true });
+    const removed = deleteDraftKeepingTrigger('@alph');
+
+    expect(document.querySelector('[data-agent-mention-autocomplete]')).toBeTruthy();
+    fireEvent.keyDown(editor(), { key: 'Escape' });
+    expect(document.querySelector('[data-agent-mention-autocomplete]')).toBeNull();
+    expect(plainText()).toBe('@alph');
+
+    nativeHistory('historyUndo', restoreNodes(removed));
+    expect(plainText()).toBe(`@alph${DRAFT}`);
+    await waitFor(() => expect(chipMounts(FILE_KEY)).toHaveLength(1));
   });
 });

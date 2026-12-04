@@ -693,10 +693,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   }, []);
   // FB-3308：框选删除 / 剪切连同 chip 一起删（逐类走 handleRemoveInlineChip），紧接着 ⌘Z 一步撤销
   const selectionChipDelete = useSelectionChipDelete({
-    sessionId: currentSessionId ?? null, scopeProjectId, inlineChips, attachments, sessionReferences, artifactReferences,
+    sessionId: currentSessionId ?? null, scopeProjectId, value, inlineChips, attachments, sessionReferences, artifactReferences,
     removeInlineChip: handleRemoveInlineChip, setAttachments, setSessionReferences, setArtifactReferences,
   });
-  // 用户发起的草稿变更（「+」菜单 / 拖放 / @ / 「/」加 chip、手动 × 掉 chip、编辑区外改写文字）作废一步撤销快照；系统同步不调
+  // 用户发起的 chip 变更和草稿操作显式作废撤销快照；文字变化另由 hook 统一检查。
   const markUserDraftEdit = selectionChipDelete.invalidateChipUndoSnapshot;
   const handleUserRemoveInlineChip = useCallback((chip: InlineChipView) => {
     markUserDraftEdit();

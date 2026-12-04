@@ -7,14 +7,11 @@
 // 发送键随之回到不可用，下一条草稿不再带旧附件或 skill。紧接着的原生 ⌘Z 把这一步快照写回 store：
 // 浏览器把挂载点还原回原位时 chip 就落在原位，否则由编辑器对账补到末尾。
 //
-// 快照只留一步，按「变更从哪来」作废，不比对 chip 列表（PR#4238 I3）：用户发起的草稿变更——编辑区里的
-// 非撤销编辑（打字 / 粘贴 / 剪切 / 删除）、「+」菜单 / 拖放 / @ / 「/」加 chip、手动 × 掉 chip、编辑区外
-// 改写文字、发送——由各调用点调 invalidateChipUndoSnapshot()；技能经 composer store 的选择写入进草稿，
-// 在这里订阅。系统同步（资料库 pin 拉取 / 广播、写库失败回滚、store 水合、草稿持久化回写）不作废；
-// 切换会话 / 作用域另行作废。
+// 快照只留一步。草稿文字偏离删除后的值就作废（PR#4238 I4），编辑区内的非撤销编辑、发送和作用域切换也作废。
+// chip 变更仍按来源处理（PR#4238 I3）：用户增删显式作废，技能写入在这里订阅，资料库广播 / 回滚等系统同步保留快照。
 // ⌘A 后粘贴 / 打字等插入类编辑不经这里，chip 照旧保留（#3819 / #3830）；命令 chip 仍按 DOM 在场裁剪。
 
-import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import type { MessageAttachment } from '../../../../../shared/contract';
 import type { ConversationArtifactReference, ConversationSessionReference } from '@shared/contract/conversationEnvelope';
 import { UI } from '@shared/constants';
@@ -27,6 +24,7 @@ import type { InlineChipView } from './InlineComposerChip';
 import type { InlineChipsEdit } from './InputArea';
 
 interface DeletedChipsSnapshot {
+  textAfterDeletion: string;
   attachments: MessageAttachment[];
   skillIds: string[];
   libraryItemIds: string[];
@@ -39,6 +37,7 @@ interface DeletedChipsSnapshot {
 interface SelectionChipDeleteParams {
   sessionId: string | null;
   scopeProjectId: string | null;
+  value: string;
   inlineChips: InlineChipView[];
   attachments: MessageAttachment[];
   sessionReferences: ConversationSessionReference[];
@@ -98,7 +97,7 @@ function repinLibraryItems(sessionId: string | null, itemIds: string[], copy: Li
 }
 
 export function useSelectionChipDelete(params: SelectionChipDeleteParams): {
-  handleInlineChipsEdited: (edit: InlineChipsEdit) => void;
+  handleInlineChipsEdited: (edit: InlineChipsEdit, text: string) => void;
   invalidateChipUndoSnapshot: () => void;
 } {
   const libraryCopy = useI18n().t.library;
@@ -115,6 +114,13 @@ export function useSelectionChipDelete(params: SelectionChipDeleteParams): {
   useEffect(() => {
     snapshotRef.current = null;
   }, [params.sessionId, params.scopeProjectId]);
+
+  useLayoutEffect(() => {
+    const snapshot = snapshotRef.current;
+    if (snapshot && snapshot.textAfterDeletion !== params.value) {
+      snapshotRef.current = null;
+    }
+  }, [params.value]);
 
   // 技能经 composer store 的选择写入进草稿（「/」「+」菜单挂载、chip / 技能条 ×、预设）：同一作用域里的写入
   // 都是用户动作，作废快照；切换作用域时的水合连 activeScopeKey 一起换，不算。本 hook 自己的移除在快照
@@ -151,7 +157,7 @@ export function useSelectionChipDelete(params: SelectionChipDeleteParams): {
     }
   }, [libraryCopy]);
 
-  const handleInlineChipsEdited = useCallback(({ deletedBySelection, historyUndo }: InlineChipsEdit) => {
+  const handleInlineChipsEdited = useCallback(({ deletedBySelection, historyUndo }: InlineChipsEdit, text: string) => {
     if (historyUndo) {
       restoreDeletedChips();
       return;
@@ -168,6 +174,7 @@ export function useSelectionChipDelete(params: SelectionChipDeleteParams): {
     const sessionIds = new Set(idsOf('session'));
     const artifactIds = new Set(idsOf('artifact'));
     const snapshot: DeletedChipsSnapshot = {
+      textAfterDeletion: text,
       attachments: attachments.filter((attachment) => fileIds.has(attachment.id)),
       skillIds: idsOf('skill'),
       libraryItemIds: idsOf('library'),

@@ -107,7 +107,7 @@ export interface InputAreaProps {
   /** 浏览器侧删除了 chip（框选删除 / 剪切）后，DOM 里现存的 chip key 列表 */
   onInlineChipsChanged?: (presentKeys: string[]) => void;
   /** 编辑区里每次用户编辑落定（含 ↑↓ 换成历史输入）后回报它对内联 chip 的影响（先于 onInlineChipsChanged），FB-3308 */
-  onInlineChipsEdited?: (edit: InlineChipsEdit) => void;
+  onInlineChipsEdited?: (edit: InlineChipsEdit, text: string) => void;
   /** 只读侧聊浮层所属会话。切换会话时浮层自行关掉。 */
   sideChatSessionId?: string | null;
 }
@@ -224,7 +224,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
         ? pendingDelete.keys.filter((key) => !presentKeys.includes(key))
         : [];
       const historyUndo = nativeInput?.inputType === 'historyUndo';
-      onInlineChipsEdited?.({ deletedBySelection, historyUndo });
+      onInlineChipsEdited?.({ deletedBySelection, historyUndo }, text);
       onInlineChipsChanged?.(presentKeys);
       if (historyUndo) setUndoReconcileTick((tick) => tick + 1);
     }, [onChange, onHistoryReset, onInlineChipsChanged, onInlineChipsEdited]);
@@ -393,7 +393,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
           if (prevInput !== null) {
             e.preventDefault();
             onChange(prevInput);
-            onInlineChipsEdited?.({ deletedBySelection: [], historyUndo: false });
+            onInlineChipsEdited?.({ deletedBySelection: [], historyUndo: false }, prevInput);
           }
         }
       }
@@ -405,7 +405,7 @@ export const InputArea = forwardRef<InputAreaRef, InputAreaProps>(
           if (nextInput !== null) {
             e.preventDefault();
             onChange(nextInput);
-            onInlineChipsEdited?.({ deletedBySelection: [], historyUndo: false });
+            onInlineChipsEdited?.({ deletedBySelection: [], historyUndo: false }, nextInput);
           }
         }
       }
