@@ -1,3 +1,4 @@
+import { withTimeout } from '../timeoutController';
 import type { BrowserTab } from './types';
 
 /**
@@ -68,6 +69,24 @@ export async function refreshBrowserTabFavicon(tab: BrowserTab): Promise<void> {
   }
 
   tab.faviconUrl = originFallback;
+}
+
+/**
+ * Read the live URL and title into the cached tab. A page script that rewrites document.title
+ * (an in-page login, a client-side route) fires no load event, so the cache alone keeps showing
+ * the page the user already left. Returns why the title read failed (the cached title stays), or null.
+ */
+export async function refreshBrowserTabLiveTitle(tab: BrowserTab, timeoutMs: number): Promise<string | null> {
+  try {
+    tab.url = tab.page.url();
+    const pending = tab.page.title();
+    // A read that loses the race must not surface later as an unhandled rejection.
+    void pending.catch(() => undefined);
+    tab.title = await withTimeout(pending, timeoutMs, `page title read timed out after ${timeoutMs}ms`);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 /** URL/title + 历史可用态 + favicon，供 BrowserService 导航后回写。 */

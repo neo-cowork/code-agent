@@ -216,13 +216,18 @@ export class McpOAuthProvider implements OAuthClientProvider {
     return `mcp-oauth:${this.serverIdentity}:issuer:${encodeURIComponent(issuer)}:client-info`;
   }
 
-  /** 旧占位地址登记的客户端在没有令牌时永远授权不了：丢掉它，让 SDK 按真实回调地址重新登记。 */
+  /**
+   * 旧占位地址登记的客户端一走交互授权就会被严格比对的授权方拒绝：丢掉它，让 SDK 按真实回调地址重新登记。
+   * SDK 只在令牌被拒（401/403）、没有令牌或回调换码时才读客户端信息；令牌仍有效的普通重连根本不走到这里。
+   * 只有带 refresh_token 时 SDK 会先静默刷新（不带 redirect_uri，旧登记仍可用），所以只在这时保留它；
+   * 否则下一步必然是 /authorize——过期或被撤销的旧令牌还在存储里也一样。
+   */
   private readUsableClientInformation(): OAuthClientInformationMixed | undefined {
     const clientInformation = this.readClientInformation();
     const redirectUris = clientInformation && 'redirect_uris' in clientInformation
       ? clientInformation.redirect_uris
       : undefined;
-    if (!Array.isArray(redirectUris) || !redirectUris.includes(LEGACY_PENDING_REDIRECT_URL) || this.tokens()) {
+    if (!Array.isArray(redirectUris) || !redirectUris.includes(LEGACY_PENDING_REDIRECT_URL) || this.tokens()?.refresh_token) {
       return clientInformation;
     }
     const issuer = this.authorizationServerIssuer();

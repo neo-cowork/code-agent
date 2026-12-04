@@ -34,6 +34,7 @@ import type { ModelMessage } from '../../../model/types';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { expandTilde, resolveInputPath } from '../../utils/resolveInputPath';
 import { imageAnalyzeSchema as schema } from './imageAnalyze.schema';
+import { flattenImageAlphaForVision } from '../../../services/media/visionImageAlpha';
 
 const CONFIG = {
   OPENROUTER_MODEL: 'google/gemini-2.0-flash-001',
@@ -226,9 +227,9 @@ async function analyzeImage(
   visionCandidates: ModelConfig[],
 ): Promise<string> {
   const imageData = await fsPromises.readFile(imagePath);
-  const base64Image = imageData.toString('base64');
   const ext = path.extname(imagePath).toLowerCase();
-  const mimeType = MIME_TYPES[ext] || 'image/jpeg';
+  const { bytes, mimeType } = await flattenImageAlphaForVision(imageData, MIME_TYPES[ext] || 'image/jpeg');
+  const base64Image = bytes.toString('base64');
 
   // 1. 优先用用户已配置的识图模型（mimo-omni / claude 等），无硬编码
   const viaConfigured = await analyzeViaConfiguredVisionModels(

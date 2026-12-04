@@ -41,6 +41,8 @@ const failureCases = [
   ['rate_limit', '429 Too Many Requests', 'failureRateLimit'],
   ['network', 'fetch failed: ECONNRESET', 'failureNetwork'],
   ['timeout', 'Cron job run exceeded its 60s time limit.', 'failureTimeout'],
+  ['timeout', 'Role wake timed out after 30ms (wake-run, role=reviewer, session=wake-1)', 'failureTimeout'],
+  ['goal_paused', 'ROLE_WAKE_GOAL_PAUSED:anti_spin', 'failureGoalPaused'],
   ['runtime_starting', CRON_RUNTIME_NOT_READY_MESSAGE_EN, 'failureRuntimeStarting'],
   ['other', '', 'failureOther'],
   ['other', undefined, 'failureOther'],

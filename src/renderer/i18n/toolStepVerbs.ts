@@ -103,6 +103,7 @@ interface ToolStepVerbBundle {
   appendFallback: string;
   listSeparator: string;
   eventReply: Record<ToolStepStatus, string>;
+  skillDraft: Record<ToolStepStatus, string>;
   groupSingular: Record<ToolStepStatus, Partial<ToolStepVerbSet['group']>>;
   statusForms: Record<NonCompletedToolStepStatus, ToolStepVerbSet>;
   domainActions: Record<ToolStepStatus, {
@@ -182,6 +183,12 @@ interface ToolStepVerbBundle {
 }
 
 export const toolStepVerbsZh: ToolStepVerbBundle = {
+  skillDraft: {
+    'pending-approval': '请求起草技能',
+    'running': '正在起草技能',
+    'completed': '已起草技能',
+    'failed': '未能起草技能',
+  },
   append: '已追加到 {target}',
   appendFallback: '已追加到文件',
   listSeparator: '、',
@@ -379,6 +386,12 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
 };
 
 export const toolStepVerbsEn: ToolStepVerbBundle = {
+  skillDraft: {
+    'pending-approval': 'Request to draft a skill',
+    'running': 'Drafting a skill',
+    'completed': 'Drafted a skill',
+    'failed': 'Could not draft a skill',
+  },
   append: 'Appended to {target}',
   appendFallback: 'Appended to a file',
   listSeparator: ', ',

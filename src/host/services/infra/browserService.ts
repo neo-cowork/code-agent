@@ -28,7 +28,7 @@ import {
 } from './browserProvider';
 import { BrowserLogger } from './browser/logger';
 import { PostResultReloadGuard } from './browser/postResultReloadGuard';
-import { refreshBrowserTabMetadata as refreshBrowserTabMetadataFields } from './browser/tabHistoryMetadata';
+import { refreshBrowserTabLiveTitle, refreshBrowserTabMetadata as refreshBrowserTabMetadataFields } from './browser/tabHistoryMetadata';
 import { browserRelayService } from './browserRelayService';
 import {
   applyStorageStateToPage,
@@ -379,8 +379,13 @@ export class BrowserService implements Disposable {
       }
       this.closingBrowser = false;
       this.logger.log('INFO', 'Browser closed, all tabs cleared');
-      if (this.profileMode === 'persistent') void import('./browserSurfaceProfileRetention').then(({ sweepEndedSurfaceProfile }) => sweepEndedSurfaceProfile(this.profileDir)).catch((error) => this.logger.log('WARN', `Surface profile sweep failed: ${error}`));
+      const endedProfileDir = this.profileMode === 'persistent' ? this.profileDir : null;
       this.emitSessionChanged('close');
+      if (endedProfileDir) {
+        await import('./browserSurfaceProfileRetention')
+          .then(({ sweepEndedSurfaceProfile }) => sweepEndedSurfaceProfile(endedProfileDir))
+          .catch((error) => this.logger.log('WARN', `Surface profile sweep failed: ${error}`));
+      }
     } else {
       this.leaseController.release();
       this.logger.log('WARN', 'No browser to close');
@@ -578,6 +583,34 @@ export class BrowserService implements Disposable {
       url: tab.url,
       title: tab.title,
     }));
+  }
+
+  /**
+   * Pull the live title/URL into the tab cache. tab.title otherwise only moves on load and
+   * navigation actions, so a page that logs in or switches view by script still reads as the
+   * old page. Best-effort: a failed or slow read keeps the cached title and logs why.
+   */
+  async refreshLiveTabMetadata(tabIds?: string[]): Promise<void> {
+    const tabs = tabIds
+      ? tabIds.flatMap((id) => this.tabs.get(id) ?? [])
+      : Array.from(this.tabs.values());
+    await Promise.all(tabs.map(async (tab) => {
+      const failure = await refreshBrowserTabLiveTitle(tab, BROWSER_TIMEOUTS.WAIT_SELECTOR);
+      if (failure) this.logger.log('WARN', `Live tab title read failed, keeping cached title (${tab.id}): ${failure}`);
+    }));
+  }
+
+  /** listTabs with titles read from the live pages (what the user sees now). */
+  async listLiveTabs(): Promise<Array<{ id: string; url: string; title: string }>> {
+    await this.refreshLiveTabMetadata();
+    return this.listTabs();
+  }
+
+  /** getActiveTab with its title/URL read from the live page. */
+  async getLiveActiveTab(): Promise<BrowserTab | null> {
+    const tab = this.getActiveTab();
+    if (tab) await this.refreshLiveTabMetadata([tab.id]);
+    return tab;
   }
 
   getSessionState(): ManagedBrowserSessionState {

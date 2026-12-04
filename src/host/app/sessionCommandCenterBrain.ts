@@ -6,6 +6,7 @@ import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_I
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
+import { isSkillDraftChatIntent } from './skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
 import { isRoleProactivityChatIntent } from './roleProactivityChatIntent';
 import { createLogger } from '../services/infra/logger';
@@ -66,10 +67,12 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
 const OFFICE_DOC_DELIVERABLE_RE = /\.docx\b|\bword\s*文档|\bword\s+(?:document|file|report)\b/i;
 const OFFICE_SHEET_DELIVERABLE_RE = /\.xlsx\b|\bexcel\s*(?:工作簿|表格|文件)|\bexcel\s+(?:workbook|spreadsheet|file)\b/i;
 
-// 非交付轮的表格阅读/改写：ExcelAutomate 只作为意图附加项进面，其他轮次的 schema 字节不变。
+// 非交付轮的表格阅读/改写/跑宏：ExcelAutomate 只作为意图附加项进面，其他轮次的 schema 字节不变。
 // 生成轮仍走上面的 excel_generate + DocEdit，不把自动化工具塞进交付卡。
-const SPREADSHEET_TOKEN_RE = /\.xlsx\b|\.xls\b|\bspreadsheet\b|工作簿|工作表|\bexcel\b/i;
-const SPREADSHEET_USE_VERB_RE = /说明|解释|讲了|讲什么|看看|看一下|看下|读一下|读取|总结|打开|内容|summarize|explain|describe|read\b|look at|改写|改一下|修改|重写|公式|rewrite|edit\b/i;
+// 跑宏（.xlsm / 宏 / macro / VBA）也进面：前台点名 automate 后由交接把这次调用原样交给后台任务，
+// 否则前台只能拿 Bash 探路，后台任务照着重新规划，用户先看到的是一张命令卡而不是宏审批卡。
+const SPREADSHEET_TOKEN_RE = /\.xlsx\b|\.xlsm\b|\.xls\b|\bspreadsheet\b|工作簿|工作表|\bexcel\b/i;
+const SPREADSHEET_USE_VERB_RE = /说明|解释|讲了|讲什么|看看|看一下|看下|读一下|读取|总结|打开|内容|summarize|explain|describe|read\b|look at|改写|改一下|修改|重写|公式|rewrite|edit\b|宏|\bmacros?\b|\bvba\b/i;
 
 function isSpreadsheetReadOrRevisePrompt(prompt: string): boolean {
   return SPREADSHEET_TOKEN_RE.test(prompt) && SPREADSHEET_USE_VERB_RE.test(prompt);
@@ -129,6 +132,11 @@ export function getSessionCommandCenterTurnRulesForPrompt(prompt: string): strin
     '若只是询问如何创建、解释功能、讨论故障或开发工作，直接回答或处理原请求，不调用 schedule_task；启用、删除、列出已有任务也不调用。单次提醒联系某人等提醒事项仍走提醒事项路径。',
     '</schedule_task_draft>',
   ].join('\n'));
+  if (isSkillDraftChatIntent(prompt)) rules.push(
+    'When the user describes a workflow and asks to draft or preview a skill, call propose_skill with the workflow in the user’s language. ' +
+    'Use the tool result to explain what is ready and that saving requires the user’s confirmation. ' +
+    'Use this draft workflow instead of writing files, delegating, or pasting a text-only draft.',
+  );
   return rules;
 }
 
@@ -204,6 +212,7 @@ export function getTextForegroundToolNamesForPrompt(
   // 只在相关请求命中时进 allowlist，避免每轮挂载写工具 schema。
   if (isRoleProactivityChatIntent(prompt)) extras.push('set_role_proactivity');
   if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');
+  if (isSkillDraftChatIntent(prompt)) extras.push('propose_skill');
   // 无意图命中时零副作用（不触 configService/registry）。
   extras.push(...getNativeConnectorToolNamesForIntent({ userText: prompt, allowedConnectorIds, priorMessages }));
   extras.push(...getImageAnalyzeToolNamesForTurn(imageTurn));

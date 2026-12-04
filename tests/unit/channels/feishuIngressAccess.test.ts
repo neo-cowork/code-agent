@@ -351,7 +351,7 @@ describe('Feishu ingress access', () => {
     }));
   });
 
-  it('routes all_members through a guest session with a physically cropped tool table', async () => {
+  it('routes all_members through a guest session with an explicit empty tool list', async () => {
     const allMembers = await drive(
       { groupAccessMode: 'all_members' },
       event({ chatType: 'group', mentioned: true, id: 'om_guest' }),
@@ -377,7 +377,7 @@ describe('Feishu ingress access', () => {
       { sendText: vi.fn(async () => ({ success: true })) },
     );
     expect(allMembers.messages).toHaveLength(1);
-    expect(allowedToolNames).toEqual(['Read']);
+    expect(allowedToolNames).toEqual([]);
     expect(allMembers.messages[0].ingressAuth).toBe('guest');
   });
 });

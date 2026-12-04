@@ -33,6 +33,9 @@ import {
   BACKGROUND_STILL_RUNNING_SENTENCE,
   buildDelegatedTaskPrompt,
 } from '../../../../src/host/services/commandCenter/delegationGuidance';
+import { buildGuestChannelAccessNote } from '../../../../src/host/channels/channelGuestToolPolicy';
+import { CHANNEL_REPLY_STYLE_INSTRUCTION } from '../../../../src/host/channels/channelReplyBrevity';
+import { wrapWithTurnSystemContext } from '../../../../src/shared/utils/turnScaffold';
 import {
   getToolLedgerSink,
   setToolLedgerSink,
@@ -410,6 +413,80 @@ describe('foreground narrowing gate', () => {
     expect(logState.info.mock.calls.map(([line]) => line)).toContain('Foreground denial handed off in the same turn');
   });
 
+  // 前台点名的 Excel 调用原样交给后台任务：否则后台按用户原话重新规划、先拿 Bash 探环境，
+  // 用户先看到一张命令卡，而不是那张宏审批卡（N-FIX-EXCEL-READ-APPROVAL-PER-CALL-REDESIGN-FU1 真跑 att4）。
+  it.each([
+    ['automate run_macro', 'Please run the RefreshTotals macro in budget.xlsm so the totals are recalculated.',
+      { action: 'automate', operation: 'run_macro', macro_name: 'RefreshTotals', file_path: '/tmp/budget.xlsm' }],
+    ['edit', 'Read sales.xlsx and add a Total row at the bottom of that sheet.',
+      { action: 'edit', file_path: '/tmp/sales.xlsx', operations: [{ action: 'set_cell', cell: 'A14', value: 'Total' }] }],
+  ] as const)('前台被打回的 ExcelAutomate %s 原样带进后台任务', async (_label, prompt, args) => {
+    const ctx = prepare(prompt);
+    expect(getTextForegroundToolNamesForPrompt(prompt)).toContain('ExcelAutomate');
+    const deps = buildDeps(ctx);
+    const toolEngine = { executeToolsWithHooks: vi.fn(async (): Promise<ToolResult[]> => []) };
+    const processor = new MessageProcessor(
+      ctx as unknown as RuntimeContext,
+      deps.contextAssembly as unknown as ContextAssembly,
+      deps.runFinalizer as unknown as RunFinalizer,
+      toolEngine as unknown as ToolExecutionEngine,
+    );
+
+    const action = await processor.handleToolResponse(responseOf([{ id: 'xl-1', name: 'ExcelAutomate', arguments: { ...args } }]), false, 1, EVENT_PROC);
+    const tasks = getSessionCommandCenter().list(ctx.sessionId);
+
+    expect(action).toBe('break');
+    expect(toolEngine.executeToolsWithHooks).not.toHaveBeenCalled();
+    expect(tasks).toHaveLength(1);
+    const plan = tasks[0]!.prompt.slice(tasks[0]!.prompt.lastIndexOf('<drafted_task_plan>\n'));
+    expect(plan).toContain(`Start with exactly this ExcelAutomate call, with the same arguments, before any other step:\n${JSON.stringify(args)}\n`);
+    expect(plan).toContain('do not check the computer, Excel or Python as a separate first step: not with the ExcelAutomate check operation, shell commands or scripts');
+  });
+
+  // 真跑 r1：前台先拿 automate check 探 Excel（与列表工作表同一批），被打回后若原样交给后台，
+  // 用户第一张卡问的是「检查 Excel」而不是宏。可用性检查不随交接下发，只叫后台直接做请求要的那一步。
+  it('前台被打回的只是 Excel 可用性检查：不把检查交给后台任务，改叫它直接做请求要的那一步', async () => {
+    const prompt = 'Please run the RefreshTotals macro in budget.xlsm so the totals are recalculated.';
+    const ctx = prepare(prompt);
+    const deps = buildDeps(ctx);
+    const toolEngine = { executeToolsWithHooks: vi.fn(async (): Promise<ToolResult[]> => []) };
+    const processor = new MessageProcessor(
+      ctx as unknown as RuntimeContext,
+      deps.contextAssembly as unknown as ContextAssembly,
+      deps.runFinalizer as unknown as RunFinalizer,
+      toolEngine as unknown as ToolExecutionEngine,
+    );
+    const action = await processor.handleToolResponse(responseOf([
+      { id: 'xl-sheets', name: 'ExcelAutomate', arguments: { action: 'list_sheets', file_path: 'budget.xlsm' } },
+      { id: 'xl-check', name: 'ExcelAutomate', arguments: { action: 'automate', operation: 'check' } },
+    ]), false, 1, EVENT_PROC);
+    const tasks = getSessionCommandCenter().list(ctx.sessionId);
+
+    expect(action).toBe('break');
+    expect(tasks).toHaveLength(1);
+    const plan = tasks[0]!.prompt.slice(tasks[0]!.prompt.lastIndexOf('<drafted_task_plan>\n'));
+    expect(plan).toContain('Make the ExcelAutomate call this request needs directly instead.');
+    expect(plan).not.toContain('"operation":"check"');
+    expect(plan).not.toContain('Start with exactly');
+  });
+
+  it('Bash 被打回时不附 Excel 调用', async () => {
+    const prompt = '明天上午 9 点提醒我交报告，请用 Bash 执行多行 osascript 建提醒';
+    const ctx = prepare(prompt);
+    const deps = buildDeps(ctx);
+    const toolEngine = { executeToolsWithHooks: vi.fn(async (): Promise<ToolResult[]> => []) };
+    const processor = new MessageProcessor(
+      ctx as unknown as RuntimeContext,
+      deps.contextAssembly as unknown as ContextAssembly,
+      deps.runFinalizer as unknown as RunFinalizer,
+      toolEngine as unknown as ToolExecutionEngine,
+    );
+    await processor.handleToolResponse(responseOf([{ id: 'bash-x', name: 'Bash', arguments: { command: 'osascript' } }]), false, 1, EVENT_PROC);
+    const tasks = getSessionCommandCenter().list(ctx.sessionId);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]!.prompt).toBe(buildDelegatedTaskPrompt(prompt, prompt));
+  });
+
   // 全权限（bypassPermissions）会话：前台工具面不含 Bash / 非读 Excel（ADR-059），拒绝与权限档无关。
   // 交接成功后封口码必须是 HANDED_OFF_TO_BACKGROUND；交接失败仍是 TOOL_DISABLED_FOR_RUN。
   describe('bypassPermissions session', () => {
@@ -590,27 +667,27 @@ describe('foreground narrowing gate', () => {
 
     it('english request keeps single spaces, <=24 code points, no glued run', async () => {
       const title = await titleFromHandoff('Run one shell command that watches the downloads folder');
-      expect(title).toBe('Run one shell command th');
+      expect(title).toBe('Run one shell command');
       expect(Array.from(title).length).toBeLessThanOrEqual(24);
       expect(title).toContain(' ');
       expect(title).not.toContain('Runoneshell');
     });
 
-    it('pure chinese prompt keeps its first 24 code points unchanged', async () => {
+    it('pure chinese prompt without a clause boundary cuts at 24 after removing filler', async () => {
       const prompt = '请帮我整理项目根目录下面的所有临时文件并且把结果汇总成一份简短的报告发给我';
       const title = await titleFromHandoff(prompt);
-      expect(title).toBe(Array.from(prompt).slice(0, 24).join(''));
+      expect(title).toBe('整理项目根目录下面的所有临时文件并且把结果汇总成');
     });
 
     it('mixed zh/en prompt keeps single spaces around latin words', async () => {
       const title = await titleFromHandoff('帮我把 README 里面的安装步骤   翻译成英文，然后写到 notes.txt');
-      expect(title).toBe('帮我把 README 里面的安装步骤 翻译成英文');
+      expect(title).toBe('把 README 里面的安装步骤翻译成英文');
       expect(Array.from(title).length).toBeLessThanOrEqual(24);
     });
 
     it('newlines, tabs and space runs collapse to single spaces without edge spaces', async () => {
       const title = await titleFromHandoff('  Run\tone  shell\ncommand  that   watches\tthe folder  ');
-      expect(title).toBe('Run one shell command th');
+      expect(title).toBe('Run one shell command');
       expect(title.startsWith(' ')).toBe(false);
       expect(title.endsWith(' ')).toBe(false);
       expect(title).not.toMatch(/\s{2,}/);
@@ -904,5 +981,78 @@ describe('background question visibility', () => {
       id: 'plain-assistant', role: 'assistant', timestamp: 4, content: 'An ordinary background update',
     });
     expect(persisted[3].isMeta).toBe(true);
+  });
+});
+
+// 通道访客（realrun140）：被拒的调用耗尽重试后，收尾那句要说清访客身份、谁能放开、在哪放开，
+// 并带上访客自己的用户 ID；访客没有后台任务可交，也不点名任何工具。
+describe('channel guest refusal after the retries run out', () => {
+  const GUEST = { senderId: '7654321', trustVia: 'allowlist' as const };
+  const GUEST_TOOLS = ['Read', 'Glob', 'calendar', 'reminders', 'mail', 'MemoryRead', 'ToolSearch'];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetSessionCommandCenterForTest();
+    taskManagerHolder.manager = new FakeTaskManager();
+  });
+  afterEach(() => resetSessionCommandCenterForTest());
+
+  async function denyUntilClosed(userText: string): Promise<{ actions: string[]; closing: string[]; sessionId: string; persisted: Message[] }> {
+    const ctx = buildCtx({
+      sessionId: 'guest-session',
+      allowedToolNames: GUEST_TOOLS,
+      channelGuest: GUEST,
+      unattendedTurn: true,
+      messages: [{ id: 'user-1', role: 'user', content: userText, timestamp: Date.now() }] as Message[],
+    });
+    // 与生产同形：访客说明 + IM 回复纪律拼在 <user_request> 之前。
+    (ctx.turn as TurnState).beginRun(wrapWithTurnSystemContext(
+      [buildGuestChannelAccessNote(GUEST_TOOLS, GUEST, userText, 'zh-CN'), CHANNEL_REPLY_STYLE_INSTRUCTION], userText,
+    ));
+    (ctx.turn as TurnState).beginTurn('turn-guest', 'iteration-1');
+    const deps = buildDeps(ctx);
+    const guard = { toolCallRetryCount: 0 };
+    const actions: string[] = [];
+    for (let attempt = 1; attempt <= ctx.maxToolCallRetries + 1; attempt++) {
+      const call: ToolCall = { id: `web-${attempt}`, name: 'mcp__brave-search__brave_web_search', arguments: { query: 'AI news today' } };
+      actions.push(String(await settleForegroundToolDenial({
+        ctx: ctx as unknown as RuntimeContext,
+        contextAssembly: deps.contextAssembly as unknown as ContextAssembly,
+        guard,
+        response: responseOf([call]),
+        toolCalls: [call],
+        planModeActive: () => false,
+      })));
+    }
+    return { actions, closing: assistantTexts(ctx), sessionId: ctx.sessionId, persisted: deps.persisted };
+  }
+
+  it('tells a Chinese guest why, who can unlock it, where in Settings, and their own user ID', async () => {
+    const { actions, closing, sessionId, persisted } = await denyUntilClosed('帮我查一下今天 AI 圈最重要的 3 条新闻，每条两句要点');
+
+    expect(actions).toEqual(['continue', 'continue', 'break']);
+    expect(closing).toHaveLength(1);
+    expect(closing[0]).toContain('访客身份');
+    expect(closing[0]).toContain('这台电脑的主人');
+    expect(closing[0]).toContain('设置 → 通道');
+    expect(closing[0]).toContain('白名单用户 ID');
+    expect(closing[0]).toContain('7654321');
+    expect(closing[0]).not.toMatch(/brave|mcp__|WebSearch|ToolSearch|超出了我能做的范围/i);
+    expect(getSessionCommandCenter().list(sessionId)).toHaveLength(0);
+    const denied = persisted.filter((message) => message.role === 'tool').flatMap((message) => message.toolResults ?? []);
+    expect(denied).toHaveLength(3);
+    expect(denied.every((result) => result.success === false && result.metadata?.code === 'TOOL_DISABLED_FOR_RUN')).toBe(true);
+  });
+
+  it('gives an English guest the same reason and next step in English', async () => {
+    const { actions, closing } = await denyUntilClosed('Find the three most important AI news stories today');
+
+    expect(actions).toEqual(['continue', 'continue', 'break']);
+    expect(closing).toHaveLength(1);
+    expect(closing[0]).toContain('You are chatting as a guest');
+    expect(closing[0]).toContain('owner of this computer');
+    expect(closing[0]).toContain('Neo Settings → Channels');
+    expect(closing[0]).toContain('Allowlisted user IDs');
+    expect(closing[0]).toContain('7654321');
   });
 });

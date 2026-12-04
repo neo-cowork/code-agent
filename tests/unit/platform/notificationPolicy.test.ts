@@ -23,4 +23,10 @@ describe('notification policy gate', () => {
     expect(body).not.toContain('sk-proj-');
     expect(body).not.toContain('/Users/linchen');
   });
+
+  it('keeps a home-relative tmp path in a banner title but hides a nested home directory', () => {
+    expect(sanitizeNotificationText('需要授权：~/work/tmp/记账.csv')).toBe('需要授权：~/work/tmp/记账.csv');
+    expect(sanitizeNotificationText('failed at /System/Volumes/Data/Users/alice/secret.txt'))
+      .toBe('failed at /System/Volumes/Data[path hidden]');
+  });
 });

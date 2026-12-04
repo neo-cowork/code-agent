@@ -42,6 +42,7 @@ import {
 } from '../../../../shared/constants/jevQuestions';
 import { resolveJevRoute } from '../../../model/providers/typesafeProvider';
 import type { ToolContext, ToolResult } from '../../../protocol/tools';
+import { createJevQuickType } from '../jevQuickType';
 import {
   CU_RISK_KEYWORD,
   prepareCuJevCandidates,
@@ -695,26 +696,6 @@ async function defaultRecordCost(row: TurnCostEstimateInput): Promise<void> {
   getDatabase().getTurnCostRepo().insert(row);
 }
 
-/** 生产写文本：quickTask（快模型），提示词只含任务摘要 + 控件 label，无 AX value。 */
-function defaultQuickType(context: ToolContext): (prompt: string) => Promise<string | JevTypeValueMiss> {
-  return async (prompt) => {
-    const { quickTask } = await import('../../../model/quickModel');
-    const generated = await quickTask(prompt, 64, context.abortSignal, { literalText: true });
-    if (!generated.success) {
-      context.logger.warn('cua jev step quick type failed', {
-        failureReason: generated.failureReason,
-      });
-      return { miss: 'type_value_request_failed' };
-    }
-    const value = (generated.content || '').trim();
-    if (!value) {
-      context.logger.warn('cua jev step quick type returned blank content');
-      return { miss: 'type_value_empty' };
-    }
-    return value;
-  };
-}
-
 function createCuaJevStepDriver(
   dispatch: CuaJevStepDispatch,
   deps: CuaJevStepDeps & { systemOne: JevSystemOneCall },
@@ -725,7 +706,12 @@ function createCuaJevStepDriver(
         dispatch,
         systemOne: deps.systemOne,
         now: deps.now ?? Date.now,
-        quickType: deps.quickType ?? defaultQuickType(context),
+        // 生产写文本：quickTask（快模型），提示词只含任务摘要 + 控件 label，无 AX value。
+        quickType: deps.quickType ?? createJevQuickType({
+          logPrefix: 'cua',
+          logger: context.logger,
+          abortSignal: context.abortSignal,
+        }),
         recordCost: deps.recordCost ?? defaultRecordCost,
       });
       return toToolResult(result);

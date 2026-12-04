@@ -16,6 +16,7 @@ import { formatDisplayPath } from './displayPath';
 import type { Translations } from '../i18n';
 import type { OfficeToolKind } from '../i18n/toolStepVerbs';
 import type { ToolCallTargetContext, ToolStepLabelKey, ToolStepStatus } from '@shared/contract';
+import type { Task } from '@shared/contract/backgroundTask';
 import { getHumanToolLabel } from './toolHumanLabel';
 import { isComputerUseMcpServer, parseMcpToolName, shouldHideMcpServerSlug } from './mcpServerLabel';
 import {
@@ -106,7 +107,7 @@ type ToolCategory =
   | 'webSearch' | 'webFetch' | 'mcpChannel' | 'mcp'
   | 'subagentSpawn' | 'subagentMessage' | 'agentConversation' | 'todo' | 'planUpdate' | 'planRead'
   | 'delegateSession' | 'listSessionCandidates' | 'delegateTask' | 'taskStatus' | 'steerTask' | 'cancelTask'
-  | 'taskManager' | 'skill' | 'screenshot' | 'computerUse' | 'browserAction'
+  | 'taskManager' | 'skill' | 'skillDraft' | 'screenshot' | 'computerUse' | 'browserAction'
   | 'askUser' | 'memoryStore' | 'memorySearch' | 'toolSearch' | 'unknown';
 
 const READ_TOOLS = new Set(['Read', 'read_file', 'read_pdf', 'read_xlsx', 'ReadDocument']);
@@ -169,6 +170,9 @@ export function classifyToolCall(name: string, args: Record<string, unknown> | u
   return classifyToolName(name);
 }
 
+/** The background task a handed-off call went to: only its outcome and recorded outputs matter here. */
+type HandoffTaskOutcome = Pick<Task, 'status' | 'outputRefs'>;
+
 /** ExcelAutomate 的步骤只显示文件名（不露完整路径）；generate 用 output_path。 */
 function excelFileName(args: Record<string, unknown>): string {
   const raw = (args.action === 'generate' ? [args.output_path] : [args.file_path]).find((v): v is string => typeof v === 'string' && v.trim() !== '');
@@ -206,6 +210,7 @@ export function classifyToolName(name: string): ToolCategory {
   if (PLAN_READ_TOOLS.has(name)) return 'planRead';
   if (TASK_MANAGER_TOOLS.has(name)) return 'taskManager';
   if (SKILL_TOOLS.has(name)) return 'skill';
+  if (name === 'propose_skill') return 'skillDraft';
   if (SCREENSHOT_TOOLS.has(name)) return 'screenshot';
   if (COMPUTER_TOOLS.has(name)) return 'computerUse';
   if (BROWSER_TOOLS.has(name)) return 'browserAction';
@@ -499,6 +504,17 @@ export function parseDelegateSessionReceipt(result?: { success?: boolean; output
   }
 }
 
+/**
+ * A handed-off ExcelAutomate write reads as the write itself once the background task it went to
+ * finished and recorded that very workbook among its outputs. Until then, or when the task wrote
+ * something else, the row keeps saying it was handed off.
+ */
+function handedOffExcelWriteDone(name: string, args: Record<string, unknown> | undefined, task: HandoffTaskOutcome | undefined): boolean {
+  if (name !== 'ExcelAutomate' || classifyToolCall(name, args) !== 'write' || task?.status !== 'completed') return false;
+  const target = excelFileName(args ?? {});
+  return Boolean(target) && task.outputRefs.some((ref) => ref.path?.split(/[\\/]/).filter(Boolean).pop() === target);
+}
+
 export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): string {
   const t = args[2];
   const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';
@@ -506,7 +522,9 @@ export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): str
   const notRun = args[4] === 'failed' && args[6]?.notRun === true;
   const skippedBash = args[6]?.skipped === true && classifyToolName(args[0]) === 'bash';
   const step = args[6]?.handedOff === true
-    ? t.toolStepHumanize.handedOffStep
+    ? handedOffExcelWriteDone(args[0], args[1], args[6].handoffTask)
+      ? buildToolStep(args[0], args[1], t, args[3], 'completed', args[5])
+      : t.toolStepHumanize.handedOffStep
     : skippedBash
     ? t.toolStepHumanize.skippedCommands.one
     : notRun
@@ -543,7 +561,7 @@ function buildToolStep(
   shortDescription?: string,
   status: ToolStepStatus = 'completed',
   stepLabel?: ToolStepLabelKey,
-  renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt> } = {},
+  renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; handoffTask?: HandoffTaskOutcome; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt> } = {},
 ): string {
   // Both an observed reply and a sent reply can complete this step.
   if (name === 'reply_to_event') return t.toolStepHumanize.eventReply[status];
@@ -743,6 +761,8 @@ function buildToolStep(
       return h.planRead;
     case 'taskManager':
       return h.taskManager;
+    case 'skillDraft':
+      return t.toolStepHumanize.skillDraft[status];
     case 'skill': {
       // Skill schema 用 command 传技能名；历史/别名可能用 skill / name
       const language = CJK_PATTERN.test(t.toolStepHumanize.writeFallback) ? 'zh' : 'en';

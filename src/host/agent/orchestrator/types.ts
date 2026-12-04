@@ -26,6 +26,7 @@ export interface AgentOrchestratorConfig {
   isDetachedRun?: () => boolean;
   backgroundTaskLane?: boolean;
   backgroundTaskId?: string;
+  backgroundTaskTitle?: string;
   planningService?: PlanningService;
   runRegistry?: RunRegistry;
   getHomeDir?: () => string;

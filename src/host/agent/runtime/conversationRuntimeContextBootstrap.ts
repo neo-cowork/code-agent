@@ -434,8 +434,9 @@ export async function runStartupContextAssembly(
 
   const isFirstUserTurn = isSessionFirstUserTurn(ctx.messages);
 
-  // Record session start for usage tracking (Light Memory)
-  if (isFirstUserTurn) {
+  // Record session start for usage tracking (Light Memory). Same gate as
+  // runFinalizer.persistSessionEndMemory: memoryMode='off' and eval runs leave no trace.
+  if (isFirstUserTurn && ctx.persistLongTermMemory !== false) {
     recordSessionStart(ctx.sessionId).catch(() => { /* non-critical */ });
   }
 
