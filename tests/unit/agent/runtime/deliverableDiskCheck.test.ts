@@ -68,6 +68,10 @@ describe('extractClaimedDeliverablePaths (via collectDeliverableClaims)', () => 
     expect(extract(text)).toEqual(['output/周报 最终版.md']);
   });
 
+  it('recognizes a file location immediately following a claim comma', () => {
+    expect(extract('简报已生成，文件在工作目录下的 `brief.docx`。')).toEqual(['brief.docx']);
+  });
+
   it('extracts bare path tokens with CJK segments', () => {
     const text = '已生成 output/周报.html 和 dist/site/index.html。';
     expect(extract(text)).toEqual(['output/周报.html', 'dist/site/index.html']);

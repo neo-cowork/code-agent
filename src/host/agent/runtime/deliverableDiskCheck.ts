@@ -133,7 +133,9 @@ function extractClaimedDeliverablePaths(text: string): string[] {
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
     .replace(/[a-zA-Z][\w.-]*:\d+\S*/g, ' ')
-    .replace(/```[\s\S]*?```/g, '\n');
+    .replace(/```[\s\S]*?```/g, '\n')
+    // 交付动词与紧随其后的文件位置常被逗号隔开，其他子句仍保持独立。
+    .replace(/[，,]\s*(?=(?:文件|文档|产物)(?:位置|路径|在|为|：|:))/g, ' ');
   const found: string[] = [];
   for (const clause of prose.split(CLAUSE_BOUNDARY)) {
     if (!CLAIM_VERB_PATTERN.test(clause) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
