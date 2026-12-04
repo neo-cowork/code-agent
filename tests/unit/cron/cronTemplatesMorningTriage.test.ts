@@ -163,3 +163,34 @@ describe('晨间分诊模板（morning-triage）', () => {
     });
   });
 });
+
+// 晨间分诊缺省紧急判据（N-FIX-CRON-MORNING-TRIAGE-REALRUN-REALRUN）：模板自带判据，
+// 走现成的 urgencyCriteria 通知门——can_wait/fyi 的早晨不弹完成通知。判据原文逐字钉住。
+const ZH_URGENCY_RULE =
+  '今天之内必须由我本人回复、决定或到场的事（例如今天截止的事项）才算今天必须处理；只有这类事才通知我';
+const EN_URGENCY_RULE =
+  'Only things I must personally reply to, decide on, or attend today (for example, anything due today) count as must-do today; notify me only for these';
+
+describe('晨间分诊模板缺省紧急判据', () => {
+  it.each([
+    ['zh', {}, ZH_URGENCY_RULE],
+    ['zh', { roleId: 'assistant-lin' }, ZH_URGENCY_RULE],
+    ['en', {}, EN_URGENCY_RULE],
+    ['en', { roleId: 'assistant-lin' }, EN_URGENCY_RULE],
+  ] as const)('%s 草稿 %j 带缺省判据，buildCronJobInput 落成 action.urgencyCriteria', (language, values, rule) => {
+    const draft = template('morning-triage').generate({ ...values }, language);
+    expect(draft.agentUrgencyCriteria).toBe(rule);
+
+    const input = buildCronJobInput(draft);
+    expect(input.action).toMatchObject({ type: 'agent', urgencyCriteria: rule });
+    if (input.action.type === 'agent') expect(input.action.notifyWhen).toBeUndefined();
+  });
+
+  it('只有晨间分诊带缺省判据，其余模板草稿不带', () => {
+    for (const tpl of CRON_TEMPLATES.filter((t) => t.id !== 'morning-triage')) {
+      for (const language of ['zh', 'en'] as const) {
+        expect(tpl.generate({}, language).agentUrgencyCriteria, `${tpl.id} ${language}`).toBe('');
+      }
+    }
+  });
+});

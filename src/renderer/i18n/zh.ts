@@ -9,9 +9,9 @@ import { chatTranscriptZh } from './chatTranscript';
 import { attachmentPreviewZh } from './attachmentPreview'; import { chatImageAnnotateZh } from './chatImageAnnotate';
 import { chatInputZh } from './chatInput';
 import { backgroundPanelZh } from './backgroundPanel';
-import { voiceZh } from './voice'; import { cronWorkingFolderZh } from './cronWorkingFolder'; import { cronWakeCadenceZh } from './cronWakeCadence';
+import { voiceZh } from './voice'; import { cronWorkingFolderZh } from './cronWorkingFolder'; import { cronWakeCadenceZh } from './cronWakeCadence'; import { cronDeniedReplayZh } from './cronDeniedReplay'; import { cronMailAccessZh } from './cronMailAccess';
 import { sidebarZh } from './sidebar';
-import { cronCenterZh } from './cronCenter';
+import { cronCenterZh } from './cronCenter'; import { cronPreapprovalZh } from './cronPreapproval';
 import { cronScheduleEstimateZh } from './cronScheduleEstimate';
 import { deliveryExperienceZh } from './deliveryExperience';
 import { previewWorkspaceZh } from './previewWorkspace';
@@ -22,7 +22,7 @@ import { planApprovalZh } from './planApproval';
 import { taskStatusPanelsZh } from './taskStatusPanels';
 import { noticesZh } from './notices';
 import { serverConnectionZh } from './serverConnection';
-import { envAssistZh } from './envAssist'; import { guiTakeoverZh } from './guiTakeover';
+import { envAssistZh } from './envAssist'; import { guiTakeoverZh } from './guiTakeover'; import { mcpAppViewZh } from './mcpAppView';
 import { agentErrorZh } from './agentError';
 import { labZh } from './lab';
 import { labGpt1Zh } from './labGpt1';
@@ -952,7 +952,7 @@ export const zh = {
   ...backgroundPanelZh,
   ...voiceZh,
   ...sidebarZh,
-  ...cronScheduleEstimateZh, ...cronCenterZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh,
+  ...cronScheduleEstimateZh, ...cronCenterZh, ...cronPreapprovalZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh, ...cronDeniedReplayZh, ...cronMailAccessZh,
   ...previewWorkspaceZh,
   ...deliveryExperienceZh,
   ...modalPrimitivesZh,
@@ -961,7 +961,7 @@ export const zh = {
   ...planApprovalZh,
   ...taskStatusPanelsZh,
   ...noticesZh,
-  ...serverConnectionZh, ...agentErrorZh, env: envAssistZh, guiTakeover: guiTakeoverZh,
+  ...serverConnectionZh, ...agentErrorZh, env: envAssistZh, guiTakeover: guiTakeoverZh, mcpAppView: mcpAppViewZh,
   ...labZh,
   ...labGpt1Zh,
   ...labNanogptZh,

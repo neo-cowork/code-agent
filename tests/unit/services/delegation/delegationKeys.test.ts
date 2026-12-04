@@ -16,15 +16,15 @@ describe('delegationKeys', () => {
       action: 'delegate_existing' as const,
       targetIdentity: 'session:target-1',
     };
-    expect(deriveSubmissionKey(input)).toBe(deriveSubmissionKey(input));
-
     const payload = {
       action: 'delegate_existing' as const,
       targetIdentity: 'session:target-1',
       content: 'do the thing',
       attachmentRefs: [{ id: 'att-1', path: '/tmp/a.png' }],
     };
-    expect(deriveActionFingerprint(payload)).toBe(deriveActionFingerprint(payload));
+    const actionFingerprint = deriveActionFingerprint(payload);
+    expect(actionFingerprint).toBe(deriveActionFingerprint(payload));
+    expect(deriveSubmissionKey({ ...input, actionFingerprint })).toBe(deriveSubmissionKey({ ...input, actionFingerprint }));
   });
 
   it('submissionKey 带 sdk_ 前缀且取 32 hex', () => {
@@ -33,6 +33,7 @@ describe('delegationKeys', () => {
       originTurnId: 'turn-1',
       action: 'delegate_existing',
       targetIdentity: 'session:target-1',
+      actionFingerprint: 'c6d44794290ad55c40b8720c94dbdce6fbbeb779f2672b26d9fae47f95527041',
     });
     expect(key.startsWith('sdk_')).toBe(true);
     expect(key).toMatch(/^sdk_[0-9a-f]{32}$/);
@@ -47,27 +48,20 @@ describe('delegationKeys', () => {
       .toBe('delegation:d-1');
   });
 
-  it('同发起轮同目标改正文：同 key 不同 fingerprint', () => {
+  it('same origin, turn and target: different text gets a different key, identical text reuses the key', () => {
     const keyInput = {
       originSessionId: 'origin-1',
       originTurnId: 'turn-1',
       action: 'delegate_existing' as const,
       targetIdentity: 'session:target-1',
     };
-    const firstKey = deriveSubmissionKey(keyInput);
-    const secondKey = deriveSubmissionKey({ ...keyInput, originTurnId: 'turn-2' });
+    const keyForText = (content: string) => deriveSubmissionKey({
+      ...keyInput,
+      actionFingerprint: deriveActionFingerprint({ ...keyInput, content, attachmentRefs: [] }),
+    });
 
-    expect(deriveSubmissionKey(keyInput)).toBe(firstKey);
-    expect(secondKey).not.toBe(firstKey);
-
-    const base = {
-      action: 'delegate_existing' as const,
-      targetIdentity: 'session:target-1',
-    };
-    const fp1 = deriveActionFingerprint({ ...base, content: '第一版正文', attachmentRefs: [] });
-    const fp2 = deriveActionFingerprint({ ...base, content: '改过的正文', attachmentRefs: [] });
-    expect(fp1).not.toBe(fp2);
-    expect(fp1).toHaveLength(64);
+    expect(keyForText('第一版正文')).toBe(keyForText('第一版正文'));
+    expect(keyForText('第一版正文')).not.toBe(keyForText('改过的正文'));
   });
 
   it('载荷指纹覆盖 content 与附件引用（id/路径），附件顺序无关', () => {
@@ -124,20 +118,22 @@ describe('delegationKeys 金向量（D5 字节级公式，字面量钉死）', (
   // 期望值是按 ADR-072 D5 公式手工预计算的常量，不经过被测代码：
   // 分隔符、字段顺序、canonical JSON 布局、截断长度任一漂移都会在这里先红。
 
-  it('submissionKey = sdk_ + sha256(origin\\0turn\\0action\\0targetIdentity) 前 32 hex', () => {
+  it('submissionKey = sdk_ + sha256(origin\\0turn\\0action\\0targetIdentity\\0actionFingerprint) 前 32 hex', () => {
     expect(deriveSubmissionKey({
       originSessionId: 'origin-1',
       originTurnId: 'turn-1',
       action: 'delegate_existing',
       targetIdentity: 'session:target-1',
-    })).toBe('sdk_31c317a16a8c081b7d35d382fb0dab59');
+      actionFingerprint: 'c6d44794290ad55c40b8720c94dbdce6fbbeb779f2672b26d9fae47f95527041',
+    })).toBe('sdk_80ebc0da75150a53941ca56565a16c97');
     // 换一个字段（turn）→ 不同摘要：字段真的进了哈希。
     expect(deriveSubmissionKey({
       originSessionId: 'origin-1',
       originTurnId: 'turn-2',
       action: 'delegate_existing',
       targetIdentity: 'session:target-1',
-    })).not.toBe('sdk_31c317a16a8c081b7d35d382fb0dab59');
+      actionFingerprint: 'c6d44794290ad55c40b8720c94dbdce6fbbeb779f2672b26d9fae47f95527041',
+    })).not.toBe('sdk_80ebc0da75150a53941ca56565a16c97');
   });
 
   it('fingerprint = sha256(action\\0targetIdentity\\0canonicalJson)，对象键按字典序（字面量×3）', () => {

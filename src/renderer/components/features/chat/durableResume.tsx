@@ -6,19 +6,29 @@ import { toast } from '../../../hooks/useToast';
 import { useI18n } from '../../../hooks/useI18n';
 import { ConfirmDialog } from '../../composites/ConfirmDialog';
 import type { DurableResumeState } from '@shared/contract/session';
+import { isModelEnvBlockerClass } from '@shared/contract/envAssist';
 import { useEnvParkedCardOpen, useEnvTargetLabel } from '../../../hooks/useEnvParkedTarget';
 import { selectComposerStatusBarActive, useComposerNoticeStore } from '../../../stores/composerNoticeStore';
 
-type ParkedResume = { mode: string; canContinue: boolean; interruptCause?: string; quotaWait?: unknown };
+type ParkedResume = {
+  mode: string;
+  canContinue: boolean;
+  interruptCause?: string;
+  quotaWait?: unknown;
+  runId?: string;
+  envBlocked?: DurableResumeState['envBlocked'];
+};
 
 /** 停靠待「继续」：投影可能滞后于运行态，本轮已在跑时一律让位给「停止」。 */
 export function isParkedForUser(resume: ParkedResume | undefined, turnActive: boolean): boolean {
   return resume?.mode === 'continue' && resume.canContinue && !turnActive;
 }
 
-/** 环境授权停车会在授权后自动续做，手动「继续」只会误导（N-FIX-STEP-HEADER-AND-STOPPED-ROW-REPEAT ⑤）。 */
-function shouldShowDurableContinue(resume: ParkedResume | undefined, turnActive: boolean): boolean {
-  return isParkedForUser(resume, turnActive) && resume?.interruptCause !== 'env_blocked';
+/** 环境授权停车会在授权后自动续做，手动「继续」只会误导（N-FIX-STEP-HEADER-AND-STOPPED-ROW-REPEAT ⑤）；模型切换确认后若续跑失败导致卡已收起但仍停靠，恢复手动「继续」。 */
+function shouldShowDurableContinue(resume: ParkedResume | undefined, turnActive: boolean, envCardOpen = true): boolean {
+  if (!isParkedForUser(resume, turnActive)) return false;
+  if (resume?.interruptCause !== 'env_blocked') return true;
+  return Boolean(resume.envBlocked && isModelEnvBlockerClass(resume.envBlocked.class) && resume.envBlocked.class !== 'offline' && !envCardOpen);
 }
 
 /**
@@ -60,10 +70,13 @@ export function useDurableContinueVisible(
   turnActive: boolean,
 ): boolean {
   const hasResume = Boolean(resume);
+  const envCardOpen = useEnvParkedCardOpen(
+    resume?.runId ? { interruptCause: resume.interruptCause as DurableResumeState['interruptCause'], runId: resume.runId } : undefined,
+  );
   useEffect(() => {
     if (hasResume) void useSessionStore.getState().loadSessions({ silent: true });
   }, [turnActive, hasResume]);
-  return shouldShowDurableContinue(resume, turnActive);
+  return shouldShowDurableContinue(resume, turnActive, envCardOpen);
 }
 
 export function useDurableResumeContinuation(sessionId?: string | null): () => Promise<void> {
@@ -123,7 +136,9 @@ export const DurableParkedNotice: React.FC<{ interruptCause?: string; envBlocked
   const target = useEnvTargetLabel(envBlocked);
   const s = t.durableStopped;
   const text = interruptCause === 'env_blocked'
-    ? (envBlocked?.class === 'login_expired'
+    ? (envBlocked && isModelEnvBlockerClass(envBlocked.class) && envBlocked.class !== 'offline'
+      ? s.envWaitingModel
+      : envBlocked?.class === 'login_expired'
       ? s.loginWaiting.replace('{target}', target ?? s.loginTargetFallback)
       : (envBlocked?.class === 'runtime_missing' ? s.envPreparing : s.envWaiting).replace('{target}', target ?? s.envTargetFallback))
     : interruptCause === 'user_stop' ? s.userStop

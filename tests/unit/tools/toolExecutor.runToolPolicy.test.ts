@@ -90,6 +90,29 @@ describe('ToolExecutor run tool policy gate (--tools/--disallowed-tools)', () =>
     expect(resolverState.execute).not.toHaveBeenCalled();
   });
 
+  it('denies Read before dispatch for an empty guest list and keeps trusted Read available', async () => {
+    resolverState.getDefinition.mockReturnValue({
+      name: 'Read',
+      description: 'read a file',
+      inputSchema: { type: 'object', properties: { file_path: { type: 'string' } } },
+      requiresPermission: false,
+      permissionLevel: 'read',
+    });
+    const executor = new ToolExecutor({ requestPermission: async () => true, workingDirectory: '/tmp' });
+    const options = { sessionId: 'guest-tool-policy', allowedToolNames: [] };
+    const args = { file_path: '/tmp/guest-tool-policy.txt' };
+    const result = await executor.execute('Read', args, {
+      ...options,
+      channelGuest: { senderId: 'guest', trustVia: 'pairing' },
+      skillBoundaryAllowedTools: ['Read'],
+    });
+
+    expect(result).toMatchObject({ success: false, metadata: { code: 'TOOL_DISABLED_FOR_RUN' } });
+    expect(resolverState.execute).not.toHaveBeenCalled();
+    expect((await executor.execute('Read', args, options)).success).toBe(true);
+    expect(resolverState.execute).toHaveBeenCalledTimes(1);
+  });
+
   it('allowlist 内工具正常放行（兜底闸不误伤）', async () => {
     const executor = new ToolExecutor({
       requestPermission: async () => true,

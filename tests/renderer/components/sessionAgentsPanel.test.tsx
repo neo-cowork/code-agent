@@ -387,7 +387,7 @@ describe('SessionAgentsPanel', () => {
     expect(screen.getByTestId('agents-panel-merge-state').textContent).toBe('一个代理卡住了在等你');
   });
 
-  it('审批点名的代理行显示需要授权', async () => {
+  it('审批点名的代理行显示等你确认', async () => {
     appState.pendingPermissionSessionId = 'session-1';
     appState.pendingPermissionRequest = { agentId: 'agent-blocked', resolved: false };
     mockTree(snapshotOf([
@@ -395,7 +395,7 @@ describe('SessionAgentsPanel', () => {
     ]));
 
     render(<SessionAgentsPanel />);
-    expect((await screen.findByTestId('agents-panel-status-agent-blocked')).textContent).toBe('需要授权');
+    expect((await screen.findByTestId('agents-panel-status-agent-blocked')).textContent).toBe('等你确认');
   });
 
   it('delegate_task 后台任务成 kind task 行，带「后台」badge', async () => {
@@ -746,7 +746,7 @@ describe('SessionAgentsPanel', () => {
     useSwarmStore.setState({ agents: [liveAgentState({ contextSnapshot: liveSnapshot(Date.now() - 130_000) })] });
 
     render(<SessionAgentsPanel />);
-    expect((await screen.findByTestId('agents-panel-status-researcher')).textContent).toBe('需要授权');
+    expect((await screen.findByTestId('agents-panel-status-researcher')).textContent).toBe('等你确认');
     expect(screen.queryByTestId('agents-panel-quiet-researcher')).toBeNull();
   });
 
@@ -812,7 +812,7 @@ describe('SessionAgentsPanel', () => {
     mockTree(snapshotOf([treeNode({ updatedAt: Date.now() - 130_000 })]));
 
     render(<SessionAgentsPanel />);
-    expect((await screen.findByTestId('agents-panel-status-agent-9')).textContent).toBe('需要授权');
+    expect((await screen.findByTestId('agents-panel-status-agent-9')).textContent).toBe('等你确认');
     expect(screen.queryByTestId('agents-panel-quiet-agent-9')).toBeNull();
   });
 
@@ -831,7 +831,7 @@ describe('SessionAgentsPanel', () => {
       useSwarmStore.setState({ agents: [liveAgentState({ contextSnapshot: liveSnapshot(Date.now() - 130_000) })] });
 
       render(<SessionAgentsPanel />);
-      expect((await screen.findByTestId('agents-panel-status-researcher')).textContent).toBe('需要授权');
+      expect((await screen.findByTestId('agents-panel-status-researcher')).textContent).toBe('等你确认');
       const tick = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms); }); };
 
       for (let i = 0; i < 60; i += 1) {

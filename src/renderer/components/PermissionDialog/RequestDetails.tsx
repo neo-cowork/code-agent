@@ -20,6 +20,7 @@ import { resolveHostReasonCopy } from '../../utils/hostReasonPresentation';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { isDangerousRequestShape, isSafeDefaultDeny } from './permissionPresentation';
 import { describeApproval } from './describeApproval';
+import { excelApprovalFilePath } from './excelApprovalPresentation';
 import { formatFilePath, resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { describeRoleSettingChange } from './roleSettingRows';
 import { ConnectorWriteDisclosure } from './ConnectorWriteDisclosure';
@@ -133,8 +134,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         : null}
     </p>;
   }
-  // 兼容旧版 API：path -> filePath
-  const filePath = details.filePath || details.path;
+  // 兼容旧版 API：path -> filePath；Excel 卡的工作簿路径在 file_path / output_path。
+  const filePath = details.filePath || details.path || (kind === 'excel_workbook' ? excelApprovalFilePath(request) : undefined);
 
   // ADR-067 D3：peer 消息触发的动作必须在卡上标明来源（写回分支同样适用）。
   const peerOriginNotice = details.triggeredByAgentMessage ? (
@@ -278,7 +279,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       )}
 
       {/* 确认门控 非 diff 预览（命令/网络/通用） */}
-      {details.preview && details.preview.type !== 'diff' && !(details.preview.type === 'command' && details.command) && (
+      {/* Excel 卡的问句与「文件」行已说清楚，通用逐参数预览会把内部动作名（automate / run_macro）带上卡。 */}
+      {details.preview && details.preview.type !== 'diff' && kind !== 'excel_workbook' && !(details.preview.type === 'command' && details.command) && (
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
             && !(details.preview.type === 'generic' && details.preview.summary.includes(request.tool)) && (

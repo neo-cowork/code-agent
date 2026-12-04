@@ -10,6 +10,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
+import { WHISPER_DEFAULT_MODEL, WHISPER_LEGACY_DEFAULT_MODEL_FILE } from '@shared/constants/voice';
 import { getHomeDir } from '../../config/configPaths';
 import { meetsMinDarwinRelease, RUNTIME_ASSET_DEFINITIONS } from '../../runtime/runtimeAssetRegistry';
 import { resolveManagedRuntimeAssetPath } from '../../runtime/runtimeAssetResolver';
@@ -97,20 +98,67 @@ export function findWhisperBinary(
   return null;
 }
 
-/**
- * 找 whisper 模型文件，前置检查和真实转写都走这里，两边读到的永远是同一份。
- * 目录跟着 getHomeDir（设了 CODE_AGENT_HOME 就用它）；有首选文件名且存在就用它，
- * 否则用目录里任意一个 ggml-*.bin。
- */
-export function findWhisperModel(preferredName?: string, homeDir: string = getHomeDir()): string | null {
-  const dir = path.join(homeDir, '.cache', 'whisper');
+const modelLogger = createLogger('WhisperModel');
+let lastFallback: { requested: string; used: string } | undefined;
+
+export function getWhisperModelDir(homeDir: string = getHomeDir()): string {
+  return path.join(homeDir, '.cache', 'whisper');
+}
+
+function usableModelBytes(filePath: string, fileName: string): number | null {
   try {
-    if (preferredName && fs.existsSync(path.join(dir, preferredName))) return path.join(dir, preferredName);
-    const fallback = fs.readdirSync(dir).find((f) => f.startsWith('ggml-') && f.endsWith('.bin'));
-    return fallback ? path.join(dir, fallback) : null;
+    const stat = fs.statSync(filePath);
+    if (typeof stat.isFile === 'function' && !stat.isFile()) return null;
+    const size = stat.size;
+    if (typeof size !== 'number' || size <= 0) return null;
+    if (fileName === WHISPER_DEFAULT_MODEL.fileName && size !== WHISPER_DEFAULT_MODEL.byteSize) return null;
+    return size;
   } catch {
     return null;
   }
+}
+
+function chooseInstalledModel(dir: string): string | null {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const usable = names.filter((name) => (
+    name.startsWith('ggml-')
+    && name.endsWith('.bin')
+    && usableModelBytes(path.join(dir, name), name) !== null
+  ));
+  if (usable.length === 0) return null;
+  if (usable.includes(WHISPER_LEGACY_DEFAULT_MODEL_FILE)) return WHISPER_LEGACY_DEFAULT_MODEL_FILE;
+  return [...usable].sort((left, right) => {
+    const delta = (usableModelBytes(path.join(dir, right), right) ?? 0)
+      - (usableModelBytes(path.join(dir, left), left) ?? 0);
+    return delta || left.localeCompare(right);
+  })[0] ?? null;
+}
+
+/**
+ * 找 whisper 模型文件，前置检查和真实转写都走这里。
+ * 点名的文件尺寸合格就用它。当前默认文件缺失或大小不对时，才改用已装好的旧默认模型；
+ * 其它点名找不到就返回 null，不拿目录里另一个文件顶上。
+ */
+export function findWhisperModel(preferredName?: string, homeDir: string = getHomeDir()): string | null {
+  const dir = getWhisperModelDir(homeDir);
+  if (preferredName) {
+    const exact = path.join(dir, preferredName);
+    if (usableModelBytes(exact, preferredName) !== null) return exact;
+    if (preferredName !== WHISPER_DEFAULT_MODEL.fileName) return null;
+  }
+  const chosen = chooseInstalledModel(dir);
+  if (!chosen) return null;
+  if (preferredName && preferredName !== chosen
+    && (lastFallback?.requested !== preferredName || lastFallback.used !== chosen)) {
+    lastFallback = { requested: preferredName, used: chosen };
+    modelLogger.warn('Using an installed Whisper model in place of the requested model', lastFallback);
+  }
+  return path.join(dir, chosen);
 }
 
 /** 模型目录里有没有任何 ggml-*.bin（有程序没模型同样转不了字） */

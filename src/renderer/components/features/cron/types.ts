@@ -15,6 +15,7 @@ import type {
 } from '@shared/contract';
 import { validateEventScheduleConstraints } from '@shared/cronEventValidation';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
+import { isIncompleteCronResult } from '@shared/cronRunDigest';
 import { CRON_AGENT_TYPES, CRON_EVENT_TRIGGER } from '@shared/constants';
 import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } from '@shared/cronHumanize';
 import { redactCommandKeywordSecrets, redactCredentialText } from '@shared/security/secretPatterns';
@@ -714,7 +715,7 @@ export function prettyJson(value: unknown): string {
 /** Shared localized verdict for run rows, run details and latest-run summaries. */
 export function getLatestExecutionStatus(
   execution: CronJobExecution | null | undefined,
-  copy: { status: Record<CronJobStatus | 'none', string>; permissionDeniedBadge: string },
+  copy: { status: Record<CronJobStatus | 'none', string>; permissionDeniedBadge: string; incompleteBadge: string },
   wakeCopy?: { skippedBadge: string },
 ): { label: string; className: string } {
   if (!execution) {
@@ -725,6 +726,9 @@ export function getLatestExecutionStatus(
   }
   if (wakeCopy && readWakeSkipFromResult(execution.result)) {
     return { label: wakeCopy.skippedBadge, className: 'text-zinc-300 bg-zinc-500/10' };
+  }
+  if (execution.status === 'completed' && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)) {
+    return { label: copy.incompleteBadge, className: 'text-badge-warning bg-amber-500/10' };
   }
   return { label: copy.status[execution.status], className: getExecutionStatusMeta(execution.status).className };
 }

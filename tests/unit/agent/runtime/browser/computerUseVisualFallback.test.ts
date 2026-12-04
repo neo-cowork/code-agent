@@ -87,7 +87,7 @@ describe('runComputerUseVisualFallback', () => {
     });
     expect(result.checks.join('\n')).toContain('browser visual smoke fell back to Computer Use desktop surface');
     expect(execFileMock).toHaveBeenCalledWith('open', ['-a', 'Safari', '/tmp/corgi-adventure.html'], { timeout: 8000 }, expect.any(Function));
-    expect(observeMock).toHaveBeenCalledWith({ includeScreenshot: true });
+    expect(observeMock).toHaveBeenCalledWith({ includeScreenshot: true, consent: 'may-prompt' });
   });
 
   it('can be disabled explicitly for non-interactive environments', async () => {

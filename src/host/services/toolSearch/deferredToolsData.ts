@@ -481,7 +481,7 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
   { name: 'feishuMinutesRead', shortDescription: '读一条飞书妙记的转写、AI 摘要和待办', tags: ['planning', 'search'], aliases: ['Feishu Minutes transcript', 'read lark minutes', '妙记转写', '妙记逐字稿', '妙记链接'], source: 'builtin' },
   {
     name: 'mail',
-    shortDescription: '读取 macOS Mail 中的本地邮件账户、邮箱和邮件内容',
+    shortDescription: '读取邮件账户和邮件，包括直接连接的邮箱',
     tags: ['planning', 'search'],
     aliases: ['mail', 'email', 'mailbox', 'read email'],
     source: 'builtin',
@@ -495,7 +495,7 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
   },
   {
     name: 'mail_send',
-    shortDescription: '通过 macOS Mail 发送真实邮件',
+    shortDescription: '发送真实邮件，也可从直接连接的邮箱发出',
     tags: ['planning'],
     aliases: ['send email', 'mail send', 'send mail'],
     source: 'builtin',
@@ -1125,6 +1125,14 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     shortDescription: '把本地文件放进资料库（面板里可见，之后可钉到对话）',
     tags: ['file'],
     aliases: ['library_add', '资料库', '放进资料库', '入库', '归档', 'library', 'add to library'],
+    source: 'builtin',
+  },
+  {
+    name: 'propose_skill',
+    shortDescription: '用户描述工作流程并要求先预览、确认后再保存为技能时，起草待确认的技能草稿',
+    tags: ['planning', 'file'],
+    aliases: ['技能草稿', '先预览技能', '预览草稿', '存成技能', 'draft skill', 'preview skill', 'propose skill'],
+    omitFromPromptSummary: true,
     source: 'builtin',
   },
   {

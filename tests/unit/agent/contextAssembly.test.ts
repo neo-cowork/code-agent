@@ -655,9 +655,9 @@ describe('ContextAssembly.buildModelMessages()', () => {
     },
     {
       category: '后台辅助块',
-      marker: '你已经在一个独立后台任务槽里，必须亲自执行这件任务。',
+      marker: '你已经在一个独立的后台任务里，必须亲自执行这件任务。',
       block: [
-        '你已经在一个独立后台任务槽里，必须亲自执行这件任务。',
+        '你已经在一个独立的后台任务里，必须亲自执行这件任务。',
         '禁止调用、搜索或建议 Task、TaskManager、spawn_agent、AgentSpawn、delegate_task、steer_task、cancel_task、task_status 等任务拆分或指挥台工具；上层已经完成任务拆分。',
       ].join('\n'),
       liveVoice: false,
@@ -1006,6 +1006,19 @@ describe('ContextAssembly.buildModelMessages()', () => {
     expect(listMemoryInjectionTraces({ sessionId: 'session-memory-off-semantic-reference' })).toEqual([]);
   });
 
+  it('keeps memoryMode off from reading cross-session usage metadata', async () => {
+    vi.mocked(buildSessionMetadataBlock).mockResolvedValue('<session_metadata>Total sessions: 12</session_metadata>');
+    const ctx = buildRuntimeContext({
+      memoryMode: 'off',
+      messages: [buildMessage('user-memory-off-usage-stats', 'user', '把会议纪要整理成三条要点')],
+    });
+
+    const modelMessages = await new ContextAssembly(ctx as never).buildModelMessages();
+
+    expect(buildSessionMetadataBlock).not.toHaveBeenCalled();
+    expect(modelMessages.map((message) => String(message.content)).join('\n')).not.toContain('<session_metadata>');
+  });
+
   it('does not append runtime-only prompt blocks past the system prompt budget', async () => {
     vi.mocked(getPromptForTask).mockReturnValueOnce('base '.repeat(5900));
 
@@ -1074,6 +1087,28 @@ describe('ContextAssembly.buildModelMessages()', () => {
       expect(droppedBlocks).not.toContain('deferred tools');
     } finally {
       process.env.CODE_AGENT_MAX_SYSTEM_PROMPT_TOKENS = '6000';
+    }
+  });
+
+  // 通道访客轮（N-FIX-GUEST-DENIED-TOOL-REPLY）：能力发现块只宣传访客名单里的工具；
+  // 非访客轮（含带白名单的指挥台前台面）照旧，不传 onlyAllowed。
+  it('asks the deferred-tool summary for allowlisted tools only in a channel guest turn', async () => {
+    const allowlist = ['ToolSearch', 'Read', 'ReadDocument'];
+    for (const [channelGuest, onlyAllowed] of [
+      [{ senderId: '7654321', trustVia: 'allowlist' }, true],
+      [undefined, false],
+    ] as const) {
+      vi.mocked(getDeferredToolsSummary).mockClear();
+      const ctx = buildRuntimeContext({
+        enableToolDeferredLoading: true,
+        allowedToolNames: allowlist,
+        channelGuest,
+        messages: [buildMessage(`user-guest-${onlyAllowed}`, 'user', '你能帮我做些什么？')],
+      });
+      await new ContextAssembly(ctx as never).buildModelMessages();
+      const call = vi.mocked(getDeferredToolsSummary).mock.calls.at(-1);
+      expect(call?.[1]).toEqual(allowlist);
+      expect(call?.[3] === true).toBe(onlyAllowed);
     }
   });
 

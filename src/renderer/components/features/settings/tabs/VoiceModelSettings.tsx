@@ -15,6 +15,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, Plus } from 'lucide-react';
+import { WHISPER_DEFAULT_MODEL } from '@shared/constants/voice';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { AppSettings, SpeechInputSettings, CustomRealtimeVoiceProviderSettings } from '@shared/contract';
 import { DEFAULT_SPEECH_INPUT_SETTINGS, VOICE_INPUT_SETTINGS_UPDATED_EVENT } from '@shared/contract';
@@ -33,6 +34,7 @@ const logger = createLogger('VoiceModelSettings');
 
 // 本地 whisper-cpp 转写模型白名单（从 VoiceInputSettings 搬来，唯一渲染处）
 const TRANSCRIPTION_MODEL_OPTIONS = [
+  { id: WHISPER_DEFAULT_MODEL.fileName },
   { id: 'ggml-large-v3-turbo.bin', label: 'large-v3-turbo' },
   { id: 'ggml-large-v3.bin', label: 'large-v3' },
   { id: 'ggml-medium.bin', label: 'medium' },
@@ -379,7 +381,7 @@ export const VoiceModelSettings: React.FC = () => {
               className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-accent-accessible"
             >
               {TRANSCRIPTION_MODEL_OPTIONS.map((option) => (
-                <option key={option.id} value={option.id}>{option.label}</option>
+                <option key={option.id} value={option.id}>{option.label ?? modelText.transcriptionDefaultModel}</option>
               ))}
             </select>
             <p className="text-xs text-zinc-500">{modelText.transcriptionModelNote}</p>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_SKILLS } from '../../../../src/host/services/skills/builtinSkills';
 import { resolveSkillInvocationFromSkills } from '../../../../src/host/services/skills/skillInvocationResolver';
-import { buildDelegatedTaskPrompt } from '../../../../src/host/services/commandCenter/delegationGuidance';
+import { bouncedExcelCallsNote, buildDelegatedTaskPrompt } from '../../../../src/host/services/commandCenter/delegationGuidance';
 
 // 守门：机器拼装的委派后台提示词的静态句子不得命中任何内置技能别名。
 // 别名一旦命中，后台任务会被误注入该技能（首例：静态句里的 "scope" 命中
@@ -15,6 +15,10 @@ describe('delegated prompt static text vs builtin skill aliases (gate)', () => {
   const promptShapes: Array<[label: string, prompt: string]> = [
     ['without original request', buildDelegatedTaskPrompt(NEUTRAL_PLAN)],
     ['with neutral original request', buildDelegatedTaskPrompt(NEUTRAL_PLAN, NEUTRAL_ORIGINAL_REQUEST)],
+    // 前台被打回的 Excel 调用随交接附上：附注的静态句同样不得命中技能别名（参数用中性值）。
+    ['with a bounced spreadsheet call', buildDelegatedTaskPrompt(`${NEUTRAL_PLAN}${bouncedExcelCallsNote([{ action: 'a' }])}`, NEUTRAL_ORIGINAL_REQUEST)],
+    ['with two bounced spreadsheet calls', buildDelegatedTaskPrompt(`${NEUTRAL_PLAN}${bouncedExcelCallsNote([{ action: 'a' }, { action: 'b' }])}`, NEUTRAL_ORIGINAL_REQUEST)],
+    ['with only a bounced availability check', buildDelegatedTaskPrompt(`${NEUTRAL_PLAN}${bouncedExcelCallsNote([])}`, NEUTRAL_ORIGINAL_REQUEST)],
   ];
 
   for (const [label, prompt] of promptShapes) {

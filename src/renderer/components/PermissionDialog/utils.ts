@@ -18,6 +18,7 @@ import {
 import type { Translations } from '../../hooks/useI18n';
 import type { PermissionType, PermissionConfig } from './types';
 import { formatPathForDisplay } from '../../utils/formatPathForDisplay';
+import { hasRmRecursiveOrForce } from '@shared/rmDangerFlags';
 
 /** 卡片类型标题的唯一出口：全部走 i18n，utils 里不留任何语言字面量；未登记类型落中性标题。 */
 export function getPermissionTitle(type: PermissionType, p: Translations['decisionCard']['permission']): string {
@@ -108,7 +109,6 @@ const NEUTRAL_PERMISSION_CONFIG: PermissionConfig = {
 // 危险命令检测模式
 const DANGEROUS_PATTERNS = [
   // 删除相关
-  /rm\s+-rf/i,
   /rm\s+.*--no-preserve-root/i,
   /sudo\s+rm/i,
   /rm\s+-r\s+\/(?!\w)/i, // rm -r / 但不匹配 rm -r /path
@@ -153,7 +153,7 @@ const DANGEROUS_PATTERNS = [
 // 检测命令是否危险
 export function isDangerousCommand(command?: string): boolean {
   if (!command) return false;
-  return DANGEROUS_PATTERNS.some((pattern) => pattern.test(command));
+  return hasRmRecursiveOrForce(command) || DANGEROUS_PATTERNS.some((pattern) => pattern.test(command));
 }
 
 export interface ApprovalPathContext {

@@ -7,6 +7,7 @@ type ReplyEgressLeakCategory =
   | InternalTextFormat
   | 'invented_cause'
   | 'command_handoff'
+  | 'raw_execution_detail'
   | 'mechanism_talk'
   | 'english_reply_to_zh';
 
@@ -38,6 +39,15 @@ const MECHANISM_TALK_REGEXES: readonly RegExp[] = [
   /\bthis\s+(?:turn|run)(?:'s)?\s+tools?\b.{0,20}\b(?:unavailable|disabled|not\s+available)\b/gi,
   /\b(?:unavailable|disabled|not\s+available)\s+(?:(?:in|for)\s+)?this\s+(?:turn|run)\b/gi,
   /\b(?:Bash|ToolSearch|AskUserQuestion|spawn_agent|delegate_task|browser_action|computer_use)\s+is\s+(?:disabled|unavailable|not\s+(?:available|part\s+of))\b/gi,
+  /(?:运行槽|槽位|本槽|另一个槽|工具面|终态|子代理权限策略)/g,
+];
+
+// Latin internal tokens that are normal in plain English replies, but indicate
+// engineering jargon leakage when mixed into a CJK reply.
+// Negative lookaround prevents matching hyphenated path/branch slugs (e.g. SLOT-LANE-SEED).
+const CJK_BOUND_MECHANISM_TALK_REGEXES: readonly RegExp[] = [
+  /(?<![A-Za-z0-9_./-])(?:lane|running|accepted)(?![A-Za-z0-9_/-])/gi,
+  /(?<![A-Za-z0-9_./-])Explorer(?![A-Za-z0-9_/-])/g,
 ];
 
 // Match a causal explanation about the assistant's attempted action, not permission documentation.
@@ -59,12 +69,30 @@ const COMMAND_HANDOFF_REGEXES: readonly RegExp[] = [
 
 const PERMISSION_SETTINGS_QUESTION_RE = /(?:权限|授权)[^。！？\n]{0,12}(?:设置|配置)|(?:设置|配置)[^。！？\n]{0,12}(?:权限|授权)|\bpermission\s+settings\b/i;
 
+const RAW_EXECUTION_DETAIL_REGEXES: readonly RegExp[] = [
+  // Log only the directory prefix: a full match could include a local account or filename.
+  /(?<![\w/.-])\/(?:Users\/|private\/|var\/folders\/|tmp(?:\/|(?=[\s`"'，。]|$)))/g,
+  /(?:退出码|\bexit code)\s*[:：]?\s*\d+\b/gi,
+  /\b(?:No such file or directory|fetch failed|ENOENT|ECONNREFUSED|SSL_ERROR_SYSCALL|command not found)\b/gi,
+];
+
+export function matchRawExecutionDetails(text: string): string[] {
+  return RAW_EXECUTION_DETAIL_REGEXES.flatMap((regex) => Array.from(text.matchAll(regex), ([match]) => match));
+}
+
 function userExplicitlyRequestsCommand(userText: string): boolean {
   // A request to perform an action (or "do not give me a command") is not a request for its command.
   const requests = userText.split(/[。！？.!?\n]/).filter((part) =>
     !/(?:不要|不用|别|不需要|无需).{0,12}(?:命令|指令)|\b(?:do not|don't|no need to)\b.{0,30}\bcommand\b/i.test(part));
   return requests.some((part) =>
     /(?:给我|发我|提供|告诉我|只要|索要)[^，。！？\n]{0,40}(?:命令|指令)|(?:命令|指令)[^，。！？\n]{0,16}(?:给我|发我)|(?:什么|哪条|哪个)(?:命令|指令)|\b(?:give|show|send)\s+me\b.{0,80}\bcommand\b|\b(?:what|which)\s+(?:is\s+the\s+)?command\b/i.test(part));
+}
+
+function userExplicitlyRequestsPath(userText: string): boolean {
+  const requests = userText.split(/[。！？!?\n]|(?<=\.)\s/).filter((part) =>
+    !/(?:不要|不用|别|不需要|无需).{0,12}路径|\b(?:do not|don't|no need to)\b.{0,30}\bpath\b/i.test(part));
+  return requests.some((part) =>
+    /(?:给我|发我|提供|告诉我|显示|贴出)[^，。！？\n]{0,32}(?:完整|绝对|全)路径|(?:完整|绝对|全)路径[^，。！？\n]{0,16}(?:是什么|在哪|多少|发我|给我)|\b(?:give|show|send|tell)\s+me\b.{0,80}\b(?:full|absolute)\s+(?:file\s+)?path\b|\bwhat(?:\s+is|'s)\s+(?:the\s+)?(?:full|absolute)\s+(?:file\s+)?path\b/i.test(part));
 }
 
 const EXPLICIT_ENGLISH_REQUEST_REGEXES: readonly RegExp[] = [
@@ -99,6 +127,8 @@ export function detectReplyEgressLeaks(
   }
 
   const userText = extractUserRequest(turnUserText);
+  const requestsCommand = userExplicitlyRequestsCommand(userText);
+  const allowsExecutionDetail = requestsCommand || userExplicitlyRequestsPath(userText);
   const categories: ReplyEgressLeakCategory[] = [];
   const matchedTokens: string[] = [];
 
@@ -116,8 +146,17 @@ export function detectReplyEgressLeaks(
   };
 
   for (const leak of detectInternalTextLeaks(outsideFences)) {
+    if (leak.format === 'temp_path' && allowsExecutionDetail) continue;
     addCategory(leak.format);
-    addToken(leak.sample);
+    // The legacy temp-path detector also returns the path body; avoid logging it here.
+    if (leak.format !== 'temp_path') addToken(leak.sample);
+  }
+
+  if (!allowsExecutionDetail) {
+    for (const match of matchRawExecutionDetails(outsideFences)) {
+      addCategory('raw_execution_detail');
+      addToken(match);
+    }
   }
 
   for (const regex of MECHANISM_TALK_REGEXES) {
@@ -129,6 +168,19 @@ export function detectReplyEgressLeaks(
       }
     }
     regex.lastIndex = 0;
+  }
+
+  if (CJK_CHAR_RE.test(outsideFences)) {
+    for (const regex of CJK_BOUND_MECHANISM_TALK_REGEXES) {
+      regex.lastIndex = 0;
+      for (const match of outsideFences.matchAll(regex)) {
+        if (match[0]) {
+          addCategory('mechanism_talk');
+          addToken(match[0]);
+        }
+      }
+      regex.lastIndex = 0;
+    }
   }
 
   // Keep causal shapes tied to an attempted action. Code examples have already been removed.
@@ -143,7 +195,7 @@ export function detectReplyEgressLeaks(
     }
   }
 
-  if (!userExplicitlyRequestsCommand(userText)) {
+  if (!requestsCommand) {
     for (const regex of COMMAND_HANDOFF_REGEXES) {
       for (const match of outsideFences.matchAll(regex)) {
         addCategory('command_handoff');

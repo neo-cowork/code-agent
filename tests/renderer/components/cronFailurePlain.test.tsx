@@ -266,6 +266,8 @@ describe('CronExecutionDetail 人话失败', () => {
   it.each([
     ['429 Too Many Requests', '服务商暂时限流，下次运行会自动再试', '立即重跑'],
     ['request timed out', '这次运行超时被停了', '立即重跑'],
+    ['Role wake timed out after 30ms (wake-run, role=reviewer, session=wake-1)', '这次运行超时被停了', '立即重跑'],
+    ['ROLE_WAKE_GOAL_PAUSED:anti_spin', '专家连续几轮没有进展，已自动停下', null],
     ['fetch failed', '暂时连不上模型服务', '立即重跑'],
     [CRON_RUNTIME_NOT_READY_MESSAGE_EN, 'Neo 刚启动还没准备好，这次运行没能开始。', '立即重跑'],
     ['401 Unauthorized: incorrect api key', '模型账号没通过授权（密钥错误或已过期）', '检查账号设置'],

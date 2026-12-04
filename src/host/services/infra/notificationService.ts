@@ -9,7 +9,7 @@ import { localizeCronSessionTitle } from '../../../shared/cronSessionTitle';
 
 import { Notification, broadcastToRenderer } from '../../platform';
 import { hasInteractiveUi } from '../../platform/windowBridge';
-import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../shared/constants';
+import { BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../shared/constants';
 import { CRON_CONNECTOR_LOST } from '../../../shared/constants/cronErrors';
 import { getCronConnectorLostNotificationText } from '../../../shared/i18n/cronConnectorLostNotification';
 import { getDeleteIncompleteText } from '../../../shared/i18n/deleteIncomplete';
@@ -101,6 +101,7 @@ export interface TaskNotificationData {
   toolsUsed: string[];
   /** false 表示任务失败——通知标题用「任务失败」而非「任务完成」。缺省视为成功。 */
   succeeded?: boolean;
+  incomplete?: boolean;
   code?: string;
   siteOrigin?: string;
   failureKind?: CronFailurePresentationKind;
@@ -138,6 +139,7 @@ interface NotificationDeliveryPayload {
   body: string;
   sessionId: string;
   jobId?: string;
+  connectorId?: string;
   markSessionUnread?: boolean;
   code?: string;
   siteOrigin?: string;
@@ -555,7 +557,12 @@ class NotificationService implements Disposable {
     }
 
     const failed = data.succeeded === false;
-    const shell = en ? (failed ? 'Task failed' : 'Task completed') : (failed ? '任务失败' : '任务完成');
+    let shell = en ? (failed ? 'Task failed' : 'Task completed') : (failed ? '任务失败' : '任务完成');
+    if (data.code === BACKGROUND_TASK_CANCELLED) {
+      shell = en ? 'Task stopped' : '任务已停止';
+    } else if (data.incomplete) {
+      shell = getDeleteIncompleteText(locale).title;
+    }
     const title = incomplete?.title ?? `${shell} - ${localizeCronSessionTitle(sessionTitle, locale)}`;
     this.enqueueBudgeted({
       intent,
@@ -649,7 +656,7 @@ class NotificationService implements Disposable {
       type: 'cron_connector_lost',
       sessionId: '',
       ...text,
-      delivery: { urgent: true, code: CRON_CONNECTOR_LOST },
+      delivery: { urgent: true, code: CRON_CONNECTOR_LOST, connectorId: data.connectorId },
     });
   }
 

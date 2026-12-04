@@ -305,6 +305,9 @@ export const isProtectedWritePath = Object.assign(
     for (const resolvedHome of homeAliases) {
       entries.push({ kind: 'file', path: path.join(resolvedHome, '.gitconfig') });
       entries.push({ kind: 'file', path: path.join(resolvedHome, '.npmrc') });
+      for (const fileName of HOME_SHELL_RC_FILES) {
+        entries.push({ kind: 'file', path: path.join(resolvedHome, fileName) });
+      }
     }
 
     const protectedEntries = dedupeSensitivePaths(entries);

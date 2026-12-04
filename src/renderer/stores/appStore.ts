@@ -155,6 +155,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   expertPanelTab: 'discover',
   showCronCenter: false,
   cronCenterRunsRequested: false,
+  cronCenterJobDetailRequested: null,
   showTimeCapabilityCenter: false,
   showFileExplorer: false,
   voicePasteStatus: 'idle' as const,
@@ -226,6 +227,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   // Initial Model Config
   modelConfig: defaultModelConfig,
   settingsLoaded: false,
+  providerDisplayNames: {},
 
   // Initial Workspace State
   workingDirectory: null,
@@ -409,7 +411,17 @@ export const useAppStore = create<AppState>()((set, get) => ({
   closeSecondaryPages: () => set({ ...SECONDARY_PAGES_CLOSED }),
   openCronCenterRuns: () => set({ ...SECONDARY_PAGES_CLOSED, showCronCenter: true, cronCenterRunsRequested: true }),
   clearCronCenterRunsRequest: () => set({ cronCenterRunsRequested: false }),
-  setShowCronCenter: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showCronCenter: show }),
+  openCronCenterJobDetail: (jobId, sessionId) => set({
+    ...SECONDARY_PAGES_CLOSED,
+    ...ALL_SETTINGS_FOCUS_CLEARED,
+    showSettings: false,
+    settingsReturnTo: null,
+    showCronCenter: true,
+    cronCenterJobDetailRequested: { jobId, sessionId },
+    cronCenterRunsRequested: false,
+  }),
+  clearCronCenterJobDetailRequest: () => set({ cronCenterJobDetailRequested: null }),
+  setShowCronCenter: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showCronCenter: show, cronCenterJobDetailRequested: null }),
   setShowTimeCapabilityCenter: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showTimeCapabilityCenter: show }),
   setShowFileExplorer: (show) => {
     const state = get();

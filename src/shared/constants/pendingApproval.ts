@@ -23,3 +23,11 @@ export const OUTBOUND_APPROVAL_DEGRADE = {
 
 /** The tool call parked behind a team-launch approval (pending_approvals kind='launch'). */
 export const LAUNCH_APPROVAL_TOOL = 'spawn_agent';
+
+export const LAUNCH_EXPIRY_FEEDBACK_PREFIX = 'Auto-rejected: nobody approved this team launch within ';
+export const LAUNCH_RESTART_FEEDBACK_PREFIX = 'Auto-rejected after restart: run_ended_after_restart';
+
+/** Legacy summary written into the launch payload when no specific plan summary is supplied. */
+export function defaultLaunchSummary(memberCount: number): string {
+  return `准备并行启动 ${memberCount} 个 agent`;
+}

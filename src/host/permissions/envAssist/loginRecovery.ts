@@ -228,7 +228,7 @@ export async function reauthorizeLoginTarget(
     import('../../mcp/mcpClient'),
     import('../../mcp/mcpReauthorize'),
   ]);
-  return await reauthorizeMcpServer(deps?.mcpClient ?? getMCPClient(), target, requiredScope);
+  return await reauthorizeMcpServer(deps?.mcpClient ?? getMCPClient(), target, requiredScope, { fromChatCard: true });
 }
 
 function skipKey(runId: string, toolCallId: string): string {

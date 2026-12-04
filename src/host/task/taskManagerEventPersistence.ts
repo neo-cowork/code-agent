@@ -13,6 +13,7 @@ import {
   settleBackgroundOnTaskComplete,
   settlePrimaryRunSessionStatus,
   trackBackgroundRunTerminalError,
+  trackBackgroundRunGoalAbort,
   type BackgroundRunErrorRecord,
 } from './backgroundTaskTerminal';
 
@@ -176,9 +177,12 @@ export async function persistTaskManagerEvent(
     // task_complete 收口 + 后台条目终态收线（逻辑在 backgroundTaskTerminal：本文件贴
     // effective-line 硬限；task_complete 与 agent 终态两收口点共用 running-guard 幂等）。
     if (event.type === 'task_complete' && event.data) {
-      await settleBackgroundOnTaskComplete(sessionId, eventKey, event.data, deps.isPrimaryRunActive, deps.primaryRunId);
+      await settleBackgroundOnTaskComplete(sessionId, eventKey, event.data, deps.isPrimaryRunActive, deps.primaryRunId, deps.backgroundRunTerminalErrors.get(sessionId));
     }
     // run 级终态 error 记账（可恢复 error 不记）；agent 终态到点仍 running → 收线（r4 决策表见 backgroundTaskTerminal）。
+    if (event.type === 'goal_complete' && eventKey === sessionId) {
+      trackBackgroundRunGoalAbort(deps.backgroundRunTerminalErrors, sessionId, event.data);
+    }
     if (event.type === 'error' && eventKey === sessionId) {
       trackBackgroundRunTerminalError(deps.backgroundRunTerminalErrors, sessionId, event.data);
     }

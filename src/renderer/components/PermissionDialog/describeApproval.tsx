@@ -8,7 +8,7 @@
 // ============================================================================
 
 import React from 'react';
-import { Bot, CalendarDays, Globe, Settings2, Shield, Terminal } from 'lucide-react';
+import { Bot, CalendarDays, FileSpreadsheet, Globe, Settings2, Shield, Terminal } from 'lucide-react';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import type { Translations } from '../../hooks/useI18n';
 import type { Language } from '../../i18n';
@@ -19,6 +19,7 @@ import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolL
 import { isSandboxEscalation } from './sandboxEscalationPresentation';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
+import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelApprovalPresentation';
 
 type ApprovalKind =
   | 'shell'
@@ -35,6 +36,7 @@ type ApprovalKind =
   | 'role_setting'
   | 'subtask'
   | 'calendar_read'
+  | 'excel_workbook'
   | 'read_generic'
   | 'generic';
 
@@ -93,6 +95,7 @@ function classify(request: PermissionRequest, t: Translations): ApprovalKind {
   if (lower === 'set_role_proactivity') return 'role_setting';
   if (lower === 'spawn_agent' || lower === 'agentspawn') return 'subtask';
   if (lower === 'calendar' && CALENDAR_READ_ACTIONS.has(String(request.details.action ?? ''))) return 'calendar_read';
+  if (isExcelWorkbookApproval(request)) return 'excel_workbook';
   if (/^browser(?:$|[_.])/u.test(lower)) {
     const action = String(request.details.action ?? '');
     if (action === 'write_clipboard') return 'web_clipboard';
@@ -199,6 +202,8 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
       return React.createElement(Bot, { size: 20 });
     case 'calendar_read':
       return React.createElement(CalendarDays, { size: 20 });
+    case 'excel_workbook':
+      return React.createElement(FileSpreadsheet, { size: 20 });
     case 'read_generic':
     case 'generic':
       return React.createElement(Shield, { size: 20 });
@@ -300,6 +305,8 @@ function describeKind(
       return { kind, title: p.titleSubtask, question: p.questionSubtask, consequence: genericConsequence, icon };
     case 'calendar_read':
       return { kind, title: p.titleCalendarRead, question: p.questionCalendarRead, consequence: calendarReadScope(request, p, language), icon };
+    case 'excel_workbook':
+      return { kind, ...describeExcelWorkbookApproval(request, t), icon };
     case 'read_generic': {
       const label = readObjectLabel(request, t) ?? '';
       return {
