@@ -38,23 +38,28 @@ export function AdminEntitlements({ selectedUserId }: { selectedUserId?: string 
             <AdminTable title={labels.list} headers={[
               copy.accountNumber, labels.status, labels.plan, labels.access, labels.updatedAt, copy.users.manageAccess,
             ]}>
-              {entitlements.map((row) => (
-                <tr key={row.userId}>
-                  <AdminAccountCell accountId={row.userId} />
-                  <td>{labels.statuses[row.status]}</td>
-                  <td>{Object.hasOwn(plans, row.plan) ? plans[row.plan] : row.plan}</td>
-                  <td className="max-w-xs">{row.wildcard ? labels.allAccess : row.sharedRelay ? labels.enabled : labels.disabled}</td>
-                  <td>{formatDateTime(row.updatedAt, language)}</td>
-                  <td>
-                    {!row.wildcard && (
-                      <Button variant="secondary" size="sm" disabled={saving}
-                        onClick={() => { void update({ kind: 'access', userId: row.userId, enabled: !row.sharedRelay }); }}>
-                        {row.sharedRelay ? labels.revoke : labels.grant}
-                      </Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {entitlements.map((row) => {
+                const effective = row.status === 'active' || row.status === 'trial';
+                const inheritedAccess = effective && row.wildcard;
+                const relayAccess = effective && (row.sharedRelay || row.wildcard);
+                return (
+                  <tr key={row.userId}>
+                    <AdminAccountCell accountId={row.userId} />
+                    <td>{labels.statuses[row.status]}</td>
+                    <td>{Object.hasOwn(plans, row.plan) ? plans[row.plan] : row.plan}</td>
+                    <td className="max-w-xs">{inheritedAccess ? labels.allAccess : relayAccess ? labels.enabled : labels.disabled}</td>
+                    <td>{formatDateTime(row.updatedAt, language)}</td>
+                    <td>
+                      {!inheritedAccess && (
+                        <Button variant="secondary" size="sm" disabled={saving}
+                          onClick={() => { void update({ kind: 'access', userId: row.userId, enabled: !relayAccess }); }}>
+                          {relayAccess ? labels.revoke : labels.grant}
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </AdminTable>
           ) : <p className="text-sm text-zinc-400">{labels.empty}</p>}
         </AdminLoadState>

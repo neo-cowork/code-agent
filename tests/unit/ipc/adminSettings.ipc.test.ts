@@ -118,6 +118,53 @@ describe('Admin settings authenticated IPC', () => {
     });
   });
 
+  it('marks sharedRelay effective only for active and trial entitlements when listing rows', async () => {
+    const rows = [
+      { user_id: 'u-active-wild', status: 'active', plan: 'team', capabilities: ['*'], updated_at: '2026-12-04T09:00:00Z' },
+      { user_id: 'u-trial-wild', status: 'trial', plan: 'team', capabilities: ['*'], updated_at: '2026-12-04T08:00:00Z' },
+      { user_id: 'u-expired-wild', status: 'expired', plan: 'team', capabilities: ['*'], updated_at: '2026-12-03T09:00:00Z' },
+      { user_id: 'u-revoked-wild', status: 'revoked', plan: 'team', capabilities: ['*', 'shared_relay'], updated_at: '2026-12-02T09:00:00Z' },
+      { user_id: 'u-expired-exp', status: 'expired', plan: 'team-relay', capabilities: ['shared_relay'], updated_at: '2026-12-01T09:00:00Z' },
+      { user_id: 'u-active-exp', status: 'active', plan: 'team-relay', capabilities: ['shared_relay'], updated_at: '2026-11-30T09:00:00Z' },
+    ];
+    const limit = vi.fn().mockResolvedValue({ data: rows, error: null });
+    const order = vi.fn().mockReturnValue({ limit });
+    mocks.from.mockReturnValue({ select: vi.fn().mockReturnValue({ order }) });
+
+    expect(await publicHandler()('listSettingsEntitlements')).toEqual({
+      success: true,
+      data: {
+        entitlements: [
+          { userId: 'u-active-wild', status: 'active', plan: 'team', sharedRelay: true, wildcard: true, updatedAt: '2026-12-04T09:00:00Z' },
+          { userId: 'u-trial-wild', status: 'trial', plan: 'team', sharedRelay: true, wildcard: true, updatedAt: '2026-12-04T08:00:00Z' },
+          { userId: 'u-expired-wild', status: 'expired', plan: 'team', sharedRelay: false, wildcard: true, updatedAt: '2026-12-03T09:00:00Z' },
+          { userId: 'u-revoked-wild', status: 'revoked', plan: 'team', sharedRelay: false, wildcard: true, updatedAt: '2026-12-02T09:00:00Z' },
+          { userId: 'u-expired-exp', status: 'expired', plan: 'team-relay', sharedRelay: false, wildcard: false, updatedAt: '2026-12-01T09:00:00Z' },
+          { userId: 'u-active-exp', status: 'active', plan: 'team-relay', sharedRelay: true, wildcard: false, updatedAt: '2026-11-30T09:00:00Z' },
+        ],
+      },
+    });
+  });
+
+  it('reactivates an inactive wildcard entitlement while preserving non-free plan and stored capabilities', async () => {
+    const existingRow = { plan: 'team', capabilities: ['*'], updated_at: '2026-12-03T09:00:00Z' };
+    const existing = { maybeSingle: vi.fn().mockResolvedValue({ data: existingRow, error: null }) };
+    const lookup = { eq: vi.fn().mockReturnValue(existing) };
+    const updated = { single: vi.fn().mockResolvedValue({ data: { user_id: userId }, error: null }) };
+    const eqUpdatedAt = { select: vi.fn().mockReturnValue(updated) };
+    const eqUser = { eq: vi.fn().mockReturnValue(eqUpdatedAt) };
+    const update = vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue(eqUser) });
+    mocks.from.mockReturnValue({ select: vi.fn().mockReturnValue(lookup), update });
+
+    expect(await publicHandler()('updateAdminSettings', { kind: 'access', userId, enabled: true }))
+      .toEqual({ success: true, data: { saved: true } });
+    expect(update).toHaveBeenCalledExactlyOnceWith({
+      status: 'active',
+      plan: 'team',
+      capabilities: ['*', 'shared_relay'],
+    });
+  });
+
   it('preserves the 14 UTC day query and increments the subtotal only for the current UTC date', async () => {
     vi.useFakeTimers();
     try {

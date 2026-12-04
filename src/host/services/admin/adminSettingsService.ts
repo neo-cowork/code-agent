@@ -94,12 +94,14 @@ export async function listSettingsEntitlements(client: Client): Promise<AdminEnt
   return {
     entitlements: data.map((row) => {
       const capabilities = row.capabilities ?? [];
+      const effective = row.status === 'active' || row.status === 'trial';
+      const wildcard = capabilities.includes('*');
       return {
         userId: row.user_id,
         plan: row.plan,
         status: row.status,
-        sharedRelay: capabilities.includes(SHARED_RELAY) || capabilities.includes('*'),
-        wildcard: capabilities.includes('*'),
+        sharedRelay: effective && (capabilities.includes(SHARED_RELAY) || wildcard),
+        wildcard,
         updatedAt: row.updated_at,
       };
     }),
