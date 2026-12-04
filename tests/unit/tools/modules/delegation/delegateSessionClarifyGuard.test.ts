@@ -88,10 +88,10 @@ describe('delegate_session clarify guard (needs_clarification)', () => {
     expect(error).toContain('AskUserQuestion');
     expect(error).toContain('「CLI重构」');
     expect(error).toContain('「组件库重构」');
-    expect(error).toContain('每个选项只能是一个会话的显示名');
-    expect(error).toContain('禁止提供「两个都发」');
-    expect(error).toContain('用户跳过');
-    expect(error).toContain('没有发送');
+    expect(error).toContain('Each option must be one candidate display name only');
+    expect(error).toContain('never offer an option to send to both or all chats');
+    expect(error).toContain('If the user skips');
+    expect(error).toContain('nothing was sent');
     for (const row of sessions) expect(error).not.toContain(row.id);
     expect(error).not.toContain(refOf('CLI重构'));
     expect(rows()).toEqual({ delegations: 0, queued: 0 });

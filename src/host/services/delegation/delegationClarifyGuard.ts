@@ -217,7 +217,7 @@ function clarify(rule: ClarifyGuardRule, candidates: ReadonlyArray<ClarifyGuardC
     rule,
     candidateNames,
     reason: 'unclear_target',
-    message: `needs_clarification: the target chat is not clear enough to send this safely.${names} Nothing was delegated. 请用 AskUserQuestion 让用户单选，每个选项只能是一个会话的显示名（纯文字、不含 id，禁止提供「两个都发」「两条都发」「都发」「全部」等选项）。用户跳过时，告知没有发送任何内容；如果想继续，请指定一个目标会话，不要承诺发给多个会话。在用户明确选定一个目标之前不要重试 delegate_session。`,
+    message: `needs_clarification: the target chat is not clear enough to send this safely.${names} Nothing was delegated. Use AskUserQuestion to ask for exactly one chat. Each option must be one candidate display name only, without ids; never offer an option to send to both or all chats. If the user skips, say nothing was sent and ask them to name one target if they want to continue; do not promise to send to multiple chats. Do not retry delegate_session until the user selects one target.`,
   };
 }
 
