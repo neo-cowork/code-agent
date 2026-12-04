@@ -7,7 +7,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
+import { HostReasonCode, type PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
 
 const storeState = vi.hoisted(() => ({
   request: null as ContractPermissionRequest | null,
@@ -99,7 +99,6 @@ describe('browser session card', () => {
       timestamp: 1,
       details: {
         action: 'click',
-        selector: 'button',
         browserSessionGrant: { target: null, previousOrigins: [] },
       },
       decisionTrace: {
@@ -112,7 +111,7 @@ describe('browser session card', () => {
             rule: 'browser_computer_consequence',
             result: 'ask',
             reason: {
-              code: 'DECISION_CLASSIFIER',
+              code: HostReasonCode.DecisionClassifier,
               modelText: 'Browser click submits a form (POST to 127.0.0.1:58043) and requires confirmation: browser_action.click',
             },
             durationMs: 29,
