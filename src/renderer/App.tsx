@@ -94,6 +94,7 @@ import { useShellLanguage } from './hooks/useShellLanguage';
 import { useDesktopPresence } from './hooks/useDesktopPresence';
 import { useI18n } from './hooks/useI18n';
 import { useCronOsNotification } from './hooks/useCronOsNotification';
+import { openNotificationSession } from './utils/openNotificationSession';
 import { isSecondaryPageActive } from './utils/secondaryPageActive';
 import { InternalFeatureWorkspaceRegistration, PluginUiActivationPolicyBootstrap, ShellOverlaySlotHost, WorkspacePageSlotHost } from './slots/productSlotHosts';
 import { ConfirmPromptHost } from './components/ConfirmPromptHost';
@@ -563,13 +564,7 @@ export const App: React.FC = () => {
     setTaskPanelTab,
   });
 
-  // 主进程请求发原生系统通知（Tauri 通知插件，带 Agent Neo 图标/身份）。
-  // 点击经 onAction best-effort 跳到最近一条通知对应的会话。
-  useCronOsNotification(t.cronCenter, (sessionId) => {
-    void useSessionStore.getState().switchSession(sessionId);
-    openWorkbenchTab('task');
-    setTaskPanelTab('monitor');
-  });
+  useCronOsNotification(t.cronCenter, openNotificationSession);
 
   const hasOpenSessionTask = sessionTasks.some((task) => isOpenTaskStatus(task.status));
   const hasOpenTodo = todos.some((todo) => todo.status !== 'completed');

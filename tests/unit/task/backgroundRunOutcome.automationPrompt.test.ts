@@ -63,6 +63,26 @@ describe('resolveBackgroundRunTerminal automation prompt parent reason', () => {
     expect(failedParent([...launch('notes'), ...timeout, ...completed('notes')])).not.toContain(getSystemPromptHint('en'));
   });
 
+  it('keeps the sensitive-step handback receipt and its separate unfinished-work reason', () => {
+    const handback = toolExchange('mcp__cua-driver__click', {
+      code: 'SENSITIVE_STEP_HANDBACK', outcome: 'done_by_user', executionStarted: false, sensitiveStepKind: 'payment',
+    });
+    const terminal = resolveBackgroundRunTerminal({
+      messages: [...handback, ...launch('notes'), ...timeout],
+      finalText: '__NEO_TASK_OUTCOME__{"status":"partial","remainingWork":true,"reason":"Notes were unavailable"}\nPayment done.',
+      artifactCount: 0,
+      workingDirectory: undefined,
+      locale: 'en',
+    });
+    expect(terminal.type).toBe('task_error');
+    if (terminal.type === 'task_error') {
+      expect(terminal.data.error).toContain(getSystemPromptHint('en'));
+      expect(terminal.data.sensitiveStepReport).toContain('You completed the payment yourself.');
+      expect(terminal.data.sensitiveStepReport).toContain('Notes were unavailable');
+      expect(terminal.data.rawDetail ?? '').not.toContain(terminal.data.sensitiveStepReport);
+    }
+  });
+
   it('does not add the dismiss instruction to later successful parent work', () => {
     expect(resolveBackgroundRunTerminal({
       messages: [...launch('notes'), ...timeout, ...launch('materials'), ...completed('materials')],
