@@ -2,7 +2,7 @@ import { isStandaloneSpawnTrace, reconcileAgentNodeLifecycle } from './agentNode
 import { parseSwarmTraceStorageId } from '@shared/contract/swarm';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel, backgroundTaskLabels } from './agentRoleLabel';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
-import { agentFailureCopy, backgroundTaskFailureCopy, deleteIncompleteFileNames, isShellBackgroundTask, notDoneOutcome } from './agentFailureCopy';
+import { agentFailureCopy, backgroundTaskFailureCopy, isShellBackgroundTask, notDoneOutcome } from './agentFailureCopy';
 import { languages } from '../i18n';
 import { resolveAgentNodeOutcomeKey, type OutcomeKey } from '../i18n/outcomeWords';
 import { agentFailureHostPhrases } from '../i18n/agentFailureHostPhrases';
@@ -161,6 +161,13 @@ function taskLinkedNodeId(task: Task, nodeIds: ReadonlySet<string>): string | un
   return undefined;
 }
 
+function taskShortName(task: Task): string | undefined {
+  const value = task.metadata?.shortName;
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 export function buildAgentRows(input: {
   members: MemberRowSource[];
   nodes: AgentTreeNode[];
@@ -262,14 +269,15 @@ export function buildAgentRows(input: {
       && !!task.toolCallId && notDoneBashCalls.has(task.toolCallId);
     const status = masked ? 'failed' : agentRowStatus(task.status);
     const incomplete = task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE;
+    const shortName = taskShortName(task);
     const linkedNodeId = taskLinkedNodeId(task, nodeIds);
     if (linkedNodeId) {
       // 同一个代理在 agentTree 与 Task 两边都有：只留节点行，把 Task 挂上去供成员视图取产出
       const row = rows.find((candidate) => candidate.key === linkedNodeId);
       if (row) {
         row.task = task;
+        if (shortName) row.displayName = shortName;
         if (incomplete) {
-          row.displayName = deleteIncompleteFileNames(task.leftoverPaths) ?? row.displayName;
           row.status = 'failed';
           row.outcomeKey = 'delete-incomplete';
           row.failureReason = backgroundTaskFailureCopy(task, t) ?? undefined;
@@ -285,8 +293,7 @@ export function buildAgentRows(input: {
     rows.push({
       key: task.id,
       kind: 'task',
-      name: (incomplete ? deleteIncompleteFileNames(task.leftoverPaths) : undefined)
-        ?? taskLabels.get(task.id) ?? backgroundTaskLabel(task, t),
+      name: shortName ?? taskLabels.get(task.id) ?? backgroundTaskLabel(task, t),
       isLead: false,
       status,
       failureReason: masked ? t.backgroundPanel.shellOfNotDoneTask : backgroundTaskFailureCopy(task, t) ?? undefined,
