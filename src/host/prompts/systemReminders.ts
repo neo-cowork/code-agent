@@ -448,7 +448,7 @@ const OFFICE_DELIVERABLE_VERB_RE = /生成|写入|导出|输出|保存|做成|�
 // Minutes must be the output of the request, rather than an existing document to read or convert.
 const ENGLISH_WORD_MINUTES_TARGET = String.raw`(?:(?:a|an)\s+)?(?:formatted\s+)?word\s+(?:meeting\s+)?minutes\b`;
 const WORD_MINUTES_DELIVERABLE_RE = new RegExp([
-  String.raw`(?:生成|导出|输出|保存为|做成|写成|转成|整理成)\s*(?:一份\s*)?\bword\s*(?:会议)?纪要`,
+  String.raw`(?:生成|导出为|导出成|输出|保存为|做成|写成|转成|整理成)\s*(?:一份\s*)?\bword\s*(?:会议)?纪要`,
   String.raw`\b(?:make|turn)\b[^;\n!?]*?\binto\s+${ENGLISH_WORD_MINUTES_TARGET}`,
   String.raw`\b(?:generate|write|create|produce)\s+${ENGLISH_WORD_MINUTES_TARGET}`,
 ].join('|'), 'i');

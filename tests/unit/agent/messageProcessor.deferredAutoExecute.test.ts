@@ -240,7 +240,12 @@ describe('foreground Word minutes delivery', () => {
     return { ctx, options, visibleToolNames, response };
   }
 
-  it.each([english, chinese, 'Turn the transcript into Word minutes'])('exposes and executes the generator for %s', async (prompt) => {
+  it.each([
+    [english, 'en'],
+    [chinese, 'zh'],
+    ['Turn the transcript into Word minutes', 'en'],
+    ['将逐字稿导出为 Word 会议纪要。请用英文回复。', 'en'],
+  ] as const)('exposes and executes the generator for %s', async (prompt, language) => {
     const workingDir = await mkdtemp(join(tmpdir(), 'foreground-word-minutes-'));
     try {
       const handler = await docxGenerateModule.createHandler();
@@ -265,8 +270,10 @@ describe('foreground Word minutes delivery', () => {
 
       expect.soft(detectTaskFeatures(prompt).isOneTurnFileDeliverable).toBe(true);
       expect.soft(options.allowedToolNames).toContain(call.name);
-      expect.soft(options.turnSystemContext?.join('\n')).toContain('用 output_path 指定易懂的 .docx 文件名');
-      expect.soft(options.turnSystemContext?.join('\n')).toContain('用生成的文件卡片交付');
+      const rules = options.turnSystemContext?.slice(1).join('\n');
+      expect.soft(rules).toContain(language === 'zh' ? '最终回复使用中文' : 'Write the final reply in English');
+      expect.soft(rules).toContain('output_path');
+      expect.soft(rules).toContain(language === 'zh' ? '用生成的文件卡片交付' : 'use the generated file card');
       expect.soft(visibleToolNames).toContain(call.name);
       const persistedResult = deps.persisted.find((m) => m.role === 'tool')?.toolResults?.[0];
       expect.soft(persistedResult, persistedResult?.error)
@@ -284,19 +291,24 @@ describe('foreground Word minutes delivery', () => {
   it.each([
     ['existing-file conversion', '把已有 report.docx 转成 PDF 发我', {}],
     ['existing Word minutes as source', '把 Word 纪要导出为 PDF', {}],
+    ['verb-first Word minutes converted to PDF', '导出 Word 纪要为 PDF', {}],
+    ['verb-first Word meeting minutes converted to PDF', '导出 Word 会议纪要成 PDF', {}],
     ['existing English Word minutes as source', 'Export Word minutes to PDF', {}],
     ['existing English Word minutes exported as PDF', 'Export Word minutes as PDF', {}],
     ['read-only request', 'Read the Word minutes document', {}],
     ['caller denylist', chinese, { deniedToolNames: [call.name] }],
   ])('seals a speculative generator call for %s', async (_label, prompt, overrides) => {
-    const { ctx, response, visibleToolNames } = foreground(prompt, overrides);
+    const { ctx, options, response, visibleToolNames } = foreground(prompt, overrides);
     const deps = buildDeps(ctx);
-    const toolEngine = { executeToolsWithHooks: vi.fn() };
+    const toolEngine = { executeToolsWithHooks: vi.fn().mockResolvedValue([]) };
+    if (!Object.keys(overrides).length) {
+      expect.soft(detectTaskFeatures(prompt).isOneTurnFileDeliverable).toBe(false);
+      expect.soft(options.turnSystemContext).toHaveLength(1);
+    }
+    expect.soft(visibleToolNames).not.toContain(call.name);
     const processor = makeProcessor(ctx, deps, toolEngine);
     await processor.handleToolResponse(response, false, 1, { endSpan: vi.fn() } as never);
-
-    expect(visibleToolNames).not.toContain(call.name);
-    expect(toolEngine.executeToolsWithHooks).not.toHaveBeenCalled();
+    expect.soft(toolEngine.executeToolsWithHooks).not.toHaveBeenCalled();
     expect(deps.persisted.find((m) => m.role === 'tool')?.toolResults?.[0]).toMatchObject({
       toolCallId: call.id, success: false,
       metadata: { skipped: true, bounced: true, code: 'TOOL_DISABLED_FOR_RUN' },

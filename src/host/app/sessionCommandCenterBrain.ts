@@ -15,6 +15,8 @@ import { getConfigService } from '../services/core/configService';
 import { resolveRunModelConfig } from '../agent/orchestrator/modelConfigResolver';
 import type { MessageAttachment } from '../../shared/contract/message';
 import type { ConversationModelSpec } from '../../shared/contract/conversationEnvelope';
+import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
+import { extractUserRequest } from '../../shared/utils/turnScaffold';
 
 type CommandCenterBrainOptions = AppServiceRunOptions & Pick<AgentRunOptions, 'foregroundAutoMcpServerIds'>;
 
@@ -120,7 +122,10 @@ export function getSessionCommandCenterTurnRulesForPrompt(prompt: string): strin
   const rules = isMorningBriefSaveDraftReply(prompt) ? [MORNING_BRIEF_SAVE_DRAFT_CONTEXT] : [];
   const { isOneTurnFileDeliverable, isWordFileDeliverable } = detectTaskFeatures(prompt);
   if (isOneTurnFileDeliverable && isWordFileDeliverable) {
-    rules.push('单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。成功回执已确认文件写入和格式检查，以它为准，不再读取、检查或重命名这份文件。用生成的文件卡片交付，回复写出文件名和一句内容摘要即可。');
+    const language = detectMessageLanguage(extractUserRequest(prompt));
+    rules.push(language === 'en'
+      ? 'One-turn Word delivery: Read the source if it is a workspace file. Use docx_generate with a clear .docx filename in output_path. Its success receipt confirms the write and format checks. Do not reopen, verify again, or rename the file after success. Write the final reply in English, using the filename and one sentence about the contents. For opening the document, use the generated file card.'
+      : '单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。成功回执已确认文件写入和格式检查，以它为准，不再读取、检查或重命名这份文件。用生成的文件卡片交付，最终回复使用中文，写出文件名和一句内容摘要即可。');
   }
   if (isScheduleTaskChatIntent(prompt)) rules.push([
     '<schedule_task_draft>',
