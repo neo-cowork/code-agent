@@ -1,12 +1,18 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { VOICE_TEARDOWN_DRAIN_MS } from '../../src/shared/constants/voice';
+import type { Message } from '../../src/shared/contract/message';
 import type { VoiceTransportHandle } from '../../src/shared/contract/voice';
+import type { VoiceContinuityContext } from '../../src/host/services/voice/voiceContextAssembler';
 
 const runtime = vi.hoisted(() => ({
   settings: { voice: { live: {} as Record<string, unknown>, userProfile: { enabled: true } } },
   connect: vi.fn(),
+  updateInstructions: vi.fn(),
   withhold: false,
+  messages: [] as Message[],
+  heldContinuity: null as VoiceContinuityContext | null,
+  triggerOwnerRecognized: null as (() => void) | null,
 }));
 
 vi.mock('../../src/host/services/voice/voiceMemoryContext', () => ({
@@ -49,7 +55,12 @@ vi.mock('../../src/host/services/infra/sessionManager', () => ({
     addMessageToSession: vi.fn(async () => undefined),
     patchSessionMetadata: vi.fn(async () => undefined),
     getSessionMetadata: vi.fn(() => undefined),
-    getMessages: vi.fn(async () => []),
+    getMessages: vi.fn(async () => runtime.messages),
+  }),
+}));
+vi.mock('../../src/host/task', () => ({
+  getTaskManager: () => ({
+    getSessionState: () => ({ status: 'idle' }),
   }),
 }));
 vi.mock('../../src/host/permissions/modes', () => ({
@@ -68,8 +79,22 @@ vi.mock('../../src/host/services/voice/voiceTurnTaking', () => ({
 vi.mock('../../src/host/services/voice/voiceprintService', () => ({
   prepareVoiceprintForCall: () => ({
     withholdContinuity: runtime.withhold,
-    initialState: () => ({ tracker: null, embedder: null, heldContinuity: null }),
-    activate: vi.fn(),
+    initialState: (continuity: VoiceContinuityContext | null) => {
+      runtime.heldContinuity = runtime.withhold ? continuity : null;
+      return { tracker: null, embedder: null, heldContinuity: runtime.heldContinuity };
+    },
+    activate: ({ state, attachContinuity }: {
+      state: { heldContinuity: VoiceContinuityContext | null };
+      attachContinuity: (held: VoiceContinuityContext) => void;
+    }) => {
+      runtime.triggerOwnerRecognized = () => {
+        const held = state.heldContinuity;
+        if (held) {
+          state.heldContinuity = null;
+          attachContinuity(held);
+        }
+      };
+    },
   }),
   releaseVoiceprintForCall: vi.fn(),
 }));
@@ -89,7 +114,7 @@ function makeHandle(): VoiceTransportHandle {
     kind: 'relay',
     provider: 'qwen-omni',
     interrupt: vi.fn(() => null),
-    updateInstructions: vi.fn(),
+    updateInstructions: runtime.updateInstructions,
     close: vi.fn(async () => undefined),
     sendAudio: vi.fn(),
     commit: vi.fn(),
@@ -111,7 +136,45 @@ afterEach(async () => {
   await ending.catch(() => undefined);
   vi.useRealTimers();
   runtime.connect.mockReset();
+  runtime.updateInstructions.mockReset();
+  runtime.messages = [];
+  runtime.heldContinuity = null;
+  runtime.triggerOwnerRecognized = null;
+  runtime.settings.voice.userProfile = { enabled: true };
 });
+
+function recentCallInSameSession(now: number): Message[] {
+  const startedAt = now - 10 * 60_000;
+  const endedAt = now - 8 * 60_000;
+  return [
+    {
+      id: 'vp-recent-user',
+      role: 'user',
+      content: '布展灯光方案先按南翼展厅排。',
+      timestamp: startedAt + 10_000,
+      metadata: { source: 'voice', voiceCallId: 'vp-call-1' },
+    },
+    {
+      id: 'vp-recent-summary',
+      role: 'system',
+      content: '语音通话结束，时长 2 分 0 秒',
+      timestamp: endedAt,
+      metadata: {
+        source: 'voice',
+        voiceCallSummary: {
+          durationSec: 120,
+          provider: 'qwen-omni',
+          conversationModel: 'qwen3.5-omni-flash-realtime',
+          workItemCount: 0,
+          transcriptCount: 1,
+          startedAt,
+          endedAt,
+          voiceCallId: 'vp-call-1',
+        },
+      },
+    },
+  ];
+}
 
 describe('voice memory withhold', () => {
   it('blanks earlier calls when voiceprint withholds continuity', async () => {
@@ -130,5 +193,39 @@ describe('voice memory withhold', () => {
     await attachVoiceClient(new FakeClient() as never, 'session-open');
     expect(instructionsOf()).toContain('[Context — Earlier calls]');
     expect(instructionsOf()).toContain('周五要交方案');
+  });
+
+  it('does not hold or release previous-call continuity after speaker recognition when profile sharing is disabled', async () => {
+    vi.useFakeTimers({ now: new Date(2026, 10, 27, 15) });
+    runtime.withhold = true;
+    runtime.settings.voice.userProfile = { enabled: false };
+    runtime.messages = recentCallInSameSession(Date.now());
+    runtime.connect.mockResolvedValue(makeHandle());
+
+    await attachVoiceClient(new FakeClient() as never, 'session-vp-off');
+    expect(instructionsOf()).not.toContain('[Context — Recent voice]');
+    expect(instructionsOf()).not.toContain('布展灯光方案先按南翼展厅排');
+    expect(runtime.heldContinuity).toBeNull();
+
+    runtime.triggerOwnerRecognized?.();
+    expect(runtime.updateInstructions).not.toHaveBeenCalled();
+  });
+
+  it('still releases previous-call continuity after speaker recognition when profile sharing is enabled', async () => {
+    vi.useFakeTimers({ now: new Date(2026, 10, 27, 15) });
+    runtime.withhold = true;
+    runtime.settings.voice.userProfile = { enabled: true };
+    runtime.messages = recentCallInSameSession(Date.now());
+    runtime.connect.mockResolvedValue(makeHandle());
+
+    await attachVoiceClient(new FakeClient() as never, 'session-vp-on');
+    expect(instructionsOf()).not.toContain('[Context — Recent voice]');
+    expect(runtime.heldContinuity).not.toBeNull();
+
+    runtime.triggerOwnerRecognized?.();
+    expect(runtime.updateInstructions).toHaveBeenCalledTimes(1);
+    const updated = runtime.updateInstructions.mock.calls[0][0] as string;
+    expect(updated).toContain('[Context — Recent voice]');
+    expect(updated).toContain('布展灯光方案先按南翼展厅排');
   });
 });
