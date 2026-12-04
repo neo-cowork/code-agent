@@ -14,6 +14,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getAudioCaptureStatus, sweepCapturedAudio } from '../../../src/host/services/desktop/desktopAudioCapture';
 import { kickoffStartupRetention } from '../../../src/web/webStartupRetention';
 
 const mocks = vi.hoisted(() => ({
@@ -27,14 +28,15 @@ const mocks = vi.hoisted(() => ({
   runDbRetention: vi.fn(),
   kickoffPresentationPreviewRetention: vi.fn(),
   kickoffAppCacheRetention: vi.fn(),
+  kickoffSurfaceProfileRetention: vi.fn(),
 }));
 
 vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => mocks.logger,
 }));
 
-// 同文件里其余四项保留清理与本单无关，mock 掉兼作隔离：真实实现会扫
-// getUserConfigDir()（未隔离时即真实 ~/.code-agent），测试绝不允许碰生产数据目录。
+// 同文件里其余五项保留清理与本单无关，mock 掉兼作隔离：真实实现会扫
+// getUserConfigDir() / getUserDataPath()（未隔离时即真实用户目录），测试绝不允许碰生产数据目录。
 vi.mock('../../../src/host/services/infra/logRetention', () => ({
   runLogRetention: mocks.runLogRetention,
 }));
@@ -46,6 +48,9 @@ vi.mock('../../../src/host/services/infra/presentationPreviewRetention', () => (
 }));
 vi.mock('../../../src/host/services/infra/appCacheRetention', () => ({
   kickoffAppCacheRetention: mocks.kickoffAppCacheRetention,
+}));
+vi.mock('../../../src/host/services/infra/browserSurfaceProfileRetention', () => ({
+  kickoffSurfaceProfileRetention: mocks.kickoffSurfaceProfileRetention,
 }));
 
 const AUDIO_SEGMENTS_DDL = `
@@ -178,8 +183,106 @@ describe('启动期音频保留清扫（采集关闭）', () => {
       );
       expect(mocks.runLogRetention).toHaveBeenCalled();
       expect(mocks.kickoffAppCacheRetention).toHaveBeenCalled();
+      expect(mocks.kickoffSurfaceProfileRetention).toHaveBeenCalled();
     });
 
     expect(fs.existsSync(keptWav)).toBe(true);
+  });
+
+  it('kickoffStartupRetention 立即清理已转写的新近 wav、清理超 24h 失败 wav、保留 24h 内失败 wav，并记录清扫完成计数与移除空日期目录', async () => {
+    const now = Date.now();
+    const transcribedDir = path.join(fixture!.audioDir, '2026-11-05');
+    const keptDir = path.join(fixture!.audioDir, '2026-11-04');
+    const expiredDir = path.join(fixture!.audioDir, '2026-11-02');
+
+    const transcribedWav = makeWav(transcribedDir, 'transcribed-fresh', 60 * 1000);
+    const keptFailedWav = makeWav(keptDir, 'failed-recent', 60 * 60 * 1000);
+    const expiredFailedWav = makeWav(expiredDir, 'failed-expired', 25 * 60 * 60 * 1000);
+
+    insertSegment(fixture!.sqlitePath, {
+      id: 'seg-transcribed',
+      wavPath: transcribedWav,
+      transcript: '后台录音已完成转写文本',
+      createdAtMs: now - 60 * 1000,
+    });
+    insertSegment(fixture!.sqlitePath, {
+      id: 'seg-failed-recent',
+      wavPath: keptFailedWav,
+      transcript: null,
+      createdAtMs: now - 60 * 60 * 1000,
+    });
+    insertSegment(fixture!.sqlitePath, {
+      id: 'seg-failed-expired',
+      wavPath: expiredFailedWav,
+      transcript: null,
+      createdAtMs: now - 25 * 60 * 60 * 1000,
+    });
+
+    expect(() => kickoffStartupRetention()).not.toThrow();
+
+    await waitForSweep(() => {
+      expect(fs.existsSync(expiredFailedWav)).toBe(false);
+    });
+
+    expect(fs.existsSync(transcribedWav)).toBe(false);
+    expect(fs.existsSync(keptFailedWav)).toBe(true);
+    expect(fs.existsSync(transcribedDir)).toBe(false);
+    expect(fs.existsSync(expiredDir)).toBe(false);
+    expect(fs.existsSync(keptDir)).toBe(true);
+
+    const rows = readWavPaths(fixture!.sqlitePath);
+    expect(rows.get('seg-transcribed')).toBeNull();
+    expect(rows.get('seg-failed-expired')).toBeNull();
+    expect(rows.get('seg-failed-recent')).toBe(keptFailedWav);
+
+    expect(mocks.logger.info).toHaveBeenCalledWith('[音频保留] 清扫完成', {
+      deleted: 2,
+      failed: 0,
+      rowsUpdated: 2,
+    });
+    expect(mocks.kickoffSurfaceProfileRetention).toHaveBeenCalled();
+  });
+
+  it('sweepCapturedAudio 直接清理已转写的新近 wav 并推进 getAudioCaptureStatus().retention 计数与时间戳', () => {
+    const now = Date.now();
+    const beforeRetention = getAudioCaptureStatus().retention;
+    const transcribedDir = path.join(fixture!.audioDir, '2026-11-05');
+    const keptDir = path.join(fixture!.audioDir, '2026-11-04');
+    const transcribedWav = makeWav(transcribedDir, 'direct-transcribed', 60 * 1000);
+    const keptFailedWav = makeWav(keptDir, 'direct-failed-recent', 60 * 60 * 1000);
+
+    insertSegment(fixture!.sqlitePath, {
+      id: 'seg-direct-transcribed',
+      wavPath: transcribedWav,
+      transcript: '直接调用入口的已转写文本',
+      createdAtMs: now - 60 * 1000,
+    });
+    insertSegment(fixture!.sqlitePath, {
+      id: 'seg-direct-kept',
+      wavPath: keptFailedWav,
+      transcript: null,
+      createdAtMs: now - 60 * 60 * 1000,
+    });
+
+    const beforeSweepMs = Date.now();
+    sweepCapturedAudio();
+
+    expect(fs.existsSync(transcribedWav)).toBe(false);
+    expect(fs.existsSync(transcribedDir)).toBe(false);
+    expect(fs.existsSync(keptFailedWav)).toBe(true);
+
+    const rows = readWavPaths(fixture!.sqlitePath);
+    expect(rows.get('seg-direct-transcribed')).toBeNull();
+    expect(rows.get('seg-direct-kept')).toBe(keptFailedWav);
+
+    const afterRetention = getAudioCaptureStatus().retention;
+    expect(afterRetention.deletedTotal).toBe(beforeRetention.deletedTotal + 1);
+    expect(afterRetention.lastSweepAt).not.toBeNull();
+    expect(afterRetention.lastSweepAt!).toBeGreaterThanOrEqual(beforeSweepMs);
+
+    // 空清扫不打 info 日志（采集开启时每小时跑一次，避免刷屏）
+    mocks.logger.info.mockClear();
+    sweepCapturedAudio();
+    expect(mocks.logger.info).not.toHaveBeenCalledWith('[音频保留] 清扫完成', expect.anything());
   });
 });

@@ -20,8 +20,12 @@ import {
 import { CUA_HAND_BACK_REMAINING_WORK, formatCuaSensitiveStepReport } from '../../shared/constants/cuaSensitiveStep';
 import { parseCuaToolName } from '../permissions/cuaAppTarget';
 import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
+import {
+  removeTaskOutcomeMarkerTokens,
+  stripTaskOutcomeMarker,
+  TASK_OUTCOME_MARKER as OUTCOME_MARKER,
+} from './taskOutcomeMarkerStrip';
 
-const OUTCOME_MARKER = '__NEO_TASK_OUTCOME__';
 const OUTCOME_REASON_MAX_CHARS = 300;
 
 export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLocale): string {
@@ -40,6 +44,10 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
 
 const OUTCOME_STATUSES = new Set(['done', 'partial', 'failed']);
 
+// 读结局（下面的 extractTaskOutcome）和剥标记是同一套协议的两半，一并从这里对外。
+// 实现放在零依赖的 taskOutcomeMarkerStrip：落库、事件、快照、遥测共用同一份剥除规则。
+export { stripTaskOutcomeMarker };
+
 /** 剥掉含标记的行；能读出结局时一并返回。标记只认第一行，别处出现的标记行只剥不认。 */
 function extractTaskOutcome(text: string | undefined): { text: string; outcome?: TaskOutcome; remainingWork?: true; otherWork?: string } {
   const source = text?.trim() ?? '';
@@ -53,7 +61,10 @@ function extractTaskOutcome(text: string | undefined): { text: string; outcome?:
     try {
       const parsed = JSON.parse(first.slice(OUTCOME_MARKER.length)) as Partial<Record<'status' | 'reason' | 'remainingWork' | 'otherWork', unknown>>;
       if (typeof parsed.status === 'string' && OUTCOME_STATUSES.has(parsed.status)) {
-        const reason = typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, OUTCOME_REASON_MAX_CHARS) : '';
+        // 助手会在 reason 里再提一次标记：status 照常读，reason 只抠掉标记、其余的话保留。
+        const reason = typeof parsed.reason === 'string'
+          ? removeTaskOutcomeMarkerTokens(parsed.reason).trim().slice(0, OUTCOME_REASON_MAX_CHARS)
+          : '';
         outcome = { status: parsed.status as TaskOutcome['status'], ...(reason ? { reason } : {}) };
         if (parsed.remainingWork === true) remainingWork = true;
         if (typeof parsed.otherWork === 'string') otherWork = parsed.otherWork.trim();
@@ -62,7 +73,7 @@ function extractTaskOutcome(text: string | undefined): { text: string; outcome?:
       // 标记坏了：仍然剥掉，不当作任何结局。
     }
   }
-  const kept = lines.filter((line) => !line.includes(OUTCOME_MARKER)).join('\n').trim();
+  const kept = stripTaskOutcomeMarker(source);
   return { text: kept, outcome, remainingWork, otherWork };
 }
 

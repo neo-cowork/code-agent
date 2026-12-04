@@ -15,6 +15,7 @@ import type {
 } from '../../shared/contract/conversationEnvelope';
 import { AGENT_ENGINE_LABELS, normalizeAgentEngineSession } from '../../shared/contract/agentEngine';
 import { readPersistedExpertThread } from '../../shared/contract/expertThread';
+import { CLIENT_INSTANCE_ID_HEADER } from '../../shared/ipc/clientInstance';
 import { broadcastSSE } from '../helpers/sse';
 import { agentRunSseLimiter, extractRequestToken } from '../helpers/sseConnectionLimit';
 import { formatError } from '../helpers/utils';
@@ -534,7 +535,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     body: AgentRunBody,
     res: Response,
     transport: (
-      | { connectedClient: true; requestToken: string }
+      | { connectedClient: true; requestToken: string; originClientInstanceId?: string }
       | {
           connectedClient: false;
           /** ADR-072 K1C：投递层校验过的委托来源标记（带外，客户端永远给不了）。 */
@@ -968,6 +969,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       logger,
       tryGetSessionManager,
       mirrorToBroadcast: !transport.connectedClient,
+      originClientInstanceId: transport.connectedClient ? transport.originClientInstanceId : undefined,
       eventFilter,
     });
 
@@ -1983,6 +1985,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     const body = parsedBody.data.context
       ? { ...parsedBody.data, context: stripDelegationOriginContext(parsedBody.data.context) }
       : parsedBody.data;
+    const originClientInstanceId = req.header(CLIENT_INSTANCE_ID_HEADER)?.trim() || undefined;
     if (body.environmentSelection) {
       await handleCloudRunAdmission({
         body,
@@ -1992,6 +1995,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         runInline: (cloudBody, cloudRunId) => runAgentTurn(cloudBody, res, {
           connectedClient: true,
           requestToken: extractRequestToken(req),
+          originClientInstanceId,
           cloudRunId,
         }),
       });
@@ -2000,6 +2004,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     await runAgentTurn(body, res, {
       connectedClient: true,
       requestToken: extractRequestToken(req),
+      originClientInstanceId,
     });
   });
 
