@@ -114,8 +114,11 @@ function formatBrowserFormSubmitReason(
   const candidates: string[] = [];
   if (typeof request.reason === 'string') candidates.push(request.reason);
   for (const step of request.decisionTrace?.steps ?? []) {
-    if (step.rule === 'browser_computer_consequence' && typeof step.reason === 'string') {
+    if (step.rule !== 'browser_computer_consequence') continue;
+    if (typeof step.reason === 'string') {
       candidates.push(step.reason);
+    } else if (step.reason && typeof step.reason === 'object' && typeof step.reason.modelText === 'string') {
+      candidates.push(step.reason.modelText);
     }
   }
   for (const text of candidates) {

@@ -97,11 +97,28 @@ describe('browser session card', () => {
       tool: 'Browser',
       type: 'command',
       timestamp: 1,
-      reason: 'Browser click submits a form (POST to 127.0.0.1:58043) and requires confirmation: browser_action.click',
       details: {
         action: 'click',
         selector: 'button',
         browserSessionGrant: { target: null, previousOrigins: [] },
+      },
+      decisionTrace: {
+        toolName: 'Browser',
+        finalOutcome: 'ask',
+        totalDurationMs: 36,
+        steps: [
+          {
+            layer: 'permission_classifier',
+            rule: 'browser_computer_consequence',
+            result: 'ask',
+            reason: {
+              code: 'DECISION_CLASSIFIER',
+              modelText: 'Browser click submits a form (POST to 127.0.0.1:58043) and requires confirmation: browser_action.click',
+            },
+            durationMs: 29,
+            timestamp: 1,
+          },
+        ],
       },
     };
     const { container } = render(<PermissionCard />);
