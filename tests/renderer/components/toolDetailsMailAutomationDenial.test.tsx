@@ -95,6 +95,7 @@ describe('a Mail read refused by macOS Automation in the real card', () => {
     const assistant: Message = { id: 'a1', role: 'assistant', content: '', timestamp: 2, toolCalls: [toolCall] };
     const nodes = projectTurns([user, assistant], 'session-mail-denial', false).turns.flatMap((turn) => turn.nodes);
     const node = nodes.find((candidate) => candidate.type === 'tool_call');
+    if (!node) throw new Error('the refused Mail read was not projected into the turn');
 
     const folded = decodeHtml(renderToStaticMarkup(React.createElement(ToolStepGroup, { nodes: [node] })));
     expect(folded).toContain(copy.folded);

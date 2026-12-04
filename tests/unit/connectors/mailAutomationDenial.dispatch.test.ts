@@ -12,9 +12,8 @@ import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
 import { mailSchema } from '../../../src/host/tools/modules/connectors/mail.schema';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { serializeToolResultsForModel } from '../../../src/host/tools/toolResultMessageContent';
-import type { ToolResult } from '../../../src/shared/contract';
+import type { ToolContext, ToolExecutionResult } from '../../../src/host/tools/types';
 import { MAILBOX_CONNECTOR_ID } from '../../../src/shared/constants';
-import type { ToolContext } from '../../../src/host/tools/types';
 
 const { runProcess } = vi.hoisted(() => ({ runProcess: vi.fn() }));
 
@@ -41,7 +40,7 @@ const reads = [
 ] as const;
 const paths = ['resolver', 'adapter'] as const;
 
-async function dispatch(path: string, id: string, args: Record<string, unknown>): Promise<ToolResult> {
+async function dispatch(path: string, id: string, args: Record<string, unknown>): Promise<ToolExecutionResult> {
   const requestPermission = vi.fn(async () => true);
   const abortSignal = new AbortController().signal;
   return path === 'resolver'
