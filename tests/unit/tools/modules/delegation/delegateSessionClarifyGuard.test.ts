@@ -92,6 +92,8 @@ describe('delegate_session clarify guard (needs_clarification)', () => {
     expect(error).toContain('禁止提供「两个都发」');
     expect(error).toContain('用户跳过');
     expect(error).toContain('没有发送');
+    expect(error).toContain('回答多个目标时');
+    expect(error).toContain('重新单选');
     for (const row of sessions) expect(error).not.toContain(row.id);
     expect(error).not.toContain(refOf('CLI重构'));
     expect(rows()).toEqual({ delegations: 0, queued: 0 });
