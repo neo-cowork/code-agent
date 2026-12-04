@@ -56,6 +56,9 @@ export function buildApprovalLedgerRow(
     ?? fullRequest.details?.path
     ?? fullRequest.details?.filePath
     ?? fullRequest.details?.url;
+  const localOrigin = fullRequest.turnOrigin?.length === 1 ? fullRequest.turnOrigin[0] : undefined;
+  const nativeRunId = fullRequest.runId ?? (localOrigin?.sessionId === fullRequest.sessionId
+    && (localOrigin?.senderKind === 'user' || localOrigin?.senderKind === 'orchestrator') ? localOrigin.runId : undefined);
   const payload: ToolApprovalPayload = {
     sessionId: fullRequest.sessionId ?? null,
     ...(fullRequest.parentToolUseId ? { toolCallId: fullRequest.parentToolUseId } : {}),
@@ -64,6 +67,7 @@ export function buildApprovalLedgerRow(
     permissionLevel,
     ...(fullRequest.forceConfirm === true ? { forceConfirm: true } : {}),
     ...(hasBackgroundRunIdentity(fullRequest) ? { backgroundLane: true as const } : {}),
+    ...(nativeRunId ? { nativeRunId } : {}),
     ...pickApprovalOrigin(fullRequest.details),
     requestedAt: fullRequest.timestamp,
     argsSummary: argsSummaryRaw === undefined ? undefined : redactCommandSecrets(argsSummaryRaw),
@@ -77,6 +81,7 @@ export function buildApprovalLedgerRow(
       }
       : {}),
     ...(argsPreview ? { argsPreview } : {}),
+    ...(fullRequest.handback ? { handback: true } : {}),
     ...(writeGrantFolder ? { writeGrantFolder } : {}),
     // ADR-088 敏感步骤交回：收件箱/会话卡据此渲染单状态交回卡（展示元数据，无秘密本体）。
     ...(fullRequest.details?.sensitiveStep
@@ -101,8 +106,8 @@ export function buildApprovalLedgerRow(
   return {
     id: fullRequest.id,
     kind,
-    agentId: null,
-    agentName: null,
+    agentId: fullRequest.agentId ?? fullRequest.backgroundTask?.id ?? null,
+    agentName: fullRequest.backgroundTask?.title ?? null,
     coordinatorId: fullRequest.sessionId ?? null,
     payload,
     submittedAt: fullRequest.timestamp,

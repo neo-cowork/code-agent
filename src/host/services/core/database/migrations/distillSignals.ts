@@ -1,5 +1,23 @@
 import type BetterSqlite3 from 'better-sqlite3';
+import { TURN_SCAFFOLD_BLOCK_TAGS } from '../../../../../shared/utils/turnScaffold';
 import type { Logger } from '../schemaHelpers';
+
+const DIRTY_PATTERN_KEY_TOKENS = Array.from(
+  new Set([
+    '<user_request>',
+    '</user_request>',
+    ...TURN_SCAFFOLD_BLOCK_TAGS.flatMap((openTag) => {
+      const tagName = openTag.slice(1, -1);
+      return [openTag, `<${tagName} `, `</${tagName}>`];
+    }),
+  ]),
+);
+
+const DIRTY_PATTERN_KEY_WHERE = DIRTY_PATTERN_KEY_TOKENS
+  .map(() => 'INSTR(LOWER(pattern_key), ?) > 0')
+  .join(' OR ');
+
+const DISTILL_SCAFFOLD_CLEANUP = 'turn-scaffold-cleanup';
 
 /** ADR-034 Layer 1 + 4: cross-session signals, promotion gate, and usage voting. */
 export function applyDistillSignalsMigration(db: BetterSqlite3.Database, logger: Logger): void {
@@ -24,6 +42,10 @@ export function applyDistillSignalsMigration(db: BetterSqlite3.Database, logger:
         ON distill_suggestions(created_at);
       CREATE INDEX IF NOT EXISTS idx_distill_suggestions_pattern
         ON distill_suggestions(pattern_key, created_at);
+
+      CREATE TABLE IF NOT EXISTS distill_migrations (
+        migration TEXT PRIMARY KEY
+      );
 
       CREATE TABLE IF NOT EXISTS distill_skill_lifecycle (
         skill_name TEXT PRIMARY KEY,
@@ -66,6 +88,33 @@ export function applyDistillSignalsMigration(db: BetterSqlite3.Database, logger:
       CREATE INDEX IF NOT EXISTS idx_distill_skill_turn_signals_turn
         ON distill_skill_turn_signals(turn_id, created_at);
     `);
+
+    // Only legacy rows are ambiguous. New keys can legitimately quote the same tags.
+    const cleanup = db.transaction(() => {
+      const applied = db.prepare('SELECT 1 FROM distill_migrations WHERE migration = ?')
+        .get(DISTILL_SCAFFOLD_CLEANUP);
+      if (applied) return null;
+      const removedSignals = db
+        .prepare(`DELETE FROM distill_signals WHERE ${DIRTY_PATTERN_KEY_WHERE}`)
+        .run(...DIRTY_PATTERN_KEY_TOKENS).changes;
+      const removedSuggestions = db
+        .prepare(`DELETE FROM distill_suggestions WHERE ${DIRTY_PATTERN_KEY_WHERE}`)
+        .run(...DIRTY_PATTERN_KEY_TOKENS).changes;
+      db.prepare('INSERT INTO distill_migrations (migration) VALUES (?)')
+        .run(DISTILL_SCAFFOLD_CLEANUP);
+      return { removedSignals, removedSuggestions };
+    }).immediate();
+    if (!cleanup) return;
+    const { removedSignals, removedSuggestions } = cleanup;
+    if (removedSignals > 0 || removedSuggestions > 0) {
+      logger.info(
+        `[DB] Cleaned turn-scaffold residue from distill tables: signals=${removedSignals}, suggestions=${removedSuggestions}`,
+      );
+    } else {
+      logger.debug(
+        `[DB] Checked distill tables for turn-scaffold residue: signals=${removedSignals}, suggestions=${removedSuggestions}`,
+      );
+    }
   } catch (error) {
     logger.warn('[DB] Distill signals migration failed:', error);
   }

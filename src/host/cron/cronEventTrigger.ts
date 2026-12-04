@@ -702,8 +702,8 @@ export class CronEventTrigger {
   }
 
   /**
-   * 一句话预筛：每批一次小模型调用；判「不符合」的事件记 ignored 并剔出批，剔空则不启动 run、
-   * 不动限频时钟；预筛失败整批放行并留一条 unavailable 说明行 + warn 日志。
+   * 一句话预筛：分小批调用小模型；判「不符合」的事件记 ignored 并剔出批，剔空则不启动 run、
+   * 不动限频时钟；预筛失败只放行该小批并留一条 unavailable 说明行 + warn 日志。
    */
   private async prefilterThenRun(
     jobId: string,
@@ -723,7 +723,7 @@ export class CronEventTrigger {
         : carried;
       // 补正文期间触发器已关停：不再花预筛调用，整批按关停放弃留痕。
       if (epoch !== this.epoch) { this.abandonEvents(jobId, judged, droppedEvents); return; }
-      let remaining = judged;
+      const rejected = new Map<string, string>();
       const rows: CronEventDecisionInput[] = [];
       // 正文读取失败的邮件不是「空正文」：不送预筛，整封放行并留说明行。
       const bodyless = judged.filter((event) => event.mail?.bodyUnavailable === true);
@@ -739,54 +739,54 @@ export class CronEventTrigger {
           matchedRule: rule,
         });
       }
-      const outcome = toJudge.length === 0
-        ? { kind: 'judged' as const, rejected: new Map<string, string>() }
-        : await (async () => {
-          this.statsStore.bump(jobId, { prefilterCalls: 1 }, this.now());
-          return runEventPrefilter(
-            this.prefilterJudge,
-            schedule.prefilter ?? '',
-            wrapUntrustedEvents(toJudge).join('\n'),
-            toJudge.map((event) => event.messageId),
-          );
-        })();
-      // 预筛期间触发器已关停：不起 run，整批按关停放弃留痕。
-      if (epoch !== this.epoch) { this.abandonEvents(jobId, judged, droppedEvents); return; }
-      if (outcome.kind === 'unavailable') {
-        console.warn(`[CronEventTrigger] Prefilter could not judge job ${jobId} (cause: ${outcome.cause}); running the batch unfiltered`);
-        rows.push({
-          jobId,
-          kind: 'event',
-          decision: 'unavailable',
-          reason: truncateObserveText(
-            buildCronEventDecisionText('prefilterUnavailable', { cause: outcome.cause }),
-            CRON_EVENT_DECISIONS.MAX_REASON_CHARS,
-          ),
-          matchedRule: rule,
-        });
-      } else {
-        const labels = eventLabelsFor(judged);
-        for (const event of judged) {
-          const why = outcome.rejected.get(event.messageId);
-          if (why === undefined) continue;
+      for (let offset = 0; offset < toJudge.length; offset += CRON_EVENT_TRIGGER.PREFILTER_CHUNK_SIZE) {
+        const chunk = toJudge.slice(offset, offset + CRON_EVENT_TRIGGER.PREFILTER_CHUNK_SIZE);
+        this.statsStore.bump(jobId, { prefilterCalls: 1 }, this.now());
+        const outcome = await runEventPrefilter(
+          this.prefilterJudge,
+          schedule.prefilter ?? '',
+          wrapUntrustedEvents(chunk).join('\n'),
+          chunk.map((event) => event.messageId),
+        );
+        if (epoch !== this.epoch) { this.abandonEvents(jobId, judged, droppedEvents); return; }
+        if (outcome.kind === 'unavailable') {
+          console.warn(`[CronEventTrigger] Prefilter could not judge job ${jobId} (cause: ${outcome.cause}); running the batch unfiltered (${chunk.length} events)`);
           rows.push({
             jobId,
             kind: 'event',
-            eventId: event.messageId,
-            ...(labels[event.messageId] ? { eventLabel: labels[event.messageId] } : {}),
-            decision: 'ignored',
+            decision: 'unavailable',
             reason: truncateObserveText(
-              buildCronEventDecisionText('prefilterSkipped', { why: why || '—' }),
+              buildCronEventDecisionText('prefilterUnavailable', { cause: outcome.cause }),
               CRON_EVENT_DECISIONS.MAX_REASON_CHARS,
             ),
             matchedRule: rule,
           });
-        }
-        remaining = judged.filter((event) => !outcome.rejected.has(event.messageId));
-        if (outcome.rejected.size > 0) {
-          this.statsStore.bump(jobId, { prefilterSkipped: outcome.rejected.size }, this.now());
+        } else {
+          for (const [eventId, why] of outcome.rejected) rejected.set(eventId, why);
         }
       }
+
+      const labels = eventLabelsFor(judged);
+      for (const event of judged) {
+        const why = rejected.get(event.messageId);
+        if (why === undefined) continue;
+        rows.push({
+          jobId,
+          kind: 'event',
+          eventId: event.messageId,
+          ...(labels[event.messageId] ? { eventLabel: labels[event.messageId] } : {}),
+          decision: 'ignored',
+          reason: truncateObserveText(
+            buildCronEventDecisionText('prefilterSkipped', { why: why || '—' }),
+            CRON_EVENT_DECISIONS.MAX_REASON_CHARS,
+          ),
+          matchedRule: rule,
+        });
+      }
+      if (rejected.size > 0) {
+        this.statsStore.bump(jobId, { prefilterSkipped: rejected.size }, this.now());
+      }
+      const remaining = judged.filter((event) => !rejected.has(event.messageId));
 
       // 预筛期间任务可能被停用/删除：不起 run，整批按停用记 dropped。
       const current = this.host.getJobDefinitions().find((job) => job.id === jobId);

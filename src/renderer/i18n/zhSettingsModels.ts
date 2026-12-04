@@ -569,6 +569,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
           connectionFailed: '连接失败',
           connecting: '连接中',
           notConnected: '未连接',
+          registrationRejected: '这项服务不允许 Neo 自动接入，暂时没法在这里连接。可以改用该服务的官网或它提供的其他方式。',
         },
         sections: {
           saas: {
@@ -624,13 +625,19 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       },
       management: {
         title: 'MCP 管理台',
-        description: '集中查看 server 可用性、工具资源数量和主操作入口。',
+        description: '集中查看服务器可用性、工具资源数量和主操作入口。',
         serverConfig: '服务器配置',
         enabledCountSuffix: ' 已启用 · ',
         attentionCountSuffix: ' 个需要处理',
         noServersConfigured: '还没有配置任何 MCP 服务器',
         installing: '连接中…',
         cancelling: '取消中…',
+        enableRemoteWaiting: '如果浏览器打开了登录页面，请完成登录以继续连接。',
+        enableSignInWaiting: '请在浏览器中完成登录，连接器会自动开启。',
+        enableSignInIncomplete: '未完成登录，连接器仍处于关闭状态。',
+        enableSignInRetry: '登录',
+        enabledToolCountOne: '有 1 个工具可用',
+        enabledToolCount: '有 {count} 个工具可用',
         cancelInstall: '取消连接',
         refreshing: '刷新中…',
         refreshFromCloud: '从云端刷新外部工具配置',
@@ -652,7 +659,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         },
         empty: {
           title: '没有配置任何 MCP 服务器',
-          manageDescription: '添加 server 后会在这里显示连接状态、工具数量和可用操作。',
+          manageDescription: '添加服务器后会在这里显示连接状态、工具数量和可用操作。',
           readonlyDescription: '配置 MCP 后，这里会显示可用状态。',
         },
         countToolSuffix: ' 工具',

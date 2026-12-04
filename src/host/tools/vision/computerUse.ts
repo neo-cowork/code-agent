@@ -521,7 +521,7 @@ IMPORTANT: locate_element / locate_text / smart_* / get_elements require a launc
       // so the model can locate desktop-app elements without a browser.
       if (isSmartAction(action.action)) {
         if (action.action === 'locate_role' && action.targetApp) {
-          result = await computerSurface.locateBackgroundElement(action);
+          result = await computerSurface.locateBackgroundElement(action, 'may-prompt');
         } else {
           result = await executeSmartAction(action, context.agentId);
         }
@@ -554,6 +554,7 @@ IMPORTANT: locate_element / locate_text / smart_* / get_elements require a launc
             ? result.metadata?.postBatchObserve
             : null;
           const postActionObserve = existingBatchObserve || await computerSurface.observe({
+            consent: 'may-prompt',
             includeScreenshot: false,
             ...(action.targetApp ? { targetApp: action.targetApp } : {}),
           });

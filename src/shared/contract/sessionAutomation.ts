@@ -142,6 +142,7 @@ export interface SessionAutomationConfig extends Record<string, unknown> {
       summaryLine?: string;
       /** Complete result summary for click-to-expand, without the urgency header. */
       summaryText?: string;
+      notDone?: true;
       artifacts?: Array<{ path: string; openable: boolean }>;
     };
     /** 到达运行次数上限后由 cron 记录的待过目原因。 */

@@ -75,10 +75,12 @@ vi.mock('../../../src/host/services/infra/notificationService', () => ({
 }));
 
 import { CronService } from '../../../src/host/cron/cronService';
+import { CronCloudRuntime } from '../../../src/host/cron/cronCloudRuntime';
 import { CRON_GUARDRAILS } from '../../../src/shared/constants';
 import { suggestCronStaggerMinute } from '../../../src/shared/cronStagger';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
 import { buildCronLoginWallStopCode } from '../../../src/shared/utils/browserLoginWall';
+import { CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '../../../src/shared/utils/cronCloudUnavailable';
 
 const NOW = Date.UTC(2026, 8, 29, 9, 3, 0);
 
@@ -199,6 +201,18 @@ describe('③ 失败按指数退避重试（注入连续失败断言退避序列
 });
 
 describe('①③ 同因失败去重后告警：单次告警 + 冷却窗', () => {
+  function runScheduledJob(service: CronService, jobId: string) {
+    return (service as unknown as { runScheduledJob: (id: string) => Promise<void> }).runScheduledJob(jobId);
+  }
+
+  function failAgentAction(service: CronService) {
+    const failure = Object.assign(
+      new Error('provider 502: upstream broken'),
+      { cronSessionId: 'cron-agent-session-1' },
+    );
+    patchExecuteAction(service, async () => { throw failure; });
+  }
+
   function agentJob() {
     return {
       name: '会失败的 agent 任务',
@@ -212,14 +226,10 @@ describe('①③ 同因失败去重后告警：单次告警 + 冷却窗', () => 
   it('同因失败连告警只发一次；第 5 次连败停用通知必发且带出路', async () => {
     const service = new CronService();
     const job = await service.createJob(agentJob());
-    const agentFailure = Object.assign(
-      new Error('provider 502: upstream broken'),
-      { cronSessionId: 'cron-agent-session-1' },
-    );
-    patchExecuteAction(service, async () => { throw agentFailure; });
+    failAgentAction(service);
 
     for (let i = 0; i < CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES; i++) {
-      await service.triggerJob(job.id);
+      await runScheduledJob(service, job.id);
     }
 
     expect(service.getJob(job.id)!.enabled).toBe(false);
@@ -235,6 +245,80 @@ describe('①③ 同因失败去重后告警：单次告警 + 冷却窗', () => 
     expect(disableAlerts[0]).toContain('最后错误：运行失败。');
     expect(disableAlerts[0]).not.toContain('provider 502: upstream broken');
     await service.shutdown();
+  });
+
+  it('notifies for all three manual failures with the same cause within the cooldown', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const service = new CronService();
+    const job = await service.createJob(agentJob());
+    failAgentAction(service);
+
+    try {
+      for (let count = 1; count <= 3; count++) {
+        expect(await service.triggerJob(job.id)).toMatchObject({ status: 'failed' });
+        expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(count);
+      }
+      expect(notifyState.notifyTaskComplete).toHaveBeenLastCalledWith(
+        expect.objectContaining({ succeeded: false, jobId: job.id }),
+        expect.anything(),
+      );
+    } finally {
+      await service.shutdown();
+    }
+  });
+
+  it('manual failures leave the scheduled cooldown anchored to the first scheduled notice', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const service = new CronService();
+    const job = await service.createJob(agentJob());
+    failAgentAction(service);
+    const cooldown = CRON_GUARDRAILS.FAILURE_NOTICE_COOLDOWN_MS;
+
+    try {
+      await runScheduledJob(service, job.id);
+      expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(NOW + cooldown / 2);
+      await service.triggerJob(job.id);
+      expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(2);
+
+      vi.setSystemTime(NOW + cooldown - 1);
+      await runScheduledJob(service, job.id);
+      expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(2);
+
+      vi.setSystemTime(NOW + cooldown + 1);
+      await runScheduledJob(service, job.id);
+      expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(3);
+    } finally {
+      await service.shutdown();
+    }
+  });
+
+  it('notifies for both manual cloud failures when runJob throws unavailable', async () => {
+    const service = new CronService();
+    const job = await service.createJob({ ...agentJob(), runsOn: 'cloud', enabled: false });
+    const runJob = vi.spyOn(CronCloudRuntime.prototype, 'runJob')
+      .mockRejectedValue(new Error(CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH));
+
+    try {
+      for (let count = 1; count <= 2; count++) {
+        expect(await service.triggerJob(job.id)).toMatchObject({
+          status: 'failed',
+          error: CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH,
+        });
+        expect(notifyState.notifyTaskComplete).toHaveBeenCalledTimes(count);
+      }
+      expect(runJob).toHaveBeenCalledTimes(2);
+      expect(notifyState.notifyTaskComplete).toHaveBeenLastCalledWith(
+        expect.objectContaining({ succeeded: false, failureKind: 'cloud_unavailable', jobId: job.id }),
+        expect.anything(),
+      );
+    } finally {
+      runJob.mockRestore();
+      await service.shutdown();
+    }
   });
 
   it('R2 Nit-1：停用那一趟只发停用通知（已含错误与出路），不叠同因失败告警', async () => {

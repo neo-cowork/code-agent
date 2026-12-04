@@ -11,6 +11,7 @@ import type { RunFinalizer } from '../../../src/host/agent/runtime/runFinalizer'
 import type { Message, ToolResult } from '../../../src/shared/contract';
 import { getInabilityReplyGuidance, INABILITY_REPLY_CONTRACT } from '../../../src/shared/inabilityReplyContract';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
 
 const sessionManagerState = vi.hoisted(() => ({
   addMessage: vi.fn(),
@@ -20,6 +21,11 @@ const sessionManagerState = vi.hoisted(() => ({
 const gameValidatorState = vi.hoisted(() => ({ validateGameArtifact: vi.fn() }));
 vi.mock('../../../src/host/agent/runtime/gameArtifactValidator', () => ({
   validateGameArtifact: gameValidatorState.validateGameArtifact,
+}));
+
+vi.mock('../../../src/host/config/hostUiLocale', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/host/config/hostUiLocale')>()),
+  getHostUiLocale: vi.fn(() => 'zh'),
 }));
 
 vi.mock('../../../src/host/services', () => ({
@@ -368,7 +374,7 @@ describe('declare_deliverables 不吞整批', () => {
       '这件事这次还没做成，你再说一声，我把这件事交给后台任务去做，完成后告诉你结果。'],
     ['角色面被拒的非 shell 调用', { agentId: 'calendar-expert', allowedToolNames: ['Read', 'calendar'] },
       { id: 'denied-send', name: 'mail_send', arguments: { to: 'a@b.c', subject: 's', body: 'b' } },
-      '这件事超出了我能做的范围，所以没有做。'],
+      '这件事要用的功能在这次对话里没有开放，所以没有做。你可以换个说法告诉我想要的结果，我用这里能用的办法再试一次。'],
   ])('重试用尽后发给用户的终态一句话不露工具名和内部说法（%s）', async (_label, face, deniedCall, expected) => {
     const ctx = buildCtx({ ...face, maxToolCallRetries: 2 });
     const deps = buildDeps(ctx);
@@ -398,6 +404,7 @@ describe('declare_deliverables 不吞整批', () => {
   });
 
   it('keeps retry and shell guidance in the injected system message', async () => {
+    vi.mocked(getHostUiLocale).mockReturnValueOnce('en');
     const prompt = 'Please organize my notes folder.';
     const ctx = buildCtx({ foregroundToolFace: true, allowedToolNames: ['Read'] });
     ctx.turn.beginRun(prompt);

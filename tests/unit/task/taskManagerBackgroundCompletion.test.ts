@@ -7,6 +7,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_TASK_CANCELLED, ROLE_PROACTIVITY, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../../src/shared/constants';
+import { createHostReason, HostReasonCode } from '../../../src/shared/contract';
 import { handleImagePayloadExceededError } from '../../../src/host/agent/runtime/contextAssembly/inferenceImagePayloadError';
 
 const sessionManagerState = vi.hoisted(() => ({
@@ -298,6 +299,21 @@ describe('agent 终态事件的后台收线（失败/取消/中断/max-step 撞�
     backgroundManagerState.markFailed.mockReset();
     notifyState.notifyTaskComplete.mockClear();
     orchestratorMocks.configs.length = 0;
+  });
+
+  it('fails a background goal once when turn-limit abort precedes task_complete and agent_complete', async () => {
+    const manager = newManager();
+    const persist = getPersist(manager);
+    await persist('session-1', {
+      type: 'goal_complete',
+      data: { status: 'aborted', reason: createHostReason(HostReasonCode.GoalAbortTurnLimit, 'Turn limit reached'), turns: 1, tokensUsed: 0 },
+    });
+    await persist('session-1', TASK_COMPLETE_EVENT);
+    expect(backgroundManagerState.markFailed).not.toHaveBeenCalled();
+    await persist('session-1', { type: 'agent_complete', data: null });
+
+    expect(backgroundManagerState.markFailed).toHaveBeenCalledExactlyOnceWith('session-1', RUN_ERROR_CODE_MAX_ITERATIONS);
+    expect(backgroundManagerState.markCompleted).not.toHaveBeenCalled();
   });
 
   it('撞 max-step 上限（error 事件带稳定 code → agent_complete）：markFailed 收线，传 code 给 renderer 翻译', async () => {

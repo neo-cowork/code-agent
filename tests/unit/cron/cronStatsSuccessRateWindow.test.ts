@@ -143,6 +143,21 @@ describe('getStats 执行统计读 DB 权威窗（N-FIX-CRON-STATS-SUCCESS-RATE-
     expect(stats.successRate).toBe(0);
   });
 
+  it('counts one successful outcome among two completed executions', async () => {
+    await saveCronJob(localJob());
+    await saveCronExecution(execution('successful', 'completed', NOW));
+    await saveCronExecution({
+      ...execution('incomplete', 'completed', NOW - DAY),
+      result: { digest: { notDone: true, artifacts: [] } },
+    });
+
+    expect(new CronService().getStats()).toMatchObject({
+      jobsByStatus: { completed: 2 },
+      successRate: 100,
+      outcomeSuccessRate: 50,
+    });
+  });
+
   it('历史读取不把旧行灌进内存：getJobExecutions(20) 后 this.executions 仍只有 limit=1 那条', async () => {
     await saveCronJob(localJob());
     await saveCronExecution(execution('s1', 'completed', NOW));

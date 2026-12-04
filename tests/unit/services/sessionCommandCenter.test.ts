@@ -92,6 +92,22 @@ describe('SessionCommandCenter', () => {
     resetBackgroundTaskLedgerForTest();
   });
 
+  it('projects the new-message withdrawal reason on the cancelled task', async () => {
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      projectTerminalResult: vi.fn(), wakeForegroundBrain: vi.fn(),
+    });
+    const spawned = await center.spawn(input(1));
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    manager.emitTask({ type: 'task_cancelled', sessionId: 'session-a', data: {
+      taskId: spawned.task.id, cancellationReason: 'approval-withdrawn',
+    } });
+    await vi.waitFor(() => expect(getBackgroundTaskLedger().listTasks({ sessionId: 'session-a' }))
+      .toContainEqual(expect.objectContaining({ id: spawned.task.id, status: 'cancelled',
+        summary: expect.stringMatching(/收到新消息，已取消等待确认的后台任务|A new message cancelled the background task awaiting approval/) })));
+    center.dispose();
+  });
+
   it('projects one stable identity across task control, UI ledger and durable relation metadata', async () => {
     const manager = new FakeTaskManager();
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {
@@ -118,6 +134,7 @@ describe('SessionCommandCenter', () => {
       }),
       undefined,
       PROJECT_SCOPE,
+      '任务 1',
     );
     expect(getBackgroundTaskLedger().listTasks({ sessionId: 'session-a' })).toEqual([
       expect.objectContaining({
@@ -1010,7 +1027,7 @@ describe('SessionCommandCenter idle expiry', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: waited more than 30 seconds for your approval, cancelled',
+      detail: 'Background task failed: waited more than 30 seconds for your approval and was cancelled. You can retry it.',
     });
     expect(manager.cancelBackgroundTask).toHaveBeenCalledTimes(1);
     expect(manager.cancelBackgroundTask).toHaveBeenCalledWith(spawned.task.id, 'idle-reaped');
@@ -1049,7 +1066,7 @@ describe('SessionCommandCenter idle expiry', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: waited more than 30 seconds for your approval, cancelled',
+      detail: 'Background task failed: waited more than 30 seconds for your approval and was cancelled. You can retry it.',
     });
     center.dispose();
   });
@@ -1080,7 +1097,7 @@ describe('SessionCommandCenter idle expiry', () => {
     }
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: waited more than 30 seconds for your approval, cancelled',
+      detail: 'Background task failed: waited more than 30 seconds for your approval and was cancelled. You can retry it.',
     });
     expect(manager.cancelBackgroundTask).toHaveBeenCalledTimes(1);
     center.dispose();

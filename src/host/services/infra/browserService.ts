@@ -28,7 +28,7 @@ import {
 } from './browserProvider';
 import { BrowserLogger } from './browser/logger';
 import { PostResultReloadGuard } from './browser/postResultReloadGuard';
-import { refreshBrowserTabMetadata as refreshBrowserTabMetadataFields } from './browser/tabHistoryMetadata';
+import { refreshBrowserTabLiveTitle, refreshBrowserTabMetadata as refreshBrowserTabMetadataFields } from './browser/tabHistoryMetadata';
 import { browserRelayService } from './browserRelayService';
 import {
   applyStorageStateToPage,
@@ -155,6 +155,7 @@ export class BrowserService implements Disposable {
   private context: BrowserContext | null = null;
   private browserProcess: ChildProcess | null = null;
   private closingBrowser = false;
+  private idleBundledClose?: Promise<void>;
   private tabs: Map<string, BrowserTab> = new Map();
   private activeTabId: string | null = null;
   private disposed = false;
@@ -237,6 +238,7 @@ export class BrowserService implements Disposable {
 
   async launch(options: ManagedBrowserLaunchOptions = {}): Promise<void> {
     return withManagedBrowserActivity(this, async () => {
+      if (this.idleBundledClose) await this.idleBundledClose;
       const launchedFresh = !this.isRunning();
       await this.launchBrowser(options);
       await finishManagedBrowserLaunchResume(this, options, launchedFresh);
@@ -353,6 +355,10 @@ export class BrowserService implements Disposable {
   }
 
   async close(): Promise<void> {
+    return this.idleBundledClose ?? this.closeBrowser();
+  }
+
+  private async closeBrowser(): Promise<void> {
     this.resumeOwner = null;
     if (this.browser || this.context || this.browserProcess) {
       this.logger.log('INFO', 'Closing browser...');
@@ -373,8 +379,13 @@ export class BrowserService implements Disposable {
       }
       this.closingBrowser = false;
       this.logger.log('INFO', 'Browser closed, all tabs cleared');
-      if (this.profileMode === 'persistent') void import('./browserSurfaceProfileRetention').then(({ sweepEndedSurfaceProfile }) => sweepEndedSurfaceProfile(this.profileDir)).catch((error) => this.logger.log('WARN', `Surface profile sweep failed: ${error}`));
+      const endedProfileDir = this.profileMode === 'persistent' ? this.profileDir : null;
       this.emitSessionChanged('close');
+      if (endedProfileDir) {
+        await import('./browserSurfaceProfileRetention')
+          .then(({ sweepEndedSurfaceProfile }) => sweepEndedSurfaceProfile(endedProfileDir))
+          .catch((error) => this.logger.log('WARN', `Surface profile sweep failed: ${error}`));
+      }
     } else {
       this.leaseController.release();
       this.logger.log('WARN', 'No browser to close');
@@ -393,6 +404,18 @@ export class BrowserService implements Disposable {
   terminateIdleManagedProcess(): 'in-use' | 'no-managed-process' | 'terminated' {
     if (this.leaseController.isInUse()) return 'in-use';
     return killManagedChromeProcesses(this.browserProcess ? [this.browserProcess] : []) ? 'terminated' : 'no-managed-process';
+  }
+
+  closeIdleBundledBrowser(): Promise<void> | undefined {
+    if (this.idleBundledClose) return this.idleBundledClose;
+    if (this.closingBrowser || this.isLeaseInUse() || !this.isRunning()
+      || this.providerDiagnostics.provider !== 'playwright-bundled') return;
+
+    // Playwright owns this process and closes it through the persistent context.
+    this.idleBundledClose = Promise.resolve().then(() => this.closeBrowser()).finally(() => {
+      this.idleBundledClose = undefined;
+    });
+    return this.idleBundledClose;
   }
 
   isRunning(): boolean {
@@ -562,6 +585,34 @@ export class BrowserService implements Disposable {
     }));
   }
 
+  /**
+   * Pull the live title/URL into the tab cache. tab.title otherwise only moves on load and
+   * navigation actions, so a page that logs in or switches view by script still reads as the
+   * old page. Best-effort: a failed or slow read keeps the cached title and logs why.
+   */
+  async refreshLiveTabMetadata(tabIds?: string[]): Promise<void> {
+    const tabs = tabIds
+      ? tabIds.flatMap((id) => this.tabs.get(id) ?? [])
+      : Array.from(this.tabs.values());
+    await Promise.all(tabs.map(async (tab) => {
+      const failure = await refreshBrowserTabLiveTitle(tab, BROWSER_TIMEOUTS.WAIT_SELECTOR);
+      if (failure) this.logger.log('WARN', `Live tab title read failed, keeping cached title (${tab.id}): ${failure}`);
+    }));
+  }
+
+  /** listTabs with titles read from the live pages (what the user sees now). */
+  async listLiveTabs(): Promise<Array<{ id: string; url: string; title: string }>> {
+    await this.refreshLiveTabMetadata();
+    return this.listTabs();
+  }
+
+  /** getActiveTab with its title/URL read from the live page. */
+  async getLiveActiveTab(): Promise<BrowserTab | null> {
+    const tab = this.getActiveTab();
+    if (tab) await this.refreshLiveTabMetadata([tab.id]);
+    return tab;
+  }
+
   getSessionState(): ManagedBrowserSessionState {
     return buildManagedBrowserSessionState({
       sessionId: this.sessionId,
@@ -591,6 +642,7 @@ export class BrowserService implements Disposable {
   }
 
   private async prepareSession(url: string, options: ManagedBrowserLaunchOptions): Promise<ManagedBrowserSessionState> {
+    if (this.idleBundledClose) await this.idleBundledClose;
     const launchedFresh = !this.isRunning();
     await this.ensureBrowser(options);
     this.leaseController.renew({
@@ -1272,6 +1324,7 @@ export class BrowserService implements Disposable {
   }
 
   private async ensureBrowser(options: ManagedBrowserLaunchOptions = {}): Promise<void> {
+    if (this.idleBundledClose) await this.idleBundledClose;
     if (!this.isRunning()) {
       await withManagedBrowserActivity(this, () => this.launchBrowser(options));
     }

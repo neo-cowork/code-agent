@@ -15,6 +15,7 @@ import type {
 } from '../../shared/contract/conversationEnvelope';
 import { AGENT_ENGINE_LABELS, normalizeAgentEngineSession } from '../../shared/contract/agentEngine';
 import { readPersistedExpertThread } from '../../shared/contract/expertThread';
+import { CLIENT_INSTANCE_ID_HEADER } from '../../shared/ipc/clientInstance';
 import { broadcastSSE } from '../helpers/sse';
 import { agentRunSseLimiter, extractRequestToken } from '../helpers/sseConnectionLimit';
 import { formatError } from '../helpers/utils';
@@ -75,9 +76,10 @@ import { buildSessionTitle } from '../../shared/sessionTitlePlaceholder';
 import { composeDesignCanvasSystemPrompt } from '../../shared/design/canvasSessionReminder';
 import { AgentRunController } from './agentRunController';
 import { getBackgroundTaskManager } from '../../host/session/backgroundTaskManager';
+import { getTaskManager } from '../../host/task/TaskManager';
 import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlementTargets';
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
-import { hasInFlightBackgroundChildren, settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
+import { recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
 import { AgentRunEventCollector } from './agentRunEventCollector';
@@ -142,6 +144,8 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { OrchestratorPermissionIsland } from '../../host/agent/orchestratorPermissions';
 import type { AgentEvent, PermissionRequest } from '../../shared/contract';
 import { getScriptedRunPermissionHandler } from '../../host/permissions/scriptedRunPermissionPolicy';
+import { beginRunUserRuleContext, endRunPolicy } from '../../host/permissions/runPolicySnapshot';
+import { resolveRunInitiatingText } from '../../host/permissions/runInitiatingText';
 import { getConfigService as getHostConfigService } from '../../host/services/core/configService';
 import {
   registerForegroundPermissionIsland,
@@ -531,7 +535,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     body: AgentRunBody,
     res: Response,
     transport: (
-      | { connectedClient: true; requestToken: string }
+      | { connectedClient: true; requestToken: string; originClientInstanceId?: string }
       | {
           connectedClient: false;
           /** ADR-072 K1C：投递层校验过的委托来源标记（带外，客户端永远给不了）。 */
@@ -935,6 +939,13 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       throw error;
     }
 
+    // Auxiliary session-command tasks have their own permission islands, separate
+    // from the foreground registry. Withdraw their pending approvals on a new
+    // user turn; leave background work that is not awaiting approval running.
+    if (!('delegationOrigin' in transport && transport.delegationOrigin)) {
+      getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId);
+    }
+
     if (transport.connectedClient) {
       res.once('close', releaseSseSlot);
     }
@@ -958,6 +969,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       logger,
       tryGetSessionManager,
       mirrorToBroadcast: !transport.connectedClient,
+      originClientInstanceId: transport.connectedClient ? transport.originClientInstanceId : undefined,
       eventFilter,
     });
 
@@ -1376,7 +1388,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_turn_config');
       const commandCenterBrain = isSessionCommandCenterTurn({ prompt, hasGoal: Boolean(body.goal) });
       if (commandCenterBrain) {
-        config.toolScope = await resolveForegroundMcpToolScope(config.toolScope);
+        Object.assign(config, await resolveForegroundMcpToolScope(config.toolScope));
         // 文字前台由 web TaskManager 承载，免除 CLI 专用的任务工具禁用表。
         config.taskManagerToolsEnabled = true;
         config.allowedToolNames = resolveRoleChatToolFace(
@@ -1724,6 +1736,17 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         };
         runEventCollector.observe(cancelledEvent, runController.emitAgentEvent(cancelledEvent));
       } else {
+        // K2（N-PERM-NL-RULES-K2）：桌面聊天不经 AgentOrchestrator，本轮的角色与发起话在这里
+        // 盖章（只盖章不冻结，权限视图不变）——带角色范围的一句话规则才认得出这是谁的 run，
+        // 「我说了才做」才有用户原话可比。发起话取 visiblePrompt（用户打的字），不是拼了
+        // 能力上下文/斜杠命令展开的 modelFacePrompt。下面 finally 里 endRunPolicy 配对清除。
+        beginRunUserRuleContext(runContext.runId, sessionId, {
+          roleId: config.agentOverride?.id,
+          // 外来文本不是用户授权：委派身份只认服务端注入 config 的带外标记。
+          initiatingText: body.context?.memoryTainted === true || config.delegationOrigin
+            ? undefined
+            : resolveRunInitiatingText(visiblePrompt, { historyVisibility: body.historyVisibility }),
+        });
         await agentLoop.run(modelFacePrompt, visiblePrompt);
       }
 
@@ -1770,14 +1793,17 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const isBackground = backgroundManager.isTaskRunning(sessionId);
       const leftoverPaths = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web',
         isBackground && finalStatus === 'completed');
-      if (isBackground || hasInFlightBackgroundChildren(sessionId, runContext.runId)) {
-        const errorData = runController.lastTerminalErrorData;
-        await settleOrHoldBackgroundRun(backgroundManager, sessionId, runContext.runId, {
-          status: finalStatus,
-          leftoverPaths,
-          errorMessage: typeof errorData?.message === 'string' ? errorData.message : undefined,
-          errorCode: typeof errorData?.code === 'string' ? errorData.code : undefined,
-        });
+      const errorData = runController.lastTerminalErrorData;
+      const settlementInput = runController.backgroundSettlementInput({
+        status: finalStatus,
+        leftoverPaths,
+        errorMessage: typeof errorData?.message === 'string' ? errorData.message : undefined,
+        errorCode: typeof errorData?.code === 'string' ? errorData.code : undefined,
+      });
+      if (isBackground) {
+        await settleOrHoldBackgroundRun(backgroundManager, sessionId, runContext.runId, settlementInput);
+      } else {
+        recordForegroundPrimaryRunTerminal(sessionId, runContext.runId, settlementInput);
       }
 
       await durableRunLifecycle.markSuccess({ finalStatus });
@@ -1851,10 +1877,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       });
       // try 路径没走到终态收线就抛出（引擎/落库异常）：后台条目同样要收线，否则
       // spinner 永挂。markFailed 自带 running-guard，与 try 路径的收线互为幂等。
-      const backgroundManager = getBackgroundTaskManager();
-      if (backgroundManager.isTaskRunning(sessionId)) {
-        await settleOrHoldBackgroundRun(backgroundManager, sessionId, runContext?.runId, { status: 'error', errorMessage: message });
-      }
+      await settleOrHoldBackgroundRun(getBackgroundTaskManager(), sessionId, runContext?.runId, {
+        status: 'error',
+        errorMessage: message,
+      });
       // 引擎发过终态 error 时它的 failure 优先：那条带着这一轮真正跑的模型（provider/model），
       // 抛出的原始错误上通常没有——这里是手机唯一收到的那条 error，丢了「换走失败模型收起卡片」就失效。
       const failure = getProjectSourceTrustFailureMarker(error) ?? runController.lastTerminalFailure ?? getModelAuthFailureMarker(error) ?? getModelUsageLimitFailureMarker(error);
@@ -1886,6 +1912,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         throw error;
       }
     } finally {
+      if (runContext) endRunPolicy(runContext.runId);
       if (runContext) takeApprovedRmLeftovers(sessionId, runContext.runId, 'web', false);
       // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO：run 收线只清本 run 自己的（无 runId/agentId
       // 身份）挂起审批；后台任务/子代理 lane 的审批消费方还活着，机器拒绝会让「批准后后台任务
@@ -1958,6 +1985,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     const body = parsedBody.data.context
       ? { ...parsedBody.data, context: stripDelegationOriginContext(parsedBody.data.context) }
       : parsedBody.data;
+    const originClientInstanceId = req.header(CLIENT_INSTANCE_ID_HEADER)?.trim() || undefined;
     if (body.environmentSelection) {
       await handleCloudRunAdmission({
         body,
@@ -1967,6 +1995,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         runInline: (cloudBody, cloudRunId) => runAgentTurn(cloudBody, res, {
           connectedClient: true,
           requestToken: extractRequestToken(req),
+          originClientInstanceId,
           cloudRunId,
         }),
       });
@@ -1975,6 +2004,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     await runAgentTurn(body, res, {
       connectedClient: true,
       requestToken: extractRequestToken(req),
+      originClientInstanceId,
     });
   });
 

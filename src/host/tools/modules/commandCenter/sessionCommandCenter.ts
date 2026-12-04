@@ -1,4 +1,5 @@
-import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt } from '../../../services/commandCenter/delegationGuidance';
+import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt, keptBrowserWindowNote } from '../../../services/commandCenter/delegationGuidance';
+import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
 import type {
   CanUseToolFn,
@@ -201,6 +202,17 @@ export async function executeDelegateTask(
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
     }
   }
+  let plan = prompt;
+  if (!isDelegatedTaskPrompt(prompt)) {
+    // The host handoff writes its own kept-window paragraph; a model-written plan needs the note here.
+    // Dynamic: loading the registry initializes the browser pool.
+    const { getKeptBrowserRegistry } = await import('../../../services/surfaceExecution/keptBrowserRegistry');
+    const parked = getKeptBrowserRegistry().getParkedAlive(session);
+    if (parked) {
+      plan += keptBrowserWindowNote(parked);
+      ctx.logger.info('Delegated task told about the browser window kept for the user', { sessionId: session, laneKey });
+    }
+  }
   onProgress?.({ stage: 'starting', detail: shortName });
   const spawnInput: SpawnSessionTaskInput = {
     sessionId: session,
@@ -208,14 +220,15 @@ export async function executeDelegateTask(
     shortName,
     laneKey,
     submissionKey,
-    prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(prompt, originalRequest),
+    prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
     workspaceScope,
     queueWhenFull: args.queue_when_full === true,
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
     options: {
       mode: 'normal',
       displayContent: delegatedPlanText(prompt),
-      toolScope: ctx.toolScope,
+      browserShellDetourUserPrompt: originalRequest ?? '',
+      toolScope: inheritBackgroundToolScope(ctx),
       executionIntent: ctx.executionIntent,
     },
     parentRunId: ctx.runId,

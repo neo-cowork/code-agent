@@ -19,6 +19,7 @@ import type { CronUrgency, PermissionResponse, SessionAutomationRecord } from '@
 import type { OutboundDraftInboxItem, ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import { isCronUrgency } from '@shared/cronUrgency';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
+import { isIncompleteCronResult } from '@shared/cronRunDigest';
 import { Check, CircleCheck, Cloud, ExternalLink, Inbox, MessageSquareText, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { cronClient } from '../../../services/cronClient';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
@@ -32,9 +33,11 @@ import { useAppStore } from '../../../stores/appStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { UserRequestQuote } from '../../PermissionDialog/UserRequestQuote';
+import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDelivery';
 import { interpolatePlural } from '../../../i18n/interpolate';
 import { toast } from '../../../hooks/useToast';
 import { Button } from '../../primitives/Button';
+import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
 import { openCronLoginWallSite } from './cronLoginWallNotice';
 import { CronReviewDigest } from './CronReviewDigest';
@@ -238,13 +241,13 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
       }
       // 复用会话审批 IPC：同一 requestId 命中内存 pending，走 first-responder-wins 裁决口。
       // 宿主已死（进程重启）时 host 会把行标 orphaned 并回报 outcome——必须告知用户，
-      // 不能让点击看起来「没反应」（2026-07-26 真机 D0）。
-      const result = (await ipcService.invoke(
+      // 不能让点击看起来「没反应」（2026-07-26 真机 D0）。重启后由台账接手执行了的
+      // （resumed=executed 等）是送达，不能再报「已失效」——判据统一走 classifyPermissionDelivery。
+      const delivery = classifyPermissionDelivery(await ipcService.invoke(
         IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, item.id, response, item.sessionId ?? undefined,
-      )) as { outcome?: string; orphaned?: boolean } | undefined;
-      if (result && (result.orphaned === true || (result.outcome && result.outcome !== 'delivered'))) {
-        toast.info(cc.parkedResolveStale);
-      }
+      ));
+      if (delivery === 'stale') toast.info(cc.parkedResolveStale);
+      if (delivery === 'retryable') toast.error(cc.parkedResolveFailed);
     } catch {
       toast.error(cc.parkedResolveFailed);
     } finally {
@@ -410,6 +413,14 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                               {cc.parkedExternalBadge}
                             </span>
                           )}
+                          {item.handback && (
+                            <span
+                              className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-badge-warning"
+                              data-testid="parked-handback-badge"
+                            >
+                              {NL_RULE_K2_TEXT.inbox.badge}
+                            </span>
+                          )}
                         </div>
                         {!isPairing && <ParkedSessionTitle item={item} language={language} />}
                         {!isPairing && <UserRequestQuote details={item} labels={t.decisionCard.permission} />}
@@ -434,7 +445,31 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                           {isOrphaned ? cc.parkedOrphaned : cc.parkedWaiting.replace('{duration}', formatWaiting(item.requestedAt, cc))}
                         </div>
                       </div>
-                      {!isOrphaned && (
+                      {!isOrphaned && item.handback ? (
+                        <>
+                          {/* N-PERM-NL-RULES-K2 handback 行：出「我做完了 / 让 Neo 做这一次」两键，语义见 shared/nlRuleRestate */}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleResolveParked(item, 'user_did_it')}
+                            disabled={busyId === item.id}
+                            className="shrink-0 text-badge-success"
+                            data-testid="parked-handback-done"
+                          >
+                            {NL_RULE_K2_TEXT.inbox.userDidIt}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleResolveParked(item, 'allow')}
+                            disabled={busyId === item.id}
+                            className="shrink-0"
+                            data-testid="parked-handback-let-neo"
+                          >
+                            {NL_RULE_K2_TEXT.inbox.letNeoOnce}
+                          </Button>
+                        </>
+                      ) : !isOrphaned && (
                         <>
                           <button /* ds-allow:button: 收件箱行内超小文本按钮（py-1 text-xs） */
                             onClick={() => handleResolveParked(item, 'allow')}
@@ -560,6 +595,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                         const maxRunsReached = record.config?.pendingReview?.maxRunsReached;
                         // 需处理（N-CRON-RUN-COMPLETED-BUT-DENIED）：被拒且无产出的运行带琥珀徽章。
                         const permissionDenied = isCronPermissionDeniedMarker(record.config?.pendingReview?.permissionDenied);
+                        const incomplete = !isCloud && isIncompleteCronResult(record.config?.pendingReview);
                         const resultSessionId = reviewResultSessionId(record);
                         const hasPendingApproval = Boolean(
                           resultSessionId
@@ -583,12 +619,12 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                                   {cc.inboxUrgencyBadge}
                                 </span>
                               )}
-                              {permissionDenied && (
+                              {(permissionDenied || incomplete) && (
                                 <span
                                   className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-badge-warning"
-                                  data-testid="automation-review-permission-denied"
+                                  data-testid={permissionDenied ? 'automation-review-permission-denied' : 'automation-review-incomplete'}
                                 >
-                                  {cc.permissionDeniedBadge}
+                                  {permissionDenied ? cc.permissionDeniedBadge : cc.incompleteBadge}
                                 </span>
                               )}
                               {isCloud && (
