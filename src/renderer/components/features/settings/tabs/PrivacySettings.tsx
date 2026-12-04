@@ -12,8 +12,8 @@
 //   4. 完成后再调一次 isReady,显示「已生效」绿勾
 // ============================================================================
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { ShieldCheck, Loader2, AlertTriangle, RefreshCw, XCircle, Activity, ArrowRight, KeyRound, Mic } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef, useId } from 'react';
+import { ShieldCheck, Loader2, AlertTriangle, RefreshCw, XCircle, Activity, ArrowRight, KeyRound, Mic, ChevronDown, ChevronRight } from 'lucide-react';
 import { IPC_DOMAINS, IPC_CHANNELS } from '@shared/ipc';
 import {
   getPrivacyBoundaryActionShortLabel,
@@ -168,7 +168,12 @@ function OutboundMaskReceiptCard(props: {
   const receiptText = t.settings.outboundMaskReceipt;
   const lastRecord = props.records.length > 0 ? props.records[props.records.length - 1] : undefined;
   const replacements = lastRecord?.replacements ?? [];
-  // 汇总按种类计数（保持首次出现顺序）：「OPENAI_KEY 2, ENV_SECRET_ASSIGNMENT 1」。
+  // 种类 id 是内部名，用户只看人话；表里没有的（含 constructor 这类原型键）统一落「其他敏感信息」。
+  const kindLabel = (kind: string): string =>
+    Object.prototype.hasOwnProperty.call(receiptText.kindLabels, kind)
+      ? (receiptText.kindLabels as Record<string, string>)[kind]
+      : receiptText.otherKind;
+  // 汇总按种类计数（保持首次出现顺序）：「OpenAI 密钥 2, 配置里的密钥 1」；分组仍按原始种类 id。
   const kindCounts: Array<[string, number]> = [];
   for (const replacement of replacements) {
     const existing = kindCounts.find(([kind]) => kind === replacement.kind);
@@ -180,7 +185,7 @@ function OutboundMaskReceiptCard(props: {
     .replace(
       '{breakdown}',
       kindCounts
-        .map(([kind, count]) => receiptText.kindCount.replace('{kind}', kind).replace('{count}', String(count)))
+        .map(([kind, count]) => receiptText.kindCount.replace('{kind}', kindLabel(kind)).replace('{count}', String(count)))
         .join(', '),
     );
   const metaLine = [
@@ -218,7 +223,7 @@ function OutboundMaskReceiptCard(props: {
               <ul className="space-y-1">
                 {replacements.map((replacement, index) => (
                   <li key={`${replacement.placeholder}-${index}`} className="flex flex-wrap items-baseline gap-2 text-xs">
-                    <span className="font-mono text-zinc-300">{replacement.kind}</span>
+                    <span className="text-zinc-300">{kindLabel(replacement.kind)}</span>
                     <span className="text-zinc-600">→</span>
                     <span className="break-all font-mono text-zinc-400">{replacement.placeholder}</span>
                   </li>
@@ -262,6 +267,10 @@ const PrivacySettings: React.FC<PrivacySettingsProps> = ({ onNavigateSettings })
   // 评测反馈池钩子命令（ADR-071 Q4）。空串 = 抽屉按钮退化成「复制 fb add 命令」。
   const [feedbackHookCommand, setFeedbackHookCommand] = useState('');
   const [feedbackHookSaved, setFeedbackHookSaved] = useState(false);
+  // 「高级」折叠：环境变量名、JSON、命令示例只放在折叠里，默认不展开（不落盘，重开页面回到折叠）。
+  const [feedbackHookAdvancedOpen, setFeedbackHookAdvancedOpen] = useState(false);
+  // 折叠时说明段不渲染，所以 aria-controls 只在展开时给，免得指向一个不在页面上的节点。
+  const feedbackHookAdvancedBodyId = useId();
   const [privacySaving, setPrivacySaving] = useState(false);
   const privacyCfgRef = useRef<NonNullable<AppSettings['privacy']> | undefined>(undefined);
   const pluginUiCfgRef = useRef<NonNullable<AppSettings['pluginUi']> | undefined>(undefined);
@@ -500,29 +509,54 @@ const PrivacySettings: React.FC<PrivacySettingsProps> = ({ onNavigateSettings })
 
   // web 模式下整页短路成横幅，但这一段必须照渲染：评测反馈池钩子是 web 链路也要能配的（FB-155）。
   const feedbackHookSection = (
-    <SettingsSection
-      title={privacyText.evaluation.title}
-      description={privacyText.evaluation.description}
-    >
-      <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-3">
-        <div className="text-sm font-medium text-zinc-200">{privacyText.evaluation.label}</div>
-        <p className="mt-0.5 text-xs leading-5 text-zinc-400">{privacyText.evaluation.body}</p>
-        <input
-          type="text"
-          className="mt-2 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-xs text-zinc-200 placeholder:text-zinc-600"
-          value={feedbackHookCommand}
-          disabled={privacySaving || !isAdmin}
-          data-testid="eval-feedback-hook-command"
-          placeholder={privacyText.evaluation.placeholder}
-          onChange={(event) => { setFeedbackHookCommand(event.target.value); setFeedbackHookSaved(false); }}
-          onBlur={(event) => { void handleFeedbackHookCommit(event.target.value.trim()); }}
-        />
-        {!isAdmin ? <div className="mt-1 text-xs text-zinc-500">{privacyText.evaluation.adminHint}</div> : null}
-        {feedbackHookSaved ? (
-          <div className="mt-1 text-xs text-badge-success">{privacyText.evaluation.savedHint}</div>
-        ) : null}
-      </div>
-    </SettingsSection>
+    <div data-testid="eval-feedback-hook-section">
+      <SettingsSection
+        title={privacyText.evaluation.title}
+        description={privacyText.evaluation.description}
+      >
+        <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-3">
+          <div className="text-sm font-medium text-zinc-200">{privacyText.evaluation.label}</div>
+          <p className="mt-0.5 text-xs leading-5 text-zinc-400">{privacyText.evaluation.body}</p>
+          <input
+            type="text"
+            className="mt-2 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-xs text-zinc-200 placeholder:text-zinc-600"
+            value={feedbackHookCommand}
+            disabled={privacySaving || !isAdmin}
+            data-testid="eval-feedback-hook-command"
+            placeholder={privacyText.evaluation.placeholder}
+            onChange={(event) => { setFeedbackHookCommand(event.target.value); setFeedbackHookSaved(false); }}
+            onBlur={(event) => { void handleFeedbackHookCommit(event.target.value.trim()); }}
+          />
+          {!isAdmin ? <div className="mt-1 text-xs text-zinc-500">{privacyText.evaluation.adminHint}</div> : null}
+          {feedbackHookSaved ? (
+            <div className="mt-1 text-xs text-badge-success">{privacyText.evaluation.savedHint}</div>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-3 mt-1"
+            aria-expanded={feedbackHookAdvancedOpen}
+            aria-controls={feedbackHookAdvancedOpen ? feedbackHookAdvancedBodyId : undefined}
+            data-testid="eval-feedback-hook-advanced-toggle"
+            onClick={() => setFeedbackHookAdvancedOpen((current) => !current)}
+            rightIcon={feedbackHookAdvancedOpen
+              ? <ChevronDown className="h-3.5 w-3.5" />
+              : <ChevronRight className="h-3.5 w-3.5" />}
+          >
+            {privacyText.evaluation.advancedToggle}
+          </Button>
+          {feedbackHookAdvancedOpen ? (
+            <p
+              id={feedbackHookAdvancedBodyId}
+              className="mt-1 text-xs leading-5 text-zinc-500"
+              data-testid="eval-feedback-hook-advanced-body"
+            >
+              {privacyText.evaluation.advancedBody}
+            </p>
+          ) : null}
+        </div>
+      </SettingsSection>
+    </div>
   );
 
   // web 模式不再整页短路（FB-240）：SETTINGS 通道在 web 链路是通的，凡只依赖 settings 的段

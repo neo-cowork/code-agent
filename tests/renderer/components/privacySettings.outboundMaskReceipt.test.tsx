@@ -93,15 +93,15 @@ describe('PrivacySettings 出云掩码替换回执卡', () => {
     await renderAndAwait();
 
     const summary = await screen.findByTestId('privacy-outbound-mask-receipt-summary');
-    expect(summary.textContent).toBe('最近一次请求：替换 3 处（OPENAI_KEY 2, ENV_SECRET 1）');
+    expect(summary.textContent).toBe('最近一次请求：替换 3 处（OpenAI 密钥 2, 配置里的密钥 1）');
     // 未展开：行不渲染
     expect(screen.queryByTestId('privacy-outbound-mask-receipt-rows')).toBeNull();
 
     fireEvent.click(screen.getByTestId('privacy-outbound-mask-receipt-toggle'));
     const rows = screen.getByTestId('privacy-outbound-mask-receipt-rows');
-    expect(rows.textContent).toContain('OPENAI_KEY');
+    expect(rows.textContent).toContain('OpenAI 密钥');
     expect(rows.textContent).toContain('{{SECRET_OPENAI_KEY_ab12cd34}}');
-    expect(rows.textContent).toContain('ENV_SECRET');
+    expect(rows.textContent).toContain('配置里的密钥');
     expect(rows.textContent).toContain('{{SECRET_ENV_SECRET_deadbeef}}');
     // 元信息行带 provider/model
     expect(rows.textContent).toContain('deepseek');
@@ -119,7 +119,7 @@ describe('PrivacySettings 出云掩码替换回执卡', () => {
     await renderAndAwait();
 
     const summary = await screen.findByTestId('privacy-outbound-mask-receipt-summary');
-    expect(summary.textContent).toBe('Last request: 3 replaced (OPENAI_KEY 2, ENV_SECRET 1)');
+    expect(summary.textContent).toBe('Last request: 3 replaced (OpenAI key 2, Secret in a config file 1)');
     fireEvent.click(screen.getByTestId('privacy-outbound-mask-receipt-toggle'));
     expect(screen.getByTestId('privacy-outbound-mask-receipt-rows').textContent)
       .toContain('{{SECRET_ENV_SECRET_deadbeef}}');

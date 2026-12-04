@@ -158,6 +158,7 @@ export class AgentOrchestrator {
       hasApprovalUi: config.hasApprovalUi,
       isDetachedRun: config.isDetachedRun,
       backgroundTaskLane: config.backgroundTaskLane,
+      backgroundTask: config.backgroundTaskId ? { id: config.backgroundTaskId, title: config.backgroundTaskTitle } : undefined,
       onEvent: (event) => this.onEvent(event),
       injectedPendingApprovalRepo: config.pendingApprovalRepo,
     });
@@ -993,6 +994,7 @@ export class AgentOrchestrator {
       beginRunPolicy(nativeRunId, sessionId, delegatedContext ?? {
         roleId: routedRole?.id,
         initiatingText: resolveRunInitiatingText(content, options),
+        ...(options?.cronPreapprovedRuleIds && { cronPreapprovedRuleIds: options.cronPreapprovedRuleIds }),
       });
       const runSession = sessionId ? await getSessionManager().getSession(sessionId) : undefined;
       if (sessionId) registerRunGrantScopeForTurn({ sessionId, runId: nativeRunId, parentRunId: options?.parentRunId, messages: this.messageHistory.getMessagesForRun(), options, sessionOriginKind: runSession?.origin?.kind });

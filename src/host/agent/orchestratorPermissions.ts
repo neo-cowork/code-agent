@@ -138,6 +138,7 @@ export class OrchestratorPermissionIsland {
     hasApprovalUi,
     isDetachedRun = () => false,
     backgroundTaskLane = false,
+    backgroundTask,
     onEvent,
     injectedPendingApprovalRepo,
   }: {
@@ -147,6 +148,7 @@ export class OrchestratorPermissionIsland {
     hasApprovalUi: (request: PermissionRequest) => boolean;
     isDetachedRun?: () => boolean;
     backgroundTaskLane?: boolean;
+    backgroundTask?: PermissionRequest['backgroundTask'];
     onEvent: (event: AgentEvent) => void;
     injectedPendingApprovalRepo?: PendingApprovalRepository;
   }) {
@@ -156,6 +158,7 @@ export class OrchestratorPermissionIsland {
     this.hasApprovalUi = hasApprovalUi;
     this.isDetachedRun = isDetachedRun;
     this.backgroundTaskLane = backgroundTaskLane;
+    this.backgroundTask = backgroundTask;
     this.onEvent = onEvent;
     this.injectedPendingApprovalRepo = injectedPendingApprovalRepo;
   }
@@ -165,6 +168,7 @@ export class OrchestratorPermissionIsland {
   private readonly getExecutionTopology: () => ExecutionTopology;
   private readonly isDetachedRun: () => boolean;
   private readonly backgroundTaskLane: boolean;
+  private readonly backgroundTask: PermissionRequest['backgroundTask'];
   private readonly hasApprovalUi: (request: PermissionRequest) => boolean;
   private readonly onEvent: (event: AgentEvent) => void;
 
@@ -534,6 +538,7 @@ export class OrchestratorPermissionIsland {
       id: generatePermissionRequestId(),
       timestamp: Date.now(),
       ...(this.backgroundTaskLane ? { backgroundLane: true as const } : {}),
+      ...(this.backgroundTask ? { backgroundTask: this.backgroundTask } : {}),
     };
 
     // 执行侧溯源（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：host 内部字段，只喂
@@ -571,15 +576,15 @@ export class OrchestratorPermissionIsland {
       path: request.details?.path ?? request.details?.filePath,
     });
 
-    // 无人值守（async_agent）会话：连接器显式声明为只读的 MCP 工具免交互审批直接放行。
+    // 无人值守（async_agent）会话：连接器显式声明为只读的工具免交互审批直接放行。
     // 这条既有豁免须在停车前生效；否则读飞书日历/表格会被停车等人，无人值守 cron 永远跑不完
-    // （真机 dogfood 2026-07-24 实证）。判据是我方 catalog 声明，不信第三方 server 自报。
+    // （真机 dogfood 2026-07-24 实证）。判据是我方 catalog 或原生工具 schema 声明。
     if (
       !forceConfirm
       && this.getExecutionTopology() === 'async_agent'
-      && isUnattendedAllowedReadOnlyTool(request.tool)
+      && isUnattendedAllowedReadOnlyTool(request.tool, request)
     ) {
-      logger.info(`[Unattended] Auto-approving declared read-only MCP tool: ${request.tool}`);
+      logger.info(`[Unattended] Auto-approving declared read-only ${request.tool.startsWith('mcp__') ? 'MCP ' : ''}tool: ${request.tool}`);
       return { approved: true, approvalSource: 'unattended-readonly' };
     }
 

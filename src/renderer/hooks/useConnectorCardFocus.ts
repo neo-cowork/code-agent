@@ -42,11 +42,14 @@ function getConnectorFocusDisplayName(id: string, t: I18nText): string {
   return id;
 }
 
-/** 落页横幅文案：引导来源用引导措辞（显示名），会话页保持原前缀但同样只展示显示名 */
+/** 落页横幅文案：按深链来源选择文案，只展示连接器显示名 */
 export function getConnectorFocusBannerText(focus: SettingsCapabilityFocus, t: I18nText): string {
   const name = getConnectorFocusDisplayName(focus.id, t);
   if (focus.source === 'onboarding') {
     return interpolate(t.onboarding.focusFromOnboarding, { name });
+  }
+  if (focus.source === 'cron-connector-lost') {
+    return t.connectorRequired.cronLostFocusBanner.replaceAll('{name}', () => name);
   }
   return `${t.settings.mcp.focusPromptPrefix}${name}`;
 }
@@ -55,6 +58,7 @@ export function useConnectorCardFocus(focus: SettingsCapabilityFocus | null): vo
   const connectorFocus = focus?.kind === 'connector' ? focus : null;
   const connectorId = connectorFocus?.id ?? null;
   const nonce = connectorFocus?.nonce ?? null;
+  const scrollBlock = connectorFocus?.source === 'cron-connector-lost' ? 'nearest' : 'center';
 
   useEffect(() => {
     if (!connectorId) return;
@@ -78,7 +82,7 @@ export function useConnectorCardFocus(focus: SettingsCapabilityFocus | null): vo
       decorated = card;
       card.setAttribute('data-connector-focus', 'true');
       card.classList.add(CONNECTOR_FOCUS_RING_CLASS);
-      card.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      card.scrollIntoView?.({ behavior: 'smooth', block: scrollBlock });
     };
     settle();
     if (!decorated) timer = window.setInterval(settle, CONNECTOR_CARD_POLL_MS);
@@ -87,5 +91,5 @@ export function useConnectorCardFocus(focus: SettingsCapabilityFocus | null): vo
       decorated?.classList.remove(CONNECTOR_FOCUS_RING_CLASS);
       decorated?.removeAttribute('data-connector-focus');
     };
-  }, [connectorId, nonce]);
+  }, [connectorId, nonce, scrollBlock]);
 }
