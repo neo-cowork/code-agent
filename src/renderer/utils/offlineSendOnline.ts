@@ -22,7 +22,7 @@ function getOnlineTick(): number {
 }
 
 export function useOfflineSendOnlineTick(): number {
-  return useSyncExternalStore(subscribe, getOnlineTick);
+  return useSyncExternalStore(subscribe, getOnlineTick, () => 0);
 }
 
 export function captureOfflineSendRecovery(eventStreamRevision: number) {
