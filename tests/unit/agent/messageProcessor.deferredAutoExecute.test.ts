@@ -7,6 +7,9 @@
 // ============================================================================
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ModelResponse } from '../../../src/host/agent/loopTypes';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import type { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
@@ -71,12 +74,13 @@ import { ControlState } from '../../../src/host/agent/runtime/controlState';
 import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
 import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
 import { getToolSearchService } from '../../../src/host/services/toolSearch/toolSearchService';
-
-type DeepPartial<T> = T extends (infer U)[]
-  ? DeepPartial<U>[]
-  : T extends object
-    ? { -readonly [P in keyof T]?: DeepPartial<T[P]> }
-    : T;
+import { withSessionCommandCenterBrain } from '../../../src/host/app/sessionCommandCenterBrain';
+import { filterToolsByRunPolicy } from '../../../src/host/agent/runtime/toolRunPolicy';
+import { detectTaskFeatures } from '../../../src/host/prompts/systemReminders';
+import { docxGenerateModule } from '../../../src/host/tools/modules/network/docxGenerate';
+import { readDocxParagraphs } from '../../../src/host/tools/artifacts/docxParagraphLocator';
+import { logger } from '../../../src/host/services/infra/logger';
+import type { ToolContext } from '../../../src/host/protocol/tools';
 
 /** 模型直调 WebFetch（渐进披露工具，首轮不在可见工具表里）。 */
 const WEB_FETCH_CALL = { id: 'wf-1', name: 'WebFetch', arguments: { url: 'https://example.com' } };
@@ -113,6 +117,7 @@ function buildCtx(overrides: Record<string, unknown> = {}) {
       checkPostForceExecute: vi.fn(),
     },
     antiPatternDetector: {
+      markSemanticProgress: vi.fn(),
       trackToolFailure: vi.fn(),
       clearToolFailure: vi.fn(),
       trackDuplicateCall: vi.fn(),
@@ -208,6 +213,89 @@ function makeRealEngine(ctx: Record<string, unknown>, deps: ReturnType<typeof bu
   );
   return engine;
 }
+
+describe('foreground Word minutes delivery', () => {
+  const english = 'Make meeting-notes.txt into a formatted Word minutes document';
+  const chinese = '把逐字稿整理成 Word 纪要';
+  const schema = docxGenerateModule.schema;
+  const candidate = { ...schema, requiresPermission: true };
+  const call = {
+    id: 'word-minutes-1',
+    name: schema.name,
+    arguments: { title: 'Minutes', content: 'Morgan owns the dashboard, due December 5.', output_path: 'minutes.docx' },
+  };
+
+  function foreground(prompt: string, overrides: Record<string, unknown> = {}) {
+    const options = withSessionCommandCenterBrain(undefined, prompt);
+    const ctx = buildCtx({
+      ...options,
+      messages: [{ id: 'user-1', role: 'user', content: prompt, timestamp: Date.now() }],
+      maxToolCallRetries: 3,
+      ...overrides,
+    });
+    const visibleToolNames = filterToolsByRunPolicy([candidate], ctx as unknown as RuntimeContext)
+      .map(({ name }) => name);
+    const response = { ...toolUseResponse([call]), runtimeDiagnostics: { visibleToolNames } } as ModelResponse;
+    return { ctx, options, visibleToolNames, response };
+  }
+
+  it.each([english, chinese, 'Turn the transcript into Word minutes'])('exposes and executes the generator for %s', async (prompt) => {
+    const workingDir = await mkdtemp(join(tmpdir(), 'foreground-word-minutes-'));
+    try {
+      const handler = await docxGenerateModule.createHandler();
+      const toolExecutor = {
+        execute: vi.fn(async (_name: string, args: Record<string, unknown>, execution: { abortSignal: AbortSignal }) => {
+          const result = await handler.execute(args, {
+            workingDir, abortSignal: execution.abortSignal, logger,
+          } as ToolContext, async () => ({ allow: true }));
+          return result.ok
+            ? { toolCallId: call.id, success: true, output: result.output, duration: 0 }
+            : { toolCallId: call.id, success: false, error: result.error, duration: 0 };
+        }),
+      };
+      const { ctx, options, response, visibleToolNames } = foreground(prompt, { workingDirectory: workingDir, toolExecutor });
+      const deps = buildDeps(ctx);
+      const processor = makeProcessor(ctx, deps, makeRealEngine(ctx, deps));
+      await processor.handleToolResponse(response, false, 1, { endSpan: vi.fn() } as never);
+
+      expect.soft(detectTaskFeatures(prompt).isOneTurnFileDeliverable).toBe(true);
+      expect.soft(options.allowedToolNames).toContain(call.name);
+      expect.soft(options.turnSystemContext?.join('\n')).toContain('用 output_path 指定易懂的 .docx 文件名');
+      expect.soft(visibleToolNames).toContain(call.name);
+      const persistedResult = deps.persisted.find((m) => m.role === 'tool')?.toolResults?.[0];
+      expect.soft(persistedResult, persistedResult?.error)
+        .toMatchObject({ toolCallId: call.id, success: true });
+      if (toolExecutor.execute.mock.calls.length > 0) {
+        expect(await readDocxParagraphs(join(workingDir, call.arguments.output_path)))
+          .toContainEqual(expect.objectContaining({ text: call.arguments.content }));
+      }
+      expect(toolExecutor.execute).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['existing-file conversion', '把已有 report.docx 转成 PDF 发我', {}],
+    ['existing Word minutes as source', '把 Word 纪要导出为 PDF', {}],
+    ['existing English Word minutes as source', 'Export Word minutes to PDF', {}],
+    ['read-only request', 'Read the Word minutes document', {}],
+    ['caller denylist', chinese, { deniedToolNames: [call.name] }],
+  ])('seals a speculative generator call for %s', async (_label, prompt, overrides) => {
+    const { ctx, response, visibleToolNames } = foreground(prompt, overrides);
+    const deps = buildDeps(ctx);
+    const toolEngine = { executeToolsWithHooks: vi.fn() };
+    const processor = makeProcessor(ctx, deps, toolEngine);
+    await processor.handleToolResponse(response, false, 1, { endSpan: vi.fn() } as never);
+
+    expect(visibleToolNames).not.toContain(call.name);
+    expect(toolEngine.executeToolsWithHooks).not.toHaveBeenCalled();
+    expect(deps.persisted.find((m) => m.role === 'tool')?.toolResults?.[0]).toMatchObject({
+      toolCallId: call.id, success: false,
+      metadata: { skipped: true, bounced: true, code: 'TOOL_DISABLED_FOR_RUN' },
+    });
+  });
+});
 
 describe('deferred 工具首调：解锁后同轮代执行', () => {
   beforeEach(() => {

@@ -60,13 +60,6 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
  * Excel 交付进面——多工作表（原始数据 + 汇总）靠它 add_sheet/set_range 追加。
  * 命中时这几个名字进 allowedToolNames，deferred 预载层会照白名单把 schema 送上轮。
  */
-// 与 systemReminders 的 OFFICE_*_DELIVERABLE_RE 保持同一判据。种类看扩展名本身，
-// 不看 isDocumentTask / isExcelTask：后者会被正文里的代码语境词一票否决
-// （中文周报卡示例素材含「供应商接口」，isDocumentTask 为 false），提醒已经点名
-// docx_generate，模型可见工具表里却没有它（r2b 真机）。
-const OFFICE_DOC_DELIVERABLE_RE = /\.docx\b|\bword\s*文档|\bword\s+(?:document|file|report)\b/i;
-const OFFICE_SHEET_DELIVERABLE_RE = /\.xlsx\b|\bexcel\s*(?:工作簿|表格|文件)|\bexcel\s+(?:workbook|spreadsheet|file)\b/i;
-
 // 非交付轮的表格阅读/改写/跑宏：ExcelAutomate 只作为意图附加项进面，其他轮次的 schema 字节不变。
 // 生成轮仍走上面的 excel_generate + DocEdit，不把自动化工具塞进交付卡。
 // 跑宏（.xlsm / 宏 / macro / VBA）也进面：前台点名 automate 后由交接把这次调用原样交给后台任务，
@@ -125,6 +118,10 @@ export function getSessionCommandCenterBrainContextForPrompt(prompt: string): st
  */
 export function getSessionCommandCenterTurnRulesForPrompt(prompt: string): string[] {
   const rules = isMorningBriefSaveDraftReply(prompt) ? [MORNING_BRIEF_SAVE_DRAFT_CONTEXT] : [];
+  const { isOneTurnFileDeliverable, isWordFileDeliverable } = detectTaskFeatures(prompt);
+  if (isOneTurnFileDeliverable && isWordFileDeliverable) {
+    rules.push('单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。工具返回成功后，根据返回的文件和已整理的内容直接交付，无需用命令再次核验或重命名。');
+  }
   if (isScheduleTaskChatIntent(prompt)) rules.push([
     '<schedule_task_draft>',
     '用户要求新建定时、周期、自动执行或一次性预约任务时，调用 schedule_task 一次，description 原样传入用户请求（包括时间和要做的事），不要翻译。它打开与 /schedule 相同的草案确认卡，用户确认前不创建任务。',
@@ -200,10 +197,11 @@ export function getTextForegroundToolNamesForPrompt(
 ): string[] {
   const base = getTextForegroundToolNames();
   const extras: string[] = [];
+  // 素材里的代码术语会否决通用 isDocumentTask，文件工具仍按点名的交付物入面。
   const features = detectTaskFeatures(prompt);
   if (features.isOneTurnFileDeliverable) {
-    if (OFFICE_DOC_DELIVERABLE_RE.test(prompt)) extras.push('docx_generate');
-    if (OFFICE_SHEET_DELIVERABLE_RE.test(prompt)) extras.push('excel_generate', 'DocEdit');
+    if (features.isWordFileDeliverable) extras.push('docx_generate');
+    if (features.isExcelFileDeliverable) extras.push('excel_generate', 'DocEdit');
   } else if (isSpreadsheetReadOrRevisePrompt(prompt)) {
     extras.push('ExcelAutomate');
   }
