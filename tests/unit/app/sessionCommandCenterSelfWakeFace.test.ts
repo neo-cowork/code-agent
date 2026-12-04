@@ -70,15 +70,18 @@ describe('前台 brain 块的 3d 条：什么时候用自唤醒、设好后怎�
   const block = getSessionCommandCenterBrainContextForPrompt('')[0];
   const rule = block.split('\n').find((line) => line.startsWith('3d. ')) ?? '';
 
-  it('点名三个工具并分清用法，不派后台；周期性的事走 schedule_task', () => {
+  it('点名三个工具并分清用法，不派后台、不建任务清单；周期性的事走 schedule_task', () => {
     for (const name of [...SELF_WAKE_TOOLS, 'schedule_task']) expect(rule).toContain(name);
-    expect(rule).toContain('不派 delegate_task');
+    expect(rule).toContain('不派 delegate_task，也不用为它建任务清单');
     expect(rule).toContain('到某个时间用 sleep_until');
     expect(rule).toContain('只知道名字用 wake_on_event');
   });
 
-  it('设好后说大约时间（Neo 开着的时候），并说明再发消息会取消定时唤醒', () => {
+  // 与 services/wake/userReturn.ts 同口径：用户回来只取消定时唤醒，等任务或事件的安排保留。
+  // 真跑里模型曾把「发消息会取消」套到 wake_on_event 上，对用户说错了。
+  it('设好后说大约时间（Neo 开着的时候）；只有定时唤醒会因用户再发消息而取消', () => {
     expect(rule).toContain('工具返回成功后告诉用户大约什么时候回来接着做（Neo 开着的时候）');
-    expect(rule).toContain('在那之前在这个对话里发新消息，这次定时唤醒就会取消');
+    expect(rule).toContain('sleep_until 设的是定时唤醒，再告诉用户：在那之前在这个对话里发新消息，这次定时唤醒就会取消');
+    expect(rule).toContain('wake_on、wake_on_event 等的是自动化跑完，用户中途发消息也会一直保留');
   });
 });
