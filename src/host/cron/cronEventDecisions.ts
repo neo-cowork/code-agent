@@ -12,6 +12,7 @@
 import type { CronEventActionMode, CronEventDecisionOutcome, EventScheduleConfig } from '../../shared/contract/cron';
 import { CRON_EVENT_DECISIONS, CRON_EVENT_TRIGGER } from '../../shared/constants';
 import { buildCronEventDecisionText } from '../../shared/cronEventDecisionText';
+import { stripCronModelHttpStatus } from '../../shared/utils/cronFailureClassification';
 import { truncateObserveText } from '../tools/observeModeGate';
 import type { CronEventDecisionInput } from './cronEventDecisionLedger';
 
@@ -210,7 +211,7 @@ function readSettledRun(value: unknown): SettledRun | undefined {
   return {
     ...(typeof record.id === 'string' ? { id: record.id } : {}),
     ...(typeof record.status === 'string' ? { status: record.status } : {}),
-    ...(typeof record.error === 'string' ? { error: record.error } : {}),
+    ...(typeof record.error === 'string' ? { error: stripCronModelHttpStatus(record.error) } : {}),
     result: record.result,
   };
 }

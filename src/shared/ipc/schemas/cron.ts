@@ -24,6 +24,7 @@ const CronDomainRequestSchema = z.object({
     'getExecutions',
     'getRecentExecutions',
     'getScheduleDraftRequest',
+    'getSchedulePreapproval',
     'getStats',
     'getGroupListenCheck',
     'startGroupListenCheck',
@@ -49,6 +50,12 @@ export const CronSchemas = {
   /** action 字面量集合：shellCapabilities 派生用（shared 层零 host 依赖） */
   ACTIONS: CronDomainRequestSchema.shape.action.options,
 } as const;
+
+export const SchedulePreapprovalInputSchema = z.object({
+  prompt: z.string(),
+  roleId: z.string().optional(),
+  jobId: z.string().optional(),
+});
 
 export const ScheduleDraftRefSchema = z.object({
   sessionId: z.string().min(1),

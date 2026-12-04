@@ -1,3 +1,4 @@
+import { cronRunPreapproval } from './cronPreapproval';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { filterReadOnlyCronArtifacts, type CronRunArtifactContext } from './cronRunArtifacts';
 // ============================================================================
@@ -127,13 +128,6 @@ export async function executeCronAgentAction(
     }
   }
 
-  // K2：preapprove 的发起话只认用户写的提示词正文——拼进同条消息的上轮快照（模型写的）
-  // 与事件载荷（外部来的）不算；HEARTBEAT.md 装载的任务出自工作区文件（agent 可写），不声明。
-  // 邮件转交的常驻提示词也由宿主生成，显式声明这一轮没有用户原话。
-  let initiatingUserText: string | null | undefined;
-  if (mailForward) initiatingUserText = null;
-  else if (!ctx?.heartbeatTask) initiatingUserText = action.prompt;
-
   // 核心 CLI 连接器（飞书 / 腾讯会议）：先刷新登录状态。确认未登录则不建会话、不调模型。
   // 探测超时或失败则照常跑，避免一份过期的「未登录」缓存把任务永久跳过。
   const connectorPrecheck = await refreshLostCoreCliConnectors(action.roleId);
@@ -253,7 +247,13 @@ export async function executeCronAgentAction(
           timeZone, action.allowedPersonalSkillIds)
           + (eventPayloadBlock === undefined ? '' : `\n\n${eventPayloadBlock}`),
         undefined,
-        { ...agentRunOptions, initiatingUserText },
+        {
+          ...agentRunOptions,
+          // Only the stored prompt can supply phrases. Snapshots and event payloads are model input.
+          ...(!mailForward && !ctx?.heartbeatTask && cronRunPreapproval(action, definition.metadata)),
+          // The mailbox automation prompt is host-generated and cannot supply initiating text.
+          ...(mailForward && { initiatingUserText: null }),
+        },
         eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
       );
       result = await runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(

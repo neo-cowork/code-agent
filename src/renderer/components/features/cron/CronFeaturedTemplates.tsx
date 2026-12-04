@@ -1,3 +1,4 @@
+import { CRON_PREAPPROVAL_CHANGED } from '@shared/cronPreapproval';
 // ============================================================================
 // CronFeaturedTemplates —— 自动化页首的推荐模板卡（一键开启，无需填写）。
 // 图标不用 emoji（渲染破损、风格漂移）：统一 lucide 图标 + 品牌瓦片
@@ -76,6 +77,7 @@ export const CronFeaturedTemplates: React.FC = () => {
   const [gateHint, setGateHint] = useState<{ templateId: string; missing: TemplateConnectorStatus[] } | null>(null);
   const [pendingTemplate, setPendingTemplate] = useState<CronTemplate | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [preapprovalRevision, setPreapprovalRevision] = useState(0);
   const [restateError, setRestateError] = useState<string | null>(null);
   const pendingTemplateRef = useRef<CronTemplate | null>(null);
 
@@ -86,11 +88,17 @@ export const CronFeaturedTemplates: React.FC = () => {
     setError(null);
     setCloudTemplate(null);
     try {
-      await createJob(pending.input);
+      if (pending.preapprovalConfirmation === undefined) await createJob(pending.input);
+      else await createJob(pending.input, pending.preapprovalConfirmation);
       pendingTemplateRef.current = null;
       setPendingTemplate(null);
       return true;
     } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === CRON_PREAPPROVAL_CHANGED) {
+        setPreapprovalRevision((value) => value + 1);
+        setRestateError(t.cronPreapproval.preapprovalChanged);
+        return false;
+      }
       if (err instanceof Error && 'code' in err && err.code === CRON_CLOUD_NOT_CONFIGURED) {
         setCloudTemplate(template);
         pendingTemplateRef.current = null;
@@ -283,7 +291,8 @@ export const CronFeaturedTemplates: React.FC = () => {
             mode={pendingSave.mode}
             confirming={confirming}
             error={restateError}
-            onConfirm={() => void confirmPending()}
+            onConfirm={(confirmation) => void confirmPending(confirmation)}
+            preapprovalRevision={preapprovalRevision}
             onBack={handleCloseRestate}
           />
         </Modal>
