@@ -547,17 +547,7 @@ export class LSPServer extends EventEmitter {
 
   sendNotification(method: string, params: unknown): void {
     const message: LSPOutgoingMessage = { jsonrpc: '2.0', method, params };
-    if (method === 'initialized') {
-      this.sendMessage(message);
-      return;
-    }
-    try {
-      this.sendMessage(message);
-    } catch (err) {
-      if (this.process) {
-        this.handleChildTransportError(this.process, err);
-      }
-    }
+    this.sendMessage(message);
   }
 
   private sendMessage(message: LSPOutgoingMessage): void {

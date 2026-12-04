@@ -531,6 +531,46 @@ describe('broken language-server stdin transport and exit/restart races', () => 
     vi.restoreAllMocks();
   });
 
+  it('does not track an unsent didOpen during restart and opens the file on the replacement child', async () => {
+    vi.useFakeTimers();
+    const firstChild = makeFakeProcess();
+    const replacementChild = makeFakeProcess();
+    mocks.spawn.mockReturnValueOnce(firstChild).mockReturnValueOnce(replacementChild);
+
+    const manager = new LSPServerManager('/tmp/ws');
+    manager.registerServer({
+      name: 'restartable',
+      command: 'fake-ls',
+      fileExtensions: ['.ts'],
+      restartOnCrash: true,
+    });
+    await manager.initialize();
+
+    const file = '/tmp/ws/reopened.ts';
+    const server = manager.getServerForFile(file)!;
+    firstChild.emit('exit', 1, null);
+
+    try {
+      expect(manager.getServerForFile(file)).toBeUndefined();
+      // A caller that already holds the server can attempt a write while it is stopped.
+      const [openResult] = await Promise.allSettled([server.openDocument(file, 'export {};', 'typescript')]);
+      const trackedBeforeRestart = server.isDocumentOpen(file);
+
+      await vi.advanceTimersToNextTimerAsync();
+      expect(server.getState()).toBe('ready');
+      await manager.notifyFileChanged(file, 'export const value = 1;');
+      const documentFrames = replacementChild.written.filter((frame) => frame.includes('textDocument/did'));
+      expect(documentFrames).toHaveLength(1);
+      expect(documentFrames[0]).toContain('"method":"textDocument/didOpen"');
+      expect(documentFrames[0]).toContain('"text":"export const value = 1;"');
+      expect(manager.isFileOpen(file)).toBe(true);
+      expect(openResult).toMatchObject({ status: 'rejected', reason: { message: 'Process not started' } });
+      expect(trackedBeforeRestart).toBe(false);
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
   it('LSPServer.start observes write EPIPE, settles initialize once, and keeps host alive', async () => {
     const baselinePending = Number(snapshotLoopBreadcrumbs(Date.now()).lsp_pending_requests ?? 0);
     const proc = makeBrokenStdinProcess('epipe-on-first-write');
