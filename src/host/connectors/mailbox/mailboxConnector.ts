@@ -3,6 +3,7 @@ import { createLogger } from '../../services/infra/logger';
 import { MAILBOX_CONNECTOR_ID } from '../../../shared/constants';
 import { MailboxOperationError } from './errors';
 import { listInbox, probeInbox, readInboxMessage, type MailboxEndpoint } from './imap';
+import { rememberSentMessageId } from './sentMessageIds';
 import { sendMailboxMessage } from './smtp';
 import { getMailboxStore, type MailboxStore } from './store';
 
@@ -152,6 +153,8 @@ export function createMailboxConnector(store: MailboxStore = getMailboxStore()):
             content: typeof payload.content === 'string' ? payload.content : '',
             attachments: stringList(payload.attachments),
           });
+          // Its copy can come back to this inbox; the mail-forward poller must not read it as a new task.
+          rememberSentMessageId(sent.messageId);
           return { data: sent };
         }
         throw new MailboxOperationError('invalid_request', `unsupported mailbox action: ${action}`);
