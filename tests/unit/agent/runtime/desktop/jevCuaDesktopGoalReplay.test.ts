@@ -172,7 +172,7 @@ function scriptedChoice(driver: RecordedDesktop, choice?: string): JevSystemOneC
 
 async function runFixture(
   id: FixtureName,
-  options: { fault?: Fault; source?: boolean; choice?: string; deny?: boolean; repeat?: boolean | string; mockJudge?: boolean; task?: string; body?: string } = {},
+  options: { fault?: Fault; source?: boolean; choice?: string; deny?: boolean; repeat?: boolean | string; mockJudge?: boolean; task?: string; body?: string; inferTargetFirst?: boolean } = {},
 ) {
   const driver = new RecordedDesktop(id, options.fault);
   if (options.body !== undefined) driver.body = options.body;
@@ -204,7 +204,7 @@ async function runFixture(
         systemOne: scriptedChoice(driver, options.choice),
         recordCost() {},
       }));
-  const invoke = async (task = options.task ?? driver.recorded.task) => {
+  const invoke = async (task = options.task ?? driver.recorded.task, inferTarget = false) => {
     const approve: CanUseToolFn = async (_tool, args) => {
       driver.approvals.push(args);
       return options.deny ? { allow: false, reason: 'Fixture denial' } : { allow: true };
@@ -212,10 +212,10 @@ async function runFixture(
     const root = driver.recorded.root;
     return handler.execute({
       operation: 'execute_goal', task,
-      target: { pid: root.pid, windowId: root.windowId },
+      ...(inferTarget ? {} : { target: { pid: root.pid, windowId: root.windowId } }),
     }, { ...context, currentToolCallId: randomUUID() }, approve);
   };
-  const result = await invoke();
+  const result = await invoke(undefined, options.inferTargetFirst);
   const raw = result.ok ? result.output : result.error;
   const payload = JSON.parse(raw).result;
   if (useModels) {
@@ -223,6 +223,7 @@ async function runFixture(
     process.stdout.write(JSON.stringify({
       fixture: id, fault: options.fault ?? null, fromSourceMessage: !!sourceMessageId,
       judge: options.mockJudge ? 'scripted' : 'systemOne',
+      ...(options.inferTargetFirst ? { target: 'inferred' } : {}),
       task: options.task ?? driver.recorded.task,
       approvals: driver.approvals.map(({ stateId, mutation }) => ({ stateId, mutation })),
       actions: driver.actions, before: driver.diskBody, after: driver.body, displayed: driver.readout,
@@ -364,6 +365,31 @@ it.each(['missing', 'keypad', 'stale', 'no_new_image', 'contradictory'] as const
     }
   }, 120_000,
 );
+
+it('suppresses an explicit Calculator retry after an inferred click in the same window and run', async () => {
+  const { driver, payload, repeated } = await runFixture('AR1', {
+    fault: 'missing', repeat: true, inferTargetFirst: true,
+  });
+  expect(driver.actions).toHaveLength(1);
+  expect(driver.actions[0]).toEqual({
+    operation: 'click', pid: 611, window_id: 38, delivery_mode: 'background', element_token: 'snapshot-1:e14',
+  });
+  expect(driver.readout).toBe('1');
+  expect(driver.approvals).toHaveLength(1);
+  expect(payload).toMatchObject({ status: 'fallback', reason: 'outcome_unverified', steps: 1,
+    observe: { stateId: expect.any(String) } });
+  const retry = JSON.parse((repeated?.ok ? repeated.output : repeated?.error) ?? '{}').result;
+  expect(retry).toMatchObject({ status: 'fallback', reason: 'sticky', steps: 0, done_signals: 0,
+    observe: { stateId: expect.any(String) } });
+  expect(retry.observe.stateId).not.toBe(payload.observe.stateId);
+  expect(repeated?.meta?.cuaJevStepV1).toMatchObject({ jevCalls: 0 });
+  if (useModels) {
+    process.stdout.write(JSON.stringify({
+      fixture: 'AR1', retryTarget: { pid: 611, windowId: 38 }, totalClicks: driver.actions.length,
+      displayed: driver.readout, retryResult: { ...repeated?.meta?.cuaJevStepV1, stateId: retry.observe.stateId },
+    }) + '\n');
+  }
+}, 120_000);
 
 it('rejects a confident stop and done score with no observed outcome', async () => {
   const { driver, payload } = await runFixture('AR1', { choice: 'stop', mockJudge: true });

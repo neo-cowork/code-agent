@@ -469,6 +469,10 @@ async function runCuaJevStepLoop(
     ? stickyKey(context, 'append', rootTarget.pid, rootTarget.windowId, line)
     : undefined;
   const button = selection.root.appName === 'Calculator' ? calculatorButton(task) : undefined;
+  const calculatorKey = button
+    ? stickyKey(context, 'calculator', rootTarget.pid, rootTarget.windowId, task)
+    : undefined;
+  const deliveryKey = appendKey ?? calculatorKey;
   let state: ComputerUseStateViewV1 | undefined;
   let stateImage: string | undefined;
 
@@ -496,7 +500,9 @@ async function runCuaJevStepLoop(
     if (append && (!line || typeof originalBody !== 'string')) {
       return finish('fallback', line ? 'append_target_unverified' : 'append_literal_missing', { state });
     }
-    if (appendKey && stickyTasks.has(appendKey)) return finish('fallback', 'sticky', { state });
+    if (deliveryKey && stickyTasks.has(deliveryKey)) {
+      return finish('fallback', 'sticky', { state, imageBase64: stateImage });
+    }
     const safeState = redactCuGoalState(state);
     const valueRefs = new Set(state.elements.filter(({ value }) => Boolean(value)).map(({ ref }) => ref));
     const prepared = prepareCuJevCandidates(safeState.elements, task);
@@ -626,7 +632,6 @@ async function runCuaJevStepLoop(
 
     const mutation = buildCuMutation(append ? 'set_value' : applied.operation, applied.targetRef, value);
     // Reserve immediately before dispatch to also cover parallel retries awaiting Jev.
-    const deliveryKey = appendKey ?? (button ? key : undefined);
     if (deliveryKey) {
       if (stickyTasks.has(deliveryKey)) return finish('fallback', 'sticky', { state, imageBase64: stateImage });
       markSticky(deliveryKey);
