@@ -134,7 +134,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v170: mail / mail_send descriptions cover a mailbox connected directly over IMAP/SMTP; mail gains uid_validity / since_uid, mail_send gains from.
 // sys-v171: expose propose_skill and its confirmation guidance for skill draft requests.
 // sys-v176: use request-language Word delivery guidance and recognize destination-position exports.
-export const PROMPT_VERSION = 'sys-v176' as const;
+// sys-v177: keep Word delivery replies to the filename and a summary.
+export const PROMPT_VERSION = 'sys-v177' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

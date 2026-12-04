@@ -273,7 +273,10 @@ describe('foreground Word minutes delivery', () => {
       const rules = options.turnSystemContext?.slice(1).join('\n');
       expect.soft(rules).toContain(language === 'zh' ? '最终回复使用中文' : 'Write the final reply in English');
       expect.soft(rules).toContain('output_path');
-      expect.soft(rules).toContain(language === 'zh' ? '用生成的文件卡片交付' : 'use the generated file card');
+      expect.soft(rules).toContain(language === 'zh'
+        ? '最终回复使用中文，只写文件名和一句内容摘要，省略链接和打开文件的指引。'
+        : 'Write the final reply in English with the plain filename and one sentence about the contents. Omit links and instructions for opening the file.');
+      expect.soft(rules).not.toContain('For opening the document, use the generated file card.');
       expect.soft(visibleToolNames).toContain(call.name);
       const persistedResult = deps.persisted.find((m) => m.role === 'tool')?.toolResults?.[0];
       expect.soft(persistedResult, persistedResult?.error)
