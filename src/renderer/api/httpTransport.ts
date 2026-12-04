@@ -15,6 +15,8 @@ import type {
   IpcEventHandlers,
 } from '../../shared/ipc';
 import { IPC_CHANNELS } from '../../shared/ipc';
+import { CLIENT_INSTANCE_ID_HEADER, CLIENT_INSTANCE_ID_QUERY } from '../../shared/ipc/clientInstance';
+import { getRendererInstanceId } from './rendererInstanceId';
 import { RENDERER_POLLING } from '../../shared/constants';
 import { createFolderBatchUpload } from './folderBatchUpload';
 import { createPermissionSnapshotRetention } from './permissionSnapshotRetention';
@@ -553,6 +555,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
 
     const token = getInjectedAuthToken();
     const params = new URLSearchParams();
+    params.set(CLIENT_INSTANCE_ID_QUERY, getRendererInstanceId());
     if (token) params.set('token', token);
     if (lastSeenEventId >= 0) params.set('lastEventId', String(lastSeenEventId));
     if (lastSeenStreamEpoch) params.set('streamEpoch', lastSeenStreamEpoch);
@@ -686,7 +689,11 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
         try {
           response = await fetch(`${baseUrl}/api/run`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+            headers: {
+              'Content-Type': 'application/json',
+              [CLIENT_INSTANCE_ID_HEADER]: getRendererInstanceId(),
+              ...getAuthHeaders(),
+            },
             body: JSON.stringify({
               prompt,
               ...(clientMessageId ? { clientMessageId } : {}),
