@@ -75,7 +75,7 @@ describe('Admin settings access', () => {
     useAuthStore.setState({ user: administrator, sessionTrustState: 'verified' });
     render(<SettingsModal />);
     const nav = within(screen.getByRole('navigation'));
-    fireEvent.click(nav.getByRole('button', { name: '用户', exact: true }));
+    fireEvent.click(nav.getByRole('button', { name: /^用户$/ }));
     expect(await screen.findByRole('heading', { name: '云端评估用量' })).toBeTruthy();
     expect(nav.getByText('管理员', { exact: true })).toBeTruthy();
     expect(within(screen.getByRole('main')).getByText('管理员', { exact: true })).toBeTruthy();
