@@ -75,6 +75,7 @@ export function getTaskDeliveryFailure(
       const isWrite = permissionLevel === 'write';
       if (!isWrite && permissionLevel !== 'execute') continue;
       if (result.success) {
+        if (result.metadata?.code === 'SENSITIVE_STEP_HANDBACK' && result.metadata.executionStarted === false) continue;
         if (isWrite) writeSucceeded = true;
         else if (executeSuccessClearsFailure(toolName, call.arguments?.command)) {
           executeSucceeded = true;

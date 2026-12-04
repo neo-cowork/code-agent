@@ -11,6 +11,7 @@ import { isImageAttachmentMissingData } from '@shared/utils/messageAttachments';
 import { MAX_FILE_SIZE } from '../components/features/chat/ChatInput/utils';
 import ipcService from '../services/ipcService';
 import { getServerConnectionStatus, useServerConnectionStore } from '../stores/serverConnectionStore';
+import { captureOfflineSendRecovery } from './offlineSendOnline';
 import { getServerReconnectingMessage } from './serverConnectionMonitor';
 
 export const OFFLINE_SEND_PENDING_CODE = 'SEND_OFFLINE_PENDING';
@@ -112,27 +113,17 @@ export function subscribeOfflineAutoReplaying(listener: () => void): () => void 
   };
 }
 
-// 同页内记录 Surface B 离线失败当刻的 eventStreamRevision：
-// - 同页未刷新：必须等 revision 真正推进才触发重放（防刚失败就立刻重放）；
-// - 刷新后新 JS 堆：此 Map 为空，挂载且可达（eventStreamRevision >= 1）即可触发一次重放。
-const outboxFailureRevisions = new Map<string, number>();
+// Same-page recovery signals captured at failure. A reload starts with an empty map.
+const outboxFailureRevisions = new Map<string, ReturnType<typeof captureOfflineSendRecovery>>();
 
 function outboxKey(sessionId: string, clientMessageId: string): string {
   return `${sessionId}:${clientMessageId}`;
 }
 
-function noteOfflineOutboxFailureRevision(
-  sessionId: string,
-  clientMessageId: string,
-  revision: number,
-): void {
-  outboxFailureRevisions.set(outboxKey(sessionId, clientMessageId), revision);
-}
-
 export function getOfflineOutboxFailureRevision(
   sessionId: string,
   clientMessageId: string,
-): number | undefined {
+) {
   return outboxFailureRevisions.get(outboxKey(sessionId, clientMessageId));
 }
 
@@ -269,10 +260,9 @@ export function recordOfflineOutboxPendingRevisionIfNeeded(
   sendFailureCode: string,
 ): void {
   if (sessionId && sendFailureCode === OFFLINE_SEND_PENDING_CODE) {
-    noteOfflineOutboxFailureRevision(
-      sessionId,
-      clientMessageId,
-      useServerConnectionStore.getState().eventStreamRevision,
+    outboxFailureRevisions.set(
+      outboxKey(sessionId, clientMessageId),
+      captureOfflineSendRecovery(useServerConnectionStore.getState().eventStreamRevision),
     );
     writeOfflineOutboxAutoSendTicket(sessionId, clientMessageId);
   }

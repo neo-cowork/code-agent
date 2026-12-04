@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-// N-FIX-COMPOSER-SELECT-ALL-PASTE-DROPS-REFS：输入框里 ⌘A 后粘贴 / 删除 / 剪切只改文字，
+// N-FIX-COMPOSER-SELECT-ALL-PASTE-DROPS-REFS：输入框里 ⌘A 后粘贴只改文字，
 // skill / library / session / artifact 四类引用 chip 不许被连带清掉（attachment 前例同款）。
+// FB-3308 / FB-3317（11-30 拍板选项 A）：⌘A 后删除 / 剪切改为四类引用 chip 随文字一起清掉（⌘Z 一步撤销）。
 // 引用不按 DOM 在场与否裁剪（原实现会静默丢掉用户摆进来的引用，还随信封发给模型）；
 // 显式删除入口不变：chip × 按钮 / Backspace·Delete 紧贴 chip → handleRemoveInlineChip。
 // 对照组钉住 pendingCommand 仍按 DOM 在场裁剪的既有行为（本单范围外）。
@@ -197,10 +198,21 @@ function paste(text: string) {
   });
 }
 
-/** jsdom 没有原生编辑：用 Range.deleteContents 复现浏览器对 ⌘A+Delete / 剪切的 DOM 结果。 */
-function deleteSelection() {
+/** jsdom 没有原生编辑：按浏览器顺序派发 beforeinput，再用 Range.deleteContents 复现 ⌘A+Delete / 剪切的 DOM 结果。 */
+function deleteSelection(inputType: string) {
+  fireEvent(editor(), new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }));
   window.getSelection()!.getRangeAt(0).deleteContents();
-  fireEvent.input(editor());
+  fireEvent.input(editor(), { inputType });
+}
+
+async function expectNoReferenceChips() {
+  await waitFor(() => {
+    expect(chipMounts('skill:')).toHaveLength(0);
+    expect(chipMounts('library:')).toHaveLength(0);
+    expect(chipMounts('session:')).toHaveLength(0);
+    expect(chipMounts('artifact:')).toHaveLength(0);
+  });
+  expect(useComposerStore.getState().selectedSkillIds).toEqual([]);
 }
 
 async function expectAllReferenceChips() {
@@ -260,28 +272,29 @@ describe('⌘A 后文本编辑不丢引用 chip（skill / library / session / ar
     expect(chipMounts('library:')).toHaveLength(1);
   });
 
-  it('⌘A + Delete：文字清空，四类引用 chip 都在，重新输入后随信封发出', async () => {
+  it('FB-3308 ⌘A + Delete：四类引用 chip 随文字一起清掉，资料库 pin 落库移除，重新输入后信封不带引用', async () => {
     const { onSend } = await withAllReferences();
     selectAll();
-    deleteSelection();
-    await expectAllReferenceChips();
+    deleteSelection('deleteContentForward');
+    await expectNoReferenceChips();
     expect(plainText()).toBe('');
+    // library 与 chip × 同路径（removeLibraryPin）：本会话 pin 落库移除
+    await waitFor(() => expect(mocks.setSessionPin).toHaveBeenCalledWith(CURRENT_SESSION_ID, []));
     const root = editor();
     root.insertBefore(document.createTextNode('汇总本周笔记'), root.firstChild);
     fireEvent.input(root);
     const envelope = await sendAndGetEnvelope(onSend);
-    expect(envelope.context?.selectedSkillIds).toEqual([SKILL_ID]);
-    expect(envelope.context?.sessionReferences?.map((r) => r.id)).toEqual([PAST_SESSION_ID]);
-    expect(envelope.context?.artifactReferences?.map((r) => r.id)).toEqual([ARTIFACT_ID]);
-    expect(mocks.setSessionPin).not.toHaveBeenCalled();
+    expect(envelope.context?.selectedSkillIds).toBeUndefined();
+    expect(envelope.context?.sessionReferences).toBeUndefined();
+    expect(envelope.context?.artifactReferences).toBeUndefined();
   });
 
-  it('⌘A + 剪切：文字被剪走，四类引用 chip 都在', async () => {
+  it('FB-3308 ⌘A + 剪切：四类引用 chip 随文字一起被剪走', async () => {
     await withAllReferences();
     selectAll();
     fireEvent.cut(editor());
-    deleteSelection();
-    await expectAllReferenceChips();
+    deleteSelection('deleteByCut');
+    await expectNoReferenceChips();
     expect(plainText()).toBe('');
   });
 
