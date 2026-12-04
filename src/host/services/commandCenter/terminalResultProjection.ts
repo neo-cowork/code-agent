@@ -18,6 +18,7 @@ import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import {
   formatSessionTaskCancelledClosing, formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail,
 } from '../../../shared/constants/sessionCommandCenter';
+import { toolUserLabel } from '../../../shared/utils/toolUserLabel';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 
 const logger = createLogger('TerminalResultProjection');
@@ -99,7 +100,9 @@ export async function projectTerminalResult(
   // 提前停下的白话说明走独立的注册 system 事件（id 由 taskId 派生，重试幂等）。放在 [任务结果] 行之后：
   // 说明写失败会抛出并随整条投影重试，但绝不会挡住结果行落库。
   if (task.stopped) {
-    await recordBackgroundTaskStopNote(task.sessionId, stopNoteTitleForTask(task, resolveLocale()), task.stopped.content, {
+    const locale = resolveLocale();
+    const title = task.verdict === 'mail_send_blocked' ? toolUserLabel('mail_send', locale) : stopNoteTitleForTask(task, locale);
+    await recordBackgroundTaskStopNote(task.sessionId, title, task.stopped.content, {
       taskId: task.id, kind: task.stopped.kind,
     });
     return;

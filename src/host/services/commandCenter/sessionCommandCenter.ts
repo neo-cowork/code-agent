@@ -1031,8 +1031,9 @@ export class SessionCommandCenter {
       // The plain result and failure notification already report the outcome. A wake
       // turn would also emit a generic completion notification for the same session.
       logger.info('foreground_wake_skipped_delete_incomplete', { taskId: task.id });
-    } else if (terminalResultDelivered && (task.stopped?.kind === 'step_cap' || task.stopped?.kind === 'no_conclusion')) {
-      logger.info('foreground_wake_skipped_stop_note_delivered', { taskId: task.id, kind: task.stopped.kind });
+    } else if (terminalResultDelivered && (task.stopped?.kind === 'step_cap' || task.stopped?.kind === 'no_conclusion'
+      || task.verdict === 'mail_send_blocked')) {
+      logger.info('foreground_wake_skipped_stop_note_delivered', { taskId: task.id, kind: task.stopped?.kind });
     } else {
       void Promise.resolve(this.wakeForegroundBrain(task, status)).catch((error) => {
         logger.warn('Failed to wake text foreground brain after task settlement', {

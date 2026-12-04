@@ -54,6 +54,8 @@ export function getTaskDeliveryFailure(
     }
   }
 
+  let mailSendBlocked = false;
+  let mailSent = false;
   let writeSucceeded = false;
   let executeSucceeded = false;
   let writeFailed = false;
@@ -66,6 +68,11 @@ export function getTaskDeliveryFailure(
       const call = toolCallsById.get(result.toolCallId);
       if (!call) continue;
       const toolName = call.name;
+      const hostReason = result.metadata?.hostReason as { code?: unknown } | undefined;
+      if (toolName === 'mail_send') {
+        mailSent ||= result.success;
+        mailSendBlocked ||= !result.success && hostReason?.code === HostReasonCode.PermissionDeniedUserRule;
+      }
       const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
       const isWrite = permissionLevel === 'write';
       if (!isWrite && permissionLevel !== 'execute') continue;
@@ -77,7 +84,6 @@ export function getTaskDeliveryFailure(
         }
         continue;
       }
-      const hostReason = result.metadata?.hostReason as { code?: unknown } | undefined;
       const deniedByUser = hostReason?.code === HostReasonCode.PermissionDeniedByUser;
       if (isWrite) {
         writeFailed = true;
@@ -87,6 +93,7 @@ export function getTaskDeliveryFailure(
     }
   }
 
+  if (mailSendBlocked && !mailSent) return 'mail_send_blocked';
   if (deliverableArtifactCount > 0 || writeSucceeded) return undefined;
   // 写失败语义与原来一致：只有成功的写（或交付产物）能救；执行类成功不救。
   if (writeFailed) return writeDeniedByUser ? 'user_denied' : 'write_failed';

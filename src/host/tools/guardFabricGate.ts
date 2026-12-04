@@ -83,9 +83,12 @@ function evaluateUserDeny(input: GuardFabricGateInput): GuardFabricGateResult['d
     .addStep('policy_enforcer', matchedRule.id, 'deny', reason)
     .build('deny');
   const commonError = `Blocked by your permission deny rule (${matchedRule.name}). This tool call is denied by the user's settings; do not retry it or try to achieve the same effect another way.`;
-  const error = isRedLineConnectorAction(input.executionToolName)
+  const protectedError = isRedLineConnectorAction(input.executionToolName)
     ? `${commonError} A saved permission setting blocked this action automatically. No approval request was shown. Tell the user their settings blocked the action.`
     : commonError;
+  const error = input.executionToolName === 'mail_send'
+    ? `${protectedError} The rule belongs to Neo's permission settings. If you suggest a next step, say to switch Send mail to Ask and approve the send. Sending mail cannot use the Allow preset. Use everyday language and omit internal tool names and message IDs.`
+    : protectedError;
   return {
     error,
     reason,

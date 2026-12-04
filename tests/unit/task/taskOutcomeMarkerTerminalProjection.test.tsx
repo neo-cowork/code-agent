@@ -15,6 +15,7 @@ vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import React from 'react';
 import { cleanup, render, screen } from '@testing-library/react';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import type { TaskManagerEvent } from '../../../src/host/task/taskManagerTypes';
@@ -22,6 +23,7 @@ import type { RunRegistry } from '../../../src/host/runtime/runRegistry';
 
 const host = vi.hoisted(() => ({
   replies: [] as Array<string | Error>,
+  toolMessages: [] as Message[],
   addMessage: vi.fn(),
   wake: vi.fn(),
   language: 'zh' as 'zh' | 'en',
@@ -44,7 +46,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
   AgentOrchestrator: class {
     private readonly reply = host.replies.shift();
     private readonly messages: Message[] = typeof this.reply === 'string'
-      ? [{ id: 'assistant-final', role: 'assistant', content: this.reply, timestamp: 3 }]
+      ? [...host.toolMessages, { id: 'assistant-final', role: 'assistant', content: this.reply, timestamp: 3 }]
       : [];
     sendMessage = vi.fn(async () => {
       if (this.reply instanceof Error) throw this.reply;
@@ -211,7 +213,7 @@ function renderParentChat(taskId: string, rows: Message[]): { text: string; card
   return text;
 }
 
-async function project(modelReply: string | Error, expectedStatus: 'completed' | 'failed'): Promise<Projection> {
+async function project(modelReply: string | Error, expectedStatus: 'completed' | 'failed', expectWake = true): Promise<Projection> {
   host.replies = [modelReply];
   host.wake.mockReset();
   const manager = new TaskManager({ maxConcurrentTasks: 1 });
@@ -243,7 +245,11 @@ async function project(modelReply: string | Error, expectedStatus: 'completed' |
   const settled = { timeout: 5000, interval: 25 };
   await vi.waitFor(() => expect(center.list(SESSION_ID)[0]?.status).toBe(expectedStatus), settled);
   await vi.waitFor(() => expect(resultCard(persistedRows())).toBeTruthy(), settled);
-  await vi.waitFor(() => expect(host.wake).toHaveBeenCalledTimes(1), settled);
+  if (expectWake) {
+    await vi.waitFor(() => expect(host.wake).toHaveBeenCalledTimes(1), settled);
+  } else {
+    await vi.waitFor(() => expect(persistedRows().some((message) => message.metadata?.backgroundTaskStopped)).toBe(true), settled);
+  }
   await vi.waitFor(() => expect(terminal).toHaveLength(1), settled);
 
   const event = terminal[0];
@@ -298,6 +304,7 @@ let db: Database.Database;
 beforeEach(() => {
   host.replies = [];
   host.addMessage.mockReset();
+  host.toolMessages = [];
   host.language = 'zh';
   ui.translations = zh;
   ui.language = 'zh';
@@ -322,6 +329,31 @@ afterEach(() => {
   cleanup();
   getBackgroundTaskLedger().setStore(null);
   db.close();
+});
+
+it('reports a saved mail Block in the original chat without a model wake or worker advice', async () => {
+  host.toolMessages = [
+    {
+      id: 'send-call', role: 'assistant', content: '', timestamp: 1,
+      toolCalls: [{ id: 'send-call-id', name: 'mail_send', arguments: {} }],
+    },
+    {
+      id: 'send-result', role: 'tool', content: '', timestamp: 2,
+      toolResults: [{
+        toolCallId: 'send-call-id', success: false,
+        metadata: { hostReason: { code: HostReasonCode.PermissionDeniedUserRule } },
+      }],
+    },
+  ];
+  const projection = await project(reply('done', '错误建议：设为允许', 'mail_send: message id'), 'failed', false);
+  const copy = '邮件没有发出，因为 Neo 保存的权限规则禁止发送邮件。若要发送，请将发送邮件设为「询问」，然后确认这次发送。';
+  expect(projection.event.data).toMatchObject({ verdict: 'mail_send_blocked', error: copy });
+  expect(projection.result.metadata?.backgroundTaskResult?.summary).toBe(copy);
+  expect(projection.stopNoteBlock).toContain(copy);
+  expect(projection.expandedDetail).toContain(copy);
+  expect(projection.wake).toBeUndefined();
+  expect(projection.parentChat).not.toMatch(/mail_send|message id|设为允许/);
+  expect(projection.expandedDetail).not.toMatch(/mail_send|message id|设为允许/);
 });
 
 describe('terminal projection of a background reply whose outcome reason repeats the marker', () => {

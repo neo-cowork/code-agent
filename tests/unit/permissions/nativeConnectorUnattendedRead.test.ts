@@ -12,6 +12,9 @@ import { PendingApprovalRepository } from '../../../src/host/services/core/repos
 import { createLogger } from '../../../src/host/services/infra/logger';
 import { HostReasonCode } from '../../../src/shared/contract/permission';
 import { getToolCache } from '../../../src/host/services/infra/toolCache';
+import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { calendarModule } from '../../../src/host/tools/modules/connectors/calendar';
+import { remindersCreateModule } from '../../../src/host/tools/modules/connectors/remindersCreate';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import type { PermissionRequest } from '../../../src/shared/contract';
 
@@ -35,6 +38,7 @@ describe('native connector approvals for unattended runs', () => {
   let island: OrchestratorPermissionIsland;
   let parked: ReturnType<typeof Promise.withResolvers<PermissionRequest>>;
   let approvals: PendingApprovalRepository;
+  const registeredForTest: string[] = [];
 
   function createIsland(topology: 'main' | 'async_agent' = 'async_agent') {
     return new OrchestratorPermissionIsland({
@@ -58,6 +62,14 @@ describe('native connector approvals for unattended runs', () => {
     resetPermissionModeManager();
     getPermissionModeManager().markUnattendedSession(sessionId);
     resetPolicyEngine();
+    // Install the real handlers when native tool discovery omits them on Linux/Windows.
+    // Their physical connector is replaced above, while dispatch and approvals stay real.
+    const registry = getProtocolRegistry();
+    for (const module of [calendarModule, remindersCreateModule]) {
+      if (registry.has(module.schema.name)) continue;
+      registry.register(module.schema, async () => module);
+      registeredForTest.push(module.schema.name);
+    }
     getToolCache().clear();
     connector.execute.mockReset().mockResolvedValue({ data: [] });
   });
@@ -66,6 +78,7 @@ describe('native connector approvals for unattended runs', () => {
     island.drainPendingPermissions();
     resetPermissionModeManager();
     resetPolicyEngine();
+    for (const name of registeredForTest.splice(0)) getProtocolRegistry().unregister(name);
     db.close();
   });
 
@@ -121,7 +134,7 @@ describe('native connector approvals for unattended runs', () => {
     expect(pendingRows()).toHaveLength(1);
   });
 
-  it.skipIf(process.platform !== 'darwin')('requires an exact Allow for an unattended reminder note', async () => {
+  it('requires an exact Allow for an unattended reminder note', async () => {
     const executor = new ToolExecutor({
       workingDirectory: tmpdir(),
       requestPermission: (request) => island.requestPermission(request),
@@ -145,7 +158,7 @@ describe('native connector approvals for unattended runs', () => {
     await defaultAsk;
   });
 
-  it.skipIf(process.platform !== 'darwin')('reads the calendar through the CLI handler, then honors explicit Ask over Allow', async () => {
+  it('reads the calendar through the CLI handler, then honors explicit Ask over Allow', async () => {
     const warn = vi.fn();
     const cli = createCLIPermissionHandler({ warn, getLanguage: () => 'en' });
     const executor = new ToolExecutor({ workingDirectory: tmpdir(), requestPermission: cli });
