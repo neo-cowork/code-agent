@@ -560,6 +560,7 @@ export interface UnattendedApprovalDenial {
   /** Original pending_approvals row id so the user can approve and re-run this step once. */
   approvalId?: string;
   tool: string;
+  displayAction?: string;
   argsPreview?: string;
   requestedAt: number;
   code: string;

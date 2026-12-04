@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef, useState, useSyncExternalStore } from 'react';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { useI18n } from '../../../hooks/useI18n';
@@ -13,6 +13,7 @@ import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDel
 import { UserRequestQuote } from '../../PermissionDialog/UserRequestQuote';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
 import { Button } from '../../primitives';
+import { getObservedCronRunStatusForSession, subscribeObservedCronRunStatus } from './cronRunSessionStatus';
 
 function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
   const { t } = useI18n();
@@ -56,17 +57,37 @@ function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
       className="mx-auto mb-2 w-full max-w-3xl rounded-lg border border-badge-warning/60 bg-surface-primary p-3 text-sm"
     >
       <div className="mb-2 font-medium text-zinc-200">
-        {humanizeToolStep(item.tool, undefined, t, undefined, 'pending-approval')}
+        {humanizeToolStep(
+          item.tool,
+          item.displayAction ? { description: item.displayAction, command: item.commandPreview ?? item.argsPreview } : undefined,
+          t,
+          undefined,
+          'pending-approval',
+        )}
       </div>
       <div className="mb-2 empty:hidden"><UserRequestQuote details={item} labels={t.decisionCard.permission} /></div>
-      {item.argsPreview && (
-        <p className="mb-2 whitespace-pre-wrap break-words text-xs text-zinc-400">{item.argsPreview}</p>
-      )}
-      {item.commandPreview && item.commandPreview !== item.argsPreview && (
-        <details className="mb-2 text-xs text-zinc-400">
-          <summary>{t.decisionCard.permission.detailCommand}</summary>
-          <pre className="whitespace-pre-wrap break-words">{item.commandPreview}</pre>
-        </details>
+      {item.tool.trim().toLowerCase() === 'bash' ? (() => {
+        const bashCommand = item.argsPreview?.endsWith('…') && item.commandPreview
+          ? item.commandPreview
+          : (item.argsPreview ?? item.commandPreview);
+        return bashCommand ? (
+          <details className="mb-2 text-xs text-zinc-400">
+            <summary className="cursor-pointer">{t.automationPresentation.showCommand}</summary>
+            <pre className="whitespace-pre-wrap break-words">{bashCommand}</pre>
+          </details>
+        ) : null;
+      })() : (
+        <>
+          {item.argsPreview && (
+            <p className="mb-2 whitespace-pre-wrap break-words text-xs text-zinc-400">{item.argsPreview}</p>
+          )}
+          {item.commandPreview && item.commandPreview !== item.argsPreview && (
+            <details className="mb-2 text-xs text-zinc-400">
+              <summary>{t.decisionCard.permission.detailCommand}</summary>
+              <pre className="whitespace-pre-wrap break-words">{item.commandPreview}</pre>
+            </details>
+          )}
+        </>
       )}
       {item.sensitiveStep ? (
         <SensitiveStepParkedRow step={item.sensitiveStep} disabled={busy} onRespond={(response) => void respond(response)} />
@@ -91,11 +112,18 @@ export function ParkedApprovalCards() {
   const pending = useAppStore((state) => state.pendingPermissionRequest);
   const queued = useAppStore((state) => state.queuedPermissionRequests);
   const resolved = useAppStore((state) => state.resolvedPermissionRequests);
-  // Answered live cards still represent their ledger rows until the next poll.
+  const observedCronStatus = useSyncExternalStore(
+    subscribeObservedCronRunStatus,
+    () => getObservedCronRunStatusForSession(sessionId),
+    () => null,
+  );
+  const statusBarApprovalId = observedCronStatus?.kind === 'awaiting' ? observedCronStatus.approval.id : null;
+  // Answered live cards (and the active CronRunSessionStatusBar awaiting row) still represent their ledger rows.
   const representedIds = new Set([
     ...(pending && !pending.resolved ? [pending.id] : []),
     ...Object.values(queued ?? {}).flat().filter((request) => !request.resolved).map((request) => request.id),
     ...Object.values(resolved ?? {}).flat().map((request) => request.id),
+    ...(statusBarApprovalId ? [statusBarApprovalId] : []),
   ]);
   const visible = items.filter((item) => item.sessionId === sessionId && item.status === 'pending'
     && item.kind === 'tool_approval' && item.tool.trim() && !representedIds.has(item.id));

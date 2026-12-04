@@ -390,13 +390,21 @@ export async function executeCronAgentAction(
   // cronService 贴 max-lines 线，档位优先读摘要头部行、无摘要块读正文头部。
   // notifyQuietRound 只打 notifySuppressed 标记（通知门），不进 skipped 形状。
   const actionResult = buildCronAgentActionResult(action, result, cronSession.id, finalAssistantText, quietWatchRound, notifyQuietRound, permissionDenied, artifactContext);
+  // 在 buildCronAgentActionResult 成功后再取走拒绝记录，避免组装抛错时丢失内存台账。
+  const unattendedApprovalDenials = takeUnattendedApprovalDenials(cronSession.id);
+  const hasSuccessfulToolStep = (artifactContext?.messages ?? []).some(
+    (msg) => msg.role === 'tool' && (msg.toolResults ?? []).some((res) => res.success),
+  );
+  const resolvedPermissionDenied = actionResult.permissionDenied && unattendedApprovalDenials.length > 0 && hasSuccessfulToolStep && finalAssistantText.trim()
+    ? { ...actionResult.permissionDenied, partialReport: true }
+    : actionResult.permissionDenied;
   // 事件 run：模型逐事件陈述的 act/ignore + 理由带出去，供决策台账结算（cronEventDecisions）。
   const eventDecisions = eventPayloadBlock === undefined ? [] : parseStatedEventDecisions(finalAssistantText);
   // N-CRON-RUN-LEDGER-VISIBLE：本地运行实测成本（scoped 计量器读数）；失败路径已挂在 error 上。
   const costUsd = costMeter.getCostUsd();
-  const unattendedApprovalDenials = takeUnattendedApprovalDenials(cronSession.id);
   return {
     ...actionResult,
+    ...(resolvedPermissionDenied ? { permissionDenied: resolvedPermissionDenied } : {}),
     ...(unattendedApprovalDenials.length > 0 ? { unattendedApprovalDenials } : {}),
     ...(eventDecisions.length > 0 ? { eventDecisions } : {}),
     ...(costUsd > 0 ? { costUsd } : cronFlatFeeForModel(cronSession.modelConfig, costUsd) ? { flatFee: true as const } : {}),
