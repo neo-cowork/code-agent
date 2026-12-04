@@ -138,8 +138,10 @@ export interface ScriptRunSnapshot {
   error?: string;
   /** 最近一次真实活动（ACTIVITY_TYPES / run:start）的 event.ts；renderer 停顿提示的计算锚点。 */
   lastActivityAt?: number;
-  /** run 正在等审批/审查（graph_waiting）。等待期不算停顿，UI 提示隐藏。 */
+  /** run 正在等审批/审查（graph_waiting 或子任务工具审批）。等待期不算停顿，UI 提示隐藏。 */
   parked?: boolean;
+  /** Time a tool-approval wait ended and opened a new stall window. */
+  stallResumedAt?: number;
   /** 已公告的硬停顿 epoch 数（>=1 表示 Neo 已被提醒过）。 */
   stallNoticeEpoch?: number;
 }
@@ -194,6 +196,7 @@ export const ACTIVITY_TYPES: ReadonlySet<ScriptRunEventType> = new Set([
 interface ScriptRunStallState {
   parked?: boolean;
   epoch?: number;
+  restartWindow?: boolean;
 }
 
 function parseStallState(value: unknown): ScriptRunStallState | undefined {
@@ -202,7 +205,7 @@ function parseStallState(value: unknown): ScriptRunStallState | undefined {
   const parked = typeof record.parked === 'boolean' ? record.parked : undefined;
   const epoch = typeof record.epoch === 'number' && Number.isFinite(record.epoch) ? record.epoch : undefined;
   if (parked === undefined && epoch === undefined) return undefined;
-  return { ...(parked !== undefined ? { parked } : {}), ...(epoch !== undefined ? { epoch } : {}) };
+  return { ...(parked !== undefined ? { parked } : {}), ...(epoch !== undefined ? { epoch } : {}), restartWindow: record.restartWindow === true };
 }
 
 /** 无 message、只携带 stall 载荷的 run:log —— 状态投影，不是进展。 */
@@ -213,12 +216,19 @@ function isStallStateEvent(event: ScriptRunEvent): boolean {
 }
 
 /** 把 stall 载荷折叠成快照 patch（epoch 取 max 防乱序回退）；无载荷返回空 patch。 */
-function foldStallState(prev: ScriptRunSnapshot, value: unknown): Pick<ScriptRunSnapshot, 'parked' | 'stallNoticeEpoch'> {
+function foldStallState(
+  prev: ScriptRunSnapshot,
+  value: unknown,
+  ts?: number,
+): Pick<ScriptRunSnapshot, 'parked' | 'stallNoticeEpoch' | 'stallResumedAt'> {
   const stall = parseStallState(value);
   if (!stall) return {};
-  const patch: Pick<ScriptRunSnapshot, 'parked' | 'stallNoticeEpoch'> = {};
+  const patch: ReturnType<typeof foldStallState> = {};
   if (stall.parked !== undefined) patch.parked = stall.parked;
   if (stall.epoch !== undefined) patch.stallNoticeEpoch = Math.max(prev.stallNoticeEpoch ?? 0, stall.epoch);
+  if (stall.restartWindow && stall.parked === false && ts !== undefined) {
+    patch.stallResumedAt = Math.max(prev.stallResumedAt ?? ts, ts);
+  }
   return patch;
 }
 
@@ -266,7 +276,7 @@ function reduceScriptRunEvent(prev: ScriptRunSnapshot, event: ScriptRunEvent): S
       if (message === undefined) {
         // 停顿状态事件（无 message、只带 stall 载荷）：折叠 parked/epoch，但不刷
         // lastActivityAt —— 它是投影不是进展（N-WF-STALL-UI）。
-        const patch = foldStallState(prev, data.stall);
+        const patch = foldStallState(prev, data.stall, event.ts);
         if (Object.keys(patch).length === 0) return prev;
         return { ...prev, ...patch };
       }
