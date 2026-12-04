@@ -199,6 +199,17 @@ export interface SettingsAccessSubject extends AccessSubject {
   sessionTrustState?: AuthSessionTrustState;
 }
 
+let readSettingsAccessSubject: () => SettingsAccessSubject | undefined = () => undefined;
+
+// Auth registers the live reader so opening ordinary Settings tabs never loads the auth store.
+export function registerSettingsAccessSubjectReader(read: () => SettingsAccessSubject): void {
+  readSettingsAccessSubject = read;
+}
+
+export function canOpenSettingsTab(tab: SettingsTab): boolean {
+  return !isAdminSettingsTab(tab) || canAccessSettingsTab(tab, readSettingsAccessSubject());
+}
+
 export function isAdminSettingsTab(tab: SettingsTab): tab is 'adminUsers' | 'adminEntitlements' | 'adminRelays' {
   return SETTINGS_TAB_GROUP_BY_TAB[tab] === 'admin';
 }

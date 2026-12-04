@@ -35,8 +35,7 @@ import {
 } from '@shared/constants';
 import { IPC_DOMAINS } from '@shared/ipc/domains';
 import { invokeDomain } from '../services/ipcService';
-import { canAccessSettingsTab, isAdminSettingsTab, resolveSettingsDeepLink, type SettingsTab } from '../utils/settingsTabs';
-import { useAuthStore } from './authStore';
+import { canOpenSettingsTab, resolveSettingsDeepLink } from '../utils/settingsTabs';
 import {
   dropLegacyActiveAgentKey,
   readActiveAgentSessionMap,
@@ -108,12 +107,6 @@ let _settingsCapabilityFocusTick = 0;
 const nextSettingsCapabilityFocusNonce = () => ++_settingsCapabilityFocusTick;
 const SETTINGS_MODAL_FOCUS_CLEARED = { settingsModelFocus: null, settingsMemoryFocus: null } as const;
 const ALL_SETTINGS_FOCUS_CLEARED = { ...SETTINGS_MODAL_FOCUS_CLEARED, settingsCapabilityFocus: null } as const;
-
-function canOpenSettingsTab(tab: SettingsTab): boolean {
-  if (!isAdminSettingsTab(tab)) return true;
-  const { user, sessionTrustState } = useAuthStore.getState();
-  return canAccessSettingsTab(tab, { isAdmin: user?.isAdmin, sessionTrustState });
-}
 
 const GLOBAL_PERMISSION_REQUEST_SESSION_ID = 'global';
 

@@ -3,6 +3,7 @@ import { formatCalls, formatCostUsd } from '../../../../../../admin-console/lib/
 import type { AdminUsersData } from '@shared/ipc/schemas/adminSettings';
 import { useI18n } from '../../../../hooks/useI18n';
 import { interpolate } from '../../../../i18n/interpolate';
+import { formatDateTime } from '../../../../utils/formatDateTime';
 import { Button, Input } from '../../../primitives';
 import { SettingsSection } from '../SettingsLayout';
 import { AdminAccountCell, AdminLoadState, AdminRetry, AdminTable, useAdminSettingsData } from './AdminSettingsView';
@@ -61,7 +62,7 @@ export function AdminUsers({ onManageAccess }: { onManageAccess: (userId: string
                         <td>{formatCalls(row.toolCalls)}</td>
                         <QualityCell value={row.signal} turnsLabel={copy.users.turns} />
                         <QualityCell value={row.sample} turnsLabel={copy.users.turns} />
-                        <td>{new Date(row.lastSeen).toLocaleString(language, { dateStyle: 'short', timeStyle: 'short' })}</td>
+                        <td>{formatDateTime(row.lastSeen, language)}</td>
                         <td><Button variant="secondary" size="sm" className="whitespace-nowrap"
                           onClick={() => onManageAccess(row.userId)}>{copy.users.manageAccess}</Button></td>
                       </tr>

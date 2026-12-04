@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useI18n } from '../../../../hooks/useI18n';
+import { formatDateTime } from '../../../../utils/formatDateTime';
 import { Button, Input } from '../../../primitives';
 import { SettingsSection } from '../SettingsLayout';
 import { AdminAccountCell, AdminLoadState, AdminTable, AdminUpdateStatus, useAdminSettingsData, useAdminSettingsUpdate } from './AdminSettingsView';
@@ -43,7 +44,7 @@ export function AdminEntitlements({ selectedUserId }: { selectedUserId?: string 
                   <td>{labels.statuses[row.status]}</td>
                   <td>{Object.hasOwn(plans, row.plan) ? plans[row.plan] : row.plan}</td>
                   <td className="max-w-xs">{row.wildcard ? labels.allAccess : row.sharedRelay ? labels.enabled : labels.disabled}</td>
-                  <td>{new Date(row.updatedAt).toLocaleString(language, { dateStyle: 'short', timeStyle: 'short' })}</td>
+                  <td>{formatDateTime(row.updatedAt, language)}</td>
                   <td>
                     {!row.wildcard && (
                       <Button variant="secondary" size="sm" disabled={saving}
