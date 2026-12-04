@@ -1,4 +1,5 @@
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getConnectorRegistry } from '../../../src/host/connectors';
@@ -7,6 +8,8 @@ import { buildCanUseToolFromLegacy, buildProtocolContext } from '../../../src/ho
 import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
 import { mailSchema } from '../../../src/host/tools/modules/connectors/mail.schema';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { serializeToolResultsForModel } from '../../../src/host/tools/toolResultMessageContent';
+import { getConfigService } from '../../../src/host/services/core/configService';
 import type { ToolResult } from '../../../src/shared/contract';
 import { MAILBOX_CONNECTOR_ID } from '../../../src/shared/constants';
 
@@ -52,15 +55,24 @@ const cases = [
   },
 ];
 
-const transcripts: { call: { id: string; name: string; arguments: Record<string, unknown> }; result: ToolResult }[] = [];
+interface Entry {
+  call: { id: string; name: string; arguments: Record<string, unknown> };
+  result: ToolResult;
+}
 
-describe('Native Mail failure transcripts through the registered resolver', () => {
+// The host writes its sentence in the host UI language; the Web replay matches each renderer language to it.
+const hostLanguages = ['zh', 'en'] as const;
+const transcripts: Record<(typeof hostLanguages)[number], Entry[]> = { zh: [], en: [] };
+const directory = process.env.NEO_MAIL_FAILURE_TRANSCRIPT;
+
+describe.each(hostLanguages)('host language %s: native Mail failure transcripts through the registered resolver', (language) => {
   const connectors = getConnectorRegistry();
   const registry = getProtocolRegistry();
   const alreadyRegistered = registry.has(mailSchema.name);
 
-  beforeAll(() => {
+  beforeAll(async () => {
     expect(connectors.get(MAILBOX_CONNECTOR_ID)).toBeUndefined();
+    await getConfigService().updateSettings({ ui: { ...getConfigService().getSettings().ui, language } });
     connectors.register(mailConnector);
     if (!alreadyRegistered) {
       registry.register(mailSchema, async () => (await import('../../../src/host/tools/modules/connectors/mail')).mailModule);
@@ -70,9 +82,9 @@ describe('Native Mail failure transcripts through the registered resolver', () =
   afterAll(() => {
     connectors.unregister(mailConnector.id);
     if (!alreadyRegistered) registry.unregister(mailSchema.name);
-    const exportPath = process.env.NEO_MAIL_FAILURE_TRANSCRIPT;
-    if (exportPath && transcripts.length === cases.length) {
-      writeFileSync(exportPath, JSON.stringify(transcripts, null, 2));
+    if (directory && transcripts[language].length === cases.length) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path.join(directory, `${language}.json`), JSON.stringify(transcripts[language], null, 2));
     }
   });
 
@@ -94,6 +106,7 @@ describe('Native Mail failure transcripts through the registered resolver', () =
       scriptLine,
     ]), expect.any(Object));
     expect(normalized).toMatchObject({ success: false, metadata: { code } });
+    expect(normalized).not.toHaveProperty('userMessage');
     expect(normalized.error).not.toMatch(/osascript|targetMailbox|-1743|-1728|execution error/);
     const handler = await registry.resolve(mailSchema.name);
     const moduleResult = await handler.execute(
@@ -106,16 +119,28 @@ describe('Native Mail failure transcripts through the registered resolver', () =
       code,
       error: code === 'not_authorized'
         ? expect.stringMatching(/Mail.*(?:隐私与安全性 > 自动化|Privacy & Security > Automation)/)
-        : expect.stringMatching(/Mail.*(?:找不到指定的邮箱|could not find the requested mailbox)/),
+        : expect.stringMatching(/Mail.*(?:找不到指定的邮箱或账户|could not find the requested mailbox or account)/),
     });
-    if (code === 'not_found') expect(normalized.error).toBe(!moduleResult.ok && moduleResult.error);
-    // Keep the resolver result verbatim. The separately executed module result diagnoses
-    // differences introduced by dispatch and must never be used as the transcript result.
+    // The stored error is the module's sanitized sentence for every code: dispatch adds nothing the card reads.
+    expect(normalized.error).toBe(moduleResult.ok ? undefined : moduleResult.error);
+    const guidance = normalized.metadata?.modelGuidance;
+    if (code === 'not_authorized') {
+      expect(guidance).toContain(`“${normalized.error}”`);
+      expect(guidance).toContain('do not send the user to the Connectors page');
+      // What the model reads: the guidance as output, the sanitized sentence as error, no guidance left in metadata.
+      const [modelResult] = JSON.parse(serializeToolResultsForModel([{ toolCallId: id, ...normalized }]));
+      expect(modelResult).toMatchObject({
+        success: false, error: normalized.error, output: guidance, metadata: { code },
+      });
+      expect(modelResult.metadata).not.toHaveProperty('modelGuidance');
+    } else {
+      expect(guidance).toBeUndefined();
+    }
 
     const result = { toolCallId: id, ...normalized };
-    transcripts.push({ call: { id, name: mailSchema.name, arguments: args }, result });
-    if (process.env.NEO_MAIL_FAILURE_TRANSCRIPT) {
-      console.log(JSON.stringify({ action: args.action, stderr, moduleResult, tool_results: [result] }));
+    transcripts[language].push({ call: { id, name: mailSchema.name, arguments: args }, result });
+    if (directory) {
+      console.log(JSON.stringify({ language, action: args.action, stderr, moduleResult, tool_results: [result] }));
     }
   });
 });
