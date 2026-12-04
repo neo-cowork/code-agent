@@ -12,7 +12,7 @@ import { clearExhaustedProvidersForRun } from './modelConfigResolver';
 // ============================================================================
 
 import type { RunRegistry } from '../../runtime/runRegistry';
-import type { RunHandle } from '../../runtime/runContext';
+import { hasBackgroundStop, type RunHandle } from '../../runtime/runContext';
 import { isNativeRecoveryDescriptor } from '../../runtime/nativeRecoveryHost';
 import { clearQuotaWaitNote, peekQuotaWaitDueAt } from '../runtime/contextAssembly/quotaWaitTurn';
 import { clearParkedCallApprovals } from '../../permissions/parkedCallApproval';
@@ -21,11 +21,6 @@ import type { AgentEvent } from '../../../shared/contract';
 import { isTerminalAgentError } from '../../../shared/utils/agentErrorClassification';
 
 const logger = createLogger('AgentOrchestrator');
-const backgroundStops = new WeakSet<RunHandle>();
-
-export function recordBackgroundStop(handle: RunHandle): void {
-  backgroundStops.add(handle);
-}
 
 export interface DurableRunTerminalInput {
   registry: RunRegistry;
@@ -73,7 +68,7 @@ async function finalizeDurableRun(input: DurableRunTerminalInput): Promise<void>
 function canParkResumableUserStop(input: DurableRunTerminalInput): boolean {
   if (input.registration === 'auxiliary' || input.parentRunId) return false;
   return Boolean(input.cancelled)
-    && !backgroundStops.has(input.handle)
+    && !hasBackgroundStop(input.handle)
     && isNativeRecoveryDescriptor(input.registry.getDurableCheckpointState(input.runId));
 }
 
@@ -114,7 +109,7 @@ export async function finalizeOrParkDurableRun(
       return;
     }
     // Stop can arrive while the checkpoint write is awaiting the durable fence.
-    if (!input.cancelled || !backgroundStops.has(input.handle)) {
+    if (!input.cancelled || !hasBackgroundStop(input.handle)) {
       // 编排器 finally 会再 unregister 一次，对它是 no-op。网页路由停靠后要靠这一次卸 handle。
       input.registry.unregister(input.runId, input.handle);
       return;

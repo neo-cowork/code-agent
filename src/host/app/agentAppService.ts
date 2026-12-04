@@ -31,9 +31,8 @@ import type { SessionStatus, TaskManager } from '../task';
 import type { PermissionDeliveryOutcome } from '../../shared/contract/permission';
 import { closeDeadParkedApproval } from '../agent/parkedApprovalHydration';
 import { kickSurvivingParkedApprovalResume } from '../agent/parkedApprovalResume';
-import { recordBackgroundStop } from '../agent/orchestrator/durableRunTerminal';
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
-import { resolveBackgroundRowStop } from '../session/backgroundSettlementHold';
+import { requestBackgroundRowStop } from '../session/backgroundSettlementHold';
 import type { ConfigService } from '../services';
 import { getSessionManager, type SessionWithMessages } from '../services';
 import { createLogger } from '../services/infra/logger';
@@ -894,11 +893,12 @@ export class AgentAppServiceImpl implements AgentApplicationService {
   ): Promise<void> {
     const resolvedSessionId = this.resolveSessionId(sessionId);
     if (!resolvedSessionId) return Promise.reject(new Error('No active session'));
-    const rowStop = options?.backgroundStopAt === undefined ? undefined
-      : resolveBackgroundRowStop(getBackgroundTaskManager(), this.externalRunRegistry, resolvedSessionId, options.backgroundStopAt);
-    if (options?.backgroundStopAt !== undefined
-      && (!sessionId || !rowStop || (options.runId && options.runId !== rowStop.runId))) return Promise.resolve();
-    if (rowStop?.target) recordBackgroundStop(rowStop.target);
+    const rowStop = options?.backgroundStopAt === undefined || !sessionId ? undefined
+      : requestBackgroundRowStop({
+        manager: getBackgroundTaskManager(), registry: this.externalRunRegistry, sessionId: resolvedSessionId,
+        backgroundedAt: options.backgroundStopAt, runId: options.runId,
+      });
+    if (options?.backgroundStopAt !== undefined && !rowStop) return Promise.resolve();
     if (!rowStop && options?.abandonParked && options.runId) {
       // A stale confirmation must never fall through to stopping the session's current run.
       return this.externalRunRegistry?.terminalRecoveredWaitingRun(
@@ -921,6 +921,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
 
     const promise = (async () => {
       try {
+        const pendingBackgroundSettled = rowStop?.pending ? tm.cancelSessionBackgroundWork(resolvedSessionId) : undefined;
         // Keep the legacy path synchronous through fan-out and cancelTask().
         // Awaiting an optional call still yields when the service is absent,
         // which lets a second ESC arrive before cancelInFlight is registered.
@@ -934,6 +935,11 @@ export class AgentAppServiceImpl implements AgentApplicationService {
             };
           })
           : undefined;
+        if (pendingBackgroundSettled) {
+          // The registry delivers Stop when the original root registers, including during this lookup.
+          await pendingBackgroundSettled;
+          return;
+        }
         if (rowStop) {
           const currentHandle = this.externalRunRegistry?.getBySessionId(resolvedSessionId);
           if (currentHandle && currentHandle !== rowStop.target) return;

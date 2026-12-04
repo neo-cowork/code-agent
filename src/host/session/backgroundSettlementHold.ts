@@ -4,10 +4,13 @@ import { resolveBackgroundRunSettlement, settleBackgroundRun, type BackgroundRun
 import type { getBackgroundTaskManager } from './backgroundTaskManager';
 import type { BackgroundSessionInfo } from '../../shared/contract/sessionState';
 import type { RunRegistry } from '../runtime/runRegistry';
+import { recordBackgroundStop, type RunHandle } from '../runtime/runContext';
 
 const logger = createLogger('BackgroundSettlementHold');
 const childLogger = createLogger('BackgroundChildSettlement');
 type SettlementManager = Pick<ReturnType<typeof getBackgroundTaskManager>, 'isTaskRunning' | 'markCompleted' | 'markFailed'>;
+type BackgroundRows = Pick<ReturnType<typeof getBackgroundTaskManager>, 'getAllTasks'>;
+type PendingBackgroundStop = { manager: BackgroundRows; row: WeakRef<BackgroundSessionInfo> };
 type Completion = { summary?: string; duration?: number };
 type Outcome = { manager: SettlementManager; input: BackgroundRunSettlementInput; completion?: Completion };
 type Child = { id: string; sessionId: string; parentRunId?: string; leftoverPaths?: readonly string[] };
@@ -21,14 +24,17 @@ const foregroundTerminalByRun = new Map<string, BackgroundRunSettlementInput>();
 const childrenBySession = new Map<string, Map<string, Child>>();
 const childLeftoversByRun = new Map<string, string[]>();
 const primaryByBackgroundRow = new WeakMap<BackgroundSessionInfo, { runId: string } | { generation: number }>();
+const pendingStops = new WeakMap<RunRegistry, Map<string, PendingBackgroundStop>>();
 
-/** Resolve the row that was clicked and keep its root identity across retries. */
-export function resolveBackgroundRowStop(
-  manager: Pick<ReturnType<typeof getBackgroundTaskManager>, 'getAllTasks'>,
-  registry: RunRegistry | undefined,
-  sessionId: string,
-  backgroundedAt: number,
-) {
+/** Record Stop against the clicked row, even before the matching primary handle exists. */
+export function requestBackgroundRowStop(input: {
+  manager: BackgroundRows;
+  registry?: RunRegistry;
+  sessionId: string;
+  backgroundedAt: number;
+  runId?: string;
+}) {
+  const { manager, registry, sessionId, backgroundedAt } = input;
   const row = manager.getAllTasks().find((task) => task.sessionId === sessionId);
   if (row?.status !== 'running' || row.backgroundedAt !== backgroundedAt) return undefined;
   const binding = primaryByBackgroundRow.get(row);
@@ -36,8 +42,38 @@ export function resolveBackgroundRowStop(
   const runId = binding && ('runId' in binding ? binding.runId
     : latest?.generation === binding.generation ? latest.runId : undefined);
   const target = registry?.getBySessionId(sessionId);
-  if (target && target.context.runId !== runId) return undefined;
-  return { runId, target };
+  if ((input.runId && input.runId !== runId) || (target && target.context.runId !== runId)) return undefined;
+  if (target) recordBackgroundStop(target);
+
+  const awaitingRegistration = runId !== undefined
+    ? activePrimaryRunBySession.get(sessionId) === runId
+    : binding && 'generation' in binding && binding.generation === (latest?.generation ?? 0) + 1;
+  const pending = Boolean(registry && !target && awaitingRegistration);
+  if (registry && pending) {
+    const bySession = pendingStops.get(registry) ?? new Map<string, PendingBackgroundStop>();
+    bySession.set(sessionId, { manager, row: new WeakRef(row) });
+    pendingStops.set(registry, bySession);
+  }
+  return { runId, target, pending };
+}
+
+/** Register the primary and deliver any queued Stop before its execution target attaches. */
+export function backgroundPrimaryRunRegistered(registry: RunRegistry, handle: RunHandle): void {
+  const { sessionId, runId } = handle.context;
+  backgroundPrimaryRunStarted(sessionId, runId);
+  const bySession = pendingStops.get(registry);
+  const pending = bySession?.get(sessionId);
+  if (!pending) return;
+  bySession?.delete(sessionId);
+  const row = pending.row.deref();
+  if (row?.status !== 'running' || !pending.manager.getAllTasks().includes(row)) return;
+  const binding = primaryByBackgroundRow.get(row);
+  const latest = latestRunBySession.get(sessionId);
+  if (!binding || ('runId' in binding ? binding.runId !== runId : binding.generation !== latest?.generation)) return;
+  recordBackgroundStop(handle);
+  void handle.cancel('user').catch((error: unknown) => {
+    logger.warn('Failed to deliver queued background stop', { sessionId, runId, error: String(error) });
+  });
 }
 
 function mergeLeftoverPaths(a?: readonly string[], b?: readonly string[]): string[] | undefined {
@@ -61,7 +97,7 @@ function isPrimaryRunActive(sessionId: string): boolean {
   return activePrimaryRunBySession.has(sessionId) || executingBackgroundPrimaryRunId(sessionId) !== undefined;
 }
 
-export function backgroundPrimaryRunStarted(sessionId: string, runId: string): void {
+function backgroundPrimaryRunStarted(sessionId: string, runId: string): void {
   activePrimaryRunBySession.set(sessionId, runId);
   const latest = latestRunBySession.get(sessionId);
   const previous = latest?.runId;

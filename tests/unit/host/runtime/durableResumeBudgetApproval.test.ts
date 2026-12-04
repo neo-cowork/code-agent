@@ -23,6 +23,10 @@ import { createAgentDurableRouteRunLifecycle } from '../../../../src/web/routes/
 import { registerAgentCancelRoute } from '../../../../src/web/routes/registerAgentCancelRoute';
 import { getSessionManager } from '../../../../src/host/services';
 import { getBackgroundTaskManager, resetBackgroundTaskManager } from '../../../../src/host/session/backgroundTaskManager';
+import { AgentAppServiceImpl } from '../../../../src/host/app/agentAppService';
+import { finalizeOrParkDurableRun } from '../../../../src/host/agent/orchestrator/durableRunTerminal';
+import { registerAgentHandlers } from '../../../../src/host/ipc/agent.ipc';
+import { IPC_CHANNELS, type AgentCancelRequest } from '../../../../src/shared/ipc';
 import { MAX_AUTO_RESUME_COUNT, type PendingOperation } from '../../../../src/shared/contract/durableRun';
 
 /**
@@ -68,6 +72,105 @@ function setup(label: string) {
 type Env = ReturnType<typeof setup>;
 
 describe('manual background Stop through /api/cancel', () => {
+  it.each(['web request before registration', 'legacy IPC lookup race', 'stale handoff replaced'] as const)(
+    'delivers an early row Stop to only the original root: %s',
+    async (entry) => {
+      const env = setup('early-row-stop');
+      const { registry, readService } = env.restart('early-row-stop');
+      const sessionId = `session-${entry.replaceAll(' ', '-')}`;
+      const background = getBackgroundTaskManager();
+      const getSession = vi.spyOn(getSessionManager(), 'getSession').mockResolvedValue({
+        id: sessionId, title: 'Community sports day',
+      } as NonNullable<Awaited<ReturnType<ReturnType<typeof getSessionManager>['getSession']>>>);
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const lifecycle = createAgentDurableRouteRunLifecycle({
+        runRegistry: registry, sessionId, workspace: env.workspace, durableActivation: true, logger,
+      });
+      const app = express();
+      app.use(express.json());
+      const router = express.Router();
+      registerAgentCancelRoute(router, registry, () => readService);
+      app.use('/api', router);
+      const server = http.createServer(app);
+      const readGate = Promise.withResolvers<void>();
+      try {
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('no port');
+        expect(await background.moveToBackground(sessionId)).toBe(true);
+        const [row] = background.getAllTasks();
+        const request = { sessionId, backgroundStopAt: row.backgroundedAt };
+        expect(registry.getBySessionId(sessionId)).toBeUndefined();
+
+        let ipcDone: Promise<void> | undefined;
+        if (entry === 'legacy IPC lookup race') {
+          const readExternal = readService.readExternalEngine.bind(readService);
+          const lookup = vi.spyOn(readService, 'readExternalEngine').mockImplementation(async (...args) => {
+            await readGate.promise;
+            return readExternal(...args);
+          });
+          const tm = {
+            getSessionState: () => ({ status: 'idle' }),
+            cancelSessionBackgroundWork: vi.fn(async () => {}),
+          } as unknown as ReturnType<typeof import('../../../../src/host/task/TaskManager').getTaskManager>;
+          const service = new AgentAppServiceImpl(() => tm, () => null, () => null, vi.fn(), registry, readService);
+          const handlers = new Map<string, (event: unknown, payload: AgentCancelRequest) => Promise<void>>();
+          registerAgentHandlers({ handle: handlers.set.bind(handlers) } as unknown as Parameters<typeof registerAgentHandlers>[0], () => service);
+          ipcDone = handlers.get(IPC_CHANNELS.AGENT_CANCEL)!(undefined, request);
+          expect(lookup).toHaveBeenCalledOnce();
+        } else {
+          const stop = () => fetch(`http://127.0.0.1:${address.port}/api/cancel`, {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request),
+          });
+          const responses = entry === 'web request before registration' ? await Promise.all([stop(), stop()]) : [await stop()];
+          for (const response of responses) {
+            expect(await response.json()).toMatchObject({ code: 'CANCEL_REQUESTED' });
+            expect(response.status).toBe(202);
+          }
+        }
+
+        if (entry === 'stale handoff replaced') {
+          background.moveToForeground(sessionId);
+          expect(await background.moveToBackground(sessionId)).toBe(true);
+          expect(background.getAllTasks()[0]).not.toBe(row);
+        }
+        const { runHandle } = await lifecycle.start();
+        const { runId } = runHandle.context;
+        await registry.checkpointNativeModelOperation({
+          runId, sourceMessageId: 'source', provider: 'provider', model: 'model',
+          logicalOperationId: 'turn', phase: 'before_model_dispatch', status: 'prepared',
+        });
+        readGate.resolve();
+        await ipcDone;
+        const unwind = vi.fn(async () => {
+          if (entry === 'legacy IPC lookup race') {
+            await finalizeOrParkDurableRun({ registry, runId, handle: runHandle, sessionId, completed: false, cancelled: true });
+          } else {
+            await lifecycle.markSuccess({ finalStatus: 'interrupted' });
+            await lifecycle.release();
+          }
+        });
+        await runHandle.attach({ cancel: unwind });
+        if (entry === 'stale handoff replaced') {
+          expect(unwind).not.toHaveBeenCalled();
+          expect(await env.repository.get(runId)).toMatchObject({ status: 'running' });
+          return;
+        }
+        expect(unwind).toHaveBeenCalledOnce();
+        expect(await env.repository.get(runId)).toMatchObject({ status: 'cancelled', terminal: { at: expect.any(Number) } });
+        const { readService: reopened } = env.restart('early-row-stop-reopen');
+        const projection = projectDurableRunToSessionPayload(await reopened.readSessionReplay(sessionId, () => ({ status: 'idle' })));
+        expect(projection).toEqual({ status: 'interrupted' });
+      } finally {
+        readGate.resolve();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        getSession.mockRestore();
+        resetBackgroundTaskManager();
+        env.cleanup();
+      }
+    },
+  );
+
   it.each([
     ['background', 'before registration'],
     ['background', 'after registration'],
