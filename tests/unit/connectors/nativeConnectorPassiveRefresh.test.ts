@@ -240,5 +240,37 @@ describe('native connector passive refresh and Reminders dialog budget', () => {
       detailCode: 'timeout',
       errorCode: undefined,
     });
+
+    // Subsequent passive refresh while still undecided (-1744) retains genuine timeout rather than wiping it:
+    expect(await remindersConnector.getStatus()).toMatchObject({
+      connected: false,
+      readiness: 'failed',
+      detailCode: 'timeout',
+      errorCode: undefined,
+    });
+  });
+
+  it('retains truthful platform_unsupported status on non-darwin platforms without invoking passive probes or osascript', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    osSeam.passiveCalls = [];
+    osSeam.observedExec = [];
+
+    expect(await calendarConnector.getStatus()).toMatchObject({
+      connected: false,
+      readiness: 'unavailable',
+      detailCode: 'platform_unsupported',
+    });
+    expect(await mailConnector.getStatus()).toMatchObject({
+      connected: false,
+      readiness: 'unavailable',
+      detailCode: 'platform_unsupported',
+    });
+    expect(await remindersConnector.getStatus()).toMatchObject({
+      connected: false,
+      readiness: 'unavailable',
+      detailCode: 'platform_unsupported',
+    });
+    expect(osSeam.passiveCalls).toEqual([]);
+    expect(osSeam.observedExec).toEqual([]);
   });
 });
