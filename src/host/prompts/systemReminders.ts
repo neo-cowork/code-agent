@@ -450,7 +450,7 @@ const ENGLISH_WORD_MINUTES_TARGET = String.raw`(?:(?:a|an)\s+)?(?:formatted\s+)?
 const WORD_MINUTES_DELIVERABLE_RE = new RegExp([
   String.raw`(?:生成|导出|输出|保存为|做成|写成|转成|整理成)\s*(?:一份\s*)?\bword\s*(?:会议)?纪要`,
   String.raw`\b(?:make|turn)\b[^;\n!?]*?\binto\s+${ENGLISH_WORD_MINUTES_TARGET}`,
-  String.raw`\b(?:generate|write|create|produce|export|save)\s+${ENGLISH_WORD_MINUTES_TARGET}`,
+  String.raw`\b(?:generate|write|create|produce)\s+${ENGLISH_WORD_MINUTES_TARGET}`,
 ].join('|'), 'i');
 
 /**
@@ -466,9 +466,9 @@ const WORD_MINUTES_DELIVERABLE_RE = new RegExp([
  */
 const OFFICE_FILE_OPERATION_RE = new RegExp([
   // 中文把字句/将字句：「把 report.docx 转成 PDF」「把 excel 表格转成 csv」
-  String.raw`(?:\.docx|\.xlsx|word\s*(?:文档|(?:会议)?纪要)|excel\s*(?:工作簿|表格|文件))[^.]{0,48}?(?:转成|转换为|转为|导出为|导出成|另存|保存到|导出到|复制到|移动到)`,
+  String.raw`(?:\.docx|\.xlsx|word\s*文档|excel\s*(?:工作簿|表格|文件))[^.]{0,48}?(?:转成|转换为|转为|导出为|导出成|另存|保存到|导出到|复制到|移动到)`,
   // 英文源在动词与 to/into 之间：「convert report.docx to PDF」「save the .xlsx to my desktop」
-  String.raw`(?:convert|export|save|copy|move)\b[^.]{0,64}?(?:\.(?:docx|xlsx)|\bword\s+(?:meeting\s+)?minutes)\b[^.]{0,32}?\b(?:to|into)\b`,
+  String.raw`(?:convert|export|save|copy|move)\b[^.]{0,64}?\.(?:docx|xlsx)\b[^.]{0,32}?\b(?:to|into)\b`,
 ].join('|'), 'i');
 
 /**

@@ -279,6 +279,7 @@ describe('foreground Word minutes delivery', () => {
     ['existing-file conversion', '把已有 report.docx 转成 PDF 发我', {}],
     ['existing Word minutes as source', '把 Word 纪要导出为 PDF', {}],
     ['existing English Word minutes as source', 'Export Word minutes to PDF', {}],
+    ['existing English Word minutes exported as PDF', 'Export Word minutes as PDF', {}],
     ['read-only request', 'Read the Word minutes document', {}],
     ['caller denylist', chinese, { deniedToolNames: [call.name] }],
   ])('seals a speculative generator call for %s', async (_label, prompt, overrides) => {
