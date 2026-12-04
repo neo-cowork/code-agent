@@ -34,6 +34,9 @@ export const sleepUntilSchema: ToolSchema = {
   category: 'planning',
   permissionLevel: 'write',
   readOnly: false,
+  // 一次调用只记一条待唤醒记录、立刻返回：在文字前台「短时 × 低副作用」口径内。三个都不声明时，
+  // 普通聊天轮的白名单里没有它们，「明早 9 点叫我继续」只能落空（N-FIX-COMMAND-CENTER-SURFACE-NO-SELFWAKE-TOOLS）。
+  allowInTextForeground: true,
   allowInPlanMode: false,
   accesses: [
     { kind: 'write', expression: 'resource(session, wake)' },
@@ -63,6 +66,7 @@ export const wakeOnSchema: ToolSchema = {
   category: 'planning',
   permissionLevel: 'write',
   readOnly: false,
+  allowInTextForeground: true,
   allowInPlanMode: false,
 };
 
@@ -94,5 +98,6 @@ export const wakeOnEventSchema: ToolSchema = {
   category: 'planning',
   permissionLevel: 'write',
   readOnly: false,
+  allowInTextForeground: true,
   allowInPlanMode: false,
 };
