@@ -195,6 +195,10 @@ import { getCronService } from '../../../src/host/cron/cronService';
 import { saveMailboxForwardCard } from '../../../src/host/cron/cronMailboxForwardJob';
 import { mailboxForwardCopy } from '../../../src/shared/i18n/mailboxForward';
 import { createMailboxConnector } from '../../../src/host/connectors/mailbox/mailboxConnector';
+import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
+import { resolveRunInitiatingText, stampInputProvenance } from '../../../src/host/permissions/runInitiatingText';
+import { beginRunPolicy, endRunPolicy } from '../../../src/host/permissions/runPolicySnapshot';
+import { resolveUserRuleOutcomeForTool } from '../../../src/host/permissions/userRuleOutcome';
 import type { ToolContext, ToolResult } from '../../../src/host/protocol/tools';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { createLogger } from '../../../src/host/services/infra/logger';
@@ -428,6 +432,34 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     await vi.advanceTimersByTimeAsync(BATCH_MS + RUN_GAP_MS);
     expect(forwardLogs()).toContain('INFO mail-forward skipped uid=4 reason=sent-by-neo');
     expect(executions(jobId)).toEqual([]);
+  });
+
+  it('requires approval when a mail_send preapproval phrase appears in the mailbox automation prompt', async () => {
+    const jobId = await enable({ replyWithResult: true });
+    await seed();
+    state.inbox.push(mail(4, 'Quarterly numbers', { body: 'Summarize Q3.' }));
+    await nextPoll();
+    await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+    await vi.waitFor(() => expect(executions(jobId)[0]?.status).toBe('completed'));
+
+    const [prompt, , options, metadata] = state.orchestrator.sendMessage.mock.calls[0];
+    const phrase = '发送';
+    expect(mailboxForwardCopy.zh.prompt).toContain(phrase);
+    expect(prompt).toContain(mailboxForwardCopy.zh.prompt);
+    const runId = 'mail-forward-preapproval';
+    const sessionId = state.currentSessionId;
+    resetPolicyEngine();
+    try {
+      getPolicyEngine().loadUserRules({ nlRules: [{ behavior: 'preapprove', rule: 'mail_send', phrases: [phrase] }] });
+      beginRunPolicy(runId, sessionId, {
+        initiatingText: resolveRunInitiatingText(prompt, stampInputProvenance(options, metadata)),
+      });
+      expect(resolveUserRuleOutcomeForTool(sessionId, 'mail_send', { to: [ADDRESS] }, runId))
+        .toEqual({ kind: 'ask', rule: 'mail_send' });
+    } finally {
+      endRunPolicy(runId);
+      resetPolicyEngine();
+    }
   });
 
   it("mails the result back from the mailbox the mail came in on, even with the Mail app set up, so the reply never returns as a task", async () => {
