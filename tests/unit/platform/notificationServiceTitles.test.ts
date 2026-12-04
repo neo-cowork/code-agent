@@ -22,9 +22,9 @@ describe('NotificationService recorded finish notice (production route)', () => 
   });
 
   it.each([
-    ['zh', '步行环境改善方案', '任务已停止 - 步行环境改善方案'],
-    ['en', 'Neighbourhood walking plan', 'Task stopped - Neighbourhood walking plan'],
-  ] as const)('uses the %s stopped title while retaining the completion intent', async (lang, sessionTitle, title) => {
+    ['zh', '步行环境改善方案', '任务已停止 - 步行环境改善方案', '任务已停止'],
+    ['en', 'Neighbourhood walking plan', 'Task stopped - Neighbourhood walking plan', 'Task stopped'],
+  ] as const)('uses the %s stopped title and body while retaining the completion intent', async (lang, sessionTitle, title, body) => {
     language.value = lang;
     vi.resetModules();
     const { notificationService: service } = await import('../../../src/host/services/infra/notificationService');
@@ -33,8 +33,9 @@ describe('NotificationService recorded finish notice (production route)', () => 
       sessionTitle,
       toolsUsed: [],
       code: BACKGROUND_TASK_CANCELLED,
+      summary: body,
     }, { force: true });
-    expect(service.getRecentNotifications().at(-1)).toMatchObject({ type: 'task_complete', title });
+    expect(service.getRecentNotifications().at(-1)).toMatchObject({ type: 'task_complete', title, body, code: BACKGROUND_TASK_CANCELLED, delivery: 'dry_run' });
   });
 
   it.each([
