@@ -32,6 +32,7 @@ import {
 } from './sessionTaskSlotLedger';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { createForegroundWake } from './foregroundWake';
+import { relayedInputMetadata } from './relayedInput';
 import { BackgroundShellHold } from './backgroundShellHold';
 import {
   clearSessionCommandTaskMarker,
@@ -424,7 +425,7 @@ export class SessionCommandCenter {
         task.id,
         instruction,
         task.attachments,
-        task.options,
+        task.options, relayedInputMetadata('delegated-task', task),
       );
     if (!outcome) return { outcome: 'missing' };
     task.updatedAt = Date.now();
@@ -598,7 +599,7 @@ export class SessionCommandCenter {
           runId: task.id,
           parentRunId: task.parentRunId,
         },
-        undefined,
+        relayedInputMetadata('delegated-task', task),
         task.workspaceScope,
         task.title,
       ).catch(failLaunch);
