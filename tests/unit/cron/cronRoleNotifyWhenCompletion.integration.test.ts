@@ -17,13 +17,21 @@ import type BetterSqlite3 from 'better-sqlite3';
 import type { CronJobAction, CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
 
 // 角色夹具、通知暂存文件都挂在数据目录下：在任何模块加载前就把数据目录指到一次性临时目录。
+// 手工记旧值、afterAll 还原——vi.stubEnv 会在每条用例之间自动还原，撑不过第二条用例。
 const boot = await vi.hoisted(async () => {
   const { mkdtempSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const dataDir = mkdtempSync(join(tmpdir(), 'cron-role-notify-when-'));
+  const previousDataDir = process.env.CODE_AGENT_DATA_DIR;
   process.env.CODE_AGENT_DATA_DIR = dataDir;
-  return { dataDir };
+  return {
+    dataDir,
+    restoreDataDir: () => {
+      if (previousDataDir === undefined) delete process.env.CODE_AGENT_DATA_DIR;
+      else process.env.CODE_AGENT_DATA_DIR = previousDataDir;
+    },
+  };
 });
 
 type ScriptedMessage = { role: 'user' | 'assistant'; content: string };
@@ -56,6 +64,8 @@ vi.mock('../../../src/host/platform', () => ({
   AppWindow: { getFocusedWindow: () => null },
   broadcastToRenderer: state.broadcast,
   ipcHost: { handle: vi.fn() },
+  // 通知预算暂存（held）的落盘与补发走这里：指到一次性数据目录，不碰真实的 held-notifications.json。
+  getUserDataPath: () => boot.dataDir,
 }));
 vi.mock('../../../src/host/services/serviceRegistry', () => ({
   getServiceRegistry: () => ({ register: vi.fn() }),
@@ -283,6 +293,12 @@ async function runScheduled(service: CronService, jobId: string, scenario: State
   return { execution, reply };
 }
 
+/** 两套语言的用例都跑完才清：挂在 describe.each 里面会在第一组之后就把数据目录删掉。 */
+afterAll(() => {
+  rmSync(boot.dataDir, { recursive: true, force: true });
+  boot.restoreDataDir();
+});
+
 describe.each([
   ['zh', '任务完成 - [定时]', '耗时: 18 秒'],
   ['en', 'Task completed - [Schedule]', 'Duration: 18 sec'],
@@ -333,10 +349,6 @@ describe.each([
     notificationService.clearRecentNotifications();
     state.db?.close();
     state.db = null;
-  });
-
-  afterAll(() => {
-    rmSync(boot.dataDir, { recursive: true, force: true });
   });
 
   it('未满足判据的安静轮不打扰；满足判据的下一轮只发一条干净、落回本轮会话的通知', async () => {
