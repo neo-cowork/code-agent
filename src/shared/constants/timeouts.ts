@@ -637,6 +637,7 @@ export const RENDERER_POLLING = {
    * 在此窗口内注册的新监听器补发一次（N-FIX-BGPANEL-STOP-TERMINAL-FU1-FU1-FU1）。
    */
   SSE_PERMISSION_SNAPSHOT_REPLAY_WINDOW: 10_000,
+  PERMISSION_RETURN_RESYNC_DELAY: 150,
 } as const;
 
 /** 工具执行超时警告阈值 (ms)，按工具名或前缀匹配 */

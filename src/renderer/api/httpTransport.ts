@@ -632,6 +632,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
     const specialRoutes: Record<string, { method: string; path: string }> = {
       'agent:send-message': { method: 'POST', path: '/api/run' },
       'agent:cancel': { method: 'POST', path: '/api/cancel' },
+      [IPC_CHANNELS.AGENT_LIST_PENDING_PERMISSIONS]: { method: 'GET', path: '/api/agent/list-pending-permissions' },
       'settings:get': { method: 'GET', path: '/api/settings' },
       'settings:set': { method: 'PUT', path: '/api/settings' },
       'session:list': { method: 'GET', path: '/api/sessions' },
