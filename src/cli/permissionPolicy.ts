@@ -2,8 +2,8 @@
 // CLI Permission Policy — 非交互模式的安全默认（借鉴 MiMoCode run 命令设计）
 // ============================================================================
 //
-// CLI run/batch 没有审批 UI，无法人工确认。凡是已经进入 requestPermission 的操作
-// 都在等人批准；没有真实批准动作时必须拒绝，不能以布尔 true 冒充用户响应。
+// CLI run/batch 没有审批 UI。由宿主核验的连接器读取可以免审；其余需要
+// 真人确认的动作自动拒绝，并记录拒绝来自运行环境。
 // `--dangerously-skip-permissions` 是显式逃生门，恢复全自动批准。
 // `--permission-mode auto`（chat/TTY 默认）是中间档（参考 Codex CLI granular approval）：
 // 走到审批处理器的请求再经 permissionClassifier 裁决一次——分类器判 approve

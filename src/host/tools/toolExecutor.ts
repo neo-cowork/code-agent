@@ -2866,7 +2866,7 @@ export class ToolExecutor {
         };
       }, this.executionCwd);
       // Terminal input may bypass its inner ask only with user approval or a matching 24h grant.
-      if (executionToolName !== 'terminal_write' && !isNativeReadOnlyConnectorTool(executionToolName)) {
+      if (executionToolName !== 'terminal_write' && (isPreApproved || !isNativeReadOnlyConnectorTool(executionToolName))) {
         context.approvedToolCall = {
           toolName: executionToolName,
           args: params,

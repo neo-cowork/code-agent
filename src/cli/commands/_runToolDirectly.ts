@@ -6,8 +6,7 @@
 import fs from 'fs';
 import path from 'path';
 import { HostReasonCode, isHostReasonPayload } from '../../shared/contract/permission';
-import { permissionDenialCopy } from '../../shared/permissionDenialCopy';
-import { cleanup, getConfigService, getToolExecutor, initializeCLIServices } from '../bootstrap';
+import { cleanup, getToolExecutor, initializeCLIServices } from '../bootstrap';
 import { jsonOutput, terminalOutput } from '../output';
 import type { CLIRunResult } from '../types';
 
@@ -100,10 +99,10 @@ export async function runToolDirectly(
       }
     } else {
       const reason = result.metadata?.hostReason;
-      const language = getConfigService().getSettings().ui.language === 'en' ? 'en' : 'zh';
-      terminalOutput.error(isHostReasonPayload(reason) && reason.code === HostReasonCode.PermissionDeniedNoApprovalUi
-        ? permissionDenialCopy[reason.code][language]
-        : result.error || `工具 ${tool} 执行失败`);
+      // The no-UI handler already printed the localized explanation on stderr.
+      if (!isHostReasonPayload(reason) || reason.code !== HostReasonCode.PermissionDeniedNoApprovalUi) {
+        terminalOutput.error(result.error || `工具 ${tool} 执行失败`);
+      }
     }
 
     await cleanup();

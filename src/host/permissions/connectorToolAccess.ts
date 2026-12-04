@@ -23,7 +23,7 @@ export function isLocalConnectorCreate(tool: string): boolean {
 /** The schema and catalog are maintained by Neo. MCP server annotations are advisory. */
 export function isConnectorPresetEligible(tool: string): boolean {
   return !isRedLineConnectorAction(tool)
-    && (nativeReadSchemas.some((schema) => schema.name === tool)
+    && (isNativeReadOnlyConnectorTool(tool)
       || isDeclaredReadOnlyConnectorTool(tool) || isLocalConnectorCreate(tool));
 }
 
