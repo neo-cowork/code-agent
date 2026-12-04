@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createLogger } from '../services/infra/logger';
 import { resolveBackgroundRunSettlement, settleBackgroundRun, type BackgroundRunSettlementInput } from './backgroundRunSettlement';
 import type { getBackgroundTaskManager } from './backgroundTaskManager';
+import type { BackgroundSessionInfo } from '../../shared/contract/sessionState';
+import type { RunRegistry } from '../runtime/runRegistry';
 
 const logger = createLogger('BackgroundSettlementHold');
 const childLogger = createLogger('BackgroundChildSettlement');
@@ -12,12 +14,31 @@ type Child = { id: string; sessionId: string; parentRunId?: string; leftoverPath
 
 const executingPrimaryRun = new AsyncLocalStorage<{ sessionId: string; runId: string; active: boolean }>();
 const activePrimaryRunBySession = new Map<string, string>();
-const latestRunBySession = new Map<string, string>();
+const latestRunBySession = new Map<string, { runId: string; generation: number }>();
 const holdsBySession = new Map<string, Map<string, Outcome>>();
 const completionsByRun = new Map<string, { manager: SettlementManager; completion: Completion }>();
 const foregroundTerminalByRun = new Map<string, BackgroundRunSettlementInput>();
 const childrenBySession = new Map<string, Map<string, Child>>();
 const childLeftoversByRun = new Map<string, string[]>();
+const primaryByBackgroundRow = new WeakMap<BackgroundSessionInfo, { runId: string } | { generation: number }>();
+
+/** Resolve the row that was clicked and keep its root identity across retries. */
+export function resolveBackgroundRowStop(
+  manager: Pick<ReturnType<typeof getBackgroundTaskManager>, 'getAllTasks'>,
+  registry: RunRegistry | undefined,
+  sessionId: string,
+  backgroundedAt: number,
+) {
+  const row = manager.getAllTasks().find((task) => task.sessionId === sessionId);
+  if (row?.status !== 'running' || row.backgroundedAt !== backgroundedAt) return undefined;
+  const binding = primaryByBackgroundRow.get(row);
+  const latest = latestRunBySession.get(sessionId);
+  const runId = binding && ('runId' in binding ? binding.runId
+    : latest?.generation === binding.generation ? latest.runId : undefined);
+  const target = registry?.getBySessionId(sessionId);
+  if (target && target.context.runId !== runId) return undefined;
+  return { runId, target };
+}
 
 function mergeLeftoverPaths(a?: readonly string[], b?: readonly string[]): string[] | undefined {
   if (!a?.length && !b?.length) return undefined;
@@ -42,9 +63,10 @@ function isPrimaryRunActive(sessionId: string): boolean {
 
 export function backgroundPrimaryRunStarted(sessionId: string, runId: string): void {
   activePrimaryRunBySession.set(sessionId, runId);
-  const previous = latestRunBySession.get(sessionId);
+  const latest = latestRunBySession.get(sessionId);
+  const previous = latest?.runId;
   if (previous === runId) return;
-  latestRunBySession.set(sessionId, runId);
+  latestRunBySession.set(sessionId, { runId, generation: (latest?.generation ?? 0) + 1 });
   if (previous) {
     completionsByRun.delete(previous);
     foregroundTerminalByRun.delete(previous);
@@ -121,7 +143,7 @@ export function recordForegroundPrimaryRunTerminal(
   input: BackgroundRunSettlementInput,
 ): void {
   if (!runId) return;
-  const latest = latestRunBySession.get(sessionId);
+  const latest = latestRunBySession.get(sessionId)?.runId;
   if (latest && runId !== latest) return;
   if (inFlightChildren(sessionId, runId) === 0) return;
   foregroundTerminalByRun.set(runId, input);
@@ -142,7 +164,7 @@ export async function settleOrHoldBackgroundRun(
     interruptHeldBackgroundRuns(sessionId, runId);
     return;
   }
-  const latest = latestRunBySession.get(sessionId);
+  const latest = latestRunBySession.get(sessionId)?.runId;
   if (latest && runId !== latest) {
     logger.info('BACKGROUND_SETTLEMENT_SKIPPED', { reason: 'stale_run', sessionId, runId, latestRunId: latest });
     return;
@@ -192,15 +214,24 @@ export async function settleOrHoldBackgroundRun(
  * child finishes.
  */
 export function holdBackgroundSessionOnMove(
-  manager: SettlementManager,
+  manager: SettlementManager & Pick<ReturnType<typeof getBackgroundTaskManager>, 'getAllTasks'>,
   sessionId: string,
   hasActivePrimaryRun: boolean,
 ): void {
-  if (!manager.isTaskRunning(sessionId)) return;
+  const row = manager.getAllTasks().find((task) => task.sessionId === sessionId);
+  if (row?.status !== 'running') return;
+  const registration = latestRunBySession.get(sessionId);
+  const latest = registration?.runId;
+  const active = hasActivePrimaryRun || isPrimaryRunActive(sessionId);
   const children = childrenBySession.get(sessionId);
-  if (!children || children.size === 0) return;
+  if (!children?.size) {
+    // The composer can hand off after sending /api/run but before its root registers.
+    primaryByBackgroundRow.set(row, latest && active
+      ? { runId: latest }
+      : { generation: (registration?.generation ?? 0) + 1 });
+    return;
+  }
 
-  const latest = latestRunBySession.get(sessionId);
   let runId: string | undefined;
   if (latest && inFlightChildren(sessionId, latest) > 0) {
     runId = latest;
@@ -214,9 +245,10 @@ export function holdBackgroundSessionOnMove(
     runId ??= latest;
   }
   if (!runId) return;
+  primaryByBackgroundRow.set(row, { runId: active && latest ? latest : runId });
 
   const recordedTerminal = foregroundTerminalByRun.get(runId);
-  if (!recordedTerminal && (hasActivePrimaryRun || isPrimaryRunActive(sessionId))) return;
+  if (!recordedTerminal && active) return;
 
   const holds = holdsBySession.get(sessionId);
   if (holds?.has(runId)) {
@@ -247,7 +279,7 @@ export function holdBackgroundSessionOnMove(
 export function backgroundParentOwnsChildNotice(sessionId: string, childId: string): boolean {
   const child = childrenBySession.get(sessionId)?.get(childId);
   if (!child) return false;
-  const latest = latestRunBySession.get(sessionId);
+  const latest = latestRunBySession.get(sessionId)?.runId;
   const runId = child.parentRunId ?? latest;
   if (!runId) return false;
   const heldManager = holdsBySession.get(sessionId)?.get(runId)?.manager;
@@ -263,7 +295,7 @@ export function backgroundChildSettled({ id, sessionId, parentRunId, leftoverPat
     return false;
   }
   if (children.size === 0) childrenBySession.delete(sessionId);
-  const latest = latestRunBySession.get(sessionId);
+  const latest = latestRunBySession.get(sessionId)?.runId;
   const runId = parentRunId ?? latest;
   const holds = holdsBySession.get(sessionId);
   const heldOutcome = runId ? holds?.get(runId) : undefined;

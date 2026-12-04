@@ -21,6 +21,8 @@ import {
 } from '../../../../src/host/runtime/nativeRecoveryHost';
 import { createAgentDurableRouteRunLifecycle } from '../../../../src/web/routes/agentDurableRouteLifecycle';
 import { registerAgentCancelRoute } from '../../../../src/web/routes/registerAgentCancelRoute';
+import { getSessionManager } from '../../../../src/host/services';
+import { getBackgroundTaskManager, resetBackgroundTaskManager } from '../../../../src/host/session/backgroundTaskManager';
 import { MAX_AUTO_RESUME_COUNT, type PendingOperation } from '../../../../src/shared/contract/durableRun';
 
 /**
@@ -64,6 +66,96 @@ function setup(label: string) {
 }
 
 type Env = ReturnType<typeof setup>;
+
+describe('manual background Stop through /api/cancel', () => {
+  it.each([
+    ['background', 'before registration'],
+    ['background', 'after registration'],
+    ['foreground', 'after registration'],
+  ] as const)(
+    'settles a resumable %s run handed off %s with the appropriate durable outcome',
+    async (surface, timing) => {
+      const id = `stop-${surface}-${timing.replace(' ', '-')}`;
+      const env = setup(id);
+      const { registry, readService } = env.restart(id);
+      const sessionId = `session-${id}`;
+      const getSession = vi.spyOn(getSessionManager(), 'getSession').mockImplementation(async () => ({
+        id: sessionId,
+        title: 'Community sports day',
+      } as NonNullable<Awaited<ReturnType<ReturnType<typeof getSessionManager>['getSession']>>>));
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const lifecycle = createAgentDurableRouteRunLifecycle({
+        runRegistry: registry, sessionId, workspace: env.workspace, durableActivation: true, logger,
+      });
+      const app = express();
+      app.use(express.json());
+      const router = express.Router();
+      registerAgentCancelRoute(router, registry, () => readService);
+      app.use('/api', router);
+      const server = http.createServer(app);
+      try {
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('no port');
+        const cancel = async (body: Record<string, unknown>) => {
+          const response = await fetch(`http://127.0.0.1:${address.port}/api/cancel`, {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+          });
+          expect(response.status).toBe(200);
+          return response.json();
+        };
+        const background = getBackgroundTaskManager();
+        if (timing === 'before registration') expect(await background.moveToBackground(sessionId)).toBe(true);
+        const { runHandle } = await lifecycle.start();
+        if (timing === 'after registration') expect(await background.moveToBackground(sessionId)).toBe(true);
+        const { runId } = runHandle.context;
+        const unrelated = await registry.startDurable({
+          sessionId: `unrelated-${id}`, workspace: env.workspace, cwd: env.workspace,
+        });
+        await registry.checkpointNativeModelOperation({
+          runId, sourceMessageId: 'source', provider: 'provider', model: 'model',
+          logicalOperationId: 'turn', phase: 'before_model_dispatch', status: 'prepared',
+        });
+        const unwind = vi.fn(async () => {
+          await lifecycle.markSuccess({ finalStatus: 'interrupted' });
+          await lifecycle.release();
+        });
+        await runHandle.attach({ cancel: unwind });
+        const [{ backgroundedAt }] = background.getAllTasks();
+
+        expect(await cancel({ sessionId, backgroundStopAt: backgroundedAt - 1 })).toMatchObject({ code: 'NO_ACTIVE_RUN' });
+        expect(await cancel({ sessionId, runId: unrelated.context.runId, backgroundStopAt: backgroundedAt }))
+          .toMatchObject({ code: 'NO_ACTIVE_RUN' });
+        expect(unwind).not.toHaveBeenCalled();
+        const request = surface === 'background' ? { sessionId, backgroundStopAt: backgroundedAt } : { sessionId };
+        expect(await cancel(request)).toMatchObject({ message: 'Cancelled', runId, sessionId });
+
+        const saved = await env.repository.get(runId);
+        if (surface === 'background') {
+          expect(saved).toMatchObject({ status: 'cancelled', terminal: { at: expect.any(Number) } });
+          await cancel(request);
+          expect(await env.repository.get(runId)).toEqual(saved);
+          const replacement = await createAgentDurableRouteRunLifecycle({
+            runRegistry: registry, sessionId, workspace: env.workspace, durableActivation: true, logger,
+          }).start();
+          expect(await cancel(request)).toMatchObject({ code: 'NO_ACTIVE_RUN' });
+          expect(replacement.runHandle.cancellationRequested).toBe(false);
+        } else {
+          expect(saved).toMatchObject({ status: 'waiting', interruptCause: 'user_stop' });
+          const projection = projectDurableRunToSessionPayload(await readService.readSessionReplay(sessionId, () => ({ status: 'idle' })));
+          expect(projection.durableResume?.mode).toBe('continue');
+        }
+        expect(await env.repository.get(unrelated.context.runId)).toMatchObject({ status: 'running' });
+        expect(unwind).toHaveBeenCalledOnce();
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        getSession.mockRestore();
+        resetBackgroundTaskManager();
+        env.cleanup();
+      }
+    },
+  );
+});
 
 /** 首个进程：预算已耗尽（count=MAX）的 crash_or_quit run 停在等审批（或待人工确认的未知写）后「崩溃」。 */
 async function seedExhaustedApprovalRun(env: Env, runId: string, sessionId: string, variant: 'approval' | 'human_confirmation' = 'approval') {

@@ -31,6 +31,9 @@ import type { SessionStatus, TaskManager } from '../task';
 import type { PermissionDeliveryOutcome } from '../../shared/contract/permission';
 import { closeDeadParkedApproval } from '../agent/parkedApprovalHydration';
 import { kickSurvivingParkedApprovalResume } from '../agent/parkedApprovalResume';
+import { recordBackgroundStop } from '../agent/orchestrator/durableRunTerminal';
+import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
+import { resolveBackgroundRowStop } from '../session/backgroundSettlementHold';
 import type { ConfigService } from '../services';
 import { getSessionManager, type SessionWithMessages } from '../services';
 import { createLogger } from '../services/infra/logger';
@@ -887,11 +890,16 @@ export class AgentAppServiceImpl implements AgentApplicationService {
   cancel(
     sessionId?: string,
     reason?: 'user' | 'session-switch' | CancellationReason,
-    options?: { abandonParked?: boolean; runId?: string },
+    options?: { abandonParked?: boolean; runId?: string; backgroundStopAt?: number },
   ): Promise<void> {
     const resolvedSessionId = this.resolveSessionId(sessionId);
     if (!resolvedSessionId) return Promise.reject(new Error('No active session'));
-    if (options?.abandonParked && options.runId) {
+    const rowStop = options?.backgroundStopAt === undefined ? undefined
+      : resolveBackgroundRowStop(getBackgroundTaskManager(), this.externalRunRegistry, resolvedSessionId, options.backgroundStopAt);
+    if (options?.backgroundStopAt !== undefined
+      && (!sessionId || !rowStop || (options.runId && options.runId !== rowStop.runId))) return Promise.resolve();
+    if (rowStop?.target) recordBackgroundStop(rowStop.target);
+    if (!rowStop && options?.abandonParked && options.runId) {
       // A stale confirmation must never fall through to stopping the session's current run.
       return this.externalRunRegistry?.terminalRecoveredWaitingRun(
         { sessionId: resolvedSessionId, runId: options.runId }, undefined, { abandonParked: true },
@@ -926,6 +934,10 @@ export class AgentAppServiceImpl implements AgentApplicationService {
             };
           })
           : undefined;
+        if (rowStop) {
+          const currentHandle = this.externalRunRegistry?.getBySessionId(resolvedSessionId);
+          if (currentHandle && currentHandle !== rowStop.target) return;
+        }
         const durableExternalHandle = externalView?.terminal === false
           && externalView.engine?.kind === 'external_cli'
           && externalView.runId === registeredHandle?.context.runId
@@ -985,12 +997,16 @@ export class AgentAppServiceImpl implements AgentApplicationService {
             // terminalRecoveredWaitingRun 终态化（同时清 due timer），命中即收工。
             // user_stop 停靠只被显式「放弃」（abandonParked）终态化：重复 Stop/ESC 对它是 no-op，
             // 不覆写「继续」投影（N-FIX-STOP-BEFORE-FIRST-RESPONSE-STUCK-RUNNING-FU1）。
-            const parked = await this.externalRunRegistry?.terminalRecoveredWaitingRun(
-              { sessionId: resolvedSessionId },
+            const parked = rowStop && !rowStop.runId ? undefined : await this.externalRunRegistry?.terminalRecoveredWaitingRun(
+              { sessionId: resolvedSessionId, runId: rowStop?.runId },
               undefined,
-              { abandonParked: options?.abandonParked === true },
+              { abandonParked: Boolean(rowStop) || options?.abandonParked === true },
             );
             if (parked) return;
+            if (rowStop) {
+              await rowStop.target?.cancel('user');
+              return;
+            }
             const orchestrator = this.getOrchestratorOrThrow(resolvedSessionId);
             // Legacy orchestrator.cancel signature accepts 'user' | 'session-switch'
             // — map our cascade reasons back for backward compatibility.

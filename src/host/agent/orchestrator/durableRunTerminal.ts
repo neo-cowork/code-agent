@@ -21,6 +21,11 @@ import type { AgentEvent } from '../../../shared/contract';
 import { isTerminalAgentError } from '../../../shared/utils/agentErrorClassification';
 
 const logger = createLogger('AgentOrchestrator');
+const backgroundStops = new WeakSet<RunHandle>();
+
+export function recordBackgroundStop(handle: RunHandle): void {
+  backgroundStops.add(handle);
+}
 
 export interface DurableRunTerminalInput {
   registry: RunRegistry;
@@ -68,6 +73,7 @@ async function finalizeDurableRun(input: DurableRunTerminalInput): Promise<void>
 function canParkResumableUserStop(input: DurableRunTerminalInput): boolean {
   if (input.registration === 'auxiliary' || input.parentRunId) return false;
   return Boolean(input.cancelled)
+    && !backgroundStops.has(input.handle)
     && isNativeRecoveryDescriptor(input.registry.getDurableCheckpointState(input.runId));
 }
 
@@ -107,9 +113,12 @@ export async function finalizeOrParkDurableRun(
       await terminal(input);
       return;
     }
-    // 编排器 finally 会再 unregister 一次，对它是 no-op。网页路由停靠后要靠这一次卸 handle。
-    input.registry.unregister(input.runId, input.handle);
-    return;
+    // Stop can arrive while the checkpoint write is awaiting the durable fence.
+    if (!input.cancelled || !backgroundStops.has(input.handle)) {
+      // 编排器 finally 会再 unregister 一次，对它是 no-op。网页路由停靠后要靠这一次卸 handle。
+      input.registry.unregister(input.runId, input.handle);
+      return;
+    }
   }
   clearEnvBlockedNote(input.runId);
   clearParkedCallApprovals(input.runId);
