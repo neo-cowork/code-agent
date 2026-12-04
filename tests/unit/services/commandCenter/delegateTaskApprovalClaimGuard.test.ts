@@ -41,7 +41,7 @@ vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
       createdAt: 1,
       updatedAt: 1,
       messages: [
-        { id: 'user-1', role: 'user' as const, content: userPrompt, timestamp: 1 },
+        { id: 'user-1', role: 'user' as const, content: '开始任务并说明审批情况', timestamp: 1 },
         ...harness.messages,
       ],
       todos: [],
