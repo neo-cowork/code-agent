@@ -1,7 +1,7 @@
 // Native Mail reads refused by macOS Automation (Apple events -1743) through both protocol dispatch paths.
 // The connector and tool module are real; only the osascript process boundary is replaced with the real stderr.
 import { promisify } from 'node:util';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getConnectorRegistry } from '../../../src/host/connectors';
 import { mailConnector } from '../../../src/host/connectors/native/mail';
 import type { ToolResult as ProtocolToolResult } from '../../../src/host/protocol/tools';
