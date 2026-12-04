@@ -14,6 +14,7 @@
 // 角色域与发起话同样用 run 起点的盖章（beginRunPolicy），run 结束即失效。
 // ============================================================================
 
+import { matchingPreapprovalPhrases } from './preapprovalPhrases';
 import { getPolicyEngine, type PolicyRule } from './policyEngine';
 import { NL_RULE_K2_TEXT } from '../../shared/nlRuleRestate';
 import { resolveEffectivePolicyRules, resolveRunUserRuleContext } from './runPolicySnapshot';
@@ -80,6 +81,7 @@ function ruleString(rule: PolicyRule): string {
  */
 function resolveUserRuleOutcome(input: UserRuleOutcomeInput): UserRuleOutcome {
   const runContext = resolveRunUserRuleContext(input.sessionId, input.runId);
+  const rules = resolveEffectivePolicyRules(input.sessionId, input.runId);
   const matched = getPolicyEngine().matchUserRules(
     {
       tool: input.tool,
@@ -92,7 +94,7 @@ function resolveUserRuleOutcome(input: UserRuleOutcomeInput): UserRuleOutcome {
       // 与别的角色都不命中。
       ...(runContext.roleId ? { roleId: runContext.roleId } : {}),
     },
-    resolveEffectivePolicyRules(input.sessionId, input.runId),
+    rules,
   );
   if (matched.length === 0) return { kind: 'none' };
 
@@ -105,12 +107,18 @@ function resolveUserRuleOutcome(input: UserRuleOutcomeInput): UserRuleOutcome {
 
   // preapprove：任一触发短语逐字出现在本轮发起话里 → 免询问；否则回落 ask
   //（绝不静默放行，也绝不静默拦死）。
-  const initiatingText = runContext.initiatingText;
-  for (const rule of matched) {
-    if (ruleKind(rule) !== 'preapprove') continue;
-    const phrases = rule.userNlRule?.phrases ?? [];
-    const hit = initiatingText ? phrases.find((phrase) => initiatingText.includes(phrase.trim())) : undefined;
-    if (hit) return { kind: 'preapproved', rule: ruleString(rule), phrase: hit.trim() };
+  const { initiatingText, cronPreapprovedRuleIds } = runContext;
+  // A rule can be added or edited after cron starts sending the message.
+  const hasUnconfirmedPhrase = initiatingText && cronPreapprovedRuleIds && rules.some((rule) =>
+    rule.id.startsWith('user-')
+    && (!rule.userNlRule?.roleId || rule.userNlRule.roleId === runContext.roleId)
+    && !cronPreapprovedRuleIds.includes(rule.id)
+    && matchingPreapprovalPhrases(rule, initiatingText).length > 0);
+  if (initiatingText && !hasUnconfirmedPhrase) {
+    for (const rule of matched) {
+      const [phrase] = matchingPreapprovalPhrases(rule, initiatingText);
+      if (phrase) return { kind: 'preapproved', rule: ruleString(rule), phrase };
+    }
   }
   const preapproveMiss = matched.find((rule) => ruleKind(rule) === 'preapprove');
   if (preapproveMiss) return { kind: 'ask', rule: ruleString(preapproveMiss) };
