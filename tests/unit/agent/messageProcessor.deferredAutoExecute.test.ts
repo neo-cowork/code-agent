@@ -77,10 +77,10 @@ import { getToolSearchService } from '../../../src/host/services/toolSearch/tool
 import { withSessionCommandCenterBrain } from '../../../src/host/app/sessionCommandCenterBrain';
 import { filterToolsByRunPolicy } from '../../../src/host/agent/runtime/toolRunPolicy';
 import { detectTaskFeatures } from '../../../src/host/prompts/systemReminders';
+import { getToolDefinitionWithCloudMeta } from '../../../src/host/tools/dispatch/toolDefinitions';
 import { docxGenerateModule } from '../../../src/host/tools/modules/network/docxGenerate';
 import { readDocxParagraphs } from '../../../src/host/tools/artifacts/docxParagraphLocator';
 import { logger } from '../../../src/host/services/infra/logger';
-import type { ToolContext } from '../../../src/host/protocol/tools';
 
 /** 模型直调 WebFetch（渐进披露工具，首轮不在可见工具表里）。 */
 const WEB_FETCH_CALL = { id: 'wf-1', name: 'WebFetch', arguments: { url: 'https://example.com' } };
@@ -218,7 +218,6 @@ describe('foreground Word minutes delivery', () => {
   const english = 'Make meeting-notes.txt into a formatted Word minutes document';
   const chinese = '把逐字稿整理成 Word 纪要';
   const schema = docxGenerateModule.schema;
-  const candidate = { ...schema, requiresPermission: true };
   const call = {
     id: 'word-minutes-1',
     name: schema.name,
@@ -233,6 +232,8 @@ describe('foreground Word minutes delivery', () => {
       maxToolCallRetries: 3,
       ...overrides,
     });
+    const candidate = getToolDefinitionWithCloudMeta(call.name);
+    if (!candidate) throw new Error('Word generator must be registered');
     const visibleToolNames = filterToolsByRunPolicy([candidate], ctx as unknown as RuntimeContext)
       .map(({ name }) => name);
     const response = { ...toolUseResponse([call]), runtimeDiagnostics: { visibleToolNames } } as ModelResponse;
@@ -244,10 +245,14 @@ describe('foreground Word minutes delivery', () => {
     try {
       const handler = await docxGenerateModule.createHandler();
       const toolExecutor = {
-        execute: vi.fn(async (_name: string, args: Record<string, unknown>, execution: { abortSignal: AbortSignal }) => {
+        execute: vi.fn(async (_name: string, args: Record<string, unknown>, execution: { sessionId: string; abortSignal: AbortSignal }) => {
           const result = await handler.execute(args, {
-            workingDir, abortSignal: execution.abortSignal, logger,
-          } as ToolContext, async () => ({ allow: true }));
+            sessionId: execution.sessionId,
+            workingDir,
+            abortSignal: execution.abortSignal,
+            logger,
+            emit: vi.fn(),
+          }, async () => ({ allow: true }));
           return result.ok
             ? { toolCallId: call.id, success: true, output: result.output, duration: 0 }
             : { toolCallId: call.id, success: false, error: result.error, duration: 0 };
