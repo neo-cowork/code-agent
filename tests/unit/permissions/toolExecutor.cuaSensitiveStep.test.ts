@@ -206,9 +206,10 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
     expect(JSON.stringify(requestPermission.mock.calls)).not.toContain(PASSWORD_TEXT);
     // 应答 allow = 用户已亲手完成：success true + done 模板（规格 §5），不是权限失败
     expect(result.success).toBe(true);
-    expect(String(result.result)).toContain('SENSITIVE_STEP_DONE_BY_USER');
-    expect(String(result.result)).toContain('"Password" (password)');
-    expect(String(result.result)).toContain('I did NOT perform this step');
+    expect(result.result).toBeUndefined();
+    expect(String(result.output)).toContain('SENSITIVE_STEP_DONE_BY_USER');
+    expect(String(result.output)).toContain('"Password" (password)');
+    expect(String(result.output)).toContain('I did NOT perform this step');
     expect(result.metadata).toMatchObject({ code: 'SENSITIVE_STEP_HANDBACK', outcome: 'done_by_user' });
   });
 
@@ -233,12 +234,13 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
     expect(requestPermission).toHaveBeenCalledTimes(1);
     expect(resolverState.execute).not.toHaveBeenCalled();
     expect(result.success).toBe(true);
-    expect(String(result.result)).toContain('SENSITIVE_STEP_SKIPPED_BY_USER');
-    expect(String(result.result)).toContain('I did NOT perform this step');
-    expect(String(result.result)).toContain('Do not retry this step');
+    expect(result.result).toBeUndefined();
+    expect(String(result.output)).toContain('SENSITIVE_STEP_SKIPPED_BY_USER');
+    expect(String(result.output)).toContain('I did NOT perform this step');
+    expect(String(result.output)).toContain('Do not retry this step');
     // 用户已经用「跳过」做了选择：回话不许再让模型反问「怎么办」（与 userDeniedGoalStickyError
     // 的拒绝后纪律同口径）——只能继续其余步骤，或明说缺了哪一步。
-    expect(String(result.result)).not.toMatch(/ask the user|how to proceed|ask them/i);
+    expect(String(result.output)).not.toMatch(/ask the user|how to proceed|ask them/i);
     expect(result.metadata).toMatchObject({ code: 'SENSITIVE_STEP_HANDBACK', outcome: 'skipped' });
     // deny 的权限失败形态（PermissionDenied failureCode）不得出现——跳过不是失败
     expect(result.metadata?.failureCode).toBeUndefined();
@@ -259,7 +261,8 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
       expect(requestPermission.mock.calls[0][0].details.sensitiveStep?.kind).toBe('password');
       expect(resolverState.execute).not.toHaveBeenCalled();
       expect(result.success).toBe(true);
-      expect(String(result.result)).toContain('SENSITIVE_STEP_DONE_BY_USER');
+      expect(result.result).toBeUndefined();
+      expect(String(result.output)).toContain('SENSITIVE_STEP_DONE_BY_USER');
       requestPermission.mockClear();
     }
   });
@@ -460,8 +463,9 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
       computeLedgerArgsSurvival('mcp__cua-driver__press_key', { pid: SHOP_PID, window_id: SHOP_WINDOW_ID, key: 'p' }).argsFingerprint,
     );
     expect(resLower.success).toBe(true);
-    expect(String(resLower.result)).toContain('SENSITIVE_STEP_DONE_BY_USER');
-    expect(String(resLower.result)).toContain('I did NOT perform this step');
+    expect(resLower.result).toBeUndefined();
+    expect(String(resLower.output)).toContain('SENSITIVE_STEP_DONE_BY_USER');
+    expect(String(resLower.output)).toContain('I did NOT perform this step');
 
     // shift 修饰的可打印字符（"Z" 不出现在任何元数据单词里，可直接做整串零残留断言）
     requestPermission.mockClear();
@@ -514,7 +518,8 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
       );
       expect(JSON.stringify(getDecisionHistory().getRecent(5))).not.toContain('"keys"');
       expect(result.success).toBe(true);
-      expect(String(result.result)).toContain('SENSITIVE_STEP_DONE_BY_USER');
+      expect(result.result).toBeUndefined();
+      expect(String(result.output)).toContain('SENSITIVE_STEP_DONE_BY_USER');
     }
   });
 
@@ -770,8 +775,9 @@ describe('ToolExecutor cua sensitive step hand-back (ADR-088 phase 1)', () => {
       expect(driverToolsCalled()).not.toContain('press_key');
       expect(listAppGrants(Date.now())).toHaveLength(1); // 前提：夹具的长期授权在场，交回也没新增授权
       expect(result.success).toBe(true);
-      expect(String(result.result)).toContain('SENSITIVE_STEP_DONE_BY_USER');
-      expect(String(result.result)).toContain('"密码" (password)');
+      expect(result.result).toBeUndefined();
+      expect(String(result.output)).toContain('SENSITIVE_STEP_DONE_BY_USER');
+      expect(String(result.output)).toContain('"密码" (password)');
     });
 
     it('② type_text into [2] 密码 hands back; [1] 用户名 types with no card; cmd+a / Return (incl. the realrun Return on element 2) stay on the grant chain', async () => {

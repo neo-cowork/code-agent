@@ -16,7 +16,7 @@ import { stripCronModelHttpStatus } from '../../shared/utils/cronFailureClassifi
 import { truncateObserveText } from '../tools/observeModeGate';
 import type { CronEventDecisionInput } from './cronEventDecisionLedger';
 
-export type CronEventDropCause = 'queue_overflow' | 'carry_limit' | 'automation_inactive';
+export type CronEventDropCause = 'queue_overflow' | 'carry_limit' | 'automation_inactive' | 'sender_not_allowed';
 
 export interface CronDroppedEvent {
   eventId: string;
@@ -174,6 +174,8 @@ function dropReason(cause: CronEventDropCause): string {
       return buildCronEventDecisionText('carryLimit', { limit: CRON_EVENT_TRIGGER.MAX_EVENTS_PER_RUN });
     case 'automation_inactive':
       return buildCronEventDecisionText('automationInactive');
+    case 'sender_not_allowed':
+      return buildCronEventDecisionText('senderNotAllowed');
   }
 }
 
