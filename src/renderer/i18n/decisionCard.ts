@@ -7,6 +7,8 @@
 import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 
+const handbackZh: Record<keyof typeof NL_RULE_K2_TEXT.card, string> = NL_RULE_K2_TEXT.card;
+
 export const decisionCardZh = {
   decisionCard: {
     confirm: '允许',
@@ -19,7 +21,7 @@ export const decisionCardZh = {
     dangerCopy: '这是一个危险命令',
     dangerDefaultReason: '此操作可能导致数据丢失或系统损坏，请仔细确认后再执行。',
     permission: {
-      handback: { ...NL_RULE_K2_TEXT.card },
+      handback: handbackZh,
       remainingCount: '还有 {count} 项',
       questionFileRead: '允许读取 {target}？',
       questionFileWrite: '允许写入 {target}？',
