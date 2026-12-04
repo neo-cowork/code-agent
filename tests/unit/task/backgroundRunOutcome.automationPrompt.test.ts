@@ -1,95 +1,75 @@
 import { describe, expect, it } from 'vitest';
 import { resolveBackgroundRunTerminal } from '../../../src/host/task/backgroundRunOutcome';
 import { getSystemPromptHint } from '../../../src/shared/i18n/sessionTaskSlot';
-import type { Message } from '../../../src/shared/contract';
+import type { Message, ToolResult } from '../../../src/shared/contract';
 
-function makeProcessFailureMessage(automationPromptLikely?: boolean): Message {
-  return {
-    id: 'msg-tool-1',
-    role: 'tool',
-    content: '',
-    timestamp: 1000,
-    toolResults: [
-      {
-        toolCallId: 'call-proc-1',
-        success: true,
-        output: '=== Task t1 ===\nStatus: failed\nExit code: 1\n',
-        metadata: {
-          action: 'output',
-          taskId: 't1',
-          status: 'failed',
-          ...(automationPromptLikely ? { automationPromptLikely: true } : {}),
-        },
-      },
-    ],
-  };
+function toolExchange(name: string, metadata: ToolResult['metadata'], success = true): Message[] {
+  const callId = [name, metadata?.taskId, metadata?.status].join(':');
+  return [
+    { id: `assistant:${callId}`, role: 'assistant', content: '', timestamp: 1,
+      toolCalls: [{ id: callId, name, arguments: {} }] },
+    { id: `tool:${callId}`, role: 'tool', content: '', timestamp: 2,
+      toolResults: [{ toolCallId: callId, success, output: '', metadata }] },
+  ];
+}
+
+const launch = (taskId: string) => toolExchange('Bash', { taskId, background: true });
+const timeout = toolExchange('Process', { action: 'output', taskId: 'notes', status: 'failed', automationPromptLikely: true });
+const ordinaryFailure = toolExchange('task_output', { taskId: 'materials', status: 'failed' });
+const completed = (taskId: string) => toolExchange('Process', { action: 'output', taskId, status: 'completed' });
+
+function failedParent(messages: Message[], locale: 'zh' | 'en' = 'en') {
+  const terminal = resolveBackgroundRunTerminal({
+    messages,
+    finalText: '__NEO_TASK_OUTCOME__{"status":"failed","reason":"The script reported -1712 and might have waited for a prompt"}\nThe step did not finish.',
+    artifactCount: 0,
+    workingDirectory: '/tmp/ws',
+    locale,
+  });
+  expect(terminal.type).toBe('task_error');
+  return terminal.type === 'task_error' ? terminal.data.error : '';
 }
 
 describe('resolveBackgroundRunTerminal automation prompt parent reason', () => {
-  it('prepends the dismiss instruction in zh and en when a failed child shell has trusted automationPromptLikely', () => {
-    for (const locale of ['zh', 'en'] as const) {
-      const terminal = resolveBackgroundRunTerminal({
-        messages: [makeProcessFailureMessage(true)],
-        finalText: '__NEO_TASK_OUTCOME__{"status":"failed","reason":"Notes did not respond"}\nCould not count notes.',
-        artifactCount: 0,
-        workingDirectory: '/tmp/ws',
-        locale,
-      });
-
-      expect(terminal.type).toBe('task_error');
-      if (terminal.type === 'task_error') {
-        expect(terminal.data.error.startsWith(getSystemPromptHint(locale))).toBe(true);
-      }
-    }
+  it.each(['zh', 'en'] as const)('prepends the dismiss instruction in %s for the relevant failed child', (locale) => {
+    expect(failedParent([...launch('notes'), ...timeout], locale).startsWith(getSystemPromptHint(locale))).toBe(true);
   });
 
-  it('does not add the dismiss instruction for ordinary failures or freeform model wording without trusted metadata', () => {
-    const terminal = resolveBackgroundRunTerminal({
-      messages: [makeProcessFailureMessage(false)],
-      finalText: '__NEO_TASK_OUTCOME__{"status":"failed","reason":"Maybe a system permission prompt timed out (-1712)"}\nFolder missing.',
-      artifactCount: 0,
-      workingDirectory: '/tmp/ws',
-      locale: 'zh',
-    });
-
-    expect(terminal.type).toBe('task_error');
-    if (terminal.type === 'task_error') {
-      expect(terminal.data.error).not.toContain(getSystemPromptHint('zh'));
-      expect(terminal.data.error).not.toContain(getSystemPromptHint('en'));
-    }
+  it('does not add the dismiss instruction for ordinary failures or unrecognized tool metadata', () => {
+    const unrecognized = toolExchange('OtherTool', { taskId: 'notes', status: 'failed', automationPromptLikely: true });
+    expect(failedParent([...ordinaryFailure, ...unrecognized])).not.toContain(getSystemPromptHint('en'));
   });
 
-  it('does not inherit an earlier automation timeout after later successful work completes', () => {
-    const laterCompleted: Message = {
-      id: 'msg-tool-2',
-      role: 'tool',
-      content: '',
-      timestamp: 2000,
-      toolResults: [
-        {
-          toolCallId: 'call-proc-2',
-          success: true,
-          output: '=== Task t2 ===\nStatus: completed\nExit code: 0\n',
-          metadata: {
-            action: 'output',
-            taskId: 't2',
-            status: 'completed',
-          },
-        },
-      ],
-    };
+  it('ignores terminal status for a command this background run did not launch', () => {
+    expect(failedParent([...launch('materials'), ...ordinaryFailure, ...timeout])).not.toContain(getSystemPromptHint('en'));
+  });
 
-    const terminal = resolveBackgroundRunTerminal({
-      messages: [makeProcessFailureMessage(true), laterCompleted],
-      finalText: '__NEO_TASK_OUTCOME__{"status":"failed","reason":"Later step failed"}\nLater step failed.',
+  it('does not inherit the earlier timeout after an unrelated ordinary child fails', () => {
+    expect(failedParent([...launch('notes'), ...timeout, ...launch('materials'), ...ordinaryFailure]))
+      .not.toContain(getSystemPromptHint('en'));
+  });
+
+  it('keeps the relevant timeout when another child is read as completed', () => {
+    expect(failedParent([...launch('notes'), ...launch('materials'), ...timeout, ...completed('materials')]))
+      .toContain(getSystemPromptHint('en'));
+  });
+
+  it('does not revive the earlier timeout when its output is read after a newer child failure', () => {
+    expect(failedParent([...launch('notes'), ...launch('materials'), ...ordinaryFailure, ...timeout]))
+      .not.toContain(getSystemPromptHint('en'));
+  });
+
+  it('clears the relevant timeout if the same child is observed as completed', () => {
+    expect(failedParent([...launch('notes'), ...timeout, ...completed('notes')])).not.toContain(getSystemPromptHint('en'));
+  });
+
+  it('does not add the dismiss instruction to later successful parent work', () => {
+    expect(resolveBackgroundRunTerminal({
+      messages: [...launch('notes'), ...timeout, ...launch('materials'), ...completed('materials')],
+      finalText: '__NEO_TASK_OUTCOME__{"status":"done"}\nThe notes report is ready.',
       artifactCount: 0,
-      workingDirectory: '/tmp/ws',
+      workingDirectory: undefined,
       locale: 'en',
-    });
-
-    expect(terminal.type).toBe('task_error');
-    if (terminal.type === 'task_error') {
-      expect(terminal.data.error).not.toContain(getSystemPromptHint('en'));
-    }
+    })).toEqual({ type: 'task_completed', data: { conclusion: 'The notes report is ready.', outcome: { status: 'done' } } });
   });
 });

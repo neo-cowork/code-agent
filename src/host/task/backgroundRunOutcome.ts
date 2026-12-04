@@ -17,6 +17,9 @@ import {
 } from '../../shared/constants/sessionCommandCenter';
 import { withAutomationPromptTimeoutHint } from '../../shared/i18n/sessionTaskSlot';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
+import { processSchema } from '../tools/modules/shell/process.schema';
+import { taskOutputSchema } from '../tools/modules/shell/taskOutput.schema';
+import { isBashToolName } from '../tools/toolNames';
 import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
 import {
   removeTaskOutcomeMarkerTokens,
@@ -77,34 +80,46 @@ type BackgroundRunTerminal =
 
 function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean {
   const callsById = new Map<string, string>();
+  const children = new Map<string, { launchOrder: number; promptFailure?: boolean }>();
   const resolver = getToolResolver();
-  let flagged = false;
+  let order = 0;
+  let latestForegroundWork = 0;
   for (const message of messages) {
-    for (const call of message.toolCalls ?? []) {
-      callsById.set(call.id, call.name);
-    }
+    for (const call of message.toolCalls ?? []) callsById.set(call.id, call.name);
     for (const result of message.toolResults ?? []) {
-      if (result.metadata?.automationPromptLikely === true) {
-        flagged = true;
-        continue;
-      }
-      if (!result.success) continue;
-      if (result.metadata?.status === 'completed') {
-        flagged = false;
-        continue;
-      }
-      if (result.metadata?.background === true || result.metadata?.status === 'running' || result.metadata?.status === 'failed') {
-        continue;
-      }
+      order += 1;
       const toolName = callsById.get(result.toolCallId);
       if (!toolName) continue;
-      const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
-      if (permissionLevel === 'write' || permissionLevel === 'execute') {
-        flagged = false;
+      const { taskId, status, background, automationPromptLikely, code } = result.metadata ?? {};
+
+      if (toolName === processSchema.name || toolName === taskOutputSchema.name) {
+        const child = typeof taskId === 'string' ? children.get(taskId) : undefined;
+        if (result.success && child) {
+          if (status === 'failed') child.promptFailure = automationPromptLikely === true;
+          if (status === 'completed' || status === 'cancelled') child.promptFailure = undefined;
+        }
+        continue;
       }
+
+      if (isBashToolName(toolName)) {
+        if (result.success && background === true && typeof taskId === 'string') {
+          children.set(taskId, { launchOrder: order });
+          continue;
+        }
+        if (code === 'COMMAND_FAILED') latestForegroundWork = order;
+      }
+      const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
+      if (result.success && (permissionLevel === 'write' || permissionLevel === 'execute')) latestForegroundWork = order;
     }
   }
-  return flagged;
+
+  // An observation updates only its own child. Choose the newest failed launch
+  // after foreground work, even when the worker rereads an older child's output.
+  let promptFailure = false;
+  for (const { launchOrder, promptFailure: failedWithPrompt } of children.values()) {
+    if (failedWithPrompt !== undefined && launchOrder > latestForegroundWork) promptFailure = failedWithPrompt;
+  }
+  return promptFailure;
 }
 
 /**
