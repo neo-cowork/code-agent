@@ -407,9 +407,6 @@ function runWroteNonScriptFile(
   });
 }
 
-/** 写入/产出类工具名——纯问答 run 没有这些调用，正文里的「会保存到 `out.csv`」只是讲解不是声称。 */
-const PRODUCING_TOOL_PATTERN = /^(write|write_file|edit|edit_file|append|append_file|multiedit|bash|notebookedit)$/i;
-
 /**
  * 产物工具名。与 readLoopSeal 的 DELIVERABLE_GENERATE_TOOLS 同一批，另加设计提案工具。
  * 成功调用让 none_produced 的前提成立。Write/Edit/Bash 以外的成功调用还直接算已产出：
@@ -432,7 +429,7 @@ const WRITE_EDIT_BASH_TOOLS = new Set([
 ]);
 
 /**
- * 本 run 是否有产出类动作。两条线任一：成功配对的写入族工具调用（Write/Edit/Bash 等）；
+ * 本 run 是否有产出类动作。两条线任一：成功配对的产物工具调用；
  * 或任一成功工具结果报了 outputPath/changedFiles——PPT/设计/图片/音视频等产物生成
  * 工具不靠写入族名字，靠结果元数据报产出（ai-review #2007 第六轮 Nit）。
  * 推断声称只在这种 run 里核对：动词表里的「保存到/写到/saved to/written to」可出现在
@@ -441,11 +438,7 @@ const WRITE_EDIT_BASH_TOOLS = new Set([
  */
 function runHasProducingActivity(messages: readonly Message[]): boolean {
   const active = currentMessages(messages);
-  const succeeded = new Set(
-    active.flatMap((message) => (message.toolResults ?? []).filter((result) => result.success).map((result) => result.toolCallId)),
-  );
-  if (active.some((message) =>
-    (message.toolCalls ?? []).some((call) => succeeded.has(call.id) && PRODUCING_TOOL_PATTERN.test(call.name)))) return true;
+  if (runCalledArtifactProducingTool(messages)) return true;
   return active.some((message) =>
     (message.toolResults ?? []).some((result) => result.success
       && (typeof result.outputPath === 'string'

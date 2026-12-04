@@ -138,6 +138,17 @@ describe('extractClaimedDeliverablePaths (via collectDeliverableClaims)', () => 
 });
 
 describe('collectDeliverableClaims', () => {
+  it.each(['docx_generate', 'pdf_generate', 'excel_generate', 'ppt_generate'])('infers a render-review claim after Read and successful %s', (tool) => {
+    const messages = [message(), message({ id: 'gen', role: 'assistant', content: '',
+      toolCalls: [{ id: 'read', name: 'Read', arguments: { file_path: 'notes.txt' } }, { id: 'gen', name: tool, arguments: {} }],
+      toolResults: [{ toolCallId: 'read', success: true }, { toolCallId: 'gen', success: true, metadata: { filePath: 'brief.docx' } }],
+    })];
+    const claims = collectDeliverableClaims({ messages, workingDirectory: '/wd', finalText: '已生成 `brief.docx`。' });
+    expect(claims.filter((claim) => claim.source !== 'written')).toEqual([
+      { claimed: 'brief.docx', resolved: '/wd/brief.docx', source: 'inferred' },
+    ]);
+  });
+
   it('includes declared deliverables only when declared in this run', () => {
     mkdirSync(workRoot, { recursive: true });
     const messages = [message()];
