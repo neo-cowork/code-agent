@@ -8,6 +8,7 @@ import {
   buildEvidenceKey,
   checkDriverRuntimeCompatibility,
   parseBrowserBuildVersion,
+  readUtf8StripBom,
   SCENARIO_SPEC,
   sha256File,
   validateEvidenceBundle,
@@ -18,6 +19,13 @@ const repoRoot = path.resolve(scriptDir, '..', '..', '..');
 const tsxLoader = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs');
 const seedScript = path.join(scriptDir, 'seed-meeting-notes-session.ts');
 const psScenarioScript = path.join(scriptDir, 'invoke-windows-gui-scenario.ps1');
+
+function requireArgValue(flag, value) {
+  if (typeof value !== 'string' || !value.trim() || value.startsWith('--')) {
+    throw new Error(`${flag} requires a non-empty value`);
+  }
+  return value;
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -34,42 +42,42 @@ function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    const next = argv[i + 1] ?? '';
+    const next = argv[i + 1];
     switch (arg) {
       case '--scenario':
-        opts.scenario = next;
+        opts.scenario = requireArgValue(arg, next);
         i += 1;
         break;
       case '--sha':
-        opts.testedSha = next;
+        opts.testedSha = requireArgValue(arg, next);
         i += 1;
         break;
       case '--installer':
-        opts.installerPath = next;
+        opts.installerPath = requireArgValue(arg, next);
         i += 1;
         break;
       case '--installer-sha256':
-        opts.installerSha256 = next;
+        opts.installerSha256 = requireArgValue(arg, next);
         i += 1;
         break;
       case '--installed-exe':
-        opts.installedExePath = next;
+        opts.installedExePath = requireArgValue(arg, next);
         i += 1;
         break;
       case '--data-dir':
-        opts.dataDir = next;
+        opts.dataDir = requireArgValue(arg, next);
         i += 1;
         break;
       case '--out-dir':
-        opts.outDir = next;
+        opts.outDir = requireArgValue(arg, next);
         i += 1;
         break;
       case '--edgedriver':
-        opts.edgeDriverPath = next;
+        opts.edgeDriverPath = requireArgValue(arg, next);
         i += 1;
         break;
       case '--webview2-version':
-        opts.webview2Version = next;
+        opts.webview2Version = requireArgValue(arg, next);
         i += 1;
         break;
       default:
@@ -351,13 +359,22 @@ function main() {
     appendScenarioLog(outDir, `ERROR EVIDENCE_CONTRACT_FAILED: ${reason}`);
     const resultPath = path.join(outDir, 'result.json');
     if (fs.existsSync(resultPath)) {
-      const current = JSON.parse(fs.readFileSync(resultPath, 'utf8'));
-      if (current.status === 'passed') {
-        current.status = 'failed';
-        current.failureStage = 'evidence-validation';
-        current.errorCode = 'INCOMPLETE_EVIDENCE_BUNDLE';
-        current.errorMessage = reason;
-        fs.writeFileSync(resultPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+      try {
+        const current = JSON.parse(readUtf8StripBom(resultPath));
+        if (current.status === 'passed') {
+          current.status = 'failed';
+          current.failureStage = 'evidence-validation';
+          current.errorCode = 'INCOMPLETE_EVIDENCE_BUNDLE';
+          current.errorMessage = reason;
+          fs.writeFileSync(resultPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+        }
+      } catch {
+        writeDiagnosticResult(outDir, {
+          ...opts,
+          failureStage: 'evidence-validation',
+          errorCode: 'INVALID_RESULT_JSON',
+          errorMessage: reason,
+        });
       }
     } else {
       writeDiagnosticResult(outDir, {

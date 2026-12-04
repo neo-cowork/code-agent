@@ -2,6 +2,13 @@
 import path from 'node:path';
 import { validateEvidenceBundle } from './contract.mjs';
 
+function requireArgValue(flag, value) {
+  if (typeof value !== 'string' || !value.trim() || value.startsWith('--')) {
+    throw new Error(`${flag} requires a non-empty value`);
+  }
+  return value;
+}
+
 function parseArgs(argv) {
   let dir = '';
   let expectedSha = '';
@@ -12,16 +19,16 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--dir') {
-      dir = argv[i + 1] ?? '';
+      dir = requireArgValue(arg, argv[i + 1]);
       i += 1;
     } else if (arg === '--expected-sha') {
-      expectedSha = argv[i + 1] ?? '';
+      expectedSha = requireArgValue(arg, argv[i + 1]);
       i += 1;
     } else if (arg === '--expected-installer-sha256') {
-      expectedInstallerSha256 = argv[i + 1] ?? '';
+      expectedInstallerSha256 = requireArgValue(arg, argv[i + 1]);
       i += 1;
     } else if (arg === '--expected-scenario') {
-      expectedScenario = argv[i + 1] ?? '';
+      expectedScenario = requireArgValue(arg, argv[i + 1]);
       i += 1;
     } else if (arg === '--allow-diagnostic-failure') {
       allowDiagnosticFailure = true;

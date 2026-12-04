@@ -586,4 +586,29 @@ describe('windows-realrun scenario entry point and evidence validator contracts'
     expect(printRun.status).toBe(1);
     expect(printRun.stderr).toContain('nativeWindow.printDialogDetected must be false');
   });
+
+  it('script: accepts UTF-8 BOM-prefixed Windows JSON files and rejects missing CLI option values', () => {
+    const bundleDir = makeTempDir('win-realrun-bom-');
+    writeCompleteFixtureEvidenceBundle(bundleDir);
+    for (const rel of ['result.json', 'diagnostics/native-windows.json', 'diagnostics/scenario.log']) {
+      const fullPath = path.join(bundleDir, rel);
+      const raw = fs.readFileSync(fullPath, 'utf8');
+      fs.writeFileSync(fullPath, `\uFEFF${raw}`, 'utf8');
+    }
+
+    const bomRun = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, VALIDATOR_SCRIPT_REL), '--dir', bundleDir],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+    expect(bomRun.status).toBe(0);
+
+    const missingValRun = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, OVERLAY_SCRIPT_REL), '--out'],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+    expect(missingValRun.status).not.toBe(0);
+    expect(missingValRun.stderr).toContain('--out requires a non-empty file path');
+  });
 });

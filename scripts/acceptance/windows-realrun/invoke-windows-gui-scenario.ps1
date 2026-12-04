@@ -47,10 +47,20 @@ $resultJsonPath = Join-Path $OutDir 'result.json'
 New-Item -ItemType Directory -Path $screenshotsDir -Force | Out-Null
 New-Item -ItemType Directory -Path $appLogsOutDir -Force | Out-Null
 
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+function Write-Utf8NoBom {
+  param(
+    [string]$Path,
+    [string]$Content
+  )
+  [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
+}
+
 function Write-ScenarioLog {
   param([string]$Message)
   $line = "[$([DateTime]::UtcNow.ToString('o'))] $Message"
-  Add-Content -Path $scenarioLogPath -Value $line -Encoding UTF8
+  [System.IO.File]::AppendAllText($scenarioLogPath, "$line`n", $utf8NoBom)
   Write-Host $line
 }
 
@@ -762,18 +772,19 @@ try {
       [void](Get-NativeWindowObservation -Label 'fallback-final')
     }
     $anyPrint = @($nativeSnapshots | Where-Object { $_.printDialogDetected -eq $true }).Count -gt 0
-    ([ordered]@{
+    $nativeJson = ([ordered]@{
       capturedAt          = [DateTime]::UtcNow.ToString('o')
       printDialogDetected = [bool]$anyPrint
       snapshots           = @($nativeSnapshots)
-    } | ConvertTo-Json -Depth 8) | Set-Content -Path $nativeWindowsOutPath -Encoding UTF8
+    } | ConvertTo-Json -Depth 8)
+    Write-Utf8NoBom -Path $nativeWindowsOutPath -Content "$nativeJson`n"
   } catch {
     Write-ScenarioLog "WARN failed writing native-windows.json: $($_.Exception.Message)"
   }
 
   try {
     $tlOut = (& tasklist.exe /v /fo csv 2>&1 | Out-String)
-    Set-Content -Path $tasklistOutPath -Value $tlOut -Encoding UTF8
+    Write-Utf8NoBom -Path $tasklistOutPath -Content $tlOut
   } catch {
     Write-ScenarioLog "WARN failed capturing tasklist: $($_.Exception.Message)"
   }
@@ -850,7 +861,8 @@ try {
     }
     completedAt        = [DateTime]::UtcNow.ToString('o')
   }
-  ($resultPayload | ConvertTo-Json -Depth 10) | Set-Content -Path $resultJsonPath -Encoding UTF8
+  $resultJson = ($resultPayload | ConvertTo-Json -Depth 10)
+  Write-Utf8NoBom -Path $resultJsonPath -Content "$resultJson`n"
 }
 
 if (-not $scenarioPassed) {

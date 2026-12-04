@@ -23,6 +23,13 @@ function buildUnsignedTestMinisignPubkey() {
   return Buffer.from(minisignDoc, 'utf8').toString('base64');
 }
 
+function requireArgValue(flag, value) {
+  if (typeof value !== 'string' || !value.trim() || value.startsWith('--')) {
+    throw new Error(`${flag} requires a non-empty file path`);
+  }
+  return value;
+}
+
 function parseArgs(argv) {
   let basePath = null;
   let outPath = null;
@@ -30,13 +37,13 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--base') {
-      basePath = argv[i + 1];
+      basePath = requireArgValue(arg, argv[i + 1]);
       i += 1;
     } else if (arg === '--out') {
-      outPath = argv[i + 1];
+      outPath = requireArgValue(arg, argv[i + 1]);
       i += 1;
     } else if (arg === '--pubkey-out') {
-      pubkeyOutPath = argv[i + 1];
+      pubkeyOutPath = requireArgValue(arg, argv[i + 1]);
       i += 1;
     } else {
       throw new Error(`Unknown option: ${arg}`);
@@ -47,7 +54,7 @@ function parseArgs(argv) {
 
 const { basePath, outPath, pubkeyOutPath } = parseArgs(process.argv.slice(2));
 const baseJsonText = basePath
-  ? fs.readFileSync(basePath, 'utf8')
+  ? fs.readFileSync(basePath, 'utf8').replace(/^\uFEFF/, '')
   : execFileSync(
       process.execPath,
       [path.join(repoRoot, 'scripts', 'tauri-platform-config.mjs'), 'win32-x64'],

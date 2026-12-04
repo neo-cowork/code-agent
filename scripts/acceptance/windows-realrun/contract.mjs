@@ -18,6 +18,10 @@ export function buildEvidenceKey(testedSha, installerSha256, scenario) {
   return `${String(testedSha).toLowerCase()}:${String(installerSha256).toLowerCase()}:${scenario}`;
 }
 
+export function readUtf8StripBom(filePath) {
+  return fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+}
+
 export function sha256File(filePath) {
   const hash = crypto.createHash('sha256');
   hash.update(fs.readFileSync(filePath));
@@ -224,7 +228,7 @@ export function validateEvidenceBundle(evidenceDir, options = {}) {
 
   let result;
   try {
-    result = JSON.parse(fs.readFileSync(resultPath, 'utf8'));
+    result = JSON.parse(readUtf8StripBom(resultPath));
   } catch (err) {
     return { ok: false, errors: [`invalid JSON in result.json: ${err.message}`], result: null };
   }
@@ -291,8 +295,12 @@ export function validateEvidenceBundle(evidenceDir, options = {}) {
     if (!fs.existsSync(scenarioLogPath) || fs.statSync(scenarioLogPath).size === 0) {
       errors.push(`missing or empty scenario log: ${requiredArtifacts.scenarioLog}`);
     } else {
-      const logText = fs.readFileSync(scenarioLogPath, 'utf8');
-      if (!logText.includes(scenario) || (compat.runtimeVersion && !logText.includes(compat.runtimeVersion))) {
+      const logText = readUtf8StripBom(scenarioLogPath);
+      if (
+        !logText.includes(scenario)
+        || (compat.runtimeVersion && !logText.includes(compat.runtimeVersion))
+        || (compat.driverVersion && !logText.includes(compat.driverVersion))
+      ) {
         errors.push('diagnostics/scenario.log must record selected scenario and runtime/driver versions');
       }
     }
@@ -307,7 +315,7 @@ export function validateEvidenceBundle(evidenceDir, options = {}) {
       errors.push(`missing or empty native-window observation artifact: ${requiredArtifacts.nativeWindows}`);
     } else {
       try {
-        const nativeObs = JSON.parse(fs.readFileSync(nativeWindowsPath, 'utf8'));
+        const nativeObs = JSON.parse(readUtf8StripBom(nativeWindowsPath));
         if (nativeObs?.printDialogDetected !== false || !Array.isArray(nativeObs?.snapshots) || nativeObs.snapshots.length === 0) {
           errors.push('diagnostics/native-windows.json must record non-empty snapshots with printDialogDetected === false');
         }

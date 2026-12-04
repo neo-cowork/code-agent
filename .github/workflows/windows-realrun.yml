@@ -134,8 +134,8 @@ jobs:
           if ($proc.ExitCode -ne 0) {
             throw "Silent NSIS installation (/S) failed with exit code $($proc.ExitCode)"
           }
-          "INSTALLER_PATH=$installer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "INSTALLER_SHA256=$sha256" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, "INSTALLER_PATH=$installer`nINSTALLER_SHA256=$sha256`n", $utf8NoBom)
 
       - name: Run Windows GUI scenario and validate complete evidence
         run: |
@@ -166,7 +166,8 @@ jobs:
           New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
           $tasklistFile = Join-Path $diagDir 'tasklist.txt'
           if (-not (Test-Path -LiteralPath $tasklistFile)) {
-            (& tasklist.exe /v /fo csv 2>&1 | Out-String) | Set-Content -Path $tasklistFile -Encoding UTF8
+            $tlText = (& tasklist.exe /v /fo csv 2>&1 | Out-String)
+            [System.IO.File]::WriteAllText($tasklistFile, $tlText, [System.Text.UTF8Encoding]::new($false))
           }
           if ($env:REALRUN_DATA_DIR -and (Test-Path -LiteralPath (Join-Path $env:REALRUN_DATA_DIR 'logs'))) {
             $hostDest = Join-Path $logsDir 'host-fallback'
