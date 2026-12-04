@@ -160,11 +160,10 @@ it('voiceScreenContext keeps the screenshot and skips the window read when Autom
   // The screenshot is captured and read back before the context lookup, so a skipped read never costs it.
   expect(captureComputerSurfaceScreenshot).toHaveBeenCalledTimes(1);
   expect(readFile).toHaveBeenCalledExactlyOnceWith('/virtual/screen.png');
-  // One passive Automation probe. The only subprocess is lsappinfo for the app name:
-  // no osascript and no launch of System Events.
-  expect(post).toHaveBeenCalledExactlyOnceWith(...probeArgs);
+  // The only subprocess is lsappinfo naming the frontmost app: no osascript, no launch of System Events.
   expect(commands()).toEqual(['lsappinfo', 'lsappinfo']);
-  expect(scripts()).toHaveLength(0);
+  // That holds because the passive Automation probe was asked once and the guard refused on it.
+  expect(post).toHaveBeenCalledExactlyOnceWith(...probeArgs);
   expect(guardSkipReasons(warn)).toEqual([{ reason: 'not_determined' }]);
   expect(result).toMatchObject({
     ok: true,
