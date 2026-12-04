@@ -16,7 +16,7 @@ vi.mock('node:child_process', () => ({
 }));
 vi.mock('../../../../../src/host/permissions/envAssist/shellBridge/client', () => ({ canRequestEnvGrant: async () => false }));
 vi.mock('../../../../../src/host/permissions/envAssist/settingsPane', async (importOriginal) => ({
-  ...await importOriginal<object>(), canOpenEnvSettings: () => true,
+  ...await importOriginal<object>(), canOpenEnvSettings: vi.fn(() => true),
 }));
 vi.mock('../../../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({
@@ -31,7 +31,7 @@ vi.mock('../../../../../src/host/tools/shell/sandboxFailureDiagnostics', async (
 
 import { publishEnvAssistToolNotice } from '../../../../../src/host/permissions/envAssist/toolNotice';
 import { registerEnvAssistHandlers } from '../../../../../src/host/ipc/envAssist.ipc';
-import { openEnvSettings } from '../../../../../src/host/permissions/envAssist/settingsPane';
+import { canOpenEnvSettings, openEnvSettings } from '../../../../../src/host/permissions/envAssist/settingsPane';
 import { takeApprovedRmLeftovers } from '../../../../../src/host/session/approvedRmSettlementTargets';
 import { approvedSingleFileRmGrantForToolApproval } from '../../../../../src/host/tools/shell/approvedRmGrant';
 import { getDeleteIncompleteText } from '../../../../../src/shared/i18n/deleteIncomplete';
@@ -43,10 +43,13 @@ const home = homedir();
 const platform = process.platform;
 const setPlatform = (value: string) => Object.defineProperty(process, 'platform', { value });
 
-async function run(toolName: string, result: Record<string, unknown>, sessionId = `s-${Math.random()}`) {
+type NoticeResult = Parameters<typeof publishEnvAssistToolNotice>[0]['result'];
+
+async function run(toolName: string, result: NoticeResult & { code?: string }, sessionId = `s-${Math.random()}`) {
   const events: Array<{ type: string }> = [];
-  await publishEnvAssistToolNotice({ toolName, result: result as never, sessionId, runId: 'r', onEvent: (e) => events.push(e) });
-  return { notice: (result.metadata as { envAssist?: EnvAssistNotice } | undefined)?.envAssist, events };
+  const modelResult = { ...result };
+  await publishEnvAssistToolNotice({ toolName, result, modelResult, sessionId, runId: 'r', onEvent: (e) => events.push(e) });
+  return { notice: result.metadata?.envAssist as EnvAssistNotice | undefined, events, modelResult };
 }
 // Shapes copied from read.ts (code FS_ERROR + e.message) and bash.ts (stderr text in error).
 const readFailure = (path: string, code = 'FS_ERROR') => ({ success: false, error: `EPERM: operation not permitted, open '${path}'`, code });
@@ -144,8 +147,26 @@ describe('approved rm blocked by macOS privacy', () => {
 
   it('shows the Files and Folders card after an approved rm fails behind a successful exit-status echo', async () => {
     mint();
-    expect((await run('Bash', echoResult(), sessionId)).notice).toMatchObject(expectedNotice);
+    const { notice, modelResult } = await run('Bash', echoResult(), sessionId);
+    expect(notice).toMatchObject(expectedNotice);
     expect(saved.messages.at(-1)?.metadata?.envAssist).toMatchObject(expectedNotice);
+    expect(modelResult.metadata?.envAssist).toMatchObject(expectedNotice);
+    expect(modelResult.error).toContain('The card has an Open Files and Folders settings button.');
+    expect(modelResult.error).toContain('use that button to open Files and Folders in System Settings, allow Neo there, then retry the deletion');
+    expect(modelResult.error).not.toContain('an allow button');
+    expect(modelResult.output).toBeUndefined();
+  });
+
+  it('directs the user to System Settings manually when the approved rm card cannot open it', async () => {
+    mint();
+    vi.mocked(canOpenEnvSettings).mockReturnValueOnce(false);
+    const { notice, modelResult } = await run('Bash', echoResult(), sessionId);
+    expect(notice).toMatchObject({ class: 'perm_files', phase: 'unsupported', sentenceKey: 'env.sentence.filesDelete' });
+    expect(notice?.action).toBeUndefined();
+    expect(modelResult.metadata?.envAssist).toEqual(notice);
+    expect(modelResult.error).toContain('The card has no button');
+    expect(modelResult.error).toContain('open System Settings on the Mac, go to Privacy & Security > Files and Folders, allow Neo there, then retry the deletion');
+    expect(modelResult.error).not.toContain('use that button');
   });
 
   it('shows the Files and Folders card for a failed approved rm and replaces the sandbox failure code', async () => {
