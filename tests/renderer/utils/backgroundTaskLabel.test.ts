@@ -16,6 +16,15 @@ describe('backgroundTaskLabel', () => {
     expect(backgroundTaskLabel(task('deepwiki'), languages.zh)).toBe('deepwiki');
     expect(backgroundTaskLabel(task('Extract and summarize', 'other'), languages.zh)).toBe('Extract and summarize');
   });
+  it('uses the task purpose instead of script-engine names on failed task cards', () => {
+    const failed = { status: 'failed' as const };
+    expect(backgroundTaskLabel({ ...task('后台统计笔记的 AppleScript'), ...failed }, languages.zh))
+      .toBe('后台统计笔记的脚本');
+    expect(backgroundTaskLabel({ source: 'shell', title: 'osascript', ...failed }, languages.zh))
+      .toBe('后台命令');
+    expect(backgroundTaskLabel({ source: 'shell', title: 'Count notes with AppleScript', ...failed }, languages.en))
+      .toBe('Count notes with script');
+  });
   it('en UI unchanged', () => {
     expect(backgroundTaskLabel(task('提炼合同关键条款'), languages.en)).toBe('Background assistant');
     expect(backgroundTaskLabel(task('Extract and summarize contract.pdf'), languages.en)).toBe('Extract and summarize contract.pdf');
