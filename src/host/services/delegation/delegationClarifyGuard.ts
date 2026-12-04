@@ -195,6 +195,13 @@ function isAmbiguousReference(rawMessage: string, candidates: ReadonlyArray<Clar
   return top > 0 && top < FULL_TITLE_SCORE && scores.filter((score) => score === top).length >= 2;
 }
 
+export function ambiguousCandidateNames(rawMessage: string, candidates: ReadonlyArray<ClarifyGuardCandidate>): string[] {
+  const scores = scoreCandidates(rawMessage, candidates);
+  const top = Math.max(0, ...scores);
+  if (top === 0 || top >= FULL_TITLE_SCORE) return [];
+  return [...new Set(candidates.flatMap((candidate, index) => scores[index] === top ? [candidate.shortName.trim()] : []).filter(Boolean))];
+}
+
 function candidateDisplayNames(candidates: ReadonlyArray<ClarifyGuardCandidate>): string[] {
   return [...new Set(candidates.map((candidate) => candidate.shortName.trim()).filter((name) => name.length > 0))].slice(
     0,

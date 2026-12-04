@@ -304,6 +304,31 @@ describe('delegate_session clarify guard (needs_clarification)', () => {
       db.close();
     });
 
+    it('instructs a single target after skipping a model-initiated destination card', async () => {
+      process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
+      const { db, rows } = setupRealUi('把这条备注发给官网改版那边的会话：周五前统一核对一下底部版权年份');
+      promptUserInChat.mockResolvedValueOnce({ status: 'declined', response: { requestId: 'r', declined: true, answers: {} } });
+      const askCtx = { ...(ctx as object), logger: { debug() {}, info() {}, warn() {}, error() {} } } as never;
+      const result = await executeAskUserQuestion({ questions: [{
+        header: '目标会话', question: '发到哪个会话？', options: cardOptions,
+      }] }, askCtx, allow);
+      expect(result).toMatchObject({ ok: true, output: expect.stringContaining('Nothing was sent.') });
+      expect(result).toMatchObject({ ok: true, output: expect.stringContaining('one target') });
+      expect(rows()).toEqual({ delegations: 0, targets: [] });
+      db.close();
+    });
+
+    it('leaves an unrelated question in the same handoff turn untouched', async () => {
+      process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
+      const { db } = setupRealUi('把这条备注发给官网改版那边的会话：周五前统一核对一下底部版权年份');
+      const options = [{ label: '简短', description: '一句话' }, { label: '详细', description: '附上下文' }];
+      promptUserInChat.mockResolvedValueOnce({ status: 'declined', response: { requestId: 'r', declined: true, answers: {} } });
+      const askCtx = { ...(ctx as object), logger: { debug() {}, info() {}, warn() {}, error() {} } } as never;
+      await executeAskUserQuestion({ questions: [{ header: '备注内容', question: '备注写多长？', options }] }, askCtx, allow);
+      expect(promptUserInChat.mock.calls.at(-1)?.[0][0].options).toEqual(options);
+      db.close();
+    });
+
     it('rejects an Other answer that names one chat while asking to send to both', async () => {
       process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
       const { db, projection, refOf, rows } = setupRealUi('把这条备注发给官网改版那边的会话：周五前统一核对一下底部版权年份');
