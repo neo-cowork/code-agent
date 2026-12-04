@@ -177,11 +177,22 @@ it('parks real child approval requests and starts a full new stall window on the
   const notices = (id: string) => events.filter((e) => e.runId === id && (e.data?.stall as { epoch?: number })?.epoch);
 
   try {
-    const main = await launch('return await parallel([() => agent("First article", { label: "First article", tools: "edit", ownedPaths: ["summary-one.md"] }), () => agent("Second article", { label: "Second article", tools: "edit", ownedPaths: ["summary-two.md"] })]);');
-    await waitFor(() => expect(inferenceViaAiSdk).toHaveBeenCalledTimes(2));
+    // Keep the first writer live and wait for its worktree setup before launching the second.
+    const main = await launch(`
+      const first = agent("First article", { label: "First article", tools: "edit", ownedPaths: ["summary-one.md"] });
+      await agent("Prepare second call");
+      const second = agent("Second article", { label: "Second article", tools: "edit", ownedPaths: ["summary-two.md"] });
+      return await Promise.all([first, second]);
+    `);
+    await waitFor(() => {
+      expect(modelFor('First article')).toBeDefined();
+      expect(modelFor('Prepare second call')).toBeDefined();
+    });
+    modelFor('Prepare second call')!.resolve({ type: 'text', content: 'Ready.' });
+    await waitFor(() => expect(modelFor('Second article')).toBeDefined());
     advanceClock(30_000);
     const other = await launch('return await agent("Separate article", { label: "Separate article", tools: "edit", ownedPaths: ["different-workflow.md"] });');
-    await waitFor(() => expect(inferenceViaAiSdk).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(modelFor('Separate article')).toBeDefined());
     settleMockModel(main, 'First article', 'summary-one');
     settleMockModel(main, 'Second article', 'summary-two');
     await waitFor(() => expect(requests).toHaveLength(2));
@@ -231,15 +242,15 @@ it('parks real child approval requests and starts a full new stall window on the
     expect(cancelRun(main, { sessionId })).toBe(true);
     await waitFor(() => expect(getBackgroundSubagentRegistry().getStatus(main)?.status).not.toBe('running'));
 
-    const review = await launch('return await Promise.race([agent("Pending edit", { label: "Pending edit", tools: "edit", ownedPaths: ["pending-edit.md"] }), agent("Interrupted edit", { tools: "edit", ownedPaths: ["interrupted-edit.md"] })]);');
+    const review = await launch('return await Promise.race([agent("Pending edit", { label: "Pending edit", tools: "edit", ownedPaths: ["pending-edit.md"] }), agent("Interrupted review")]);');
     await waitFor(() => {
       expect(modelFor('Pending edit')).toBeDefined();
-      expect(modelFor('Interrupted edit')).toBeDefined();
+      expect(modelFor('Interrupted review')).toBeDefined();
     });
     settleMockModel(review, 'Pending edit', 'pending-edit');
     await waitFor(() => expect(requests).toHaveLength(4));
     expect(snapshot(review).parked).toBe(true);
-    modelFor('Interrupted edit')!.reject(new Error('Fixture provider rejected this edit'));
+    modelFor('Interrupted review')!.reject(new Error('Fixture provider stopped this review'));
     await waitFor(() => expect(events.some((e) =>
       e.runId === review && e.type === 'run:error' && e.data?.error === 'Graph run requires review before it can continue',
     )).toBe(true));
