@@ -97,6 +97,7 @@ export interface SessionCommandTask {
   resultText?: string;
   /** Public result when the model result carries private execution details. */
   resultDisplayText?: string;
+  sensitiveStepReport?: string;
   stopped?: { content: string; kind: 'step_cap' | 'no_conclusion' | 'error' };
   /** 这个任务自己的工具调用确认产出的文件交付物（按 taskId 归属的 tool_call_end 累积，终态写进 [任务结果]）。 */
   deliverableArtifacts?: NormalizedToolArtifactMeta[];
@@ -1031,6 +1032,8 @@ export class SessionCommandCenter {
       // The plain result and failure notification already report the outcome. A wake
       // turn would also emit a generic completion notification for the same session.
       logger.info('foreground_wake_skipped_delete_incomplete', { taskId: task.id });
+    } else if (task.sensitiveStepReport) {
+      logger.info('foreground_wake_skipped_sensitive_step_report', { taskId: task.id });
     } else if (terminalResultDelivered && (task.stopped?.kind === 'step_cap' || task.stopped?.kind === 'no_conclusion'
       || task.verdict === 'mail_send_blocked')) {
       logger.info('foreground_wake_skipped_stop_note_delivered', { taskId: task.id, kind: task.stopped?.kind });
