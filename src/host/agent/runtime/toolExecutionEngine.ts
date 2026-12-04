@@ -799,8 +799,7 @@ export class ToolExecutionEngine {
         {
           runId: this.ctx.runId,
           turnId: this.ctx.turn.currentTurnId,
-          sourceMessageId: [...this.ctx.messages].reverse()
-            .find((message) => message.role === 'user')?.id,
+          sourceMessageId: this.ctx.messages.findLast((message) => message.role === 'user')?.id,
           // 审批卡「用户原话」锚点：后台 lane 由 spawn 捕获的发起轮消息覆盖；
           // 缺省由执行层回落 sourceMessageId。
           approvalQuoteMessageId: this.ctx.approvalQuoteMessageId,
@@ -839,12 +838,13 @@ export class ToolExecutionEngine {
           hookManager: this.ctx.hookManager,
           toolScope: this.ctx.toolScope,
           executionIntent: this.ctx.executionIntent,
+          foregroundAutoMcpServerIds: this.ctx.foregroundAutoMcpServerIds,
           neoTag: this.ctx.neoTag,
           suppressBackgroundSubagentIdleWake: Boolean(this.ctx.goalMode?.isPending()),
           abortSignal: toolAbortController.signal,
           forceFinalResponse: this.ctx.control.forceFinalResponse.bind(this.ctx.control),
           deniedToolNames: this.ctx.deniedToolNames,
-          allowedToolNames: this.ctx.allowedToolNames, foregroundToolFace: this.ctx.foregroundToolFace, requestToolNames: this.ctx.turn.requestToolNames,
+          allowedToolNames: this.ctx.allowedToolNames, foregroundToolFace: this.ctx.foregroundToolFace, requestToolNames: this.ctx.turn.requestToolNames, channelGuest: this.ctx.channelGuest,
           // strict skill 流程面透传：让执行层兜底闸与组装层同一语义（FB-327），
           // 边界内工具（如 propose_role）不被前台白名单在派发时二次拦截。
           skillBoundaryAllowedTools: canonicalStrictBoundaryToolNames(this.ctx.turn.skillToolBoundary),

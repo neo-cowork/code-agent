@@ -73,8 +73,11 @@ export interface ToolContext {
   allowedToolNames?: readonly string[];
   /** 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。 */
   foregroundToolFace?: boolean;
+  foregroundAutoMcpServerIds?: readonly string[];
   /** 本次 LLM 请求实际下发的工具名列表（来自 requestManifest）；缺省表示未知。 */
   requestToolNames?: readonly string[];
+  /** 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。 */
+  channelGuest?: import('../../shared/contract/channel').ChannelGuestTurn;
   /** Run-scoped discovery source; production callers omit it and use the app singleton. */
   skillDiscoveryService?: SkillDiscoveryService;
   /** Run-scoped telemetry owner propagated to spawned agents. */
@@ -249,6 +252,12 @@ export interface PermissionRequestData {
    * 非 external 时属性缺省（≠ null）。
    */
   riskClass?: 'external';
+  /**
+   * N-PERM-NL-RULES-K2：这条审批来自「交回我亲手做」一句话规则（handback）。卡面换
+   * handback 文案与两键（我做完了 / 让 Neo 做这一次）；无人值守停车走同一 flag 进
+   * 收件箱行与通知文案。只改呈现与文案，不改变裁决优先级。
+   */
+  handback?: boolean;
   /** Decision trace: why this permission was requested (populated on deny/ask) */
   decisionTrace?: import('../../shared/contract/decisionTrace').DecisionTrace;
   /**

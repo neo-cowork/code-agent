@@ -3,15 +3,17 @@
 // N-CONNECTOR-APP-CARDS-VIEW 验收④：连接器自带界面（MCP Apps）在工具步骤里的渲染。
 // 生产入口 ToolCallDisplay：工具结果 metadata.mcpApp → readAppResource → 外层沙箱 iframe → 握手。
 // - initialized 之前文字结果照常显示；之后界面卡接替，先发 tool-input 再发 tool-result
-// - size-changed 夹到上限；其余请求一律 -32601；非 iframe 来源的消息不认
+// - size-changed 夹到上限；未支持的请求返回 -32601；非 iframe 来源的消息不认
 // - 握手超时 / 读取错误码 / 非 mcp-app 类型：都留在文字结果，不出框
 // ============================================================================
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import type { TraceTurn } from '../../../src/shared/contract/trace';
+import type { QueuedInput } from '../../../src/shared/contract/queuedInput';
 import { MCP_APP_FRAME_MAX_HEIGHT_PX, MCP_TIMEOUTS } from '../../../src/shared/constants';
+import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
 const ipc = vi.hoisted(() => ({ invokeDomain: vi.fn() }));
 
@@ -22,10 +24,16 @@ vi.mock('../../../src/renderer/services/ipcService', async (importOriginal) => {
 });
 
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
-  useSessionStore: (selector: (value: { currentSessionId: string }) => unknown) =>
-    selector({ currentSessionId: 'session-1' }),
+  useSessionStore: Object.assign(
+    (selector: (value: { currentSessionId: string }) => unknown) => selector({ currentSessionId: 'session-1' }),
+    { getState: () => ({ currentSessionId: 'session-1', runningSessionIds: new Set<string>() }) },
+  ),
 }));
 
+import { McpAppConversationProvider } from '../../../src/renderer/components/features/chat/McpAppConversation';
+import { QueuedInputTray } from '../../../src/renderer/components/features/chat/ChatInput/QueuedInputTray';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import * as platform from '../../../src/renderer/utils/platform';
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
 import { DomainInvokeError } from '../../../src/renderer/services/ipcService';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
@@ -35,6 +43,11 @@ const SANDBOX_ORIGIN = 'http://127.0.0.1:47123';
 const SANDBOX_URL = `${SANDBOX_ORIGIN}/mcp-app-sandbox.html`;
 const TIME = '2026-11-29T08:30:00.000Z';
 const APP_HTML = '<!doctype html><main>clock</main>';
+const VIEW_MESSAGE = {
+  jsonrpc: '2.0', id: 'send', method: 'ui/message', params: {
+    role: 'user', content: [{ type: 'text', text: 'Please explain the displayed time.' }],
+  },
+};
 
 function appToolCall(overrides: Partial<ToolCall> = {}): ToolCall {
   return {
@@ -84,14 +97,36 @@ function fromSandbox(frame: HTMLIFrameElement, data: unknown, overrides: Partial
   });
 }
 
+async function mountActionFrame(send = vi.fn().mockResolvedValue(true), sibling?: React.ReactNode) {
+  render(
+    <McpAppConversationProvider sessionId="session-1" buildEnvelope={(content) => ({ content })} send={send}>
+      <ToolCallDisplay toolCall={appToolCall()} index={0} total={1} />
+    </McpAppConversationProvider>,
+  );
+  if (sibling) render(sibling);
+  await flush();
+  const frame = frameElement();
+  const post = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => undefined);
+  fromSandbox(frame, { jsonrpc: '2.0', id: 1, method: 'ui/initialize' });
+  fromSandbox(frame, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+  return { frame, post };
+}
+
 beforeEach(() => {
   ipc.invokeDomain.mockReset();
 });
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+function markTurnActive() {
+  const prior = useAppStore.getState().processingSessionIds;
+  act(() => useAppStore.setState({ processingSessionIds: new Set([...prior, 'session-1']) }));
+  return () => act(() => useAppStore.setState({ processingSessionIds: prior }));
+}
 
 describe('ToolCallDisplay · MCP app frame', () => {
   it('keeps the text result until initialized, then sends tool-input before tool-result and takes over', async () => {
@@ -131,7 +166,7 @@ describe('ToolCallDisplay · MCP app frame', () => {
       result: {
         protocolVersion: '2026-01-26',
         hostInfo: { name: 'agent-neo' },
-        hostCapabilities: {},
+        hostCapabilities: { openLinks: {}, serverTools: {} },
         hostContext: { theme: expect.stringMatching(/^(light|dark)$/), displayMode: 'inline' },
       },
     });
@@ -161,11 +196,177 @@ describe('ToolCallDisplay · MCP app frame', () => {
     fromSandbox(frame, { jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: 99_999 } });
     expect(frame.style.height).toBe(`${MCP_APP_FRAME_MAX_HEIGHT_PX}px`);
 
-    // 第一刀不代理界面发起的请求：tools/call、ui/open-link、ui/message、ping 一律 -32601
-    for (const [id, method] of [[2, 'tools/call'], [3, 'ui/open-link'], [4, 'ui/message'], [5, 'ping']] as const) {
-      fromSandbox(frame, { jsonrpc: '2.0', id, method, params: {} });
-      expect(sent.at(-1)).toEqual({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
+    fromSandbox(frame, { jsonrpc: '2.0', id: 5, method: 'ping', params: {} });
+    await flush();
+    expect(sent.at(-1)).toEqual({ jsonrpc: '2.0', id: 5, error: { code: -32601, message: 'Method not found' } });
+  });
+
+  it('calls the bound server tool with the bare name and returns its result to the initialized frame', async () => {
+    const result = {
+      content: [{ type: 'text', text: TIME }],
+      structuredContent: { time: TIME },
+      isError: false,
+    };
+    ipc.invokeDomain.mockResolvedValueOnce({ html: APP_HTML, sandboxUrl: SANDBOX_URL }).mockResolvedValueOnce(result);
+    const { frame, post } = await mountActionFrame();
+    const request = { jsonrpc: '2.0', id: 'refresh', method: 'tools/call', params: {
+      serverName: 'another-server', sessionId: 'another-session', name: 'get-time', arguments: { city: 'Shanghai' },
+    } };
+    fromSandbox(frame, request, { source: window });
+    expect(ipc.invokeDomain).toHaveBeenCalledTimes(1);
+    fromSandbox(frame, request);
+    await flush();
+    expect(ipc.invokeDomain).toHaveBeenCalledWith('domain:mcp', 'callAppTool', {
+      sessionId: 'session-1', serverName: 'clock', toolName: 'get-time', arguments: { city: 'Shanghai' },
+      callId: expect.any(String),
+    });
+    expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'refresh', result }, SANDBOX_ORIGIN);
+
+    ipc.invokeDomain.mockRejectedValueOnce(new Error('HOST_REASON'));
+    fromSandbox(frame, { ...request, id: 'denied' });
+    await flush();
+    expect(post).toHaveBeenLastCalledWith({
+      jsonrpc: '2.0', id: 'denied', error: { code: -32000, message: 'Tool call failed' },
+    }, SANDBOX_ORIGIN);
+  });
+
+  it('aborts an in-flight tool call when the view cancels and drops the late result', async () => {
+    let resolveCall: (value: unknown) => void = () => undefined;
+    const pending = new Promise((resolve) => { resolveCall = resolve; });
+    ipc.invokeDomain.mockImplementation((_domain: string, action: string) => {
+      if (action === 'readAppResource') return Promise.resolve({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+      if (action === 'cancelAppTool') return Promise.resolve({ cancelled: true });
+      if (action === 'callAppTool') return pending;
+      return Promise.reject(new Error(action));
+    });
+    const { frame, post } = await mountActionFrame();
+    fromSandbox(frame, {
+      jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'get-time', arguments: {} },
+    });
+    await flush();
+    const call = ipc.invokeDomain.mock.calls.find((entry) => entry[1] === 'callAppTool');
+    const callId = (call?.[2] as { callId?: string } | undefined)?.callId;
+    expect(callId).toEqual(expect.any(String));
+    fromSandbox(frame, { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7 } });
+    await flush();
+    expect(ipc.invokeDomain).toHaveBeenCalledWith('domain:mcp', 'cancelAppTool', {
+      sessionId: 'session-1', serverName: 'clock', callId,
+    });
+    resolveCall({ content: [{ type: 'text', text: TIME }], structuredContent: { time: TIME }, isError: false });
+    await flush();
+    expect(post.mock.calls.map((entry) => entry[0])).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 7 }),
+    ]));
+  });
+
+  it('sends text directly as a sourced message while the turn is idle', async () => {
+    ipc.invokeDomain.mockResolvedValueOnce({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+    const send = vi.fn().mockResolvedValue(true);
+    const { frame, post } = await mountActionFrame(send);
+    fromSandbox(frame, VIEW_MESSAGE);
+    await flush();
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      content: 'Please explain the displayed time.',
+      sessionId: 'session-1',
+      context: { mcpAppSource: 'clock', memoryTainted: true },
+    });
+    expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'send', result: {} }, SANDBOX_ORIGIN);
+    expect(ipc.invokeDomain).toHaveBeenCalledTimes(1); // readAppResource only
+  });
+
+  it('acknowledges and enqueues a sourced view message during an active turn', async () => {
+    ipc.invokeDomain.mockResolvedValueOnce({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+    const send = vi.fn();
+    const { frame, post } = await mountActionFrame(send);
+    let finishEnqueue!: () => void;
+    ipc.invokeDomain.mockImplementationOnce(() => new Promise<void>((resolve) => { finishEnqueue = resolve; }));
+    const restoreTurn = markTurnActive();
+    try {
+      fromSandbox(frame, VIEW_MESSAGE);
+      await flush();
+      expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'send' }), SANDBOX_ORIGIN);
+      const enqueues = ipc.invokeDomain.mock.calls.filter(([domain, action]) =>
+        domain === IPC_DOMAINS.QUEUED_INPUT && action === 'enqueue');
+      expect(enqueues).toHaveLength(1);
+      expect(enqueues[0][2]).toEqual({
+        id: expect.any(String),
+        sessionId: 'session-1',
+        envelope: {
+          content: 'Please explain the displayed time.',
+          sessionId: 'session-1',
+          clientMessageId: enqueues[0][2].id,
+          context: { mcpAppSource: 'clock', memoryTainted: true },
+        },
+      });
+      finishEnqueue();
+      await flush();
+      expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'send', result: {} }, SANDBOX_ORIGIN);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      restoreTurn();
     }
+  });
+
+  it('refreshes the real queue tray after a view enqueue without composer input', async () => {
+    const items: QueuedInput[] = [];
+    ipc.invokeDomain.mockImplementation(async (_domain, action, payload) => {
+      if (action === 'readAppResource') return { html: APP_HTML, sandboxUrl: SANDBOX_URL };
+      if (action === 'list') return [...items];
+      if (action === 'enqueue') {
+        const row: QueuedInput = {
+          ...payload, status: 'queued', retryCount: 0, position: 0,
+          pausedReason: null, createdAt: 1, updatedAt: 1,
+        };
+        items.push(row);
+        return row;
+      }
+      throw new Error(action);
+    });
+    const { frame } = await mountActionFrame(
+      vi.fn(),
+      <QueuedInputTray sessionId="session-1" revision={0} editingId={null} onEdit={vi.fn()} />,
+    );
+    expect(screen.queryByTestId('queued-input-tray')).toBeNull();
+    const restoreTurn = markTurnActive();
+    try {
+      fromSandbox(frame, VIEW_MESSAGE);
+      const tray = await screen.findByTestId('queued-input-tray');
+      expect(within(tray).getByText('Please explain the displayed time.')).toBeTruthy();
+      expect(ipc.invokeDomain.mock.calls.filter(([domain, action]) =>
+        domain === IPC_DOMAINS.QUEUED_INPUT && action === 'list')).toHaveLength(2);
+    } finally {
+      restoreTurn();
+    }
+  });
+
+  it('refuses non-http links and opens valid web links with no opener or referrer', async () => {
+    ipc.invokeDomain.mockResolvedValueOnce({ html: APP_HTML, sandboxUrl: SANDBOX_URL });
+    const external = vi.spyOn(platform, 'openExternalLink').mockReturnValue(false);
+    vi.spyOn(platform, 'isWebMode').mockReturnValue(true);
+    const popup = vi.spyOn(window, 'open').mockReturnValue(null);
+    const { frame, post } = await mountActionFrame();
+    for (const url of ['javascript:void(0)', 'file:///fixture.html']) {
+      fromSandbox(frame, { jsonrpc: '2.0', id: url, method: 'ui/open-link', params: { url } });
+      await flush();
+      expect(post).toHaveBeenLastCalledWith({
+        jsonrpc: '2.0', id: url, error: { code: -32000, message: 'Invalid URL' },
+      }, SANDBOX_ORIGIN);
+    }
+    expect(external).not.toHaveBeenCalled();
+    expect(popup).not.toHaveBeenCalled();
+    const url = 'https://example.com/help';
+    fromSandbox(frame, { jsonrpc: '2.0', id: 'link', method: 'ui/open-link', params: { url } });
+    await flush();
+    expect(external).toHaveBeenCalledExactlyOnceWith(url);
+    expect(popup).toHaveBeenCalledExactlyOnceWith(url, '_blank', 'noopener,noreferrer');
+    expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'link', result: {} }, SANDBOX_ORIGIN);
+
+    external.mockReturnValueOnce(true);
+    fromSandbox(frame, { jsonrpc: '2.0', id: 'desktop-link', method: 'ui/open-link', params: { url } });
+    await flush();
+    expect(external).toHaveBeenCalledTimes(2);
+    expect(popup).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: 'desktop-link', result: {} }, SANDBOX_ORIGIN);
   });
 
   it('stays on the text result when the handshake does not finish in time', async () => {

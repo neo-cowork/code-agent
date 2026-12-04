@@ -38,7 +38,7 @@ export interface CreateRunContextInput {
   goalRecoverySnapshotProvider?: () => GoalRecoverySnapshot | undefined;
 }
 
-export type RunCancelReason = 'user' | 'session-switch' | 'idle-reaped' | 'client-disconnect';
+export type RunCancelReason = 'user' | 'session-switch' | 'idle-reaped' | 'client-disconnect' | 'approval-withdrawn';
 
 export class SteerUnsupportedError extends Error {
   readonly code = 'STEER_UNSUPPORTED';

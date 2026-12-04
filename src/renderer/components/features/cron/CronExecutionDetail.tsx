@@ -6,6 +6,10 @@ import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '@shared/constants/cronErro
 import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
 import { readableCronRunText } from '@shared/cronRunMessage';
+import {
+  readDeniedApprovalReplays,
+  readUnattendedApprovalDenials,
+} from '@shared/cronDeniedApprovalReplay';
 import { classifyCronFailure, type CronFailurePresentationKind } from '@shared/utils/cronFailureClassification';
 import { ExternalLink, MessageSquareText } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
@@ -32,6 +36,7 @@ import { wakeSkipSentence } from './wakeSkipSentence';
 import { wakeDecisionOf } from './wakeDecision';
 import { awaitingApprovalLabel } from './awaitingApprovalLabel';
 import { cronRunResultView } from './cronRunResultView';
+import { DeniedApprovalReplaySection } from './DeniedApprovalReplaySection';
 import { localizeParkedApprovalClosureText } from '../../../utils/toolExecutionPresentation';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
 
@@ -58,6 +63,7 @@ function permissionDeniedReasonText(
 }
 
 function failureAction(kind: CronFailurePresentationKind): 'model' | 'account' | 'rerun' | null {
+  if (kind === 'goal_paused') return null;
   if (kind === 'quota') return 'model';
   if (kind === 'auth') return 'account';
   if (kind === 'rate_limit' || kind === 'timeout' || kind === 'network' || kind === 'cloud_unavailable' || kind === 'runtime_starting') return 'rerun';
@@ -75,6 +81,7 @@ interface CronExecutionDetailProps {
   /** 等批准运行（N-CRON-UNATTENDED-BASH-PARK-STUCK）：状态 chip 换 amber 徽章 + 一句提示 + 去处理。 */
   awaitingRun?: Pick<AwaitingApprovalRun, 'executionId' | 'tool' | 'commandPreview'> | null;
   onReviewAwaiting?: () => void;
+  onDeniedReplayed?: () => void;
   revealProjectTrustFailure?: boolean;
 }
 
@@ -86,6 +93,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   hasRunBudget = false,
   awaitingRun = null,
   onReviewAwaiting,
+  onDeniedReplayed,
   revealProjectTrustFailure = false,
 }) => {
   const { t, language } = useI18n();
@@ -482,6 +490,16 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             {cc.resultAlertReason.replace('{reason}', resultView.alertReason)}
           </p>
         )}
+        <DeniedApprovalReplaySection
+          executionId={execution.id}
+          denials={readUnattendedApprovalDenials(execution.result)}
+          replays={readDeniedApprovalReplays(execution.result)}
+          onReplayed={() => {
+            void useCronStore.getState().loadRecentExecutions();
+            void useCronStore.getState().loadExecutions(execution.jobId);
+            onDeniedReplayed?.();
+          }}
+        />
         <details className="mt-3" data-testid="cron-result-technical">
           <summary className="cursor-pointer text-xs text-zinc-400">{cc.failureTechnical}</summary>
           <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300 whitespace-pre-wrap">

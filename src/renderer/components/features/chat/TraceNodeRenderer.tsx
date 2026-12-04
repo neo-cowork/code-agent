@@ -1,3 +1,4 @@
+import { Badge } from '../../primitives/Badge';
 import { presentReplyBody } from '@shared/replyBodyPresentation';
 import { HumanizedText } from '../../HumanizedText';
 // ============================================================================
@@ -49,6 +50,7 @@ import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPromp
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { getStreamInterruptionReasonLabel } from '../../../utils/streamInterruptionPresentation';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
+import { resolveRecoveryInterruptionReason } from '../../../utils/streamRecoveryMessage';
 import { useAppStore } from '../../../stores/appStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import { formatRoleHistoryLine } from '../expert/roleHistoryPresentation';
@@ -113,6 +115,8 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           content={node.content}
           attachments={attachments}
           sourceType={node.metadata?.source}
+          mcpAppSource={node.metadata?.workbench?.mcpAppSource}
+          delegationTitle={node.metadata?.delegationSource?.title}
           sendFailed={node.metadata?.sendFailed === true && !suppressSendFailedBadge}
           imageDataLost={node.metadata?.sendFailed === true && Boolean(attachments?.some(isImageAttachmentMissingData))}
           telemetryRecovered={isTelemetryRecoveredMessage({ role: 'user', content: node.content, metadata: node.metadata })}
@@ -196,6 +200,7 @@ const UserNode: React.FC<{
   attachments?: import('@shared/contract').MessageAttachment[];
   /** 输入来源（§8.2）：voice/dictation 的气泡加来源小标 */
   sourceType?: 'voice' | 'dictation' | 'typed';
+  delegationTitle?: string;
   /** 发送失败后留在时间线上的乐观用户气泡 */
   sendFailed?: boolean;
   /** 超配额持久化导致失败轮次的图片附件丢失字节（无 data 且无 path） */
@@ -204,11 +209,12 @@ const UserNode: React.FC<{
   telemetryRecovered?: boolean;
   /** X5.5-D4：语音任务卡内抑制节点级「语音」小标（轮头已显示一次） */
   suppressVoiceBadge?: boolean;
+  mcpAppSource?: string;
   isNeoTagMessage?: boolean;
   onRewind?: (messageId: string, content: string) => void;
   rewindDisabled?: boolean;
   streaming?: boolean;
-}> = ({ messageId, sessionId, content, attachments, sourceType, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
+}> = ({ messageId, sessionId, content, attachments, sourceType, delegationTitle, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, mcpAppSource, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
   const { t } = useI18n();
   const roleLabels = useRoleLabels();
   const editAndResendMessage = useMessageActionStore((state) => state.editAndResendMessage);
@@ -240,6 +246,18 @@ const UserNode: React.FC<{
       {showUserChrome && (
         <div className="flex justify-end">
           <div className="max-w-[86%]">
+            {mcpAppSource && (
+              <div className="mb-1 flex justify-end">
+                <Badge data-testid="mcp-app-message-source" className="border-border-muted text-2xs text-zinc-400">
+                  {t.mcpAppView.messageSource.replace('{name}', () => mcpAppSource)}
+                </Badge>
+              </div>
+            )}
+            {delegationTitle && (
+              <div data-testid="delegation-source-label" className="mb-1 break-words text-right text-2xs text-zinc-500">
+                {t.chat.delegationSource.replace('{title}', () => delegationTitle)}
+              </div>
+            )}
             {sourceType === 'voice' && !suppressVoiceBadge && (
               <div data-testid="voice-source-badge" className="mb-1 flex items-center justify-end gap-1 text-2xs text-zinc-500">
                 <AudioLines className="h-3 w-3" />
@@ -281,7 +299,7 @@ const UserNode: React.FC<{
               </div>
             )}
             {shownContent && (
-              <div className="group/user-prompt flex items-start gap-1.5">
+              <div className={`group/user-prompt flex items-start gap-1.5${delegationTitle ? ' justify-end' : ''}`}>
                 {onRewind && (
                   <button
                     type="button"
@@ -647,8 +665,9 @@ const AssistantTextNode: React.FC<{
 
 // ---- Tool Call Node ----
 const ToolCallNode: React.FC<{ node: TraceNode; sessionId?: string; unfinishedToolIsLive?: boolean }> = ({ node, sessionId, unfinishedToolIsLive }) => {
+  const sessionProcessing = useAppStore(state => Boolean(sessionId && state.processingSessionIds.has(sessionId)));
+  const sessionLive = Boolean(unfinishedToolIsLive || sessionProcessing);
   if (!node.toolCall) return null;
-  const interruptionReason = node.metadata?.streamInterruptionReason;
 
   // Reconstruct ToolCall object for ToolCallDisplay
   // 必须把语义字段（shortDescription / targetContext / expectedOutcome）一起带回来，
@@ -660,9 +679,9 @@ const ToolCallNode: React.FC<{ node: TraceNode; sessionId?: string; unfinishedTo
       toolCall={toolCall}
       index={0}
       total={1}
-      sessionLive={unfinishedToolIsLive}
+      sessionLive={sessionLive}
       agentId={node.metadata?.agentTeam?.agentId}
-      interruptionReason={interruptionReason ?? (node.metadata?.streamRecovery ? 'app-restart' : undefined)}
+      interruptionReason={resolveRecoveryInterruptionReason(node.metadata, sessionLive)}
       mediaContext={{ sessionId, messageId: node.messageId || node.id }}
     />
   );

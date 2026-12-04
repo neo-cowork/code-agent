@@ -23,6 +23,7 @@ import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../task/TaskManager';
 import { SESSION_STOP_REQUESTED_EVENT } from '../../task/taskManagerTypes';
+import { getBackgroundApprovalWithdrawalText } from '../../../shared/i18n/backgroundApprovalWithdrawal';
 import {
   SessionTaskSlotLedger,
   getSessionTaskConcurrencyPool,
@@ -63,6 +64,8 @@ import {
   findRunningSameDeliverable,
   linkPlanningTasksToHandoff,
 } from './sessionWorkHandoff';
+
+import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
 
 const logger = createLogger('SessionCommandCenter');
 
@@ -209,6 +212,7 @@ export class SessionCommandCenter {
   private readonly persistMemberInput: NonNullable<SessionCommandCenterDependencies['persistMemberInput']>;
   private readonly wakeForegroundBrain: NonNullable<SessionCommandCenterDependencies['wakeForegroundBrain']>;
   private readonly slotLedgerOptions: NonNullable<SessionCommandCenterDependencies['slotLedgerOptions']>;
+  private readonly userRuleContexts = new WeakMap<SessionCommandTask, RunUserRuleContext>();
   private readonly slotRecoveryLocale?: SessionCommandCenterDependencies['slotRecoveryLocale'];
   private readonly stopAgentEventObservation?: () => void;
   private readonly onTaskEvent = (event: TaskManagerEvent): void => {
@@ -248,6 +252,7 @@ export class SessionCommandCenter {
   }
 
   async spawn(input: SpawnSessionTaskInput, priority = false): Promise<SpawnSessionTaskResult> {
+    const delegatedUserRuleContext = resolveRunUserRuleContext(input.sessionId, input.parentRunId);
     const alreadyRunning = findRunningSameDeliverable(this.list(input.sessionId), input);
     if (alreadyRunning) {
       this.linkPlanningRow(alreadyRunning);
@@ -306,6 +311,7 @@ export class SessionCommandCenter {
       toolCallId: input.toolCallId,
       approvalQuoteMessageId: input.approvalQuoteMessageId,
     };
+    this.userRuleContexts.set(task, delegatedUserRuleContext);
     this.tasks(input.sessionId).set(id, task);
     backgroundChildAdmitted(task);
     registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId);
@@ -579,7 +585,9 @@ export class SessionCommandCenter {
     task.status = 'running';
     task.updatedAt = Date.now();
     this.projectTask(task);
-    markSessionCommandTaskRunning(task);
+    const delegatedUserRuleContext = this.userRuleContexts.get(task) ?? {};
+    this.userRuleContexts.set(task, { roleId: delegatedUserRuleContext.roleId });
+    markSessionCommandTaskRunning({ ...task, permissionRoleId: delegatedUserRuleContext.roleId });
     const failLaunch = (error: unknown): void => {
       void this.settle(task, 'failed', error instanceof Error ? error.message : String(error));
     };
@@ -593,12 +601,14 @@ export class SessionCommandCenter {
           ...task.options,
           mode: task.options?.mode ?? 'normal',
           runRegistration: 'auxiliary',
+          delegatedUserRuleContext,
           runId: task.id,
           parentRunId: task.parentRunId,
           approvalQuoteMessageId: task.approvalQuoteMessageId,
         },
         undefined,
         task.workspaceScope,
+        task.title,
       ).catch(failLaunch);
     } catch (error) {
       failLaunch(error);
@@ -612,6 +622,7 @@ export class SessionCommandCenter {
       conclusion?: unknown;
       detail?: unknown;
       artifacts?: unknown;
+      cancellationReason?: unknown;
     } | undefined;
     const id = typeof data?.taskId === 'string' ? data.taskId : undefined;
     if (!id) return;
@@ -660,12 +671,14 @@ export class SessionCommandCenter {
         ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap })
         : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.outcome || task.rawDetail) });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
-      await this.settle(task, 'failed', rawError);
+      await this.settle(task, 'failed', rawError, undefined, true);
       return;
     }
     if (event.type === 'task_cancelled') {
       if (!TERMINAL.has(task.status) && typeof data?.conclusion === 'string' && data.conclusion.trim()) task.conclusion = data.conclusion;
-      await this.settle(task, 'cancelled', typeof data?.detail === 'string' ? data.detail : '任务已取消。');
+      await this.settle(task, 'cancelled', data?.cancellationReason === 'approval-withdrawn'
+        ? getBackgroundApprovalWithdrawalText(resolveSessionTaskResultLocale())
+        : typeof data?.detail === 'string' ? data.detail : '任务已取消。');
     }
   }
 
@@ -933,6 +946,7 @@ export class SessionCommandCenter {
     this.approvalWaitStartedAtByTask.delete(task.id);
     this.lastUrlByTask.delete(task.id);
     this.stepCapHitTasks.delete(task.id);
+    this.userRuleContexts.set(task, { roleId: this.userRuleContexts.get(task)?.roleId });
     releaseRunGrantScope(task.sessionId, task.id);
     task.status = status;
     task.detail = detail;
@@ -1076,6 +1090,7 @@ export class SessionCommandCenter {
           retryOf: task.retryOf,
           parentRunId: task.parentRunId,
           childRunId: task.id,
+          permissionRoleId: this.userRuleContexts.get(task)?.roleId,
           ...(TERMINAL.has(task.status) && task.detail
             ? { resultMarkdown: composeExpandedDetailText(task) }
             : {}),

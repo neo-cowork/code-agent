@@ -1,3 +1,5 @@
+import { countNonblankCanvases } from './inAppValidationCanvas';
+
 // in-app 验证 iframe：脚本可以跑，但绝不同源。
 // allow-scripts + allow-same-origin 叠在 srcdoc 上 = 被测 HTML 能读 parent.document
 // （N-VALIDATION-PANEL-ORIGIN-ISOLATION / #1670）。预览态 generative UI 已经是这套互斥，这里对齐。
@@ -39,18 +41,7 @@ const DRIVER_SCRIPT = `<script ${IN_APP_VALIDATION_DRIVER_FLAG}="1">
     }
     return predicate();
   }
-  function nonblankCanvasCount() {
-    var count = 0;
-    document.querySelectorAll('canvas').forEach(function (canvas) {
-      try {
-        var context = canvas.getContext('2d', { willReadFrequently: true });
-        if (!context || canvas.width <= 0 || canvas.height <= 0) return;
-        var pixel = context.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data;
-        if (pixel[3] > 8 && pixel[0] + pixel[1] + pixel[2] > 28) count += 1;
-      } catch (e) {}
-    });
-    return count;
-  }
+  var countNonblankCanvases = (${countNonblankCanvases.toString()});
   window.addEventListener('message', function (ev) {
     var msg = ev.data;
     if (!msg || msg.type !== 'neo-in-app-step') return;
@@ -162,7 +153,7 @@ const DRIVER_SCRIPT = `<script ${IN_APP_VALIDATION_DRIVER_FLAG}="1">
       }
       if (exp.nonblankCanvasMin && exp.nonblankCanvasMin > 0) {
         var min = exp.nonblankCanvasMin;
-        var count = nonblankCanvasCount();
+        var count = countNonblankCanvases(document);
         if (count >= min) checks.push('nonblank canvas ' + count + ' ≥ ' + min);
         else failures.push('nonblank canvas count ' + count + ' < required ' + min);
       }

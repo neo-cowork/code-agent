@@ -79,6 +79,11 @@ const ALLOWLIST: AllowlistEntry[] = [
   // skill caution 弹窗的规则文案键：embedded_secret_medium: 前缀命中的共用句子（string），非凭据数据
   { file: 'src/renderer/i18n/zhSkillCautionRules.ts', name: 'embeddedSecret', reason: 'i18n 文案键：嵌入密钥类 caution 命中的白话风险句（string），不承载任何凭据值' },
   { file: 'src/renderer/i18n/enSkillCautionRules.ts', name: 'embeddedSecret', reason: 'i18n 文案键：嵌入密钥类 caution 命中的白话风险句（string），不承载任何凭据值' },
+  // 隐私页替换回执：出云掩码的种类 id 作键，映射成白话种类名（string），不承载任何凭据值
+  { file: 'src/renderer/i18n/zhSettingsPrivacyReceipt.ts', name: 'ENV_SECRET', reason: 'i18n 文案键：出云掩码种类 id（ENV_SECRET）映射成隐私页回执里的白话种类名（string），不承载任何凭据值' },
+  { file: 'src/renderer/i18n/zhSettingsPrivacyReceipt.ts', name: 'GENERIC_API_KEY', reason: 'i18n 文案键：出云掩码种类 id（GENERIC_API_KEY）映射成隐私页回执里的白话种类名（string），不承载任何凭据值' },
+  { file: 'src/renderer/i18n/enSettingsPrivacyReceipt.ts', name: 'ENV_SECRET', reason: 'i18n 文案键：出云掩码种类 id（ENV_SECRET）映射成隐私页回执里的白话种类名（string），不承载任何凭据值' },
+  { file: 'src/renderer/i18n/enSettingsPrivacyReceipt.ts', name: 'GENERIC_API_KEY', reason: 'i18n 文案键：出云掩码种类 id（GENERIC_API_KEY）映射成隐私页回执里的白话种类名（string），不承载任何凭据值' },
 
   // ---- 设置/接入表单：apiKey 均为用户手输的表单态，写向 host，回显只走掩码/布尔 ----
   { file: 'src/renderer/services/modelSettings.ts', name: 'apiKey', reason: '原 App.tsx 的既有读取搬迁：从 settings 契约的 providerConfig.apiKey 填充 ModelConfig.apiKey，非新增凭据回传面' },

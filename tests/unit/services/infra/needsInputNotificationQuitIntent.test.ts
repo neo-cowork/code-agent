@@ -87,7 +87,7 @@ describe('needs-input 原生通知兜底（fallback B）', () => {
       id: platformMocks.broadcast.mock.calls[0][1].id,
       sessionId: 's1',
       title: '会议纪要',
-      body: '等你确认：操作',
+      body: '有一项操作等你确认',
     });
   });
 
@@ -174,7 +174,7 @@ describe('needs-input 原生通知兜底（fallback B）', () => {
     ]);
     expect(platformMocks.info).toHaveBeenCalledWith('Native needs-input notification skipped', {
       reason: 'dry-run',
-      id: expect.any(String), sessionId: 's1', title: '会议纪要', body: '等你确认：操作',
+      id: expect.any(String), sessionId: 's1', title: '会议纪要', body: '有一项操作等你确认',
     });
   });
 
@@ -192,7 +192,7 @@ describe('needs-input 原生通知兜底（fallback B）', () => {
     expect(nativeSender).toHaveBeenCalledTimes(1);
     expect(platformMocks.info).not.toHaveBeenCalledWith('Native needs-input notification skipped', {
       reason: 'dry-run',
-      id: expect.any(String), sessionId: 's1', title: '会议纪要', body: '等你确认：操作',
+      id: expect.any(String), sessionId: 's1', title: '会议纪要', body: '有一项操作等你确认',
     });
   });
 
@@ -207,7 +207,7 @@ describe('needs-input 原生通知兜底（fallback B）', () => {
     expect(nativeSender).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(nativeSender).toHaveBeenCalledExactlyOnceWith({
-      id: expect.any(String), sessionId: 's1', title: '会议纪要', body: '12 actions are waiting for your confirmation',
+      id: expect.any(String), sessionId: 's1', title: '会议纪要', body: 'Needs your approval: Write file and 11 more',
     });
     console.info('ASSERT 12→1:', JSON.stringify(nativeSender.mock.calls));
   });
@@ -221,11 +221,25 @@ describe('needs-input 原生通知兜底（fallback B）', () => {
     }
     for (let i = 0; i < 3; i++) notificationService.notifyNeedsInput({ sessionId: 's1', title: 'AskUserQuestion', body: 'raw' });
     await vi.advanceTimersByTimeAsync(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
-    expect(nativeSender).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 's1', body: '15 项操作等你确认' }));
+    expect(nativeSender).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 's1', body: '等你确认：写入文件，还有 14 项' }));
     notificationService.notifyNeedsInput({ sessionId: 's1', title: 'Write', body: 'raw', dedupeKey: 'later' });
     await vi.advanceTimersByTimeAsync(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
     expect(nativeSender).toHaveBeenCalledTimes(1);
     expect(platformMocks.info).toHaveBeenCalledWith('Native needs-input notification skipped', { reason: 'native-folded', sessionId: 's1' });
+  });
+
+  it.each([
+    ['zh', '等你确认：保存到记忆、写入文件、邮件：发送邮件，还有 1 项'],
+    ['en', 'Needs your approval: Save to memory, Write file, Mail: send an email and 1 more'],
+  ] as const)('four distinct actions show three named approvals and one more (%s)', async (language, body) => {
+    platformMocks.language = language;
+    setDaemonQuitIntent('background');
+    for (const tool of ['MemoryWrite', 'Write', 'mail_send', 'browser_action']) {
+      notificationService.notifyNeedsInput({ sessionId: 's1', title: 't', body: 'b', tool });
+    }
+    await vi.advanceTimersByTimeAsync(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+    expect(nativeSender).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body }));
+    console.info(`ASSERT four actions ${language}:`, JSON.stringify(nativeSender.mock.calls));
   });
 
   it.each(['zh', 'en'] as const)('three sessions keep their own title, action and click sessionId (%s)', async (language) => {
@@ -292,7 +306,7 @@ describe('needs-input 原生通知兜底（fallback B）', () => {
     notificationService.setNotificationSessionTitleResolver(async () => { throw new Error('lookup failed'); });
     notificationService.notifyNeedsInput({ sessionId: 'secret-id', title: 'mcp__internal', body: '/private/args', tool: 'unknown_internal_tool' });
     await vi.advanceTimersByTimeAsync(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
-    expect(nativeSender).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: language === 'en' ? 'Untitled task' : '未命名任务', body: language === 'en' ? 'Needs your approval: Action' : '等你确认：操作' }));
+    expect(nativeSender).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: language === 'en' ? 'Untitled task' : '未命名任务', body: language === 'en' ? 'An action is waiting for your approval' : '有一项操作等你确认' }));
   });
 
   it('clear and retract-all cancel timers and title lookups in flight', async () => {

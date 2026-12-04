@@ -1,3 +1,4 @@
+import { MCP_OAUTH_REGISTRATION_REJECTED_ERROR } from '@shared/ipc/schemas/mcp';
 import type { WorkbenchMcpRegistryItem } from './workbenchCapabilityRegistry';
 import type { zh } from '../i18n/zh';
 
@@ -41,6 +42,14 @@ function getStatusLabel(
   }
 }
 
+/** host 的稳定错误码换成用户文案；其余错误原样（存量）。 */
+export function localizeMcpServerError(
+  error: string | undefined,
+  labels: ConnectorCardStatusLabels,
+): string | undefined {
+  return error === MCP_OAUTH_REGISTRATION_REJECTED_ERROR ? labels.registrationRejected : error;
+}
+
 export function getConnectorCardPresentation(
   server: WorkbenchMcpRegistryItem,
   labels: ConnectorCardStatusLabels,
@@ -50,7 +59,7 @@ export function getConnectorCardPresentation(
   },
 ): { statusLabel: string; description?: string; title: string } {
   const connectionState = options?.connectionState ?? server.lifecycle.connectionState;
-  const description = server.description || server.error || undefined;
+  const description = server.description || localizeMcpServerError(server.error, labels) || undefined;
   const title = [options?.displayName || server.label, description].filter(Boolean).join('\n');
 
   return {

@@ -2,7 +2,7 @@
 // 「Approval request raised」审批溯源日志（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）
 // 判据：① 日志带脱敏 commandSummary（buildParkedArgsPreview 同源）/ decisionRuleIds
 //       （decisionTrace.steps 的 <layer>:<rule>，截 8 条，无 trace 时空数组）/ skillBoundary
-//       （skillName/allowedTools/strict，无 source）/ ledgerOrigin / reasonCode；
+//       （skillName/allowedTools/strict/source）/ ledgerOrigin / reasonCode；
 // ② origin（host 内部字段）不进 permission_request 事件、不进 pending_approvals 载荷；
 // ③ 无 origin / 无 decisionTrace 时字段退化为 null / []。
 // 全部走公开入口 OrchestratorPermissionIsland.requestPermission（真 orchestratorPermissions）。
@@ -170,7 +170,7 @@ describe('Approval request raised 审批溯源日志', () => {
       'permission_classifier:R:seven',
       'permission_classifier:R:eight',
     ]);
-    // ① skill 边界与执行器来源（SkillToolBoundary 上存在的字段，无 source）
+    // ① skill 边界与执行器来源（本用例的边界未提供 source）
     expect(log.skillBoundary).toEqual({ skillName: 'deploy-helper', allowedTools: ['Read', 'Grep'], strict: true });
     expect(log.ledgerOrigin).toBe('desktop');
     expect(log.reasonCode).toBe(PermissionRequestReason.ShellHighRisk);
@@ -178,6 +178,32 @@ describe('Approval request raised 审批溯源日志', () => {
     expect('origin' in event.data).toBe(false);
     expect('commandSummary' in event.data).toBe(false);
     expect('decisionRuleIds' in event.data).toBe(false);
+  });
+
+  it('日志保留 skillBoundary.source，事件与台账载荷不带 origin', async () => {
+    const events: PermissionEvent[] = [];
+    const { insert } = makeRepo();
+    const island = makeIsland(events, insert);
+    const skillBoundary = {
+      skillName: 'deploy-helper',
+      allowedTools: ['Read', 'Grep'],
+      strict: true,
+      source: 'user' as const,
+    };
+
+    const promise = island.requestPermission(
+      bashAskRequest('s-origin-source', { origin: { ...FULL_ORIGIN, skillBoundary } }),
+    );
+    const event = events.find((e) => e.type === 'permission_request');
+    if (!event) throw new Error('no permission_request event');
+    expect(island.handlePermissionResponse(event.data.id, 'deny')).toBe('delivered');
+    await promise;
+
+    expect(approvalRaisedLog().skillBoundary).toStrictEqual(skillBoundary);
+    expect('origin' in event.data).toBe(false);
+    expect(insert).toHaveBeenCalledOnce();
+    const payload = (insert.mock.calls[0] as unknown as [{ payload: ToolApprovalPayload }])[0].payload;
+    expect('origin' in payload).toBe(false);
   });
 
   it('无人值守停车路径：日志同样带全溯源，台账载荷与事件不带 origin（④）', async () => {

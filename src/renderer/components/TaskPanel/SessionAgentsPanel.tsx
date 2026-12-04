@@ -145,7 +145,7 @@ export const SessionAgentsPanel: React.FC = () => {
 
   const statusLabel = (row: AgentRow): string => {
     const labels = text.panel.status;
-    if (row.hold === 'approval') return labels.needsApproval;
+    if (row.hold === 'approval') return t.taskStatusPanels.runWorkbench.statusWaitingApproval;
     const outcomeKey = row.outcomeKey;
     const label = outcomeKey ? t.outcomeWords[outcomeKey].badge.label : labels[row.status];
     if (row.status === 'failed') {
@@ -283,10 +283,10 @@ export const SessionAgentsPanel: React.FC = () => {
                     <span
                       data-testid={`agents-panel-status-${row.key}`}
                       className={`text-[10px] ${
-                        row.status === 'failed'
-                          ? 'text-badge-danger'
-                          : row.status === 'waiting'
-                            ? 'text-badge-warning'
+                        row.hold === 'approval' || row.status === 'waiting'
+                          ? 'text-badge-warning'
+                          : row.status === 'failed'
+                            ? 'text-badge-danger'
                             : 'text-zinc-500'
                       }`}
                     >

@@ -13,6 +13,32 @@ const USER_REQUEST_OPEN = '<user_request>';
 const USER_REQUEST_CLOSE = '</user_request>';
 
 /**
+ * 所有可能拼进用户消息模型面 turnSystemContext 的系统块开始标签登记表。
+ * 标准信封由 extractScaffoldedRequest 按行首 <user_request> … 末尾 </user_request> 拆回；
+ * </user_request> 后被追加文本时，再按本表兜底剥掉原话范围之外的 `<tag…>…</tag>`。
+ */
+export const TURN_SCAFFOLD_BLOCK_TAGS = [
+  '<background_capability_stats>',
+  '<background_task_hidden_wake>',
+  '<design_acceptance_contract_json>',
+  '<design_brief_json>',
+  '<design_canvas>',
+  '<design_code_handoff_json>',
+  '<design_self_critique>',
+  '<live_preview_selection>',
+  '<live_voice_permission_notice>',
+  '<morning_brief_save_draft>',
+  '<referenced_artifact>',
+  '<referenced_session>',
+  '<repeated_workarounds>',
+  '<role_assets>',
+  '<schedule_task_draft>',
+  '<session_command_center>',
+  '<turn_workbench_context>',
+  '<voice_input_context>',
+] as const;
+
+/**
  * 定位包装体真正的开始标签：必须独占一行的行首（整条消息的开头，或紧跟换行符）。
  * wrapWithTurnSystemContext 写出的开始标签永远在行首（`\n\n<user_request>\n`）；
  * 而 prose 行中提到的同名标签不算——真机实录（realrun35 / FB-596）：候选能力块的

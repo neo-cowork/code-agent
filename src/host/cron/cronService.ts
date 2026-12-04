@@ -56,6 +56,7 @@ import { CronCloudRuntime } from './cronCloudRuntime';
 import { CloudNotConfiguredError } from './cronCloudErrors';
 import { CronEventTrigger, assertEventScheduleConstraints, hasExplicitChatListenBinding } from './cronEventTrigger';
 import { buildCronRuntimeScheduleState, type ActiveJob } from './cronRuntimeScheduleState';
+import { buildCronServiceStats } from './cronServiceStats';
 import { CronWebhookRelay, assertWebhookScheduleCloudConfigured } from './cronWebhookRelay';
 import { runWebhookHookOp } from './cronWebhookHookOps';
 import { setChannelListenResolver } from '../channels/channelListenRegistry';
@@ -68,7 +69,7 @@ import {
   loadCronLastRunAt,
   loadRecentCronExecutions,
   markInterruptedCronExecutions,
-  mergeCronExecutionWindow,
+  mergeCronExecutionWindow, patchCachedCronExecutionResult,
   saveCronExecution,
   saveCronJob,
   upsertCronExecutionInMemory,
@@ -156,10 +157,10 @@ export class CronService implements Disposable {
           getDefinition: (jobId) => this.jobs.get(jobId)?.definition, updateJob: (jobId, updates) => this.updateJob(jobId, updates) });
         await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime, manualCloudRun);
         if (execution.status === 'completed') await this.deliverCronResult(definition, summary, execution.id);
-        notifyCronAgentExecution(definition, execution, this.failureNoticeGate);
+        notifyCronAgentExecution(definition, execution, this.failureNoticeGate, { manual: manualCloudRun });
         void this.notifyWakeOnJobCompleted(definition, execution);
       },
-      // 云端侧失败（云端调度器不可用）落库后发失败告警（FU1：无会话也发，见策略文件）。
+      // 云端注册、同步等失败不属于执行轮次，落库后发受冷却限制的告警。
       onFailureRecorded: (definition, execution) => notifyCronAgentExecution(definition, execution, this.failureNoticeGate),
     },
   );
@@ -193,7 +194,7 @@ export class CronService implements Disposable {
         getJobDefinitions: () => this.listJobs(),
         isJobInFlight: (jobId) => this.inFlightJobIds.has(jobId),
         executeEventJob: (definition, trigger, payloadBlock) =>
-          this.executeJob(definition, trigger, payloadBlock),
+          this.executeJob(definition, { trigger, eventPayloadBlock: payloadBlock }),
       },
     });
     this.cronEventTrigger.start();
@@ -570,7 +571,7 @@ export class CronService implements Disposable {
     const job = this.jobs.get(jobId);
     if (!job) return null;
 
-    return this.executeJob(job.definition);
+    return this.executeJob(job.definition, { manual: true });
   }
 
   // --------------------------------------------------------------------------
@@ -691,6 +692,8 @@ export class CronService implements Disposable {
     return merged;
   }
 
+  syncCachedExecutionResult(execution: CronJobExecution, result: unknown): void { patchCachedCronExecutionResult(this.executions, execution, result); }
+
   /**
    * Get the last execution for a job
    */
@@ -707,33 +710,8 @@ export class CronService implements Disposable {
    * Get service statistics
    */
   getStats(): CronServiceStats {
-    const allJobs = Array.from(this.jobs.values());
     // 执行统计读 DB 权威窗（getRecentExecutions 同源同默认 50 条，与「运行记录」tab 一致）：重启后 this.executions 为空曾显示 0%。只读不写回：连败停机仍只看本进程尾部。
-    const allExecutions = this.getRecentExecutions();
-    const successfulExecutions = allExecutions.filter((e) => e.status === 'completed').length;
-    const failedExecutions = allExecutions.filter((e) => e.status === 'failed').length;
-
-    return {
-      totalJobs: allJobs.length,
-      activeJobs: allJobs.filter((j) => j.definition.enabled).length,
-      jobsByStatus: {
-        pending: 0,
-        running: allExecutions.filter((e) => e.status === 'running').length,
-        completed: successfulExecutions,
-        failed: failedExecutions,
-        cancelled: allExecutions.filter((e) => e.status === 'cancelled').length,
-        paused: allJobs.filter((j) => !j.definition.enabled).length,
-        interrupted: allExecutions.filter((e) => e.status === 'interrupted').length,
-      },
-      totalExecutions: allExecutions.length,
-      successfulExecutions,
-      failedExecutions,
-      successRate: allExecutions.length > 0
-        ? (successfulExecutions / allExecutions.length) * 100
-        : 0,
-      totalHeartbeats: 0, // Heartbeats are handled separately
-      healthyHeartbeats: 0,
-    };
+    return buildCronServiceStats(Array.from(this.jobs.values(), (job) => job.definition), this.getRecentExecutions());
   }
 
   // --------------------------------------------------------------------------
@@ -858,8 +836,7 @@ export class CronService implements Disposable {
 
   private async executeJob(
     definition: CronJobDefinition,
-    trigger?: CronExecutionTrigger,
-    eventPayloadBlock?: string,
+    { trigger, eventPayloadBlock, manual }: { trigger?: CronExecutionTrigger; eventPayloadBlock?: string; manual?: boolean } = {},
   ): Promise<CronJobExecution> {
     const execution: CronJobExecution = {
       id: uuidv4(),
@@ -976,7 +953,7 @@ export class CronService implements Disposable {
         // 定时 agent 任务执行完成后发系统通知，点通知跳到生成的 session。
         // 停用的那一趟只发停用通知（已含最后错误与出路）——同一笔失败再叠一条
         // 失败告警就是一次失败两条通知（R2 审查 Nit-1）。
-        if (!disableNotified) notifyCronAgentExecution(definition, execution, this.failureNoticeGate);
+        if (!disableNotified) notifyCronAgentExecution(definition, execution, this.failureNoticeGate, { manual });
       }
       this.inFlightJobIds.delete(definition.id);
     }
@@ -1073,10 +1050,11 @@ export class CronService implements Disposable {
       case 'role-wake': {
         // 角色主动性：cadence 到点 → 完整醒来循环（内部文档）
         const { wakeRole } = await import('../services/roleAssets/roleProactivity');
+        const { requireUnpausedWakeResult } = await import('../services/roleAssets/wakeRunGuard');
         const wakeStartedAt = new Date().toISOString();
         // 只计量不设闸：role-wake 历史上不吃 maxRunBudget（本单不扩权），外层闸仍是全局预算池。
         const costMeter = createCronRunCostMeterForExecution(undefined, executionId);
-        const wakeResult = await costMeter.run(() => wakeRole(action.roleId, 'cadence')).catch((error: unknown) => {
+        const wakeResult = await costMeter.run(() => wakeRole(action.roleId, 'cadence')).then(requireUnpausedWakeResult).catch((error: unknown) => {
           attachCronRunCost(error, costMeter);
           throw error;
         });

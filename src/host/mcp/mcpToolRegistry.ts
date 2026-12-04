@@ -11,6 +11,7 @@ import {
 // MCP Tool Registry - 工具/资源/提示的发现、注册和调用
 // ============================================================================
 import type { ToolDefinition, ToolResult } from '../../shared/contract';
+import type { McpAppToolCallObserver } from './mcpClientHelpers';
 import { createLogger } from '../services/infra/logger';
 import { maskSensitiveData } from '../security';
 import { INTERACTION_TIMEOUTS, MCP_TIMEOUTS } from '../../shared/constants';
@@ -55,6 +56,7 @@ interface MCPToolRegistryCallOptions {
   abortSignal?: AbortSignal;
   /** 会话 ID（GAP-009: 超阈值输出落盘到 session 临时目录） */
   sessionId?: string;
+  app?: McpAppToolCallObserver;
 }
 
 interface InteractionAwareRequestOptions {
@@ -570,44 +572,51 @@ export class MCPToolRegistry {
    * 命名格式：mcp__serverName__toolName（双下划线，与 Claude Code 一致）
    */
   getToolDefinitions(): ToolDefinition[] {
-    return this.tools.filter((tool) => !isRawCuaToolHidden(tool.serverName) && isMcpToolVisibleToModel(tool)).map((tool) => {
-      const permission =
+    return this.tools.filter((tool) => !isRawCuaToolHidden(tool.serverName) && isMcpToolVisibleToModel(tool))
+      .map((tool) => this.toToolDefinition(tool));
+  }
+
+  getAppToolDefinition(tool: MCPTool): ToolDefinition {
+    return this.toToolDefinition(tool);
+  }
+
+  private toToolDefinition(tool: MCPTool): ToolDefinition {
+    const permission =
+      tool.serverName === CUA_DRIVER_SERVER_NAME
+        ? mapCuaToolPermission(tool.name)
+        : mapMCPAnnotationsToPermission(tool.annotations);
+    const outputSchema = { type: 'string' } as const;
+    const def: ToolDefinition & { metadata?: {
+      annotations?: MCPToolAnnotations;
+      execution?: MCPToolExecution;
+      serverTaskCapabilities?: MCPServerTaskCapabilities;
+    } } = {
+      name: `mcp__${tool.serverName}__${tool.name}`,
+      // N-CUA-SCREEN-GUARDS-LADDER：cua-driver 三个入口工具挂能力阶梯后缀
+      // （connectors/browser 优先，屏幕控制最后），与 V2 computer_use 描述同源。
+      description: `[MCP:${tool.serverName}] ${tool.description}${
         tool.serverName === CUA_DRIVER_SERVER_NAME
-          ? mapCuaToolPermission(tool.name)
-          : mapMCPAnnotationsToPermission(tool.annotations);
-      const outputSchema = { type: 'string' } as const;
-      const def: ToolDefinition & { metadata?: {
-        annotations?: MCPToolAnnotations;
-        execution?: MCPToolExecution;
-        serverTaskCapabilities?: MCPServerTaskCapabilities;
-      } } = {
-        name: `mcp__${tool.serverName}__${tool.name}`,
-        // N-CUA-SCREEN-GUARDS-LADDER：cua-driver 三个入口工具挂能力阶梯后缀
-        // （connectors/browser 优先，屏幕控制最后），与 V2 computer_use 描述同源。
-        description: `[MCP:${tool.serverName}] ${tool.description}${
-          tool.serverName === CUA_DRIVER_SERVER_NAME
-          && CUA_SCREEN_LADDER_ENTRY_TOOLS.has(tool.name)
-            ? ` ${CUA_SCREEN_LADDER_TOOL_SUFFIX}`
-            : ''
-        }`,
-        inputSchema: tool.inputSchema as ToolDefinition['inputSchema'],
-        // MCP content/structuredContent is normalized into the string observation
-        // consumed by Neo's tool runtime, so the public definition must describe
-        // that actual boundary rather than the server's pre-normalization payload.
-        outputSchema,
-        ...permission,
+        && CUA_SCREEN_LADDER_ENTRY_TOOLS.has(tool.name)
+          ? ` ${CUA_SCREEN_LADDER_TOOL_SUFFIX}`
+          : ''
+      }`,
+      inputSchema: tool.inputSchema as ToolDefinition['inputSchema'],
+      // MCP content/structuredContent is normalized into the string observation
+      // consumed by Neo's tool runtime, so the public definition must describe
+      // that actual boundary rather than the server's pre-normalization payload.
+      outputSchema,
+      ...permission,
+    };
+    assertSupportedJsonSchema(outputSchema, `${def.name}.outputSchema`);
+    const taskCapabilities = this.serverTaskCapabilities.get(tool.serverName);
+    if (tool.annotations || tool.execution || taskCapabilities) {
+      def.metadata = {
+        ...(tool.annotations ? { annotations: tool.annotations } : {}),
+        ...(tool.execution ? { execution: tool.execution } : {}),
+        ...(taskCapabilities ? { serverTaskCapabilities: taskCapabilities } : {}),
       };
-      assertSupportedJsonSchema(outputSchema, `${def.name}.outputSchema`);
-      const taskCapabilities = this.serverTaskCapabilities.get(tool.serverName);
-      if (tool.annotations || tool.execution || taskCapabilities) {
-        def.metadata = {
-          ...(tool.annotations ? { annotations: tool.annotations } : {}),
-          ...(tool.execution ? { execution: tool.execution } : {}),
-          ...(taskCapabilities ? { serverTaskCapabilities: taskCapabilities } : {}),
-        };
-      }
-      return def;
-    });
+    }
+    return def;
   }
 
   /**
@@ -715,6 +724,7 @@ export class MCPToolRegistry {
     });
 
     try {
+      options.app?.beforeCall();
       const result = await client.callTool({
         name: toolName,
         arguments: args,
@@ -729,6 +739,7 @@ export class MCPToolRegistry {
         resetTimeoutOnProgress: true,
       });
 
+      options.app?.onResult(result);
       logger.info(`MCP tool completed: ${serverName}/${toolName}`, { duration: Date.now() - startTime });
 
       // 转换结果
@@ -777,6 +788,7 @@ export class MCPToolRegistry {
     client: Client,
     startTime: number,
     abortSignal?: AbortSignal,
+    app?: McpAppToolCallObserver,
   ): Promise<ToolResult | null> {
     if (abortSignal?.aborted) {
       return buildCancelledToolResult(toolCallId, startTime);
@@ -788,6 +800,7 @@ export class MCPToolRegistry {
     );
 
     try {
+      app?.beforeCall();
       const retryResult = await client.callTool(
         { name: toolName, arguments: args, _meta: activeMcpRequestMeta() },
         {
@@ -798,6 +811,7 @@ export class MCPToolRegistry {
         },
       );
 
+      app?.onResult(retryResult);
       logger.info(`MCP tool retry succeeded: ${serverName}/${toolName}`);
 
       let output = '';

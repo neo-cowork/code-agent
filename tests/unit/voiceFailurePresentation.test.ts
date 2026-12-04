@@ -126,8 +126,8 @@ describe('语音派活失败文案出口', () => {
 
 describe('task recovery detail has human copy in both languages', () => {
   it.each([
-    ['zh', '「删文件」已经 2 小时没有进展，可能中途异常退出，我已把它标记为失败。'],
-    ['en', '“删文件” has made no progress for 2 hours and may have stopped unexpectedly. I’ve marked it as failed.'],
+    ['zh', '「删文件」已经 2 小时没有进展，可能中途异常退出，我已把它标记为失败。可以重试。'],
+    ['en', '“删文件” has made no progress for 2 hours and may have stopped unexpectedly. I’ve marked it as failed. You can retry it.'],
   ] as const)('%s contains no scheduling jargon', (locale, expected) => {
     const detail = formatSessionTaskSlotRecoveryDetail({ taskLabel: '删文件', occupiedMs: 7_200_000, locale });
     expect(detail).toBe(expected);

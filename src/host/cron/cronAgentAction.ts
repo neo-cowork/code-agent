@@ -25,7 +25,13 @@ import { buildCronAgentRunOptions } from './cronAgentRoleContext';
 import { BACKGROUND_AGENT_EVENT_FILTER } from '../protocol/events/eventFilter';
 import type { AgentRunOptions } from '../research/types';
 import { appendCronAgentExpertThreadReceipt } from './cronAgentExpertThreadReceipt';
-import { buildCronAgentPrompt, CRON_NO_WORKING_FOLDER_NOTICE, truncateUtf8Snapshot } from './cronAgentPrompt';
+import {
+  buildCronAgentPrompt,
+  CRON_NO_WORKING_FOLDER_NOTICE,
+  CRON_NO_WORKING_FOLDER_NOTICE_EN,
+  resolveCronReplyLanguage,
+  truncateUtf8Snapshot,
+} from './cronAgentPrompt';
 import { beginArtifactRefresh, finishArtifactRefresh } from './artifactStandingRefresh';
 import { runWithCronJobBudget } from './cronExecutionPolicy';
 import { attachCronRunCost, createCronRunCostMeterForExecution, cronFlatFeeForModel } from './cronRunCostMeter';
@@ -113,6 +119,10 @@ export async function executeCronAgentAction(
     }
   }
 
+  // K2：preapprove 的发起话只认用户写的提示词正文——拼进同条消息的上轮快照（模型写的）
+  // 与事件载荷（外部来的）不算；HEARTBEAT.md 装载的任务出自工作区文件（agent 可写），不声明。
+  const initiatingUserText = ctx?.heartbeatTask ? undefined : action.prompt;
+
   // 核心 CLI 连接器（飞书 / 腾讯会议）：先刷新登录状态。确认未登录则不建会话、不调模型。
   // 探测超时或失败则照常跑，避免一份过期的「未登录」缓存把任务永久跳过。
   const connectorPrecheck = await refreshLostCoreCliConnectors(action.roleId);
@@ -178,6 +188,9 @@ export async function executeCronAgentAction(
   // 与 readOnly 会话档双保险。必须在 sendMessage 前标注。
   const optInPersonalSkillIds = normalizePersonalSkillIds(action.allowedPersonalSkillIds);
   const timeZone = definition.schedule.type === 'cron' ? definition.schedule.timezone : undefined;
+  const noWorkingFolderNotice = resolveCronReplyLanguage(action.prompt) === 'en'
+    ? CRON_NO_WORKING_FOLDER_NOTICE_EN
+    : CRON_NO_WORKING_FOLDER_NOTICE;
   const previousSnapshot = ctx?.[CRON_AGENT_SNAPSHOT.CONTEXT_KEY];
   const snapshotTrackingEnabled = ctx?.[CRON_AGENT_SNAPSHOT.ENABLED_KEY] === true;
   // external_event（业务事件监听）任务：无 <cron_alert> = 无新料 = 本次安静。
@@ -197,7 +210,7 @@ export async function executeCronAgentAction(
   };
   agentRunOptions.systemInstructions = [
     UNATTENDED_TRUST_NOTICE,
-    ...(cronSession.workingDirectory ? [] : [CRON_NO_WORKING_FOLDER_NOTICE]),
+    ...(cronSession.workingDirectory ? [] : [noWorkingFolderNotice]),
   ];
 
   let result: unknown; let finalAssistantText = '';
@@ -224,7 +237,7 @@ export async function executeCronAgentAction(
           timeZone, action.allowedPersonalSkillIds)
           + (eventPayloadBlock === undefined ? '' : `\n\n${eventPayloadBlock}`),
         undefined,
-        agentRunOptions,
+        { ...agentRunOptions, initiatingUserText },
         eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
       );
       result = await runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(

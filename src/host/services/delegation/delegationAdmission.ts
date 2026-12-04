@@ -387,17 +387,18 @@ export function admitDelegation(
     sessionId: targetSessionId ?? undefined,
     hostWorkspaceRoot: snapshot.hostWorkspaceRoot,
   });
-  const submissionKey = deriveSubmissionKey({
-    originSessionId: snapshot.originSessionId,
-    originTurnId: snapshot.originTurnId,
-    action: call.action,
-    targetIdentity,
-  });
   const actionFingerprint = deriveActionFingerprint({
     action: call.action,
     targetIdentity,
     content: call.content ?? '',
     attachmentRefs: [],
+  });
+  const submissionKey = deriveSubmissionKey({
+    originSessionId: snapshot.originSessionId,
+    originTurnId: snapshot.originTurnId,
+    action: call.action,
+    targetIdentity,
+    actionFingerprint,
   });
 
   const existing = snapshot.existingDelegation;
@@ -459,17 +460,18 @@ function admitChainOperation(
   }
 
   const targetIdentity = delegationTargetIdentity({ action: call.action, delegationId: call.delegationId });
-  const submissionKey = deriveSubmissionKey({
-    originSessionId: snapshot.originSessionId,
-    originTurnId: snapshot.originTurnId,
-    action: call.action,
-    targetIdentity,
-  });
   const actionFingerprint = deriveActionFingerprint({
     action: call.action,
     targetIdentity,
     content: call.content ?? '',
     attachmentRefs: [],
+  });
+  const submissionKey = deriveSubmissionKey({
+    originSessionId: snapshot.originSessionId,
+    originTurnId: snapshot.originTurnId,
+    action: call.action,
+    targetIdentity,
+    actionFingerprint,
   });
 
   if (call.action === 'correct' || call.action === 'resume') {

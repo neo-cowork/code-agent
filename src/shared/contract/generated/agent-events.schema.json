@@ -1112,6 +1112,29 @@
         "parentToolUseId": {
           "type": "string"
         },
+        "backgroundLane": {
+          "type": "boolean",
+          "const": true
+        },
+        "backgroundTask": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "outsideAgentTurn": {
+          "type": "boolean",
+          "const": true
+        },
         "sourceMessageId": {
           "type": "string"
         },
@@ -1438,6 +1461,9 @@
         "riskClass": {
           "type": "string",
           "const": "external"
+        },
+        "handback": {
+          "type": "boolean"
         },
         "decisionTrace": {
           "$ref": "#/$defs/__schema5"
@@ -4725,7 +4751,8 @@
                 "type": "string",
                 "enum": [
                   "telemetry-distilled",
-                  "llm-review"
+                  "llm-review",
+                  "user-described"
                 ]
               }
             },

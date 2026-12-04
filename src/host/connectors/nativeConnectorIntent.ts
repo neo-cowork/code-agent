@@ -24,7 +24,7 @@ const logger = createLogger('ContextAssembly');
 // 所以：英文单词一律带 \b，高频语境词要求明确 app/动作搭配。
 const NATIVE_CONNECTOR_INTENT_RES: ReadonlyArray<readonly [string, RegExp]> = [
   ['reminders', /提醒(?:事项|我)?|待办|\breminders?\b|\bto-?do\b|\bremind\s+me\b/i],
-  ['mail', /邮件|邮箱|草稿|\be-?mails?\b|\bmail\b|\bdraft\b/i],
+  ['mail', /邮件|邮箱|草稿|收件箱|发件箱|信箱|\be-?mails?\b|\bmail\b|\bdraft\b|\binbox(?:es)?\b|\bmailbox(?:es)?\b/i],
   ['calendar', /日程|日历|\bcalendar\b|\bschedule\s+(?:a|an|the)\s+(?:meeting|event)\b/i],
 ];
 

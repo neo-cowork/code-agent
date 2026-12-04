@@ -1,5 +1,5 @@
 // ============================================================================
-// 前台轮次丢弃 Bash 调用时的用户可见终态文案（zh/en）
+// 前台轮次拒绝调用时的用户可见终态文案（zh/en）
 // ============================================================================
 
 import { INABILITY_REPLY_CONTRACT } from '../inabilityReplyContract';
@@ -7,3 +7,8 @@ import { INABILITY_REPLY_CONTRACT } from '../inabilityReplyContract';
 export function formatForegroundShellDenialFinalMessage(locale: 'zh' | 'en'): string {
   return INABILITY_REPLY_CONTRACT[locale].finalMessage;
 }
+
+export const foregroundDelegationDenialFinalMessage = {
+  zh: '这件事没有交给后台去做，相关内容没有改动。',
+  en: 'This was not handed to a background task, and nothing was changed.',
+} as const;

@@ -553,6 +553,44 @@ export const CRON_PUSH_NOTES = [
 export type CronPushNote = (typeof CRON_PUSH_NOTES)[number];
 
 /**
+ * Unattended approval denial recorded when a parked approval times out after
+ * the degrade window and the cron run continues to completion.
+ */
+export interface UnattendedApprovalDenial {
+  /** Original pending_approvals row id so the user can approve and re-run this step once. */
+  approvalId?: string;
+  tool: string;
+  argsPreview?: string;
+  requestedAt: number;
+  code: string;
+}
+
+type DeniedApprovalReplayStatus = 'succeeded' | 'failed';
+
+/** Supplementary outcome persisted on the execution record after one-shot replay. */
+export interface DeniedApprovalReplayResult {
+  approvalId: string;
+  tool: string;
+  status: DeniedApprovalReplayStatus;
+  executedAt: number;
+  output?: string;
+  error?: string;
+}
+
+type DeniedApprovalReplayUnavailableReason =
+  | 'not_found'
+  | 'excluded_tool'
+  | 'args_unavailable'
+  | 'ledger_missing'
+  | 'fingerprint_mismatch'
+  | 'working_directory_unavailable';
+
+export type DeniedApprovalReplayOutcome =
+  | { status: 'executed'; replay: DeniedApprovalReplayResult }
+  | { status: 'already_replayed'; replay?: DeniedApprovalReplayResult }
+  | { status: 'unavailable'; reason: DeniedApprovalReplayUnavailableReason };
+
+/**
  * Heartbeat configuration
  */
 export interface HeartbeatConfig {
@@ -685,6 +723,8 @@ export interface CronServiceStats {
   failedExecutions: number;
   /** Success rate percentage */
   successRate: number;
+  /** Success rate after accounting for local runs that reported an incomplete outcome. */
+  outcomeSuccessRate?: number;
   /** Total heartbeats */
   totalHeartbeats: number;
   /** Healthy heartbeats */

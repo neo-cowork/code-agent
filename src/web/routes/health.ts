@@ -3,6 +3,7 @@ import { WEB_BOOT_CHALLENGE } from '../../shared/constants/webServer';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { IPC_CHANNELS } from '../../shared/ipc';
+import { CLIENT_INSTANCE_ID_QUERY } from '../../shared/ipc/clientInstance';
 import type { HandlerFn } from '../electronMock';
 import {
   getSSEStreamCursor,
@@ -114,7 +115,10 @@ export function createHealthRouter(deps: HealthDeps): Router {
       'Cache-Control': 'no-cache',
       'Connection': 'keep-alive',
     });
-    registerSSEClient(res, isCurrentUserAdmin());
+    const clientInstanceId = typeof _req.query[CLIENT_INSTANCE_ID_QUERY] === 'string'
+      ? _req.query[CLIENT_INSTANCE_ID_QUERY]
+      : undefined;
+    registerSSEClient(res, isCurrentUserAdmin(), clientInstanceId);
 
     // ADR-010 #6: 客户端重连时通过 Last-Event-ID header 或 lastEventId query 带上
     // 已见过的最大事件 id，服务端用 replay buffer 补发断线窗口内错过的事件。
