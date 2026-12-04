@@ -42,7 +42,7 @@ import {
 const logger = createLogger('DeliverableDiskCheck');
 
 /** 声称产物的动词；词表与 postLaunchSignals.CLAIM_VERB_PATTERN 同源，另补「已交付/交付了」。 */
-const CLAIM_VERB_PATTERN = /已(?:写入|创建|生成|保存|落盘|交付)|写到|保存到|生成了|交付了|created|wrote|written to|saved to|generated/i;
+const CLAIM_VERB_PATTERN = /已(?:写入|创建|生成|保存|落盘|交付|完成)|写到|保存到|生成了|交付了|created|wrote|written to|saved to|generated/i;
 
 /**
  * 引号/反引号包住的路径（容忍空格与中文——「已保存为 `周报 最终版.md`」这种形状只有
@@ -135,7 +135,7 @@ function extractClaimedDeliverablePaths(text: string): string[] {
     .replace(/[a-zA-Z][\w.-]*:\d+\S*/g, ' ')
     .replace(/```[\s\S]*?```/g, '\n')
     // 交付动词与紧随其后的文件位置常被逗号隔开，其他子句仍保持独立。
-    .replace(/[，,]\s*(?=(?:文件|文档|产物)(?:位置|路径|在|为|：|:))/g, ' ');
+    .replace(/[，,]\s*(?=(?:文件|文档|产物)(?:位置|路径|在|是|为|：|:))/g, ' ');
   const found: string[] = [];
   for (const clause of prose.split(CLAUSE_BOUNDARY)) {
     if (!CLAIM_VERB_PATTERN.test(clause) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
