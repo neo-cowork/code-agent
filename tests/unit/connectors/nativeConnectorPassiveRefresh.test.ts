@@ -189,6 +189,103 @@ describe('native connector passive refresh and Reminders dialog budget', () => {
     expect(osSeam.observedExec).toEqual([]);
   });
 
+  it('withholds cached ready while the target app has quit (-600 not_running) after an earlier successful check for Mail and Reminders, keeping a confirmed-grant control and never spawning osascript on refresh', async () => {
+    await mailConnector.execute('probe_access', {});
+    await remindersConnector.execute('probe_access', {});
+    expect(await mailConnector.getStatus()).toMatchObject({ connected: true, readiness: 'ready', detailCode: 'ready' });
+    expect(await remindersConnector.getStatus()).toMatchObject({ connected: true, readiness: 'ready', detailCode: 'ready' });
+
+    // Mail's target has quit: the passive bridge can only answer -600, so a revoke or reset while it was closed is
+    // invisible. Reminders keeps its grant confirmed by the system (control).
+    osSeam.observedExec = [];
+    osSeam.passiveCalls = [];
+    osSeam.automation[AUTOMATION_BUNDLE_IDS.mail] = -600;
+    const quitMail = await mailConnector.getStatus();
+    const controlReminders = await remindersConnector.getStatus();
+
+    expect(quitMail).toMatchObject({ connected: false, readiness: 'unchecked', detailCode: 'unchecked' });
+    expect(quitMail.checkedAt).toBeUndefined();
+    expect(quitMail.errorCode).toBeUndefined();
+    expect(quitMail.noAccessibleItems).toBeUndefined();
+    expect(quitMail.actions).toEqual(['repair_permissions', 'disconnect', 'remove']);
+    expect(controlReminders).toMatchObject({ connected: true, readiness: 'ready', detailCode: 'ready' });
+    expect(osSeam.passiveCalls).toEqual([
+      `automation:${AUTOMATION_BUNDLE_IDS.mail}`,
+      `automation:${AUTOMATION_BUNDLE_IDS.reminders}`,
+    ]);
+    // Passive status refresh never spawns osascript.
+    expect(osSeam.observedExec).toEqual([]);
+
+    // On-demand consumers read the same withheld state; Check launches the app and answers the access question for real.
+    expect(mailConnector.getCachedStatus!()).toMatchObject({ connected: false, readiness: 'unchecked', detailCode: 'unchecked' });
+    osSeam.scripts.Mail = {
+      stdout: 'Work\nPersonal',
+      onSettle: () => {
+        osSeam.automation[AUTOMATION_BUNDLE_IDS.mail] = 0;
+      },
+    };
+    await mailConnector.execute('probe_access', {});
+    expect(await mailConnector.getStatus()).toMatchObject({ connected: true, readiness: 'ready', detailCode: 'ready' });
+
+    // Reminders' target has quit; Mail keeps its grant confirmed by the system (control).
+    osSeam.observedExec = [];
+    osSeam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -600;
+    const controlMail = await mailConnector.getStatus();
+    const quitReminders = await remindersConnector.getStatus();
+
+    expect(quitReminders).toMatchObject({ connected: false, readiness: 'unchecked', detailCode: 'unchecked' });
+    expect(quitReminders.checkedAt).toBeUndefined();
+    expect(controlMail).toMatchObject({ connected: true, readiness: 'ready', detailCode: 'ready' });
+    expect(osSeam.observedExec).toEqual([]);
+
+    // The target runs again and the system confirms the grant: the earlier real check stands again, still with no script.
+    osSeam.automation[AUTOMATION_BUNDLE_IDS.reminders] = 0;
+    expect(await remindersConnector.getStatus()).toMatchObject({ connected: true, readiness: 'ready', detailCode: 'ready' });
+    expect(osSeam.observedExec).toEqual([]);
+  });
+
+  it('keeps explicit denial and genuine timeout under -600 because a target that is not running carries no evidence against them', async () => {
+    // Explicit denial on Mail survives the target quitting.
+    osSeam.automation[AUTOMATION_BUNDLE_IDS.mail] = -1743;
+    expect(await mailConnector.getStatus()).toMatchObject({
+      readiness: 'failed',
+      detailCode: 'automation_not_authorized',
+      errorCode: 'not_authorized',
+    });
+    osSeam.automation[AUTOMATION_BUNDLE_IDS.mail] = -600;
+    expect(await mailConnector.getStatus()).toMatchObject({
+      connected: false,
+      readiness: 'failed',
+      detailCode: 'automation_not_authorized',
+      errorCode: 'not_authorized',
+    });
+
+    // Genuine no-answer timeout on Reminders (undecided throughout the dialog budget) survives the target quitting.
+    vi.useFakeTimers();
+    osSeam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -1744;
+    osSeam.scripts.Reminders = { delayMs: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS + 5_000 };
+    const timeoutPromise = remindersConnector.execute('probe_access', {}).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    await vi.advanceTimersByTimeAsync(APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS);
+    expect(await timeoutPromise).toMatchObject({ killed: true, signal: 'SIGTERM' });
+
+    osSeam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -600;
+    expect(await remindersConnector.getStatus()).toMatchObject({
+      connected: false,
+      readiness: 'failed',
+      detailCode: 'timeout',
+      errorCode: undefined,
+    });
+
+    // A never-checked connector is neither promoted nor touched by -600.
+    resetMailConnectorReadiness();
+    osSeam.observedExec = [];
+    expect(await mailConnector.getStatus()).toMatchObject({ connected: false, readiness: 'unchecked', detailCode: 'unchecked' });
+    expect(osSeam.observedExec).toEqual([]);
+  });
+
   it('uses the 90s permission-dialog budget on first undecided Reminders check so delayed -1743 is not_authorized, while preserving genuine timeout', async () => {
     vi.useFakeTimers();
 

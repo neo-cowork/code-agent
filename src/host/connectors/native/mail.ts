@@ -72,6 +72,10 @@ let mailProbeCheckedAt: number | undefined;
 // 最近一次探测拿到的账户列表是否为空（授权通过但 Mail 无账号）——getStatus 的
 // ready 分支作为 noAccessibleItems 结构化信号下发，渲染层不做文案匹配
 let mailProbeListEmpty = false;
+// A real check passed, but the latest passive reading could not confirm the grant: -600 means Mail is not running,
+// so a revoke or reset while it was closed looks exactly like a grant that still stands. The ready record is kept
+// but withheld until the system confirms the grant again or a Check answers for real.
+let mailGrantUnconfirmed = false;
 
 function clearMailReadinessState(): void {
   mailReadiness = initialMailReadiness();
@@ -79,6 +83,7 @@ function clearMailReadinessState(): void {
   mailProbeErrorCode = undefined;
   mailProbeCheckedAt = undefined;
   mailProbeListEmpty = false;
+  mailGrantUnconfirmed = false;
 }
 
 export function resetMailConnectorReadiness(): void {
@@ -96,6 +101,7 @@ async function syncMailPassiveAuthorization(): Promise<void> {
     mailProbeDetailCode = 'automation_not_authorized';
     mailProbeErrorCode = 'not_authorized';
     mailProbeListEmpty = false;
+    mailGrantUnconfirmed = false;
     return;
   }
   if (status === 'undecided') {
@@ -104,8 +110,16 @@ async function syncMailPassiveAuthorization(): Promise<void> {
     }
     return;
   }
-  if (status === 'granted' && mailProbeDetailCode === 'automation_not_authorized') {
-    clearMailReadinessState();
+  if (status === 'not_running') {
+    // No evidence either way: only a cached grant is withheld. Explicit denial and genuine failures keep their own.
+    mailGrantUnconfirmed = mailReadiness === 'ready';
+    return;
+  }
+  if (status === 'granted') {
+    mailGrantUnconfirmed = false;
+    if (mailProbeDetailCode === 'automation_not_authorized') {
+      clearMailReadinessState();
+    }
   }
 }
 
@@ -124,7 +138,7 @@ function buildMailStatus(capabilities: string[]): ConnectorStatus {
     };
   }
 
-  if (mailReadiness === 'ready') {
+  if (mailReadiness === 'ready' && !mailGrantUnconfirmed) {
     return {
       connected: true,
       readiness: 'ready',
@@ -422,6 +436,7 @@ async function probeMailAccess(): Promise<MailAccountItem[]> {
   try {
     const accounts = await listAccounts();
     mailReadiness = 'ready';
+    mailGrantUnconfirmed = false;
     mailProbeCheckedAt = Date.now();
     mailProbeDetailCode = undefined;
     mailProbeErrorCode = undefined;

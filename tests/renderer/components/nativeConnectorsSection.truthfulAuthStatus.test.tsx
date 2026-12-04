@@ -440,6 +440,94 @@ describe('NativeConnectorsSection truthful authorization status via production c
     process.stdout.write(`② visible after reset: cal=${resetCal.textContent} | rem=${resetRem.textContent} | mailControl=${stillGrantedMail.textContent}\n`);
   });
 
+  it('② (r1) replaces the previous Available · access allowed with Unchecked once the Mail and Reminders targets answer -600, on return to the cards and through Check, keeping a confirmed-grant control and running no script on refresh', async () => {
+    seam.locale = 'zh';
+    const callRoute = wireProductionConnectorRoute();
+
+    // Earlier successful check through the production probe route:
+    await callRoute('probe', { connectorId: 'mail' });
+    await callRoute('probe', { connectorId: 'reminders' });
+
+    render(React.createElement(NativeConnectorsSection, { presentation: 'grid' }));
+    for (const [id, name] of [['mail', '邮件'], ['reminders', '提醒事项']] as const) {
+      const card = await screen.findByTestId(`native-connector-card-${id}`);
+      expect(card.querySelector('.text-badge-success')?.textContent).toBe('可用');
+      expect(card.querySelector('p')?.textContent).toBe(`已允许访问${name}。`);
+      process.stdout.write(`②(r1) zh visible before[${id}]=${card.textContent}\n`);
+    }
+
+    // Both targets have quit, so the bridge can only answer -600 whether or not the grant still stands.
+    cleanup();
+    seam.observedExec = [];
+    seam.automation[AUTOMATION_BUNDLE_IDS.mail] = -600;
+    seam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -600;
+    const quitStatuses = (await callRoute('listStatuses')).data as ConnectorStatusSummary[];
+    process.stdout.write(`②(r1) zh listStatuses after -600=${JSON.stringify(quitStatuses)}\n`);
+    expect(seam.observedExec).toEqual([]);
+
+    // Returning to the cards remounts the real section; its refresh() is strictly passive.
+    render(React.createElement(NativeConnectorsSection, { presentation: 'grid' }));
+    for (const [id, name] of [['mail', '邮件'], ['reminders', '提醒事项']] as const) {
+      const card = await screen.findByTestId(`native-connector-card-${id}`);
+      expect(card.querySelector('.text-badge-info')?.textContent, `${id} badge`).toBe('未检查');
+      expect(card.querySelector('.text-badge-success')).toBeNull();
+      expect(card.querySelector('span.text-badge-danger'), `${id} failure badge`).toBeNull();
+      expect(card.querySelector('p')?.textContent, `${id} reason`).toBe(
+        zh.settings.nativeConnectors.grid.detailCode.unchecked.replaceAll('{name}', name),
+      );
+      expect(within(card).queryByRole('button', { name: '打开系统设置' }), `${id} settings button`).toBeNull();
+      process.stdout.write(`②(r1) zh visible after target quit[${id}]=${card.textContent}\n`);
+    }
+    expect(seam.observedExec).toEqual([]);
+
+    // Check launches Mail for real (dialog budget, since the answer is still pending) and restores Available;
+    // Reminders stays withheld, and Mail is now the confirmed-grant control.
+    seam.scripts.Mail = {
+      stdout: 'Work\nPersonal',
+      onSettle: () => {
+        seam.automation[AUTOMATION_BUNDLE_IDS.mail] = 0;
+      },
+    };
+    await act(async () => {
+      fireEvent.click(within(screen.getByTestId('native-connector-card-mail')).getByRole('button', { name: '检查' }));
+    });
+    expect(seam.observedExec).toEqual([{ cmd: 'osascript', app: 'Mail', timeout: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS }]);
+    const checkedMail = screen.getByTestId('native-connector-card-mail');
+    expect(checkedMail.querySelector('.text-badge-success')?.textContent).toBe('可用');
+    expect(checkedMail.querySelector('p')?.textContent).toBe('已允许访问邮件。');
+    const withheldReminders = screen.getByTestId('native-connector-card-reminders');
+    expect(withheldReminders.querySelector('.text-badge-info')?.textContent).toBe('未检查');
+    expect(withheldReminders.querySelector('p')?.textContent).toBe(
+      zh.settings.nativeConnectors.grid.detailCode.unchecked.replaceAll('{name}', '提醒事项'),
+    );
+    process.stdout.write(`②(r1) zh visible after Mail Check: mail=${checkedMail.textContent} | rem=${withheldReminders.textContent}\n`);
+
+    // Same withheld state in English.
+    cleanup();
+    seam.locale = 'en';
+    render(React.createElement(NativeConnectorsSection, { presentation: 'grid' }));
+    const enMail = await screen.findByTestId('native-connector-card-mail');
+    const enReminders = screen.getByTestId('native-connector-card-reminders');
+    expect(enMail.querySelector('.text-badge-success')?.textContent).toBe('Available');
+    expect(enMail.querySelector('p')?.textContent).toBe('Mail access allowed.');
+    expect(enReminders.querySelector('.text-badge-info')?.textContent).toBe('Unchecked');
+    expect(enReminders.querySelector('p')?.textContent).toBe(
+      en.settings.nativeConnectors.grid.detailCode.unchecked.replaceAll('{name}', 'Reminders'),
+    );
+    expect(within(enReminders).queryByRole('button', { name: 'Open System Settings' })).toBeNull();
+    process.stdout.write(`②(r1) en visible: mailControl=${enMail.textContent} | rem=${enReminders.textContent}\n`);
+
+    // The Reminders target runs again and the system confirms the grant: the card returns to Available on refresh.
+    cleanup();
+    seam.automation[AUTOMATION_BUNDLE_IDS.reminders] = 0;
+    render(React.createElement(NativeConnectorsSection, { presentation: 'grid' }));
+    const restoredReminders = await screen.findByTestId('native-connector-card-reminders');
+    expect(restoredReminders.querySelector('.text-badge-success')?.textContent).toBe('Available');
+    expect(restoredReminders.querySelector('p')?.textContent).toBe('Reminders access allowed.');
+    process.stdout.write(`②(r1) en visible after grant confirmed again: rem=${restoredReminders.textContent}\n`);
+    expect(seam.observedExec).toEqual([{ cmd: 'osascript', app: 'Mail', timeout: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS }]);
+  });
+
   it('③ classifies the first Reminders Don\'t Allow after the 15s ordinary deadline as not_authorized under the dialog budget, contrasting with a true no-answer timeout', async () => {
     vi.useFakeTimers();
     seam.locale = 'zh';

@@ -213,4 +213,54 @@ describe('connector.ipc handleListStatuses + handleProbeConnector truthful nativ
       errorCode: 'not_authorized',
     });
   });
+
+  it('withholds the previous ready state through listStatuses once the Mail and Reminders targets answer -600 after an earlier successful probe, keeping a confirmed-grant control and running no script on refresh', async () => {
+    const call = registerRoute();
+
+    // Earlier successful check through handleProbeConnector:
+    await call('probe', { connectorId: 'mail' });
+    await call('probe', { connectorId: 'reminders' });
+    const priorStatuses = (await call('listStatuses')).data as ConnectorStatusSummary[];
+    process.stdout.write(`②(r1) prior listStatuses after successful Check=${JSON.stringify(priorStatuses)}\n`);
+    for (const id of ['mail', 'reminders']) {
+      expect(priorStatuses.find((s) => s.id === id)).toMatchObject({ connected: true, readiness: 'ready', detailCode: 'ready' });
+    }
+
+    // Mail's target has quit (-600); Reminders keeps its grant confirmed by the system (control).
+    seam.observedExec = [];
+    seam.automation[AUTOMATION_BUNDLE_IDS.mail] = -600;
+    const mailQuitStatuses = (await call('listStatuses')).data as ConnectorStatusSummary[];
+    process.stdout.write(`②(r1) listStatuses after Mail target -600=${JSON.stringify(mailQuitStatuses)}\n`);
+    expect(seam.observedExec).toEqual([]);
+    const quitMail = mailQuitStatuses.find((s) => s.id === 'mail');
+    expect(quitMail).toMatchObject({ connected: false, readiness: 'unchecked', detailCode: 'unchecked' });
+    expect(quitMail?.checkedAt).toBeUndefined();
+    expect(quitMail?.errorCode).toBeUndefined();
+    expect(mailQuitStatuses.find((s) => s.id === 'reminders')).toMatchObject({ connected: true, readiness: 'ready', detailCode: 'ready' });
+
+    // Check launches Mail for real; then the Reminders target quits with Mail as the confirmed-grant control.
+    seam.scripts.Mail = {
+      stdout: 'Work\nPersonal',
+      onSettle: () => {
+        seam.automation[AUTOMATION_BUNDLE_IDS.mail] = 0;
+      },
+    };
+    await call('probe', { connectorId: 'mail' });
+    seam.observedExec = [];
+    seam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -600;
+    const remindersQuitStatuses = (await call('listStatuses')).data as ConnectorStatusSummary[];
+    process.stdout.write(`②(r1) listStatuses after Reminders target -600=${JSON.stringify(remindersQuitStatuses)}\n`);
+    expect(seam.observedExec).toEqual([]);
+    const quitReminders = remindersQuitStatuses.find((s) => s.id === 'reminders');
+    expect(quitReminders).toMatchObject({ connected: false, readiness: 'unchecked', detailCode: 'unchecked' });
+    expect(quitReminders?.checkedAt).toBeUndefined();
+    expect(remindersQuitStatuses.find((s) => s.id === 'mail')).toMatchObject({ connected: true, readiness: 'ready', detailCode: 'ready' });
+
+    // The Reminders target runs again and the system confirms the grant: ready again through the list route, no script.
+    seam.automation[AUTOMATION_BUNDLE_IDS.reminders] = 0;
+    const restoredStatuses = (await call('listStatuses')).data as ConnectorStatusSummary[];
+    process.stdout.write(`②(r1) listStatuses after grant confirmed again=${JSON.stringify(restoredStatuses)}\n`);
+    expect(restoredStatuses.find((s) => s.id === 'reminders')).toMatchObject({ connected: true, readiness: 'ready', detailCode: 'ready' });
+    expect(seam.observedExec).toEqual([]);
+  });
 });

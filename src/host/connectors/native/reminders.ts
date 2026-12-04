@@ -41,6 +41,10 @@ let remindersProbeCheckedAt: number | undefined;
 // 最近一次探测拿到的提醒列表是否为空（授权通过但无列表）——getStatus 的
 // ready 分支作为 noAccessibleItems 结构化信号下发，渲染层不做文案匹配
 let remindersProbeListEmpty = false;
+// A real check passed, but the latest passive reading could not confirm the grant: -600 means Reminders is not
+// running, so a revoke or reset while it was closed looks exactly like a grant that still stands. The ready record
+// is kept but withheld until the system confirms the grant again or a Check answers for real.
+let remindersGrantUnconfirmed = false;
 
 function clearRemindersReadinessState(): void {
   remindersReadiness = initialRemindersReadiness();
@@ -48,6 +52,7 @@ function clearRemindersReadinessState(): void {
   remindersProbeErrorCode = undefined;
   remindersProbeCheckedAt = undefined;
   remindersProbeListEmpty = false;
+  remindersGrantUnconfirmed = false;
 }
 
 export function resetRemindersConnectorReadiness(): void {
@@ -65,6 +70,7 @@ async function syncRemindersPassiveAuthorization(): Promise<void> {
     remindersProbeDetailCode = 'automation_not_authorized';
     remindersProbeErrorCode = 'not_authorized';
     remindersProbeListEmpty = false;
+    remindersGrantUnconfirmed = false;
     return;
   }
   if (status === 'undecided') {
@@ -73,13 +79,22 @@ async function syncRemindersPassiveAuthorization(): Promise<void> {
     }
     return;
   }
-  if (status === 'granted' && remindersProbeDetailCode === 'automation_not_authorized') {
-    clearRemindersReadinessState();
+  if (status === 'not_running') {
+    // No evidence either way: only a cached grant is withheld. Explicit denial and genuine failures keep their own.
+    remindersGrantUnconfirmed = remindersReadiness === 'ready';
+    return;
+  }
+  if (status === 'granted') {
+    remindersGrantUnconfirmed = false;
+    if (remindersProbeDetailCode === 'automation_not_authorized') {
+      clearRemindersReadinessState();
+    }
   }
 }
 
 function markRemindersReadReady(noAccessibleLists = false): void {
   remindersReadiness = 'ready';
+  remindersGrantUnconfirmed = false;
   remindersProbeCheckedAt = Date.now();
   remindersProbeDetailCode = undefined;
   remindersProbeErrorCode = undefined;
@@ -120,7 +135,7 @@ function buildRemindersStatus(capabilities: string[]): ConnectorStatus {
     };
   }
 
-  if (remindersReadiness === 'ready') {
+  if (remindersReadiness === 'ready' && !remindersGrantUnconfirmed) {
     return {
       connected: true,
       readiness: 'ready',
