@@ -1,11 +1,12 @@
 /* global process, console, fetch, localStorage, window, document, getComputedStyle */
-// Run with node --test after building Web and exporting NEO_MAIL_FAILURE_TRANSCRIPT
-// from tests/unit/connectors/mailFailureTranscript.test.ts.
+// Run with node --test after building Web and exporting the resolver transcripts from
+// tests/unit/connectors/mailFailureTranscript.test.ts. NEO_MAIL_FAILURE_TRANSCRIPT is either one JSON file,
+// replayed for both renderer languages, or a directory holding <host language>.json.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { closeSync, openSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -17,7 +18,17 @@ import { chromium } from 'playwright';
 const transcriptPath = process.env.NEO_MAIL_FAILURE_TRANSCRIPT;
 const output = process.env.NEO_MAIL_FAILURE_SHOTS;
 assert.ok(transcriptPath && output, 'Set NEO_MAIL_FAILURE_TRANSCRIPT and NEO_MAIL_FAILURE_SHOTS');
-const transcripts = new Map(JSON.parse(await readFile(transcriptPath, 'utf8')).map((entry) => [entry.call.id, entry]));
+const languages = ['zh', 'en'];
+const transcripts = new Map();
+for (const language of languages) {
+  const file = (await stat(transcriptPath)).isDirectory() ? path.join(transcriptPath, `${language}.json`) : transcriptPath;
+  for (const entry of JSON.parse(await readFile(file, 'utf8'))) transcripts.set(`${language}:${entry.call.id}`, entry);
+}
+const resultOf = (language, callId) => {
+  const entry = transcripts.get(`${language}:${callId}`);
+  assert.ok(entry, `No ${language} transcript for ${callId}`);
+  return entry;
+};
 const inbox = 'mail-inbox-denied';
 const mailboxes = 'mail-mailboxes-denied';
 const missing = 'mail-missing-mailbox';
@@ -38,7 +49,8 @@ const copy = {
     folded: '邮件未获授权：请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 控制邮件，然后重试。',
     summary: '邮件未获授权',
     detail: '请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 控制邮件，然后重试。',
-    missing: /^找不到指定的邮箱或账户/,
+    missing: '找不到指定的邮箱或账户：请在邮件应用中检查对应账户和邮箱是否存在后重试。',
+    reconnect: '这次还没读到所需数据，请在能力中心 > 连接器重新连接后再试。',
     noSummary: '暂无失败原因摘要，可展开详情查看记录',
     fallback: '这一步没有成功，展开可查看详情',
     toggle: '查看原始报错',
@@ -47,14 +59,17 @@ const copy = {
     folded: 'Mail is not authorized: allow Neo to control Mail in System Settings > Privacy & Security > Automation, then try again.',
     summary: 'Mail is not authorized',
     detail: 'Allow Neo to control Mail in System Settings > Privacy & Security > Automation, then try again.',
-    missing: /^Mailbox or account not found/,
+    missing: 'Mailbox or account not found: check that the account and mailbox exist in Mail, then try again.',
+    reconnect: 'I could not retrieve the data. Reconnect in Capability Hub > Connectors and try again.',
     noSummary: 'No failure summary is available; expand the details to inspect the record',
     fallback: 'This step did not succeed; expand for details',
     toggle: 'View original error',
   },
 };
+// Text written for the model must never reach the card, folded or expanded.
+const MODEL_GUIDANCE = /Translate only that sentence|Model guidance|Capability Hub|能力中心/;
 
-const sessionId = (locale, callId) => `${locale}-${callId}`;
+const sessionId = (language, callId) => `${language}-${callId}`;
 let baseURL;
 let browser;
 let server;
@@ -106,10 +121,10 @@ function seed(dbPath, workspace) {
     );
     let time = Date.now() - 60_000;
     db.exec('BEGIN');
-    for (const locale of Object.keys(prompts)) {
-      for (const [callId, prompt] of Object.entries(prompts[locale])) {
-        const { call, result } = transcripts.get(callId);
-        const id = sessionId(locale, callId);
+    for (const language of languages) {
+      for (const [callId, prompt] of Object.entries(prompts[language])) {
+        const { call, result } = resultOf(language, callId);
+        const id = sessionId(language, callId);
         assert.equal(result.toolCallId, call.id);
         const calls = JSON.stringify([call]);
         const results = JSON.stringify([result]);
@@ -121,11 +136,16 @@ function seed(dbPath, workspace) {
       }
     }
     db.exec('COMMIT');
-    const rows = db.prepare('SELECT session_id, tool_results FROM messages WHERE tool_results IS NOT NULL').all();
-    for (const { session_id: id, tool_results: results } of rows) {
-      const [result] = JSON.parse(results);
-      assert.deepEqual(result, transcripts.get(result.toolCallId).result);
-      console.log(JSON.stringify({ sessionId: id, tool_results: [result] }));
+    for (const row of db.prepare('SELECT id, title, status FROM sessions ORDER BY id').all()) {
+      console.log(JSON.stringify({ sqliteSession: row }));
+    }
+    const rows = db.prepare(
+      'SELECT id, session_id, role, tool_calls, tool_results, visibility, is_meta FROM messages WHERE tool_results IS NOT NULL ORDER BY id',
+    ).all();
+    for (const row of rows) {
+      const [result] = JSON.parse(row.tool_results);
+      assert.deepEqual(result, resultOf(row.session_id.slice(0, 2), result.toolCallId).result);
+      console.log(JSON.stringify({ sqliteRow: row }));
     }
   } finally {
     db.close();
@@ -175,18 +195,18 @@ async function dismissSetup(page) {
   }
 }
 
-async function open(page, locale, theme, callId) {
+async function open(page, language, theme, callId) {
   await page.goto(baseURL);
-  await page.evaluate(async ({ locale, theme }) => {
-    localStorage.setItem('code-agent-language', locale);
+  await page.evaluate(async ({ language, theme }) => {
+    localStorage.setItem('code-agent-language', language);
     // Match the onboarding Skip action in this fresh browser profile.
     localStorage.setItem('code-agent-model-onboarding-skipped', '1');
     await window.domainAPI.invoke('settings', 'set', {
-      ui: { language: locale, theme, disclosureLevel: 'standard' },
+      ui: { language, theme, disclosureLevel: 'standard' },
     });
-  }, { locale, theme });
+  }, { language, theme });
   await page.reload();
-  const session = page.locator(`[data-session-id="${sessionId(locale, callId)}"]`).first();
+  const session = page.locator(`[data-session-id="${sessionId(language, callId)}"]`).first();
   await dismissSetup(page);
   if (!await session.isVisible()) {
     const more = page.getByText(/展开全部 \d+ 条|Show all \d+/).first();
@@ -198,7 +218,7 @@ async function open(page, locale, theme, callId) {
   if (await collapse.isVisible()) await collapse.click();
   await expect(page.locator('[data-chat-input]')).toBeVisible();
   await dismissSetup(page);
-  await expect(page.getByText(prompts[locale][callId], { exact: true }).last()).toBeVisible();
+  await expect(page.getByText(prompts[language][callId], { exact: true }).last()).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
   const head = page.getByTestId('tool-group-head-label');
   if (!await head.isVisible()) {
@@ -209,9 +229,9 @@ async function open(page, locale, theme, callId) {
   return head;
 }
 
-async function capture(page, callId, locale, theme, state, text) {
-  const file = `${callId}-${locale}-${theme}-${state}.png`;
-  console.log(JSON.stringify({ callId, locale, theme, state, visible: text, screenshot: file }));
+async function capture(page, callId, language, theme, state, text) {
+  const file = `${callId}-${language}-${theme}-${state}.png`;
+  console.log(JSON.stringify({ callId, language, theme, state, visible: text, screenshot: file }));
   if (!process.env.NEO_MAIL_FAILURE_NO_SCREENSHOTS) {
     await page.screenshot({ path: path.join(output, file) });
   }
@@ -227,12 +247,12 @@ async function expand(page, head) {
   if (await row.getAttribute('aria-expanded') !== 'true') await row.click();
 }
 
-async function contrast(raw) {
-  return raw.evaluate((element) => {
+async function contrast(element) {
+  return element.evaluate((node) => {
     const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-    const styles = getComputedStyle(element);
+    const styles = getComputedStyle(node);
     const backgrounds = [];
-    for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
+    for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
       backgrounds.unshift(getComputedStyle(ancestor).backgroundColor);
     }
     context.fillStyle = 'white';
@@ -261,77 +281,76 @@ async function contrast(raw) {
   });
 }
 
-async function assertRawError(page, callId, locale, theme) {
-  const toggle = page.getByTestId('tool-raw-error-toggle');
-  await expect(toggle).toHaveText(copy[locale].toggle);
-  await expect(toggle).toBeVisible();
+async function assertReadable(element, { callId, language, theme, part }) {
+  const colors = await contrast(element);
+  console.log(JSON.stringify({ callId, language, theme, part, ...colors }));
+  assert.ok(colors.ratio >= 4.5, `${part} contrast ${colors.ratio}:1 in ${theme}; expected at least 4.5:1`);
+}
+
+async function assertRawError(page, callId, language, theme) {
+  const text = copy[language];
   const raw = page.getByTestId('tool-raw-error-content');
-  await expect(raw).toBeHidden();
+  await expect(raw).toHaveCount(0);
+  const toggle = page.getByTestId('tool-raw-error-toggle');
+  await expect(toggle).toHaveText(text.toggle);
   await dismissSetup(page);
   await toggle.click();
   await expect(raw).toBeVisible();
-  await expect(raw).toHaveText(transcripts.get(callId).result.error);
-  const colors = await contrast(raw);
-  console.log(JSON.stringify({ callId, locale, theme, ...colors }));
-  assert.ok(colors.ratio >= 4.5, `Raw error contrast ${colors.ratio}:1 in ${theme}; expected at least 4.5:1`);
-  await capture(page, callId, locale, theme, 'raw', await raw.innerText());
+  await expect(raw).toHaveText(resultOf(language, callId).result.error);
+  await expect(raw).not.toContainText(MODEL_GUIDANCE);
+  await expect(page.getByText(text.reconnect, { exact: true })).toHaveCount(0);
+  await assertReadable(raw, { callId, language, theme, part: 'raw error' });
+  await capture(page, callId, language, theme, 'raw', await raw.innerText());
 }
 
-for (const [locale, theme] of [['zh', 'dark'], ['en', 'light']]) {
-  test(`${locale} ${theme} missing-mailbox folded copy and raw contrast`, async () => {
+async function assertAbsentCopy(page, language) {
+  for (const text of [copy[language].reconnect, copy[language].noSummary, copy[language].fallback]) {
+    await expect(page.getByText(text, { exact: true })).toHaveCount(0);
+  }
+}
+
+for (const [language, theme] of [['zh', 'dark'], ['zh', 'light'], ['en', 'dark'], ['en', 'light']]) {
+  test(`${language} ${theme} missing-mailbox folded copy and raw contrast`, async () => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     page.setDefaultTimeout(7000);
     try {
-      const head = await open(page, locale, theme, missing);
-      const folded = page.getByText(copy[locale].missing).first();
+      const head = await open(page, language, theme, missing);
+      const folded = page.getByText(copy[language].missing, { exact: true }).first();
       await expect(folded).toBeVisible();
-      await capture(page, missing, locale, theme, 'folded', await folded.innerText());
+      await assertAbsentCopy(page, language);
+      await capture(page, missing, language, theme, 'folded', await folded.innerText());
       await expand(page, head);
-      await assertRawError(page, missing, locale, theme);
+      await assertRawError(page, missing, language, theme);
     } finally {
       await page.context().close();
     }
   });
 
   for (const callId of [inbox, mailboxes]) {
-    test(`${locale} ${theme} ${callId} authorization card`, async () => {
+    test(`${language} ${theme} ${callId} authorization card`, async () => {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
       page.setDefaultTimeout(7000);
       try {
-        const head = await open(page, locale, theme, callId);
-        const folded = page.getByText(copy[locale].folded, { exact: true });
-        const result = transcripts.get(callId).result;
-        // When dispatch supplies a display override, capture the regression without dropping that field.
-        const actual = result.userMessage
-          ? locale === 'zh'
-            ? result.userMessage
-            : 'I could not retrieve the data. Reconnect in Capability Hub > Connectors and try again.'
-          : copy[locale].folded;
-        const visible = page.getByText(actual, { exact: true }).first();
-        await expect(visible).toBeVisible();
-        await expect(page.getByText(copy[locale].noSummary, { exact: true })).toBeHidden();
-        await expect(page.getByText(copy[locale].fallback, { exact: true })).toBeHidden();
-        await capture(page, callId, locale, theme, 'folded', await visible.innerText());
+        const head = await open(page, language, theme, callId);
+        const folded = page.getByText(copy[language].folded, { exact: true });
+        await expect(folded).toBeVisible();
+        await assertAbsentCopy(page, language);
+        await capture(page, callId, language, theme, 'folded', await folded.innerText());
         await expand(page, head);
+        // The details panel is a sibling of the row header, so the page is its scope.
+        const summary = page.getByText(copy[language].summary, { exact: true });
+        const detail = page.getByText(copy[language].detail, { exact: true });
         const toggle = page.getByTestId('tool-raw-error-toggle');
-        if (result.userMessage) {
-          const details = page.getByText(actual, { exact: true }).last();
-          await expect(details).toBeVisible();
-          await expect(toggle).toBeHidden();
-          await capture(page, callId, locale, theme, 'expanded', await details.innerText());
-        }
-        if (!result.userMessage || process.env.NEO_MAIL_FAILURE_STRICT === '1') {
-          const checks = await Promise.allSettled([
-            expect(folded).toBeVisible({ timeout: 1500 }),
-            expect(page.getByText(copy[locale].summary, { exact: true })).toBeVisible({ timeout: 1500 }),
-            expect(page.getByText(copy[locale].detail, { exact: true })).toBeVisible({ timeout: 1500 }),
-            expect(toggle).toBeVisible({ timeout: 1500 }),
-          ]);
-          const failures = checks.filter((check) => check.status === 'rejected');
-          assert.equal(failures.length, 0, failures.map(({ reason }) => reason.message).join('\n'));
-          await capture(page, callId, locale, theme, 'expanded', copy[locale].detail);
-          await assertRawError(page, callId, locale, theme);
-        }
+        // First level: the reason and the System Settings next step are readable before any raw details open.
+        await expect(summary).toBeVisible();
+        await expect(detail).toBeVisible();
+        await expect(toggle).toHaveText(copy[language].toggle);
+        await expect(page.getByTestId('tool-raw-error-content')).toHaveCount(0);
+        await assertAbsentCopy(page, language);
+        await assertReadable(summary, { callId, language, theme, part: 'authorization summary' });
+        await assertReadable(detail, { callId, language, theme, part: 'authorization next step' });
+        await capture(page, callId, language, theme, 'expanded', `${await summary.innerText()}\n${await detail.innerText()}`);
+        await assertRawError(page, callId, language, theme);
       } finally {
         await page.context().close();
       }
