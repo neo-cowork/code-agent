@@ -32,6 +32,8 @@ const ConnectorDomainRequestSchema = z.object({
     'mailboxConnect',
     'mailboxDisconnect',
     'mailboxGet',
+    'mailboxForwardGet',
+    'mailboxForwardSave',
   ]),
   payload: z.unknown().optional(),
   requestId: z.string().optional(),

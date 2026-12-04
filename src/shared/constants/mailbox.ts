@@ -44,6 +44,22 @@ export const MAILBOX_QUERY_SCAN = {
   maximum: 500,
 } as const;
 
+/**
+ * Mail forwarded to the mailbox becomes an expert task (N-CONNECTOR-AGENTMAIL-FORWARD-TASK).
+ * The host-managed job polls at the poll floor and starts each mail's run soon after it is seen.
+ */
+export const MAILBOX_FORWARD = {
+  /** Metadata key that marks the one host-managed mail-forward cron job. */
+  JOB_METADATA_KEY: 'mailboxForward',
+  /** Seconds between mail arriving in a poll and its run starting. */
+  BATCH_WINDOW_SEC: 5,
+  /** Message-IDs Neo sent from this mailbox, kept so its own replies never become tasks. */
+  SENT_IDS_MAX: 200,
+  SENT_IDS_FILE: 'mailbox-sent-message-ids.json',
+  /** Allowed sender addresses kept per mailbox. */
+  MAX_ALLOWED_SENDERS: 50,
+} as const;
+
 /** Sent with the IMAP ID command. NetEase 163 rejects SELECT INBOX without it. */
 export const MAILBOX_IMAP_CLIENT_INFO = {
   name: 'Agent Neo',
