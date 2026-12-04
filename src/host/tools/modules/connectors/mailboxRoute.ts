@@ -2,8 +2,9 @@ import path from 'node:path';
 import { getConnectorRegistry } from '../../../connectors';
 import { MailboxOperationError, type MailboxFailureCode } from '../../../connectors/mailbox/errors';
 import type { ToolResult } from '../../../protocol/tools';
+import { getDatabase } from '../../../services/core/databaseService';
 import { createLogger } from '../../../services/infra/logger';
-import { MAILBOX_CONNECTOR_ID } from '../../../../shared/constants';
+import { MAILBOX_CONNECTOR_ID, MAILBOX_FORWARD } from '../../../../shared/constants';
 
 const logger = createLogger('Mailbox');
 
@@ -53,15 +54,34 @@ type MailRoute =
   | { kind: 'not_connected'; address: string; requested: string };
 
 /**
- * Which source an account (mail) or sender (mail_send) means. The direct mailbox serves its own
- * address, and a request that names none when the Mac Mail connector is not set up. Another
- * address with no Mac Mail gets the connected mailbox named, not a false "mail is not connected".
+ * Whether a session was made for a mail forwarded to the direct mailbox (its origin carries the
+ * mail-forward mark). Mail from such a session only goes out through that mailbox: its send records
+ * the Message-ID that keeps the copy landing back in the inbox from becoming a new task, while the
+ * Mail app sends from its own account and leaves no id. Read from the session row, so a reply
+ * approved after a restart, or saved as a draft and sent later, keeps to the same route.
  */
-export function chooseMailRoute(direct: DirectMailbox | null, requested: unknown): MailRoute {
+export function isMailForwardSession(sessionId: string): boolean {
+  try {
+    const origin = getDatabase().getSession(sessionId, { includeDeleted: true })?.origin;
+    return origin?.kind === 'cron' && origin.metadata?.[MAILBOX_FORWARD.JOB_METADATA_KEY] === true;
+  } catch (error) {
+    // Without the session row the usual route applies; the log says the check did not run.
+    logger.warn(`mail-forward session check unavailable error=${error instanceof Error ? error.name : typeof error}`);
+    return false;
+  }
+}
+
+/**
+ * Which source an account (mail) or sender (mail_send) means. The direct mailbox serves its own
+ * address, and a request that names none when the Mac Mail connector is not set up, or when only
+ * the mailbox may send (a forwarded mail's session). Another address with no Mac Mail gets the
+ * connected mailbox named, not a false "mail is not connected".
+ */
+export function chooseMailRoute(direct: DirectMailbox | null, requested: unknown, mailboxOnly = false): MailRoute {
   if (!direct) return { kind: 'mac_mail' };
   const text = typeof requested === 'string' ? requested.trim() : '';
   if (text && sameMailbox(direct.address, text)) return { kind: 'direct', address: direct.address };
-  if (getConnectorRegistry().get('mail')) return { kind: 'mac_mail' };
+  if (!mailboxOnly && getConnectorRegistry().get('mail')) return { kind: 'mac_mail' };
   return text ? { kind: 'not_connected', address: direct.address, requested: text } : { kind: 'direct', address: direct.address };
 }
 
