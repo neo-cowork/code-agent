@@ -28,13 +28,24 @@ describe('NotificationService recorded finish notice (production route)', () => 
     language.value = lang;
     vi.resetModules();
     const { notificationService: service } = await import('../../../src/host/services/infra/notificationService');
-    service.notifyTaskComplete({
-      sessionId: 'stopped-session',
-      sessionTitle,
-      toolsUsed: [],
-      code: BACKGROUND_TASK_CANCELLED,
-      summary: body,
-    }, { force: true });
+    const { getSessionManager } = await import('../../../src/host/services');
+    const { getBackgroundTaskManager } = await import('../../../src/host/session/backgroundTaskManager');
+    const { settleOrHoldBackgroundRun } = await import('../../../src/host/session/backgroundSettlementHold');
+    const sessions = getSessionManager();
+    const sessionId = 'stopped-session';
+    const getSession = vi.spyOn(sessions, 'getSession').mockResolvedValue({
+      id: sessionId, title: sessionTitle,
+    } as NonNullable<Awaited<ReturnType<typeof sessions.getSession>>>);
+    const getTitle = vi.spyOn(sessions, 'getSessionTitle').mockReturnValue(sessionTitle);
+    try {
+      const background = getBackgroundTaskManager();
+      expect(await background.moveToBackground(sessionId)).toBe(true);
+      await settleOrHoldBackgroundRun(background, sessionId, undefined, { status: 'interrupted' });
+      expect(background.getAllTasks()[0].completionMessage).toBe(BACKGROUND_TASK_CANCELLED);
+    } finally {
+      getSession.mockRestore();
+      getTitle.mockRestore();
+    }
     expect(service.getRecentNotifications().at(-1)).toMatchObject({ type: 'task_complete', title, body, code: BACKGROUND_TASK_CANCELLED, delivery: 'dry_run' });
   });
 
