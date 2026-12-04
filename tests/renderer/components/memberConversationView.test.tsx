@@ -1027,6 +1027,8 @@ describe('成员对话页', () => {
       render(<MemberConversationView sessionId="session-1" />);
       await waitFor(() => expect(screen.getByText('无法添加所请求的文件夹，因为当前对话没有项目文件夹。')).toBeTruthy());
       expect(screen.getByTestId('member-final-output').textContent).not.toContain('先建一个关联项目文件夹的对话');
+      expect(screen.queryByText(zh.expert.workRecord.output)).toBeNull();
+      expect(screen.queryByTestId('member-input-finished')).toBeNull();
     });
     it('空产出仍显示无产出文案（两个分支）', async () => {
       await openExpert('');

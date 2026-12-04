@@ -378,7 +378,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         <div className="mx-auto max-w-3xl space-y-4 py-4 text-sm">
           <GuiTakeoverDisclosureRows disclosures={plainNode?.guiDisclosures ?? plainTask?.progress?.guiDisclosures} />
           {/* 当前动作置顶高亮（S3）；没有真实工具步时不编造活动。 */}
-          {currentAction && (
+          {currentAction && !directoryRefusal && (
             <section data-testid="member-current-action">
               <div className="rounded-lg border border-badge-accent/40 bg-violet-500/10 px-3 py-2 text-xs text-zinc-200">
                 {currentAction}
@@ -414,7 +414,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           )}
 
           <section data-testid="member-final-output">
-            <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.output}</h3>
+            {!directoryRefusal && <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.output}</h3>}
             <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
               <MemberOutputMarkdown output={finalOutput} fallback={text.noOutput} />
               {outputRefs.length > 0 && (
@@ -447,7 +447,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           </section>
         </div>
       </div>
-      <MemberInputBar sessionId={sessionId} runId={activeRunId} member={plainTarget} />
+      {!directoryRefusal && <MemberInputBar sessionId={sessionId} runId={activeRunId} member={plainTarget} />}
       </div>
     );
   }
