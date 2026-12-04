@@ -294,6 +294,8 @@ async function assertRawError(page, callId, language, theme) {
   const toggle = page.getByTestId('tool-raw-error-toggle');
   await expect(toggle).toHaveText(text.toggle);
   await dismissSetup(page);
+  // The control that reveals the original error must itself be readable before it is clicked.
+  await assertReadable(toggle, { callId, language, theme, part: 'raw error toggle' });
   await toggle.click();
   await expect(raw).toBeVisible();
   await expect(raw).toHaveText(resultOf(language, callId).result.error);
