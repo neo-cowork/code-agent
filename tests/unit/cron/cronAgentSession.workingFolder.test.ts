@@ -1,6 +1,7 @@
 // 无来源会话的定时任务（面板/API 新建）：运行会话的工作目录取任务自带的 metadata.workingDirectory。
 // 优先级：常设刷新产物目录 > 任务文件夹 > 来源会话文件夹；都没有则 undefined（不取 UI 焦点会话）。
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAILBOX_FORWARD } from '../../../src/shared/constants/mailbox';
 import type { CronJobAction, CronJobDefinition } from '../../../src/shared/contract/cron';
 
 const h = vi.hoisted(() => ({
@@ -89,5 +90,27 @@ describe('createCronAgentSession working folder', () => {
       artifactRefresh: { path: '/Users/me/reports/status.md', instruction: 'refresh', cadence: 'hourly' },
     }), action);
     expect(createdWorkingDirectory()).toBe('/Users/me/reports');
+  });
+});
+
+describe('createCronAgentSession for a forwarded mail', () => {
+  beforeEach(() => {
+    h.createSession.mockClear();
+    h.sessions = {};
+    h.focusedId = null;
+  });
+
+  it("uses the folder made for that mail and marks the session as a forwarded mail's (mail_send keeps it on the mailbox)", async () => {
+    await createCronAgentSession(definition({ workingDirectory: '/Users/me/notes' }), action, 'exec-1', {
+      roleId: 'writer', title: 'Q3 contract', workingDirectory: '/Users/me/Neo/Q3 contract', replyTo: 'me@example.com',
+    });
+    const created = h.createSession.mock.calls[0]?.[0] as { title?: string; workingDirectory?: string; origin?: { kind: string; metadata?: Record<string, unknown> } };
+    expect(created).toMatchObject({ title: 'Q3 contract', workingDirectory: '/Users/me/Neo/Q3 contract' });
+    expect(created.origin).toMatchObject({ kind: 'cron', id: 'job-1', metadata: { [MAILBOX_FORWARD.JOB_METADATA_KEY]: true, roleId: 'writer' } });
+
+    h.createSession.mockClear();
+    await createCronAgentSession(definition(), action);
+    const plain = h.createSession.mock.calls[0]?.[0] as { origin?: { metadata?: Record<string, unknown> } };
+    expect(plain.origin?.metadata).not.toHaveProperty(MAILBOX_FORWARD.JOB_METADATA_KEY);
   });
 });
