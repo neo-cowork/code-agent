@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useI18n } from '../../../../hooks/useI18n';
 import { Button, Input } from '../../../primitives';
 import { SettingsSection } from '../SettingsLayout';
-import { AdminLoadState, AdminTable, AdminUpdateStatus, useAdminSettingsData, useAdminSettingsUpdate } from './AdminSettingsView';
+import { AdminAccountCell, AdminLoadState, AdminTable, AdminUpdateStatus, useAdminSettingsData, useAdminSettingsUpdate } from './AdminSettingsView';
 import { loadAdminEntitlements } from './adminSettingsRequests';
 
 export function AdminEntitlements({ selectedUserId }: { selectedUserId?: string }) {
@@ -24,7 +24,7 @@ export function AdminEntitlements({ selectedUserId }: { selectedUserId?: string 
       <SettingsSection title={labels.title} description={labels.description}>
         <form className="flex max-w-lg items-end gap-3" onSubmit={grant}>
           <label className="min-w-0 flex-1 space-y-1 text-sm text-zinc-300">
-            <span>{copy.userId}</span>
+            <span>{copy.accountNumber}</span>
             <Input name="userId" required value={userId} disabled={saving} onChange={(event) => setUserId(event.target.value)} />
           </label>
           <Button type="submit" disabled={saving || !userId.trim()}>{labels.grant}</Button>
@@ -35,11 +35,11 @@ export function AdminEntitlements({ selectedUserId }: { selectedUserId?: string 
         <AdminLoadState state={state} refresh={refresh}>
           {({ entitlements }) => entitlements.length ? (
             <AdminTable title={labels.list} headers={[
-              copy.userId, labels.status, labels.plan, labels.access, labels.updatedAt, copy.users.manageAccess,
+              copy.accountNumber, labels.status, labels.plan, labels.access, labels.updatedAt, copy.users.manageAccess,
             ]}>
               {entitlements.map((row) => (
                 <tr key={row.userId}>
-                  <td title={row.userId}>{`${row.userId.slice(0, 8)}…${row.userId.slice(-4)}`}</td>
+                  <AdminAccountCell accountId={row.userId} />
                   <td>{labels.statuses[row.status]}</td>
                   <td>{Object.hasOwn(plans, row.plan) ? plans[row.plan] : row.plan}</td>
                   <td className="max-w-xs">{row.wildcard ? labels.allAccess : row.sharedRelay ? labels.enabled : labels.disabled}</td>

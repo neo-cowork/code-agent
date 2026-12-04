@@ -57,7 +57,7 @@ export function AdminRelays() {
         <form key={editing?.id ?? 'new'} ref={formRef} onSubmit={(event) => { void save(event); }}
           className="rounded-lg border border-zinc-800 p-4">
           <fieldset disabled={saving} className="grid min-w-0 gap-3 sm:grid-cols-2">
-            <Field label={labels.id} hint={labels.idHint}>
+            <Field label={labels.relayNumber} hint={labels.idHint}>
               <Input name="id" required defaultValue={editing?.id} readOnly={editing !== undefined} />
             </Field>
             <Field label={labels.displayName}><Input name="displayName" required defaultValue={editing?.displayName} /></Field>

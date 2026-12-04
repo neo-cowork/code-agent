@@ -143,6 +143,7 @@ describe.each([
 
     expect(within(inherited).queryByRole('button')).toBeNull();
     expect(within(inherited).getByText(explanation, { exact: true })).toBeTruthy();
+    expect(within(inherited).getByRole('cell', { name: 'full-acc…user' }).getAttribute('title')).toBeNull();
     expect(within(separatelyGranted).getByRole('button', { name: labels.revoke })).toBeTruthy();
     expect(invoke.mock.calls.filter(([, action]) => action === 'updateAdminSettings')).toEqual([]);
     expect(screen.queryByText(translations.settings.admin.saved)).toBeNull();

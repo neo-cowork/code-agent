@@ -5,13 +5,9 @@ import { useI18n } from '../../../../hooks/useI18n';
 import { interpolate } from '../../../../i18n/interpolate';
 import { Button, Input } from '../../../primitives';
 import { SettingsSection } from '../SettingsLayout';
-import { AdminLoadState, AdminRetry, AdminTable, useAdminSettingsData } from './AdminSettingsView';
+import { AdminAccountCell, AdminLoadState, AdminRetry, AdminTable, useAdminSettingsData } from './AdminSettingsView';
 import { CloudEvaluatorUsage } from './CloudEvaluatorUsage';
 import { loadAdminUsers } from './adminSettingsRequests';
-
-function shortUserId(userId: string) {
-  return `${userId.slice(0, 8)}…${userId.slice(-4)}`;
-}
 
 function QualityCell({ value, turnsLabel }: { value: AdminUsersData['users'][number]['signal']; turnsLabel: string }) {
   if (!value) return <td>—</td>;
@@ -50,14 +46,14 @@ export function AdminUsers({ onManageAccess }: { onManageAccess: (userId: string
                 )}
                 {matching.length ? (
                   <AdminTable title={copy.users.title} headers={[
-                    copy.userId, copy.users.sessions, copy.users.errors, copy.users.tokens, copy.users.cost, copy.users.tools,
+                    copy.accountNumber, copy.users.sessions, copy.users.errors, copy.users.tokens, copy.users.cost, copy.users.tools,
                     <>{copy.users.signalRate}<span className="block text-zinc-400">{copy.users.qualityWindow}</span></>,
                     <>{copy.users.sampleRate}<span className="block text-zinc-400">{copy.users.qualityWindow}</span></>,
                     copy.users.lastSeen, copy.users.manageAccess,
                   ]}>
                     {matching.map((row) => (
                       <tr key={row.userId}>
-                        <td title={row.userId} className="whitespace-nowrap">{shortUserId(row.userId)}</td>
+                        <AdminAccountCell accountId={row.userId} />
                         <td>{formatCalls(row.sessions)}</td>
                         <td>{formatCalls(row.errors)}</td>
                         <td>{formatCalls(row.tokens)}</td>
