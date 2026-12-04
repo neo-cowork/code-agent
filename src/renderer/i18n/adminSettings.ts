@@ -113,7 +113,7 @@ export const enAdminSettings: typeof zhAdminSettings = {
     qualityError: 'Couldn’t load review results. Please try again.',
     lastSeen: 'Last active',
     manageAccess: 'Manage access',
-    turns: '{count} turns',
+    turns: '{count} reviewed',
   },
   usage: {
     title: 'Cloud evaluator usage',
