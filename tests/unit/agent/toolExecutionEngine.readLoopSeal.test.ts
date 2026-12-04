@@ -512,7 +512,12 @@ describe('Browser capacity across tool batches', () => {
         userMessage: 'The browser is busy with other conversations. Please try again after one finishes.',
         metadata: { code: 'BROWSER_POOL_BUSY' },
       });
-      expect(results.slice(-2).every((result) => result.metadata?.skipped === true)).toBe(true);
+      for (const result of results.slice(-2)) {
+        expect(result).toMatchObject({
+          userMessage: 'The browser is busy with other conversations. Please try again after one finishes.',
+          metadata: { skipped: true },
+        });
+      }
       expect(ctx.control.forceFinalResponseReason).toBe('BROWSER_POOL_BUSY');
 
       ctx.control.clearForceFinalResponse();

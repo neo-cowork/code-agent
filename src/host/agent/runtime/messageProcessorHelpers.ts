@@ -5,7 +5,7 @@ import {
   sanitizeLargeTextToolArguments,
 } from '../../../shared/utils/browserComputerRedaction';
 import type { RuntimeContext } from './runtimeContext';
-import { BROWSER_POOL_BUSY } from '../../services/infra/browserPool';
+import { BROWSER_CAPACITY_GUARD } from '../../../shared/constants/circuitBreaker';
 import { browserCapacityWaitReply } from './toolRunPolicy';
 import type { ArtifactRepairToolPolicy } from './artifactRepairGuard';
 
@@ -49,7 +49,7 @@ export function isArtifactRepairTargetFileRead(result: ToolResult): boolean {
 }
 
 export function buildForcedFinalAssistantContent(reason: string, ctx: RuntimeContext): string {
-  if (reason === BROWSER_POOL_BUSY) return browserCapacityWaitReply(ctx);
+  if (reason === BROWSER_CAPACITY_GUARD.CODE) return browserCapacityWaitReply(ctx);
   if (reason.includes('artifact repair target already passes validation')) {
     return '目标产物已通过交互验收，修复流程已结束。';
   }

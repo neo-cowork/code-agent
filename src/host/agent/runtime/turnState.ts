@@ -1,3 +1,4 @@
+import { BROWSER_CAPACITY_GUARD } from '../../../shared/constants/circuitBreaker';
 import type { EffortLevel } from '../../../shared/contract/agent';
 import type { SkillToolBoundary } from '../../../shared/contract/agentSkill';
 import type { SkillInvocationMatchKind } from '../../services/skills/skillInvocationResolver';
@@ -129,7 +130,7 @@ export class TurnState {
 
   recordBrowserCapacityFailure(): boolean {
     this._browserBusyResults += 1;
-    return this._browserBusyResults >= 2;
+    return this._browserBusyResults >= BROWSER_CAPACITY_GUARD.MAX_BUSY_RESULTS;
   }
 
   setAdvisoryTailBlock(key: AdvisoryTailKey, content: string): void {

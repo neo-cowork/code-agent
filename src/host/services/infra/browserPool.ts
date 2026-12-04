@@ -8,6 +8,7 @@
 // - 占用中的命名条目不回收。池满且没有空闲够久的条目时，新请求失败，不关任何浏览器
 // - 主 agent（__default__）不计入容量
 
+import { BROWSER_CAPACITY_GUARD } from '../../../shared/constants/circuitBreaker';
 import { BROWSER_TIMEOUTS } from '../../../shared/constants/timeouts';
 import { BrowserService, browserService as defaultBrowserService } from './browserService';
 import { hasManagedBrowserActivity } from './browser/managedBrowserActivity';
@@ -15,7 +16,6 @@ import { createLogger } from './logger';
 import type { ToolExecutionResult } from '../../tools/types';
 
 const logger = createLogger('BrowserPool');
-export const BROWSER_POOL_BUSY = 'BROWSER_POOL_BUSY';
 
 /** Pool key for the default / personal managed browser singleton. */
 const DEFAULT_AGENT_KEY = '__default__';
@@ -42,7 +42,7 @@ export class BrowserPoolBusyError extends Error {
   }
 
   toToolResult(): ToolExecutionResult {
-    return { success: false, error: this.message, metadata: { code: BROWSER_POOL_BUSY } };
+    return { success: false, error: this.message, metadata: { code: BROWSER_CAPACITY_GUARD.CODE } };
   }
 }
 

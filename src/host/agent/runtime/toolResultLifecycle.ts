@@ -7,7 +7,7 @@ import { getInputSanitizer } from '../../security/inputSanitizer';
 import { scanWithJevInjection } from '../../security/jevInjectionScan';
 import { buildSecurityWarningMessage } from '../../security/untrustedContentBoundary';
 import { getCitationService } from '../../services/citation/citationService';
-import { BROWSER_POOL_BUSY } from '../../services/infra/browserPool';
+import { BROWSER_CAPACITY_GUARD } from '../../../shared/constants/circuitBreaker';
 import { browserCapacityWaitReply } from './toolRunPolicy';
 import { createLogger } from '../../services/infra/logger';
 import type { ContextAssembly } from './contextAssembly';
@@ -27,12 +27,11 @@ export function projectBrowserCapacityFailure(
   toolName: string,
   result: ToolExecutionResult,
 ): ToolExecutionResult {
+  if (result.metadata?.code !== BROWSER_CAPACITY_GUARD.CODE) return result;
   const canonicalName = canonicalToolName(toolName);
-  if (result.metadata?.code !== BROWSER_POOL_BUSY || (canonicalName !== 'Browser' && canonicalName !== 'browser_action')) {
-    return result;
-  }
+  if (canonicalName !== 'Browser' && canonicalName !== 'browser_action') return result;
   if (ctx.turn.recordBrowserCapacityFailure() && !ctx.control.forceFinalResponseReason) {
-    ctx.control.forceFinalResponse(BROWSER_POOL_BUSY);
+    ctx.control.forceFinalResponse(BROWSER_CAPACITY_GUARD.CODE);
   }
   return { ...result, userMessage: browserCapacityWaitReply(ctx) };
 }

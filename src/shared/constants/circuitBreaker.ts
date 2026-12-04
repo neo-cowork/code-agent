@@ -40,3 +40,9 @@ export const FAILED_ROUND_GUARD = {
   MAX_CONSECUTIVE_FAILED_ROUNDS: 5,
   DISABLE_ENV: 'CODE_AGENT_FAILED_ROUND_GUARD',
 } as const;
+
+/** Browser capacity failures counted across one native user turn. */
+export const BROWSER_CAPACITY_GUARD = {
+  CODE: 'BROWSER_POOL_BUSY',
+  MAX_BUSY_RESULTS: 2,
+} as const;
