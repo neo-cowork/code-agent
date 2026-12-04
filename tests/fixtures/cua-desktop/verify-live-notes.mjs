@@ -2,6 +2,7 @@
 // Pass the current bound window state (or native get_window_state structured JSON)
 // and an independent expected-body file. The archived focus check still runs separately.
 import { readFileSync } from 'node:fs';
+import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
 export function verifyLiveNotes(state, expected) {
