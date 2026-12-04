@@ -2,6 +2,7 @@ import { BACKGROUND_TASK_DELETE_INCOMPLETE, formatSessionTaskDeliveryFailure, pi
 import type { AgentTreeNode } from '@shared/contract/agentTree';
 import type { Task } from '@shared/contract/backgroundTask';
 import { AgentFailureCode, inferAgentFailureCode, isAgentFailureCode } from '@shared/contract/agentFailure';
+import { getSystemPromptHint, withAutomationPromptTimeoutHint } from '@shared/i18n/sessionTaskSlot';
 import { languages, type Translations } from '../i18n';
 import { agentFailureHostPhrases } from '../i18n/agentFailureHostPhrases';
 import { containsCjk } from '@shared/containsCjk';
@@ -68,10 +69,17 @@ export function backgroundTaskFailureCopy(task: Task, t: Translations): string |
   if (task.failure?.reason === AgentFailureCode.StepCapReached) return agentFailureCopy(AgentFailureCode.StepCapReached, t);
   const outcome = notDoneOutcome(task);
   if (outcome) {
-    const reason = pickSafeOutcomeReason(task.failure?.outcome?.reason, t === languages.en ? 'en' : 'zh');
-    return reason
+    const locale = t === languages.en ? 'en' : 'zh';
+    const reason = pickSafeOutcomeReason(task.failure?.outcome?.reason, locale);
+    const base = reason
       ? t.backgroundPanel.helperNotDoneWithReason[outcome].replace('{reason}', reason)
       : t.backgroundPanel.helperNotDone[outcome];
+    const hasAutomationHint = task.metadata?.automationPromptLikely === true
+      || Boolean(task.failure?.message && (
+        task.failure.message.includes(getSystemPromptHint('zh'))
+        || task.failure.message.includes(getSystemPromptHint('en'))
+      ));
+    return withAutomationPromptTimeoutHint(base, locale, hasAutomationHint);
   }
   const shellCopy = shellBackgroundTaskFailureCopy(task, t.backgroundPanel);
   if (shellCopy || isShellBackgroundTask(task)) return shellCopy;
