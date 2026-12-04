@@ -71,6 +71,16 @@ function kindForToolArtifact(artifact: NormalizedToolArtifactMeta): TurnArtifact
   return 'artifact';
 }
 
+/** 文件工具账本随产物携带的落盘实证（摘要 / 大小 / 类型），有哪项带哪项。 */
+function fileMetadataOf(artifact: NormalizedToolArtifactMeta): TurnArtifactOwnershipItem['fileMetadata'] {
+  if (!artifact.sha256 && artifact.sizeBytes === undefined && !artifact.mimeType) return undefined;
+  return {
+    ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
+    ...(artifact.sizeBytes !== undefined ? { sizeBytes: artifact.sizeBytes } : {}),
+    ...(artifact.mimeType ? { mimeType: artifact.mimeType } : {}),
+  };
+}
+
 function ownerLabelForToolArtifact(
   artifact: NormalizedToolArtifactMeta,
   fallbackToolName: string,
@@ -146,6 +156,21 @@ export function buildArtifactOwnershipItems(
           role: 'deliverable',
           sourceNodeId: node.id,
         }, `artifact:${node.id}:${artifact.id}`);
+      }
+      // 最终回复链接到、宿主在盘上核对过的本轮新文件（本轮工具结果没报过的，例如派出去的后台
+      // 任务写的）：与工具产出的文件同一条去重键，同一文件只留一条。
+      for (const artifact of collectToolArtifactsFromMetadata({ artifacts: node.metadata?.replyFileArtifacts })) {
+        if (!artifact.path || resolveArtifactRole(artifact) !== 'deliverable') continue;
+        addItem({
+          kind: 'file',
+          label: artifact.label,
+          ownerKind: 'assistant',
+          ownerLabel: primaryAgent || 'Assistant',
+          role: 'deliverable',
+          path: artifact.path,
+          fileMetadata: fileMetadataOf(artifact),
+          sourceNodeId: node.id,
+        }, `file:${deliverableDedupeKeyPath(artifact.path, workingDirectory)}`);
       }
     }
 
@@ -235,13 +260,7 @@ export function buildArtifactOwnershipItems(
         } : {}),
         path: artifact.path,
         url: artifact.url,
-        fileMetadata: artifact.path && (artifact.sha256 || artifact.sizeBytes !== undefined || artifact.mimeType)
-          ? {
-              ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
-              ...(artifact.sizeBytes !== undefined ? { sizeBytes: artifact.sizeBytes } : {}),
-              ...(artifact.mimeType ? { mimeType: artifact.mimeType } : {}),
-            }
-          : undefined,
+        fileMetadata: artifact.path ? fileMetadataOf(artifact) : undefined,
         sourceNodeId: node.id,
       }, dedupeKeyForToolArtifact(artifact, node.id, workingDirectory));
     }
