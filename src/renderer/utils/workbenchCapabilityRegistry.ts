@@ -16,6 +16,7 @@ import {
   type WorkbenchSkillCapability,
 } from '../hooks/useWorkbenchCapabilities';
 import type { MCPServerStateSummary } from '../hooks/useMcpServerStates';
+import { workbenchMcpBlockedCopyZh } from '../i18n/workbenchCapabilityCopy';
 
 type WorkbenchCapabilityHealth = 'healthy' | 'degraded' | 'error' | 'inactive';
 type WorkbenchCapabilityInstallState = 'installed' | 'missing' | 'not_applicable';
@@ -198,8 +199,8 @@ function buildMcpBlockedReason(server: WorkbenchMcpCapability): WorkbenchCapabil
   if (server.enabled === false) {
     return {
       code: 'mcp_disconnected',
-      detail: `${server.label} 已停用，本轮不会调用。`,
-      hint: '在连接器页重新启用后再试。',
+      detail: workbenchMcpBlockedCopyZh.disabledDetail(server.label),
+      hint: workbenchMcpBlockedCopyZh.disabledHint,
       severity: 'warning',
     };
   }
@@ -220,8 +221,8 @@ function buildMcpBlockedReason(server: WorkbenchMcpCapability): WorkbenchCapabil
   if (server.status === 'lazy') {
     return {
       code: 'mcp_disconnected',
-      detail: `${server.label} 需要时自动连接，目前还没连上。`,
-      hint: '去 MCP Settings 检查服务状态后再试。',
+      detail: workbenchMcpBlockedCopyZh.lazyDetail(server.label),
+      hint: workbenchMcpBlockedCopyZh.checkStatusHint,
       severity: 'warning',
     };
   }

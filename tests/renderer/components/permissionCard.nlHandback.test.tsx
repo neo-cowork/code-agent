@@ -11,11 +11,12 @@ import { cleanup, render, screen } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import { NL_RULE_K2_TEXT } from '../../../src/shared/nlRuleRestate';
 
-const state = vi.hoisted(() => ({ request: null as PermissionRequest | null }));
+const state = vi.hoisted(() => ({ request: null as PermissionRequest | null, language: 'zh' as 'en' | 'zh' }));
 
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
+  const { en } = await import('../../../src/renderer/i18n/en');
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh, language: 'zh' }) };
+  return { useI18n: () => ({ t: state.language === 'en' ? en : zh, language: state.language }) };
 });
 vi.mock('../../../src/renderer/stores/appStore', () => ({
   useAppStore: () => ({
@@ -45,6 +46,7 @@ import { PermissionCard } from '../../../src/renderer/components/PermissionDialo
 afterEach(() => {
   cleanup();
   state.request = null;
+  state.language = 'zh';
 });
 
 // 带参数预览的卡默认展开，详情区直接在页面上。
@@ -79,6 +81,16 @@ describe('交回我亲手做的审批卡不出常驻授权入口', () => {
     expect(labels.some((label) => label.includes(NL_RULE_K2_TEXT.card.userDidIt))).toBe(true);
     expect(labels.some((label) => label.includes(NL_RULE_K2_TEXT.card.letNeoOnce))).toBe(true);
     expect(container.textContent).toContain(NL_RULE_K2_TEXT.card.title);
+  });
+
+  it('shows the handback title and both choices in English', () => {
+    state.language = 'en';
+    state.request = commandRequest(true);
+    const { container } = render(<PermissionCard />);
+    expect(container.textContent).toContain('Your rule leaves this step to you');
+    expect(screen.getByText('I did it, continue').closest('button')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Let Neo do it this once' })).toBeTruthy();
+    expect(container.textContent).not.toMatch(/\p{Script=Han}/u);
   });
 
   // 终端输入的卡带「24 小时内只对这条输入免确认」的精确授权目标，普通卡因此在按钮下加说明。

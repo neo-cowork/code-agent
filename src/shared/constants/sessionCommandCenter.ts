@@ -1,4 +1,13 @@
 import { INTERACTION_TIMEOUTS } from './timeouts';
+import { SESSION_TASK_DELIVERY_FAILURE_MESSAGES } from '../i18n/sessionTaskDeliveryFailure';
+import {
+  SESSION_TASK_CANCELLED_CLOSING_MESSAGES,
+  SESSION_TASK_COMMAND_FAILED_LEAD,
+  SESSION_TASK_COMMAND_FAILED_SENTENCE,
+  SESSION_TASK_OUTCOME_NOT_DONE_MESSAGES,
+  SESSION_TASK_OUTCOME_NOT_DONE_WITH_REASON,
+  SESSION_TASK_USER_DENIED_MESSAGES,
+} from '../i18n/sessionTaskClosingCopy';
 
 /**
  * 后台任务禁止递归调用的指挥台调度工具。
@@ -175,39 +184,6 @@ const SESSION_TASK_RESULT_STATUS_WORDS = {
 
 export type SessionTaskResultStatusWordLocale = keyof typeof SESSION_TASK_RESULT_STATUS_WORDS;
 
-const SESSION_TASK_DELIVERY_FAILURE_MESSAGES = {
-  zh: {
-    approval_timeout: '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。',
-    repair_exhausted: '后台任务没能完成：它调用的工具连续出错，已停止。',
-  },
-  en: {
-    approval_timeout: 'The background task could not finish: an action that needed your approval was never approved, so it stopped.',
-    repair_exhausted: 'The background task could not finish: a tool it used kept failing, so it stopped.',
-  },
-} as const;
-
-const SESSION_TASK_OUTCOME_NOT_DONE_MESSAGES = {
-  zh: {
-    failed: '这个后台任务没有做完：中间有一步没做成。补上缺少的内容后，可以让我再试一次。',
-    partial: '这个后台任务只做完了一部分，还有几步没做成。补上缺少的内容后，可以让我接着做。',
-  },
-  en: {
-    failed: 'This background task is not done: one of its steps did not work. Add what is missing and I can try again.',
-    partial: 'This background task is only partly done: some steps did not work. Add what is missing and I can pick it up again.',
-  },
-} as const;
-
-const SESSION_TASK_OUTCOME_NOT_DONE_WITH_REASON = {
-  zh: {
-    failed: '这个后台任务没有做完：{reason}。补上缺少的内容后，可以让我再试一次。',
-    partial: '这个后台任务只做完了一部分：{reason}。补上缺少的内容后，可以让我接着做。',
-  },
-  en: {
-    failed: 'This background task is not done: {reason}. Add what is missing and I can try again.',
-    partial: 'This background task is only partly done: {reason}. Add what is missing and I can pick it up again.',
-  },
-} as const;
-
 const UNSAFE_OUTCOME_REASON = /[`$\n]|&&|\|\||;|\bexit(?:ed)?\b|exit code|退出码|stderr|stdout|No such file|Permission denied|COMMAND_FAILED|\b(?:cp|mv|rm|mkdir|cd|ls|cat|sudo|chmod|curl|git|npm|sh|bash)\s|(?:^|[\s("'“「])(?:\/[\w.-]+\/|~\/|[A-Za-z]:\\)/i;
 const OUTCOME_REASON_MAX_CHARS = 100;
 const CJK_CHAR = /[\u4e00-\u9fff]/;
@@ -236,12 +212,6 @@ export function formatSessionTaskOutcomeNotDone(
     ? SESSION_TASK_OUTCOME_NOT_DONE_WITH_REASON[locale][status].replace('{reason}', safe)
     : SESSION_TASK_OUTCOME_NOT_DONE_MESSAGES[locale][status];
 }
-
-const SESSION_TASK_USER_DENIED_MESSAGES = {
-  zh: '你拒绝了这一步，任务已停止。',
-  en: 'You declined this step, so the task was stopped.',
-} as const;
-
 export function formatSessionTaskUserDenied(locale: SessionTaskResultStatusWordLocale): string {
   return SESSION_TASK_USER_DENIED_MESSAGES[locale];
 }
@@ -251,11 +221,6 @@ export function isSessionTaskUserDeniedDetail(detail: string | undefined): boole
   return detail === SESSION_TASK_USER_DENIED_MESSAGES.zh || detail === SESSION_TASK_USER_DENIED_MESSAGES.en;
 }
 
-const SESSION_TASK_CANCELLED_CLOSING_MESSAGES = {
-  zh: '这个后台任务已取消。',
-  en: 'This background task was cancelled.',
-} as const;
-
 /** Closing line shown under a cancelled card so the chat body agrees with the card status. */
 export function formatSessionTaskCancelledClosing(locale: SessionTaskResultStatusWordLocale): string {
   return SESSION_TASK_CANCELLED_CLOSING_MESSAGES[locale];
@@ -263,20 +228,13 @@ export function formatSessionTaskCancelledClosing(locale: SessionTaskResultStatu
 
 export type SessionTaskDeliveryFailure = keyof typeof SESSION_TASK_DELIVERY_FAILURE_MESSAGES.zh;
 
-const SESSION_TASK_COMMAND_FAILED_LEAD = {
-  zh: '后台任务没能完成：命令 ',
-  en: 'The background task could not finish: the command ',
-} as const;
-
 /** 后台任务最后一条命令没跑成功：带上命令行与白话原因（路径已按工作区缩短，调用方保证）。 */
 export function formatSessionTaskCommandFailed(
   locale: SessionTaskResultStatusWordLocale,
   command: string,
   reason?: string,
 ): string {
-  const lead = SESSION_TASK_COMMAND_FAILED_LEAD[locale];
-  if (locale === 'zh') return `${lead}${command} 没有运行成功${reason ? `（${reason}）` : ''}，已停止。`;
-  return `${lead}${command} did not run successfully${reason ? ` (${reason})` : ''}, so it stopped.`;
+  return SESSION_TASK_COMMAND_FAILED_SENTENCE[locale](SESSION_TASK_COMMAND_FAILED_LEAD[locale], command, reason);
 }
 
 /** True when a task_error detail is the command-failed sentence (either locale). */
