@@ -120,61 +120,56 @@ describe('Admin settings access', () => {
 });
 
 describe.each([
-  ['en', en, 'Full access includes relay access. This control can only revoke separately granted access.'],
-  ['zh', zh, '全部权限已包含共享中转站访问权。这里只能撤销单独授予的访问权。'],
-] as const)('Entitlement row access states in %s', (language, translations, explanation) => {
+  [
+    'en', en,
+    'Full access includes relay access. This control can only revoke separately granted access.',
+    'Not granted. Granting makes this record active again, including full access.',
+    'Not granted. Granting makes this record active again.',
+  ],
+  [
+    'zh', zh,
+    '全部权限已包含共享中转站访问权。这里只能撤销单独授予的访问权。',
+    '未授权。授予后这条记录会恢复有效，包括全部权限。',
+    '未授权。授予后这条记录会恢复有效。',
+  ],
+] as const)('Entitlement row access states in %s', (language, translations, explanation, inactiveFullAccess, inactiveRecord) => {
   it('distinguishes effective inherited access from expired and revoked wildcard rows alongside explicit grants', async () => {
+    // Rows use the host's listSettingsEntitlements shape: sharedRelay is effective access, so inactive rows are false.
     const explicit = {
       userId: 'explicit-user', status: 'active' as const, plan: 'team-relay', sharedRelay: true,
       wildcard: false, updatedAt: '2026-12-04T09:00:00Z',
     };
+    const fullAccess = { ...explicit, userId: 'full-access-user', wildcard: true };
+    const trialFullAccess = { ...explicit, userId: 'trial-wild-user', status: 'trial' as const, wildcard: true };
     const expiredWildcard = {
       userId: 'exp-wild-account', status: 'expired' as const, plan: 'team', sharedRelay: false,
       wildcard: true, updatedAt: '2026-12-02T09:00:00Z',
     };
     const revokedWildcard = {
-      userId: 'rev-wild-account', status: 'revoked' as const, plan: 'team', sharedRelay: true,
+      userId: 'rev-wild-account', status: 'revoked' as const, plan: 'team', sharedRelay: false,
       wildcard: true, updatedAt: '2026-12-01T09:00:00Z',
     };
     const expiredExplicit = {
-      userId: 'exp-only-account', status: 'expired' as const, plan: 'team-relay', sharedRelay: true,
+      userId: 'exp-only-account', status: 'expired' as const, plan: 'team-relay', sharedRelay: false,
       wildcard: false, updatedAt: '2026-11-30T09:00:00Z',
     };
-    invoke.mockResolvedValueOnce({ success: true, data: { entitlements: [
-      { ...explicit, userId: 'full-access-user', wildcard: true },
-      { ...explicit, userId: 'trial-wild-user', status: 'trial', wildcard: true },
-      expiredWildcard,
-      revokedWildcard,
-      expiredExplicit,
-      explicit,
-    ] } });
-    invoke.mockResolvedValueOnce({ success: true, data: { saved: true } });
-    invoke.mockResolvedValueOnce({ success: true, data: { entitlements: [
-      { ...explicit, userId: 'full-access-user', wildcard: true },
-      { ...explicit, userId: 'trial-wild-user', status: 'trial', wildcard: true },
-      { ...expiredWildcard, status: 'active', sharedRelay: true },
-      revokedWildcard,
-      expiredExplicit,
-      explicit,
-    ] } });
-    invoke.mockResolvedValueOnce({ success: true, data: { saved: true } });
-    invoke.mockResolvedValueOnce({ success: true, data: { entitlements: [
-      { ...explicit, userId: 'full-access-user', wildcard: true },
-      { ...explicit, userId: 'trial-wild-user', status: 'trial', wildcard: true },
-      { ...expiredWildcard, status: 'active', sharedRelay: true },
-      { ...revokedWildcard, status: 'active', sharedRelay: true },
-      expiredExplicit,
-      explicit,
-    ] } });
-    invoke.mockResolvedValueOnce({ success: true, data: { saved: true } });
-    invoke.mockResolvedValueOnce({ success: true, data: { entitlements: [
-      { ...explicit, userId: 'full-access-user', wildcard: true },
-      { ...explicit, userId: 'trial-wild-user', status: 'trial', wildcard: true },
-      { ...expiredWildcard, status: 'active', sharedRelay: true },
-      { ...revokedWildcard, status: 'active', sharedRelay: true },
-      expiredExplicit,
+    const reactivated = <Row extends object>(row: Row) => ({ ...row, status: 'active' as const, sharedRelay: true });
+    const respondWithEntitlements = (...entitlements: object[]) => {
+      invoke.mockResolvedValueOnce({ success: true, data: { entitlements } });
+    };
+    const respondSaved = () => invoke.mockResolvedValueOnce({ success: true, data: { saved: true } });
+    respondWithEntitlements(fullAccess, trialFullAccess, expiredWildcard, revokedWildcard, expiredExplicit, explicit);
+    respondSaved();
+    respondWithEntitlements(fullAccess, trialFullAccess, reactivated(expiredWildcard), revokedWildcard, expiredExplicit, explicit);
+    respondSaved();
+    respondWithEntitlements(
+      fullAccess, trialFullAccess, reactivated(expiredWildcard), reactivated(revokedWildcard), expiredExplicit, explicit,
+    );
+    respondSaved();
+    respondWithEntitlements(
+      fullAccess, trialFullAccess, reactivated(expiredWildcard), reactivated(revokedWildcard), expiredExplicit,
       { ...explicit, sharedRelay: false },
-    ] } });
+    );
 
     useAppStore.setState({ language });
     useAuthStore.setState({ user: administrator, sessionTrustState: 'verified' });
@@ -182,6 +177,7 @@ describe.each([
     fireEvent.click(screen.getByRole('button', { name: translations.settings.tabs.adminEntitlements }));
     const labels = translations.settings.admin.entitlements;
     const table = await screen.findByRole('table', { name: labels.list });
+    const row = (name: RegExp) => within(screen.getByRole('table', { name: labels.list })).getByRole('row', { name });
 
     for (const pattern of [/full-acc/, /trial-wi/]) {
       const inherited = within(table).getByRole('row', { name: pattern });
@@ -190,51 +186,46 @@ describe.each([
     }
     expect(within(table).getByRole('cell', { name: 'full-acc…user' }).getAttribute('title')).toBeNull();
 
-    for (const [pattern, statusLabel] of [
-      [/exp-wild/, labels.statuses.expired],
-      [/rev-wild/, labels.statuses.revoked],
-      [/exp-only/, labels.statuses.expired],
+    for (const [pattern, statusLabel, access] of [
+      [/exp-wild/, labels.statuses.expired, inactiveFullAccess],
+      [/rev-wild/, labels.statuses.revoked, inactiveFullAccess],
+      [/exp-only/, labels.statuses.expired, inactiveRecord],
     ] as const) {
-      const row = within(table).getByRole('row', { name: pattern });
-      expect(within(row).getByText(statusLabel, { exact: true })).toBeTruthy();
-      expect(within(row).getByText(labels.disabled, { exact: true })).toBeTruthy();
-      expect(within(row).queryByText(explanation)).toBeNull();
-      expect(within(row).getByRole('button', { name: labels.grant })).toBeTruthy();
+      const inactive = row(pattern);
+      expect(within(inactive).getByText(statusLabel, { exact: true })).toBeTruthy();
+      expect(within(inactive).getByText(access, { exact: true })).toBeTruthy();
+      expect(within(inactive).queryByText(explanation)).toBeNull();
+      expect(within(inactive).getByRole('button', { name: labels.grant })).toBeTruthy();
+    }
+    expect(within(row(/exp-wild/)).getByText(labels.plans.team, { exact: true })).toBeTruthy();
+    expect(within(row(/explicit/)).getByText(labels.enabled, { exact: true })).toBeTruthy();
+    expect(within(row(/explicit/)).getByRole('button', { name: labels.revoke })).toBeTruthy();
+    expect(invoke.mock.calls.filter(([, action]) => action === 'updateAdminSettings')).toEqual([]);
+    expect(screen.queryByText(translations.settings.admin.saved)).toBeNull();
+
+    for (const [pattern, account] of [[/exp-wild/, expiredWildcard], [/rev-wild/, revokedWildcard]] as const) {
+      fireEvent.click(within(row(pattern)).getByRole('button', { name: labels.grant }));
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith('domain:admin', 'updateAdminSettings', {
+        kind: 'access', userId: account.userId, enabled: true,
+      }));
+      await waitFor(() => {
+        expect(within(row(pattern)).getByText(labels.statuses.active, { exact: true })).toBeTruthy();
+        expect(within(row(pattern)).getByText(explanation, { exact: true })).toBeTruthy();
+        expect(within(row(pattern)).queryByRole('button')).toBeNull();
+      });
+      expect(screen.getByText(translations.settings.admin.saved, { exact: true })).toBeTruthy();
     }
 
-    const expiredWildRow = within(table).getByRole('row', { name: /exp-wild/ });
-    expect(within(expiredWildRow).getByText(labels.plans.team, { exact: true })).toBeTruthy();
-    fireEvent.click(within(expiredWildRow).getByRole('button', { name: labels.grant }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('domain:admin', 'updateAdminSettings', {
-      kind: 'access', userId: expiredWildcard.userId, enabled: true,
-    }));
-    await waitFor(() => {
-      const updated = within(screen.getByRole('table', { name: labels.list })).getByRole('row', { name: /exp-wild/ });
-      expect(within(updated).getByText(explanation, { exact: true })).toBeTruthy();
-      expect(within(updated).queryByRole('button')).toBeNull();
-    });
-
-    const revokedWildRow = within(screen.getByRole('table', { name: labels.list })).getByRole('row', { name: /rev-wild/ });
-    fireEvent.click(within(revokedWildRow).getByRole('button', { name: labels.grant }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('domain:admin', 'updateAdminSettings', {
-      kind: 'access', userId: revokedWildcard.userId, enabled: true,
-    }));
-    await waitFor(() => {
-      const updated = within(screen.getByRole('table', { name: labels.list })).getByRole('row', { name: /rev-wild/ });
-      expect(within(updated).getByText(explanation, { exact: true })).toBeTruthy();
-      expect(within(updated).queryByRole('button')).toBeNull();
-    });
-
-    const separatelyGranted = within(screen.getByRole('table', { name: labels.list })).getByRole('row', { name: /explicit/ });
-    fireEvent.click(within(separatelyGranted).getByRole('button', { name: labels.revoke }));
+    fireEvent.click(within(row(/explicit/)).getByRole('button', { name: labels.revoke }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('domain:admin', 'updateAdminSettings', {
       kind: 'access', userId: explicit.userId, enabled: false,
     }));
     await waitFor(() => {
-      const revokedExplicit = within(screen.getByRole('table', { name: labels.list })).getByRole('row', { name: /explicit/ });
-      expect(within(revokedExplicit).getByText(labels.disabled, { exact: true })).toBeTruthy();
-      expect(within(revokedExplicit).getByRole('button', { name: labels.grant })).toBeTruthy();
+      expect(within(row(/explicit/)).getByText(labels.disabled, { exact: true })).toBeTruthy();
+      expect(within(row(/explicit/)).getByRole('button', { name: labels.grant })).toBeTruthy();
     });
+    expect(within(row(/explicit/)).queryByText(inactiveRecord)).toBeNull();
+    expect(invoke.mock.calls.filter(([, action]) => action === 'updateAdminSettings')).toHaveLength(3);
   });
 });
 
