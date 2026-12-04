@@ -34,7 +34,7 @@ const BASH_ALLOW_ALL_PROBES = [
   'x'.repeat(300),
 ];
 
-type UserPermissionRuleList = 'allow' | 'ask' | 'deny';
+type UserPermissionRuleList = 'allow' | 'ask' | 'deny' | 'preapprove';
 
 type UserPermissionRuleVerdict =
   | { ok: true }
@@ -111,10 +111,11 @@ export function validateUserPermissionRule(
   const trimmed = rule.trim();
   if (trimmed.length === 0) return { ok: false, reason: 'empty' };
 
+  const mayApprove = list === 'allow' || list === 'preapprove';
   // MCP names are mcp__${serverName}__${tool.name} and keep '-' and '.' (mcpToolRegistry).
   if (/^[\w.-]+$/.test(trimmed)) {
     if (list === 'allow' && isRedLineConnectorAction(trimmed)) return { ok: false, reason: 'protected_action' };
-    if (list === 'allow' && trimmed.toLowerCase() === 'bash') {
+    if (mayApprove && trimmed.toLowerCase() === 'bash') {
       return { ok: false, reason: 'allow_all_bash' };
     }
     return { ok: true };
@@ -130,7 +131,7 @@ export function validateUserPermissionRule(
     return { ok: false, reason: 'specifier_not_supported' };
   }
 
-  if (list === 'allow' && toolName.toLowerCase() === 'bash'
+  if (mayApprove && toolName.toLowerCase() === 'bash'
     && (isStarOnly(specifier) || matchesEveryBashProbe(specifier))) {
     return { ok: false, reason: 'allow_all_bash' };
   }
@@ -210,14 +211,14 @@ function isNlRuleShapeValid(
   }
   // rule 本体仍走同一张 Tool(pattern) 语法表：allow/preapprove 按 allow 侧把关
   //（放行全部 Bash 这类形状不许进 preapprove），其余按 ask 侧（只查形状）。
-  const list = behavior === 'allow' || behavior === 'preapprove' ? 'allow' : 'ask';
+  const list = behavior === 'allow' || behavior === 'preapprove' ? behavior : 'ask';
   const verdict = validateUserPermissionRule(candidate.rule, list);
   if (!verdict.ok) {
     return { ok: false, reason: `entry ${index} rule invalid (${verdict.reason}): ${candidate.rule}` };
   }
   // 放行类两档（preapprove 运行时真的免审批；allow 与翻译器同口径一并拒）不得盖到受保护
   // 动作。此前这道探针只在翻译器里跑，settings set / 改配置文件能绕过（PR #2911）。
-  if (list === 'allow' && isProtectedAllow(candidate.rule.trim())) {
+  if (list !== 'ask' && isProtectedAllow(candidate.rule.trim())) {
     return { ok: false, reason: `entry ${index} ${behavior} rule covers a protected action: ${candidate.rule}` };
   }
   if (candidate.roleId !== undefined) {

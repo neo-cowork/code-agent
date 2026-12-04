@@ -120,7 +120,7 @@ export function validateDraft(
   // preapprove 在放行侧把关（等价 allow：不许「放行全部 Bash」形态）；handback 只查形状。
   const verdict = validateUserPermissionRule(
     rule,
-    normalizedDraft.behavior === 'allow' || normalizedDraft.behavior === 'preapprove' ? 'allow' : 'ask',
+    normalizedDraft.behavior === 'allow' || normalizedDraft.behavior === 'preapprove' ? normalizedDraft.behavior : 'ask',
   );
   if (!verdict.ok) {
     return verdict.reason === 'allow_all_bash' || verdict.reason === 'protected_action'
