@@ -194,9 +194,29 @@ async function triggerWithMessages(name: string, messages: RunMessage[], reply: 
 }
 
 describe.each([
-  { locale: 'en', name: 'Check bill', finding: 'One charge exceeded 1,000: Computer Store, 1,280.', saved: 'Saved to memory.' },
-  { locale: 'zh', name: '检查账单', finding: '有一笔超过 1000 元：电脑城，1280 元。', saved: '已保存到记忆。' },
-])('scheduled memory outcomes ($locale)', ({ locale, name, finding, saved }) => {
+  {
+    locale: 'en',
+    name: 'Check bill',
+    finding: 'One charge exceeded 1,000: Computer Store, 1,280.',
+    saved: 'Saved to memory.',
+    refusal: 'You declined to save the note',
+    sameSentence: ', but ',
+    preparation: 'I successfully read bill.csv.',
+    noChanges: 'No changes were made.',
+    notSaved: 'The memory change was not approved.',
+  },
+  {
+    locale: 'zh',
+    name: '检查账单',
+    finding: '有一笔超过 1000 元：电脑城，1280 元。',
+    saved: '已保存到记忆。',
+    refusal: '你拒绝了保存记忆',
+    sameSentence: '，但',
+    preparation: '我已读取账单。',
+    noChanges: '本次没有创建或修改文件。',
+    notSaved: '这次没有获准更改记忆。',
+  },
+])('scheduled memory outcomes ($locale)', ({ locale, name, finding, saved, refusal, sameSentence, preparation, noChanges, notSaved }) => {
   beforeEach(() => { state.locale = locale; });
 
   it('reports a confirmed memory-only save even without a summary', async () => {
@@ -210,15 +230,20 @@ describe.each([
     );
   });
 
-  it('keeps the finding and urgency beside the declined save', async () => {
+  it.each(['finding first', 'refusal first', 'same sentence'])('keeps the finding and urgency with %s', async (order) => {
+    const period = locale === 'en' ? '.' : '。';
+    const summary = order === 'finding first' ? finding
+      : order === 'refusal first' ? `${refusal}${period} ${finding}`
+        : `${refusal}${sameSentence}${finding}`;
     const { execution, result } = await triggerWithMessages(name, [
       ...readMessages(true), ...saveMessages([approvalDenied]),
     ], `<cron_summary>
 urgency: must_today
-${finding}
+${summary}
 </cron_summary>`);
     expect(result).toMatchObject({
       urgency: 'must_today',
+      readFinding: finding,
       declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
     });
     expect(result).not.toHaveProperty('permissionDenied');
@@ -226,6 +251,28 @@ ${finding}
     expect(notice).toMatchObject({ sessionId: execution?.sessionId, summary: finding, succeeded: true });
     expect(notice).not.toHaveProperty('incomplete');
     expect(options?.urgent).toBe(true);
+  });
+
+  it.each(['refusal only', 'refusal and read acknowledgement'])('keeps the original denial with %s', async (scenario) => {
+    const period = locale === 'en' ? '.' : '。';
+    const summary = scenario === 'refusal only' ? `${refusal}${period}`
+      : `${preparation} ${refusal}${period} ${noChanges}`;
+    const { execution, result } = await triggerWithMessages(name, [
+      ...readMessages(true), ...saveMessages([approvalDenied]),
+    ], `<cron_summary>
+urgency: must_today
+${summary}
+</cron_summary>`);
+    expect(result).toMatchObject({
+      urgency: 'fyi',
+      permissionDenied: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
+    });
+    expect(result).not.toHaveProperty('declinedMemorySave');
+    expect(result).not.toHaveProperty('readFinding');
+    expect(notificationService.notifyTaskComplete).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: execution?.sessionId, summary: notSaved, incomplete: true }),
+      expect.objectContaining({ urgent: false }),
+    );
   });
 
   it.each(['deny only', 'failed read', 'missing digest', 'unsafe digest', 'not_done'])(
