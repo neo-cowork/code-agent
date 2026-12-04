@@ -65,6 +65,7 @@ class RecordedDesktop implements CuaDriverPort {
   body: string | null;
   readout: string | null;
   snapshot = 0;
+  private lostSnapshot: number | undefined;
   readonly selection: [number, number] = [0, 6];
   readonly diskBody: string | null;
 
@@ -96,7 +97,7 @@ class RecordedDesktop implements CuaDriverPort {
     if (operation === 'get_window_state') {
       this.snapshot += 1;
       if (this.fault === 'concurrent' && this.snapshot === 2 && this.body !== null) this.body += '\nHuman edit';
-      if (this.fault === 'lost_successor' && this.actions.length) return { success: false, error: 'No current window' };
+      if (this.snapshot === this.lostSnapshot) return { success: false, error: 'No current window' };
       const current = elements.map((element) => element.role === 'AXTextArea'
         ? { ...element, value: this.body, label: this.body }
         : element);
@@ -149,6 +150,7 @@ class RecordedDesktop implements CuaDriverPort {
       if (/^\d$/.test(element.label ?? '')) this.readout = (this.readout === '0' ? '' : this.readout) + element.label;
       if (element.label === 'Add') this.readout += '+';
     }
+    if (this.fault === 'lost_successor') this.lostSnapshot = this.snapshot + 1;
     if (this.fault === 'ambiguous') return { success: false, deliveryUnknown: true };
     return { success: true };
   }
@@ -170,7 +172,7 @@ function scriptedChoice(driver: RecordedDesktop, choice?: string): JevSystemOneC
 
 async function runFixture(
   id: FixtureName,
-  options: { fault?: Fault; source?: boolean; choice?: string; deny?: boolean; repeat?: boolean; mockJudge?: boolean; task?: string; body?: string } = {},
+  options: { fault?: Fault; source?: boolean; choice?: string; deny?: boolean; repeat?: boolean | string; mockJudge?: boolean; task?: string; body?: string } = {},
 ) {
   const driver = new RecordedDesktop(id, options.fault);
   if (options.body !== undefined) driver.body = options.body;
@@ -202,14 +204,14 @@ async function runFixture(
         systemOne: scriptedChoice(driver, options.choice),
         recordCost() {},
       }));
-  const invoke = async () => {
+  const invoke = async (task = options.task ?? driver.recorded.task) => {
     const approve: CanUseToolFn = async (_tool, args) => {
       driver.approvals.push(args);
       return options.deny ? { allow: false, reason: 'Fixture denial' } : { allow: true };
     };
     const root = driver.recorded.root;
     return handler.execute({
-      operation: 'execute_goal', task: options.task ?? driver.recorded.task,
+      operation: 'execute_goal', task,
       target: { pid: root.pid, windowId: root.windowId },
     }, { ...context, currentToolCallId: randomUUID() }, approve);
   };
@@ -228,7 +230,15 @@ async function runFixture(
         observe: { stateId: observe?.stateId, screenshotId: observe?.screenshotId } },
     }) + '\n');
   }
-  const repeated = options.repeat ? await invoke() : undefined;
+  const repeatTask = typeof options.repeat === 'string' ? options.repeat : undefined;
+  const repeated = options.repeat ? await invoke(repeatTask) : undefined;
+  if (useModels && repeatTask && repeated) {
+    process.stdout.write(JSON.stringify({
+      fixture: id, fault: options.fault ?? null, retryTask: repeatTask,
+      totalWrites: driver.actions.length, totalApprovals: driver.approvals.length, after: driver.body,
+      retryResult: repeated.meta?.cuaJevStepV1,
+    }) + '\n');
+  }
   return { driver, payload, raw, repeated, image: result.meta?.imageBase64 };
 }
 
@@ -282,6 +292,37 @@ it.each(['ambiguous', 'concurrent', 'lost_successor', 'second_area', 'ignored', 
     if (fault === 'concurrent') expect(driver.body).toBe(initialNotes + '\nHuman edit');
   },
 );
+
+it.each([
+  ['ambiguous', 'delivery_unverified'],
+  ['lost_successor', 'outcome_unverified'],
+] as const)('blocks a paraphrased append retry after %s in the same window and run', async (fault, reason) => {
+  const { driver, payload, repeated } = await runFixture('B7', {
+    fault,
+    repeat: 'In TextEdit notes.txt, append the line "Follow up with the design team on Friday" at the end of the document.',
+  });
+  expect(payload).toMatchObject({ status: 'fallback', reason });
+  expect(driver.actions).toHaveLength(1);
+  expect(driver.body).toBe(fullOracle);
+  expect(driver.approvals).toHaveLength(1);
+  expect(driver.approvals[0]).toMatchObject({
+    mutation: { kind: 'set_value', elementRef: 'e2', deliveryMode: 'background' },
+  });
+  expect(repeated?.meta?.cuaJevStepV1).toMatchObject({ status: 'fallback', reason: 'sticky', steps: 0 });
+  expect(repeated?.meta?.computerUseStateV1).toHaveProperty('stateId');
+}, 120_000);
+
+it('allows a different append in the same window and run with its own approval', async () => {
+  const { driver, payload, repeated } = await runFixture('B7', {
+    repeat: 'In TextEdit notes.txt, append the line "Send the agenda" at the end of the document.',
+    mockJudge: true,
+  });
+  expect(payload.status).toBe('done_verified');
+  expect(repeated?.meta?.cuaJevStepV1).toMatchObject({ status: 'done_verified', steps: 1 });
+  expect(driver.actions).toHaveLength(2);
+  expect(driver.approvals).toHaveLength(2);
+  expect(driver.body).toBe(fullOracle + '\nSend the agenda');
+});
 
 it('keeps CRLF including the terminal newline and still requires approval', async () => {
   const body = 'First\r\nSecond\r\n';

@@ -139,13 +139,13 @@ interface CuaJevStepResult {
   verifiedOutcome?: 'document_append' | 'calculator_readout';
 }
 
-/** 交回后粘住：同一任务（sessionId + task）后续不再进 Jev。 */
+/** Fallbacks and single-delivery reservations are scoped to the current run. */
 const stickyTasks = new Map<string, true>();
 const STICKY_TASK_LIMIT = 256;
 let missingKeyWarned = false;
 
-function stickyKey(context: ToolContext, task: string): string {
-  return createHash('sha256').update(JSON.stringify([context.sessionId, context.runId, task])).digest('hex');
+function stickyKey(context: ToolContext, ...identity: readonly unknown[]): string {
+  return createHash('sha256').update(JSON.stringify([context.sessionId, context.runId, ...identity])).digest('hex');
 }
 
 function markSticky(key: string): void {
@@ -389,7 +389,7 @@ async function runCuaJevStepLoop(
 ): Promise<CuaJevStepResult> {
   const now = deps.now;
   const task = typeof input.task === 'string' ? input.task.trim() : '';
-  const key = stickyKey(context, task || '(empty)');
+  const key = stickyKey(context, 'task', task, input.target?.pid, input.target?.windowId);
   const started = now();
   const budgetUsd = resolveBudgetUsd(input);
   let spentUsd = 0;
@@ -407,7 +407,7 @@ async function runCuaJevStepLoop(
     handback: CuaJevStepHandback = {},
   ): CuaJevStepResult => {
     if (status === 'fallback') {
-      markSticky(key);
+      if (reason !== 'sticky') markSticky(key);
       context.logger.info('cua jev step fallback handback', {
         reason: reason ?? null,
         mutationChoice: lastDecision?.mutationChoice ?? null,
@@ -463,6 +463,11 @@ async function runCuaJevStepLoop(
 
   const append = selection.root.appName === 'TextEdit' && isAppendIntent(task);
   const line = append ? appendLiteral(task) : undefined;
+  // A unique document text area belongs to the window. Its AX ref and body can change
+  // after delivery, and the task can be rephrased, so none of those identify the append.
+  const appendKey = line !== undefined
+    ? stickyKey(context, 'append', rootTarget.pid, rootTarget.windowId, line)
+    : undefined;
   const button = selection.root.appName === 'Calculator' ? calculatorButton(task) : undefined;
   let state: ComputerUseStateViewV1 | undefined;
   let stateImage: string | undefined;
@@ -491,6 +496,7 @@ async function runCuaJevStepLoop(
     if (append && (!line || typeof originalBody !== 'string')) {
       return finish('fallback', line ? 'append_target_unverified' : 'append_literal_missing', { state });
     }
+    if (appendKey && stickyTasks.has(appendKey)) return finish('fallback', 'sticky', { state });
     const safeState = redactCuGoalState(state);
     const valueRefs = new Set(state.elements.filter(({ value }) => Boolean(value)).map(({ ref }) => ref));
     const prepared = prepareCuJevCandidates(safeState.elements, task);
@@ -619,10 +625,11 @@ async function runCuaJevStepLoop(
     }
 
     const mutation = buildCuMutation(append ? 'set_value' : applied.operation, applied.targetRef, value);
-    // The append is a single delivery attempt even if the provider cannot report its outcome.
-    if (append || button) {
-      if (stickyTasks.has(key)) return finish('fallback', 'sticky', { state, imageBase64: stateImage });
-      markSticky(key);
+    // Reserve immediately before dispatch to also cover parallel retries awaiting Jev.
+    const deliveryKey = appendKey ?? (button ? key : undefined);
+    if (deliveryKey) {
+      if (stickyTasks.has(deliveryKey)) return finish('fallback', 'sticky', { state, imageBase64: stateImage });
+      markSticky(deliveryKey);
     }
     const riskHit = applied.riskNoul >= CU_STEP_THRESHOLDS.riskUpgrade
       || CU_RISK_KEYWORD.test(targetName);
@@ -637,7 +644,7 @@ async function runCuaJevStepLoop(
       { forceConfirm, ...(line !== undefined ? { appendLine: line } : {}) },
     );
     if (!acted.ok && acted.code === 'PERMISSION_DENIED') {
-      if (append || button) stickyTasks.delete(key);
+      if (deliveryKey) stickyTasks.delete(deliveryKey);
       // 审批被拒：人已裁决，Jev 无权再驱动；交回主模型（不粘住，浏览器先例）。
       return finish('needs_review', 'SURFACE_APPROVAL_REQUIRED', {
         state,
