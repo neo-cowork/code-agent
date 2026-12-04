@@ -340,6 +340,18 @@ describe('delegate_session clarify guard (needs_clarification)', () => {
       db.close();
     });
 
+    it('uses the latest single selection when the model re-asks before retrying delegation', async () => {
+      process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
+      const { db, projection, refOf, rows } = setupRealUi('把这条备注发给官网改版那边的会话：周五前统一核对一下底部版权年份');
+      const call = { action: 'delegate_existing', candidateSetId: projection.candidateSetId, candidateRef: refOf('官网改版-落地页文案'), text: '周五前统一核对一下底部版权年份' };
+      expect(await executeDelegateSession(call, ctx, allow)).toMatchObject({ ok: false, meta: { code: 'needs_clarification' } });
+      await clickRealCardOption(cardOptions.slice(0, 2), '两个都发');
+      await clickRealCardOption(cardOptions.slice(0, 2), '官网改版-落地页文案');
+      expect(await executeDelegateSession(call, ctx, allow)).toMatchObject({ ok: true });
+      expect(rows()).toEqual({ delegations: 1, targets: ['sid-copy'] });
+      db.close();
+    });
+
     it('releases exactly the clicked session when UserQuestionCard sends option.label only (full display name or shortened suffix)', async () => {
       process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
       const { db, projection, refOf, rows } = setupRealUi('把这条备注发给官网改版那边的会话：周五前要把配色再对一遍');

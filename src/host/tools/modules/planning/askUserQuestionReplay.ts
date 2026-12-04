@@ -78,9 +78,11 @@ export function askUserQuestionAnswerMark(): number {
   return answerSeq;
 }
 
-/** mark 之后该 (会话, run) 里真实作答的答案文本；没有 → 空数组。 */
-export function askUserQuestionAnswersSince(sessionId: string, scope: string, mark: number): string[] {
-  return (answerLog.get(answerScope(sessionId, scope)) ?? []).filter((entry) => entry.seq > mark).flatMap((entry) => entry.answers);
+/** mark 之后最近一次完整作答的全部答案；没有 → 空数组。 */
+export function askUserQuestionLatestAnswersSince(sessionId: string, scope: string, mark: number): string[] {
+  const entries = answerLog.get(answerScope(sessionId, scope)) ?? [];
+  const latest = entries.at(-1);
+  return latest && latest.seq > mark ? latest.answers : [];
 }
 
 export function recordAskUserQuestionAnswer(

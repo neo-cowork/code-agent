@@ -20,7 +20,7 @@ import {
 import { deriveActionFingerprint, deriveSubmissionKey, delegationTargetIdentity } from '../../../services/delegation/delegationKeys';
 import { projectSessionCandidates, resolveCandidateRef } from '../../../services/delegation/delegationCandidates';
 import { evaluateClarifyAnswer, evaluateClarifyGuard, type ClarifyGuardRule } from '../../../services/delegation/delegationClarifyGuard';
-import { askUserQuestionAnswerMark, askUserQuestionAnswersSince } from '../planning/askUserQuestionReplay';
+import { askUserQuestionAnswerMark, askUserQuestionLatestAnswersSince } from '../planning/askUserQuestionReplay';
 import { getDelegationCandidateSecret, getDelegationToolRuntime, readOriginUserMessage, workspaceWithinRoots } from '../../../services/delegation/delegationToolRuntime';
 import { isCrossSessionDelegationEnabled } from '../../../services/delegation/crossSessionDelegationFlag';
 import { withSettingsPermissionDefault } from '../../../permissions/modes';
@@ -199,7 +199,7 @@ async function buildSnapshot(
 // 守卫已在本轮拒绝过的发起轮：key = 发起会话 + 发起轮身份，value = 拒绝时刻的作答流水 mark + 规则名。
 // 用户通过 AskUserQuestion 作答后（答案是工具输出，不是 messages 行），同一轮的重试不能再被
 // 同一条原始消息拒绝，否则本轮永远委托不出去。放行证据只认「拒绝之后真的有一次完整作答」
-// （askUserQuestionAnswersSince，来自作答记录路径；跳过/无界面/残缺答案走不到），并且答案
+// （askUserQuestionLatestAnswersSince，来自作答记录路径；跳过/无界面/残缺答案走不到），并且答案
 // 文本必须点到这次要发的会话（evaluateClarifyAnswer）。没作答、点了别家、答案无关都继续拒。
 const clarificationAsked = new Map<string, { mark: number; rule: ClarifyGuardRule; supersededMark?: number }>();
 const CLARIFICATION_TRACK_LIMIT = 256;
@@ -243,7 +243,7 @@ function clarifyGuardRejection(
     asked?.supersededMark !== undefined && currentMark > asked.supersededMark
       ? asked.supersededMark
       : (asked?.mark ?? 0);
-  const answers = askUserQuestionAnswersSince(ctx.sessionId, scope, effectiveMark);
+  const answers = askUserQuestionLatestAnswersSince(ctx.sessionId, scope, effectiveMark);
   let verdict = evaluateClarifyGuard({ action: call.action, candidates: guardCandidates, chosenIndex, userMessage });
   if (verdict.kind === 'proceed') return null;
   // 没任务内容（vague_task_text）只认「守卫拒绝之后」的作答，无关的早先作答不算。
