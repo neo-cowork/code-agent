@@ -46,3 +46,8 @@ export const BROWSER_CAPACITY_GUARD = {
   CODE: 'BROWSER_POOL_BUSY',
   MAX_BUSY_RESULTS: 2,
 } as const;
+
+export const BROWSER_CAPACITY_WAIT_REPLY = {
+  zh: '浏览器正在处理其他会话。请等其中一个会话结束后再试。',
+  en: 'The browser is busy with other conversations. Please try again after one finishes.',
+} as const;

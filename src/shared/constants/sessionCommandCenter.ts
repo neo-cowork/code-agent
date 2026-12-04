@@ -1,3 +1,4 @@
+import { BROWSER_CAPACITY_WAIT_REPLY } from './circuitBreaker';
 import { INTERACTION_TIMEOUTS } from './timeouts';
 
 /**
@@ -177,10 +178,12 @@ export type SessionTaskResultStatusWordLocale = keyof typeof SESSION_TASK_RESULT
 
 const SESSION_TASK_DELIVERY_FAILURE_MESSAGES = {
   zh: {
+    browser_capacity: BROWSER_CAPACITY_WAIT_REPLY.zh,
     approval_timeout: '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。',
     repair_exhausted: '后台任务没能完成：它调用的工具连续出错，已停止。',
   },
   en: {
+    browser_capacity: BROWSER_CAPACITY_WAIT_REPLY.en,
     approval_timeout: 'The background task could not finish: an action that needed your approval was never approved, so it stopped.',
     repair_exhausted: 'The background task could not finish: a tool it used kept failing, so it stopped.',
   },
@@ -285,9 +288,9 @@ export function isSessionTaskCommandFailedDetail(detail: string | undefined): bo
     && (detail.startsWith(SESSION_TASK_COMMAND_FAILED_LEAD.zh) || detail.startsWith(SESSION_TASK_COMMAND_FAILED_LEAD.en));
 }
 
-/** 终态交付判决的判决码（等不到批准 / 工具连续出错）；不是这两个码一律当没有。宿主发、渲染端读，同一判据。 */
+/** 终态交付判决的判决码（等不到批准 / 工具连续出错 / 浏览器容量不足）。宿主发、渲染端读，同一判据。 */
 export function sessionTaskDeliveryFailureCode(reason: unknown): SessionTaskDeliveryFailure | undefined {
-  return reason === 'approval_timeout' || reason === 'repair_exhausted' ? reason : undefined;
+  return reason === 'approval_timeout' || reason === 'repair_exhausted' || reason === 'browser_capacity' ? reason : undefined;
 }
 
 export function formatSessionTaskDeliveryFailure(

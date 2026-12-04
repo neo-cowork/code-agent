@@ -854,6 +854,15 @@ export class TaskManager extends EventEmitter {
     void this.handleAgentEvent(sessionId, event);
   }
 
+  /** Deliver a standalone reply without joining the active turn's message accumulator. */
+  async deliverForegroundReply(sessionId: string, message: Message): Promise<void> {
+    const { getSessionManager } = await import('../services/infra/sessionManager');
+    await getSessionManager().addMessageToSession(sessionId, message);
+    const event = { type: 'message', data: message } as const;
+    this.onAgentEvent?.(sessionId, event);
+    this.notifyAgentEventObservers(sessionId, event);
+  }
+
   /**
    * 获取或创建当前会话的 Orchestrator（公开版本，供外部消费方使用）
    *

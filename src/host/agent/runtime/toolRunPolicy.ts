@@ -1,3 +1,4 @@
+import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBreaker';
 import {
   BACKGROUND_HANDOFF_GUIDANCE, BACKGROUND_HANDOFF_PENDING_REPLY, BACKGROUND_HANDOFF_PENDING_REPLY_EN,
   BACKGROUND_HANDOFF_SENTENCE, BACKGROUND_HANDOFF_SENTENCE_EN,
@@ -108,9 +109,7 @@ function repliesInChinese(ctx: RuntimeContext): boolean {
 }
 
 export function browserCapacityWaitReply(ctx: RuntimeContext): string {
-  return repliesInChinese(ctx)
-    ? '浏览器正在处理其他会话。请等其中一个会话结束后再试。'
-    : 'The browser is busy with other conversations. Please try again after one finishes.';
+  return BROWSER_CAPACITY_WAIT_REPLY[repliesInChinese(ctx) ? 'zh' : 'en'];
 }
 
 /** The one sentence the user sees after a same-turn handoff. Names no tool. */
