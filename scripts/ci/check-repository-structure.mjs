@@ -102,9 +102,9 @@ const limits = {
   // 验收：kill-restart/pause-resume/renderer-hot-update。此前 Windows 只在手动构建与
   // 发版 tag 被碰到，孤儿进程/-shm 残留类回归的发现窗口 = 到下次发版；nightly 压到 24h。
   // 不能折进 swarm-ci.yml：触发方式（cron）与 runner 矩阵（含 windows）都不同。
-  // 20: long-session-scroll-gate.yml — 每个 PR 都跑的窄浏览器正确性门。故意不设
-  // paths：共享状态、样式、依赖和构建配置都能影响 renderer 滚动，按目录收窄会漏检。
-  // 性能指标只报告，anchor/search/streaming-follow 三条确定性判据才阻塞。
+  // 20: windows-realrun.yml — 独立手动触发的 Windows 桌面验收。长会话滚动正确性门
+  // 作为独立 job 并入 repository-structure.yml，两者原有 PR/main push 触发范围相同，
+  // 合并后保留两条 job 及各自的手动入口。
   // 21: prompt-gate-evidence.yml — 只在 prompt/tool schema/证据机制变化时检查评测
   // 证据新鲜度；不塞进 swarm-ci，避免普通 PR 被付费评测边界或缺失首份证据误伤。
   // 22: security.yml — 公开仓泄漏门（全历史 gitleaks、源码快照、构建后 dist，
@@ -115,10 +115,6 @@ const limits = {
   // 和提交说明里，按目录收窄会漏检。
   workflows: 22,
 };
-
-// The manually dispatched Windows desktop acceptance workflow has its own
-// path-specific trigger check. Keep the ceiling for the rest of the directory.
-const windowsRealrunWorkflow = '.github/workflows/windows-realrun.yml';
 
 const navigationFiles = [
   'README.md',
@@ -210,23 +206,6 @@ function assertAtMost(errors, label, actual, limit) {
   }
 }
 
-function validateWindowsRealrunWorkflow(files, errors) {
-  if (!files.includes(windowsRealrunWorkflow)) return;
-  // This gate runs without npm dependencies. Accept the harness's block-style
-  // header only, and fail closed on alternate YAML syntax at the top level.
-  const lines = fs.readFileSync(repoPath(windowsRealrunWorkflow), 'utf8')
-    .split(/\r?\n/).filter((line) => !/^\s*(?:#|$)/.test(line));
-  const topLevel = lines.filter((line) => /^\S/.test(line));
-  const keys = topLevel.map((line) => /^(name|on|permissions|concurrency|jobs):(?: |$)/.exec(line)?.[1]);
-  const onIndex = lines.indexOf('on:');
-  const afterOn = lines.findIndex((line, index) => index > onIndex && /^\S/.test(line));
-  const trigger = lines.slice(onIndex + 1, afterOn === -1 ? undefined : afterOn);
-  if (keys.includes(undefined) || keys.length !== new Set(keys).size || onIndex < 0
-      || trigger[0] !== '  workflow_dispatch:' || trigger.slice(1).some((line) => !/^ {4}\S|^ {5,}/.test(line))) {
-    errors.push(`${windowsRealrunWorkflow}: requires a block-style workflow_dispatch-only trigger`);
-  }
-}
-
 const files = trackedFiles();
 const errors = [];
 
@@ -238,7 +217,6 @@ for (const requiredPath of requiredPaths) {
 
 validateNavigationLinks(errors);
 validateArchitectureMap(errors);
-validateWindowsRealrunWorkflow(files, errors);
 
 const rootDirectories = new Set(files
   .filter((file) => file.includes('/'))
@@ -248,7 +226,7 @@ const testTopLevelDirectories = countDirectories(files, 'tests/', 1);
 const directScriptFiles = files.filter((file) => file.startsWith('scripts/')
   && file.split('/').length === 2
   && file !== 'scripts/README.md').length;
-const workflows = files.filter((file) => file.startsWith('.github/workflows/') && file !== windowsRealrunWorkflow).length;
+const workflows = files.filter((file) => file.startsWith('.github/workflows/')).length;
 
 assertAtMost(errors, 'tracked root directories', rootDirectories, limits.rootDirectories);
 assertAtMost(errors, 'src/host top-level domains', hostDomains, limits.hostDomains);

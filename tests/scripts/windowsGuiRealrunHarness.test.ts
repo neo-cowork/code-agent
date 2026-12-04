@@ -449,7 +449,7 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     }
   });
 
-  it('static: repository structure gate recognizes only the named dispatch workflow outside the original 22', () => {
+  it('static: repository structure counts windows-realrun toward the 22-workflow ceiling', () => {
     const dir = makeTempDir('win-realrun-structure-');
     const gate = 'scripts/ci/check-repository-structure.mjs';
     function fixture(rel: string, content = '') {
@@ -465,16 +465,17 @@ describe('windows-realrun workflow static and wiring contracts', () => {
       '.github/workflows/repository-structure.yml',
     ]) fixture(rel);
     fixture('docs/ARCHITECTURE.md', '### 目录结构\n### 工具体系\n');
-    for (let index = 1; index < 22; index++) fixture(`.github/workflows/existing-${index}.yml`);
+    for (let index = 1; index < 21; index++) fixture(`.github/workflows/existing-${index}.yml`);
     const workflow = readRepoText(WORKFLOW_REL);
     fixture(WORKFLOW_REL, workflow);
     const check = () => spawnSync(process.execPath, [path.join(dir, gate)], { encoding: 'utf8' });
-    expect(check().stdout).toContain('[repository-structure] PASS');
-    fixture('.github/workflows/unrelated.yml', workflow);
-    expect(check().stderr).toContain('GitHub workflows: 23 exceeds ratchet 22');
-    fs.unlinkSync(path.join(dir, '.github/workflows/unrelated.yml'));
-    fixture(WORKFLOW_REL, workflow.replace('on:\n', 'on:\n  push:\n'));
-    expect(check().stderr).toContain(`${WORKFLOW_REL}: requires a block-style workflow_dispatch-only trigger`);
+    const atCeiling = check();
+    expect(atCeiling.status).toBe(0);
+    expect(atCeiling.stdout).toContain('"workflows": 22');
+    fixture('.github/workflows/extra.yml', workflow);
+    const overCeiling = check();
+    expect(overCeiling.status).toBe(1);
+    expect(overCeiling.stderr).toContain('GitHub workflows: 23 exceeds ratchet 22');
   });
 
   it('static: operator documentation records scenario input, artifact layout, and nominal vs failure checks', () => {
