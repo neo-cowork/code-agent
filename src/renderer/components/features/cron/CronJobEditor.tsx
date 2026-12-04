@@ -1,3 +1,4 @@
+import { CRON_PREAPPROVAL_CHANGED } from '@shared/cronPreapproval';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CronJobDefinition } from '@shared/contract';
 import { CRON_EVENT_TRIGGER } from '@shared/constants';
@@ -107,6 +108,7 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
   // 光选「通道消息」不填任何东西不挨红框（r2）。
   const [eventValidationArmed, setEventValidationArmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [preapprovalRevision, setPreapprovalRevision] = useState(0);
   const [activeTab, setActiveTab] = useState<EditorTab>('basic');
   const [eventFocusTick, setEventFocusTick] = useState(0);
   useScrollToEventValidation(eventFocusTick);
@@ -130,8 +132,12 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
       // mode=update 只可能来自编辑中的 job；updateJob 返回 null = 列表里已不在，
       // 与旧路径同款直接收尾。
       const saved = pending.mode === 'update' && job
-        ? await updateJob(job.id, pending.input)
-        : await createJob(pending.input);
+        ? pending.preapprovalConfirmation === undefined
+          ? await updateJob(job.id, pending.input)
+          : await updateJob(job.id, pending.input, pending.preapprovalConfirmation)
+        : pending.preapprovalConfirmation === undefined
+          ? await createJob(pending.input)
+          : await createJob(pending.input, pending.preapprovalConfirmation);
       if (saved) {
         showCronLoginWallWarning(saved, { warning: cc.loginWallWarning, openSite: cc.loginWallOpenSite });
         if (isRoleBoundCronJob(saved)) {
@@ -148,6 +154,11 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
       onClose();
       return true;
     } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === CRON_PREAPPROVAL_CHANGED) {
+        setPreapprovalRevision((value) => value + 1);
+        setErrors({ form: t.cronPreapproval.preapprovalChanged });
+        return false;
+      }
       if (error instanceof Error && 'code' in error && error.code === CRON_CLOUD_NOT_CONFIGURED) {
         setErrors({ cloudUnconfigured: true });
         backToEdit();
@@ -386,7 +397,7 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
         }
       }
       const input = buildCronJobInput(draft, cc.editorChrome.validation, Boolean(job));
-      await gateOrPersist(input, job ? 'update' : 'create');
+      await gateOrPersist(input, job ? 'update' : 'create', job?.id);
     } catch (error) {
       setErrors(error instanceof Error && 'code' in error && error.code === CRON_CLOUD_NOT_CONFIGURED
         ? { cloudUnconfigured: true }
@@ -430,9 +441,11 @@ export const CronJobEditor: React.FC<CronJobEditorProps> = ({ isOpen, job, copyS
         <PendingRoutineRestate
           input={pendingSave.input}
           mode={pendingSave.mode}
+          jobId={job?.id}
           confirming={submitting}
           error={errors.form ?? null}
-          onConfirm={() => void confirmPending()}
+          onConfirm={(confirmation) => void confirmPending(confirmation)}
+          preapprovalRevision={preapprovalRevision}
           onBack={backToEdit}
         />
       </Modal>

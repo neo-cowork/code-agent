@@ -30,8 +30,14 @@ import {
 // prepareRawPayload 历史上是 telemetryStorage 的公开导出，保持向后兼容。
 export { prepareRawPayload } from './telemetryStorageParsers';
 import { computeComputerSurfaceReliabilitySummary } from './telemetryReliability';
+import { stripTaskOutcomeMarker } from '../task/taskOutcomeMarkerStrip';
 
 const logger = createLogger('TelemetryStorage');
+
+/** 会话回放摘要直接展示这一轮的回复与思考原文：后台助手的结局标记是内部协议，落库前剥掉。 */
+function stripOptionalTaskOutcomeMarker(text: string | undefined): string | undefined {
+  return text === undefined ? undefined : stripTaskOutcomeMarker(text);
+}
 export class TelemetryStorage {
   private static instance: TelemetryStorage | null = null;
   private stmtCache = new Map<string, Database.Statement>();
@@ -782,8 +788,8 @@ export class TelemetryStorage {
         guardTelemetryText(turn.userPrompt, TELEMETRY_TRUNCATION.USER_PROMPT), turn.userPromptTokens,
         turn.hasAttachments ? 1 : 0, turn.attachmentCount, turn.systemPromptHash ?? null, turn.agentMode,
         stringifyGuardedTelemetry(turn.activeSkills ?? []), stringifyGuardedTelemetry(turn.activeMcpServers ?? []),
-        turn.effortLevel, guardTelemetryText(turn.assistantResponse, TELEMETRY_TRUNCATION.ASSISTANT_RESPONSE),
-        turn.assistantResponseTokens, guardTelemetryText(turn.thinkingContent, TELEMETRY_TRUNCATION.THINKING_CONTENT),
+        turn.effortLevel, guardTelemetryText(stripTaskOutcomeMarker(turn.assistantResponse), TELEMETRY_TRUNCATION.ASSISTANT_RESPONSE),
+        turn.assistantResponseTokens, guardTelemetryText(stripOptionalTaskOutcomeMarker(turn.thinkingContent), TELEMETRY_TRUNCATION.THINKING_CONTENT),
         turn.totalInputTokens, turn.totalOutputTokens, turn.intent.primary, turn.intent.secondary ?? null,
         turn.intent.confidence, turn.intent.method, stringifyGuardedTelemetry(turn.intent.keywords),
         turn.outcome.status, turn.outcome.confidence, turn.outcome.method,
