@@ -101,6 +101,23 @@ describe('Admin settings authenticated IPC', () => {
     expect(mocks.from).not.toHaveBeenCalled();
   });
 
+  it('grants only shared relay access when the user has no entitlement row', async () => {
+    const existing = { maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }) };
+    const lookup = { eq: vi.fn().mockReturnValue(existing) };
+    const inserted = { single: vi.fn().mockResolvedValue({ data: { user_id: userId }, error: null }) };
+    const insert = vi.fn().mockReturnValue({ select: vi.fn().mockReturnValue(inserted) });
+    mocks.from.mockReturnValue({ select: vi.fn().mockReturnValue(lookup), insert });
+
+    expect(await publicHandler()('updateAdminSettings', { kind: 'access', userId, enabled: true }))
+      .toEqual({ success: true, data: { saved: true } });
+    expect(insert).toHaveBeenCalledExactlyOnceWith({
+      user_id: userId,
+      status: 'active',
+      plan: 'team-relay',
+      capabilities: ['shared_relay'],
+    });
+  });
+
   it('preserves the 14 UTC day query and increments the subtotal only for the current UTC date', async () => {
     vi.useFakeTimers();
     try {

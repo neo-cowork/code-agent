@@ -130,6 +130,9 @@ async function updateRelayAccess(client: Client, { userId, enabled }: Extract<Ad
   const table = client.from('control_plane_entitlements');
   const existing = await table.select('plan,capabilities,updated_at').eq('user_id', userId).maybeSingle();
   if (existing.error || (!existing.data && !enabled)) throw new Error('ADMIN_SETTINGS_ACCESS_FAILED');
+  // Match admin-console/app/entitlements/actions.ts. A missing row already
+  // denies capabilities in the Supabase control plane. Grant preserves stored
+  // capabilities and adds shared relay access.
   const capabilities = existing.data?.capabilities ?? [];
   const patch = enabled
     ? {
