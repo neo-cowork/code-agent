@@ -101,6 +101,39 @@ export function stripTaskOutcomeMarker(text: string): string {
   return dropOutcomeMarkerLines(text).trim();
 }
 
+/** 句子里的结局标记，连同它后面那段 JSON（花括号最多套一层）和两侧的空格、制表符。 */
+const OUTCOME_MARKER_TOKEN = new RegExp(
+  `[ \\t]*${TASK_OUTCOME_MARKER}(?:\\s*\\{(?:[^{}]|\\{[^{}]*\\})*\\})?[ \\t]*`,
+  'g',
+);
+const CJK_PUNCTUATION = /[\u3000-\u303f\uff00-\uffef]/;
+
+/**
+ * 句子里夹着的结局标记抠掉，其余文字保留。结局 reason 这种「一句话就是全部内容」的字段不能按行丢
+ * （stripTaskOutcomeMarker 会把有用的话一起丢掉）：这里只抠标记本身，连同它后面那段 JSON；
+ * 标记两侧原本有空白时并成一个空格，紧挨中文标点的那一侧不留。标记独占一行时这一行整行去掉。
+ * 没有标记时原样返回。
+ */
+export function removeTaskOutcomeMarkerTokens(text: string): string {
+  if (!text.includes(TASK_OUTCOME_MARKER)) return text;
+  const kept: string[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.includes(TASK_OUTCOME_MARKER)) {
+      kept.push(line);
+      continue;
+    }
+    const cleaned = line.replace(OUTCOME_MARKER_TOKEN, (token: string, offset: number) => {
+      const before = line.slice(0, offset);
+      const after = line.slice(offset + token.length);
+      const hadSpace = /^[ \t]/.test(token) || /[ \t]$/.test(token);
+      const flush = CJK_PUNCTUATION.test(before.at(-1) ?? '') || CJK_PUNCTUATION.test(after[0] ?? '');
+      return hadSpace && !flush && before && after ? ' ' : '';
+    });
+    if (cleaned.trim()) kept.push(cleaned);
+  }
+  return kept.join('\n').trim();
+}
+
 /** 进行中的流式文本：除了完整标记行，末尾那半截可能是标记的文字也先不显示。 */
 export function stripStreamingTaskOutcomeMarker(text: string, isFinal = false): string {
   const stripped = stripTaskOutcomeMarker(text);

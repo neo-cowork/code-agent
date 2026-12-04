@@ -57,6 +57,7 @@ import {
 import type { RuntimeInputMode } from '../../../shared/contract/conversationEnvelope';
 import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../../../shared/constants/runtimeInput';
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
+import { removeTaskOutcomeMarkerTokens } from '../../task/taskOutcomeMarkerStrip';
 import { composeExpandedDetailText, composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
 import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
 import {
@@ -655,7 +656,9 @@ export class SessionCommandCenter {
       return;
     }
     if (event.type === 'task_error') {
-      const rawError = typeof data?.error === 'string' ? data.error : '执行失败';
+      // 异常文案里可能引到助手原话里的结局标记：终态事件的文字进任务记录前在这里抠掉，
+      // 账本行、[任务结果]、红色失败块、唤醒参数都从任务记录投影出去。
+      const rawError = typeof data?.error === 'string' ? removeTaskOutcomeMarkerTokens(data.error) || '执行失败' : '执行失败';
       const lastUrl = this.lastUrlByTask.get(task.id);
       // The model can report unfinished work in its final turn after the host reaches the step cap.
       const stopped = stepCap && task.outcome && task.outcome.status !== 'done' && !task.verdict

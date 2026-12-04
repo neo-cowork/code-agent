@@ -16,7 +16,11 @@ import {
   type SessionTaskResultStatusWordLocale,
 } from '../../shared/constants/sessionCommandCenter';
 import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
-import { stripTaskOutcomeMarker, TASK_OUTCOME_MARKER as OUTCOME_MARKER } from './taskOutcomeMarkerStrip';
+import {
+  removeTaskOutcomeMarkerTokens,
+  stripTaskOutcomeMarker,
+  TASK_OUTCOME_MARKER as OUTCOME_MARKER,
+} from './taskOutcomeMarkerStrip';
 
 const OUTCOME_REASON_MAX_CHARS = 300;
 
@@ -50,7 +54,10 @@ function extractTaskOutcome(text: string | undefined): { text: string; outcome?:
     try {
       const parsed = JSON.parse(first.slice(OUTCOME_MARKER.length)) as { status?: unknown; reason?: unknown };
       if (typeof parsed.status === 'string' && OUTCOME_STATUSES.has(parsed.status)) {
-        const reason = typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, OUTCOME_REASON_MAX_CHARS) : '';
+        // 助手会在 reason 里再提一次标记：status 照常读，reason 只抠掉标记、其余的话保留。
+        const reason = typeof parsed.reason === 'string'
+          ? removeTaskOutcomeMarkerTokens(parsed.reason).trim().slice(0, OUTCOME_REASON_MAX_CHARS)
+          : '';
         outcome = { status: parsed.status as TaskOutcome['status'], ...(reason ? { reason } : {}) };
       }
     } catch {

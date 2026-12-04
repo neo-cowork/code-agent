@@ -109,6 +109,7 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
 }));
 
 import { resolveBackgroundRunTerminal, stripTaskOutcomeMarker } from '../../../src/host/task/backgroundRunOutcome';
+import { removeTaskOutcomeMarkerTokens } from '../../../src/host/task/taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter } from '../../../src/host/task/backgroundRunEventFilter';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { SessionManager } from '../../../src/host/services/infra/sessionManager';
@@ -174,6 +175,88 @@ describe('stripTaskOutcomeMarker (public helper)', () => {
 
   it('returns text without the marker exactly as given', () => {
     expect(stripTaskOutcomeMarker('  普通正文\n第二行  ')).toBe('  普通正文\n第二行  ');
+  });
+});
+
+// Rework r2：助手会在结局 reason 里再提一次标记。reason 是一句话就是全部内容的字段，不能按行丢。
+describe('removeTaskOutcomeMarkerTokens (a sentence that repeats the marker)', () => {
+  const FAILED = `${MARKER}${JSON.stringify({ status: 'failed' })}`;
+
+  it.each([
+    ['源文件是乱码，没法整理 __NEO_TASK_OUTCOME__ 要求的周报', '源文件是乱码，没法整理 要求的周报'],
+    [`第三份读不出来，见 ${FAILED} 的说明`, '第三份读不出来，见 的说明'],
+    ['周报已生成，格式符合__NEO_TASK_OUTCOME__要求', '周报已生成，格式符合要求'],
+    [`后台运行中断：${FAILED} 之后的正文丢了`, '后台运行中断：之后的正文丢了'],
+    [`（见 ${FAILED}）`, '（见）'],
+    [`cannot read the file ${FAILED} needs`, 'cannot read the file needs'],
+    ['file, __NEO_TASK_OUTCOME__ see', 'file, see'],
+    [`见 ${MARKER}{"status":"failed","detail":{"a":1}} 说明`, '见 说明'],
+  ])('keeps every other word of %s', (text, expected) => {
+    expect(removeTaskOutcomeMarkerTokens(text)).toBe(expected);
+  });
+
+  it('drops a line the marker occupied alone and keeps the other lines', () => {
+    expect(removeTaskOutcomeMarkerTokens(`第一行\n  ${FAILED}  \n第三行`)).toBe('第一行\n第三行');
+    expect(removeTaskOutcomeMarkerTokens(FAILED)).toBe('');
+    expect(removeTaskOutcomeMarkerTokens(`${MARKER}${JSON.stringify({ status: 'failed', reason: '没做成' })}`)).toBe('');
+  });
+
+  it('never leaves the marker, even when the JSON after it nests deeper than one level', () => {
+    expect(removeTaskOutcomeMarkerTokens(`a ${MARKER}{"x":{"y":{"z":1}}} b`)).toBe('a {"x":{"y":{"z":1}}} b');
+  });
+
+  it('returns text without the marker exactly as given', () => {
+    expect(removeTaskOutcomeMarkerTokens('  原样\n 返回  ')).toBe('  原样\n 返回  ');
+    expect(removeTaskOutcomeMarkerTokens('')).toBe('');
+  });
+});
+
+describe('outcome reason that repeats the marker (read where the outcome is parsed)', () => {
+  const GENERIC_FAILED = '这个后台任务没有做完：中间有一步没做成。补上缺少的内容后，可以让我再试一次。';
+
+  function terminal(status: string, reason: string, note: string) {
+    return resolveBackgroundRunTerminal({
+      messages: [],
+      finalText: `${MARKER}${JSON.stringify({ status, reason })}\n${note}`,
+      artifactCount: 0,
+      workingDirectory: undefined,
+      locale: 'zh',
+    });
+  }
+
+  it('failed: the parsed status stays and the reason keeps its own words without the marker', () => {
+    const outcome = terminal('failed', `源文件是乱码，没法整理 ${MARKER} 要求的周报`, '周四客户访谈记录.txt 打不开，周报没有生成。');
+    expect(outcome).toEqual({
+      type: 'task_error',
+      data: {
+        error: '这个后台任务没有做完：源文件是乱码，没法整理 要求的周报。补上缺少的内容后，可以让我再试一次。',
+        rawDetail: '源文件是乱码，没法整理 要求的周报\n\n周四客户访谈记录.txt 打不开，周报没有生成。',
+        outcome: { status: 'failed', reason: '源文件是乱码，没法整理 要求的周报' },
+      },
+    });
+  });
+
+  it('a reason that is only another marker line is dropped; the status and the generic sentence stay', () => {
+    const outcome = terminal('failed', `${MARKER}${JSON.stringify({ status: 'failed', reason: '没做成' })}`, '文件不存在，没有生成周报。');
+    expect(outcome.type).toBe('task_error');
+    expect(outcome.type === 'task_error' ? outcome.data.outcome : undefined).toEqual({ status: 'failed' });
+    expect(outcome.type === 'task_error' ? outcome.data.error : '').toBe(GENERIC_FAILED);
+    expect(outcome.type === 'task_error' ? outcome.data.rawDetail : '').toBe('文件不存在，没有生成周报。');
+  });
+
+  it('done: the reason carried by the completed outcome is clean', () => {
+    const outcome = terminal('done', `周报已生成，格式符合${MARKER}要求`, '周报已写到 周报.md。');
+    expect(outcome).toEqual({
+      type: 'task_completed',
+      data: { conclusion: '周报已写到 周报.md。', outcome: { status: 'done', reason: '周报已生成，格式符合要求' } },
+    });
+  });
+
+  it('a reason that is too long only because of the marker still reads as a safe reason', () => {
+    const half = '客'.repeat(35);
+    const outcome = terminal('failed', `${half} ${MARKER}${JSON.stringify({ status: 'failed' })} ${half}`, '没有生成周报。');
+    expect(outcome.type === 'task_error' ? outcome.data.error : '')
+      .toBe(`这个后台任务没有做完：${half} ${half}。补上缺少的内容后，可以让我再试一次。`);
   });
 });
 
