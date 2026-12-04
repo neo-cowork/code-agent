@@ -38,7 +38,56 @@ type UserPermissionRuleList = 'allow' | 'ask' | 'deny';
 
 type UserPermissionRuleVerdict =
   | { ok: true }
-  | { ok: false; reason: 'empty' | 'malformed' | 'specifier_not_supported' | 'allow_all_bash' };
+  | { ok: false; reason: 'empty' | 'malformed' | 'specifier_not_supported' | 'allow_all_bash' | 'protected_action' };
+
+const RED_LINE_NATIVE_CONNECTOR_TOOLS = new Set([
+  'mail_send',
+  'reply_to_event',
+  'calendar_delete_event',
+  'reminders_delete',
+]);
+
+const RED_LINE_ACTION_PATTERN = new RegExp(
+  [
+    '(?:^|_)(?:send|dispatch|deliver|broadcast|publish)(?:_|$)',
+    '(?:^|_)post_.*message(?:_|$)',
+    '(?:^|_)message_.*(?:create|reply)(?:_|$)',
+    '(?:^|_)(?:create|reply)_.*message(?:_|$)',
+    '(?:^|_)(?:delete|remove|destroy|purge|erase|drop|trash|wipe)(?:_|$)',
+    '(?:^|_)(?:pay|payment|charge|transfer|refund|checkout|purchase|payout|wire|billing)(?:_|$)',
+  ].join('|'),
+  'i',
+);
+
+/**
+ * Canonicalize connector action identity so dotted MCP registry names
+ * (`mcp__lark__calendar.v4.calendar.primary`) and provider-normalized underscore
+ * names (`mcp__lark__calendar_v4_calendar_primary`) map to one identity.
+ */
+export function canonicalConnectorActionName(toolName: string): string {
+  const trimmed = toolName.trim();
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(trimmed);
+  if (mcp) {
+    return `mcp__${mcp[1]}__${mcp[2].replace(/\./g, '_')}`;
+  }
+  return trimmed;
+}
+
+/**
+ * Red-line connector actions (sending, deleting, paying) must never be eligible
+ * for an Allow rule, whether saved through settings or injected as stale config.
+ */
+export function isRedLineConnectorAction(toolName: string): boolean {
+  const canonical = canonicalConnectorActionName(toolName);
+  const lower = canonical.toLowerCase();
+  if (RED_LINE_NATIVE_CONNECTOR_TOOLS.has(lower)) return true;
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(canonical);
+  if (mcp) {
+    const action = mcp[2].replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/-/g, '_');
+    return RED_LINE_ACTION_PATTERN.test(action);
+  }
+  return false;
+}
 
 function isStarOnly(specifier: string): boolean {
   return specifier.length === 0 || /^\*+$/.test(specifier);
@@ -64,6 +113,7 @@ export function validateUserPermissionRule(
 
   // MCP names are mcp__${serverName}__${tool.name} and keep '-' and '.' (mcpToolRegistry).
   if (/^[\w.-]+$/.test(trimmed)) {
+    if (list === 'allow' && isRedLineConnectorAction(trimmed)) return { ok: false, reason: 'protected_action' };
     if (list === 'allow' && trimmed.toLowerCase() === 'bash') {
       return { ok: false, reason: 'allow_all_bash' };
     }

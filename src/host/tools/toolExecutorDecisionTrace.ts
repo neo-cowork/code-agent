@@ -103,10 +103,11 @@ export function recordInToolPermissionAsk(
   sessionId: string | undefined,
   origin: ToolLedgerOrigin,
   waitMs: number | undefined,
+  preAskGrant?: { ledgerReason: string; traceRule: string; traceDetail: string },
 ): void {
   const approved = ask.approved;
   const outcome: HistoryDecisionOutcome = approved ? 'ask-approved' : 'ask-denied';
-  const reason = approved ? (ask.approvalSource ?? 'unspecified') : (ask.denialSource ?? 'user');
+  const reason = preAskGrant?.ledgerReason ?? (approved ? (ask.approvalSource ?? 'unspecified') : (ask.denialSource ?? 'user'));
   const action = typeof request.details.action === 'string' ? request.details.action : undefined;
   const deniedPath = typeof request.details.deniedPath === 'string' ? request.details.deniedPath : undefined;
   const metadata: Record<string, string> = {};
@@ -114,13 +115,13 @@ export function recordInToolPermissionAsk(
   if (action) metadata.action = action;
   const step = createTraceStep(
     'plan_approval',
-    action ?? 'in_tool_permission_ask',
+    preAskGrant?.traceRule ?? action ?? 'in_tool_permission_ask',
     approved ? 'allow' : 'deny',
     createHostReason(
       HostReasonCode.DecisionApproval,
-      approved
+      preAskGrant?.traceDetail ?? (approved
         ? `in-tool ask approved (source: ${reason})`
-        : `in-tool ask denied (source: ${reason})`,
+        : `in-tool ask denied (source: ${reason})`),
       Object.keys(metadata).length > 0 ? metadata : undefined,
     ),
     startTime,

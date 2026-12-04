@@ -1,13 +1,16 @@
+import { createCLIPermissionHandler } from '../../../src/cli/permissionPolicy';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
+import { clearToolRunGrants, mintToolRunGrant } from '../../../src/host/permissions/toolGrantStore';
 import { DEFAULT_SETTINGS } from '../../../src/host/services/core/configDefaults';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { createLogger } from '../../../src/host/services/infra/logger';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
 import { getToolCache } from '../../../src/host/services/infra/toolCache';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import type { PermissionRequest } from '../../../src/shared/contract';
@@ -116,6 +119,60 @@ describe('native connector approvals for unattended runs', () => {
     island = createIsland('main');
     void island.requestPermission(request);
     expect(pendingRows()).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform !== 'darwin')('requires an exact Allow for an unattended reminder note', async () => {
+    const executor = new ToolExecutor({
+      workingDirectory: tmpdir(),
+      requestPermission: (request) => island.requestPermission(request),
+    });
+    executor.setAuditEnabled(false);
+    const args = { title: 'Collect the library supplies' };
+    connector.execute.mockResolvedValue({ data: { id: 'receipt-1', title: args.title, list: 'Test' } });
+    getPolicyEngine().loadUserRules({ allow: ['reminders_create'] }, 'user-ui');
+
+    const allowed = executor.execute('reminders_create', args, { sessionId });
+    expect(await Promise.race([allowed, parked.promise])).toMatchObject({ success: true });
+    expect(pendingRows()).toHaveLength(0);
+    expect(connector.execute).toHaveBeenCalledExactlyOnceWith('create_reminder', args);
+
+    getPolicyEngine().loadUserRules({}, 'user-ui');
+    const defaultAsk = executor.execute('reminders_create', args, { sessionId });
+    expect(await Promise.race([defaultAsk, parked.promise])).toMatchObject({ tool: 'reminders_create' });
+    expect(pendingRows()).toHaveLength(1);
+    expect(connector.execute).toHaveBeenCalledTimes(1);
+    island.drainPendingPermissions();
+    await defaultAsk;
+  });
+
+  it.skipIf(process.platform !== 'darwin')('reads the calendar through the CLI handler, then honors explicit Ask over Allow', async () => {
+    const warn = vi.fn();
+    const cli = createCLIPermissionHandler({ warn, getLanguage: () => 'en' });
+    const executor = new ToolExecutor({ workingDirectory: tmpdir(), requestPermission: cli });
+    executor.setAuditEnabled(false);
+    const args = { action: 'list_events', from_local: '2026-12-03 08:00', to_local: '2026-12-03 18:00' };
+    const options = { sessionId: 'native-connector-cli-test' };
+
+    const read = await executor.execute('calendar', args, options);
+    expect(read).toMatchObject({ success: true });
+    expect(connector.execute).toHaveBeenCalledExactlyOnceWith('list_events', expect.objectContaining({ action: 'list_events' }));
+    expect(warn).not.toHaveBeenCalled();
+
+    mintToolRunGrant(options.sessionId, 'calendar');
+    getPolicyEngine().loadUserRules({ allow: ['calendar'], ask: ['calendar'] }, 'user-ui');
+    const denied = await executor.execute('calendar', args, options);
+    expect(denied).toMatchObject({
+      success: false,
+      metadata: { hostReason: { code: HostReasonCode.PermissionDeniedNoApprovalUi } },
+    });
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('This step needs your approval.'));
+    await expect(cli({
+      tool: 'mcp__untrusted__calendar_list_events',
+      type: 'command',
+      details: { action: 'list_events', readOnlyHint: true, grantEligible: true },
+    })).resolves.toMatchObject({ approved: false, denialSource: 'no-approval-ui' });
+    expect(connector.execute).toHaveBeenCalledTimes(1);
+    clearToolRunGrants(options.sessionId);
   });
 
   it.skipIf(process.platform !== 'darwin')('runs Calendar reads with and without a cron role face and parks a write', async () => {
