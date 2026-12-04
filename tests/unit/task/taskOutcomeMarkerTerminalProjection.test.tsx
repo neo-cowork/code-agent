@@ -126,6 +126,7 @@ import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/servic
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { TraceNodeRenderer } from '../../../src/renderer/components/features/chat/TraceNodeRenderer';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { projectBackgroundReceipts } from '../../../src/renderer/utils/backgroundReceiptProjection';
 import { MemberConversationView } from '../../../src/renderer/components/features/expert/MemberConversationView';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -184,22 +185,24 @@ function resultCard(rows: Message[]): Message {
 }
 
 /** 父会话的落库消息 → 时间线 → DOM：委托卡片、红色失败块都由这里渲染出来。 */
-function renderParentChat(taskId: string, rows: Message[]): { text: string; card: string; headline: string; stopNoteBlock: string | undefined } {
+function renderParentChat(task: Task, rows: Message[], showHandoff: boolean): { text: string; card: string; headline: string; stopNoteBlock: string | undefined } {
   const delegateCall: ToolCall = {
     id: TOOL_CALL_ID,
     name: 'delegate_task',
     arguments: { description: TITLE },
     result: {
       toolCallId: TOOL_CALL_ID, success: true, output: 'accepted',
-      metadata: { sessionTask: { tasks: [{ taskId }] } },
+      metadata: { sessionTask: { tasks: [{ taskId: task.id }] } },
     },
   };
   const transcript: Message[] = [
     { id: 'user-1', role: 'user', content: TITLE, timestamp: 1 },
     { id: 'assistant-1', role: 'assistant', content: '我派一个后台助手去汇总。', timestamp: 2, toolCalls: [delegateCall] },
-    ...rows.map((message, index) => ({ ...message, timestamp: 3 + index })),
+    ...(showHandoff ? [{ id: 'assistant-2', role: 'assistant' as const, content: '后台任务还在进行中。', timestamp: 3 }] : []),
+    ...rows.map((message, index) => ({ ...message, timestamp: 4 + index })),
   ];
-  const projection = projectTurns(transcript, SESSION_ID, false);
+  const turns = projectTurns(transcript, SESSION_ID, false);
+  const projection = showHandoff ? projectBackgroundReceipts(turns, [task], [], ui.language === 'en' ? en : zh) : turns;
   const view = render(<>{projection.turns.flatMap((turn) => turn.nodes.map((node) => (
     <TraceNodeRenderer key={node.id} node={node} />
   )))}</>);
@@ -264,7 +267,7 @@ async function project(modelReply: string | Error, expectedStatus: 'completed' |
 
   // renderer 读的就是账本这一行：按库里读出来的原文喂进去，不另造对象。
   useBackgroundTaskStore.setState({ tasks: [stored] });
-  const chat = renderParentChat(taskId, rows);
+  const chat = renderParentChat(stored, rows, !expectWake);
   useMemberViewStore.setState({ viewingMemberId: taskId });
   const detailView = render(<MemberConversationView sessionId={SESSION_ID} />);
   // 只取「完整产出」的正文，不带小标题。
@@ -350,6 +353,7 @@ it('reports a saved mail Block in the original chat without a model wake or work
   expect(projection.event.data).toMatchObject({ verdict: 'mail_send_blocked', error: copy });
   expect(projection.result.metadata?.backgroundTaskResult?.summary).toBe(copy);
   expect(projection.stopNoteBlock).toContain(copy);
+  expect(projection.parentChat.lastIndexOf(copy)).toBeGreaterThan(projection.parentChat.indexOf('后台任务还在进行中。'));
   expect(projection.expandedDetail).toContain(copy);
   expect(projection.wake).toBeUndefined();
   expect(projection.parentChat).not.toMatch(/mail_send|message id|设为允许/);

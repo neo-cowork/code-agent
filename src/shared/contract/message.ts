@@ -478,6 +478,8 @@ export interface MessageMetadata {
   backgroundTaskStopped?: {
     taskId: string;
     kind: 'step_cap' | 'no_conclusion' | 'error' | 'cancelled';
+    /** Keep the closing note after the original reply, even when the handoff card reports the failure. */
+    keepInTranscript?: true;
   };
   /**
    * 后台任务终态唤醒前台失败时的用户可见说明（`role:'system'`）：任务结果已在会话里，

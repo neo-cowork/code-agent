@@ -101,9 +101,11 @@ export async function projectTerminalResult(
   // 说明写失败会抛出并随整条投影重试，但绝不会挡住结果行落库。
   if (task.stopped) {
     const locale = resolveLocale();
-    const title = task.verdict === 'mail_send_blocked' ? toolUserLabel('mail_send', locale) : stopNoteTitleForTask(task, locale);
+    const mailBlocked = task.verdict === 'mail_send_blocked';
+    const title = mailBlocked ? toolUserLabel('mail_send', locale) : stopNoteTitleForTask(task, locale);
     await recordBackgroundTaskStopNote(task.sessionId, title, task.stopped.content, {
       taskId: task.id, kind: task.stopped.kind,
+      ...(mailBlocked ? { keepInTranscript: true } : {}),
     });
     return;
   }
