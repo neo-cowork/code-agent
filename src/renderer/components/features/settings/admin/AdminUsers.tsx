@@ -13,13 +13,12 @@ function shortUserId(userId: string) {
   return `${userId.slice(0, 8)}…${userId.slice(-4)}`;
 }
 
-function QualityCell({ value }: { value: AdminUsersData['users'][number]['signal'] }) {
-  const { t } = useI18n();
+function QualityCell({ value, turnsLabel }: { value: AdminUsersData['users'][number]['signal']; turnsLabel: string }) {
   if (!value) return <td>—</td>;
   return (
     <td>
       {value.rate === null ? '—' : `${(value.rate * 100).toFixed(0)}%`}
-      <span className="block text-xs text-zinc-400">{interpolate(t.settings.admin.users.turns, { count: value.turns })}</span>
+      <span className="block text-xs text-zinc-400">{interpolate(turnsLabel, { count: value.turns })}</span>
     </td>
   );
 }
@@ -64,8 +63,8 @@ export function AdminUsers({ onManageAccess }: { onManageAccess: (userId: string
                         <td>{formatCalls(row.tokens)}</td>
                         <td>{formatCostUsd(row.cost)}</td>
                         <td>{formatCalls(row.toolCalls)}</td>
-                        <QualityCell value={row.signal} />
-                        <QualityCell value={row.sample} />
+                        <QualityCell value={row.signal} turnsLabel={copy.users.turns} />
+                        <QualityCell value={row.sample} turnsLabel={copy.users.turns} />
                         <td>{new Date(row.lastSeen).toLocaleString(language, { dateStyle: 'short', timeStyle: 'short' })}</td>
                         <td><Button variant="secondary" size="sm" className="whitespace-nowrap"
                           onClick={() => onManageAccess(row.userId)}>{copy.users.manageAccess}</Button></td>
