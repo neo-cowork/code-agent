@@ -54,7 +54,7 @@ export const zhSettingsCore = {
       capabilities: '能力中心',
     },
     tabGroups: {
-      admin: '管理',
+      admin: '管理员',
       models: '模型与能力',
       basics: '基础偏好',
       work: '工作与协作',

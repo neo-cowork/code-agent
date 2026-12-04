@@ -69,6 +69,18 @@ describe('Admin settings access', () => {
     expect(invoke).toHaveBeenCalledWith('domain:admin', 'listSettingsUsers', undefined);
   });
 
+  it('shows the exact Chinese administrator label in navigation and beneath the page title', async () => {
+    respondWithUsage(usageRows);
+    useAppStore.setState({ language: 'zh' });
+    useAuthStore.setState({ user: administrator, sessionTrustState: 'verified' });
+    render(<SettingsModal />);
+    const nav = within(screen.getByRole('navigation'));
+    fireEvent.click(nav.getByRole('button', { name: '用户', exact: true }));
+    expect(await screen.findByRole('heading', { name: '云端评估用量' })).toBeTruthy();
+    expect(nav.getByText('管理员', { exact: true })).toBeTruthy();
+    expect(within(screen.getByRole('main')).getByText('管理员', { exact: true })).toBeTruthy();
+  });
+
   it.each([
     ['signed-out', null, 'none'],
     ['unverified', administrator, 'none'],
@@ -104,6 +116,36 @@ describe('Admin settings access', () => {
     act(() => useAuthStore.setState({ user: administrator, sessionTrustState: 'verified' }));
     expect(screen.getByText('Admin')).toBeTruthy();
     expect(invoke).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe.each([
+  ['en', en, 'Full access includes relay access. This control can only revoke separately granted access.'],
+  ['zh', zh, '全部权限已包含共享中转站访问权。这里只能撤销单独授予的访问权。'],
+] as const)('Full-access entitlements in %s', (language, translations, explanation) => {
+  it('explains inherited relay access and offers revoke only for an explicit grant', async () => {
+    const explicit = {
+      userId: 'explicit-user', status: 'active', plan: 'team-relay', sharedRelay: true,
+      wildcard: false, updatedAt: '2026-12-04T09:00:00Z',
+    };
+    invoke.mockResolvedValueOnce({ success: true, data: { entitlements: [
+      { ...explicit, userId: 'full-access-user', wildcard: true },
+      explicit,
+    ] } });
+    useAppStore.setState({ language });
+    useAuthStore.setState({ user: administrator, sessionTrustState: 'verified' });
+    render(<SettingsModal />);
+    fireEvent.click(screen.getByRole('button', { name: translations.settings.tabs.adminEntitlements }));
+    const labels = translations.settings.admin.entitlements;
+    const table = await screen.findByRole('table', { name: labels.list });
+    const inherited = within(table).getByRole('row', { name: /full-acc/ });
+    const separatelyGranted = within(table).getByRole('row', { name: /explicit/ });
+
+    expect(within(inherited).queryByRole('button')).toBeNull();
+    expect(within(inherited).getByText(explanation, { exact: true })).toBeTruthy();
+    expect(within(separatelyGranted).getByRole('button', { name: labels.revoke })).toBeTruthy();
+    expect(invoke.mock.calls.filter(([, action]) => action === 'updateAdminSettings')).toEqual([]);
+    expect(screen.queryByText(translations.settings.admin.saved)).toBeNull();
   });
 });
 

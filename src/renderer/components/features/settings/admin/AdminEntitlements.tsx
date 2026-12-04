@@ -42,12 +42,16 @@ export function AdminEntitlements({ selectedUserId }: { selectedUserId?: string 
                   <td title={row.userId}>{`${row.userId.slice(0, 8)}…${row.userId.slice(-4)}`}</td>
                   <td>{labels.statuses[row.status]}</td>
                   <td>{Object.hasOwn(plans, row.plan) ? plans[row.plan] : row.plan}</td>
-                  <td>{row.wildcard ? labels.allAccess : row.sharedRelay ? labels.enabled : labels.disabled}</td>
+                  <td className="max-w-xs">{row.wildcard ? labels.allAccess : row.sharedRelay ? labels.enabled : labels.disabled}</td>
                   <td>{new Date(row.updatedAt).toLocaleString(language, { dateStyle: 'short', timeStyle: 'short' })}</td>
-                  <td><Button variant="secondary" size="sm" disabled={saving}
-                    onClick={() => { void update({ kind: 'access', userId: row.userId, enabled: !row.sharedRelay }); }}>
-                    {row.sharedRelay ? labels.revoke : labels.grant}
-                  </Button></td>
+                  <td>
+                    {!row.wildcard && (
+                      <Button variant="secondary" size="sm" disabled={saving}
+                        onClick={() => { void update({ kind: 'access', userId: row.userId, enabled: !row.sharedRelay }); }}>
+                        {row.sharedRelay ? labels.revoke : labels.grant}
+                      </Button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </AdminTable>
