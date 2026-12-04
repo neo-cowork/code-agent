@@ -142,7 +142,7 @@ const logger = createLogger('ToolPermissionClassification');
 const SUBMIT_CLICK_TEXT_PATTERN = /\b(?:submit|send|pay|order|checkout|confirm)\b|提交|发送|支付|付款|下单|结账|确认/iu;
 const SUBMIT_SELECTOR_PATTERN = /\[\s*type\s*=\s*["']?(?:submit|image)(?:["']|\s*\])/iu;
 type BrowserSubmitProbe = Pick<BrowserService, 'probeSubmitClick'>;
-type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | Promise<BrowserSubmitProbe>;
+type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | undefined | Promise<BrowserSubmitProbe | undefined>;
 
 function browserConsequenceDecision(
   entry: { tool: string; action: string },
@@ -248,7 +248,7 @@ async function classifyBrowserComputerConsequence(
       const probeService = browserSubmitProbe
         ? await browserSubmitProbe()
         : (await import('../services/infra/browserService')).browserService;
-      probe = await probeService.probeSubmitClick(params);
+      probe = await probeService?.probeSubmitClick(params) ?? { status: 'unknown', cause: 'No browser page to probe' };
     } catch (error) {
       probe = {
         status: 'unknown',

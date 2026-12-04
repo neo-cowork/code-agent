@@ -10,6 +10,12 @@
 
 import { BROWSER_TIMEOUTS } from '../../../shared/constants/timeouts';
 import { BrowserService, browserService as defaultBrowserService } from './browserService';
+import { hasManagedBrowserActivity } from './browser/managedBrowserActivity';
+import { createLogger } from './logger';
+import type { ToolExecutionResult } from '../../tools/types';
+
+const logger = createLogger('BrowserPool');
+export const BROWSER_POOL_BUSY = 'BROWSER_POOL_BUSY';
 
 /** Pool key for the default / personal managed browser singleton. */
 const DEFAULT_AGENT_KEY = '__default__';
@@ -33,6 +39,10 @@ export class BrowserPoolBusyError extends Error {
       `${othersUsing} other conversations are using the browser. Wait for one to finish or end one conversation. Do not retry this tool in a loop.`,
     );
     this.name = 'BrowserPoolBusyError';
+  }
+
+  toToolResult(): ToolExecutionResult {
+    return { success: false, error: this.message, metadata: { code: BROWSER_POOL_BUSY } };
   }
 }
 
@@ -63,7 +73,22 @@ export class BrowserPool {
 
     const service = this.createNamedService(key);
     this.entries.set(key, { service, lastUsedAt: Date.now(), inUse: false, kept: false });
+    logger.info('Admitted named browser', { key, named: this.entries.size - 1 });
     return service;
+  }
+
+  peek(agentId?: string | null): BrowserService | undefined {
+    return this.entries.get(agentId || DEFAULT_AGENT_KEY)?.service;
+  }
+
+  async releaseUnusedService(service: BrowserService): Promise<void> {
+    for (const [key, entry] of this.entries) {
+      if (key === DEFAULT_AGENT_KEY || entry.service !== service) continue;
+      if (entry.inUse || entry.kept || service.isRunning() || hasManagedBrowserActivity(service)) return;
+      logger.info('Releasing unused browser reservation', { key });
+      await this.releaseAgent(key);
+      return;
+    }
   }
 
   touch(service: BrowserService): void {
@@ -109,6 +134,7 @@ export class BrowserPool {
     const entry = this.entries.get(agentId);
     if (!entry) return;
     this.entries.delete(agentId);
+    logger.info('Released named browser', { key: agentId, named: this.entries.size - 1 });
     await entry.service.close().catch(() => undefined);
   }
 
@@ -133,13 +159,14 @@ export class BrowserPool {
     // oldest first；kept 窗永不阻塞新任务）。占用中的条目一律不动。
     const reclaimable = named
       .filter(([, entry]) => (
-        !entry.inUse && (
+        !entry.inUse && !hasManagedBrowserActivity(entry.service) && (
           entry.kept || now - entry.lastUsedAt >= BROWSER_TIMEOUTS.POOL_IDLE_RECLAIM
         )
       ))
       .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
 
     if (reclaimable.length === 0) {
+      logger.info('Named browser admission busy', { named: named.length });
       throw new BrowserPoolBusyError(named.length);
     }
 

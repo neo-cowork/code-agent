@@ -2098,10 +2098,10 @@ export class ToolExecutor {
               } = await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
               const surfaceIdentity = surfaceIdentityFromToolContext(context);
               if (surfaceIdentity) {
-                return getManagedBrowserProviderAdapter().getBrowserService(surfaceIdentity);
+                return getManagedBrowserProviderAdapter().probeBrowserService(surfaceIdentity);
               }
-              const { getBrowserService } = await import('../services/infra/browserPool');
-              return getBrowserService(context.agentId);
+              const { browserPool } = await import('../services/infra/browserPool');
+              return browserPool.peek(context.agentId);
             },
           }), readOnlyLookupAsk);
           // B1: EXTERNAL 风险类打标进 decisionTrace（result='allow'，不改变审批结果，仅供
