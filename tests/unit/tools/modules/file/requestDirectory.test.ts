@@ -41,6 +41,7 @@ vi.mock('../../../../../src/host/security/folderTrustService', () => ({
 
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../../../src/host/permissions/modes';
 import { withTaskOutputDirectory } from '../../../../../src/host/permissions/taskOutputDirectory';
+import { getUserConfigDir } from '../../../../../src/host/config/configPaths';
 import { requestDirectoryModule } from '../../../../../src/host/tools/modules/file/requestDirectory';
 
 function makeLogger(): Logger {
@@ -231,6 +232,26 @@ describe('requestDirectoryModule (native)', () => {
   });
 
   describe('permission gate — this is the actual root-admission chokepoint', () => {
+    it('honors the emergency stop before requesting or writing a real project grant', async () => {
+      getProjectDetailMock.mockReturnValue({
+        project: { id: 'proj_test', name: 'Test', description: null, sourceRevision: 0 },
+        sources: [],
+      });
+      updateProjectMock.mockResolvedValue({ project: { sourceRevision: 1 } });
+      const askSpy = vi.fn(allowAll);
+      const sentinel = path.join(getUserConfigDir(), 'ESTOP');
+      writeFileSync(sentinel, '', { flag: 'wx' });
+      try {
+        const result = await run({ path: outsideDir, reason: 'need it' }, makeCtx({ workspaceScope: scope }), askSpy);
+        expect(result).toMatchObject({ ok: false, code: 'ESTOP' });
+        expect(askSpy).not.toHaveBeenCalled();
+        expect(setFolderTrustMock).not.toHaveBeenCalled();
+        expect(updateProjectMock).not.toHaveBeenCalled();
+      } finally {
+        rmSync(sentinel);
+      }
+    });
+
     it('denied: does NOT grant access (no folder-trust write, no Project Source update)', async () => {
       getProjectDetailMock.mockReturnValue({
         project: { id: 'proj_test', name: 'Test', description: null, sourceRevision: 0 },

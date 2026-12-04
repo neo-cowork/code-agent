@@ -31,6 +31,9 @@ import { getProjectService } from '../../../services/project/projectService';
 import { getPermissionModeManager } from '../../../permissions/modes';
 import { isTaskOutputPathAuthorized } from '../../../permissions/taskOutputDirectory';
 import { setFolderTrust } from '../../../security/folderTrustService';
+import { isEmergencyStopActive } from '../../../security/emergencyStop';
+import { getLocale } from '../../../platform/appPaths';
+import { emergencyStopMessage } from '../../../../shared/i18n/emergencyStop';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import type { ProjectSourceInput, ProjectSourceAccess } from '../../../../shared/contract/project';
 import { requestDirectorySchema as schema } from './requestDirectory.schema';
@@ -75,6 +78,11 @@ async function executeRequestDirectory(
   canUseTool: CanUseToolFn,
   onProgress?: ToolProgressFn,
 ): Promise<ToolResult<string>> {
+  // This tool owns its approval, so the executor's requiresPermission check does not cover it.
+  if (isEmergencyStopActive()) {
+    return { ok: false, code: 'ESTOP', error: emergencyStopMessage(getLocale()) };
+  }
+
   const rawPath = args.path;
   const reason = args.reason;
   const access: ProjectSourceAccess = args.access === 'read_write' ? 'read_write' : 'read_only';
