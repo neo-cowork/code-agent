@@ -152,6 +152,18 @@ describe('SidebarProjectGroup cron run folding', () => {
     expect(expanded.find((row) => row.session.id === 'finished')?.indented).toBe(true);
   });
 
+  it('never folds forwarded-mail tasks: each mail keeps its own row and title', () => {
+    const mailTask = (id: string, title: string, updatedAt: number) => ({
+      ...session(id, title, updatedAt), origin: { kind: 'cron', id: 'mail-job', metadata: { mailboxForward: true } },
+    });
+    const sessions = [mailTask('third', '会议纪要整理', 3), mailTask('second', '周报数据', 2), mailTask('first', 'Fwd: Q3 contract', 1)];
+    const rows = assembleSidebarCronRows({
+      sessions, aggregatesByTaskId: { 'mail-job': { runCount: 3, latestSessionId: 'third' } },
+      expandedTaskIds: new Set<string>(), currentSessionId: null, hasSearchFilters: false, rowCap: 10, showAllRows: false,
+    });
+    expect(rows.map((row) => [row.session.id, row.indented])).toEqual([['third', false], ['second', false], ['first', false]]);
+  });
+
   it.each(['persisted', 'runtime', 'task'])('keeps an off-cap running row with %s activity and the existing indicator', (source) => {
     useSessionStore.getState().updateSessionRuntime({ sessionId: 'active', status: 'running', activeAgentCount: 0, contextHealth: null });
     const active = { ...session('active', '[Schedule] 晨会摘要', 1), status: source === 'persisted' ? 'running' : 'idle' };
