@@ -1,6 +1,7 @@
 import type { ToolCall, ToolResult } from '../../../shared/contract';
 import { getUntrustedContentPolicy } from '../../memory/automaticMemoryPolicy';
 import type { ToolExecutionResult } from '../../tools/types';
+import { modelVisibleToolOutput } from '../../tools/toolResultMessageContent';
 import { canonicalToolName, isBashToolName } from '../../tools/toolNames';
 import { getProtocolToolSchemas } from '../../tools/protocolToolRegistration';
 import { getInputSanitizer } from '../../security/inputSanitizer';
@@ -325,7 +326,7 @@ export async function handleToolResultBookkeeping({
   recordVerificationEvidenceIfApplicable(ctx, toolCall, normalizedResult.success);
 
   if (!normalizedResult.success && normalizedResult.error) {
-    const failureWarning = ctx.antiPatternDetector.trackToolFailure(toolCall, normalizedResult.error);
+    const failureWarning = ctx.antiPatternDetector.trackToolFailure(toolCall, modelVisibleToolOutput({ ...normalizedResult, output: undefined }));
     if (failureWarning === 'ESCALATE_TO_USER') {
       contextAssembly.injectSystemMessage(
         `<escalation>\n` +

@@ -1837,7 +1837,7 @@ export class ToolExecutor {
           recordDecision(executionToolName, params, 'policy-deny', 'user-permission-rule', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
           return {
             success: false,
-            error: `Blocked by user permission rule: ${reason}. Do not retry or work around it; the user can adjust the rule in Settings.`,
+            error: 'Blocked by user permission rule. Do not retry or work around it; the user can adjust the rule in Settings → Permissions & security.',
           };
         }
       }
@@ -1851,7 +1851,7 @@ export class ToolExecutor {
     const nlPreapproved = nlRule.kind === 'preapproved' && !nlForcesAsk && ![boundaryViolation, guardFabricForcesApproval, protectedWriteForcesConfirmation, peerOriginForcesConfirmation, launderRetryForcesAsk, commandAnalysisFailedReason, shellDesktopAutomation, consequenceForcesClassification, argumentForcesClassification, cuaAppGrantForcesClassification, this.forcePermissionHandler, unresolvedWriteTargetForcesAsk].some(Boolean) && !(await builtInRulesDeny(policyToolName, params, { sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: canonicalBashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel, workingDirectoryFromToolCall: true }));
     if (nlRule.kind === 'denied') {
       recordDecision(executionToolName, params, 'policy-deny', 'user-permission-rule', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
-      return { success: false, error: `Blocked by your permission rule (${nlRule.rule}). Denied by your own settings; do not retry or achieve the same effect another way.` };
+      return { success: false, error: 'Blocked by your permission rule. Denied by your own settings; do not retry or achieve the same effect another way. The user can adjust the rule in Settings → Permissions & security.' };
     }
 
     // Check permission if required
@@ -2764,6 +2764,7 @@ export class ToolExecutor {
           error: denialError,
           metadata: {
             failureCode: AgentFailureCode.PermissionDenied,
+            denialSource,
             hostReason,
           },
         };
