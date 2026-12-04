@@ -154,7 +154,7 @@ function probeEdgeDriverVersion(edgeDriverPath) {
   return { ok: true, version: parsed.full, raw };
 }
 
-function main() {
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const outDir = path.resolve(opts.outDir);
   fs.mkdirSync(path.join(outDir, 'screenshots'), { recursive: true });
@@ -314,6 +314,7 @@ function main() {
 
   const psArgs = [
     '-NoProfile',
+    '-Sta',
     '-NonInteractive',
     '-ExecutionPolicy',
     'Bypass',
@@ -349,7 +350,7 @@ function main() {
     timeout: 10 * 60 * 1000,
   });
 
-  const validation = validateEvidenceBundle(outDir, {
+  const validation = await validateEvidenceBundle(outDir, {
     expectedSha: opts.testedSha,
     expectedInstallerSha256: opts.installerSha256,
     expectedScenario: opts.scenario,
@@ -390,4 +391,4 @@ function main() {
   appendScenarioLog(outDir, `PASS complete Windows GUI evidence validated at ${outDir}`);
 }
 
-main();
+await main();

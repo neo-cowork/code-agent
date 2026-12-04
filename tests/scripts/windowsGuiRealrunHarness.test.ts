@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { JSDOM } from 'jsdom';
 import { load as loadYaml } from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -169,7 +170,7 @@ function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
       rel: 'screenshots/03-ctrl-f-in-session-find.png',
       tint: 36,
       dom: {
-        activeConversationTitle: 'Weekly product sync meeting notes',
+        activeSessionId: 'win-realrun-meeting-notes-01',
         conversationContainsKnownMessage: true,
         findBarOpen: true,
         inputFocused: true,
@@ -193,14 +194,18 @@ function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
       screenshotSha256: sha256,
       screenshotDimensions: { width: 1280, height: 800 },
       dom: shot.dom,
+      foreground: { appProcessId: 4242, appWindowHandle: 1234, foregroundWindowHandle: 1234 },
       nativeWindow: {
+        label: shot.id,
+        capturedAt: '2026-12-04T10:00:00.000Z',
         printDialogDetected: false,
-        checkedWindowCount: 2,
+        checkedWindowCount: 1,
         observedWindows: [
           {
             name: 'Agent Neo',
             className: 'Tauri Window',
             processId: 4242,
+            handle: 1234,
             controlType: 'ControlType.Window',
             isPrint: false,
           },
@@ -215,6 +220,7 @@ function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
     [
       `[2026-12-04T09:59:50.000Z] scenario=${scenario} testedSha=${testedSha} installerSha256=${installerSha256}`,
       `[2026-12-04T09:59:51.000Z] webview2Runtime=${runtimeVer} edgeDriver=${driverVer}`,
+      `[2026-12-04T09:59:59.000Z] liveWebview2Runtime=${runtimeVer} edgeDriver=${driverVer}`,
       '[2026-12-04T10:00:01.000Z] All three Ctrl+P / Ctrl+F Windows GUI assertions passed.',
       '',
     ].join('\n'),
@@ -230,12 +236,7 @@ function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
     JSON.stringify({
       capturedAt: '2026-12-04T10:00:01.000Z',
       printDialogDetected: false,
-      snapshots: steps.map((step) => ({
-        label: step.id,
-        printDialogDetected: false,
-        checkedWindowCount: step.nativeWindow.checkedWindowCount,
-        observedWindows: step.nativeWindow.observedWindows,
-      })),
+      snapshots: steps.map((step) => step.nativeWindow),
     }, null, 2),
     'utf8',
   );
@@ -259,6 +260,7 @@ function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
       errorMessage: null,
       versions: {
         webview2Runtime: runtimeVer,
+        liveWebview2Runtime: runtimeVer,
         edgeDriver: driverVer,
         appVersion: '0.34.2',
         osVersion: 'Microsoft Windows NT 10.0.20348.0',
@@ -273,6 +275,7 @@ function writeCompleteFixtureEvidenceBundle(bundleDir: string): {
         screenshots: steps.map((step) => step.screenshot),
         scenarioLog: 'diagnostics/scenario.log',
         tasklist: 'diagnostics/tasklist.txt',
+        tasklistExitCode: 0,
         nativeWindows: 'diagnostics/native-windows.json',
         appLogsDir: 'diagnostics/app-logs',
         appLogFiles: ['diagnostics/app-logs/host/webserver.log'],
@@ -374,12 +377,18 @@ describe('windows-realrun workflow static and wiring contracts', () => {
 
     expect(psText).toContain('Add-Type -AssemblyName UIAutomationClient');
     expect(psText).toContain('Add-Type -AssemblyName UIAutomationTypes');
-    expect(psText).toContain("[System.Windows.Forms.SendKeys]::SendWait('^p')");
-    expect(psText).toContain("[System.Windows.Forms.SendKeys]::SendWait('^f')");
+    expect(psText.match(/SendWait\(/g)).toHaveLength(1);
+    for (const number of [1, 2, 3]) {
+      expect(psText).toContain(`$foreground${number} = Send-AppKeys -Keys $step${number}Spec.accelerator`);
+    }
     expect(psText).toContain("browserName      = 'webview2'");
     expect(psText).toContain('debuggerAddress = "127.0.0.1:$debugPort"');
     expect(psText).toContain("$psi.EnvironmentVariables['CODE_AGENT_DATA_DIR'] = $DataDir");
     expect(psText).toContain("$psi.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = \"--remote-debugging-port=$debugPort\"");
+    expect(psText).toContain('$parsed.Build -eq $RuntimeVersion.Build');
+    expect(psText).toContain('$fallback.Build -ne $RuntimeVersion.Build');
+    expect(psText).toContain('$parsedRuntime.Build -ne $driverInfo.Version.Build');
+    expect(psText).toContain('$liveVer.Build -ne $driverInfo.Version.Build');
     expect(psText).toContain('CopyFromScreen');
     expect(psText).toContain('tasklist.exe /v /fo csv');
     expect(psText).toContain('taskkill.exe /PID $appProcess.Id /T /F');
@@ -389,11 +398,83 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     expect(logIndex).toBeGreaterThan(0);
     expect(launchIndex).toBeGreaterThan(logIndex);
 
-    expect(spec.scenarios['ctrl-p-ctrl-f-session-search'].steps.map((s: { id: string }) => s.id)).toEqual([
-      'ctrl-p-expanded-sidebar',
-      'ctrl-p-collapsed-sidebar',
-      'ctrl-f-in-session-find',
+    expect(spec.scenarios['ctrl-p-ctrl-f-session-search'].steps.map((s: { id: string; accelerator: string }) => [s.id, s.accelerator])).toEqual([
+      ['ctrl-p-expanded-sidebar', '^p'],
+      ['ctrl-p-collapsed-sidebar', '^p'],
+      ['ctrl-f-in-session-find', '^f'],
     ]);
+  });
+
+  it('static: every native SendKeys call checks foreground ownership immediately before sending', () => {
+    const psText = readRepoText(PS_SCRIPT_REL);
+    const sender = psText.match(/function Send-AppKeys \{[\s\S]*?^\}/m)?.[0];
+    expect(sender).toMatch(/\$actual = \[NeoWin32Gui\]::GetForegroundWindow\(\)\s+if \(\$expected -eq \[IntPtr\]::Zero -or \$actual -ne \$expected\) \{\s+throw [^\r\n]+\s+\}\s+\[System.Windows.Forms.SendKeys\]::SendWait\(\$Keys\)/);
+  });
+
+  it('script: reads Ctrl+F proof from the production chat scope even with lookalikes outside it', () => {
+    const snippet = readRepoText(PS_SCRIPT_REL).match(/\$dom3 = Invoke-DomScript[^\n]+@"\r?\n([\s\S]+?)^"@/m)?.[1];
+    expect(snippet).toBeDefined();
+    const { window } = new JSDOM(`
+      <aside>Weekly product sync meeting notes
+        <div data-virtuoso-first-item-index>MNOTE-4821</div>
+        <div><input placeholder="Search this session…" value="MNOTE-4821"><span>1/1</span></div>
+      </aside>
+      <div data-current-session-id="wrong-session">
+        <div data-virtuoso-first-item-index>Unrelated conversation</div>
+        <div><input placeholder="Search this session…" value="MNOTE-4821"></div>
+      </div>
+    `);
+    try {
+      const document = window.document;
+      // jsdom has no layout engine to compute visible text.
+      for (const el of document.querySelectorAll<HTMLElement>('body, [data-virtuoso-first-item-index]')) {
+        el.innerText = el.textContent ?? '';
+      }
+      // WebDriver executes the here-string as a function body with arguments.
+      const observe = new Function('document', 'phrase', 'return (function () {' + snippet + '}).call(null, phrase);');
+      const input = document.querySelector<HTMLInputElement>('[data-current-session-id] input')!;
+      input.focus();
+      expect(observe(document, 'MNOTE-4821')).toMatchObject({
+        activeSessionId: 'wrong-session', conversationContainsKnownMessage: false, matchCount: 0, inputFocused: true,
+      });
+      const chat = input.closest('[data-current-session-id]')!;
+      chat.setAttribute('data-current-session-id', 'win-realrun-meeting-notes-01');
+      chat.querySelector<HTMLElement>('[data-virtuoso-first-item-index]')!.innerText = 'Meeting notes: MNOTE-4821';
+      input.parentElement!.insertAdjacentHTML('beforeend', '<span>1/1</span>');
+      expect(observe(document, 'MNOTE-4821')).toMatchObject({
+        activeSessionId: 'win-realrun-meeting-notes-01', conversationContainsKnownMessage: true, matchCount: 1, inputFocused: true,
+      });
+    } finally {
+      window.close();
+    }
+  });
+
+  it('static: repository structure gate recognizes only the named dispatch workflow outside the original 22', () => {
+    const dir = makeTempDir('win-realrun-structure-');
+    const gate = 'scripts/ci/check-repository-structure.mjs';
+    function fixture(rel: string, content = '') {
+      const fullPath = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, content);
+    }
+    expect(spawnSync('git', ['init', '--quiet', dir]).status).toBe(0);
+    fixture(gate, readRepoText(gate));
+    for (const rel of [
+      ...['', 'src/host/', 'tests/', 'scripts/', '.github/'].map((prefix) => prefix + 'README.md'),
+      ...['repo-map', 'source-map', 'overview'].map((name) => `docs/architecture/${name}.md`),
+      '.github/workflows/repository-structure.yml',
+    ]) fixture(rel);
+    fixture('docs/ARCHITECTURE.md', '### 目录结构\n### 工具体系\n');
+    for (let index = 1; index < 22; index++) fixture(`.github/workflows/existing-${index}.yml`);
+    const workflow = readRepoText(WORKFLOW_REL);
+    fixture(WORKFLOW_REL, workflow);
+    const check = () => spawnSync(process.execPath, [path.join(dir, gate)], { encoding: 'utf8' });
+    expect(check().stdout).toContain('[repository-structure] PASS');
+    fixture('.github/workflows/unrelated.yml', workflow);
+    expect(check().stderr).toContain('GitHub workflows: 23 exceeds ratchet 22');
+    fs.unlinkSync(path.join(dir, '.github/workflows/unrelated.yml'));
+    fixture(WORKFLOW_REL, workflow.replace('on:\n', 'on:\n  push:\n'));
+    expect(check().stderr).toContain(`${WORKFLOW_REL}: requires a block-style workflow_dispatch-only trigger`);
   });
 
   it('static: operator documentation records scenario input, artifact layout, and nominal vs failure checks', () => {
@@ -450,13 +531,16 @@ describe('windows-realrun scenario entry point and evidence validator contracts'
     expect(diagCheck.status).toBe(0);
   });
 
-  it('script: scenario entry point rejects WebView2 and EdgeDriver version mismatch and records versions in diagnostic result', () => {
+  it.each([
+    { driverVersion: '131.0.2904.91', stage: 'driver-preflight', error: 'WEBVIEW2_DRIVER_MISMATCH' },
+    { driverVersion: '131.0.2903.91', stage: 'gui-preflight', error: 'WINDOWS_HOST_REQUIRED' },
+  ])('script: scenario entry point handles EdgeDriver $driverVersion with diagnostic $error', ({ driverVersion, stage, error }) => {
     const tmpDir = makeTempDir('win-realrun-mismatch-');
     const { installerPath, installerSha256 } = createFakeNsisInstaller(tmpDir);
     const fakeDriver = path.join(tmpDir, 'fake-msedgedriver.sh');
     fs.writeFileSync(
       fakeDriver,
-      '#!/bin/sh\necho "Microsoft Edge WebDriver 120.0.2210.91 (f469d579f138ffc82b54354de66117c1cb1bb923)"\n',
+      `#!/bin/sh\necho "Microsoft Edge WebDriver ${driverVersion}"\n`,
       { mode: 0o755 },
     );
     const outDir = path.join(tmpDir, 'evidence');
@@ -488,13 +572,13 @@ describe('windows-realrun scenario entry point and evidence validator contracts'
     expect(proc.status).toBe(1);
     const result = JSON.parse(fs.readFileSync(path.join(outDir, 'result.json'), 'utf8'));
     expect(result.status).toBe('failed');
-    expect(result.failureStage).toBe('driver-preflight');
-    expect(result.errorCode).toBe('WEBVIEW2_DRIVER_MISMATCH');
+    expect(result.failureStage).toBe(stage);
+    expect(result.errorCode).toBe(error);
     expect(result.versions.webview2Runtime).toBe('131.0.2903.86');
-    expect(result.versions.edgeDriver).toBe('120.0.2210.91');
+    expect(result.versions.edgeDriver).toBe(driverVersion);
     const logText = fs.readFileSync(path.join(outDir, 'diagnostics', 'scenario.log'), 'utf8');
     expect(logText).toContain('131.0.2903.86');
-    expect(logText).toContain('120.0.2210.91');
+    expect(logText).toContain(driverVersion);
   });
 
   it('script: seeds isolated meeting-notes conversation via production DatabaseService session shape', async () => {
@@ -585,6 +669,61 @@ describe('windows-realrun scenario entry point and evidence validator contracts'
     );
     expect(printRun.status).toBe(1);
     expect(printRun.stderr).toContain('nativeWindow.printDialogDetected must be false');
+  });
+
+  it.each([
+    ['IHDR/IEND-only PNG', 'invalid full-screen PNG:'],
+    ['wrong PNG dimensions', 'screenshotDimensions do not match decoded PNG'],
+    ['wrong PNG digest', 'screenshotSha256 does not match actual PNG'],
+    ['failed tasklist', 'tasklist capture must exit successfully'],
+    ['tasklist error text', 'tasklist CSV must include a process row'],
+    ['missing native step', 'missing or inconsistent labeled native-window snapshot'],
+    ['empty window set', 'nativeWindow must list a non-empty set of inspected windows'],
+    ['foreground mismatch', 'accelerator requires the launched Neo window in the foreground'],
+    ['wrong active session', 'dom.activeSessionId must match'],
+    ['missing live runtime', 'live WebView2 version missing or mismatched'],
+    ['live runtime on same major but different build', 'live WebView2 version missing or mismatched'],
+    ['installed runtime on same major but different build', 'versions invalid or mismatched'],
+  ] as const)('script: validator CLI rejects %s', (condition, message) => {
+    const dir = makeTempDir('win-realrun-invalid-');
+    writeCompleteFixtureEvidenceBundle(dir);
+    const resultPath = path.join(dir, 'result.json');
+    const result = JSON.parse(fs.readFileSync(resultPath, 'utf8'));
+    const nativePath = path.join(dir, 'diagnostics/native-windows.json');
+    const native = JSON.parse(fs.readFileSync(nativePath, 'utf8'));
+    const step = result.steps[2];
+    switch (condition) {
+      case 'IHDR/IEND-only PNG': {
+        const imagePath = path.join(dir, step.screenshot);
+        const image = fs.readFileSync(imagePath);
+        const emptyPng = Buffer.concat([image.subarray(0, 33), pngChunk('IEND', Buffer.alloc(0))]);
+        fs.writeFileSync(imagePath, emptyPng);
+        step.screenshotSha256 = crypto.createHash('sha256').update(emptyPng).digest('hex');
+        break;
+      }
+      case 'wrong PNG dimensions': step.screenshotDimensions.width--; break;
+      case 'wrong PNG digest': step.screenshotSha256 = 'f'.repeat(64); break;
+      case 'failed tasklist': result.artifacts.tasklistExitCode = 1; break;
+      case 'tasklist error text':
+        fs.writeFileSync(path.join(dir, 'diagnostics/tasklist.txt'), 'ERROR: Access is denied.\n');
+        break;
+      case 'missing native step': native.snapshots.pop(); break;
+      case 'empty window set':
+        step.nativeWindow.observedWindows = [];
+        step.nativeWindow.checkedWindowCount = 0;
+        native.snapshots[2] = step.nativeWindow;
+        break;
+      case 'foreground mismatch': step.foreground.foregroundWindowHandle = 5678; break;
+      case 'wrong active session': step.dom.activeSessionId = 'wrong-session'; break;
+      case 'missing live runtime': delete result.versions.liveWebview2Runtime; break;
+      case 'live runtime on same major but different build': result.versions.liveWebview2Runtime = '131.0.2904.86'; break;
+      case 'installed runtime on same major but different build': result.versions.webview2Runtime = '131.0.2904.86'; break;
+    }
+    fs.writeFileSync(resultPath, JSON.stringify(result));
+    fs.writeFileSync(nativePath, JSON.stringify(native));
+    const run = spawnSync(process.execPath, [path.join(repoRoot, VALIDATOR_SCRIPT_REL), '--dir', dir], { encoding: 'utf8' });
+    expect(run.stderr).toContain(message);
+    expect(run.status).toBe(1);
   });
 
   it('script: accepts UTF-8 BOM-prefixed Windows JSON files and rejects missing CLI option values', () => {

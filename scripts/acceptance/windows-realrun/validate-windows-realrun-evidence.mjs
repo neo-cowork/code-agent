@@ -52,7 +52,7 @@ function parseArgs(argv) {
 
 try {
   const opts = parseArgs(process.argv.slice(2));
-  const check = validateEvidenceBundle(opts.dir, opts);
+  const check = await validateEvidenceBundle(opts.dir, opts);
   if (!check.ok) {
     console.error('[windows-realrun-evidence] FAILED');
     for (const err of check.errors) {

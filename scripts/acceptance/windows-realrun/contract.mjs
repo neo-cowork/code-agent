@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +9,7 @@ export const SPEC_PATH = path.join(moduleDir, 'scenario-spec.json');
 export const SCENARIO_SPEC = JSON.parse(fs.readFileSync(SPEC_PATH, 'utf8'));
 
 const PNG_MAGIC_HEX = '89504e470d0a1a0a';
+const PNG_END_HEX = '0000000049454e44ae426082';
 const MIN_FULLSCREEN_WIDTH = 800;
 const MIN_FULLSCREEN_HEIGHT = 600;
 const SHA1_RE = /^[0-9a-f]{40}$/i;
@@ -34,10 +36,7 @@ export function parseBrowserBuildVersion(rawText) {
   if (!match) return null;
   return {
     full: `${match[1]}.${match[2]}.${match[3]}.${match[4]}`,
-    major: Number.parseInt(match[1], 10),
-    minor: Number.parseInt(match[2], 10),
-    build: Number.parseInt(match[3], 10),
-    patch: Number.parseInt(match[4], 10),
+    build: `${match[1]}.${match[2]}.${match[3]}`,
   };
 }
 
@@ -62,11 +61,11 @@ export function checkDriverRuntimeCompatibility(webview2RuntimeRaw, edgeDriverRa
       driverVersion: null,
     };
   }
-  if (runtime.major !== driver.major) {
+  if (runtime.build !== driver.build) {
     return {
       compatible: false,
       errorCode: 'WEBVIEW2_DRIVER_MISMATCH',
-      reason: `WebView2 runtime ${runtime.full} (major ${runtime.major}) does not match EdgeDriver ${driver.full} (major ${driver.major})`,
+      reason: `WebView2 runtime ${runtime.full} does not match EdgeDriver ${driver.full}`,
       runtimeVersion: runtime.full,
       driverVersion: driver.full,
     };
@@ -80,46 +79,27 @@ export function checkDriverRuntimeCompatibility(webview2RuntimeRaw, edgeDriverRa
   };
 }
 
-export function inspectPngFile(filePath) {
+async function inspectPngFile(filePath) {
   if (!fs.existsSync(filePath)) {
     return { ok: false, error: `missing PNG file: ${filePath}` };
   }
-  const buf = fs.readFileSync(filePath);
-  if (buf.length < 33 || buf.subarray(0, 8).toString('hex') !== PNG_MAGIC_HEX) {
-    return { ok: false, error: `invalid PNG header: ${filePath}` };
-  }
-  const chunks = [];
-  let offset = 8;
-  while (offset + 8 <= buf.length) {
-    const length = buf.readUInt32BE(offset);
-    const chunkEnd = offset + 12 + length;
-    if (chunkEnd > buf.length) {
-      return { ok: false, error: `truncated PNG chunk at offset ${offset}: ${filePath}` };
+  try {
+    const buf = fs.readFileSync(filePath);
+    if (buf.subarray(0, 8).toString('hex') !== PNG_MAGIC_HEX
+        || buf.subarray(-12).toString('hex') !== PNG_END_HEX) {
+      throw new Error('missing PNG signature or IEND');
     }
-    const type = buf.toString('latin1', offset + 4, offset + 8);
-    const data = buf.subarray(offset + 8, offset + 8 + length);
-    chunks.push({ type, data });
-    offset = chunkEnd;
-    if (type === 'IEND') break;
+    const { default: sharp } = await import('sharp');
+    // Decode pixels as well as reading the header. A valid IHDR alone proves no screenshot.
+    const { info: { width, height } } = await sharp(buf, { failOn: 'warning', limitInputPixels: 40_000_000 })
+      .raw().toBuffer({ resolveWithObject: true });
+    if (width < MIN_FULLSCREEN_WIDTH || height < MIN_FULLSCREEN_HEIGHT) {
+      throw new Error(`dimensions ${width}x${height} are below full-screen minimum ${MIN_FULLSCREEN_WIDTH}x${MIN_FULLSCREEN_HEIGHT}`);
+    }
+    return { ok: true, width, height, sha256: crypto.createHash('sha256').update(buf).digest('hex') };
+  } catch (err) {
+    return { ok: false, error: `invalid full-screen PNG: ${filePath}: ${err.message}` };
   }
-  if (chunks[0]?.type !== 'IHDR' || chunks.at(-1)?.type !== 'IEND' || chunks[0].data.length < 8) {
-    return { ok: false, error: `incomplete PNG structure (expected IHDR..IEND): ${filePath}` };
-  }
-  const width = chunks[0].data.readUInt32BE(0);
-  const height = chunks[0].data.readUInt32BE(4);
-  if (width < MIN_FULLSCREEN_WIDTH || height < MIN_FULLSCREEN_HEIGHT) {
-    return {
-      ok: false,
-      error: `PNG dimensions ${width}x${height} are below full-screen minimum ${MIN_FULLSCREEN_WIDTH}x${MIN_FULLSCREEN_HEIGHT}: ${filePath}`,
-    };
-  }
-  return {
-    ok: true,
-    width,
-    height,
-    bytes: buf.length,
-    sha256: crypto.createHash('sha256').update(buf).digest('hex'),
-  };
 }
 
 function listNonEmptyFilesRecursive(dirPath, rootDir = dirPath) {
@@ -136,7 +116,7 @@ function listNonEmptyFilesRecursive(dirPath, rootDir = dirPath) {
   return results.sort();
 }
 
-function validateStepContract(stepSpec, stepActual, evidenceDir, errors) {
+async function validateStepContract(stepSpec, stepActual, snapshots, evidenceDir, errors) {
   const prefix = `step[${stepSpec.id}]`;
   if (!stepActual || typeof stepActual !== 'object') {
     errors.push(`${prefix}: missing step result entry`);
@@ -153,7 +133,7 @@ function validateStepContract(stepSpec, stepActual, evidenceDir, errors) {
   }
 
   const pngPath = path.join(evidenceDir, stepSpec.screenshot);
-  const pngCheck = inspectPngFile(pngPath);
+  const pngCheck = await inspectPngFile(pngPath);
   if (!pngCheck.ok) {
     errors.push(`${prefix}: ${pngCheck.error}`);
   } else if (
@@ -163,6 +143,10 @@ function validateStepContract(stepSpec, stepActual, evidenceDir, errors) {
     errors.push(`${prefix}: screenshotSha256 does not match actual PNG on disk (${stepSpec.screenshot})`);
   } else if (typeof stepActual.screenshotSha256 !== 'string' || !SHA256_RE.test(stepActual.screenshotSha256)) {
     errors.push(`${prefix}: missing valid screenshotSha256`);
+  }
+  if (pngCheck.ok && (stepActual.screenshotDimensions?.width !== pngCheck.width
+      || stepActual.screenshotDimensions?.height !== pngCheck.height)) {
+    errors.push(`${prefix}: screenshotDimensions do not match decoded PNG`);
   }
 
   const dom = stepActual.dom;
@@ -182,8 +166,8 @@ function validateStepContract(stepSpec, stepActual, evidenceDir, errors) {
       errors.push(`${prefix}: dom.seededConversationListed must be true`);
     }
   } else if (stepSpec.id === 'ctrl-f-in-session-find') {
-    if (dom.activeConversationTitle !== SCENARIO_SPEC.seededConversation.title) {
-      errors.push(`${prefix}: dom.activeConversationTitle must match "${SCENARIO_SPEC.seededConversation.title}"`);
+    if (dom.activeSessionId !== SCENARIO_SPEC.seededConversation.sessionId) {
+      errors.push(`${prefix}: dom.activeSessionId must match "${SCENARIO_SPEC.seededConversation.sessionId}"`);
     }
     if (dom.conversationContainsKnownMessage !== true) {
       errors.push(`${prefix}: dom.conversationContainsKnownMessage must be true`);
@@ -202,23 +186,35 @@ function validateStepContract(stepSpec, stepActual, evidenceDir, errors) {
     }
   }
 
+  const foreground = stepActual.foreground;
+  if (!isPositiveInteger(foreground?.appProcessId) || !isPositiveInteger(foreground?.appWindowHandle)
+      || foreground.foregroundWindowHandle !== foreground.appWindowHandle) {
+    errors.push(`${prefix}: accelerator requires the launched Neo window in the foreground`);
+  }
+
   const nativeWindow = stepActual.nativeWindow;
-  if (!nativeWindow || typeof nativeWindow !== 'object') {
-    errors.push(`${prefix}: missing nativeWindow print-absence observation`);
-  } else {
-    if (nativeWindow.printDialogDetected !== false) {
-      errors.push(`${prefix}: nativeWindow.printDialogDetected must be false`);
-    }
-    if (typeof nativeWindow.checkedWindowCount !== 'number' || nativeWindow.checkedWindowCount < 1) {
-      errors.push(`${prefix}: nativeWindow.checkedWindowCount must be >= 1`);
-    }
-    if (!Array.isArray(nativeWindow.observedWindows)) {
-      errors.push(`${prefix}: nativeWindow.observedWindows must be an array`);
-    }
+  const windows = nativeWindow?.observedWindows;
+  if (nativeWindow?.printDialogDetected !== false) {
+    errors.push(`${prefix}: nativeWindow.printDialogDetected must be false`);
+  }
+  if (!Array.isArray(windows) || windows.length === 0 || windows.length !== nativeWindow.checkedWindowCount
+      || windows.some((win) => !isPositiveInteger(win?.processId) || typeof win.name !== 'string'
+        || typeof win.className !== 'string' || !win.controlType || win.isPrint !== false)
+      || !windows.some((win) => win.processId === foreground?.appProcessId && win.handle === foreground?.appWindowHandle)) {
+    errors.push(`${prefix}: nativeWindow must list a non-empty set of inspected windows including the launched Neo window`);
+  }
+  const matchingSnapshots = snapshots.filter((snapshot) => snapshot?.label === stepSpec.id);
+  if (nativeWindow?.label !== stepSpec.id || !Number.isFinite(Date.parse(nativeWindow?.capturedAt))
+      || matchingSnapshots.length !== 1 || !isDeepStrictEqual(matchingSnapshots[0], nativeWindow)) {
+    errors.push(`${prefix}: missing or inconsistent labeled native-window snapshot`);
   }
 }
 
-export function validateEvidenceBundle(evidenceDir, options = {}) {
+function isPositiveInteger(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+export async function validateEvidenceBundle(evidenceDir, options = {}) {
   const errors = [];
   const allowDiagnosticFailure = options.allowDiagnosticFailure === true;
   const resultPath = path.join(evidenceDir, 'result.json');
@@ -233,6 +229,9 @@ export function validateEvidenceBundle(evidenceDir, options = {}) {
     return { ok: false, errors: [`invalid JSON in result.json: ${err.message}`], result: null };
   }
 
+  if (!result || typeof result !== 'object') {
+    return { ok: false, errors: ['result.json must contain an object'], result: null };
+  }
   if (result.schemaVersion !== 1) {
     errors.push(`result.schemaVersion must be 1 (got ${String(result.schemaVersion)})`);
   }
@@ -289,7 +288,12 @@ export function validateEvidenceBundle(evidenceDir, options = {}) {
     errors.push(`versions invalid or mismatched: ${compat.reason}`);
   }
 
-  if (scenarioConfig) {
+  const liveCompat = checkDriverRuntimeCompatibility(result.versions?.liveWebview2Runtime, result.versions?.edgeDriver);
+  if (!liveCompat.compatible) {
+    errors.push(`live WebView2 version missing or mismatched: ${liveCompat.reason}`);
+  }
+
+  if (scenarioConfig && SCENARIO_SPEC.allowedScenarios.includes(scenario)) {
     const requiredArtifacts = scenarioConfig.requiredArtifacts;
     const scenarioLogPath = path.join(evidenceDir, requiredArtifacts.scenarioLog);
     if (!fs.existsSync(scenarioLogPath) || fs.statSync(scenarioLogPath).size === 0) {
@@ -300,24 +304,42 @@ export function validateEvidenceBundle(evidenceDir, options = {}) {
         !logText.includes(scenario)
         || (compat.runtimeVersion && !logText.includes(compat.runtimeVersion))
         || (compat.driverVersion && !logText.includes(compat.driverVersion))
+        || (liveCompat.runtimeVersion && !logText.includes(`liveWebview2Runtime=${liveCompat.runtimeVersion}`))
       ) {
         errors.push('diagnostics/scenario.log must record selected scenario and runtime/driver versions');
       }
     }
 
+    const actualSteps = Array.isArray(result.steps) ? result.steps : [];
+    const appPid = actualSteps[0]?.foreground?.appProcessId;
+    if (!isPositiveInteger(appPid) || actualSteps.some((step) => step?.foreground?.appProcessId !== appPid
+      || step?.foreground?.appWindowHandle !== actualSteps[0].foreground.appWindowHandle)) {
+      errors.push('all shortcut steps must use the same launched Neo window');
+    }
+    if (result.artifacts?.tasklistExitCode !== 0) {
+      errors.push('tasklist capture must exit successfully (tasklistExitCode === 0)');
+    }
     const tasklistPath = path.join(evidenceDir, requiredArtifacts.tasklist);
     if (!fs.existsSync(tasklistPath) || fs.statSync(tasklistPath).size === 0) {
       errors.push(`missing or empty tasklist artifact: ${requiredArtifacts.tasklist}`);
+    } else {
+      const hasAppRow = readUtf8StripBom(tasklistPath).split(/\r?\n/).some((line) => {
+        const row = /^"[^"]+\.exe","(\d+)"(?:,"(?:[^"]|"")*"){7}$/i.exec(line.trim());
+        return row && Number(row[1]) === appPid;
+      });
+      if (!hasAppRow) errors.push('tasklist CSV must include a process row for the launched Neo PID');
     }
 
+    let snapshots = [];
     const nativeWindowsPath = path.join(evidenceDir, requiredArtifacts.nativeWindows);
     if (!fs.existsSync(nativeWindowsPath) || fs.statSync(nativeWindowsPath).size === 0) {
       errors.push(`missing or empty native-window observation artifact: ${requiredArtifacts.nativeWindows}`);
     } else {
       try {
         const nativeObs = JSON.parse(readUtf8StripBom(nativeWindowsPath));
-        if (nativeObs?.printDialogDetected !== false || !Array.isArray(nativeObs?.snapshots) || nativeObs.snapshots.length === 0) {
-          errors.push('diagnostics/native-windows.json must record non-empty snapshots with printDialogDetected === false');
+        if (Array.isArray(nativeObs?.snapshots)) snapshots = nativeObs.snapshots;
+        if (nativeObs?.printDialogDetected !== false || snapshots.length !== scenarioConfig.steps.length) {
+          errors.push('diagnostics/native-windows.json must record one snapshot per step with printDialogDetected === false');
         }
       } catch (err) {
         errors.push(`invalid JSON in ${requiredArtifacts.nativeWindows}: ${err.message}`);
@@ -330,14 +352,13 @@ export function validateEvidenceBundle(evidenceDir, options = {}) {
       errors.push(`missing Neo application logs under ${requiredArtifacts.appLogsDir}`);
     }
 
-    const actualSteps = Array.isArray(result.steps) ? result.steps : [];
     if (actualSteps.length !== scenarioConfig.steps.length) {
       errors.push(`expected ${scenarioConfig.steps.length} steps, got ${actualSteps.length}`);
     }
     for (let index = 0; index < scenarioConfig.steps.length; index += 1) {
       const stepSpec = scenarioConfig.steps[index];
       const stepActual = actualSteps.find((candidate) => candidate?.id === stepSpec.id);
-      validateStepContract(stepSpec, stepActual, evidenceDir, errors);
+      await validateStepContract(stepSpec, stepActual, snapshots, evidenceDir, errors);
     }
   }
 

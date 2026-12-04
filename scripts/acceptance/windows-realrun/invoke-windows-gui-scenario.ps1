@@ -72,6 +72,7 @@ function Parse-FourPartVersion {
   return [pscustomobject]@{
     Full  = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value).$($m.Groups[4].Value)"
     Major = [int]$m.Groups[1].Value
+    Build = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)"
   }
 }
 
@@ -180,7 +181,7 @@ function Resolve-MatchingEdgeDriver {
     if (Test-Path -LiteralPath $cand) {
       $verOut = (& $cand --version 2>&1 | Out-String).Trim()
       $parsed = Parse-FourPartVersion -RawText $verOut
-      if ($parsed -and $parsed.Major -eq $RuntimeVersion.Major) {
+      if ($parsed -and $parsed.Build -eq $RuntimeVersion.Build) {
         return [pscustomobject]@{ Path = (Resolve-Path -LiteralPath $cand).Path; Version = $parsed; Raw = $verOut }
       }
     }
@@ -200,7 +201,12 @@ function Resolve-MatchingEdgeDriver {
       $latestMetaUrl = "https://msedgedriver.microsoft.com/LATEST_RELEASE_$($RuntimeVersion.Major)_WINDOWS"
       Write-ScenarioLog "Exact EdgeDriver $targetVer unavailable; resolving major release from $latestMetaUrl"
       $resp = Invoke-WebRequest -Uri $latestMetaUrl -UseBasicParsing -TimeoutSec 30
-      $targetVer = ([System.Text.Encoding]::UTF8.GetString($resp.Content) -replace '[^\d\.]', '').Trim()
+      $content = if ($resp.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
+      $fallback = Parse-FourPartVersion -RawText $content
+      if (-not $fallback -or $fallback.Build -ne $RuntimeVersion.Build) {
+        throw "No EdgeDriver for WebView2 build $($RuntimeVersion.Build); release endpoint returned '$content'"
+      }
+      $targetVer = $fallback.Full
       $fallbackUrl = "https://msedgedriver.microsoft.com/$targetVer/edgedriver_win64.zip"
       Write-ScenarioLog "Downloading matching EdgeDriver from $fallbackUrl"
       Invoke-WebRequest -Uri $fallbackUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 60
@@ -215,12 +221,13 @@ function Resolve-MatchingEdgeDriver {
   return [pscustomobject]@{ Path = $downloadedExe; Version = $finalParsed; Raw = $finalVerOut }
 }
 
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+function Initialize-GuiAutomation {
+  Add-Type -AssemblyName UIAutomationClient
+  Add-Type -AssemblyName UIAutomationTypes
+  Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -AssemblyName System.Drawing
 
-Add-Type @"
+  Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class NeoWin32Gui {
@@ -229,10 +236,13 @@ public static class NeoWin32Gui {
   [DllImport("user32.dll")]
   public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")]
+  public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")]
   public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 }
 "@
-[void][NeoWin32Gui]::SetProcessDPIAware()
+  [void][NeoWin32Gui]::SetProcessDPIAware()
+}
 
 $nativeSnapshots = [System.Collections.Generic.List[object]]::new()
 $stepResults = [System.Collections.Generic.List[object]]::new()
@@ -245,6 +255,8 @@ $errorCode = $null
 $errorMessage = $null
 $scenarioPassed = $false
 $resolvedRuntimeVerStr = $null
+$liveRuntimeVerStr = $null
+$tasklistExitCode = $null
 $resolvedDriverVerStr = $null
 $appVersionStr = $null
 $osVersionStr = [System.Environment]::OSVersion.VersionString
@@ -277,6 +289,7 @@ function Get-NativeWindowObservation {
         name        = $name
         className   = $className
         processId   = $procId
+        handle      = [long]$el.Current.NativeWindowHandle
         controlType = $ctrlType
         isPrint     = $isPrint
       })
@@ -314,7 +327,7 @@ function Get-NativeWindowObservation {
     capturedAt          = [DateTime]::UtcNow.ToString('o')
     printDialogDetected = $printDetected
     checkedWindowCount  = $observed.Count
-    observedWindows     = @($observed)
+    observedWindows     = $observed.ToArray()
   }
   $nativeSnapshots.Add($record)
   return $record
@@ -395,13 +408,36 @@ function Focus-AppWindow {
   }
   [void][NeoWin32Gui]::ShowWindow($hwnd, 9)
   [void][NeoWin32Gui]::SetForegroundWindow($hwnd)
-  Start-Sleep -Milliseconds 150
+  $deadline = [DateTime]::UtcNow.AddSeconds(3)
+  while ([NeoWin32Gui]::GetForegroundWindow() -ne $hwnd -and [DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 50
+  }
+  if ([NeoWin32Gui]::GetForegroundWindow() -ne $hwnd) {
+    throw "Agent Neo window $hwnd could not acquire foreground"
+  }
+}
+
+function Send-AppKeys {
+  param([string]$Keys)
+  $appProcess.Refresh()
+  $expected = $appProcess.MainWindowHandle
+  $actual = [NeoWin32Gui]::GetForegroundWindow()
+  if ($expected -eq [IntPtr]::Zero -or $actual -ne $expected) {
+    throw "Refusing to send keys: foreground window $actual is not the launched Neo window $expected"
+  }
+  [System.Windows.Forms.SendKeys]::SendWait($Keys)
+  return [ordered]@{
+    appProcessId = $appProcess.Id
+    appWindowHandle = $expected.ToInt64()
+    foregroundWindowHandle = $actual.ToInt64()
+  }
 }
 
 try {
   $failureStage = 'scenario-validation'
+  Write-ScenarioLog "scenario=$Scenario testedSha=$TestedSha installerSha256=$InstallerSha256"
   $allowed = @($spec.allowedScenarios)
-  if ($allowed -notcontains $Scenario) {
+  if ($allowed -cnotcontains $Scenario) {
     $errorCode = 'UNKNOWN_SCENARIO'
     throw "Scenario '$Scenario' is not in allowlist: $($allowed -join ', ')"
   }
@@ -424,16 +460,16 @@ try {
   }
   $resolvedDriverVerStr = $driverInfo.Version.Full
 
-  # Log selected scenario and versions BEFORE interacting with or launching the window.
-  Write-ScenarioLog "scenario=$Scenario testedSha=$TestedSha installerSha256=$InstallerSha256"
+  # Log versions before launching the window.
   Write-ScenarioLog "installedExe=$exePath appVersion=$appVersionStr webview2Runtime=$resolvedRuntimeVerStr edgeDriver=$resolvedDriverVerStr edgeDriverPath=$($driverInfo.Path)"
 
-  if ($parsedRuntime.Major -ne $driverInfo.Version.Major) {
+  if ($parsedRuntime.Build -ne $driverInfo.Version.Build) {
     $errorCode = 'WEBVIEW2_DRIVER_MISMATCH'
-    throw "WebView2 runtime $resolvedRuntimeVerStr (major $($parsedRuntime.Major)) mismatches EdgeDriver $resolvedDriverVerStr (major $($driverInfo.Version.Major))"
+    throw "WebView2 runtime $resolvedRuntimeVerStr mismatches EdgeDriver $resolvedDriverVerStr"
   }
 
   $failureStage = 'gui-preflight'
+  Initialize-GuiAutomation
   $debugPort = Get-FreeLoopbackPort
   $driverPort = Get-FreeLoopbackPort
 
@@ -461,14 +497,15 @@ try {
           $verJson = Invoke-RestMethod -Uri "http://127.0.0.1:$debugPort/json/version" -UseBasicParsing -TimeoutSec 3
           $liveVer = Parse-FourPartVersion -RawText ([string]$verJson.Browser)
           if ($liveVer) {
-            $resolvedRuntimeVerStr = $liveVer.Full
-            if ($liveVer.Major -ne $driverInfo.Version.Major) {
+            $liveRuntimeVerStr = $liveVer.Full
+            Write-ScenarioLog "liveWebview2Runtime=$liveRuntimeVerStr edgeDriver=$resolvedDriverVerStr"
+            if ($liveVer.Build -ne $driverInfo.Version.Build) {
               $errorCode = 'WEBVIEW2_DRIVER_MISMATCH'
-              throw "Running WebView2 runtime $($liveVer.Full) mismatches EdgeDriver $resolvedDriverVerStr"
+              throw "Running WebView2 runtime $liveRuntimeVerStr mismatches EdgeDriver $resolvedDriverVerStr"
             }
+            $webviewReady = $true
+            break
           }
-          $webviewReady = $true
-          break
         }
       } catch {
         if ($errorCode -eq 'WEBVIEW2_DRIVER_MISMATCH') { throw }
@@ -480,6 +517,8 @@ try {
     $errorCode = 'WEBVIEW2_TARGET_TIMEOUT'
     throw "Timed out waiting for foreground Agent Neo window and WebView2 target on 127.0.0.1:$debugPort"
   }
+
+  Focus-AppWindow
 
   $driverPsi = [System.Diagnostics.ProcessStartInfo]::new($driverInfo.Path, "--port=$driverPort")
   $driverPsi.UseShellExecute = $false
@@ -532,6 +571,7 @@ try {
   }
 
   $seedTitle = [string]$spec.seededConversation.title
+  $seedSessionId = [string]$spec.seededConversation.sessionId
   $knownPhrase = [string]$spec.seededConversation.knownPhrase
 
   # Wait for production renderer hydration, dismiss any startup modal via Escape, and select seeded conversation.
@@ -539,8 +579,8 @@ try {
   $conversationReady = $false
   while ([DateTime]::UtcNow -lt $hydrateDeadline) {
     Focus-AppWindow
-    $prepState = Invoke-DomScript -Arguments @($seedTitle, $knownPhrase) -Script @"
-      const [targetTitle, targetPhrase] = arguments;
+    $prepState = Invoke-DomScript -Arguments @($seedSessionId, $knownPhrase) -Script @"
+      const [sessionId, targetPhrase] = arguments;
       const openDialogs = Array.from(document.querySelectorAll('[role="dialog"]'));
       if (openDialogs.length > 0) {
         return { stage: 'modal-open', dialogCount: openDialogs.length };
@@ -550,21 +590,21 @@ try {
         expandBtn.click();
         return { stage: 'expanding-sidebar' };
       }
-      const bodyText = document.body ? document.body.innerText : '';
-      if (bodyText.includes(targetPhrase)) {
+      const chat = document.querySelector('[data-current-session-id]');
+      const messages = chat?.querySelector('[data-virtuoso-first-item-index]');
+      if (chat?.getAttribute('data-current-session-id') === sessionId && messages?.innerText.includes(targetPhrase)) {
         return { stage: 'ready' };
       }
-      const candidates = Array.from(document.querySelectorAll('button, [role="button"], a, div, span'))
-        .filter((el) => el.childElementCount === 0 && (el.textContent || '').trim() === targetTitle);
-      if (candidates.length > 0) {
-        const clickable = candidates[0].closest('button, [role="button"], li, div') || candidates[0];
-        clickable.click();
+      const row = Array.from(document.querySelectorAll('[data-session-id]'))
+        .find((el) => el.getAttribute('data-session-id') === sessionId);
+      if (row && chat?.getAttribute('data-current-session-id') !== sessionId) {
+        row.click();
         return { stage: 'clicked-session' };
       }
       return { stage: 'waiting-for-seed' };
 "@
     if ($prepState.stage -eq 'modal-open') {
-      [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+      [void](Send-AppKeys -Keys '{ESC}')
       Start-Sleep -Milliseconds 350
       continue
     }
@@ -587,7 +627,7 @@ try {
   Focus-AppWindow
   [void](Invoke-DomScript -Script 'if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); return true;')
   Start-Sleep -Milliseconds 150
-  [System.Windows.Forms.SendKeys]::SendWait('^p')
+  $foreground1 = Send-AppKeys -Keys $step1Spec.accelerator
   Start-Sleep -Milliseconds 650
 
   $native1 = Get-NativeWindowObservation -Label $step1Spec.id
@@ -610,6 +650,7 @@ try {
       seededConversationListed: dialogText.includes(targetTitle)
     };
 "@
+  Write-ScenarioLog "step=$($step1Spec.id) dom=$($dom1 | ConvertTo-Json -Compress) foreground=$($foreground1 | ConvertTo-Json -Compress) nativePrint=$($native1.printDialogDetected) checkedWindows=$($native1.checkedWindowCount)"
   $shot1 = Save-FullScreenPng -RelativePath $step1Spec.screenshot
   $step1Passed = ($dom1.sidebarCollapsed -eq $false) -and ($dom1.sessionSearchDialogOpen -eq $true) -and ($dom1.inputFocused -eq $true) -and ($dom1.seededConversationListed -eq $true) -and ($native1.printDialogDetected -eq $false)
   $stepResults.Add([ordered]@{
@@ -620,11 +661,8 @@ try {
     screenshotSha256     = $shot1.sha256
     screenshotDimensions = [ordered]@{ width = $shot1.width; height = $shot1.height }
     dom                  = $dom1
-    nativeWindow         = [ordered]@{
-      printDialogDetected = $native1.printDialogDetected
-      checkedWindowCount  = $native1.checkedWindowCount
-      observedWindows     = $native1.observedWindows
-    }
+    foreground           = $foreground1
+    nativeWindow         = $native1
     observedAt           = [DateTime]::UtcNow.ToString('o')
   })
   if (-not $step1Passed) {
@@ -634,7 +672,7 @@ try {
 
   # Close session search modal and collapse sidebar for Step 2
   Focus-AppWindow
-  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  [void](Send-AppKeys -Keys '{ESC}')
   Start-Sleep -Milliseconds 350
   $collapsedOk = Invoke-DomScript -Script @"
     const collapseBtn = document.querySelector('button[aria-label="收起侧栏"], button[aria-label="Collapse sidebar"]');
@@ -651,7 +689,7 @@ try {
   # Step 2: Ctrl+P with collapsed sidebar
   $step2Spec = $scenarioSpec.steps[1]
   Focus-AppWindow
-  [System.Windows.Forms.SendKeys]::SendWait('^p')
+  $foreground2 = Send-AppKeys -Keys $step2Spec.accelerator
   Start-Sleep -Milliseconds 650
 
   $native2 = Get-NativeWindowObservation -Label $step2Spec.id
@@ -674,6 +712,7 @@ try {
       seededConversationListed: dialogText.includes(targetTitle)
     };
 "@
+  Write-ScenarioLog "step=$($step2Spec.id) dom=$($dom2 | ConvertTo-Json -Compress) foreground=$($foreground2 | ConvertTo-Json -Compress) nativePrint=$($native2.printDialogDetected) checkedWindows=$($native2.checkedWindowCount)"
   $shot2 = Save-FullScreenPng -RelativePath $step2Spec.screenshot
   $step2Passed = ($dom2.sidebarCollapsed -eq $true) -and ($dom2.sessionSearchDialogOpen -eq $true) -and ($dom2.inputFocused -eq $true) -and ($dom2.seededConversationListed -eq $true) -and ($native2.printDialogDetected -eq $false)
   $stepResults.Add([ordered]@{
@@ -684,11 +723,8 @@ try {
     screenshotSha256     = $shot2.sha256
     screenshotDimensions = [ordered]@{ width = $shot2.width; height = $shot2.height }
     dom                  = $dom2
-    nativeWindow         = [ordered]@{
-      printDialogDetected = $native2.printDialogDetected
-      checkedWindowCount  = $native2.checkedWindowCount
-      observedWindows     = $native2.observedWindows
-    }
+    foreground           = $foreground2
+    nativeWindow         = $native2
     observedAt           = [DateTime]::UtcNow.ToString('o')
   })
   if (-not $step2Passed) {
@@ -698,21 +734,23 @@ try {
 
   # Close session search modal while keeping the same meeting-notes conversation active
   Focus-AppWindow
-  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  [void](Send-AppKeys -Keys '{ESC}')
   Start-Sleep -Milliseconds 350
 
   # Step 3: Ctrl+F in-session find on the same conversation
   $step3Spec = $scenarioSpec.steps[2]
   Focus-AppWindow
-  [System.Windows.Forms.SendKeys]::SendWait('^f')
+  $foreground3 = Send-AppKeys -Keys $step3Spec.accelerator
   Start-Sleep -Milliseconds 450
-  [System.Windows.Forms.SendKeys]::SendWait($knownPhrase)
+  [void](Send-AppKeys -Keys $knownPhrase)
   Start-Sleep -Milliseconds 500
 
   $native3 = Get-NativeWindowObservation -Label $step3Spec.id
-  $dom3 = Invoke-DomScript -Arguments @($seedTitle, $knownPhrase) -Script @"
-    const [targetTitle, targetPhrase] = arguments;
-    const findInput = document.querySelector('input[placeholder="搜索当前会话…"], input[placeholder="Search this session…"]');
+  $dom3 = Invoke-DomScript -Arguments @($knownPhrase) -Script @"
+    const [targetPhrase] = arguments;
+    const chat = document.querySelector('[data-current-session-id]');
+    const messages = chat?.querySelector('[data-virtuoso-first-item-index]');
+    const findInput = chat?.querySelector('input[placeholder="搜索当前会话…"], input[placeholder="Search this session…"]');
     const findContainer = findInput ? findInput.parentElement : null;
     const counterSpan = findContainer
       ? Array.from(findContainer.querySelectorAll('span')).find((el) => /\d+\/\d+/.test((el.textContent || '').trim()))
@@ -720,10 +758,9 @@ try {
     const counterText = counterSpan ? (counterSpan.textContent || '').trim() : '';
     const countMatch = counterText.match(/(\d+)\/(\d+)/);
     const matchCount = countMatch ? Number.parseInt(countMatch[2], 10) : 0;
-    const bodyText = document.body ? (document.body.innerText || '') : '';
     return {
-      activeConversationTitle: bodyText.includes(targetTitle) || bodyText.includes(targetPhrase) ? targetTitle : '',
-      conversationContainsKnownMessage: bodyText.includes(targetPhrase),
+      activeSessionId: chat?.getAttribute('data-current-session-id') ?? null,
+      conversationContainsKnownMessage: Boolean(messages?.innerText.includes(targetPhrase)),
       findBarOpen: Boolean(findInput),
       inputFocused: Boolean(findInput && document.activeElement === findInput),
       searchQuery: findInput ? findInput.value : '',
@@ -731,8 +768,9 @@ try {
       matchSummaryText: counterText
     };
 "@
+  Write-ScenarioLog "step=$($step3Spec.id) dom=$($dom3 | ConvertTo-Json -Compress) foreground=$($foreground3 | ConvertTo-Json -Compress) nativePrint=$($native3.printDialogDetected) checkedWindows=$($native3.checkedWindowCount)"
   $shot3 = Save-FullScreenPng -RelativePath $step3Spec.screenshot
-  $step3Passed = ($dom3.activeConversationTitle -eq $seedTitle) -and ($dom3.conversationContainsKnownMessage -eq $true) -and ($dom3.findBarOpen -eq $true) -and ($dom3.inputFocused -eq $true) -and ($dom3.searchQuery -eq $knownPhrase) -and ($dom3.matchCount -ge 1) -and ($native3.printDialogDetected -eq $false)
+  $step3Passed = ($dom3.activeSessionId -ceq $seedSessionId) -and ($dom3.conversationContainsKnownMessage -eq $true) -and ($dom3.findBarOpen -eq $true) -and ($dom3.inputFocused -eq $true) -and ($dom3.searchQuery -eq $knownPhrase) -and ($dom3.matchCount -ge 1) -and ($native3.printDialogDetected -eq $false)
   $stepResults.Add([ordered]@{
     id                   = $step3Spec.id
     assertedScreen       = $step3Spec.assertedScreen
@@ -741,11 +779,8 @@ try {
     screenshotSha256     = $shot3.sha256
     screenshotDimensions = [ordered]@{ width = $shot3.width; height = $shot3.height }
     dom                  = $dom3
-    nativeWindow         = [ordered]@{
-      printDialogDetected = $native3.printDialogDetected
-      checkedWindowCount  = $native3.checkedWindowCount
-      observedWindows     = $native3.observedWindows
-    }
+    foreground           = $foreground3
+    nativeWindow         = $native3
     observedAt           = [DateTime]::UtcNow.ToString('o')
   })
   if (-not $step3Passed) {
@@ -756,7 +791,6 @@ try {
   $failureStage = $null
   $errorCode = $null
   $scenarioPassed = $true
-  Write-ScenarioLog 'All three Ctrl+P / Ctrl+F Windows GUI assertions passed.'
 } catch {
   $errorMessage = $_.Exception.Message
   if ([string]::IsNullOrWhiteSpace($errorCode)) {
@@ -775,7 +809,7 @@ try {
     $nativeJson = ([ordered]@{
       capturedAt          = [DateTime]::UtcNow.ToString('o')
       printDialogDetected = [bool]$anyPrint
-      snapshots           = @($nativeSnapshots)
+      snapshots           = $nativeSnapshots.ToArray()
     } | ConvertTo-Json -Depth 8)
     Write-Utf8NoBom -Path $nativeWindowsOutPath -Content "$nativeJson`n"
   } catch {
@@ -784,9 +818,19 @@ try {
 
   try {
     $tlOut = (& tasklist.exe /v /fo csv 2>&1 | Out-String)
+    $tasklistExitCode = $LASTEXITCODE
     Write-Utf8NoBom -Path $tasklistOutPath -Content $tlOut
+    if ($tasklistExitCode -ne 0) {
+      throw "tasklist.exe exited with status $tasklistExitCode"
+    }
   } catch {
     Write-ScenarioLog "WARN failed capturing tasklist: $($_.Exception.Message)"
+    if ($scenarioPassed) {
+      $scenarioPassed = $false
+      $failureStage = 'evidence-capture'
+      $errorCode = 'TASKLIST_CAPTURE_FAILED'
+      $errorMessage = $_.Exception.Message
+    }
   }
 
   try {
@@ -841,6 +885,7 @@ try {
     errorMessage       = $errorMessage
     versions           = [ordered]@{
       webview2Runtime = $resolvedRuntimeVerStr
+      liveWebview2Runtime = $liveRuntimeVerStr
       edgeDriver      = $resolvedDriverVerStr
       appVersion      = $appVersionStr
       osVersion       = $osVersionStr
@@ -850,10 +895,11 @@ try {
       title       = $spec.seededConversation.title
       knownPhrase = $spec.seededConversation.knownPhrase
     }
-    steps              = @($stepResults)
+    steps              = $stepResults.ToArray()
     artifacts          = [ordered]@{
       screenshots   = @($stepResults | ForEach-Object { $_.screenshot })
       scenarioLog   = 'diagnostics/scenario.log'
+      tasklistExitCode = $tasklistExitCode
       tasklist      = 'diagnostics/tasklist.txt'
       nativeWindows = 'diagnostics/native-windows.json'
       appLogsDir    = 'diagnostics/app-logs'

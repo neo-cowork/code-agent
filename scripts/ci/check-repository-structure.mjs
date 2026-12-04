@@ -113,12 +113,12 @@ const limits = {
   // 和完整构建，或让泄漏扫描漏掉 paths 之外的文件。不能折进 repository-structure.yml：
   // 那个门是 3 分钟导航棘轮，浅克隆、不装依赖。不设 paths：密钥可以出现在任意路径
   // 和提交说明里，按目录收窄会漏检。
-  // 23: windows-realrun.yml — N-CI-WINDOWS-GUI-REALRUN-HARNESS-IMPLEMENT 手动触发的
-  // Windows 已安装桌面端 GUI 取证工作流（仅 workflow_dispatch，windows-latest）。不能折进
-  // build-windows-test.yml（该工作流面向朋友测试包签名/OSS 分发、不静默装机也不驱动桌面窗口）
-  // 或 desktop-lifecycle.yml（nightly cron + 双平台 headless webServer，无 NSIS 安装包与 WebView2 驱动）。
-  workflows: 23,
+  workflows: 22,
 };
+
+// The manually dispatched Windows desktop acceptance workflow has its own
+// path-specific trigger check. Keep the ceiling for the rest of the directory.
+const windowsRealrunWorkflow = '.github/workflows/windows-realrun.yml';
 
 const navigationFiles = [
   'README.md',
@@ -210,6 +210,23 @@ function assertAtMost(errors, label, actual, limit) {
   }
 }
 
+function validateWindowsRealrunWorkflow(files, errors) {
+  if (!files.includes(windowsRealrunWorkflow)) return;
+  // This gate runs without npm dependencies. Accept the harness's block-style
+  // header only, and fail closed on alternate YAML syntax at the top level.
+  const lines = fs.readFileSync(repoPath(windowsRealrunWorkflow), 'utf8')
+    .split(/\r?\n/).filter((line) => !/^\s*(?:#|$)/.test(line));
+  const topLevel = lines.filter((line) => /^\S/.test(line));
+  const keys = topLevel.map((line) => /^(name|on|permissions|concurrency|jobs):(?: |$)/.exec(line)?.[1]);
+  const onIndex = lines.indexOf('on:');
+  const afterOn = lines.findIndex((line, index) => index > onIndex && /^\S/.test(line));
+  const trigger = lines.slice(onIndex + 1, afterOn === -1 ? undefined : afterOn);
+  if (keys.includes(undefined) || keys.length !== new Set(keys).size || onIndex < 0
+      || trigger[0] !== '  workflow_dispatch:' || trigger.slice(1).some((line) => !/^ {4}\S|^ {5,}/.test(line))) {
+    errors.push(`${windowsRealrunWorkflow}: requires a block-style workflow_dispatch-only trigger`);
+  }
+}
+
 const files = trackedFiles();
 const errors = [];
 
@@ -221,6 +238,7 @@ for (const requiredPath of requiredPaths) {
 
 validateNavigationLinks(errors);
 validateArchitectureMap(errors);
+validateWindowsRealrunWorkflow(files, errors);
 
 const rootDirectories = new Set(files
   .filter((file) => file.includes('/'))
@@ -230,7 +248,7 @@ const testTopLevelDirectories = countDirectories(files, 'tests/', 1);
 const directScriptFiles = files.filter((file) => file.startsWith('scripts/')
   && file.split('/').length === 2
   && file !== 'scripts/README.md').length;
-const workflows = files.filter((file) => file.startsWith('.github/workflows/')).length;
+const workflows = files.filter((file) => file.startsWith('.github/workflows/') && file !== windowsRealrunWorkflow).length;
 
 assertAtMost(errors, 'tracked root directories', rootDirectories, limits.rootDirectories);
 assertAtMost(errors, 'src/host top-level domains', hostDomains, limits.hostDomains);

@@ -51,7 +51,7 @@ windows-gui-realrun-evidence/
         └── shell-local/                  # %LOCALAPPDATA%/com.linchen.code-agent/logs/*
 ```
 
-`result.json` is keyed by `key = "<testedSha>:<installerSha256>:<scenario>"` and records `testedSha`, `installerSha256`, `scenario`, `status` (`"passed"` or `"failed"`), `versions.webview2Runtime`, `versions.edgeDriver`, `steps[]` (`assertedScreen`, `passed`, `screenshot`, `screenshotSha256`, `screenshotDimensions`, `dom`, `nativeWindow`), and `artifacts`.
+`result.json` is keyed by `key = "<testedSha>:<installerSha256>:<scenario>"` and records the version checks, observed foreground window and UI state for each shortcut, and paths to the captured artifacts.
 
 ## 3. Verifying Nominal vs. Failure Bundles
 
@@ -63,20 +63,22 @@ gh run download <run-id> -n windows-gui-realrun-evidence -D ./tmp-win-evidence
 
 ### Nominal Passing Bundle Check
 
-Run the production evidence validator against the downloaded directory:
+Run the production evidence validator from a checkout with its npm dependencies installed. It uses the repository’s Sharp dependency to decode the PNGs. Use the installer SHA-256 from the run’s install step.
 
 ```bash
 node scripts/acceptance/windows-realrun/validate-windows-realrun-evidence.mjs \
   --dir ./tmp-win-evidence \
   --expected-sha <40-char-commit-sha> \
+  --expected-installer-sha256 <installer-sha256> \
   --expected-scenario ctrl-p-ctrl-f-session-search
 ```
 
 A nominal bundle exits `0` (`[windows-realrun-evidence] PASS`) only when:
 - `result.json` has `status === "passed"` and `key === "<testedSha>:<installerSha256>:<scenario>"`.
-- `versions.webview2Runtime` and `versions.edgeDriver` share the same Chromium major build and appear in `diagnostics/scenario.log`.
-- All three step entries (`ctrl-p-expanded-sidebar`, `ctrl-p-collapsed-sidebar`, `ctrl-f-in-session-find`) have `passed === true`, expected `assertedScreen`, `dom.inputFocused === true`, `nativeWindow.printDialogDetected === false`, and matching SHA-256 digests for full-screen PNGs (`>= 800x600`, valid `IHDR..IEND`).
-- `diagnostics/tasklist.txt`, `diagnostics/native-windows.json`, `diagnostics/scenario.log`, and at least one non-empty file under `diagnostics/app-logs/` are present.
+- `versions.webview2Runtime` (installed), `versions.liveWebview2Runtime` (observed at the WebView2 debugging endpoint), and `versions.edgeDriver` are logged. EdgeDriver must match each runtime on major, minor, and build. The patch component may differ. [Microsoft Edge WebDriver version matching](https://learn.microsoft.com/en-us/microsoft-edge/webdriver/#download-microsoft-edge-webdriver)
+- All three step entries (`ctrl-p-expanded-sidebar`, `ctrl-p-collapsed-sidebar`, `ctrl-f-in-session-find`) have `passed === true`, expected `assertedScreen`, `dom.inputFocused === true`, `nativeWindow.printDialogDetected === false`.
+- Each shortcut records the launched Neo HWND as the foreground HWND immediately before SendKeys. Ctrl+F records the active session ID from the chat root, the known message from that chat's message list, and the search count from its find bar.
+- Each primary-screen PNG is at least 800×600, fully decodes, and matches the recorded pixel dimensions and SHA-256. The validator also requires tasklist exit code 0 and a CSV row for the launched Neo PID, a labeled UIAutomation snapshot for each step including the inspected Neo window, and a non-empty application log.
 
 ### Failure Bundle Triage Check
 
@@ -89,7 +91,7 @@ node scripts/acceptance/windows-realrun/validate-windows-realrun-evidence.mjs \
 ```
 
 Inspect in order:
-1. `result.json` -> `failureStage` (`scenario-validation` | `installer-verification` | `seed-session` | `driver-preflight` | `gui-preflight` | `step-execution` | `evidence-validation`), `errorCode` (for example `WEBVIEW2_DRIVER_MISMATCH`, `WEBVIEW2_TARGET_TIMEOUT`, `STEP_1_ASSERTION_FAILED`), and `errorMessage`.
+1. `result.json` -> `failureStage` (`scenario-validation` | `installer-verification` | `seed-session` | `driver-preflight` | `gui-preflight` | `step-execution` | `evidence-capture` | `evidence-validation`), `errorCode` (for example `WEBVIEW2_DRIVER_MISMATCH`, `WEBVIEW2_TARGET_TIMEOUT`, `STEP_1_ASSERTION_FAILED`), and `errorMessage`.
 2. `diagnostics/scenario.log` -> exact preflight versions (`webview2Runtime`, `edgeDriver`) logged prior to window interaction.
 3. `diagnostics/native-windows.json` and `screenshots/99-failure-state.png` -> whether an unexpected modal or native `#32770` print dialog stole focus.
-4. `diagnostics/tasklist.txt` and `diagnostics/app-logs/` -> whether `Agent Neo`, bundled `node.exe`, or `msedgewebview2.exe` exited early during startup.
+4. Check `result.json` → `artifacts.tasklistExitCode` before interpreting `diagnostics/tasklist.txt`. Use it and `diagnostics/app-logs/` to see whether `Agent Neo`, bundled `node.exe`, or `msedgewebview2.exe` exited early during startup.
