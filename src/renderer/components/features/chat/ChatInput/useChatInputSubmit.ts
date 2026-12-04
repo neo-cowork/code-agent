@@ -1,3 +1,4 @@
+import { CRON_PREAPPROVAL_CHANGED } from '@shared/cronPreapproval';
 import { useCallback } from 'react';
 import type React from 'react';
 import type { MessageAttachment } from '@shared/contract';
@@ -29,6 +30,7 @@ import { buildPendingScheduleDraft, type ScheduleDraftController } from './useSc
 import { loopClient } from '../../../../services/loopClient';
 import { flushPendingSessionPins } from '../../../../services/sessionPinQueue';
 import ipcService, { invoke, DomainInvokeError } from '../../../../services/ipcService';
+import { enqueueQueuedInput } from '../../../../services/queuedInputClient';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useTeamRecipeStore } from '../../../../stores/teamRecipeStore';
 import { launchTeamRecipe } from '../../../../utils/launchTeamRecipe';
@@ -89,18 +91,6 @@ export function parseCompactCommand(input: string): ParsedCompactCommand | null 
   if (!match) return null;
   const focusText = match[1]?.trim();
   return focusText ? { focusText } : {};
-}
-
-async function enqueueQueuedInput(
-  id: string,
-  sessionId: string,
-  envelope: ConversationEnvelope,
-): Promise<QueuedInput> {
-  return ipcService.invokeDomain<QueuedInput>(
-    IPC_DOMAINS.QUEUED_INPUT,
-    'enqueue',
-    { id, sessionId, envelope: { ...envelope, clientMessageId: id } },
-  );
 }
 
 export interface UseChatInputSubmitParams {
@@ -300,7 +290,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     }
   }, [currentSessionId, language, setCreatingSchedule, storePendingScheduleDraft, t]);
 
-  const confirmScheduleCreation = useCallback(async (): Promise<boolean> => {
+  const confirmScheduleCreation = useCallback(async (preapprovalConfirmation?: string): Promise<boolean> => {
     const pending = pendingScheduleDraft;
     if (!pending) return false;
     const cs = t.chatInputSubmit;
@@ -369,9 +359,11 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           } : {}),
         },
       } satisfies Parameters<typeof cronClient.createJob>[0];
-      const job = await (request
-        ? cronClient.createJob(inputForCreate, request)
-        : cronClient.createJob(inputForCreate));
+      const job = preapprovalConfirmation !== undefined
+        ? await cronClient.createJob(inputForCreate, request, preapprovalConfirmation)
+        : request
+          ? await cronClient.createJob(inputForCreate, request)
+          : await cronClient.createJob(inputForCreate);
       // 创建通知只由 host 侧 recordCronAutomationCreated 落库并广播（含下次运行时间）；
       // 这里不再乐观插入同 id 通知，否则广播先落、乐观后插会双条（FB-327）。
       toast.success(`${cs.scheduleCreatedToastPrefix}${job.name || cs.unnamedSchedule}${cs.scheduleCreatedToastSuffix}`);
@@ -385,7 +377,9 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       }
       // host 拒绝时的内部异常 message（如 "Cannot read properties of ..."）不直接上屏：
       // 走可读文案 + 出路；确认卡保留，用户可重试确认或取消后重新发起。
-      toast.error(cs.scheduleConfirmCreateFailed);
+      toast.error(error instanceof Error && 'code' in error && error.code === CRON_PREAPPROVAL_CHANGED
+        ? t.cronPreapproval.preapprovalChanged
+        : cs.scheduleConfirmCreateFailed);
       return false;
     } finally {
       setCreatingSchedule(false);

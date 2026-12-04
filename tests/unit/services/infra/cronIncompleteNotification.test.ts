@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CronJobDefinition, CronJobExecution } from '../../../../src/shared/contract/cron';
 
+import { chineseIncompleteCronReply } from '../../../fixtures/cronIncompleteReply';
+
 vi.unmock('electron');
 
 let dir: string;
@@ -93,7 +95,7 @@ describe.each(COPY)('scheduled completion notification ($locale)', (copy) => {
     expect(sink.getRecentNotifications()).toEqual([
       expect.objectContaining({
         title: `${shell} - ${copy.scheduledTitle}`,
-        body: `${reason} ${copy.duration}`,
+        body: kind === 'digest' ? reason : `${reason} ${copy.duration}`,
         type: 'task_complete',
         delivery: 'dry_run',
       }),
@@ -136,6 +138,32 @@ describe.each(COPY)('scheduled completion notification ($locale)', (copy) => {
     const withReason = normalizers.buildCronAgentActionResult(action, undefined, 'result-session',
       `<cron_alert>生产构建失败</cron_alert>\n<cron_summary>\nurgency: fyi\n${copy.reason}\noutcome: not_done\n</cron_summary>`, false);
     notify.notifyCronAgentExecution(definition, completedRun(withReason), new notify.CronFailureNoticeGate());
-    expect(sink.getRecentNotifications()[0].body).toBe(`${copy.reason} ${copy.duration}`);
+    expect(sink.getRecentNotifications()[0].body).toBe(copy.reason);
   });
+});
+
+it.each([
+  {
+    locale: 'zh', name: '产品组周报整理', title: '任务未完成 - [定时] 产品组周报整理',
+    reply: chineseIncompleteCronReply,
+    body: '本次没能生成周报：这个定时任务还没有选择工作文件夹，因此找不到本周进展记录文件，也无法把周报写到指定的输出位置。',
+  },
+  {
+    locale: 'en', name: 'Product weekly report', title: 'Task incomplete - [Schedule] Product weekly report',
+    reply: `[cron_summary]
+urgency: can_wait
+No working folder has been selected for this scheduled task, so the weekly report could not be created. Both required steps are blocked: reading the notes and writing the report. No files were created or modified. Please edit the task, choose the folder that contains the notes, and run it again.
+outcome: not_done
+[/cron_summary]`,
+    body: 'No working folder has been selected for this scheduled task, so the weekly report could not be created.',
+  },
+] as const)('delivers one sentence from the square-bracket digest ($locale)', async ({ locale, name, title, reply, body }) => {
+  await setLocale(locale);
+  const result = normalizers.buildCronAgentActionResult(
+    { agentType: 'default', prompt: 'Summarize this week.' }, undefined, 'result-session', reply, false,
+  );
+  notify.notifyCronAgentExecution({ ...definition, name }, completedRun(result), new notify.CronFailureNoticeGate());
+  expect(sink.getRecentNotifications()).toEqual([
+    expect.objectContaining({ title, body, type: 'task_complete', delivery: 'dry_run' }),
+  ]);
 });

@@ -1,3 +1,4 @@
+import { cronRunPreapproval } from './cronPreapproval';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { filterReadOnlyCronArtifacts, type CronRunArtifactContext } from './cronRunArtifacts';
 // ============================================================================
@@ -233,7 +234,11 @@ export async function executeCronAgentAction(
           timeZone, action.allowedPersonalSkillIds)
           + (eventPayloadBlock === undefined ? '' : `\n\n${eventPayloadBlock}`),
         undefined,
-        agentRunOptions,
+        {
+          ...agentRunOptions,
+          // Only the stored prompt can supply phrases. Snapshots and event payloads are model input.
+          ...(!ctx?.heartbeatTask && cronRunPreapproval(action, definition.metadata)),
+        },
         eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
       );
       result = await runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(

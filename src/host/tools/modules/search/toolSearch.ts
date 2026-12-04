@@ -34,6 +34,7 @@ import { readDeferredToolInjectionSchemas } from '../../dispatch/toolDefinitions
 import { boundSingleInjection } from '../../../services/toolSearch/singleInjectionCeiling';
 import { descriptionContextFromModelConfig } from '../../../services/toolSearch/sentToolSchema';
 import { resolveJevSkillRerankOptions } from '../../../services/toolSearch/jevSkillRerank';
+import { isToolDeniedByRunPolicy } from '../../runToolPolicy';
 
 const MAX_RESULTS_HARD_CAP = DEFERRED_TOOL_LOADING.SEARCH_MAX_RESULTS_HARD_CAP;
 const DEFAULT_MAX_RESULTS = DEFERRED_TOOL_LOADING.SEARCH_DEFAULT_MAX_RESULTS;
@@ -53,6 +54,9 @@ export async function executeToolSearch(
   canUseTool: CanUseToolFn,
   onProgress?: ToolProgressFn,
 ): Promise<ToolResult<string>> {
+  if (ctx.channelGuest && isToolDeniedByRunPolicy(ctx, schema.name)) {
+    return { ok: false, error: 'Tool search is unavailable to guests.', code: 'PERMISSION_DENIED' };
+  }
   // query 的“必填 + 非空白字符串”由 inputSchema 保证（minLength + pattern），
   // executor/resolver 两层 schema 门拦坏输入，此处不再手写重复校验。
   const query = args.query as string;

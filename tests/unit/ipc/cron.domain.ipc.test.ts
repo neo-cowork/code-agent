@@ -5,6 +5,9 @@ import { DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_MAX_OUTPUT_TOKENS, MODEL_MAX_TOK
 import { getConnectorRegistry } from '../../../src/host/connectors/registry';
 import { sanitizeLogOutput } from '../../../src/host/security/secretRedaction';
 import type { Connector } from '../../../src/host/connectors/base';
+import type { AgentAction, CronJobDefinition } from '../../../src/shared/contract/cron';
+import { cronPreapprovalMetadata, cronRunPreapproval, getCronPreapprovalReview } from '../../../src/host/cron/cronPreapproval';
+import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
 
 // cron.ipc.ts 的 CRON domain dispatch 特征测试（RQ-183 续作·CRON 刀迁表前先钉住现状）：
 // 9 个 action 的委派与参数解析、缺参统一 CRON_ERROR 文案、generateFromPrompt 的
@@ -25,6 +28,7 @@ const h = vi.hoisted(() => ({
     },
   },
   service: {
+    getJob: vi.fn<(jobId: string) => Pick<CronJobDefinition, 'action' | 'metadata'> | null>(() => null),
     getGroupListenCheck: vi.fn((..._a: unknown[]) => ({ status: 'waiting' })),
     listJobs: vi.fn((..._a: unknown[]) => ['job']),
     createJob: vi.fn(async (..._a: unknown[]) => ({ id: 'j1' })),
@@ -100,7 +104,7 @@ describe('attended schedule drafts through the cron IPC route', () => {
       call('createJob', { ...input, scheduleDraftRequest: ref }),
     ]);
     expect(confirmations.filter(({ success }) => success)).toHaveLength(1);
-    expect(h.service.createJob).toHaveBeenCalledExactlyOnceWith(input);
+    expect(h.service.createJob).toHaveBeenCalledExactlyOnceWith(input, null);
     expect(await call('getScheduleDraftRequest', { sessionId })).toEqual({ success: true, data: null });
   });
 
@@ -116,6 +120,57 @@ describe('attended schedule drafts through the cron IPC route', () => {
       success: false, error: { code: 'SCHEDULE_DRAFT_UNAVAILABLE' },
     });
     expect(h.service.createJob).not.toHaveBeenCalled();
+  });
+});
+
+describe('scheduled preapproval review for existing tasks', () => {
+  const jobId = 'weekly-review';
+  const action: AgentAction = { type: 'agent', agentType: 'default', prompt: 'Summarize the weekly brief.' };
+  const rule = { behavior: 'preapprove' as const, rule: 'Read(reports/*.md)', phrases: ['weekly brief'] };
+  const lookup = { jobId, prompt: action.prompt };
+
+  beforeEach(resetPolicyEngine);
+  afterEach(resetPolicyEngine);
+
+  it('reviews a legacy task without editing its prompt and applies consent only after explicit confirmation', async () => {
+    const job = { action };
+    getPolicyEngine().loadUserRules({ nlRules: [rule] });
+    h.service.getJob.mockReturnValueOnce(job);
+
+    expect(cronRunPreapproval(action, undefined).initiatingUserText).toBeNull();
+    const preview = (await call('getSchedulePreapproval', lookup)).data;
+    expect(preview).toMatchObject({ confirmation: expect.any(String), rules: [expect.objectContaining({ rule: rule.rule, phrases: rule.phrases })] });
+    expect(cronRunPreapproval(action, undefined).initiatingUserText).toBeNull();
+
+    h.service.updateJob.mockImplementationOnce(async (_jobId, updates, confirmation) => {
+      const proposed = updates as { action: AgentAction };
+      const metadata = cronPreapprovalMetadata(proposed.action, undefined, job, confirmation as string);
+      expect(cronRunPreapproval(action, metadata).initiatingUserText).toBe(action.prompt);
+      h.service.getJob.mockReturnValueOnce({ ...proposed, metadata });
+      return { id: jobId, updated: true };
+    });
+    expect(await call('updateJob', {
+      jobId,
+      updates: { action },
+      preapprovalConfirmation: (preview as { confirmation: string }).confirmation,
+    })).toMatchObject({ success: true });
+    expect(h.service.updateJob).toHaveBeenCalledExactlyOnceWith(jobId, { action }, (preview as { confirmation: string }).confirmation);
+    expect(await call('getSchedulePreapproval', lookup)).toEqual({ success: true, data: null });
+  });
+
+  it('reviews an unchanged prompt when a new matching rule has been added', async () => {
+    getPolicyEngine().loadUserRules({ nlRules: [rule] });
+    const { preview } = getCronPreapprovalReview(action);
+    const metadata = cronPreapprovalMetadata(action, undefined, undefined, preview.confirmation);
+    const addedRule = { ...rule, rule: 'Read(reports/summary.md)' };
+    getPolicyEngine().loadUserRules({ nlRules: [rule, addedRule] });
+    h.service.getJob.mockReturnValueOnce({ action, metadata });
+
+    expect(cronRunPreapproval(action, metadata).initiatingUserText).toBeNull();
+    expect(await call('getSchedulePreapproval', lookup)).toMatchObject({
+      success: true,
+      data: { rules: expect.arrayContaining([expect.objectContaining({ rule: addedRule.rule, phrases: addedRule.phrases })]) },
+    });
   });
 });
 

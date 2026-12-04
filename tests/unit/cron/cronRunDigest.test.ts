@@ -1,9 +1,39 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { buildCronAgentPrompt } from '../../../src/host/cron/cronAgentPrompt';
 import { countPendingReviewByTask, extractCronAlertText, groupRunsByTask, parseCronRunDigest } from '../../../src/shared/cronRunDigest';
-import { readableCronRunText } from '../../../src/shared/cronRunMessage';
+import { chineseIncompleteCronReply } from '../../fixtures/cronIncompleteReply';
+import { readableCronRunText, splitCronRunMessage } from '../../../src/shared/cronRunMessage';
 
 describe('parseCronRunDigest', () => {
+  it('parses the square-bracket reply from the Chinese no-folder run', () => {
+    const digest = parseCronRunDigest(chineseIncompleteCronReply);
+    expect(digest.notDone).toBe(true);
+    expect(digest.artifacts).toEqual([]);
+    expect(digest.summary).toMatch(/^本次没能生成周报/);
+    expect(digest.summary).not.toContain('urgency:');
+
+    const angleReply = chineseIncompleteCronReply.replaceAll('[', '<').replaceAll(']', '>');
+    expect(parseCronRunDigest(angleReply)).toEqual({
+      notDone: true, artifacts: [], summary: `urgency: can_wait\n${digest.summary}`,
+    });
+    expect(splitCronRunMessage(chineseIncompleteCronReply)).toEqual([
+      { kind: 'summary', text: digest.summary, artifacts: [] },
+    ]);
+  });
+
+  it.each([
+    ['[CRON_SUMMARY ]first[/CRON_SUMMARY ]', '<cron_summary>second</cron_summary>'],
+    ['<cron_summary>first</cron_summary>', '[cron_summary]second[/cron_summary]'],
+    ['[cron_summary]unclosed</cron_summary> <cron_summary>first</cron_summary>', ''],
+  ])('uses the first complete summary with matching delimiters', (first, second) => {
+    expect(parseCronRunDigest(first + second)).toEqual({ summary: 'first', artifacts: [] });
+  });
+
+  it('recognizes a standalone outcome when there is no complete summary', () => {
+    expect(parseCronRunDigest('Missing folder.\r\n  OuTcOmE: NoT_DoNe \r\n')).toEqual({ artifacts: [], notDone: true });
+    expect(parseCronRunDigest('Missing folder. outcome: not_done')).toEqual({ artifacts: [] });
+  });
+
   it('strips a case-insensitive outcome anywhere in both the preview and full summary', () => {
     const reason = 'Choose a working folder before running the weekly report.';
     const tail = 'More detail. '.repeat(100).trim();
