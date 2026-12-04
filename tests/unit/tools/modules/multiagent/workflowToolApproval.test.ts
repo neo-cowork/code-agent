@@ -28,6 +28,15 @@ vi.mock('../../../../../src/host/model/adapters/aiSdkAdapter', async (original) 
   ...await original<typeof import('../../../../../src/host/model/adapters/aiSdkAdapter')>(),
   inferenceViaAiSdk: vi.fn(),
 }));
+vi.mock('../../../../../src/host/agent/scriptRuntime/sandbox', async (original) => {
+  const sandbox = await original<typeof import('../../../../../src/host/agent/scriptRuntime/sandbox')>();
+  return {
+    ...sandbox,
+    // Use the real Node subprocess and RPC. The container shard has no OS sandbox launcher.
+    runScriptInSandbox: (options: Parameters<typeof sandbox.runScriptInSandbox>[0]) =>
+      sandbox.runScriptInSandbox({ ...options, useOsSandbox: false }),
+  };
+});
 
 // Advance the detector and renderer together while the real sandbox processes keep their wall timers.
 const clock = vi.hoisted(() => ({
