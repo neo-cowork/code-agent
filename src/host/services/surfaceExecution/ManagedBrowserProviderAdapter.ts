@@ -235,13 +235,12 @@ export class ManagedBrowserProviderAdapter {
     });
   }
 
-  getBrowserService(identity: SurfaceRuntimeIdentityV1): BrowserService {
-    return this.findBrowserService(identity, this.acquireBrowser) ?? this.acquireBrowser(this.poolKey(identity));
+  getBrowserService(identity: SurfaceRuntimeIdentityV1, options?: { forBinding: boolean }): BrowserService {
+    return this.findBrowserService(identity, this.acquireBrowser, options?.forBinding) ?? this.acquireBrowser(this.poolKey(identity));
   }
 
   probeBrowserService(identity: SurfaceRuntimeIdentityV1): BrowserService | undefined {
-    return this.findBrowserService(identity, (key) => browserPool.peek(key))
-      ?? browserPool.peek(this.poolKey(identity));
+    return this.findBrowserService(identity, (key) => browserPool.peek(key), true) ?? browserPool.peek(this.poolKey(identity));
   }
 
   private poolKey(identity: SurfaceRuntimeIdentityV1): string | null {
@@ -249,22 +248,22 @@ export class ManagedBrowserProviderAdapter {
     return key === MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY ? null : key;
   }
 
-  private findBrowserService(identity: SurfaceRuntimeIdentityV1, lookup: (key: string) => BrowserService | undefined) {
-    const binding = this.findLiveBinding(identity);
+  private findBrowserService(identity: SurfaceRuntimeIdentityV1, lookup: (key: string) => BrowserService | undefined, forBinding = false) {
+    const binding = this.findLiveBinding(identity, forBinding);
     if (binding) return binding.browserService;
-    const kept = this.findLivePark(identity);
+    const kept = forBinding || !isUserBrowserSurfaceIdentity(identity) ? this.findLivePark(identity) : null;
     return kept ? lookup(kept.serviceKey) : undefined;
   }
 
-  private findLiveBinding(identity: SurfaceRuntimeIdentityV1): ManagedBrowserBinding | undefined {
+  private findLiveBinding(identity: SurfaceRuntimeIdentityV1, includeShared = true): ManagedBrowserBinding | undefined {
     const live = (binding: ManagedBrowserBinding) => binding.browserService.isRunning() && binding.browserService.getActiveTab();
     const own = this.bindings.get(this.ownerKey(identity));
     if (own && live(own)) return own;
-    return Array.from(this.bindings.values()).find((binding) => (
+    return includeShared ? Array.from(this.bindings.values()).find((binding) => (
       binding.identity.conversationId === identity.conversationId
       && (isUserBrowserSurfaceIdentity(identity) || isUserBrowserSurfaceIdentity(binding.identity))
       && live(binding)
-    ));
+    )) : undefined;
   }
 
   private findLivePark(identity: SurfaceRuntimeIdentityV1) {

@@ -383,10 +383,11 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
     // adapter may share one physical window among legal owners in the same
     // conversation so user navigation and the agent can continue one page.
     // Legacy callers without a complete owner identity keep the historical path.
+    // The Jev driver bypasses Surface binding and keeps its existing ownership path.
     let browserService: BrowserService;
     try {
       browserService = prefetch(useManagedSurface && surfaceIdentity
-        ? managedAdapter.getBrowserService(surfaceIdentity)
+        ? managedAdapter.getBrowserService(surfaceIdentity, { forBinding: action !== 'execute_goal' })
         : getBrowserService(context.agentId));
     } catch (error) {
       if (error instanceof BrowserPoolBusyError) {
