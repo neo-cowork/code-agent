@@ -134,7 +134,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v170: mail / mail_send descriptions cover a mailbox connected directly over IMAP/SMTP; mail gains uid_validity / since_uid, mail_send gains from.
 // sys-v171: expose propose_skill and its confirmation guidance for skill draft requests.
 // sys-v172: request_directory declares requiresPermission=false so the handler's pre-checks and single directory_access approval own confirmation. Name, description and input schema are unchanged.
-export const PROMPT_VERSION = 'sys-v172' as const;
+// sys-v173: request_directory description states that a conversation without a project folder cannot add another folder (NO_PROJECT, the user is not asked, no approval card appears) and that its files can still be read and written directly.
+export const PROMPT_VERSION = 'sys-v173' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
