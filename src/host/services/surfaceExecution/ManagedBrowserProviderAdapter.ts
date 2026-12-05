@@ -20,7 +20,7 @@ import {
   type SurfaceRuntimeIdentityV1,
 } from './SurfaceExecutionRuntime';
 import { SurfaceExecutionRuntimeError } from './SurfaceExecutionRuntimeError';
-import { waitForBrowserHumanTakeoverRelease } from './browserHumanTakeoverWait';
+import { assertBrowserSurfaceSessionReady, waitForBrowserHumanTakeoverRelease } from './browserHumanTakeoverWait';
 import { SecureBrowserResumeStateStore, type BrowserResumeStateStore } from './BrowserResumeStateStore';
 import { SecureBrowserLastPageStore, type BrowserLastPageStore } from './browserLastPageStore';
 import { BrowserResumeStateError, installManagedBrowserLaunchResume } from './browserLaunchResume';
@@ -375,6 +375,11 @@ export class ManagedBrowserProviderAdapter {
           events: observation.events,
           session: observation.session,
         }), takeoverHandoffNote);
+      }
+
+      if (input.action === 'keep_result_page') {
+        const current = this.runtime.sessions.requireOwned(binding.surfaceSessionId, this.subject(binding));
+        if (current.state === 'waiting_human') assertBrowserSurfaceSessionReady(current, input.operationId);
       }
 
       // 观测默认 30s TTL，而一扇窗的 binding 跟着整个 conversation 长活。对**不依赖上一帧
