@@ -216,6 +216,7 @@ export type LABChannel = (typeof LAB_CHANNELS)[keyof typeof LAB_CHANNELS];
 export const CHANNEL_CHANNELS = {
   /** 获取所有账号 */
   LIST_ACCOUNTS: 'channel:list-accounts',
+  GET_HTTP_API_KEY: 'channel:get-http-api-key',
   /** 获取指定账号可发送的会话 */
   LIST_CONVERSATIONS: 'channel:list-conversations',
   /** 添加账号 */
