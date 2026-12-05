@@ -508,7 +508,7 @@ export const enSettingsSystem = {
         defaultExpert: 'When the subject names no expert, or a name that is not found, hand it to',
         defaultExpertNone: 'Neo',
         replyWithResult: 'Email the result back to the sender (asks you before sending)',
-        replyWithResultHint: 'Mail handed to a built-in expert, or to an expert with outside sending turned off, gets no email reply. See the result in that expert’s conversation in Neo. Otherwise Neo replies after you confirm.',
+        replyWithResultHint: 'Mail handed to an expert that can’t send email, including built-in experts and those with outside sending turned off, gets no email reply. See the result in that expert’s conversation in Neo. Otherwise Neo replies after you confirm.',
         saveFailed: 'This was not saved. Try again.',
         needsMailbox: 'Connect the mailbox first to turn this on.',
       },
