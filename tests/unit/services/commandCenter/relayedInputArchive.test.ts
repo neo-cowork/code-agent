@@ -219,7 +219,8 @@ describe('delegate_task brief and wake notice are archived with a relayed-input 
     expect(toPlainTaskGoal(BRIEF)).toBe('用 Neo 自带的浏览器面板打开读书会报名页 http://127.0.0.1:9/，留给用户自己填写。');
 
     // ② Every "user's own words" consumer skips the relayed rows.
-    const session = { ...repo().getSession('chat-session')!, messages: repo().getMessages('chat-session') };
+    const stored = repo().getMessages('chat-session');
+    const session = { ...(repo().getSession('chat-session') as Session), messages: stored, todos: [], messageCount: stored.length };
     const cached = toCachedSession(session);
     const markdown = exportSessionToMarkdown(cached, { includeMetadata: false }).markdown ?? '';
     expect(markdown).toContain(USER_WORDS);
