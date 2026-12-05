@@ -40,6 +40,7 @@ describe('toPlainTaskGoal', () => {
 
   it('keeps harmless asides and returns empty when nothing plain is left', () => {
     expect(toPlainTaskGoal('用 Neo 内置浏览器面板打开本地报名页（用户自填）')).toBe('用 Neo 内置浏览器面板打开本地报名页（用户自填）');
+    expect(toPlainTaskGoal('把本周周报导出成文件（PDF 版），再汇总成表格（Excel）。')).toBe('把本周周报导出成文件（PDF 版），再汇总成表格（Excel）。');
     expect(toPlainTaskGoal('不要执行 open -a "Google Chrome"，也不要用 osascript。')).toBe('');
     expect(toPlainTaskGoal('用 osascript 打开 Chrome 再访问 http://example.test/')).toBe('');
     expect(toPlainTaskGoal('```bash\nopen -a "Google Chrome"\n```')).toBe('');

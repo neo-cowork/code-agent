@@ -421,12 +421,7 @@ export class SessionCommandCenter {
           memberInput: { memberId: task.id, memberName: steerOptions.memberName, mode: steerOptions.mode },
         },
       )
-      : await this.manager.interruptBackgroundTask(
-        task.id,
-        instruction,
-        task.attachments,
-        task.options, relayedInputMetadata('delegated-task', task),
-      );
+      : await this.manager.interruptBackgroundTask(task.id, instruction, task.attachments, task.options, relayedInputMetadata('delegated-task', task));
     if (!outcome) return { outcome: 'missing' };
     task.updatedAt = Date.now();
     return { outcome: 'resolved', task: { ...task } };

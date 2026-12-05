@@ -4,8 +4,9 @@
 // delegate_task 的 prompt 是模型间的话：会写插件 id（builtin.browserControl）、驱动库名
 // （Playwright）、命令模板（`open -a "Google Chrome"`、osascript）和「严禁/不要执行」这类
 // 只给模型看的守则。用户可见面只要「这件活是什么」：去掉反引号片段和带内部词的括注
-// （中文说明里夹英文的括注一律算写给模型的旁注），取第一句既不以禁令开头、也不含内部词的
-// 目标句；一句都不剩就返回空串，调用方只显示标题。
+// （中文说明里夹着小写英文词、带点/下划线的名字或驼峰名的括注，算写给模型的旁注；
+// 「（PDF 版）」这类大写缩写保留），取第一句既不以禁令开头、也不含内部词的目标句；
+// 一句都不剩就返回空串，调用方只显示标题。
 // ============================================================================
 
 import { INTERNAL_TOOL_GLOBAL_RE } from '../internalTextLeakDetect';
@@ -19,6 +20,8 @@ const RULE_SENTENCE_RE = /^(?:不要|不得|不许|不准|不能|别|严禁|禁�
 const LIST_MARKER_RE = /^(?:[-*•>#]+|\d+\s*[.)、．])\s*/;
 const LABEL_PREFIX_RE = /^(?:任务|目标|需求|目的|task|goal|objective)\s*[:：]\s*/i;
 const PARENTHESIZED_RE = /（[^（）]*）|\([^()]*\)/g;
+// 中文说明里的英文旁注：小写英文词（workbench、surface）、带点/下划线/斜杠的名字、驼峰名。
+const MODEL_ASIDE_RE = /\b[a-z]{4,}\b|[A-Za-z]\w*[._/]\w|[a-z][A-Z]|_/;
 
 function hasInternalTerm(text: string): boolean {
   return INTERNAL_TERM_RE.test(text) || INTERNAL_TOOL_RE.test(text);
@@ -36,7 +39,7 @@ export function toPlainTaskGoal(brief: string, maxChars = DEFAULT_MAX_CHARS): st
     .replace(/\r\n?/g, '\n')
     .replace(/```[\s\S]*?(?:```|$)/g, '\n')
     .replace(/`[^`\n]*`/g, '')
-    .replace(PARENTHESIZED_RE, (group) => (hasInternalTerm(group) || (cjkBrief && /[A-Za-z]/.test(group)) ? '' : group));
+    .replace(PARENTHESIZED_RE, (group) => (hasInternalTerm(group) || (cjkBrief && MODEL_ASIDE_RE.test(group)) ? '' : group));
   const sentences = cleaned
     .split(/\n|(?<=[。！？；!?;])|(?<=\.)\s+/)
     .map((sentence) => sentence
