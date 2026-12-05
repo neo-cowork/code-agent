@@ -79,20 +79,24 @@ export function askUserQuestionAnswerMark(): number {
   return answerSeq;
 }
 
-/** mark 之后最近一次完整作答的全部答案；没有 → 空数组。 */
-export function askUserQuestionLatestAnswersSince(sessionId: string, scope: string, mark: number): string[] {
-  const entries = answerLog.get(answerScope(sessionId, scope)) ?? [];
-  const latest = entries.at(-1);
-  return latest && latest.seq > mark ? latest.answers : [];
+/** mark 之后的每次完整作答，旧在前；seq 用来指定 forgetAskUserQuestionReplay 撤哪一次。没有 → 空数组。 */
+export function askUserQuestionAnswerEntriesSince(
+  sessionId: string,
+  scope: string,
+  mark: number,
+): Array<{ seq: number; answers: string[] }> {
+  return (answerLog.get(answerScope(sessionId, scope)) ?? [])
+    .filter((entry) => entry.seq > mark)
+    .map(({ seq, answers }) => ({ seq, answers }));
 }
 
 /**
- * 撤掉 mark 之后最近一次完整作答写入的那条回放，作答流水不动。调用方已判定这个答案不能用、
- * 要模型重问时用（delegate_session 澄清守卫：答案没单选出一个会话），同问才会照弹真卡。
+ * 撤掉 seq 那次作答写入的回放，作答流水不动。调用方已判定这个答案不能用、要模型重问时用
+ * （delegate_session 澄清守卫：答案没单选出一个会话），同问才会照弹真卡。
  */
-export function forgetAskUserQuestionReplay(sessionId: string, scope: string, mark: number): void {
-  const latest = answerLog.get(answerScope(sessionId, scope))?.at(-1);
-  if (latest?.replayKey && latest.seq > mark) replayCache.delete(latest.replayKey);
+export function forgetAskUserQuestionReplay(sessionId: string, scope: string, seq: number): void {
+  const entry = answerLog.get(answerScope(sessionId, scope))?.find((item) => item.seq === seq);
+  if (entry?.replayKey) replayCache.delete(entry.replayKey);
 }
 
 export function recordAskUserQuestionAnswer(
