@@ -195,6 +195,13 @@ function isAmbiguousReference(rawMessage: string, candidates: ReadonlyArray<Clar
   return top > 0 && top < FULL_TITLE_SCORE && scores.filter((score) => score === top).length >= 2;
 }
 
+export function ambiguousCandidateNames(rawMessage: string, candidates: ReadonlyArray<ClarifyGuardCandidate>): string[] {
+  const scores = scoreCandidates(rawMessage, candidates);
+  const top = Math.max(0, ...scores);
+  if (top === 0 || top >= FULL_TITLE_SCORE) return [];
+  return [...new Set(candidates.flatMap((candidate, index) => scores[index] === top ? [candidate.shortName.trim()] : []).filter(Boolean))];
+}
+
 function candidateDisplayNames(candidates: ReadonlyArray<ClarifyGuardCandidate>): string[] {
   return [...new Set(candidates.map((candidate) => candidate.shortName.trim()).filter((name) => name.length > 0))].slice(
     0,
@@ -210,7 +217,7 @@ function clarify(rule: ClarifyGuardRule, candidates: ReadonlyArray<ClarifyGuardC
     rule,
     candidateNames,
     reason: 'unclear_target',
-    message: `needs_clarification: the target chat is not clear enough to send this safely.${names} Nothing was delegated. Ask the user which chat they mean with AskUserQuestion, using those display names as the options (plain words, no ids); do not retry delegate_session until the user answers.`,
+    message: `needs_clarification: the target chat is not clear enough to send this safely.${names} Nothing was delegated. Use AskUserQuestion to ask for exactly one chat. Each option must be one candidate display name only, without ids; never offer an option to send to both or all chats. If the user skips, say nothing was sent and ask them to name one target if they want to continue; do not promise to send to multiple chats. Do not retry delegate_session until the user selects one target.`,
   };
 }
 
@@ -247,6 +254,23 @@ export function evaluateClarifyGuard(input: ClarifyGuardInput): ClarifyGuardVerd
   return { kind: 'proceed' };
 }
 
+const MULTI_TARGET_ANSWER = /都发|都要|都给|全部|两(?:个|条|边|家).*发|\b(?:both|all)\b/i;
+
+/**
+ * 作答里有没有说到目标：点名了候选、说了「都发/全部」这类多目标，或 create_new 时说了新建。
+ * 什么都没说到的是无关作答（比如确认内容时答「好」），不能盖掉更早那次对目标的选择。
+ */
+export function answerSpeaksToTarget(input: {
+  action: 'delegate_existing' | 'create_new';
+  candidates: ReadonlyArray<ClarifyGuardCandidate>;
+  answerText: string;
+}): boolean {
+  const answer = input.answerText.trim();
+  if (answer === '') return false;
+  if (input.action === 'create_new' && NEW_INTENT_PATTERNS.some((pattern) => pattern.test(answer))) return true;
+  return MULTI_TARGET_ANSWER.test(answer) || scoreCandidates(answer, input.candidates).some((score) => score > 0);
+}
+
 /**
  * 澄清作答后的复核：用户通过 AskUserQuestion 真的点了答案之后，模型重试 delegate_session。
  * 只在答案文本里找证据：delegate_existing 的答案必须点到模型这次选的候选（点了别家 → 再问）；
@@ -266,6 +290,12 @@ export function evaluateClarifyAnswer(input: {
     return input.rule === 'vague_task_text' || NEW_INTENT_PATTERNS.some((pattern) => pattern.test(answer))
       ? { kind: 'proceed' }
       : clarify(input.rule, input.candidates);
+  }
+  // A full title can itself contain words such as 「全部」; only treat these
+  // words as multi-target intent when the answer is not exactly one title.
+  const isExactTitle = input.candidates.some((candidate) => normalize(candidate.shortName) === normalize(answer));
+  if (!isExactTitle && MULTI_TARGET_ANSWER.test(answer)) {
+    return clarifyNonSingleAnswer(input.rule, input.candidates);
   }
   const scores = scoreCandidates(answer, input.candidates);
   const top = Math.max(0, ...scores);

@@ -26,13 +26,51 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { resolveWorkspacePath, canonicalizeWorkspacePath } from '../../../runtime/workspaceScope';
+import { isLegacyBackgroundAuthorityScope } from '../../../runtime/workspaceAuthority';
 import { getProjectService } from '../../../services/project/projectService';
 import { getPermissionModeManager } from '../../../permissions/modes';
 import { isTaskOutputPathAuthorized } from '../../../permissions/taskOutputDirectory';
 import { setFolderTrust } from '../../../security/folderTrustService';
+import { isEmergencyStopActive } from '../../../security/emergencyStop';
+import { getLocale } from '../../../platform/appPaths';
+import { emergencyStopMessage } from '../../../../shared/i18n/emergencyStop';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import type { ProjectSourceInput, ProjectSourceAccess } from '../../../../shared/contract/project';
 import { requestDirectorySchema as schema } from './requestDirectory.schema';
+
+/**
+ * NO_PROJECT 的模型指引。拒的只是「把目录加进对话」这一件事：没有项目文件夹的对话没有地方可加，
+ * 所以不问用户。目录里的文件照样能用文件工具直接读，写入照常走写入确认（无文件夹会话真跑实测，
+ * Web 版也是这条路）——指引只陈述这两条事实并要求写进汇报，不替任务决定做不做得下去：用户点名的
+ * 方法算不算任务要求由派单那方定（DELEGATED_METHOD_REQUIREMENT），工具不知道；但后台任务的汇报
+ * 是主会话唯一看得到的东西，这条可行的继续方式得随汇报带过去。
+ * 其余「怎么继续」一概不让模型自己编：工具看不到用户用的是哪种客户端（桌面版能给新对话选文件夹，
+ * Web 版不能），系统提示词也不告诉模型。真跑里模型自己补的「到工作区设置里加目录，加好再试」
+ * 「换个对话再跑」在 Web 版都办不到。这条指引只到得了调用它的那个模型；收工汇报由主会话另写一轮，
+ * 那一跳由 foregroundWake 的 nextStepRule 管。
+ * approved=true：用户已在卡片上点了允许，但复核时项目已不在，授权没能落地。
+ */
+function noProjectRefusal(path: string, approved: boolean): ToolResult<string> {
+  const said = 'Tell the user in plain words, in their own language, that this folder could not be added '
+    + 'to the conversation';
+  const route = 'Say that the files in that folder can still be read and written directly, with writing going '
+    + 'through the usual write confirmation. Do not say that the user declined anything. ';
+  const rule = 'Do not send the user to settings to grant folder access, do not link to settings pages, '
+    + 'do not suggest doing this task in another conversation, and do not promise that asking again in this '
+    + 'conversation will work. Do not quote this message.';
+  return {
+    ok: false,
+    code: 'NO_PROJECT',
+    error: approved
+      ? `The user approved access to ${path}, but this conversation has no project folder to add it to, `
+        + `so the folder was not added and no access was granted. ${said} although the approval was `
+        + `received. ${route}${rule}`
+      : `${path} was not added to this conversation: it has no project folder, so no folder access was `
+        + `granted. The user was not asked about this folder. `
+        + 'Do not call request_directory for this folder again in this conversation. '
+        + `${said} and why. ${route}${rule}`,
+  };
+}
 
 async function executeRequestDirectory(
   args: Record<string, unknown>,
@@ -40,6 +78,11 @@ async function executeRequestDirectory(
   canUseTool: CanUseToolFn,
   onProgress?: ToolProgressFn,
 ): Promise<ToolResult<string>> {
+  // This tool owns its approval, so the executor's requiresPermission check does not cover it.
+  if (isEmergencyStopActive()) {
+    return { ok: false, code: 'ESTOP', error: emergencyStopMessage(getLocale()) };
+  }
+
   const rawPath = args.path;
   const reason = args.reason;
   const access: ProjectSourceAccess = args.access === 'read_write' ? 'read_write' : 'read_only';
@@ -80,13 +123,24 @@ async function executeRequestDirectory(
     return { ok: true, output: `已经可以访问 ${resolvedPath}，无需申请。` };
   }
 
-  const projectId = ctx.workspaceScope?.projectId;
-  if (!projectId) {
-    return {
-      ok: false,
-      error: '当前会话未绑定 Project（多目录容器），无法新增 Project Source。请先在项目设置里建立 Project。',
-      code: 'NO_PROJECT',
-    };
+  // 「批得下来吗」先于「问不问」：没有项目文件夹可加 Source 的对话，问了用户也批不下来。
+  // 合成 scope（无显式 Project Source 时按 cwd 铸的）永远不在 projects 表里，一律按批不下来处理。
+  const workspaceScope = ctx.workspaceScope;
+  const projectId = workspaceScope?.projectId;
+  const refusalReason = !workspaceScope || !projectId
+    ? 'no_scope'
+    : isLegacyBackgroundAuthorityScope(workspaceScope)
+      ? 'legacy_scope'
+      : !getProjectService().getProjectDetail(projectId)
+        ? 'project_missing'
+        : undefined;
+  if (!workspaceScope || !projectId || refusalReason) {
+    ctx.logger.warn('request_directory refused before asking', {
+      reason: refusalReason,
+      projectId,
+      path: resolvedPath,
+    });
+    return noProjectRefusal(resolvedPath, false);
   }
 
   const permit = await canUseTool(schema.name, args, reason, {
@@ -109,9 +163,11 @@ async function executeRequestDirectory(
     const canonicalPath = canonicalizeWorkspacePath(resolvedPath);
     await setFolderTrust(canonicalPath, 'trusted', 'request_directory');
 
+    // 卡片等待期间项目可能被删：批准之后、写入之前再核一次。
     const detail = getProjectService().getProjectDetail(projectId);
     if (!detail) {
-      return { ok: false, error: `Project 不存在或不支持多目录：${projectId}`, code: 'NO_PROJECT' };
+      ctx.logger.warn('request_directory refused after approval', { projectId, path: canonicalPath });
+      return noProjectRefusal(canonicalPath, true);
     }
     // 已被其他并发请求加过（同一 canonicalPath）→ 视为成功，不重复写入。
     if (detail.sources.some((source) => source.canonicalPath === canonicalPath)) {

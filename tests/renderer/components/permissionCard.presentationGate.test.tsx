@@ -71,7 +71,11 @@ vi.mock('../../../src/host/services/infra/logger', () => {
   const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   return { logger: log, createLogger: () => log };
 });
-vi.mock('../../../src/host/services/project/projectService', () => ({ getProjectService: () => ({}) }));
+vi.mock('../../../src/host/services/project/projectService', () => ({
+  getProjectService: () => ({
+    getProjectDetail: (id: string) => ({ project: { id, name: 'Test', description: null, sourceRevision: 0 }, sources: [] }),
+  }),
+}));
 vi.mock('../../../src/host/security/folderTrustService', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   setFolderTrust: vi.fn(),

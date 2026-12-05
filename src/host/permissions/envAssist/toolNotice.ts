@@ -14,6 +14,18 @@ import { canRequestEnvGrant } from './shellBridge/client';
 import { followRuntimeInstall, holdForRuntimeInstall, isRuntimeNotice, watchOfflineRuntimeCard, runtimeBlockerFor, runtimeModelGuidance, runtimeNoticeFor } from './runtimeNotice';
 import { queueNoticeWrite } from './noticeWriteQueue';
 
+function permissionModelInstruction(notice: EnvAssistNotice): string {
+  if (notice.sentenceKey === 'env.sentence.filesDelete') {
+    return notice.action?.kind === 'open_settings_pane'
+      ? "The card has an Open Files and Folders settings button. In one short sentence in the user's language, tell them to use that button to open Files and Folders in System Settings, allow Neo there, then retry the deletion. Do not claim you will check or continue on your own."
+      : "The card has no button because opening settings is unavailable here. In one short sentence in the user's language, tell them to open System Settings on the Mac, go to Privacy & Security > Files and Folders, allow Neo there, then retry the deletion. Do not claim a button is available.";
+  }
+  // Runs that cannot park need the user to ask again after granting access.
+  return notice.action
+    ? "The card has an allow button. In one short sentence in the user's language, tell them to allow it with that button on the card and then ask again. Do not claim you will check or continue on your own. Do not suggest a different authorization route."
+    : "The card has no button because opening settings is unavailable here. In one short sentence in the user's language, explain that permission must be granted on the desktop and then ask again. Do not claim a button is available.";
+}
+
 /** Both production tool executors pass here before observing or returning a failed result. */
 export async function publishEnvAssistToolNotice(input: {
   toolName: string; result: Pick<ToolResult, 'success' | 'error' | 'output' | 'metadata'>; sessionId: string; runId?: string;
@@ -72,11 +84,7 @@ export async function publishEnvAssistToolNotice(input: {
     : [
       'Model guidance (not user copy): A permission card has already been shown to the user.',
       'Do not repeat or quote this guidance, error text, tool names, commands, or internal status labels, including in a delegated summary.',
-      // Only runs that cannot park reach this text (a parked calendar run never shows it to the model), and nothing
-      // resumes them: the honest follow-up is asking again. The card closes itself once granted.
-      notice.action
-        ? "The card has an allow button. In one short sentence in the user's language, tell them to allow it with that button on the card and then ask again. Do not claim you will check or continue on your own. Do not suggest a different authorization route."
-        : "The card has no button because opening settings is unavailable here. In one short sentence in the user's language, explain that permission must be granted on the desktop and then ask again. Do not claim a button is available.",
+      permissionModelInstruction(notice),
     ].join(' ');
   input.result.output = undefined;
   input.result.metadata = { envAssist: notice };
@@ -115,13 +123,20 @@ export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (
       notice.id = `${notice.runId}|${notice.class}|${randomUUID()}|${notice.target?.id ?? ''}`;
       persisted = undefined;
     }
+    const previous = persisted?.metadata?.envAssist;
+    if (previous?.runId === notice.runId && previous.sentenceKey === 'env.sentence.filesDelete'
+      && notice.sentenceKey === 'env.sentence.files') {
+      notice.sentenceKey = previous.sentenceKey;
+    }
     const messageId = `env-assist:${notice.id}`;
     const message: Message = {
       id: messageId, role: 'assistant', content: '', timestamp: persisted?.timestamp ?? notice.updatedAt,
       metadata: { ...persisted?.metadata, envAssist: notice },
     };
     await manager.addMessageToSession(notice.sessionId, message);
-    if (!persisted || notice.class === 'offline' || (live && (notice.id !== computedId || live.metadata?.envAssist?.parkedToolCallId !== notice.parkedToolCallId))) {
+    if (!persisted || notice.class === 'offline'
+      || (live && (notice.id !== computedId || live.metadata?.envAssist?.parkedToolCallId !== notice.parkedToolCallId))
+      || (notice.sentenceKey === 'env.sentence.filesDelete' && previous?.sentenceKey !== notice.sentenceKey)) {
       onEvent({ type: 'env_assist_notice', data: notice });
     }
     if (!persisted) onEvent({ type: 'message', data: message });

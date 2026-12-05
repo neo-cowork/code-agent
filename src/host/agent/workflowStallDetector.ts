@@ -125,7 +125,7 @@ export class WorkflowStallDetector {
   }
 
   /** Pause/resume the active-time clock while a run is waiting for approval or review. */
-  setParked(runId: string, parked: boolean): void {
+  setParked(runId: string, parked: boolean, restartWindow = false): void {
     const state = this.runs.get(runId);
     if (!state || state.parked === parked) return;
     const now = this.now();
@@ -136,8 +136,8 @@ export class WorkflowStallDetector {
       return;
     }
     const pausedFor = Math.max(0, now - (state.parkedAt ?? now));
-    state.lastProgressAt += pausedFor;
-    state.windowStartedAt += pausedFor;
+    state.lastProgressAt = restartWindow ? now : state.lastProgressAt + pausedFor;
+    state.windowStartedAt = restartWindow ? now : state.windowStartedAt + pausedFor;
     state.parkedAt = undefined;
     state.parked = false;
     this.schedule(runId, state);

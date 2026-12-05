@@ -14,6 +14,7 @@ import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 import React from 'react';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { Play, CheckCircle, CircleStop, XCircle, Loader2, X, Square, Trash2 } from 'lucide-react';
+import { getDeleteIncompleteText } from '@shared/i18n/deleteIncomplete';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { Z_LAYERS } from '../../../styles/zLayers';
 import { useI18n } from '../../../hooks/useI18n';
@@ -31,9 +32,9 @@ import { DeleteIncompleteActions } from './DeleteIncompleteActions';
 
 interface BackgroundTaskLineLabels {
   /** 终态词：统一取 outcomeWords（与任务面板同一词表） */
-  words: { completed: string; failed: string; cancelled: string; failedTool: string; warnings: string };
+  words: { completed: string; failed: string; stopped: string; failedTool: string; warnings: string };
   maxIterations: string;
-  deleteIncomplete: string;
+  deleteIncomplete: (folder: BackgroundSessionInfo['deletePrivacyFolder']) => string;
   /** 失败原因被清洗掉时按类别兜底的一句话（与任务面板同一组文案） */
   blockedReason: Record<TaskBlockedCategory, string>;
 }
@@ -51,16 +52,16 @@ interface BackgroundFailureDetails {
  * 完成行原样展示（engine 的终态消息），空则回落默认完成/失败行。
  */
 function resolveBackgroundTaskStatusLine(
-  session: Pick<BackgroundSessionInfo, 'status' | 'completionMessage'>,
+  session: Pick<BackgroundSessionInfo, 'status' | 'completionMessage' | 'deletePrivacyFolder'>,
   labels: BackgroundTaskLineLabels,
   terminal: ReturnType<typeof resolveBackgroundTerminalKey>,
   language: 'zh' | 'en',
 ): { isRunning: boolean; line: string; failure?: BackgroundFailureDetails } {
   if (!terminal) return { isRunning: true, line: '' };
   const isRunning = session.status === 'running' && terminal !== 'cancelled-by-user';
-  if (terminal === 'cancelled-by-user') return { isRunning, line: labels.words.cancelled };
+  if (terminal === 'cancelled-by-user') return { isRunning, line: labels.words.stopped };
   const message = session.completionMessage;
-  if (message === BACKGROUND_TASK_DELETE_INCOMPLETE) return { isRunning: false, line: labels.deleteIncomplete };
+  if (message === BACKGROUND_TASK_DELETE_INCOMPLETE) return { isRunning: false, line: labels.deleteIncomplete(session.deletePrivacyFolder) };
   if (message === RUN_ERROR_CODE_MAX_ITERATIONS) return { isRunning: false, line: labels.maxIterations };
   if (message && session.status === 'failed') {
     const { reason, category, detail } = describeBackgroundFailure(message, language);
@@ -256,11 +257,12 @@ export const BackgroundSessionPanel: React.FC = () => {
   };
   const incomplete = t.outcomeWords['delete-incomplete'].detail;
   const lineLabels = {
-    deleteIncomplete: t.chat.delegationReceipt.failureDetail.replace('{status}', incomplete.label).replace('{reason}', incomplete.reason),
+    deleteIncomplete: (folder: BackgroundSessionInfo['deletePrivacyFolder']) => t.chat.delegationReceipt.failureDetail
+      .replace('{status}', incomplete.label).replace('{reason}', getDeleteIncompleteText(language, folder).reason),
     words: {
       completed: t.outcomeWords.completed.timeline.label,
       failed: t.outcomeWords['failed-unknown'].timeline.label,
-      cancelled: t.outcomeWords['cancelled-by-user'].timeline.label,
+      stopped: t.backgroundPanel.stoppedLine,
       failedTool: t.outcomeWords['failed-tool'].timeline.label,
       warnings: t.outcomeWords['completed-with-warnings'].timeline.label,
     },
@@ -325,7 +327,7 @@ export const BackgroundSessionPanel: React.FC = () => {
                   session={session}
                   title={titleOf(session)}
                   onForeground={() => moveToForeground(session.sessionId)}
-                  onStop={() => void stopBackgroundSession(session.sessionId)}
+                  onStop={() => void stopBackgroundSession(session.sessionId, session.backgroundedAt)}
                   onClear={() => void dismissBackgroundSession(session.sessionId)}
                   line={isRunning ? formatBackgroundDuration(session.startedAt, now, durationLabels) : line}
                   cancelled={terminal === 'cancelled-by-user'}

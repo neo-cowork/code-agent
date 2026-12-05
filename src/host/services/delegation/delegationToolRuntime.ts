@@ -80,7 +80,8 @@ export function readOriginUserMessage(db: BetterSqlite3.Database | null, session
   if (!db) return null;
   try {
     const byId = sourceMessageId
-      ? db.prepare(`SELECT content FROM messages WHERE id = ? AND session_id = ? AND role = 'user'`).get(sourceMessageId, sessionId) as { content?: unknown } | undefined
+      // 宿主转交的任务说明/回写通知（relayedInput）不是用户原话：命中时退回最近一条用户消息。
+      ? db.prepare(`SELECT content FROM messages WHERE id = ? AND session_id = ? AND role = 'user' AND json_extract(metadata, '$.relayedInput') IS NULL`).get(sourceMessageId, sessionId) as { content?: unknown } | undefined
       : undefined;
     const row = byId ?? db.prepare(
       `SELECT content FROM messages WHERE session_id = ? AND role = 'user' AND is_meta = 0 AND visibility = 'active' ORDER BY timestamp DESC, rowid DESC LIMIT 1`,

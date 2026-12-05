@@ -22,7 +22,7 @@ vi.mock('../../../../src/host/task/TaskManager', async (importOriginal) => ({
 const leftovers = vi.hoisted(() => ({ paths: undefined as string[] | undefined }));
 vi.mock('../../../../src/host/session/approvedRmSettlementTargets', () => ({
   hasApprovedRmSettlementTargets: () => true,
-  takeApprovedRmLeftovers: () => leftovers.paths,
+  takeApprovedRmLeftovers: () => ({ leftoverPaths: leftovers.paths }),
 }));
 
 vi.mock('../../../../src/host/services/infra/notificationService', () => ({ notificationService: { notifyTaskComplete: vi.fn() } }));
