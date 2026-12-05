@@ -1,0 +1,38 @@
+import { mailboxFollowUpReceiptCopy } from '@shared/i18n/mailboxFollowUp';
+
+export const mailboxFollowUpCopy = {
+  en: {
+    ...mailboxFollowUpReceiptCopy.en,
+    title: 'Email follow-up',
+    who: 'Waiting for',
+    promise: 'Expected',
+    dueDate: 'Follow-up date',
+    changeDate: 'Change date',
+    setDate: 'Set date',
+    stop: 'Stop tracking',
+    stopped: 'You stopped tracking this email.',
+    closed: 'Reply received',
+    save: 'Save date',
+    cancel: 'Cancel',
+    loadFailed: 'Couldn’t load this follow-up.',
+    saveFailed: 'Couldn’t update this follow-up. Try again.',
+    retry: 'Try again',
+  },
+  zh: {
+    ...mailboxFollowUpReceiptCopy.zh,
+    title: '邮件跟进',
+    who: '等待回复的人',
+    promise: '预计收到',
+    dueDate: '跟进日期',
+    changeDate: '修改日期',
+    setDate: '设置日期',
+    stop: '停止跟进',
+    stopped: '你已停止跟进这封邮件。',
+    closed: '已收到回复',
+    save: '保存日期',
+    cancel: '取消',
+    loadFailed: '无法加载这条跟进。',
+    saveFailed: '无法更新这条跟进，请重试。',
+    retry: '重试',
+  },
+} as const;

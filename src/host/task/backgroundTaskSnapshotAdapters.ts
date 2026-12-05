@@ -125,6 +125,7 @@ function queueTerminalNotification(args: {
   sessionId?: string;
   source: 'shell' | 'pty';
   title: string;
+  command: string;
   status: TaskStatus;
   durationMs?: number;
   exitCode?: number;
@@ -262,6 +263,7 @@ export function syncShellTaskSnapshotToLedger(
     sessionId: task.sessionId,
     source: 'shell',
     title: label,
+    command: task.displayCommand || task.command,
     status,
     durationMs: task.duration,
     exitCode: task.exitCode,
@@ -349,6 +351,7 @@ export function syncPtySessionSnapshotToLedger(
     sessionId: session.ownerSessionId,
     source: 'pty',
     title: label,
+    command,
     status,
     durationMs: session.duration,
     exitCode: session.exitCode,

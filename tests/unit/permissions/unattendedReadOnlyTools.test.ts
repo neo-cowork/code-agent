@@ -1,3 +1,4 @@
+import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
 import { describe, expect, it } from 'vitest';
 import { isUnattendedAllowedReadOnlyTool } from '../../../src/host/permissions/unattendedReadOnlyTools';
 import { FEISHU_READONLY_TOOLS } from '../../../src/shared/constants/feishu';
@@ -31,6 +32,21 @@ describe('isUnattendedAllowedReadOnlyTool', () => {
     expect(isUnattendedAllowedReadOnlyTool('mcp__lark__im_v1_message_create')).toBe(false);
     // 确认这些没混进声明集（否则上面的断言是假绿）
     expect(FEISHU_READONLY_TOOLS).not.toContain('bitable.v1.appTableRecord.create');
+  });
+
+  it('uses one identity for dotted settings rules and normalized MCP reads', () => {
+    const tool = 'mcp__lark__calendar_v4_calendar_primary';
+    const request = { type: 'network' as const, details: {} };
+    resetPolicyEngine();
+    try {
+      expect(isUnattendedAllowedReadOnlyTool(tool, request)).toBe(true);
+      getPolicyEngine().loadUserRules({ allow: [tool], ask: ['mcp__lark__calendar.v4.calendar.primary'] }, 'user-ui');
+      expect(isUnattendedAllowedReadOnlyTool(tool, request)).toBe(false);
+      getPolicyEngine().loadUserRules({ deny: ['mcp__lark__calendar.v4.calendar.primary'] }, 'user-ui');
+      expect(isUnattendedAllowedReadOnlyTool(tool, request)).toBe(false);
+    } finally {
+      resetPolicyEngine();
+    }
   });
 
   it('空串 / 垃圾输入不放行', () => {

@@ -13,7 +13,11 @@ import {
   type PermissionRuleDraft,
   type PermissionTranslateConflict,
 } from '../../shared/permissionRuleTranslate';
-import { isValidNlPhrase, validateUserPermissionRule } from '../../shared/permissionRuleSyntax';
+import {
+  canonicalConnectorActionName,
+  isValidNlPhrase,
+  validateUserPermissionRule,
+} from '../../shared/permissionRuleSyntax';
 import { normalizeToolName } from '../tools/toolNames';
 import { matchSpecifier, parseToolSpecifier } from './specifierParser';
 
@@ -25,7 +29,7 @@ const MAX_CATALOG_SIZE = 4096;
 
 export type DraftValidation =
   | { ok: true; rule: string; draft: PermissionRuleDraft }
-  | { ok: false; reason: 'allow_all_bash' | 'shape' | 'tool_unknown' | 'rule_invalid' | 'example_mismatch'; detail?: string };
+  | { ok: false; reason: 'allow_all_bash' | 'protected_action' | 'shape' | 'tool_unknown' | 'rule_invalid' | 'example_mismatch'; detail?: string };
 
 function isBehavior(value: unknown): value is NlRuleBehavior {
   return value === 'allow' || value === 'ask' || value === 'deny'
@@ -116,11 +120,11 @@ export function validateDraft(
   // preapprove 在放行侧把关（等价 allow：不许「放行全部 Bash」形态）；handback 只查形状。
   const verdict = validateUserPermissionRule(
     rule,
-    normalizedDraft.behavior === 'allow' || normalizedDraft.behavior === 'preapprove' ? 'allow' : 'ask',
+    normalizedDraft.behavior === 'allow' || normalizedDraft.behavior === 'preapprove' ? normalizedDraft.behavior : 'ask',
   );
   if (!verdict.ok) {
-    return verdict.reason === 'allow_all_bash'
-      ? { ok: false, reason: 'allow_all_bash' }
+    return verdict.reason === 'allow_all_bash' || verdict.reason === 'protected_action'
+      ? { ok: false, reason: verdict.reason }
       : { ok: false, reason: 'rule_invalid', detail: verdict.reason };
   }
 
@@ -227,7 +231,7 @@ export function resolveRuleConflict(
   hitExamples: readonly string[],
   existingRules: { deny?: readonly string[]; ask?: readonly string[]; allow?: readonly string[]; nlRules?: readonly NlExistingRuleEntry[] },
 ): PermissionTranslateConflict | undefined {
-  const newTool = normalizeToolName(parseToolSpecifier(rule).toolName);
+  const newTool = canonicalConnectorActionName(normalizeToolName(parseToolSpecifier(rule).toolName));
   const lists: Array<{ behavior: NlRuleBehavior; rules: readonly string[] | undefined }> = [
     { behavior: 'deny', rules: existingRules.deny },
     { behavior: 'ask', rules: existingRules.ask },
@@ -238,7 +242,7 @@ export function resolveRuleConflict(
     if (!rules || BEHAVIOR_STRENGTH[savedBehavior] <= BEHAVIOR_STRENGTH[behavior]) continue;
     for (const savedRule of rules) {
       const parsed = parseToolSpecifier(savedRule);
-      if (normalizeToolName(parsed.toolName) !== newTool) continue;
+      if (canonicalConnectorActionName(normalizeToolName(parsed.toolName)) !== newTool) continue;
       const covers = hitExamples.every((example) => matchSpecifier(parsed, example, 'restrict'));
       if (covers) {
         return {

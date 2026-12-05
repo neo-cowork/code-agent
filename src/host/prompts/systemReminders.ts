@@ -365,6 +365,8 @@ export interface TaskFeatures {
   isBoundedComparison?: boolean;
   /** 用户点名要 Office 文件交付物（.docx/.xlsx 且带生成动词）。 */
   isOfficeFileDeliverable?: boolean;
+  isWordFileDeliverable?: boolean;
+  isExcelFileDeliverable?: boolean;
   /** 单轮可直出的文件交付：走原生生成工具直达，不派发、不写脚本。 */
   isOneTurnFileDeliverable?: boolean;
   isComplexTask: boolean;
@@ -443,6 +445,14 @@ const OFFICE_DOC_DELIVERABLE_RE = /\.docx\b|\bword\s*文档|\bword\s+(?:document
 const OFFICE_SHEET_DELIVERABLE_RE = /\.xlsx\b|\bexcel\s*(?:工作簿|表格|文件)|\bexcel\s+(?:workbook|spreadsheet|file)\b/i;
 const OFFICE_DELIVERABLE_VERB_RE = /生成|写入|导出|输出|保存|做成|写成|转成|整理成|deliver|generate|write|create|save|export|produce/i;
 
+// Minutes must be the output of the request, rather than an existing document to read or convert.
+const ENGLISH_WORD_MINUTES_TARGET = String.raw`(?:(?:a|an)\s+)?(?:formatted\s+)?word\s+(?:meeting\s+)?minutes\b`;
+const WORD_MINUTES_DELIVERABLE_RE = new RegExp([
+  String.raw`(?:生成|导出为|导出成|输出|保存为|做成|写成|转成|整理成)\s*(?:一份\s*)?\bword\s*(?:会议)?纪要`,
+  String.raw`\b(?:make|turn)\b[^;\n!?]*?\binto\s+${ENGLISH_WORD_MINUTES_TARGET}`,
+  String.raw`\b(?:generate|write|create|produce)\s+${ENGLISH_WORD_MINUTES_TARGET}`,
+].join('|'), 'i');
+
 /**
  * 已有文件操作：office 令牌在这类请求里处于**源位置**——转换的输入、另存/复制/
  * 移动的对象，不是要从会话内容生成的交付物。docx_generate / excel_generate 只能
@@ -503,12 +513,6 @@ function hasExplicitBackgroundRequest(message: string): boolean {
     if (!BACKGROUND_NEGATION_RE.test(bieScrubbed)) return true;
   }
   return false;
-}
-
-function isOfficeFileDeliverablePrompt(message: string): boolean {
-  if (OFFICE_FILE_OPERATION_RE.test(message)) return false;
-  if (!OFFICE_DELIVERABLE_VERB_RE.test(message)) return false;
-  return OFFICE_DOC_DELIVERABLE_RE.test(message) || OFFICE_SHEET_DELIVERABLE_RE.test(message);
 }
 
 const hasAnyKeyword = (normalizedText: string, keywords: string[]): boolean =>
@@ -697,7 +701,12 @@ export function detectTaskFeatures(prompt: string, fileExtensions?: string[]): T
 
   // 单轮文件交付豁免复杂/多维：真正的大型报告仍走既有后台/派发路径，前台直达只收窄
   // 「点名文件 + 一轮可成」的小交付。
-  const isOfficeFileDeliverable = isOfficeFileDeliverablePrompt(prompt);
+  const isExistingOfficeFileOperation = OFFICE_FILE_OPERATION_RE.test(prompt);
+  const hasOfficeDeliverableVerb = !isExistingOfficeFileOperation && OFFICE_DELIVERABLE_VERB_RE.test(prompt);
+  const isWordFileDeliverable = (hasOfficeDeliverableVerb && OFFICE_DOC_DELIVERABLE_RE.test(prompt))
+    || (!isExistingOfficeFileOperation && WORD_MINUTES_DELIVERABLE_RE.test(prompt));
+  const isExcelFileDeliverable = hasOfficeDeliverableVerb && OFFICE_SHEET_DELIVERABLE_RE.test(prompt);
+  const isOfficeFileDeliverable = isWordFileDeliverable || isExcelFileDeliverable;
   const isComplexTask = complexKeywords.some((k) => normalizedPrompt.includes(k));
   const isMultiDimension = matchedDimensions.length >= 2 && !isBoundedComparison;
 
@@ -705,6 +714,8 @@ export function detectTaskFeatures(prompt: string, fileExtensions?: string[]): T
     isMultiDimension,
     isBoundedComparison,
     isOfficeFileDeliverable,
+    isWordFileDeliverable,
+    isExcelFileDeliverable,
     isOneTurnFileDeliverable: isOfficeFileDeliverable && !isComplexTask && !isMultiDimension &&
       !hasExplicitBackgroundRequest(prompt),
     isComplexTask,

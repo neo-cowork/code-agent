@@ -513,8 +513,8 @@ describe('stale running header fixtures',() => {
       useSessionStore.setState({ currentSessionId: 'sess-readfail-d' });
       render(<ToolStepGroup nodes={[failedReadNode('tool-d',5_000)]} sessionId="sess-readfail-d" />);
       const text=headLabelText();
-      // origin/main 的普通失败头：读取 … 未成功（不带错误码——错误码走组头失败原因行，不进步骤行）
-      expect(text).toBe('读取 /work/notes.md 未成功');
+      // 普通失败头只显示文件名。错误码走组头失败原因行。
+      expect(text).toBe('读取 notes.md 未成功');
       expect(text).not.toContain('已中断');
       expect(text).not.toContain('运行中');
     });
@@ -527,7 +527,7 @@ describe('stale running header fixtures',() => {
       });
       render(<ToolStepGroup nodes={[failedReadNode('tool-e',6_000)]} sessionId="sess-readfail-e" />);
       const text=headLabelText();
-      expect(text).toBe('读取 /work/notes.md 未成功');
+      expect(text).toBe('读取 notes.md 未成功');
       expect(text).not.toContain('已中断');
     });
   });
