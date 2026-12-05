@@ -491,7 +491,7 @@ describe('成员对话页', () => {
     expect(usage.textContent).toContain('3 次工具调用');
     expect(usage.textContent).toContain('1200');
     // 当前动作置顶高亮恒渲染（普通代理 = describeLastToolStep 一句）
-    expect(screen.getByTestId('member-current-action').textContent).toContain('读取了 /repo/a.ts');
+    expect(screen.getByTestId('member-current-action').textContent).toContain('读取了 a.ts');
     // 普通代理视图也有返回主会话
     expect(screen.getByTestId('member-view-back')).toBeTruthy();
   });

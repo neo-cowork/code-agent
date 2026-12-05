@@ -887,7 +887,7 @@ export class FeishuChannel extends BaseChannelPlugin {
         this.auditIngress(ingress, msg.chat_id, senderId);
       }
 
-      const assembled = await assembleFeishuInbound({
+      const { content, attachments, forwardSpeakerLabels } = await assembleFeishuInbound({
         client: this.client,
         accountId: this._accountId,
         platform: this.platform,
@@ -902,8 +902,6 @@ export class FeishuChannel extends BaseChannelPlugin {
         mentions: msg.mentions,
         botOpenId,
       });
-      const content = assembled.content;
-      const attachments = assembled.attachments;
 
       // 构建统一消息格式
       const channelMessage: ChannelMessage = sanitizeFeishuInboundMessage({
@@ -922,6 +920,7 @@ export class FeishuChannel extends BaseChannelPlugin {
         },
         content,
         attachments,
+        forwardSpeakerLabels,
         timestamp: parseInt(msg.create_time),
         mentions: msg.mentions?.map(m => m.id.open_id),
         ingressAuth: ingress.auth,

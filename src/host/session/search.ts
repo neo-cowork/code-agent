@@ -21,6 +21,7 @@ import { createLogger } from '../services/infra/logger';
 import { SESSION_SEARCH } from '../../shared/constants';
 import type { CrossSessionSearchProjectScope } from '../../shared/ipc/types';
 import type { Message } from '../../shared/contract';
+import { isRelayedInputMessage } from '../../shared/contract/message';
 import { stripLegacyTeamRecipeSeed } from '../../shared/utils/legacyTeamRecipeDisplay';
 import {
   SessionLocalCache,
@@ -368,7 +369,8 @@ export function inferConversationTurnNumbers(messages: CachedMessage[]): Array<n
 
   for (const message of messages) {
     if (message.role === 'user') {
-      if (isRuntimeSupplementMessage(message) && currentTurnNumber > 0) {
+      // 补话与宿主转交的任务说明/回写通知都不是用户新开的一轮。
+      if ((isRuntimeSupplementMessage(message) || isRelayedInputMessage(message)) && currentTurnNumber > 0) {
         turnNumbers.push(currentTurnNumber);
         continue;
       }
@@ -753,8 +755,9 @@ export function searchSessions(
 
     // Search messages
     for (const { message, messageIndex, turnNumber } of candidates) {
-      // Apply filters
+      // Apply filters（宿主转交的任务说明/回写通知不是用户原话，FTS 路径按 is_meta 已排除）
       if (role && message.role !== role) continue;
+      if (isRelayedInputMessage(message)) continue;
       if (!passesDateFilter(message, options)) continue;
 
       const text = getSearchableText(message);

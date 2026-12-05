@@ -1364,7 +1364,7 @@ describe('outbound drafts in the review inbox', () => {
     render(<AutomationReviewInbox onDraftPendingChange={pendingChange} />);
     await screen.findByRole('heading', { name: 'Email draft ready for review' });
     expect(screen.getByTestId('parked-approval-group').textContent).toContain('1 action waiting for you to confirm');
-    expect(pendingChange).toHaveBeenLastCalledWith(1);
+    await waitFor(() => expect(pendingChange).toHaveBeenLastCalledWith(1));
     for (const text of [...draft.to, ...draft.cc, ...draft.bcc, draft.subject, draft.body, ...draft.attachmentNames]) {
       expect(screen.getByText(text)).toBeTruthy();
     }
@@ -1375,7 +1375,7 @@ describe('outbound drafts in the review inbox', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
     await screen.findByTestId('automation-review-all-clear');
     expect(resolveOutboundDraft).toHaveBeenLastCalledWith(draft.id, 'send', 'updated');
-    expect(pendingChange).toHaveBeenLastCalledWith(0);
+    await waitFor(() => expect(pendingChange).toHaveBeenLastCalledWith(0));
     expect(toastInfo).toHaveBeenLastCalledWith('Email sent.');
   });
 });

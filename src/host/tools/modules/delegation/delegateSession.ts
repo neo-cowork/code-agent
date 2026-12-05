@@ -19,8 +19,8 @@ import {
 } from '../../../services/delegation/delegationAdmission';
 import { deriveActionFingerprint, deriveSubmissionKey, delegationTargetIdentity } from '../../../services/delegation/delegationKeys';
 import { projectSessionCandidates, resolveCandidateRef } from '../../../services/delegation/delegationCandidates';
-import { evaluateClarifyAnswer, evaluateClarifyGuard, type ClarifyGuardRule } from '../../../services/delegation/delegationClarifyGuard';
-import { askUserQuestionAnswerMark, askUserQuestionAnswersSince } from '../planning/askUserQuestionReplay';
+import { answerSpeaksToTarget, evaluateClarifyAnswer, evaluateClarifyGuard, type ClarifyGuardRule } from '../../../services/delegation/delegationClarifyGuard';
+import { askUserQuestionAnswerEntriesSince, askUserQuestionAnswerMark, forgetAskUserQuestionReplay } from '../planning/askUserQuestionReplay';
 import { getDelegationCandidateSecret, getDelegationToolRuntime, readOriginUserMessage, workspaceWithinRoots } from '../../../services/delegation/delegationToolRuntime';
 import { isCrossSessionDelegationEnabled } from '../../../services/delegation/crossSessionDelegationFlag';
 import { withSettingsPermissionDefault } from '../../../permissions/modes';
@@ -199,7 +199,7 @@ async function buildSnapshot(
 // 守卫已在本轮拒绝过的发起轮：key = 发起会话 + 发起轮身份，value = 拒绝时刻的作答流水 mark + 规则名。
 // 用户通过 AskUserQuestion 作答后（答案是工具输出，不是 messages 行），同一轮的重试不能再被
 // 同一条原始消息拒绝，否则本轮永远委托不出去。放行证据只认「拒绝之后真的有一次完整作答」
-// （askUserQuestionAnswersSince，来自作答记录路径；跳过/无界面/残缺答案走不到），并且答案
+// （askUserQuestionAnswerEntriesSince，来自作答记录路径；跳过/无界面/残缺答案走不到），并且答案
 // 文本必须点到这次要发的会话（evaluateClarifyAnswer）。没作答、点了别家、答案无关都继续拒。
 const clarificationAsked = new Map<string, { mark: number; rule: ClarifyGuardRule; supersededMark?: number }>();
 const CLARIFICATION_TRACK_LIMIT = 256;
@@ -243,13 +243,18 @@ function clarifyGuardRejection(
     asked?.supersededMark !== undefined && currentMark > asked.supersededMark
       ? asked.supersededMark
       : (asked?.mark ?? 0);
-  const answers = askUserQuestionAnswersSince(ctx.sessionId, scope, effectiveMark);
+  const entries = askUserQuestionAnswerEntriesSince(ctx.sessionId, scope, effectiveMark);
   let verdict = evaluateClarifyGuard({ action: call.action, candidates: guardCandidates, chosenIndex, userMessage });
   if (verdict.kind === 'proceed') return null;
   // 没任务内容（vague_task_text）只认「守卫拒绝之后」的作答，无关的早先作答不算。
-  const answerConsulted = answers.length > 0 && (asked !== undefined || verdict.rule !== 'vague_task_text');
+  const answerConsulted = entries.length > 0 && (asked !== undefined || verdict.rule !== 'vague_task_text');
   if (answerConsulted) {
-    verdict = evaluateClarifyAnswer({ rule: asked?.rule ?? verdict.rule, action: call.action, candidates: guardCandidates, chosenIndex, answerText: answers.join('\n') });
+    // 最近一次说到目标的作答算数：之后答的无关问题（如「好」）不盖掉它，之后改选别的会话则以新选择为准。都没说到目标就看最近一次。
+    const action = call.action;
+    const textOf = (entry: (typeof entries)[number]) => entry.answers.join('\n');
+    const decisive = entries.findLast((entry) => answerSpeaksToTarget({ action, candidates: guardCandidates, answerText: textOf(entry) }))
+      ?? entries[entries.length - 1];
+    verdict = evaluateClarifyAnswer({ rule: asked?.rule ?? verdict.rule, action, candidates: guardCandidates, chosenIndex, answerText: textOf(decisive) });
     if (verdict.kind === 'proceed') {
       clarificationAsked.delete(turnKey);
       logger.info('[DelegateSession] clarify guard passed: the user answered a clarification question in this turn and the answer matches the target');
@@ -258,6 +263,8 @@ function clarifyGuardRejection(
     if (verdict.reason === 'non_single_answer') {
       if (!asked && clarificationAsked.size >= CLARIFICATION_TRACK_LIMIT) clarificationAsked.delete(clarificationAsked.keys().next().value as string);
       clarificationAsked.set(turnKey, { mark: effectiveMark, rule: asked?.rule ?? verdict.rule, supersededMark: currentMark });
+      // 要模型重问单选：撤掉被拒那次作答的同问回放，否则模型照原文重问会直接拿回旧答案、不弹卡，守卫一直拒。
+      forgetAskUserQuestionReplay(ctx.sessionId, scope, decisive.seq);
     }
   }
   // 作答后仍被拒（点了别家）不推进 mark：用户已经答过的那次作答，对之后改对的重试仍然有效。
