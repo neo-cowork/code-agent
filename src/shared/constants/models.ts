@@ -242,7 +242,7 @@ function readableModelIdFallback(modelId: string): string {
 }
 
 export function getModelDisplayLabel(modelId: string): string {
-  return MODEL_LABELS[modelId] ?? readableModelIdFallback(modelId);
+  return Object.hasOwn(MODEL_LABELS, modelId) ? MODEL_LABELS[modelId] : readableModelIdFallback(modelId);
 }
 
 /** 模型 id → 能力档（catalog 标注的唯一消费入口，未标注 = standard） */

@@ -2,6 +2,7 @@
 // Settings namespace translations (zh/Core) — 纯平移拆分（债务门）
 // ============================================================================
 
+import { zhAdminSettings } from './adminSettings';
 import { permissionVocabularyZh } from './permissionVocabulary';
 import { getSettingsVocabulary } from './settingsVocabulary';
 
@@ -11,6 +12,7 @@ export const zhSettingsCore = {
     pageLoadFailed: '这个设置页面暂时无法打开。',
     reloadPage: '重新载入',
     tabs: {
+      ...zhAdminSettings.telemetry.tabs,
       adminUsers: '用户',
       adminEntitlements: '授权',
       adminRelays: '共享中转站',
@@ -73,6 +75,7 @@ export const zhSettingsCore = {
       stay: '继续编辑',
     },
     searchIndex: {
+      ...zhAdminSettings.telemetry.tabs,
       adminUsage: '云端评估用量',
       adminEntitlements: '授权',
       adminRelays: '共享中转站',
