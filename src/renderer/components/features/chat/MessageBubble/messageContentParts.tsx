@@ -480,7 +480,7 @@ const RAW_HTML_TAG_PATTERN = /<\/?(?:span|div|p|br|hr|b|i|em|strong|u|s|del|ins|
 
 const plainMarkdownParser = unified().use(remarkParse);
 
-function keepImageLabels(source: string): string {
+export function keepMarkdownImageLabels(source: string): string {
   if (!source.includes('![')) return source;
   let cursor = 0;
   let result = '';
@@ -509,7 +509,7 @@ function keepImageLabels(source: string): string {
  * - HTML 标签剥掉只留内部文本（与 react-markdown 默认丢弃 html 节点的行为对齐）。
  */
 export function sanitizePlainTextFallback(text: string): string {
-  return keepImageLabels(text)
+  return keepMarkdownImageLabels(text)
     .replace(/\[([^\]]*)\]\(![^)]*\)/g, '$1')
     .replace(RAW_HTML_TAG_PATTERN, '');
 }
