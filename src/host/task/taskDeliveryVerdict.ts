@@ -60,12 +60,17 @@ export function getTaskDeliveryFailure(
   let writeDeniedByUser = false;
   let executeDeniedByUser = false;
   let commandFailed = false;
+  let directoryNoProject = false;
   const resolver = getToolResolver();
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
       const call = toolCallsById.get(result.toolCallId);
       if (!call) continue;
       const toolName = call.name;
+      if (toolName === 'request_directory') {
+        directoryNoProject = !result.success && result.metadata?.code === 'NO_PROJECT';
+        if (directoryNoProject) continue;
+      }
       const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
       const isWrite = permissionLevel === 'write';
       if (!isWrite && permissionLevel !== 'execute') continue;
@@ -95,6 +100,7 @@ export function getTaskDeliveryFailure(
   if (executeDeniedByUser && !executeSucceeded) return 'user_denied';
   // 最后一条会算进展的执行是失败的 Bash（COMMAND_FAILED），之后没有成功的执行也没有交付物。
   if (commandFailed) return 'command_failed';
+  if (directoryNoProject) return 'directory_no_project';
   return undefined;
 }
 

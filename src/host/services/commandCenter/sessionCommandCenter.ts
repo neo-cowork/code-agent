@@ -661,7 +661,7 @@ export class SessionCommandCenter {
       // The model can report unfinished work in its final turn after the host reaches the step cap.
       const stopped = stepCap && task.outcome && task.outcome.status !== 'done' && !task.verdict
         ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap })
-        : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.outcome || task.rawDetail) });
+        : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.verdict || task.outcome || task.rawDetail) });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, 'failed', rawError, undefined, true);
       return;

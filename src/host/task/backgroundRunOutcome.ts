@@ -246,6 +246,11 @@ export function resolveBackgroundRunTerminal(input: {
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
   const verdictSentence = verdict ? formatSessionTaskDeliveryFailure(verdict, locale) : undefined;
+  if (verdict === 'directory_no_project' && verdictSentence) {
+    // Both the card and its details use the verified reason. The worker's prose can
+    // suggest project setup that the current client cannot perform.
+    return { type: 'task_error', data: { error: verdictSentence, verdict } };
+  }
   if (deliveryFailure === 'command_failed' || reportedNotDone) {
     const command = describeFailedCommand(messages, input.workingDirectory, locale, reportedNotDone !== undefined);
     const rawDetail = [command, outcome?.reason, sensitiveStepReport ? undefined : text].filter(Boolean).join('\n\n');
