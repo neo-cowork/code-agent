@@ -3,103 +3,13 @@
 // 建议解析容错 / 跳过封口 / 可见性 / 默认执行器两分支）
 // ============================================================================
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import os from 'os';
 
-const harness = vi.hoisted(() => ({
-  configDir: '',
-  runnerCalls: [] as Array<{ roleId: string; sessionId: string; prompt: string; allowedToolNames: string[] }>,
-  resolveAgent: vi.fn(),
-  listCapabilities: vi.fn(),
-  allToolDefinitions: [] as Array<{ name: string; permissionLevel: string }>,
-  automationRecordCreated: vi.fn(),
-  automationRecordEvent: vi.fn(),
-  sendMessage: vi.fn(),
-  orchestratorPresent: true,
-  loops: [] as Array<{ allowedToolNames?: string[]; maxIterations?: number }>,
-  sessionSeq: 0,
-}));
-
-const mockSessionManager = vi.hoisted(() => ({
-  getCurrentSessionId: vi.fn(() => null),
-  getSession: vi.fn(),
-  createSession: vi.fn(),
-  addMessageToSession: vi.fn(),
-  updateMessage: vi.fn(),
-}));
-
-const mockSettings = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
-
-vi.mock('../../../../src/host/config/configPaths', () => ({
-  getUserConfigDir: () => harness.configDir,
-  getAgentsMdDir: () => ({ user: path.join(harness.configDir, 'agents') }),
-}));
-
-vi.mock('../../../../src/host/services/infra/logger', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
-}));
-
-vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
-  getSessionManager: () => mockSessionManager,
-}));
-
-vi.mock('../../../../src/host/services/core/configService', () => ({
-  getConfigService: () => ({
-    getSettings: () => mockSettings.value,
-  }),
-}));
-
-vi.mock('../../../../src/host/services/core/sessionDefaults', () => ({
-  resolveSessionDefaultModelConfig: () => ({ provider: 'test', model: 'test' }),
-}));
-
-vi.mock('../../../../src/host/task', () => ({
-  getTaskManager: () => ({
-    getOrCreateCurrentOrchestrator: () => (
-      harness.orchestratorPresent ? { sendMessage: harness.sendMessage } : undefined
-    ),
-    setWorkingDirectory: vi.fn(),
-    cleanup: vi.fn(),
-  }),
-}));
-
-vi.mock('../../../../src/host/services/sessionAutomation', () => ({
-  getSessionAutomationService: () => ({
-    recordCreated: harness.automationRecordCreated,
-    recordEvent: harness.automationRecordEvent,
-  }),
-}));
-
-vi.mock('../../../../src/host/agent/agentRegistry', () => ({
-  resolveAgent: (roleId: string) => harness.resolveAgent(roleId),
-}));
-
-vi.mock('../../../../src/host/services/capabilities/capabilityCenterService', () => ({
-  getCapabilityCenterService: () => ({ listCapabilities: harness.listCapabilities }),
-}));
-
-vi.mock('../../../../src/host/tools/dispatch/toolDefinitions', () => ({
-  getAllToolDefinitions: () => harness.allToolDefinitions.map((definition) => ({ ...definition })),
-}));
-
-vi.mock('../../../../src/cli/adapter', () => ({
-  createCLIAgent: vi.fn(async () => {
-    const config: { allowedToolNames?: string[]; systemPrompt?: string } = {};
-    return { getConfig: () => config };
-  }),
-}));
-
-vi.mock('../../../../src/cli/bootstrap', () => ({
-  createAgentLoop: vi.fn((config: { allowedToolNames?: string[]; maxIterations?: number }) => {
-    harness.loops.push({
-      allowedToolNames: config.allowedToolNames ? [...config.allowedToolNames] : undefined,
-      maxIterations: config.maxIterations,
-    });
-    return { run: vi.fn(async () => undefined) };
-  }),
-}));
+import {
+  harness, mockSessionManager, mockSettings, connectedInventory, suggestionsBlock, statePath, readState, settle,
+} from './roleFirstWakeHarness';
 
 import {
   consumeFirstWakeSuggestion,
@@ -109,6 +19,7 @@ import {
   getFirstWakeSnapshot,
 } from '../../../../src/host/services/roleAssets/roleFirstWake';
 import { toRoleBoundaryRunAllowlist } from '../../../../src/host/services/roleAssets/rolePersonalization';
+import { isPlannedSessionWorkDirectory, planSessionWorkDirectory } from '../../../../src/host/config/sessionWorkDirectory';
 import { ROLE_ASSETS } from '../../../../src/shared/constants';
 import { capabilityHubZh } from '../../../../src/renderer/i18n/capabilityHub';
 import { sidebarZh } from '../../../../src/renderer/i18n/sidebar';
@@ -122,88 +33,60 @@ const CONNECT_LOCATION = `${sidebarZh.sidebar.capabilityZone.capabilityHub} → 
 
 const DENY_ALL = toRoleBoundaryRunAllowlist([]);
 
-/** 默认工具表（mock 的 getAllToolDefinitions）：read 三件 + wake_noop（只读但首次醒来必须排除） + write/execute/network 各一 + MCP 读写各一 */
-const DEFAULT_TOOL_DEFINITIONS = [
-  { name: 'Read', permissionLevel: 'read' },
-  { name: 'Grep', permissionLevel: 'read' },
-  { name: 'Glob', permissionLevel: 'read' },
-  { name: 'wake_noop', permissionLevel: 'read' },
-  { name: 'Write', permissionLevel: 'write' },
-  { name: 'Bash', permissionLevel: 'execute' },
-  { name: 'WebSearch', permissionLevel: 'network' },
-  { name: 'mail_send', permissionLevel: 'write' },
-  { name: 'mcp__lark__docs.list', permissionLevel: 'read' },
-  { name: 'mcp__lark__docs.update', permissionLevel: 'write' },
-];
-
-function connectedInventory(): { items: Array<{ kind: string; name: string; source: { kind: string }; tags: string[]; state: { runtime: string } }> } {
-  return {
-    items: [
-      // 形状对齐真实 listMcpServers / listConnectors 产出（source.kind + tags）
-      { kind: 'connector', name: '日历', source: { kind: 'builtin' }, tags: ['connector', 'native', 'calendar'], state: { runtime: 'connected' } },
-      { kind: 'mcp_template', name: 'Lark 文档', source: { kind: 'user' }, tags: ['mcp', 'stdio', 'user'], state: { runtime: 'connected' } },
-      // 非目标条目：skill / 未连接的 mcp / 未连接的 connector 都不算已连接源
-      { kind: 'skill', name: 'ppt 技能', source: { kind: 'project' }, tags: ['skill'], state: { runtime: 'connected' } },
-      { kind: 'mcp_template', name: '未连接 mcp', source: { kind: 'user' }, tags: ['mcp', 'stdio', 'user'], state: { runtime: 'lazy' } },
-      { kind: 'connector', name: '未连接连接器', source: { kind: 'builtin' }, tags: ['connector', 'native', 'photos'], state: { runtime: 'not_configured' } },
-    ],
-  };
-}
-
-function suggestionsBlock(items: Array<{ title: string; prompt: string }>): string {
-  return [
-    '这是自我介绍，一共两三句。',
-    '```first_wake_suggestions',
-    JSON.stringify(items),
-    '```',
-  ].join('\n');
-}
-
-function statePath(roleId: string): string {
-  return path.join(harness.configDir, 'roles', roleId, 'first-wake.json');
-}
-
-async function readState(roleId: string): Promise<Record<string, unknown>> {
-  return JSON.parse(await fs.readFile(statePath(roleId), 'utf-8')) as Record<string, unknown>;
-}
-
-function settle(ms = 25): Promise<void> {
-  return new Promise((resolve) => { setTimeout(resolve, ms); });
-}
-
-beforeEach(async () => {
-  harness.configDir = await fs.mkdtemp(path.join(os.tmpdir(), 'role-first-wake-'));
-  harness.runnerCalls.length = 0;
-  harness.sessionSeq = 0;
-  harness.orchestratorPresent = true;
-  harness.loops.length = 0;
-  harness.sendMessage.mockReset();
-  harness.automationRecordCreated.mockReset().mockResolvedValue(undefined);
-  harness.automationRecordEvent.mockReset().mockResolvedValue(undefined);
-  harness.listCapabilities.mockReset().mockResolvedValue({ items: [] });
-  harness.allToolDefinitions = DEFAULT_TOOL_DEFINITIONS.map((definition) => ({ ...definition }));
-  mockSettings.value = {};
-  mockSessionManager.getCurrentSessionId.mockReturnValue(null);
-  mockSessionManager.getSession.mockReset();
-  mockSessionManager.addMessageToSession.mockReset().mockResolvedValue(undefined);
-  mockSessionManager.updateMessage.mockReset().mockResolvedValue(undefined);
-  mockSessionManager.createSession.mockReset().mockImplementation(async () => {
-    harness.sessionSeq += 1;
-    return { id: `fw-${harness.sessionSeq}`, workingDirectory: undefined, messages: [] };
-  });
-  harness.resolveAgent.mockReset().mockImplementation(() => undefined);
-  vi.clearAllMocks();
-});
-
-afterEach(async () => {
-  await fs.rm(harness.configDir, { recursive: true, force: true });
-});
-
 // ----------------------------------------------------------------------------
 // 入队 + 完整链路（fake runner）
 // ----------------------------------------------------------------------------
 
 describe('enqueueFirstWake → runFirstWake 完整链路', () => {
+  it('gives two experts separate lazy folders even while the chat folder exists', async () => {
+    const chatDirectory = await planSessionWorkDirectory({ sessionTitle: 'Planning chat', language: 'en' });
+    await fs.mkdir(chatDirectory, { recursive: true });
+    mockSessionManager.getCurrentSessionId.mockReturnValue('chat');
+    mockSessionManager.getSession.mockResolvedValue({ workingDirectory: chatDirectory, modelConfig: {} });
+    mockSettings.value = { ui: { language: 'en' } };
+    const reserved = path.join(path.dirname(chatDirectory), path.basename(chatDirectory).replace(/Planning.chat$/, 'weekly-expert'));
+    expect(reserved).not.toBe(chatDirectory);
+    harness.listRecordedWorkingDirectories.mockReturnValue([chatDirectory, reserved]);
+    const runner = async () => ({ finalOutput: 'Ready to help.' });
+
+    expect(await enqueueFirstWake('daily-expert', { runner })).toEqual({ enqueued: true });
+    expect(await enqueueFirstWake('weekly-expert', { runner })).toEqual({ enqueued: true });
+    await vi.waitFor(async () => {
+      await expect(readState('daily-expert')).resolves.toMatchObject({ state: 'completed' });
+      await expect(readState('weekly-expert')).resolves.toMatchObject({ state: 'completed' });
+    });
+
+    const directories = mockSessionManager.createSession.mock.calls.map(([options]) => options.workingDirectory as string);
+    expect(directories).toHaveLength(2);
+    expect(new Set([chatDirectory, ...directories]).size).toBe(3);
+    expect(directories).not.toContain(reserved);
+    expect(directories.map((directory) => path.basename(directory))).toEqual([
+      expect.stringMatching(/^Task_\d{4}_daily-expert$/),
+      expect.stringMatching(/^Task_\d{4}_weekly-expert-\d+$/),
+    ]);
+    for (const directory of directories) {
+      expect(isPlannedSessionWorkDirectory(directory)).toBe(true);
+      await expect(fs.stat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    await expect(fs.readdir(chatDirectory)).resolves.toEqual([]);
+  });
+
+  it('passes through a folder selected by the user', async () => {
+    const directory = path.join(harness.configDir, 'chosen-project');
+    await fs.mkdir(directory);
+    mockSessionManager.getCurrentSessionId.mockReturnValue('chat');
+    mockSessionManager.getSession.mockResolvedValue({ workingDirectory: directory, modelConfig: {} });
+
+    expect(await enqueueFirstWake('shared-folder-expert', {
+      runner: async () => ({ finalOutput: 'Ready to help.' }),
+    })).toEqual({ enqueued: true });
+    await vi.waitFor(async () => {
+      await expect(readState('shared-folder-expert')).resolves.toMatchObject({ state: 'completed' });
+    });
+    expect(mockSessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ workingDirectory: directory }));
+    expect(harness.listRecordedWorkingDirectories).not.toHaveBeenCalled();
+  });
+
   it('connected 源在场：prompt 点名已连接源并要求建议块；状态机走完并落建议', async () => {
     harness.listCapabilities.mockResolvedValue(connectedInventory());
     harness.resolveAgent.mockImplementation((roleId: string) => (
@@ -790,6 +673,10 @@ describe('失败终态：runner 抛错 / 前置步骤抛错', () => {
 
 describe('retryFirstWake', () => {
   it('failed → 复位 pending 并重新排队跑完（runner 第二次真跑，状态 completed）', async () => {
+    const chatDirectory = await planSessionWorkDirectory({ sessionTitle: 'retry-role' });
+    mockSessionManager.getCurrentSessionId.mockReturnValue('chat');
+    mockSessionManager.getSession.mockResolvedValue({ workingDirectory: chatDirectory, modelConfig: {} });
+    harness.listRecordedWorkingDirectories.mockImplementation(() => { throw new Error('DB unavailable'); });
     harness.listCapabilities.mockResolvedValue(connectedInventory());
     await enqueueFirstWake('retry-role', {
       runner: async (input) => {
@@ -808,6 +695,13 @@ describe('retryFirstWake', () => {
     })).toEqual({ retried: true });
     await vi.waitFor(() => { expect(harness.runnerCalls).toHaveLength(2); });
     await vi.waitFor(async () => { await expect(readState('retry-role')).resolves.toMatchObject({ state: 'completed' }); });
+    const directories = mockSessionManager.createSession.mock.calls.map(([options]) => options.workingDirectory as string);
+    expect(new Set([chatDirectory, ...directories]).size).toBe(3);
+    expect(harness.listRecordedWorkingDirectories).toHaveBeenCalledTimes(2);
+    for (const directory of directories) {
+      expect(isPlannedSessionWorkDirectory(directory)).toBe(true);
+      await expect(fs.stat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
     expect((await readState('retry-role')).failureReason).toBeUndefined();
     // 重看清掉失败痕迹：快照不再带 failureReason
     expect(await getFirstWakeSnapshot('retry-role')).not.toHaveProperty('failureReason');

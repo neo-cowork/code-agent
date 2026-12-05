@@ -35,6 +35,8 @@ import {
 } from '../permissions/cuaSensitiveStep';
 import { resolveBrowserSessionGrant, stripBrowserGrantFields } from '../permissions/browserSessionGrant';
 import { commandGrantKey, commandGrantTarget } from '../permissions/commandGrantTarget';
+import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
+import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
 import { publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
@@ -1414,11 +1416,13 @@ export class ToolExecutor {
             toolName: request.tool, sessionId: effectiveSessionId, sourceMessageId: options.sourceMessageId,
             runId: effectiveRunId, turnOrigin: options.turnOrigin,
             standingGrantTarget: null, computerApp: null, blocked: false,
+            connectorPresetParams: !pluginOrigin && request.tool === executionToolName ? params : undefined,
           });
           if (hit) {
             const ask = { approved: true, approvalSource: 'session-allowlist' as const, denialSource: undefined };
             context.permissionAskResults?.set(rawRequest, ask);
-            if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(request, ask, grantStartedAt, effectiveSessionId, this.ledgerOrigin, 0);
+            if (!request.ledgerRecordedByChild) recordInToolPermissionAsk(request, ask, grantStartedAt, effectiveSessionId, this.ledgerOrigin, 0,
+              hit.traceRule === 'connector-allow' ? hit : undefined);
             return true;
           }
         }
@@ -2027,11 +2031,12 @@ export class ToolExecutor {
     // 文件」的占位符/Markdown 残留补轮——批准即拍板，不重写、不重弹同一张审批卡。
     let userApproved = false;
     let userEditedKeys: string[] = [];
-    if ((toolDef.requiresPermission || fullAccessReason || scheduleWriteGrantRequired || readArgumentForcesClassification || cuaAppGrantForcesClassification || peerOriginForcesConfirmation || launderRetryForcesAsk || (guardFabricForcesApproval && guardFabricAskRuleOnly) || nlForcesAsk) && (scheduleWriteGrantRequired || commandAnalysisFailedReason || this.forcePermissionHandler || writeWithoutWorkspaceAuthority || guardFabricForcesApproval || actionForcesConfirmation || policyForcesConfirmation || unresolvedWriteTargetForcesAsk || boundaryViolation || readOnlyForcesConfirmation || shellDesktopAutomation || consequenceForcesClassification || argumentForcesClassification || peerOriginForcesConfirmation || launderRetryForcesAsk || nlForcesAsk || (!isPreApproved && !isSafeCommand)) && !roleOwnMemoryUnattendedAllow) {
+    if ((toolDef.requiresPermission || fullAccessReason || scheduleWriteGrantRequired || readArgumentForcesClassification || cuaAppGrantForcesClassification || peerOriginForcesConfirmation || launderRetryForcesAsk || (guardFabricForcesApproval && (guardFabricAskRuleOnly || guardFabricGate.protectedConnectorRead)) || nlForcesAsk) && (scheduleWriteGrantRequired || commandAnalysisFailedReason || this.forcePermissionHandler || writeWithoutWorkspaceAuthority || guardFabricForcesApproval || actionForcesConfirmation || policyForcesConfirmation || unresolvedWriteTargetForcesAsk || boundaryViolation || readOnlyForcesConfirmation || shellDesktopAutomation || consequenceForcesClassification || argumentForcesClassification || peerOriginForcesConfirmation || launderRetryForcesAsk || nlForcesAsk || (!isPreApproved && !isSafeCommand)) && !roleOwnMemoryUnattendedAllow) {
       // P1: Auto-approve classifier — 规则+LLM 自动判断安全性
       let needsUserApproval = true;
       // 信任边界 ask（W3 写边界）→ forceConfirm：终审层便利放行必须让路（同 directory_access）。
       let boundaryAskForcesConfirmation = false;
+      let localConnectorCreateAsk = false;
       const exactCommandTarget = commandGrantTarget(executionToolName, params);
       const browserSessionGrant = await resolveBrowserSessionGrant(executionToolName, params, context);
       const standingGrantTarget = isExternalSideEffectTool(executionToolName)
@@ -2231,7 +2236,12 @@ export class ToolExecutor {
                 deterministicAskReason = classification.reason;
               }
             }
-            if (classification.trustBoundary) boundaryAskForcesConfirmation = true;
+            if (classification.trustBoundary) {
+              boundaryAskForcesConfirmation = true;
+              // Only an exact saved preset can satisfy the ordinary local-create ask.
+              localConnectorCreateAsk = !pluginOrigin && isLocalConnectorCreate(executionToolName)
+                && classification.traceStep?.rule === CONNECTOR_EXTERNAL_WRITE_RULE;
+            }
             if (classification.traceStep) {
               traceBuilder.addStep(
                 classification.traceStep.layer,
@@ -2320,12 +2330,14 @@ export class ToolExecutor {
         standingGrantTarget, commandGrantTarget: commandGrantKey(executionToolName, exactCommandTarget, effectiveSessionId, params),
         browserSessionTarget: browserSessionGrant?.target,
         computerApp,
-        blocked: preAskBlocked,
+        blocked: blockedExceptBoundary || (boundaryAskForcesConfirmation && !localConnectorCreateAsk),
+        connectorPresetParams: pluginOrigin ? undefined : params, connectorPresetOnly: localConnectorCreateAsk,
       }) : null);
       if (preAsk) {
         if (browserSessionGrant?.target && preAsk.ledgerReason === 'tool_grant:session') browserApprovedAction = `browser_action.${params.action}`;
         if (executionToolName === 'terminal_write' && preAsk.ledgerReason === 'tool_grant:24h') context.approvedToolCall = { toolName: executionToolName, args: { ...params } };
         needsUserApproval = false;
+        if (preAsk.traceRule === 'connector-allow') context.approvedToolCall = { toolName: executionToolName, args: params };
         const grantTrace = createTraceBuilder(executionToolName);
         grantTrace.addStep('permission_classifier', preAsk.traceRule, 'allow', preAsk.traceDetail);
         recordDecision(executionToolName, params, 'auto-approve', preAsk.ledgerReason, permStartTime, grantTrace.build('allow'), effectiveSessionId, this.ledgerOrigin);
@@ -2883,9 +2895,8 @@ export class ToolExecutor {
           workspaceScope: this.runContext?.workspaceScope,
         };
       }, this.executionCwd);
-      // Preserve the exact approvals already recorded for terminal input. Other tools
-      // reuse the completed top-level permission check by default.
-      if (executionToolName !== 'terminal_write') {
+      // Preserve terminal approvals already recorded; connector reads retain their own gate.
+      if (executionToolName !== 'terminal_write' && (isPreApproved || !isNativeReadOnlyConnectorTool(executionToolName))) {
         context.approvedToolCall = {
           toolName: executionToolName,
           args: params,

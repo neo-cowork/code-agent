@@ -19,6 +19,12 @@ const TOOL_CALL = 'Tool' + ' Call';
 const LOWER_TOOL_CALL = 'tool' + ' call';
 const PROMOTE = '转' + '正';
 const WORKSPACE = 'work' + 'space';
+const LIGHT_MEMORY = 'Light' + ' Memory';
+const DB_MEMORY = 'DB ' + '记忆';
+const INDEX_MD = 'INDEX' + '.md';
+const EXPOSED_TO_AGENT = '暴露给' + ' agent';
+const CARD_DROP = '落' + '卡';
+const KNOWLEDGE_INBOX = 'Knowledge' + ' Inbox';
 
 type ScanResult = {
   violations: { 'pressure-word': string[]; ellipsis: string[]; jargon: string[] };
@@ -159,7 +165,18 @@ describe('copy gate（check-copy.mjs）', () => {
     return spawnSync(process.execPath, ['scripts/check-copy.mjs', cliDir], { encoding: 'utf8' });
   }
 
-  it.each([JARGON, LOWER_TOOL_CALL, PROMOTE, WORKSPACE])('CLI：零上限黑话 %s 新增命中必须退出 1', (word) => {
+  it.each([
+    JARGON,
+    LOWER_TOOL_CALL,
+    PROMOTE,
+    WORKSPACE,
+    LIGHT_MEMORY,
+    DB_MEMORY,
+    INDEX_MD,
+    EXPOSED_TO_AGENT,
+    CARD_DROP,
+    KNOWLEDGE_INBOX,
+  ])('CLI：零上限黑话 %s 新增命中必须退出 1', (word) => {
     const result = runCli([word]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(word);

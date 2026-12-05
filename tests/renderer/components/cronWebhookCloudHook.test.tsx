@@ -177,7 +177,7 @@ describe('⑤b 编辑器门', () => {
     fireEvent.change(controlForLabel('调度类型'), { target: { value: 'event-webhook' } });
     fireEvent.change(await screen.findByLabelText(/^单次预算上限/), { target: { value: '0.5' } });
     fireEvent.click(screen.getByText('执行动作'));
-    fireEvent.change(controlForLabel('Agent 类型'), { target: { value: 'default' } });
+    fireEvent.change(controlForLabel('执行方式'), { target: { value: 'default' } });
     fireEvent.change(controlForLabel('任务指令'), { target: { value: 'p' } });
     fireEvent.click(screen.getByText('创建任务'));
     // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认后才创建 +
@@ -211,7 +211,7 @@ describe('⑤b 编辑器门', () => {
     fireEvent.change(controlForLabel('调度类型'), { target: { value: 'event-webhook' } });
     fireEvent.change(await screen.findByLabelText(/^单次预算上限/), { target: { value: '0.5' } });
     fireEvent.click(screen.getByText('执行动作'));
-    fireEvent.change(controlForLabel('Agent 类型'), { target: { value: 'default' } });
+    fireEvent.change(controlForLabel('执行方式'), { target: { value: 'default' } });
     fireEvent.change(controlForLabel('任务指令'), { target: { value: 'p' } });
     fireEvent.click(screen.getByText('创建任务'));
     await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
