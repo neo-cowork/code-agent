@@ -73,9 +73,9 @@ const legacyLines: Record<string, string[]> = {
   // Reminders connector execution/failure translation (S4).
   "src/host/connectors/native/reminders.ts": ["runAppleScript,", "} from './osascript';", "const output = await runAppleScript([", "const output = await runAppleScript(lines);", "const output = await runAppleScript([", "const output = await runAppleScript(lines);", "const output = await runAppleScript(lines);", "const output = await runAppleScript(["],
   // Shared existing AppleScript subprocess executor (S4).
-  "src/host/connectors/native/osascript.ts": ["// TCC 拒绝 Apple Events 自动化时 osascript 以 errno -1743 退出（典型文案", "* 把 osascript 异常转成一句给用户/模型看的人话。execFile 的 error.message 以", "* \"Command failed: osascript -e <整段脚本>\" 开头，绝不能原样外露；这里只按错误码/信号分类，", "* 是否为 osascript/execFile 失败（而非连接器自己 throw 的参数/平台校验错误）。", "/** 写 host 日志用的排查详情：stderr 优先；否则去掉开头的 \"Command failed: osascript …\" 命令行，截断 300 字。 */", "// 脚本以多个 -e 参数内联，命令行之后的最后几行是 osascript 的 stderr（取末 3 行，避开脚本正文）", "export async function runAppleScript(lines: string[], options?: { permissionTarget?: string }): Promise<string> {", "const { stdout } = await execFileAsync('osascript', args, {"],
+  "src/host/connectors/native/osascript.ts": ["// TCC 拒绝 Apple Events 自动化时 osascript 以 errno -1743 退出（典型文案", "* 把 osascript 异常转成一句给用户/模型看的人话。execFile 的 error.message 以", "* \"Command failed: osascript -e <整段脚本>\" 开头，绝不能原样外露；这里只按错误码/信号分类，", "* 是否为 osascript/execFile 失败（而非连接器自己 throw 的参数/平台校验错误）。", "/** 写 host 日志用的排查详情：stderr 优先；否则去掉开头的 \"Command failed: osascript …\" 命令行，截断 300 字。 */", "// 脚本以多个 -e 参数内联，命令行之后的最后几行是 osascript 的 stderr（取末 3 行，避开脚本正文）", "export async function runAppleScript(", "const { stdout } = await execFileAsync('osascript', args, {"],
   // Mail connector execution/failure translation (S4).
-  "src/host/connectors/native/mail.ts": ["runAppleScript,", "} from './osascript';", "return await runAppleScript(lines);", "const output = await runAppleScript([", "const output = await runAppleScript(lines);", "const output = await runAppleScript(lines);", "const output = await runAppleScript(lines);", "const output = await runAppleScript(lines);", "await runAppleScript(["],
+  "src/host/connectors/native/mail.ts": ["runAppleScript,", "} from './osascript';", "options ? runAppleScript(lines, options) : runAppleScript(lines)"],
 };
 
 function files(dir: string): string[] {
