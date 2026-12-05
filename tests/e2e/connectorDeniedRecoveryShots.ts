@@ -124,16 +124,24 @@ for (const language of ['zh', 'en'] as const) {
     await page.getByTestId('sidebar-capability-hub').click();
     await page.getByTestId('capability-hub-tab-connectors').click();
     const grid = page.getByTestId('native-connector-grid-items');
-    const settingsButton = (id: typeof connectors[number]) => grid.getByTestId(`native-connector-card-${id}`).getByRole('button', { name: label, exact: true });
+    const connectorCard = (id: typeof connectors[number]) => grid.getByTestId(`native-connector-card-${id}`);
+    const settingsButton = (id: typeof connectors[number]) => connectorCard(id).getByRole('button', { name: label, exact: true });
+    await connectorCard('calendar').scrollIntoViewIfNeeded();
     for (const id of connectors) await assertButton(settingsButton(id), label, `connectors-${language}-${id}`);
-    await expect(grid.getByTestId('native-connector-card-calendar')).toContainText(copy.readiness.failed);
+    await expect(connectorCard('calendar')).toContainText(copy.readiness.failed);
     await page.screenshot({ path: join(outputDir, `connectors-${language}.png`) });
     for (const id of connectors) {
       await clickSettings(page, settingsButton(id), id, `connectors-${language}`);
-      const card = grid.getByTestId(`native-connector-card-${id}`);
-      await expect(card.getByRole('alert')).toHaveText(t.connectorRecovery.settingsUnavailable[id === 'calendar' ? 'calendars' : 'automation']);
+      const alert = connectorCard(id).getByRole('alert');
+      await expect(alert).toHaveText(t.connectorRecovery.settingsUnavailable[id === 'calendar' ? 'calendars' : 'automation']);
     }
-    for (const id of connectors) await assertButton(settingsButton(id), label, `connectors-${language}-unavailable-${id}`);
+    await connectorCard('reminders').scrollIntoViewIfNeeded();
+    for (const id of connectors) {
+      await assertButton(settingsButton(id), label, `connectors-${language}-unavailable-${id}`);
+      const alert = connectorCard(id).getByRole('alert');
+      await expect(alert).toBeInViewport({ ratio: 1 });
+      console.log(`ASSERT connectors-${language}-unavailable-${id}: alert=${JSON.stringify(await alert.innerText())} inViewport=true`);
+    }
     await page.screenshot({ path: join(outputDir, `connectors-${language}-unavailable.png`) });
 
     await page.getByTestId('sidebar-capability-automation').click();
