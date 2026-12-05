@@ -38,6 +38,7 @@ export type UserQuestionSettlement = {
   answer?: {
     answers?: Record<string, string | string[]>;
     declined?: boolean;
+    delegated?: boolean;
     reason?: string;
   };
 };

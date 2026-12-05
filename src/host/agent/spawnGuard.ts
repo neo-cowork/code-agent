@@ -12,6 +12,7 @@ import {
   type SwarmRunRef,
   type SwarmRunScope,
 } from '../../shared/contract/swarm';
+import { ASK_USER_QUESTION_TOOL_NAMES } from '../../shared/constants/tools';
 import { formatManagedAgentNotification, matchesNotificationScope, persistManagedAgentTerminal } from './spawnGuardNotification';
 import {
   createAgentMessage,
@@ -833,12 +834,12 @@ class SpawnGuard {
   }
 
 
-  getDisabledTools(): string[] {
-    return SUBAGENT_DISABLED_TOOLS;
+  getDisabledTools(background = false): string[] {
+    return background ? SUBAGENT_DISABLED_TOOLS : [...SUBAGENT_DISABLED_TOOLS, ...ASK_USER_QUESTION_TOOL_NAMES];
   }
 
-  getReadonlyDisabledTools(): string[] {
-    return [...SUBAGENT_DISABLED_TOOLS, ...READONLY_DISABLED_TOOLS];
+  getReadonlyDisabledTools(background = false): string[] {
+    return [...this.getDisabledTools(background), ...READONLY_DISABLED_TOOLS];
   }
 
   // 状态持久化 + 恢复

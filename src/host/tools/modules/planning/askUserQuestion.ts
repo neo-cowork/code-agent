@@ -6,7 +6,7 @@
 // - 4 参数签名 (args, ctx, canUseTool, onProgress)
 // - 五链 + 错误码：INVALID_ARGS / PERMISSION_DENIED / ABORTED / TIMEOUT_ERROR /
 //   DOMAIN_ERROR
-// - 行为保真（**重要：IPC 协议不变**）：
+// - 主会话保持原有回答协议；后台助手可附带提问身份并接收委托选择：
 //   * IPC_CHANNELS.USER_QUESTION_ASK → renderer (request shape: {id, questions, timestamp})
 //   * IPC_CHANNELS.USER_QUESTION_RESPONSE ← renderer (response shape: {requestId, answers})
 //   * 1-4 questions 校验 / 每题 2-4 options 校验
@@ -125,6 +125,7 @@ export async function executeAskUserQuestion(
 
   const result = await promptUserInChat(questions, {
     sessionId: ctx.sessionId,
+    agentId: ctx.questionAgentId,
     abortSignal: ctx.abortSignal,
     notify: {
       title: '等待回答',
@@ -172,6 +173,13 @@ export async function executeAskUserQuestion(
   }
 
   const response = result.response;
+  if (response?.delegated === true) {
+    onProgress?.({ stage: 'completing', percent: 100 });
+    return {
+      ok: true,
+      output: 'The user delegated the choice to you. Pick one offered option for each question, continue the task, and state what you chose and why in your report.',
+    };
+  }
   if (!response) {
     return { ok: false, error: 'Failed to get user response', code: 'DOMAIN_ERROR' };
   }
