@@ -141,7 +141,8 @@ describe('buildLedgerTaskRecords', () => {
     const records = buildLedgerTaskRecords([helper, shell], 'session-1', 'en');
     expect(records.map((record) => [record.id, deriveTaskRailView(record, null, 'en').title]))
       .toEqual([['background:shell:preview', 'Local preview server']]);
-    expect(buildLedgerTaskRecords([helper, { ...shell, status: 'failed' }], 'session-1', 'en')).toHaveLength(2);
+    const failedLaunch = buildLedgerTaskRecords([helper, { ...shell, status: 'failed' }], 'session-1', 'en');
+    expect(failedLaunch.map((record) => record.id)).toEqual(['background:helper']);
   });
 
   it('projects shell and PTY display titles in the UI language', () => {

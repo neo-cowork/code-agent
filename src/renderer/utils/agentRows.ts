@@ -3,7 +3,7 @@ import { parseSwarmTraceStorageId } from '@shared/contract/swarm';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel, backgroundTaskLabels } from './agentRoleLabel';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
 import { agentFailureCopy, backgroundTaskFailureCopy, isShellBackgroundTask, notDoneOutcome } from './agentFailureCopy';
-import { managedProcessHelpers } from './agentActivity';
+import { duplicateManagedProcessRows } from './agentActivity';
 import { languages } from '../i18n';
 import { resolveAgentNodeOutcomeKey, type OutcomeKey } from '../i18n/outcomeWords';
 import { agentFailureHostPhrases } from '../i18n/agentFailureHostPhrases';
@@ -182,9 +182,9 @@ export function buildAgentRows(input: {
   const rows: AgentRow[] = [];
   const memberById = new Map(members.map((member) => [member.key, member]));
   // Keep the process row so Stop still targets the running command.
-  const processHelpers = managedProcessHelpers(tasks);
+  const duplicateTasks = duplicateManagedProcessRows(tasks);
   const allNodeIds = new Set(nodes.map((node) => node.id));
-  const processHelperNodeIds = new Set([...processHelpers].map((task) => taskLinkedNodeId(task, allNodeIds)));
+  const duplicateNodeIds = new Set([...duplicateTasks].map((task) => taskLinkedNodeId(task, allNodeIds)));
 
   for (const member of members) {
     const name = member.status !== 'standby' && member.name === member.roleId
@@ -212,7 +212,7 @@ export function buildAgentRows(input: {
   const nodeIds = new Set<string>();
   for (const candidate of nodes) {
     const member = memberById.get(candidate.id);
-    if (!member && processHelperNodeIds.has(candidate.id)) continue;
+    if (!member && duplicateNodeIds.has(candidate.id)) continue;
     const node = reconcileAgentNodeLifecycle(candidate, member);
     const outcome = resolveAgentNodeOutcomeKey(node.status, node.failureCode);
     // Team 成员同时出现在 spawnGuard/parallelCoordinator 里：专家行已经代表他，不重复列；
@@ -271,7 +271,7 @@ export function buildAgentRows(input: {
   const notDoneBashCalls = new Set(tasks.filter(notDoneOutcome).flatMap((task) => (
     task.progress?.bashSteps?.flatMap((step) => (step.callId ? [step.callId] : [])) ?? [])));
   for (const task of tasks) {
-    if (processHelpers.has(task)) continue;
+    if (duplicateTasks.has(task)) continue;
     const masked = isShellBackgroundTask(task) && task.status === 'completed'
       && !!task.toolCallId && notDoneBashCalls.has(task.toolCallId);
     const status = masked ? 'failed' : agentRowStatus(task.status);

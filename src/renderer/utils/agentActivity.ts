@@ -32,16 +32,22 @@ const TASK_TERMINAL_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 /** A helper handoff and the managed process it launched share a recorded Bash call. */
-export function managedProcessHelpers(tasks: readonly Task[]): Set<Task> {
-  const shellCalls = new Set(tasks.flatMap((task) => (
+export function duplicateManagedProcessRows(tasks: readonly Task[]): Set<Task> {
+  const processesByCall = new Map(tasks.flatMap((task) => (
     isShellBackgroundTask(task) && task.sessionId && task.toolCallId
-      && (task.status === 'running' || task.status === 'running-recovered'
-        || task.status === 'completed' || task.status === 'cancelled')
-      ? [JSON.stringify([task.sessionId, task.toolCallId])] : []
+      ? [[JSON.stringify([task.sessionId, task.toolCallId]), task] as const] : []
   )));
-  return new Set(tasks.filter((task) => task.source === 'session_command_center'
-    && task.progress?.bashSteps?.some((step) => step.callId
-      && shellCalls.has(JSON.stringify([task.sessionId, step.callId])))));
+  const duplicates = new Set<Task>();
+  for (const helper of tasks) {
+    if (helper.source !== 'session_command_center') continue;
+    for (const step of helper.progress?.bashSteps ?? []) {
+      const process = step.callId && processesByCall.get(JSON.stringify([helper.sessionId, step.callId]));
+      if (!process) continue;
+      // Keep ownership and retry controls on the helper if the process failed to run.
+      duplicates.add(process.status === 'failed' ? process : helper);
+    }
+  }
+  return duplicates;
 }
 
 export function isLastToolFailureVisible(status: string | undefined): boolean {
