@@ -135,8 +135,9 @@ describe('通知未送达/折叠的日志留痕', () => {
     expect(mocks.broadcast.mock.calls[1][0]).toBe(IPC_CHANNELS.NOTIFICATION_SHOW);
     expect(mocks.broadcast.mock.calls[1][1]).toMatchObject({
       sessionId: '',
+      sessionIds: ['run-2', 'run-3'],
       title: '另有 2 条通知',
-      body: '共 2 条通知： 任务完成 - [定时] 回复四个字：定时完成 任务完成 - [定时] 回复四个字：定时完成 …',
+      body: '共 2 条通知： 任务完成 - [定时] 回复四个字：定时完成',
     });
     vi.clearAllTimers();
 
