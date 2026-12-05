@@ -120,37 +120,55 @@ function mentionsUrl(content: string, url: string): boolean {
   return false;
 }
 
+function markerNumbers(numbers: string): number[] {
+  return [...new Set((numbers.match(/\d+/g) ?? []).map(Number))];
+}
+
 /**
  * 报告收尾：正文里每个引用标记都要落到来源表的一项上。
- * - 表内编号 → 可点的 [[N]](url) 链接（显示为 [N]，与末尾来源列表同编号）；表外编号与解析不了的 [src…] 一律去掉
- * - report.sources = 实际引用到的表项（模型一处没引但表非空时给全表）；末尾附同编号的来源列表
+ * - 表内编号 → 可点的 [[k]](url) 链接（显示为 [k]）；表外编号与解析不了的 [src…] 一律去掉
+ * - 实际引用到的表项按正文首次出现的先后连续编号 1..k（再补正文里直接写出 URL 的表项），
+ *   正文链接与末尾来源列表同编号；report.sources 与列表同序（模型一处没引但表非空时给全表）
  * - 表为空 → 开头加一句「没有收集到可引用的来源」，report.sources = []
  */
 function reconcileCitations(report: ResearchReport, sources: ReportSourceTable): ResearchReport {
+  const inTable = (n: number) => n >= 1 && n <= sources.length;
+
+  const cited: number[] = [];
+  for (const match of report.content.matchAll(CITATION_MARKER_RE)) {
+    for (const n of markerNumbers(match[2])) {
+      if (inTable(n) && !cited.includes(n)) cited.push(n);
+    }
+  }
+  sources.forEach((source, index) => {
+    if (!cited.includes(index + 1) && mentionsUrl(report.content, source.url)) cited.push(index + 1);
+  });
+  const listed = cited.length > 0 ? cited : sources.map((_source, index) => index + 1);
+  // 连续编号不留空号（open_deep_research：Number sources sequentially without gaps）
+  const displayNumber = new Map(listed.map((n, index) => [n, index + 1]));
+
   const removedByReason = { no_sources_collected: 0, not_in_source_table: 0, unparseable: 0 };
   const missingReason = sources.length === 0 ? 'no_sources_collected' : 'not_in_source_table';
   let resolvedMarkers = 0;
 
   let content = report.content.replace(CITATION_MARKER_RE, (_marker, lead: string, numbers: string) => {
-    const markerNumbers = [...new Set((numbers.match(/\d+/g) ?? []).map(Number))];
-    const kept = markerNumbers.filter(n => n >= 1 && n <= sources.length);
-    removedByReason[missingReason] += markerNumbers.length - kept.length;
+    const all = markerNumbers(numbers);
+    const kept = all.filter(inTable);
+    removedByReason[missingReason] += all.length - kept.length;
     resolvedMarkers += kept.length;
-    return kept.length > 0 ? lead + kept.map(n => `[[${n}]](${sources[n - 1].url})`).join('') : '';
+    return kept.length > 0
+      ? lead + kept.map(n => `[[${displayNumber.get(n) ?? n}]](${sources[n - 1].url})`).join('')
+      : '';
   });
   content = content.replace(UNPARSEABLE_MARKER_RE, () => {
     removedByReason.unparseable += 1;
     return '';
   });
 
-  const numbered = sources.map((source, index) => ({ n: index + 1, source }));
-  const cited = numbered.filter(({ source }) => mentionsUrl(content, source.url));
-  const listed = cited.length > 0 ? cited : numbered;
-
   if (sources.length === 0) {
     content = `${NO_CITABLE_SOURCES_NOTICE}\n\n${content.trimStart()}`;
   } else {
-    const lines = listed.map(({ n, source }) => `- [${n}] ${sourceListLabel(source)}`);
+    const lines = listed.map(n => `- [${displayNumber.get(n) ?? n}] ${sourceListLabel(sources[n - 1])}`);
     content = `${content.trimEnd()}\n\n## Sources\n\n${lines.join('\n')}`;
   }
 
@@ -166,7 +184,7 @@ function reconcileCitations(report: ResearchReport, sources: ReportSourceTable):
   return {
     ...report,
     content,
-    sources: sources.length === 0 ? [] : listed.map(({ source }) => source),
+    sources: sources.length === 0 ? [] : listed.map(n => sources[n - 1]),
   };
 }
 

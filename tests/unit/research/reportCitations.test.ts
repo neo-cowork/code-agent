@@ -230,6 +230,16 @@ describe('ReportGenerator.generate builds the prompt from the same table it chec
     expect(report.content).toContain(`- [1] CATL 钠离子发布 — ${CATL_URL}\n- [2] NREL 循环寿命研究 — ${NREL_URL}`);
   });
 
+  it('cited sources are renumbered 1..k in order of first citation, inline and in the list alike', async () => {
+    const { report } = await generate('# 选型\n\n循环寿命 [src:2]；低温表现 [src1]；再次提到寿命 [src2]。', TWO_SOURCES);
+
+    expect(report.content).toBe(
+      `# 选型\n\n循环寿命 [[1]](${NREL_URL})；低温表现 [[2]](${CATL_URL})；再次提到寿命 [[1]](${NREL_URL})。\n\n`
+      + `## Sources\n\n- [1] NREL 循环寿命研究 — ${NREL_URL}\n- [2] CATL 钠离子发布 — ${CATL_URL}`,
+    );
+    expect(report.sources).toEqual([TWO_SOURCES[1], TWO_SOURCES[0]]);
+  });
+
   it('a table URL written out in the text counts as cited; a longer URL sharing its prefix does not', async () => {
     const { report } = await generate(`# 选型\n\n详见 ${NREL_URL}，另见 ${CATL_URL}/archive 。`, TWO_SOURCES);
 
@@ -261,8 +271,9 @@ describe('SemanticResearchOrchestrator reports with state.sources as the table',
     const report = result.report!;
     expect(model.reportPrompts[0]).toContain(`[src1] CATL sodium-ion launch — ${CATL_URL}\n[src2] NREL LFP cycle life — ${NREL_URL}`);
     expect(citationMarkers(report.content)).toEqual([]);
-    expect(report.content).toContain(`寿命数据来自实验室 [[2]](${NREL_URL})，价格趋势。`);
-    expect(report.content).toContain(`## Sources\n\n- [2] NREL LFP cycle life — ${NREL_URL}`);
+    // 表里第 2 项是唯一被引用的来源：正文与列表都连续编号为 [1]
+    expect(report.content).toContain(`寿命数据来自实验室 [[1]](${NREL_URL})，价格趋势。`);
+    expect(report.content).toContain(`## Sources\n\n- [1] NREL LFP cycle life — ${NREL_URL}`);
     expect(report.sources).toEqual([{ title: 'NREL LFP cycle life', url: NREL_URL }]);
   });
 });
