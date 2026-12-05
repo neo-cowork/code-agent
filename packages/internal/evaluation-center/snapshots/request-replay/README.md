@@ -199,3 +199,4 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 - 2026-12-03 / N-FIX-DOCX-GENERATE-SKIPPED-IN-BATCH / `npm run acceptance:snapshot-replay:record` 重录并自验 7 个会话、16 轮，语料目录零字节变更。既有语料没有前台 Word 纪要请求。该场景的工具面和交付指引由生产入口回归及独立 Web 真跑覆盖。
 - 2026-12-04 / N-FIX-DOCX-GENERATE-SKIPPED-IN-BATCH rework r1 / 重录并自验 7 个会话、16 轮。归一化录制时的日期、星期后，16 份 canonical request 与已提交版本逐字节一致。保留现有快照，用生产入口回归和 Web 真跑覆盖前台 Word/PDF 分流及 Word 回复语种。
 - 2026-12-04 / N-FIX-DOCX-GENERATE-SKIPPED-IN-BATCH rework r2 / 重录并自验 7 个会话、16 轮。归一化录制日期与星期后，16 份 canonical request 与已提交版本一致。前台 Word 完成回复由生产入口回归和独立 Web 真跑覆盖。
+- 2026-12-04 / N-FIX-DOCX-GENERATE-SKIPPED-IN-BATCH 集成返修（合入 origin/main 641b920481，PROMPT_VERSION 与主干 sys-v173 合并为 sys-v174）/ 合并后在最终代码上重录并自验 7 个会话、16 轮，快照目录 `git status` 零字节变更。语料没有前台 Word 纪要请求，前台 Word 准入、工具面与交付指引由生产入口回归及独立 Web 真跑覆盖。
