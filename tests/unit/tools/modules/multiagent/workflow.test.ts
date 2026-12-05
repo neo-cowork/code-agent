@@ -12,7 +12,7 @@ import type { ScriptRunSpec, ScriptRunState } from '../../../../../src/host/agen
 import type { ScriptRunHostDeps } from '../../../../../src/host/agent/scriptRuntime';
 import { ORCHESTRATION_CAPABILITIES } from '../../../../../src/host/agent/scriptRuntime/capabilityManifest';
 import type { ScriptRunEvent } from '../../../../../src/shared/contract/scriptRun';
-import { WORKFLOW_STALL_THRESHOLDS } from '../../../../../src/shared/constants';
+import { SCRIPT_RUNTIME, WORKFLOW_STALL_THRESHOLDS } from '../../../../../src/shared/constants';
 
 // ── mock 运行时 facade 的 startRun：捕获 spec/deps，返回可控终态 ──────────────
 const startRunMock = vi.fn();
@@ -666,6 +666,67 @@ describe('workflow tool stall-state projection (N-WF-STALL-UI)', () => {
       release(completedState());
       await getBackgroundSubagentRegistry().await(runId);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('in-flight agent() silent for 15 min records one stall notice and schedules idle wake before WORKER_TIMEOUT_MS', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    let finishRun: (state: ScriptRunState) => void = () => {};
+    let workerKillTimer: ReturnType<typeof setTimeout> | undefined;
+    startRunMock.mockImplementation((spec: ScriptRunSpec, deps: ScriptRunHostDeps) => {
+      deps.emit?.({
+        runId: spec.runId,
+        type: 'agent:start',
+        ts: Date.now(),
+        data: { agentId: `${spec.runId}-a1`, label: 'nightly-export-watcher' },
+      });
+      return new Promise<ScriptRunState>((resolve) => {
+        finishRun = resolve;
+        workerKillTimer = setTimeout(() => {
+          deps.emit?.({ runId: spec.runId, type: 'run:error', ts: Date.now(), data: { error: 'worker timeout' } });
+          resolve({
+            runId: spec.runId,
+            status: 'failed',
+            error: 'worker timeout',
+            startedAt: 0,
+            finishedAt: Date.now(),
+            agentCalls: 1,
+            cacheHits: 0,
+            tokensUsed: 0,
+          });
+        }, SCRIPT_RUNTIME.WORKER_TIMEOUT_MS);
+      });
+    });
+
+    try {
+      const sessionId = 'sess-stall-inflight-15m';
+      const r = await launch({ script: 'return await agent("wait for nightly export")' }, makeCtx({ sessionId }));
+      expect(r.ok).toBe(true);
+      const runId = backgroundRunId(r);
+
+      const fifteenMinutesMs = 15 * 60 * 1000;
+      await vi.advanceTimersByTimeAsync(fifteenMinutesMs);
+      expect(getBackgroundSubagentRegistry().drainCompletionNotifications({ sessionId })).toEqual([]);
+      expect(idleWakeMock).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(Date.now()).toBeLessThan(SCRIPT_RUNTIME.WORKER_TIMEOUT_MS);
+
+      const drained = getBackgroundSubagentRegistry().drainCompletionNotifications({ sessionId });
+      expect(drained).toHaveLength(1);
+      expect(drained[0]?.dedupeKey).toBe(`${runId}:stall:1`);
+      expect(drained[0]?.summary).toContain('no progress for 900s');
+      expect(idleWakeMock).toHaveBeenCalledTimes(1);
+      expect(idleWakeMock).toHaveBeenCalledWith(drained[0]);
+      expect(stallEvents().find((e) => stallOf(e)?.epoch === 1)?.runId).toBe(runId);
+
+      if (workerKillTimer) clearTimeout(workerKillTimer);
+      finishRun(completedState());
+      await getBackgroundSubagentRegistry().await(runId);
+    } finally {
+      if (workerKillTimer) clearTimeout(workerKillTimer);
       vi.useRealTimers();
     }
   });

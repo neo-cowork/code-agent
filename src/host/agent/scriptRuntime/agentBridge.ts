@@ -299,6 +299,7 @@ export async function runAgentCall(call: AgentCallPayload, ctx: ScriptRunContext
             name: call.options?.agentType ?? 'workflow-agent',
             systemPrompt: DEFAULT_AGENT_SYSTEM_PROMPT,
             availableTools: tools,
+            maxExecutionTimeMs: SCRIPT_RUNTIME.WORKER_TIMEOUT_MS,
           },
           context: ctx.deriveSubagentContext({
             agentId,

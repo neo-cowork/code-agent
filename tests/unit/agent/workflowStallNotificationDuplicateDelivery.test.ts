@@ -19,9 +19,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
+import * as backgroundSubagentIdleWake from '../../../src/host/agent/backgroundSubagentIdleWake';
 import { WorkflowStallDetector } from '../../../src/host/agent/workflowStallDetector';
 import { formatSystemReminderForCompletions } from '../../../src/host/agent/subagentCompletionNotification';
-import { WORKFLOW_STALL_THRESHOLDS } from '../../../src/shared/constants';
+import { SCRIPT_RUNTIME, WORKFLOW_STALL_THRESHOLDS } from '../../../src/shared/constants';
 
 /** 可拨时钟：recordInterruptedCompletion 用 registry 的 now() 当 finishedAt。 */
 function createMutableClock(startAtMs: number) {
@@ -144,19 +145,24 @@ describe('workflow stall notice real path (detector → recordStallNotice → qu
     vi.setSystemTime(0);
   });
 
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
 
-  /** 真实检测器 + 真实注册表；回调与 workflow.ts 注入同形（入队；idle wake 不在本文件断言面）。 */
+  /** 真实检测器 + 真实注册表；回调与 workflow.ts 注入同形（recordStallNotice + scheduleBackgroundSubagentIdleWake）。 */
   function createPipeline() {
     const registry = new BackgroundSubagentRegistry();
     const { journal } = makeStallJournal();
     const notices: Array<{ epoch: number; idleSeconds: number }> = [];
+    const idleWakeSpy = vi.spyOn(backgroundSubagentIdleWake, 'scheduleBackgroundSubagentIdleWake');
     const detector = new WorkflowStallDetector({
       journal,
       logger: { warn: () => undefined },
       onStallNotice: (notice) => {
         notices.push({ epoch: notice.epoch, idleSeconds: notice.idleSeconds });
-        registry.recordStallNotice({
+        const record = registry.recordStallNotice({
           runId: notice.runId,
           sessionId: SESSION_ID,
           title: TITLE,
@@ -164,9 +170,10 @@ describe('workflow stall notice real path (detector → recordStallNotice → qu
           idleSeconds: notice.idleSeconds,
           ...(notice.lastActivity ? { lastActivity: notice.lastActivity } : {}),
         });
+        backgroundSubagentIdleWake.scheduleBackgroundSubagentIdleWake(record);
       },
     });
-    return { registry, detector, notices };
+    return { registry, detector, notices, idleWakeSpy };
   }
 
   it('hard stall delivers exactly one non-failure notice and the run keeps running', async () => {
@@ -226,5 +233,38 @@ describe('workflow stall notice real path (detector → recordStallNotice → qu
     // epoch 耗尽：检测器不再排表，时钟走再多也没有第 4 条。
     await vi.advanceTimersByTimeAsync(WORKFLOW_STALL_THRESHOLDS.N_HARD_MS * 2);
     expect(registry.drainCompletionNotifications({ sessionId: SESSION_ID })).toEqual([]);
+  });
+
+  it('announces an in-flight agent call silent for 15 min, queues one stall notice and schedules idle wake strictly before WORKER_TIMEOUT_MS', async () => {
+    const { registry, detector, idleWakeSpy } = createPipeline();
+    registry.adopt(new Promise<never>(() => {}), { agentId: RUN_ID, sessionId: SESSION_ID, title: TITLE });
+    detector.startRun(RUN_ID);
+    const workerKillTimer = setTimeout(() => {
+      detector.handleEvent({ runId: RUN_ID, type: 'run:error', ts: Date.now(), data: { error: 'worker timeout' } });
+    }, SCRIPT_RUNTIME.WORKER_TIMEOUT_MS);
+
+    try {
+      detector.handleEvent({ runId: RUN_ID, type: 'agent:start', ts: Date.now(), data: { label: 'export-watcher' } });
+
+      // 15 分钟边界上仍静默（严格大于才报）；+1ms 触发公告，且早于 30 分钟 worker 超时。
+      const fifteenMinutesMs = 15 * 60 * 1000;
+      await vi.advanceTimersByTimeAsync(fifteenMinutesMs);
+      expect(registry.drainCompletionNotifications({ sessionId: SESSION_ID })).toEqual([]);
+      expect(idleWakeSpy).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      const announcedAt = Date.now();
+      expect(announcedAt).toBeLessThan(SCRIPT_RUNTIME.WORKER_TIMEOUT_MS);
+
+      const drained = registry.drainCompletionNotifications({ sessionId: SESSION_ID });
+      expect(drained).toHaveLength(1);
+      expect(drained[0]?.dedupeKey).toBe(`${RUN_ID}:stall:1`);
+      expect(drained[0]?.summary).toContain('no progress for 900s');
+      expect(drained[0]?.summary).toContain('last activity agent:start: export-watcher');
+      expect(idleWakeSpy).toHaveBeenCalledTimes(1);
+      expect(idleWakeSpy).toHaveBeenCalledWith(drained[0]);
+    } finally {
+      clearTimeout(workerKillTimer);
+    }
   });
 });
