@@ -259,6 +259,29 @@ describe('TaskOrchestrator quick model routing', () => {
     );
   });
 
+  it('aborts the quick request and keeps the serial fallback when the run is cancelled', async () => {
+    let requestStarted!: () => void;
+    const started = new Promise<void>(resolve => { requestStarted = resolve; });
+    const fetchMock = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      requestStarted();
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const judgment = getTaskOrchestrator().judge('one small task', controller.signal);
+
+    await started;
+    controller.abort();
+
+    expect(await judgment).toMatchObject({ shouldParallel: false, confidence: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(loggerMocks.warn).toHaveBeenCalledWith(
+      '[TaskOrchestrator] Judgment fallback used',
+      expect.objectContaining({ failureReason: 'transport_error', provider: 'xiaomi', model: xiaomiModel }),
+    );
+  });
+
   it('uses the Groq endpoint and shared active model when Groq is explicitly routed', async () => {
     configureFastRoute('groq', GROQ_DEFAULT_MODEL, 'test-key');
     mockModelResponse(serialJson);

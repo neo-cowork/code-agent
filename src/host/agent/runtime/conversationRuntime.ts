@@ -1052,7 +1052,7 @@ export class ConversationRuntime {
           // 判定输入只给用户原话：小模型把整条包装体（含 <repeated_workarounds> 注入块）
           // 当成待分析任务去复述，产生 `Judgment fallback used: No JSON found in response`
           // （realrun20 07/08 真机实录，N-CAP-NOTICE-LEAK）。
-          const judgment = await raceStartupStep(this.ctx, orchestrator.judge(userRequest), 'parallel_judgment');
+          const judgment = await raceStartupStep(this.ctx, orchestrator.judge(userRequest, this.ctx.control.runAbortController?.signal), 'parallel_judgment');
           if (startupStepAbandoned(this.ctx, judgment)) return null;
           if (judgment.shouldParallel && judgment.confidence >= 0.7) {
             const parallelHint = orchestrator.generateParallelHint(judgment);

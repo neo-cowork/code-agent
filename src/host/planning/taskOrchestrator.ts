@@ -4,6 +4,7 @@
 // 设计：用小模型快速判断任务是否适合并行，不做具体分解
 // 借鉴 KIMI K2.5 的 Critical Steps（关键路径）概念
 
+import { STARTUP_TIMEOUTS } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
 import { quickTask, type QuickModelResult } from '../model/quickModel';
 
@@ -17,6 +18,7 @@ const logger = createLogger('TaskOrchestrator');
  * 并行判断结果
  */
 interface ParallelJudgment {
+  /** The quick lane had no configured candidate. */
   skipped?: true;
   /** 是否建议并行执行 */
   shouldParallel: boolean;
@@ -300,12 +302,14 @@ class TaskOrchestrator {
   /**
    * 快速判断任务是否适合并行
    */
-  async judge(userMessage: string): Promise<ParallelJudgment> {
+  async judge(userMessage: string, runSignal?: AbortSignal): Promise<ParallelJudgment> {
     const startTime = Date.now();
     logger.info('[TaskOrchestrator] Judging task parallelism...');
 
     let result: QuickModelResult | undefined;
     try {
+      const timeout = AbortSignal.timeout(STARTUP_TIMEOUTS.PARALLEL_JUDGMENT_MS);
+      const signal = runSignal ? AbortSignal.any([runSignal, timeout]) : timeout;
       result = await quickTask([
         PARALLEL_JUDGMENT_PROMPT,
         '',
@@ -315,7 +319,7 @@ class TaskOrchestrator {
         '<task_to_judge>',
         userMessage,
         '</task_to_judge>',
-      ].join('\n'), 500);
+      ].join('\n'), 500, signal);
       if (result.failureReason === 'not_configured') {
         logger.warn('[TaskOrchestrator] Judgment skipped: no quick model configured');
         return { ...this.createFallbackJudgment('no quick model configured'), skipped: true };
