@@ -21,6 +21,7 @@ import {
   isEnglishBackgroundFileActionTitle,
   isForeignBackgroundTaskTitle,
   isReadableShellTaskTitle,
+  shellUrlTargetTitle,
 } from '../../../shared/backgroundTaskTitle';
 
 // ============================================================================
@@ -404,13 +405,7 @@ function commandTargetTitle(command: string, language: HostUiLocale, depth = 0):
       return LOCAL_PREVIEW_TASK_TITLE[language];
     }
   }
-  const url = command.match(/\bhttps?:\/\/[^\s'"<>;|&\\]+/i);
-  if (url) {
-    try {
-      return new URL(url[0]).host.slice(0, NAME_MAX);
-    } catch { /* Incomplete URLs have no usable target. */ }
-  }
-  return '';
+  return shellUrlTargetTitle(command) ?? '';
 }
 
 /**

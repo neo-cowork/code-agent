@@ -49,10 +49,11 @@ describe('backgroundTaskSnapshotAdapters', () => {
   });
 
   it.each([
-    ['zh', 'Copy missing-report.txt into archive in background', '复制 missing-report.txt 到 archive'],
-    ['zh', '把缺失的报告移入归档', '把缺失的报告移入归档'],
-    ['en', '把缺失的报告移入归档', 'Copy missing-report.txt to archive'],
-  ] as const)('persists the %s shell terminal message for %s', (language, displayName, expectedTitle) => {
+    ['zh', 'cp missing-report.txt archive/', 'Copy missing-report.txt into archive in background', '复制 missing-report.txt 到 archive'],
+    ['zh', 'cp missing-report.txt archive/', '把缺失的报告移入归档', '把缺失的报告移入归档'],
+    ['en', 'cp missing-report.txt archive/', '把缺失的报告移入归档', 'Copy missing-report.txt to archive'],
+    ['en', 'curl https://example.com/health', undefined, 'example.com'],
+  ] as const)('persists the %s shell terminal message for %s (%s)', (language, command, displayName, expectedTitle) => {
     const config = getConfigService();
     const settings = config.getSettings();
     const getSettings = vi.spyOn(config, 'getSettings').mockReturnValue({
@@ -63,7 +64,7 @@ describe('backgroundTaskSnapshotAdapters', () => {
     try {
       const ledger = new BackgroundTaskLedger({ store: new SqliteBackgroundTaskStore(db) });
       syncShellTaskSnapshotToLedger({
-        taskId: 'missing-report', status: 'failed', command: 'cp missing-report.txt archive/',
+        taskId: 'missing-report', status: 'failed', command,
         displayName, cwd: '/repo', sessionId: 'session-1', startTime: 1_000, endTime: 1_250,
         duration: 250, exitCode: 1, outputFile: '/tmp/missing-report.log',
       }, ledger);

@@ -12,6 +12,10 @@ describe('backgroundTaskLabel', () => {
       expect(backgroundTaskLabel({ title, source: 'shell' }, languages.en)).toBe('Background command');
     },
   );
+  it('does not display an unrelated executable basename as a URL target', () => {
+    expect(backgroundTaskLabel({ source: 'shell', title: 'server.js', command: './server.js https://example.com' }, languages.en))
+      .toBe('Background command');
+  });
   it('zh UI falls back for English prose titles', () => {
     expect(backgroundTaskLabel(task('Extract and summarize contract.pdf'), languages.zh)).toBe('助手');
     expect(backgroundTaskLabel(task('Budget review', 'session_command_center'), languages.zh)).toBe('助手');

@@ -208,6 +208,22 @@ describe('useBackgroundTaskSync', () => {
     expect(toast.info).toHaveBeenCalledExactlyOnceWith('「本地预览服务」已停止，耗时 2秒。');
   });
 
+  it.each([
+    ['cancelled', 'info', '「example.com」已停止，耗时 2秒。'],
+    ['failed', 'error', '「example.com」失败：命令未能成功完成，耗时 2秒。'],
+  ] as const)('keeps the URL target in the %s shell notification', async (status, toastType, expected) => {
+    backgroundTaskStore.tasks = [{
+      id: 'shell:health', sessionId: 'session-current', source: 'shell', title: 'example.com',
+      command: 'curl https://example.com/health', status, createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+    }];
+    await renderWithNotification({
+      id: 'notice-health', taskId: 'shell:health', sessionId: 'session-current', type: `task_${status}`,
+      message: 'Background command', createdAt: 2,
+      payload: { source: 'shell', status, label: 'example.com', durationMs: 2_000 },
+    });
+    expect(toast[toastType]).toHaveBeenCalledExactlyOnceWith(expected);
+  });
+
   it('renders task_cancelled as info toast and task_failed as error toast', async () => {
     backgroundTaskStore.drainNotifications.mockResolvedValueOnce([
       {

@@ -8,10 +8,20 @@ export const BACKGROUND_COMMAND_TITLE: Readonly<Record<'zh' | 'en', string>> = {
 
 export const LOCAL_PREVIEW_TASK_TITLE = { zh: '本地预览服务', en: 'Local preview server' } as const;
 
-export function isReadableShellTaskTitle(title: string): boolean {
+export function shellUrlTargetTitle(command: string): string | undefined {
+  const url = command.match(/\bhttps?:\/\/[^\s'"<>;|&\\]+/i);
+  if (!url) return undefined;
+  try {
+    return new URL(url[0]).host.slice(0, 40);
+  } catch {
+    return undefined;
+  }
+}
+
+export function isReadableShellTaskTitle(title: string, command?: string): boolean {
   const trimmed = title.trim();
   return Boolean(trimmed)
-    && !/^[a-z\d_.+-]+$/.test(trimmed)
+    && (!/^[a-z\d_.+-]+$/.test(trimmed) || (command !== undefined && trimmed === shellUrlTargetTitle(command)))
     && !/[\r\n`]|(?:^|[\s"'(])(?:\.{0,2}\/|~\/|[A-Za-z]:\\)|\bsandbox-exec\b/i.test(trimmed)
     && !/^(?:npm|pnpm|yarn|bun|osascript|bash|sh|zsh)(?:\s|$)|^(?:python[\d.]*|node)(?:$|\s+(?:-|\S+\.(?:py|[cm]?js|sh)\b))|&&|\|\|/i.test(trimmed);
 }
@@ -58,7 +68,7 @@ export function resolveBackgroundTaskTitle(
     if (task.title === LOCAL_PREVIEW_TASK_TITLE.zh || task.title === LOCAL_PREVIEW_TASK_TITLE.en) {
       return LOCAL_PREVIEW_TASK_TITLE[language];
     }
-    if (task.title.trim() === task.command?.trim() || !isReadableShellTaskTitle(task.title)) return fallback;
+    if (task.title.trim() === task.command?.trim() || !isReadableShellTaskTitle(task.title, task.command)) return fallback;
   }
   return isForeignBackgroundTaskTitle(task.title, language) ? fallback : task.title;
 }
