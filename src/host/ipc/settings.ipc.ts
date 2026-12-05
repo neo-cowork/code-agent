@@ -625,16 +625,16 @@ const settingsHandlers: DomainRouteHandlers<SettingsDomainRequest, SettingsRoute
     await handleSetBudgetConfig(getConfigService, payload as Parameters<typeof handleSetBudgetConfig>[1]);
     return null;
   },
-  listPermissionGrants: async () => {
+  listPermissionGrants: async (getConfigService) => {
     bindLiveAppGrantDatabase();
-    return listLedgerGrants();
+    return listLedgerGrants(undefined, getConfigService() ?? undefined);
   },
-  revokePermissionGrant: async (_getConfigService, payload) => {
+  revokePermissionGrant: async (getConfigService, payload) => {
     bindLiveAppGrantDatabase();
     const id = payload && typeof payload === 'object' && typeof (payload as { id?: unknown }).id === 'string'
       ? (payload as { id: string }).id
       : '';
-    return { revoked: revokeLedgerGrant(id) };
+    return { revoked: await revokeLedgerGrant(id, getConfigService() ?? undefined) };
   },
 };
 

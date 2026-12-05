@@ -2,6 +2,7 @@
 // Connector IPC Handlers - connector:* 通道
 // ============================================================================
 
+import { connectorPresetHandlers } from './connectorPresetHandlers';
 import { exec } from 'child_process';
 import { createLogger } from '../services/infra/logger';
 import {
@@ -796,6 +797,7 @@ interface ConnectorRouteCtx {
  * （IPC reject），现返回 INVALID_ACTION。
  */
 const connectorHandlers: DomainRouteHandlers<ConnectorDomainRequest, ConnectorRouteCtx> = {
+  ...connectorPresetHandlers,
   listStatuses: async (_ctx, _payload) => {
     return await handleListStatuses();
   },
