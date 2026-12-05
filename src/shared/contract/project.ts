@@ -200,7 +200,6 @@ export type ProjectArtifactKind =
   | 'generative_ui'
   | 'neo_ui'
   | 'mermaid'
-  | 'question_form'
   | 'file'
   | 'generic_html'
   | 'web_snapshot'
