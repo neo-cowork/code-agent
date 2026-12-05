@@ -519,27 +519,21 @@ export enum PermissionRequestReason {
 }
 
 /**
- * 把结构化原因码映射为人类可读文案（默认中文）。
+ * Bind each reason code to a fallback message. The renderer localizes Full access reasons.
  *
- * 这是 reason 文案的**唯一来源**（i18n 集中点）。switch 穷尽所有枚举值，
+ * switch 穷尽所有枚举值，
  * 末尾的 `never` 守卫保证：未来给枚举新增值却忘了补文案时，TypeScript 编译报错。
  */
-export function permissionReasonText(code: PermissionRequestReason, language: 'zh' | 'en' = 'zh'): string {
+export function permissionReasonText(code: PermissionRequestReason): string {
   switch (code) {
     case PermissionRequestReason.FileWriteOutsideWorkspace:
       return '写入工作区外的文件';
     case PermissionRequestReason.FileWriteOutsideHome:
-      return language === 'en'
-        ? 'This writes outside your home folder. Full access still asks before writing there.'
-        : '这会写入你的个人文件夹以外的位置。完全访问权限仍会在写入前询问你。';
+      return 'This writes outside your home folder. Full access still asks before writing there.';
     case PermissionRequestReason.ProtectedSettingsWrite:
-      return language === 'en'
-        ? 'This changes files that protect Neo’s settings and permissions. Full access still asks before changing them.'
-        : '这会更改关系到 Neo 设置和权限安全的文件。完全访问权限仍会在更改前询问你。';
+      return 'This changes files that protect Neo’s settings and permissions. Full access still asks before changing them.';
     case PermissionRequestReason.OutboundSend:
-      return language === 'en'
-        ? 'This sends information to someone or to an external service. Full access still asks before sending.'
-        : '这会向他人或外部服务发送信息。完全访问权限仍会在发送前询问你。';
+      return 'This sends information to someone or to an external service. Full access still asks before sending.';
     case PermissionRequestReason.UncertainWriteTargetWithPathDeny:
       return '写目标无法解析且已配置路径禁止';
     case PermissionRequestReason.ShellHighRisk:

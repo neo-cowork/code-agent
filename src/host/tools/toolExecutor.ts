@@ -2082,7 +2082,7 @@ export class ToolExecutor {
           'policy_enforcer',
           fullAccessReason ?? 'protected_write_path',
           'ask',
-          fullAccessReason ? permissionReasonText(fullAccessReason, 'en') : 'Protected write path requires confirmation',
+          fullAccessReason ? permissionReasonText(fullAccessReason) : 'Protected write path requires confirmation',
         );
       }
       if (commandAnalysisFailedReason) {
@@ -2353,7 +2353,7 @@ export class ToolExecutor {
       );
       if (fullAccessReason) {
         permissionRequest.reasonCode = fullAccessReason;
-        permissionRequest.reason = permissionReasonText(fullAccessReason, 'en');
+        permissionRequest.reason = permissionReasonText(fullAccessReason);
       }
       // 上传 / 临时路径的位置词只由 host 按真实根判定；details 含整份模型参数，先清掉同名键防伪造。
       delete permissionRequest.details.pathDisplay;

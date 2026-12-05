@@ -21,10 +21,11 @@ import { OutboundMaskNotice } from './OutboundMaskNotice';
 import { UserRequestQuote, scheduledTaskOriginName } from './UserRequestQuote';
 import type { PermissionRequest, ApprovalLevel, PermissionType } from './types';
 import type { PermissionRequest as ContractPermissionRequest, PermissionResponse } from '@shared/contract';
-import { isEditableTool, PermissionRequestReason, permissionReasonText } from '@shared/contract';
+import { isEditableTool, PermissionRequestReason } from '@shared/contract';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
 import { describeApproval } from './describeApproval';
+import { fullAccessReasonText } from '../../i18n/decisionCard';
 import { useI18n } from '../../hooks/useI18n';
 import { useActivationClickGuard } from '../../hooks/useActivationClickGuard';
 import ipcService from '../../services/ipcService';
@@ -624,12 +625,7 @@ export function PermissionCard({
   // 卡面只留一行真有后果的话，而且只用这类卡自己的那句（describeApproval 给的），不跨类套用：
   // 命令 / 文件 / 网络卡已收窄到删除、覆盖、工作区外写入、外发、高危或判不出风险的命令；
   // 网页上点击输入、交文件、读剪贴板和授权其他文件夹本身就是外发或越界。读取范围、通用提示留在详情里。
-  const reasonCode = request.reasonCode;
-  const fullAccessReason = reasonCode === PermissionRequestReason.FileWriteOutsideHome
-    || reasonCode === PermissionRequestReason.ProtectedSettingsWrite
-    || reasonCode === PermissionRequestReason.OutboundSend
-    ? permissionReasonText(reasonCode, language)
-    : undefined;
+  const fullAccessReason = fullAccessReasonText(request.reasonCode, t.decisionCard.permission.fullAccessReasons);
   const faceConsequence = quietFace && FACE_CONSEQUENCE_KINDS.has(described.kind) ? described.consequence : undefined;
   const showDangerBadge = safeDefaultDeny && (!quietFace || (request !== null && isHighRiskCommandRequest(request)));
   const headerEnd = showDangerBadge || pendingHeaderEnd ? (

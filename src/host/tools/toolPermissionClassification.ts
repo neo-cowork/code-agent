@@ -661,7 +661,7 @@ export async function resolveToolPermissionClassification(input: {
     )
   );
   if (keptReason) {
-    const reason = permissionReasonText(keptReason, 'en');
+    const reason = permissionReasonText(keptReason);
     return {
       ...classification,
       decision: 'ask',
