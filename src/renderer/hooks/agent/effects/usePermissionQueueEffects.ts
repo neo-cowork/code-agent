@@ -7,6 +7,7 @@ import { useSessionStore } from '../../../stores/sessionStore';
 import ipcService from '../../../services/ipcService';
 import { IPC_CHANNELS } from '@shared/ipc';
 import type { AgentEffectsProps } from '../useAgentEffects';
+import { subscribePermissionReturnResync } from './permissionReturnResync';
 
 const logger = createLogger('useAgent');
 const GLOBAL_PERMISSION_REQUEST_SESSION_ID = 'global';
@@ -179,12 +180,15 @@ export const usePermissionQueueEffects = ({
   pendingPermissionSessionId,
   setPendingPermissionRequest,
   shiftQueuedPermissionRequest,
-  updateMessage,
-  setTodos,
-  setIsProcessing,
-  setSessionTaskProgress,
-  setSessionTaskComplete,
-}: AgentEffectsProps) => {
+}: Pick<AgentEffectsProps,
+  | 'currentSessionId'
+  | 'enqueuePermissionRequest'
+  | 'lastEventAtRef'
+  | 'pendingPermissionRequest'
+  | 'pendingPermissionSessionId'
+  | 'setPendingPermissionRequest'
+  | 'shiftQueuedPermissionRequest'
+>) => {
   useEffect(() => {
     reconcilePermissionQueue({
       currentSessionId,
@@ -230,23 +234,42 @@ export const usePermissionQueueEffects = ({
         dismissPermissionRequest: useAppStore.getState().dismissPermissionRequest,
       });
     };
-    const unsubscribe = ipcService.on('agent:event', apply);
+    const resync = subscribePermissionReturnResync((request) => {
+      const sessionId = request.sessionId ?? GLOBAL_PERMISSION_REQUEST_SESSION_ID;
+      const resolved = useAppStore.getState().resolvedPermissionRequests[sessionId];
+      if (!resolved?.some((item) => item.id === request.id)) {
+        apply({ type: 'permission_request', data: request, sessionId });
+      }
+    });
+    const applyLive = (event: AgentEvent) => {
+      switch (event.type) {
+        case 'agent_complete':
+        case 'agent_cancelled':
+        case 'error':
+        case 'stream_end':
+        case 'subagent_run_end':
+          resync.invalidate();
+          break;
+        case 'permission_request':
+          if (normalizePermissionRequest(event.data)?.resolved) resync.invalidate();
+          break;
+      }
+      apply(event);
+    };
+    const unsubscribe = ipcService.on('agent:event', applyLive);
     // 别的窗口发起的直连轮：host 把审批请求/裁决经不带 seq 的同步通道发给本窗口，走同一套落账逻辑。
     const unsubscribeSync = ipcService.on(IPC_CHANNELS.PERMISSION_SYNC, ({ sessionId, request }) => {
-      apply({ type: 'permission_request', data: request, sessionId });
+      applyLive({ type: 'permission_request', data: request, sessionId });
     });
 
     return () => {
+      resync.dispose();
       unsubscribe?.();
       unsubscribeSync?.();
     };
   }, [
-    updateMessage,
-    setTodos,
-    setIsProcessing,
     setPendingPermissionRequest,
     enqueuePermissionRequest,
-    setSessionTaskProgress,
-    setSessionTaskComplete,
+    lastEventAtRef,
   ]);
 };

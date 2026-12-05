@@ -5,6 +5,7 @@ import type { Request, Response } from 'express';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { CLIENT_INSTANCE_ID_QUERY } from '../../shared/ipc/clientInstance';
 import type { HandlerFn } from '../electronMock';
+import type { WebRouteLogger } from './routeTypes';
 import {
   getSSEStreamCursor,
   registerSSEClient,
@@ -32,6 +33,7 @@ interface HealthDeps {
   getDurableRunReady: () => boolean;
   getRendererServeDecision?: () => RendererServeDecision | null;
   getPendingPermissionRequests?: () => PermissionRequest[];
+  logger?: Pick<WebRouteLogger, 'info'>;
   getPendingUserQuestions?: () => UserQuestionRequest[];
   onRendererReady?: () => void;
 }
@@ -106,6 +108,13 @@ export function createHealthRouter(deps: HealthDeps): Router {
 
   router.get('/health/detail', (_req: Request, res: Response) => {
     res.json(buildHealthPayload(deps));
+  });
+
+  router.get('/agent/list-pending-permissions', (_req: Request, res: Response) => {
+    const requests = deps.getPendingPermissionRequests?.() ?? [];
+    res.setHeader('Cache-Control', 'no-store');
+    if (requests.length) deps.logger?.info(`Pending permission resync fetched ${requests.length} request(s)`);
+    res.json(requests);
   });
 
   // ── SSE Events ─────────────────────────────────────────────────────
