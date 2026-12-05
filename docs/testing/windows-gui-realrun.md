@@ -1,16 +1,16 @@
 # Windows GUI Realrun Evidence Harness
 
-`.github/workflows/windows-realrun.yml` provides a `workflow_dispatch`-only GitHub Actions harness on `windows-latest` that builds the checked-out commit into a test-only unsigned x64 NSIS installer (with updater artifact signing disabled), installs that verified local `.exe` silently with `/S`, seeds an isolated runner-temp conversation database, drives the installed `Agent Neo` desktop window with PowerShell `UIAutomation` + `SendKeys` + a version-matched loopback WebView2 `msedgedriver`, and uploads a machine-readable evidence bundle.
+`.github/workflows/build-windows-test.yml` is the dispatch-only **Build Windows Test Bundle (x64)** workflow on `windows-latest`. Its optional GUI scenario builds the checked-out commit into a test-only unsigned x64 NSIS installer (with updater artifact signing disabled), installs that verified local `.exe` silently with `/S`, seeds an isolated runner-temp conversation database, drives the installed `Agent Neo` desktop window with PowerShell `UIAutomation` + `SendKeys` + a version-matched loopback WebView2 `msedgedriver`, and uploads a machine-readable evidence bundle.
 
 > [!NOTE]
-> GitHub Actions requires `.github/workflows/windows-realrun.yml` to exist on the repository default branch (`main`) before `workflow_dispatch` can be triggered.
+> GitHub Actions requires `.github/workflows/build-windows-test.yml` to exist on the repository default branch (`main`) before `workflow_dispatch` can be triggered.
 
 ## 1. Dispatching a Run (First-Run Operator Guide)
 
-Once merged to `main`, trigger the workflow manually:
+For first-run ticket `N-FIX-SESSION-SEARCH-DUPLICATE-TITLE-INDISTINGUISHABLE-FU1-FU2-FU1-WIN-REAL`, dispatch **Build Windows Test Bundle (x64)** on `main` after this change merges.
 
 ```bash
-gh workflow run windows-realrun.yml \
+gh workflow run build-windows-test.yml \
   --ref main \
   -f scenario=ctrl-p-ctrl-f-session-search
 ```
@@ -19,9 +19,10 @@ gh workflow run windows-realrun.yml \
 
 | Input value | Default | Seeded isolated conversation | Verified behavior |
 |-------------|---------|------------------------------|-------------------|
-| `ctrl-p-ctrl-f-session-search` | Yes | `Weekly product sync meeting notes` (`win-realrun-meeting-notes-01`, message marker `MNOTE-4821`) | 1. `ctrl-p-expanded-sidebar`: `Ctrl+P` with expanded sidebar opens `SidebarSearchDialog` with search input focused and no native print window.<br>2. `ctrl-p-collapsed-sidebar`: `Ctrl+P` with collapsed sidebar opens `SidebarSearchDialog` with search input focused and no native print window.<br>3. `ctrl-f-in-session-find`: `Ctrl+F` on the same conversation opens `ChatSearchBar` with input focused and matches `MNOTE-4821`. |
+| `build-only` | Yes | None | Existing test bundle build, installer artifact, and optional test OSS upload |
+| `ctrl-p-ctrl-f-session-search` | No | `Weekly product sync meeting notes` (`win-realrun-meeting-notes-01`, message marker `MNOTE-4821`) | 1. `ctrl-p-expanded-sidebar`: `Ctrl+P` with expanded sidebar opens `SidebarSearchDialog` with search input focused and no native print window.<br>2. `ctrl-p-collapsed-sidebar`: `Ctrl+P` with collapsed sidebar opens `SidebarSearchDialog` with search input focused and no native print window.<br>3. `ctrl-f-in-session-find`: `Ctrl+F` on the same conversation opens `ChatSearchBar` with input focused and matches `MNOTE-4821`. |
 
-Any value outside `allowedScenarios` in `scripts/acceptance/windows-realrun/scenario-spec.json` is rejected fail-closed (`errorCode: "UNKNOWN_SCENARIO"`) and leaves a diagnostic `result.json`.
+When invoked directly, the GUI runner rejects any value outside `allowedScenarios` in `scripts/acceptance/windows-realrun/scenario-spec.json` fail-closed (`errorCode: "UNKNOWN_SCENARIO"`) and leaves a diagnostic `result.json`.
 
 ### Isolation & Security Invariants
 

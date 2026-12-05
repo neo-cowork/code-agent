@@ -13,7 +13,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const tsxLoader = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'loader.mjs');
 
-const WORKFLOW_REL = '.github/workflows/windows-realrun.yml';
+const WORKFLOW_REL = '.github/workflows/build-windows-test.yml';
+const BUILD_ONLY = "inputs.scenario == 'build-only'";
+const GUI_ONLY = "inputs.scenario == 'ctrl-p-ctrl-f-session-search'";
 const SPEC_REL = 'scripts/acceptance/windows-realrun/scenario-spec.json';
 const OVERLAY_SCRIPT_REL = 'scripts/acceptance/windows-realrun/build-unsigned-tauri-overlay.mjs';
 const SEED_SCRIPT_REL = 'scripts/acceptance/windows-realrun/seed-meeting-notes-session.ts';
@@ -297,18 +299,19 @@ describe('windows-realrun workflow static and wiring contracts', () => {
 
     const scenarioInput = workflow.on?.workflow_dispatch?.inputs?.scenario;
     expect(scenarioInput).toBeDefined();
-    expect(scenarioInput?.default).toBe('ctrl-p-ctrl-f-session-search');
+    expect(scenarioInput?.default).toBe('build-only');
+    expect(scenarioInput?.required).toBe(false);
     expect(scenarioInput?.type).toBe('choice');
-    expect(scenarioInput?.options).toEqual(['ctrl-p-ctrl-f-session-search']);
+    expect(scenarioInput?.options).toEqual(['build-only', 'ctrl-p-ctrl-f-session-search']);
 
-    const job = workflow.jobs?.['windows-realrun'];
+    const job = workflow.jobs?.['build-windows-test'];
     expect(job).toBeDefined();
     expect(job?.['runs-on']).toBe('windows-latest');
   });
 
   it('static: same-commit checkout SHA, unsigned overlay without updater signing, verified local x64 NSIS hash, and silent /S install check', () => {
     const workflow = parseWorkflow();
-    const steps = workflow.jobs?.['windows-realrun']?.steps ?? [];
+    const steps = workflow.jobs?.['build-windows-test']?.steps ?? [];
 
     const checkoutStep = steps.find((step) => step.uses === 'actions/checkout@v5');
     expect(checkoutStep?.with?.ref).toBe('${{ github.sha }}');
@@ -327,13 +330,20 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     expect(allRunText).toContain('node scripts/gen-native-dep-manifest.mjs win32-x64');
     expect(allRunText).toContain('node scripts/verify-windows-release.mjs --stage pre');
     expect(allRunText).toContain('node scripts/verify-windows-release.mjs --stage post');
-    expect(allRunText).not.toContain('ossutil');
 
-    const tauriBuildStep = steps.find((step) => step.run?.includes('cargo tauri build'));
-    expect(tauriBuildStep).toBeDefined();
-    expect(tauriBuildStep?.env?.TAURI_SIGNING_PRIVATE_KEY).toBeUndefined();
+    const variantSteps = steps.filter((step) => step.if === GUI_ONLY);
+    const overlayIndex = variantSteps.findIndex((step) => step.run?.includes(OVERLAY_SCRIPT_REL));
+    const buildIndex = variantSteps.findIndex((step) => step.run?.includes('cargo tauri build'));
+    const verifyIndex = variantSteps.findIndex((step) => step.run?.includes('--stage post'));
+    expect(overlayIndex).toBeGreaterThanOrEqual(0);
+    expect(buildIndex).toBeGreaterThan(overlayIndex);
+    expect(verifyIndex).toBeGreaterThan(buildIndex);
+    expect(variantSteps[buildIndex].run).toContain('tauri.win32.realrun-unsigned.json');
+    expect(variantSteps[buildIndex].env?.TAURI_SIGNING_PRIVATE_KEY).toBeUndefined();
 
     const installStep = steps.find((step) => step.name?.includes('silent install (/S)'));
+    expect(installStep?.if).toBe(GUI_ONLY);
+    expect(variantSteps.indexOf(installStep!)).toBeGreaterThan(verifyIndex);
     expect(installStep?.shell).toBe('pwsh');
     expect(installStep?.run).toContain('src-tauri/target/release/bundle/nsis/*.exe');
     expect(installStep?.run).toContain('Get-FileHash -Algorithm SHA256');
@@ -357,18 +367,40 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     expect(overlay.plugins.updater.pubkey).not.toBe('DISABLED_LOCAL_BUILD_USE_TAURI_RELEASE_BUNDLE');
   });
 
+  it('static: default build keeps its signed updater build and test publishing separate from GUI evidence', () => {
+    const steps = parseWorkflow().jobs?.['build-windows-test']?.steps ?? [];
+    const onlyBuild = steps.filter((step) => step.if === BUILD_ONLY);
+    const onlyGui = steps.filter((step) => step.if === GUI_ONLY);
+    expect(onlyBuild.find((step) => step.run?.includes('cargo tauri build'))?.env)
+      .toHaveProperty('TAURI_SIGNING_PRIVATE_KEY');
+    for (const step of steps.filter((step) => step.run?.includes('ossutil') ||
+      step.with?.name === 'agent-neo-win-x64-test-setup')) {
+      expect(step.if).toBe(BUILD_ONLY);
+    }
+    expect(onlyBuild.some((step) => step.run?.includes('ossutil'))).toBe(true);
+    expect(onlyBuild.some((step) => step.with?.name === 'agent-neo-win-x64-test-setup')).toBe(true);
+
+    const run = onlyGui.find((step) => step.run?.includes(RUNNER_SCRIPT_REL));
+    expect(run?.env?.REALRUN_SCENARIO).toBe('${{ inputs.scenario }}');
+    expect(run?.run).toContain('--scenario "${REALRUN_SCENARIO}"');
+    expect(run?.run).toContain('--installer "${INSTALLER_PATH}"');
+    expect(run?.run).toContain('--installer-sha256 "${INSTALLER_SHA256}"');
+    expect(run?.run).toContain(VALIDATOR_SCRIPT_REL);
+  });
+
   it('static: workflow always collects fallback diagnostics and always uploads evidence artifact', () => {
     const workflow = parseWorkflow();
-    const steps = workflow.jobs?.['windows-realrun']?.steps ?? [];
+    const steps = workflow.jobs?.['build-windows-test']?.steps ?? [];
 
     const fallbackDiagStep = steps.find((step) => step.name?.includes('Collect fallback diagnostics'));
-    expect(fallbackDiagStep?.if).toBe('always()');
+    expect(fallbackDiagStep?.if).toBe(`always() && ${GUI_ONLY}`);
     expect(fallbackDiagStep?.run).toContain('tasklist.exe');
 
-    const uploadStep = steps.find((step) => step.uses === 'actions/upload-artifact@v4');
+    const uploadStep = steps.find((step) => step.with?.name === 'windows-gui-realrun-evidence');
     expect(uploadStep).toBeDefined();
-    expect(uploadStep?.if).toBe('always()');
-    expect(uploadStep?.with?.name).toBe('windows-gui-realrun-evidence');
+    expect(uploadStep?.if).toBe(`always() && ${GUI_ONLY}`);
+    expect(uploadStep?.uses).toBe('actions/upload-artifact@v4');
+    expect(uploadStep?.with?.path).toBe('${{ runner.temp }}/windows-realrun-evidence');
     expect(uploadStep?.with?.['if-no-files-found']).toBe('error');
   });
 
@@ -449,7 +481,7 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     }
   });
 
-  it('static: repository structure counts windows-realrun toward the 22-workflow ceiling', () => {
+  it('static: repository structure rejects an unrelated 23rd workflow', () => {
     const dir = makeTempDir('win-realrun-structure-');
     const gate = 'scripts/ci/check-repository-structure.mjs';
     function fixture(rel: string, content = '') {
@@ -472,7 +504,7 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     const atCeiling = check();
     expect(atCeiling.status).toBe(0);
     expect(atCeiling.stdout).toContain('"workflows": 22');
-    fixture('.github/workflows/extra.yml', workflow);
+    fixture('.github/workflows/extra.yml', 'name: Unrelated workflow\non: workflow_dispatch\n');
     const overCeiling = check();
     expect(overCeiling.status).toBe(1);
     expect(overCeiling.stderr).toContain('GitHub workflows: 23 exceeds ratchet 22');
@@ -487,7 +519,8 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     expect(doc).toContain('03-ctrl-f-in-session-find.png');
     expect(doc).toContain('validate-windows-realrun-evidence.mjs');
     expect(doc).toContain('--allow-diagnostic-failure');
-    expect(readRepoText('.github/README.md')).toContain('windows-realrun.yml');
+    expect(doc).toContain('gh workflow run build-windows-test.yml');
+    expect(readRepoText('.github/README.md')).toContain('build-windows-test.yml');
     expect(readRepoText('scripts/README.md')).toContain('windows-gui-realrun.md');
   });
 });
