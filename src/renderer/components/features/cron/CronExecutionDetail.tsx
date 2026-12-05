@@ -4,6 +4,7 @@ import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
 import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedReason } from '@shared/contract';
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '@shared/constants/cronErrors';
 import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
+import { CRON_MEMORY_SAVE_DECLINED, CRON_MEMORY_CHANGE_ACTION, CRON_MEMORY_SAVED } from '@shared/i18n/cronMemoryOutcome';
 import {
   cronPermissionDeniedRunSentence,
   isCronPermissionDeniedMarker,
@@ -164,6 +165,8 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const unattendedDenials = readUnattendedApprovalDenials(execution.result);
   const showPermissionDeniedSection = permissionDenied != null
     && !(permissionDenied.partialReport && unattendedDenials.some(isReplayableUnattendedDenial));
+  const memoryOutcome = execution.status === 'completed' && runsOn !== 'cloud'
+    ? resultView.memoryOutcome : undefined;
   const wakeSkip = wakeSkipSentence(execution, {
     silentLevel: cc.wakeSkipSilentLevel,
     dailyBudget: cc.wakeSkipDailyBudget,
@@ -351,6 +354,13 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           <p className="text-sm text-zinc-100" data-testid="cron-push-note-sentence">{pushNoteText}</p>
         </section>
       )}
+      {memoryOutcome === 'declined' && (
+        <section className="mt-4" data-testid="cron-memory-not-saved">
+          <p className="text-sm text-zinc-100">
+            {CRON_MEMORY_SAVE_DECLINED[language]}
+          </p>
+        </section>
+      )}
       {showPermissionDeniedSection && permissionDenied && (
         <section className="mt-4" data-testid="cron-permission-denied-detail">
           <h5 className="mb-2 text-xs font-medium uppercase tracking-wide text-badge-warning">{cc.permissionDeniedTitle}</h5>
@@ -360,7 +370,8 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             </p>
           ) : permissionDenied.steps.map((step, index) => {
             const labels = t.receiptPresentation.humanToolLabels;
-            const label = step.summary === step.tool
+            const label = step.tool === 'MemoryWrite' ? CRON_MEMORY_CHANGE_ACTION[language]
+              : step.summary === step.tool
               ? findConnectorToolMetadata(step.tool)?.action?.[language] ?? getHumanToolLabel({ toolName: step.tool, labels })
               : step.summary;
             return (
@@ -484,9 +495,9 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           </span>
         )}
         <p className="whitespace-pre-wrap break-words text-sm text-zinc-100" data-testid="cron-result-summary">
-          {resultView.summaryText ?? cloudSummaryText ?? fallbackResultText}
+          {memoryOutcome === 'saved' ? CRON_MEMORY_SAVED[language] : resultView.summaryText ?? cloudSummaryText ?? fallbackResultText}
         </p>
-        {resultView.artifacts.length > 0 && (
+        {memoryOutcome !== 'saved' && resultView.artifacts.length > 0 && (
           <div className="mt-3" data-testid="cron-result-artifacts">
             <h6 className="text-xs text-zinc-400">{cc.resultFiles}</h6>
             <ul className="mt-1 list-inside list-disc text-sm text-zinc-200">
@@ -496,7 +507,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             </ul>
           </div>
         )}
-        {resultView.alertReason && (
+        {memoryOutcome !== 'saved' && resultView.alertReason && (
           <p className="mt-3 whitespace-pre-wrap break-words text-sm text-zinc-300" data-testid="cron-result-alert-reason">
             {cc.resultAlertReason.replace('{reason}', resultView.alertReason)}
           </p>
