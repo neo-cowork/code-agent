@@ -32,7 +32,7 @@ import { DeleteIncompleteActions } from './DeleteIncompleteActions';
 
 interface BackgroundTaskLineLabels {
   /** 终态词：统一取 outcomeWords（与任务面板同一词表） */
-  words: { completed: string; failed: string; cancelled: string; failedTool: string; warnings: string };
+  words: { completed: string; failed: string; stopped: string; failedTool: string; warnings: string };
   maxIterations: string;
   deleteIncomplete: (folder: BackgroundSessionInfo['deletePrivacyFolder']) => string;
   /** 失败原因被清洗掉时按类别兜底的一句话（与任务面板同一组文案） */
@@ -59,7 +59,7 @@ function resolveBackgroundTaskStatusLine(
 ): { isRunning: boolean; line: string; failure?: BackgroundFailureDetails } {
   if (!terminal) return { isRunning: true, line: '' };
   const isRunning = session.status === 'running' && terminal !== 'cancelled-by-user';
-  if (terminal === 'cancelled-by-user') return { isRunning, line: labels.words.cancelled };
+  if (terminal === 'cancelled-by-user') return { isRunning, line: labels.words.stopped };
   const message = session.completionMessage;
   if (message === BACKGROUND_TASK_DELETE_INCOMPLETE) return { isRunning: false, line: labels.deleteIncomplete(session.deletePrivacyFolder) };
   if (message === RUN_ERROR_CODE_MAX_ITERATIONS) return { isRunning: false, line: labels.maxIterations };
@@ -262,7 +262,7 @@ export const BackgroundSessionPanel: React.FC = () => {
     words: {
       completed: t.outcomeWords.completed.timeline.label,
       failed: t.outcomeWords['failed-unknown'].timeline.label,
-      cancelled: t.outcomeWords['cancelled-by-user'].timeline.label,
+      stopped: t.backgroundPanel.stoppedLine,
       failedTool: t.outcomeWords['failed-tool'].timeline.label,
       warnings: t.outcomeWords['completed-with-warnings'].timeline.label,
     },
@@ -327,7 +327,7 @@ export const BackgroundSessionPanel: React.FC = () => {
                   session={session}
                   title={titleOf(session)}
                   onForeground={() => moveToForeground(session.sessionId)}
-                  onStop={() => void stopBackgroundSession(session.sessionId)}
+                  onStop={() => void stopBackgroundSession(session.sessionId, session.backgroundedAt)}
                   onClear={() => void dismissBackgroundSession(session.sessionId)}
                   line={isRunning ? formatBackgroundDuration(session.startedAt, now, durationLabels) : line}
                   cancelled={terminal === 'cancelled-by-user'}
