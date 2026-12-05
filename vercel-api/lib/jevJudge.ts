@@ -13,6 +13,7 @@ import { resolveControlPlaneSubject } from './controlPlaneEntitlements.js';
 import {
   createInMemoryJevJudgeUsageStore,
   createPostgresJevJudgeUsageStore,
+  createSupabaseRpcJevJudgeUsageStore,
   type JevJudgeUsageStore,
 } from './jevJudgeUsageStore.js';
 
@@ -52,6 +53,13 @@ const UPSTREAM_TIMEOUT_ENV_NAMES = ['JEV_JUDGE_UPSTREAM_TIMEOUT_MS', 'CODE_AGENT
 const TYPESAFE_ENDPOINT_ENV_NAMES = ['JEV_JUDGE_TYPESAFE_ENDPOINT', 'CODE_AGENT_JEV_JUDGE_TYPESAFE_ENDPOINT'];
 const TYPESAFE_KEY_ENV_NAMES = ['TYPESAFE_API_KEY'];
 const DATABASE_URL_ENV_NAMES = ['DATABASE_URL'];
+// 与 controlPlaneEntitlements 同一组 Supabase 配置；只认 service role（anon 过不了 RLS）。
+const SUPABASE_URL_ENV_NAMES = ['CONTROL_PLANE_SUPABASE_URL', 'CODE_AGENT_CONTROL_PLANE_SUPABASE_URL', 'SUPABASE_URL'];
+const SUPABASE_SERVICE_KEY_ENV_NAMES = [
+  'CONTROL_PLANE_SUPABASE_SERVICE_ROLE_KEY',
+  'CODE_AGENT_CONTROL_PLANE_SUPABASE_SERVICE_ROLE_KEY',
+  'SUPABASE_SERVICE_ROLE_KEY',
+];
 const ALLOW_MEMORY_STORE_ENV_NAMES = ['JEV_JUDGE_ALLOW_MEMORY_STORE'];
 
 function readEnv(env: NodeJS.ProcessEnv, names: string[]): string | null {
@@ -86,13 +94,19 @@ export function utcDayKey(now: Date): string {
 }
 
 /**
- * 从 env 解析计数 store：DATABASE_URL → postgres；显式 JEV_JUDGE_ALLOW_MEMORY_STORE=1 →
+ * 从 env 解析计数 store：Supabase URL + service role key → Supabase RPC（迁移建表的那个库，
+ * 优先：线上 DATABASE_URL 指向的是另一个没有这些表的库）；DATABASE_URL → postgres；显式 JEV_JUDGE_ALLOW_MEMORY_STORE=1 →
  * 内存（仅本地开发/测试，per-process 复用同一实例，否则限额永远不累计）；否则 null
  * （计数不可用，handler fail-closed 拒绝全部调用）。
  */
 let memoizedMemoryStore: JevJudgeUsageStore | null = null;
 
 export async function resolveJevJudgeUsageStore(env: NodeJS.ProcessEnv): Promise<JevJudgeUsageStore | null> {
+  const supabaseUrl = readEnv(env, SUPABASE_URL_ENV_NAMES);
+  const supabaseKey = readEnv(env, SUPABASE_SERVICE_KEY_ENV_NAMES);
+  if (supabaseUrl && supabaseKey) {
+    return createSupabaseRpcJevJudgeUsageStore(supabaseUrl, supabaseKey);
+  }
   const databaseUrl = readEnv(env, DATABASE_URL_ENV_NAMES);
   if (databaseUrl) {
     const postgres = (await import('postgres')).default;
