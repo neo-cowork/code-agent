@@ -109,8 +109,8 @@ describe('connector access recovery entry gate', () => {
     ]);
     invokeDomain.mockResolvedValue({ opened: false });
     render(<WorkbenchConnectorRecoverySheet capability={capability} onClose={vi.fn()} />);
-    const button = screen.getByRole('button', { name: CATALOGUE.openAutomationSettings, exact: true });
-    expect(screen.getByRole('button', { name: CATALOGUE.actions.probe.label, exact: true })).toBeTruthy();
+    const button = screen.getByRole('button', { name: CATALOGUE.openAutomationSettings });
+    expect(screen.getByRole('button', { name: CATALOGUE.actions.probe.label })).toBeTruthy();
     fireEvent.click(button);
     const calendar = status.id === 'calendar';
     expect(invokeDomain).toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, calendar ? 'openCalendarSettings' : 'openAutomationSettings');
@@ -129,7 +129,7 @@ describe('connector access recovery entry gate', () => {
       kind: 'repair_connector_permission', emphasis: 'primary',
     });
     render(<WorkbenchConnectorRecoverySheet capability={capability} onClose={vi.fn()} />);
-    expect(screen.queryByRole('button', { name: CATALOGUE.openAutomationSettings, exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: CATALOGUE.openAutomationSettings })).toBeNull();
   });
 
   it.each(['grid', 'diagnostic'] as const)('connectors %s shows a System Settings button for every denied connector', async (presentation) => {
@@ -140,7 +140,7 @@ describe('connector access recovery entry gate', () => {
       return { opened: false };
     });
     render(<NativeConnectorsSection presentation={presentation} />);
-    const buttons = await screen.findAllByRole('button', { name: CATALOGUE.openAutomationSettings, exact: true });
+    const buttons = await screen.findAllByRole('button', { name: CATALOGUE.openAutomationSettings });
     expect(buttons).toHaveLength(statuses.length);
     const calendarButton = presentation === 'grid'
       ? within(screen.getByTestId('native-connector-card-calendar')).getByRole('button', { name: CATALOGUE.openAutomationSettings })
@@ -159,7 +159,7 @@ describe('connector access recovery entry gate', () => {
       onAccountChange={vi.fn()} onMailboxChange={vi.fn()} onBudgetChange={vi.fn()}
     />);
     const banner = await screen.findByTestId('cron-event-mail-unavailable');
-    fireEvent.click(within(banner).getByRole('button', { name: CATALOGUE.openAutomationSettings, exact: true }));
+    fireEvent.click(within(banner).getByRole('button', { name: CATALOGUE.openAutomationSettings }));
     expect(invokeDomain).toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'openAutomationSettings');
     expect((await within(banner).findByRole('alert')).textContent).toBe(zh.connectorRecovery.settingsUnavailable.automation);
   });
