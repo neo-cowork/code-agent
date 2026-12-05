@@ -268,6 +268,7 @@ export class ChannelAgentBridge {
         messageId: message.id,
         ingressKey,
         attachments: message.attachments,
+        forwardSpeakerLabels: message.forwardSpeakerLabels,
         sender: message.sender,
         context: message.context,
         raw: message.raw,
@@ -335,10 +336,13 @@ export class ChannelAgentBridge {
     }
 
     // 使用合并后的内容（可能是多条消息 debounce 合并的）
+    const forwardSpeakerLabels = parts.flatMap(part =>
+      (part.metadata?.forwardSpeakerLabels as readonly string[] | undefined) ?? []);
     const processMessage: ChannelMessage = {
       ...message,
       content: msg.content,
       attachments: this.collectPartAttachments(parts) ?? message.attachments,
+      forwardSpeakerLabels: forwardSpeakerLabels.length > 0 ? forwardSpeakerLabels : undefined,
       timestamp: msg.timestamp,
     };
 
@@ -493,8 +497,9 @@ export class ChannelAgentBridge {
       if (fullResponse) {
         const body = stripInterruptionMarkers(fullResponse);
         if (!body.trim()) return true;
-        const format = isFeishuForwardDiscussion(account?.type, message.content) ? formatFeishuForwardReply : softLimitChannelReply;
-        const result = await send(body, format);
+        const result = await send(body, isFeishuForwardDiscussion(account?.type, message.content)
+          ? (text, limit) => formatFeishuForwardReply(text, limit, message.forwardSpeakerLabels)
+          : softLimitChannelReply);
         logCollector.log('agent', 'INFO', `[Channel] Response sent: success=${result.success}, error=${result.error || 'none'}`);
       } else {
         const result = await send('处理完成，但没有生成响应。');

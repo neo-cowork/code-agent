@@ -2,6 +2,7 @@ import type { ChannelMessage, ChannelPrivacyMode } from '../../../shared/contrac
 import {
   resolveChannelPrivacyMode,
   sanitizeChannelMessage,
+  sanitizeChannelText,
 } from '../privacy/channelPrivacyFirewall';
 
 export function resolveFeishuPrivacyMode(mode: unknown): ChannelPrivacyMode {
@@ -12,5 +13,9 @@ export function sanitizeFeishuInboundMessage(
   message: ChannelMessage,
   privacyMode?: ChannelPrivacyMode | null,
 ): ChannelMessage {
-  return sanitizeChannelMessage(message, { retainRaw: true, mode: privacyMode });
+  const options = { retainRaw: true, mode: privacyMode };
+  return sanitizeChannelMessage({
+    ...message,
+    forwardSpeakerLabels: message.forwardSpeakerLabels?.map(label => sanitizeChannelText(label, 12_000, options)),
+  }, options);
 }

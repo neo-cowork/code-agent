@@ -55,6 +55,8 @@ const discussion = [
   { sender: 'ou_alpha', text: '上线步骤清单里也请写上回滚条件。' },
 ];
 
+const recapStyles = ['leading', 'inline', 'colon-inside'] as const;
+
 function minute(offset: number): string {
   return String(Date.UTC(2026, 9, 15, 6, offset));
 }
@@ -90,7 +92,7 @@ function event(id: string, type: string, content: string, offset: number, parent
   };
 }
 
-function messageApi(namesAllowed: boolean) {
+function messageApi(namesAllowed: boolean, speakers: readonly string[]) {
   const container = {
     ...textItem(forwardId, 'ou_alpha', '', 6),
     msg_type: 'merge_forward',
@@ -106,7 +108,7 @@ function messageApi(namesAllowed: boolean) {
     response(path.message_id === forwardId ? [container, ...children] : []));
   const list = vi.fn(async (_request: { params: { container_id_type: string; container_id: string } }) => response([]));
   const contactGet = vi.fn(async ({ path }: { path: { user_id: string } }) => namesAllowed
-    ? { code: 0, data: { user: { name: path.user_id === 'ou_alpha' ? 'Example Alpha' : 'Example Beta' } } }
+    ? { code: 0, data: { user: { name: speakers[path.user_id === 'ou_alpha' ? 0 : 1] } } }
     : { code: 99991672, msg: 'Access denied' });
   const create = vi.fn(async (_request: { data: { receive_id: string; content: string } }) => ({
     code: 0,
@@ -133,14 +135,19 @@ describe('Feishu forwarded discussion through the channel session bridge', () =>
     vi.resetAllMocks();
   });
 
-  it.each([
+  const nameVariants = [
     { variant: 'names-allowed', namesAllowed: true, speakers: ['Example Alpha', 'Example Beta', 'Example Alpha'] },
     { variant: 'names-denied', namesAllowed: false, speakers: ['成员A', '成员B', '成员A'] },
-  ])('preserves attributed local-time lines and thread continuity ($variant)', async ({ variant, namesAllowed, speakers }) => {
+  ];
+  const cases = [
+    ...nameVariants.flatMap(variant => recapStyles.map(style => ({ ...variant, style }))),
+    { variant: 'punctuated-names', namesAllowed: true, speakers: ['Example (A)+', 'Example [B].', 'Example (A)+'], style: 'colon-inside' as const },
+  ];
+  it.each(cases)('preserves recap and thread continuity ($variant, $style)', async ({ variant, namesAllowed, speakers, style }) => {
     vi.stubEnv('TZ', 'Asia/Shanghai');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const db = new Database(':memory:');
-    const api = messageApi(namesAllowed);
+    const api = messageApi(namesAllowed, speakers);
     const channel = new FeishuChannel(accountId);
     const sessionId = 'session-1';
     const messages: { role: 'assistant'; content: string }[] = [];
@@ -149,10 +156,23 @@ describe('Feishu forwarded discussion through the channel session bridge', () =>
       `${speakers[1]}：核对 __init__.py 的加载顺序，并列出匹配 *test* 的文件。`,
     ].join('\n');
     const emphasized = recap.replaceAll(/^([^：]+)/gm, '**$1**');
+    const literalRequest = '核对 __init__.py 和 *test*。\n**重点**：保留这行。';
+    const inlineReply = (alpha: string, beta: string) =>
+      `确认收到：${alpha} 要一份上线步骤清单，且清单里要包含回滚条件；${beta} 要把验收测试用例单独列出来。`;
+    const followUpReplies = {
+      leading: recap.replaceAll(/^([^：]+)/gm, '*$1*'),
+      inline: inlineReply(`**${speakers[0]}**`, `**${speakers[1]}**`),
+      'colon-inside': `**${speakers[0]}：**整理上线步骤，并写上回滚条件。\n__${speakers[1]}:__${literalRequest}`,
+    };
+    const expectedFollowUps = {
+      leading: recap,
+      inline: inlineReply(speakers[0], speakers[1]),
+      'colon-inside': `${speakers[0]}：整理上线步骤，并写上回滚条件。\n${speakers[1]}:${literalRequest}`,
+    };
     const sendMessage = vi.fn(async (_content: string) => {
       messages.push({ role: 'assistant', content: messages.length === 0
         ? `${replyLead}\n\n${emphasized}\n\n${'实施细节。'.repeat(35)}`
-        : recap.replaceAll(/^([^：]+)/gm, '*$1*') });
+        : followUpReplies[style] });
     });
     const orchestrator = {
       sendMessage,
@@ -283,17 +303,20 @@ describe('Feishu forwarded discussion through the channel session bridge', () =>
         expect.soft(sentReply).toMatchObject({
           receive_id: chatId,
           msg_type: 'text',
-          content: JSON.stringify({ text: `[fixture-forwarder] ${recap}${index === 0 ? '\n\n（完整内容见 Neo 会话）' : ''}` }),
+          content: JSON.stringify({ text: `[fixture-forwarder] ${index === 0
+            ? `${recap}\n\n（完整内容见 Neo 会话）`
+            : expectedFollowUps[style]}` }),
         });
       }
 
       const evidenceDir = process.env.FEISHU_CHAIN_EVIDENCE_DIR;
       if (evidenceDir) {
-        writeFileSync(join(evidenceDir, `${variant}-send-1.txt`), firstContent);
-        writeFileSync(join(evidenceDir, `${variant}-send-2.txt`), secondContent);
-        writeFileSync(join(evidenceDir, `${variant}-select-1.json`), JSON.stringify(firstRows));
-        writeFileSync(join(evidenceDir, `${variant}-select-2.json`), JSON.stringify(secondRows));
-        writeFileSync(join(evidenceDir, `${variant}-outbound.json`), JSON.stringify(sentReplies, null, 2));
+        const capture = style === 'leading' ? variant : `${variant}-${style}`;
+        writeFileSync(join(evidenceDir, `${capture}-send-1.txt`), firstContent);
+        writeFileSync(join(evidenceDir, `${capture}-send-2.txt`), secondContent);
+        writeFileSync(join(evidenceDir, `${capture}-select-1.json`), JSON.stringify(firstRows));
+        writeFileSync(join(evidenceDir, `${capture}-select-2.json`), JSON.stringify(secondRows));
+        writeFileSync(join(evidenceDir, `${capture}-outbound.json`), JSON.stringify(sentReplies, null, 2));
       }
     } finally {
       for (const created of bridges) await created.shutdown();

@@ -7,12 +7,15 @@ export const FEISHU_FORWARD_REPLY_STYLE = [
   '需要确认能否接手时，先完整复述分工，再简短确认能否接手。把每人的要求压缩成完整短句，让整段符合 IM 回复预算。',
 ].join('\n');
 
-export function formatFeishuForwardReply(text: string, limit: number): string {
-  // Remove emphasis around the speaker label, leaving the request text intact.
-  const plain = text.replace(
-    /^([ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?)(\*\*|__|\*|_)(\S[^：:\r\n]*?)(?:\2(?=[ \t]*[：:])|([：:])\2(?=[ \t]|$))/gm,
-    '$1$3$4',
-  );
+export function formatFeishuForwardReply(text: string, limit: number, speakerLabels: readonly string[] = []): string {
+  const labels = [...new Set(speakerLabels.filter(Boolean))]
+    .map(label => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|');
+  // Only strip matching markers around a speaker from this forward. A colon
+  // after the closing marker stays outside the match.
+  const plain = labels
+    ? text.replace(new RegExp(`(?<![*_])(\\*\\*|__|\\*|_)(${labels})([：:]?)\\1(?![*_])`, 'g'), '$2$3')
+    : text;
   const limited = softLimitChannelReply(plain, limit);
   if (limited === plain) return plain;
 
