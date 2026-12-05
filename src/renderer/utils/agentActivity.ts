@@ -8,7 +8,7 @@ import type { Translations } from '../i18n';
 import { humanizeToolStep } from './humanizeToolStep';
 import { humanizeToolError, type HumanizedToolError } from './toolExecutionPresentation';
 import type { SessionPermissionNeedsInputState } from './sessionNeedsInput';
-import { isShellBackgroundTask } from './agentFailureCopy';
+import { isShellBackgroundTask, notDoneOutcome } from './agentFailureCopy';
 
 /**
  * lastToolFailure 只在任务终态展示（N-MEDIA-GEN-MUSIC-FALLBACK-FU1）：运行中不亮——
@@ -39,7 +39,8 @@ export function duplicateManagedProcessRows(tasks: readonly Task[]): Set<Task> {
   )));
   const duplicates = new Set<Task>();
   for (const helper of tasks) {
-    if (helper.source !== 'session_command_center') continue;
+    // A helper's explicit unfinished outcome can describe work beyond the shell step.
+    if (helper.source !== 'session_command_center' || notDoneOutcome(helper)) continue;
     for (const step of helper.progress?.bashSteps ?? []) {
       const process = step.callId && processesByCall.get(JSON.stringify([helper.sessionId, step.callId]));
       if (!process) continue;
