@@ -143,9 +143,8 @@ function reconcileCitations(report: ResearchReport, sources: ReportSourceTable):
   sources.forEach((source, index) => {
     if (!cited.includes(index + 1) && mentionsUrl(report.content, source.url)) cited.push(index + 1);
   });
+  // 列表第 i 项显示为 [i + 1]：连续编号不留空号（open_deep_research：Number sources sequentially without gaps）
   const listed = cited.length > 0 ? cited : sources.map((_source, index) => index + 1);
-  // 连续编号不留空号（open_deep_research：Number sources sequentially without gaps）
-  const displayNumber = new Map(listed.map((n, index) => [n, index + 1]));
 
   const removedByReason = { no_sources_collected: 0, not_in_source_table: 0, unparseable: 0 };
   const missingReason = sources.length === 0 ? 'no_sources_collected' : 'not_in_source_table';
@@ -157,7 +156,7 @@ function reconcileCitations(report: ResearchReport, sources: ReportSourceTable):
     removedByReason[missingReason] += all.length - kept.length;
     resolvedMarkers += kept.length;
     return kept.length > 0
-      ? lead + kept.map(n => `[[${displayNumber.get(n) ?? n}]](${sources[n - 1].url})`).join('')
+      ? lead + kept.map(n => `[[${listed.indexOf(n) + 1}]](${sources[n - 1].url})`).join('')
       : '';
   });
   content = content.replace(UNPARSEABLE_MARKER_RE, () => {
@@ -168,7 +167,7 @@ function reconcileCitations(report: ResearchReport, sources: ReportSourceTable):
   if (sources.length === 0) {
     content = `${NO_CITABLE_SOURCES_NOTICE}\n\n${content.trimStart()}`;
   } else {
-    const lines = listed.map(n => `- [${displayNumber.get(n) ?? n}] ${sourceListLabel(sources[n - 1])}`);
+    const lines = listed.map((n, index) => `- [${index + 1}] ${sourceListLabel(sources[n - 1])}`);
     content = `${content.trimEnd()}\n\n## Sources\n\n${lines.join('\n')}`;
   }
 
