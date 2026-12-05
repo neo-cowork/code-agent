@@ -501,6 +501,9 @@ export function normalizePermissionAskResult(
 export enum PermissionRequestReason {
   /** 写入工作区目录之外的文件 */
   FileWriteOutsideWorkspace = 'file_write_outside_workspace',
+  FileWriteOutsideHome = 'file_write_outside_home',
+  ProtectedSettingsWrite = 'protected_settings_write',
+  OutboundSend = 'outbound_send',
   /** 写目标无法解析，且运行已配置路径禁止 */
   UncertainWriteTargetWithPathDeny = 'uncertain_write_target_with_path_deny',
   /** 执行 Shell 命令（潜在高风险操作面） */
@@ -516,15 +519,27 @@ export enum PermissionRequestReason {
 }
 
 /**
- * 把结构化原因码映射为人类可读文案（中文）。
+ * 把结构化原因码映射为人类可读文案（默认中文）。
  *
  * 这是 reason 文案的**唯一来源**（i18n 集中点）。switch 穷尽所有枚举值，
  * 末尾的 `never` 守卫保证：未来给枚举新增值却忘了补文案时，TypeScript 编译报错。
  */
-export function permissionReasonText(code: PermissionRequestReason): string {
+export function permissionReasonText(code: PermissionRequestReason, language: 'zh' | 'en' = 'zh'): string {
   switch (code) {
     case PermissionRequestReason.FileWriteOutsideWorkspace:
       return '写入工作区外的文件';
+    case PermissionRequestReason.FileWriteOutsideHome:
+      return language === 'en'
+        ? 'This writes outside your home folder. Full access still asks before writing there.'
+        : '这会写入你的个人文件夹以外的位置。完全访问权限仍会在写入前询问你。';
+    case PermissionRequestReason.ProtectedSettingsWrite:
+      return language === 'en'
+        ? 'This changes files that protect Neo’s settings and permissions. Full access still asks before changing them.'
+        : '这会更改关系到 Neo 设置和权限安全的文件。完全访问权限仍会在更改前询问你。';
+    case PermissionRequestReason.OutboundSend:
+      return language === 'en'
+        ? 'This sends information to someone or to an external service. Full access still asks before sending.'
+        : '这会向他人或外部服务发送信息。完全访问权限仍会在发送前询问你。';
     case PermissionRequestReason.UncertainWriteTargetWithPathDeny:
       return '写目标无法解析且已配置路径禁止';
     case PermissionRequestReason.ShellHighRisk:

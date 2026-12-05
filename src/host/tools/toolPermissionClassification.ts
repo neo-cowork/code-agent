@@ -6,6 +6,7 @@ import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
 import { classifyPermission, type ClassificationContext, type ClassificationResult } from './permissionClassifier';
 import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
 import { enforceWriteFenceObligation } from '../sandbox/writeFence';
+import { fullAccessConfirmationReason } from './fileWriteClassification';
 import { isExternalSideEffectTool, mustAskUnderAcceptEdits } from './externalSideEffect';
 import { createTraceStep } from '../security/decisionTraceBuilder';
 import {
@@ -630,17 +631,39 @@ export async function resolveToolPermissionClassification(input: {
       traceStep: createTraceStep('permission_classifier', 'readonly_explore_mode', 'ask', reason, input.permStartTime),
     };
   }
+  const keptReason = classification.decision !== 'deny' && fullAccessConfirmationReason(
+    input.executionToolName,
+    input.params,
+    {
+      permissionMode: input.sessionPermissionMode,
+      workingDirectory: input.workingDirectory,
+      workspaceRoot: input.workspaceRoot,
+      permissionLevel,
+      sessionId: input.sessionId,
+      toolDefinition: input.toolDefinition,
+    },
+  );
+  if (keptReason) {
+    const reason = 'Full access requires confirmation for this action';
+    return {
+      ...classification,
+      decision: 'ask',
+      reason,
+      reasonCode: keptReason,
+      cached: false,
+      external,
+      trustBoundary: true,
+      traceStep: createTraceStep('permission_classifier', keptReason, 'ask', reason, input.permStartTime),
+    };
+  }
   if (classification.decision === 'ask'
-    // Keep this task's outside-file gate scoped to full access; other boundary asks
-    // retain their existing permission-mode behavior (including acceptEdits).
-    && !(input.sessionPermissionMode === 'bypassPermissions'
-      && classification.hostReason?.code === HostReasonCode.PermissionFileOutsideWorkspaceConfirmationRequired)
-    && !(input.executionToolName === 'ExcelAutomate' && classification.trustBoundary)
+    && !(input.executionToolName === 'ExcelAutomate' && classification.trustBoundary
+      && !(input.sessionPermissionMode === 'bypassPermissions'
+        && classification.hostReason?.code === HostReasonCode.PermissionFileOutsideWorkspaceConfirmationRequired))
     && !classification.scheduleWriteTargets
     && permissionModeAutoApproves(input.sessionPermissionMode, permissionLevel)
     // acceptEdits 只承诺文件编辑免确认：出站 / 不可逆 / 拉起进程的写档工具不升 approve，
     // 兑现设置文案「命令和外部访问仍保留确认」（N-ACCEPTEDITS-EXTERNAL-ASK）。
-    // bypassPermissions 不受此限，deny / policy / 边界照常生效。
     && !(input.sessionPermissionMode === 'acceptEdits'
       && mustAskUnderAcceptEdits(input.executionToolName))) {
     const reason = `权限档 ${input.sessionPermissionMode}：${input.permissionLevel === 'write' ? '写入' : '执行'}操作免确认`;
