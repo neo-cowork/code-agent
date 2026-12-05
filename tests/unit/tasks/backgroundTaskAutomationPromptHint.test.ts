@@ -157,10 +157,10 @@ describe.each([
     expect(unrelated.summary).toBe(originalLogSummary);
     expect(unrelatedWithoutLog.summary).toBe(originalNoLogSummary);
     expect(syntax.notification).toBe(
-      `osascript -e 'foo' 失败，耗时 2 分钟`,
+      `${locale === 'zh' ? '后台命令' : 'Background command'} 失败，耗时 2 分钟`,
     );
     for (const result of [unrelated, unrelatedWithoutLog]) {
-      expect(result.notification).toBe(locale === 'zh' ? 'npm 失败，耗时 2 分钟' : 'npm test 失败，耗时 2 分钟');
+      expect(result.notification).toBe(locale === 'zh' ? '后台命令 失败，耗时 2 分钟' : 'Background command 失败，耗时 2 分钟');
     }
     for (const result of [syntax, unrelated, unrelatedWithoutLog]) {
       expect(result.notificationPayload).toMatchObject({ source: 'shell', status: 'failed', exitCode: 1 });

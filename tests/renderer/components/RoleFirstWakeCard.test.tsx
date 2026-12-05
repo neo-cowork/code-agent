@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { RoleFirstWakeSnapshot } from '../../../src/shared/contract/roleAssets';
 import type { RolePanelEntry } from '../../../src/shared/contract/roleAssets';
 
@@ -717,6 +717,37 @@ describe('RoleFirstWakeCard 返修 r2', () => {
     await waitFor(() => expect(retryFirstWake).toHaveBeenCalledWith('role-1'));
     await waitFor(() => expect(screen.getByTestId('role-first-wake-card').getAttribute('data-state')).toBe('running'));
     expect(await screen.findByTestId('thinking-digest')).toBeTruthy();
+  });
+
+  it.each([
+    { language: 'zh', sourcesMode: 'connected', ready: '建好了，现在就可以让我做事。', retry: '重新查看', connect: '去连接', thread: '进入会话', reason: '刚才没能看你的数据。' },
+    { language: 'zh', sourcesMode: 'none', ready: '建好了，现在就可以让我做事。', retry: '重新查看', connect: '去连接', thread: '进入会话', reason: '连上数据源后我能帮你更多' },
+    { language: 'en', sourcesMode: 'connected', ready: 'Ready — you can give me work right away.', retry: 'Look again', connect: 'Connect a source', thread: 'Open the session', reason: 'Could not look at your data just now.' },
+    { language: 'en', sourcesMode: 'none', ready: 'Ready — you can give me work right away.', retry: 'Look again', connect: 'Connect a source', thread: 'Open the session', reason: 'Connect a data source and there is more I can help with.' },
+  ] as const)('hides workspace errors in the $language $sourcesMode failure card', async ({
+    language, sourcesMode, ready, retry, connect, thread, reason,
+  }) => {
+    const originalLanguage = useAppStore.getState().language;
+    useAppStore.setState({ language });
+    onTestFinished(() => { useAppStore.setState({ language: originalLanguage }); });
+    getFirstWake.mockResolvedValue({
+      state: 'failed',
+      sourcesMode,
+      suggestions: [],
+      failureReason: 'ProjectSourceTrustError: Project Source is missing: /Users/x/Neo/任务_...',
+    });
+    render(<RoleFirstWakeCard roleId="role-1" />);
+
+    expect(await screen.findByText(ready)).toBeTruthy();
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect(screen.getByTestId('role-first-wake-card').textContent).not.toMatch(/ProjectSourceTrustError|\/(?:[^\s/]+\/)+/);
+    if (sourcesMode === 'connected') {
+      expect(screen.getByRole('button', { name: retry })).toBeTruthy();
+    } else {
+      expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      expect(screen.getByRole('button', { name: connect })).toBeTruthy();
+      expect(screen.getByRole('button', { name: thread })).toBeTruthy();
+    }
   });
 
   it('C：framed（角色自己的会话顶部）不出现「进入会话」，原位卡有', async () => {

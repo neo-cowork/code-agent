@@ -171,11 +171,11 @@ export async function translatePermissionSentence(
 
   const verdict = validateDraft(draftCandidate, catalog);
   if (!verdict.ok) {
-    if (verdict.reason === 'allow_all_bash') {
+    if (verdict.reason === 'allow_all_bash' || verdict.reason === 'protected_action') {
       // 放行全部 Bash 与探针命中同属「拒绝自动放行」，但规则串仍给出：
       // 用户在卡上改成「先问我 / 永不」时用的就是这条规则。
       const rule = buildRuleString(draftCandidate);
-      logger.warn('NL rule allow refused: allow-all bash', { sentence, rule });
+      logger.warn('NL rule allow refused: protected action', { sentence, rule });
       return { status: 'protected', draft: draftCandidate, rule, reasonText: NL_RULE_TEXT.protectedReason };
     }
     return unrecognizedResult(trimmed, `draft validation: ${verdict.reason} ${verdict.detail ?? ''}`.trimEnd());

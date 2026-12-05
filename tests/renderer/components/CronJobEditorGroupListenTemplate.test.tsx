@@ -102,7 +102,7 @@ describe('group-listen template fill step', () => {
 
     // 专家字段一律不出现：调度类型 / Agent 类型 / Context(JSON) / 运行位置选择器。
     expect(screen.queryByText('调度类型')).toBeNull();
-    expect(screen.queryByText('Agent 类型')).toBeNull();
+    expect(screen.queryByText('执行方式')).toBeNull();
     expect(screen.queryByText('Context')).toBeNull();
     expect(screen.queryByTestId('cron-runs-on-selector')).toBeNull();
   });

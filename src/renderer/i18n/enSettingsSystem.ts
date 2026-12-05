@@ -497,9 +497,10 @@ export const enSettingsSystem = {
       loadFailed: 'The connection status for this mailbox could not be read.',
       forward: {
         title: 'Hand mail sent to this address to an expert',
-        lead: 'When this is on, each mail sent or forwarded here from an address on the list goes to an expert, and the result appears in a new conversation. Mail already in the inbox before you turn it on is left alone.',
+        lead: 'New mail from the addresses on this list can start a task or a follow-up. This starts with the next incoming email.',
+        toOrCc: 'To = hand over work, Cc = keep an eye on it.',
         howTo: 'Write @ and an expert\'s name in the subject to hand the mail to that expert.',
-        allowedSenders: 'Only handle mail from these addresses',
+        allowedSenders: 'Allow these addresses to start tasks or follow-ups',
         addSender: 'Add',
         addSenderLabel: 'Sender address to add',
         removeSender: 'Remove {address}',
