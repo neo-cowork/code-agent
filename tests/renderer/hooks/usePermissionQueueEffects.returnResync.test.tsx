@@ -130,4 +130,32 @@ describe('pending permissions on renderer return', () => {
     expect(fetchSnapshot).toHaveBeenCalledTimes(2);
     expect(useAppStore.getState().pendingPermissionRequest).toBeNull();
   });
+
+  it('stays idle without a command bridge', async () => {
+    delete window.codeAgentAPI;
+    const warn = vi.spyOn(console, 'warn');
+    mountQueue();
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+    await waitForResync();
+
+    expect(warn.mock.calls.filter(([line]) => String(line).includes('[permissionReturnResync]'))).toEqual([]);
+    expect(useAppStore.getState().pendingPermissionRequest).toBeNull();
+  });
+
+  it('drops a scheduled read and stops listening once unmounted', async () => {
+    const { unmount } = mountQueue();
+    fetchSnapshot.mockResolvedValue(Response.json([request]));
+    visibility.mockReturnValue('visible');
+    window.dispatchEvent(new Event('focus'));
+    unmount();
+    await waitForResync();
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+    await waitForResync();
+
+    expect(fetchSnapshot).not.toHaveBeenCalled();
+    expect(useAppStore.getState().pendingPermissionRequest).toBeNull();
+  });
 });

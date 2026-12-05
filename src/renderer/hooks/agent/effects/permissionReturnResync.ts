@@ -13,7 +13,7 @@ export function subscribePermissionReturnResync(apply: (request: PermissionReque
   let disposed = false;
 
   function schedule(): void {
-    if (document.visibilityState !== 'visible' || timer !== undefined || inFlight) return;
+    if (!ipcService.isAvailable() || document.visibilityState !== 'visible' || timer !== undefined || inFlight) return;
     timer = setTimeout(() => {
       timer = undefined;
       if (document.visibilityState === 'visible') void refresh();
