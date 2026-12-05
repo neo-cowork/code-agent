@@ -304,7 +304,7 @@ export const REQUIRED_REPAIR_TRIM_CANDIDATES = [
   'recent conversations',
   'deferred tools',
   'generative UI',
-  'question form',
+  'design clarification',
   'active agent context',
   'completion notifications',
 ];

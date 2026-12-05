@@ -166,7 +166,6 @@ function projectArtifactKindForToolArtifact(kind: string, artifactPath?: string,
     'generative_ui',
     'neo_ui',
     'mermaid',
-    'question_form',
     'text',
     'binary',
     'image',
@@ -190,7 +189,6 @@ function projectArtifactKindForPreviewKind(kind: unknown): ProjectArtifactKind {
   switch (kind) {
     case 'spreadsheet':
     case 'document':
-    case 'question_form':
     case 'generic_html':
     case 'chart':
     case 'web_snapshot':

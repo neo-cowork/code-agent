@@ -24,7 +24,6 @@ export type WorkspacePreviewKind =
   | 'generic_html'
   | 'chart'
   | 'diagram'
-  | 'question_form'
   | 'presentation'
   | 'design_ppt';
 
