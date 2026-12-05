@@ -181,38 +181,15 @@ export class DeepResearchMode {
         reportConfig.model = config.reportModel;
       }
 
-      const generator = new ReportGenerator(this.modelRouter);
-      let report = await generator.generate(executedPlan, reportStyle, reportConfig);
-
-      // URL expansion: expand compressed URLs in the report
-      const enableUrlCompression = config.enableUrlCompression !== false;
-      if (enableUrlCompression && executor.urlCompressor.size > 0) {
-        // 程序化兜底：将 LLM 输出中残留的裸 URL 压缩为 [srcN]
-        // （Google 方案：不依赖 LLM 遵循引用格式指令）
-        report.content = executor.urlCompressor.compressText(report.content);
-
-        const expandedContent = executor.urlCompressor.expandText(report.content);
-        const sourceList = executor.urlCompressor.generateSourceList();
-        report = {
-          ...report,
-          content: expandedContent + (sourceList ? '\n\n' + sourceList : ''),
-        };
+      // 来源表 = URL 压缩器里的条目（第 N 项就是研究结果里的 [srcN]）：同一张表写进报告提示词，
+      // 也用于收尾核对正文引用（Google 方案：只保留落到表项上的引用，并给出实际用到的来源）
+      const sourceTable = executor.getAggregatedSources();
+      if (sourceTable.length > 0) {
         logger.info('URL compression stats:', executor.urlCompressor.getTokenSavings());
       }
 
-      // 聚合来源（Google 模式：使用驱动去重）
-      if (executor.urlCompressor.size > 0) {
-        const allSources = executor.getAggregatedSources();
-        // 只保留报告中实际引用了的来源
-        const referencedSources = allSources.filter(s =>
-          report.content.includes(s.url) ||
-          report.content.includes(`[${executor.urlCompressor.compress(s.url)}]`)
-        );
-        report = {
-          ...report,
-          sources: referencedSources.length > 0 ? referencedSources : allSources,
-        };
-      }
+      const generator = new ReportGenerator(this.modelRouter);
+      const report = await generator.generate(executedPlan, reportStyle, reportConfig, sourceTable);
 
       // 4. Complete
       const duration = Date.now() - startTime;

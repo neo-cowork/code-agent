@@ -87,3 +87,16 @@ export function getBackgroundTaskToolLabel(args: { toolName: string; labels: Hum
   if (key === 'edit' || key === 'editfile') return args.labels.tools.editFile;
   return getHumanToolLabel(args);
 }
+
+
+export function getConnectorActionLabel(
+  toolName: string,
+  language: 'zh' | 'en',
+  reads: Translations['settings']['connectorPresets']['reads'],
+  labels: HumanToolLabels,
+): string {
+  if (Object.hasOwn(reads, toolName)) return reads[toolName as keyof typeof reads];
+  const label = findConnectorToolMetadata(toolName)?.action?.[language];
+  if (label) return label.charAt(0).toUpperCase() + label.slice(1);
+  return getHumanToolLabel({ toolName, labels, fallback: () => labels.unknownTool });
+}

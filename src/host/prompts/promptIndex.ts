@@ -27,7 +27,7 @@ import './base/tools';
 // 能力 / 产物
 import './artifactGeneration';
 import './generativeUI';
-import './questionForm';
+import './designClarification';
 
 // Tools
 import './tools/bash';
