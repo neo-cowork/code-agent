@@ -1,6 +1,7 @@
 // Failure classification and display text only; native execution stays in the connector executor.
 import type { NativeConnectorDetailCode } from '../../../shared/ipc';
 import { getConfigService } from '../../services/core/configService';
+import { NATIVE_APP_NAMES } from './appNames';
 
 // TCC 拒绝 Apple Events 自动化时执行进程以 errno -1743 退出（典型文案
 // "Not authorized to send Apple events to Mail."）。匹配错误码或措辞把这类失败
@@ -26,10 +27,24 @@ export type AppleScriptFailureCode = 'not_authorized' | 'not_found' | 'timeout' 
 
 const APPLE_SCRIPT_NOT_FOUND_PATTERN = /-1728|can['’]t get/i;
 
+// "Can't get" (-1728) names what the failing script asked for. The shared sentence lists mailbox, account and
+// calendar; a Mail operation has its own wording so it never mentions calendars.
+function notFoundText(english: boolean, label: string, app: string): string {
+  if (app === NATIVE_APP_NAMES.mail.en) {
+    return english
+      ? `${label} could not find the requested mailbox or account. Check that the account and mailbox exist in the ${label} app.`
+      : `${label} 找不到指定的邮箱或账户：请在 ${label} 应用中检查对应账户和邮箱是否存在。`;
+  }
+  return english
+    ? `${label} could not find the requested mailbox, account or calendar. Check that the account exists in the ${label} app.`
+    : `${label} 找不到指定的邮箱/账户/日历：请在 ${label} 应用中检查对应账户是否存在。`;
+}
+
 function describeAppleScriptFailureText(
   english: boolean,
   label: string,
   code: AppleScriptFailureCode,
+  app: string,
   timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write',
 ): string {
   if (english) {
@@ -37,7 +52,7 @@ function describeAppleScriptFailureText(
       case 'not_authorized':
         return `${label} access was denied. Allow Neo under System Settings > Privacy & Security > Automation, then try again.`;
       case 'not_found':
-        return `${label} could not find the requested mailbox, account or calendar. Check that the account exists in the ${label} app.`;
+        return notFoundText(true, label, app);
       case 'timeout':
         if (timeoutContext === 'list_reminders') {
           return `${label} took too long to read reminders. Open ${label} and check for a pending permission prompt, then try a specific list name or a lower limit.`;
@@ -55,7 +70,7 @@ function describeAppleScriptFailureText(
     case 'not_authorized':
       return `${label} 未获授权：请在「系统设置 > 隐私与安全性 > 自动化」中允许 Neo 控制 ${label}，然后重试。`;
     case 'not_found':
-      return `${label} 找不到指定的邮箱/账户/日历：请在 ${label} 应用中检查对应账户是否存在。`;
+      return notFoundText(false, label, app);
     case 'timeout':
       if (timeoutContext === 'list_reminders') {
         return `${label} 读取提醒超时：请打开 ${label}，检查是否有待处理的授权提示，然后指定列表名称或减少读取条数。`;
@@ -97,11 +112,13 @@ export function describeAppleScriptFailure(
   } catch {
     english = false;
   }
+  const app = typeof connectorLabel === 'string' ? connectorLabel : connectorLabel.en;
   return {
     message: describeAppleScriptFailureText(
       english,
       typeof connectorLabel === 'string' ? connectorLabel : connectorLabel[english ? 'en' : 'zh'],
       code,
+      app,
       options?.timeoutContext,
     ),
     code,
