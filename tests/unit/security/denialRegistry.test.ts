@@ -17,7 +17,7 @@ import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestrat
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import * as sessionManagerModule from '../../../src/host/services/infra/sessionManager';
-import { userDeniedGoalStickyError } from '../../../src/host/tools/toolPermissionClassification';
+import { userDenialGuidance, userDeniedGoalStickyError } from '../../../src/host/tools/toolPermissionClassification';
 import { connectorWritePermissionRequest } from '../../../src/host/tools/connectorTokenWrite';
 import { createCLIPermissionHandler, setInteractiveApprovalProvider } from '../../../src/cli/permissionPolicy';
 import type { AppSettings, AgentEvent } from '../../../src/shared/contract';
@@ -148,7 +148,7 @@ describe('DenialRegistry（(sessionId, 指纹) 键与容量有界）', () => {
 describe('goal registry is independent of fingerprint availability', () => {
   beforeEach(() => getDenialRegistry().clearAll());
   it.each(['declined from inbox', 'already includes guidance'])('responder reason %s retains closing guidance exactly once', async (reason) => {
-    const guidance = userDeniedGoalStickyError('Write').modelText;
+    const guidance = userDenialGuidance;
     const message = reason === 'already includes guidance' ? `declined from inbox ${guidance}` : reason;
     const result = await getDenialRegistry().observeApproval({
       sessionId: 'goal', sourceMessageId: 'user-1', toolName: 'Write', enabled: true,
