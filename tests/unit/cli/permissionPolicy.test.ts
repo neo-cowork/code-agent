@@ -77,12 +77,12 @@ describe('createCLIPermissionHandler', () => {
     await expect(handler(makeRequest({ dangerLevel: 'danger' }))).resolves.toEqual({ approved: true, approvalSource: 'skip-permissions' });
   });
 
-  it('emits a warning explaining the deny and the escape hatch', async () => {
+  it('explains unavailable approval in the configured language', async () => {
     const warn = vi.fn();
-    const handler = createCLIPermissionHandler({ warn });
+    const handler = createCLIPermissionHandler({ warn, getLanguage: () => 'en' });
     await handler(makeRequest({ type: 'dangerous_command', details: { command: 'rm -rf /' } }));
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toContain('--dangerously-skip-permissions');
+    expect(warn.mock.calls[0][0]).toContain('This step needs your approval.');
   });
 
   it('does not warn on approvals', async () => {
@@ -356,7 +356,7 @@ describe('ADR-067 D3：skip 档不豁免 peer 消息触发的写/执行', () => 
     expect(result.denialSource).toBe('no-approval-ui');
     expect(result.message).toContain('agent-b');
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toContain('agent-b');
+    expect(warn.mock.calls[0][0]).toContain('这一步来自另一个助手');
   });
 
   it('skip 档对无 peer 标记的请求维持全量放行（既有逃生门语义不变）', async () => {

@@ -453,7 +453,7 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     expect(executions(jobId)).toEqual([]);
   });
 
-  it('requires approval when a mail_send preapproval phrase appears in the mailbox automation prompt', async () => {
+  it('rejects mail send preapproval and keeps automation text from triggering draft preapproval', async () => {
     const jobId = await enable({ replyWithResult: true });
     await seed();
     state.inbox.push(mail(4, 'Quarterly numbers', { body: 'Summarize Q3.' }));
@@ -469,12 +469,17 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     const sessionId = state.currentSessionId;
     resetPolicyEngine();
     try {
-      getPolicyEngine().loadUserRules({ nlRules: [{ behavior: 'preapprove', rule: 'mail_send', phrases: [phrase] }] });
+      getPolicyEngine().loadUserRules({ nlRules: [
+        { behavior: 'preapprove', rule: 'mail_send', phrases: [phrase] },
+        { behavior: 'preapprove', rule: 'mail_draft', phrases: [phrase] },
+      ] });
       beginRunPolicy(runId, sessionId, {
         initiatingText: resolveRunInitiatingText(prompt, stampInputProvenance(options, metadata)),
       });
       expect(resolveUserRuleOutcomeForTool(sessionId, 'mail_send', { to: [ADDRESS] }, runId))
-        .toEqual({ kind: 'ask', rule: 'mail_send' });
+        .toEqual({ kind: 'none' });
+      expect(resolveUserRuleOutcomeForTool(sessionId, 'mail_draft', { to: [ADDRESS] }, runId))
+        .toEqual({ kind: 'ask', rule: 'mail_draft' });
     } finally {
       endRunPolicy(runId);
       resetPolicyEngine();

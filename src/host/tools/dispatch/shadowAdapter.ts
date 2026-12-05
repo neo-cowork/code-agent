@@ -24,6 +24,7 @@ import type {
   ToolExecutionResult,
 } from '../types';
 import { hasProtocolTool, resolveProtocolTool } from '../protocolToolRegistration';
+import { permissionDenialError } from '../toolPermissionClassification';
 import { sameToolName } from '../toolNames';
 import { getActiveRunTraceContext } from '../../telemetry/runTraceContext';
 import { buildTerminalApprovalPreview } from '../modules/terminal/terminalApprovalPreview';
@@ -284,7 +285,9 @@ export function buildCanUseToolFromLegacy(
           }
         : {
             allow: false,
-            reason: reason ?? 'denied by user',
+            reason: ask && !ask.approved && ask.denialSource === 'no-approval-ui'
+              ? ask.message ?? permissionDenialError(requestedToolName, 'no-approval-ui').modelText
+              : reason ?? 'denied by user',
             ...(ask && !ask.approved && ask.denialSource ? { denialSource: ask.denialSource } : {}),
           };
     } catch (err) {

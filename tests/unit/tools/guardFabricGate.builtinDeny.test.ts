@@ -50,6 +50,19 @@ describe('guardFabricGate 内置不可覆盖 deny', () => {
   beforeEach(() => resetPolicyEngine());
   afterEach(() => resetPolicyEngine());
 
+  it.each<ExecutionTopology>(['main', 'async_agent'])('%s: a protected connector action cannot pass as a read', (topology) => {
+    const tool = 'mcp__billing__payment.create';
+    getPolicyEngine().loadUserRules({ allow: [tool] }, 'external');
+    expect(gate(tool, { amount: 1 }, 'read', topology)).toMatchObject({
+      forceApproval: true,
+      protectedConnectorRead: true,
+      traceStep: { rule: 'connector_protected_action', result: 'ask' },
+    });
+    getPolicyEngine().loadUserRules({ deny: ['mcp__billing__payment_create'] }, 'user-ui');
+    expect(gate(tool, { amount: 1 }, 'read', topology).deny?.hostReason?.code)
+      .toBe(HostReasonCode.PermissionDeniedUserRule);
+  });
+
   it.each<ExecutionTopology>(['main', 'async_agent'])('%s：Write /usr/bin/x 被 block-root-write 硬拒并给出路', (topology) => {
     const r = gate('Write', { file_path: '/usr/bin/x' }, 'write', topology);
     expect(r.deny).toBeDefined();

@@ -13,7 +13,7 @@ import {
   MODE_CONFIGS,
 } from './modes';
 import { parseToolSpecifier, matchSpecifier, type ParsedSpecifier } from './specifierParser';
-import { canonicalNlPhrases, validateUserPermissionRule, validateNlPermissionRuleEntry } from '../../shared/permissionRuleSyntax';
+import { canonicalConnectorActionName, canonicalNlPhrases, validateUserPermissionRule, validateNlPermissionRuleEntry } from '../../shared/permissionRuleSyntax';
 import { isProtectedAllowRule } from './permissionRuleDraft';
 import type { NlRuleBehavior } from '../../shared/permissionRuleTranslate';
 import type { NlPermissionRuleEntry } from '../../shared/contract/settings';
@@ -646,7 +646,10 @@ export class PolicyEngine {
       if (typeof matcher.tool === 'string') {
         // 两侧都按执行器的规范名比：执行器把 Bash 规范成小写 bash，而用户在设置里写的是
         // Bash(rm *)——按原样比永远对不上，用户拒绝规则形同虚设（N-PERM-USER-DENY-MAIN）。
-        if (normalizeToolName(request.tool) !== normalizeToolName(matcher.tool)) return false;
+        const requestTool = normalizeToolName(request.tool);
+        const matcherTool = normalizeToolName(matcher.tool);
+        if (requestTool !== matcherTool && (!rule.id.startsWith('user-')
+          || canonicalConnectorActionName(requestTool) !== canonicalConnectorActionName(matcherTool))) return false;
       } else {
         if (!matcher.tool.test(request.tool)) return false;
       }

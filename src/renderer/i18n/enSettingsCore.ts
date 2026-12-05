@@ -360,6 +360,7 @@ export const enSettingsCore = {
             malformed: 'The rule syntax is invalid. Use a tool name or Tool(pattern).',
             specifierNotSupported: 'This tool does not take a pattern.',
             allowAllBash: 'Allowing every Bash command is not permitted. Use a narrower pattern or the ask list.',
+            protectedAction: 'This action cannot be set to Allow. Choose Ask or Block.',
           },
         },
         semantics: {
