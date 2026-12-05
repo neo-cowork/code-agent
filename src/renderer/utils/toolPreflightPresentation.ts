@@ -34,6 +34,7 @@ const APPROVAL_REQUIRED_HOST_CODES: ReadonlySet<HostReasonCode> = new Set([
   HostReasonCode.PermissionCommandAnalysisFailed,
   HostReasonCode.PermissionClassifierFailed,
   HostReasonCode.PermissionDeniedByUser,
+  HostReasonCode.PermissionSkippedAfterUserDenial,
   HostReasonCode.PermissionDeniedTimeout,
   HostReasonCode.PermissionDeniedCancelled,
   HostReasonCode.PermissionDeniedFailClosed,

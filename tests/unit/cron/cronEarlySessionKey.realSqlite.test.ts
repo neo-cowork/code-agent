@@ -253,6 +253,31 @@ ${summary}
     expect(options?.urgent).toBe(true);
   });
 
+  it('reports a declined memory save after an automatic retry skip', async () => {
+    const skippedRetry = {
+      ...approvalDenied,
+      toolCallId: 'retry',
+      metadata: {
+        ...approvalDenied.metadata,
+        hostReason: { code: HostReasonCode.PermissionSkippedAfterUserDenial },
+      },
+    };
+    const { result } = await triggerWithMessages(name, [
+      ...readMessages(true), ...saveMessages([approvalDenied]),
+      { role: 'assistant', content: '', toolCalls: [
+        { id: 'retry', name: 'MemoryWrite', arguments: { action: 'write', filename: 'private-note.md' } },
+      ] },
+      { role: 'tool', content: '', toolResults: [skippedRetry] },
+    ], `<cron_summary>
+${refusal}${locale === 'en' ? '.' : '。'} ${finding}
+</cron_summary>`);
+
+    expect(result).toMatchObject({
+      declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
+    });
+    expect(result).not.toHaveProperty('permissionDenied');
+  });
+
   it.each(['refusal only', 'refusal and read acknowledgement'])('keeps the original denial with %s', async (scenario) => {
     const period = locale === 'en' ? '.' : '。';
     const summary = scenario === 'refusal only' ? `${refusal}${period}`

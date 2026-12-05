@@ -445,7 +445,8 @@ export function humanizeToolError(
         : null;
     return {
       summary: hostReasonCopy.summary,
-      detail: typeof hostReason !== 'string' && hostReason?.code === HostReasonCode.PermissionDeniedByUser
+      detail: typeof hostReason !== 'string' && (hostReason?.code === HostReasonCode.PermissionDeniedByUser
+        || hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial)
         ? hostReasonCopy.detail ?? outcome?.reason
         : outcome?.reason ?? hostReasonCopy.detail,
     };

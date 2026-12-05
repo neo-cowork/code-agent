@@ -30,7 +30,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import nodePath from 'path';
 import type { PermissionAskResult, PermissionDenialSource } from '../../shared/contract/permission';
-import { permissionDenialError, userDeniedGoalStickyError } from '../tools/toolPermissionClassification';
+import { permissionDenialError, userDenialGuidance, userDeniedGoalStickyError } from '../tools/toolPermissionClassification';
 import { createLogger } from '../services/infra/logger';
 import { canonicalizeCommand } from './canonicalizeCommand';
 import { canonicalToolName, isBashToolName } from '../tools/toolNames';
@@ -238,7 +238,7 @@ class DenialRegistry {
           }
         }
       }
-      const guidance = userDeniedGoalStickyError(input.toolName).modelText;
+      const guidance = userDenialGuidance;
       // A responder-supplied reason must not hide the instruction to end the turn without a question;
       // an in-handler sticky refusal already carries `guidance` verbatim.
       result.message = !result.message
