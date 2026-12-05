@@ -6,6 +6,8 @@ import {
   BACKGROUND_WAKE_DEFER_TASK_TITLE_MAX_CHARS,
   BACKGROUND_WAKE_OWNER_RETRY_INTERVAL_MS,
   BACKGROUND_WAKE_OWNER_RETRY_MAX_ATTEMPTS,
+  BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS,
+  BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS,
   formatBackgroundWakeDeferredNote,
   MAX_CONSECUTIVE_WAKES,
   SESSION_COMMAND_CENTER_WAKE_MAX_ITERATIONS,
@@ -133,6 +135,9 @@ interface PendingWake {
   /** 会话对当前 owner 不可读（登录恢复中）已尝试加载的次数；0 = 不在等 owner */
   ownerLoadAttempts: number;
   ownerRetryTimer: unknown | null;
+  /** 因排队用户输入推迟后的队列复查计时器与连续复查次数（排队行出队不发宿主空闲信号） */
+  queuedInputRecheckTimer: unknown | null;
+  queuedInputRechecks: number;
 }
 
 const logger = createLogger('ForegroundWake');
@@ -227,11 +232,15 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
   const supplement = task.userInputCount ? `期间用户直接给它补了 ${task.userInputCount} 句。` : '';
   // resultText 优先：240 字 summary 会截断「改走 Bash curl 审批」这类可执行提示（FB-577）
   const resultText = task.resultText ?? task.summary ?? task.detail ?? '无摘要';
+  // 宿主判了失败（如写文件没成功），摘要却是任务自己写的「已保存」：唤醒轮曾照摘要说成「已完成」，与任务卡的「已失败」打架
+  const failedRule = status === 'failed'
+    ? '结局以「已失败」为准：摘要是任务自己写的，即使里面说已完成或已保存，汇报时也要说明这个任务没有完成，不要说成已完成。'
+    : '';
   const approvalRule = '本通知不提供审批统计，子任务自身也看不到是否弹过确认卡（摘要里若有审批说法切勿采信）；除结果已明确写出的停止原因外，汇报时不要对是否请求过审批、是否获批或由谁批准做任何说法，即使原消息问及审批也只汇报实际动作与产出。';
   if (task.resultDisplayText !== undefined) {
-    return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}\n${supplement}${approvalRule}`;
+    return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}\n${failedRule}${supplement}${approvalRule}`;
   }
-  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${supplement}${approvalRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
+  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${failedRule}${supplement}${approvalRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
 }
 
 export function createForegroundWake(
@@ -253,6 +262,10 @@ export function createForegroundWake(
 
   const clearPendingTimer = (pending: PendingWake): void => {
     clearOwnerRetryTimer(pending);
+    if (pending.queuedInputRecheckTimer !== null) {
+      dependencies.clearTimeout(pending.queuedInputRecheckTimer);
+      pending.queuedInputRecheckTimer = null;
+    }
     if (pending.noticeTimer === null) return;
     dependencies.clearTimeout(pending.noticeTimer);
     pending.noticeTimer = null;
@@ -349,6 +362,8 @@ export function createForegroundWake(
         flushing: false,
         ownerLoadAttempts: 0,
         ownerRetryTimer: null,
+        queuedInputRecheckTimer: null,
+        queuedInputRechecks: 0,
       };
       pending.task = task;
       pending.status = status;
@@ -451,6 +466,36 @@ export function createForegroundWake(
     return true;
   };
 
+  // 排队行离开 queued/sending 不发宿主空闲信号：web drain 在前台轮退场（run idle 已投递过）之后才
+  // markConsumed，撤回/发送失败也一样。只靠 idle 投递会在这个窗口里永远错过，所以定时复查队列，清空即投递。
+  const armQueuedInputRecheck = (pending: PendingWake): void => {
+    pending.queuedInputRechecks = 0;
+    if (pending.queuedInputRecheckTimer !== null) return;
+    const schedule = (): void => {
+      pending.queuedInputRecheckTimer = dependencies.setTimeout(() => {
+        pending.queuedInputRecheckTimer = null;
+        const sessionId = pending.task.sessionId;
+        if (pendingBySession.get(sessionId) !== pending) return;
+        if (!dependencies.hasQueuedUserInput(sessionId)) {
+          flushPending(sessionId);
+          return;
+        }
+        pending.queuedInputRechecks += 1;
+        if (pending.queuedInputRechecks < BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS) {
+          schedule();
+          return;
+        }
+        dependencies.logger.warn('Foreground wake waiting: queued user input still pending after rechecks', {
+          reason: 'queued_input_recheck_exhausted',
+          sessionId,
+          taskId: pending.task.id,
+          attempts: pending.queuedInputRechecks,
+        });
+      }, BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS);
+    };
+    schedule();
+  };
+
   const flushPending = (sessionId: string): void => {
     const pending = pendingBySession.get(sessionId);
     if (!pending || pending.flushing || inFlightSessions.has(sessionId)) return;
@@ -525,6 +570,8 @@ export function createForegroundWake(
       if (dependencies.hasQueuedUserInput(sessionId)) {
         defer(manager, task, status, 'queued user input', undefined, pending);
         pending = undefined;
+        const queuedPending = pendingBySession.get(sessionId);
+        if (queuedPending) armQueuedInputRecheck(queuedPending);
         return;
       }
 

@@ -46,6 +46,14 @@ export const BACKGROUND_WAKE_DEFER_NOTICE_MS = 10_000;
 export const BACKGROUND_WAKE_OWNER_RETRY_MAX_ATTEMPTS = 6;
 export const BACKGROUND_WAKE_OWNER_RETRY_INTERVAL_MS = 5_000;
 
+/**
+ * A wake deferred for queued user input re-checks the durable queue on a timer: a row leaves
+ * queued/sending (consumed only after its foreground run has already ended, retracted, failed)
+ * without any host idle signal. Bounded; session/run idle signals still deliver after the cap.
+ */
+export const BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS = 1_000;
+export const BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS = 60;
+
 /** Keep the task title readable when it is embedded in the deferred-wake conversation note. */
 export const BACKGROUND_WAKE_DEFER_TASK_TITLE_MAX_CHARS = 80;
 
