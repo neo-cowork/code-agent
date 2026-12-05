@@ -242,6 +242,10 @@ export function readVoiceLiveSettings(): VoiceLiveSettings | undefined {
  */
 export async function loadVoiceContinuity(neoSessionId: string): Promise<VoiceContinuityContext | null> {
   try {
+    if (getConfigService().getSettings().voice?.userProfile?.enabled === false) {
+      logger.info('voice continuity skipped', { reason: 'disabled' });
+      return null;
+    }
     // 严格顺序：消息源不可用时不要提前拉起 TaskManager 依赖树，降级路径不能留下悬空 import。
     const messages = await getSessionManager().getMessages(neoSessionId);
     const { getTaskManager } = await import('../../task');
