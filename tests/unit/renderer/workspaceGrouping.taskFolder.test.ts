@@ -57,6 +57,18 @@ describe('workspaceGrouping: chats in a Neo-made task folder', () => {
     expect(groups[0].sessions.map((item) => item.id)).toEqual(['b']);
   });
 
+  it('puts chats in an untitled task folder (the host fallback name) into Quick chats', () => {
+    const groups = group([
+      session({ id: 'zh', projectId: UNSORTED_PROJECT_ID, workingDirectory: '/x/Neo/任务_1205_untitled', updatedAt: 300 }),
+      session({ id: 'en', projectId: UNSORTED_PROJECT_ID, workingDirectory: '/x/Neo-dev/Task_1205_untitled', updatedAt: 200 }),
+      session({ id: 'minted', projectId: 'proj_u', workingDirectory: '/x/Neo/任务_1204_untitled', updatedAt: 100 }),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ key: UNCATEGORIZED_WORKSPACE_KEY, name: QUICK_CHATS, isUncategorized: true });
+    expect(groups[0].sessions.map((item) => item.id)).toEqual(['zh', 'en', 'minted']);
+  });
+
   it('(c) puts a chat whose implicit project was minted for its task folder into Quick chats when not pinned', () => {
     const groups = group([
       session({
