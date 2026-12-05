@@ -5,22 +5,26 @@ import type { PendingApprovalRepository } from '../../services/core/repositories
 
 export const USER_QUESTION_DECISION_KIND = '用户问题';
 
-const live = new Map<string, { agentId: string; abort: () => void }>();
+const live = new Map<string, { helperId: string; abort: () => void }>();
 const shutdownHelpers = new Set<string>();
 let shuttingDown = false;
 
 export function beginBackgroundQuestionShutdown(): void {
   shuttingDown = true;
-  for (const { agentId } of live.values()) shutdownHelpers.add(agentId);
+  for (const { helperId } of live.values()) shutdownHelpers.add(helperId);
 }
 
 export function hasBackgroundQuestionAtShutdown(agentId: string): boolean {
   return shutdownHelpers.has(agentId);
 }
 
-export function abortBackgroundQuestionsForHelper(agentId: string): void {
+export function hasLiveBackgroundQuestion(helperId: string): boolean {
+  return [...live.values()].some((question) => question.helperId === helperId);
+}
+
+export function abortBackgroundQuestionsForHelper(helperId: string): void {
   for (const question of live.values()) {
-    if (question.agentId === agentId) question.abort();
+    if (question.helperId === helperId) question.abort();
   }
 }
 
@@ -29,12 +33,13 @@ export function persistBackgroundQuestion(
   requesterName: string,
   abort: () => void,
 ): ((outcome: 'answered' | 'declined' | 'cancelled' | 'expired') => void) | undefined {
-  const { agentId, sessionId } = request;
+  const { sessionId } = request;
+  const helperId = request.agentId ?? request.requesterTaskId;
   const db = getDatabase();
-  if (!agentId || !sessionId || shuttingDown || !db.isReady || db.isDegradedMode()) return undefined;
+  if (!helperId || !sessionId || shuttingDown || !db.isReady || db.isDegradedMode()) return undefined;
   const repo: PendingApprovalRepository = db.getPendingApprovalRepo();
   const payload: BackgroundUserQuestionPayload = {
-    request: { ...request, agentId, sessionId },
+    request: { ...request, sessionId },
     requesterName,
     sessionId,
     askedAt: request.timestamp,
@@ -42,13 +47,13 @@ export function persistBackgroundQuestion(
   repo.insert({
     id: request.id,
     kind: 'user_question',
-    agentId,
+    agentId: helperId,
     agentName: requesterName,
     coordinatorId: sessionId,
     payload,
     submittedAt: request.timestamp,
   });
-  live.set(request.id, { agentId, abort });
+  live.set(request.id, { helperId, abort });
   return (outcome) => {
     if (!shuttingDown || outcome === 'answered' || outcome === 'declined') {
       repo.resolve({

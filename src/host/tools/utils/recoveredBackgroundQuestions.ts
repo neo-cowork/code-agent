@@ -5,7 +5,7 @@ import { backgroundQuestionCopy } from '../../../shared/i18n/backgroundQuestion'
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import { getBackgroundSubagentRegistry } from '../../agent/backgroundSubagentRegistry';
 import { scheduleBackgroundSubagentIdleWake } from '../../agent/backgroundSubagentIdleWake';
-import { formatSystemReminderForCompletions, type SubagentCompletionRecord } from '../../agent/subagentCompletionNotification';
+import { buildSubagentCompletionRecord, formatSystemReminderForCompletions, type SubagentCompletionRecord } from '../../agent/subagentCompletionNotification';
 import { AppWindow } from '../../platform';
 import { markDecisionRequestExpired } from '../../permissions/userDecision';
 import { resolveSessionTaskResultLocale } from '../../services/commandCenter/sessionTaskResultLocale';
@@ -18,6 +18,7 @@ import { USER_QUESTION_DECISION_KIND } from './backgroundQuestionLedger';
 interface RecoveredQuestion {
   request: BackgroundUserQuestionPayload['request'] & { requesterName: string; helperStopped: true };
   repo: PendingApprovalRepository;
+  helperId: string;
   timer: ReturnType<typeof setTimeout>;
   expiresAt: number;
   responding: boolean;
@@ -38,7 +39,8 @@ function parseQuestion(row: PendingApprovalRecord): BackgroundUserQuestionPayloa
   try {
     const payload = JSON.parse(row.payloadJson) as BackgroundUserQuestionPayload;
     const request = payload?.request;
-    if (request?.id === row.id && request.agentId && request.agentId === row.agentId
+    const helperId = request?.agentId ?? request?.requesterTaskId;
+    if (request?.id === row.id && helperId && helperId === row.agentId
       && payload.sessionId && payload.sessionId === row.coordinatorId
       && request.sessionId === payload.sessionId && typeof payload.requesterName === 'string'
       && Array.isArray(request.questions) && request.questions.length > 0
@@ -59,7 +61,7 @@ export function hydrateRecoveredBackgroundQuestions(repo: PendingApprovalReposit
     if (recovered.has(row.id)) continue;
     const expiresAt = row.submittedAt + INTERACTION_TIMEOUTS.PARKED_APPROVAL;
     const payload = parseQuestion(row);
-    if (!payload || expiresAt <= now || !getDatabase().getSession(payload.sessionId)) {
+    if (!payload || !row.agentId || expiresAt <= now || !getDatabase().getSession(payload.sessionId)) {
       settleRow(repo, row.id, expiresAt <= now ? 'expired' : 'unavailable', now);
       continue;
     }
@@ -70,7 +72,7 @@ export function hydrateRecoveredBackgroundQuestions(repo: PendingApprovalReposit
     }
     const request = { ...payload.request, requesterName: payload.requesterName, helperStopped: true } as const;
     const entry: RecoveredQuestion = {
-      request, repo, expiresAt, responding: false,
+      request, repo, helperId: row.agentId, expiresAt, responding: false,
       timer: setTimeout(() => expireQuestion(entry), expiresAt - now),
     };
     entry.timer.unref?.();
@@ -79,7 +81,7 @@ export function hydrateRecoveredBackgroundQuestions(repo: PendingApprovalReposit
 }
 
 function hasRecoveredQuestion(agentId: string): boolean {
-  return [...recovered.values()].some(({ request }) => request.agentId === agentId);
+  return [...recovered.values()].some(({ helperId }) => helperId === agentId);
 }
 
 export function shouldHoldInterruptedQuestionWake(agentId: string): boolean {
@@ -92,9 +94,19 @@ export function holdInterruptedQuestionCompletion(record: SubagentCompletionReco
   if (hasRecoveredQuestion(record.agentId)) heldCompletions.set(record.agentId, record);
 }
 
-function completionFor({ request }: RecoveredQuestion): SubagentCompletionRecord {
-  return heldCompletions.get(request.agentId) ?? getBackgroundSubagentRegistry().recordInterruptedCompletion({
-    agentId: request.agentId,
+function completionFor({ request, helperId }: RecoveredQuestion): SubagentCompletionRecord {
+  if (request.requesterTaskId) {
+    return buildSubagentCompletionRecord({
+      agentId: helperId,
+      sessionId: request.sessionId,
+      title: request.requesterName,
+      kind: 'user_visible',
+      status: 'failed',
+      error: 'The app restarted while this helper was waiting for an answer.',
+    });
+  }
+  return heldCompletions.get(helperId) ?? getBackgroundSubagentRegistry().recordInterruptedCompletion({
+    agentId: helperId,
     sessionId: request.sessionId,
     title: request.requesterName,
     completionKind: 'user_visible',
@@ -102,7 +114,7 @@ function completionFor({ request }: RecoveredQuestion): SubagentCompletionRecord
 }
 
 function finishQuestion(entry: RecoveredQuestion, outcome: 'handoff' | 'dismissed' | 'expired'): void {
-  const { request } = entry;
+  const { request, helperId } = entry;
   settleRow(entry.repo, request.id, outcome, Date.now());
   clearTimeout(entry.timer);
   recovered.delete(request.id);
@@ -110,8 +122,8 @@ function finishQuestion(entry: RecoveredQuestion, outcome: 'handoff' | 'dismisse
     id: request.id,
     sessionId: request.sessionId,
   });
-  if (hasRecoveredQuestion(request.agentId)) return;
-  if (outcome !== 'handoff' && !entry.repo.hasRecoveredQuestionDisposition(request.agentId, 'handoff')) {
+  if (hasRecoveredQuestion(helperId)) return;
+  if (outcome !== 'handoff' && !entry.repo.hasRecoveredQuestionDisposition(helperId, 'handoff')) {
     const completion = completionFor(entry);
     const disposition = outcome === 'dismissed'
       ? 'The helper asked the question before the restart. The user dismissed the question after the restart.'
@@ -121,7 +133,7 @@ function finishQuestion(entry: RecoveredQuestion, outcome: 'handoff' | 'dismisse
     registry.restoreCompletionNotifications([record]);
     scheduleBackgroundSubagentIdleWake(record);
   }
-  heldCompletions.delete(request.agentId);
+  heldCompletions.delete(helperId);
 }
 
 function expireQuestion(entry: RecoveredQuestion): void {

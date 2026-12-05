@@ -12,6 +12,7 @@
 //   侧栏经 messageCount 兜底推导为「已完成」。
 // ============================================================================
 
+import { abortBackgroundQuestionsForHelper } from '../tools/utils/backgroundQuestionLedger';
 import { EventEmitter } from 'events';
 import { app, AppWindow, hasInteractiveUi } from '../platform';
 import type { AgentEvent, Message, MessageMetadata, MessageSnapshotData, PermissionRequest } from '../../shared/contract';
@@ -350,13 +351,14 @@ export class TaskManager extends EventEmitter {
     messageMetadata?: MessageMetadata,
     workspaceScope?: WorkspaceScope,
     title?: string,
+    questionTaskName?: string,
   ): Promise<void> {
     if (!this.configService || !this.onAgentEvent) {
       throw new Error('TaskManager not initialized. Call initialize() first.');
     }
     if (this.backgroundRuns.has(taskId)) throw new Error(`Background task ${taskId} is already running`);
 
-    const orchestrator = this.createOrchestrator(sessionId, taskId, title);
+    const orchestrator = this.createOrchestrator(sessionId, taskId, title, questionTaskName);
     const { getBackgroundTaskSessionContext } = await import('./backgroundTaskSessionContext');
     const session = await getBackgroundTaskSessionContext(sessionId);
     const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
@@ -428,6 +430,7 @@ export class TaskManager extends EventEmitter {
         });
       }
     } finally {
+      abortBackgroundQuestionsForHelper(taskId);
       this.backgroundRuns.delete(taskId);
       this.outcomeEventFilter.clear(taskId);
       for (const [requestId, ownerTaskId] of this.backgroundPermissionOwners) {
@@ -1248,7 +1251,7 @@ export class TaskManager extends EventEmitter {
     return wrapper;
   }
 
-  private createOrchestrator(sessionId: string, eventKey: string, title?: string): AgentOrchestrator {
+  private createOrchestrator(sessionId: string, eventKey: string, title?: string, questionTaskName?: string): AgentOrchestrator {
     const configService = this.configService;
     if (!configService) throw new Error('TaskManager not initialized. Call initialize() first.');
     const orchestrator = new AgentOrchestrator({
@@ -1262,6 +1265,7 @@ export class TaskManager extends EventEmitter {
       backgroundTaskLane: eventKey !== sessionId,
       backgroundTaskId: eventKey !== sessionId ? eventKey : undefined,
       backgroundTaskTitle: eventKey !== sessionId ? title : undefined,
+      questionTaskName,
       onEvent: async (event: AgentEvent) => this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
       getHomeDir: () => app.getPath('home'),
       broadcastDAGEvent: (event) => {

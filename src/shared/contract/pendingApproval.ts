@@ -20,7 +20,7 @@
 export type PendingApprovalKind = 'plan' | 'launch' | 'tool_approval' | 'directory_access' | 'channel_pairing' | 'outbound_draft' | 'user_question';
 
 export interface BackgroundUserQuestionPayload {
-  request: import('./question').UserQuestionRequest & { agentId: string; sessionId: string };
+  request: import('./question').UserQuestionRequest & { sessionId: string };
   requesterName: string;
   sessionId: string;
   askedAt: number;

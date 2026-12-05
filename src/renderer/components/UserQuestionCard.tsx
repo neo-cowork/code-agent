@@ -98,7 +98,8 @@ const DigitLabel: React.FC<{ digit: number | null }> = ({ digit }) => {
 
 export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controlledCollapsed, onCollapse, onSkipped }) => {
   const { t } = useI18n();
-  const { agentId, sessionId, helperStopped } = request;
+  const { agentId, requesterTaskId, sessionId, helperStopped } = request;
+  const helperId = agentId ?? requesterTaskId;
   const { snapshot } = useAgentTreeSnapshot(sessionId ?? null, Boolean(agentId && sessionId && !helperStopped));
   const requester = agentId
     ? snapshot?.nodes.find((node) => node.id === agentId || node.backgroundAgentId === agentId)
@@ -260,9 +261,9 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
   );
 
   const handleCancelTask = async () => {
-    if (!agentId || !sessionId || submitting) return;
+    if (!helperId || !sessionId || submitting) return;
     setSubmitting(true);
-    const result = await stopSessionAgent({ kind: 'agent', key: agentId }, sessionId);
+    const result = await stopSessionAgent({ kind: requesterTaskId ? 'task' : 'agent', key: helperId }, sessionId);
     if (result === 'stopped') {
       useSessionStore.getState().clearPendingUserQuestion(request);
     } else {
@@ -433,7 +434,7 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
         <div className="flex items-center gap-2 px-4 py-2.5 border-b border-zinc-800 bg-blue-500/10 rounded-t-lg">
           <HelpCircle className="w-4 h-4 text-badge-info shrink-0" />
           <span className="text-sm font-medium text-badge-info">
-            {agentId ? t.userQuestion.requestedBy(requesterName) : t.userQuestion.title}
+            {helperId ? t.userQuestion.requestedBy(requesterName) : t.userQuestion.title}
           </span>
           {hasMultipleSteps && (
             <span className="ml-auto text-xs tabular-nums text-badge-info">
@@ -579,7 +580,7 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
               className="w-full px-2 py-1.5 text-sm bg-zinc-800 border border-zinc-700 rounded text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info"
             />
           )}
-          <div className={`mt-2.5 flex items-center gap-2 ${agentId ? 'flex-wrap' : ''}`}>
+          <div className={`mt-2.5 flex items-center gap-2 ${helperId ? 'flex-wrap' : ''}`}>
             <Button
               size="sm"
               variant="ghost"
@@ -589,7 +590,7 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
             >
               {helperStopped ? t.userQuestion.noThanks : t.userQuestion.skip}
             </Button>
-            {agentId && !helperStopped && (
+            {helperId && !helperStopped && (
               <>
                 <Button size="sm" variant="ghost" onClick={() => { void handleCancelTask(); }} disabled={submitting}>
                   {t.userQuestion.cancelTask}

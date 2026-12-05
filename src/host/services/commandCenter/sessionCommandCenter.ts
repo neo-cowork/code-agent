@@ -1,3 +1,4 @@
+import { hasBackgroundQuestionAtShutdown, hasLiveBackgroundQuestion } from '../../tools/utils/backgroundQuestionLedger';
 import { readableBrowserPage, browserPageFromOutput } from '../../agent/subagentStepCapConclusion';
 import { collectDeliverableFileArtifacts } from '../../tools/artifacts/collectDeliverableFileArtifacts';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../session/approvedRmSettlementTargets';
@@ -596,6 +597,7 @@ export class SessionCommandCenter {
         relayedInputMetadata('delegated-task', task),
         task.workspaceScope,
         task.title,
+        task.shortName,
       ).catch(failLaunch);
     } catch (error) {
       failLaunch(error);
@@ -836,6 +838,7 @@ export class SessionCommandCenter {
    * 空闲回收链照常 fail + cancel + 唤醒，审批卡不再无限占位。
    */
   private shouldSkipIdleExpiry(slot: { workItemId: string; sessionId: string }): boolean {
+    if (hasLiveBackgroundQuestion(slot.workItemId)) return true;
     const waitMs = this.approvalWaitMs(slot.workItemId, Date.now());
     if (waitMs !== undefined) return waitMs < this.approvalWaitCapMs;
     if (!this.pendingApprovalIdsByTask.has(slot.workItemId)) return false;
@@ -908,7 +911,7 @@ export class SessionCommandCenter {
     checkDelete = status === 'completed',
     modelNote?: string,
   ): Promise<void> {
-    if (TERMINAL.has(task.status)) return;
+    if (TERMINAL.has(task.status) || hasBackgroundQuestionAtShutdown(task.id)) return;
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
     const { leftoverPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete);
     const settlement = resolveBackgroundRunSettlement({ status: 'completed', leftoverPaths });

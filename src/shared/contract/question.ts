@@ -18,6 +18,7 @@ export interface UserQuestionRequest {
   sessionId?: string;
   agentId?: string;
   requesterName?: string;
+  requesterTaskId?: string;
   helperStopped?: true;
   questions: UserQuestion[];
   timestamp: number;
