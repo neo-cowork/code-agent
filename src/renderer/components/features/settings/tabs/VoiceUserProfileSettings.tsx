@@ -4,27 +4,40 @@ import { VOICE_USER_PROFILE } from '@shared/constants/voice';
 import type { VoiceUserProfileView } from '@shared/contract/voice';
 import ipcService from '../../../../services/ipcService';
 import { useI18n } from '../../../../hooks/useI18n';
-import type { Language } from '../../../../i18n';
 import { Toggle } from '../../../primitives/Toggle';
 import { Button } from '../../../primitives/Button';
 
-function profileEditorText(profile: VoiceUserProfileView, language: Language): string {
-  const text = profile.text.replace(/\r\n?/gu, '\n').replace(/^\[Context — User profile\](?:\n|$)/u, '');
-  // The host appends a Chinese project label to the automatic profile's last line.
-  return language === 'en' && profile.override === null
-    ? text.replace(/(^|\n)最近在做：(?=[^\n]+$)/u, '$1')
-    : text;
+const { HEADER, PROJECTS_LABEL, PROJECTS_SEPARATOR, MAX_CHARS } = VOICE_USER_PROFILE;
+
+// Calls inject the saved text verbatim. The editor hides the section header and shows the
+// project row in the UI language; saving restores both.
+function toEditorText(stored: string, label: string, separator: string): string {
+  const text = stored.replace(/\r\n?/gu, '\n');
+  const body = text === HEADER ? '' : text.startsWith(`${HEADER}\n`) ? text.slice(HEADER.length + 1) : text;
+  return body.split('\n').map((line) => (line.startsWith(PROJECTS_LABEL)
+    ? label + line.slice(PROJECTS_LABEL.length).split(PROJECTS_SEPARATOR).join(separator)
+    : line)).join('\n');
+}
+
+function toStoredText(edited: string, label: string): string {
+  if (!edited.trim()) return edited;
+  const body = edited.split('\n').map((line) => (line.startsWith(label)
+    ? PROJECTS_LABEL + line.slice(label.length)
+    : line)).join('\n');
+  return `${HEADER}\n${body}`;
 }
 
 export function VoiceUserProfileSettings() {
-  const { t, language } = useI18n();
+  const { t } = useI18n();
   const text = t.voice.settings;
   const [profile, setProfile] = useState<VoiceUserProfileView | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const savedText = profile ? profileEditorText(profile, language) : '';
+  const savedText = profile ? toEditorText(profile.text, text.profileProjectsLabel, text.profileProjectsSeparator) : '';
   const editorText = draft ?? savedText;
+  // The restored header and label count toward the saved length limit.
+  const storedText = toStoredText(editorText, text.profileProjectsLabel);
 
   useEffect(() => {
     let cancelled = false;
@@ -64,11 +77,11 @@ export function VoiceUserProfileSettings() {
         {!savedText && <p className="text-xs text-zinc-400">{profile.enabled ? text.profileEmpty : text.profileOff}</p>}
         {profile.enabled && <>
           <textarea aria-label={text.profileTitle} value={editorText} disabled={busy}
-            maxLength={VOICE_USER_PROFILE.MAX_CHARS}
+            maxLength={MAX_CHARS - (storedText.length - editorText.length)}
             className="min-h-32 w-full rounded border border-zinc-700 bg-zinc-900 p-3 text-sm"
             onChange={(event) => setDraft(event.target.value === savedText ? null : event.target.value)} />
           <div className="flex gap-2">
-            <Button disabled={busy || editorText === savedText} onClick={() => void save(true, editorText)}>{text.profileSave}</Button>
+            <Button disabled={busy || editorText === savedText} onClick={() => void save(true, storedText)}>{text.profileSave}</Button>
             <Button disabled={busy} onClick={() => void save(true, null)}>{text.profileRegenerate}</Button>
           </div>
         </>}

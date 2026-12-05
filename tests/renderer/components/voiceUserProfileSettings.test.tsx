@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import { VOICE_USER_PROFILE } from '../../../src/shared/constants/voice';
 import type { VoiceUserProfileView } from '../../../src/shared/contract/voice';
 
 const state = vi.hoisted(() => ({ invoke: vi.fn(), language: 'zh' }));
@@ -77,18 +78,21 @@ it('preserves a user heading even when it resembles the internal heading', async
   expect((await screen.findByRole<HTMLTextAreaElement>('textbox')).value).toBe(content);
 });
 
-it('saves edits, reloads the override and regenerates in the same editor', async () => {
+it('saves edits with the hidden heading restored, reloads them clean and regenerates in the same editor', async () => {
   const mounted = render(<VoiceUserProfileSettings />);
   const editor = await screen.findByRole<HTMLTextAreaElement>('textbox');
   fireEvent.change(editor, { target: { value: savedContent } });
   fireEvent.click(saveButton());
   await waitFor(() => expect(saveButton().disabled).toBe(true));
-  expect(saved.override).toBe(savedContent);
-  expect(state.invoke).toHaveBeenCalledWith(IPC_DOMAINS.VOICE, 'setUserProfile', { enabled: true, override: savedContent });
+  const stored = `${header}\n${savedContent}`;
+  expect(state.invoke).toHaveBeenCalledWith(IPC_DOMAINS.VOICE, 'setUserProfile', { enabled: true, override: stored });
+  expect(saved.override).toBe(stored);
+  expect(editor.value).toBe(savedContent);
   mounted.unmount();
   render(<VoiceUserProfileSettings />);
   const reopened = await screen.findByRole<HTMLTextAreaElement>('textbox');
   expect(reopened.value).toBe(savedContent);
+  expect(saveButton().disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: zh.voice.settings.profileRegenerate }));
   await waitFor(() => expect(reopened.value).toBe(generatedContent));
   expect(saved.override).toBeNull();
@@ -133,29 +137,56 @@ it('localizes the editor and its controls in English', async () => {
   screen.getByRole('button', { name: 'Regenerate' });
 });
 
-it('omits the generated Chinese project label in English on load and regenerate', async () => {
+it('shows the project row in English and saves edits in the call format', async () => {
   state.language = 'en';
   const fact = '- The user curates museum exhibitions';
-  const projects = 'Ocean Life Exhibition、Autumn Exhibition Catalogue';
-  automatic = `${header}\n${fact}\n最近在做：${projects}`;
+  const projects = ['Ocean Life Exhibition', 'Autumn Exhibition Catalogue'];
+  automatic = `${header}\n${fact}\n最近在做：${projects.join('、')}`;
   saved = { enabled: true, override: null, text: automatic };
-  render(<VoiceUserProfileSettings />);
+  const mounted = render(<VoiceUserProfileSettings />);
   const editor = await screen.findByRole<HTMLTextAreaElement>('textbox');
   const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save changes' });
-  const display = `${fact}\n${projects}`;
-  expect(editor.value).toBe(display);
+  const projectRow = `Recent projects: ${projects.join(', ')}`;
+  expect(editor.value).toBe(`${fact}\n${projectRow}`);
   expect(save.disabled).toBe(true);
 
-  const authored = `${fact}\n最近在做：${projects}`;
-  fireEvent.change(editor, { target: { value: authored } });
+  const corrected = `- The user leads curation for the ocean exhibition\n${projectRow}`;
+  fireEvent.change(editor, { target: { value: corrected } });
   fireEvent.click(save);
   await waitFor(() => expect(save.disabled).toBe(true));
-  expect(editor.value).toBe(authored);
-  expect(saved.override).toBe(authored);
+  expect(saved.override).toBe(`${header}\n- The user leads curation for the ocean exhibition\n最近在做：${projects.join(', ')}`);
+  expect(editor.value).toBe(corrected);
+  mounted.unmount();
+  render(<VoiceUserProfileSettings />);
+  const reopened = await screen.findByRole<HTMLTextAreaElement>('textbox');
+  expect(reopened.value).toBe(corrected);
 
   fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
-  await waitFor(() => expect(editor.value).toBe(display));
-  expect(save.disabled).toBe(true);
+  await waitFor(() => expect(reopened.value).toBe(`${fact}\n${projectRow}`));
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save changes' }).disabled).toBe(true);
+});
+
+it('saves a cleared editor as an empty profile without the hidden heading', async () => {
+  render(<VoiceUserProfileSettings />);
+  const editor = await screen.findByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.change(editor, { target: { value: '' } });
+  fireEvent.click(saveButton());
+  await screen.findByText(zh.voice.settings.profileEmpty);
+  expect(saved.override).toBe('');
+  expect(editor.value).toBe('');
+});
+
+it.each([['zh', zh], ['en', en]] as const)('limits %s typing so the saved profile fits the host limit', async (language, copy) => {
+  state.language = language;
+  render(<VoiceUserProfileSettings />);
+  const editor = await screen.findByRole<HTMLTextAreaElement>('textbox');
+  const projectRow = `\n${copy.voice.settings.profileProjectsLabel}Ocean Life Exhibition`;
+  fireEvent.change(editor, { target: { value: `x${projectRow}` } });
+  const full = `${'x'.repeat(editor.maxLength - projectRow.length)}${projectRow}`;
+  fireEvent.change(editor, { target: { value: full } });
+  expect(editor.maxLength).toBe(full.length);
+  fireEvent.click(screen.getByRole('button', { name: copy.voice.settings.profileSave }));
+  await waitFor(() => expect(saved.override).toHaveLength(VOICE_USER_PROFILE.MAX_CHARS));
 });
 
 it('reports load failures in English', async () => {
