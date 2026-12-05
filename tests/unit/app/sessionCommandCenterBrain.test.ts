@@ -726,4 +726,17 @@ describe('带图片附件的前台文字轮', () => {
     expect(withSessionCommandCenterBrain(undefined, prompt, { attachments: [image], model: vision }).allowedToolNames)
       .toEqual(noImage.allowedToolNames);
   });
+
+  it('用户明确拒绝后台时，回合规则注入 BACKGROUND_REFUSED_GUIDANCE，常规轮不注入', async () => {
+    const { getSessionCommandCenterTurnRulesForPrompt } = await import('../../../src/host/app/sessionCommandCenterBrain');
+    const { BACKGROUND_REFUSED_GUIDANCE } = await import('../../../src/host/services/commandCenter/delegationGuidance');
+    expect(getSessionCommandCenterTurnRulesForPrompt('帮我在计算器窗口里算一下 128 加 375，你直接在这个对话里做，别交给后台。'))
+      .toContain(BACKGROUND_REFUSED_GUIDANCE);
+    expect(getSessionCommandCenterTurnRulesForPrompt('帮我在计算器窗口里算一下 128 加 375'))
+      .not.toContain(BACKGROUND_REFUSED_GUIDANCE);
+    expect(getSessionCommandCenterTurnRulesForPrompt('帮我算一下', [{ role: 'user', content: '后面的事别交给后台' }]))
+      .toContain(BACKGROUND_REFUSED_GUIDANCE);
+    expect(getSessionCommandCenterTurnRulesForPrompt('交给后台做', [{ role: 'user', content: '别交给后台' }]))
+      .not.toContain(BACKGROUND_REFUSED_GUIDANCE);
+  });
 });

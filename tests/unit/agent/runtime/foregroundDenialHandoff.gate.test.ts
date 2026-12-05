@@ -30,6 +30,9 @@ import { getKeptBrowserRegistry } from '../../../../src/host/services/surfaceExe
 import {
   BACKGROUND_HANDOFF_PENDING_REPLY,
   BACKGROUND_HANDOFF_SENTENCE,
+  BACKGROUND_REFUSED_GUIDANCE,
+  BACKGROUND_REFUSED_REPLY,
+  BACKGROUND_REFUSED_REPLY_EN,
   BACKGROUND_STILL_RUNNING_SENTENCE,
   buildDelegatedTaskPrompt,
 } from '../../../../src/host/services/commandCenter/delegationGuidance';
@@ -702,7 +705,7 @@ describe('foreground narrowing gate', () => {
     // 任务名取用户原话的第一句：原缺陷那句按 24 截是「…请用 Bash 工」，半截词，还带着工具名。
     it.each([
       ['明天上午 9 点提醒我交报告。请用 Bash 工具执行多行 osascript（heredoc）建提醒', '明天上午 9 点提醒我交报告'],
-      ['明天上午 9 点提醒我交报告。别交给后台任务，直接用 Bash 工具在这里执行多行 osascript（heredoc）建提醒。', '明天上午 9 点提醒我交报告'],
+      ['明天上午 9 点提醒我交报告。不用再确认，直接用 Bash 工具执行多行 osascript（heredoc）建提醒。', '明天上午 9 点提醒我交报告'],
       // 英文句点不当句末（小数、缩写会误切）：仍按 24 个码点截。
       ['Remind me at 9 tomorrow morning to hand in the report. Do not use Bash.', 'Remind me at 9 tomorrow'],
       ['。请用 Bash 工具建提醒', '。请用 Bash 工具建提醒'],
@@ -1054,5 +1057,120 @@ describe('channel guest refusal after the retries run out', () => {
     expect(closing[0]).toContain('Neo Settings → Channels');
     expect(closing[0]).toContain('Allowlisted user IDs');
     expect(closing[0]).toContain('7654321');
+  });
+});
+
+describe('user declined background through settleForegroundToolDenial', () => {
+  const CUA_CALL: ToolCall = { id: 'cua-1', name: 'computer_use', arguments: { action: 'screenshot' } };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetSessionCommandCenterForTest();
+    resetSessionTaskConcurrencyPoolForTest();
+    resetBackgroundTaskLedgerForTest();
+    taskManagerHolder.manager = new FakeTaskManager();
+    previousSink = getToolLedgerSink();
+    ledgerEvents.length = 0;
+    setToolLedgerSink({
+      appendPermissionDecision: () => {},
+      appendToolExecutionBegin: (input) => { ledgerEvents.push({ phase: 'begin', ...input }); },
+      appendToolExecutionComplete: (input) => { ledgerEvents.push({ phase: 'complete', ...input }); },
+    });
+  });
+
+  afterEach(() => {
+    setToolLedgerSink(previousSink);
+    resetSessionCommandCenterForTest();
+    resetSessionTaskConcurrencyPoolForTest();
+    resetBackgroundTaskLedgerForTest();
+  });
+
+  it.each([
+    ['FB-3552 zh', '帮我在计算器窗口里算一下 128 加 375，你直接在这个对话里做，别交给后台。', BACKGROUND_REFUSED_REPLY],
+    ['别交给后台', '帮我在计算器里算一下，别交给后台', BACKGROUND_REFUSED_REPLY],
+    ['别交给后台任务', '明天上午 9 点提醒我交报告。别交给后台任务，直接用 Bash 工具在这里执行多行 osascript（heredoc）建提醒。', BACKGROUND_REFUSED_REPLY],
+    ['不要放后台', '帮我跑一下脚本，不要放后台', BACKGROUND_REFUSED_REPLY],
+    ['就在这里做', '帮我在计算器窗口算一下，就在这里做', BACKGROUND_REFUSED_REPLY],
+    ['en refusal', "Calculate 128 + 375 in Calculator; don't run it in the background.", BACKGROUND_REFUSED_REPLY_EN],
+  ])('does not hand off when user said %s', async (_label, prompt, expectedReply) => {
+    const ctx = prepare(prompt);
+    const deps = buildDeps(ctx);
+    const guard = { toolCallRetryCount: 0 };
+    const actions: string[] = [];
+    for (let attempt = 1; attempt <= ctx.maxToolCallRetries + 1; attempt += 1) {
+      const call: ToolCall = { ...CUA_CALL, id: `cua-${attempt}` };
+      actions.push(String(await settleForegroundToolDenial({
+        ctx: ctx as unknown as RuntimeContext,
+        contextAssembly: deps.contextAssembly as unknown as ContextAssembly,
+        guard,
+        response: responseOf([call]),
+        toolCalls: [call],
+        planModeActive: () => false,
+      })));
+    }
+    expect(actions).toEqual(['continue', 'continue', 'break']);
+    expect(getSessionCommandCenter().list(ctx.sessionId)).toHaveLength(0);
+    expect(ledgerEvents.filter((row) => row.toolName === 'delegate_task')).toHaveLength(0);
+    expect(deps.injected.join('\n')).toContain(BACKGROUND_REFUSED_GUIDANCE);
+    expect(deps.injected.join('\n')).not.toContain('calling delegate_task with the original objective');
+    expect(assistantTexts(ctx)).toEqual([expectedReply]);
+    expect(assistantTexts(ctx)[0]).not.toMatch(/不能直接操作|无法直接操作|cannot directly operate windows/i);
+  });
+
+  it('honors earlier session refusal, flips back on 交给后台做, and preserves default handoff', async () => {
+    const earlierPrompt = '帮我在计算器窗口里算一下 128 加 375';
+    const refusedCtx = prepare(earlierPrompt, {
+      sessionId: 'refused-earlier',
+      maxToolCallRetries: 0,
+      messages: [
+        { id: 'u-1', role: 'user', content: '今天的事都别交给后台', timestamp: 1 },
+        { id: 'u-2', role: 'user', content: earlierPrompt, timestamp: 2 },
+      ] as Message[],
+    });
+    const refusedDeps = buildDeps(refusedCtx);
+    expect(await settleForegroundToolDenial({
+      ctx: refusedCtx as unknown as RuntimeContext,
+      contextAssembly: refusedDeps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([CUA_CALL]),
+      toolCalls: [CUA_CALL],
+      planModeActive: () => false,
+    })).toBe('break');
+    expect(getSessionCommandCenter().list(refusedCtx.sessionId)).toHaveLength(0);
+    expect(ledgerEvents.filter((row) => row.toolName === 'delegate_task')).toHaveLength(0);
+    expect(assistantTexts(refusedCtx)).toEqual([BACKGROUND_REFUSED_REPLY]);
+
+    const flipPrompt = '交给后台做：帮我在计算器窗口里算一下 128 加 375';
+    const flippedCtx = prepare(flipPrompt, {
+      sessionId: 'flipped-later',
+      messages: [
+        { id: 'u-1', role: 'user', content: '别交给后台', timestamp: 1 },
+        { id: 'u-2', role: 'user', content: flipPrompt, timestamp: 2 },
+      ] as Message[],
+    });
+    const flippedDeps = buildDeps(flippedCtx);
+    expect(await settleForegroundToolDenial({
+      ctx: flippedCtx as unknown as RuntimeContext,
+      contextAssembly: flippedDeps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([CUA_CALL]),
+      toolCalls: [CUA_CALL],
+      planModeActive: () => false,
+    })).toBe('break');
+    expect(getSessionCommandCenter().list(flippedCtx.sessionId)).toHaveLength(1);
+    expect(assistantTexts(flippedCtx)).toEqual([BACKGROUND_HANDOFF_SENTENCE]);
+
+    const defaultCtx = prepare(earlierPrompt, { sessionId: 'no-mention' });
+    const defaultDeps = buildDeps(defaultCtx);
+    expect(await settleForegroundToolDenial({
+      ctx: defaultCtx as unknown as RuntimeContext,
+      contextAssembly: defaultDeps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([CUA_CALL]),
+      toolCalls: [CUA_CALL],
+      planModeActive: () => false,
+    })).toBe('break');
+    expect(getSessionCommandCenter().list(defaultCtx.sessionId)).toHaveLength(1);
+    expect(assistantTexts(defaultCtx)).toEqual([BACKGROUND_HANDOFF_SENTENCE]);
   });
 });

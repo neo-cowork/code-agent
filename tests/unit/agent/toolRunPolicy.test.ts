@@ -18,12 +18,19 @@ vi.mock(import('../../../src/host/services/infra/logger'), async (importOriginal
 vi.mock('../../../src/host/observability/posthogNode', () => ({ trackNode: vi.fn() }));
 
 const {
+  canHandOffToBackground,
   filterToolsByRunPolicy,
   filterToolsByRunPolicyObserved,
   isToolDeniedForRun,
   deniedToolRetryGuidance,
   deniedToolFinalReply,
 } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+const { backgroundPreferenceOf } = await import('../../../src/host/prompts/systemReminders');
+const {
+  BACKGROUND_REFUSED_GUIDANCE,
+  BACKGROUND_REFUSED_REPLY,
+  BACKGROUND_REFUSED_REPLY_EN,
+} = await import('../../../src/host/services/commandCenter/delegationGuidance');
 const { buildGuestChannelAccessNote } = await import('../../../src/host/channels/channelGuestToolPolicy');
 const { CHANNEL_REPLY_STYLE_INSTRUCTION } = await import('../../../src/host/channels/channelReplyBrevity');
 const { wrapWithTurnSystemContext } = await import('../../../src/shared/utils/turnScaffold');
@@ -540,6 +547,60 @@ describe('toolRunPolicy', () => {
       }));
       expect(reply).toContain('你现在是访客身份');
       expect(reply).not.toContain('后台任务');
+    });
+
+    it('用户拒绝后台时返回专用解释与下一步，且「交给后台做」能把偏好翻回 requested', () => {
+      expect(backgroundPreferenceOf('交给后台做')).toBe('requested');
+      expect(backgroundPreferenceOf('run it in the background')).toBe('requested');
+      expect(backgroundPreferenceOf('分别在后台跑')).toBe('requested');
+      expect(backgroundPreferenceOf('特别说明：请在后台任务里做')).toBe('requested');
+      expect(backgroundPreferenceOf('就在这里做个确认，主体交给后台做')).toBe('requested');
+
+      expect(backgroundPreferenceOf('别交给后台')).toBe('refused');
+      expect(backgroundPreferenceOf('这份报告别交给后台')).toBe('refused');
+      expect(backgroundPreferenceOf('不要放后台')).toBe('refused');
+      expect(backgroundPreferenceOf('就在这里做')).toBe('refused');
+      expect(backgroundPreferenceOf('就在这儿做')).toBe('refused');
+      expect(backgroundPreferenceOf('直接在这个对话里做')).toBe('refused');
+      expect(backgroundPreferenceOf('就在这个对话里做')).toBe('refused');
+      expect(backgroundPreferenceOf("don't run it in the background")).toBe('refused');
+      expect(backgroundPreferenceOf('do it right here in this chat')).toBe('refused');
+      expect(backgroundPreferenceOf('handle it in this conversation')).toBe('refused');
+
+      expect(backgroundPreferenceOf('帮我查一下今天的新闻')).toBeNull();
+      expect(backgroundPreferenceOf('导出管理后台数据，不要交给后台管理员')).toBeNull();
+      expect(backgroundPreferenceOf('Summarize what we have done so far in this conversation.')).toBeNull();
+
+      const fgZh = {
+        foregroundToolFace: true,
+        unattendedTurn: false,
+        allowedToolNames: ['Read', 'delegate_task'],
+        turn: { runUserPrompt: '帮我在计算器窗口里算一下 128 加 375，你直接在这个对话里做，别交给后台。' },
+      } as any;
+      expect(canHandOffToBackground(fgZh)).toBe(false);
+      expect(deniedToolRetryGuidance(fgZh)).toBe(BACKGROUND_REFUSED_GUIDANCE);
+      expect(deniedToolFinalReply(fgZh)).toBe(BACKGROUND_REFUSED_REPLY);
+
+      const fgEn = {
+        ...fgZh,
+        turn: { runUserPrompt: "Click Calculator and compute 128 + 375, don't hand it to the background." },
+      } as any;
+      expect(canHandOffToBackground(fgEn)).toBe(false);
+      expect(deniedToolFinalReply(fgEn)).toBe(BACKGROUND_REFUSED_REPLY_EN);
+
+      // Rewound and meta user messages must not trigger refusal.
+      const withMetaAndRewound = {
+        foregroundToolFace: true,
+        unattendedTurn: false,
+        allowedToolNames: ['Read', 'delegate_task'],
+        turn: { runUserPrompt: '帮我在计算器窗口里算一下 128 加 375' },
+        messages: [
+          { id: 'm1', role: 'user', content: '别交给后台', isMeta: true },
+          { id: 'm2', role: 'user', content: '别交给后台', visibility: 'rewound' },
+          { id: 'm3', role: 'user', content: '帮我在计算器窗口里算一下 128 加 375' },
+        ],
+      } as any;
+      expect(canHandOffToBackground(withMetaAndRewound)).toBe(true);
     });
   });
 });
