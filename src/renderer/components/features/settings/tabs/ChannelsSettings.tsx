@@ -22,6 +22,8 @@ import { FormField, Input } from '../../../composites/FormField';
 import { Button, Modal } from '../../../primitives';
 import { SettingsDetails, SettingsPage, SettingsSection } from '../SettingsLayout';
 import { createLogger } from '../../../../utils/logger';
+import { CHANNEL_CREDENTIAL_PLACEHOLDER } from '@shared/constants/channelCredentials';
+import { ChannelHttpApiKey } from './ChannelHttpApiKey';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { normalizeChannelAccountsPayload } from './channelAccountsPayload';
 import type {
@@ -233,9 +235,8 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({
   const [apiPort, setApiPort] = useState(
     (account?.config as HttpApiChannelConfig)?.port?.toString() || '8080'
   );
-  const [apiKey, setApiKey] = useState(
-    (account?.config as HttpApiChannelConfig)?.apiKey || crypto.randomUUID().replace(/-/g, '')
-  );
+  const hasHttpCredential = (account?.config as HttpApiChannelConfig)?.apiKey === CHANNEL_CREDENTIAL_PLACEHOLDER;
+  const [apiKey, setApiKey] = useState('');
   const [enableCors, setEnableCors] = useState(
     (account?.config as HttpApiChannelConfig)?.enableCors ?? true
   );
@@ -243,17 +244,17 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({
   // 飞书配置
   const larkLikeConfig = account?.config as FeishuChannelConfig | LarkChannelConfig | undefined;
   const [appId, setAppId] = useState(larkLikeConfig?.appId || '');
-  const [appSecret, setAppSecret] = useState(larkLikeConfig?.appSecret || '');
-  const [encryptKey, setEncryptKey] = useState(larkLikeConfig?.encryptKey || '');
-  const [verificationToken, setVerificationToken] = useState(larkLikeConfig?.verificationToken || '');
+  const hasAppCredential = larkLikeConfig?.appSecret === CHANNEL_CREDENTIAL_PLACEHOLDER;
+  const [appSecret, setAppSecret] = useState('');
+  const [encryptKey, setEncryptKey] = useState('');
+  const [verificationToken, setVerificationToken] = useState('');
   const [webhookPort, setWebhookPort] = useState(larkLikeConfig?.webhookPort?.toString() || '3200');
   const [useWebSocket, setUseWebSocket] = useState(larkLikeConfig?.useWebSocket ?? true);
   const [outboundTargets, setOutboundTargets] = useState(larkLikeConfig?.outboundAllowlist?.join(', ') || '');
 
   // Telegram 配置
-  const [botToken, setBotToken] = useState(
-    (account?.config as TelegramChannelConfig)?.botToken || ''
-  );
+  const hasBotToken = (account?.config as TelegramChannelConfig)?.botToken === CHANNEL_CREDENTIAL_PLACEHOLDER;
+  const [botToken, setBotToken] = useState('');
   const [tgProxyUrl, setTgProxyUrl] = useState(
     (account?.config as TelegramChannelConfig)?.proxyUrl || ''
   );
@@ -285,7 +286,7 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({
     e.preventDefault();
 
     const nextErrors = validateChannelForm(
-      { name, type, appId, appCredential: appSecret, botToken },
+      { name, type, appId, appCredential: appSecret, botToken, hasAppCredential, hasBotToken },
       {
         port: channelText.modal.portInvalidError,
         name: channelText.modal.nameRequiredError,
@@ -309,6 +310,7 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({
       type,
       apiPort,
       httpCredential: apiKey,
+      hasHttpCredential,
       enableCors,
       appId,
       appCredential: appSecret,
@@ -423,7 +425,7 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                   className="w-full px-3 py-2 bg-zinc-700 border border-zinc-700 rounded-lg text-zinc-200 text-sm focus:outline-hidden focus:border-badge-accent"
-                  placeholder={channelText.modal.apiKeyPlaceholder}
+                  placeholder={hasHttpCredential ? channelText.modal.credentialSet : channelText.modal.apiKeyPlaceholder}
                 />
               </div>
               <div className="flex items-center gap-2">
@@ -454,7 +456,9 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({
                 placeholder="cli_xxxxxxxxxx"
               />
               <ChannelRequiredField
-                label="App Secret"
+                label={channelText.modal.appSecretLabel}
+                required={!hasAppCredential}
+                placeholder={hasAppCredential ? channelText.modal.credentialSet : undefined}
                 error={errors.appCredential}
                 id={`${formId}-app-secret`}
                 inputRef={appSecretInputRef}
@@ -502,18 +506,20 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({
                 <>
                   <div>
                     <label className="block text-sm text-zinc-400 mb-1">{channelText.modal.encryptKeyLabel}</label>
-                    <input
+                    <Input
                       type={showSecrets ? 'text' : 'password'}
                       value={encryptKey}
+                      placeholder={larkLikeConfig?.encryptKey === CHANNEL_CREDENTIAL_PLACEHOLDER ? channelText.modal.credentialSet : undefined}
                       onChange={(e) => setEncryptKey(e.target.value)}
                       className="w-full px-3 py-2 bg-zinc-700 border border-zinc-700 rounded-lg text-zinc-200 text-sm focus:outline-hidden focus:border-badge-accent"
                     />
                   </div>
                   <div>
                     <label className="block text-sm text-zinc-400 mb-1">{channelText.modal.verificationTokenLabel}</label>
-                    <input
+                    <Input
                       type={showSecrets ? 'text' : 'password'}
                       value={verificationToken}
+                      placeholder={larkLikeConfig?.verificationToken === CHANNEL_CREDENTIAL_PLACEHOLDER ? channelText.modal.credentialSet : undefined}
                       onChange={(e) => setVerificationToken(e.target.value)}
                       className="w-full px-3 py-2 bg-zinc-700 border border-zinc-700 rounded-lg text-zinc-200 text-sm focus:outline-hidden focus:border-badge-accent"
                     />
@@ -546,7 +552,8 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({
           {type === 'telegram' && (
             <>
               <ChannelRequiredField
-                label="Bot Token"
+                label={channelText.modal.botTokenLabel}
+                required={!hasBotToken}
                 error={errors.botToken}
                 id={`${formId}-bot-token`}
                 inputRef={botTokenInputRef}
@@ -557,7 +564,7 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({
                 onToggleSensitiveValue={() => setShowSecrets(!showSecrets)}
                 showSensitiveValueLabel={channelText.modal.showToken}
                 hideSensitiveValueLabel={channelText.modal.hideToken}
-                placeholder={channelText.modal.botTokenPlaceholder}
+                placeholder={hasBotToken ? channelText.modal.credentialSet : channelText.modal.botTokenPlaceholder}
               />
               <div>
                 <label className="block text-sm text-zinc-400 mb-1">{channelText.modal.proxyUrlLabel}</label>
@@ -709,14 +716,16 @@ export const ChannelsSettings: React.FC = () => {
   const handleSave = async (data: { name: string; type: ChannelType; config: ChannelAccountConfig }) => {
     try {
       if (editingAccount) {
-        await ipcService.invoke(IPC_CHANNELS.CHANNEL_UPDATE_ACCOUNT, {
+        const account = await ipcService.invoke(IPC_CHANNELS.CHANNEL_UPDATE_ACCOUNT, {
           id: editingAccount.id,
           name: data.name,
           config: data.config,
         });
+        if (!account) throw new Error('Channel account update failed');
         setMessage({ type: 'success', text: channelText.toast.updated });
       } else {
-        await ipcService.invoke(IPC_CHANNELS.CHANNEL_ADD_ACCOUNT, data);
+        const account = await ipcService.invoke(IPC_CHANNELS.CHANNEL_ADD_ACCOUNT, data);
+        if (!account) throw new Error('Channel account creation failed');
         setMessage({ type: 'success', text: channelText.toast.added });
       }
       setShowModal(false);
@@ -949,26 +958,8 @@ export const ChannelsSettings: React.FC = () => {
 
                       <div className="min-w-0 text-xs text-zinc-400">
                         <div className="truncate">{getChannelConfigSummary(account, channelText.configSummary)}</div>
-                        {account.type === 'http-api' && (
-                          <div className="mt-1 flex items-center gap-2">
-                            <span className="truncate font-mono text-zinc-500">
-                              {t.settings.model.connection.apiKey} {(account.config as HttpApiChannelConfig).apiKey?.substring(0, 8)}...
-                            </span>
-                            <button
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                const key = (account.config as HttpApiChannelConfig).apiKey;
-                                if (key) {
-                                  navigator.clipboard.writeText(key);
-                                  setMessage({ type: 'success', text: channelText.toast.apiKeyCopied });
-                                }
-                              }}
-                              className="shrink-0 text-badge-accent transition-colors hover:text-badge-accent"
-                              title={channelText.actions.copyApiKey}
-                            >
-                              {channelText.actions.copy}
-                            </button>
-                          </div>
+                        {account.config.type === 'http-api' && account.config.apiKey === CHANNEL_CREDENTIAL_PLACEHOLDER && (
+                          <ChannelHttpApiKey accountId={account.id} onResult={setMessage} />
                         )}
                       </div>
 

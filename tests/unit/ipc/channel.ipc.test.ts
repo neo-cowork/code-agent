@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChannelInboxItem } from '../../../src/shared/contract/channel';
+import type { ChannelAccount, ChannelAccountConfig, ChannelInboxItem } from '../../../src/shared/contract/channel';
+import { CHANNEL_CREDENTIAL_PLACEHOLDER } from '../../../src/shared/constants/channelCredentials';
 import { CHANNEL_CHANNELS } from '../../../src/shared/ipc/channels';
 
 const channelState = vi.hoisted(() => {
@@ -17,6 +18,7 @@ const channelState = vi.hoisted(() => {
       }
     },
     getAccounts: vi.fn(),
+    getAccount: vi.fn(),
     getRegisteredChannelTypes: vi.fn(),
     getChannelMeta: vi.fn(),
     getInboxItems: vi.fn(),
@@ -117,6 +119,75 @@ describe('channel.ipc inbox handlers', () => {
     await expect(ipc.invoke(CHANNEL_CHANNELS.CONNECT_ACCOUNT, 'account-1')).resolves.toEqual({ success: true });
     expect(channelState.manager.updateAccount).toHaveBeenCalledWith('account-1', { enabled: true });
     expect(channelState.manager.updateAccount.mock.invocationCallOrder[0]).toBeLessThan(channelState.manager.connectAccount.mock.invocationCallOrder[0]);
+  });
+
+  const accountCredentials = [
+    { type: 'http-api', port: 8080, apiKey: 'fixture-http-key' },
+    { type: 'feishu', appId: 'feishu-id', appSecret: 'fixture-feishu-secret', encryptKey: 'fixture-feishu-encryption', verificationToken: 'fixture-feishu-verification' },
+    { type: 'lark', appId: 'lark-id', appSecret: 'fixture-lark-secret', encryptKey: 'fixture-lark-encryption', verificationToken: 'fixture-lark-verification' },
+    { type: 'telegram', botToken: 'fixture-telegram-token' },
+  ] satisfies ChannelAccountConfig[];
+
+  it.each(accountCredentials)('$type strips every credential from add, update, list and accounts_changed', async (config) => {
+    const ipc = createMockIpcMain();
+    const mainWindow = createMainWindow();
+    registerChannelHandlers(ipc.ipcHost as never, () => mainWindow as never);
+    const account: ChannelAccount = {
+      id: 'account-1', name: 'Fixture bot', type: config.type, config,
+      status: 'disconnected', enabled: true, createdAt: 1,
+    };
+    channelState.manager.addAccount.mockResolvedValue(account);
+    channelState.manager.getAccounts.mockReturnValue([account]);
+    channelState.manager.getAccount.mockReturnValue(account);
+    channelState.manager.updateAccount.mockResolvedValue(account);
+
+    const credentials = Object.entries(config).filter(([, value]) =>
+      typeof value === 'string' && value.startsWith('fixture-'));
+    const masked = Object.fromEntries(credentials.map(([field]) => [field, CHANNEL_CREDENTIAL_PLACEHOLDER]));
+    const expected = { ...account, config: { ...config, ...masked } };
+    const added = await ipc.invoke(CHANNEL_CHANNELS.ADD_ACCOUNT, { name: account.name, type: account.type, config });
+    expect(added).toEqual(expected);
+    expect(channelState.manager.addAccount).toHaveBeenCalledWith(account.name, account.type, config, undefined);
+
+    const kept = Object.fromEntries(credentials.map(([field], index) =>
+      [field, index === 0 ? CHANNEL_CREDENTIAL_PLACEHOLDER : index === 1 ? '' : undefined]));
+    const updated = await ipc.invoke(CHANNEL_CHANNELS.UPDATE_ACCOUNT, {
+      id: account.id, name: 'Renamed bot', config: { type: config.type, ...kept },
+    });
+    expect(channelState.manager.updateAccount).toHaveBeenCalledWith(account.id, {
+      name: 'Renamed bot', config: { type: config.type }, enabled: undefined, defaultAgentId: undefined,
+    });
+    expect(updated).toEqual(expected);
+
+    const listed = await ipc.invoke(CHANNEL_CHANNELS.LIST_ACCOUNTS);
+    expect(listed).toEqual([expected]);
+    channelState.manager.emit('accounts_changed', [account]);
+    expect(mainWindow.webContents.send).toHaveBeenCalledWith(CHANNEL_CHANNELS.ACCOUNTS_CHANGED, [expected]);
+    for (const [field, plaintext] of credentials) {
+      expect(JSON.stringify([added, updated, listed, mainWindow.webContents.send.mock.calls])).not.toContain(plaintext);
+      expect(account.config).toHaveProperty(field, plaintext);
+    }
+  });
+
+  it('reveals only the selected HTTP API key and forwards replacements to the store', async () => {
+    const ipc = createMockIpcMain();
+    registerChannelHandlers(ipc.ipcHost as never, () => null);
+    channelState.manager.getAccount
+      .mockReturnValueOnce({ type: 'http-api', config: { type: 'http-api', apiKey: 'fixture-http-key' } })
+      .mockReturnValueOnce({ type: 'telegram', config: { type: 'telegram', botToken: 'fixture-telegram-token' } });
+    await expect(ipc.invoke(CHANNEL_CHANNELS.GET_HTTP_API_KEY, 'http-id')).resolves.toBe('fixture-http-key');
+    await expect(ipc.invoke(CHANNEL_CHANNELS.GET_HTTP_API_KEY, 'tg-id')).resolves.toBeNull();
+    await expect(ipc.invoke(CHANNEL_CHANNELS.GET_HTTP_API_KEY, 'missing')).resolves.toBeNull();
+
+    channelState.manager.getAccount.mockReturnValueOnce({ type: 'http-api' });
+    await ipc.invoke(CHANNEL_CHANNELS.UPDATE_ACCOUNT, { id: 'http-id', config: { apiKey: '' } });
+    expect(channelState.manager.updateAccount).toHaveBeenLastCalledWith('http-id', expect.objectContaining({ config: {} }));
+
+    channelState.manager.getAccount.mockReturnValueOnce({ type: 'http-api' });
+    await ipc.invoke(CHANNEL_CHANNELS.UPDATE_ACCOUNT, { id: 'http-id', config: { apiKey: 'fixture-replacement' } });
+    expect(channelState.manager.updateAccount).toHaveBeenLastCalledWith('http-id', expect.objectContaining({
+      config: { apiKey: 'fixture-replacement' },
+    }));
   });
 
   it('persists disabled after successful user Disconnect', async () => {
