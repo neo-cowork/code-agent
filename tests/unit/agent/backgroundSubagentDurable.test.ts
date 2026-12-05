@@ -48,6 +48,7 @@ vi.mock('../../../src/host/services/infra/notificationService', () => ({
   notificationService: { notifyNeedsInput: questionDb.notify },
 }));
 
+import { createLogger } from '../../../src/host/services/infra/logger';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 vi.mock('../../../src/host/platform', async (importOriginal) => {
@@ -128,7 +129,7 @@ describe('BackgroundSubagent durable ledger (N-BGSPAWN-DURABLE)', () => {
 
   it('persists a live helper question and reminds only once before settling the answer', async () => {
     const { db } = createStack();
-    applySchema(db, console);
+    applySchema(db, createLogger('BackgroundQuestionSchemaTest'));
     const repo = new PendingApprovalRepository(db);
     const sessionId = 'question-reminder-session';
     const helper = getBackgroundSubagentRegistry();
@@ -169,7 +170,7 @@ describe('BackgroundSubagent durable ledger (N-BGSPAWN-DURABLE)', () => {
 
   it('hydrates fresh questions, expires old rows and releases the interrupted record only when dismissed', async () => {
     const { db, repository, ledger } = createStack('question-old-process');
-    applySchema(db, console);
+    applySchema(db, createLogger('BackgroundQuestionSchemaTest'));
     const repo = new PendingApprovalRepository(db);
     const sessionId = 'question-recovery-session';
     questionDb.current = { repo, sessionId };

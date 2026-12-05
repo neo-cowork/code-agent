@@ -112,7 +112,11 @@ function finishQuestion(entry: RecoveredQuestion, outcome: 'handoff' | 'dismisse
   });
   if (hasRecoveredQuestion(request.agentId)) return;
   if (outcome !== 'handoff' && !entry.repo.hasRecoveredQuestionDisposition(request.agentId, 'handoff')) {
-    const record = completionFor(entry);
+    const completion = completionFor(entry);
+    const disposition = outcome === 'dismissed'
+      ? 'The helper asked the question before the restart. The user dismissed the question after the restart.'
+      : 'The helper asked the question before the restart. The question expired unanswered.';
+    const record = { ...completion, content: `${completion.content}\n${disposition}` };
     const registry = getBackgroundSubagentRegistry();
     registry.restoreCompletionNotifications([record]);
     scheduleBackgroundSubagentIdleWake(record);

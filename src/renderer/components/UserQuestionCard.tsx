@@ -569,14 +569,16 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
 
         {/* 底部：跳过原因（可选）+ 动作行 */}
         <div className="px-4 pb-3">
-          <input
-            type="text"
-            value={declineReason}
-            onChange={(e) => setDeclineReason(e.target.value)}
-            placeholder={t.userQuestion.declineReasonPlaceholder}
-            aria-label={t.userQuestion.declineReasonLabel}
-            className="w-full px-2 py-1.5 text-sm bg-zinc-800 border border-zinc-700 rounded text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info"
-          />
+          {!helperStopped && (
+            <input
+              type="text"
+              value={declineReason}
+              onChange={(e) => setDeclineReason(e.target.value)}
+              placeholder={t.userQuestion.declineReasonPlaceholder}
+              aria-label={t.userQuestion.declineReasonLabel}
+              className="w-full px-2 py-1.5 text-sm bg-zinc-800 border border-zinc-700 rounded text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info"
+            />
+          )}
           <div className={`mt-2.5 flex items-center gap-2 ${agentId ? 'flex-wrap' : ''}`}>
             <Button
               size="sm"
