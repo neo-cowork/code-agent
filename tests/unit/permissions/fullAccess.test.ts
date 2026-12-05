@@ -4,6 +4,8 @@ import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { registerProtocolTool, unregisterProtocolTool } from '../../../src/host/tools/protocolToolRegistration';
+import { mailSendSchema } from '../../../src/host/tools/modules/connectors/mailSend.schema';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { resolveToolPermissionClassification } from '../../../src/host/tools/toolPermissionClassification';
 import type { PermissionMode } from '../../../src/host/permissions/modes';
@@ -18,9 +20,15 @@ describe('Full access on the ToolExecutor permission path', () => {
   let workspace: string;
   let outsideHome: string;
   const resolver = getToolResolver();
+  let registeredMailSend = false;
 
   beforeAll(async () => {
-    getProtocolRegistry();
+    // Linux CI omits the native connector. Register its real definition only for this fixture.
+    if (!getProtocolRegistry().has(mailSendSchema.name)) {
+      registerProtocolTool(mailSendSchema, async () =>
+        (await import('../../../src/host/tools/modules/connectors/mailSend')).mailSendModule);
+      registeredMailSend = true;
+    }
     homeFixture = await fs.mkdtemp(path.join(os.homedir(), '.neo-full-access-test-'));
     outsideHome = await fs.mkdtemp(path.join(os.tmpdir(), 'neo-full-access-test-'));
     workspace = path.join(homeFixture, 'workspace');
@@ -33,6 +41,7 @@ describe('Full access on the ToolExecutor permission path', () => {
   afterEach(() => vi.restoreAllMocks());
 
   afterAll(async () => {
+    if (registeredMailSend) unregisterProtocolTool(mailSendSchema.name);
     await Promise.all([homeFixture, outsideHome].map((folder) => fs.rm(folder, { recursive: true, force: true })));
   });
 
@@ -74,7 +83,7 @@ describe('Full access on the ToolExecutor permission path', () => {
       expect(requestPermission).toHaveBeenCalledTimes(1);
       expect(requestPermission.mock.calls[0]?.[0]).toMatchObject({ reasonCode: expectedReason, forceConfirm: true });
       if (mode === 'bypassPermissions') {
-        expect(requestPermission.mock.calls[0]?.[0].reason).toBe(permissionReasonText(expectedReason, 'en'));
+        expect(requestPermission.mock.calls[0]?.[0].reason).toBe(permissionReasonText(expectedReason));
       }
       expect(dispatch).not.toHaveBeenCalled();
       expect(executed.success).toBe(false);
