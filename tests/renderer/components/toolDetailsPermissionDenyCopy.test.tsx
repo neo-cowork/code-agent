@@ -511,6 +511,7 @@ describe('denial copy regressions for completed read-only rejection and private 
     expect(visible).toContain('Blocked by your permission deny rule');
     expect(visible).toMatch(/do not retry/i);
     expect(visible).toContain('Settings');
+    expect(visible).toContain('Do not repeat absolute paths, tool names, or rule patterns in the user-facing reply.');
     expect(visible).not.toContain(path.dirname(target));
     expect(visible).not.toContain('Write(');
     const serialized = serializeToolResultsForModel([{ ...result, toolCallId: 'rule-denied' }]);
