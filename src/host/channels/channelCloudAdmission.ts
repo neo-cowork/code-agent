@@ -91,6 +91,7 @@ function encodeChannelCloudRunPayload(input: {
       sender: message.sender,
       context: message.context,
       content: message.content,
+      forwardSpeakerLabels: message.forwardSpeakerLabels,
       attachments: message.attachments?.map((attachment) => ({ ...attachment })),
       timestamp: message.timestamp,
       mentions: message.mentions,
