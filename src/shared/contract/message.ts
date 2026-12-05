@@ -508,6 +508,8 @@ export interface MessageMetadata {
     outcome: 'completed' | 'failed';
     title?: string;
   };
+  /** A forwarded mail's result stays in this conversation because the expert cannot send mail. */
+  mailForwardReplyWithheld?: true;
   /** Persisted receipt after the user confirms an existing expert edit. */
   roleEditReceipt?: {
     roleId: string;
