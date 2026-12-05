@@ -49,7 +49,6 @@ export function readCronMemoryOutcome(
   messages: CronRunArtifactContext['messages'],
   permissionDenied: CronPermissionDeniedMarker | undefined,
 ): { memorySaved?: true; declinedMemorySave?: CronPermissionDeniedMarker; readFinding?: string } {
-  if (digest.notDone) return {};
   const calls = new Map(messages.flatMap((message) => message.toolCalls ?? []).map((call) => [call.id, call]));
   let readSucceeded = false;
   let saveDeclinedAfterRead = false;
@@ -71,7 +70,7 @@ export function readCronMemoryOutcome(
       }
     }
   }
-  if (memorySaved && !otherSucceeded && !permissionDenied) return { memorySaved: true };
+  if (!digest.notDone && memorySaved && !otherSucceeded && !permissionDenied) return { memorySaved: true };
   if (!saveDeclinedAfterRead || permissionDenied?.count !== 1
     || permissionDenied.steps[0]?.reason !== 'user') return {};
 

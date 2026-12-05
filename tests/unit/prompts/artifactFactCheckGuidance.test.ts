@@ -133,9 +133,11 @@ vi.mock('../../../src/host/agent/runtime/contextAssembly/modeInjection', () => (
 import { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
 import {
   ARTIFACT_TASK_BRIEF_PROMPT,
+  DESIGN_CLARIFICATION_PROMPT,
   GAME_ARTIFACT_CONTRACT_PROMPT,
   needsArtifactTaskBrief,
   needsGameArtifactContract,
+  needsGenerativeUI,
 } from '../../../src/host/prompts/builder';
 
 const FACT_CHECK_HEADING = 'Fact-check rules:';
@@ -309,6 +311,20 @@ describe('artifact fact-check guidance', () => {
     expect(systemPrompt).toContain(FACT_CHECK_HEADING);
     expect(systemPrompt).toContain('Memory notes are not verified topic evidence');
     expect(systemPrompt).not.toContain('## Game Artifact Contract');
+  });
+
+  it.each([
+    'make me an event poster',
+    'design a one-page product launch flyer for our new tea brand, warm and minimal',
+  ])('adds design clarification alongside the artifact brief for "%s"', async (message) => {
+    expect(needsGenerativeUI(message)).toBe(true);
+    const context = buildRuntimeContext({ messages: [buildMessage('user-design', message)] });
+    const modelMessages = await new ContextAssembly(context as never).buildModelMessages();
+
+    expect(modelMessages[0].content).toContain('## Artifact Task Brief');
+    expect(modelMessages.some(({ content }) => (
+      typeof content === 'string' && content.includes(String(DESIGN_CLARIFICATION_PROMPT))
+    ))).toBe(true);
   });
 
   it('does not inject fact-check rules when needsArtifactTaskBrief does not match', async () => {

@@ -88,8 +88,9 @@ vi.mock('../../../src/host/prompts/builder', () => ({
   buildDynamicPromptV2: vi.fn(),
   buildEnhancedPrompt: vi.fn(),
   needsGenerativeUI: vi.fn().mockReturnValue(false),
+  needsPrintDesign: () => false,
   GENERATIVE_UI_PROMPT: 'generative ui prompt',
-  QUESTION_FORM_PROMPT: 'question form prompt',
+  DESIGN_CLARIFICATION_PROMPT: 'design clarification prompt',
   ARTIFACT_TASK_BRIEF_PROMPT: 'ARTIFACT_BRIEF_MARKER',
   needsArtifactTaskBrief: vi.fn((message: string) => /生成|create|build|write|implement/i.test(message)),
 }));
@@ -1226,7 +1227,7 @@ describe('ContextAssembly.buildModelMessages()', () => {
     expect(modelMessages[0].content).not.toContain('<repo_map>');
     expect(modelMessages[0].content).not.toContain('<recent_conversations>');
     expect(modelMessages[0].content).not.toContain('generative ui prompt');
-    expect(modelMessages[0].content).not.toContain('question form prompt');
+    expect(modelMessages[0].content).not.toContain('design clarification prompt');
     expect(modelMessages[0].content).not.toContain('<deferred-tools>');
     expect(estimateTokens(modelMessages[0].content as string)).toBeLessThanOrEqual(MAX_SYSTEM_PROMPT_TOKENS);
     expect(buildSessionMetadataBlock).not.toHaveBeenCalled();

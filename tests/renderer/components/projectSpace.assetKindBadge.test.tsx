@@ -23,7 +23,6 @@ const ARTIFACT_KIND_COVERAGE = {
   generative_ui: true,
   neo_ui: true,
   mermaid: true,
-  question_form: true,
   file: true,
   generic_html: true,
   web_snapshot: true,
