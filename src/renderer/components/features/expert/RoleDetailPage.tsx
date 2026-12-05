@@ -251,18 +251,17 @@ const VisualEditor: React.FC<{
     setBusy(true);
     setError(null);
     try {
-      await updateRoleVisual(roleId, {
+      const saved = await updateRoleVisual(roleId, {
         ...visual,
         displayName: visual.displayName?.trim(),
         profession: visual.profession?.trim(),
         tags: (visual.tags ?? []).map((value) => value.trim()).filter(Boolean),
         quickPrompts: (visual.quickPrompts ?? []).map((value) => value.trim()).filter(Boolean),
       });
-      useRoleLabelsStore.getState().setRoleLabel({
-        roleId,
-        displayName: visual.displayName?.trim(),
-        profession: visual.profession?.trim(),
-      });
+      // Label from what the host kept, not the form: built-in experts keep their own name.
+      if (saved) {
+        useRoleLabelsStore.getState().setRoleLabel({ roleId, displayName: saved.displayName, profession: saved.profession });
+      }
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
