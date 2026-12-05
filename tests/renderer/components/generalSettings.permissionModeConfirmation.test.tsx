@@ -47,7 +47,7 @@ describe('GeneralSettings permission mode confirmation', () => {
     fireEvent.click(switchButtonFor('完全访问权限'));
 
     expect(screen.getByRole('dialog').textContent).toContain(
-      '已跳过所有确认：Neo 会直接修改或删除文件、运行命令、联网，包括工作文件夹以外的文件。用完请切回「每次先问我」。',
+      'Neo 仍会在修改受保护的设置文件、写入个人文件夹以外的位置或发送邮件和消息前询问你。修改或删除普通文件可能无需确认，系统仍可能拦下部分命令。只在你信任当前任务且文件有备份时使用。',
     );
     expect(invoke).not.toHaveBeenCalled();
 

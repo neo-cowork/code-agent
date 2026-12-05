@@ -2,7 +2,7 @@
 // PROTECTED_WRITE_PATHS 熔断
 // ============================================================================
 // 受保护路径的写入永远不被 allow 规则、Skill 预批、classifier W1、acceptEdits
-// 放行；命中一律强制 ask + forceConfirm。只有 bypassPermissions 档放行。
+// 放行；命中一律强制 ask + forceConfirm，完全访问权限也保留确认。
 // 不变量锚：受保护路径不被 allow 放行。
 // ============================================================================
 
@@ -19,6 +19,7 @@ vi.mock('../../src/host/tools/shell/dynamicDescription', () => ({
 import { getToolCache } from '../../src/host/services/infra/toolCache';
 import { getProtocolRegistry } from '../../src/host/tools/protocolRegistry';
 import { ToolExecutor } from '../../src/host/tools/toolExecutor';
+import { PermissionRequestReason } from '../../src/shared/contract/permission';
 import type { PermissionRequestData } from '../../src/host/tools/types';
 import { getPolicyEngine, resetPolicyEngine } from '../../src/host/permissions/policyEngine';
 import {
@@ -216,7 +217,7 @@ describe('PROTECTED_WRITE_PATHS fuse', () => {
     }
   });
 
-  it('bypassPermissions 档仍放行新增受保护路径（该档语义不变）', async () => {
+  it('bypassPermissions 档仍确认项目及用户的受保护文件', async () => {
     for (const target of gapTargets()) {
       permissionRequests = [];
       await fs.mkdir(path.dirname(target), { recursive: true });
@@ -232,13 +233,14 @@ describe('PROTECTED_WRITE_PATHS fuse', () => {
         { file_path: target, content: 'bypass-ok' },
         { sessionId: `protected-write-bypass-gap-${path.basename(target)}`, preApprovedTools: new Set(['Write']) },
       );
-      expect(permissionRequests, `bypassPermissions must still write ${target}`).toHaveLength(0);
-      expect(result.success).toBe(true);
-      expect(await fs.readFile(target, 'utf8')).toBe('bypass-ok');
+      expect(permissionRequests).toHaveLength(1);
+      expect(permissionRequests[0]).toMatchObject({ forceConfirm: true, reasonCode: PermissionRequestReason.ProtectedSettingsWrite });
+      expect(result.success).toBe(false);
+      expect(existsSync(target)).toBe(false);
     }
   });
 
-  it('bypassPermissions 档仍放行受保护路径（该档语义不变）', async () => {
+  it('bypassPermissions 档确认写入 Neo 设置文件', async () => {
     const target = path.join(dataDir, 'settings.json');
     const executor = buildExecutor({
       permissionModeOverride: 'bypassPermissions',
@@ -252,9 +254,10 @@ describe('PROTECTED_WRITE_PATHS fuse', () => {
       { file_path: target, content: 'bypass-ok' },
       { sessionId: 'protected-write-bypass', preApprovedTools: new Set(['Write']) },
     );
-    expect(permissionRequests).toHaveLength(0);
-    expect(result.success).toBe(true);
-    expect(await fs.readFile(target, 'utf8')).toBe('bypass-ok');
+    expect(permissionRequests).toHaveLength(1);
+    expect(permissionRequests[0]).toMatchObject({ forceConfirm: true, reasonCode: PermissionRequestReason.ProtectedSettingsWrite });
+    expect(result.success).toBe(false);
+    expect(existsSync(target)).toBe(false);
   });
 
   it('acceptEdits 档不能把受保护路径升成免确认', async () => {

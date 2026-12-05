@@ -9,6 +9,7 @@ import { resolveToolWriteTargets } from '../../../src/host/tools/writeTargets';
 import { excelAutomateSchema } from '../../../src/host/tools/modules/excel/excelAutomate.schema';
 import { mustAskUnderAcceptEdits } from '../../../src/host/tools/externalSideEffect';
 import type { PermissionMode } from '../../../src/host/permissions/modes';
+import { PermissionRequestReason } from '../../../src/shared/contract/permission';
 import { EXCEL_READ_ACTIONS } from '../../../src/shared/constants/excelActions';
 
 vi.mock('../../../src/host/cron/cronWriteGrant', async (original) => ({
@@ -78,8 +79,10 @@ describe('Excel action policy through production classification', () => {
       expect(actual.decision).toBe(decision);
       if (resolved && decision === 'ask') expect(actual.hostReason?.metadata?.path).toBe(fs.existsSync(path.dirname(resolved)) ? path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved)) : resolved);
     });
-    it(`${action} keeps boundary ask under full access`, async () => {
-      expect((await production({ action, [key]: '~/Desktop/no-grant.xlsx' }, workspace, 'bypassPermissions')).decision).toBe('ask');
+    it(`${action} releases writes inside home and keeps confirmation outside home in full access`, async () => {
+      expect((await production({ action, [key]: '~/Desktop/summary.xlsx' }, workspace, 'bypassPermissions')).decision).toBe('approve');
+      expect(await production({ action, [key]: path.join(outside, 'summary.xlsx') }, workspace, 'bypassPermissions'))
+        .toMatchObject({ decision: 'ask', reasonCode: PermissionRequestReason.FileWriteOutsideHome });
     });
   }
   it('missing edit target asks', async () => {

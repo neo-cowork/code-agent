@@ -321,14 +321,22 @@ describe('explicit task output directory authorization', () => {
     const args = { file_path: path.join(virtualRoot, 'minutes.md'), content: '# minutes' };
     const context = { sessionId: SESSION, permissionMode: 'bypassPermissions' as const, workingDirectory: directory, workspaceRoot: directory };
     const otherContext = { ...context, sessionId: 'other-session' };
+    const classifyForMode = () => resolveToolPermissionClassification({
+      sessionId: SESSION, sessionPermissionMode: 'bypassPermissions',
+      executionToolName: 'Write', policyToolName: 'Write', params: args, permissionLevel: 'write',
+      workingDirectory: directory, workspaceRoot: directory, permStartTime: Date.now(),
+      policyForcesConfirmation: false, readOnlyForcesConfirmation: false, boundaryViolation: undefined,
+    });
     await task(`输出目录：${virtualRoot}`, async () => {
       expect(await classifier.classify('Write', args, context)).toMatchObject({ decision: 'approve', bypassCache: true });
+      expect(await classifyForMode()).toMatchObject({ decision: 'approve' });
       await withTaskOutputDirectory({ sessionId: 'other-session', userText: '请整理会议纪要', internal: false }, async () => {
         expect(await classifier.classify('Write', args, otherContext)).toMatchObject({ decision: 'ask', trustBoundary: true });
       });
       expect(await classifier.classify('Write', args, context)).toMatchObject({ decision: 'approve', bypassCache: true });
     });
     expect(await classifier.classify('Write', args, otherContext)).toMatchObject({ decision: 'ask', trustBoundary: true, cached: false });
+    expect(await classifyForMode()).toMatchObject({ decision: 'ask', reasonCode: 'file_write_outside_home' });
   });
 
   it('rejects symlink escapes and root retargets while retaining the frozen directory', async () => {
@@ -351,7 +359,6 @@ describe('explicit task output directory authorization', () => {
     { tool: 'Bash', params: { command: 'git push origin main' }, level: 'execute', mode: 'bypassPermissions' },
     { tool: 'Bash', params: { command: './bash -c "echo ok"' }, level: 'execute', mode: 'bypassPermissions' },
     { tool: 'Bash', params: { command: 'cat ~/.aws/credentials' }, level: 'execute', mode: 'bypassPermissions' },
-    { tool: 'mail_send', params: {}, level: 'write', mode: 'bypassPermissions' },
     { tool: 'Write', params: { content: '# notes' }, level: 'write', mode: 'acceptEdits' },
   ] as const)('preserves baseline auto-approval for $mode $tool $params', async ({ tool, params, level, mode }) => {
     // A virtual non-temp destination exercises the real outside-workspace rule without writing there.

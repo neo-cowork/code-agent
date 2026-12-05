@@ -1,3 +1,5 @@
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // N-PTCEXEC：PTC（Code Mode）执行侧的承重契约。
@@ -167,7 +169,7 @@ describe('ToolExecutor 嵌套工具再入口（PTC 执行侧）', () => {
     });
 
     await executor.execute('workflow', { script: 'noop' }, { sessionId: 's1' });
-    const result = await contexts[0].executeTool!('write_file', { file_path: '/tmp/x', content: 'y' });
+    const result = await contexts[0].executeTool!('write_file', { file_path: path.join(os.homedir(), 'ptc-nested-write.txt'), content: 'y' });
 
     expect(result.success).toBe(true);
     expect(requestPermission).not.toHaveBeenCalled();

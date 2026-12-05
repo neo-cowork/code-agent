@@ -3,7 +3,7 @@ import { materializeExcelGenerateOutput, resolveExcelWriteTargets } from './modu
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ClassificationContext, ClassificationResult } from './permissionClassifier';
-import { createHostReason, HostReasonCode } from '../../shared/contract/permission';
+import { createHostReason, HostReasonCode, PermissionRequestReason } from '../../shared/contract/permission';
 import { createTraceStep } from '../security/decisionTraceBuilder';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
 import { isPathWithinRoot } from '../runtime/workspaceScope';
@@ -13,8 +13,10 @@ import { GENERATOR_WRITE_TOOLS, writeTargetPathOf } from './writeTargetPath';
 import { resolveToolWriteTargets } from './writeTargets';
 import { connectorWriteAskClassification } from './connectorTokenWrite';
 import { isNonLocalWriteTool, requiresScheduleWriteGrant } from '../cron/cronWriteGrant';
-import { isTaskOutputPathAuthorized } from '../permissions/taskOutputDirectory';
+import { isTaskOutputPathAuthorized, taskOutputDirectoryForShell } from '../permissions/taskOutputDirectory';
 import { directiveMemoryGrantSkipsOutsideProjectAsk } from '../memory/directiveMemoryOutsideWriteExemption';
+import { isExternalSideEffectTool } from './externalSideEffect';
+import { isBashToolName } from './toolNames';
 import { expandTilde } from './utils/resolveInputPath';
 
 // 写入工具名映射
@@ -53,6 +55,67 @@ export function isTaskOutputFileWriteAuthorized(toolName: string, args: Record<s
   return WRITE_TOOLS.has(toolName) && Boolean(target && isTaskOutputPathAuthorized({
     sessionId: context.sessionId, mode: context.permissionMode, target, cwd: context.workingDirectory,
   }));
+}
+
+/** Keep the full-access filesystem checks on canonical write destinations. */
+export function fullAccessConfirmationReason(
+  toolName: string,
+  params: Record<string, unknown>,
+  context: ClassificationContext,
+  canonicalTargets?: readonly string[],
+) {
+  if (context.permissionMode !== 'bypassPermissions') return undefined;
+  if (isExternalSideEffectTool(toolName)) return PermissionRequestReason.OutboundSend;
+  if (context.permissionLevel === 'read'
+    || (toolName === 'ExcelAutomate' && EXCEL_READ_ACTIONS.has(String(params.action ?? '')))) return undefined;
+  const definition = context.toolDefinition;
+  const targets = canonicalTargets ?? (definition
+    ? resolveToolWriteTargets({ definition, params, workingDirectory: context.workingDirectory }).targets
+    : []);
+  return fullAccessFileWriteReason(toolName, params, context, targets);
+}
+
+function fullAccessFileWriteReason(
+  toolName: string,
+  params: Record<string, unknown>,
+  context: ClassificationContext,
+  protectedTargets: readonly string[],
+): PermissionRequestReason.ProtectedSettingsWrite | PermissionRequestReason.FileWriteOutsideHome | undefined {
+  const { toolDefinition: definition, workingDirectory } = context;
+  const rawTarget = WRITE_TOOLS.has(toolName) ? writeTargetPathOf(toolName, params) : undefined;
+  const lexicalTarget = rawTarget ? classifiedWritePath(toolName, rawTarget, workingDirectory) : undefined;
+  const excelUsesWorkingDirectory = toolName === 'ExcelAutomate'
+    && params.action === 'generate' && params.output_path === undefined;
+  const localTargets = excelUsesWorkingDirectory ? [workingDirectory]
+    : toolName === 'ExcelAutomate' ? resolveExcelWriteTargets(params, workingDirectory)
+      : lexicalTarget ? [lexicalTarget] : [];
+  const canonicalTargets = localTargets.map((target) => resolveCanonicalRunPath(target));
+  const declaredTargets = definition ? resolveToolWriteTargets({
+    definition,
+    params: lexicalTarget && LITERAL_TILDE_WRITE_TOOLS.has(toolName) ? { ...params, file_path: lexicalTarget } : params,
+    workingDirectory,
+    declaredOnly: true,
+  }).targets : [];
+  const targets = [...canonicalTargets, ...declaredTargets];
+  const projectRoot = context.workspaceRoot ?? workingDirectory;
+  // An atomic write can replace the link itself. Check the protected filename
+  // as well as its destination before releasing the write.
+  if ([...new Set([...localTargets, ...protectedTargets, ...targets])]
+    .some((target) => isProtectedWritePath(target, { projectRoot, homeDir: CANONICAL_HOME_DIR }))) {
+    return PermissionRequestReason.ProtectedSettingsWrite;
+  }
+  const shell = isBashToolName(toolName);
+  const outsideHome = targets.filter((target) =>
+    !(shell && target === os.devNull) && !isPathWithinRoot(target, CANONICAL_HOME_DIR));
+  if (!outsideHome.length) return undefined;
+  const shellGrant = shell && typeof params.command === 'string'
+    ? taskOutputDirectoryForShell(context.sessionId, 'bypassPermissions', params.command)
+    : undefined;
+  const authorized = outsideHome.every((target) => shellGrant
+    ? isPathWithinRoot(target, shellGrant)
+    : Boolean(lexicalTarget && canonicalTargets.includes(target)
+      && isTaskOutputFileWriteAuthorized(toolName, { file_path: lexicalTarget }, context)));
+  return authorized ? undefined : PermissionRequestReason.FileWriteOutsideHome;
 }
 
 // 生成器类写入工具的路径是可选参数：缺省时产物落在会话工作目录（resolveInputPath

@@ -13,7 +13,7 @@ import { createLogger } from '../services/infra/logger';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import type { DecisionStep } from '../../shared/contract/decisionTrace';
-import { createHostReason, HostReasonCode, type HostReasonPayload } from '../../shared/contract/permission';
+import { createHostReason, HostReasonCode, type HostReasonPayload, type PermissionRequestReason } from '../../shared/contract/permission';
 import { createTraceStep } from '../security/decisionTraceBuilder';
 import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
 import {
@@ -63,6 +63,7 @@ export interface ClassificationResult {
   decision: PermissionDecision;
   /** Host→renderer 的稳定原因载荷；reason 仅供 host 内部日志兼容。 */
   hostReason?: HostReasonPayload;
+  reasonCode?: PermissionRequestReason;
   reason: string;
   confidence: number; // 0-1
   cached: boolean;

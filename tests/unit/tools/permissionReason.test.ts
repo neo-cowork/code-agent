@@ -72,7 +72,7 @@ describe('permissionReasonText 枚举文案映射', () => {
     // 锁定枚举规模，未来新增值会让此断言提示同步补文案 + 分类
     // （N-CUA-SCREEN-GUARDS-SENSITIVE-PROBE-FU2：6→7，新增 SensitiveStepHandback，
     //  文案已在 permissionReasonText 补齐——敏感步骤交回用户）
-    expect(codes.length).toBe(7);
+    expect(codes).toHaveLength(10);
   });
 });
 
