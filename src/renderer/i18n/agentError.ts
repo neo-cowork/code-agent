@@ -113,6 +113,7 @@ const hostReasonEn: typeof hostReasonZh = {
 
 export const agentErrorZh = {
   agentError: {
+    deniedActionPrefix: '',
     ariaLabel: '运行失败',
     backgroundContinuing: { one: '后台还有 {count} 个代理在继续，完成后会告诉你', other: '后台还有 {count} 个代理在继续，完成后会告诉你' },
     rateLimitedInline: '模型服务商限流，稍后重试',
@@ -241,6 +242,7 @@ export const agentErrorZh = {
 
 export const agentErrorEn: typeof agentErrorZh = {
   agentError: {
+    deniedActionPrefix: 'the request to ',
     ariaLabel: 'Run failed',
     backgroundContinuing: { one: '{count} agent is still working in the background. I’ll let you know when it finishes.', other: '{count} agents are still working in the background. I’ll let you know when they finish.' },
     rateLimitedInline: 'Model provider rate limit reached. Retry in a moment',

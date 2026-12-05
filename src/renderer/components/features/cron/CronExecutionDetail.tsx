@@ -5,9 +5,13 @@ import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedReason } 
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '@shared/constants/cronErrors';
 import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import { CRON_MEMORY_SAVE_DECLINED, CRON_MEMORY_CHANGE_ACTION, CRON_MEMORY_SAVED } from '@shared/i18n/cronMemoryOutcome';
-import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
+import {
+  cronPermissionDeniedRunSentence,
+  isCronPermissionDeniedMarker,
+} from '@shared/cronPermissionDenied';
 import { readableCronRunText } from '@shared/cronRunMessage';
 import {
+  isReplayableUnattendedDenial,
   readDeniedApprovalReplays,
   readUnattendedApprovalDenials,
 } from '@shared/cronDeniedApprovalReplay';
@@ -158,6 +162,9 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     ? (execution.result as { permissionDenied?: unknown }).permissionDenied
     : undefined;
   const permissionDenied = isCronPermissionDeniedMarker(deniedCandidate) ? deniedCandidate : undefined;
+  const unattendedDenials = readUnattendedApprovalDenials(execution.result);
+  const showPermissionDeniedSection = permissionDenied != null
+    && !(permissionDenied.partialReport && unattendedDenials.some(isReplayableUnattendedDenial));
   const memoryOutcome = execution.status === 'completed' && runsOn !== 'cloud'
     ? resultView.memoryOutcome : undefined;
   const wakeSkip = wakeSkipSentence(execution, {
@@ -267,7 +274,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           className="mx-1 mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-badge-warning/30 bg-amber-500/5 px-3 py-2"
           data-testid="cron-exec-detail-awaiting-approval-hint"
         >
-          <span className="text-xs text-zinc-400">{awaitingApprovalLabel(cc, awaitingRun) ?? cc.awaitingApprovalHint}</span>
+          <span className="text-xs text-zinc-400">{awaitingApprovalLabel(cc, awaitingRun, t) ?? cc.awaitingApprovalHint}</span>
           <Button
             type="button"
             variant="primary"
@@ -354,10 +361,14 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           </p>
         </section>
       )}
-      {permissionDenied && (
+      {showPermissionDeniedSection && permissionDenied && (
         <section className="mt-4" data-testid="cron-permission-denied-detail">
           <h5 className="mb-2 text-xs font-medium uppercase tracking-wide text-badge-warning">{cc.permissionDeniedTitle}</h5>
-          {permissionDenied.steps.map((step, index) => {
+          {permissionDenied.partialReport ? (
+            <p className="text-sm text-zinc-100" data-testid="cron-permission-denied-sentence">
+              {cronPermissionDeniedRunSentence(permissionDenied, language === 'en' ? 'en' : 'zh')}
+            </p>
+          ) : permissionDenied.steps.map((step, index) => {
             const labels = t.receiptPresentation.humanToolLabels;
             const label = step.tool === 'MemoryWrite' ? CRON_MEMORY_CHANGE_ACTION[language]
               : step.summary === step.tool
@@ -503,7 +514,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
         )}
         <DeniedApprovalReplaySection
           executionId={execution.id}
-          denials={readUnattendedApprovalDenials(execution.result)}
+          denials={unattendedDenials}
           replays={readDeniedApprovalReplays(execution.result)}
           onReplayed={() => {
             void useCronStore.getState().loadRecentExecutions();
