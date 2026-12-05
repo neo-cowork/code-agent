@@ -15,7 +15,6 @@ import type {
   ModelConfig,
 } from '../../shared/contract';
 import type { AgentRunOptions, ResearchUserSettings } from '../research/types';
-import { CHANNEL_REPLY_STYLE_INSTRUCTION } from '../channels/channelReplyBrevity';
 import { shouldDeliverAgentEvent } from '../protocol/events/eventFilter';
 import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun';
 import { AgentLoop } from './agentLoop';
@@ -58,7 +57,7 @@ import { getUserPresenceToolNames } from '../tools/dispatch/toolDefinitions';
 import { OrchestratorRunSettings } from './orchestratorRunSettings';
 import { OrchestratorMessageHistory } from './orchestratorMessageHistory';
 import { OrchestratorPermissionIsland } from './orchestratorPermissions';
-import { applyTurnSystemContext, buildLiveVoicePermissionNotice } from './orchestratorTurnContext';
+import { applyTurnSystemContext, buildChannelReplyStyleContext, buildLiveVoicePermissionNotice } from './orchestratorTurnContext';
 import {
   resolveExplicitAgentRouting,
   syncAutoAgentDAGStatus,
@@ -303,7 +302,7 @@ export class AgentOrchestrator {
       runOptions = withMissingAttachmentTurnSystemContext(
         {
           ...(options ?? { mode: 'normal' as const }),
-          turnSystemContext: [...(options?.turnSystemContext ?? []), CHANNEL_REPLY_STYLE_INSTRUCTION],
+          turnSystemContext: [...(options?.turnSystemContext ?? []), ...buildChannelReplyStyleContext(messageMetadata.channel.platform, content)],
         },
         {
           sessionId: sessionId ?? 'channel',
