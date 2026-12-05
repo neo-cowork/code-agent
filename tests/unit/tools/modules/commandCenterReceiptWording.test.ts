@@ -12,6 +12,7 @@ import {
   executeSteerTask,
 } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
+import { serializeToolResultsForModel } from '../../../../src/host/tools/toolResultMessageContent';
 
 // FB-740：steer_task / cancel_task 的回执是模型读到的工具结果，原文「终态回流」被模型转述给了用户。
 // 回执保留「完成/停下要以后台结果为准」的约束，只换成日常说法。
@@ -89,6 +90,35 @@ describe('steer_task / cancel_task receipts in plain words', () => {
 
     expect(steered).toEqual({ ok: true, output: '已把新要求投递给「待办」；它是否完成仍以后台结果回来为准。' });
     expect(steered.ok ? steered.output : '').not.toMatch(JARGON);
+  });
+
+  // 交接说明是模型读完派活回执才写的，审批卡出没出由后台那次调用决定（没有项目文件夹的对话里
+  // request_directory 不出卡）。真跑里交接说明连着三跑让用户「等审批卡确认」，卡从未出现。
+  it('tells the model, outside the stored receipt, not to make the user wait for an approval card that has not appeared', async () => {
+    const session = 'session-receipts';
+    const receipt = await executeDelegateTask({
+      title: '把 3 份会议笔记整理成本周待办清单',
+      short_name: '待办',
+      lane_key: 'todo-list',
+      submission_key: 'sub-receipt-guidance',
+      prompt: '整理本周待办清单',
+    }, toolContext(session), allow);
+    if (!receipt.ok) throw new Error(`delegate_task was refused: ${receipt.error}`);
+
+    const guidance = '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：不要让用户去等或确认一张还没出现的审批卡。';
+    // 用户可见的回执原文只有事实；指引走 meta.modelGuidance，模型侧拼接时领在回执前面。
+    expect(receipt.meta?.modelGuidance).toBe(guidance);
+    expect(receipt.output).not.toContain(guidance);
+    expect(receipt.meta?.sessionTask).toEqual({
+      outcome: 'accepted',
+      tasks: [{ shortName: '待办', status: 'running' }],
+    });
+    // 落进工具消息的是执行器整理过的形状（meta → metadata），模型读的是它的序列化结果。
+    const [modelVisible] = JSON.parse(serializeToolResultsForModel([
+      { toolCallId: 'call-receipt-guidance', success: true, output: receipt.output, metadata: receipt.meta },
+    ]));
+    expect(modelVisible.output).toBe(`${guidance}\n\n${receipt.output}`);
+    expect(modelVisible.metadata).not.toHaveProperty('modelGuidance');
   });
 
   it('says the task is being stopped and only the background result confirms it stopped', async () => {

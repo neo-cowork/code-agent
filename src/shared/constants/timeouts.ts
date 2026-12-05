@@ -555,6 +555,8 @@ export const CANCELLATION_TIMEOUTS = {
   ROUTE_SETTLE_WAIT: 15_000,
   /** `/api/cancel` 终态轮询间隔 */
   ROUTE_SETTLE_POLL: 50,
+  /** Release queued Stop intent when the original HTTP request never arrives. */
+  BACKGROUND_STOP_ADMISSION_TIMEOUT: 10 * 60_000,
   /**
    * 用户 Stop 时等待会话后台任务收线的上限（须小于验收口径的 3 s）。
    * 超时只 warn 未收线的任务 id，不阻塞前台取消返回。
