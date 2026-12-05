@@ -28,6 +28,7 @@ import { extractDreamCandidatesFromRecentMessages } from '../../../../src/host/s
 import { extractDistillSignalsFromRecentMessages } from '../../../../src/host/services/skills/distillService';
 import { generateContextSuggestions } from '../../../../src/host/services/core/promptSuggestions';
 import { toPlainTaskGoal } from '../../../../src/shared/utils/plainTaskGoal';
+import { readOriginUserMessage } from '../../../../src/host/services/delegation/delegationToolRuntime';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 
 const store = vi.hoisted(() => ({ db: undefined as unknown, sessions: undefined as unknown }));
@@ -243,6 +244,8 @@ describe('delegate_task brief and wake notice are archived with a relayed-input 
     for (const candidate of dream) expectNoInternalText('memory candidate', candidate.content);
     const signals = await extractDistillSignalsFromRecentMessages({ sessions: [session], messagesBySession: recent, now: Date.now() });
     for (const signal of signals) expectNoInternalText('skill signal', signal.content);
+    // delegate_session's clarify guard reads "the user's message that started this turn": a relayed brief falls back to the user's words.
+    expect(readOriginUserMessage(db, 'chat-session', briefRow.id)).toBe(USER_WORDS);
     quick.prompts = [];
     await generateContextSuggestions(repo().getMessages('chat-session'));
     expect(quick.prompts.length).toBeGreaterThan(0);
