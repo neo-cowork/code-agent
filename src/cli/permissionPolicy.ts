@@ -21,7 +21,7 @@ import { getDenialRegistry } from '../host/security/denialRegistry';
 import { resolveBackgroundWorkspaceAuthority } from '../host/runtime/workspaceAuthority';
 import { createLogger } from '../host/services/infra/logger';
 
-const logger = createLogger('CLI-PermissionPolicy');
+const logger = createLogger('CLI-PermissionPolicy', { fileOnly: true });
 
 /** CLI 侧颗粒度权限档。chat/TTY 默认 auto；ask 恢复「每条都弹卡」。 */
 export type CLIPermissionMode = 'auto' | 'ask';
@@ -86,7 +86,9 @@ export function createCLIPermissionHandler(
     if (options.dangerouslySkipPermissions) {
       // ADR-067 D3：bypass 不豁免 peer 转述——skip 档没有审批 UI，peer 消息触发的
       // 写/执行一律 fail-closed（与无人值守闸同一语义），不许被逃生门静默放行。
-      if (request.details?.triggeredByAgentMessage) {
+      const peerTrigger = request.details?.triggeredByAgentMessage as { senderAgentId?: string } | undefined;
+      if (peerTrigger) {
+        logger.info('Peer-triggered operation requires confirmation', { senderAgentId: peerTrigger.senderAgentId });
         warn(
           options.getLanguage?.() === 'en'
             ? 'This action came from another assistant and needs your approval. Start it yourself in a session where you can approve it.'
@@ -160,7 +162,7 @@ async function decideAutoMode(
   options: CLIPermissionPolicyOptions,
 ): Promise<PermissionAskResult> {
   const deny = (reason: string): PermissionAskResult => {
-    logger.debug('Automatic permission denied', { reason });
+    logger.info('Automatic permission denied', { reason });
     return {
       approved: false,
       denialSource: 'no-approval-ui',
@@ -198,7 +200,6 @@ async function decideAutoMode(
     return deny(`classifier decision ${classification.decision}: ${classification.reason}`);
   } catch (error) {
     // 分类器抛错 ≠ 判 ask：故障一律 fail-closed。
-    logger.error('Permission classification failed', error);
-    return deny('classification failed');
+    return deny(`classification failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }

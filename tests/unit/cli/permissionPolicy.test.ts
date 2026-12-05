@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { WriteStream } from 'node:fs';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -253,6 +254,10 @@ describe('createCLIPermissionHandler --permission-mode auto', () => {
     const diagnostic = 'classifier diagnostic for this test';
     const classify = vi.spyOn(getPermissionClassifier(), 'classify');
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logWrite = vi.spyOn(WriteStream.prototype, 'write');
+    vi.stubEnv('CODE_AGENT_CLI_MODE', 'true');
+    vi.stubEnv('CODE_AGENT_WEB_MODE', undefined);
+    vi.stubEnv('DEBUG', undefined);
     try {
       if (outcome === 'denied') {
         classify.mockResolvedValueOnce({ decision: 'deny', reason: diagnostic, confidence: 1, cached: false });
@@ -268,20 +273,14 @@ describe('createCLIPermissionHandler --permission-mode auto', () => {
       expect(result.message).not.toContain(diagnostic);
       expect(result.message).not.toMatch(/--dangerously-skip-permissions|--permission-mode|CLI|headless|GUI|启动参数/i);
       expect(warn).toHaveBeenCalledTimes(1);
-      if (outcome === 'denied') {
-        expect(stderr).toHaveBeenCalledWith(
-          expect.stringContaining('Automatic permission denied'),
-          { reason: `classifier decision deny: ${diagnostic}` },
-        );
-      } else {
-        expect(stderr).toHaveBeenCalledWith(
-          expect.stringContaining('Permission classification failed'),
-          expect.objectContaining({ errorMessage: diagnostic }),
-        );
-      }
+      const reason = outcome === 'denied' ? 'classifier decision deny' : 'classification failed';
+      expect(logWrite).toHaveBeenCalledWith(expect.stringContaining(`${reason}: ${diagnostic}`));
+      expect(stderr).not.toHaveBeenCalled();
     } finally {
       classify.mockRestore();
       stderr.mockRestore();
+      logWrite.mockRestore();
+      vi.unstubAllEnvs();
     }
   });
 
