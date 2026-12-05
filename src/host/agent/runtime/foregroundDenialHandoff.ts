@@ -164,6 +164,22 @@ const SHORT_NAME_MAX_LATIN = 24;
 const ENGLISH_OBJECT_END = /\b(?:to|at|from|in|under|into|on|with|of|for|before|after|then|and|exists?|contains?)\b/i;
 const ENGLISH_FILLER_WORD = /^(?:a|an|the|this|that|my|your|it|if|whether)$/i;
 
+const CHINESE_RESUME_REPLY = /^(?:(?:好了|好的|可以了|继续|接着|弄好了|登好了|登录好了|搞定|完成了)[\s\p{P}]*)+$/u;
+const ENGLISH_RESUME_TOKEN = /\b(?:ok|okay|done|continue|go\s+on|carry\s+on|resume|ready|i['’]m\s+in|logged\s+in|signed\s+in)\b/giu;
+
+function isShortResumeReply(userText: string): boolean {
+  const text = userText.trim();
+  if (text.search(HANDOFF_PATH) !== -1) return false;
+
+  const compactLength = [...text.replace(/[\s\p{P}]/gu, '')].length;
+  if (compactLength <= 20 && CHINESE_RESUME_REPLY.test(text.replace(/^[\s\p{P}]+/u, ''))) return true;
+
+  const wordCount = text.match(/\p{sc=Latin}+(?:['’]\p{sc=Latin}+)*/gu)?.length ?? 0;
+  return (compactLength <= 20 || wordCount <= 8)
+    && wordCount > 0
+    && text.replace(ENGLISH_RESUME_TOKEN, '').replace(/[\s\p{P}]/gu, '') === '';
+}
+
 function fallbackHandoffName(): string {
   return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
 }
@@ -302,7 +318,7 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
       : null;
     let earlierRequest = '';
     let plan = userText;
-    if (parked) {
+    if (parked && isShortResumeReply(userText)) {
       const earlier = ctx.messages.findLast((message) => (
         message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp < parked.keptAt
       ));
@@ -311,6 +327,8 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
         + `${JSON.stringify(parked.title)} <${parked.url}>. Read that page with browser actions (the window is reused) `
         + 'and finish the earlier request from what it shows now. Do not navigate again and do not fetch the page '
         + 'with shell commands or any other way.';
+    } else if (parked) {
+      logger.info('Parked browser window not attached: new request', { sessionId: ctx.sessionId });
     }
     plan += bouncedExcelNote(handedOffCalls);
     const title = handoffTitle(earlierRequest || userText);
