@@ -458,7 +458,7 @@ function createMockContext(overrides: Partial<RuntimeContext> = {}): RuntimeCont
     hookMessageBuffer: { append: vi.fn(), flush: vi.fn().mockReturnValue([]) } as any,
     messageHistoryCompressor: { compress: vi.fn() } as any,
     autoCompressor: { compress: vi.fn() } as any,
-    control: ControlState.forTest(),
+    control: ControlState.forTest({ runAbortController: new AbortController() }),
     contextHealth: ContextHealthState.forTest(),
     autoApprovePlan: false,
     enableHooks: false,
@@ -543,11 +543,11 @@ beforeEach(() => {
 
 describe('首轮 <repeated_workarounds> 脚手架与分析类消费者的边界', () => {
   it('judge 只拿用户原话：小模型的任务文本里不得出现注入块（N-CAP-NOTICE-LEAK 真机泄漏点）', async () => {
-    const { runtime } = createRuntime();
+    const { ctx, runtime } = createRuntime();
     await runtime.initializeRun(firstTurnWrappedMessage());
 
     expect(judgeMocks.judge).toHaveBeenCalledTimes(1);
-    expect(judgeMocks.judge).toHaveBeenCalledWith(USER_REQUEST);
+    expect(judgeMocks.judge).toHaveBeenCalledWith(USER_REQUEST, ctx.control.runAbortController?.signal);
   });
 
   it('goalTracker.initialize 只拿用户原话：注入块首行不得成为被周期重注入的「目标」', async () => {
@@ -603,7 +603,7 @@ describe('首轮 <repeated_workarounds> 脚手架与分析类消费者的边界'
     const { ctx, runtime } = createRuntime();
     await runtime.initializeRun(USER_REQUEST);
 
-    expect(judgeMocks.judge).toHaveBeenCalledWith(USER_REQUEST);
+    expect(judgeMocks.judge).toHaveBeenCalledWith(USER_REQUEST, ctx.control.runAbortController?.signal);
     expect(ctx.goalTracker.initialize).toHaveBeenCalledWith(USER_REQUEST);
   });
   it('图片批注 / 截图带的隐藏 <appshot> 块不进目标与分析入口：goalTracker/judge 只拿可见文字（任务面板与成员条不再露原始块）', async () => {
@@ -616,7 +616,7 @@ describe('首轮 <repeated_workarounds> 脚手架与分析类消费者的边界'
     expect(goalArg).not.toContain('<appshot');
     expect(goalArg).not.toContain('Appshot');
     expect(goalArg).toBe(visible);
-    expect(judgeMocks.judge).toHaveBeenCalledWith(visible);
+    expect(judgeMocks.judge).toHaveBeenCalledWith(visible, ctx.control.runAbortController?.signal);
   });
 });
 

@@ -2,15 +2,17 @@
 // VoiceInputSettings - composer voice input settings
 // ============================================================================
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, Check, Cloud, Cpu, Mic, RotateCcw, SlidersHorizontal, Trash2, Wand2 } from 'lucide-react';
-import { IPC_DOMAINS } from '@shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import type { AppSettings, SpeechInputSettings, SpeechRetainedAudioClearResult, SpeechTranscriptionMode } from '@shared/contract';
+import type { BundledHostCapabilityReadiness } from '@shared/contract/bundledHostCapability';
 import { DEFAULT_SPEECH_INPUT_SETTINGS, VOICE_INPUT_SETTINGS_UPDATED_EVENT } from '@shared/contract';
 import { VOICE_VOCABULARY_MAX_ENTRIES, VOICE_VOCABULARY_MAX_TERM_LENGTH } from '@shared/constants/voice';
 import ipcService from '../../../../services/ipcService';
 import { createLogger } from '../../../../utils/logger';
 import { useI18n } from '../../../../hooks/useI18n';
+import { useAppStore } from '../../../../stores/appStore';
 import { Toggle } from '../../../primitives/Toggle';
 import { Button } from '../../../primitives';
 
@@ -21,7 +23,7 @@ const MODE_OPTIONS: Array<{
   icon: React.ReactNode;
 }> = [
   // 排序 = 推荐顺序：云端自备 key 在前（识别率是这个功能的命根子），
-  // 本地两档排后面并在文案里写明「需自行安装」——小模型够强之前不主推
+  // 本地两档排后面，分别显示本机识别状态
   // （产品负责人 2026-07-27 拍板）。
   {
     id: 'stream',
@@ -67,11 +69,15 @@ export function cleanVocabularyInput(raw: string): string[] {
 export const VoiceInputSettings: React.FC = () => {
   const { t } = useI18n();
   const voiceText = t.settings.voiceInput;
+  const providerName = t.settings.model.providers.qwen.name;
+  const openModelSettings = useAppStore((state) => state.openModelSettings);
   const [settings, setSettings] = useState<SpeechInputSettings>(DEFAULT_SPEECH_INPUT_SETTINGS);
   const [saving, setSaving] = useState(false);
   const [clearingAudio, setClearingAudio] = useState(false);
   const [clearAudioMessage, setClearAudioMessage] = useState<string | null>(null);
   const [vocabularyText, setVocabularyText] = useState('');
+  const [localReadiness, setLocalReadiness] = useState<BundledHostCapabilityReadiness['status'] | null>();
+  const readinessRequest = useRef<Promise<BundledHostCapabilityReadiness['status'] | null> | null>(null);
 
   const vocabularyCount = useMemo(() => cleanVocabularyInput(vocabularyText).length, [vocabularyText]);
 
@@ -94,6 +100,20 @@ export const VoiceInputSettings: React.FC = () => {
       cancelled = true;
     };
   }, [voiceText.loadSettingsFailedLog]);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Reuse the in-flight request when Strict Mode replays this effect.
+    readinessRequest.current ??= Promise.resolve()
+      .then(() => ipcService.invoke(IPC_CHANNELS.CAPABILITY_STATE_READINESS, 'builtin.voice-input'))
+      .then((result) => result?.status ?? null, () => null);
+    void readinessRequest.current.then((status) => {
+      if (!cancelled) setLocalReadiness(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const persist = async (patch: Partial<SpeechInputSettings>) => {
     const next = mergeSpeechSettings({ ...settings, ...patch });
@@ -144,6 +164,9 @@ export const VoiceInputSettings: React.FC = () => {
 
   // 本地模型 / 线程数仅本地档（local-first / local-only）有意义，非本地档置灰
   const isLocalMode = settings.mode === 'local-first' || settings.mode === 'local-only';
+  const localStatus = localReadiness === 'ready' ? voiceText.localReady
+    : localReadiness === null ? voiceText.localCheckUnavailable
+    : undefined;
 
   return (
     <div className="space-y-6">
@@ -162,32 +185,57 @@ export const VoiceInputSettings: React.FC = () => {
 
       <div className="border-t border-zinc-700 pt-4">
         <h3 className="mb-3 text-sm font-medium text-zinc-200">{voiceText.modeTitle}</h3>
-        <div className="grid auto-rows-fr grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3">
           {MODE_OPTIONS.map((option) => {
             const active = settings.mode === option.id;
             const optionText = voiceText.modes[option.id];
+            let status: string | undefined;
+            if (localReadiness !== undefined) {
+              if (option.id === 'local-first') status = localStatus ?? voiceText.localFirstNotReady;
+              if (option.id === 'local-only') status = localStatus ?? voiceText.localOnlyNotReady;
+            }
             return (
-              <button
+              <div
                 key={option.id}
-                type="button"
-                onClick={() => persist({ mode: option.id })}
-                className={`relative flex h-full flex-col rounded-lg border p-3 text-left transition-all ${
+                className={`relative flex flex-col rounded-lg border transition-colors ${
                   active
                     ? 'border-zinc-500 bg-zinc-800/60 ring-1 ring-white/10'
                     : 'border-zinc-700 hover:border-zinc-600 hover:bg-zinc-800'
                 }`}
               >
-                <div className="mb-2 flex h-5 items-center gap-2 text-zinc-300">
-                  {option.icon}
-                  <span className="text-sm font-medium leading-5">{optionText.label}</span>
-                </div>
-                <p className="text-xs leading-5 text-zinc-500">{optionText.description}</p>
-                {active && (
-                  <span className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-zinc-200">
-                    <Check className="h-3 w-3 text-zinc-950" />
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => persist({ mode: option.id })}
+                  className="flex flex-1 flex-col rounded-lg p-3 text-left"
+                >
+                  <span className="mb-2 flex items-center gap-2 pr-5 text-sm font-medium leading-5 text-zinc-300">
+                    {option.icon}
+                    {optionText.label}
                   </span>
+                  <span className="text-xs leading-5 text-zinc-400">
+                    {optionText.description.replace('{provider}', providerName)}
+                  </span>
+                  {status && <span className="mt-2 text-xs leading-5 text-zinc-300">{status}</span>}
+                  {active && (
+                    <span className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-zinc-200">
+                      <Check className="h-3 w-3 text-zinc-950" />
+                    </span>
+                  )}
+                </button>
+                {option.id === 'stream' && (
+                  <div className="px-3 pb-3">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="h-auto max-w-full whitespace-normal py-1.5 text-left"
+                      onClick={() => openModelSettings('qwen')}
+                    >
+                      {voiceText.fillProviderKey.replace('{provider}', providerName)}
+                    </Button>
+                  </div>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>

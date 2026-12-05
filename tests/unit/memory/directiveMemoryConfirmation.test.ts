@@ -109,11 +109,12 @@ describe('requestDirectiveMemoryConfirmation — headless 无交互界面 fail-f
     const error = directiveMemoryConfirmationFailureError({ timedOut: false, headlessNoUi: true });
 
     expect(error).toBe(DIRECTIVE_MEMORY_HEADLESS_NO_UI_ERROR);
-    expect(error).toContain('没有交互确认能力');
+    expect(error).toContain('这次无法显示确认卡，所以还没保存');
+    expect(error).toContain('需要用户本人确认');
     expect(error).toContain('不要重试');
-    // 出路必须可执行：skip flag 或 GUI 交互模式
-    expect(error).toContain('--dangerously-skip-permissions');
-    expect(error).toContain('GUI');
+    expect(error).toContain('不要用 Bash 等其他工具绕过确认');
+    expect(error).toContain('打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」');
+    expect(error).not.toMatch(/--dangerously-skip-permissions|CLI|headless|GUI|启动参数/i);
   });
 
   it('headless 文案与超时/拒绝文案互不相同', () => {
