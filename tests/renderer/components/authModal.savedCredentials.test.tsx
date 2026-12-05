@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { AuthModal } from '../../../src/renderer/components/AuthModal';
 import { useAuthStore } from '../../../src/renderer/stores/authStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -18,10 +18,11 @@ const OWNER = { id: 'u-owner', email: OWNER_EMAIL };
 const SIGNED_IN = { success: true, data: { success: true, user: OWNER } };
 const WRONG_CREDENTIALS = { success: true, data: { success: false, error: 'Invalid login credentials' } };
 
-let invoke: ReturnType<typeof vi.fn>;
+type InvokeFn = (domain: string, action: string, payload?: unknown) => Promise<unknown>;
+let invoke: Mock<InvokeFn>;
 
 function mockDomain(overrides: Record<string, unknown> = {}) {
-  invoke = vi.fn(async (_domain: string, action: string) => {
+  invoke = vi.fn<InvokeFn>(async (_domain, action) => {
     if (action in overrides) return overrides[action];
     if (action === 'getSavedCredentials') return { success: true, data: { email: OWNER_EMAIL, hasSavedPassword: true } };
     if (action === 'signInEmail' || action === 'signInWithSavedCredentials' || action === 'signUpEmail') return SIGNED_IN;
@@ -30,7 +31,7 @@ function mockDomain(overrides: Record<string, unknown> = {}) {
   window.domainAPI = { invoke } as unknown as typeof window.domainAPI;
 }
 
-const actionsCalled = () => invoke.mock.calls.map(([, action]) => action as string);
+const actionsCalled = () => invoke.mock.calls.map(([, action]) => action);
 const emailInput = () => document.querySelector<HTMLInputElement>('input[type="email"]')!;
 const passwordInput = () => document.querySelector<HTMLInputElement>('input[type="password"]')!;
 const rememberBox = () => screen.queryByRole<HTMLInputElement>('checkbox');

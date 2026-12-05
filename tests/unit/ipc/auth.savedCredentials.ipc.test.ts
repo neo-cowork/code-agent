@@ -23,13 +23,9 @@ const h = vi.hoisted(() => ({
   logs: [] as unknown[][],
 }));
 
+// SecureStorage 从 platform 只用 app.getPath('userData')（真形状：名字 → 目录字符串），这里指到隔离临时目录
 vi.mock('../../../src/host/platform', () => ({
-  app: { getPath: () => h.dataDir },
-  safeStorage: {
-    isEncryptionAvailable: () => false,
-    encryptString: (plainText: string) => Buffer.from(plainText),
-    decryptString: (encrypted: Buffer) => encrypted.toString(),
-  },
+  app: { getPath: (_name: string) => h.dataDir },
 }));
 vi.mock('../../../src/host/services', () => ({
   getAuthService: () => ({ signInWithEmail: h.signInWithEmail }),
