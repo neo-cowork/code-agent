@@ -22,12 +22,14 @@ export function getConnectorDeniedRecovery(
   const labels = copy.grid.labels;
   const name = pane === 'calendars' ? labels.calendar : status.id === 'mail' ? labels.mail
     : status.id === 'reminders' ? labels.reminders : status.label ?? status.id;
+  const writeOnly = pane === 'calendars' && status.detailCode === 'calendar_write_only';
   const guidance = pane === 'calendars'
-    ? copy.grid.detailCode[status.detailCode === 'calendar_write_only' ? 'calendar_write_only' : 'calendar_denied']
+    ? copy.grid.detailCode[writeOnly ? 'calendar_write_only' : 'calendar_denied']
     : copy.grid.detailCode.automation_not_authorized.replaceAll('{name}', name);
   const unavailable = t.connectorRecovery.settingsUnavailable[pane];
   return {
     pane,
+    denied: !writeOnly,
     name,
     guidance,
     label: copy.openAutomationSettings,

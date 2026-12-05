@@ -14,7 +14,7 @@ export function ConnectorSystemSettingsButton({
       <Button
         type="button"
         size="sm"
-        variant="secondary"
+        variant="primary"
         onClick={() => {
           setFailed(false);
           void recovery.open().catch(() => setFailed(true));
@@ -22,7 +22,7 @@ export function ConnectorSystemSettingsButton({
       >
         {recovery.label}
       </Button>
-      {failed && <span role="alert" className="block text-xs text-badge-danger">{recovery.unavailable}</span>}
+      {failed && <span role="alert" className="order-last block basis-full text-xs text-badge-danger">{recovery.unavailable}</span>}
     </>
   );
 }

@@ -34,7 +34,7 @@ async function stubConnectorDenials(page: Page, language: Language) {
     actions: ['repair_permissions', 'disconnect', 'remove'],
     capabilities: id === 'calendar' ? ['list_events'] : id === 'mail' ? ['list_mail'] : ['list_reminders'],
     ...id === 'calendar'
-      ? { readiness: 'unchecked', detailCode: 'calendar_denied', settingsPane: 'calendars' }
+      ? { readiness: 'unchecked', settingsPane: 'calendars' }
       : { readiness: 'failed', errorCode: 'not_authorized', detailCode: 'automation_not_authorized' },
   }));
   await page.route('**/api/domain/settings/get', async (route) => {
@@ -59,6 +59,7 @@ async function stubConnectorDenials(page: Page, language: Language) {
 async function assertButton(button: Locator, label: string, shot: string) {
   await expect(button).toBeVisible();
   await expect(button).toHaveText(label);
+  await expect(button).toBeInViewport();
   console.log(`ASSERT ${shot}: button=${JSON.stringify(await button.innerText())} visible=${await button.isVisible()}`);
 }
 
@@ -125,7 +126,7 @@ for (const language of ['zh', 'en'] as const) {
     const grid = page.getByTestId('native-connector-grid-items');
     const settingsButton = (id: typeof connectors[number]) => grid.getByTestId(`native-connector-card-${id}`).getByRole('button', { name: label, exact: true });
     for (const id of connectors) await assertButton(settingsButton(id), label, `connectors-${language}-${id}`);
-    await grid.getByTestId('native-connector-card-calendar').scrollIntoViewIfNeeded();
+    await expect(grid.getByTestId('native-connector-card-calendar')).toContainText(copy.readiness.failed);
     await page.screenshot({ path: join(outputDir, `connectors-${language}.png`) });
     for (const id of connectors) {
       await clickSettings(page, settingsButton(id), id, `connectors-${language}`);

@@ -333,7 +333,7 @@ export const cronCenterZh = {
       regenerateFailed: '没能重新生成链接',
     },
     eventMailAccountLabel: '邮件账号',
-    eventMailAccountPlaceholder: '选择 Mail 里的一个账号',
+    eventMailAccountPlaceholder: '选择“邮件”中的账号',
     eventMailAccountUnavailable: '之前绑定的邮件账号“{value}”已不在列表里。原配置已保留，重新选择后再保存。',
     eventMailboxLabel: '监听邮箱',
     eventMailboxDefaultLabel: '收件箱（默认）',

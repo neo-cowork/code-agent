@@ -719,7 +719,7 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
       stubMailSources({ ok: false, reason: 'not-authorized' });
       render(<CronJobEditor isOpen job={null} onClose={() => undefined} />);
       fireEvent.click(screen.getByText(t.cronCenter.manualConfig));
-      fireEvent.change(controlForLabel(t.editorChrome.scheduleTypeLabel), { target: { value: 'event-mail' } });
+      fireEvent.change(controlForLabel(t.cronCenter.editorChrome.scheduleTypeLabel), { target: { value: 'event-mail' } });
 
       const banner = await screen.findByTestId('cron-event-mail-unavailable');
       expect(banner.querySelector('p')?.textContent).toContain(settingsPath);

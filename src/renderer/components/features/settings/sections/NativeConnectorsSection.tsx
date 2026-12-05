@@ -128,12 +128,8 @@ function nativeDetailText(row: NativeConnectorRow, label: string, text: NativeCo
   return template?.replaceAll('{name}', label);
 }
 
-function isExplicitCalendarDenied(status: ConnectorStatusSummary | undefined): boolean {
-  return status?.detailCode === 'calendar_denied';
-}
-
 function isNativeConnectorFailed(status: ConnectorStatusSummary | undefined): boolean {
-  return status?.readiness === 'failed' || isExplicitCalendarDenied(status);
+  return status?.readiness === 'failed' || getConnectorDeniedRecovery(status, zh)?.denied === true;
 }
 
 export function getNativeConnectorReadiness(
