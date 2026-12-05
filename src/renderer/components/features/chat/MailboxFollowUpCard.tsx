@@ -70,7 +70,8 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
   }
 
   if (kind === 'reply') return <p data-testid="mailbox-follow-up-reply">{copy.reply}</p>;
-  if (item === undefined) return null;
+  // Keep the virtualized entry measurable while its follow-up data loads.
+  if (item === undefined) return <div className="min-h-24" aria-busy="true" />;
   if (item === null) {
     return (
       <div role="status" className="flex flex-wrap items-center gap-2">
