@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
+import { interpolate, interpolatePlural } from '../../../src/renderer/i18n/interpolate';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import { VOICE_USER_PROFILE } from '../../../src/shared/constants/voice';
 import type { VoiceUserProfileView } from '../../../src/shared/contract/voice';
@@ -20,6 +21,7 @@ import { VoiceUserProfileSettings } from '../../../src/renderer/components/featu
 const header = '[Context — User profile]';
 const generatedContent = '- 用户从事策展工作\n最近在做：秋季图录';
 const savedContent = '用户正在准备出版图录。';
+const { MAX_CHARS } = VOICE_USER_PROFILE;
 let automatic: string;
 let saved: VoiceUserProfileView;
 beforeEach(() => {
@@ -28,6 +30,10 @@ beforeEach(() => {
   saved = { enabled: true, override: null, text: automatic };
   state.invoke.mockReset().mockImplementation(async (_domain, action, payload) => {
     if (action === 'setUserProfile') {
+      // Same length rule as the host's validOverride.
+      if (payload.enabled && payload.override !== null && payload.override.length > MAX_CHARS) {
+        throw new Error('VOICE_USER_PROFILE_INVALID');
+      }
       saved = { ...payload, text: payload.enabled ? payload.override ?? automatic : '' };
     }
     return { ...saved };
@@ -37,6 +43,10 @@ afterEach(cleanup);
 
 function saveButton() {
   return screen.getByRole<HTMLButtonElement>('button', { name: zh.voice.settings.profileSave });
+}
+
+function savedOverrides() {
+  return state.invoke.mock.calls.filter(([, action]) => action === 'setUserProfile').map(([, , payload]) => payload.override as string);
 }
 
 it('renders the automatic profile only in a single editor', async () => {
@@ -187,6 +197,76 @@ it.each([['zh', zh], ['en', en]] as const)('limits %s typing so the saved profil
   expect(editor.maxLength).toBe(full.length);
   fireEvent.click(screen.getByRole('button', { name: copy.voice.settings.profileSave }));
   await waitFor(() => expect(saved.override).toHaveLength(VOICE_USER_PROFILE.MAX_CHARS));
+});
+
+it.each([['zh', zh], ['en', en]] as const)('caps %s text entered into an empty editor so Save keeps the header within the host limit', async (language, copy) => {
+  state.language = language;
+  render(<VoiceUserProfileSettings />);
+  const editor = await screen.findByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.change(editor, { target: { value: '' } });
+  // Save puts the header line back in front of any text, so it counts from the first character.
+  const limit = MAX_CHARS - `${header}\n`.length;
+  expect(editor.maxLength).toBe(limit);
+  fireEvent.change(editor, { target: { value: 'x'.repeat(MAX_CHARS) } });
+  expect(editor.value).toBe('x'.repeat(limit));
+  screen.getByText(interpolate(copy.voice.settings.profileCount, { count: limit, limit }));
+  fireEvent.click(screen.getByRole('button', { name: copy.voice.settings.profileSave }));
+  await waitFor(() => expect(saved.override).toBe(`${header}\n${'x'.repeat(limit)}`));
+  const [override] = savedOverrides();
+  expect(override.length).toBeLessThanOrEqual(MAX_CHARS);
+  expect(override.startsWith(`${header}\n`)).toBe(true);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it.each([
+  ['zh', zh, '展览笔记', '海洋主题展'],
+  ['en', en, 'Exhibition notes', 'Ocean Life Exhibition'],
+] as const)('caps a %s paste into an override saved with its header and keeps the project row', async (language, copy, notes, project) => {
+  state.language = language;
+  const storedRow = `${VOICE_USER_PROFILE.PROJECTS_LABEL}${project}`;
+  const existing = `${header}\n${notes}\n${storedRow}`;
+  saved = { enabled: true, override: existing, text: existing };
+  render(<VoiceUserProfileSettings />);
+  const editor = await screen.findByRole<HTMLTextAreaElement>('textbox');
+  const row = `${copy.voice.settings.profileProjectsLabel}${project}`;
+  expect(editor.value).toBe(`${notes}\n${row}`);
+  // Save adds the header line and writes the host label in place of the shown one.
+  const limit = MAX_CHARS - `${header}\n`.length - (storedRow.length - row.length);
+  const pasted = 'x'.repeat(MAX_CHARS - editor.value.length);
+  const caret = notes.length + pasted.length;
+  fireEvent.change(editor, { target: { value: `${notes}${pasted}\n${row}`, selectionStart: caret, selectionEnd: caret } });
+  const kept = 'x'.repeat(limit - `${notes}\n${row}`.length);
+  expect(editor.value).toBe(`${notes}${kept}\n${row}`);
+  expect(editor.value).toHaveLength(limit);
+  screen.getByText(interpolate(copy.voice.settings.profileCount, { count: limit, limit }));
+  fireEvent.click(screen.getByRole('button', { name: copy.voice.settings.profileSave }));
+  await waitFor(() => expect(saved.override).toBe(`${header}\n${notes}${kept}\n${storedRow}`));
+  const [override] = savedOverrides();
+  expect(override.length).toBeLessThanOrEqual(MAX_CHARS);
+  expect(override.startsWith(`${header}\n`)).toBe(true);
+});
+
+it.each([['zh', zh], ['en', en]] as const)('tells how many characters to remove before a %s profile that no longer fits can be saved', async (language, copy) => {
+  state.language = language;
+  // Saved without the header by the old editor: valid alone, too long once Save restores the header.
+  const legacy = 'y'.repeat(MAX_CHARS);
+  saved = { enabled: true, override: legacy, text: legacy };
+  render(<VoiceUserProfileSettings />);
+  const editor = await screen.findByRole<HTMLTextAreaElement>('textbox');
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: copy.voice.settings.profileSave });
+  const limit = MAX_CHARS - `${header}\n`.length;
+  expect(screen.getByRole('alert').textContent).toBe(interpolatePlural(copy.voice.settings.profileTooLong, MAX_CHARS - limit));
+  fireEvent.change(editor, { target: { value: legacy.slice(0, limit + 1) } });
+  expect(save.disabled).toBe(true);
+  expect(screen.getByRole('alert').textContent).toBe(interpolatePlural(copy.voice.settings.profileTooLong, 1));
+  fireEvent.change(editor, { target: { value: legacy.slice(0, limit + 2) } });
+  expect(editor.value).toBe(legacy.slice(0, limit + 1));
+  fireEvent.change(editor, { target: { value: legacy.slice(0, limit) } });
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.click(save);
+  await waitFor(() => expect(saved.override).toBe(`${header}\n${legacy.slice(0, limit)}`));
+  expect(savedOverrides()).toEqual([`${header}\n${legacy.slice(0, limit)}`]);
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('reports load failures in English', async () => {
