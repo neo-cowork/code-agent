@@ -227,6 +227,30 @@ describe('a space whose own folder is a Neo-made task folder', () => {
     expect(groupOf(groups, 'plain')?.key).toBe(UNCATEGORIZED_WORKSPACE_KEY);
   });
 
+  // The tier layer only has the project meta (catalog rows + fetched details). When that meta knows
+  // the space but the grouping did not, the chats still leave Quick chats.
+  it('merges returned chats into the group the space already has for its pinned chats', () => {
+    const groups = group([
+      ...promotedChats,
+      session({ id: 'pinned', projectId: 'proj_t', workingDirectory: '/x/Neo/任务_1105_receipts', metadata: { projectPinned: true }, updatedAt: 100 }),
+    ]);
+
+    const sections = buildSidebarSessionTierSections(groups, { proj_t: { name: 'Family budget', spacePromotedAt: 5 } });
+    expect(tiersOf(sections)).toEqual({
+      space: [{ key: 'project:proj_t', sessions: ['budget', 'pinned'] }],
+      quick: [{ key: UNCATEGORIZED_WORKSPACE_KEY, sessions: ['plain'] }],
+    });
+    expect(sections[0].groups[0]).toMatchObject({ projectId: 'proj_t', latestActivityAt: 300, paths: [] });
+  });
+
+  it('does not bring back the chats of an archived space', () => {
+    const sections = buildSidebarSessionTierSections(group(promotedChats), {
+      proj_t: { name: 'Family budget', spacePromotedAt: 5, status: 'archived' },
+    });
+
+    expect(tiersOf(sections)).toEqual({ quick: [{ key: UNCATEGORIZED_WORKSPACE_KEY, sessions: ['plain'] }] });
+  });
+
   it('keys an empty space on a task folder as the space, not as Quick chats', () => {
     const groups = mergeEmptyCollaborationSpaces(group([session({ id: 'plain', projectId: UNSORTED_PROJECT_ID })]), [space({ id: 'proj_e' })]);
 

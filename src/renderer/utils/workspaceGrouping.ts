@@ -93,8 +93,9 @@ function getSessionProjectId(session: SidebarGroupKeySource): string | undefined
 
 /**
  * `spaceProjectIds`: the collaboration spaces the caller knows about (the sidebar's space
- * catalog). A chat whose project is one of them stays in that space even when its folder is a
- * Neo task folder and it was never pinned (a task-folder project the user promoted to a space).
+ * catalog, archived spaces included). A chat whose project is one of them stays in that space even
+ * when its folder is a Neo task folder and it was never pinned (a task-folder project the user
+ * promoted to a space). Archiving only hides the space with its chats; it never moves them to Quick chats.
  */
 export function getSidebarGroupKeyForSession(
   session: SidebarGroupKeySource,

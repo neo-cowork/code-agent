@@ -198,7 +198,11 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   >({});
   // 注意：Sidebar 测试按 useState 调用序号强制注入 reviewItems（sidebar.reviewActions.test），新增 state 一律放其后。
   // 空空间目录的两枚 useState 也在这之后，避免把 reviewItems 的序号从 17 往后挤。
-  const { spaces: collaborationSpaces, revision: collaborationSpaceRevision } = useEmptyCollaborationSpaces();
+  const {
+    spaces: collaborationSpaces,
+    archivedSpaces: archivedCollaborationSpaces,
+    revision: collaborationSpaceRevision,
+  } = useEmptyCollaborationSpaces();
   const [messageSearchFailed, setMessageSearchFailed] = useState(false);
   // 全库搜索命中、但不在侧栏已加载列表里的会话（主机返回的元数据合成，已排除归档）
   const [remoteSearchSessions, setRemoteSearchSessions] = useState<SessionWithMeta[]>([]);
@@ -518,11 +522,10 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     };
   }, [canOpenSessionReplay, trajectoryQualityCandidateKey]);
 
-  // 空间目录里的项目：用户把 Neo 任务文件夹项目升级成空间后，它没钉住的会话也留在空间组，
-  // 详情（目标/产物/角色）随 visibleProjectIds 照常拉取。join 成稳定 key，目录重拉内容不变时不重新分组。
-  // ponytail: 目录不含已归档空间，这类空间归档后没钉住的会话会出现在快速对话（main 上随空间一起隐藏）；
-  // 升级路径：host 在升级为空间时给会话写 projectPinned，或目录带上已归档空间。
-  const spaceProjectIdsKey = collaborationSpaces
+  // 空间目录里的项目（已归档的也算）：用户把 Neo 任务文件夹项目升级成空间后，它没钉住的会话也留在空间组，
+  // 详情（目标/产物/角色）随 visibleProjectIds 照常拉取；空间归档后会话随空间组一起隐藏
+  // （hideArchivedCollaborationSpaces），不回快速对话。join 成稳定 key，目录重拉内容不变时不重新分组。
+  const spaceProjectIdsKey = [...collaborationSpaces, ...archivedCollaborationSpaces]
     .map((space) => space.id?.trim())
     .filter((id): id is string => Boolean(id))
     .sort()
@@ -606,9 +609,13 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     () => overlaySpaceCatalogMeta(projectMetaById, collaborationSpaces),
     [collaborationSpaces, projectMetaById],
   );
+  // 已归档空间的目录行只用在这里：详情没到也能认出它已归档，组连同会话一起隐藏；不进展示用的 meta。
   const workspaceGroupedSessions = useMemo(
-    () => hideArchivedCollaborationSpaces(groupedWithEmptySpaces, projectMetaForDisplay),
-    [groupedWithEmptySpaces, projectMetaForDisplay],
+    () => hideArchivedCollaborationSpaces(
+      groupedWithEmptySpaces,
+      overlaySpaceCatalogMeta(projectMetaForDisplay, archivedCollaborationSpaces),
+    ),
+    [archivedCollaborationSpaces, groupedWithEmptySpaces, projectMetaForDisplay],
   );
   const visibleSessionIds = useMemo(
     () => workspaceGroupedSessions.flatMap((group) => group.sessions.map((session) => session.id)),
