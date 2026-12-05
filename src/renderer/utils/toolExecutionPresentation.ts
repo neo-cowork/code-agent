@@ -415,7 +415,12 @@ export function humanizeToolError(
       detail: outcome.reason,
     };
   }
-  const hostReason = readHostReasonFromMetadata(metadata);
+  const originalHostReason = readHostReasonFromMetadata(metadata);
+  const hostReason = typeof originalHostReason !== 'string'
+    && originalHostReason?.code === HostReasonCode.PermissionReadOnlyConfirmationRequired
+    && metadata?.denialSource === 'user'
+    ? { ...originalHostReason, code: HostReasonCode.PermissionDeniedByUser }
+    : originalHostReason;
   // Linux 上每条已执行的命令都带 OS_SANDBOX_DEGRADED（环境说明，不是退出原因）。
   // 结果码已是 COMMAND_FAILED 时，折叠行和琥珀框说命令失败；沙箱不可用（拒绝执行）仍走 hostReason。
   const commandResultOutranksSandboxNote = metadata?.code === 'COMMAND_FAILED'

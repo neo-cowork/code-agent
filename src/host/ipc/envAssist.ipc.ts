@@ -1,4 +1,5 @@
 import type { CalendarSettingResult, EnvAssistNotice, EnvAssistActResult } from '../../shared/contract/envAssist';
+import { AUTOMATION_BUNDLE_IDS } from '../../shared/constants/envAssist';
 import { getRunInterruptCause } from '../../shared/contract/durableRun';
 import type { ModelProvider } from '../../shared/contract/model';
 import { getProviderDisplayName } from '../../shared/constants';
@@ -124,10 +125,10 @@ function calendarOutcome(access: CalendarAccess): ProbeResult {
 
 // Notice targets are Neo's own ids (i18n keys); TCC needs the target app's bundle id.
 // Calendar is not an Apple-events target any more: it is EventKit's perm_calendars (one permission, see calendarGrant.ts).
-const AUTOMATION_BUNDLE_IDS: Readonly<Record<string, string>> = {
-  mail: 'com.apple.mail', reminders: 'com.apple.reminders',
-};
-const automationBundleId = (targetId: string | undefined) => (targetId ? AUTOMATION_BUNDLE_IDS[targetId] : undefined);
+const automationBundleId = (targetId: string | undefined): string | undefined =>
+  targetId && Object.hasOwn(AUTOMATION_BUNDLE_IDS, targetId)
+    ? AUTOMATION_BUNDLE_IDS[targetId as keyof typeof AUTOMATION_BUNDLE_IDS]
+    : undefined;
 
 function resolveGrantProbe(
   pane: string,

@@ -854,6 +854,13 @@ export class TaskManager extends EventEmitter {
     void this.handleAgentEvent(sessionId, event);
   }
 
+  /** Persist a standalone reply and broadcast it without notifying run observers. */
+  async deliverForegroundReply(sessionId: string, message: Message): Promise<void> {
+    const { getSessionManager } = await import('../services/infra/sessionManager');
+    await getSessionManager().addMessageToSession(sessionId, message);
+    this.broadcastPersistedMessage(sessionId, message);
+  }
+
   /** Show a stored standalone reply in open windows only; run observers would take it for their own run's reply. */
   broadcastPersistedMessage(sessionId: string, message: Message): void {
     this.onAgentEvent?.(sessionId, { type: 'message', data: message });

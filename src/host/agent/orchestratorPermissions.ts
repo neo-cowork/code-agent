@@ -21,7 +21,7 @@ import { notificationService } from '../services/infra/notificationService';
 import type { InsertPendingApprovalInput, PendingApprovalRepository } from '../services/core/repositories/PendingApprovalRepository';
 import { terminalApprovalPreviewText } from '../tools/modules/terminal/terminalApprovalPreview';
 import { EDITABLE_PERMISSION_TIMEOUT_MS, isEditableTool } from '../../shared/contract/permissionEdit';
-import { buildApprovalLedgerRow, buildParkedArgsPreview, hasBackgroundRunIdentity } from './approvalLedgerRow';
+import { buildApprovalLedgerRow, buildBashApprovalDescription, buildParkedArgsPreview, hasBackgroundRunIdentity } from './approvalLedgerRow';
 import { clearAttendedApprovalLive, markAttendedApprovalLive } from './attendedLiveApprovals';
 import { approvalParkEvents } from './approvalParkEvents';
 import {
@@ -954,25 +954,22 @@ export class OrchestratorPermissionIsland {
 
   private degradeParkedApproval(request: PermissionRequest, repo: PendingApprovalRepository, timeoutMs: number): void {
     type Draft = Awaited<ReturnType<typeof import('./outboundDraft').prepareOutboundDraft>>;
+    const stepDesc = buildBashApprovalDescription(request);
     const finish = (draft?: Draft) => {
       let outcome = this.tryResolveParkedApproval(
-        request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs, draft && (draft.payload.scheduledTaskName ?? '')), 'timeout', draft,
+        request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs, draft && (draft.payload.scheduledTaskName ?? ''), stepDesc), 'timeout', draft,
       );
       if (draft && outcome === 'storage_unavailable') {
         logger.warn('Unattended mail draft could not be saved', { requestId: request.id });
         draft = undefined;
-        outcome = this.tryResolveParkedApproval(
-          request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs), 'timeout',
-        );
+        outcome = this.tryResolveParkedApproval(request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs, undefined, stepDesc), 'timeout');
       }
       if (outcome !== 'resolved') return;
       if (draft) logger.info('Unattended mail draft created', { requestId: request.id, draftId: draft.id });
       else logger.warn(`Unattended parked approval ${request.id} unanswered, degrading to deny`);
       if (request.sessionId) noteUnattendedApprovalDenial(request.sessionId, {
-        approvalId: request.id,
-        tool: request.tool,
-        argsPreview: request.argsPreview,
-        requestedAt: request.timestamp,
+        approvalId: request.id, tool: request.tool, ...(stepDesc ? { displayAction: stepDesc } : {}),
+        argsPreview: request.argsPreview, requestedAt: request.timestamp,
         code: draft ? OUTBOUND_APPROVAL_DEGRADE.saved.code : UNATTENDED_APPROVAL_TIMEOUT,
       });
     };

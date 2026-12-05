@@ -14,7 +14,7 @@ import { getMaxIterations } from '../cloud/featureFlagService';
 import { resolveStoppedTaskOutcome } from './sessionTaskStopConclusion';
 import type { AgentEvent, Message, MessageAttachment, TaskProgressData, ToolProgressData } from '../../../shared/contract';
 import { AgentFailureCode } from '../../../shared/contract/agentFailure';
-import type { TaskFailure, TaskOutcome, TaskProgress } from '../../../shared/contract/backgroundTask';
+import type { Task, TaskFailure, TaskOutcome, TaskProgress } from '../../../shared/contract/backgroundTask';
 import type { ToolCall, ToolResult } from '../../../shared/contract/tool';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import type { WorkspaceScope } from '../../../shared/contract/project';
@@ -72,7 +72,7 @@ const logger = createLogger('SessionCommandCenter');
 
 type SessionCommandTaskStatus = 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
 
-export interface SessionCommandTask {
+export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'deletePrivacyFolder'> {
   id: string;
   sessionId: string;
   title: string;
@@ -92,7 +92,6 @@ export interface SessionCommandTask {
   updatedAt: number;
   detail?: string;
   outcome?: TaskOutcome; rawDetail?: string; verdict?: TaskFailure['verdict']; conclusion?: string; // 助手自报结局；原始说明只进展开详情；宿主判决码；收尾说明
-  leftoverPaths?: string[];
   summary?: string;
   /** 模型侧结果文本：detail 规范化后按 SESSION_COMMAND_TASK_RESULT_MODEL_MAX_CHARS 封顶（超限带截断标记）；UI/账本仍读 240 字 summary。 */
   resultText?: string;
@@ -653,6 +652,7 @@ export class SessionCommandCenter {
     }
     if (event.type === 'task_error') {
       const rawError = typeof data?.error === 'string' ? data.error : '执行失败';
+      if (task.verdict === 'browser_capacity') return this.settle(task, 'failed', rawError);
       const lastUrl = this.lastUrlByTask.get(task.id);
       // The model can report unfinished work in its final turn after the host reaches the step cap.
       const stopped = stepCap && task.outcome && task.outcome.status !== 'done' && !task.verdict
@@ -910,14 +910,14 @@ export class SessionCommandCenter {
   ): Promise<void> {
     if (TERMINAL.has(task.status)) return;
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
-    const leftoverPaths = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete);
+    const { leftoverPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete);
     const settlement = resolveBackgroundRunSettlement({ status: 'completed', leftoverPaths });
     if (settlement.leftoverPaths) {
       status = 'failed';
-      task.leftoverPaths = settlement.leftoverPaths;
+      Object.assign(task, { leftoverPaths: settlement.leftoverPaths, deletePrivacyFolder });
       task.deliverableArtifacts = undefined;
       const locale = resolveSessionTaskResultLocale();
-      const incomplete = getDeleteIncompleteText(locale);
+      const incomplete = getDeleteIncompleteText(locale, deletePrivacyFolder);
       detail = incomplete.reason;
       modelNote = undefined;
       task.stopped = {
@@ -926,7 +926,7 @@ export class SessionCommandCenter {
       };
       logger.warn('Background task failed', { sessionId: task.sessionId, runId: task.id, error: settlement.message });
     }
-    if (status === 'failed' && !task.stopped && !task.leftoverPaths) {
+    if (status === 'failed' && !task.stopped && !task.leftoverPaths && task.verdict !== 'browser_capacity') {
       const stopped = resolveStoppedTaskOutcome({ status: 'failed', detail, lastUrl: this.lastUrlByTask.get(task.id) });
       task.stopped = { content: stopped.notice ?? stopped.detail, kind: stopped.kind ?? 'error' };
     }
@@ -966,6 +966,7 @@ export class SessionCommandCenter {
         toolsUsed: [],
         succeeded: false,
         code: BACKGROUND_TASK_DELETE_INCOMPLETE,
+        deletePrivacyFolder,
       }, { force: true });
     }
     if (status === 'completed' && artifacts?.length) {
@@ -1068,7 +1069,7 @@ export class SessionCommandCenter {
         startedAt: task.status === 'running' ? task.updatedAt : undefined,
         completedAt: TERMINAL.has(task.status) ? task.updatedAt : undefined,
         progress: task.progress,
-        ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths } : {}),
+        ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths, deletePrivacyFolder: task.deletePrivacyFolder } : {}),
         ...(task.status === 'failed' && task.detail
           ? { failure: { message: task.detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
           : {}),
