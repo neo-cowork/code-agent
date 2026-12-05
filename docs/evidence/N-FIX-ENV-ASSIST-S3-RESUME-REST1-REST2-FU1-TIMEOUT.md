@@ -745,3 +745,285 @@ No UI or production code was changed (`git diff origin/main -- src/` is empty), 
 - [x] ⑬ Root-cause paragraph: single-paragraph explanation of both time outside `osascript` and Mail's main-thread hang while granted in ⑬.
 - [x] ⑭ Decision & follow-up repair proposal: evidence-only `ATTENTION` decision plus title, one-paragraph cause, and testable acceptance with `mailConnector.execute` reverse-mutation test in ⑭.
 - [x] ⑮ Closeout & drafts list: Mail running on PID `90529`, all `NEO-TIMEOUT-REPRO` subjects listed, nothing sent, pre-existing `calendarEventKit.test.ts` timeout noted in ⑮.
+
+
+# Implementation & Verification (items ⑯–⑱, 2026-12-05, branch `mq/fix-env-assist-s3-resume-rest1-rest2-fu1-timeout`)
+
+## ⑯ Diff summary (`envAssist.ts`, `osascript.ts`, `mail.ts` 7 call sites) and test counts
+
+- **`src/shared/constants/envAssist.ts:11-12`** (`+3/-0` lines): Added `MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS = 45_000` immediately below `APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS = 90_000`, with a single-line comment recording that authorized warm Mail.app can still stall 16–27 s on the main thread when creating a new outgoing message (per ⑪ and ⑬). `DEFAULT_TIMEOUT = 15_000` in `osascript.ts` is unchanged.
+- **`src/host/connectors/native/osascript.ts:40-69`** (`+27/-8` lines): Extended `runAppleScript(lines, options?: { permissionTarget?: string; timeoutMs?: number })` with deterministic timeout selection:
+  1. `options?.permissionTarget` set and `await automationAnswerPending(options.permissionTarget)` is `true` → `APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS` (`90_000`);
+  2. else `options?.timeoutMs !== undefined` → `options.timeoutMs`;
+  3. otherwise → `DEFAULT_TIMEOUT` (`15_000`).
+  On `execFileAsync` failure, logs a single `logger.warn('AppleScript execution failed', { permissionTarget, timeoutMs, elapsedMs, killed, signal })` where `elapsedMs` is `Date.now() - startedAt` measured immediately around process spawn (not a DB timestamp), without logging script lines, recipients, or subject, and rethrows the original error. All assertions in `tests/unit/connectors/appleScriptPermissionTimeout.test.ts` remain untouched.
+- **`src/host/connectors/native/mail.ts`** (`+28/-9` lines, total `827` lines < `1000` max-lines, zero test-only exports): Added unexported module-scoped `mailScriptChain: Promise<unknown> = Promise.resolve()` and `runMailScript(lines, options)` so each Mail AppleScript call waits for the previous call to settle (whether fulfilled or rejected) before entering `runAppleScript` and starting its subprocess timeout, and routed all 7 existing `runAppleScript` call sites through `runMailScript`:
+  1. `readMessageSource` (`src/host/connectors/native/mail.ts:407`, baseline `:394`): `return await runMailScript(lines);`
+  2. `listAccounts` (`src/host/connectors/native/mail.ts:423`, baseline `:410`): `const output = await runMailScript([...], { permissionTarget: AUTOMATION_BUNDLE_IDS.mail });`
+  3. `listMailboxes` (`src/host/connectors/native/mail.ts:492`, baseline `:479`): `const output = await runMailScript(lines);`
+  4. `listMessages` (`src/host/connectors/native/mail.ts:542`, baseline `:529`): `const output = await runMailScript(lines);`
+  5. `readMessage` (`src/host/connectors/native/mail.ts:601`, baseline `:588`): `const output = await runMailScript(lines);`
+  6. `draftMessage` (`src/host/connectors/native/mail.ts:668-671`, baseline `:655`): `const output = await runMailScript(lines, { permissionTarget: AUTOMATION_BUNDLE_IDS.mail, timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS });`
+  7. `sendMessage` (`src/host/connectors/native/mail.ts:698-725`, baseline `:682`): `await runMailScript([...], { permissionTarget: AUTOMATION_BUNDLE_IDS.mail, timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS });`
+- **`tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts:76-78`** (`+3/-3` lines): Updated exact-line allowlist entries for `osascript.ts` (`export async function runAppleScript(`) and `mail.ts` (7 direct `runAppleScript` call-site lines replaced by the single `options ? runAppleScript(lines, options) : runAppleScript(lines)` line inside `runMailScript`).
+- **`tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts`** (`+203` lines, new file): 8 unit tests entered exclusively through `mailConnector.execute(...)` (`draft_message` and `send_message` timeout selection under passive status `-1744`, `-600`, and `0` > `15_000`; concurrent `list_messages` + `draft_message` non-overlapping execution; queue continuation after `list_messages` rejection plus sanitized `logger.warn` metadata verification).
+- **Test counts**:
+  - `npx vitest run tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts`: `1 passed (1)` file, `8 passed (8)` tests.
+  - `npx vitest run tests/unit/connectors`: `28 passed (28)` files, `234 passed (234)` tests.
+  - `npx vitest run tests/unit/host/permissions/envAssist`: `24 passed (24)` files, `174 passed (174)` tests.
+  - 证据档位：`real-device + hermetic-protocol + static-contract`
+
+## ⑰ Three reverse mutations (backup → red → restore → green)
+
+`src/host/connectors/native/mail.ts` was backed up to `~/work/out/N-FIX-ENV-ASSIST-S3-RESUME-REST1-REST2-FU1-TIMEOUT/mail.ts.bak` before each mutation, restored from backup after capturing the red output, and verified byte-identical (`cmp -s`).
+
+### Mutation 1: remove `timeoutMs` from `draftMessage`
+
+Raw red output (`npx vitest run tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts`):
+
+```text
+ ❯ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts (8 tests | 2 failed) 34ms
+       ✓ uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -1744 (undecided) 5ms
+       ✓ uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -600 (not_running) 1ms
+       × uses MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS (> 15_000) when passive probe is granted (0) 19ms
+       ✓ uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -1744 (undecided) 1ms
+       ✓ uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -600 (not_running) 0ms
+       ✓ uses MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS (> 15_000) when passive probe is granted (0) 0ms
+     × serializes concurrent list_messages and draft_message calls without overlapping osascript executions 4ms
+     ✓ continues executing queued draft_message after an earlier list_messages call rejects, logging sanitized failure metadata 2ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > draft_message timeout selection > uses MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS (> 15_000) when passive probe is granted (0)
+AssertionError: expected [ 15000 ] to deeply equal [ 45000 ]
+
+- Expected
++ Received
+
+  [
+-   45000,
++   15000,
+  ]
+
+ ❯ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts:122:30
+
+ FAIL  tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > serializes concurrent list_messages and draft_message calls without overlapping osascript executions
+AssertionError: expected 15000 to be 45000 // Object.is equality
+
+- Expected
++ Received
+
+- 45000
++ 15000
+
+ ❯ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts:148:43
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 6 passed (8)
+```
+
+Restored from backup and re-run:
+
+```text
+ ✓ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts (8 tests) 17ms
+
+ Test Files  1 passed (1)
+      Tests  8 passed (8)
+```
+
+### Mutation 2: remove `permissionTarget` from `draftMessage`
+
+Raw red output (`npx vitest run tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts`):
+
+```text
+ ❯ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts (8 tests | 3 failed) 51ms
+       × uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -1744 (undecided) 9ms
+       × uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -600 (not_running) 1ms
+       × uses MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS (> 15_000) when passive probe is granted (0) 1ms
+       ✓ uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -1744 (undecided) 1ms
+       ✓ uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -600 (not_running) 1ms
+       ✓ uses MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS (> 15_000) when passive probe is granted (0) 1ms
+     ✓ serializes concurrent list_messages and draft_message calls without overlapping osascript executions 35ms
+     ✓ continues executing queued draft_message after an earlier list_messages call rejects, logging sanitized failure metadata 1ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > draft_message timeout selection > uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -1744 (undecided)
+ FAIL  tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > draft_message timeout selection > uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -600 (not_running)
+AssertionError: expected [ 45000 ] to deeply equal [ 90000 ]
+
+- Expected
++ Received
+
+  [
+-   90000,
++   45000,
+  ]
+
+ ❯ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts:114:30
+
+ FAIL  tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > draft_message timeout selection > uses MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS (> 15_000) when passive probe is granted (0)
+AssertionError: expected [] to deeply equal [ 'com.apple.mail' ]
+
+- Expected
++ Received
+
+- [
+-   "com.apple.mail",
+- ]
++ []
+
+ ❯ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts:123:35
+
+ Test Files  1 failed (1)
+      Tests  3 failed | 5 passed (8)
+```
+
+Restored from backup and re-run:
+
+```text
+ ✓ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts (8 tests) 28ms
+
+ Test Files  1 passed (1)
+      Tests  8 passed (8)
+```
+
+### Mutation 3: bypass `mailScriptChain` in `runMailScript` (call `runAppleScript` directly)
+
+Raw red output (`npx vitest run tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts`):
+
+```text
+ ❯ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts (8 tests | 2 failed) 25ms
+       ✓ uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -1744 (undecided) 5ms
+       ✓ uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -600 (not_running) 1ms
+       ✓ uses MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS (> 15_000) when passive probe is granted (0) 1ms
+       ✓ uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -1744 (undecided) 1ms
+       ✓ uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -600 (not_running) 1ms
+       ✓ uses MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS (> 15_000) when passive probe is granted (0) 1ms
+     × serializes concurrent list_messages and draft_message calls without overlapping osascript executions 9ms
+     × continues executing queued draft_message after an earlier list_messages call rejects, logging sanitized failure metadata 2ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > serializes concurrent list_messages and draft_message calls without overlapping osascript executions
+AssertionError: expected [ …(2) ] to have a length of 1 but got 2
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts:136:32
+
+ FAIL  tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > continues executing queued draft_message after an earlier list_messages call rejects, logging sanitized failure metadata
+AssertionError: expected [ …(2) ] to have a length of 1 but got 2
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts:168:32
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 6 passed (8)
+```
+
+Restored from backup and re-run:
+
+```text
+ ✓ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts (8 tests) 48ms
+
+ Test Files  1 passed (1)
+      Tests  8 passed (8)
+```
+
+## ⑱ Judgment record
+
+- `MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS = 45_000` (45 s) is chosen as ~1.7x headroom over the maximum ~27 s warm Mail `make new outgoing message` main-thread stall measured in ⑪ and ⑬, while staying well under `APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS = 90_000` and the 120 s generic tool watchdog.
+- The AppleScript serialization chain (`mailScriptChain` / `runMailScript`) is scoped strictly to `mailConnector` (`src/host/connectors/native/mail.ts`) so background `cronMailPoller` `list_messages` polls and user-triggered Mail reads/writes do not contend on Mail.app's single-threaded AppleEvent queue; other native connectors remain unchanged.
+- Queue wait time does not count against any individual `osascript` subprocess timeout because `runMailScript` only invokes `runAppleScript` (which starts `startedAt = Date.now()` and passes `timeout: timeoutMs` to `execFile`) after the preceding link in `mailScriptChain` settles.
+
+## Local checks (step 7)
+
+- **`npx eslint --no-config-lookup --config eslint.config.js src/shared/constants/envAssist.ts src/host/connectors/native/osascript.ts src/host/connectors/native/mail.ts tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts`**: exited `0` with zero errors and zero warnings.
+- **`npm run -s typecheck`** (run once): exited `0` with zero errors.
+- **`node scripts/host-chinese-error-ratchet.mjs` & `node scripts/attention-budget-ratchet.mjs`**:
+
+```text
+[host-chinese-error-ratchet] 扫描 548 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=148 baseline=148
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] 扫描 22 个命中文件、113 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+```
+
+- **`npx vitest run tests/unit/connectors`** & **`npx vitest run tests/unit/host/permissions/envAssist`**:
+
+```text
+ Test Files  28 passed (28)
+      Tests  234 passed (234)
+   Duration  47.79s
+
+ Test Files  24 passed (24)
+      Tests  174 passed (174)
+   Duration  196.33s
+```
+
+- **`.claude/rules/typescript.md` hardcoded grep checklist & `bash scripts/check-hardcoded-models.sh`**:
+  - `grep -rn "|| 'deepseek'" src/host/ --include="*.ts"` → 0 matches
+  - `grep -rn "|| 'gen3'" src/host/ --include="*.ts"` → 0 matches
+  - `grep -rn "'300000\|300_000'" src/host/ --include="*.ts"` → 0 matches
+  - `grep -rn "Date.now()" src/host/services/core/repositories/ --include="*.ts"` → untouched by this branch (`git diff origin/main..HEAD -- src/host/services/core/repositories/` empty); `Date.now()` in `osascript.ts` is process elapsed-time measurement, not a DB timestamp
+  - `bash scripts/check-hardcoded-models.sh` (staged): `✓ 检查通过，无违规`
+- **`git diff --check` & `git diff --stat origin/main..HEAD -- src/ tests/`**: `git diff --check` exited `0`; stat:
+
+```text
+ src/host/connectors/native/mail.ts                 |  37 +++-
+ src/host/connectors/native/osascript.ts            |  35 +++-
+ src/shared/constants/envAssist.ts                  |   3 +
+ .../connectors/mailWriteTimeoutAndQueue.test.ts    | 203 +++++++++++++++++++++
+ .../envAssist/noPromptProbes.static.test.ts        |   4 +-
+ 5 files changed, 263 insertions(+), 19 deletions(-)
+```
+
+## Siblings
+
+`grep -rn 'runAppleScript(' src/host/connectors/native` after the fix:
+
+- `src/host/connectors/native/mail.ts:31` (`runMailScript`): single serialized gateway covering all 7 Mail AppleScript operations — `readMessageSource` (`:407`), `listAccounts` (`:423`), `listMailboxes` (`:492`), `listMessages` (`:542`, including `cronMailPoller` polls), `readMessage` (`:601`), `draftMessage` (`:668`, covered with `permissionTarget` + `MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS`), and `sendMessage` (`:698`, covered with `permissionTarget` + `MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS`).
+- `src/host/connectors/native/osascript.ts:40` (`runAppleScript`): shared subprocess executor; sanitized failure warning log (`{ permissionTarget, timeoutMs, elapsedMs, killed, signal }`) covers every AppleScript connector caller.
+- `src/host/connectors/native/reminders.ts:172,:278,:307,:379,:449,:475` and `src/host/connectors/native/photos.ts:80,:111,:167,:242`: not covered for write timeout or Mail serialization — explicitly out of scope per brief ("other connectors, raising DEFAULT_TIMEOUT globally" / step 3c "其他 connector 都不改"), and their 15 s / 90 s budgets remain unchanged.
+
+## Screenshot self-check
+
+No renderer components, styles, or user-facing UI copy changed (`git diff origin/main..HEAD -- src/renderer/` is empty), so zh/en UI screenshots of a visual diff do not apply; existing packaged UI strings on the approval card, run row, and failure row were inspected in ⑦ and ⑫.
+
+## 任务书缺什么、我假设了什么
+
+无
+
+## Acceptance self-check
+
+- [x] ① WARM run: preserved intact in ①, with complete pre/post-osascript timeline reconstructed in ⑩.
+- [x] ② COLD run (x2): preserved intact in ②.
+- [x] ③ Cold-start measurement: preserved intact in ③.
+- [x] ④ Root-cause finding: preserved intact in ④ and expanded with full warm-hang root cause in ⑬.
+- [x] ⑤ Fix: diff summary of `envAssist.ts`, `osascript.ts`, and all 7 `mail.ts` call sites plus passing `mailConnector.execute` unit test counts recorded in ⑯.
+- [x] ⑥ Reverse mutation: three reverse mutations (remove `draftMessage` `timeoutMs`, remove `draftMessage` `permissionTarget`, bypass `runMailScript` queue) with raw red lines and green restorations recorded in ⑰.
+- [x] ⑦ While driving the runs: preserved intact in ⑦ and re-verified on `warm-fu-1` / `warm-fu-2` in ⑫.
+- [x] ⑧ Expected gain: authorized warm Mail write measured 16–27 s (⑪⑬) and cold-start runs/measurement in ②③ are all within the 45 s (`MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS`) and 90 s (`APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS`) budgets now applied in ⑯; packaged-app real-device re-run is performed post-merge by the dispatcher.
+- [x] ⑨ Slot 1 commit re-check: preserved intact in ⑨.
+- [x] ⑩ Fresh-grant warm re-arm check & ① timeline: preserved intact in ⑩.
+- [x] ⑪ Existing-grant warm runs (x2): preserved intact in ⑪.
+- [x] ⑫ Mail window state during >10 s warm hang: preserved intact in ⑫.
+- [x] ⑬ Root-cause paragraph: preserved intact in ⑬.
+- [x] ⑭ Repair proposal: preserved intact in ⑭ and implemented per orchestrator decision in ⑯–⑱.
+- [x] ⑮ Closeout & drafts list: preserved intact in ⑮; no new Neo device runs, no mail sent, no `NEO-TIMEOUT-REPRO` drafts deleted.
+- [x] ⑯ Diff summary & test counts: `envAssist.ts`, `osascript.ts`, `mail.ts` 7 call sites, and vitest counts recorded in ⑯.
+- [x] ⑰ Three reverse mutations: raw red lines and restored green runs recorded in ⑰.
+- [x] ⑱ Judgment record: 45 s (~1.7x of ~27 s max), mail-only queue scope, and spawn-only timeout accounting recorded in ⑱.
