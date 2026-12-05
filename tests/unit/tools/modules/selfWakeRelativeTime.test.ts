@@ -93,11 +93,13 @@ describe('sleep_until 的相对时间由宿主换算', () => {
     expect(pendingDueAt()).toEqual([dueAt]);
     // 本地墙钟用另一条路径（sv-SE 格式即 YYYY-MM-DD HH:mm:ss）算期望值
     const local = new Date(dueAt).toLocaleString('sv-SE').slice(0, 16);
-    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    expect(result.ok && result.output).toContain(`(${local} local time, ${zone})`);
+    expect(result.ok && result.output).toContain(`(${local} local time)`);
     expect(result.ok && result.output).toContain(new Date(dueAt).toISOString());
-    // 回执直接给出要对用户说的话：大约几点（Neo 开着的时候）+ 再发消息会取消这次定时唤醒
-    expect(result.ok && result.output).toContain(`Tell the user you will be back around ${local} while Neo is running`);
+    // 回执直接给出要对用户说的话：大约几点（Neo 开着的时候）+ 再发消息会取消这次定时唤醒；
+    // 不带时区名（真跑里模型把回执里的时区 id 原样说给了用户）
+    expect(result.ok && result.output).toContain(`that you will be back around ${local} while Neo is running`);
+    expect(result.ok && result.output).toContain('no time-zone name');
+    expect(result.ok && result.output).not.toContain(Intl.DateTimeFormat().resolvedOptions().timeZone);
     expect(result.ok && result.output).toContain('a new message from them in this conversation before then cancels this wake');
   });
 

@@ -5,7 +5,9 @@ const COMMON_REASON = {
   type: 'string',
   description:
     'Why you are pausing and what you will do when you wake up. This text is handed back to you verbatim on wake-up, '
-    + 'so write it as a note to yourself, e.g. "waiting for the nightly export to finish, then summarise the diff".',
+    + 'so write it as a note to yourself, e.g. "waiting for the nightly export to finish, then summarise the diff". '
+    + 'The user also sees it on the approval card: use plain words in the user\'s language, without file paths, '
+    + 'time-zone names or timestamps (the conversation already has those).',
 } as const;
 
 export const sleepUntilSchema: ToolSchema = {

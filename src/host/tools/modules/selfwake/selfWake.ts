@@ -110,15 +110,15 @@ function timeWake(reason: string, args: Record<string, unknown>) {
   if (delay > AGENT_WAKE.MAX_SLEEP_MS) {
     return { error: `until is more than ${Math.floor(AGENT_WAKE.MAX_SLEEP_MS / 86_400_000)} days out; set up an automation instead of parking a turn that long` };
   }
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const local = formatHostLocal(dueAt);
   // 回执里写明对用户要说的两件事：模型读回执紧接着就回复用户，写在这里比系统提示词更稳。
+  // 不给时区名：真跑里模型把回执里的「America/Los_Angeles」原样说给了用户。
   // 「发消息会取消」与 services/wake/userReturn.ts 同口径——用户回来只取消定时唤醒。
   return {
     input: { kind: 'time' as AgentWakeKind, dueAt, reason },
-    confirmation: `Parked until ${new Date(dueAt).toISOString()} (${local} local time, ${zone}). `
-      + `Tell the user you will be back around ${local} while Neo is running, and that a new message from them `
-      + 'in this conversation before then cancels this wake. '
+    confirmation: `Parked until ${new Date(dueAt).toISOString()} (${local} local time). `
+      + `Tell the user in everyday words (day and clock time, no time-zone name) that you will be back around ${local} `
+      + 'while Neo is running, and that a new message from them in this conversation before then cancels this wake. '
       + `This turn ends here; you will be resumed then with your reason: ${reason}`,
   };
 }
