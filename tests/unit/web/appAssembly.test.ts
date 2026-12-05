@@ -261,6 +261,7 @@ describe('web app assembly (createApp)', () => {
       'jsonParser',
       // 5xx 观察者紧随 body parser（N-FIX-SIGNED-OUT-SEND-500-RAW-HTML-REDESIGN）
       'serverErrorObserver',
+      'rememberBackgroundRunInvocation',
       'dispatchHostWebRoute',
       // 终端错误处理必须最后挂（拒绝的 async handler 统一 JSON 应答）
       'serverErrorHandler',
