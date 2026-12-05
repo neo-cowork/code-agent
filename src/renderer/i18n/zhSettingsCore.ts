@@ -144,7 +144,7 @@ export const zhSettingsCore = {
       telegram: 'Telegram',
       httpApi: 'HTTP API',
       externalImport: '从其他 AI 应用导入',
-      lightMemory: 'Light Memory',
+      lightMemory: '记忆文件',
       sessionStats: '会话统计',
       modelUsage: '模型使用',
       automaticScreenMemory: '自动屏幕记忆',
