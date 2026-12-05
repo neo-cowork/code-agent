@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
 
 // auth.ipc.ts 派发特征测试（RQ-183 续作·AUTH 刀迁表前钉住现状）：既有 auth.ipc.test.ts 只钉「抛空对象 → AUTH_REQUEST_FAILED
-// 且日志不含凭据」一条。这里补齐 15 个 action 的委派与参数、四个无返回 action 的 null、getStatus 的 analyticsDistinctId、
+// 且日志不含凭据」一条。这里补齐 16 个 action（FB-3585 起含 signInWithSavedCredentials）的委派与参数、四个无返回 action 的 null、getStatus 的 analyticsDistinctId、
 // 未知 action 的 INVALID_ACTION 'Unknown action:'，以及兜底文案提取链（Error.message → cause → error_description →
 // 字符串 → 回落）与带 action 的 warn 日志。迁表后本文件零改动全绿即行为不变证明。
 
@@ -23,7 +23,8 @@ const h = vi.hoisted(() => ({
   },
   storage: {
     saveLoginCredentials: vi.fn((..._a: unknown[]) => 'ignored'),
-    getSavedCredentials: vi.fn(() => ({ email: 'a@b.c', password: 'p' })),
+    getSavedCredentials: vi.fn(() => ({ email: 'a@b.c', hasSavedPassword: true })),
+    getSavedPasswordFor: vi.fn((email: unknown) => (email === 'a@b.c' ? 'p' : null)),
     clearSavedCredentials: vi.fn(() => 'ignored'),
   },
   warn: vi.fn(),
@@ -94,7 +95,19 @@ describe('auth.ipc dispatch 特征：委派', () => {
     expect(h.storage.saveLoginCredentials).toHaveBeenCalledWith('a@b.c', 'p');
     expect(await call('clearSavedCredentials')).toEqual({ success: true, data: null });
     expect(h.storage.clearSavedCredentials).toHaveBeenCalledTimes(1);
-    expect(await call('getSavedCredentials')).toEqual({ success: true, data: { email: 'a@b.c', password: 'p' } });
+    expect(await call('getSavedCredentials')).toEqual({ success: true, data: { email: 'a@b.c', hasSavedPassword: true } });
+  });
+
+  it('signInWithSavedCredentials：邮箱命中已存邮箱才取已存密码走 signInWithEmail，否则回错密码形状且不登录', async () => {
+    expect(await call('signInWithSavedCredentials', { email: 'a@b.c' })).toEqual({ success: true, data: { user: { id: 'u1' } } });
+    expect(h.storage.getSavedPasswordFor).toHaveBeenCalledWith('a@b.c');
+    expect(h.auth.signInWithEmail).toHaveBeenCalledWith('a@b.c', 'p');
+    h.auth.signInWithEmail.mockClear();
+    expect(await call('signInWithSavedCredentials', { email: 'x@y.z' })).toEqual({
+      success: true,
+      data: { success: false, error: 'Invalid login credentials' },
+    });
+    expect(h.auth.signInWithEmail).not.toHaveBeenCalled();
   });
 });
 
