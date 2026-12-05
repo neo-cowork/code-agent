@@ -1,3 +1,4 @@
+import { connectorPresetsEn } from './connectorPresets';
 // ============================================================================
 // Settings namespace translations (en/System) — 纯平移拆分（债务门）
 // ============================================================================
@@ -407,6 +408,7 @@ export const enSettingsSystem = {
       },
       meetingRecordPrefix: 'Meeting record ',
     },
+    connectorPresets: connectorPresetsEn,
     nativeConnectors: {
       title: 'Native connectors',
       description: 'Enable macOS native app connectors as needed. After enabling, you can check authorization, repair permissions, disconnect, or remove them here.',
