@@ -19,6 +19,8 @@ import { useAppStore } from '../../../stores/appStore';
 import { useDurableSwarmRunDetail } from '../../../hooks/useDurableSwarmRunDetail';
 import { useAgentTreeSnapshot } from '../../../hooks/useAgentTreeSnapshot';
 import { useBackgroundTaskStore } from '../../../stores/backgroundTaskStore';
+import { useSessionStore } from '../../../stores/sessionStore';
+import { delegatedTaskGoal } from '../../../utils/delegatedTaskGoal';
 import { useI18n } from '../../../hooks/useI18n';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../utils/agentRoleLabel';
 import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
@@ -216,6 +218,8 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   // 普通代理（非 Team 成员）的两条既有脊柱：agentTree 快照 + delegate_task 后台任务
   const { snapshot } = useAgentTreeSnapshot(sessionId);
   const backgroundTasks = useBackgroundTaskStore((state) => state.tasks);
+  // 派活那次工具调用在会话消息里：「收到的任务」只取它收成人话的一句目标
+  const sessionMessages = useSessionStore((state) => state.messages);
   // 审批未决时普通代理页的「当前动作」不得谎报完成态（N-APPROVAL-PENDING-STATUS-COPY）
   const pendingPermissionRequest = useAppStore((state) => state.pendingPermissionRequest);
   const pendingPermissionSessionId = useAppStore((state) => state.pendingPermissionSessionId);
@@ -334,6 +338,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       label: humanizeToolStep('Bash', { command: step.command, description: step.description }, t, undefined, 'completed', undefined, step.notRun ? { skipped: true } : undefined),
     }));
     const dispatchedTask = plainNode?.task ?? plainTask?.title ?? '';
+    const dispatchedGoal = plainTask ? delegatedTaskGoal(sessionMessages, plainTask.toolCallId) : '';
     // summary 是 240 字单行（侧栏/账本用）；成员页优先读保留换行的完整结果，围栏代码块才能成立
     const taskResultMarkdown = plainTask?.metadata?.resultMarkdown;
     const nodeOutput = plainNode && (plainNode.status === 'failed' || plainNode.status === 'cancelled')
@@ -401,6 +406,9 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
             <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
             <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
               {dispatchedTask || text.noTask}
+              {dispatchedGoal && dispatchedGoal !== dispatchedTask && (
+                <p data-testid="member-dispatched-goal" className="mt-1 text-zinc-400">{dispatchedGoal}</p>
+              )}
             </div>
           </section>
 
