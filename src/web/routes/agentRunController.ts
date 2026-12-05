@@ -103,7 +103,7 @@ export class AgentRunController {
     return this.terminalErrorData;
   }
 
-  backgroundSettlementInput(input: BackgroundRunSettlementInput): BackgroundRunSettlementInput {
+  backgroundSettlementInput<T extends BackgroundRunSettlementInput>(input: T): T | BackgroundRunSettlementInput {
     if (input.status !== 'interrupted' && this.goalAbortCode === HostReasonCode.GoalAbortTurnLimit) {
       return { status: 'error', errorCode: RUN_ERROR_CODE_MAX_ITERATIONS };
     }
