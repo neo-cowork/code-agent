@@ -87,6 +87,7 @@ import {
   permissionDenialError,
   readOnlyDenialError,
   readOnlyForcesConfirmationFor,
+  fullAccessTerminalClassifierApproval,
   resolveSessionPermissionMode,
   resolveToolPermissionClassification,
   isStickyUserDenial,
@@ -2153,6 +2154,8 @@ export class ToolExecutor {
               cached: classification.cached,
             });
             needsUserApproval = false;
+            context.approvedToolCall = fullAccessTerminalClassifierApproval(sessionPermissionMode, executionToolName, params)
+              ?? context.approvedToolCall;
             let trace: import('../../shared/contract/decisionTrace').DecisionTrace | undefined;
             if (classification.external || classification.traceStep) {
               const approveTrace = createTraceBuilder(executionToolName);
@@ -2880,7 +2883,8 @@ export class ToolExecutor {
           workspaceScope: this.runContext?.workspaceScope,
         };
       }, this.executionCwd);
-      // Terminal input may bypass its inner ask only with user approval or a matching 24h grant.
+      // Preserve the exact approvals already recorded for terminal input. Other tools
+      // reuse the completed top-level permission check by default.
       if (executionToolName !== 'terminal_write') {
         context.approvedToolCall = {
           toolName: executionToolName,

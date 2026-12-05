@@ -485,6 +485,18 @@ export function userDeniedGoalStickyError(toolName: string): HostReasonPayload {
  *    approve，deny / exec-policy forbidden / policy always_confirm / skill 边界 /
  *    前置 validateCommand 硬毙全部照常生效。
  */
+/** Forward only the exact classifier-approved input. A terminal handler's
+ * separate dangerous request supplies a reason and cannot consume this approval. */
+export function fullAccessTerminalClassifierApproval(
+  mode: PermissionMode,
+  toolName: string,
+  args: Record<string, unknown>,
+) {
+  return mode === 'bypassPermissions' && toolName === 'terminal_write'
+    ? { toolName, args }
+    : undefined;
+}
+
 export async function resolveToolPermissionClassification(input: {
   executionToolName: string;
   sessionId?: string;
