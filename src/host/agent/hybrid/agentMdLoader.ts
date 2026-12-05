@@ -182,6 +182,29 @@ export function updateAgentMdBody(content: string, body: string): string {
 }
 
 /**
+ * 改已有角色：草稿只拥有简介、工具与正文。其余 frontmatter（技能、档位、引擎、指定模型、
+ * 权限、展示字段、未知 key）沿用旧定义逐字保留，不让「只加一个工具」顺手冲掉它们。
+ */
+export function applyAgentMdDraft(previous: string, draft: string): string {
+  const parts = /^(---)(\r?\n)([\s\S]*?)(\r?\n---)([\s\S]*)$/;
+  const old = previous.match(parts);
+  const next = draft.match(parts);
+  if (!old || !next) throw new Error('Invalid agent definition: missing frontmatter');
+  const [, opening, newline, rawFrontmatter, closing] = old;
+  let frontmatter = rawFrontmatter;
+  for (const key of ['description', 'tools']) {
+    const expression = new RegExp(`(^|\\r?\\n)${key}:.*(?:\\r?\\n[ \\t]+-.*)*`, 'm');
+    const replacement = next[3].match(expression)?.[0].replace(/^\r?\n/, '') ?? '';
+    if (expression.test(frontmatter)) {
+      frontmatter = frontmatter.replace(expression, (_matched, prefix: string) => replacement ? `${prefix}${replacement}` : '');
+    } else if (replacement) {
+      frontmatter += `${frontmatter ? newline : ''}${replacement}`;
+    }
+  }
+  return `${opening}${newline}${frontmatter}${closing}${next[5]}`;
+}
+
+/**
  * Parse a single agent .md file.
  * Returns null if the file has no valid frontmatter.
  */

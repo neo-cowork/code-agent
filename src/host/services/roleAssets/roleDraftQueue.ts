@@ -22,7 +22,7 @@ import { isSafeRoleId } from './roleAssetPaths';
 import { ensureRoleAssetDirs, isPersistentRole } from './roleAssetService';
 import { writeRolePersonalization } from './rolePersonalization';
 import { reloadAgentRegistry } from '../../agent/agentRegistry';
-import { parseAgentMd, parseAgentMdVisual, updateAgentMdVisual } from '../../agent/hybrid/agentMdLoader';
+import { applyAgentMdDraft, parseAgentMd } from '../../agent/hybrid/agentMdLoader';
 import { diffRoleDefinition } from './roleEditChange';
 
 interface RoleDraftInstallResult {
@@ -342,19 +342,21 @@ export async function installRoleDraft(
     if (isEdit) {
       try {
         const previousContent = await fs.readFile(agentMdPath, 'utf-8');
+        // 草稿只换简介、工具与正文；技能、档位、权限、花名等其余 frontmatter 沿用旧定义。
+        contentToWrite = applyAgentMdDraft(previousContent, agentMd);
         const previous = parseAgentMd(previousContent, agentMdPath);
-        const next = parseAgentMd(agentMd, agentMdPath);
+        const next = parseAgentMd(contentToWrite, agentMdPath);
         if (!previous || !next) throw new Error('Invalid agent definition frontmatter');
         change = diffRoleDefinition(
           { description: previous.description, tools: previous.tools, systemPrompt: previous.prompt },
           { description: next.description, tools: next.tools, systemPrompt: next.prompt },
         );
-        const previousVisual = parseAgentMdVisual(previousContent);
-        if (Object.values(previousVisual).some((v) => v !== undefined && (!Array.isArray(v) || v.length > 0))) {
-          contentToWrite = updateAgentMdVisual(agentMd, previousVisual);
-        }
       } catch (error) {
-        logger.warn('Role edit diff unavailable (confirm unaffected)', { roleId: meta.roleId, reason: String(error) });
+        logger.warn('Role edit diff unavailable (confirm unaffected)', {
+          roleId: meta.roleId,
+          reason: String(error),
+          previousFrontmatterKept: contentToWrite !== agentMd,
+        });
       }
     }
 
