@@ -111,6 +111,7 @@ export function MailboxForwardSection(props: { connected: boolean }) {
       {current.enabled && (
         <div className="mt-3 space-y-3">
           <p className="text-xs text-zinc-400">{copy.howTo}</p>
+          <p className="text-xs text-zinc-400">{copy.toOrCc}</p>
           <div>
             <span className="mb-1 block text-xs text-zinc-400">{copy.allowedSenders}</span>
             <ul className="space-y-1" data-testid="mailbox-forward-senders">

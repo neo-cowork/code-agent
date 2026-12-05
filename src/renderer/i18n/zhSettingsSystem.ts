@@ -500,6 +500,7 @@ export const zhSettingsSystem = {
       forward: {
         title: '把发到这个邮箱的邮件交给专家',
         lead: '打开后，名单里的地址发来或转发来的邮件，每封都会交给一位专家处理，结果出现在一个新会话里。打开之前已在收件箱里的邮件不处理。',
+        toOrCc: '收件人：交给专家处理。抄送：跟进回复。',
         howTo: '在邮件主题里写 @专家名字，就交给那位专家。',
         allowedSenders: '只处理这些地址发来的邮件',
         addSender: '添加',

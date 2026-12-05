@@ -13,6 +13,7 @@ export const MAILBOX_TIMEOUTS = {
   connectionMs: 20_000,
   greetingMs: 15_000,
   socketMs: 30_000,
+  followUpExtractionMs: 45_000,
 } as const;
 
 /** Total bytes of attachments saved from one message. */

@@ -15,6 +15,10 @@ export class BoundedDedupeSet {
 
   constructor(private readonly maxEntries: number) {}
 
+  forget(id: string): void {
+    this.seen.delete(id);
+  }
+
   /** 首次见到该 id 返回 true 并登记；重复返回 false。 */
   markSeen(id: string): boolean {
     if (this.seen.has(id)) return false;

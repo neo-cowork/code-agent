@@ -498,6 +498,7 @@ export const enSettingsSystem = {
       forward: {
         title: 'Hand mail sent to this address to an expert',
         lead: 'When this is on, each mail sent or forwarded here from an address on the list goes to an expert, and the result appears in a new conversation. Mail already in the inbox before you turn it on is left alone.',
+        toOrCc: 'To = hand over work, Cc = keep an eye on it.',
         howTo: 'Write @ and an expert\'s name in the subject to hand the mail to that expert.',
         allowedSenders: 'Only handle mail from these addresses',
         addSender: 'Add',
