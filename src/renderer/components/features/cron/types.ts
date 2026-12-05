@@ -483,9 +483,12 @@ export function buildCronJobInput(
       throw new Error(validation.agentTypeRequired);
     }
     if (!(CRON_AGENT_TYPES as readonly string[]).includes(draft.agentType.trim())) {
+      const allowedTypes = CRON_AGENT_TYPES
+        .map((type) => validation.agentTypeNames[type])
+        .join(validation.agentTypeSeparator);
       throw new Error(validation.agentTypeUnknown
         .replace('{type}', draft.agentType.trim())
-        .replace('{types}', CRON_AGENT_TYPES.join(validation.agentTypeSeparator)));
+        .replace('{types}', allowedTypes));
     }
     if (!draft.agentPrompt.trim()) {
       throw new Error(validation.promptRequired);
