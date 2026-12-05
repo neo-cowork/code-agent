@@ -137,7 +137,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v173: request_directory explains that a conversation without a project folder cannot show a folder approval card.
 // sys-v174: integrate main's sys-v173 request_directory guidance with one-turn Word minutes delivery (request-language guidance, destination-position exports, filename-plus-summary reply).
 // sys-v175: Computer Use execute_goal completion requires a verified app outcome and an append task carries the exact quoted text; integrated with main's sys-v174 prompt surface.
-export const PROMPT_VERSION = 'sys-v175' as const;
+// sys-v176: background helpers may ask the user and accept an optional display name.
+export const PROMPT_VERSION = 'sys-v177' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
@@ -464,3 +465,6 @@ export const BACKGROUND_TASK_MAX_LEFTOVER_PATHS = 8;
 
 /** 成员完成账本里 filesChanged 的条数上限（防止大目录改动撑爆账本行）。 */
 export const SUBAGENT_FILES_CHANGED_MAX = 200;
+
+/** Internal placeholder used before a spawned helper has a display name. */
+export const UNNAMED_DYNAMIC_AGENT = 'Dynamic Agent';

@@ -990,6 +990,39 @@ describe('成员对话页', () => {
       await openPlain(rich);
       expectRendered();
     });
+    it('renders a finished background helper image from its trace instead of its shortened progress', async () => {
+      const node: AgentTreeNode = {
+        ...plainNode('![Original](uploads/abc…'), background: true,
+        task: 'Add the image ![Original](uploads/abc/x.png) to the card.',
+      };
+      const id = createSwarmTraceStorageId({
+        sessionId: 'session-1', runId: createSingleSpawnRunId(node.id), treeId: 'session-1',
+      });
+      const run = { ...ledgerRun, id, totalAgents: 1 };
+      const path = '/abs/.code-agent/uploads/abc/x.png';
+      const detail = {
+        ...ledgerDetail,
+        run: { ...ledgerDetail.run, ...run },
+        agents: [{ ...record, runId: id, agentId: node.id, finalOutput: `![Original](${path})` }],
+      };
+      invokeMock.mockImplementation((channel: unknown) => {
+        if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) return Promise.resolve([run]);
+        if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return Promise.resolve(detail);
+        return Promise.resolve(null);
+      });
+      invokeDomainMock.mockImplementation((domain: unknown, action: unknown) => (
+        domain === IPC_DOMAINS.AGENT && action === 'getTree' ? Promise.resolve(treeSnapshot(node)) : Promise.resolve(null)
+      ));
+      useMemberViewStore.setState({ viewingMemberId: node.id });
+      render(<MemberConversationView sessionId="session-1" />);
+      await waitFor(() => {
+        const output = screen.getByTestId('member-final-output');
+        expect(output.querySelector('img')?.getAttribute('src')).toBe(`/api/workspace/file?path=${encodeURIComponent(path)}`);
+        expect(output.textContent).not.toContain('![');
+      });
+      expect(screen.getByTestId('member-dispatched-task').textContent).toContain('Add the image Original to the card.');
+      expect(screen.getByTestId('member-dispatched-task').textContent).not.toContain('uploads/abc');
+    });
     it('delegate_task 后台任务（真实载荷形状）：summary 是 240 字单行，完整结果在 metadata.resultMarkdown，页面不出现孤立 ``` 且 ls 折叠', async () => {
       invokeMock.mockReset();
       invokeMock.mockResolvedValue([]);

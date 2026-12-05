@@ -157,7 +157,7 @@ const messageSchema = typed<Message>(z.object({
   modelDecision: unknownRecordSchema.optional(),
   artifacts: z.array(z.object({
     id: z.string(),
-    type: z.enum(['chart', 'spreadsheet', 'document', 'generative_ui', 'neo_ui', 'mermaid', 'question_form']),
+    type: z.enum(['chart', 'spreadsheet', 'document', 'generative_ui', 'neo_ui', 'mermaid']),
     title: z.string().optional(),
     content: z.string(),
     version: z.number(),

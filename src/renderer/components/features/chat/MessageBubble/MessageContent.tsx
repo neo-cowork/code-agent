@@ -571,6 +571,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
       img({ src, alt }) {
         return (
           <MarkdownMediaImage
+            key={src}
             src={src}
             alt={alt}
             messageId={messageId}
