@@ -6,10 +6,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createLogger } from '../../services/infra/logger';
 import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS } from '../../../shared/constants/envAssist';
-import { resolveShellBridgeClientFromEnv } from '../../permissions/envAssist/shellBridge/client';
-import { createShellPassiveBridge } from '../../permissions/envAssist/probes/shellPassiveBridge';
-import { automationProbe } from '../../permissions/envAssist/probes/passiveProbes';
-import type { PassiveBridge } from '../../permissions/envAssist/probes/types';
+import { readPassiveAutomationStatus } from './passiveAutomation';
 
 const logger = createLogger('AppleScriptDate', { lane: 'mcp' });
 
@@ -26,17 +23,13 @@ export {
   isAppleScriptFailure,
 } from './appleScriptFailure';
 
-// The shell hands bridge credentials over once per process; build the passive bridge once (null = no desktop shell).
-let passiveBridge: PassiveBridge | null | undefined;
-
 /**
  * Whether macOS may still ask the user before a script can control this app. Passive (never prompts):
  * -1744 undecided, or -600 (app not running yet, so the answer is unknown until the script launches it).
  * Without the desktop shell the answer is unknown and the ordinary budget applies.
  */
 async function automationAnswerPending(targetBundleId: string): Promise<boolean> {
-  passiveBridge ??= ((client) => (client ? createShellPassiveBridge(client) : null))(resolveShellBridgeClientFromEnv());
-  const { status } = await automationProbe(passiveBridge, targetBundleId)();
+  const status = await readPassiveAutomationStatus(targetBundleId);
   return status === 'undecided' || status === 'not_running';
 }
 

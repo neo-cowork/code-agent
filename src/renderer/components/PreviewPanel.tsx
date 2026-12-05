@@ -397,7 +397,7 @@ export function StaticHtmlPreview({
           className="min-h-0 flex-1 border-0"
           title={title}
           sandbox={ARTIFACT_PREVIEW_SANDBOX}
-          allow="fullscreen; gamepad; autoplay"
+          allow="fullscreen *; gamepad; autoplay"
           allowFullScreen
           onLoad={() => {
             setSelection(null);
