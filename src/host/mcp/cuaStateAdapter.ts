@@ -8,6 +8,8 @@ import type {
   ComputerUseStateErrorKindV1,
   ComputerUseStateViewV1,
 } from '../../shared/contract/desktop';
+import { appendDocumentLine, uniqueDocumentArea } from './cuaDocumentAppend';
+import { evaluateCuaExpectation } from './cuaStateExpectation';
 import { requireSharp } from '../runtime/sharpRuntime';
 
 const STATE_TTL_MS = 120_000;
@@ -36,6 +38,7 @@ export interface CuaDriverCallContext {
   agentId?: string;
   toolCallId: string;
   abortSignal?: AbortSignal;
+  privateGoalPayload?: boolean;
 }
 
 /** Internal seam: production uses MCP; tests use an in-memory adapter. */
@@ -63,6 +66,8 @@ export type CuaStatefulComputerUseRequest =
       stateId: string;
       mutation: ComputerUseMutationV1;
       expect?: ComputerUseExpectationV1;
+      /** Host-only execute_goal intent. The public request parser never reads this field. */
+      appendLine?: string;
     };
 
 type CuaStatefulComputerUseResponse =
@@ -543,7 +548,7 @@ export class CuaStateAdapter {
     const preexisting = request.expect
       && request.expect.kind !== 'element_exists'
       && request.expect.kind !== 'window_present'
-      ? this.evaluateExpectation(request.expect, state, state)
+      ? evaluateCuaExpectation(request.expect, state.view, state.view)
       : false;
     if (preexisting === true) {
       return this.actionResponse({
@@ -557,15 +562,40 @@ export class CuaStateAdapter {
       }, state.screenshot);
     }
 
+    let mutation = request.mutation;
+    let deliveryState = state;
+    if (request.appendLine !== undefined) {
+      const source = uniqueDocumentArea(state.view);
+      const fresh = (await this.observeRoot({
+        operation: 'observe', target: state.view.root, includeScreenshot: false,
+      }, context)).state;
+      const current = uniqueDocumentArea(fresh.view);
+      if (fresh.providerGeneration !== state.providerGeneration
+        || fresh.view.hostRevision !== state.view.hostRevision
+        || fresh.view.root.title !== state.view.root.title
+        || source?.ref !== mutation.elementRef || typeof source?.value !== 'string'
+        || current?.value !== source.value) {
+        return this.actionResponse(stateError(request.stateId, 'state_conflict',
+          'The document changed before input.', evidenceRef, fresh.view));
+      }
+      deliveryState = fresh;
+      mutation = {
+        // Native set_value writes AXValue without activation; its schema omits delivery_mode.
+        kind: 'set_value', elementRef: current.ref,
+        value: appendDocumentLine(current.value, request.appendLine),
+      };
+    }
+
     let actionArgs: Record<string, unknown>;
     try {
-      actionArgs = this.buildActionArgs(request.mutation, state);
+      actionArgs = this.buildActionArgs(mutation, deliveryState);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return this.actionResponse(stateError(request.stateId, 'invalid_request', message, evidenceRef));
     }
 
     state.consumed = true;
+    deliveryState.consumed = true;
     let coordinatePreflight: StoredState | undefined;
     if (request.mutation.point) {
       try {
@@ -617,10 +647,11 @@ export class CuaStateAdapter {
       }
     }
 
-    const action = await this.driver.call(request.mutation.kind, actionArgs, context);
+    if (context.abortSignal?.aborted) throw new Error('Desktop input cancelled.');
+    const action = await this.driver.call(mutation.kind, actionArgs, context);
     const actionMessage = action.error ?? (!action.success ? action.output : undefined) ?? '';
     const deliveryUnknown = action.deliveryUnknown || isConnectionError(actionMessage);
-    const delivery = action.success ? 'confirmed' : deliveryUnknown ? 'unknown' : 'rejected';
+    const delivery = deliveryUnknown ? 'unknown' : action.success ? 'confirmed' : 'rejected';
 
     let successor: StoredState | undefined;
     try {
@@ -636,7 +667,7 @@ export class CuaStateAdapter {
     const verification = !request.expect
       ? 'not_requested'
       : successor
-        ? this.evaluateExpectation(request.expect, state, successor) === true
+        ? evaluateCuaExpectation(request.expect, state.view, successor.view) === true
           ? 'satisfied'
           : 'unsatisfied'
         : 'inconclusive';
@@ -656,11 +687,13 @@ export class CuaStateAdapter {
 
     let error: ComputerUseActionResultV1['error'];
     if (delivery === 'unknown') {
-      error = { kind: 'delivery_unknown', message: actionMessage || 'delivery status is unknown' };
+      error = { kind: 'delivery_unknown', message: (!context.privateGoalPayload && actionMessage) || 'delivery status is unknown' };
     } else if (isStaleTokenError(actionMessage)) {
-      error = { kind: 'stale_state', message: actionMessage };
+      error = { kind: 'stale_state', message: context.privateGoalPayload ? 'The target state is stale.' : actionMessage };
     } else if (delivery === 'rejected') {
-      error = { kind: 'provider_error', message: actionMessage || 'cua-driver rejected the action' };
+      error = { kind: 'provider_error', message: context.privateGoalPayload
+        ? (/different app to become frontmost|self_activation_suppressed/i.test(actionMessage) ? 'self_activation_suppressed' : 'Desktop input was rejected.')
+        : actionMessage || 'cua-driver rejected the action' };
     } else if (verification === 'unsatisfied') {
       error = {
         kind: 'verification_failed',
@@ -841,40 +874,6 @@ export class CuaStateAdapter {
     }
     if (x < 0 || y < 0 || x >= width || y >= height) {
       throw new CuaStateInputError(`${field} is outside the stateId screenshot bounds`);
-    }
-  }
-
-  private evaluateExpectation(
-    expectation: ComputerUseExpectationV1,
-    predecessor: StoredState,
-    candidate: StoredState,
-  ): boolean | null {
-    switch (expectation.kind) {
-      case 'window_present':
-        return rootKey(predecessor.view.root) === rootKey(candidate.view.root);
-      case 'text_present': {
-        const text = expectation.text?.toLocaleLowerCase();
-        if (!text) return null;
-        return Array.from(candidate.elements.values()).some((element) =>
-          [element.view.label, element.view.value]
-            .filter((value): value is string => typeof value === 'string')
-            .some((value) => value.toLocaleLowerCase().includes(text)));
-      }
-      case 'element_exists':
-      case 'element_absent':
-      case 'element_value_equals': {
-        const ref = expectation.elementRef;
-        if (!ref) return null;
-        const source = predecessor.elements.get(ref);
-        if (!source) return expectation.kind === 'element_absent';
-        const matches = Array.from(candidate.elements.values()).filter((element) =>
-          element.view.role === source.view.role
-          && (source.view.label ? element.view.label === source.view.label : true));
-        if (expectation.kind === 'element_exists') return matches.length > 0;
-        if (expectation.kind === 'element_absent') return matches.length === 0;
-        if (matches.length !== 1) return false;
-        return matches[0]?.view.value === expectation.value;
-      }
     }
   }
 

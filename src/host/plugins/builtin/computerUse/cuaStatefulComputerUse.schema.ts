@@ -123,8 +123,8 @@ Element mutations must use elementRef from the state. Pixel mutations must use a
 const CUA_JEV_STEP_DESCRIPTION_SUFFIX = `
 
 ## Goal execution (execute_goal):
-- execute_goal: Run a natural-language \`task\` through the Host-verified desktop step loop over accessibility candidates. Every act still goes through the existing confirmation gate; Jev can never skip or pre-approve it. If this operation returns fallback=true, continue yourself with list_roots / observe / act from the returned observation (point+screenshotId is only available after an empty_ax fallback). Jev done is only a signal; the loop stops on its own evidence.
-- task: Natural-language desktop goal for execute_goal
+- execute_goal: Run a natural-language \`task\` through the Host-verified desktop step loop over accessibility candidates. Every act still goes through the existing confirmation gate; Jev can never skip or pre-approve it. If this operation returns fallback=true, continue yourself with list_roots / observe / act from the returned observation (point+screenshotId is only available after an empty_ax fallback). Completion requires a verified app outcome. If delivery or outcome is unverified, inspect the current observation before any further input and do not repeat the attempted action. Ask for the exact text when it is missing and clarify ambiguous targets before editing.
+- task: Natural-language desktop goal for execute_goal. Include the exact user-supplied text in quotes for an append.
 - target: Optional {pid, windowId} root for execute_goal; without it the loop matches the task against window titles, and 0 or multiple matches hand back with the roots listed
 - jevBudgetUsd: Optional per-task Jev USD budget`;
 
