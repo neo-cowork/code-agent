@@ -119,6 +119,9 @@ function normalizeRequest(
       from_ms: unknownField(request.details, 'from_ms'),
       to_ms: unknownField(request.details, 'to_ms'),
       calendar: unknownField(request.details, 'calendar'),
+      until: unknownField(request.details, 'until'),
+      event: unknownField(request.details, 'event'),
+      reason: unknownField(request.details, 'reason'),
       sensitiveStep: request.details.sensitiveStep,
       title: stringField(request.details, 'title'),
       subject: stringField(request.details, 'subject'),
@@ -166,6 +169,8 @@ const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
   'web_action', 'web_upload', 'web_clipboard', 'folder_access',
   // 跑宏 / 经 Excel 写工作簿会改动用户的文件，卡面说一句。
   'excel_workbook',
+  // 自唤醒：卡面说清会不会被用户再发消息取消（只有定时唤醒会）。
+  'self_wake',
 ]);
 
 export function PermissionCard({
