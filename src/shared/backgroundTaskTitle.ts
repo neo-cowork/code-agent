@@ -11,9 +11,9 @@ export const LOCAL_PREVIEW_TASK_TITLE = { zh: '本地预览服务', en: 'Local p
 export function isReadableShellTaskTitle(title: string): boolean {
   const trimmed = title.trim();
   return Boolean(trimmed)
-    && !/^[a-z\d_.+-]+$/i.test(trimmed)
+    && !/^[a-z\d_.+-]+$/.test(trimmed)
     && !/[\r\n`]|(?:^|[\s"'(])(?:\.{0,2}\/|~\/|[A-Za-z]:\\)|\bsandbox-exec\b/i.test(trimmed)
-    && !/^(?:npm|pnpm|yarn|bun|osascript|bash|sh|zsh)\s|^(?:python[\d.]*|node)\s+(?:-|\S+\.(?:py|[cm]?js|sh)\b)|&&|\|\|/i.test(trimmed);
+    && !/^(?:npm|pnpm|yarn|bun|osascript|bash|sh|zsh)(?:\s|$)|^(?:python[\d.]*|node)(?:$|\s+(?:-|\S+\.(?:py|[cm]?js|sh)\b))|&&|\|\|/i.test(trimmed);
 }
 
 const FILE_ACTION_TITLE = {

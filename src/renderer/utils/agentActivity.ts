@@ -39,13 +39,17 @@ export function duplicateManagedProcessRows(tasks: readonly Task[]): Set<Task> {
   )));
   const duplicates = new Set<Task>();
   for (const helper of tasks) {
-    // A helper's explicit unfinished outcome can describe work beyond the shell step.
-    if (helper.source !== 'session_command_center' || notDoneOutcome(helper)) continue;
+    // Failures and approval holds can describe work beyond the shell step.
+    if (helper.source !== 'session_command_center' || notDoneOutcome(helper)
+      || (helper.status !== 'running' && helper.status !== 'completed')) continue;
     for (const step of helper.progress?.bashSteps ?? []) {
       const process = step.callId && processesByCall.get(JSON.stringify([helper.sessionId, step.callId]));
       if (!process) continue;
       // Keep ownership and retry controls on the helper if the process failed to run.
-      duplicates.add(process.status === 'failed' ? process : helper);
+      if (process.status === 'failed') duplicates.add(process);
+      // A later step can need approval or a separate stop action while the process keeps running.
+      else if (helper.status === 'completed' || !helper.progress?.lastToolStep?.callId
+        || helper.progress.lastToolStep.callId === step.callId) duplicates.add(helper);
     }
   }
   return duplicates;

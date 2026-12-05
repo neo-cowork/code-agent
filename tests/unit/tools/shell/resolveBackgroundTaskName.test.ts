@@ -12,6 +12,7 @@ describe('resolveBackgroundTaskName', () => {
   );
   it('keeps a usable description', () => {
     expect(resolveBackgroundTaskName('检查 8899 端口', CURL, 'zh')).toBe('检查 8899 端口');
+    expect(resolveBackgroundTaskName('Build', 'make all', 'en')).toBe('Build');
   });
   it('curl title from feedback FB-1171 => host:port, never the raw command', () => {
     const name = resolveBackgroundTaskName(undefined, CURL);
@@ -39,6 +40,7 @@ describe('resolveBackgroundTaskName', () => {
     ['sandbox-exec -f /tmp/profile.sb /bin/sh -c "python3 -m http.server 8899"', '本地预览服务'],
     ['sandbox-exec -f /tmp/profile.sb /usr/local/bin/python3 -m http.server 8899', '本地预览服务'],
     ['# service check\ncd /tmp\npython3 -m http.server 8899\necho done', '本地预览服务'],
+    ['node prepare.cjs && npm run preview', '本地预览服务'],
     ['cd "/tmp/a;b" && ./scripts/check.sh 2>/tmp/result | cat; echo done', '后台命令'],
     ['echo done', '后台命令'],
     ['curl https://user:password@example.test:8899/private?token=hidden', 'example.test:8899'],

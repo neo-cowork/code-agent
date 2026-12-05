@@ -162,13 +162,6 @@ function taskLinkedNodeId(task: Task, nodeIds: ReadonlySet<string>): string | un
   return undefined;
 }
 
-function taskShortName(task: Task): string | undefined {
-  const value = task.metadata?.shortName;
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
 export function buildAgentRows(input: {
   members: MemberRowSource[];
   nodes: AgentTreeNode[];
@@ -276,14 +269,14 @@ export function buildAgentRows(input: {
       && !!task.toolCallId && notDoneBashCalls.has(task.toolCallId);
     const status = masked ? 'failed' : agentRowStatus(task.status);
     const incomplete = task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE;
-    const shortName = isShellBackgroundTask(task) ? undefined : taskShortName(task);
+    const name = taskLabels.get(task.id) ?? backgroundTaskLabel(task, t);
     const linkedNodeId = taskLinkedNodeId(task, nodeIds);
     if (linkedNodeId) {
       // 同一个代理在 agentTree 与 Task 两边都有：只留节点行，把 Task 挂上去供成员视图取产出
       const row = rows.find((candidate) => candidate.key === linkedNodeId);
       if (row) {
         row.task = task;
-        if (shortName) row.displayName = shortName;
+        if (task.source === 'session_command_center' || task.metadata?.shortName) row.displayName = name;
         if (incomplete) {
           row.status = 'failed';
           row.outcomeKey = 'delete-incomplete';
@@ -300,7 +293,7 @@ export function buildAgentRows(input: {
     rows.push({
       key: task.id,
       kind: 'task',
-      name: shortName ?? taskLabels.get(task.id) ?? backgroundTaskLabel(task, t),
+      name,
       isLead: false,
       status,
       failureReason: masked ? t.backgroundPanel.shellOfNotDoneTask : backgroundTaskFailureCopy(task, t) ?? undefined,

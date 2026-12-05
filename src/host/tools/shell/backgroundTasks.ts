@@ -403,7 +403,6 @@ function commandTargetTitle(command: string, language: HostUiLocale, depth = 0):
       || (base === 'npm' && args[0] === 'run' && /^(?:preview|dev)$/.test(args[1] ?? ''))) {
       return LOCAL_PREVIEW_TASK_TITLE[language];
     }
-    break;
   }
   const url = command.match(/\bhttps?:\/\/[^\s'"<>;|&\\]+/i);
   if (url) {
