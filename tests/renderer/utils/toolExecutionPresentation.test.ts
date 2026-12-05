@@ -238,13 +238,26 @@ describe('humanizeToolError — code 优先（metadata.code 命中登记表）',
   it('P1 迁移的 6 个 code 全部命中各自文案', () => {
     const cases: Array<[string, string]> = [
       ['AMEND_PUSHED', 'amend'],
-      ['NO_PROJECT', 'Project'],
+      ['NO_PROJECT', '项目文件夹'],
       ['UPDATE_FAILED', '授权写入失败'],
       ['PR_UNCOMMITTED_CHANGES', '未提交'],
     ];
     for (const [code, snippet] of cases) {
       const h = humanizeToolError('host 原文', 'Bash', zh, { code });
       expect(h?.summary).toContain(snippet);
+    }
+  });
+
+  // 没有项目文件夹的对话加不了别的文件夹，工具卡不得再把用户指到「建立 Project 再重试」：
+  // 这个对话不会因此变得能批，重试一样失败。zh / en 同一口径。
+  it('NO_PROJECT 文案说清原因，不指路设置、不许诺重试', () => {
+    for (const t of [zh, en]) {
+      const h = humanizeToolError('host 原文', 'request_directory', t, { code: 'NO_PROJECT' });
+      const copy = `${h?.summary ?? ''} ${h?.detail ?? ''}`;
+      expect(h?.summary).toBe(t.toolErrors.codes.NO_PROJECT.summary);
+      expect(copy).toMatch(/项目文件夹|project folder/);
+      expect(copy).not.toMatch(/设置|[Ss]ettings/);
+      expect(copy).not.toMatch(/重试|[Rr]etry/);
     }
   });
 });

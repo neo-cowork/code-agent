@@ -47,6 +47,9 @@ describe('subagent completion response contract', () => {
     expect(record.content).toContain('用简短、非技术化的话');
     expect(record.content).toContain('执行结果和下一步');
     expect(record.content).toContain('没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言');
+    // 汇报模型看不到客户端：不许它自己补「到设置里改权限/加文件夹、改完再重试」或「换个对话再做」的指路。
+    expect(record.content).toContain('通知里写明任务在当前对话里做不了时，就照实说做不了，不要再提重试或换一个对话再做');
+    expect(record.content).toContain('不要让用户去设置里改权限或添加文件夹来让任务通过（包括链接到设置页、约定改完再重试），除非通知里明确写了这一步');
     expect(record.content).toContain('不要写退出码');
     expect(record.content).toContain('不要照抄英文报错原文');
     expect(record.content).toContain('用户自己写过的命令可以点名');

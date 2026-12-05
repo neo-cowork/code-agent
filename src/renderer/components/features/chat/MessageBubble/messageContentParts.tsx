@@ -11,7 +11,7 @@ import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useI18n } from '../../../../hooks/useI18n';
 import { interpolatePlural } from '../../../../i18n/interpolate';
-import { SETTINGS_TAB_IDS, type SettingsTab } from '../../../../utils/settingsTabs';
+import { isAdminSettingsTab, SETTINGS_TAB_IDS, type SettingsTab } from '../../../../utils/settingsTabs';
 import {
   recordStreamingPerformanceCounter,
   recordStreamingPerformanceTiming,
@@ -543,7 +543,7 @@ export const IACTNavCard: React.FC<{ href: string; children: React.ReactNode }> 
       title = '打开会话';
       onClick = () => { void useSessionStore.getState().switchSession(arg); };
     }
-  } else if (head === 'settings' && (SETTINGS_TAB_IDS as readonly string[]).includes(arg)) {
+  } else if (head === 'settings' && (SETTINGS_TAB_IDS as readonly string[]).includes(arg) && !isAdminSettingsTab(arg as SettingsTab)) {
     Icon = Settings;
     title = '打开设置';
     onClick = () => { useAppStore.getState().openSettingsTab(arg as SettingsTab); };
