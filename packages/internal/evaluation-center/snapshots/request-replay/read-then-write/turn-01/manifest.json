@@ -11,8 +11,9 @@
       "messageId": "msg-01"
     }
   ],
-  "toolSchemaHash": "df6c79474c887c26559192e4f2fb54261b5b3b1a2a1b4642b336b043fa517cce",
+  "toolSchemaHash": "dd5d94df84a3b3354174e31b1807903842b58158f72a57a4b054b324f99ff464",
   "toolNames": [
+    "Append",
     "AskUserQuestion",
     "Bash",
     "Blob",

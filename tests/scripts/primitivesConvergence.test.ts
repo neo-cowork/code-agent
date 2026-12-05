@@ -52,7 +52,6 @@ describe('primitives convergence (EmptyState/Badge)', () => {
     'components/StatusBar/modelSwitcherHelpers.tsx',
     'components/features/settings/tabs/AgentEngineListSection.tsx',
     'components/features/projectCollaboration/ProjectCollaborationDetailPane.tsx',
-    'components/workspacePreview/parts.tsx',
   ];
   for (const rel of badgeCallSites) {
     it(`${rel} 的 Badge import 自 primitives`, () => {

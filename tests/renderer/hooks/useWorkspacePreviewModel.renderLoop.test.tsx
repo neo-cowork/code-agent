@@ -115,7 +115,7 @@ describe('useWorkspacePreviewModelState 不因上游换身份而自激', () => {
 
   it('没有 artifact 时也不许每渲染重置一次状态（空集合同样要稳定）', () => {
     mocks.buildWorkspacePreviewSections.mockImplementation(() => ({
-      items: [{ id: 'item-1', kind: 'question_form' }],
+      items: [{ id: 'item-1', kind: 'file' }],
       materialItems: [],
       receiptItems: [],
     }));

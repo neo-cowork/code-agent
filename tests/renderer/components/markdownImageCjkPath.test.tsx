@@ -10,14 +10,31 @@
 // 所以下面第二组直接断言**渲染出来的 img src 只解一次就等于真实路径**，
 // 这一条在修复前必红（会解出还带 % 转义的中间态）。
 import React from 'react';
-import { describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, within } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MessageContent } from '../../../src/renderer/components/features/chat/MessageBubble/MessageContent';
 import {
   decodeMarkdownImagePath,
   MarkdownMediaImage,
+  sanitizePlainTextFallback,
 } from '../../../src/renderer/components/features/chat/MessageBubble/messageContentParts';
+import { MemberOutputMarkdown } from '../../../src/renderer/components/features/expert/MemberOutputMarkdown';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const CJK = '/tmp/x/这是一张中文名图片.png';
+
+const { hostHomeDir, language } = useAppStore.getState();
+afterEach(() => {
+  cleanup();
+  useAppStore.setState({ hostHomeDir, language });
+});
+
+it('shows only image labels while the Markdown renderer is loading', () => {
+  const content = 'Before ![Sketch](</abs/uploads/图 标(1).png> "Preview") after.';
+  expect(sanitizePlainTextFallback(content)).toBe('Before Sketch after.');
+  expect(sanitizePlainTextFallback('`![example](/tmp/example.png)`')).toBe('`![example](/tmp/example.png)`');
+});
 
 describe('decodeMarkdownImagePath', () => {
   it('把渲染器编码过的中文路径解回真实路径', () => {
@@ -38,6 +55,54 @@ describe('decodeMarkdownImagePath', () => {
   it('已经是真实路径（未编码）时不动它', () => {
     expect(decodeMarkdownImagePath(CJK)).toBe(CJK);
     expect(decodeMarkdownImagePath('/tmp/plain.png')).toBe('/tmp/plain.png');
+  });
+});
+
+describe.each([
+  { surface: 'MessageContent', renderMarkdown: (markdown: string) => <MessageContent content={markdown} /> },
+  { surface: 'MemberOutputMarkdown', renderMarkdown: (markdown: string) => <MemberOutputMarkdown output={markdown} fallback="Empty" /> },
+])('$surface local Markdown images', ({ renderMarkdown }) => {
+  const path = '/abs/.code-agent-dev/uploads/chat-copy/x.png';
+  const cases = [
+    ['file:// upload path', `file://${path}`, path],
+    ['absolute upload path', path, path],
+    ['CJK filename', CJK, CJK],
+    ['percent-encoded file URL', 'file:///tmp/%E5%9B%BE%20%E6%A0%87%23.png', '/tmp/图 标#.png'],
+    ['home-relative path', '~/uploads/x.png', '/abs/host-home/uploads/x.png'],
+    ['Windows drive path', 'C:\\test\\x.png', 'C:\\test\\x.png'],
+  ];
+
+  it.each(cases)('routes a %s to the existing file API', async (_label, src, expectedPath) => {
+    useAppStore.setState({ hostHomeDir: '/abs/host-home' });
+    const { container } = render(renderMarkdown(`![Original](${src})`));
+    const image = await within(container).findByRole('img', { name: 'Original' });
+    const request = new URL(image.getAttribute('src') || '/', location.href);
+    expect(request.origin).toBe(location.origin);
+    expect(request.pathname).toBe('/api/workspace/file');
+    expect(request.searchParams.get('path')).toBe(expectedPath);
+    expect(container.textContent).not.toContain('![');
+  });
+
+  it('shows the caption and localized placeholder on image error', async () => {
+    useAppStore.setState({ language: 'en' });
+    const { container } = render(renderMarkdown(`![Original](${path})`));
+    const image = await within(container).findByRole('img', { name: 'Original' });
+    fireEvent.error(image);
+    expect(within(container).getByText('Original')).toBeTruthy();
+    expect(within(container).getByText('This image could not be displayed')).toBeTruthy();
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.textContent).not.toContain('![');
+    expect(container.textContent).not.toContain(path);
+  });
+
+  it('does not request a remote file URL or turn it into a clickable file link', async () => {
+    useAppStore.setState({ language: 'en' });
+    const { container } = render(renderMarkdown(
+      '![Network image](file://example.test/image.png) [File link](file:///tmp/image.png)',
+    ));
+    expect(await within(container).findByText('This image could not be displayed')).toBeTruthy();
+    expect(container.querySelector('img')).toBeNull();
+    expect(within(container).getByText('File link').getAttribute('href') || '').toBe('');
   });
 });
 
