@@ -94,7 +94,6 @@ const MIGRATED: string[] = [
   'features/sidebar/useSidebarRowActions.ts',
   'features/sidebar/useSidebarSessionActions.ts',
   'PreviewPanel.tsx',
-  'WorkspacePreviewPanel.tsx',
   'WorkspaceAssets.tsx',
   'workspacePreview/helpers.ts',
   'workspacePreview/parts.tsx',

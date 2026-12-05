@@ -10,7 +10,6 @@ import {
   GitCompare,
   Image,
   Mail,
-  MessageSquare,
   Music,
   Presentation,
   RotateCcw,
@@ -40,7 +39,6 @@ import { LocalityFeedbackBar } from '../LivePreview/LocalityFeedbackBar';
 import { ChartBlock } from '../features/chat/MessageBubble/ChartBlock';
 import { DocumentBlock } from '../features/chat/MessageBubble/DocumentBlock';
 import { SpreadsheetBlock } from '../features/chat/MessageBubble/SpreadsheetBlock';
-import { QuestionFormPreview } from '../QuestionFormPreview';
 import {
   kindLabel,
   statusClass,
@@ -80,8 +78,6 @@ export function KindIcon({ kind }: { kind: WorkspacePreviewKind }) {
       return <Code2 className={`${cls} text-badge-warning`} />;
     case 'terminal':
       return <Terminal className={`${cls} text-zinc-300`} />;
-    case 'question_form':
-      return <MessageSquare className={`${cls} text-badge-info`} />;
     case 'design_ppt':
     case 'presentation':
       return <Presentation className={`${cls} text-badge-accent`} />;
@@ -500,9 +496,6 @@ export function RevisionPanel({
 }
 
 export function PreviewBody({ item }: { item: WorkspacePreviewItem }) {
-  if (item.kind === 'question_form') {
-    return <QuestionFormPreview item={item} />;
-  }
   if (item.kind === 'design_ppt') {
     return <DesignPptPreview item={item} />;
   }

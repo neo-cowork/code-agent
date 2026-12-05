@@ -2,11 +2,6 @@
   "schemaVersion": 1,
   "symbols": [
     {
-      "file": "src/artifacts/question-form.ts",
-      "name": "QuestionFormParseError",
-      "kind": "type"
-    },
-    {
       "file": "src/cli/adapter.ts",
       "name": "getAgentDispatchInfo",
       "kind": "export"
@@ -6950,11 +6945,6 @@
       "file": "src/renderer/components/WorkspaceAssets.tsx",
       "name": "WorkspaceAssetTab",
       "kind": "type"
-    },
-    {
-      "file": "src/renderer/components/WorkspacePreviewPanel.tsx",
-      "name": "default",
-      "kind": "export"
     },
     {
       "file": "src/renderer/hooks/agent/effects/useSurfaceExecutionEffects.ts",

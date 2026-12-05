@@ -1,5 +1,5 @@
 // ============================================================================
-// Preview / Workspace 域词条（PreviewPanel / WorkspacePreviewPanel / WorkspaceAssets /
+// Preview / Workspace 域词条（PreviewPanel / WorkspaceAssets /
 // workspacePreview/parts）—— zh/en 同文件相邻维护。独立文件避免 zh.ts/en.ts 撞
 // max-lines(1000) 门（同 sidebar.ts / chatInput.ts 先例）。
 // 格式/类型标识（helpers.ts kindLabel、status 枚举、path 前缀）属数据派生值，保留原词不入键。

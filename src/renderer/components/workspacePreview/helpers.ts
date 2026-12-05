@@ -25,7 +25,6 @@ export function kindLabel(kind: WorkspacePreviewKind): string {
     case 'generic_html': return 'HTML';
     case 'chart': return 'Chart';
     case 'diagram': return 'Diagram';
-    case 'question_form': return 'Brief';
     case 'presentation': return 'Presentation';
     case 'design_ppt': return 'Design PPT';
     default: return 'File';
