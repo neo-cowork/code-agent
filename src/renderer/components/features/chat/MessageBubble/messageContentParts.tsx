@@ -11,7 +11,7 @@ import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useI18n } from '../../../../hooks/useI18n';
 import { interpolatePlural } from '../../../../i18n/interpolate';
-import { SETTINGS_TAB_IDS, type SettingsTab } from '../../../../utils/settingsTabs';
+import { isAdminSettingsTab, SETTINGS_TAB_IDS, type SettingsTab } from '../../../../utils/settingsTabs';
 import {
   recordStreamingPerformanceCounter,
   recordStreamingPerformanceTiming,
@@ -417,6 +417,7 @@ const SYSTEM_TAG_PATTERNS = [
   // host 为保住流式 partial 写入正文尾部的内部终止标记。落库格式不动，所有新旧会话
   // 都在渲染层剥离，避免运行时协议串作为助手正文上屏。
   /\[cancelled\]/gi,
+  /\[approval-withdrawn\]/gi,
   /\[未完成\s*[—-]\s*切换会话中断\]/g,
   /<critical-warning>[\s\S]*?<\/critical-warning>/g,
   /<duplicate-call-warning>[\s\S]*?<\/duplicate-call-warning>/g,
@@ -542,7 +543,7 @@ export const IACTNavCard: React.FC<{ href: string; children: React.ReactNode }> 
       title = '打开会话';
       onClick = () => { void useSessionStore.getState().switchSession(arg); };
     }
-  } else if (head === 'settings' && (SETTINGS_TAB_IDS as readonly string[]).includes(arg)) {
+  } else if (head === 'settings' && (SETTINGS_TAB_IDS as readonly string[]).includes(arg) && !isAdminSettingsTab(arg as SettingsTab)) {
     Icon = Settings;
     title = '打开设置';
     onClick = () => { useAppStore.getState().openSettingsTab(arg as SettingsTab); };

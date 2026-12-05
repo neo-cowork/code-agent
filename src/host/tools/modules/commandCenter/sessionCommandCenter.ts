@@ -1,4 +1,5 @@
-import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt } from '../../../services/commandCenter/delegationGuidance';
+import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt, keptBrowserWindowNote } from '../../../services/commandCenter/delegationGuidance';
+import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
 import type {
   CanUseToolFn,
@@ -150,7 +151,14 @@ function delegateTaskReceipt(
   return {
     ok: true,
     output: prefix + describeDelegateTaskResult(result),
-    meta: sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
+    // 交接说明是模型读完这条回执才写的，而审批卡出没出由后台那次调用决定（没有项目文件夹的对话里
+    // request_directory 根本不出卡）。真跑里交接说明连着三跑让用户「等审批卡确认」，卡从未出现。
+    // 指引放回执的 modelGuidance、不放工具说明：只在这一轮进上下文，常驻工具表预算没有余量。
+    meta: {
+      ...sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
+      modelGuidance: '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
+        + '不要让用户去等或确认一张还没出现的审批卡。',
+    },
   };
 }
 
@@ -201,6 +209,17 @@ export async function executeDelegateTask(
       ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
     }
   }
+  let plan = prompt;
+  if (!isDelegatedTaskPrompt(prompt)) {
+    // The host handoff writes its own kept-window paragraph; a model-written plan needs the note here.
+    // Dynamic: loading the registry initializes the browser pool.
+    const { getKeptBrowserRegistry } = await import('../../../services/surfaceExecution/keptBrowserRegistry');
+    const parked = getKeptBrowserRegistry().getParkedAlive(session);
+    if (parked) {
+      plan += keptBrowserWindowNote(parked);
+      ctx.logger.info('Delegated task told about the browser window kept for the user', { sessionId: session, laneKey });
+    }
+  }
   onProgress?.({ stage: 'starting', detail: shortName });
   const spawnInput: SpawnSessionTaskInput = {
     sessionId: session,
@@ -208,7 +227,7 @@ export async function executeDelegateTask(
     shortName,
     laneKey,
     submissionKey,
-    prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(prompt, originalRequest),
+    prompt: isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
     workspaceScope,
     queueWhenFull: args.queue_when_full === true,
     attachments: ctx.subagent?.attachments as MessageAttachment[] | undefined,
@@ -216,7 +235,7 @@ export async function executeDelegateTask(
       mode: 'normal',
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
-      toolScope: ctx.toolScope,
+      toolScope: inheritBackgroundToolScope(ctx),
       executionIntent: ctx.executionIntent,
     },
     parentRunId: ctx.runId,

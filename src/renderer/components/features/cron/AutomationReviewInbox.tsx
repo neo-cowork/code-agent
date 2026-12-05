@@ -28,14 +28,17 @@ import { IPC_CHANNELS } from '@shared/ipc';
 import { CRON_REVIEW_INBOX_TIMEOUTS } from '@shared/constants';
 import { createLogger } from '../../../utils/logger';
 import { localizeParkedApprovalClosureText } from '../../../utils/toolExecutionPresentation';
+import { usableBashDescription } from '../../../utils/humanizeToolStep';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { UserRequestQuote } from '../../PermissionDialog/UserRequestQuote';
+import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDelivery';
 import { interpolatePlural } from '../../../i18n/interpolate';
 import { toast } from '../../../hooks/useToast';
 import { Button } from '../../primitives/Button';
+import { NL_RULE_K2_TEXT } from '@shared/nlRuleRestate';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
 import { openCronLoginWallSite } from './cronLoginWallNotice';
 import { CronReviewDigest } from './CronReviewDigest';
@@ -71,15 +74,24 @@ function recordUrgency(record: SessionAutomationRecord): CronUrgency {
 
 type InboxCopy = ReturnType<typeof useI18n>['t']['cronCenter'];
 
-function parkedToolTitle(item: ParkedApprovalInboxItem, copy: InboxCopy, language: 'zh' | 'en'): string {
+function parkedToolTitle(
+  item: ParkedApprovalInboxItem,
+  copy: InboxCopy,
+  language: 'zh' | 'en',
+  t: ReturnType<typeof useI18n>['t'],
+): string {
   const title = item.displayTool ?? item.tool ?? '';
   const storedPrefix = '重启前发起 · ';
   const restarted = title.startsWith(storedPrefix);
   const name = (restarted ? title.slice(storedPrefix.length) : title).trim();
   const knownTool = name.toLowerCase();
-  const displayName = knownTool === 'bash' || knownTool === 'write'
-    ? copy.parkedVoided.tools[knownTool]
-    : !name || name === 'unknown' ? copy.parkedPendingAction : toolUserLabel(name, language);
+  const bashDesc = knownTool === 'bash'
+    ? usableBashDescription('Bash', { description: item.displayAction, command: item.commandPreview ?? item.argsPreview }, t)
+    : undefined;
+  const displayName = bashDesc
+    ?? (knownTool === 'bash' || knownTool === 'write'
+      ? copy.parkedVoided.tools[knownTool]
+      : !name || name === 'unknown' ? copy.parkedPendingAction : toolUserLabel(name, language));
   return `${restarted ? copy.parkedVoided.restartPrefix : ''}${displayName}`;
 }
 
@@ -239,13 +251,13 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
       }
       // 复用会话审批 IPC：同一 requestId 命中内存 pending，走 first-responder-wins 裁决口。
       // 宿主已死（进程重启）时 host 会把行标 orphaned 并回报 outcome——必须告知用户，
-      // 不能让点击看起来「没反应」（2026-07-26 真机 D0）。
-      const result = (await ipcService.invoke(
+      // 不能让点击看起来「没反应」（2026-07-26 真机 D0）。重启后由台账接手执行了的
+      // （resumed=executed 等）是送达，不能再报「已失效」——判据统一走 classifyPermissionDelivery。
+      const delivery = classifyPermissionDelivery(await ipcService.invoke(
         IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, item.id, response, item.sessionId ?? undefined,
-      )) as { outcome?: string; orphaned?: boolean } | undefined;
-      if (result && (result.orphaned === true || (result.outcome && result.outcome !== 'delivered'))) {
-        toast.info(cc.parkedResolveStale);
-      }
+      ));
+      if (delivery === 'stale') toast.info(cc.parkedResolveStale);
+      if (delivery === 'retryable') toast.error(cc.parkedResolveFailed);
     } catch {
       toast.error(cc.parkedResolveFailed);
     } finally {
@@ -346,9 +358,16 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
           {(parked.length > 0 || drafts.length > 0) && (
             <div className="mb-3" data-testid="parked-approval-group">
               {(drafts.length > 0 || parked.some((item) => item.status !== 'voided')) && (
-                <div className="mb-2 flex items-center gap-2 text-xs font-medium text-badge-warning">
-                  <ShieldAlert className="h-3.5 w-3.5" />
-                  {interpolatePlural(cc.parkedTitle, pendingActionCount)}
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-badge-warning">
+                  <span className="flex items-center gap-2">
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    {interpolatePlural(cc.parkedTitle, pendingActionCount)}
+                  </span>
+                  {pendingActionCount === 1 && drafts.length === 0 && (
+                    <span className="font-normal text-zinc-400" data-testid="parked-one-waiting-note">
+                      {cc.parkedOneWaitingNote}
+                    </span>
+                  )}
                 </div>
               )}
               {drafts.length > 0 && (
@@ -373,7 +392,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                         data-testid="parked-approval-item"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm text-zinc-200">{parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh')}</div>
+                          <div className="truncate text-sm text-zinc-200">{parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh', t)}</div>
                           <ParkedSessionTitle item={item} language={language} />
                           <SensitiveStepParkedRow
                             step={item.sensitiveStep}
@@ -387,7 +406,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                   // A4 作用域提示：external 动作离开本机（暖色边框强调）；有 target 时点名去向。
                   // 非 external 审批卡不变（不加 scopeNote、不换边框）。
                   const scopeNote = isExternal
-                    ? cc.parkedScopeExternal.replace('{target}', item.standingGrantTarget ?? (parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh')))
+                    ? cc.parkedScopeExternal.replace('{target}', item.standingGrantTarget ?? (parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh', t)))
                     : null;
                   // B4 铸权入口：仅 external + 能确定性提取 target 时出现（模型侧无入口）。
                   const canMintStanding = isExternal && !!item.standingGrantTarget;
@@ -405,10 +424,18 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                             ? cc.pairingTitle.replace('{channel}', item.pairingChannel === 'lark' ? 'Lark' : 'Feishu')
                             : item.groupIds && item.groupIds.length > 1 && item.writeGrantFolder
                               ? interpolatePlural(cc.parkedWriteGroupTitle, item.groupIds.length, { folder: folderDisplayName(item.writeGrantFolder) })
-                              : (parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh'))}
+                              : (parkedToolTitle(item, cc, language === 'en' ? 'en' : 'zh', t))}
                           {isExternal && (
                             <span className="shrink-0 rounded bg-orange-500/15 px-1.5 py-0.5 text-[10px] text-badge-warning">
                               {cc.parkedExternalBadge}
+                            </span>
+                          )}
+                          {item.handback && (
+                            <span
+                              className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-badge-warning"
+                              data-testid="parked-handback-badge"
+                            >
+                              {NL_RULE_K2_TEXT.inbox.badge}
                             </span>
                           )}
                         </div>
@@ -435,7 +462,31 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                           {isOrphaned ? cc.parkedOrphaned : cc.parkedWaiting.replace('{duration}', formatWaiting(item.requestedAt, cc))}
                         </div>
                       </div>
-                      {!isOrphaned && (
+                      {!isOrphaned && item.handback ? (
+                        <>
+                          {/* N-PERM-NL-RULES-K2 handback 行：出「我做完了 / 让 Neo 做这一次」两键，语义见 shared/nlRuleRestate */}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleResolveParked(item, 'user_did_it')}
+                            disabled={busyId === item.id}
+                            className="shrink-0 text-badge-success"
+                            data-testid="parked-handback-done"
+                          >
+                            {NL_RULE_K2_TEXT.inbox.userDidIt}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleResolveParked(item, 'allow')}
+                            disabled={busyId === item.id}
+                            className="shrink-0"
+                            data-testid="parked-handback-let-neo"
+                          >
+                            {NL_RULE_K2_TEXT.inbox.letNeoOnce}
+                          </Button>
+                        </>
+                      ) : !isOrphaned && (
                         <>
                           <button /* ds-allow:button: 收件箱行内超小文本按钮（py-1 text-xs） */
                             onClick={() => handleResolveParked(item, 'allow')}
@@ -590,7 +641,9 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                                   className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-badge-warning"
                                   data-testid={permissionDenied ? 'automation-review-permission-denied' : 'automation-review-incomplete'}
                                 >
-                                  {permissionDenied ? cc.permissionDeniedBadge : cc.incompleteBadge}
+                                  {permissionDenied
+                                    ? (record.config?.pendingReview?.permissionDenied?.partialReport ? cc.partialReportBadge : cc.permissionDeniedBadge)
+                                    : cc.incompleteBadge}
                                 </span>
                               )}
                               {isCloud && (

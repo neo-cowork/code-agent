@@ -16,6 +16,7 @@ import { useAppStore } from '../stores/appStore';
 import { useSessionMembers } from '../components/features/expert/SessionMemberBar';
 import { languages } from '../i18n';
 import { backgroundTaskLabels } from '../utils/agentRoleLabel';
+import { hasPendingActivityApproval, isTaskTerminalStatus, taskActivityIds } from '../utils/agentActivity';
 import { applyMemberHolds, buildAgentRows, type AgentRow } from '../utils/agentRows';
 
 /** parallelCoordinator/agentWorktree 不带会话归属，没锚点（成员/本会话任务）的节点不列，防跨会话泄漏。 */
@@ -141,7 +142,17 @@ export function useSessionAgentRows(sessionId: string | null): SessionAgentRows 
       pendingPermissionSessionId,
       queuedPermissionRequests,
       mainConversationAgentIds(activeAgentId),
-    ));
+    )).map((row): AgentRow => {
+      if (!row.task) return row;
+      if (isTaskTerminalStatus(row.task.status)) return { ...row, hold: undefined };
+      if (row.hold === 'approval') return row;
+      const waitingApproval = hasPendingActivityApproval(taskActivityIds(row.task), sessionId, {
+        pendingPermissionRequest,
+        pendingPermissionSessionId,
+        queuedPermissionRequests,
+      });
+      return waitingApproval ? { ...row, hold: 'approval' } : row;
+    });
     return { rows, conflicts: snapshot?.summary.ownershipConflicts ?? [] };
   }, [
     members,

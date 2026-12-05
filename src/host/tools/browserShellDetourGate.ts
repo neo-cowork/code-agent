@@ -17,6 +17,11 @@ const BROWSER_TASK_INTENT = /浏览器|网页|报名页|结果页|\b(?:browser|w
 const OPEN_FORM_INTENT = /打开[^，。！？；,;.!?\n]*表单|\bopen\b[^,;.!?\n]*\bform\b/i;
 const USER_OPEN_INTENT = /打开[^，。！？；,;.!?\n]*页面|自己填|我来填|我自己来填|\bfill\s+it\s+(?:in\s+)?myself\b/i;
 const SYSTEM_BROWSER_INTENT = /系统浏览器|默认浏览器|\b(?:Chrome|Safari|Edge|Firefox|(?:system|default|my)\s+browser)\b/i;
+const SHELL_FETCH_INTENT_EN = /\b(?:use|run|using|via|with)\s+(?:(?:one|two|three|\d+)\s+)?(?:(?:separate|individual)\s+)?(?:(?:a|the)\s+)?(?:command-line tool\s+)?[`"'“‘]*\b(?:curl|wget)\b/i;
+const SHELL_FETCH_INTENT_ZH = /(?:用|通过|运行)\s*(?:[\d一二两三四五六七八九十]+\s*[条个种]\s*)?(?:(?:单独|独立)的\s*)?(?:命令行工具\s*)?[`"'“‘]*\b(?:curl|wget)\b/i;
+const SHELL_FETCH_NEGATION = /(?:\b(?:don['’]t|do\s+not|never|not|without|avoid|instead\s+of|rather\s+than)\b|不要|不用|别|勿|禁止|避免|而非)[^,.!?;，。！？；\n]*\b(?:curl|wget)\b/i;
+const DIRECT_SHELL_FETCH = /^\s*(?:please\s+|请\s*)?`?\b(?:curl|wget)\s+(?:--?[\w-]+[= ][^;。！？；，\n]*)?["']?https?:\/\//i;
+const HTTP_URL_IN_PROMPT = /https?:\/\/(?:\[[\da-f:.]+\]|[^\s<>"'`()[\]，。！？；（）【】「」“”])[^\s<>"'`()[\]，。！？；（）【】「」“”]*/gi;
 const OPEN_VALUE_OPTIONS = new Set(['--arch', '--env', '--stdin', '--stdout', '--stderr']);
 
 export interface BrowserShellDetourScope {
@@ -24,6 +29,8 @@ export interface BrowserShellDetourScope {
   readonly origins: Set<string>;
   readonly auxiliary: boolean;
   readonly preferManagedOpen: boolean;
+  /** Sites the user's own words ask to fetch with curl/wget; a drafted plan never adds to it. */
+  readonly userShellFetchOrigins: ReadonlySet<string>;
 }
 
 function httpOrigin(value: string): string | undefined {
@@ -31,25 +38,50 @@ function httpOrigin(value: string): string | undefined {
   return url?.protocol === 'http:' || url?.protocol === 'https:' ? url.origin : undefined;
 }
 
+/** The page a URL points at: origin and path, without query, hash or trailing slash. */
+function httpPage(value: string): string | undefined {
+  const url = URL.parse(value);
+  return url?.protocol === 'http:' || url?.protocol === 'https:'
+    ? `${url.origin}${url.pathname.replace(/\/+$/, '')}`
+    : undefined;
+}
+
+function asksForShellFetch(words: string): boolean {
+  const text = words.replace(HTTP_URL_IN_PROMPT, ' ');
+  return !OPEN_FORM_INTENT.test(text) && !USER_OPEN_INTENT.test(text) && !SHELL_FETCH_NEGATION.test(text)
+    && (SHELL_FETCH_INTENT_EN.test(text) || SHELL_FETCH_INTENT_ZH.test(text) || DIRECT_SHELL_FETCH.test(words));
+}
+
+function collectPromptOrigins(prompt: string): Set<string> {
+  const origins = new Set<string>();
+  for (const match of prompt.matchAll(HTTP_URL_IN_PROMPT)) {
+    const origin = httpOrigin(match[0].replace(/[.,;!?)]+$/, ''));
+    if (origin) origins.add(origin);
+  }
+  return origins;
+}
+
 export function createBrowserShellDetourScope(
   taskId: string,
   openingPrompt: string,
   mode: 'auxiliary' | 'foreground' = 'auxiliary',
-  userPrompt = openingPrompt,
+  userPrompt?: string,
 ): BrowserShellDetourScope {
-  const origins = new Set<string>();
-  const urls = /https?:\/\/(?:\[[\da-f:.]+\]|[^\s<>"'`()[\]，。！？；（）【】「」“”])[^\s<>"'`()[\]，。！？；（）【】「」“”]*/gi;
   // A form can be submitted directly to an API. Seed its origin only with browser intent.
-  const prompt = openingPrompt.replace(urls, ' ');
+  const prompt = openingPrompt.replace(HTTP_URL_IN_PROMPT, ' ');
+  const userText = userPrompt === undefined || userPrompt === openingPrompt
+    ? prompt
+    : userPrompt.replace(HTTP_URL_IN_PROMPT, ' ');
   const browserIntent = BROWSER_TASK_INTENT.test(prompt) || OPEN_FORM_INTENT.test(prompt);
+  const shellFetchRequested = userPrompt !== undefined && asksForShellFetch(userPrompt);
+  // The user's own words: a background task's original request, or a foreground run's own prompt.
+  const ownWords = userPrompt ?? (mode === 'foreground' ? openingPrompt : undefined);
   const auxiliary = mode === 'auxiliary';
-  if (auxiliary && browserIntent) {
-    for (const match of openingPrompt.matchAll(urls)) {
-      const origin = httpOrigin(match[0].replace(/[.,;!?)]+$/, ''));
-      if (origin) origins.add(origin);
-    }
+  const origins = auxiliary && browserIntent ? collectPromptOrigins(openingPrompt) : new Set<string>();
+  if (origins.size > 0 && shellFetchRequested) {
+    // A drafted plan cannot extend the user's shell fetch request to other origins.
+    for (const origin of collectPromptOrigins(userPrompt)) origins.delete(origin);
   }
-  const userText = userPrompt === openingPrompt ? prompt : userPrompt.replace(urls, ' ');
   const openIntent = browserIntent || USER_OPEN_INTENT.test(prompt)
     || (userText !== prompt && [BROWSER_TASK_INTENT, OPEN_FORM_INTENT, USER_OPEN_INTENT].some((intent) => intent.test(userText)));
   return {
@@ -57,6 +89,9 @@ export function createBrowserShellDetourScope(
     origins,
     auxiliary,
     preferManagedOpen: openIntent && !SYSTEM_BROWSER_INTENT.test(userText),
+    userShellFetchOrigins: ownWords !== undefined && asksForShellFetch(ownWords)
+      ? collectPromptOrigins(ownWords)
+      : new Set<string>(),
   };
 }
 
@@ -121,6 +156,37 @@ function opensHttpUrl({ program, args }: ShellExecution): boolean {
     }
   }
   return false;
+}
+
+/**
+ * wait_for_user kept a browser window open on this page for the user, who signed in there. No run of the chat
+ * (a subagent without browser task scope too) may fetch that page with a shell command: curl does not see the
+ * sign-in and would ask the user to approve a command for a page Neo already has open. Other pages of the site,
+ * and a curl/wget the user's own words ask for, go to approval as before. The kept page is looked up only for
+ * commands that fetch over http.
+ */
+export async function checkKeptWindowShellFetch(
+  toolName: string,
+  command: unknown,
+  keptPageUrl: () => Promise<string | undefined>,
+  userShellFetchOrigins?: ReadonlySet<string>,
+): Promise<ToolExecutionResult | undefined> {
+  if (!isBashToolName(toolName) || typeof command !== 'string') return undefined;
+  const targets = extractHttpEgressTargets(parseShellCommand(command)).map(httpPage);
+  if (!targets.some(Boolean)) return undefined;
+  const url = await keptPageUrl();
+  const page = url ? httpPage(url) : undefined;
+  if (!url || !page || !targets.includes(page)) return undefined;
+  const origin = httpOrigin(url);
+  if (origin && userShellFetchOrigins?.has(origin)) return undefined;
+  logger.warn('Browser shell detour refused (kept window)', { origin });
+  return {
+    success: false,
+    error: `Neo's browser window is still open on ${url}, kept for the user, who signed in there. Read that page `
+      + 'with browser actions (get_content or get_dom_snapshot); a shell command does not see their sign-in. '
+      + 'If you have no browser actions, stop and say in one plain sentence that the page has to be read in Neo\'s browser.',
+    metadata: { code: 'BROWSER_SHELL_PAGE_DETOUR' },
+  };
 }
 
 export function checkBrowserShellDetour(

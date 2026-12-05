@@ -22,6 +22,9 @@ import {
   getBackgroundTask,
 } from '../../shell/backgroundTasks';
 import { diagnoseSandboxDenial } from '../../shell/sandboxFailureDiagnostics';
+import { getBackgroundTaskUiLanguage } from '../../../config/backgroundTaskLocale';
+import { isLikelyUnansweredMacOsAutomationPrompt } from '../../../task/macosAutomationPrompt';
+import { getSystemPromptHint } from '../../../../shared/i18n/sessionTaskSlot';
 
 const DEFAULT_TIMEOUT = 30000;
 
@@ -157,6 +160,7 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
     lines.push('--- Output ---');
     lines.push(result.output || '(no output)');
 
+    let automationPromptLikely = false;
     if (result.status === 'failed') {
       const diagnostic = diagnoseSandboxDenial({
         failureText: result.output,
@@ -164,6 +168,15 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
         workingDirectory: task?.cwd,
       });
       if (diagnostic) lines.push('', diagnostic);
+      if (task && isLikelyUnansweredMacOsAutomationPrompt({
+        command: task.command,
+        status: 'failed',
+        exitCode: result.exitCode,
+        outputFile: task.outputFile,
+      })) {
+        automationPromptLikely = true;
+        lines.push('', getSystemPromptHint(getBackgroundTaskUiLanguage()));
+      }
     }
 
     onProgress?.({ stage: 'completing', percent: 100 });
@@ -205,6 +218,7 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
         exitCode: result.exitCode,
         duration: result.duration,
         outputFile: task?.outputFile,
+        ...(automationPromptLikely ? { automationPromptLikely: true } : {}),
       },
     };
   }

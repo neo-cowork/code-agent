@@ -92,6 +92,22 @@ describe('SessionCommandCenter', () => {
     resetBackgroundTaskLedgerForTest();
   });
 
+  it('projects the new-message withdrawal reason on the cancelled task', async () => {
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      projectTerminalResult: vi.fn(), wakeForegroundBrain: vi.fn(),
+    });
+    const spawned = await center.spawn(input(1));
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    manager.emitTask({ type: 'task_cancelled', sessionId: 'session-a', data: {
+      taskId: spawned.task.id, cancellationReason: 'approval-withdrawn',
+    } });
+    await vi.waitFor(() => expect(getBackgroundTaskLedger().listTasks({ sessionId: 'session-a' }))
+      .toContainEqual(expect.objectContaining({ id: spawned.task.id, status: 'cancelled',
+        summary: expect.stringMatching(/收到新消息，已取消等待确认的后台任务|A new message cancelled the background task awaiting approval/) })));
+    center.dispose();
+  });
+
   it('projects one stable identity across task control, UI ledger and durable relation metadata', async () => {
     const manager = new FakeTaskManager();
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {
@@ -116,8 +132,10 @@ describe('SessionCommandCenter', () => {
         runId: spawned.task.id,
         parentRunId: 'run-parent-1',
       }),
-      undefined,
+      // 存档来源：这条是转交给后台任务的说明，不是用户原话（模型收到的正文不变）。
+      { relayedInput: { source: 'delegated-task', taskId: spawned.task.id, title: '任务 1' } },
       PROJECT_SCOPE,
+      '任务 1',
     );
     expect(getBackgroundTaskLedger().listTasks({ sessionId: 'session-a' })).toEqual([
       expect.objectContaining({
@@ -188,20 +206,22 @@ describe('SessionCommandCenter', () => {
       const reused = await executeDelegateTask(firstArgs, ctx, allow);
       const status = await executeTaskStatus({}, ctx, allow);
 
+      // 派活回执带一句给模型的交接指引（meta.modelGuidance）：不让用户去等还没出现的审批卡。
+      const handoffGuidance = '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：不要让用户去等或确认一张还没出现的审批卡。';
       expect(accepted).toEqual({
         ok: true,
         output: `后台任务「首项」已开始，尚未完成；完成后会在这里告诉你结果。`,
-        meta: { sessionTask: { outcome: 'accepted', tasks: [{ shortName: '首项', status: 'running' }] } },
+        meta: { sessionTask: { outcome: 'accepted', tasks: [{ shortName: '首项', status: 'running' }] }, modelGuidance: handoffGuidance },
       });
       expect(queued).toEqual({
         ok: true,
         output: `已把「排队」加入排队，空闲后自动开始。`,
-        meta: { sessionTask: { outcome: 'queued', tasks: [{ shortName: '排队', status: 'queued' }] } },
+        meta: { sessionTask: { outcome: 'queued', tasks: [{ shortName: '排队', status: 'queued' }] }, modelGuidance: handoffGuidance },
       });
       expect(reused).toEqual({
         ok: true,
         output: `继续跟踪「首项」，当前进行中。`,
-        meta: { sessionTask: { outcome: 'reused', tasks: [{ shortName: '首项', status: 'running' }] } },
+        meta: { sessionTask: { outcome: 'reused', tasks: [{ shortName: '首项', status: 'running' }] }, modelGuidance: handoffGuidance },
       });
       expect(status).toEqual({
         ok: true,
@@ -433,6 +453,8 @@ describe('SessionCommandCenter', () => {
       '优先给业务结论',
       undefined,
       undefined,
+      // 团长补话同样是转交给后台任务的说明，存档带来源。
+      { relayedInput: { source: 'delegated-task', taskId: first.task.id, title: '任务 1' } },
     );
 
     await expect(center.cancel('session-a', '任务1'))
@@ -1010,7 +1032,7 @@ describe('SessionCommandCenter idle expiry', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: waited more than 30 seconds for your approval, cancelled',
+      detail: 'Background task failed: waited more than 30 seconds for your approval and was cancelled. You can retry it.',
     });
     expect(manager.cancelBackgroundTask).toHaveBeenCalledTimes(1);
     expect(manager.cancelBackgroundTask).toHaveBeenCalledWith(spawned.task.id, 'idle-reaped');
@@ -1049,7 +1071,7 @@ describe('SessionCommandCenter idle expiry', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: waited more than 30 seconds for your approval, cancelled',
+      detail: 'Background task failed: waited more than 30 seconds for your approval and was cancelled. You can retry it.',
     });
     center.dispose();
   });
@@ -1080,7 +1102,7 @@ describe('SessionCommandCenter idle expiry', () => {
     }
     expect(center.list('session-a')[0]).toMatchObject({
       status: 'failed',
-      detail: 'Background task failed: waited more than 30 seconds for your approval, cancelled',
+      detail: 'Background task failed: waited more than 30 seconds for your approval and was cancelled. You can retry it.',
     });
     expect(manager.cancelBackgroundTask).toHaveBeenCalledTimes(1);
     center.dispose();

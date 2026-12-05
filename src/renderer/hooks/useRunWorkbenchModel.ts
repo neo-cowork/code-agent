@@ -13,6 +13,8 @@
 
 import { useMemo } from 'react';
 import { languages, type Language, type Translations } from '../i18n';
+import { duplicateManagedProcessRows, hasPendingActivityApproval, taskActivityIds } from '../utils/agentActivity';
+import type { SessionPermissionNeedsInputState } from '../utils/sessionNeedsInput';
 import { backgroundTaskLabels } from '../utils/agentRoleLabel';
 import { withAutomationPromptTimeoutHint } from '@shared/i18n/sessionTaskSlot';
 import { useAppStore } from '../stores/appStore';
@@ -365,8 +367,8 @@ function backgroundTaskResumeHint(
   if (isShellBackgroundTask(task) && ['running', 'cancelled'].includes(task.status)) return {};
   if (recoverySummary) return { hint: recoverySummary };
 
-  if (task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE || notDoneOutcome(task)) {
-    return { hint: backgroundTaskFailureCopy(task, languages[language]) ?? undefined };
+  if (task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE || task.failure?.verdict || notDoneOutcome(task)) {
+    return { hint: backgroundTaskFailureCopy(task, t) ?? undefined };
   }
 
   if (!isShellBackgroundTask(task) && task.failure?.message) {
@@ -402,17 +404,26 @@ function backgroundTaskResumeHint(
   return task.summary && !isShellBackgroundTask(task) ? { hint: task.summary } : {};
 }
 
-export function buildLedgerTaskRecords(tasks: Task[], currentSessionId: string | null, language: Language = 'zh'): TaskRecord[] {
+export function buildLedgerTaskRecords(
+  tasks: Task[],
+  currentSessionId: string | null,
+  language: Language = 'zh',
+  permission?: SessionPermissionNeedsInputState,
+): TaskRecord[] {
   if (!currentSessionId) return [];
   const t = languages[language];
 
   const sessionTasks = tasks.filter((task) => task.sessionId === currentSessionId);
   // 序号按会话账本全集算（与成员列表、回放摘要同源），不受下面 slice 影响
   const labels = backgroundTaskLabels(sessionTasks, t);
+  const duplicateTasks = duplicateManagedProcessRows(sessionTasks);
   return sessionTasks
+    .filter((task) => !duplicateTasks.has(task))
     .slice(0, 8)
     .map((task) => {
       const status = backgroundTaskStatusToTaskStatus(task.status);
+      const waitingApproval = status === 'in_progress'
+        && hasPendingActivityApproval(taskActivityIds(task), currentSessionId, permission);
       const outputRefs = task.status === 'completed' ? [] : buildTaskOutputRefs(task, t);
       const duration = formatBackgroundTaskDuration(task.durationMs);
       const resume = backgroundTaskResumeHint(task, outputRefs, language);
@@ -424,6 +435,7 @@ export function buildLedgerTaskRecords(tasks: Task[], currentSessionId: string |
         source: task.source,
         displayTitle: labels.get(task.id),
         status,
+        ...(waitingApproval ? { waitingApproval } : {}),
         ...(status === 'blocked' ? { failed: true } : {}),
         ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? { outcomeKey: 'delete-incomplete' as const } : {}),
         steps: [
@@ -482,6 +494,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
   const sessionTaskProgress = useAppStore((state) => state.sessionTaskProgress);
   const pendingPermissionRequest = useAppStore((state) => state.pendingPermissionRequest);
   const pendingPermissionSessionId = useAppStore((state) => state.pendingPermissionSessionId);
+  const queuedPermissionRequests = useAppStore((state) => state.queuedPermissionRequests);
   const language = useAppStore((state) => state.language);
   const selectedSwarmAgentId = useAppStore((state) => state.selectedSwarmAgentId);
   const backgroundTasks = useBackgroundTaskStore((state) => state.tasks);
@@ -515,7 +528,11 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
       taskProgress,
       language: language === 'en' ? 'en' : 'zh',
     });
-    const ledgerTasks = buildLedgerTaskRecords(backgroundTasks, currentSessionId, language);
+    const ledgerTasks = buildLedgerTaskRecords(backgroundTasks, currentSessionId, language, {
+      pendingPermissionRequest,
+      pendingPermissionSessionId,
+      queuedPermissionRequests,
+    });
     const workflowTask = buildWorkflowTaskRecord(workflowSnapshot);
     const workflowSubagents = buildWorkflowSubagentViews(workflowSnapshot);
 
@@ -543,7 +560,10 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
     durableSwarmDetail,
     language,
     pendingApprovalId,
+    pendingPermissionRequest,
+    pendingPermissionSessionId,
     projection,
+    queuedPermissionRequests,
     selectedSwarmAgentId,
     sessionStates,
     sessionStatus,

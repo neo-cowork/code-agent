@@ -95,6 +95,7 @@ import type { AgentNoticeEvent } from '../../../../shared/ipc/handlers';
 import { applyHistoricalImageBudget } from './imageBudget';
 import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
+import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
 
 export { formatArtifactRepairToolResultContent } from './artifactRepairProjection';
 export {
@@ -394,7 +395,10 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
 
   // 注入延迟工具提示（能力发现块，GAP-023 提前到锦上添花块之前）
   if (!artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.enableToolDeferredLoading) {
-    const deferredToolsSummary = getDeferredToolsSummary(ctx.runtime.deniedToolNames, ctx.runtime.allowedToolNames);
+    // 通道访客轮只宣传访客名单里的工具；其余轮次（含指挥台前台面）调用形状不变。
+    const deferredToolsSummary = ctx.runtime.channelGuest
+      ? getDeferredToolsSummary(ctx.runtime.deniedToolNames, ctx.runtime.allowedToolNames, undefined, true)
+      : getDeferredToolsSummary(ctx.runtime.deniedToolNames, ctx.runtime.allowedToolNames);
     if (deferredToolsSummary) {
       const deferredToolsBlock = `<deferred-tools>
 除了核心工具外，以下工具可通过 ToolSearch 发现和加载。当核心工具无法完成任务时（例如需要浏览器操作、截图、PPT/Excel 生成、图片分析等），你必须先用 ToolSearch 加载对应工具。
@@ -550,7 +554,7 @@ ${deferredToolsSummary}
   }
 
   // 注入 Session Metadata（使用频率/行为模式，借鉴 ChatGPT Layer 2）
-  if (!artifactRepairMode && !shouldInjectArtifactBrief) {
+  if (!artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.memoryMode !== 'off') {
     systemPrompt = appendPromptBlockWithinBudget(
       systemPrompt,
       await buildSessionMetadataBlock(),
@@ -1130,6 +1134,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     });
   }
 
+  await flattenTransparentImagesInModelMessages(modelMessages,
+    imageBudgetResult.budget.maxRequestBytes - imageBudgetResult.estimatedRequestBytes);
   flushPromptLayerRecords(ctx);
   Object.defineProperty(modelMessages, 'modelMessageSourceIds', {
     value: Object.freeze([...modelMessageSourceIds]),

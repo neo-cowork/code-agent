@@ -1,10 +1,12 @@
 import { BACKGROUND_HANDOFF_REPLY, DELEGATED_METHOD_REQUIREMENT } from '../services/commandCenter/delegationGuidance';
 import { resolveTurnToolFace } from '../agent/runtime/turnToolFace';
 import type { AppServiceRunOptions } from '../../shared/contract/appService';
+import type { AgentRunOptions } from '../research/types';
 import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS } from '../../shared/constants/sessionCommandCenter';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
+import { isSkillDraftChatIntent } from './skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
 import { isRoleProactivityChatIntent } from './roleProactivityChatIntent';
 import { createLogger } from '../services/infra/logger';
@@ -13,6 +15,10 @@ import { getConfigService } from '../services/core/configService';
 import { resolveRunModelConfig } from '../agent/orchestrator/modelConfigResolver';
 import type { MessageAttachment } from '../../shared/contract/message';
 import type { ConversationModelSpec } from '../../shared/contract/conversationEnvelope';
+import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
+import { extractUserRequest } from '../../shared/utils/turnScaffold';
+
+type CommandCenterBrainOptions = AppServiceRunOptions & Pick<AgentRunOptions, 'foregroundAutoMcpServerIds'>;
 
 const logger = createLogger('ForegroundBrainBudget');
 
@@ -56,17 +62,12 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
  * Excel 交付进面——多工作表（原始数据 + 汇总）靠它 add_sheet/set_range 追加。
  * 命中时这几个名字进 allowedToolNames，deferred 预载层会照白名单把 schema 送上轮。
  */
-// 与 systemReminders 的 OFFICE_*_DELIVERABLE_RE 保持同一判据。种类看扩展名本身，
-// 不看 isDocumentTask / isExcelTask：后者会被正文里的代码语境词一票否决
-// （中文周报卡示例素材含「供应商接口」，isDocumentTask 为 false），提醒已经点名
-// docx_generate，模型可见工具表里却没有它（r2b 真机）。
-const OFFICE_DOC_DELIVERABLE_RE = /\.docx\b|\bword\s*文档|\bword\s+(?:document|file|report)\b/i;
-const OFFICE_SHEET_DELIVERABLE_RE = /\.xlsx\b|\bexcel\s*(?:工作簿|表格|文件)|\bexcel\s+(?:workbook|spreadsheet|file)\b/i;
-
-// 非交付轮的表格阅读/改写：ExcelAutomate 只作为意图附加项进面，其他轮次的 schema 字节不变。
+// 非交付轮的表格阅读/改写/跑宏：ExcelAutomate 只作为意图附加项进面，其他轮次的 schema 字节不变。
 // 生成轮仍走上面的 excel_generate + DocEdit，不把自动化工具塞进交付卡。
-const SPREADSHEET_TOKEN_RE = /\.xlsx\b|\.xls\b|\bspreadsheet\b|工作簿|工作表|\bexcel\b/i;
-const SPREADSHEET_USE_VERB_RE = /说明|解释|讲了|讲什么|看看|看一下|看下|读一下|读取|总结|打开|内容|summarize|explain|describe|read\b|look at|改写|改一下|修改|重写|公式|rewrite|edit\b/i;
+// 跑宏（.xlsm / 宏 / macro / VBA）也进面：前台点名 automate 后由交接把这次调用原样交给后台任务，
+// 否则前台只能拿 Bash 探路，后台任务照着重新规划，用户先看到的是一张命令卡而不是宏审批卡。
+const SPREADSHEET_TOKEN_RE = /\.xlsx\b|\.xlsm\b|\.xls\b|\bspreadsheet\b|工作簿|工作表|\bexcel\b/i;
+const SPREADSHEET_USE_VERB_RE = /说明|解释|讲了|讲什么|看看|看一下|看下|读一下|读取|总结|打开|内容|summarize|explain|describe|read\b|look at|改写|改一下|修改|重写|公式|rewrite|edit\b|宏|\bmacros?\b|\bvba\b/i;
 
 function isSpreadsheetReadOrRevisePrompt(prompt: string): boolean {
   return SPREADSHEET_TOKEN_RE.test(prompt) && SPREADSHEET_USE_VERB_RE.test(prompt);
@@ -119,6 +120,13 @@ export function getSessionCommandCenterBrainContextForPrompt(prompt: string): st
  */
 export function getSessionCommandCenterTurnRulesForPrompt(prompt: string): string[] {
   const rules = isMorningBriefSaveDraftReply(prompt) ? [MORNING_BRIEF_SAVE_DRAFT_CONTEXT] : [];
+  const { isOneTurnFileDeliverable, isWordFileDeliverable } = detectTaskFeatures(prompt);
+  if (isOneTurnFileDeliverable && isWordFileDeliverable) {
+    const language = detectMessageLanguage(extractUserRequest(prompt));
+    rules.push(language === 'en'
+      ? 'One-turn Word delivery: Read the source if it is a workspace file. Use docx_generate with a clear .docx filename in output_path. Its success receipt confirms the write and format checks. Do not reopen, verify again, or rename the file after success. The generated file card opens the document. Write the final reply in English with the plain filename and one sentence about the contents. Omit links and instructions for opening the file.'
+      : '单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。成功回执已确认文件写入和格式检查，以它为准，不再读取、检查或重命名这份文件。生成的文件卡片可打开文档。最终回复使用中文，只写文件名和一句内容摘要，省略链接和打开文件的指引。');
+  }
   if (isScheduleTaskChatIntent(prompt)) rules.push([
     '<schedule_task_draft>',
     '用户要求新建定时、周期、自动执行或一次性预约任务时，调用 schedule_task 一次，description 原样传入用户请求（包括时间和要做的事），不要翻译。它打开与 /schedule 相同的草案确认卡，用户确认前不创建任务。',
@@ -126,6 +134,11 @@ export function getSessionCommandCenterTurnRulesForPrompt(prompt: string): strin
     '若只是询问如何创建、解释功能、讨论故障或开发工作，直接回答或处理原请求，不调用 schedule_task；启用、删除、列出已有任务也不调用。单次提醒联系某人等提醒事项仍走提醒事项路径。',
     '</schedule_task_draft>',
   ].join('\n'));
+  if (isSkillDraftChatIntent(prompt)) rules.push(
+    'When the user describes a workflow and asks to draft or preview a skill, call propose_skill with the workflow in the user’s language. ' +
+    'Use the tool result to explain what is ready and that saving requires the user’s confirmation. ' +
+    'Use this draft workflow instead of writing files, delegating, or pasting a text-only draft.',
+  );
   return rules;
 }
 
@@ -189,10 +202,11 @@ export function getTextForegroundToolNamesForPrompt(
 ): string[] {
   const base = getTextForegroundToolNames();
   const extras: string[] = [];
+  // 素材里的代码术语会否决通用 isDocumentTask，文件工具仍按点名的交付物入面。
   const features = detectTaskFeatures(prompt);
   if (features.isOneTurnFileDeliverable) {
-    if (OFFICE_DOC_DELIVERABLE_RE.test(prompt)) extras.push('docx_generate');
-    if (OFFICE_SHEET_DELIVERABLE_RE.test(prompt)) extras.push('excel_generate', 'DocEdit');
+    if (features.isWordFileDeliverable) extras.push('docx_generate');
+    if (features.isExcelFileDeliverable) extras.push('excel_generate', 'DocEdit');
   } else if (isSpreadsheetReadOrRevisePrompt(prompt)) {
     extras.push('ExcelAutomate');
   }
@@ -201,6 +215,7 @@ export function getTextForegroundToolNamesForPrompt(
   // 只在相关请求命中时进 allowlist，避免每轮挂载写工具 schema。
   if (isRoleProactivityChatIntent(prompt)) extras.push('set_role_proactivity');
   if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');
+  if (isSkillDraftChatIntent(prompt)) extras.push('propose_skill');
   // 无意图命中时零副作用（不触 configService/registry）。
   extras.push(...getNativeConnectorToolNamesForIntent({ userText: prompt, allowedConnectorIds, priorMessages }));
   extras.push(...getImageAnalyzeToolNamesForTurn(imageTurn));
@@ -226,13 +241,13 @@ export function resolveForegroundBrainTurnBudget(
 }
 
 export function withSessionCommandCenterBrain(
-  options: AppServiceRunOptions | undefined,
+  options: CommandCenterBrainOptions | undefined,
   prompt?: string,
   imageTurn?: ForegroundImageTurn,
   lastAssistantStoppedByStepLimit = false,
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
   budgetRule?: 'bg-return',
-): AppServiceRunOptions {
+): CommandCenterBrainOptions {
   const text = prompt ?? '';
   const turnSystemContext = [
     ...(options?.turnSystemContext ?? []),

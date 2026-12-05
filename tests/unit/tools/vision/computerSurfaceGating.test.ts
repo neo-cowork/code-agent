@@ -341,7 +341,7 @@ describe('computer surface gating', () => {
         status: 'not_observed',
       },
     });
-    expect(surfaceMocks.surface.observe).toHaveBeenCalledWith({ includeScreenshot: true });
+    expect(surfaceMocks.surface.observe).toHaveBeenCalledWith({ includeScreenshot: true, consent: 'may-prompt' });
     expect(surfaceMocks.surface.authorizeAction).not.toHaveBeenCalled();
   });
 
@@ -393,6 +393,7 @@ describe('computer surface gating', () => {
       }),
     });
     expect(surfaceMocks.surface.observe).toHaveBeenCalledWith({
+      consent: 'may-prompt',
       includeScreenshot: undefined,
       targetApp: 'Terminal',
     });
@@ -703,6 +704,7 @@ describe('computer surface gating', () => {
     expect(result.success).toBe(true);
     expect(surfaceMocks.surface.observe).toHaveBeenCalledOnce();
     expect(surfaceMocks.surface.observe).toHaveBeenCalledWith({
+      consent: 'may-prompt',
       includeScreenshot: false,
       targetApp: 'Safari',
     });
@@ -1021,7 +1023,7 @@ describe('computer surface gating', () => {
       action: 'get_ax_elements',
       targetApp: 'Finder',
       limit: 10,
-    }));
+    }), 'may-prompt');
     expect(surfaceMocks.surface.authorizeAction).not.toHaveBeenCalled();
     expect(result.metadata).toMatchObject({
       computerSurfaceMode: 'background_ax',

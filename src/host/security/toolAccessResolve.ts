@@ -23,6 +23,7 @@ interface ParsedCall {
 
 type ResolvedExpression =
   | { readonly type: 'domain'; readonly domain: ToolResourceDomain }
+  | { readonly type: 'domains'; readonly domains: readonly ToolResourceDomain[] }
   | { readonly type: 'skip' };
 
 export interface ResolveToolAccessInput {
@@ -50,6 +51,9 @@ export interface ResolveToolAccessInput {
  *   pty(lookup)                named domain "pty:<id>"; a missing id is "pty:current"
  *   workspace()                workspace domain rooted at the call workspace
  *   workspaceFile(lookup)      path domain; a missing value omits this access
+ *   workspaceFiles(lookup)     one path domain per string in a list, or one string;
+ *                              a missing or empty list omits this access. A blank
+ *                              item or a glob lands the whole declaration on unknown.
  * A bare identifier lookup reads params[name]. args.<field> reads the call's
  * argument bag (params.arguments, else params.args, else params).
  * For resource(), a bare identifier is a literal segment, not a lookup.
@@ -168,6 +172,26 @@ function resolveExpression(
       type: 'domain',
       domain: { type: 'path', root, targetPath: normalizeTargetPath(cwd, stripEmbeddedPathParams(segment)) },
     };
+  }
+  if (parsed.name === 'workspaceFiles') {
+    const argument = parsed.args[0];
+    if (parsed.args.length !== 1 || !argument) return null;
+    const value = lookupArgument(argument, params);
+    if (value === undefined || value === null) return { type: 'skip' };
+    const items = Array.isArray(value) ? value : [value];
+    if (items.length === 0) return { type: 'skip' };
+    const root = normalizeTargetPath(workspace, '.');
+    const domains: ToolResourceDomain[] = [];
+    for (const item of items) {
+      const segment = asSegment(item);
+      if (!segment || GLOB_META_RE.test(segment)) return null;
+      domains.push({
+        type: 'path',
+        root,
+        targetPath: normalizeTargetPath(cwd, stripEmbeddedPathParams(segment)),
+      });
+    }
+    return { type: 'domains', domains };
   }
   if (parsed.name === 'pty') {
     const argument = parsed.args[0];
@@ -312,6 +336,9 @@ function resolveDeclaration(
     const resolved = resolveExpression(declaration.expression, params, workspace, cwd);
     if (!resolved) return [unknownAccess(declaration.kind)];
     if (resolved.type === 'skip') return [];
+    if (resolved.type === 'domains') {
+      return resolved.domains.map((domain) => ({ kind: declaration.kind, domain }));
+    }
     return [{ kind: declaration.kind, domain: resolved.domain }];
   }
   if (declaration.argumentNames !== undefined) {

@@ -22,6 +22,7 @@ import { classifyToolPath } from '../tools/utils/toolPathKind';
 import { buildMemoryDraftPreview } from './memoryDraftPreview';
 import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
 import { canonicalizeCommand } from '../security/canonicalizeCommand';
+import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
 import { isSensitiveLogKey, redactCommandSecrets } from '../security/secretRedaction';
 import { isBashToolName } from '../tools/toolNames';
 import { resolveSubagentUserLabel } from './resolveSubagentUserLabel';
@@ -58,7 +59,6 @@ const DANGEROUS_TOOLS = new Set([
 
 // 高风险 bash 命令模式
 const HIGH_RISK_PATTERNS = [
-  /rm\s+(-r|-rf|-f)/,
   /git\s+(push|reset|rebase|merge)/,
   /sudo\s/,
   /chmod\s/,
@@ -412,6 +412,7 @@ export class ConfirmationGate {
       const canonical = canonicalizeCommand(command);
       if (
         canonical.parsingFailed
+        || hasRmRecursiveOrForce(canonical.command)
         || HIGH_RISK_PATTERNS.some(p => p.test(canonical.command))
       ) {
         return 'high';

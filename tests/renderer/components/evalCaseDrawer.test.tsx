@@ -334,9 +334,11 @@ describe('EvalCaseDrawer', () => {
       return detail();
     });
     render(<EvalCaseDrawer target={{ experimentId: 'run-1', caseId: 'case-1' }} onClose={vi.fn()} />);
-    fireEvent.click(await screen.findByLabelText('任务完成了吗 · 是'));
+    const save = await screen.findByRole<HTMLButtonElement>('button', { name: '保存' });
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(screen.getByLabelText('任务完成了吗 · 是'));
     fireEvent.click(screen.getByLabelText('进金标集'));
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    fireEvent.click(save);
     await waitFor(() => expect(evaluation.invoke).toHaveBeenCalledWith(
       EVALUATION_CHANNELS.SAVE_ANNOTATION,
       expect.objectContaining({ dims: { task_completed: 'yes' }, gold: true }),

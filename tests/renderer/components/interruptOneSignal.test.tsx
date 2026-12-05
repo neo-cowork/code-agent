@@ -68,7 +68,10 @@ function snapshot(): StreamRecoverySnapshot {
 }
 
 beforeEach(() => window.localStorage.clear());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  appState.processingSessionIds.clear();
+});
 
 describe('N-INTERRUPT-ONESIGNAL', () => {
   it.each([
@@ -135,6 +138,44 @@ describe('N-INTERRUPT-ONESIGNAL', () => {
     expect(screen.queryByTestId('turn-run-header')).toBeNull();
     expect(screen.queryByTestId('streaming-state-banner')).toBeNull();
     expect(document.body.textContent).not.toContain('信号传输中，正在等待模型回响');
+  });
+
+  it.each(['TurnCard', 'TraceNodeRenderer'] as const)('%s shows a live snapshot Write as running', (surface) => {
+    appState.processingSessionIds.add('session-1');
+    const messages = mergeStreamSnapshotIntoMessages([
+      { id: 'u-live', role: 'user', content: '写长文', timestamp: 1 },
+    ], snapshot(), true);
+    // A reloaded turn can have store liveness before projection marks it streaming.
+    const turn = projectTurns(messages, 'session-1', false).turns[0];
+    const node = turn.nodes.find((candidate) => candidate.type === 'tool_call');
+    expect(node?.metadata?.streamRecovery).toBeDefined();
+    expect(node?.metadata?.streamInterruptionReason).toBeUndefined();
+    expect(node?.toolCall?.success).toBeUndefined();
+    if (!node) throw new Error('Expected the projected Write call');
+    const { container } = render(surface === 'TurnCard'
+      ? <TurnCard turn={turn} sessionId="session-1" isLastTurn />
+      : <TraceNodeRenderer node={node} sessionId="session-1" />);
+
+    expect(screen.queryByTestId('interrupt-timeline-step')).toBeNull();
+    expect(container.textContent).toContain('写入中…');
+    expect(container.textContent).not.toContain('应用重启时中断');
+    expect(container.textContent).not.toMatch(/app restart/i);
+  });
+
+  it('preserves explicit restart copy after an inactive snapshot reload', () => {
+    const messages = mergeStreamSnapshotIntoMessages([
+      { id: 'u-restart', role: 'user', content: '写长文', timestamp: 1 },
+    ], { ...snapshot(), interruptionReason: 'app-restart' });
+    const turn = projectTurns(messages, 'session-1', false).turns[0];
+    const node = turn.nodes.find((candidate) => candidate.type === 'tool_call');
+    expect(node?.metadata?.streamInterruptionReason).toBe('app-restart');
+    if (!node) throw new Error('Expected the projected Write call');
+    render(<TurnCard turn={turn} sessionId="session-1" isLastTurn />);
+    render(<TraceNodeRenderer node={node} sessionId="session-1" />);
+
+    const steps = screen.getAllByTestId('interrupt-timeline-step');
+    expect(steps).toHaveLength(2);
+    for (const step of steps) expect(step.textContent).toContain('应用重启时中断');
   });
 
   it('主动停止留下的原始 ToolCallDisplay 使用 basename 并带停止原因', () => {

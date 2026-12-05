@@ -14,7 +14,7 @@ import { getMaxIterations } from '../cloud/featureFlagService';
 import { resolveStoppedTaskOutcome } from './sessionTaskStopConclusion';
 import type { AgentEvent, Message, MessageAttachment, TaskProgressData, ToolProgressData } from '../../../shared/contract';
 import { AgentFailureCode } from '../../../shared/contract/agentFailure';
-import type { TaskFailure, TaskOutcome, TaskProgress } from '../../../shared/contract/backgroundTask';
+import type { Task, TaskFailure, TaskOutcome, TaskProgress } from '../../../shared/contract/backgroundTask';
 import type { ToolCall, ToolResult } from '../../../shared/contract/tool';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import type { WorkspaceScope } from '../../../shared/contract/project';
@@ -23,6 +23,7 @@ import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../task/TaskManager';
 import { SESSION_STOP_REQUESTED_EVENT } from '../../task/taskManagerTypes';
+import { getBackgroundApprovalWithdrawalText } from '../../../shared/i18n/backgroundApprovalWithdrawal';
 import {
   SessionTaskSlotLedger,
   getSessionTaskConcurrencyPool,
@@ -31,6 +32,7 @@ import {
 } from './sessionTaskSlotLedger';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { createForegroundWake } from './foregroundWake';
+import { relayedInputMetadata } from './relayedInput';
 import { BackgroundShellHold } from './backgroundShellHold';
 import {
   clearSessionCommandTaskMarker,
@@ -64,11 +66,13 @@ import {
   linkPlanningTasksToHandoff,
 } from './sessionWorkHandoff';
 
+import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
+
 const logger = createLogger('SessionCommandCenter');
 
 type SessionCommandTaskStatus = 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
 
-export interface SessionCommandTask {
+export interface SessionCommandTask extends Pick<Task, 'leftoverPaths' | 'deletePrivacyFolder'> {
   id: string;
   sessionId: string;
   title: string;
@@ -88,12 +92,12 @@ export interface SessionCommandTask {
   updatedAt: number;
   detail?: string;
   outcome?: TaskOutcome; rawDetail?: string; verdict?: TaskFailure['verdict']; conclusion?: string; // 助手自报结局；原始说明只进展开详情；宿主判决码；收尾说明
-  leftoverPaths?: string[];
   summary?: string;
   /** 模型侧结果文本：detail 规范化后按 SESSION_COMMAND_TASK_RESULT_MODEL_MAX_CHARS 封顶（超限带截断标记）；UI/账本仍读 240 字 summary。 */
   resultText?: string;
   /** Public result when the model result carries private execution details. */
   resultDisplayText?: string;
+  sensitiveStepReport?: string;
   stopped?: { content: string; kind: 'step_cap' | 'no_conclusion' | 'error' };
   /** 这个任务自己的工具调用确认产出的文件交付物（按 taskId 归属的 tool_call_end 累积，终态写进 [任务结果]）。 */
   deliverableArtifacts?: NormalizedToolArtifactMeta[];
@@ -202,6 +206,7 @@ export class SessionCommandCenter {
   private readonly persistMemberInput: NonNullable<SessionCommandCenterDependencies['persistMemberInput']>;
   private readonly wakeForegroundBrain: NonNullable<SessionCommandCenterDependencies['wakeForegroundBrain']>;
   private readonly slotLedgerOptions: NonNullable<SessionCommandCenterDependencies['slotLedgerOptions']>;
+  private readonly userRuleContexts = new WeakMap<SessionCommandTask, RunUserRuleContext>();
   private readonly slotRecoveryLocale?: SessionCommandCenterDependencies['slotRecoveryLocale'];
   private readonly stopAgentEventObservation?: () => void;
   private readonly onTaskEvent = (event: TaskManagerEvent): void => {
@@ -241,6 +246,7 @@ export class SessionCommandCenter {
   }
 
   async spawn(input: SpawnSessionTaskInput, priority = false): Promise<SpawnSessionTaskResult> {
+    const delegatedUserRuleContext = resolveRunUserRuleContext(input.sessionId, input.parentRunId);
     const alreadyRunning = findRunningSameDeliverable(this.list(input.sessionId), input);
     if (alreadyRunning) {
       this.linkPlanningRow(alreadyRunning);
@@ -298,6 +304,7 @@ export class SessionCommandCenter {
       parentTurnId: input.parentTurnId,
       toolCallId: input.toolCallId,
     };
+    this.userRuleContexts.set(task, delegatedUserRuleContext);
     this.tasks(input.sessionId).set(id, task);
     backgroundChildAdmitted(task);
     registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId);
@@ -413,12 +420,7 @@ export class SessionCommandCenter {
           memberInput: { memberId: task.id, memberName: steerOptions.memberName, mode: steerOptions.mode },
         },
       )
-      : await this.manager.interruptBackgroundTask(
-        task.id,
-        instruction,
-        task.attachments,
-        task.options,
-      );
+      : await this.manager.interruptBackgroundTask(task.id, instruction, task.attachments, task.options, relayedInputMetadata('delegated-task', task));
     if (!outcome) return { outcome: 'missing' };
     task.updatedAt = Date.now();
     return { outcome: 'resolved', task: { ...task } };
@@ -571,7 +573,9 @@ export class SessionCommandCenter {
     task.status = 'running';
     task.updatedAt = Date.now();
     this.projectTask(task);
-    markSessionCommandTaskRunning(task);
+    const delegatedUserRuleContext = this.userRuleContexts.get(task) ?? {};
+    this.userRuleContexts.set(task, { roleId: delegatedUserRuleContext.roleId });
+    markSessionCommandTaskRunning({ ...task, permissionRoleId: delegatedUserRuleContext.roleId });
     const failLaunch = (error: unknown): void => {
       void this.settle(task, 'failed', error instanceof Error ? error.message : String(error));
     };
@@ -585,11 +589,13 @@ export class SessionCommandCenter {
           ...task.options,
           mode: task.options?.mode ?? 'normal',
           runRegistration: 'auxiliary',
+          delegatedUserRuleContext,
           runId: task.id,
           parentRunId: task.parentRunId,
         },
-        undefined,
+        relayedInputMetadata('delegated-task', task),
         task.workspaceScope,
+        task.title,
       ).catch(failLaunch);
     } catch (error) {
       failLaunch(error);
@@ -603,6 +609,7 @@ export class SessionCommandCenter {
       conclusion?: unknown;
       detail?: unknown;
       artifacts?: unknown;
+      cancellationReason?: unknown;
     } | undefined;
     const id = typeof data?.taskId === 'string' ? data.taskId : undefined;
     if (!id) return;
@@ -645,18 +652,21 @@ export class SessionCommandCenter {
     }
     if (event.type === 'task_error') {
       const rawError = typeof data?.error === 'string' ? data.error : '执行失败';
+      if (task.verdict === 'browser_capacity') return this.settle(task, 'failed', rawError);
       const lastUrl = this.lastUrlByTask.get(task.id);
       // The model can report unfinished work in its final turn after the host reaches the step cap.
       const stopped = stepCap && task.outcome && task.outcome.status !== 'done' && !task.verdict
         ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap })
-        : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.outcome || task.rawDetail) });
+        : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.verdict || task.outcome || task.rawDetail) });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
-      await this.settle(task, 'failed', rawError);
+      await this.settle(task, 'failed', rawError, undefined, true);
       return;
     }
     if (event.type === 'task_cancelled') {
       if (!TERMINAL.has(task.status) && typeof data?.conclusion === 'string' && data.conclusion.trim()) task.conclusion = data.conclusion;
-      await this.settle(task, 'cancelled', typeof data?.detail === 'string' ? data.detail : '任务已取消。');
+      await this.settle(task, 'cancelled', data?.cancellationReason === 'approval-withdrawn'
+        ? getBackgroundApprovalWithdrawalText(resolveSessionTaskResultLocale())
+        : typeof data?.detail === 'string' ? data.detail : '任务已取消。');
     }
   }
 
@@ -900,14 +910,14 @@ export class SessionCommandCenter {
   ): Promise<void> {
     if (TERMINAL.has(task.status)) return;
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
-    const leftoverPaths = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete);
+    const { leftoverPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete);
     const settlement = resolveBackgroundRunSettlement({ status: 'completed', leftoverPaths });
     if (settlement.leftoverPaths) {
       status = 'failed';
-      task.leftoverPaths = settlement.leftoverPaths;
+      Object.assign(task, { leftoverPaths: settlement.leftoverPaths, deletePrivacyFolder });
       task.deliverableArtifacts = undefined;
       const locale = resolveSessionTaskResultLocale();
-      const incomplete = getDeleteIncompleteText(locale);
+      const incomplete = getDeleteIncompleteText(locale, deletePrivacyFolder);
       detail = incomplete.reason;
       modelNote = undefined;
       task.stopped = {
@@ -916,7 +926,7 @@ export class SessionCommandCenter {
       };
       logger.warn('Background task failed', { sessionId: task.sessionId, runId: task.id, error: settlement.message });
     }
-    if (status === 'failed' && !task.stopped && !task.leftoverPaths) {
+    if (status === 'failed' && !task.stopped && !task.leftoverPaths && task.verdict !== 'browser_capacity') {
       const stopped = resolveStoppedTaskOutcome({ status: 'failed', detail, lastUrl: this.lastUrlByTask.get(task.id) });
       task.stopped = { content: stopped.notice ?? stopped.detail, kind: stopped.kind ?? 'error' };
     }
@@ -924,6 +934,7 @@ export class SessionCommandCenter {
     this.approvalWaitStartedAtByTask.delete(task.id);
     this.lastUrlByTask.delete(task.id);
     this.stepCapHitTasks.delete(task.id);
+    this.userRuleContexts.set(task, { roleId: this.userRuleContexts.get(task)?.roleId });
     releaseRunGrantScope(task.sessionId, task.id);
     task.status = status;
     task.detail = detail;
@@ -955,6 +966,7 @@ export class SessionCommandCenter {
         toolsUsed: [],
         succeeded: false,
         code: BACKGROUND_TASK_DELETE_INCOMPLETE,
+        deletePrivacyFolder,
       }, { force: true });
     }
     if (status === 'completed' && artifacts?.length) {
@@ -1017,6 +1029,8 @@ export class SessionCommandCenter {
       // The plain result and failure notification already report the outcome. A wake
       // turn would also emit a generic completion notification for the same session.
       logger.info('foreground_wake_skipped_delete_incomplete', { taskId: task.id });
+    } else if (task.sensitiveStepReport) {
+      logger.info('foreground_wake_skipped_sensitive_step_report', { taskId: task.id });
     } else if (terminalResultDelivered && (task.stopped?.kind === 'step_cap' || task.stopped?.kind === 'no_conclusion')) {
       logger.info('foreground_wake_skipped_stop_note_delivered', { taskId: task.id, kind: task.stopped.kind });
     } else {
@@ -1055,7 +1069,7 @@ export class SessionCommandCenter {
         startedAt: task.status === 'running' ? task.updatedAt : undefined,
         completedAt: TERMINAL.has(task.status) ? task.updatedAt : undefined,
         progress: task.progress,
-        ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths } : {}),
+        ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths, deletePrivacyFolder: task.deletePrivacyFolder } : {}),
         ...(task.status === 'failed' && task.detail
           ? { failure: { message: task.detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
           : {}),
@@ -1067,6 +1081,7 @@ export class SessionCommandCenter {
           retryOf: task.retryOf,
           parentRunId: task.parentRunId,
           childRunId: task.id,
+          permissionRoleId: this.userRuleContexts.get(task)?.roleId,
           ...(TERMINAL.has(task.status) && task.detail
             ? { resultMarkdown: composeExpandedDetailText(task) }
             : {}),

@@ -7,6 +7,7 @@
 
 import type { MessageAttachment } from '@shared/contract';
 import { OFFLINE_AUTO_REPLAY_MAX_AGE_MS } from '../../../../utils/offlineSend';
+import { captureOfflineSendRecovery } from '../../../../utils/offlineSendOnline';
 
 const STORAGE_KEY_PREFIX = 'neo.offlinePendingSend.v1:';
 
@@ -97,14 +98,14 @@ export function clearOfflinePendingSend(composerKey: string | null): void {
   }
 }
 
-// 同页记录离线失败当刻的 eventStreamRevision（刷新后新堆为空，允许挂载即重放）。
-const composerFailureRevisions = new Map<string, number>();
+// Same-page recovery signals captured at failure. A reload starts with an empty map.
+const composerFailureRevisions = new Map<string, ReturnType<typeof captureOfflineSendRecovery>>();
 
 export function noteComposerOfflineFailureRevision(composerKey: string, revision: number): void {
-  composerFailureRevisions.set(composerKey, revision);
+  composerFailureRevisions.set(composerKey, captureOfflineSendRecovery(revision));
 }
 
-export function getComposerOfflineFailureRevision(composerKey: string): number | undefined {
+export function getComposerOfflineFailureRevision(composerKey: string) {
   return composerFailureRevisions.get(composerKey);
 }
 

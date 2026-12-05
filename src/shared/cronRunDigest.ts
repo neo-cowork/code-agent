@@ -3,7 +3,8 @@ import { isCronPermissionDeniedMarker } from './cronPermissionDenied';
 import { truncateSummaryAtBoundary } from './truncateSummary';
 import type { SessionOriginKind } from './contract/session';
 
-const CRON_SUMMARY_BLOCK_PATTERN = /<cron_summary\s*>([\s\S]*?)<\/cron_summary\s*>/i;
+// Use the opening delimiter to select the closing tag while keeping the body in capture 1.
+const CRON_SUMMARY_BLOCK_PATTERN = /(?:<cron_summary\s*>|\[cron_summary\s*\])((?:(?<=>)[\s\S]*?(?=<\/cron_summary\s*>)|(?<=\])[\s\S]*?(?=\[\/cron_summary\s*\])))(?:<\/cron_summary\s*>|\[\/cron_summary\s*\])/i;
 const CRON_NOT_DONE_LINE = /^[^\S\r\n]*outcome[^\S\r\n]*:[^\S\r\n]*not_done[^\S\r\n]*$/i;
 
 /** The tag pattern is shared by the parser and push-body sanitizer. */
@@ -32,8 +33,11 @@ export interface CronRunDigest {
   notDone?: true;
 }
 
+/** Display only: the outcome marker in either form is a machine line (models also write `outcome: done`). */
+const CRON_OUTCOME_LINE = /^[^\S\r\n]*outcome[^\S\r\n]*:[^\S\r\n]*(?:not_)?done[^\S\r\n]*$/i;
+
 export function stripCronOutcomeLine(text: string): string {
-  return text.replace(new RegExp(`${CRON_NOT_DONE_LINE.source}(?:\\r?\\n)?`, 'gim'), '');
+  return text.replace(new RegExp(`${CRON_OUTCOME_LINE.source}(?:\\r?\\n)?`, 'gim'), '');
 }
 
 export function isIncompleteCronResult(result: unknown): boolean {
@@ -71,7 +75,11 @@ export function parseCronRunDigest(text: unknown): CronRunDigest {
 
   try {
     const match = text.match(CRON_SUMMARY_BLOCK_PATTERN);
-    if (!match) return { artifacts: [] };
+    if (!match) {
+      return text.split(/\r?\n/).some((line) => CRON_NOT_DONE_LINE.test(line))
+        ? { artifacts: [], notDone: true }
+        : { artifacts: [] };
+    }
 
     const artifacts: string[] = [];
     const summaryLines: string[] = [];
@@ -91,7 +99,8 @@ export function parseCronRunDigest(text: unknown): CronRunDigest {
     }
 
     const fullSummary = summaryLines.join('\n').trim();
-    const summary = truncateSummaryAtBoundary(fullSummary, 1000);
+    const displaySummary = match[0].startsWith('[') ? readCronDigestReason({ summary: fullSummary }) ?? '' : fullSummary;
+    const summary = truncateSummaryAtBoundary(displaySummary, 1000);
     return {
       ...(summary ? { summary } : {}),
       ...(summary !== fullSummary ? { fullSummary } : {}),

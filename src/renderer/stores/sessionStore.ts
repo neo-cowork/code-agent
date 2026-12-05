@@ -124,6 +124,7 @@ function normalizeSession(session: Session & {
     turnCount: session.turnCount || 0,
     workbenchSnapshot: session.workbenchSnapshot || deriveSessionWorkbenchSnapshot([], {
       workingDirectory: session.workingDirectory ?? null,
+      locale: useAppStore.getState().language === 'en' ? 'en' : 'zh',
     }),
   };
 }
@@ -137,6 +138,7 @@ function deriveCurrentSessionMeta(session: SessionWithMeta, messages: Message[])
     turnCount: Math.max(session.turnCount, nextTurnCount),
     workbenchSnapshot: deriveSessionWorkbenchSnapshot(visibleMessages, {
       workingDirectory: session.workingDirectory ?? null,
+      locale: useAppStore.getState().language === 'en' ? 'en' : 'zh',
     }),
   };
 }
@@ -297,7 +299,7 @@ interface SessionActions {
   getRunningSessionCount: () => number;
   moveToBackground: (sessionId: string) => Promise<boolean>;
   moveToForeground: (sessionId: string) => Promise<void>;
-  stopBackgroundSession: (sessionId: string) => Promise<void>;
+  stopBackgroundSession: (sessionId: string, backgroundStopAt: number) => Promise<void>;
   dismissBackgroundSession: (sessionId: string) => Promise<void>;
   updateBackgroundTask: (event: BackgroundTaskUpdateEvent) => void;
   getBackgroundTaskCount: () => number;
@@ -951,9 +953,9 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       }
     },
 
-    stopBackgroundSession: async (sessionId: string) => {
+    stopBackgroundSession: async (sessionId, backgroundStopAt) => {
       try {
-        await ipcService.invoke(IPC_CHANNELS.AGENT_CANCEL, { sessionId });
+        await ipcService.invoke(IPC_CHANNELS.AGENT_CANCEL, { sessionId, backgroundStopAt });
         logger.info('Background session stop requested', { sessionId });
       } catch (error) {
         logger.error('Failed to stop background session', error);

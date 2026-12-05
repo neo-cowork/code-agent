@@ -45,14 +45,16 @@ describe('LSP installer', () => {
     vi.clearAllMocks();
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-install-'));
     mocks.getUserConfigDir.mockReturnValue(tmpDir);
+    vi.stubEnv('PATH', tmpDir);
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   function pathProbe(status: number): void {
-    // isCommandOnPath uses which/where via spawnSync
+    // Stub the platform probe when it uses a child process.
     mocks.spawnSync.mockImplementation((cmd: string) => {
       if (cmd === 'which' || cmd === 'where') {
         return { status, stdout: status === 0 ? '/usr/bin/foo\n' : '', stderr: '' };
@@ -67,6 +69,7 @@ describe('LSP installer', () => {
 
   it('returns PATH command when already installed (installed=false)', async () => {
     pathProbe(0);
+    fs.writeFileSync(path.join(tmpDir, 'typescript-language-server'), '#!/bin/sh\n', { mode: 0o755 });
     const resolved = await ensureInstalled({
       name: 'typescript',
       command: 'typescript-language-server',
@@ -80,6 +83,27 @@ describe('LSP installer', () => {
     });
     // should not attempt npm install
     expect(mocks.spawnSync.mock.calls.every((c) => c[0] !== 'npm')).toBe(true);
+  });
+
+  it('sees changes to the PATH executable without subprocess probes on POSIX', async () => {
+    const command = 'example-language-server';
+    const executable = path.join(tmpDir, command);
+    const resolveCommand = () => ensureInstalled({ name: command, command, args: [] });
+
+    pathProbe(1);
+    fs.mkdirSync(executable);
+    await expect(resolveCommand()).rejects.toBeInstanceOf(LSPInstallError);
+
+    fs.rmdirSync(executable);
+    fs.writeFileSync(executable, '#!/bin/sh\n', { mode: 0o644 });
+    await expect(resolveCommand()).rejects.toBeInstanceOf(LSPInstallError);
+
+    fs.chmodSync(executable, 0o755);
+    pathProbe(0);
+    await expect(resolveCommand()).resolves.toEqual({ command, args: [], installed: false });
+    if (process.platform !== 'win32') {
+      expect(mocks.spawnSync).not.toHaveBeenCalled();
+    }
   });
 
   it('throws LSPInstallError when missing on PATH and no install config', async () => {

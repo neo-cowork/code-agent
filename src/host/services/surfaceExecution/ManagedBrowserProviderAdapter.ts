@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { takeHostDomSnapshot } from '../infra/browser/domSnapshotHandoff';
 import { withManagedBrowserActivity } from '../infra/browser/managedBrowserActivity';
 import type { ToolContext, ToolExecutionResult } from '../../tools/types';
-import { browserPool, getBrowserService } from '../infra/browserPool';
+import { BrowserPoolBusyError, browserPool, getBrowserService } from '../infra/browserPool';
 import type { BrowserDomSnapshot, BrowserService } from '../infra/browserService';
 import type { ManagedBrowserProfileMode, ManagedBrowserSessionState } from '../../../shared/contract/desktop';
 import {
@@ -235,20 +235,42 @@ export class ManagedBrowserProviderAdapter {
     });
   }
 
-  getBrowserService(identity: SurfaceRuntimeIdentityV1): BrowserService {
-    // N-FIX-FIX-BROWSER-SECRETREF-HARDEN: when this run's action will run on a
-    // window whose pool key differs from the identity's own key (a takeover-park
-    // claim, in either direction), hand out THAT service — callers that probe or
-    // gate on "the browser for this run" must see the window the action will use.
-    const binding = this.bindings.get(this.ownerKey(identity));
-    if (binding?.browserService.isRunning()) return binding.browserService;
-    if (!isUserBrowserSurfaceIdentity(identity)) {
-      const kept = this.keptRegistry.getAlive(identity.conversationId);
-      if (kept?.reason === 'takeover') return this.acquireBrowser(kept.serviceKey);
-    }
+  getBrowserService(identity: SurfaceRuntimeIdentityV1, options?: { forBinding: boolean }): BrowserService {
+    return this.findBrowserService(identity, this.acquireBrowser, options?.forBinding) ?? this.acquireBrowser(this.poolKey(identity));
+  }
+
+  probeBrowserService(identity: SurfaceRuntimeIdentityV1): BrowserService | undefined {
+    return this.findBrowserService(identity, (key) => browserPool.peek(key), true) ?? browserPool.peek(this.poolKey(identity));
+  }
+
+  private poolKey(identity: SurfaceRuntimeIdentityV1): string | null {
     const key = managedBrowserServiceKey(identity);
-    // Default pool key is acquired via null so BrowserService keeps unsuffixed personal profile.
-    return this.acquireBrowser(key === MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY ? null : key);
+    return key === MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY ? null : key;
+  }
+
+  private findBrowserService(identity: SurfaceRuntimeIdentityV1, lookup: (key: string) => BrowserService | undefined, forBinding = false) {
+    const binding = this.findLiveBinding(identity, forBinding);
+    if (binding) return binding.browserService;
+    const kept = forBinding || !isUserBrowserSurfaceIdentity(identity) ? this.findLivePark(identity) : null;
+    return kept ? lookup(kept.serviceKey) : undefined;
+  }
+
+  private findLiveBinding(identity: SurfaceRuntimeIdentityV1, includeShared = true): ManagedBrowserBinding | undefined {
+    const live = (binding: ManagedBrowserBinding) => binding.browserService.isRunning() && binding.browserService.getActiveTab();
+    const own = this.bindings.get(this.ownerKey(identity));
+    if (own && live(own)) return own;
+    return includeShared ? Array.from(this.bindings.values()).find((binding) => (
+      binding.identity.conversationId === identity.conversationId
+      && (isUserBrowserSurfaceIdentity(identity) || isUserBrowserSurfaceIdentity(binding.identity))
+      && live(binding)
+    )) : undefined;
+  }
+
+  private findLivePark(identity: SurfaceRuntimeIdentityV1) {
+    const conversationId = identity.conversationId;
+    return isUserBrowserSurfaceIdentity(identity)
+      ? this.keptRegistry.getAlive(conversationId)
+      : this.keptRegistry.getTakeoverParkAlive(conversationId) ?? this.keptRegistry.getParkedAlive(conversationId);
   }
 
   getBinding(identity: SurfaceRuntimeIdentityV1): Readonly<ManagedBrowserBinding> | null {
@@ -453,38 +475,15 @@ export class ManagedBrowserProviderAdapter {
   /** 认领停靠后的首个动作结果附 get_dom_snapshot 提示（成功挂 output、失败挂 error 尾部）。 */
   private async ensureBinding(identity: SurfaceRuntimeIdentityV1): Promise<ManagedBrowserBinding> {
     const key = this.ownerKey(identity);
-    const existing = this.bindings.get(key);
-    if (existing && existing.browserService.isRunning() && existing.browserService.getActiveTab()) {
-      return existing;
-    }
+    const shared = this.findLiveBinding(identity);
+    if (shared === this.bindings.get(key) && shared) return shared;
 
-    // A user click and an agent run in the same conversation share ONE physical window,
-    // so the agent can keep working on the page the user just opened without weakening
-    // Surface ownership (each side keeps its own Surface session and RunHandle).
-    // Sharing is deliberately limited to pairs involving the user run: two agent runs in
-    // one conversation stay isolated exactly as before, because the rail only ever shows
-    // one of them and silent cross-navigation is worse than an unseen second window.
     const isUserRun = isUserBrowserSurfaceIdentity;
-    const shared = Array.from(this.bindings.values()).find((binding) => (
-      binding.identity.conversationId === identity.conversationId
-      && (isUserRun(identity) || isUserRun(binding.identity))
-      && binding.browserService.isRunning()
-      && Boolean(binding.browserService.getActiveTab())
-    ));
-    // N-BROWSER-KEEP-RESULT-PAGE: a user run claims (adopts) the conversation's
-    // kept result window WITHOUT navigating. Stale entries (window died
-    // without a close event) flip to closed and the user path continues.
-    // N-FIX-FIX-BROWSER-SECRETREF-HARDEN: an agent run claims only a takeover
-    // park (secretRef handover) or the wait_for_user parked window; an explicit
-    // keep_result_page stays user-only.
     let keptService: BrowserService | null = null;
     let keptServiceKey: string | null = null;
     let claimedTakeoverPark = false;
     if (!shared) {
-      const kept = isUserRun(identity)
-        ? this.keptRegistry.getAlive(identity.conversationId)
-        : (this.keptRegistry.getTakeoverParkAlive(identity.conversationId)
-          ?? this.keptRegistry.getParkedAlive(identity.conversationId));
+      const kept = this.findLivePark(identity);
       if (kept) {
         const candidate = this.acquireBrowser(kept.serviceKey);
         if (candidate.isProcessAlive() && candidate.getActiveTab()) {
@@ -494,6 +493,7 @@ export class ManagedBrowserProviderAdapter {
             claimedTakeoverPark = true;
           } else if (!isUserRun(identity)) {
             this.keptRegistry.unpark(identity.conversationId);
+            this.resumeLogger.info?.('Parked browser window claimed', { conversationId: identity.conversationId });
           }
         } else {
           this.keptRegistry.markClosed(identity.conversationId, kept.serviceKey);
@@ -504,9 +504,7 @@ export class ManagedBrowserProviderAdapter {
     const profileMode = shared?.profileMode || managedBrowserProfileModeForIdentity(identity);
     const browserService = shared?.browserService
       || keptService
-      || this.acquireBrowser(
-        serviceKey === MANAGED_BROWSER_USER_PERSONAL_SERVICE_KEY ? null : serviceKey,
-      );
+      || this.acquireBrowser(this.poolKey(identity));
     const leaseOwner = isUserRun(identity)
       ? 'user-personal-browser'
       : `surface:${identity.runId}`;
@@ -931,6 +929,7 @@ export class ManagedBrowserProviderAdapter {
   }
 
   private failure(error: unknown): ToolExecutionResult {
+    if (error instanceof BrowserPoolBusyError) return error.toToolResult();
     if (error instanceof BrowserResumeStateError) {
       return {
         success: false,

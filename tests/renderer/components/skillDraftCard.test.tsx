@@ -1,18 +1,27 @@
+// @vitest-environment jsdom
 // ============================================================================
 // SkillDraftCard 渲染测试 — 按 origin 出 badge + 分流副标题
 // LLM 自沉淀草稿没有工具序列，副标题必须显示描述而非"成功 0 次"。
 // ============================================================================
 
 import React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render as renderDom, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-// 组件 import 时会带出 ipcService（node env 下避免其副作用）
+const { invoke, on, useSession } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  on: vi.fn(() => () => {}),
+  useSession: { currentSessionId: 'session-1' },
+}));
+vi.mock('../../../src/renderer/stores/sessionStore', () => ({
+  useSessionStore: (selector: (state: typeof useSession) => unknown) => selector(useSession),
+}));
 vi.mock('../../../src/renderer/services/ipcService', () => ({
-  default: { on: () => () => {}, invoke: async () => ({ success: true }) },
+  default: { on, invoke },
 }));
 
-import { SkillDraftCard } from '../../../src/renderer/components/features/chat/ChatInput/SkillDraftCard';
+import { SkillDraftCard, SkillDraftNotifications } from '../../../src/renderer/components/features/chat/ChatInput/SkillDraftCard';
 
 function render(draft: Record<string, unknown>): string {
   return renderToStaticMarkup(
@@ -170,4 +179,61 @@ describe('SkillDraftCard', () => {
     expect(titleEl?.titleAttr).toBe(longCjk);
     expect(html).not.toContain('long-cjk-procurement-comparison');
   });
+});
+
+const previewDraft = {
+  id: 'quotes-draft',
+  name: 'compare-quotes',
+  description: '采购比价流程：核对报价与付款条件',
+  toolSequence: [],
+  occurrences: 0,
+  origin: 'user-described' as const,
+  sessionId: 'session-1',
+};
+
+afterEach(() => {
+  cleanup();
+  invoke.mockReset();
+  useSession.currentSessionId = 'session-1';
+});
+
+it('loads the body on Preview and hides it without resolving the draft', async () => {
+  invoke.mockResolvedValue('[IF 比较多家供应商报价]\n\n1. **核对报价与币种**');
+  const onResolved = vi.fn();
+  renderDom(<SkillDraftCard drafts={[previewDraft]} onResolved={onResolved} onDismiss={() => {}} />);
+  expect(screen.getByText('根据你的描述起草')).toBeTruthy();
+  expect(screen.getByTestId('skill-draft-title').textContent).toBe('采购比价流程');
+  expect(invoke).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: '预览' }));
+  expect(await screen.findByText('核对报价与币种')).toBeTruthy();
+  expect(screen.getByText('比较多家供应商报价')).toBeTruthy();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('skill:draft:read', previewDraft.id);
+
+  fireEvent.click(screen.getByRole('button', { name: '收起预览' }));
+  expect(screen.queryByTestId('skill-draft-preview')).toBeNull();
+  expect(onResolved).not.toHaveBeenCalled();
+});
+
+it('hydrates only the current session and ignores a late response for the previous session', async () => {
+  const otherDraft = {
+    ...previewDraft, id: 'other', sessionId: 'session-2', description: '核对发票流程',
+  };
+  let resolveFirst!: (drafts: Array<typeof previewDraft>) => void;
+  invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }));
+  invoke.mockResolvedValue([previewDraft, otherDraft]);
+
+  const { rerender } = renderDom(<SkillDraftNotifications />);
+  useSession.currentSessionId = 'session-2';
+  rerender(<SkillDraftNotifications />);
+
+  expect(await screen.findByText('核对发票流程')).toBeTruthy();
+  await act(async () => { resolveFirst([previewDraft, otherDraft]); });
+  expect(screen.queryByText('采购比价流程')).toBeNull();
+
+  useSession.currentSessionId = 'session-1';
+  rerender(<SkillDraftNotifications />);
+  await waitFor(() => expect(screen.getByText('采购比价流程')).toBeTruthy());
+  expect(screen.queryByText('核对发票流程')).toBeNull();
+  expect(invoke.mock.calls).toEqual(Array.from({ length: 3 }, () => ['skill:draft:list']));
 });

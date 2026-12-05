@@ -30,4 +30,5 @@ Use this only when the user explicitly wants to remove a real local calendar eve
   readOnly: false,
   touchesWorkDirectory: false,
   allowInPlanMode: false,
+  accesses: [{ kind: 'write', expression: 'resource(calendar)' }],
 };

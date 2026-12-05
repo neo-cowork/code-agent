@@ -491,7 +491,7 @@ describe('成员对话页', () => {
     expect(usage.textContent).toContain('3 次工具调用');
     expect(usage.textContent).toContain('1200');
     // 当前动作置顶高亮恒渲染（普通代理 = describeLastToolStep 一句）
-    expect(screen.getByTestId('member-current-action').textContent).toContain('读取了 /repo/a.ts');
+    expect(screen.getByTestId('member-current-action').textContent).toContain('读取了 a.ts');
     // 普通代理视图也有返回主会话
     expect(screen.getByTestId('member-view-back')).toBeTruthy();
   });
@@ -1012,6 +1012,23 @@ describe('成员对话页', () => {
       expect(box.querySelector('[data-code-block-lines]')?.getAttribute('data-code-highlighted-lines')).toBe('3');
       expect(box.textContent).toContain('c.xlsx');
       expect(screen.queryByText(/展开全部/)).toBeNull();
+    });
+    it('shows the verified directory refusal in task details without the worker’s setup instructions', async () => {
+      invokeMock.mockReset();
+      invokeMock.mockResolvedValue([]);
+      const task: Task = {
+        id: 'task-8', sessionId: 'session-1', source: 'session_command_center', title: '合并周报',
+        status: 'failed', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+        failure: { message: 'Could not add the folder.', verdict: 'directory_no_project' },
+        metadata: { resultMarkdown: '先建一个关联项目文件夹的对话再做。' },
+      };
+      useBackgroundTaskStore.setState({ tasks: [task] });
+      useMemberViewStore.setState({ viewingMemberId: task.id });
+      render(<MemberConversationView sessionId="session-1" />);
+      await waitFor(() => expect(screen.getByText('无法添加所请求的文件夹，因为当前对话没有项目文件夹。')).toBeTruthy());
+      expect(screen.getByTestId('member-final-output').textContent).not.toContain('先建一个关联项目文件夹的对话');
+      expect(screen.queryByText(zh.expert.workRecord.output)).toBeNull();
+      expect(screen.queryByTestId('member-input-finished')).toBeNull();
     });
     it('空产出仍显示无产出文案（两个分支）', async () => {
       await openExpert('');

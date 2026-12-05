@@ -52,6 +52,7 @@ import {
 const logger = createLogger('MCPToolRegistry', { lane: 'mcp' });
 
 interface MCPToolRegistryCallOptions {
+  privatePayload?: boolean;
   timeoutMs?: number;
   abortSignal?: AbortSignal;
   /** 会话 ID（GAP-009: 超阈值输出落盘到 session 临时目录） */
@@ -718,7 +719,7 @@ export class MCPToolRegistry {
     const requestOptions = createInteractionAwareRequestOptions(serverName, timeoutMs, abortSignal);
 
     logger.info(`Calling MCP tool: ${serverName}/${toolName}`, {
-      args: redactLogArgs(args),
+      args: options.privatePayload ? undefined : redactLogArgs(args),
       timeoutMs,
       sdkTimeoutMs: requestOptions.timeout,
     });
@@ -755,7 +756,7 @@ export class MCPToolRegistry {
       }
       // Truncate oversized output to prevent context overflow
       // GAP-009: 截断前落盘完整输出，模型可用 Read/Grep 回查
-      const truncatedOutput = truncateMcpOutput(output, serverName, toolName, {
+      const truncatedOutput = options.privatePayload ? output : truncateMcpOutput(output, serverName, toolName, {
         sessionId: options.sessionId,
         toolCallId,
       });
@@ -770,7 +771,7 @@ export class MCPToolRegistry {
       };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'MCP tool call failed';
-      logger.error(`MCP tool failed: ${serverName}/${toolName}`, { error: errorMessage, duration: Date.now() - startTime });
+      logger.error(`MCP tool failed: ${serverName}/${toolName}`, { error: options.privatePayload ? undefined : errorMessage, duration: Date.now() - startTime });
       throw error;
     } finally {
       requestOptions.dispose();
@@ -789,6 +790,7 @@ export class MCPToolRegistry {
     startTime: number,
     abortSignal?: AbortSignal,
     app?: McpAppToolCallObserver,
+    privatePayload = false,
   ): Promise<ToolResult | null> {
     if (abortSignal?.aborted) {
       return buildCancelledToolResult(toolCallId, startTime);
@@ -833,7 +835,7 @@ export class MCPToolRegistry {
         ...(structuredMetadata ? { metadata: structuredMetadata } : {}),
       };
     } catch (retryError) {
-      logger.error(`MCP tool retry also failed: ${serverName}/${toolName}`, retryError);
+      logger.error(`MCP tool retry also failed: ${serverName}/${toolName}`, privatePayload ? undefined : retryError);
       return null;
     } finally {
       requestOptions.dispose();

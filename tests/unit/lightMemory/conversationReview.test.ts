@@ -3,13 +3,26 @@
 // 测试：skill 名规整、复盘 JSON 解析、prompt 组装、优雅降级（模型失败/超时/太短）
 // ============================================================================
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ── Mocks ──
 
-vi.mock('../../../src/host/services/infra/logger', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
-}));
+// The shared Electron alias mock uses a fixed userData path. Use real platform
+// paths so the config service reads this suite's isolated directory.
+vi.unmock('electron');
+
+const configDir = await vi.hoisted(async () => {
+  const { mkdtemp } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'conversation-review-'));
+  vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
+  // Clear any cached app paths from the shared setup before loading ConfigService.
+  vi.resetModules();
+  return dir;
+});
 
 const quickModelMocks = vi.hoisted(() => ({
   memoryTask: vi.fn<(prompt: string, maxTokens?: number) => Promise<{ success: boolean; content?: string; error?: string }>>(),
@@ -17,11 +30,6 @@ const quickModelMocks = vi.hoisted(() => ({
 
 vi.mock('../../../src/host/model/quickModel', () => ({
   memoryTask: quickModelMocks.memoryTask,
-}));
-
-// withTimeout 直接透传被包裹的 promise（超时分支单独用 reject 模拟）
-vi.mock('../../../src/host/services/infra/timeoutController', () => ({
-  withTimeout: <T>(promise: Promise<T>) => promise,
 }));
 
 import {
@@ -33,6 +41,25 @@ import {
   reviewConversationForSkill,
 } from '../../../src/host/lightMemory/conversationReview';
 import { SKILL_REVIEW, SESSION_JUDGE } from '../../../src/shared/constants';
+import { getConfigService } from '../../../src/host/services/core/configService';
+
+const englishRule = 'write "description" and "applicability.semantic" in English';
+const LEGACY_NOTICE =
+  '【历史恢复提示】原始 user 消息缺失；以下内容由脱敏后的 telemetry 重建，不是用户原话。路径、标识符、数字和敏感值可能已被缩写或替换，不要将它们当作可直接执行的精确文件或命令目标。';
+const chineseConversation = {
+  userMessages: ['怎么准备采购比价表？', '记住要对齐含税价。'],
+  lastAssistant: '收到。',
+};
+
+beforeAll(async () => {
+  await writeFile(join(configDir, 'config.json'), JSON.stringify({ ui: { language: 'en' } }));
+  expect(await getConfigService().reloadFromDisk()).toBe(true);
+});
+
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await rm(configDir, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   quickModelMocks.memoryTask.mockReset();
@@ -239,8 +266,6 @@ describe('buildReviewSnippet', () => {
   });
 
   it('剥掉旧恢复提示前缀，只剩提示的消息整条丢弃', () => {
-    const LEGACY_NOTICE =
-      '【历史恢复提示】原始 user 消息缺失；以下内容由脱敏后的 telemetry 重建，不是用户原话。路径、标识符、数字和敏感值可能已被缩写或替换，不要将它们当作可直接执行的精确文件或命令目标。';
     const snippet = buildReviewSnippet({
       userMessages: [`${LEGACY_NOTICE}\n\n`, `${LEGACY_NOTICE}\n\n帮我把三页纪要整理成周报`, '第二轮补充要求'],
     });
@@ -251,6 +276,19 @@ describe('buildReviewSnippet', () => {
 });
 
 describe('buildReviewPrompt', () => {
+  it('preserves the original Chinese prompt byte for byte', () => {
+    const prompt = buildReviewPrompt({ ...chineseConversation, language: 'zh' });
+    expect(prompt).toMatchSnapshot();
+  });
+
+  it('appends the English field and title rules before the conversation', () => {
+    const prompt = buildReviewPrompt({ userMessages: ['Prepare a comparison table'], language: 'en' });
+    expect(prompt).toContain(englishRule);
+    expect(prompt).toContain('short noun phrase (at most 6 words) naming the task type, followed by a period');
+    expect(prompt).toContain(`within ${SKILL_REVIEW.MAX_DESCRIPTION_CHARS} characters, including spaces and punctuation`);
+    expect(prompt).toContain('Keep "name" in kebab-case.\n\n会话内容：');
+  });
+
   it('包含决策指令与会话内容', () => {
     const prompt = buildReviewPrompt({ userMessages: ['帮我部署'] });
     expect(prompt).toContain('shouldCreate');
@@ -268,6 +306,40 @@ describe('buildReviewPrompt', () => {
 describe('reviewConversationForSkill', () => {
   const turns = ['第一轮提问', '第二轮纠正：应该用脚本安装'];
 
+  it('uses the cleaned recent English user turns for the initial prompt and truncation retry', async () => {
+    quickModelMocks.memoryTask
+      .mockResolvedValueOnce({ success: true, content: '{"shouldCreate": true,' })
+      .mockResolvedValueOnce({ success: true, content: '{"shouldCreate": false}' });
+    const oldTurns = Array.from({ length: SKILL_REVIEW.RECENT_USER_TURNS }, () => '请用中文回复。');
+    const recentTurns = Array.from({ length: SKILL_REVIEW.RECENT_USER_TURNS }, (_, index) =>
+      `${LEGACY_NOTICE}\n\nPrepare the procurement comparison table for finance review (${index}).`);
+    await reviewConversationForSkill({ userMessages: [...oldTurns, ...recentTurns], lastAssistant: '请用中文回复。' });
+
+    expect(quickModelMocks.memoryTask).toHaveBeenCalledTimes(2);
+    for (const [prompt] of quickModelMocks.memoryTask.mock.calls) {
+      expect(prompt).toContain(englishRule);
+      expect(prompt).toContain('用户消息1：Prepare the procurement comparison table');
+    }
+  });
+
+  it('uses the original Chinese prompt for Chinese chat in an English UI', async () => {
+    quickModelMocks.memoryTask.mockResolvedValue({ success: true, content: '{"shouldCreate": false}' });
+    await reviewConversationForSkill(chineseConversation);
+    expect(quickModelMocks.memoryTask).toHaveBeenCalledWith(
+      buildReviewPrompt({ ...chineseConversation, language: 'zh' }),
+      SKILL_REVIEW.MAX_TOKENS,
+    );
+  });
+
+  it('uses the English UI setting when user turns have no detectable language', async () => {
+    quickModelMocks.memoryTask.mockResolvedValue({ success: true, content: '{"shouldCreate": false}' });
+    await reviewConversationForSkill({ userMessages: ['123', '456'] });
+    expect(quickModelMocks.memoryTask).toHaveBeenCalledWith(
+      expect.stringContaining(englishRule),
+      SKILL_REVIEW.MAX_TOKENS,
+    );
+  });
+
   it('skill 复盘要给足生成正文的真实 provider 超时预算', () => {
     expect(SKILL_REVIEW.TIMEOUT_MS).toBeGreaterThanOrEqual(30_000);
     expect(SKILL_REVIEW.TIMEOUT_MS).toBeGreaterThan(SESSION_JUDGE.TIMEOUT_MS);
@@ -280,8 +352,6 @@ describe('reviewConversationForSkill', () => {
   });
 
   it('只剩恢复提示的消息按空消息处理：清洗后不足门槛 → null，不调用模型', async () => {
-    const LEGACY_NOTICE =
-      '【历史恢复提示】原始 user 消息缺失；以下内容由脱敏后的 telemetry 重建，不是用户原话。路径、标识符、数字和敏感值可能已被缩写或替换，不要将它们当作可直接执行的精确文件或命令目标。';
     const r = await reviewConversationForSkill({ userMessages: [`${LEGACY_NOTICE}\n\n`, '帮我把三页纪要整理成周报'] });
     expect(r).toBeNull();
     expect(quickModelMocks.memoryTask).not.toHaveBeenCalled();

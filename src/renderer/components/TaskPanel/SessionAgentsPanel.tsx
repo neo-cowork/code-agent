@@ -90,13 +90,16 @@ export const SessionAgentsPanel: React.FC = () => {
   const removeStandbyMember = (row: AgentRow) => {
     const standbyKey = row.member?.standbyKey;
     if (!standbyKey) return;
+    const isViewingRemovedRow = useMemberViewStore.getState().viewingMemberId === row.key;
     const store = useComposerStore.getState();
     const remaining = rows.filter((candidate) => candidate.member?.standbyKey !== standbyKey);
     if (remaining.length === 0) {
       store.setSelectedTeamRecipeId(null);
+      if (isViewingRemovedRow) setViewingMemberId(null);
       return;
     }
     store.setStandbyExcludedMemberKeys([...store.standbyExcludedMemberKeys, standbyKey]);
+    if (isViewingRemovedRow) setViewingMemberId(null);
   };
 
   // 行级停：三类通道在 stopSessionAgent 里（成员视图顶栏「停掉这位成员」共用）
@@ -145,7 +148,7 @@ export const SessionAgentsPanel: React.FC = () => {
 
   const statusLabel = (row: AgentRow): string => {
     const labels = text.panel.status;
-    if (row.hold === 'approval') return labels.needsApproval;
+    if (row.hold === 'approval') return t.taskStatusPanels.runWorkbench.statusWaitingApproval;
     const outcomeKey = row.outcomeKey;
     const label = outcomeKey ? t.outcomeWords[outcomeKey].badge.label : labels[row.status];
     if (row.status === 'failed') {
@@ -283,10 +286,10 @@ export const SessionAgentsPanel: React.FC = () => {
                     <span
                       data-testid={`agents-panel-status-${row.key}`}
                       className={`text-[10px] ${
-                        row.status === 'failed'
-                          ? 'text-badge-danger'
-                          : row.status === 'waiting'
-                            ? 'text-badge-warning'
+                        row.hold === 'approval' || row.status === 'waiting'
+                          ? 'text-badge-warning'
+                          : row.status === 'failed'
+                            ? 'text-badge-danger'
                             : 'text-zinc-500'
                       }`}
                     >

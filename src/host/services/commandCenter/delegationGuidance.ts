@@ -8,10 +8,18 @@ export const BACKGROUND_HANDOFF_REPLY = 'After acceptance reply only: '
 
 // Shown to the user by the runtime when a turn ends with the request still undone.
 // The first is an offer, not a claim: nothing has been handed off at that point.
+// Every variant says why it was not done and what the user can do next.
 export const BACKGROUND_HANDOFF_PENDING_REPLY = `这件事这次还没做成，你再说一声，${BACKGROUND_HANDOFF_SENTENCE}`;
-export const OUT_OF_SCOPE_REPLY = '这件事超出了我能做的范围，所以没有做。';
+export const OUT_OF_SCOPE_REPLY = '这件事要用的功能在这次对话里没有开放，所以没有做。你可以换个说法告诉我想要的结果，我用这里能用的办法再试一次。';
 export const BACKGROUND_HANDOFF_PENDING_REPLY_EN = 'That did not get done this time. Ask again and I will hand it to a background task and tell you the result when it finishes.';
-export const OUT_OF_SCOPE_REPLY_EN = 'That is outside what I can do here, so I did not do it.';
+export const OUT_OF_SCOPE_REPLY_EN = 'What this request needs is not available in this conversation, so I did not do it. Tell me the result you want in other words and I will try again with what I can use here.';
+// Guest channel senders: the reason is the guest identity, and the next step is the owner's.
+// Telegram trusts senders through the channel's allowlist ({userId} is the sender's own ID);
+// Feishu/Lark trusts them through direct-message pairing, which carries no ID to copy.
+export const GUEST_OUT_OF_SCOPE_REPLY = '你现在是访客身份，这件事要用的功能没有对访客开放，所以没有做。想用的话，请这台电脑的主人在 Neo「设置 → 通道」里编辑这个通道，把你的用户 ID {userId} 加进「白名单用户 ID」，然后再发一次。';
+export const GUEST_OUT_OF_SCOPE_REPLY_EN = 'You are chatting as a guest, and what this request needs is not open to guests, so it was not done. If you need it, ask the owner of this computer to open Neo Settings → Channels, edit this channel, add your user ID {userId} to Allowlisted user IDs, then send it again.';
+export const GUEST_PAIRING_OUT_OF_SCOPE_REPLY = '你现在是访客身份，这件事要用的功能没有对访客开放，所以没有做。想用的话，请先私聊这个机器人拿到配对码，再请这台电脑的主人在 Neo「自动化 → 待过目」里批准，然后再发一次。';
+export const GUEST_PAIRING_OUT_OF_SCOPE_REPLY_EN = 'You are chatting as a guest, and what this request needs is not open to guests, so it was not done. If you need it, send this bot a direct message to get a pairing code, ask the owner of this computer to approve it in Neo Automations → Review inbox, then send it again.';
 
 export const DELEGATED_METHOD_REQUIREMENT = 'The requested method is part of the task requirements. '
   + 'Carry it out as requested; an alternative method is not completion. '
@@ -52,6 +60,38 @@ export function delegatedPlanText(text: string): string {
   const start = text.lastIndexOf(DELEGATED_TASK_PLAN_TAG);
   const end = text.lastIndexOf('</drafted_task_plan>');
   return start < 0 || end < start ? text : text.slice(start + DELEGATED_TASK_PLAN_TAG.length, end).trim();
+}
+
+/**
+ * Appended to a model-written plan while wait_for_user's kept window is alive in the chat. That plan
+ * does not know the window is open on the page the user signed in to, and asks to reopen or refresh it.
+ */
+export function keptBrowserWindowNote(window: { title: string; url: string }): string {
+  return '\n\nNeo kept a browser window open in this chat for the user while they signed in or acted on a page; '
+    + `it was left on ${JSON.stringify(window.title)} <${window.url}>. If this task continues that page, read it with `
+    + 'browser actions (the window is reused) and work from what it shows now. Do not navigate to it again, reload it, '
+    + 'or fetch it with shell commands.';
+}
+
+// Every ExcelAutomate operation checks Excel and xlwings itself before it acts, so a separate check is
+// only a second confirmation in front of the step the user asked for.
+const EXCEL_NO_PROBE_RULE = 'Every ExcelAutomate call checks Excel and xlwings by itself and reports when either is unavailable. '
+  + 'Unless that check is all the user asked for, do not check the computer, Excel or Python as a separate first step: '
+  + 'not with the ExcelAutomate check operation, shell commands or scripts. Do not replace the workbook step with another method.';
+
+/**
+ * Appended to the host handoff plan when the foreground had already chosen ExcelAutomate calls that its
+ * read-only face cannot run (automate / edit / generate). Without them the background task re-plans from
+ * the user's words and tends to probe the computer first, so the user is asked about a probe instead of
+ * the workbook action they requested. `calls` excludes availability checks; when only a check bounced,
+ * the task is told to skip it and make the workbook call the request needs.
+ */
+export function bouncedExcelCallsNote(calls: ReadonlyArray<Record<string, unknown>>): string {
+  const head = calls.length === 0
+    ? 'Neo was about to check whether Excel works before the workbook step. Make the ExcelAutomate call this request needs directly instead.'
+    : `Neo already chose the workbook step for this request. Start with exactly ${calls.length > 1 ? 'these ExcelAutomate calls, in order' : 'this ExcelAutomate call'}, `
+      + `with the same arguments, before any other step:\n${calls.map((args) => JSON.stringify(args)).join('\n')}`;
+  return `\n\n${head}\n${EXCEL_NO_PROBE_RULE}`;
 }
 
 /**

@@ -372,7 +372,7 @@ describe('voice multi-slot coordinator', () => {
 
     expect(latest(firstId)).toMatchObject({
       status: 'failed',
-      detail: '「短名1」已经 2 小时没有进展，可能中途异常退出，我已把它标记为失败。',
+      detail: '「短名1」已经 2 小时没有进展，可能中途异常退出，我已把它标记为失败。可以重试。',
       failure: {
         code: 'TASK_SLOT_TIMEOUT',
         laneKey: 'report',

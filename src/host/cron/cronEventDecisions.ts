@@ -12,10 +12,11 @@
 import type { CronEventActionMode, CronEventDecisionOutcome, EventScheduleConfig } from '../../shared/contract/cron';
 import { CRON_EVENT_DECISIONS, CRON_EVENT_TRIGGER } from '../../shared/constants';
 import { buildCronEventDecisionText } from '../../shared/cronEventDecisionText';
+import { stripCronModelHttpStatus } from '../../shared/utils/cronFailureClassification';
 import { truncateObserveText } from '../tools/observeModeGate';
 import type { CronEventDecisionInput } from './cronEventDecisionLedger';
 
-export type CronEventDropCause = 'queue_overflow' | 'carry_limit' | 'automation_inactive';
+export type CronEventDropCause = 'queue_overflow' | 'carry_limit' | 'automation_inactive' | 'sender_not_allowed';
 
 export interface CronDroppedEvent {
   eventId: string;
@@ -173,6 +174,8 @@ function dropReason(cause: CronEventDropCause): string {
       return buildCronEventDecisionText('carryLimit', { limit: CRON_EVENT_TRIGGER.MAX_EVENTS_PER_RUN });
     case 'automation_inactive':
       return buildCronEventDecisionText('automationInactive');
+    case 'sender_not_allowed':
+      return buildCronEventDecisionText('senderNotAllowed');
   }
 }
 
@@ -208,7 +211,7 @@ function readSettledRun(value: unknown): SettledRun | undefined {
   return {
     ...(typeof record.id === 'string' ? { id: record.id } : {}),
     ...(typeof record.status === 'string' ? { status: record.status } : {}),
-    ...(typeof record.error === 'string' ? { error: record.error } : {}),
+    ...(typeof record.error === 'string' ? { error: stripCronModelHttpStatus(record.error) } : {}),
     result: record.result,
   };
 }
