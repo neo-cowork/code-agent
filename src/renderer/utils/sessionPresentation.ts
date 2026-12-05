@@ -13,6 +13,8 @@ import type { SessionStatusFilter } from '../stores/sessionUIStore';
 import type { SessionState as TaskSessionState } from '../stores/taskStore';
 import { languages, type Language } from '../i18n';
 import { getSessionTitlePlaceholder } from './sessionTitlePlaceholder';
+import { formatEditRoleUserPrompt } from './formatEditRoleUserPrompt';
+import { useRoleLabelsStore } from '../stores/roleLabelsStore';
 
 export type SessionStatusKind = 'background' | 'live' | 'approval' | 'paused' | 'error' | 'done' | 'incomplete' | 'idle';
 
@@ -78,11 +80,24 @@ export function matchesSessionStatusFilter(
 }
 
 export function getDisplaySessionTitle(title?: string | null, language: Language = 'zh'): string {
-  const cleanTitle = humanizeInternalText(stripPastedContentTitle(title ?? ''), language, { omitIds: true }).text;
+  // 种子标题 `/edit-role <roleId>` 先投影成人话，再走 humanize（后者会把 id 抹掉）。
+  // 旧版本自动标题会把种子截成 `/edit-role <id 前缀>...`：前缀在已加载专家里唯一命中时还原成完整 id。
+  const labels = useRoleLabelsStore.getState().labels[language];
+  const rawTitle = stripPastedContentTitle(title ?? '');
+  const truncated = /^\/edit-role\s+(\S+?)(?:\.{3}|…)$/.exec(rawTitle.trim());
+  const prefixMatches = truncated ? Object.keys(labels).filter((id) => id.startsWith(truncated[1])) : [];
+  const seedTitle = prefixMatches.length === 1 ? `/edit-role ${prefixMatches[0]}` : rawTitle;
+  const projectedTitle = formatEditRoleUserPrompt(seedTitle, languages[language].roleEditReceipt.userPrompt, labels, language);
+  const cleanTitle = humanizeInternalText(projectedTitle, language, { omitIds: true }).text;
   // Expert threads are titled with the roleId; show the localized nickname. Display only: never write this back.
   const roleTitle = cleanTitle.trim();
   return localizeDisplaySessionTitle(localizeBuiltinRole(roleTitle, { name: roleTitle }, language).name, language);
 }
+
+const channelTitleLabels = Object.fromEntries(
+  Object.entries(languages).map(([language, t]) => [language, `[${t.automationPresentation.channel}]`]),
+);
+const opaqueChannelId = /^(?:[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|(?:oc|ou|chat|ch)_[\w-]+|(?=[a-z\d_-]*\d)[a-z\d_-]{24,}|\d{8,})$/i;
 
 function localizeDisplaySessionTitle(title: string, language: Language): string {
   const rawTitle = title?.trim() ?? '';
@@ -90,15 +105,18 @@ function localizeDisplaySessionTitle(title: string, language: Language): string 
   if (placeholder !== null) return placeholder;
   const stripped = stripAppshotBlocks(rawTitle);
   if (stripped && !stripped.trim().startsWith('<appshot')) {
-    // [Channel] 档沿用 #3218 的渲染（本地化渠道前缀 + 剥离尾部群聊 UUID）；
-    // Schedule/Heartbeat/Cron 走共享 localizer。
     const channelMatch = /^\[Channel\]\s*(.*)$/i.exec(stripped);
     if (channelMatch) {
-      const t = languages[language];
-      const name = channelMatch[1]
-        .replace(/\s*·\s*(?:[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|(?:oc|ou|chat|ch)_[\w-]+|(?=[a-z\d_-]*\d)[a-z\d_-]{24,}|\d{8,})$/i, '')
-        .trim();
-      return name ? `${t.automationPresentation.channel} · ${name}` : t.automationPresentation.channel;
+      const tail = channelMatch[1].trim();
+      // The producer puts the account first. Keep all subsequent separators in the group name.
+      const separator = tail.indexOf(' · ');
+      const group = separator === -1 ? '' : tail.slice(separator + 3).trim();
+      const legacySeparator = tail.lastIndexOf('·');
+      const fallback = legacySeparator !== -1 && opaqueChannelId.test(tail.slice(legacySeparator + 1).trim())
+        ? tail.slice(0, legacySeparator).trim() : tail;
+      const name = group && !opaqueChannelId.test(group) ? group : fallback;
+      const prefix = channelTitleLabels[language];
+      return name && !opaqueChannelId.test(name) ? `${prefix} ${name}` : prefix;
     }
     return localizeCronSessionTitle(
       localizeAppshotSessionTitle(stripped, language), language, languages[language].sidebar.cronTitlePrefixes,
@@ -112,6 +130,8 @@ function localizeDisplaySessionTitle(title: string, language: Language): string 
 
 /** Split the display prefix from the truncatable task name in either locale. */
 export function splitCronSessionTitleParts(title: string): { prefix: string; name: string } | null {
+  const channelPrefix = Object.values(channelTitleLabels).find((prefix) => title === prefix || title.startsWith(`${prefix} `));
+  if (channelPrefix) return { prefix: channelPrefix, name: title.slice(channelPrefix.length).trimStart() };
   const parts = parseCronSessionTitle(title);
   return parts?.name ? { prefix: parts.prefix, name: parts.name } : null;
 }
@@ -119,13 +139,10 @@ export function splitCronSessionTitleParts(title: string): { prefix: string; nam
 /** Display only: editing and stored-prefix detection must keep using the raw title. */
 export function getLocalizedSessionTitle(title?: string | null, language: Language = 'zh'): string {
   const displayTitle = getDisplaySessionTitle(title, language);
-  const parts = splitCronSessionTitleParts(displayTitle);
-  if (!parts || language === 'en') return displayTitle;
+  const parts = parseCronSessionTitle(displayTitle);
+  if (!parts?.name || language === 'en') return displayTitle;
   const labels = languages[language].sidebar;
-  // 本地化后的 zh 前缀是 [心跳]，英文章节只认 [heartbeat]：两种写法都要认出心跳类
-  const isHeartbeat = parts.prefix.toLowerCase() === '[heartbeat]'
-    || parts.prefix === labels.heartbeatSessionPrefix;
-  const prefix = isHeartbeat
+  const prefix = parts.kind === 'heartbeat'
     ? labels.heartbeatSessionPrefix : labels.scheduleSessionPrefix;
   return `${prefix} ${parts.name}`;
 }

@@ -1,5 +1,10 @@
 import type { PermissionRequest } from '../../shared/contract/permission';
+import { calendarSchema } from '../tools/modules/connectors/calendar.schema';
+import { mailSchema } from '../tools/modules/connectors/mail.schema';
+import { remindersSchema } from '../tools/modules/connectors/reminders.schema';
+import { remindersCreateSchema } from '../tools/modules/connectors/remindersCreate.schema';
 import { RECOMMENDED_MCP_SERVERS } from '../../shared/constants/mcpCatalog';
+import { canonicalConnectorActionName, isRedLineConnectorAction } from '../../shared/permissionRuleSyntax';
 
 // Only Neo's catalog is authoritative. Server annotations never enter this index.
 const declaredConnectors = new Map(RECOMMENDED_MCP_SERVERS
@@ -7,11 +12,32 @@ const declaredConnectors = new Map(RECOMMENDED_MCP_SERVERS
   .map((entry) => [entry.id, entry]));
 const readOnlyTools: ReadonlySet<string> = new Set([...declaredConnectors.values()]
   .flatMap((entry) => (entry.readOnlyTools ?? []).map(
-    (tool) => `mcp__${entry.id}__${tool.replace(/\./g, '_')}`,
+    (tool) => canonicalConnectorActionName(`mcp__${entry.id}__${tool}`),
   )));
 
+/** Creates a new local reminder. No existing item or recipient can be changed. */
+export function isLocalConnectorCreate(tool: string): boolean {
+  return tool === remindersCreateSchema.name;
+}
+
+/** The schema and catalog are maintained by Neo. MCP server annotations are advisory. */
+export function isConnectorPresetEligible(tool: string): boolean {
+  return !isRedLineConnectorAction(tool)
+    && (isNativeReadOnlyConnectorTool(tool)
+      || isDeclaredReadOnlyConnectorTool(tool) || isLocalConnectorCreate(tool));
+}
+
+const nativeReadSchemas = [calendarSchema, mailSchema, remindersSchema].filter(
+  (schema) => schema.readOnly === true && schema.permissionLevel === 'read',
+);
+
+export function isNativeReadOnlyConnectorTool(tool: string, action?: unknown): boolean {
+  return nativeReadSchemas.some((schema) => schema.name === tool
+    && (action === undefined || (typeof action === 'string' && schema.inputSchema.properties?.action?.enum?.includes(action))));
+}
+
 export function isDeclaredReadOnlyConnectorTool(runtimeName: string): boolean {
-  return readOnlyTools.has(runtimeName);
+  return readOnlyTools.has(canonicalConnectorActionName(runtimeName));
 }
 
 export function classifyConnectorTool(runtimeName: string): NonNullable<PermissionRequest['details']['connectorAccess']> | null {
@@ -20,11 +46,10 @@ export function classifyConnectorTool(runtimeName: string): NonNullable<Permissi
   const entry = declaredConnectors.get(parsed[1]);
   if (!entry) return null;
   // Registry names retain dots; provider tool names replace them with underscores.
-  const canonicalName = `mcp__${entry.id}__${parsed[2].replace(/\./g, '_')}`;
   return {
     connectorId: entry.id,
     connectorName: entry.name,
-    access: isDeclaredReadOnlyConnectorTool(canonicalName) ? 'read' : 'write',
+    access: isDeclaredReadOnlyConnectorTool(runtimeName) ? 'read' : 'write',
   };
 }
 

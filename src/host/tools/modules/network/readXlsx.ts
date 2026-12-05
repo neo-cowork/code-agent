@@ -96,10 +96,11 @@ export async function executeReadXlsx(
   }
 
   const ext = path.extname(absPath).toLowerCase();
-  if (ext !== '.xlsx' && ext !== '.xls') {
+  // .xlsm 是带宏的同一种 OOXML 工作簿：读数据与 .xlsx 同路，宏本身不读也不执行。
+  if (ext !== '.xlsx' && ext !== '.xlsm' && ext !== '.xls') {
     return {
       ok: false,
-      error: `不支持的文件格式: ${ext}，仅支持 .xlsx/.xls`,
+      error: `不支持的文件格式: ${ext}，仅支持 .xlsx/.xlsm/.xls`,
       code: 'INVALID_ARGS',
     };
   }

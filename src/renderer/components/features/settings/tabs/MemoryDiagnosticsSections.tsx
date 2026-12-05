@@ -1,5 +1,5 @@
 // ============================================================================
-// MemoryDiagnosticsSections - 设置 → 记忆 诊断区内容（Light Memory 健康 + Injection Trace）
+// MemoryDiagnosticsSections - 设置 → 记忆 诊断区内容（记忆文件健康 + Injection Trace）
 // ============================================================================
 //
 // 2026-08-02 从 features/knowledge/KnowledgeMemoryPanel.tsx 搬入（整窗页壳子退役，
@@ -56,7 +56,7 @@ export function LightMemoryHealthPanel({
       <div className="mb-2 flex items-center justify-between gap-3">
         <div className="flex items-center gap-1.5">
           <ShieldCheck className="h-3.5 w-3.5 text-zinc-400" />
-          <span className="text-xs text-zinc-400">Light Memory</span>
+          <span className="text-xs text-zinc-400">{t.knowledgeMemory.healthPanelTitle}</span>
           <span className={`rounded border px-1.5 py-0.5 text-[11px] ${statusTone}`}>{statusLabel}</span>
         </div>
         <button

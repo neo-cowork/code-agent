@@ -2,8 +2,8 @@
 // CLI Permission Policy — 非交互模式的安全默认（借鉴 MiMoCode run 命令设计）
 // ============================================================================
 //
-// CLI run/batch 没有审批 UI，无法人工确认。凡是已经进入 requestPermission 的操作
-// 都在等人批准；没有真实批准动作时必须拒绝，不能以布尔 true 冒充用户响应。
+// CLI run/batch 没有审批 UI。由宿主核验的连接器读取可以免审；其余需要
+// 真人确认的动作自动拒绝，并记录拒绝来自运行环境。
 // `--dangerously-skip-permissions` 是显式逃生门，恢复全自动批准。
 // `--permission-mode auto`（chat/TTY 默认）是中间档（参考 Codex CLI granular approval）：
 // 走到审批处理器的请求再经 permissionClassifier 裁决一次——分类器判 approve
@@ -12,7 +12,9 @@
 // skill 边界、GuardFabric、命令解析失败等）一律 fail-closed 拒绝。
 
 import type { PermissionRequestData } from '../host/tools/types';
-import type { PermissionAskResult } from '../shared/contract/permission';
+import { HostReasonCode, type PermissionAskResult } from '../shared/contract/permission';
+import { permissionDenialCopy } from '../shared/permissionDenialCopy';
+import { isTrustedConnectorReadAsk } from '../host/permissions/unattendedReadOnlyTools';
 import type { DecisionTrace } from '../shared/contract/decisionTrace';
 import { classifyPermission } from '../host/tools/permissionClassifier';
 import { getDenialRegistry } from '../host/security/denialRegistry';
@@ -30,6 +32,7 @@ export interface CLIPermissionPolicyOptions {
   workingDirectory?: string;
   /** 拒绝时的告警输出（默认 console.error，避免污染 stdout 的 JSON 输出） */
   warn?: (message: string) => void;
+  getLanguage?: () => string;
 }
 
 /**
@@ -54,11 +57,6 @@ export function resolveCLIPermissionModeFlag(
   return raw;
 }
 
-/** requestPermission 代表一个等待人工回答的 ask；CLI/web headless 无法回答。 */
-export function requiresHumanConfirmation(_request: PermissionRequestData): boolean {
-  return true;
-}
-
 // ---------------------------------------------------------------------------
 // 交互审批注册点（P4）：Ink TUI 启动时注册审批卡实现，退出时注销。
 // headless（非 TTY / 管道 / web）永远注册不到，维持 no-approval-ui fail-closed。
@@ -77,6 +75,10 @@ export function createCLIPermissionHandler(
 ): (request: PermissionRequestData) => Promise<PermissionAskResult> {
   const warn = options.warn ?? ((message: string) => console.error(message));
 
+  const warnApprovalUnavailable = () => warn(permissionDenialCopy[HostReasonCode.PermissionDeniedNoApprovalUi][
+    options.getLanguage?.() === 'en' ? 'en' : 'zh'
+  ]);
+
   return async (request: PermissionRequestData): Promise<PermissionAskResult> => {
     if (options.dangerouslySkipPermissions) {
       // ADR-067 D3：bypass 不豁免 peer 转述——skip 档没有审批 UI，peer 消息触发的
@@ -85,9 +87,9 @@ export function createCLIPermissionHandler(
       if (peerTrigger) {
         const sender = peerTrigger.senderAgentId ?? 'unknown';
         warn(
-          `[permission] 拒绝 peer 消息触发的操作: ${request.tool} — 由 agent ${sender} 的消息触发。`
-          + ' --dangerously-skip-permissions 不豁免其他 agent 转述的写入/执行；'
-          + '请用户本人在交互会话中直接发起该操作。',
+          options.getLanguage?.() === 'en'
+            ? 'This action came from another assistant and needs your approval. Start it yourself in a session where you can approve it.'
+            : '这一步来自另一个助手，需要你确认。请在能显示审批的会话中亲自发起。',
         );
         return {
           approved: false,
@@ -100,30 +102,25 @@ export function createCLIPermissionHandler(
       return { approved: true, approvalSource: 'skip-permissions' };
     }
     const provider = interactiveApprovalProvider;
+    if (!provider && options.permissionMode !== 'ask' && !findAutoModeHardGate(request.decisionTrace)
+      && isTrustedConnectorReadAsk(request.tool, request)) {
+      const denied = getDenialRegistry().refuseIfGoalDenied(request);
+      if (denied) return denied;
+      return { approved: true, approvalSource: 'unattended-readonly' };
+    }
     if (options.permissionMode === 'auto') {
       const autoResult = await decideAutoMode(request, options);
       if (autoResult.approved) return autoResult;
       // TTY：分类器没放行的再交给审批卡；headless 没有人可问，沿用 fail-closed。
       if (provider) return getDenialRegistry().refuseIfGoalDenied(request) ?? provider(request);
-      warn(autoResult.message ?? `[permission] --permission-mode auto 拒绝: ${request.tool}`);
+      warnApprovalUnavailable();
       return autoResult;
     }
     if (provider) {
       return getDenialRegistry().refuseIfGoalDenied(request) ?? provider(request);
     }
-    if (requiresHumanConfirmation(request)) {
-      const target = String(
-        request.details?.command || request.details?.path || request.details?.url || request.tool,
-      );
-      warn(
-        `[permission] 非交互模式自动拒绝需人工确认的操作: ${request.tool} (${target})。`
-        + ' CLI 无交互确认能力，重试结果相同；'
-        + '请改用 GUI/交互模式，或加 --dangerously-skip-permissions（危险）放行。',
-      );
-      // 拒的是这条路的**环境**（没有审批 UI），不是用户——账本/模型文案都不许再写成 user。
-      return { approved: false, denialSource: 'no-approval-ui' };
-    }
-    return { approved: true, approvalSource: 'noninteractive' };
+    warnApprovalUnavailable();
+    return { approved: false, denialSource: 'no-approval-ui' };
   };
 }
 

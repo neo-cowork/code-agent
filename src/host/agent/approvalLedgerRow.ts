@@ -40,6 +40,14 @@ export function buildParkedArgsPreview(request: PermissionRequest): string | und
     : redacted;
 }
 
+export function buildBashApprovalDescription(request: PermissionRequest): string | undefined {
+  if (request.tool !== 'Bash' && request.tool !== 'bash') return undefined;
+  const raw = request.details?.description;
+  if (typeof raw !== 'string') return undefined;
+  const normalized = redactCommandSecrets(raw.trim().replace(/\s+/g, ' '));
+  return normalized.length > 0 ? normalized : undefined;
+}
+
 export function buildApprovalLedgerRow(
   fullRequest: PermissionRequest,
   permissionLevel: string,
@@ -56,6 +64,9 @@ export function buildApprovalLedgerRow(
     ?? fullRequest.details?.path
     ?? fullRequest.details?.filePath
     ?? fullRequest.details?.url;
+  const localOrigin = fullRequest.turnOrigin?.length === 1 ? fullRequest.turnOrigin[0] : undefined;
+  const nativeRunId = fullRequest.runId ?? (localOrigin?.sessionId === fullRequest.sessionId
+    && (localOrigin?.senderKind === 'user' || localOrigin?.senderKind === 'orchestrator') ? localOrigin.runId : undefined);
   const payload: ToolApprovalPayload = {
     sessionId: fullRequest.sessionId ?? null,
     ...(fullRequest.parentToolUseId ? { toolCallId: fullRequest.parentToolUseId } : {}),
@@ -64,6 +75,7 @@ export function buildApprovalLedgerRow(
     permissionLevel,
     ...(fullRequest.forceConfirm === true ? { forceConfirm: true } : {}),
     ...(hasBackgroundRunIdentity(fullRequest) ? { backgroundLane: true as const } : {}),
+    ...(nativeRunId ? { nativeRunId } : {}),
     ...pickApprovalOrigin(fullRequest.details),
     requestedAt: fullRequest.timestamp,
     argsSummary: argsSummaryRaw === undefined ? undefined : redactCommandSecrets(argsSummaryRaw),
@@ -77,6 +89,7 @@ export function buildApprovalLedgerRow(
       }
       : {}),
     ...(argsPreview ? { argsPreview } : {}),
+    ...(fullRequest.handback ? { handback: true } : {}),
     ...(writeGrantFolder ? { writeGrantFolder } : {}),
     // ADR-088 敏感步骤交回：收件箱/会话卡据此渲染单状态交回卡（展示元数据，无秘密本体）。
     ...(fullRequest.details?.sensitiveStep
@@ -96,13 +109,18 @@ export function buildApprovalLedgerRow(
     // B4：external+可提取 target 时非空 → 收件箱审批卡出「每次都允许发 <target>」铸权入口。
     standingGrantTarget: fullRequest.details?.standingGrantTarget ?? null,
     ...(fullRequest.details.targetApp ? { targetApp: fullRequest.details.targetApp } : {}),
-    ...(fullRequest.details.browserSessionGrant ? { browserSessionGrant: fullRequest.details.browserSessionGrant, displayAction: fullRequest.reason } : {}),
+    ...(fullRequest.details.browserSessionGrant
+      ? { browserSessionGrant: fullRequest.details.browserSessionGrant, displayAction: fullRequest.reason }
+      : (() => {
+        const bashDesc = buildBashApprovalDescription(fullRequest);
+        return bashDesc ? { displayAction: bashDesc } : {};
+      })()),
   };
   return {
     id: fullRequest.id,
     kind,
-    agentId: null,
-    agentName: null,
+    agentId: fullRequest.agentId ?? fullRequest.backgroundTask?.id ?? null,
+    agentName: fullRequest.backgroundTask?.title ?? null,
     coordinatorId: fullRequest.sessionId ?? null,
     payload,
     submittedAt: fullRequest.timestamp,

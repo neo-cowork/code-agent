@@ -148,7 +148,7 @@ async function fillEventJob(options: { chat?: 'group' | 'manual' | 'none'; budge
   fireEvent.change(controlForLabel('任务名称'), { target: { value: '盯群消息' } });
 
   fireEvent.click(screen.getByText('执行动作'));
-  fireEvent.change(controlForLabel('Agent 类型'), { target: { value: 'default' } });
+  fireEvent.change(controlForLabel('执行方式'), { target: { value: 'default' } });
   fireEvent.change(controlForLabel('任务指令'), { target: { value: '处理新消息' } });
 
   // 回到基本设置页：事件字段与内联护栏提示挂在这里（tab 卸载式渲染）。
@@ -428,7 +428,10 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
    *  多给几份 data = 第 N 次调用回第 N 份（最后一份兜底），返回桩本身供数调用次数。 */
   function stubMailSources(...data: unknown[]): Mock {
     let calls = 0;
-    const invoke = vi.fn(async () => ({ success: true, data: data[Math.min(calls++, data.length - 1)] }));
+    const invoke = vi.fn(async (_domain: string, action: string) => ({
+      success: true,
+      data: action === 'getSchedulePreapproval' ? null : data[Math.min(calls++, data.length - 1)],
+    }));
     (window as unknown as { domainAPI?: unknown }).domainAPI = { invoke };
     return invoke;
   }
@@ -542,7 +545,8 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
 
     fireEvent.click(screen.getByText('保存修改'));
     // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
     const updateJob = useCronStore.getState().updateJob as Mock;
     await waitFor(() => expect(updateJob).toHaveBeenCalledTimes(1));
     expect(updateJob).toHaveBeenCalledWith('job-hook', expect.objectContaining({
@@ -568,7 +572,8 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     fireEvent.change(await screen.findByLabelText(/^触发账号/), { target: { value: feishuAccount.id } });
     fireEvent.click(screen.getByText('保存修改'));
     // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
 
     const updateJob = useCronStore.getState().updateJob as Mock;
     await waitFor(() => expect(updateJob).toHaveBeenCalledTimes(1));
@@ -608,7 +613,8 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     fireEvent.change(accountSelect, { target: { value: 'gmail' } });
     fireEvent.click(screen.getByText('保存修改'));
     // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
 
     const updateJob = useCronStore.getState().updateJob as Mock;
     await waitFor(() => expect(updateJob).toHaveBeenCalledTimes(1));
@@ -646,12 +652,13 @@ describe('connector:mail 任务可编辑可改绑（N-TRIGGER-MAIL-CREATE-ENTRY-
     fireEvent.change(controlForLabel('任务名称'), { target: { value: '盯收件箱' } });
     // Agent 动作参数与通道 event 流同一道（动作类型已被护栏钉成 Agent）。
     fireEvent.click(screen.getByText('执行动作'));
-    fireEvent.change(controlForLabel('Agent 类型'), { target: { value: 'default' } });
+    fireEvent.change(controlForLabel('执行方式'), { target: { value: 'default' } });
     fireEvent.change(controlForLabel('任务指令'), { target: { value: '处理新邮件' } });
     fireEvent.click(screen.getByText('基本设置'));
     fireEvent.click(screen.getByText('创建任务'));
     // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认才落库。
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
 
     const createJob = useCronStore.getState().createJob as Mock;
     await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1));

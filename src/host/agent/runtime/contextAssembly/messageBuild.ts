@@ -95,6 +95,7 @@ import type { AgentNoticeEvent } from '../../../../shared/ipc/handlers';
 import { applyHistoricalImageBudget } from './imageBudget';
 import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
+import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
 
 export { formatArtifactRepairToolResultContent } from './artifactRepairProjection';
 export {
@@ -553,7 +554,7 @@ ${deferredToolsSummary}
   }
 
   // 注入 Session Metadata（使用频率/行为模式，借鉴 ChatGPT Layer 2）
-  if (!artifactRepairMode && !shouldInjectArtifactBrief) {
+  if (!artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.memoryMode !== 'off') {
     systemPrompt = appendPromptBlockWithinBudget(
       systemPrompt,
       await buildSessionMetadataBlock(),
@@ -1133,6 +1134,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     });
   }
 
+  await flattenTransparentImagesInModelMessages(modelMessages,
+    imageBudgetResult.budget.maxRequestBytes - imageBudgetResult.estimatedRequestBytes);
   flushPromptLayerRecords(ctx);
   Object.defineProperty(modelMessages, 'modelMessageSourceIds', {
     value: Object.freeze([...modelMessageSourceIds]),

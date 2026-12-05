@@ -17,6 +17,7 @@ import { Button } from '../../primitives/Button';
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { copyPathToClipboard } from '../../../utils/platform';
 import { cronDecisionFailureReason } from './cronFailureNotice';
+import { getJobDisplayName } from './builtinJobDisplay';
 
 /** 决策行底色：「本会执行」是观察期要用户过目的，高亮。 */
 function decisionRowClass(decision: CronEventDecision['decision']): string {
@@ -244,7 +245,7 @@ export const CronEventDecisionsPanel: React.FC<{ job: CronJobDefinition }> = ({ 
         isOpen={confirmOpen}
         variant="warning"
         title={copy.confirmTitle}
-        message={copy.confirmMessage.replace('{name}', job.name)}
+        message={copy.confirmMessage.replace('{name}', getJobDisplayName(job, language))}
         confirmText={copy.confirmButton}
         cancelText={copy.cancel}
         confirmDisabled={switching}

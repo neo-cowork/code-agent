@@ -1,6 +1,8 @@
 import { createLogger } from '../infra/logger';
 import { stallClockHeld } from '../../agent/stallObserver';
 import { ROLE_PROACTIVITY } from '../../../shared/constants';
+import type { RoleWakeResult } from '../../../shared/contract/roleAssets';
+import { ROLE_WAKE_GOAL_PAUSED_PREFIX } from '../../../shared/utils/cronFailureClassification';
 
 // ============================================================================
 // Wake Run Guard — 无人值守醒来的两道保险（D3：goal run 挂死不再无限等待）
@@ -98,9 +100,6 @@ export interface GoalPauseObservation {
   pauseReason?: string;
 }
 
-/** 暂停胜出时 withGoalPauseAbort 的返回哨兵（与 run 的正常返回值区分开） */
-type GoalPausedSentinel = 'goal-paused';
-
 export interface GoalPauseAbortOptions {
   roleId: string;
   sessionId: string;
@@ -112,23 +111,19 @@ export interface GoalPauseAbortOptions {
 
 /**
  * 无人值守 goal run 的暂停闸：观察到 goal_iteration 落到 paused（如 anti_spin）
- * 时不再等待——取消底层 run、返回 'goal-paused'，由调用方按 aborted 收尾。
+ * 时不再等待——取消底层 run、返回暂停观察结果，由调用方按 aborted 收尾。
  * 醒来会话没有用户，paused 的 goal 永远不会被恢复，等下去就是挂死。
  */
-export async function withGoalPauseAbort<T>(
-  run: () => Promise<T>,
+export async function withGoalPauseAbort(
+  run: () => Promise<unknown>,
   options: GoalPauseAbortOptions,
-): Promise<T | GoalPausedSentinel> {
-  let lastPauseReason: string | undefined;
+): Promise<GoalPauseObservation | undefined> {
   let timer: ReturnType<typeof setInterval> | undefined;
-  const pausePromise = new Promise<GoalPausedSentinel>((resolve) => {
+  const pausePromise = new Promise<GoalPauseObservation>((resolve) => {
     const poll = async () => {
       try {
         const state = await options.observePause();
-        if (state.paused) {
-          lastPauseReason = state.pauseReason;
-          resolve('goal-paused');
-        }
+        if (state.paused) resolve(state);
       } catch {
         // 观察失败（如事件服务暂不可用）只跳过本轮，不中止轮询
       }
@@ -138,21 +133,35 @@ export async function withGoalPauseAbort<T>(
   });
   const runPromise = run();
   try {
-    const winner = await Promise.race([runPromise, pausePromise]);
-    if (winner === 'goal-paused') {
+    const pause = await Promise.race([runPromise.then(() => undefined), pausePromise]);
+    if (pause) {
       logger.warn('Role wake goal run paused while unattended, aborting instead of waiting', {
         roleId: options.roleId,
         sessionId: options.sessionId,
-        pauseReason: lastPauseReason,
+        pauseReason: pause.pauseReason,
       });
       await Promise.resolve(options.cancel()).catch(() => undefined);
-      void runPromise.catch(() => {});
-      return 'goal-paused';
     }
-    return winner;
+    return pause;
   } finally {
     if (timer) clearInterval(timer);
   }
+}
+
+export function abortedWakeGoal(pause: GoalPauseObservation): Pick<RoleWakeResult, 'advanceGoalStatus' | 'advanceGoalPauseReason'> {
+  return {
+    advanceGoalStatus: 'aborted',
+    ...(pause.pauseReason === 'anti_spin' ? { advanceGoalPauseReason: 'anti_spin' } : {}),
+  };
+}
+
+export function requireUnpausedWakeResult(result: RoleWakeResult): RoleWakeResult {
+  if (result.advanceGoalPauseReason) {
+    throw Object.assign(new Error(`${ROLE_WAKE_GOAL_PAUSED_PREFIX}${result.advanceGoalPauseReason}`), {
+      cronSessionId: result.sessionId,
+    });
+  }
+  return result;
 }
 
 /**

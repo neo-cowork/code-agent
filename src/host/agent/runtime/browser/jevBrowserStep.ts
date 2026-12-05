@@ -31,6 +31,7 @@ import {
 import type { ToolContext, ToolExecutionResult } from '../../../tools/types';
 import type { Logger } from '../../../protocol/tools';
 import { createLogger } from '../../../services/infra/logger';
+import { createJevQuickType } from '../jevQuickType';
 import { BROWSER_RISK_KEYWORD, markBrowserJevHandback } from './jevBrowserRisk';
 import {
   evaluateJevAssertions,
@@ -696,30 +697,17 @@ function createJevBrowserStepDriver(call: JevSystemOneCall, extra?: JevBrowserSt
     async run(input, context) {
       const host = resolveJevBrowserHost(extra, input);
       if (!host) return jevBrowserStepUnarmedResult();
-      const { quickTask } = await import('../../../model/quickModel');
-      const defaultQuickType = async (prompt: string): Promise<string | JevTypeValueMiss> => {
-        const generated = await quickTask(prompt, 64, context.abortSignal);
-        const stepLogger = context.logger ?? logger;
-        if (!generated.success) {
-          stepLogger.warn('browser jev step quick type failed', {
-            failureReason: generated.failureReason,
-          });
-          return { miss: 'type_value_request_failed' };
-        }
-        const value = (generated.content || '').trim();
-        if (!value) {
-          stepLogger.warn('browser jev step quick type returned blank content');
-          return { miss: 'type_value_empty' };
-        }
-        return value;
-      };
       const result = await runJevBrowserStepLoop(input, context, {
         systemOne: extra?.systemOne ?? call,
         host,
         mutate: extra?.mutate ?? input.mutate,
         quickType: extra && Object.hasOwn(extra, 'quickType')
           ? extra.quickType ?? undefined
-          : defaultQuickType,
+          : createJevQuickType({
+            logPrefix: 'browser',
+            logger: context.logger ?? logger,
+            abortSignal: context.abortSignal,
+          }),
         now: extra?.now,
       });
       if (result.status !== 'done_verified') markBrowserJevHandback(context.sessionId);

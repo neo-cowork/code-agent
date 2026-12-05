@@ -11,6 +11,9 @@ import { classifyCuaFailure } from '../../mcp/cuaFailureStats';
 // The task requires reusing the exact proof bash.ts uses for sandbox write denials; no modules/ wrapper exports it.
 // eslint-disable-next-line no-restricted-imports
 import { sandboxDeniedWritePath } from '../../tools/shell/sandboxFailureDiagnostics';
+// eslint-disable-next-line no-restricted-imports
+import { approvedRmPrivacyDenials } from '../../tools/shell/approvedRmPrivacyDenial';
+import { recordApprovedRmPrivacyDenial } from '../../session/approvedRmSettlementTargets';
 import { parseCuaToolName } from '../cuaAppTarget';
 import type { CuaHelperPermissionState } from './cua/helperPermissionState';
 import { resolveLoginExpiredTarget } from './loginRecovery';
@@ -56,13 +59,18 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 /** Which pane a denied cua call needs: the helper's own state wins, the error text is the fallback. */
-function cuaPane(errorText: string, state: CuaHelperPermissionState | undefined): 'screenCapture' | 'accessibility' | null {
+function cuaPane(
+  errorText: string,
+  state: CuaHelperPermissionState | undefined,
+  allowGrantedFallback?: (pane: 'screenCapture' | 'accessibility') => boolean,
+): 'screenCapture' | 'accessibility' | null {
   const hint = /screen[ _-]?(?:recording|capture)/i.test(errorText) ? 'screenCapture'
     : /accessibility/i.test(errorText) ? 'accessibility' : null;
   if (state?.status !== 'known') return hint;
   const denied = [state.screenRecording === false && 'screenCapture', state.accessibility === false && 'accessibility']
     .filter((pane): pane is 'screenCapture' | 'accessibility' => pane !== false);
-  return hint && denied.includes(hint) ? hint : denied[0] ?? null;
+  if (hint && (denied.includes(hint) || allowGrantedFallback?.(hint))) return hint;
+  return denied[0] ?? null;
 }
 
 /** Only S1's three permission classes are actionable; other failures remain with their owners. */
@@ -70,13 +78,17 @@ export function classifyEnvBlocker(input: {
   toolName: string; result: unknown; sessionId: string; runId: string;
   /** Helper-identity state for mcp__cua-driver__* denials; absent when the probe was unavailable. */
   cuaPermissions?: CuaHelperPermissionState;
+  /** When a previously parked helper blocker is refused again even though the probe reads true (e.g. helper needs restart), keep the hint card. */
+  allowGrantedCuaFallback?: (pane: 'screenCapture' | 'accessibility') => boolean;
 }): EnvAssistNotice | null {
   const result = record(input.result);
-  if (result.success !== false && result.ok !== false) return null;
   const metadata = record(result.metadata ?? result.meta);
   const surface = record(metadata.computerSurface);
   // Neo's own protected-target and per-action consent fences are not OS permissions.
   if (surface.approvalScope === 'blocked' || ['protected app', 'approval required'].includes(String(surface.blockedReason))) return null;
+  // An exit-status echo may succeed after rm fails. Match the denial before checking the shell's exit status.
+  const deleteDenials = input.toolName === 'Bash' ? approvedRmPrivacyDenials(input.sessionId, cuaFailureText(result)) : [];
+  if (result.success !== false && result.ok !== false && !deleteDenials.length) return null;
   let blocker: EnvBlockerClass;
   let target: string;
   let pane: 'automation' | 'calendars' | 'accessibility' | 'screenCapture' | 'filesAndFolders';
@@ -102,7 +114,7 @@ export function classifyEnvBlocker(input: {
       blocker = 'perm_accessibility'; target = 'computer'; pane = 'accessibility';
     } else return null;
   } else if (parseCuaToolName(input.toolName) !== null && classifyCuaFailure(cuaFailureText(result)) === 'permission') {
-    const cuaTarget = cuaPane(cuaFailureText(result), input.cuaPermissions);
+    const cuaTarget = cuaPane(cuaFailureText(result), input.cuaPermissions, input.allowGrantedCuaFallback);
     if (!cuaTarget) return null;
     const screen = cuaTarget === 'screenCapture';
     blocker = screen ? 'perm_screen_recording' : 'perm_accessibility';
@@ -116,7 +128,8 @@ export function classifyEnvBlocker(input: {
       action: { kind: 'request_grant', labelKey: `env.allow.${target}`, payload: { pane } },
       resume: { mode: 'manual' }, updatedAt: Date.now(),
     };
-  } else if (isFilesAndFoldersDenial(input.toolName, result, metadata)) {
+  } else if (deleteDenials.length || isFilesAndFoldersDenial(input.toolName, result, metadata)) {
+    for (const denial of deleteDenials) recordApprovedRmPrivacyDenial(input.sessionId, input.runId, denial);
     blocker = 'perm_files';
     target = 'files';
     pane = 'filesAndFolders';
@@ -138,7 +151,7 @@ export function classifyEnvBlocker(input: {
     id: `${input.runId}|${blocker}|${target}`,
     sessionId: input.sessionId, runId: input.runId, class: blocker,
     target: { id: target, labelKey: `env.target.${target}` },
-    phase: 'needs_user', sentenceKey: `env.sentence.${target}`,
+    phase: 'needs_user', sentenceKey: deleteDenials.length ? 'env.sentence.filesDelete' : `env.sentence.${target}`,
     action: { kind: 'open_settings_pane', labelKey: `env.allow.${target}`, payload: { pane } },
     resume: { mode: 'manual' }, updatedAt: Date.now(),
   };

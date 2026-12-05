@@ -838,6 +838,7 @@ jobs:
             tests/scripts/tauriInstallSignAnchor.test.ts \
             tests/unit/connectors/nativeConnectorStatus.test.ts \
             tests/unit/connectors/appleScriptFailure.test.ts \
+            tests/unit/permissions/nativeConnectorUnattendedRead.test.ts \
             tests/unit/connectors/remindersBulkRead.test.ts \
             tests/unit/app/sessionCommandCenterBrain.test.ts \
             tests/unit/tools/toolExecutor.safeCommandPermission.test.ts \

@@ -11,6 +11,9 @@ export const zhSettingsCore = {
     pageLoadFailed: '这个设置页面暂时无法打开。',
     reloadPage: '重新载入',
     tabs: {
+      adminUsers: '用户',
+      adminEntitlements: '授权',
+      adminRelays: '共享中转站',
       general: '权限与安全',
       model: '通用模型',
       visualModels: '多模态模型',
@@ -51,6 +54,7 @@ export const zhSettingsCore = {
       capabilities: '能力中心',
     },
     tabGroups: {
+      admin: '管理员',
       models: '模型与能力',
       basics: '基础偏好',
       work: '工作与协作',
@@ -69,6 +73,9 @@ export const zhSettingsCore = {
       stay: '继续编辑',
     },
     searchIndex: {
+      adminUsage: '云端评估用量',
+      adminEntitlements: '授权',
+      adminRelays: '共享中转站',
       permissionMode: '安全模式',
       osSandbox: '操作系统沙箱',
       modelRoutingStrategy: '模型路由策略',
@@ -137,7 +144,7 @@ export const zhSettingsCore = {
       telegram: 'Telegram',
       httpApi: 'HTTP API',
       externalImport: '从其他 AI 应用导入',
-      lightMemory: 'Light Memory',
+      lightMemory: '记忆文件',
       sessionStats: '会话统计',
       modelUsage: '模型使用',
       automaticScreenMemory: '自动屏幕记忆',
@@ -356,6 +363,7 @@ export const zhSettingsCore = {
             malformed: '规则格式不对。请写成工具名，或 Tool(匹配)。',
             specifierNotSupported: '这个工具不能带括号里的匹配。',
             allowAllBash: '不允许放行全部 Bash 命令。请改用更窄的匹配，或放到询问列表。',
+            protectedAction: '此操作不能设为允许。你可以选择询问或阻止。',
           },
         },
         semantics: {

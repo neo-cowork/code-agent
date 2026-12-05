@@ -8,6 +8,9 @@ export const enSettingsCore = {
     pageLoadFailed: 'This settings page can’t load right now.',
     reloadPage: 'Reload',
     tabs: {
+      adminUsers: 'Users',
+      adminEntitlements: 'Entitlements',
+      adminRelays: 'Shared relays',
       general: 'Permissions & security',
       model: 'General model',
       visualModels: 'Multimodal models',
@@ -48,6 +51,7 @@ export const enSettingsCore = {
       capabilities: 'Capability center',
     },
     tabGroups: {
+      admin: 'Admin',
       models: 'Models & capabilities',
       basics: 'Preferences',
       work: 'Work & collaboration',
@@ -66,6 +70,9 @@ export const enSettingsCore = {
       stay: 'Keep editing',
     },
     searchIndex: {
+      adminUsage: 'Cloud evaluator usage',
+      adminEntitlements: 'Entitlements',
+      adminRelays: 'Shared relays',
       permissionMode: 'Safety mode',
       osSandbox: 'OS sandbox',
       modelRoutingStrategy: 'Model routing strategy',
@@ -134,7 +141,7 @@ export const enSettingsCore = {
       telegram: 'Telegram',
       httpApi: 'HTTP API',
       externalImport: 'Import from other AI apps',
-      lightMemory: 'Light Memory',
+      lightMemory: 'Memory files',
       sessionStats: 'Session stats',
       modelUsage: 'Model usage',
       automaticScreenMemory: 'Automatic screen memory',
@@ -353,6 +360,7 @@ export const enSettingsCore = {
             malformed: 'The rule syntax is invalid. Use a tool name or Tool(pattern).',
             specifierNotSupported: 'This tool does not take a pattern.',
             allowAllBash: 'Allowing every Bash command is not permitted. Use a narrower pattern or the ask list.',
+            protectedAction: 'This action cannot be set to Allow. Choose Ask or Block.',
           },
         },
         semantics: {

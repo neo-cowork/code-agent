@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { hydrateApprovalGatesAtBoot } from '../../../src/host/agent/parkedApprovalHydration';
 import { resumeSurvivingParkedApproval, type ParkedApprovalResumePorts } from '../../../src/host/agent/parkedApprovalResume';
@@ -154,6 +155,64 @@ describe('attended approval ledger mirror (real SQLite)', () => {
     } finally {
       island.drainPendingPermissions();
       await execution;
+    }
+  });
+
+  it('emits and persists the background requester for an app launch', async () => {
+    const backgroundTaskId = 'session-work-review';
+    const backgroundTaskTitle = 'Open review notes';
+    const targetApp = { name: 'TextEdit' };
+    const tool = 'mcp__cua-driver__launch_app';
+    const appToolCallId = 'app-launch-tool-call';
+    sessions.addMessage(sessionId, {
+      id: 'app-launch-message', role: 'assistant', content: '', timestamp: Date.now(),
+      toolCalls: [{ id: appToolCallId, name: tool, arguments: targetApp }],
+    });
+    const raised = Promise.withResolvers<PermissionRequest>();
+    const orchestrator = new AgentOrchestrator({
+      configService: {
+        getSettings: () => ({
+          ...DEFAULT_SETTINGS,
+          permissions: {
+            ...DEFAULT_SETTINGS.permissions,
+            autoApprove: { ...DEFAULT_SETTINGS.permissions.autoApprove, read: false },
+          },
+        }),
+        isDevModeAutoApproveEnabled: () => false,
+      } as unknown as ConstructorParameters<typeof AgentOrchestrator>[0]['configService'],
+      getHomeDir: () => dir,
+      hasApprovalUi: () => true,
+      backgroundTaskLane: true,
+      backgroundTaskId,
+      backgroundTaskTitle,
+      pendingApprovalRepo: approvals,
+      onEvent: (event) => {
+        if (event.type === 'permission_request' && !event.data.resolved) raised.resolve(event.data);
+      },
+    });
+    const pending = orchestrator.requestInteractiveToolPermission({
+      sessionId,
+      parentToolUseId: appToolCallId,
+      tool,
+      type: 'mcp',
+      details: { targetApp },
+    });
+    const request = await Promise.race([
+      raised.promise,
+      pending.then((result) => { throw new Error(`Approval settled before asking: ${JSON.stringify(result)}`); }),
+    ]);
+    try {
+      const row = db.prepare('SELECT * FROM pending_approvals WHERE id = ?').get(request.id) as { payload_json: string };
+      expect({ request, row }).toMatchObject({
+        request: { backgroundLane: true, backgroundTask: { id: backgroundTaskId, title: backgroundTaskTitle }, details: { targetApp } },
+        row: { agent_id: backgroundTaskId, agent_name: backgroundTaskTitle, status: 'pending' },
+      });
+      expect(JSON.parse(row.payload_json)).toMatchObject({ backgroundLane: true, targetApp, tool });
+      expect(request.runId).toBeUndefined();
+      expect(request.agentId).toBeUndefined();
+    } finally {
+      orchestrator.handlePermissionResponse(request.id, 'deny');
+      await pending;
     }
   });
 

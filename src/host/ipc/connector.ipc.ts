@@ -44,6 +44,7 @@ import { readDevCliConnectorStatusShim } from '../connectors/cli/devCliConnector
 import { validateProviderDescriptor, type ProviderDescriptor } from '../connectors/oauth/providerDescriptor';
 import { MAILBOX_CONNECTOR_ID, NATIVE_CONNECTOR_IDS, type NativeConnectorId } from '../../shared/constants';
 import { connectMailbox, disconnectMailbox, readMailboxCardState } from '../connectors/mailbox/mailboxService';
+import { readMailboxForwardCard, saveMailboxForwardCard, syncMailboxForwardJobQuietly } from '../cron/cronMailboxForwardJob';
 import type { ConfigService } from '../services';
 import {
   registerCliConnectorStatusProbeStarter,
@@ -890,15 +891,29 @@ const connectorHandlers: DomainRouteHandlers<ConnectorDomainRequest, ConnectorRo
     );
   },
   mailboxGet: async () => readMailboxCardState(),
-  mailboxConnect: async (_ctx, payload) => connectMailbox((payload ?? {}) as {
-    address?: unknown;
-    authCode?: unknown;
-    imapHost?: unknown;
-    imapPort?: unknown;
-    smtpHost?: unknown;
-    smtpPort?: unknown;
-  }),
-  mailboxDisconnect: async () => disconnectMailbox(),
+  mailboxConnect: async (_ctx, payload) => {
+    const result = await connectMailbox((payload ?? {}) as {
+      address?: unknown;
+      authCode?: unknown;
+      imapHost?: unknown;
+      imapPort?: unknown;
+      smtpHost?: unknown;
+      smtpPort?: unknown;
+    });
+    // The mail-forward job follows the connected address.
+    if (result.ok) await syncMailboxForwardJobQuietly();
+    return result;
+  },
+  mailboxDisconnect: async () => {
+    const result = await disconnectMailbox();
+    await syncMailboxForwardJobQuietly();
+    return result;
+  },
+  mailboxForwardGet: async () => readMailboxForwardCard(),
+  mailboxForwardSave: async (_ctx, payload) => saveMailboxForwardCard(payload),
+  mailboxFollowUpGet: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('get', payload),
+  mailboxFollowUpChangeDate: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('changeDate', payload),
+  mailboxFollowUpStop: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('stop', payload),
   /** 结果卡上的「撤销」：按会话 + 工具调用 id 用宿主自存的删除前快照重建那条日程 */
   undoCalendarDelete: async (_ctx, payload) => {
     const { sessionId, toolCallId } = (payload ?? {}) as { sessionId?: unknown; toolCallId?: unknown };

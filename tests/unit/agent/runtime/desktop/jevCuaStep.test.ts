@@ -298,7 +298,7 @@ function clickAnswers(ref: string, riskNoul = 0.1): FakeAnswers {
 }
 
 describe('cua execute_goal happy path', () => {
-  it('clicks via elementRef, reuses the act successor as the next state, then stops on its own evidence', async () => {
+  it('clicks via elementRef, reuses the act successor as the next state, then hands back without outcome evidence', async () => {
     const harness = createHarness({
       sessionId: 'conv-happy',
       script: [clickAnswers('e1'), STOP_DONE],
@@ -317,7 +317,7 @@ describe('cua execute_goal happy path', () => {
     const payload = JSON.parse(result.output) as {
       result: { status: string; steps: number; jev_calls: number; done_signals: number };
     };
-    expect(payload.result.status).toBe('done_verified');
+    expect(payload.result.status).toBe('fallback');
     expect(payload.result.steps).toBe(1);
     expect(payload.result.jev_calls).toBe(2);
     expect(payload.result.done_signals).toBe(1);
@@ -725,7 +725,7 @@ describe('cua execute_goal safety', () => {
     const riskPayload = JSON.parse(result.ok ? result.output : result.error) as {
       result: { status: string };
     };
-    expect(riskPayload.result.status).toBe('done_verified');
+    expect(riskPayload.result.status).toBe('fallback');
     const clickCalls = harness.driver.calls.filter((call) => call.toolName === 'click');
     expect(clickCalls).toHaveLength(2);
     expect(clickCalls.map((call) => call.args.element_token)).toEqual(['token-1', 'token-2']);

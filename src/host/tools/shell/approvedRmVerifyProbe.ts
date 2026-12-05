@@ -14,6 +14,11 @@ export function rememberApprovedRmTargets(sessionId: string | undefined, targets
   approvedRemovals.set(sessionId ?? '', bucket);
 }
 
+/** Compare only an already resolved path with a grant minted in this session. */
+export function hasRecentApprovedRmTarget(sessionId: string, resolvedPath: string, now = Date.now()): boolean {
+  return (approvedRemovals.get(sessionId)?.get(resolvedPath) ?? 0) > now;
+}
+
 const READ_ONLY_PROGRAMS = new Set(['test', '[', 'ls', 'stat', 'echo', 'printf', 'true', ':']);
 const PATH_PROGRAMS = new Set(['test', '[', 'ls', 'stat']);
 const TEST_OPERATORS = new Set(['!', ']', '-e', '-f', '-d', '-s', '-L', '-h', '-r']);

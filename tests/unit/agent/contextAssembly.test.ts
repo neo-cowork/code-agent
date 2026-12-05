@@ -1006,6 +1006,19 @@ describe('ContextAssembly.buildModelMessages()', () => {
     expect(listMemoryInjectionTraces({ sessionId: 'session-memory-off-semantic-reference' })).toEqual([]);
   });
 
+  it('keeps memoryMode off from reading cross-session usage metadata', async () => {
+    vi.mocked(buildSessionMetadataBlock).mockResolvedValue('<session_metadata>Total sessions: 12</session_metadata>');
+    const ctx = buildRuntimeContext({
+      memoryMode: 'off',
+      messages: [buildMessage('user-memory-off-usage-stats', 'user', '把会议纪要整理成三条要点')],
+    });
+
+    const modelMessages = await new ContextAssembly(ctx as never).buildModelMessages();
+
+    expect(buildSessionMetadataBlock).not.toHaveBeenCalled();
+    expect(modelMessages.map((message) => String(message.content)).join('\n')).not.toContain('<session_metadata>');
+  });
+
   it('does not append runtime-only prompt blocks past the system prompt budget', async () => {
     vi.mocked(getPromptForTask).mockReturnValueOnce('base '.repeat(5900));
 

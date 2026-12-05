@@ -185,7 +185,8 @@ describe('idle background report through the production host', () => {
       return wakeRequests > beforeRequests;
     }, { timeout: 30000, interval: 50 }).toBe(true);
     await runTextPromise;
-    await expect.poll(() => events(capture.slice(from)).filter((event) => event.type === 'agent_complete').length, { timeout: 30000 }).toBeGreaterThan(0);
+    // Both the foreground /api/run (mirrored to /api/events) and the subsequent background wake run emit agent_complete.
+    await expect.poll(() => events(capture.slice(from)).filter((event) => event.type === 'agent_complete').length, { timeout: 30000 }).toBeGreaterThanOrEqual(2);
     await new Promise((resolve) => setTimeout(resolve, 300));
     const received = events(capture.slice(from));
     expect(log).toContain('Executing task for session');

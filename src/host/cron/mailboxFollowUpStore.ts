@@ -1,0 +1,117 @@
+import { randomUUID } from 'node:crypto';
+import type { MailboxFollowUpView } from '../../shared/contract/mailboxFollowUp';
+import { getAuthService } from '../services/auth/authService';
+import { getDatabase } from '../services/core/databaseService';
+
+interface FollowUpRow {
+  id: string;
+  session_id: string;
+  counterparty: string | null;
+  promise: string | null;
+  due_date: string | null;
+  status: MailboxFollowUpView['status'];
+  updated_at: number;
+  created_at: number;
+  tracking_receipt_at: number | null;
+  reply_receipt_at: number | null;
+}
+
+function ownerId(): string | null {
+  return getAuthService().getCurrentUser()?.id ?? null;
+}
+
+function db() {
+  const connection = getDatabase().getDb();
+  if (!connection) throw new Error('MAILBOX_FOLLOW_UP_DB_UNAVAILABLE');
+  return connection;
+}
+
+export function hasMailboxFollowUp(account: string, eventKey: string): boolean {
+  return Boolean(db().prepare(
+    'SELECT 1 FROM mailbox_follow_ups WHERE mailbox_account = ? AND event_key = ?',
+  ).get(account, eventKey));
+}
+
+export function findUnassignedFollowUpThread(account: string): string | undefined {
+  const row = db().prepare(`
+    SELECT f.session_id FROM mailbox_follow_ups f JOIN sessions s ON s.id = f.session_id
+    WHERE f.mailbox_account = ? AND f.role_id IS NULL AND s.is_deleted = 0 AND s.user_id IS ?
+    ORDER BY f.created_at DESC LIMIT 1
+  `).get(account, ownerId()) as Pick<FollowUpRow, 'session_id'> | undefined;
+  return row?.session_id;
+}
+
+export function insertMailboxFollowUp(input: {
+  account: string;
+  eventKey: string;
+  initiator: string;
+  sessionId: string;
+  roleId?: string;
+  messageIds: string[];
+  counterparty: string | null;
+  promise: string | null;
+  dueDate: string | null;
+}, updatedAt?: number): void {
+  const at = updatedAt ?? Date.now();
+  db().prepare(`
+    INSERT INTO mailbox_follow_ups (
+      id, role_id, session_id, mailbox_account, event_key, initiator, message_ids,
+      counterparty, promise, due_date, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+    ON CONFLICT (mailbox_account, event_key) DO NOTHING
+  `).run(randomUUID(), input.roleId ?? null, input.sessionId, input.account, input.eventKey, input.initiator,
+    JSON.stringify(input.messageIds), input.counterparty, input.promise, input.dueDate,
+    at, at);
+}
+
+export function closeMailboxFollowUps(account: string, senderAddress: string, replyIds: string[], updatedAt?: number): number {
+  return db().prepare(`
+    UPDATE mailbox_follow_ups SET status = 'closed', closed_reason = 'reply', updated_at = ?
+    WHERE mailbox_account = ? AND status = 'open' AND initiator <> ?
+      AND session_id IN (SELECT id FROM sessions WHERE user_id IS ? AND is_deleted = 0)
+      AND EXISTS (
+        SELECT 1 FROM json_each(message_ids) AS thread
+        WHERE thread.value IN (SELECT value FROM json_each(?))
+      )
+  `).run(updatedAt ?? Date.now(), account, senderAddress, ownerId(), JSON.stringify(replyIds)).changes;
+}
+
+export function listPendingFollowUpReceipts(account: string): FollowUpRow[] {
+  return db().prepare(`
+    SELECT f.* FROM mailbox_follow_ups f JOIN sessions s ON s.id = f.session_id
+    WHERE f.mailbox_account = ? AND s.is_deleted = 0 AND s.user_id IS ?
+      AND (f.tracking_receipt_at IS NULL OR (f.status = 'closed' AND f.reply_receipt_at IS NULL))
+    ORDER BY f.created_at
+  `).all(account, ownerId()) as FollowUpRow[];
+}
+
+export function markFollowUpReceipt(id: string, kind: 'tracking' | 'reply', at: number): void {
+  const column = kind === 'tracking' ? 'tracking_receipt_at' : 'reply_receipt_at';
+  db().prepare(`UPDATE mailbox_follow_ups SET ${column} = ? WHERE id = ?`).run(at, id);
+}
+
+export function readMailboxFollowUp(sessionId: string, id: string): MailboxFollowUpView | null {
+  const row = db().prepare('SELECT * FROM mailbox_follow_ups WHERE id = ? AND session_id = ?')
+    .get(id, sessionId) as FollowUpRow | undefined;
+  return row ? { status: row.status, counterparty: row.counterparty, promise: row.promise, dueDate: row.due_date } : null;
+}
+
+export function updateMailboxFollowUp(
+  sessionId: string,
+  id: string,
+  change: { dueDate: string } | { stop: true },
+  updatedAt?: number,
+): MailboxFollowUpView | null {
+  if ('stop' in change) {
+    db().prepare(`
+      UPDATE mailbox_follow_ups SET status = 'deleted', closed_reason = 'stopped', updated_at = ?
+      WHERE id = ? AND session_id = ? AND status = 'open'
+    `).run(updatedAt ?? Date.now(), id, sessionId);
+  } else {
+    db().prepare(`
+      UPDATE mailbox_follow_ups SET due_date = ?, updated_at = ?
+      WHERE id = ? AND session_id = ? AND status = 'open'
+    `).run(change.dueDate, updatedAt ?? Date.now(), id, sessionId);
+  }
+  return readMailboxFollowUp(sessionId, id);
+}

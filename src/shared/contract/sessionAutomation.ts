@@ -25,6 +25,8 @@ export type CronPermissionDeniedReason = 'user' | 'timeout' | 'cancelled' | 'oth
 export interface CronPermissionDeniedMarker {
   /** 被拒的 ask 级工具调用条数（= steps.length）。 */
   count: number;
+  /** 其他来源已成功产出部分报告（如晨间简报已汇总已读来源），不宣称「没有产出」。 */
+  partialReport?: boolean;
   steps: Array<{
     /** 工具内部名（bash / mcp__… 等）。 */
     tool: string;
@@ -266,6 +268,8 @@ export interface AwaitingApprovalRun {
   tool?: string;
   /** 已脱敏的命令/路径预览（argsPreview ?? argsSummary），没有则不带。 */
   commandPreview?: string;
+  /** 模型给出的单步人话说明（仅经渲染层安全过滤后展示）。 */
+  displayAction?: string;
 }
 
 /** Persisted wake lifecycle and approval outcome, without inventing a cron execution. */
