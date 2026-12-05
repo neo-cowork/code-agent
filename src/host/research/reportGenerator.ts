@@ -99,6 +99,19 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+/** 来源列表一行的标签：只有 URL 或只有域名（压缩器条目没有页面标题）时直接写 URL，不重复域名。 */
+function sourceListLabel(source: ReportSourceTable[number]): string {
+  const title = oneLine(source.title);
+  let hostname = '';
+  try {
+    hostname = new URL(source.url).hostname;
+  } catch {
+    // 非法 URL 只按原文比较
+  }
+  if (!title || title === source.url || title === hostname) return source.url;
+  return `${title.replace(/[[\]]/g, char => `\\${char}`)} — ${source.url}`;
+}
+
 function mentionsUrl(content: string, url: string): boolean {
   for (let at = content.indexOf(url); at >= 0; at = content.indexOf(url, at + 1)) {
     const next = content.charAt(at + url.length);
@@ -137,10 +150,7 @@ function reconcileCitations(report: ResearchReport, sources: ReportSourceTable):
   if (sources.length === 0) {
     content = `${NO_CITABLE_SOURCES_NOTICE}\n\n${content.trimStart()}`;
   } else {
-    const lines = listed.map(({ n, source }) => {
-      const title = oneLine(source.title).replace(/[[\]]/g, char => `\\${char}`);
-      return title && title !== source.url ? `- [${n}] ${title} — ${source.url}` : `- [${n}] ${source.url}`;
-    });
+    const lines = listed.map(({ n, source }) => `- [${n}] ${sourceListLabel(source)}`);
     content = `${content.trimEnd()}\n\n## Sources\n\n${lines.join('\n')}`;
   }
 

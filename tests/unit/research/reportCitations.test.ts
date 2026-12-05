@@ -183,7 +183,8 @@ describe('deep research report citations reconcile against the source table', ()
     expect(report.content).toContain(`钠离子电池更耐低温 [[1]](${CATL_URL})。`);
     expect(report.content).toContain('磷酸铁锂循环寿命最长。');
     expect(report.content).toContain(`寒冷地区优先钠离子 [[1]](${CATL_URL})。`);
-    expect(report.content).toContain(`## Sources\n\n- [1] www.catl.com — ${CATL_URL}`);
+    // 压缩器条目只有域名作标题：列表行直接写 URL，不重复域名
+    expect(report.content).toContain(`## Sources\n\n- [1] ${CATL_URL}`);
     expect(report.content).not.toContain(NREL_URL);
     expect(report.sources).toEqual([{ title: 'www.catl.com', url: CATL_URL }]);
 
