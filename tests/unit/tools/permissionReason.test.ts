@@ -2,8 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PermissionRequestReason,
   permissionReasonText,
+  type RequestPermissionResult,
 } from '../../../src/shared/contract/permission';
 import type { PermissionRequestData } from '../../../src/host/tools/types';
+import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
+import { getToolAttemptTrace } from '../../../src/host/agent/runtime/toolAttemptTrace';
+import { buildUnattendedDegradeFeedback, UNATTENDED_APPROVAL_TIMEOUT } from '../../../src/host/agent/unattendedApprovalTerminal';
 
 // 复用 toolExecutor.permissionBoundary.test.ts 的 mock 套路：
 // 通过 requestPermission spy 捕获 buildPermissionRequest 产出的 request 对象。
@@ -118,7 +122,7 @@ describe('ToolExecutor buildPermissionRequest reasonCode 分类', () => {
     resolverState.execute.mockResolvedValue({ success: true, output: 'ok' });
   });
 
-  function makeExecutor(requestPermission: (request: PermissionRequestData) => Promise<boolean>) {
+  function makeExecutor(requestPermission: (request: PermissionRequestData) => Promise<RequestPermissionResult>) {
     const executor = new ToolExecutor({
       requestPermission,
       workingDirectory: '/tmp/workbench',
@@ -134,6 +138,31 @@ describe('ToolExecutor buildPermissionRequest reasonCode 分类', () => {
     sessionId: 's1',
     skillToolBoundary: { skillName: 'test-skill', allowedTools: ['Read'] },
   };
+
+  it.each([
+    { kind: 'user', denialSource: 'user', message: undefined },
+    { kind: 'unattended timeout', denialSource: 'timeout', message: UNATTENDED_APPROVAL_TIMEOUT },
+    { kind: 'unattended degradation', denialSource: 'timeout', message: buildUnattendedDegradeFeedback('Bash', 1_800_000) },
+  ] as const)('records $kind approval denial as not executed in tool_dispatch', async ({ kind, denialSource, message }) => {
+    const requestPermission = vi.fn(async () => ({ approved: false, denialSource, message }));
+    const toolCall = { id: 'denied-approval', name: 'Bash', arguments: { command: 'ls -la' } };
+    const result = await makeExecutor(requestPermission).execute(toolCall.name, toolCall.arguments, {
+      ...forceConfirm, sessionId: `dispatch-${kind}`, currentToolCallId: toolCall.id,
+    });
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(resolverState.execute).not.toHaveBeenCalled();
+
+    const record = vi.fn();
+    const ctx = { turnTrace: { record } } as unknown as RuntimeContext;
+    getToolAttemptTrace(ctx).finish(toolCall, { ...result, toolCallId: toolCall.id }, true, 0);
+    expect(record).toHaveBeenCalledWith('tool_dispatch', expect.objectContaining({
+      toolCallId: toolCall.id,
+      stage: 'executor',
+      execution: 'not_executed',
+      success: false,
+      error: message ?? expect.any(String),
+    }));
+  });
 
   it('Bash 命令 → ShellHighRisk', async () => {
     const requestPermission = vi.fn(async () => true);
