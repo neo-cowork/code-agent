@@ -275,17 +275,18 @@ export async function pollMailboxJob(
       logger.info(`mail-forward skipped uid=${message.uid} reason=sent-by-neo`);
       continue;
     }
+    const senderAddress = senderAddressOf(message.from);
+    const allowedSender = Boolean(senderAddress) && forward.allowedSenders.includes(senderAddress);
     let decision: ReturnType<typeof classifyMailboxFollowUp>;
     try {
-      decision = classifyMailboxFollowUp(message, account, deps.now());
+      decision = classifyMailboxFollowUp(message, account, senderAddress, allowedSender, deps.now());
     } catch (error) {
       deps.dedupe.forget(dedupeKey);
       logger.warn(`mail-follow-up classification failed uid=${message.uid} cause=${errorCause(error)}`);
       return;
     }
     if (decision === 'closed') continue;
-    const senderAddress = senderAddressOf(message.from);
-    if (!senderAddress || !forward.allowedSenders.includes(senderAddress)) {
+    if (!allowedSender) {
       logger.info(`mail-forward skipped uid=${message.uid} reason=sender-not-allowed`);
       deps.recordDropped(definition, key, [message.from, message.subject].map((part) => part.trim()).filter(Boolean).join(' · '));
       continue;
@@ -303,7 +304,7 @@ export async function pollMailboxJob(
     if (decision === 'follow-up') {
       try {
         await trackMailboxFollowUp({
-          mail: message, account, eventKey: key, roleId: route.roleId,
+          mail: message, account, eventKey: key, senderAddress, roleId: route.roleId,
           readBody: async () => (await deps.reader.read(message.uid, '.', false)).text,
           now: deps.now(), isCurrent,
         });

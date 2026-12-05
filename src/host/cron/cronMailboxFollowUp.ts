@@ -38,19 +38,25 @@ function threadReferences(mail: FollowUpMailHeaders): string[] {
   return [...new Set([...messageIds(mail.inReplyTo ?? ''), ...(mail.references ?? [])])];
 }
 
-/** Close already tracked threads before applying the sender gate to new work. */
+/** A new direct instruction from an allowed sender takes precedence over tracking. */
 export function classifyMailboxFollowUp(
   mail: FollowUpMail,
   account: string,
+  senderAddress: string,
+  allowedSender: boolean,
   now: number,
 ): 'closed' | 'follow-up' | 'forward' {
+  const toMailbox = mail.to?.some((address) => address.toLowerCase() === account) === true;
+  if (toMailbox && allowedSender) return 'forward';
   const ownIds = messageIds(mail.messageId);
   const references = threadReferences(mail).filter((id) => !ownIds.includes(id));
-  if (references.length > 0 && closeMailboxFollowUps(account, references, now) > 0) {
+  // A follow-up from the initiating side can refer to the very same thread.
+  if (senderAddress && senderAddress !== account && references.length > 0
+      && closeMailboxFollowUps(account, senderAddress, references, now) > 0) {
     logger.info(`mail-follow-up classified uid=${mail.uid} decision=closed reason=thread-reply`);
     return 'closed';
   }
-  if (mail.to?.some((address) => address.toLowerCase() === account)) return 'forward';
+  if (toMailbox) return 'forward';
   return mail.cc?.some((address) => address.toLowerCase() === account) ? 'follow-up' : 'forward';
 }
 
@@ -58,6 +64,7 @@ export async function trackMailboxFollowUp(input: {
   mail: FollowUpMail;
   account: string;
   eventKey: string;
+  senderAddress: string;
   roleId?: string;
   readBody: () => Promise<string>;
   now: number;
@@ -83,7 +90,7 @@ export async function trackMailboxFollowUp(input: {
   }
   if (!input.isCurrent()) return;
   insertMailboxFollowUp({
-    ...details, account, eventKey, roleId, sessionId,
+    ...details, account, eventKey, initiator: input.senderAddress, roleId, sessionId,
     messageIds: [...new Set([...messageIds(mail.messageId), ...threadReferences(mail)])],
   }, now);
   logger.info(`mail-follow-up classified uid=${mail.uid} decision=follow-up`);

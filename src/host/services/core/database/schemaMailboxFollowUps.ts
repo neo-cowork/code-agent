@@ -8,6 +8,7 @@ export function applyMailboxFollowUpsSchema(db: BetterSqlite3.Database): void {
       session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
       mailbox_account TEXT NOT NULL,
       event_key TEXT NOT NULL,
+      initiator TEXT NOT NULL,
       message_ids TEXT NOT NULL,
       counterparty TEXT,
       promise TEXT,

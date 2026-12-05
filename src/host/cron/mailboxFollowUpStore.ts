@@ -44,6 +44,7 @@ export function findUnassignedFollowUpThread(account: string): string | undefine
 export function insertMailboxFollowUp(input: {
   account: string;
   eventKey: string;
+  initiator: string;
   sessionId: string;
   roleId?: string;
   messageIds: string[];
@@ -54,25 +55,25 @@ export function insertMailboxFollowUp(input: {
   const at = updatedAt ?? Date.now();
   db().prepare(`
     INSERT INTO mailbox_follow_ups (
-      id, role_id, session_id, mailbox_account, event_key, message_ids,
+      id, role_id, session_id, mailbox_account, event_key, initiator, message_ids,
       counterparty, promise, due_date, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
     ON CONFLICT (mailbox_account, event_key) DO NOTHING
-  `).run(randomUUID(), input.roleId ?? null, input.sessionId, input.account, input.eventKey,
+  `).run(randomUUID(), input.roleId ?? null, input.sessionId, input.account, input.eventKey, input.initiator,
     JSON.stringify(input.messageIds), input.counterparty, input.promise, input.dueDate,
     at, at);
 }
 
-export function closeMailboxFollowUps(account: string, replyIds: string[], updatedAt?: number): number {
+export function closeMailboxFollowUps(account: string, senderAddress: string, replyIds: string[], updatedAt?: number): number {
   return db().prepare(`
     UPDATE mailbox_follow_ups SET status = 'closed', closed_reason = 'reply', updated_at = ?
-    WHERE mailbox_account = ? AND status = 'open'
+    WHERE mailbox_account = ? AND status = 'open' AND initiator <> ?
       AND session_id IN (SELECT id FROM sessions WHERE user_id IS ? AND is_deleted = 0)
       AND EXISTS (
         SELECT 1 FROM json_each(message_ids) AS thread
         WHERE thread.value IN (SELECT value FROM json_each(?))
       )
-  `).run(updatedAt ?? Date.now(), account, ownerId(), JSON.stringify(replyIds)).changes;
+  `).run(updatedAt ?? Date.now(), account, senderAddress, ownerId(), JSON.stringify(replyIds)).changes;
 }
 
 export function listPendingFollowUpReceipts(account: string): FollowUpRow[] {

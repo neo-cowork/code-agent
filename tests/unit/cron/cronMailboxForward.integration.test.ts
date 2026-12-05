@@ -773,6 +773,22 @@ describe('mailbox Cc follow-ups', () => {
     process.stdout.write(state.logs.find((line) => line.includes('decision=closed')) + '\n');
   });
 
+  it('keeps a sender’s same-thread follow-up open and runs a new To instruction', async () => {
+    const initiator = 'buyer@example.com';
+    const delegate = 'delegate@example.com';
+    const jobId = await enable({ defaultRoleId: 'writer', allowedSenders: [initiator, delegate] });
+    await seed();
+    await arrive(mail(4, 'Supplier quote', { from: initiator, to: [supplier], cc: [ADDRESS] }));
+    await arrive(
+      mail(5, 'Is the quote ready?', { from: initiator, to: [supplier], cc: [ADDRESS], inReplyTo: '<m4@example.com>' }),
+      mail(6, 'Compare those estimates', { from: delegate, to: [ADDRESS], inReplyTo: '<m4@example.com>' }),
+    );
+    await vi.waitFor(() => expect(executions(jobId)).toHaveLength(1));
+    expect(executions(jobId)[0].trigger_json).toContain(keyOf(6));
+    expect(followUps()).toMatchObject([{ status: 'open' }, { status: 'open' }]);
+    expect(state.logs.some((line) => line.includes('decision=closed'))).toBe(false);
+  });
+
   it('④ scans untrusted instructions, reads no attachments, and has zero model tools or sends', async () => {
     const jobId = await enable({ defaultRoleId: 'writer', replyWithResult: true });
     await seed();
