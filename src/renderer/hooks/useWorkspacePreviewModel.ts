@@ -140,7 +140,6 @@ export function useWorkspacePreviewModelState(): WorkspacePreviewModelState {
     const items = mergeRepositoryIssueQuality(baseItems, artifactIssues);
     if (!lockedBrief) return items;
     // 当前会话已锁定 brief 时，把它复制到尚未带 brief 的 artifact 的 designBrief 上，
-    // 让 PreviewListItem 标签复用 formatDesignBriefLabel 渲染 "premium · landing_page"。
     return items.map((item) =>
       item.designBrief
         ? item

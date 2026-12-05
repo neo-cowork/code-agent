@@ -33,7 +33,6 @@
     "src/renderer/components/TaskPanel/orchestration/components.tsx": 14,
     "src/renderer/components/UserQuestionCard.tsx": 2,
     "src/renderer/components/WorkbenchTabs.tsx": 1,
-    "src/renderer/components/WorkspaceAssets.tsx": 3,
     "src/renderer/components/design/BrandManager.tsx": 2,
     "src/renderer/components/design/CanvasProposalReviewBar.tsx": 5,
     "src/renderer/components/design/CustomImageModelManager.tsx": 3,
@@ -231,7 +230,6 @@
     "src/renderer/components/onboarding/ModelOnboardingModal.tsx": 1,
     "src/renderer/components/workbench/BrowserAgentWindow.tsx": 3,
     "src/renderer/components/workbench/WorkbenchCapabilitySheetLite.tsx": 1,
-    "src/renderer/components/workbench/WorkbenchPrimitives.tsx": 1,
-    "src/renderer/components/workspacePreview/parts.tsx": 10
+    "src/renderer/components/workbench/WorkbenchPrimitives.tsx": 1
   }
 }

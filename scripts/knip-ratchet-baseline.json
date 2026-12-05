@@ -6937,16 +6937,6 @@
       "kind": "export"
     },
     {
-      "file": "src/renderer/components/WorkspaceAssets.tsx",
-      "name": "AssetTabButton",
-      "kind": "export"
-    },
-    {
-      "file": "src/renderer/components/WorkspaceAssets.tsx",
-      "name": "WorkspaceAssetTab",
-      "kind": "type"
-    },
-    {
       "file": "src/renderer/hooks/agent/effects/useSurfaceExecutionEffects.ts",
       "name": "SurfaceSnapshotRefreshResult",
       "kind": "type"
