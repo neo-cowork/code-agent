@@ -10,7 +10,7 @@
 import { performance } from 'node:perf_hooks';
 import { EVENT_LOOP_DIAG_TIMEOUTS } from '../shared/constants';
 import { createLogger } from '../host/services/infra/logger';
-import { snapshotLoopBreadcrumbs } from '../host/services/infra/loopBreadcrumbs';
+import { snapshotLoopBreadcrumbs, snapshotLoopSyncOp } from '../host/services/infra/loopBreadcrumbs';
 
 const logger = createLogger('EventLoopWatchdog');
 
@@ -25,13 +25,17 @@ export function startEventLoopWatchdog(): void {
   // 吞掉（实测约 5% 漏报，机器忙时更多；2026-11-26 夜跑 13 次切换只记到 8 条，可能与此有关）。
   let last = performance.now();
   let maxLag = 0;
+  let slowestSyncOp: ReturnType<typeof snapshotLoopSyncOp> = null;
   let sumLag = 0;
   let samples = 0;
   const probe = setInterval(() => {
     const now = performance.now();
     const lag = Math.max(0, now - last - resolutionMs);
+    if (lag > maxLag) {
+      maxLag = lag;
+      if (lag >= thresholdMs) slowestSyncOp = snapshotLoopSyncOp(last, now);
+    }
     last = now;
-    maxLag = Math.max(maxLag, lag);
     sumLag += lag;
     samples++;
   }, resolutionMs);
@@ -44,9 +48,11 @@ export function startEventLoopWatchdog(): void {
         mean_ms: +(sumLag / Math.max(samples, 1)).toFixed(1),
         window_s: windowMs / 1000,
         ...snapshotLoopBreadcrumbs(windowMs + maxLag),
+        loop_slowest_sync_op: slowestSyncOp,
       });
     }
     maxLag = 0;
+    slowestSyncOp = null;
     sumLag = 0;
     samples = 0;
   };

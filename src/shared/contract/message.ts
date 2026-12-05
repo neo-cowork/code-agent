@@ -331,6 +331,13 @@ export interface InputRedirectReceiptMetadata {
 export interface MessageMetadata {
   /** Host-verified provenance of a delivered cross-session delegation. */
   delegationSource?: { sessionId: string; title: string };
+  /**
+   * 这条 role:'user' 消息是宿主转交给模型的输入，不是用户说的话（模型照常收到同一段文本）：
+   * delegated-task = delegate_task / steer_task 交给后台任务的说明；
+   * background-wake = 后台任务结束后唤醒前台汇报的回写通知。
+   * 凡按 role==='user' 取「用户原话」的地方都用 isRelayedInputMessage 跳过它。
+   */
+  relayedInput?: { source: 'delegated-task' | 'background-wake'; taskId: string; title?: string };
   /** Host-generated preamble only; never infer this marker from assistant prose. */
   backgroundTaskPreannounce?: { text: string; title?: string; toolCallId?: string };
   /** Derived by the renderer for the handoff reply; never persisted. */
@@ -631,4 +638,13 @@ export interface Message {
  */
 export function isVoiceInputMessage(message: Pick<Message, 'metadata'>): boolean {
   return message.metadata?.source === 'voice';
+}
+
+/**
+ * 宿主转交的模型间输入（见 MessageMetadata.relayedInput）：存档角色仍是 user，但不是用户原话。
+ * 入参放宽到缓存/投影里的消息形状（metadata 只是 Record）。
+ */
+export function isRelayedInputMessage(message: { role: string; metadata?: object | null }): boolean {
+  const relayed = (message.metadata as MessageMetadata | null | undefined)?.relayedInput;
+  return message.role === 'user' && typeof relayed?.taskId === 'string';
 }

@@ -4,6 +4,7 @@
 
 import type { CommandDefinition } from '../types';
 import { loadCommandPort } from '../loadCommandPort';
+import { isRelayedInputMessage } from '../../contract/message';
 
 export const clearCommand: CommandDefinition = {
   id: 'clear',
@@ -83,13 +84,14 @@ export const historyCommand: CommandDefinition = {
   category: 'session',
   surfaces: ['cli'],
   handler: async (ctx) => {
-    const agent = ctx.agent as { getHistory?: () => Array<{ role: string; content: string }> } | undefined;
+    const agent = ctx.agent as { getHistory?: () => Array<{ role: string; content: string; metadata?: object | null }> } | undefined;
     if (!agent?.getHistory) {
       ctx.output.error('Agent not available');
       return { success: false };
     }
 
-    const history = agent.getHistory();
+    // 宿主转交的任务说明/回写通知不是用户说的话，不按「用户」列出。
+    const history = agent.getHistory().filter((msg) => !isRelayedInputMessage(msg));
     if (history.length === 0) {
       ctx.output.info('暂无对话历史');
     } else {
@@ -165,7 +167,7 @@ export const resumeCommand: CommandDefinition = {
       }
 
       // Specific session id: load and build summary
-      const getSessionManager = ctx.getSessionManager as (() => { getSession(id: string): Promise<{ id: string; title: string; workingDirectory?: string; messages?: Array<{ role: string; content?: string }> } | null> }) | undefined;
+      const getSessionManager = ctx.getSessionManager as (() => { getSession(id: string): Promise<{ id: string; title: string; workingDirectory?: string; messages?: Array<{ role: string; content?: string; metadata?: object | null }> } | null> }) | undefined;
       if (!getSessionManager) {
         ctx.output.error('Session manager not available');
         return { success: false };
@@ -179,7 +181,7 @@ export const resumeCommand: CommandDefinition = {
 
       // Build a brief summary from the session
       const messages = session.messages ?? [];
-      const userMessages = messages.filter(m => m.role === 'user' && m.content);
+      const userMessages = messages.filter(m => m.role === 'user' && m.content && !isRelayedInputMessage(m));
       const firstUserMsg = userMessages[0]?.content?.substring(0, 200) || 'unknown task';
       const lastUserMsg = userMessages.length > 1
         ? userMessages[userMessages.length - 1]?.content?.substring(0, 200)
