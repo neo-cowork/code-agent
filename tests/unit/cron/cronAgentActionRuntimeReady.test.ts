@@ -29,6 +29,7 @@ vi.mock('../../../src/host/cron/cronConnectorLost', () => ({
   refreshLostCoreCliConnectors: async () => ({ kind: 'none' }),
 }));
 
+import { getDatabase } from '../../../src/host/services/core/databaseService';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
 import { getTaskManager, initTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
 
@@ -80,6 +81,7 @@ beforeEach(() => {
 afterEach(() => {
   resetTaskManager();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('executeCronAgentAction 等待运行时就绪', () => {
@@ -113,5 +115,57 @@ describe('executeCronAgentAction 等待运行时就绪', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(state.createSession).toHaveBeenCalledTimes(1);
     await run;
+  });
+});
+
+describe('scheduled runs in TaskManager', () => {
+  it.each(['success', 'failure'])('releases the published running state after %s without persisting it', async (outcome) => {
+    initializeRuntime();
+    const tm = getTaskManager();
+    const previousStats = tm.getStats();
+    const previousStates = tm.getAllStates();
+    const changes = vi.fn();
+    tm.on('state_change', changes);
+    const db = getDatabase();
+    vi.spyOn(db, 'isReady', 'get').mockReturnValue(true);
+    const updateSession = vi.spyOn(db, 'updateSession').mockImplementation(() => undefined);
+    const cleanup = tm.cleanup.bind(tm);
+    const beforeCleanup = vi.fn();
+    vi.spyOn(tm, 'cleanup').mockImplementation((sessionId) => {
+      beforeCleanup(tm.getAllStates(), updateSession.mock.calls.length);
+      cleanup(sessionId);
+    });
+    const send = Promise.withResolvers<void>();
+    state.sendMessage.mockReturnValue(send.promise);
+
+    const run = executeCronAgentAction(host, definition, action, 'exec-tracked');
+    const error = new Error('scripted send failure');
+    const settled = outcome === 'failure' ? expect(run).rejects.toThrow(error.message) : expect(run).resolves.toBeDefined();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.sendMessage).toHaveBeenCalledOnce();
+      expect(tm.getStats()).toEqual({ ...previousStats, running: previousStats.running + 1 });
+      const runningState = { status: 'running', startTime: Date.now() };
+      expect(tm.getAllStates().get('cron-session-1')).toEqual(runningState);
+      expect(tm.getSessionState('cron-session-1')).toEqual(runningState);
+      expect(changes).toHaveBeenNthCalledWith(1, {
+        type: 'state_change', sessionId: 'cron-session-1', data: runningState,
+      });
+    } finally {
+      if (outcome === 'failure') send.reject(error);
+      else send.resolve();
+      await settled;
+    }
+
+    expect(tm.getStats()).toEqual(previousStats);
+    // Existing cron cleanup records idle after the tracker has released its state.
+    expect(beforeCleanup).toHaveBeenCalledExactlyOnceWith(previousStates, 0);
+    expect(tm.getAllStates()).toEqual(new Map([...previousStates, ['cron-session-1', { status: 'idle' }]]));
+    expect(tm.getSessionState('cron-session-1')).toEqual({ status: 'idle' });
+    expect(changes).toHaveBeenNthCalledWith(2, {
+      type: 'state_change', sessionId: 'cron-session-1', data: { status: 'idle' },
+    });
+    expect(changes).toHaveBeenCalledTimes(3);
+    expect(updateSession).toHaveBeenCalledTimes(1);
   });
 });
