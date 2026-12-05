@@ -2,6 +2,7 @@
 // Message Types
 // ============================================================================
 
+import type { MailboxFollowUpReceipt } from './mailboxFollowUp';
 import type { EnvAssistNotice } from './envAssist';
 import type { ToolCall, ToolResult } from './tool';
 import type { WorkbenchMessageMetadata } from './conversationEnvelope';
@@ -432,6 +433,7 @@ export interface MessageMetadata {
   agentError?: AgentErrorMetadata;
   envAssist?: EnvAssistNotice;
   automation?: SessionAutomationMessageMetadata;
+  mailboxFollowUp?: MailboxFollowUpReceipt;
   /**
    * 角色醒来主动消息的打扰理由。解析自 <rationale>/<evidence>；
    * missing 时 UI 只显示「这条没有记录理由」，不从正文倒推。

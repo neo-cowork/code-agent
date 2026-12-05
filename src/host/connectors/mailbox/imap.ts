@@ -19,6 +19,7 @@ import {
 } from '../../../shared/constants';
 import { createLogger } from '../../services/infra/logger';
 import { classifyMailboxError, MailboxOperationError } from './errors';
+import { threadHeaders } from './messageHeaders';
 import { sanitizeAttachmentName, uniqueAttachmentPath } from './filenames';
 
 const logger = createLogger('Mailbox');
@@ -38,6 +39,10 @@ interface MailboxListedMessage {
   seen: boolean;
   /** Message-ID header from the envelope ('' when the server gives none). */
   messageId: string;
+  to: string[];
+  cc: string[];
+  inReplyTo: string;
+  references: string[];
 }
 
 interface MailboxListResult {
@@ -146,6 +151,10 @@ function addressText(list: Array<{ name?: string; address?: string }> | undefine
   return first?.address || first?.name || '';
 }
 
+function addresses(list: Array<{ address?: string }> = []): string[] {
+  return list.flatMap(({ address }) => address ? [address] : []);
+}
+
 function newestUids(all: number[], sinceUid: number | undefined, count: number, validityChanged: boolean): number[] {
   const sorted = [...all].filter((uid) => Number.isFinite(uid)).sort((left, right) => left - right);
   const filtered = !validityChanged && sinceUid !== undefined
@@ -181,8 +190,11 @@ export async function listInbox(
     // The chosen UIDs are the newest run of the existing ones, so min:max holds exactly them
     // and keeps the command short even for the largest scan.
     const range = `${uids[uids.length - 1]}:${uids[0]}`;
-    for await (const msg of client.fetch(range, { uid: true, envelope: true, flags: true }, { uid: true })) {
+    for await (const msg of client.fetch(range, {
+      uid: true, envelope: true, flags: true, headers: ['In-Reply-To', 'References'],
+    }, { uid: true })) {
       const envelope = msg.envelope;
+      const thread = threadHeaders(msg.headers);
       const date = envelope?.date ? new Date(envelope.date) : null;
       scanned.push({
         uid: Number(msg.uid),
@@ -191,6 +203,11 @@ export async function listInbox(
         dateMs: date && !Number.isNaN(date.getTime()) ? date.getTime() : null,
         seen: Boolean(msg.flags?.has('\\Seen')),
         messageId: envelope?.messageId ?? '',
+        to: addresses(envelope?.to),
+        cc: addresses(envelope?.cc),
+        // 163 can RFC 2047-encode an ID in ENVELOPE even when the original header contains the bare ID.
+        inReplyTo: thread.inReplyTo ?? envelope?.inReplyTo ?? '',
+        references: thread.references,
       });
     }
     scanned.sort((left, right) => right.uid - left.uid);

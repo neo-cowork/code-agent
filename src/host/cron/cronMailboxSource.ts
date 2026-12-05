@@ -26,11 +26,17 @@ import { wasSentByNeo } from '../connectors/mailbox/sentMessageIds';
 import { MailboxOperationError } from '../connectors/mailbox/errors';
 import { createLogger } from '../services/infra/logger';
 import type { CronMailWatermarkStore } from './cronMailWatermarkStore';
+import {
+  classifyMailboxFollowUp,
+  deliverMailboxFollowUpReceipts,
+  trackMailboxFollowUp,
+  type FollowUpMailHeaders,
+} from './cronMailboxFollowUp';
 import { ensureMailboxForwardLanguageSync } from './cronMailboxForwardJob';
 
 const logger = createLogger('MailForward');
 
-interface MailboxListedMail {
+interface MailboxListedMail extends FollowUpMailHeaders {
   uid: number;
   subject: string;
   from: string;
@@ -51,7 +57,7 @@ export interface CronMailboxReader {
     uidValidity: number;
     messages: readonly MailboxListedMail[];
   }>;
-  read(uid: number, attachmentDir: string): Promise<MailboxReadout>;
+  read(uid: number, attachmentDir: string, saveAttachments?: boolean): Promise<MailboxReadout>;
 }
 
 /** Routing a polled mail carries into the run (all of it derived from untrusted mail). */
@@ -89,8 +95,8 @@ export function createDefaultMailboxReader(): CronMailboxReader {
       const data = result.data as { uidValidity: number; messages: MailboxListedMail[] };
       return { uidValidity: data.uidValidity, messages: Array.isArray(data.messages) ? data.messages : [] };
     },
-    async read(uid, attachmentDir) {
-      const result = await mailboxConnector().execute('read_message', { uid, attachmentDir });
+    async read(uid, attachmentDir, saveAttachments) {
+      const result = await mailboxConnector().execute('read_message', { uid, attachmentDir, ...(saveAttachments === false ? { saveAttachments } : {}) });
       const data = result.data as { text?: unknown; attachments?: unknown };
       const attachments = Array.isArray(data.attachments)
         ? (data.attachments as Array<{ name?: unknown; path?: unknown }>)
@@ -206,8 +212,8 @@ function restore(deps: CronMailboxPollDeps, jobId: string, state: MailboxPollSta
 }
 
 /**
- * One poll of a connector 'mailbox' job. A failure leaves the watermark where it was, so
- * the next poll picks up whatever arrived meanwhile.
+ * One poll of a connector 'mailbox' job. A failed listing leaves the watermark in place.
+ * Follow-up errors skip the individual UID so later mail can be routed and checkpointed.
  */
 export async function pollMailboxJob(
   deps: CronMailboxPollDeps,
@@ -259,6 +265,7 @@ export async function pollMailboxJob(
   }
 
   const forward = readMailboxForward(address);
+  const account = address.toLowerCase();
   let roles: ForwardRole[] | undefined;
   for (const message of ascending) {
     const key = eventKey(binding, message.uid);
@@ -268,7 +275,16 @@ export async function pollMailboxJob(
       continue;
     }
     const senderAddress = senderAddressOf(message.from);
-    if (!senderAddress || !forward.allowedSenders.includes(senderAddress)) {
+    const allowedSender = Boolean(senderAddress) && forward.allowedSenders.includes(senderAddress);
+    let decision: ReturnType<typeof classifyMailboxFollowUp>;
+    try {
+      decision = classifyMailboxFollowUp(message, account, senderAddress, allowedSender, deps.now());
+    } catch (error) {
+      logger.warn(`mail-follow-up classification failed uid=${message.uid} cause=${errorCause(error)}`);
+      continue;
+    }
+    if (decision === 'closed') continue;
+    if (!allowedSender) {
       logger.info(`mail-forward skipped uid=${message.uid} reason=sender-not-allowed`);
       deps.recordDropped(definition, key, [message.from, message.subject].map((part) => part.trim()).filter(Boolean).join(' · '));
       continue;
@@ -281,7 +297,21 @@ export async function pollMailboxJob(
         roles = [];
       }
     }
+    if (!isCurrent()) return;
     const route = routeForwardedMail(message.subject, roles, forward.defaultRoleId);
+    if (decision === 'follow-up') {
+      try {
+        await trackMailboxFollowUp({
+          mail: message, account, eventKey: key, senderAddress, roleId: route.roleId,
+          readBody: async () => (await deps.reader.read(message.uid, '.', false)).text,
+          now: deps.now(), isCurrent,
+        });
+      } catch (error) {
+        logger.warn(`mail-follow-up tracking failed uid=${message.uid} cause=${errorCause(error)}`);
+      }
+      if (!isCurrent()) return;
+      continue;
+    }
     logger.info(`mail-forward routed uid=${message.uid} role=${route.roleId ?? 'none'} reason=${route.reason}`);
     const expertCanSend = !route.roleId || roles.find((role) => role.roleId === route.roleId)?.canSendMail === true;
     if (forward.replyWithResult && !expertCanSend) {
@@ -311,6 +341,11 @@ export async function pollMailboxJob(
   }
   remember(state, ascending.map((message) => eventKey(binding, message.uid)));
   saveWatermark(deps, definition.id, state);
+  try {
+    await deliverMailboxFollowUpReceipts(account);
+  } catch (error) {
+    logger.warn(`mail-follow-up receipt lookup failed cause=${errorCause(error)}`);
+  }
 }
 
 // ---------------------------------------------------------------------------
