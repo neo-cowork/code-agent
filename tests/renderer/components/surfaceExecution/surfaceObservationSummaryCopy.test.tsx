@@ -38,7 +38,9 @@ describe('managed browser internal observation summaries localization', () => {
           events: [event],
         });
 
-        const headerView = render(<SurfaceSessionHeader session={session} copy={copy} now={10_000} />);
+        const headerView = render(
+          <SurfaceSessionHeader session={session} copy={copy} language={language} now={10_000} />,
+        );
         expect(headerView.container.textContent).toContain(copy.fallback.stage);
         expect(headerView.container.textContent).not.toContain(rawSummary);
         expect(headerView.container.textContent).not.toContain('Observed managed browser');
