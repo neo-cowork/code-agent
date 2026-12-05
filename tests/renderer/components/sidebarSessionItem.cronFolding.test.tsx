@@ -449,6 +449,25 @@ describe('splitCronSessionTitleParts', () => {
   });
 });
 
+it.each([['zh', '[渠道]'], ['en', '[Channel]']] as const)('renders a fixed channel prefix and truncatable group name in %s', (language, prefix) => {
+  i18nState.language = language;
+  const group = 'Design and Product Planning · Weekly project updates for Friday';
+  const channel = {
+    ...session('channel', `[Channel] Work bot · ${group}`, 3),
+    origin: { kind: 'channel', id: 'channel-1' },
+  };
+  renderGroup({
+    group: { key: '__chats__', name: 'Chats', paths: [], isUncategorized: true, sessions: [channel], latestActivityAt: 3 },
+  });
+
+  const badge = screen.getByTestId('sidebar-cron-task-prefix');
+  const name = screen.getByTestId('sidebar-cron-task-name');
+  expect(badge.textContent).toBe(prefix);
+  expect(badge.classList.contains('shrink-0')).toBe(true);
+  expect(name.textContent).toBe(group);
+  expect(name.classList.contains('truncate')).toBe(true);
+});
+
 // ── 并入自 cronRunMessageView.test.tsx（gates-fast 12 文件上限，收编进同面文件）──
 // 不 mock MessageContent / sessionStore / markdown 管线，走真实渲染路径。
 const cronRunBody = [
