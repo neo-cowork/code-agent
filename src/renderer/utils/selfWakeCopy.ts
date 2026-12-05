@@ -22,7 +22,7 @@ export function selfWakeWhen(until: unknown, t: Translations): { kind: 'at' | 'i
     const parts = ([['day', match[1]], ['hour', match[2]], ['minute', match[3]]] as const)
       .map(([unit, value]) => ({ unit, n: Number(value ?? 0) }))
       .filter(({ n }) => n > 0)
-      .map(({ unit, n }) => units[unit][n === 1 ? 0 : 1].replace('{n}', String(n)));
+      .map(({ unit, n }) => units[unit][n === 1 ? 'one' : 'other'].replace('{n}', String(n)));
     return parts.length > 0 ? { kind: 'in', text: parts.join(units.separator) } : undefined;
   }
   const ms = Date.parse(raw);

@@ -113,7 +113,7 @@ describe.each(['zh', 'en'] as const)('自唤醒审批卡（%s）', (language) =>
 
   it('sleep_until 时长 PT2H：问句说「2 小时后」，不露 PT2H', () => {
     const request = hostShaped('sleep_until', { until: 'PT2H', reason: REASON });
-    const twoHours = t.toolStepHumanize.selfWakeDurationUnits.hour[1].replace('{n}', '2');
+    const twoHours = t.toolStepHumanize.selfWakeDurationUnits.hour.other.replace('{n}', '2');
     const question = s.questionIn.replace('{when}', twoHours);
     expect(describeApproval(request, t, language).question).toBe(question);
     const text = expandedCardText(request, language);
