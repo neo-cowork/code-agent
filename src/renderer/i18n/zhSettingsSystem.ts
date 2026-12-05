@@ -1,3 +1,4 @@
+import { connectorPresetsZh } from './connectorPresets';
 // ============================================================================
 
 import { outcomeWordsZh } from './outcomeWords';
@@ -409,6 +410,7 @@ export const zhSettingsSystem = {
       },
       meetingRecordPrefix: '会议记录 ',
     },
+    connectorPresets: connectorPresetsZh,
     nativeConnectors: {
       title: '原生连接器',
       description: '按需启用 macOS 原生应用的连接器；启用后可在这里检查授权、修复权限、断开或移除。',

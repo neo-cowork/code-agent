@@ -144,6 +144,7 @@ export function buildCronAgentActionResult(
   const memoryOutcome = artifactContext
     ? readCronMemoryOutcome(digest, artifactContext.messages, permissionDenied)
     : undefined;
+  const { notDone: _ignoredNotDone, ...completedDigest } = digest;
   const incompleteDenial = memoryOutcome?.declinedMemorySave ? undefined : permissionDenied;
   const userDeclined = isUserOnlyCronDenial(incompleteDenial);
   const alertReason = !notifyQuietRound && action.notifyWhen?.trim()
@@ -154,7 +155,7 @@ export function buildCronAgentActionResult(
     prompt: action.prompt,
     result,
     sessionId,
-    digest,
+    digest: memoryOutcome?.declinedMemorySave ? completedDigest : digest,
     urgency: userDeclined ? 'fyi' : urgency,
     ...(urgencyRaw ? { urgencyRaw } : {}),
     ...(quietWatchRound ? { skipped: true, reason: 'no_new_event' } : {}),
