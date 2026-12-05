@@ -2776,6 +2776,7 @@ export class ToolExecutor {
           success: false,
           error: denialError,
           metadata: {
+            executionStarted: false,
             failureCode: AgentFailureCode.PermissionDenied,
             denialSource,
             hostReason,
