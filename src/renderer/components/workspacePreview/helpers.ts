@@ -4,7 +4,7 @@ import type {
 } from '@shared/contract';
 import type { DesignBrief } from '@shared/contract/designBrief';
 import { directionTokens, type DirectionTokens } from '@/design/direction-tokens';
-import type { WorkspacePreviewRuntimeStatus } from '../../utils/workspacePreview';
+export type WorkspacePreviewRuntimeStatus = 'booting' | 'ready' | 'error';
 
 export function kindLabel(kind: WorkspacePreviewKind): string {
   switch (kind) {

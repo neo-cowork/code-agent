@@ -12662,11 +12662,6 @@
       "kind": "type"
     },
     {
-      "file": "src/renderer/utils/workspacePreview.ts",
-      "name": "WorkspacePreviewRuntimeStatus",
-      "kind": "type"
-    },
-    {
       "file": "src/shared/chartSpec.ts",
       "name": "ChartType",
       "kind": "type"

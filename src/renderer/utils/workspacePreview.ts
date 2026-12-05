@@ -43,8 +43,6 @@ export interface WorkspacePreviewSections {
   receiptItems: WorkspacePreviewItem[];
 }
 
-export type WorkspacePreviewRuntimeStatus = 'booting' | 'ready' | 'error';
-
 export interface WorkspacePreviewHtmlSrcdocOptions {
   previewId?: string;
 }

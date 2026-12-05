@@ -28,7 +28,7 @@ import { useAppStore } from '../../stores/appStore';
 import { useI18n } from '../../hooks/useI18n';
 import { resolveFileUrl } from '../../utils/resolveFileUrl';
 import { isPreviewable } from '../../utils/previewable';
-import { buildWorkspacePreviewHtmlSrcdoc, type WorkspacePreviewRuntimeStatus } from '../../utils/workspacePreview';
+import { buildWorkspacePreviewHtmlSrcdoc } from '../../utils/workspacePreview';
 import {
   buildWorkspaceRevisionComparison,
   buildWorkspaceRevisionHistory,
@@ -45,6 +45,7 @@ import {
   firstFontName,
   tokensForBrief,
   isRuntimeStatus,
+  type WorkspacePreviewRuntimeStatus,
   revisionLabel,
   parseDesignPptArtifact,
 } from './helpers';
