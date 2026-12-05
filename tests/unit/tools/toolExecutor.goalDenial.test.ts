@@ -15,6 +15,7 @@ import {
 import { getSessionAutomationService } from '../../../src/host/services/sessionAutomation/sessionAutomationService';
 import { createLogger } from '../../../src/host/services/infra/logger';
 import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
+import { humanizeToolFailureReason } from '../../../src/renderer/utils/toolExecutionPresentation';
 import { userDenialGuidance, userDeniedGoalStickyError } from '../../../src/host/tools/toolPermissionClassification';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { getToolLedgerSink, setToolLedgerSink, type ToolLedgerSink } from '../../../src/host/tools/toolLedgerSink';
@@ -166,6 +167,9 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
     expect(getHumanPrompts()).toBe(1);
     expect(db.prepare('SELECT * FROM pending_approvals').all()).toEqual(before);
     expect(result.error).toBe(bashSkipText);
+    const skippedCall = { name: 'Bash', result: { toolCallId: 'retry', ...result } };
+    expect(humanizeToolFailureReason(skippedCall, zh)).toMatch(/^已自动跳过.*没有再问你$/);
+    expect(humanizeToolFailureReason(skippedCall, en)).toMatch(/^Skipped .*Neo didn't ask again\.$/);
     expect(warn).toHaveBeenCalledWith('user-denied-goal-sticky: refusing approval before ask/park', expect.objectContaining({ toolFamily: 'Bash' }));
     process.stdout.write(`refusal log: ${JSON.stringify(warn.mock.calls.find(([name]) => name.startsWith('user-denied-goal-sticky')))}\n`);
   });

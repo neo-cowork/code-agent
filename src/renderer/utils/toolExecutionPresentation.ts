@@ -666,7 +666,12 @@ export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'res
   }
   if (resolveHostReasonCopy(hostReason, t)) {
     const hostCopy = humanizeToolError(undefined, toolCall.name, t, metadata);
-    if (hostCopy) return hostCopy.detail ?? hostCopy.summary;
+    if (hostCopy) {
+      if (typeof hostReason !== 'string' && hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial) {
+        return hostCopy.summary;
+      }
+      return hostCopy.detail ?? hostCopy.summary;
+    }
   }
 
   const preflight = toolPreflightCopy(toolCall, t);
