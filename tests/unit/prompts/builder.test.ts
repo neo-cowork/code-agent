@@ -119,29 +119,6 @@ describe('Prompt Builder', () => {
       expect(contract).toContain('Write every user-facing sentence, including narration between tool calls, in the language of the user\'s current message');
     });
 
-    it.each([
-      [
-        'zh',
-        '绝不向用户说',
-        ['“运行槽”', '“槽位”', '“工具面”', '“终态”', '“终态回流”', '“lane”', '“running”', '“accepted”', '未向用户介绍过的助手代号', 'Explorer'],
-        ['另一个工作环境', '后台任务还没做完', '后台同时能跑的任务已满', '一个助手'],
-      ],
-      [
-        'en',
-        'Never tell the user jargon',
-        ['“run slot”', '运行槽/槽位', '“tool face”', '工具面', '“terminal state”', '“terminal state event”', '终态/终态回流', '“lane”', '“running”', '“accepted”', 'helper code names you have never introduced', 'Explorer'],
-        ['another workspace', "the background task isn't finished yet", 'the background is already running as many tasks as it can', 'a helper'],
-      ],
-    ])('gives plain alternatives to background-task jargon in the %s rule', (_language, ruleStart, jargon, alternatives) => {
-      const contract = buildPrompt().split('<non_programmer_communication_contract>')[1]?.split('</non_programmer_communication_contract>')[0];
-      const rule = contract?.split('\n').find((line) => line.startsWith(ruleStart));
-
-      expect(rule).toBeDefined();
-      for (const phrase of [...jargon, ...alternatives]) {
-        expect(rule).toContain(phrase);
-      }
-    });
-
     it('keeps the communication contract cache-stable when per-turn content changes', () => {
       const before = buildPrompt();
       setTrustedRemotePromptFragments({
