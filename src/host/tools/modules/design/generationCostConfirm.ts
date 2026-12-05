@@ -105,7 +105,7 @@ export async function confirmGenerationCost(
   });
 
   if (result.status !== 'answered' || !result.response || result.response.declined) return false;
-  const answer = result.response.answers[copy.header];
+  const answer = result.response.answers?.[copy.header];
   const picked = Array.isArray(answer) ? answer[0] : answer;
   if (picked === confirmLabel || picked === copy.cancelLabel) {
     input.onAnswer?.({ header: question.header, question: question.question, answer: picked });

@@ -256,7 +256,7 @@ function extractOverflowAnswer(result: PromptUserResult, header: string): string
   if (result.status !== 'answered' || !result.response || result.response.declined === true) {
     return undefined;
   }
-  const raw = result.response.answers[header];
+  const raw = result.response.answers?.[header];
   const value = Array.isArray(raw) ? raw[0] : raw;
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }

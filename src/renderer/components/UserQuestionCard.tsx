@@ -17,12 +17,16 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Check, HelpCircle } from 'lucide-react';
 import type { UserQuestionRequest, UserQuestionResponse } from '@shared/contract';
 import { normalizeUserQuestionOption } from '@shared/contract/askUserQuestion';
+import { UNNAMED_DYNAMIC_AGENT } from '@shared/constants/agent';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { useSessionStore } from '../stores/sessionStore';
 import { Button } from './primitives/Button';
 import { createLogger } from '../utils/logger';
 import ipcService from '../services/ipcService';
 import { useI18n } from '../hooks/useI18n';
+import { useAgentTreeSnapshot } from '../hooks/useAgentTreeSnapshot';
+import { agentNodeLabel } from '../utils/agentRoleLabel';
+import { stopSessionAgent } from '../utils/stopSessionAgent';
 import { DecisionCollapsedBar, isEditableTarget } from './DecisionCard';
 
 const logger = createLogger('UserQuestionCard');
@@ -93,6 +97,15 @@ const DigitLabel: React.FC<{ digit: number | null }> = ({ digit }) => {
 
 export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controlledCollapsed, onCollapse, onSkipped }) => {
   const { t } = useI18n();
+  const { agentId, sessionId } = request;
+  const { snapshot } = useAgentTreeSnapshot(sessionId ?? null, Boolean(agentId && sessionId));
+  const requester = agentId
+    ? snapshot?.nodes.find((node) => node.id === agentId || node.backgroundAgentId === agentId)
+    : undefined;
+  const displayName = requester?.displayName?.trim();
+  const requesterName = displayName && displayName !== UNNAMED_DYNAMIC_AGENT && displayName !== agentId
+    ? displayName
+    : requester ? agentNodeLabel(requester, t.agentRoleLabels) : t.agentRoleLabels.roles.background;
   const cardRef = useRef<HTMLDivElement>(null);
   const primaryButtonRef = useRef<HTMLButtonElement>(null);
   const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -243,6 +256,17 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
     },
     [onSkipped, request, submitting],
   );
+
+  const handleCancelTask = async () => {
+    if (!agentId || !sessionId || submitting) return;
+    setSubmitting(true);
+    const result = await stopSessionAgent({ kind: 'agent', key: agentId }, sessionId);
+    if (result === 'stopped') {
+      useSessionStore.getState().clearPendingUserQuestion(request);
+    } else {
+      setSubmitting(false);
+    }
+  };
 
   const handleSubmit = () => {
     if (!canSubmit()) return;
@@ -406,7 +430,9 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
         {/* 头部：中性询问语义（蓝），与权限卡的琥珀/红安全语义拉开 */}
         <div className="flex items-center gap-2 px-4 py-2.5 border-b border-zinc-800 bg-blue-500/10 rounded-t-lg">
           <HelpCircle className="w-4 h-4 text-badge-info shrink-0" />
-          <span className="text-sm font-medium text-badge-info">{t.userQuestion.title}</span>
+          <span className="text-sm font-medium text-badge-info">
+            {agentId ? t.userQuestion.requestedBy(requesterName) : t.userQuestion.title}
+          </span>
           {hasMultipleSteps && (
             <span className="ml-auto text-xs tabular-nums text-badge-info">
               {t.userQuestion.stepOf(stepIndex + 1, request.questions.length)}
@@ -545,7 +571,7 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
             aria-label={t.userQuestion.declineReasonLabel}
             className="w-full px-2 py-1.5 text-sm bg-zinc-800 border border-zinc-700 rounded text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info"
           />
-          <div className="mt-2.5 flex items-center gap-2">
+          <div className={`mt-2.5 flex items-center gap-2 ${agentId ? 'flex-wrap' : ''}`}>
             <Button
               size="sm"
               variant="ghost"
@@ -555,6 +581,21 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
             >
               {t.userQuestion.skip}
             </Button>
+            {agentId && (
+              <>
+                <Button size="sm" variant="ghost" onClick={() => { void handleCancelTask(); }} disabled={submitting}>
+                  {t.userQuestion.cancelTask}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => { void respond({ requestId: request.id, delegated: true }); }}
+                  disabled={submitting}
+                >
+                  {t.userQuestion.delegateChoice}
+                </Button>
+              </>
+            )}
             {hasMultipleSteps && stepIndex > 0 && (
               <Button size="sm" variant="secondary" onClick={handleBack} disabled={submitting}>
                 {t.userQuestion.back}
