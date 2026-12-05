@@ -286,4 +286,5 @@ commandSafety.ts（框架层，保留）
 - Rust 依赖缓存命中后 NSIS 编译 ~7min（冷编译 ~20min）。
 - 产物：`Agent-Neo-<ver>-win-x64-TEST-setup.exe`（~62MB，含 WebView2 引导器后体积基本不变）。
 - 朋友安装指引：`docs/guides/windows-test-install.md`。
+- CI 真窗键盘/GUI 取证工作流：`.github/workflows/build-windows-test.yml`（仅 `workflow_dispatch`，静默安装同 commit unsigned NSIS 包并经 PowerShell UIAutomation + SendKeys + WebView2 EdgeDriver 采证，操作手册见 `docs/testing/windows-gui-realrun.md`）。
 - **release.yml 矩阵折入（2026-06-11）**：独立 `build-windows` job 进生产发版链（步骤同 test workflow，产物走正式命名 + OSS versioned 路径），publish 合并三平台 latest.json + stable/release.json 含 exe。windows 失败降级 mac-only（见 §4 P2）。预发布 tag `v0.16.101-wintest1` 空跑验证（run 27319024947）——prerelease 闸门保证不提升 stable、不抢 latest。正式 Windows 发版前置条件：§5 #13 WebView2 干净机自动装验收通过。
