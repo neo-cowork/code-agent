@@ -8,7 +8,6 @@
 import type { Tool, ToolContext, ToolExecutionResult } from '../types';
 import { browserNavigateTool } from './browserNavigate';
 import { browserActionTool } from './browserAction';
-import { getBrowserService } from '../../services/infra/browserPool.js';
 import { setMultiAgentMode, isMultiAgentMode } from '../../services/multiAgentMode';
 import {
   appendBrowserWorkbenchNote,
@@ -31,7 +30,6 @@ const BROWSER_ACTION_ACTIONS = [
 
 function remapBrowserToolActionForManagedSession(
   params: Record<string, unknown>,
-  agentId?: string,
 ): { params?: Record<string, unknown>; error?: string } {
   const action = params.action as string;
 
@@ -59,13 +57,7 @@ function remapBrowserToolActionForManagedSession(
         return { error: 'tabIndex or tabId required for switchTab when using Managed browser session' };
       }
 
-      const tabs = getBrowserService(agentId).listTabs();
-      const tab = tabs[tabIndex];
-      if (!tab) {
-        return { error: `Managed browser tab index out of range: ${tabIndex}` };
-      }
-
-      return { params: { ...params, action: 'switch_tab', tabId: tab.id } };
+      return { params: { ...params, action: 'switch_tab', tabIndex } };
     }
     default:
       return { params };
@@ -344,7 +336,7 @@ ${browserJevStepDescriptionSuffix()}
 
     if (action in navigateActionMap) {
       if (workbenchPolicy.preferManagedBrowser) {
-        const remapped = remapBrowserToolActionForManagedSession(params, context.agentId);
+        const remapped = remapBrowserToolActionForManagedSession(params);
         if (remapped.error) {
           return appendBrowserWorkbenchNote({
             success: false,

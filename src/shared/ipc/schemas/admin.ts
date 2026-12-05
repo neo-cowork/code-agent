@@ -14,6 +14,7 @@ import type {
   AdminUserDashboardResult,
 } from '../../contract/admin';
 import { IPC_DOMAINS, type IPCResponse } from '../domains';
+import { adminSettingsRequests, adminSettingsResults } from './adminSettings';
 import { IPCResponseSchema, channelSchema } from './core';
 
 const OptionalStringSchema = z.string().optional();
@@ -206,6 +207,7 @@ const AdminRequestSchema = z.discriminatedUnion('action', [
   ListControlPlaneRolloutSummaryRequestSchema,
   SetSharedRelayRequestSchema,
   SetUserAdminRequestSchema,
+  ...adminSettingsRequests,
 ]);
 
 const AdminResultDataSchema = z.union([
@@ -213,6 +215,7 @@ const AdminResultDataSchema = z.union([
   AdminInviteCodeListResultSchema,
   AdminControlPlaneAuditEventListResultSchema,
   AdminControlPlaneRolloutSummaryResultSchema,
+  ...adminSettingsResults,
 ]);
 
 const AdminResponseSchema: z.ZodType<IPCResponse<z.infer<typeof AdminResultDataSchema>>> =
