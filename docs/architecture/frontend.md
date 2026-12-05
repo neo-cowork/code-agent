@@ -333,7 +333,6 @@ v0.16.74 新增 `HooksSettings`：位于"能力与连接"分组，调用 `domain
 | Preview kind / 区域 | 职责 |
 |------|------|
 | `designBrief` | 有结构化设计简报时，将其附到产物预览条目 |
-
 | Artifact quality | kind-specific verifier 可作为证据来源，产品级 issue 由 `ArtifactIssueRepository` 和 admin review route 承载 |
 | Artifact assets | 展示生成物资产和可打开文件，不再写入旧 review queue |
 | Acceptance 状态 | game/deck/dashboard verifier 的用户入口在具体 runtime / TaskPanel task rail；release gate 看 artifact issue / replay quality report |
