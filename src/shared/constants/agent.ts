@@ -135,7 +135,8 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v171: expose propose_skill and its confirmation guidance for skill draft requests.
 // sys-v172: integrate automatic memory indexing with main's sys-v171 prompt surface.
 // sys-v173: request_directory explains that a conversation without a project folder cannot show a folder approval card.
-export const PROMPT_VERSION = 'sys-v173' as const;
+// sys-v174: integrate main's sys-v173 request_directory guidance with one-turn Word minutes delivery (request-language guidance, destination-position exports, filename-plus-summary reply).
+export const PROMPT_VERSION = 'sys-v174' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
