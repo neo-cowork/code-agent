@@ -19,6 +19,9 @@ import type { DecisionTrace } from '../shared/contract/decisionTrace';
 import { classifyPermission } from '../host/tools/permissionClassifier';
 import { getDenialRegistry } from '../host/security/denialRegistry';
 import { resolveBackgroundWorkspaceAuthority } from '../host/runtime/workspaceAuthority';
+import { createLogger } from '../host/services/infra/logger';
+
+const logger = createLogger('CLI-PermissionPolicy', { fileOnly: true });
 
 /** CLI 侧颗粒度权限档。chat/TTY 默认 auto；ask 恢复「每条都弹卡」。 */
 export type CLIPermissionMode = 'auto' | 'ask';
@@ -85,7 +88,7 @@ export function createCLIPermissionHandler(
       // 写/执行一律 fail-closed（与无人值守闸同一语义），不许被逃生门静默放行。
       const peerTrigger = request.details?.triggeredByAgentMessage as { senderAgentId?: string } | undefined;
       if (peerTrigger) {
-        const sender = peerTrigger.senderAgentId ?? 'unknown';
+        logger.info('Peer-triggered operation requires confirmation', { senderAgentId: peerTrigger.senderAgentId });
         warn(
           options.getLanguage?.() === 'en'
             ? 'This action came from another assistant and needs your approval. Start it yourself in a session where you can approve it.'
@@ -94,9 +97,9 @@ export function createCLIPermissionHandler(
         return {
           approved: false,
           denialSource: 'no-approval-ui',
-          message: `${request.tool} 被自动拒绝：本次操作由 agent ${sender} 的消息触发，`
-            + '当前环境没有审批界面（--dangerously-skip-permissions 不豁免 peer 转述的写入/执行）。'
-            + '请用户本人在交互会话中直接发起该操作。',
+          message: '这一步来自另一个助手，需要用户本人确认。这次无法显示确认卡，所以没有执行。'
+            + '请用户本人打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」。'
+            + '（给模型：不要重试。向用户说明原因和下一步，不要提及技术参数、命令行或运行环境名称。）',
         };
       }
       return { approved: true, approvalSource: 'skip-permissions' };
@@ -158,28 +161,24 @@ async function decideAutoMode(
   request: PermissionRequestData,
   options: CLIPermissionPolicyOptions,
 ): Promise<PermissionAskResult> {
-  const target = String(
-    request.details?.command || request.details?.path || request.details?.url || request.tool,
-  );
   const deny = (reason: string): PermissionAskResult => {
+    logger.info('Automatic permission denied', { reason });
     return {
       approved: false,
       denialSource: 'no-approval-ui',
-      message:
-        `[permission] --permission-mode auto 拒绝: ${request.tool} (${target}) — ${reason}\n`
-        + `${request.tool} 未获自动批准（--permission-mode auto）：${reason}。`
-        + 'auto 档只放行分类器判定安全的操作（只读工具、工作区/临时目录内写入、安全命令），'
-        + '其余一律 fail-closed 拒绝——重试结果相同，不要重试。'
-        + '出路：改用有审批界面的交互模式（GUI），或显式加 --dangerously-skip-permissions 重跑（危险）。',
+      message: '这一步需要用户本人确认。这次无法显示确认卡，所以没有执行。'
+        + '重试同一个操作会得到相同结果。'
+        + '请打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」。'
+        + '（给模型：不要重试。向用户说明原因和下一步，不要提及技术参数、命令行或运行环境名称。）',
     };
   };
 
   if (request.forceConfirm) {
-    return deny('该操作被标记为必须人工确认（forceConfirm），auto 档不放行');
+    return deny('confirmation required');
   }
   const hardGate = findAutoModeHardGate(request.decisionTrace);
   if (hardGate) {
-    return deny(`命中硬性审批门（${hardGate}），auto 档不放行`);
+    return deny(`approval rule: ${hardGate}`);
   }
 
   try {
@@ -198,9 +197,9 @@ async function decideAutoMode(
       // exec-policy 的 learnFromApproval（仅真人批准才学习）。
       return { approved: true, approvalSource: 'cli-auto-approve' };
     }
-    return deny(`分类器判定不可自动批准（${classification.decision}）：${classification.reason}`);
+    return deny(`classifier decision ${classification.decision}: ${classification.reason}`);
   } catch (error) {
     // 分类器抛错 ≠ 判 ask：故障一律 fail-closed。
-    return deny(`分类器故障，按安全侧默认拒绝：${error instanceof Error ? error.message : String(error)}`);
+    return deny(`classification failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }

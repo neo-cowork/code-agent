@@ -5,6 +5,7 @@ import {
   mergeCommittedAssistantContent,
   removeUncommittedAssistantDraft,
 } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
+import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { parseModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
 
 describe('removeUncommittedAssistantDraft', () => {
@@ -318,8 +319,8 @@ describe('applyConversationStreamEvent host-owned user message', () => {
 describe('applyConversationStreamEvent host message commits', () => {
   const state = () => ({ currentTurnMessageId: 'turn-1', committedAssistantMessageIds: new Set<string>(), lastDeltaSeqByTurn: new Map<string, number>(),
     segmentRedirectByTurn: new Map<string, { segmentId: string; splitAtAttempt: number }>() });
-  const run = (event: { data: Record<string, unknown> }, messagesRef: { current: Message[] }) => {
-    applyConversationStreamEvent({ type: 'message', data: event.data }, state(), {
+  const run = (event: { data: Record<string, unknown> }, messagesRef: { current: Message[] }, current = state()) => {
+    applyConversationStreamEvent({ type: 'message', data: event.data }, current, {
       addMessage: (message: Message) => { messagesRef.current = [...messagesRef.current, message]; },
       updateMessage: (id: string, changes: Partial<Message>) => {
         messagesRef.current = messagesRef.current.map((m) => (m.id === id ? { ...m, ...changes } : m));
@@ -345,6 +346,39 @@ describe('applyConversationStreamEvent host message commits', () => {
     expect(messagesRef.current.find((m) => m.id === 'sys-stall')).toMatchObject({
       role: 'system', metadata: { roleFlowStalled: { skillName: 'create-role' } },
     });
+  });
+
+  it.each([false, true])('projects a zero-output Stop under turn two live and after reload (draft exists: %s)', (withDraft) => {
+    const previous: Message = { id: 'turn-1', role: 'assistant', content: 'They use light to make sugars.', timestamp: 2 };
+    const history: Message[] = [
+      { id: 'user-1', role: 'user', content: 'Why do plants need sunlight?', timestamp: 1 },
+      previous,
+      { id: 'user-2', role: 'user', content: 'Write a paper boat story.', timestamp: 3 },
+    ];
+    const marker: Message = {
+      id: 'stop-2',
+      role: 'assistant',
+      content: '[cancelled]',
+      timestamp: 5,
+      metadata: {
+        ...(withDraft ? { correlation: { turnId: 'draft-2' } } : {}),
+        workbench: { runCancellation: { status: 'cancelled', cancelledAt: 5, reason: 'user_cancelled', userMessageId: 'user-2' } },
+      },
+    };
+    const draft: Message = { id: 'draft-2', role: 'assistant', content: '', timestamp: 4 };
+    const messagesRef = { current: withDraft ? [...history, draft] : [...history] };
+    const current = { ...state(), currentTurnMessageId: withDraft ? draft.id : previous.id };
+    run({ data: { ...marker } }, messagesRef, current);
+    run({ data: { ...marker } }, messagesRef, current);
+
+    expect(messagesRef.current).toEqual([...history, marker]);
+    expect(messagesRef.current[1]).toBe(previous);
+    for (const messages of [messagesRef.current, [...history, marker]]) {
+      const [first, second] = projectTurns(messages, 'session-1', false).turns;
+      expect(first.nodes.some(({ metadata }) => metadata?.streamInterruptionReason === 'user')).toBe(false);
+      expect(second.nodes.map(({ messageId, id }) => messageId ?? id)).toEqual(['user-2', marker.id]);
+      expect(second.nodes[1]).toMatchObject({ content: '', metadata: { streamInterruptionReason: 'user' } });
+    }
   });
 
   it('copies the host handoff preview and trace into the live assistant draft', () => {
