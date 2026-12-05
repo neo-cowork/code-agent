@@ -12,6 +12,7 @@ import {
 const state = vi.hoisted(() => ({
   createSession: vi.fn(),
   sendMessage: vi.fn(),
+  cancel: vi.fn(),
 }));
 
 vi.mock('../../../src/host/services/infra/logger', () => {
@@ -29,6 +30,7 @@ vi.mock('../../../src/host/cron/cronConnectorLost', () => ({
   refreshLostCoreCliConnectors: async () => ({ kind: 'none' }),
 }));
 
+import { AgentAppServiceImpl } from '../../../src/host/app/agentAppService';
 import { getDatabase } from '../../../src/host/services/core/databaseService';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
 import { getTaskManager, initTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
@@ -74,6 +76,7 @@ beforeEach(() => {
   vi.spyOn(getTaskManager(), 'getOrCreateCurrentOrchestrator').mockReturnValue({
     setExecutionTopology: vi.fn(),
     sendMessage: state.sendMessage,
+    cancel: state.cancel,
     getMessages: () => [{ id: 'a1', role: 'assistant', content: 'done', timestamp: 2 }],
   } as never);
 });
@@ -167,5 +170,27 @@ describe('scheduled runs in TaskManager', () => {
     });
     expect(changes).toHaveBeenCalledTimes(3);
     expect(updateSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps chat Stop routed to the scheduled run orchestrator', async () => {
+    initializeRuntime();
+    const tm = getTaskManager();
+    const app = new AgentAppServiceImpl(getTaskManager, () => null, () => null, vi.fn());
+    const send = Promise.withResolvers<void>();
+    state.sendMessage.mockReturnValue(send.promise);
+    state.cancel.mockImplementationOnce(async () => send.resolve());
+
+    const sessionId = 'cron-session-1';
+    const run = executeCronAgentAction(host, definition, action, 'exec-stop');
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tm.getSessionState(sessionId).status).toBe('running');
+      await app.cancel(sessionId);
+      expect(state.cancel).toHaveBeenCalledExactlyOnceWith('user');
+    } finally {
+      send.resolve();
+      await run;
+    }
+    expect(tm.getStats().running).toBe(0);
   });
 });

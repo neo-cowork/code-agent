@@ -493,7 +493,7 @@ export class TaskManager extends EventEmitter {
     clientMessageId?: string,
     expectedTurnId?: string,
   ): Promise<SteerOrQueueOutcome> {
-    const state = this.sessionStates.get(sessionId) ?? { status: 'idle' };
+    const state = this.getSessionState(sessionId, { managedOnly: true });
 
     if (state.status === 'queued') {
       await this.cancelTask(sessionId, { keepBackground: true });
@@ -679,10 +679,11 @@ export class TaskManager extends EventEmitter {
   }
 
   /**
-   * 获取会话状态
+   * 获取会话状态。任务控制路径可只读取 TaskManager 接管的状态。
    */
-  getSessionState(sessionId: string): SessionState {
-    return this.automationRuns.get(sessionId) ?? this.sessionStates.get(sessionId) ?? { status: 'idle' };
+  getSessionState(sessionId: string, options?: { managedOnly?: boolean }): SessionState {
+    const automationState = options?.managedOnly ? undefined : this.automationRuns.get(sessionId);
+    return automationState ?? this.sessionStates.get(sessionId) ?? { status: 'idle' };
   }
 
   /**
