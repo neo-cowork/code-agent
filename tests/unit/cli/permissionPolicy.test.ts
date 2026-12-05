@@ -233,7 +233,8 @@ describe('createCLIPermissionHandler --permission-mode auto', () => {
     }));
     expect(result.approved).toBe(false);
     expect(result.denialSource).toBe('no-approval-ui');
-    expect(result.message).toContain('--permission-mode auto');
+    expect(result.message).toContain('打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」');
+    expect(result.message).not.toMatch(/--dangerously-skip-permissions|--permission-mode|CLI|headless|GUI|启动参数/i);
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
@@ -281,7 +282,7 @@ describe('createCLIPermissionHandler --permission-mode auto', () => {
       decisionTrace: makeTrace([{ layer, rule }]),
     }));
     expect(result.approved).toBe(false);
-    expect(result.message).toContain('硬性审批门');
+    expect(result.message).toContain('这一步需要用户本人确认');
   });
 
   it('TTY auto：分类器放行的安全命令不弹卡', async () => {
@@ -354,7 +355,9 @@ describe('ADR-067 D3：skip 档不豁免 peer 消息触发的写/执行', () => 
     }));
     expect(result.approved).toBe(false);
     expect(result.denialSource).toBe('no-approval-ui');
-    expect(result.message).toContain('agent-b');
+    expect(result.message).toContain('这一步来自另一个助手');
+    expect(result.message).toContain('用户本人打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」');
+    expect(result.message).not.toMatch(/--dangerously-skip-permissions|CLI|headless|GUI|启动参数/i);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain('这一步来自另一个助手');
   });

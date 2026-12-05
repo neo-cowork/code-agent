@@ -331,11 +331,10 @@ export function permissionDenialError(
     case 'no-approval-ui':
       return createHostReason(
         HostReasonCode.PermissionDeniedNoApprovalUi,
-        `${toolName} 被自动拒绝：当前运行环境没有审批界面（非交互 CLI / web headless），`
-          + '需人工确认的操作一律 fail-closed 拒绝——用户并未看到审批请求。'
+        `${toolName} 没有执行。这一步需要用户本人确认，但这次无法显示确认卡，用户没有看到确认请求。`
           + '重试同一个操作会得到相同结果，不要重试。'
-          + '出路：改用有审批界面的交互模式（GUI），或加 --dangerously-skip-permissions 重跑（显式授权自动批准，危险），'
-          + '或改用无需确认的等价操作（只读操作不会被拦）。',
+          + '请打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」。'
+          + '（给模型：可以继续用无需确认的只读操作。向用户说明原因和下一步，不要提及技术参数、命令行或运行环境名称。）',
         metadata,
       );
     case 'timeout':
