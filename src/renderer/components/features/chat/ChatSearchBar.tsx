@@ -362,7 +362,7 @@ const CrossSessionResultRow: React.FC<{
   const cleanSnippet = item.role === 'user'
     ? (isSkillStatusMessage({ role: 'user', content: strippedSnippet })
       ? (formatSkillStatusText(strippedSnippet, t, language) ?? filterSystemTags(strippedSnippet))
-      : filterSystemTags(formatEditRoleUserPrompt(strippedSnippet, t.roleEditReceipt.userPrompt, roleLabels)))
+      : filterSystemTags(formatEditRoleUserPrompt(strippedSnippet, t.roleEditReceipt.userPrompt, roleLabels, language)))
     : strippedSnippet;
 
   return (

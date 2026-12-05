@@ -94,7 +94,7 @@ export function buildOverviewRunHeaderModel(args: {
   const automaticTitle = sessionTitle && splitCronSessionTitleParts(sessionTitle)
     ? getLocalizedSessionTitle(sessionTitle, language) : null;
   const runTitle = args.run.title?.trim()
-    ? formatEditRoleUserPrompt(args.run.title.trim(), languages[language].roleEditReceipt.userPrompt, args.roleLabels)
+    ? formatEditRoleUserPrompt(args.run.title.trim(), languages[language].roleEditReceipt.userPrompt, args.roleLabels, language)
     : undefined;
   const displaySessionTitle = sessionTitle ? getLocalizedSessionTitle(sessionTitle, language).trim() : '';
   const title = automaticTitle || displaySessionTitle || runTitle || args.run.phase;
