@@ -16,7 +16,7 @@ const env = vi.hoisted(() => ({
     listAvailableNativeIds: vi.fn((): string[] => ['calendar', 'mail', 'reminders', 'photos']),
   },
   config: {
-    getSettings: vi.fn<() => Pick<AppSettings, 'connectors'> & Partial<Pick<AppSettings, 'permissions'>>>(
+    getSettings: vi.fn<() => Pick<AppSettings, 'connectors'> & { permissions?: Partial<AppSettings['permissions']> }>(
       () => ({ connectors: { enabledNative: [] } }),
     ),
     updateSettings: vi.fn(async () => {}),
