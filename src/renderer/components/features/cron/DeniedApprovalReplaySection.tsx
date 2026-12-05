@@ -105,7 +105,7 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
               const isRunning = Boolean(runningById[denial.approvalId]);
               const isUnavailable = Boolean(unavailableById[denial.approvalId]);
               const hasFailedRequest = Boolean(failedRequestById[denial.approvalId]);
-              const stepText = copy.stepSentence.replace('{step}', describeDeniedStep(denial, copy, lang));
+              const stepText = copy.stepSentence.replace('{step}', describeDeniedStep(denial, copy, lang, t));
 
               return (
                 <div
@@ -176,7 +176,7 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs text-zinc-200">
-                      {describeDeniedStep(denial ?? replay, copy, lang)}
+                      {describeDeniedStep(denial ?? replay, copy, lang, t)}
                     </span>
                     <span
                       className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] ${

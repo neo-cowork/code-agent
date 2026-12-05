@@ -1,10 +1,10 @@
 // ============================================================================
-// Jev 托管判官（N-JEV-NEO-KEY）用量计数存取 —— store 接口 + postgres / 内存两实现
+// Jev 托管判官（N-JEV-NEO-KEY）用量计数存取 —— store 接口 + Supabase RPC / postgres / 内存三实现
 // ----------------------------------------------------------------------------
 // 计数契约（任务书 1）：鉴权 → **原子**消费配额 → 才允许触达上游。任何实现都必须
 // 把「查两道限额 + 自增」做成单步原子操作，保证并发下不超发。store 抛错时 handler
 // 按 jev_counter_unavailable fail-closed（见 jevJudge.ts），绝不绕过计数打上游。
-// 内存实现只给本地开发/测试（JEV_JUDGE_ALLOW_MEMORY_STORE=1），生产必须走 postgres。
+// 内存实现只给本地开发/测试（JEV_JUDGE_ALLOW_MEMORY_STORE=1），生产走 Supabase RPC 或 postgres。
 // ============================================================================
 
 export interface JevJudgeConsumeInput {
@@ -84,6 +84,54 @@ export function createPostgresJevJudgeUsageStore(
       } finally {
         await client.end({ timeout: 5 }).catch(() => undefined);
       }
+    },
+  };
+}
+
+/**
+ * Supabase RPC 实现：计数表和 consume_jev_judge_usage() 由 supabase/migrations 建在 Supabase，
+ * 后台用量页也从那里读。服务端用 service role 调 PostgREST RPC，原子边界仍是那个 SQL 函数。
+ * 非 2xx / 形状不对一律抛错，handler 按 jev_counter_unavailable fail-closed。
+ */
+export function createSupabaseRpcJevJudgeUsageStore(
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  fetchImpl: typeof fetch = fetch,
+): JevJudgeUsageStore {
+  const endpoint = `${supabaseUrl.replace(/\/+$/, '')}/rest/v1/rpc/consume_jev_judge_usage`;
+  return {
+    async consume(input) {
+      const response = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers: {
+          apikey: serviceRoleKey,
+          Authorization: `Bearer ${serviceRoleKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          p_user_id: input.userId,
+          p_day: input.day,
+          p_est_cost_usd: input.estCostUsd,
+          p_user_call_limit: input.userCallLimit,
+          p_global_cost_limit_usd: input.globalCostLimitUsd,
+        }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) {
+        throw new Error(`consume_jev_judge_usage rpc failed: ${response.status}`);
+      }
+      const rows = (await response.json()) as unknown;
+      const first = Array.isArray(rows) ? (rows[0] as { allowed?: unknown; reason?: unknown } | undefined) : undefined;
+      if (first && first.allowed === true) {
+        return { allowed: true };
+      }
+      if (first && first.allowed === false) {
+        return {
+          allowed: false,
+          reason: first.reason === 'global_fuse' ? 'global_fuse' : 'user_daily_limit',
+        };
+      }
+      throw new Error('consume_jev_judge_usage returned no row');
     },
   };
 }
