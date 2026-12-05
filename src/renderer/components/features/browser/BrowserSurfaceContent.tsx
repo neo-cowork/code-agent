@@ -87,7 +87,7 @@ export const BrowserSurfaceContent: React.FC = () => {
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
   const { t } = useI18n();
   const cookieCopy = t.workbenchTabs.agentWindow;
-  const browserSession = useWorkbenchBrowserSession();
+  const browserSession = useWorkbenchBrowserSession(true);
   const [url, setUrl] = useState('https://www.google.com/');
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -161,9 +161,10 @@ export const BrowserSurfaceContent: React.FC = () => {
     await ipcService.invokeDomain<ManagedBrowserSessionState>(
       IPC_DOMAINS.DESKTOP,
       'closeManagedBrowserSession',
+      currentSessionId ? { conversationId: currentSessionId } : undefined,
     );
     setNotice('托管浏览器已关闭，隔离 profile 已进入清理。');
-  }), [run]);
+  }), [currentSessionId, run]);
 
   const handleStartRelay = useCallback(() => run('startRelay', async () => {
     await ipcService.invokeDomain<ManagedBrowserExternalBridgeState>(
