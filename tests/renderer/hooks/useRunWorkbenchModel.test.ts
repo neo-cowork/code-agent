@@ -129,6 +129,21 @@ describe('buildDurableSubagentViews', () => {
 });
 
 describe('buildLedgerTaskRecords', () => {
+  it('counts a helper and its managed preview process as one background task', () => {
+    const helper = makeLedgerTask({
+      id: 'helper', source: 'session_command_center', sessionId: 'session-1', title: 'Start a preview',
+      progress: { bashSteps: [{ callId: 'launch', command: 'npm run preview' }] },
+    });
+    const shell = makeLedgerTask({
+      id: 'shell:preview', source: 'shell', sessionId: 'session-1', title: '本地预览服务',
+      toolCallId: 'launch', status: 'running',
+    });
+    const records = buildLedgerTaskRecords([helper, shell], 'session-1', 'en');
+    expect(records.map((record) => [record.id, deriveTaskRailView(record, null, 'en').title]))
+      .toEqual([['background:shell:preview', 'Local preview server']]);
+    expect(buildLedgerTaskRecords([helper, { ...shell, status: 'failed' }], 'session-1', 'en')).toHaveLength(2);
+  });
+
   it('projects shell and PTY display titles in the UI language', () => {
     const description = '把缺失的报告移入归档';
     const english = 'Copy missing-report.txt into archive in background';

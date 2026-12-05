@@ -30,7 +30,7 @@ export function agentNodeLabel(
 }
 
 /** Model-generated background titles may be in the other language than the UI. */
-export function backgroundTaskLabel(task: { source?: Task['source']; title: string; status?: string }, t: Translations): string {
+export function backgroundTaskLabel(task: { source?: Task['source']; title: string; status?: string; command?: string }, t: Translations): string {
   const shell = task.source === 'shell' || task.source === 'pty';
   const fallback = shell
     ? t.agentRoleLabels.backgroundCommand
@@ -49,7 +49,7 @@ export function backgroundTaskLabel(task: { source?: Task['source']; title: stri
  * 这样任务栏、成员列表、回放摘要里同一个任务永远是同一个名字。
  */
 export function backgroundTaskLabels(
-  tasks: Array<Pick<Task, 'id' | 'sessionId' | 'source' | 'title' | 'createdAt'> & { status?: Task['status'] }>,
+  tasks: Array<Pick<Task, 'id' | 'sessionId' | 'source' | 'title' | 'createdAt' | 'command'> & { status?: Task['status'] }>,
   t: Translations,
 ): Map<string, string> {
   const labels = new Map(tasks.map((task) => [task.id, backgroundTaskLabel(task, t)] as const));

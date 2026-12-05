@@ -152,7 +152,7 @@ describe('backgroundTaskSnapshotAdapters', () => {
     expect(shellTask).toMatchObject({
       kind: 'shell',
       source: 'shell',
-      title: 'npm',
+      title: '后台命令',
       status: 'failed',
       command: 'npm test',
       cwd: '/repo',
@@ -179,7 +179,7 @@ describe('backgroundTaskSnapshotAdapters', () => {
     expect(ptyTask).toMatchObject({
       kind: 'pty',
       source: 'pty',
-      title: 'npm',
+      title: '后台命令',
       status: 'running',
       command: 'bash -lc npm run dev',
       cwd: '/repo',
@@ -212,22 +212,22 @@ describe('backgroundTaskSnapshotAdapters', () => {
         id: 'shell:shell-1:terminal:failed',
         taskId: 'shell:shell-1',
         type: 'task_failed',
-        message: expect.stringContaining('npm 失败'),
-        payload: expect.objectContaining({ source: 'shell', status: 'failed', label: 'npm', exitCode: 1, durationMs: 1_500 }),
+        message: expect.stringContaining('后台命令 失败'),
+        payload: expect.objectContaining({ source: 'shell', status: 'failed', label: '后台命令', exitCode: 1, durationMs: 1_500 }),
       }),
     ]);
     expect(notifications[0]?.message).not.toMatch(/退出码|exit code|\.log/);
     expect(ledger.drainNotifications('session-1')).toEqual([]);
   });
 
-  it('shell task wrapped in sandbox-exec without displayCommand uses the inner executable; message has no log path', () => {
+  it('shell task wrapped in sandbox-exec without displayCommand uses a generic task title; message has no log path', () => {
     const ledger = new BackgroundTaskLedger();
     syncShellTaskSnapshotToLedger({
       taskId: 'abcdef123456', status: 'completed', command: 'sandbox-exec -f /var/folders/x/profile-1.sb /bin/sh -c "x"',
       cwd: '/repo', sessionId: 's-wrap', startTime: 1_000, endTime: 2_000, duration: 1_000, exitCode: 0,
       outputFile: '/tmp/wrap.log',
     }, ledger);
-    expect(ledger.getTask('shell:abcdef123456')?.title).toBe('x');
+    expect(ledger.getTask('shell:abcdef123456')?.title).toBe('后台命令');
     const [n] = ledger.drainNotifications('s-wrap');
     expect(n?.message).not.toMatch(/sandbox-exec|\.log/);
     expect(n?.payload).toMatchObject({ outputFile: '/tmp/wrap.log' });
@@ -272,7 +272,7 @@ describe('backgroundTaskSnapshotAdapters', () => {
       const ledger = new BackgroundTaskLedger({ store });
       const unwrapped = 'npm run dev';
       const shortName = resolveBackgroundTaskName(undefined, unwrapped);
-      expect(shortName).toBe('npm');
+      expect(shortName).toBe('本地预览服务');
 
       syncPtySessionSnapshotToLedger({
         sessionId: 'pty-unsandboxed',
@@ -326,14 +326,14 @@ describe('backgroundTaskSnapshotAdapters', () => {
         rows: 24,
       }, ledger);
 
-      expect(ledger.getTask('pty:pty-unsandboxed')).toMatchObject({ title: 'npm', command: 'npm run dev' });
-      expect(ledger.getTask('pty:pty-sandboxed')).toMatchObject({ title: 'npm', command: 'npm run dev' });
+      expect(ledger.getTask('pty:pty-unsandboxed')).toMatchObject({ title: '本地预览服务', command: 'npm run dev' });
+      expect(ledger.getTask('pty:pty-sandboxed')).toMatchObject({ title: '本地预览服务', command: 'npm run dev' });
       expect(ledger.getTask('pty:pty-generic')).toMatchObject({
         title: '后台命令',
         command: genericFallbackCommand,
       });
-      expect(store.loadTerminalTask('pty:pty-unsandboxed')).toMatchObject({ title: 'npm', command: 'npm run dev' });
-      expect(store.loadTerminalTask('pty:pty-sandboxed')).toMatchObject({ title: 'npm', command: 'npm run dev' });
+      expect(store.loadTerminalTask('pty:pty-unsandboxed')).toMatchObject({ title: '本地预览服务', command: 'npm run dev' });
+      expect(store.loadTerminalTask('pty:pty-sandboxed')).toMatchObject({ title: '本地预览服务', command: 'npm run dev' });
     } finally {
       db.close();
     }
@@ -366,7 +366,7 @@ describe('backgroundTaskSnapshotAdapters', () => {
     expect(shellTask).toMatchObject({
       kind: 'shell',
       source: 'shell',
-      title: 'sleep',
+      title: '后台命令',
       status: 'cancelled',
       command: 'sandbox-exec -f /tmp/profile.sb /bin/sh -c "sleep 600 && echo done"',
       sessionId: 'session-stop',
@@ -383,7 +383,7 @@ describe('backgroundTaskSnapshotAdapters', () => {
         taskId: 'shell:shell-stopped',
         type: 'task_cancelled',
         title: '任务已停止',
-        message: 'sleep 已停止，耗时 不到 1 秒',
+        message: '后台命令 已停止，耗时 不到 1 秒',
       }),
     ]);
     expect(notifications[0]?.message).not.toContain('sandbox-exec');

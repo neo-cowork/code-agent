@@ -6,6 +6,12 @@ const task = (title: string, source: 'delegate_task' | 'session_command_center' 
   ({ source, title }) as Parameters<typeof backgroundTaskLabel>[0];
 
 describe('backgroundTaskLabel', () => {
+  it.each(['npm', 'npm run preview', 'sandbox-exec -f /tmp/profile /bin/sh -c npm', '/bin/sh -c ls', 'Open /tmp/internal'])(
+    'folds an older shell title containing a command or internal path: %s',
+    (title) => {
+      expect(backgroundTaskLabel(task(title, 'shell'), languages.en)).toBe('Background command');
+    },
+  );
   it('zh UI falls back for English prose titles', () => {
     expect(backgroundTaskLabel(task('Extract and summarize contract.pdf'), languages.zh)).toBe('助手');
     expect(backgroundTaskLabel(task('Budget review', 'session_command_center'), languages.zh)).toBe('助手');

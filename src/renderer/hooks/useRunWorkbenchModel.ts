@@ -13,7 +13,7 @@
 
 import { useMemo } from 'react';
 import { languages, type Language, type Translations } from '../i18n';
-import { hasPendingActivityApproval, taskActivityIds } from '../utils/agentActivity';
+import { hasPendingActivityApproval, managedProcessHelpers, taskActivityIds } from '../utils/agentActivity';
 import type { SessionPermissionNeedsInputState } from '../utils/sessionNeedsInput';
 import { backgroundTaskLabels } from '../utils/agentRoleLabel';
 import { withAutomationPromptTimeoutHint } from '@shared/i18n/sessionTaskSlot';
@@ -416,7 +416,9 @@ export function buildLedgerTaskRecords(
   const sessionTasks = tasks.filter((task) => task.sessionId === currentSessionId);
   // 序号按会话账本全集算（与成员列表、回放摘要同源），不受下面 slice 影响
   const labels = backgroundTaskLabels(sessionTasks, t);
+  const processHelpers = managedProcessHelpers(sessionTasks);
   return sessionTasks
+    .filter((task) => !processHelpers.has(task))
     .slice(0, 8)
     .map((task) => {
       const status = backgroundTaskStatusToTaskStatus(task.status);

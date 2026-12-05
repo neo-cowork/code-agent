@@ -8,6 +8,7 @@ import type { Translations } from '../i18n';
 import { humanizeToolStep } from './humanizeToolStep';
 import { humanizeToolError, type HumanizedToolError } from './toolExecutionPresentation';
 import type { SessionPermissionNeedsInputState } from './sessionNeedsInput';
+import { isShellBackgroundTask } from './agentFailureCopy';
 
 /**
  * lastToolFailure 只在任务终态展示（N-MEDIA-GEN-MUSIC-FALLBACK-FU1）：运行中不亮——
@@ -29,6 +30,19 @@ const TASK_TERMINAL_STATUSES: ReadonlySet<string> = new Set([
   'expired',
   'orphaned',
 ]);
+
+/** A helper handoff and the managed process it launched share a recorded Bash call. */
+export function managedProcessHelpers(tasks: readonly Task[]): Set<Task> {
+  const shellCalls = new Set(tasks.flatMap((task) => (
+    isShellBackgroundTask(task) && task.sessionId && task.toolCallId
+      && (task.status === 'running' || task.status === 'running-recovered'
+        || task.status === 'completed' || task.status === 'cancelled')
+      ? [JSON.stringify([task.sessionId, task.toolCallId])] : []
+  )));
+  return new Set(tasks.filter((task) => task.source === 'session_command_center'
+    && task.progress?.bashSteps?.some((step) => step.callId
+      && shellCalls.has(JSON.stringify([task.sessionId, step.callId])))));
+}
 
 export function isLastToolFailureVisible(status: string | undefined): boolean {
   return status !== undefined && LAST_TOOL_FAILURE_VISIBLE_STATUSES.has(status);
