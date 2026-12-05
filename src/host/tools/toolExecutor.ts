@@ -129,6 +129,7 @@ import {
   type PermissionRequestBuilderContext,
 } from './permissionRequestBuilder';
 import { evaluateGuardFabricGate } from './guardFabricGate';
+import { USER_PERMISSION_REPLY_PRIVACY_GUIDANCE } from './toolResultMessageContent';
 import { getPolicyEngine, isUserDenyRule } from '../permissions/policyEngine';
 import { resolveUserRuleOutcomeForTool, handbackDoneModelText } from '../permissions/userRuleOutcome';
 import { builtInRulesDeny, denyByExecPolicy, nlPreapprovalExecPolicy } from './nlPreapproveBuiltInDeny';
@@ -150,6 +151,8 @@ import {
   assessDirectiveMemoryWrite,
   createDirectiveMemoryWriteGrant,
 } from '../memory/directiveMemoryPathAuthority';
+import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
+import { recordGrantedMemoryWritePointer } from '../memory/grantedMemoryIndexPointer';
 import { resolveToolWriteTargets } from './writeTargets';
 import { isProtectedWritePath } from '../sandbox/sensitivePaths';
 import { parseShellCommand } from '../security/commandParse';
@@ -1085,6 +1088,8 @@ export class ToolExecutor {
       env: process.env,
     });
     let directiveMemoryWriteGrant: import('../../shared/contract').DirectiveMemoryWriteGrant | undefined;
+    // 机器合成的 headless 放行不是用户确认：不得借它跳过 W3 项目外审批。
+    let directiveGrantIsUserConfirmed = false;
     if (directiveMemoryAssessment.requiresConfirmation) {
       if (!hasInteractiveUi()) {
         // headless/非交互：确认窗不存在，绝不挂 DIRECTIVE_CONFIRM（120s）。
@@ -1149,8 +1154,13 @@ export class ToolExecutor {
           directiveMemoryAssessment,
           confirmation,
         );
+        directiveGrantIsUserConfirmed = true;
       }
     }
+    const directiveMemoryAuthorization: DirectiveMemoryClassifierAuthorization | undefined = directiveMemoryWriteGrant
+      ? { grant: directiveMemoryWriteGrant, assessment: directiveMemoryAssessment }
+      : undefined;
+    const classifierDirectiveAuthorization = directiveGrantIsUserConfirmed ? directiveMemoryAuthorization : undefined;
 
     const writeTargets = toolDef.permissionLevel !== 'read'
       ? resolveToolWriteTargets({
@@ -1828,7 +1838,7 @@ export class ToolExecutor {
           recordDecision(executionToolName, params, 'policy-deny', 'user-permission-rule', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
           return {
             success: false,
-            error: `Blocked by user permission rule: ${reason}. Do not retry or work around it; the user can adjust the rule in Settings.`,
+            error: `Blocked by user permission rule. Do not retry or work around it; the user can adjust the rule in Settings → Permissions & security. ${USER_PERMISSION_REPLY_PRIVACY_GUIDANCE}`,
           };
         }
       }
@@ -1842,13 +1852,14 @@ export class ToolExecutor {
     const nlPreapproved = nlRule.kind === 'preapproved' && !nlForcesAsk && ![boundaryViolation, guardFabricForcesApproval, protectedWriteForcesConfirmation, peerOriginForcesConfirmation, launderRetryForcesAsk, commandAnalysisFailedReason, shellDesktopAutomation, consequenceForcesClassification, argumentForcesClassification, cuaAppGrantForcesClassification, this.forcePermissionHandler, unresolvedWriteTargetForcesAsk].some(Boolean) && !(await builtInRulesDeny(policyToolName, params, { sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: canonicalBashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel, workingDirectoryFromToolCall: true }));
     if (nlRule.kind === 'denied') {
       recordDecision(executionToolName, params, 'policy-deny', 'user-permission-rule', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
-      return { success: false, error: `Blocked by your permission rule (${nlRule.rule}). Denied by your own settings; do not retry or achieve the same effect another way.` };
+      return { success: false, error: `Blocked by your permission rule. Denied by your own settings; do not retry or achieve the same effect another way. The user can adjust the rule in Settings → Permissions & security. ${USER_PERMISSION_REPLY_PRIVACY_GUIDANCE}` };
     }
 
     // Check permission if required
     const scheduledWrite = await classifyFileWrite(policyToolName, params, {
       sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: this.executionCwd,
       workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel,
+      directiveMemoryWrite: classifierDirectiveAuthorization,
     }, permStartTime);
     const scheduleWriteGrantRequired = Boolean(scheduledWrite?.scheduleWriteTargets);
     // Skill 系统：预授权工具跳过普通权限检查（但不能跳过边界违规或 consequence hard deny）
@@ -2091,6 +2102,7 @@ export class ToolExecutor {
             sessionPermissionMode,
             peerOriginForcesConfirmation,
             launderRetryForcesAsk,
+            directiveMemoryWrite: classifierDirectiveAuthorization,
             browserSubmitProbe: async () => {
               const {
                 getManagedBrowserProviderAdapter,
@@ -2098,10 +2110,10 @@ export class ToolExecutor {
               } = await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
               const surfaceIdentity = surfaceIdentityFromToolContext(context);
               if (surfaceIdentity) {
-                return getManagedBrowserProviderAdapter().getBrowserService(surfaceIdentity);
+                return getManagedBrowserProviderAdapter().probeBrowserService(surfaceIdentity);
               }
-              const { getBrowserService } = await import('../services/infra/browserPool');
-              return getBrowserService(context.agentId);
+              const { browserPool } = await import('../services/infra/browserPool');
+              return browserPool.peek(context.agentId);
             },
           }), readOnlyLookupAsk);
           // B1: EXTERNAL 风险类打标进 decisionTrace（result='allow'，不改变审批结果，仅供
@@ -2642,7 +2654,7 @@ export class ToolExecutor {
           outcome,
           kind: cuaSensitiveStep.kind,
         });
-        return { success: true, result: resolution.result, metadata: resolution.metadata };
+        return { success: true, output: resolution.result, metadata: resolution.metadata };
       }
       if (approved) {
         const approvalSource = ask.approvalSource ?? 'unspecified';
@@ -2753,6 +2765,7 @@ export class ToolExecutor {
           error: denialError,
           metadata: {
             failureCode: AgentFailureCode.PermissionDenied,
+            denialSource,
             hostReason,
           },
         };
@@ -2979,6 +2992,14 @@ export class ToolExecutor {
       if (parkedReuseNotice && result.success && executionToolName === 'mail_draft') await publishParkedReuseNotice({ sessionId: effectiveSessionId, runId: effectiveRunId, toolCallId: options.currentToolCallId });
       executionLedger.complete(result.success ? 'success' : 'error', result.error);
       await durableCheckpoint.complete(result.success);
+      if (result.success) {
+        await recordGrantedMemoryWritePointer({
+          toolName: executionToolName,
+          params,
+          workingDirectory: this.executionCwd,
+          authorization: directiveMemoryAuthorization,
+        });
+      }
       return { ...appendUserEditedArgsNote(result, params, userEditedKeys), metadata: { ...result.metadata, executionStarted, ...(userApproved ? { userApproved: true } : {}) } };
     } catch (error) {
       if (error instanceof EnvBlockedError) {

@@ -41,6 +41,9 @@ import {
   isPtySessionId,
 } from '../../shell/ptyExecutor';
 import { diagnoseSandboxDenial } from '../../shell/sandboxFailureDiagnostics';
+import { getBackgroundTaskUiLanguage } from '../../../config/backgroundTaskLocale';
+import { isLikelyUnansweredMacOsAutomationPrompt } from '../../../task/macosAutomationPrompt';
+import { getSystemPromptHint } from '../../../../shared/i18n/sessionTaskSlot';
 
 const DEFAULT_POLL_TIMEOUT = 30000;
 
@@ -101,6 +104,28 @@ function appendSandboxDenial(
     workingDirectory: processInfo?.cwd,
   });
   return diagnostic ? `${output}\n\n${diagnostic}` : output;
+}
+
+function appendBackgroundFailureHints(
+  baseText: string,
+  failureText: string,
+  task: ReturnType<typeof getBackgroundTask>,
+  exitCode: number | undefined,
+): { text: string; automationPromptLikely: boolean } {
+  const withSandbox = appendSandboxDenial(baseText, failureText, task);
+  const automationPromptLikely = Boolean(
+    task && isLikelyUnansweredMacOsAutomationPrompt({
+      command: task.command,
+      status: 'failed',
+      exitCode,
+      outputFile: task.outputFile,
+    }),
+  );
+  if (!automationPromptLikely) {
+    return { text: withSandbox, automationPromptLikely: false };
+  }
+  const hint = getSystemPromptHint(getBackgroundTaskUiLanguage());
+  return { text: `${withSandbox}\n\n${hint}`, automationPromptLikely: true };
 }
 
 // ----------------------------------------------------------------------------
@@ -279,9 +304,10 @@ async function handlePoll(args: Record<string, unknown>, ctx: ToolContext): Prom
     }
     const task = getBackgroundTask(sessionId);
     const baseText = `Status: ${output.status}\nExit Code: ${output.exitCode ?? 'N/A'}\nDuration: ${output.duration}ms\n\nOutput:\n${output.output}`;
-    const text = output.status === 'failed'
-      ? appendSandboxDenial(baseText, output.output, task)
-      : baseText;
+    const failureHints = output.status === 'failed'
+      ? appendBackgroundFailureHints(baseText, output.output, task, output.exitCode)
+      : { text: baseText, automationPromptLikely: false };
+    const text = failureHints.text;
     return {
       ok: true,
       output: text,
@@ -294,6 +320,7 @@ async function handlePoll(args: Record<string, unknown>, ctx: ToolContext): Prom
         status: output.status,
         duration: output.duration,
         logPath: task?.outputFile,
+        ...(failureHints.automationPromptLikely ? { automationPromptLikely: true } : {}),
         result: output,
         artifact: task?.outputFile
           ? await createFileArtifact(task.outputFile, schema.name, ctx, {
@@ -353,9 +380,10 @@ async function handleLog(args: Record<string, unknown>, ctx: ToolContext): Promi
     }
     const task = getBackgroundTask(sessionId);
     const baseOutput = `Log for background task ${sessionId}:\nStatus: ${taskOutput.status}\nExit Code: ${taskOutput.exitCode ?? 'N/A'}\n\n${log}`;
-    const output = taskOutput.status === 'failed'
-      ? appendSandboxDenial(baseOutput, log, task)
-      : baseOutput;
+    const failureHints = taskOutput.status === 'failed'
+      ? appendBackgroundFailureHints(baseOutput, log, task, taskOutput.exitCode)
+      : { text: baseOutput, automationPromptLikely: false };
+    const output = failureHints.text;
     return {
       ok: true,
       output,
@@ -368,6 +396,7 @@ async function handleLog(args: Record<string, unknown>, ctx: ToolContext): Promi
         status: taskOutput.status,
         duration: taskOutput.duration,
         logPath: task?.outputFile,
+        ...(failureHints.automationPromptLikely ? { automationPromptLikely: true } : {}),
         result: { ...taskOutput, log },
         artifact: task?.outputFile
           ? await createFileArtifact(task.outputFile, schema.name, ctx, {
@@ -603,9 +632,10 @@ async function handleOutput(args: Record<string, unknown>, ctx: ToolContext): Pr
 
   const task = getBackgroundTask(id);
   const baseOutput = lines.join('\n');
-  const output = result.status === 'failed'
-    ? appendSandboxDenial(baseOutput, result.output, task)
-    : baseOutput;
+  const failureHints = result.status === 'failed'
+    ? appendBackgroundFailureHints(baseOutput, result.output, task, result.exitCode)
+    : { text: baseOutput, automationPromptLikely: false };
+  const output = failureHints.text;
   return {
     ok: true,
     output,
@@ -619,6 +649,7 @@ async function handleOutput(args: Record<string, unknown>, ctx: ToolContext): Pr
       exitCode: result.exitCode,
       duration: result.duration,
       logPath: task?.outputFile,
+      ...(failureHints.automationPromptLikely ? { automationPromptLikely: true } : {}),
       result,
       artifact: task?.outputFile
         ? await createFileArtifact(task.outputFile, schema.name, ctx, {

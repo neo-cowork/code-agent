@@ -2,6 +2,7 @@
 // Settings namespace translations (en) — 装配器（分域模块见 enSettingsCore/Models/Work/System）
 // ============================================================================
 
+import { enAdminSettings } from './adminSettings';
 import { enSettingsCore } from './enSettingsCore';
 import { enSettingsModels } from './enSettingsModels';
 import { enSettingsWork } from './enSettingsWork';
@@ -18,6 +19,7 @@ export const enSettings = {
     searchPlaceholder: 'Search settings...',
     searchNoResults: 'No matching settings',
   ...enSettingsCore,
+  admin: enAdminSettings,
   ...enSettingsModels,
   ...enSettingsWork,
   ...enSettingsSystem,

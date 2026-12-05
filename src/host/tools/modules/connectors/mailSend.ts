@@ -18,7 +18,7 @@ import type {
 import { getConnectorRegistry } from '../../../connectors';
 import { MAILBOX_CONNECTOR_ID } from '../../../../shared/constants';
 import { formatConnectorUnavailableMessage } from './connectorStatusText';
-import { accountNotConnected, chooseMailRoute, mailboxFailure, readDirectMailbox } from './mailboxRoute';
+import { accountNotConnected, chooseMailRoute, isMailForwardSession, mailboxFailure, readDirectMailbox } from './mailboxRoute';
 import { createFailedReceiptArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
 import {
   appleScriptFailureForDisplay,
@@ -170,9 +170,18 @@ async function executeMailSend(
   onProgress?.({ stage: 'starting', detail: schema.name });
 
   const direct = await readDirectMailbox();
-  const route = chooseMailRoute(direct, args.from);
+  // A forwarded mail's result goes back out from the mailbox it came in on, never the Mail app's account.
+  const forwardSession = isMailForwardSession(ctx.sessionId);
+  const route = chooseMailRoute(direct, args.from, forwardSession);
   if (route.kind === 'direct') return executeDirectMailboxSend(args, ctx);
   if (route.kind === 'not_connected') return accountNotConnected(route, 'from');
+  if (forwardSession) {
+    return {
+      ok: false,
+      code: 'ACCOUNT_NOT_CONNECTED',
+      error: 'This task came in by mail, and its mail can only be sent from the mailbox it came in on, which is not connected now. Nothing was sent. That mailbox can be connected again on the Connectors page.',
+    };
+  }
   const from = typeof args.from === 'string' ? args.from.trim() : '';
   if (from) {
     // The Mail app always sends from its own default account; sending anyway would put another

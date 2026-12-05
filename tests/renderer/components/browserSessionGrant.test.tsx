@@ -7,7 +7,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
+import { HostReasonCode, type PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
 
 const storeState = vi.hoisted(() => ({
   request: null as ContractPermissionRequest | null,
@@ -88,6 +88,48 @@ describe('browser session card', () => {
         cleanup();
       }
     }
+  });
+
+  it.each(['zh', 'en'] as const)('%s explains detected POST form submission and destination without offering session grant', (language) => {
+    storeState.language = language;
+    storeState.request = {
+      id: `browser-post-${language}`,
+      tool: 'Browser',
+      type: 'command',
+      timestamp: 1,
+      details: {
+        action: 'click',
+        browserSessionGrant: { target: null, previousOrigins: [] },
+      },
+      decisionTrace: {
+        toolName: 'Browser',
+        finalOutcome: 'ask',
+        totalDurationMs: 36,
+        steps: [
+          {
+            layer: 'permission_classifier',
+            rule: 'browser_computer_consequence',
+            result: 'ask',
+            reason: {
+              code: HostReasonCode.DecisionClassifier,
+              modelText: 'Browser click submits a form (POST to 127.0.0.1:58043) and requires confirmation: browser_action.click',
+            },
+            durationMs: 29,
+            timestamp: 1,
+          },
+        ],
+      },
+    };
+    const { container } = render(<PermissionCard />);
+    const reason = screen.getByTestId('browser-session-reason');
+    expect(reason.textContent).toContain('127.0.0.1:58043');
+    expect(reason.textContent).toContain('POST');
+    expect(reason.textContent).not.toContain('无法确认当前网站');
+    expect(reason.textContent).not.toContain('could not be confirmed');
+    expect(container.textContent).not.toContain('browser_action.click');
+    expect(screen.getByRole('button', { name: /允许一次|Allow once/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /拒绝|Deny/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /本次对话允许|Allow for this session/ })).toBeNull();
   });
 
 });

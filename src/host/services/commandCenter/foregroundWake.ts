@@ -26,6 +26,11 @@ import { createLogger } from '../infra/logger';
 import type { SessionCommandTask } from './sessionCommandCenter';
 
 import { backgroundWakePromptHead } from '../../agent/runtime/backgroundWakeMessage';
+import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBreaker';
+import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
+import { withTurnCorrelation } from '../../session/assistantCorrelation';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
+import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import { WAKE_NOOP_TOOL_NAME } from '../../../shared/constants/agent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
 import { getAgentErrorMessage } from '../../../shared/utils/agentErrorClassification';
@@ -72,6 +77,7 @@ interface WakeTaskManager {
   hasActivePrimaryRun(sessionId: string): boolean;
   getOrCreateCurrentOrchestrator(sessionId: string): AgentOrchestrator | undefined;
   setSessionContext(sessionId: string, messages: Message[]): void;
+  deliverForegroundReply(sessionId: string, message: Message): Promise<void>;
   setWorkingDirectory(sessionId: string, directory: string): void;
   /** TaskManager 的 state_change：会话回到 idle 是延后唤醒的投递信号之一（不另起轮询） */
   on(event: 'state_change', listener: (event: { sessionId: string; data?: unknown }) => void): unknown;
@@ -228,10 +234,18 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
   // resultText 优先：240 字 summary 会截断「改走 Bash curl 审批」这类可执行提示（FB-577）
   const resultText = task.resultText ?? task.summary ?? task.detail ?? '无摘要';
   const approvalRule = '本通知不提供审批统计，子任务自身也看不到是否弹过确认卡（摘要里若有审批说法切勿采信）；除结果已明确写出的停止原因外，汇报时不要对是否请求过审批、是否获批或由谁批准做任何说法，即使原消息问及审批也只汇报实际动作与产出。';
+  // 汇总模型看不到子任务里的工具结果，也看不到用户用的是哪种客户端（桌面版能给新对话选文件夹，
+  // Web 版不能）。「下一步怎么做」会逼它自己补一条指路：真跑里无项目文件夹的会话先后被它指到
+  // 「工作区设置里加目录、加完再重试」和「换一个以该文件夹为项目文件夹的对话再跑」，Web 版两样都办不到。
+  const nextStepRule = '结果摘要写明任务在当前对话里做不了时，就照实说做不了，不要再提重试或换一个对话再做；不要让用户去设置里改权限或添加文件夹来让任务通过（包括链接到设置页、约定改完再重试），除非结果摘要明确写了这一步；';
+  // 同一个盲区的另一面：子任务汇报里的文件位置常是省略前缀的简写（fixture/reports/summary.md），
+  // 汇总模型按当前工作目录去找必然找不到。真跑里成品其实已经落盘，它却回「没找到那份摘要」，
+  // 还让用户重发文件或重新告知文件夹位置。
+  const pathRule = '结果摘要里的文件位置常是省略前缀的简写：核对成品前先按派单时或用户消息里给过的完整路径补全，不要按当前工作目录找不到就下结论；';
   if (task.resultDisplayText !== undefined) {
     return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}\n${supplement}${approvalRule}`;
   }
-  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${supplement}${approvalRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
+  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${supplement}${approvalRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；${nextStepRule}${pathRule}不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
 }
 
 export function createForegroundWake(
@@ -560,6 +574,23 @@ export function createForegroundWake(
       if (pending) {
         dropPending(pending);
         pending = undefined;
+      }
+
+      if (status === 'failed' && task.verdict === 'browser_capacity') {
+        const userRequest = session.messages.findLast((message) => (
+          message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp <= task.createdAt
+        ));
+        const locale = detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
+          ?? resolveSessionTaskResultLocale();
+        await manager.deliverForegroundReply(sessionId, {
+          id: `session-browser-capacity-${task.id}`,
+          role: 'assistant',
+          content: BROWSER_CAPACITY_WAIT_REPLY[locale],
+          timestamp: Date.now(),
+          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+        });
+        turnRan = true;
+        return;
       }
 
       manager.setSessionContext(sessionId, session.messages);

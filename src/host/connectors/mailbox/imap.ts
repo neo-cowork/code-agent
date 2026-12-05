@@ -36,6 +36,8 @@ interface MailboxListedMessage {
   from: string;
   dateMs: number | null;
   seen: boolean;
+  /** Message-ID header from the envelope ('' when the server gives none). */
+  messageId: string;
 }
 
 interface MailboxListResult {
@@ -188,6 +190,7 @@ export async function listInbox(
         from: addressText(envelope?.from),
         dateMs: date && !Number.isNaN(date.getTime()) ? date.getTime() : null,
         seen: Boolean(msg.flags?.has('\\Seen')),
+        messageId: envelope?.messageId ?? '',
       });
     }
     scanned.sort((left, right) => right.uid - left.uid);

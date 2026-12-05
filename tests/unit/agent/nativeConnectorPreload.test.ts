@@ -5,11 +5,19 @@ const mocks = vi.hoisted(() => ({
   enabledNative: [] as string[],
   runAppleScript: vi.fn(async () => 'Work\nPersonal'),
 }));
-// 日历自 #3483 走原生 EventKit 桥（不再走 osascript），在桥边界放假桥。
 const { fake } = await vi.hoisted(async () => ({ fake: (await import('../connectors/fakeCalendarBridge')).createFakeCalendarBridge() }));
 vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', async (orig) => ({
   ...(await orig<object>()),
-  resolveShellBridgeClientFromEnv: () => fake.client,
+  resolveShellBridgeClientFromEnv: () => ({
+    async post<T>(path: string, body?: Record<string, unknown>): Promise<T> {
+      if (path === '/v1/passive/automation'
+        && (body?.targetBundleId === AUTOMATION_BUNDLE_IDS.mail
+          || body?.targetBundleId === AUTOMATION_BUNDLE_IDS.reminders)) {
+        return { code: 0 } as T;
+      }
+      return fake.client.post<T>(path, body);
+    },
+  }),
 }));
 
 vi.mock('../../../src/host/services/infra/logger', () => ({
@@ -45,6 +53,7 @@ import type { ToolModule } from '../../../src/host/protocol/tools';
 import { remindersCreateSchema } from '../../../src/host/tools/modules/connectors/remindersCreate.schema';
 import { mailDraftSchema } from '../../../src/host/tools/modules/connectors/mailDraft.schema';
 import { calendarCreateEventSchema } from '../../../src/host/tools/modules/connectors/calendarCreateEvent.schema';
+import { AUTOMATION_BUNDLE_IDS } from '../../../src/shared/constants/envAssist';
 
 const ALL = ['reminders', 'mail', 'calendar'];
 const PROMPT = '帮我加一个明天的提醒，再起草一封邮件草稿，再建一个日历日程';
@@ -105,7 +114,10 @@ describe.skipIf(!darwin)('native connector preload from enabledNative', () => {
 
   it('enabled + ready: write tools are preloaded without a composer selection', async () => {
     enable(ALL);
-    for (const id of ALL) await getConnectorRegistry().get(id)!.execute('probe_access', {});
+    for (const id of ALL) {
+      const result = await getConnectorRegistry().get(id)!.execute('probe_access', {});
+      expect(result.data).toMatchObject({ readiness: 'ready' });
+    }
 
     const names = getDeferredToolsToPreloadForTurn(turn(PROMPT));
     expect(names).toEqual(expect.arrayContaining(['reminders_create', 'mail_draft', 'calendar_create_event']));
