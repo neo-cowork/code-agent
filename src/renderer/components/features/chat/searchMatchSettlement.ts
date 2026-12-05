@@ -6,6 +6,7 @@ import type { RefObject } from 'react';
 import type { VirtuosoHandle } from 'react-virtuoso';
 import type { TraceTurn } from '@shared/contract/trace';
 import type { SearchMatch } from './ChatSearchBar';
+import { locateSearchMatch } from './searchMatchIdentity';
 
 export interface SearchMatchSettlementArgs {
   activeMatch: SearchMatch;
@@ -43,9 +44,11 @@ const MOUNT_WAIT_FRAMES = 240;
 export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () => void {
   const { activeMatch, turns, readTurns, virtuosoRef, scrollerElementRef } = args;
   const signatureAtStart = turnsSignature(turns);
-  // 目标轮按 turnId 在起始快照里定位：命中可能是上一版投影扫出来的，前插更早的轮次后下标已偏移
-  const targetTurnIndex = turns.findIndex((turn) => turn.turnId === activeMatch.turnId);
+  // 目标轮按命中的稳定身份（消息 id + 节点 id）在起始快照里现查：命中可能是上一版投影扫出来的，前插更早的
+  // 消息后下标与轮 id（turn-N）都已重排。快照内的轮 id 只在本次 settlement 里用，投影一变签名就作废。
+  const targetTurnIndex = locateSearchMatch(turns, activeMatch)?.turnIndex ?? -1;
   if (targetTurnIndex < 0) return () => undefined;
+  const targetTurnId = turns[targetTurnIndex].turnId;
   let remainingFrames = 90;
   let mountWaitFrames = MOUNT_WAIT_FRAMES;
   let stillFrames = 0;
@@ -82,7 +85,7 @@ export function startSearchMatchSettlement(args: SearchMatchSettlementArgs): () 
     args.followFlagRef.current = false;
     const scroller = scrollerElementRef.current;
     const revealEl = scroller ? args.findRevealElement?.(scroller) ?? null : null;
-    const targetEl = revealEl ?? (scroller ? args.findTurnElement(scroller, activeMatch.turnId) : null);
+    const targetEl = revealEl ?? (scroller ? args.findTurnElement(scroller, targetTurnId) : null);
     if (scroller && targetEl) {
       const targetTop = targetEl.getBoundingClientRect().top;
       const still = targetEl === lastTarget

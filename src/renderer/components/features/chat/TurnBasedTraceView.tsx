@@ -16,6 +16,7 @@ import { TurnRail } from './TurnRail';
 import { useTurnRailJump } from './useTurnRailJump';
 import { startSearchMatchSettlement } from './searchMatchSettlement';
 import { findSearchToolRevealElement, SearchToolRevealProvider } from './searchToolReveal';
+import { searchMatchKey, turnSearchMatchFlags } from './searchMatchIdentity';
 import { isScrollerNearBottom, revealTurnEnd, scheduleAfterLayout, startBottomSettlement, isContentHiddenBelow, useListResizeFollow, useScrollGeometryChange, useSessionEntryScroll, useToastReserveBottomKeep } from './useSessionEntryScroll';
 export { isScrollerNearBottom } from './useSessionEntryScroll';
 import { useAppStore } from '../../../stores/appStore';
@@ -694,8 +695,8 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   }, [projection.turns, scrollerElement, updateFollowedOutputTurnId]);
 
   // Scroll to active search match when it changes.
-  // 以命中的稳定身份（turnId + 节点 id + offset）判重：搜索栏带词打开时会用同一命中的新数组回写，
-  // 不能因此取消在途 settlement（也不能重发——命中没变）；前插更早的轮次只让下标后移，也不算换命中。
+  // 以命中的稳定身份（消息 id + 节点 id + offset，见 searchMatchIdentity）判重：搜索栏带词打开时会用同一命中的新数组回写，
+  // 不能因此取消在途 settlement（也不能重发——命中没变）；前插更早的消息只让下标、轮 id 重排，也不算换命中。
   // 取消只发生在命中换了（activeDisplayScrollCancelRef 先取消旧的）或组件卸载时。
   // Clearing the match list resets the cursor: the same match must scroll again
   // after search is re-armed, instead of being swallowed as a duplicate.
@@ -713,7 +714,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     }
     const activeMatch = searchMatches[activeMatchIndex];
     if (!activeMatch) return;
-    const activeKey = `${activeMatch.turnId}:${activeMatch.nodeId}:${activeMatch.offset}`;
+    const activeKey = searchMatchKey(activeMatch);
     if (activeKey === prevActiveMatchRef.current) return;
     prevActiveMatchRef.current = activeKey;
     keepActiveOutputVisibleRef.current = false;
@@ -1075,9 +1076,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       const isLast = index === getLastConversationTurnIndex(projection.turns);
       const isStreaming = !turn.standalone && index === projection.activeTurnIndex;
       const shouldFollowOutput = index === outputFollowTurnIndex;
-      const hasSearchMatch = searchMatches.some(m => m.turnId === turn.turnId);
-      const activeMatch = searchMatches.length > 0 ? searchMatches[activeMatchIndex] : undefined;
-      const isActiveMatchTurn = activeMatch?.turnId === turn.turnId;
+      const { hasSearchMatch, isActiveMatchTurn } = turnSearchMatchFlags(turn, searchMatches, activeMatchIndex);
       const exposesSessionRuntime = isLast || isStreaming;
       const previousTurn = index > 0 ? projection.turns[index - 1] : null;
 

@@ -19,13 +19,18 @@ import { formatRelativeTime } from '../../../utils/i18nTime';
 import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPrompt';
 import { formatSkillStatusText, isSkillStatusMessage } from './MessageBubble/SkillStatusMessage';
 import { filterSystemTags } from './MessageBubble/messageContentParts';
+import { createSearchMatch, resolveActiveMatchIndex } from './searchMatchIdentity';
 
 export interface SearchMatch {
-  /** 渲染位置：只用于取当前这一版投影里的元素，前插更早的轮次后会整体后移 */
+  /** 扫描那一版投影里的位置，只作记录：前插更早的消息后整体后移，任何地方都不拿它找命中 */
   turnIndex: number;
   nodeIndex: number;
-  /** 命中的稳定身份：轮 id + 节点 id（由消息 id / 工具调用 id 派生，不随前插、重建变化） */
-  turnId: string;
+  /**
+   * 命中的稳定身份（与 offset 一起，见 searchMatchIdentity.ts）：持久化消息 id（node.messageId，
+   * 不由消息投影出的节点为空串）+ 节点 id（projectTurns 用消息 id 与工具调用 id / 正文块序号拼成）。
+   * 不含投影的轮 id——普通轮的 turnId 是位置序号 turn-N，前插后会重编号。
+   */
+  messageId: string;
   nodeId: string;
   /** character offset within node content */
   offset: number;
@@ -72,10 +77,11 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
   const seedMatchRef = useRef(seedMatch);
   seedMatchRef.current = seedMatch;
   const consumedSeedMatchRef = useRef<SearchMatch | undefined>(undefined);
-  // 同一会话同一查询词的重扫（水合重建投影、新消息追加、前插更早的轮次）按稳定身份保留当前命中：
-  // 此前一律回到第 1 条（侧栏跳转刚落到的命中 6ms 后被换成第一处），按下标找会在前插后改指到别的轮（PR#4136 I1）。
-  const activeMatchRef = useRef<SearchMatch | undefined>(undefined);
-  activeMatchRef.current = matches[activeIndex];
+  // 同一会话同一查询词的重扫（水合重建投影、新消息追加、向上加载更早的消息）按稳定身份（消息 id + 节点 id
+  // + offset）找回当前命中：此前一律回到第 1 条（侧栏跳转刚落到的命中 6ms 后被换成第一处）；按下标或
+  // 轮 id 找都会在前插后对不上（PR#4136 I1）。命中所在的消息真没了才落到它后面最近的一处。
+  const scannedRef = useRef({ matches, activeIndex });
+  scannedRef.current = { matches, activeIndex };
   const lastScanKeyRef = useRef('');
 
   // Cross-session search state
@@ -129,7 +135,7 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
         while (offset < content.length) {
           const idx = content.indexOf(lowerQuery, offset);
           if (idx === -1) break;
-          newMatches.push({ turnIndex, nodeIndex, turnId: turn.turnId, nodeId: node.id, offset: idx, length: lowerQuery.length });
+          newMatches.push(createSearchMatch(node, turnIndex, nodeIndex, idx, lowerQuery.length));
           offset = idx + lowerQuery.length;
         }
       });
@@ -137,14 +143,13 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
 
     let initialIndex = 0;
     const seed = seedMatchRef.current;
-    const current = activeMatchRef.current;
+    const scanned = scannedRef.current;
+    const current = scanned.matches[scanned.activeIndex];
     if (seed && consumedSeedMatchRef.current !== seed && newMatches.length > 0) {
       consumedSeedMatchRef.current = seed;
-      const seeded = newMatches.findIndex((m) => m.turnId === seed.turnId && m.nodeId === seed.nodeId);
-      if (seeded >= 0) initialIndex = seeded;
+      initialIndex = Math.max(0, resolveActiveMatchIndex(newMatches, seed));
     } else if (isRescan && current) {
-      const kept = newMatches.findIndex((m) => m.turnId === current.turnId && m.nodeId === current.nodeId && m.offset === current.offset);
-      if (kept >= 0) initialIndex = kept;
+      initialIndex = Math.max(0, resolveActiveMatchIndex(newMatches, current, scanned));
     }
 
     setMatches(newMatches);

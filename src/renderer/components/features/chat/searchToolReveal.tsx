@@ -2,6 +2,7 @@ import React, { createContext, useContext, useMemo } from 'react';
 import type { TraceTurn } from '@shared/contract/trace';
 import { getTraceNodeSearchText } from '../../../utils/sessionSearchJump';
 import type { SearchMatch } from './ChatSearchBar';
+import { locateSearchMatch } from './searchMatchIdentity';
 
 interface SearchToolReveal {
   toolCallId: string;
@@ -15,8 +16,9 @@ function resolveSearchToolReveal(
   activeMatch: SearchMatch | undefined,
 ): SearchToolReveal | null {
   if (!activeMatch) return null;
-  // 按稳定身份找节点：matches 可能还是上一版投影扫出来的（前插后下标已偏移），按下标会揭示到别的卡
-  const node = turns.find((turn) => turn.turnId === activeMatch.turnId)?.nodes.find((n) => n.id === activeMatch.nodeId);
+  // 按稳定身份（消息 id + 节点 id）在当前投影里找节点：matches 可能还是上一版投影扫出来的，
+  // 前插更早的消息后下标与轮 id（turn-N）都已重排，按它们找会揭示到别的卡
+  const node = locateSearchMatch(turns, activeMatch)?.node;
   const toolCallId = node?.toolCall?.id;
   if (!toolCallId) return null;
   const length = typeof activeMatch.length === 'number' && activeMatch.length > 0 ? activeMatch.length : 0;
