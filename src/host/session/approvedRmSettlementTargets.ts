@@ -1,4 +1,5 @@
 import { lstatSync } from 'node:fs';
+import type { DeletePrivacyFolder } from '../../shared/contract/backgroundTask';
 import { BACKGROUND_TASK_MAX_LEFTOVER_PATHS } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
 
@@ -8,6 +9,7 @@ const logger = createLogger('ApprovedRmSettlementTargets');
 interface RunTargets {
   files: Set<string>;
   directories: Set<string>;
+  privacyBlockedFiles?: Map<string, DeletePrivacyFolder>;
 }
 
 const targetsBySession = new Map<string, Map<string | undefined, RunTargets>>();
@@ -52,6 +54,22 @@ export function recordApprovedRmSettlementTargets(
   });
 }
 
+export function recordApprovedRmPrivacyDenial(
+  sessionId: string,
+  runId: string,
+  denial: { path: string; folder: DeletePrivacyFolder; diagnostic: string },
+): void {
+  const runs = targetsBySession.get(sessionId) ?? new Map<string | undefined, RunTargets>();
+  const targets: RunTargets = runs.get(runId) ?? { files: new Set<string>(), directories: new Set<string>() };
+  targets.privacyBlockedFiles ??= new Map();
+  if (targets.privacyBlockedFiles.size < BACKGROUND_TASK_MAX_LEFTOVER_PATHS) {
+    targets.privacyBlockedFiles.set(denial.path, denial.folder);
+  }
+  runs.set(runId, targets);
+  targetsBySession.set(sessionId, runs);
+  logger.info(denial.diagnostic, { sessionId, runId, cause: 'filesAndFolders' });
+}
+
 export function hasApprovedRmSettlementTargets(sessionId: string, runId?: string): boolean {
   return targetsBySession.get(sessionId)?.has(runId) ?? false;
 }
@@ -62,13 +80,14 @@ export function takeApprovedRmLeftovers(
   runId: string | undefined,
   entry: 'web' | 'desktop' | 'delegated',
   check: boolean,
-): string[] {
+): { leftoverPaths: string[]; deletePrivacyFolder?: DeletePrivacyFolder } {
   const runs = targetsBySession.get(sessionId);
   const targets = runs?.get(runId);
-  if (!targets) return [];
+  if (!targets) return { leftoverPaths: [] };
   runs?.delete(runId);
   if (!runs?.size) targetsBySession.delete(sessionId);
-  const leftovers = check ? [...targets.files, ...targets.directories].filter((path) => {
+  const candidates = new Set([...targets.files, ...(targets.privacyBlockedFiles?.keys() ?? []), ...targets.directories]);
+  const leftovers = check ? [...candidates].filter((path) => {
     try {
       lstatSync(path);
       return true;
@@ -78,5 +97,7 @@ export function takeApprovedRmLeftovers(
     }
   }) : [];
   logger.info('Approved rm settlement targets consumed', { sessionId, runId, entry, checked: check, leftoverCount: leftovers.length });
-  return leftovers;
+  const deletePrivacyFolder = leftovers.slice(0, BACKGROUND_TASK_MAX_LEFTOVER_PATHS)
+    .map((path) => targets.privacyBlockedFiles?.get(path)).find((folder) => folder !== undefined);
+  return { leftoverPaths: leftovers, ...(deletePrivacyFolder ? { deletePrivacyFolder } : {}) };
 }
