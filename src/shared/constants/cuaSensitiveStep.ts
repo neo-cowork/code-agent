@@ -21,3 +21,35 @@ export const CUA_SENSITIVE_BUTTON_WORDS: ReadonlyArray<{
   { kind: 'verification_code', cjk: ['验证码'], latin: ['verification', '2FA', 'OTP'] },
   { kind: 'password', cjk: ['密码'], latin: ['password'] },
 ];
+
+const SENSITIVE_STEP_REPORTS = {
+  en: {
+    payment: ['You completed the payment yourself. Neo did not click the payment button.', 'The payment step was skipped. Neo did not click the payment button.'],
+    password: ['You completed the password step yourself. Neo did not perform it.', 'The password step was skipped. Neo did not perform it.'],
+    verification_code: ['You completed the verification code step yourself. Neo did not perform it.', 'The verification code step was skipped. Neo did not perform it.'],
+    generic: ['You completed this step yourself. Neo did not perform it.', 'This step was skipped. Neo did not perform it.'],
+  },
+  zh: {
+    payment: ['你亲手完成了付款。Neo 没有点击付款按钮。', '付款步骤已跳过。Neo 没有点击付款按钮。'],
+    password: ['你亲手完成了密码步骤。Neo 没有执行这一步。', '密码步骤已跳过。Neo 没有执行这一步。'],
+    verification_code: ['你亲手完成了验证码步骤。Neo 没有执行这一步。', '验证码步骤已跳过。Neo 没有执行这一步。'],
+    generic: ['你亲手完成了这一步。Neo 没有执行它。', '这一步已跳过。Neo 没有执行它。'],
+  },
+} as const;
+
+export function formatCuaSensitiveStepReport(
+  locale: 'zh' | 'en',
+  kind: unknown,
+  outcome: 'done_by_user' | 'skipped',
+): string {
+  const step = kind === 'payment' || kind === 'password' || kind === 'verification_code' ? kind : 'generic';
+  return SENSITIVE_STEP_REPORTS[locale][step][outcome === 'done_by_user' ? 0 : 1];
+}
+
+/** Host-written hand-back reply of a background task: open windows add it as its own row, never as a model turn's reply. */
+export const CUA_HAND_BACK_REPLY_ID_PREFIX = 'session-task-sensitive-step-';
+
+export const CUA_HAND_BACK_REMAINING_WORK = {
+  en: 'The full request is still unfinished.',
+  zh: '这项请求尚未全部完成。',
+} as const;

@@ -1,7 +1,7 @@
 import { toolModelCallback } from './toolModelCallback';
 import { settleEnvBlockedTool, peekEnvBlockedNote } from './envBlockedTurn';
 import { getToolAttemptTrace, shouldFreezeNonReadWhileAwaitingUser, buildAwaitingUserBlockedResult, AWAITING_USER_FREEZE_NOTICE } from './toolAttemptTrace';
-import { publishEnvAssistToolNotice } from '../../permissions/envAssist/toolNotice';
+import { publishParkedEnvAssistNotice, publishToolEnvAssistNoticeOrPark } from './helperEnvBlock';
 import { buildConnectorToolFailureEvent } from './connectorScopeCard';
 import { emitBatchTerminatedToolResult, emitForceFinalSkippedToolResult } from './forceFinalSeal';
 import { mintDelegatedTurnOrigin, mintUserTurnOrigin } from '../messageOrigin';
@@ -72,7 +72,7 @@ import {
 import { registerArtifactRepairBlockedToolTurn } from './artifactRepairAdmission';
 import { maybeRepairArtifactContractEditAnchors } from './toolArtifactContractAnchors';
 import { handleModifiedArtifactValidation } from './toolArtifactValidationLifecycle';
-import { handleToolResultBookkeeping } from './toolResultLifecycle';
+import { handleToolResultBookkeeping, projectBrowserCapacityFailure } from './toolResultLifecycle';
 import {
   isWorkspaceDiscoveryMutationTool,
   trackFileMutationSideEffects,
@@ -889,7 +889,7 @@ export class ToolExecutionEngine {
               normalizedStructuredError: true,
             },
           }
-        : result;
+        : projectBrowserCapacityFailure(this.ctx, toolCall.name, result);
 
       const toolResult: ToolResult = {
         toolCallId: toolCall.id,
@@ -907,7 +907,7 @@ export class ToolExecutionEngine {
 
       // Awaited: the Jev advisory scan inside must settle before the result is
       // emitted (tool_call_end) or persisted, so its metadata is deterministic.
-      await publishEnvAssistToolNotice({ toolName: toolCall.name, result: toolResult, modelResult: normalizedResult, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent, signal: toolAbortController.signal });
+      await publishToolEnvAssistNoticeOrPark({ toolName: toolCall.name, toolCallId: toolCall.id, result: toolResult, modelResult: normalizedResult, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent, signal: toolAbortController.signal });
       await handleToolResultBookkeeping({
         ctx: this.ctx,
         contextAssembly: this.contextAssembly,
@@ -1177,7 +1177,7 @@ export class ToolExecutionEngine {
       if (settleEnvBlockedTool(error, { runId: this.ctx.runId, toolCallId: toolCall.id, markCancelled: () => this.ctx.control.markCancelled(), toolName: toolCall.name, args: toolCall.arguments, sessionId: this.ctx.sessionId })) {
         // The run parks with no tool result, so the card is the only thing the user sees: publish it from the blocker.
         // ponytail: synthetic not_authorized result — calendar and mail_draft park today (envBlockForToolFailure); the card target comes from the blocker.
-        await publishEnvAssistToolNotice({ toolName: toolCall.name, result: { success: false, metadata: { code: 'not_authorized' } }, sessionId: this.ctx.sessionId, runId: this.ctx.runId, parkedToolCallId: peekEnvBlockedNote(this.ctx.runId)?.toolCallId, onEvent: this.ctx.onEvent })
+        await publishParkedEnvAssistNotice({ error, toolName: toolCall.name, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent })
           .catch((cardError: unknown) => logger.warn('Env-assist card for a parked run failed to publish', { toolCallId: toolCall.id, error: cardError instanceof Error ? cardError.message : String(cardError) }));
       }
       // catch 错误处理已抽取为 handleToolExecutionError（行为不变）；watchdog.stop()

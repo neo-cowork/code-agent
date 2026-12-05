@@ -17,6 +17,7 @@ import type {
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { CLIENT_INSTANCE_ID_HEADER, CLIENT_INSTANCE_ID_QUERY } from '../../shared/ipc/clientInstance';
 import { getRendererInstanceId } from './rendererInstanceId';
+import { createBackgroundRunAdmissions } from './backgroundRunAdmissions';
 import { RENDERER_POLLING } from '../../shared/constants';
 import { createFolderBatchUpload } from './folderBatchUpload';
 import { createPermissionSnapshotRetention } from './permissionSnapshotRetention';
@@ -538,6 +539,7 @@ function getAuthHeaders(): Record<string, string> {
 export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
   // 事件监听器管理
   const listeners = new Map<string, Set<EventCallback>>();
+  const runAdmissions = createBackgroundRunAdmissions();
   let eventSource: EventSource | null = null;
   let sseRetryTimer: ReturnType<typeof setTimeout> | null = null;
   // ADR-010 #6: 跟踪 backend 分配的单调 event id；重连时作为 lastEventId 传回，
@@ -687,25 +689,20 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
         const clientMessageId = typeof arg === 'object' && arg !== null ? (arg as { clientMessageId?: string }).clientMessageId : undefined;
         let response: Response;
         try {
-          response = await fetch(`${baseUrl}/api/run`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              [CLIENT_INSTANCE_ID_HEADER]: getRendererInstanceId(),
-              ...getAuthHeaders(),
-            },
-            body: JSON.stringify({
-              prompt,
-              ...(clientMessageId ? { clientMessageId } : {}),
-              ...(sessionId ? { sessionId } : {}),
-              ...(attachments?.length ? { attachments } : {}),
-              ...(typeof searchEnabled === 'boolean' ? { searchEnabled } : {}),
-              ...(typeof thinkingEnabled === 'boolean' ? { thinkingEnabled } : {}),
-              ...(typeof effortLevel === 'string' ? { effortLevel } : {}),
-              ...(options ? { options } : {}),
-              ...(goal ? { goal } : {}),
-              ...(context ? { context } : {}),
-            }),
+          response = await runAdmissions.send(`${baseUrl}/api/run`, {
+            [CLIENT_INSTANCE_ID_HEADER]: getRendererInstanceId(),
+            ...getAuthHeaders(),
+          }, {
+            prompt,
+            ...(clientMessageId ? { clientMessageId } : {}),
+            ...(sessionId ? { sessionId } : {}),
+            ...(attachments?.length ? { attachments } : {}),
+            ...(typeof searchEnabled === 'boolean' ? { searchEnabled } : {}),
+            ...(typeof thinkingEnabled === 'boolean' ? { thinkingEnabled } : {}),
+            ...(typeof effortLevel === 'string' ? { effortLevel } : {}),
+            ...(options ? { options } : {}),
+            ...(goal ? { goal } : {}),
+            ...(context ? { context } : {}),
           });
         } catch (err) {
           // 网络层失败（无 HTTP 响应）：服务可能已死，交给连接监视器；
@@ -897,7 +894,9 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
             || channel === 'background:dismiss-terminal')
           && typeof bodyPayload === 'string'
         ) {
-          bodyPayload = { sessionId: bodyPayload };
+          bodyPayload = channel === 'background:move-to-background'
+            ? runAdmissions.handoffBody(bodyPayload)
+            : { sessionId: bodyPayload };
         }
         fetchOptions.body = JSON.stringify(bodyPayload);
       } else if (method === 'GET' && bodyArgs.length > 0 && typeof bodyArgs[0] === 'object') {

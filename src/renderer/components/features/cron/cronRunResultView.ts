@@ -1,6 +1,6 @@
 import type { CronUrgency } from '@shared/contract/sessionAutomation';
 import { readableCronRunText } from '@shared/cronRunMessage';
-import { isUserOnlyCronDenial } from '@shared/cronPermissionDenied';
+import { isCronPermissionDeniedMarker, isUserOnlyCronDenial } from '@shared/cronPermissionDenied';
 import { declaresCronUrgencyQuiet, isCronUrgency, parseUrgencyHeader } from '@shared/cronUrgency';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -10,6 +10,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Presentation only: unknown action results remain available in technical details. */
 export function cronRunResultView(value: unknown): {
   isAgentResult: boolean;
+  memoryOutcome?: 'saved' | 'declined';
   urgency?: CronUrgency;
   summaryText?: string;
   artifacts: string[];
@@ -45,6 +46,8 @@ export function cronRunResultView(value: unknown): {
     : undefined;
   return {
     isAgentResult: true,
+    memoryOutcome: value.memorySaved === true ? 'saved'
+      : isCronPermissionDeniedMarker(value.declinedMemorySave) ? 'declined' : undefined,
     urgency,
     summaryText,
     artifacts,

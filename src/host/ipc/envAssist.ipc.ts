@@ -1,4 +1,5 @@
 import type { CalendarSettingResult, EnvAssistNotice, EnvAssistActResult } from '../../shared/contract/envAssist';
+import { AUTOMATION_BUNDLE_IDS } from '../../shared/constants/envAssist';
 import { getRunInterruptCause } from '../../shared/contract/durableRun';
 import type { ModelProvider } from '../../shared/contract/model';
 import { getProviderDisplayName } from '../../shared/constants';
@@ -18,6 +19,7 @@ import { askCalendarOnce, enableCalendarReminder, recheckCalendarReminder, type 
 import { askCalendarFromClick, isCalendarNotice, settleCalendarGranted } from '../permissions/envAssist/calendarGrant';
 import type { CalendarAccess } from '../permissions/envAssist/probes/passiveProbes';
 import { readCuaHelperPermissionState, type CuaHelperPermissionState } from '../permissions/envAssist/cua/helperPermissionState';
+import { isHelperEnvBlocker } from '../permissions/envAssist/EnvBlockedError';
 import { cuaHelperProbe } from '../permissions/envAssist/probes/cuaHelperProbe';
 import { createShellPassiveBridge } from '../permissions/envAssist/probes/shellPassiveBridge';
 import type { ProbeResult, ReadOnlyProbe } from '../permissions/envAssist/probes/types';
@@ -123,10 +125,10 @@ function calendarOutcome(access: CalendarAccess): ProbeResult {
 
 // Notice targets are Neo's own ids (i18n keys); TCC needs the target app's bundle id.
 // Calendar is not an Apple-events target any more: it is EventKit's perm_calendars (one permission, see calendarGrant.ts).
-const AUTOMATION_BUNDLE_IDS: Readonly<Record<string, string>> = {
-  mail: 'com.apple.mail', reminders: 'com.apple.reminders',
-};
-const automationBundleId = (targetId: string | undefined) => (targetId ? AUTOMATION_BUNDLE_IDS[targetId] : undefined);
+const automationBundleId = (targetId: string | undefined): string | undefined =>
+  targetId && Object.hasOwn(AUTOMATION_BUNDLE_IDS, targetId)
+    ? AUTOMATION_BUNDLE_IDS[targetId as keyof typeof AUTOMATION_BUNDLE_IDS]
+    : undefined;
 
 function resolveGrantProbe(
   pane: string,
@@ -478,6 +480,15 @@ export const envResumeProbeFactory: EnvResumeProbeFactory = (block, scope) => {
   }
   // A runtime Neo installs itself resumes on the install state (passive, in-process).
   if (block.class === 'runtime_missing' && block.target === 'libreoffice') return libreOfficeResumeProbe(scope);
+  // Computer-control helper permissions resume on the helper's own passive state (never prompts, never connects).
+  if (isHelperEnvBlocker(block)) {
+    const pane = block.target === 'helperScreen' ? 'screenCapture' : 'accessibility';
+    const probe = cuaHelperProbe(readCuaHelperPermissionState, pane);
+    return async () => {
+      const { status } = await probe();
+      return status === 'granted' ? 'green' : status === 'unavailable' ? 'unavailable' : 'red';
+    };
+  }
   // Calendar runs (perm_calendars, and perm_automation runs parked before the switch) resume on the EventKit truth.
   if (block.target === 'calendar' && (block.class === 'perm_calendars' || block.class === 'perm_automation')) {
     const client = resolveShellBridgeClientFromEnv();

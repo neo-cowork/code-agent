@@ -81,6 +81,7 @@ class FakeTaskManager extends EventEmitter {
   emitAgentEventForSession = vi.fn();
   observeAgentEvents = vi.fn(() => () => undefined);
   setSessionContext = vi.fn();
+  deliverForegroundReply = vi.fn(async () => undefined);
   setWorkingDirectory = vi.fn();
 }
 
