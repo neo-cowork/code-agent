@@ -757,15 +757,15 @@ No UI or production code was changed (`git diff origin/main -- src/` is empty), 
   2. else `options?.timeoutMs !== undefined` → `options.timeoutMs`;
   3. otherwise → `DEFAULT_TIMEOUT` (`15_000`).
   On `execFileAsync` failure, logs a single `logger.warn('AppleScript execution failed', { permissionTarget, timeoutMs, elapsedMs, killed, signal })` where `elapsedMs` is `Date.now() - startedAt` measured immediately around process spawn (not a DB timestamp), without logging script lines, recipients, or subject, and rethrows the original error. All assertions in `tests/unit/connectors/appleScriptPermissionTimeout.test.ts` remain untouched.
-- **`src/host/connectors/native/mail.ts`** (`+28/-9` lines, total `827` lines < `1000` max-lines, zero test-only exports): Added unexported module-scoped `mailScriptChain: Promise<unknown> = Promise.resolve()` and `runMailScript(lines, options)` so each Mail AppleScript call waits for the previous call to settle (whether fulfilled or rejected) before entering `runAppleScript` and starting its subprocess timeout, and routed all 7 existing `runAppleScript` call sites through `runMailScript`:
-  1. `readMessageSource` (`src/host/connectors/native/mail.ts:407`, baseline `:394`): `return await runMailScript(lines);`
-  2. `listAccounts` (`src/host/connectors/native/mail.ts:423`, baseline `:410`): `const output = await runMailScript([...], { permissionTarget: AUTOMATION_BUNDLE_IDS.mail });`
-  3. `listMailboxes` (`src/host/connectors/native/mail.ts:492`, baseline `:479`): `const output = await runMailScript(lines);`
-  4. `listMessages` (`src/host/connectors/native/mail.ts:542`, baseline `:529`): `const output = await runMailScript(lines);`
-  5. `readMessage` (`src/host/connectors/native/mail.ts:601`, baseline `:588`): `const output = await runMailScript(lines);`
-  6. `draftMessage` (`src/host/connectors/native/mail.ts:668-671`, baseline `:655`): `const output = await runMailScript(lines, { permissionTarget: AUTOMATION_BUNDLE_IDS.mail, timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS });`
-  7. `sendMessage` (`src/host/connectors/native/mail.ts:698-725`, baseline `:682`): `await runMailScript([...], { permissionTarget: AUTOMATION_BUNDLE_IDS.mail, timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS });`
-- **`tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts:76-78`** (`+3/-3` lines): Updated exact-line allowlist entries for `osascript.ts` (`export async function runAppleScript(`) and `mail.ts` (7 direct `runAppleScript` call-site lines replaced by the single `options ? runAppleScript(lines, options) : runAppleScript(lines)` line inside `runMailScript`).
+- **`src/host/connectors/native/mail.ts`** (`+26/-9` lines, total `825` lines < `1000` max-lines, zero test-only exports): Added unexported module-scoped `mailScriptChain: Promise<unknown> = Promise.resolve()` and `runMailScript(lines, options)` so each Mail AppleScript call waits for the previous call to settle (whether fulfilled or rejected) before entering `runAppleScript` and starting its subprocess timeout, and routed all 7 existing `runAppleScript` call sites through `runMailScript`:
+  1. `readMessageSource` (`src/host/connectors/native/mail.ts:405`, baseline `:394`): `return await runMailScript(lines);`
+  2. `listAccounts` (`src/host/connectors/native/mail.ts:421`, baseline `:410`): `const output = await runMailScript([...], { permissionTarget: AUTOMATION_BUNDLE_IDS.mail });`
+  3. `listMailboxes` (`src/host/connectors/native/mail.ts:490`, baseline `:479`): `const output = await runMailScript(lines);`
+  4. `listMessages` (`src/host/connectors/native/mail.ts:540`, baseline `:529`): `const output = await runMailScript(lines);`
+  5. `readMessage` (`src/host/connectors/native/mail.ts:599`, baseline `:588`): `const output = await runMailScript(lines);`
+  6. `draftMessage` (`src/host/connectors/native/mail.ts:666-669`, baseline `:655`): `const output = await runMailScript(lines, { permissionTarget: AUTOMATION_BUNDLE_IDS.mail, timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS });`
+  7. `sendMessage` (`src/host/connectors/native/mail.ts:696-723`, baseline `:682`): `await runMailScript([...], { permissionTarget: AUTOMATION_BUNDLE_IDS.mail, timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS });`
+- **`tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts:6,76-78`**: Added `runMailScript` to `forbidden` and froze every exact `runAppleScript`/`runMailScript` line in `osascript.ts` and `mail.ts` (including `function runMailScript(`, its `runAppleScript(lines, options)` delegation, and all 7 `runMailScript(...)` call sites) so any unapproved new Mail AppleScript call in `src/host` still trips the static gate.
 - **`tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts`** (`+203` lines, new file): 8 unit tests entered exclusively through `mailConnector.execute(...)` (`draft_message` and `send_message` timeout selection under passive status `-1744`, `-600`, and `0` > `15_000`; concurrent `list_messages` + `draft_message` non-overlapping execution; queue continuation after `list_messages` rejection plus sanitized `logger.warn` metadata verification).
 - **Test counts**:
   - `npx vitest run tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts`: `1 passed (1)` file, `8 passed (8)` tests.
@@ -983,19 +983,19 @@ Restored from backup and re-run:
 - **`git diff --check` & `git diff --stat origin/main..HEAD -- src/ tests/`**: `git diff --check` exited `0`; stat:
 
 ```text
- src/host/connectors/native/mail.ts                 |  37 +++-
+ src/host/connectors/native/mail.ts                 |  35 +++-
  src/host/connectors/native/osascript.ts            |  35 +++-
  src/shared/constants/envAssist.ts                  |   3 +
  .../connectors/mailWriteTimeoutAndQueue.test.ts    | 203 +++++++++++++++++++++
- .../envAssist/noPromptProbes.static.test.ts        |   4 +-
- 5 files changed, 263 insertions(+), 19 deletions(-)
+ .../envAssist/noPromptProbes.static.test.ts        |   6 +-
+ 5 files changed, 262 insertions(+), 20 deletions(-)
 ```
 
 ## Siblings
 
 `grep -rn 'runAppleScript(' src/host/connectors/native` after the fix:
 
-- `src/host/connectors/native/mail.ts:31` (`runMailScript`): single serialized gateway covering all 7 Mail AppleScript operations — `readMessageSource` (`:407`), `listAccounts` (`:423`), `listMailboxes` (`:492`), `listMessages` (`:542`, including `cronMailPoller` polls), `readMessage` (`:601`), `draftMessage` (`:668`, covered with `permissionTarget` + `MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS`), and `sendMessage` (`:698`, covered with `permissionTarget` + `MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS`).
+- `src/host/connectors/native/mail.ts:30` (`runMailScript`): single serialized gateway covering all 7 Mail AppleScript operations — `readMessageSource` (`:405`), `listAccounts` (`:421`), `listMailboxes` (`:490`), `listMessages` (`:540`, including `cronMailPoller` polls), `readMessage` (`:599`), `draftMessage` (`:666`, covered with `permissionTarget` + `MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS`), and `sendMessage` (`:696`, covered with `permissionTarget` + `MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS`).
 - `src/host/connectors/native/osascript.ts:40` (`runAppleScript`): shared subprocess executor; sanitized failure warning log (`{ permissionTarget, timeoutMs, elapsedMs, killed, signal }`) covers every AppleScript connector caller.
 - `src/host/connectors/native/reminders.ts:172,:278,:307,:379,:449,:475` and `src/host/connectors/native/photos.ts:80,:111,:167,:242`: not covered for write timeout or Mail serialization — explicitly out of scope per brief ("other connectors, raising DEFAULT_TIMEOUT globally" / step 3c "其他 connector 都不改"), and their 15 s / 90 s budgets remain unchanged.
 
