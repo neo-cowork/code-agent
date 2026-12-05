@@ -102,9 +102,9 @@ const limits = {
   // 验收：kill-restart/pause-resume/renderer-hot-update。此前 Windows 只在手动构建与
   // 发版 tag 被碰到，孤儿进程/-shm 残留类回归的发现窗口 = 到下次发版；nightly 压到 24h。
   // 不能折进 swarm-ci.yml：触发方式（cron）与 runner 矩阵（含 windows）都不同。
-  // 20: windows-realrun.yml — 独立手动触发的 Windows 桌面验收。长会话滚动正确性门
-  // 作为独立 job 并入 repository-structure.yml，两者原有 PR/main push 触发范围相同，
-  // 合并后保留两条 job 及各自的手动入口。
+  // 20: long-session-scroll-gate.yml — 每个 PR 都跑的窄浏览器正确性门。故意不设
+  // paths：共享状态、样式、依赖和构建配置都能影响 renderer 滚动，按目录收窄会漏检。
+  // 性能指标只报告，anchor/search/streaming-follow 三条确定性判据才阻塞。
   // 21: prompt-gate-evidence.yml — 只在 prompt/tool schema/证据机制变化时检查评测
   // 证据新鲜度；不塞进 swarm-ci，避免普通 PR 被付费评测边界或缺失首份证据误伤。
   // 22: security.yml — 公开仓泄漏门（全历史 gitleaks、源码快照、构建后 dist，

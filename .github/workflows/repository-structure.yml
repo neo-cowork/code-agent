@@ -1,32 +1,25 @@
 name: Repository Structure Gate
 
-# Both jobs need every PR to main and every main push. Repository structure
-# measures repo-wide growth; shared code, styles and dependencies can affect scrolling.
+# Intentionally no paths filter: this gate measures repository-wide and directory-level
+# growth, so every change must be eligible to trigger it. The gate is fast enough to run
+# on every pull request and main push.
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      gate:
-        description: 'Gate to run manually'
-        type: choice
-        default: repository-structure
-        options:
-          - repository-structure
-          - long-session-scroll
 
 permissions:
   contents: read
 
+concurrency:
+  group: repository-structure-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   repository-structure:
     name: Repository navigation and growth ratchets
-    if: github.event_name != 'workflow_dispatch' || inputs.gate == 'repository-structure'
-    concurrency:
-      group: repository-structure-${{ github.ref }}
-      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -54,52 +47,3 @@ jobs:
       # 红线：脚本禁止直接 exec *.app/Contents/MacOS/*（沙箱里 AppKit abort → 系统崩溃框），只能走 open。
       - name: Check no direct exec of app bundle binary
         run: node scripts/ci/check-no-direct-app-exec.mjs
-
-  correctness:
-    name: Long-session scroll correctness
-    if: github.event_name != 'workflow_dispatch' || inputs.gate == 'long-session-scroll'
-    concurrency:
-      group: long-session-scroll-gate-${{ github.ref }}
-      cancel-in-progress: true
-    runs-on: ubuntu-24.04
-    # A cold Playwright cache can spend most of 10 minutes downloading browser
-    # inputs before the correctness test starts. Keep a bounded ceiling, but
-    # leave enough room for the actual gate to run on a cold runner.
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Install dependencies
-        run: |
-          npm ci --ignore-scripts
-
-      - name: Install Chromium
-        # ubuntu-24.04 already carries the browser system dependencies. Avoid
-        # a second apt pass here; the browser install itself stays unconditional.
-        uses: ./.github/actions/setup-playwright
-
-      - name: Run deterministic long-session correctness gates
-        env:
-          E2E_BROWSER_CHANNEL: chromium
-          LONG_SESSION_REPORT: ${{ runner.temp }}/long-session-pr-${{ github.sha }}.json
-        run: npm run perf:long-session -- --out "$LONG_SESSION_REPORT" --gate-profile correctness
-
-      - name: Protect release evidence from PR runs
-        if: always()
-        run: git diff --exit-code -- docs/perf/long-session-gold-latest.json
-
-      - name: Upload metrics and correctness evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: long-session-pr-${{ github.run_id }}
-          path: ${{ runner.temp }}/long-session-pr-${{ github.sha }}.json
-          if-no-files-found: error
-          retention-days: 14

@@ -71,7 +71,7 @@ describe('Playwright install lives in the composite action', () => {
 
     const swarm = byFile.get('.github/workflows/swarm-ci.yml') ?? [];
     const main = byFile.get('.github/workflows/main-full-gate.yml') ?? [];
-    const scroll = byFile.get('.github/workflows/repository-structure.yml') ?? [];
+    const scroll = byFile.get('.github/workflows/long-session-scroll-gate.yml') ?? [];
     // smoke/unit/full run inside the Playwright image; perf-journey-ratchet stays on the plain runner.
     expect(swarm).toHaveLength(1);
     expect(swarm.every(wantsDeps)).toBe(true);
@@ -84,7 +84,7 @@ describe('Playwright install lives in the composite action', () => {
       .filter(([rel]) => ![
         '.github/workflows/swarm-ci.yml',
         '.github/workflows/main-full-gate.yml',
-        '.github/workflows/repository-structure.yml',
+        '.github/workflows/long-session-scroll-gate.yml',
       ].includes(rel))
       .flatMap(([, steps]) => steps);
     expect(otherUses).toEqual([]);

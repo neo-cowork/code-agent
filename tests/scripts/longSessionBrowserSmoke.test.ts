@@ -132,7 +132,7 @@ describe('long-session browser smoke options', () => {
 
   it('keeps the PR workflow repo-wide, temporary-output-only, and correctness-gated', () => {
     const workflow = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../.github/workflows/repository-structure.yml'),
+      path.resolve(import.meta.dirname, '../../.github/workflows/long-session-scroll-gate.yml'),
       'utf8',
     );
 
