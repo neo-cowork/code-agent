@@ -53,8 +53,6 @@ function workspaceKindLabel(kind: WorkspacePreviewKind | string): string {
       return 'Chart';
     case 'diagram':
       return 'Diagram';
-    case 'question_form':
-      return 'Brief';
     case 'diff':
       return 'Diff';
     case 'terminal':
@@ -70,8 +68,6 @@ function artifactKindLabel(type: Artifact['type']): string {
       return 'HTML';
     case 'neo_ui':
       return 'Interactive UI';
-    case 'question_form':
-      return 'Brief';
     case 'mermaid':
       return 'Diagram';
     default:

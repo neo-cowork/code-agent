@@ -6,6 +6,39 @@ import {
 } from '../../../src/renderer/utils/workspacePreview';
 
 describe('buildWorkspacePreviewSections', () => {
+  it('loads a stored retired form and keeps later artifacts previewable', () => {
+    // Simulate the deserialized message shape from a session saved before the form was retired.
+    const message = JSON.parse(JSON.stringify({
+      id: 'old-session-message',
+      role: 'assistant',
+      timestamp: 1,
+      content: '```question-form\n{"surface":"document"}\n```',
+      artifacts: [
+        {
+          id: 'retired-form',
+          type: 'question_form',
+          title: 'Design brief',
+          content: '{"surface":"document"}',
+          version: 1,
+        },
+        {
+          id: 'draft',
+          type: 'document',
+          title: 'Draft',
+          content: '# Draft',
+          version: 1,
+        },
+      ],
+    })) as Message;
+
+    const { items } = buildWorkspacePreviewSections({ messages: [message] });
+
+    expect(items.map(({ kind, title, content }) => [kind, title, content?.json])).toEqual([
+      ['file', 'Design brief', undefined],
+      ['document', 'Draft', '# Draft'],
+    ]);
+  });
+
   it('keeps an early-run artifact and a late-run file visible in the same session projection', () => {
     const early: Message = {
       id: 'early-artifact',
