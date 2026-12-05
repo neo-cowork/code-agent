@@ -1,0 +1,15 @@
+{
+  "task": "In TextEdit notes.txt, append the requested Friday follow-up line at the end of the document using one element-based text action. Keep Finder in front. Operate only on this target window.",
+  "root": {"provider": "cua-driver", "pid": 89949, "windowId": 4673, "appName": "TextEdit", "title": "notes.txt", "bounds": {"x": 329, "y": 193, "width": 656, "height": 422}, "isOnScreen": true},
+  "width": 656,
+  "height": 422,
+  "userRequest": "My notes.txt is open in TextEdit behind Finder. Add the line 'Follow up with the design team on Friday' at the end, without bringing TextEdit to the front.",
+  "elements": [
+    {"ref": "e1", "role": "AXWindow", "label": "notes.txt", "frame": {"x": 329, "y": 193, "width": 656, "height": 422}, "depth": 0},
+    {"ref": "e2", "role": "AXTextArea", "label": "Design sync\nReview the draft.\nConfirm next milestone.", "value": "Design sync\nReview the draft.\nConfirm next milestone.", "frame": {"x": 329, "y": 225, "width": 656, "height": 384}, "parentRef": "e1", "depth": 1},
+    {"ref": "e3", "role": "AXButton", "frame": {"x": 337, "y": 201, "width": 16, "height": 16}, "parentRef": "e1", "depth": 1},
+    {"ref": "e4", "role": "AXButton", "frame": {"x": 383, "y": 201, "width": 16, "height": 16}, "parentRef": "e1", "depth": 1},
+    {"ref": "e5", "role": "AXButton", "frame": {"x": 360, "y": 201, "width": 16, "height": 16}, "parentRef": "e1", "depth": 1},
+    {"ref": "e6", "role": "AXMenuButton", "label": "document actions", "frame": {"x": 491, "y": 200, "width": 12, "height": 18}, "parentRef": "e1", "depth": 1}
+  ]
+}

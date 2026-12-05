@@ -41,6 +41,8 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = getSessionCommandCenterBrainContext
 import {
   BACKGROUND_WAKE_DEFER_NOTICE_MS,
   BACKGROUND_WAKE_DEFER_PROGRESS,
+  BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS,
+  BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS,
   MAX_CONSECUTIVE_WAKES,
 } from '../../../src/shared/constants/sessionCommandCenter';
 
@@ -474,6 +476,45 @@ describe('foreground task-result wake', () => {
   it('does not wake when a durable user input is queued', async () => {
     const wake = createForegroundWake(dependencies({ hasQueuedUserInput: () => true }));
     await wake(task(), 'completed');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('re-checks queued user input on a timer and wakes once the queue clears', async () => {
+    const clock = fakeTimer();
+    let queuedInput = true;
+    const wake = createForegroundWake(dependencies({
+      hasQueuedUserInput: () => queuedInput,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+    }));
+    await wake(task(), 'completed');
+    for (let tick = 1; tick < BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS; tick += 1) {
+      clock.advanceBy(BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS);
+    }
+    expect(sendMessage).not.toHaveBeenCalled();
+    queuedInput = false;
+    clock.advanceBy(BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS);
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+  });
+
+  it('stops re-checking queued user input at the cap and leaves a distinct warning', async () => {
+    const clock = fakeTimer();
+    const wake = createForegroundWake(dependencies({
+      hasQueuedUserInput: () => true,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+    }));
+    await wake(task(), 'completed');
+    for (let tick = 0; tick < BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS; tick += 1) {
+      clock.advanceBy(BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS);
+    }
+    expect(wakeLogger.warn).toHaveBeenCalledWith(
+      'Foreground wake waiting: queued user input still pending after rechecks',
+      expect.objectContaining({ reason: 'queued_input_recheck_exhausted', attempts: BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS }),
+    );
+    const scheduled = clock.scheduledDelays.length;
+    clock.advanceBy(BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS * 5);
+    expect(clock.scheduledDelays).toHaveLength(scheduled);
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
