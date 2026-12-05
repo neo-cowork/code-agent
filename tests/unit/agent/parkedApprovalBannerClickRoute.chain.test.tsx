@@ -9,7 +9,8 @@
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import React from 'react';
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixture from '../../../src-tauri/src/notification_click_fixtures/needs-input-click.json';
 
@@ -59,6 +60,8 @@ vi.mock('../../../src/renderer/utils/osNotification', () => ({
 }));
 
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
+import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
+import { cronClient } from '../../../src/renderer/services/cronClient';
 import { sessionAutomationClient } from '../../../src/renderer/services/sessionAutomationClient';
 import ipcService from '../../../src/renderer/services/ipcService';
 import { listenTauriEvent } from '../../../src/renderer/services/tauriPluginFacade';
@@ -72,6 +75,9 @@ import { notificationService } from '../../../src/host/services/infra/notificati
 import { NEEDS_INPUT_NATIVE_FALLBACK } from '../../../src/shared/constants/timeouts';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useCronStore } from '../../../src/renderer/stores/cronStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import type { CronJobExecution } from '../../../src/shared/contract/cron';
 
 function argvValue(argv: string[], flag: string): string {
   expect(argv).toContain(flag);
@@ -81,6 +87,8 @@ function argvValue(argv: string[], flag: string): string {
 }
 
 const initialAppState = useAppStore.getState();
+const initialCronState = useCronStore.getState();
+const initialSessionState = useSessionStore.getState();
 
 describe('parked approval banner click → route (chain)', () => {
   let dir: string;
@@ -143,6 +151,8 @@ describe('parked approval banner click → route (chain)', () => {
     resetPermissionModeManager();
     setDaemonQuitIntent('stop');
     useAppStore.setState(initialAppState, true);
+    useCronStore.setState(initialCronState, true);
+    useSessionStore.setState(initialSessionState, true);
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -235,6 +245,65 @@ describe('parked approval banner click → route (chain)', () => {
     if (status === 'rejected') expect(items).toEqual([]);
     else expect(items).toEqual([expect.objectContaining({ id: row.id, sessionId: 'sess-A', status: status === 'orphaned' ? 'orphaned' : 'voided' })]);
     expect(record).toEqual({ openCronCenterRuns: false, showCronCenter: false, onOpenSession: ['sess-A'] });
+  });
+
+  it('approved notification opens its run session even with an older orphaned approval for that run', async () => {
+    const sessionId = fixture.payload.sessionId;
+    const argv = await raise(sessionId);
+    const [row] = repo.listByKindAndStatus('tool_approval', 'pending');
+    const resolvedAt = Date.now();
+    expect(repo.resolve({ id: row.id, status: 'approved', feedback: null, resolvedAt })).toBe(1);
+    expect(repo.getById(row.id)).toMatchObject({ status: 'approved', resolvedAt });
+
+    const olderId = 'older-approval';
+    repo.insert({
+      ...row, id: olderId, payload: JSON.parse(row.payloadJson),
+      submittedAt: row.submittedAt - 1,
+    });
+    expect(repo.markPendingAsOrphaned('tool_approval', resolvedAt).map((item) => item.id)).toEqual([olderId]);
+    const { record, items } = await coldClick(argv);
+    // The host omits approved rows but still returns orphaned rows.
+    expect(items).toEqual([expect.objectContaining({ id: olderId, sessionId, status: 'orphaned' })]);
+    expect(record).toEqual({ openCronCenterRuns: false, showCronCenter: false, onOpenSession: [sessionId] });
+  });
+
+  it('run status leaves the waiting state when the parked approval is approved', async () => {
+    const sessionId = fixture.payload.sessionId;
+    const argv = await raise(sessionId);
+    const [row] = repo.listByKindAndStatus('tool_approval', 'pending');
+    const resolvedAt = Date.now();
+    expect(repo.resolve({ id: row.id, status: 'approved', feedback: null, resolvedAt })).toBe(1);
+    const { record, items } = await coldClick(argv);
+    expect(items).toEqual([]);
+    expect(record).toEqual({ openCronCenterRuns: false, showCronCenter: false, onOpenSession: [sessionId] });
+
+    const execution: CronJobExecution = {
+      id: 'execution-1', jobId: 'job-1', sessionId, status: 'running',
+      scheduledAt: row.submittedAt, startedAt: row.submittedAt, retryAttempt: 0,
+    };
+    useSessionStore.setState({
+      sessions: [{
+        id: sessionId, title: '会议纪要', origin: { kind: 'cron', id: execution.jobId },
+        modelConfig: { provider: 'openai', model: 'test-model' },
+        sourceRunId: execution.id, createdAt: row.submittedAt, updatedAt: resolvedAt,
+        messageCount: 0, turnCount: 0,
+      }],
+    });
+    useAppStore.setState({ language: 'zh' });
+    const executions = vi.spyOn(cronClient, 'getExecutions').mockResolvedValue([execution]);
+    const running = render(<CronRunSessionStatusBar sessionId={record.onOpenSession[0]} />);
+    await waitFor(() => expect(screen.getByTestId('cron-run-status').dataset.state).toBe('running'));
+    await waitFor(() => expect(sessionAutomationClient.listParkedApprovals).toHaveBeenCalledTimes(2));
+    expect(running.container.textContent).not.toMatch(/已挂起等待|等你确认/);
+    expect(screen.queryByTestId('cron-run-status-approve')).toBeNull();
+    running.unmount();
+
+    executions.mockResolvedValue([{ ...execution, status: 'completed', completedAt: resolvedAt }]);
+    const finished = render(<CronRunSessionStatusBar sessionId={sessionId} />);
+    expect((await screen.findByTestId('cron-run-status-text')).textContent).toContain('已完成');
+    expect(finished.container.textContent).not.toMatch(/已挂起等待|等你确认/);
+    expect(screen.queryByTestId('cron-run-status-approve')).toBeNull();
+    console.info('LANDED run status:', screen.getByTestId('cron-run-status-text').textContent);
   });
 
   it('只有别的会话还 pending → 开被点击会话', async () => {
