@@ -16,6 +16,7 @@ import { matchUserAskRule } from './userAskRuleGate';
 import { isReadOnlyProbeEnabled } from './readOnlyProbeHook';
 import { scheduleReadOnlyProbeRoot } from './scheduleReadOnlyProbe';
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
+import { USER_PERMISSION_DENIED_MODEL_TEXT } from './toolResultMessageContent';
 import { homedir } from 'os';
 
 const logger = createLogger('GuardFabricGate');
@@ -84,7 +85,7 @@ function evaluateUserDeny(input: GuardFabricGateInput): GuardFabricGateResult['d
   return {
     error,
     reason,
-    hostReason: createHostReason(HostReasonCode.PermissionDeniedUserRule, error, { toolName: input.executionToolName }),
+    hostReason: createHostReason(HostReasonCode.PermissionDeniedUserRule, USER_PERMISSION_DENIED_MODEL_TEXT, { toolName: input.executionToolName }),
     trace,
   };
 }

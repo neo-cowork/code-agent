@@ -1791,12 +1791,12 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 挂在 running 永不收线（2026-10-11 验收实测 12/22 分钟不落，reload 后依旧）。
       const backgroundManager = getBackgroundTaskManager();
       const isBackground = backgroundManager.isTaskRunning(sessionId);
-      const leftoverPaths = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web',
+      const leftovers = takeApprovedRmLeftovers(sessionId, runContext.runId, 'web',
         isBackground && finalStatus === 'completed');
       const errorData = runController.lastTerminalErrorData;
       const settlementInput = runController.backgroundSettlementInput({
         status: finalStatus,
-        leftoverPaths,
+        ...leftovers,
         errorMessage: typeof errorData?.message === 'string' ? errorData.message : undefined,
         errorCode: typeof errorData?.code === 'string' ? errorData.code : undefined,
       });
