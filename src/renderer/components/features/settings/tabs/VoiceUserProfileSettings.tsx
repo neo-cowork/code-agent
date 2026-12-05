@@ -50,6 +50,7 @@ export function VoiceUserProfileSettings() {
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [composing, setComposing] = useState(false);
   const label = text.profileProjectsLabel;
   const savedText = profile ? toEditorText(profile.text, label, text.profileProjectsSeparator) : '';
   const editorText = draft ?? savedText;
@@ -96,6 +97,7 @@ export function VoiceUserProfileSettings() {
           <textarea aria-label={text.profileTitle} aria-describedby={countId} value={editorText} disabled={busy}
             maxLength={limit}
             className="min-h-32 w-full rounded border border-zinc-700 bg-zinc-900 p-3 text-sm"
+            onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
             onChange={(event) => {
               // Pinyin is longer than what an input method commits; the browser applies maxLength to the commit.
               const next = (event.nativeEvent as InputEvent).isComposing
@@ -111,7 +113,7 @@ export function VoiceUserProfileSettings() {
               {interpolate(text.profileCount, { count: editorText.length, limit })}
             </span>
           </div>
-          {excess > 0 && <p role="alert" className="text-sm text-badge-danger">{interpolatePlural(text.profileTooLong, excess)}</p>}
+          {excess > 0 && !composing && <p role="alert" className="text-sm text-badge-danger">{interpolatePlural(text.profileTooLong, excess)}</p>}
         </>}
       </>}
       {failed && <p role="alert" className="text-sm text-badge-danger">{text.profileError}</p>}

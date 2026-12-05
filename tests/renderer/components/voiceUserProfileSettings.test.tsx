@@ -225,10 +225,14 @@ it('leaves input method text uncut near the limit and saves the committed charac
   const notes = '展'.repeat(limit - 1);
   fireEvent.change(editor, { target: { value: notes } });
   // Pinyin is longer than the character it becomes; the browser applies maxLength when it commits.
+  fireEvent.compositionStart(editor);
   fireEvent.input(editor, { target: { value: `${notes}zhong` }, isComposing: true });
   expect(editor.value).toBe(`${notes}zhong`);
+  expect(screen.queryByRole('alert')).toBeNull();
   fireEvent.input(editor, { target: { value: `${notes}中` }, isComposing: true });
+  fireEvent.compositionEnd(editor);
   expect(editor.value).toBe(`${notes}中`);
+  expect(screen.queryByRole('alert')).toBeNull();
   fireEvent.click(saveButton());
   await waitFor(() => expect(saved.override).toBe(`${header}\n${notes}中`));
   expect(savedOverrides()[0]).toHaveLength(MAX_CHARS);
