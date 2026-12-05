@@ -213,7 +213,8 @@ describe('delegate_task persists only the drafted plan as the background run use
     registry.register(askUserQuestionModule.schema, async () => askUserQuestionModule);
     setProtocolToolRegistryPort(registry);
     vi.spyOn(platform, 'hasInteractiveUi').mockReturnValue(true);
-    vi.spyOn(platform.AppWindow, 'getAllWindows').mockReturnValue([new platform.AppWindow()]);
+    const window = Object.assign(new platform.AppWindow(), { isDestroyed: () => false });
+    vi.spyOn(platform.AppWindow, 'getAllWindows').mockReturnValue([window]);
     const ipc = vi.spyOn(platform.ipcHost, 'handle');
     vi.spyOn(backgroundWake, 'scheduleBackgroundSubagentIdleWake').mockImplementation(() => {});
     const approvals = new PendingApprovalRepository(db);
