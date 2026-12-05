@@ -132,7 +132,8 @@ describe('SessionCommandCenter', () => {
         runId: spawned.task.id,
         parentRunId: 'run-parent-1',
       }),
-      undefined,
+      // 存档来源：这条是转交给后台任务的说明，不是用户原话（模型收到的正文不变）。
+      { relayedInput: { source: 'delegated-task', taskId: spawned.task.id, title: '任务 1' } },
       PROJECT_SCOPE,
       '任务 1',
     );
@@ -452,6 +453,8 @@ describe('SessionCommandCenter', () => {
       '优先给业务结论',
       undefined,
       undefined,
+      // 团长补话同样是转交给后台任务的说明，存档带来源。
+      { relayedInput: { source: 'delegated-task', taskId: first.task.id, title: '任务 1' } },
     );
 
     await expect(center.cancel('session-a', '任务1'))
