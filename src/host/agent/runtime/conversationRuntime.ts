@@ -1044,15 +1044,14 @@ export class ConversationRuntime {
         });
         queueRuntimeDiagnostic(this.ctx, '并行判断已跳过：当前更像内容生成任务，避免额外小模型噪音');
       } else {
-        // Parallel Judgment via small model (Groq)
+        // Parallel judgment via the user's quick model lane
         try {
           const orchestrator = getTaskOrchestrator();
           // 判定输入只给用户原话：小模型把整条包装体（含 <repeated_workarounds> 注入块）
           // 当成待分析任务去复述，产生 `Judgment fallback used: No JSON found in response`
           // （realrun20 07/08 真机实录，N-CAP-NOTICE-LEAK）。
-          const judgment = await raceStartupStep(this.ctx, orchestrator.judge(userRequest), 'parallel_judgment');
+          const judgment = await raceStartupStep(this.ctx, orchestrator.judge(userRequest, this.ctx.control.runAbortController?.signal), 'parallel_judgment');
           if (startupStepAbandoned(this.ctx, judgment)) return null;
-
           if (judgment.shouldParallel && judgment.confidence >= 0.7) {
             const parallelHint = orchestrator.generateParallelHint(judgment);
             this.contextAssembly.pushPersistentSystemContext(parallelHint, 'parallel-execution-hint');
@@ -1073,7 +1072,8 @@ export class ConversationRuntime {
           } else {
             queueRuntimeDiagnostic(
               this.ctx,
-              `并行判断保持串行：${judgment.reason}（置信度 ${Math.round(judgment.confidence * 100)}%）`,
+              judgment.skipped ? '并行判断已跳过：未配置可用的快速模型' :
+                `并行判断保持串行：${judgment.reason}（置信度 ${Math.round(judgment.confidence * 100)}%）`,
             );
           }
         } catch (error) {
