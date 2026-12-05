@@ -7,6 +7,14 @@ import { AdminSchemas, type ResponseOf } from '../../shared/ipc/schemas';
 import { defineHandler } from '../platform/ipcRegistry';
 import { getAdminService } from '../services/admin';
 import { getAdminAccessIpcError } from './adminGuard';
+import {
+  AdminSettingsDenied,
+  listSettingsEntitlements,
+  listSettingsRelays,
+  listSettingsUsers,
+  updateAdminSettings,
+  withAdminSettingsSession,
+} from '../services/admin/adminSettingsService';
 
 type AdminResponse = ResponseOf<typeof AdminSchemas.REQUEST>;
 
@@ -23,6 +31,18 @@ function toAdminErrorResponse(error: NonNullable<ReturnType<typeof getAdminAcces
 export function registerAdminHandlers(ipcMain: IpcMain): void {
   defineHandler(AdminSchemas.REQUEST, async (_, request): Promise<AdminResponse> => {
     try {
+      switch (request.action) {
+        case 'listSettingsUsers':
+          return { success: true, data: await withAdminSettingsSession(listSettingsUsers) };
+        case 'listSettingsEntitlements':
+          return { success: true, data: await withAdminSettingsSession(listSettingsEntitlements) };
+        case 'listSettingsRelays':
+          return { success: true, data: await withAdminSettingsSession(listSettingsRelays) };
+        case 'updateAdminSettings':
+          await withAdminSettingsSession((client) => updateAdminSettings(client, request.payload));
+          return { success: true, data: { saved: true } };
+      }
+
       const accessError = getAdminAccessIpcError('Admin');
       if (accessError) return toAdminErrorResponse(accessError);
 
@@ -59,6 +79,9 @@ export function registerAdminHandlers(ipcMain: IpcMain): void {
         },
       };
     } catch (error) {
+      if (error instanceof AdminSettingsDenied) {
+        return { success: false, error: { code: 'FORBIDDEN', message: error.message } };
+      }
       return {
         success: false,
         error: {

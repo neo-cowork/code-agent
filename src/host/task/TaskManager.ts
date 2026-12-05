@@ -854,6 +854,11 @@ export class TaskManager extends EventEmitter {
     void this.handleAgentEvent(sessionId, event);
   }
 
+  /** Show a stored standalone reply in open windows only; run observers would take it for their own run's reply. */
+  broadcastPersistedMessage(sessionId: string, message: Message): void {
+    this.onAgentEvent?.(sessionId, { type: 'message', data: message });
+  }
+
   /**
    * 获取或创建当前会话的 Orchestrator（公开版本，供外部消费方使用）
    *
