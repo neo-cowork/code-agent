@@ -26,6 +26,7 @@ import { createLogger } from '../infra/logger';
 import type { SessionCommandTask } from './sessionCommandCenter';
 
 import { backgroundWakePromptHead } from '../../agent/runtime/backgroundWakeMessage';
+import { relayedInputMetadata } from './relayedInput';
 import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBreaker';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
@@ -659,7 +660,7 @@ export function createForegroundWake(
           && !message.toolCalls?.length) reportedToUser = true;
       });
       try {
-        await orchestrator.sendMessage(wakePrompt(task, status), undefined, options);
+        await orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task));
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;
