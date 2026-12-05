@@ -8,6 +8,7 @@ import type { AgentEvent } from '../../src/shared/contract';
 
 type RendererAgentEvent = AgentEvent & { sessionId?: string };
 
+test.describe.configure({ mode: 'default' });
 test.setTimeout(90_000);
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -47,19 +48,6 @@ async function switchUiLanguage(
     headers: { Authorization: `Bearer ${token}` },
   });
   expect(updated.ok(), `PUT /api/settings failed: ${updated.status()} ${await updated.text()}`).toBe(true);
-}
-
-async function clearSessions(request: APIRequestContext, token: string): Promise<void> {
-  const list = await request.get('/api/sessions', { headers: { Authorization: `Bearer ${token}` } });
-  expect(list.ok(), `GET /api/sessions failed: ${list.status()}`).toBe(true);
-  const body = (await list.json()) as { data?: Array<{ id?: string }> };
-  for (const session of body.data ?? []) {
-    if (typeof session.id !== 'string') continue;
-    const removed = await request.delete(`/api/sessions/${session.id}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    expect(removed.ok(), `DELETE /api/sessions/${session.id} failed: ${removed.status()}`).toBe(true);
-  }
 }
 
 async function dismissOnboarding(
@@ -132,7 +120,6 @@ for (const language of ['zh', 'en'] as const) {
   test(`日历只改地点审批卡不渲染快照时间行 · ${language}`, async ({ page, request }, testInfo) => {
     const token = await acquireToken(request);
     await switchUiLanguage(request, token, language);
-    await clearSessions(request, token);
     await page.goto('/');
     await expect(page.locator('.h-screen')).toBeVisible({ timeout: 15_000 });
     await dismissOnboarding(page, copy.onboardingTitle, copy.skipButton, copy.closeLabels);
