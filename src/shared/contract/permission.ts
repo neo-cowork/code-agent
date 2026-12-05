@@ -209,6 +209,7 @@ export interface PermissionRequest {
     /** Browser upload approval: host-built ".../<file name>" display string; never an absolute path. */
     file?: string;
     command?: string;
+    description?: string;
     url?: string;
     changes?: string;
     /** 事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：宿主绑定的去向（群名）与本会发出的正文。 */

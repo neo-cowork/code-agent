@@ -126,6 +126,14 @@ function nativeDetailText(row: NativeConnectorRow, label: string, text: NativeCo
   return template?.replaceAll('{name}', label);
 }
 
+function isExplicitCalendarDenied(status: ConnectorStatusSummary | undefined): boolean {
+  return status?.detailCode === 'calendar_denied';
+}
+
+function isNativeConnectorFailed(status: ConnectorStatusSummary | undefined): boolean {
+  return status?.readiness === 'failed' || isExplicitCalendarDenied(status);
+}
+
 export function getNativeConnectorReadiness(
   row: NativeConnectorRow,
   labels: NativeConnectorsText['readiness'] = DEFAULT_NATIVE_CONNECTORS_TEXT.readiness,
@@ -140,16 +148,18 @@ export function getNativeConnectorReadiness(
     };
   }
 
+  if (isNativeConnectorFailed(row.status)) {
+    return {
+      label: labels.failed,
+      className: 'bg-red-500/15 text-badge-danger border border-red-500/25',
+    };
+  }
+
   switch (row.status?.readiness) {
     case 'ready':
       return {
         label: labels.ready,
         className: 'bg-emerald-500/15 text-badge-success border border-badge-success/25',
-      };
-    case 'failed':
-      return {
-        label: labels.failed,
-        className: 'bg-red-500/15 text-badge-danger border border-red-500/25',
       };
     case 'unavailable':
       return {
@@ -324,7 +334,7 @@ export const NativeConnectorItems: React.FC<NativeConnectorItemsProps> = ({
                 </div>
               )}
               {detail && (
-                <div className={`mt-1 text-xs ${row.status?.readiness === 'failed' ? 'text-badge-danger' : 'text-zinc-400'}`}>
+                <div className={`mt-1 text-xs ${isNativeConnectorFailed(row.status) ? 'text-badge-danger' : 'text-zinc-400'}`}>
                   {detail}
                 </div>
               )}
@@ -698,7 +708,7 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
               <p className="mt-3 text-xs leading-relaxed text-zinc-400">
                 {statusDetail}
               </p>
-              {row.status?.settingsPane === 'calendars' && (
+              {row.enabled && row.status?.settingsPane === 'calendars' && (
                 <div className="mt-3">
                   <Button size="sm" variant="secondary" type="button" onClick={() => void openCalendarSettings()}>
                     {connectorText.openAutomationSettings}

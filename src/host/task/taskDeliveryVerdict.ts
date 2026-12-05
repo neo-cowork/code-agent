@@ -1,3 +1,4 @@
+import { BROWSER_CAPACITY_GUARD } from '../../shared/constants/circuitBreaker';
 import * as os from 'os';
 import type { Message, ToolResult } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
@@ -15,8 +16,17 @@ const FAILED_REASON_MAX_CHARS = 120;
 
 function terminalDeliveryFailure(messages: readonly Message[]): SessionTaskDeliveryFailure | undefined {
   let lastResult: ToolResult | undefined;
+  let lastExecutedResult: ToolResult | undefined;
   for (const message of messages) {
-    for (const result of message.toolResults ?? []) lastResult = result;
+    for (const result of message.toolResults ?? []) {
+      lastResult = result;
+      if (result.metadata?.skipped !== true) lastExecutedResult = result;
+    }
+  }
+  if (lastExecutedResult?.success === false && lastExecutedResult.metadata?.code === BROWSER_CAPACITY_GUARD.CODE) {
+    const call = messages.flatMap((message) => message.toolCalls ?? [])
+      .find(({ id }) => id === lastExecutedResult.toolCallId);
+    if (call?.name === 'Browser' || call?.name === 'browser_action') return 'browser_capacity';
   }
   if (!lastResult || lastResult.success) return undefined;
   if (lastResult.metadata?.repairExhausted === true) return 'repair_exhausted';

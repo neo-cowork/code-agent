@@ -128,13 +128,13 @@ export async function closeBackgroundRunAtTerminal(
   errors.delete(sessionId);
   const backgroundManager = getBackgroundTaskManager();
   const isBackground = backgroundManager.isInBackground(sessionId) && backgroundManager.isTaskRunning(sessionId);
-  const leftoverPaths = takeApprovedRmLeftovers(sessionId, runId, 'desktop',
+  const leftovers = takeApprovedRmLeftovers(sessionId, runId, 'desktop',
     isBackground && eventType === 'agent_complete' && !runError);
   const settlementInput = eventType === 'agent_cancelled'
     ? { status: 'interrupted' as const }
     : runError
       ? { status: 'error' as const, errorMessage: runError.message, errorCode: runError.goalAbortCode ?? runError.code }
-      : { status: 'completed' as const, leftoverPaths };
+      : { status: 'completed' as const, ...leftovers };
   if (!backgroundManager.isInBackground(sessionId)) {
     recordForegroundPrimaryRunTerminal(sessionId, runId, settlementInput);
     return;

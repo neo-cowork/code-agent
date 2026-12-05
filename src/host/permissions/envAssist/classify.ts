@@ -11,6 +11,9 @@ import { classifyCuaFailure } from '../../mcp/cuaFailureStats';
 // The task requires reusing the exact proof bash.ts uses for sandbox write denials; no modules/ wrapper exports it.
 // eslint-disable-next-line no-restricted-imports
 import { sandboxDeniedWritePath } from '../../tools/shell/sandboxFailureDiagnostics';
+// eslint-disable-next-line no-restricted-imports
+import { approvedRmPrivacyDenials } from '../../tools/shell/approvedRmPrivacyDenial';
+import { recordApprovedRmPrivacyDenial } from '../../session/approvedRmSettlementTargets';
 import { parseCuaToolName } from '../cuaAppTarget';
 import type { CuaHelperPermissionState } from './cua/helperPermissionState';
 import { resolveLoginExpiredTarget } from './loginRecovery';
@@ -79,11 +82,13 @@ export function classifyEnvBlocker(input: {
   allowGrantedCuaFallback?: (pane: 'screenCapture' | 'accessibility') => boolean;
 }): EnvAssistNotice | null {
   const result = record(input.result);
-  if (result.success !== false && result.ok !== false) return null;
   const metadata = record(result.metadata ?? result.meta);
   const surface = record(metadata.computerSurface);
   // Neo's own protected-target and per-action consent fences are not OS permissions.
   if (surface.approvalScope === 'blocked' || ['protected app', 'approval required'].includes(String(surface.blockedReason))) return null;
+  // An exit-status echo may succeed after rm fails. Match the denial before checking the shell's exit status.
+  const deleteDenials = input.toolName === 'Bash' ? approvedRmPrivacyDenials(input.sessionId, cuaFailureText(result)) : [];
+  if (result.success !== false && result.ok !== false && !deleteDenials.length) return null;
   let blocker: EnvBlockerClass;
   let target: string;
   let pane: 'automation' | 'calendars' | 'accessibility' | 'screenCapture' | 'filesAndFolders';
@@ -123,7 +128,8 @@ export function classifyEnvBlocker(input: {
       action: { kind: 'request_grant', labelKey: `env.allow.${target}`, payload: { pane } },
       resume: { mode: 'manual' }, updatedAt: Date.now(),
     };
-  } else if (isFilesAndFoldersDenial(input.toolName, result, metadata)) {
+  } else if (deleteDenials.length || isFilesAndFoldersDenial(input.toolName, result, metadata)) {
+    for (const denial of deleteDenials) recordApprovedRmPrivacyDenial(input.sessionId, input.runId, denial);
     blocker = 'perm_files';
     target = 'files';
     pane = 'filesAndFolders';
@@ -145,7 +151,7 @@ export function classifyEnvBlocker(input: {
     id: `${input.runId}|${blocker}|${target}`,
     sessionId: input.sessionId, runId: input.runId, class: blocker,
     target: { id: target, labelKey: `env.target.${target}` },
-    phase: 'needs_user', sentenceKey: `env.sentence.${target}`,
+    phase: 'needs_user', sentenceKey: deleteDenials.length ? 'env.sentence.filesDelete' : `env.sentence.${target}`,
     action: { kind: 'open_settings_pane', labelKey: `env.allow.${target}`, payload: { pane } },
     resume: { mode: 'manual' }, updatedAt: Date.now(),
   };

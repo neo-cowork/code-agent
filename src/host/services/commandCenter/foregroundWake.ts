@@ -26,6 +26,11 @@ import { createLogger } from '../infra/logger';
 import type { SessionCommandTask } from './sessionCommandCenter';
 
 import { backgroundWakePromptHead } from '../../agent/runtime/backgroundWakeMessage';
+import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBreaker';
+import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
+import { withTurnCorrelation } from '../../session/assistantCorrelation';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
+import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import { WAKE_NOOP_TOOL_NAME } from '../../../shared/constants/agent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
 import { getAgentErrorMessage } from '../../../shared/utils/agentErrorClassification';
@@ -72,6 +77,7 @@ interface WakeTaskManager {
   hasActivePrimaryRun(sessionId: string): boolean;
   getOrCreateCurrentOrchestrator(sessionId: string): AgentOrchestrator | undefined;
   setSessionContext(sessionId: string, messages: Message[]): void;
+  deliverForegroundReply(sessionId: string, message: Message): Promise<void>;
   setWorkingDirectory(sessionId: string, directory: string): void;
   /** TaskManager 的 state_change：会话回到 idle 是延后唤醒的投递信号之一（不另起轮询） */
   on(event: 'state_change', listener: (event: { sessionId: string; data?: unknown }) => void): unknown;
@@ -568,6 +574,23 @@ export function createForegroundWake(
       if (pending) {
         dropPending(pending);
         pending = undefined;
+      }
+
+      if (status === 'failed' && task.verdict === 'browser_capacity') {
+        const userRequest = session.messages.findLast((message) => (
+          message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp <= task.createdAt
+        ));
+        const locale = detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
+          ?? resolveSessionTaskResultLocale();
+        await manager.deliverForegroundReply(sessionId, {
+          id: `session-browser-capacity-${task.id}`,
+          role: 'assistant',
+          content: BROWSER_CAPACITY_WAIT_REPLY[locale],
+          timestamp: Date.now(),
+          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+        });
+        turnRan = true;
+        return;
       }
 
       manager.setSessionContext(sessionId, session.messages);

@@ -17,6 +17,11 @@ import {
   type SessionTaskDeliveryFailure,
   type SessionTaskResultStatusWordLocale,
 } from '../../shared/constants/sessionCommandCenter';
+import { withAutomationPromptTimeoutHint } from '../../shared/i18n/sessionTaskSlot';
+import { getToolResolver } from '../tools/dispatch/toolResolver';
+import { processSchema } from '../tools/modules/shell/process.schema';
+import { taskOutputSchema } from '../tools/modules/shell/taskOutput.schema';
+import { isBashToolName } from '../tools/toolNames';
 import { CUA_HAND_BACK_REMAINING_WORK, formatCuaSensitiveStepReport } from '../../shared/constants/cuaSensitiveStep';
 import { parseCuaToolName } from '../permissions/cuaAppTarget';
 import { describeFailedCommand, getTaskDeliveryFailure } from './taskDeliveryVerdict';
@@ -149,6 +154,50 @@ type BackgroundRunTerminal = (
   | { type: 'task_completed'; data: { conclusion?: string; outcome?: TaskOutcome } }
 ) & { data: { sensitiveStepReport?: string } };
 
+function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean {
+  const callsById = new Map<string, string>();
+  const children = new Map<string, { launchOrder: number; promptFailure?: boolean }>();
+  const resolver = getToolResolver();
+  let order = 0;
+  let latestForegroundWork = 0;
+  for (const message of messages) {
+    for (const call of message.toolCalls ?? []) callsById.set(call.id, call.name);
+    for (const result of message.toolResults ?? []) {
+      order += 1;
+      const toolName = callsById.get(result.toolCallId);
+      if (!toolName) continue;
+      const { taskId, status, background, automationPromptLikely, code } = result.metadata ?? {};
+
+      if (toolName === processSchema.name || toolName === taskOutputSchema.name) {
+        const child = typeof taskId === 'string' ? children.get(taskId) : undefined;
+        if (result.success && child) {
+          if (status === 'failed') child.promptFailure = automationPromptLikely === true;
+          if (status === 'completed' || status === 'cancelled') child.promptFailure = undefined;
+        }
+        continue;
+      }
+
+      if (isBashToolName(toolName)) {
+        if (result.success && background === true && typeof taskId === 'string') {
+          children.set(taskId, { launchOrder: order });
+          continue;
+        }
+        if (code === 'COMMAND_FAILED') latestForegroundWork = order;
+      }
+      const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
+      if (result.success && (permissionLevel === 'write' || permissionLevel === 'execute')) latestForegroundWork = order;
+    }
+  }
+
+  // An observation updates only its own child. Choose the newest failed launch
+  // after foreground work, even when the worker rereads an older child's output.
+  let promptFailure = false;
+  for (const { launchOrder, promptFailure: failedWithPrompt } of children.values()) {
+    if (failedWithPrompt !== undefined && launchOrder > latestForegroundWork) promptFailure = failedWithPrompt;
+  }
+  return promptFailure;
+}
+
 /**
  * 后台助手跑完后的终态事件。error / conclusion 是折叠面的那一句；命令行、报错原文、助手自己的说明
  * 放 rawDetail，只在展开详情里出现。宿主已有更具体的判决（等不到批准 / 工具连续出错）时，那句是折叠句，
@@ -209,14 +258,15 @@ export function resolveBackgroundRunTerminal(input: {
   if (deliveryFailure === 'command_failed' || reportedNotDone) {
     const command = describeFailedCommand(messages, input.workingDirectory, locale, reportedNotDone !== undefined);
     const rawDetail = [command, outcome?.reason, sensitiveStepReport ? undefined : text].filter(Boolean).join('\n\n');
+    const baseError = verdictSentence ?? (sensitiveStepReport
+      ? CUA_HAND_BACK_REMAINING_WORK[locale]
+      : formatSessionTaskOutcomeNotDone(locale, reportedNotDone ?? 'failed', reportedNotDone ? outcome?.reason : undefined));
     return {
       type: 'task_error',
       data: {
         // 宿主有更具体的白话判决时沿用它；助手自报 done 的 reason 绝不放进「没做完」句。
         ...reportField,
-        error: verdictSentence ?? (sensitiveStepReport
-          ? CUA_HAND_BACK_REMAINING_WORK[locale]
-          : formatSessionTaskOutcomeNotDone(locale, reportedNotDone ?? 'failed', reportedNotDone ? outcome?.reason : undefined)),
+        error: withAutomationPromptTimeoutHint(baseError, locale, hasActiveAutomationPromptFailure(messages)),
         ...(rawDetail ? { rawDetail } : {}),
         ...(outcome ? { outcome } : {}),
         ...(verdict ? { verdict } : {}),

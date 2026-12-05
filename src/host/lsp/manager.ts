@@ -14,7 +14,7 @@ import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { getLanguageId } from './languages';
 import { ensureInstalled, LSPInstallError, type LSPInstallSource } from './installer';
-import { adjustLspPendingRequests, setLspInitializingWorkspace } from '../services/infra/loopBreadcrumbs';
+import { adjustLspPendingRequests, beginLspInitialization, traceLoopSyncOp } from '../services/infra/loopBreadcrumbs';
 
 // ============================================================================
 // Types
@@ -244,12 +244,12 @@ export class LSPServer extends EventEmitter {
         install: this.config.install,
       });
 
-      const spawned = spawn(resolved.command, resolved.args, {
+      const spawned = traceLoopSyncOp('lsp', 'spawn-server', () => spawn(resolved.command, resolved.args, {
         cwd: workspaceRoot,
         env: process.env,
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: process.platform === 'win32',
-      });
+      }));
       child = spawned;
       this.process = spawned;
       this.messageBuffer = '';
@@ -936,24 +936,22 @@ export async function initializeLSPManager(
   workspaceRoot: string,
   workspaceFolders: string[] = [workspaceRoot],
 ): Promise<LSPServerManager> {
-  if (globalManager) {
-    await globalManager.shutdown();
-  }
-
-  globalManager = new LSPServerManager(workspaceRoot, workspaceFolders);
-
-  for (const config of defaultLSPConfigs) {
-    globalManager.registerServer(config);
-  }
-
-  setLspInitializingWorkspace(workspaceRoot);
+  const endInitialization = beginLspInitialization(workspaceRoot);
   try {
-    await globalManager.initialize();
-  } finally {
-    setLspInitializingWorkspace(null);
-  }
+    if (globalManager) {
+      await globalManager.shutdown();
+    }
 
-  return globalManager;
+    globalManager = new LSPServerManager(workspaceRoot, workspaceFolders);
+
+    for (const config of defaultLSPConfigs) {
+      globalManager.registerServer(config);
+    }
+    await globalManager.initialize();
+    return globalManager;
+  } finally {
+    endInitialization();
+  }
 }
 
 export function getLSPManager(): LSPServerManager | null {
