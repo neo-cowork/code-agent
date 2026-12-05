@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "caseId": "design-clarification",
+  "title": "设计任务：海报请求的首轮澄清指令",
+  "coverage": [
+    "single-turn",
+    "no-tool",
+    "design-clarification"
+  ],
+  "model": {
+    "provider": "openai",
+    "model": "e2e-local-agent-model"
+  },
+  "fakeModelEnv": {
+    "CODE_AGENT_E2E": "1",
+    "CODE_AGENT_E2E_LOCAL_AGENT_MODEL": "1",
+    "CODE_AGENT_E2E_AGENT_MODEL_READ_FILE": "<RECORD_DATA_DIR>/workspace/design-clarification/snapshot-read-target.txt",
+    "CODE_AGENT_E2E_AGENT_MODEL_WRITE_FILE": "<RECORD_DATA_DIR>/workspace/design-clarification/snapshot-write-note.txt"
+  },
+  "turns": [
+    "turn-01"
+  ]
+}

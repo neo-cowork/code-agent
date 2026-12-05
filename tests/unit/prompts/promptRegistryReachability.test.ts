@@ -28,9 +28,18 @@ import {
   GAME_ARTIFACT_REPAIR_CONTRACT_PROMPT,
 } from '../../../src/host/prompts/artifactGeneration';
 import { GENERATIVE_UI_PROMPT } from '../../../src/host/prompts/generativeUI';
-import { QUESTION_FORM_PROMPT } from '../../../src/host/prompts/questionForm';
+import { DESIGN_CLARIFICATION_PROMPT } from '../../../src/host/prompts/designClarification';
 import { SOUL_TEMPLATE, PROFILE_TEMPLATE } from '../../../src/host/prompts/templates/soulTemplates';
 import { CORE_AGENTS } from '../../../src/host/agent/hybrid/coreAgents';
+
+it('starts making a first version and reserves one plain question for material gaps', () => {
+  const prompt = getPromptDetail('designClarification')?.defaultText;
+  expect(prompt).toContain('make a reasonable first version, make it now');
+  expect(prompt).toContain('Tell the user which placeholders you used.');
+  expect(prompt).toContain('Ask only if a missing fact would materially change the result.');
+  expect(prompt).toContain('Ask one plain question at a time in chat, without a list of options, a form, or a JSON block.');
+  expect(prompt).not.toMatch(/```question-form|首轮强制走表单/);
+});
 
 /**
  * 真实会被下发的提示词全集。
@@ -47,7 +56,7 @@ function buildLiveCorpus(): string[] {
     String(GAME_ARTIFACT_CONTRACT_PROMPT),
     String(GAME_ARTIFACT_REPAIR_CONTRACT_PROMPT),
     String(GENERATIVE_UI_PROMPT),
-    String(QUESTION_FORM_PROMPT),
+    String(DESIGN_CLARIFICATION_PROMPT),
     // init-soul / init-profile 落盘给用户的模板
     String(SOUL_TEMPLATE),
     String(PROFILE_TEMPLATE),
