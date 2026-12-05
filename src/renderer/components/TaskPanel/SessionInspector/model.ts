@@ -11,6 +11,7 @@
 
 import type { TraceLedgerEvent, TraceSessionRead } from '../../../services/traceLedgerClient';
 import { projectEvidenceInvalidationSequence } from '@shared/contract/evidenceInvalidation';
+import { isParkedApprovalClosureSentence } from '@shared/parkedApprovalClosure';
 
 // ── 开放包络的安全读取 ────────────────────────────────────────────────────
 
@@ -75,6 +76,7 @@ interface ToolDispatchRow {
   toolName: string;
   toolAction?: string | null;
   success: boolean;
+  notRun: boolean;
   durationMs: number | null;
   error: string | null;
   userMessage?: string;
@@ -159,6 +161,7 @@ export interface TurnSegment {
   tokens: { input: number; output: number; cacheRead: number };
   toolCounts: Record<ToolActivityBucket, number>;
   failedToolCount: number;
+  notRunToolCount: number;
   /** B 项（甲口径）：单轮 token > 本会话其余轮均值 × 3 且绝对值 > 20k */
   tokenAnomaly: boolean;
   /** C 项：最新一条工具调用的活动桶（活行「正在做…」用），无工具调用为 null */
@@ -186,12 +189,15 @@ function readToolDispatch(event: TraceLedgerEvent): ToolDispatchRow | null {
   if (event.type !== 'tool_dispatch' || !isRecord(event.data)) return null;
   const data = event.data;
   const toolName = str(data.toolName) ?? '?';
+  const success = data.success === true;
+  const error = str(data.error);
   return {
     toolName,
     toolAction: str(data.toolAction),
-    success: data.success === true,
+    success,
+    notRun: !success && (data.execution === 'not_executed' || isParkedApprovalClosureSentence(error)),
     durationMs: num(data.durationMs),
-    error: str(data.error),
+    error,
     ...(typeof data.userMessage === 'string' ? { userMessage: data.userMessage } : {}),
     fromCache: data.fromCache === true,
     bucket: classifyToolActivity(toolName),
@@ -347,7 +353,12 @@ function buildSegment(index: number, events: TraceLedgerEvent[]): TurnSegment {
 
   const toolCounts: Record<ToolActivityBucket, number> = { read: 0, write: 0, command: 0, browser: 0, other: 0 };
   let failedToolCount = 0;
+  let notRunToolCount = 0;
   for (const dispatch of toolDispatches) {
+    if (dispatch.notRun) {
+      notRunToolCount += 1;
+      continue;
+    }
     toolCounts[dispatch.bucket] += 1;
     if (!dispatch.success) failedToolCount += 1;
   }
@@ -379,6 +390,7 @@ function buildSegment(index: number, events: TraceLedgerEvent[]): TurnSegment {
     tokens,
     toolCounts,
     failedToolCount,
+    notRunToolCount,
     tokenAnomaly: false,
     lastToolBucket: toolDispatches.length > 0
       ? toolDispatches[toolDispatches.length - 1].bucket

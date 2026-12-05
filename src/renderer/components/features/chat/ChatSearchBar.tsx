@@ -19,12 +19,23 @@ import { formatRelativeTime } from '../../../utils/i18nTime';
 import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPrompt';
 import { formatSkillStatusText, isSkillStatusMessage } from './MessageBubble/SkillStatusMessage';
 import { filterSystemTags } from './MessageBubble/messageContentParts';
+import { createSearchMatch, resolveActiveMatchIndex } from './searchMatchIdentity';
 
 export interface SearchMatch {
+  /** 扫描那一版投影里的位置，只作记录：前插更早的消息后整体后移，任何地方都不拿它找命中 */
   turnIndex: number;
   nodeIndex: number;
+  /**
+   * 命中的稳定身份（与 offset 一起，见 searchMatchIdentity.ts）：持久化消息 id（node.messageId，
+   * 不由消息投影出的节点为空串）+ 节点 id（projectTurns 用消息 id 与工具调用 id / 正文块序号拼成）。
+   * 不含投影的轮 id——普通轮的 turnId 是位置序号 turn-N，前插后会重编号。
+   */
+  messageId: string;
+  nodeId: string;
   /** character offset within node content */
   offset: number;
+  /** matched substring length within node content */
+  length?: number;
 }
 
 type SearchTab = 'current' | 'cross';
@@ -66,6 +77,12 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
   const seedMatchRef = useRef(seedMatch);
   seedMatchRef.current = seedMatch;
   const consumedSeedMatchRef = useRef<SearchMatch | undefined>(undefined);
+  // 同一会话同一查询词的重扫（水合重建投影、新消息追加、向上加载更早的消息）按稳定身份（消息 id + 节点 id
+  // + offset）找回当前命中：此前一律回到第 1 条（侧栏跳转刚落到的命中 6ms 后被换成第一处）；按下标或
+  // 轮 id 找都会在前插后对不上（PR#4136 I1）。命中所在的消息真没了才落到它后面最近的一处。
+  const scannedRef = useRef({ matches, activeIndex });
+  scannedRef.current = { matches, activeIndex };
+  const lastScanKeyRef = useRef('');
 
   // Cross-session search state
   const [crossResults, setCrossResults] = useState<CrossSessionSearchResults | null>(null);
@@ -104,6 +121,9 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
       return;
     }
     lastQueryRef.current = query;
+    const scanKey = `${projection.sessionId}\n${query}`;
+    const isRescan = lastScanKeyRef.current === scanKey;
+    lastScanKeyRef.current = scanKey;
 
     const lowerQuery = query.toLowerCase();
     const newMatches: SearchMatch[] = [];
@@ -115,7 +135,7 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
         while (offset < content.length) {
           const idx = content.indexOf(lowerQuery, offset);
           if (idx === -1) break;
-          newMatches.push({ turnIndex, nodeIndex, offset: idx });
+          newMatches.push(createSearchMatch(node, turnIndex, nodeIndex, idx, lowerQuery.length));
           offset = idx + lowerQuery.length;
         }
       });
@@ -123,16 +143,19 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
 
     let initialIndex = 0;
     const seed = seedMatchRef.current;
+    const scanned = scannedRef.current;
+    const current = scanned.matches[scanned.activeIndex];
     if (seed && consumedSeedMatchRef.current !== seed && newMatches.length > 0) {
       consumedSeedMatchRef.current = seed;
-      const seeded = newMatches.findIndex((m) => m.turnIndex === seed.turnIndex && m.nodeIndex === seed.nodeIndex);
-      if (seeded >= 0) initialIndex = seeded;
+      initialIndex = Math.max(0, resolveActiveMatchIndex(newMatches, seed));
+    } else if (isRescan && current) {
+      initialIndex = Math.max(0, resolveActiveMatchIndex(newMatches, current, scanned));
     }
 
     setMatches(newMatches);
     setActiveIndex(initialIndex);
     onMatchesChange(newMatches, initialIndex);
-  }, [query, projection.turns, onMatchesChange, tab]);
+  }, [query, projection.sessionId, projection.turns, onMatchesChange, tab]);
 
   // Cross-session search (debounced)
   useEffect(() => {
@@ -339,7 +362,7 @@ const CrossSessionResultRow: React.FC<{
   const cleanSnippet = item.role === 'user'
     ? (isSkillStatusMessage({ role: 'user', content: strippedSnippet })
       ? (formatSkillStatusText(strippedSnippet, t, language) ?? filterSystemTags(strippedSnippet))
-      : filterSystemTags(formatEditRoleUserPrompt(strippedSnippet, t.roleEditReceipt.userPrompt, roleLabels)))
+      : filterSystemTags(formatEditRoleUserPrompt(strippedSnippet, t.roleEditReceipt.userPrompt, roleLabels, language)))
     : strippedSnippet;
 
   return (

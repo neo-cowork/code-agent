@@ -22,6 +22,7 @@ export interface MCPToolCallOptions {
   sessionId?: string;
   /** Internal capability: only the stateful CUA facade may invoke raw driver tools. */
   cuaStatefulFacade?: boolean;
+  cuaPrivateGoalPayload?: boolean;
   cuaLockScope?: string; // Surface Session owner for input lock and trajectory budget.
 }
 

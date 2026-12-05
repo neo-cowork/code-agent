@@ -28,6 +28,8 @@ import type {
 import type { CapabilityCenterItem } from '../../../shared/contract/capability';
 import type { Message } from '../../../shared/contract/message';
 import { getAgentsMdDir } from '../../config/configPaths';
+import { isPlannedSessionWorkDirectory, planSessionWorkDirectory } from '../../config/sessionWorkDirectory';
+import { listSessionWorkDirectoryReservations } from '../../config/sessionWorkDirectoryReservations';
 import { parseAgentMdVisual } from '../../agent/hybrid/agentMdLoader';
 import { getRoleFirstWakePath, isSafeRoleId } from './roleAssetPaths';
 import { getBuiltinRoleVisual } from './builtinRoles';
@@ -779,11 +781,26 @@ async function runFirstWake(roleId: string, deps?: FirstWakeDeps): Promise<void>
     const currentSession = currentSessionId ? await sessionManager.getSession(currentSessionId) : null;
     // workspace 解析链（与 wakeRole 同序）：当前会话 > CODE_AGENT_WORKING_DIR > 用户偏好。
     // 不能落到 process.cwd()——那是应用安装目录。
-    const workspacePath = currentSession?.workingDirectory
+    const currentWorkspace = currentSession?.workingDirectory;
+    let workspacePath = currentWorkspace
       ?? process.env.CODE_AGENT_WORKING_DIR?.trim()
       ?? settings.workspace?.pinnedDirectory
       ?? settings.workspace?.recentDirectories?.[0]
       ?? settings.workspace?.defaultDirectory;
+    if (currentWorkspace && isPlannedSessionWorkDirectory(currentWorkspace)) {
+      // The chat may recycle its empty folder as soon as the creating turn ends.
+      let reservedPaths: string[] = [];
+      try {
+        reservedPaths = await listSessionWorkDirectoryReservations();
+      } catch (error) {
+        logger.warn('First wake workspace reservations unavailable', { roleId, error: String(error) });
+      }
+      workspacePath = await planSessionWorkDirectory({
+        sessionTitle: displayName,
+        language: settings.ui?.language,
+        reservedPaths: [...reservedPaths, currentWorkspace],
+      });
+    }
 
     session = await sessionManager.createSession({
       title: sessionTitle,

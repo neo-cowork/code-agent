@@ -448,7 +448,7 @@ export const zhSettingsWork = {
           },
           realtime: {
             label: '实时介入',
-            hint: '可自定义频率（每天最多 4 次）+ 有产出时桌面通知',
+            hint: '和「每日简报」同一时间醒来，有新内容时再发桌面通知提醒你（每天最多醒来 4 次）',
           },
         },
       },
@@ -626,7 +626,7 @@ export const zhSettingsWork = {
         emptyContent: '(空)',
         summaryTitle: '文件摘要',
         diagnosticsTitle: '诊断信息',
-        diagnosticsDescription: '注入记录、Light Memory 健康与会话统计属于诊断信息，默认折叠。',
+        diagnosticsDescription: '注入记录、记忆文件健康状况与会话统计属于诊断信息，默认折叠。',
         modelUsage: '模型使用',
         recentConversations: '最近会话',
         noStats: '暂无会话统计。',

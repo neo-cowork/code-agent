@@ -8,6 +8,7 @@ import type { Translations } from '../i18n';
 import { humanizeToolStep } from './humanizeToolStep';
 import { humanizeToolError, type HumanizedToolError } from './toolExecutionPresentation';
 import type { SessionPermissionNeedsInputState } from './sessionNeedsInput';
+import { isShellBackgroundTask, notDoneOutcome } from './agentFailureCopy';
 
 /**
  * lastToolFailure 只在任务终态展示（N-MEDIA-GEN-MUSIC-FALLBACK-FU1）：运行中不亮——
@@ -29,6 +30,30 @@ const TASK_TERMINAL_STATUSES: ReadonlySet<string> = new Set([
   'expired',
   'orphaned',
 ]);
+
+/** A helper handoff and the managed process it launched share a recorded Bash call. */
+export function duplicateManagedProcessRows(tasks: readonly Task[]): Set<Task> {
+  const processesByCall = new Map(tasks.flatMap((task) => (
+    isShellBackgroundTask(task) && task.sessionId && task.toolCallId
+      ? [[JSON.stringify([task.sessionId, task.toolCallId]), task] as const] : []
+  )));
+  const duplicates = new Set<Task>();
+  for (const helper of tasks) {
+    // Failures and approval holds can describe work beyond the shell step.
+    if (helper.source !== 'session_command_center' || notDoneOutcome(helper)
+      || (helper.status !== 'running' && helper.status !== 'completed')) continue;
+    for (const step of helper.progress?.bashSteps ?? []) {
+      const process = step.callId && processesByCall.get(JSON.stringify([helper.sessionId, step.callId]));
+      if (!process) continue;
+      // Keep ownership and retry controls on the helper if the process failed to run.
+      if (process.status === 'failed') duplicates.add(process);
+      // A later step can need approval or a separate stop action while the process keeps running.
+      else if (helper.status === 'completed' || !helper.progress?.lastToolStep?.callId
+        || helper.progress.lastToolStep.callId === step.callId) duplicates.add(helper);
+    }
+  }
+  return duplicates;
+}
 
 export function isLastToolFailureVisible(status: string | undefined): boolean {
   return status !== undefined && LAST_TOOL_FAILURE_VISIBLE_STATUSES.has(status);

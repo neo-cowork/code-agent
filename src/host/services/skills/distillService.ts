@@ -16,6 +16,7 @@
 
 import { createHash } from 'crypto';
 import type { Message } from '../../../shared/contract';
+import { isRelayedInputMessage } from '../../../shared/contract/message';
 import { DISTILL } from '../../../shared/constants';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
 import {
@@ -279,7 +280,7 @@ export async function extractDistillSignalsFromRecentMessages(
   for (const session of input.sessions) {
     const messages = input.messagesBySession.get(session.id) || [];
     for (const msg of messages) {
-      if (msg.role !== 'user') continue;
+      if (msg.role !== 'user' || isRelayedInputMessage(msg)) continue;
       // 复盘共用入口：先剥旧恢复提示；只剩提示的消息清洗后为空，按普通短消息跳过。
       const text = compact(
         stripTelemetryRecoveryNoticeOrResidue(typeof msg.content === 'string' ? msg.content : ''),

@@ -75,6 +75,27 @@ describe('agentRowStatus 九态→四态全表（经 buildAgentRows）', () => {
 });
 
 describe('buildAgentRows 三源合并去重', () => {
+  it.each(['shell', 'pty'] as const)('shows the %s process once when its helper launched it', (source) => {
+    const helper = task({
+      id: 'helper-task', source: 'session_command_center', title: '准备本地预览',
+      metadata: { childRunId: 'helper-node', shortName: '启动网页' },
+      progress: { bashSteps: [{ callId: 'launch-call', command: 'npm run preview' }] },
+    });
+    const shell = task({
+      id: `${source}:preview`, source, title: '本地预览服务', toolCallId: 'launch-call',
+      metadata: { shortName: 'npm' },
+    });
+    const nodes = [node({ id: 'helper-node' })];
+    expect(buildAgentRows({ members: [], nodes, tasks: [helper, shell] })).toEqual([
+      expect.objectContaining({ key: shell.id, name: '本地预览服务', stoppable: true, task: shell }),
+    ]);
+    const second = { ...shell, id: `${source}:other-preview`, toolCallId: 'other-call' };
+    expect(buildAgentRows({ members: [], nodes, tasks: [helper, shell, second] }).map((row) => row.key))
+      .toEqual([shell.id, second.id]);
+    expect(buildAgentRows({ members: [], nodes, tasks: [helper, { ...shell, sessionId: 'session-2' }] })
+      .map((row) => row.key)).toEqual(['helper-node', shell.id]);
+  });
+
   it('members 成 expert 行：状态映射、standby 不可停、running 可停', () => {
     const rows = buildAgentRows({
       members: [

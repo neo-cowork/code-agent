@@ -33,6 +33,8 @@ interface FakeMessage {
   seen: boolean;
   from?: { name: string; address: string };
   parts?: FakePart[];
+  inReplyTo?: string;
+  references?: string;
 }
 
 interface FakeImap {
@@ -62,7 +64,7 @@ function envelope(message: FakeMessage): string {
   const from = message.from ?? { name: 'Ada', address: 'ada@example.com' };
   const [mailbox, host] = from.address.split('@');
   const sender = `(("${from.name}" NIL "${mailbox}" "${host}"))`;
-  return `("01-Jan-2026 00:00:00 +0000" "${message.subject}" ${sender} ${sender} ${sender} ((NIL NIL "ada" "example.com")) NIL NIL NIL "<${message.uid}@example.com>")`;
+  return `("01-Jan-2026 00:00:00 +0000" "${message.subject}" ${sender} ${sender} ${sender} ((NIL NIL "ada" "example.com")) ((NIL NIL "cc" "example.com")) NIL ${message.inReplyTo ? `"${message.inReplyTo}"` : 'NIL'} "<${message.uid}@example.com>")`;
 }
 
 function partsOf(message: FakeMessage): FakePart[] {
@@ -168,6 +170,9 @@ function section(message: FakeMessage, key: string): Buffer {
 function buildSection(message: FakeMessage, key: string): Buffer {
   if (key === '') return rawSource(message);
   if (key === 'HEADER') return Buffer.from(topHeader(message));
+  if (/^HEADER\.FIELDS \((?:IN-REPLY-TO REFERENCES|REFERENCES IN-REPLY-TO)\)$/.test(key)) {
+    return Buffer.from(message.references ? `In-Reply-To: <2@example.com>\r\nReferences: ${message.references}\r\n\r\n` : '\r\n');
+  }
   if (key === 'TEXT') return rawSource(message).subarray(Buffer.byteLength(topHeader(message)));
   const match = /^(\d+)(\.MIME)?$/.exec(key);
   const part = match ? partsOf(message)[Number(match[1]) - 1] : undefined;
@@ -496,7 +501,7 @@ describe('mailbox connector over a fake IMAP server', () => {
       messages: [
         { uid: 1, subject: 'One', seen: true },
         { uid: 2, subject: 'Two', seen: false },
-        { uid: 5, subject: 'Five', seen: false },
+        { uid: 5, subject: 'Five', seen: false, inReplyTo: '=?UTF-8?B?PDJAZXhhbXBsZS5jb20+?=', references: '<1@example.com>\r\n\t<2@example.com>' },
       ],
     });
     open.push(server);
@@ -505,7 +510,10 @@ describe('mailbox connector over a fake IMAP server', () => {
     const incremental = await connector.execute('list_messages', { limit: 10, uidValidity: 9, sinceUid: 2 });
     const incrementalData = incremental.data as { messages: Array<{ uid: number }>; uidValidityChanged: boolean };
     expect(incrementalData.uidValidityChanged).toBe(false);
-    expect(incrementalData.messages.map((message) => message.uid)).toEqual([5]);
+    expect(incrementalData.messages).toMatchObject([{
+      uid: 5, to: ['ada@example.com'], cc: ['cc@example.com'], inReplyTo: '<2@example.com>',
+      references: ['1@example.com', '2@example.com'], messageId: '<5@example.com>',
+    }]);
 
     const changed = await connector.execute('list_messages', { limit: 10, uidValidity: 1, sinceUid: 2 });
     const changedData = changed.data as { uidValidity: number; uidValidityChanged: boolean; messages: Array<{ uid: number }> };

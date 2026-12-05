@@ -5,6 +5,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { HostReasonCode, isHostReasonPayload } from '../../shared/contract/permission';
 import { cleanup, getToolExecutor, initializeCLIServices } from '../bootstrap';
 import { jsonOutput, terminalOutput } from '../output';
 import type { CLIRunResult } from '../types';
@@ -97,7 +98,11 @@ export async function runToolDirectly(
         terminalOutput.success('工具执行成功');
       }
     } else {
-      terminalOutput.error(result.error || `工具 ${tool} 执行失败`);
+      const reason = result.metadata?.hostReason;
+      // The no-UI handler already printed the localized explanation on stderr.
+      if (!isHostReasonPayload(reason) || reason.code !== HostReasonCode.PermissionDeniedNoApprovalUi) {
+        terminalOutput.error(result.error || `工具 ${tool} 执行失败`);
+      }
     }
 
     await cleanup();

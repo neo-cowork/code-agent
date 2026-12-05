@@ -110,6 +110,26 @@ describe('validateDraft', () => {
     expect(validateDraft(draft({ pattern: undefined, behavior: 'ask' }), CATALOG)).toMatchObject({ ok: true });
   });
 
+  it.each([
+    ['Bash', undefined],
+    ['Bash(*)', '*'],
+  ])('rejects a preapprove draft for %s', (_rule, pattern) => {
+    expect(validateDraft(draft({
+      pattern,
+      behavior: 'preapprove',
+      phrases: ['check status'],
+    }), CATALOG)).toEqual({ ok: false, reason: 'allow_all_bash' });
+  });
+
+  it('rejects a preapprove draft for mail_send', () => {
+    expect(validateDraft(draft({
+      tool: 'mail_send',
+      pattern: undefined,
+      behavior: 'preapprove',
+      phrases: ['send update'],
+    }), CATALOG)).toEqual({ ok: false, reason: 'protected_action' });
+  });
+
   it('空目录或异常巨大的目录直接判 tool_unknown（fail-closed）', () => {
     expect(validateDraft(draft(), [])).toMatchObject({ ok: false, reason: 'tool_unknown' });
     const hugeCatalog = Array.from({ length: 5000 }, (_, index) => `tool_${index}`);
