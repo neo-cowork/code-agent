@@ -1,6 +1,6 @@
 import { HostReasonCode, isHostReasonPayload, type HostReasonPayload, type HostReasonValue } from '@shared/contract';
 import type { Translations } from '../i18n';
-import { humanizeToolStep } from './humanizeToolStep';
+import { humanizeApprovedToolAction, humanizeToolStep } from './humanizeToolStep';
 
 export interface HostReasonCopy {
   summary: string;
@@ -19,8 +19,12 @@ function sanitizeMetadataValue(key: string, value: unknown, t: Translations, rea
   const cleaned = String(value).split('\n')[0].replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!cleaned) return null;
   if (key === 'toolName') {
-    const denied = reasonCode === HostReasonCode.PermissionDeniedByUser
-      || reasonCode === HostReasonCode.PermissionDeniedUserRule
+    if (reasonCode === HostReasonCode.PermissionDeniedByUser) {
+      const action = humanizeApprovedToolAction(cleaned, undefined, t);
+      const prefix = t.agentError.deniedActionPrefix;
+      return prefix ? `${prefix}${action.charAt(0).toLowerCase()}${action.slice(1)}` : action;
+    }
+    const denied = reasonCode === HostReasonCode.PermissionDeniedUserRule
       || reasonCode === HostReasonCode.PermissionDeniedSafetyRule;
     return humanizeToolStep(cleaned, undefined, t, undefined, denied ? 'pending-approval' : 'completed');
   }
