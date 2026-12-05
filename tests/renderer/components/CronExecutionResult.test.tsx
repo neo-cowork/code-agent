@@ -230,3 +230,35 @@ describe('CronExecutionDetail readable result', () => {
     expect(resultBody().plain).toContain('This run produced no text result.');
   });
 });
+
+describe.each([
+  ['zh', '已保存到记忆。', '没有保存到记忆。你拒绝了这一步。', '一笔支出超过 1000 元。', '今日必办'],
+  ['en', 'Saved to memory.', 'The note was not saved to memory. You declined this step.', 'One charge exceeded 1,000.', 'Must do today'],
+] as const)('plain memory outcomes (%s)', (language, receipt, decline, finding, urgency) => {
+  it('shows a confirmed save without replaying private content or filenames', () => {
+    useAppStore.setState({ language });
+    const result = {
+      ...persistedAgentResult('<cron_summary>Private note contents\nartifact: private-note.md</cron_summary>'),
+      memorySaved: true,
+    };
+    render(<CronExecutionDetail execution={execution(result)} />);
+    const { plain, technical } = resultBody();
+    expect(plain).toContain(receipt);
+    expect(plain).not.toMatch(/Private note|private-note\.md|MemoryWrite|No output/);
+    expect(technical.open).toBe(false);
+  });
+
+  it('shows a completed bill finding and describes the declined save in plain language', () => {
+    useAppStore.setState({ language });
+    const result = {
+      ...persistedAgentResult(`<cron_summary>urgency: must_today\n${finding}</cron_summary>`),
+      declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', summary: 'MemoryWrite', reason: 'user' }] },
+    };
+    render(<CronExecutionDetail execution={execution(result)} />);
+    expect(resultBody().plain).toContain(finding);
+    expect(screen.getByTestId('cron-result-urgency').textContent).toBe(urgency);
+    expect(screen.getByTestId('cron-memory-not-saved').textContent).toBe(decline);
+    expect(screen.queryByTestId('cron-exec-detail-permission-denied')).toBeNull();
+    expect(screen.queryByTestId('cron-permission-denied-rerun')).toBeNull();
+  });
+});

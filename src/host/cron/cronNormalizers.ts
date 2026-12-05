@@ -22,6 +22,7 @@ import { declaresCronUrgencyQuiet, parseUrgencyHeader } from '../../shared/cronU
 import { isCronPermissionDeniedMarker, isUserOnlyCronDenial } from '../../shared/cronPermissionDenied';
 import type { CronPermissionDeniedMarker, CronUrgency } from '../../shared/contract/sessionAutomation';
 
+import { readCronMemoryOutcome } from './cronMemoryOutcome';
 import { filterReadOnlyCronArtifacts, type CronRunArtifactContext } from './cronRunArtifacts';
 import type { DeniedApprovalReplayResult, UnattendedApprovalDenial } from '../../shared/contract/cron';
 
@@ -62,6 +63,9 @@ export interface CronAgentActionResult {
    * 只在「被拒 ≥1 且无非只读成功结果且 digest 无产物」的最小判据下打上。
    */
   permissionDenied?: CronPermissionDeniedMarker;
+  memorySaved?: true;
+  declinedMemorySave?: CronPermissionDeniedMarker;
+  readFinding?: string;
 }
 
 /** 执行结果是否带「notifyWhen 未满足」的安静标记（通知门用，见 cronFailurePolicy）。 */
@@ -137,7 +141,11 @@ export function buildCronAgentActionResult(
   const parsedDigest = parseCronRunDigest(finalAssistantText);
   const digest = artifactContext ? filterReadOnlyCronArtifacts(parsedDigest, artifactContext) : parsedDigest;
   const { urgency, raw: urgencyRaw } = parseUrgencyHeader(digest.fullSummary ?? digest.summary ?? finalAssistantText);
-  const userDeclined = isUserOnlyCronDenial(permissionDenied);
+  const memoryOutcome = artifactContext
+    ? readCronMemoryOutcome(digest, artifactContext.messages, permissionDenied)
+    : undefined;
+  const incompleteDenial = memoryOutcome?.declinedMemorySave ? undefined : permissionDenied;
+  const userDeclined = isUserOnlyCronDenial(incompleteDenial);
   const alertReason = !notifyQuietRound && action.notifyWhen?.trim()
     ? extractCronAlertText(finalAssistantText)
     : '';
@@ -152,7 +160,8 @@ export function buildCronAgentActionResult(
     ...(quietWatchRound ? { skipped: true, reason: 'no_new_event' } : {}),
     ...(notifyQuietRound ? { notifySuppressed: true } : {}),
     ...(alertReason ? { alertReason } : {}),
-    ...(permissionDenied ? { permissionDenied } : {}),
+    ...(incompleteDenial ? { permissionDenied: incompleteDenial } : {}),
+    ...memoryOutcome,
   };
 }
 

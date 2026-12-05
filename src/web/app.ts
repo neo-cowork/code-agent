@@ -61,7 +61,7 @@ import { createSessionsRouter } from './routes/sessions';
 import type { SupabaseSessionBinding } from './routes/sessions';
 import { createDevRouter } from './routes/dev';
 import type { PendingDevPermissionRequest } from './routes/dev';
-import { createBackgroundRouter } from './routes/background';
+import { createBackgroundRouter, trackBackgroundRunInvocation } from './routes/background';
 import { dispatchHostWebRoute } from '../host/services/capabilities/hostCapabilityContributions';
 import { getRegisteredSpeechTranscriber, registerUserQuestionRoute } from '../host/services/capabilities/hostCapabilityPorts';
 import { companionTranscriptionSettlement } from '../shared/contract/speech';
@@ -343,6 +343,7 @@ export function createApp(deps: CreateAppDeps): express.Express {
   }));
 
   // ── Agent routes (extracted to routes/agent.ts) ─────────────────────
+  app.use('/api/run', trackBackgroundRunInvocation(runRegistry));
   app.use('/api', createAgentRouter({
     runRegistry,
     pendingLocalToolCalls,
