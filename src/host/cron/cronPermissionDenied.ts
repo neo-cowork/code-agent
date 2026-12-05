@@ -18,7 +18,8 @@ import type {
   CronPermissionDeniedReason,
 } from '../../shared/contract/sessionAutomation';
 import type { Message } from '../../shared/contract/message';
-import { isNativeReadOnlyConnectorTool, isUnattendedAllowedReadOnlyTool } from '../permissions/unattendedReadOnlyTools';
+import { isNativeReadOnlyConnectorTool } from '../permissions/connectorToolAccess';
+import { isUnattendedAllowedReadOnlyTool } from '../permissions/unattendedReadOnlyTools';
 import { redactCommandSecrets } from '../security/secretRedaction';
 import { READ_ONLY_TOOLS } from '../tools/permissionClassifier';
 

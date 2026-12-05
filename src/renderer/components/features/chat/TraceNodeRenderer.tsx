@@ -60,6 +60,7 @@ import { TurnTimelineNodeRenderer } from './TraceTimelineNodes';
 import { MessageContextFrame, MessageContextMenu } from './MessageContextMenu';
 import { messageContextMenuId } from './useMessageContextInterventions';
 import { BackgroundWakeFailureNote } from './BackgroundWakeFailureNote';
+import { MailboxFollowUpCard } from './MailboxFollowUpCard';
 import { StepLimitContinue } from './StepLimitContinue';
 
 interface TraceNodeRendererProps {
@@ -129,6 +130,10 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
       );
       break;
     case 'assistant_text':
+      if (node.metadata?.mailboxFollowUp && sessionId) {
+        content = <MailboxFollowUpCard receipt={node.metadata.mailboxFollowUp} sessionId={sessionId} />;
+        break;
+      }
       // 用户给成员补话的折叠记录（isMeta + memberInput）：一行灰字，不走助手气泡
       if (node.metadata?.memberInput) {
         content = <MemberInputNote node={node} />;

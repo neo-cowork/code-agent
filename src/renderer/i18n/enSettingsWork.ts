@@ -625,7 +625,7 @@ export const enSettingsWork = {
         emptyContent: '(empty)',
         summaryTitle: 'File summary',
         diagnosticsTitle: 'Diagnostics',
-        diagnosticsDescription: 'Injection traces, Light Memory health, and session stats are diagnostic information and are collapsed by default.',
+        diagnosticsDescription: 'Injection traces, memory file health, and session stats are diagnostic information and are collapsed by default.',
         modelUsage: 'Model usage',
         recentConversations: 'Recent sessions',
         noStats: 'No session stats yet.',
