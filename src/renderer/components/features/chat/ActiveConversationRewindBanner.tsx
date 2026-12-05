@@ -4,6 +4,7 @@ import { History, Loader2, X as XIcon } from 'lucide-react';
 
 import type { ConversationReplay } from '@shared/contract/conversationBranch';
 import type { TurnRedoResult } from '@shared/contract/turnCheckout';
+import { isRelayedInputMessage } from '@shared/contract/message';
 import { extractUserRequest } from '@shared/utils/turnScaffold';
 import { stripLegacyTeamRecipeSeed } from '@shared/utils/legacyTeamRecipeDisplay';
 import { IPC_DOMAINS } from '@shared/ipc';
@@ -69,7 +70,7 @@ export const ActiveConversationRewindBanner: React.FC<ActiveConversationRewindBa
     if (!rewindId) return { rewindId: null, excerpt: null };
 
     const anchor = [...replay.messages].reverse().find(
-      (entry) => entry.message.role === 'user' && !isSkillStatusMessage(entry.message),
+      (entry) => entry.message.role === 'user' && !isSkillStatusMessage(entry.message) && !isRelayedInputMessage(entry.message),
     );
     const projected = formatEditRoleUserPrompt(
       stripLegacyTeamRecipeSeed(extractUserRequest(anchor?.message.content ?? '')),
