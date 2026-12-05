@@ -18,6 +18,7 @@ import { HostReasonCode, type Message, type ToolCall, type ToolResult } from '..
 import type { ModelResponse } from '../loopTypes';
 import { sanitizeToolCallsForHistory } from '../messageHandling/converter';
 import { createLogger } from '../../services/infra/logger';
+import { BROWSER_CAPACITY_GUARD } from '../../../shared/constants/circuitBreaker';
 import type { ContextAssembly } from './contextAssembly';
 import type { RuntimeContext } from './runtimeContext';
 import { emitArtifactRepairStopError } from './artifactRepairStopError';
@@ -49,10 +50,12 @@ function buildForceFinalSkippedToolResult(
   toolCall: ToolCall,
   duration = 0,
 ): ToolResult {
+  const reason = ctx.control.forceFinalResponseReason;
   return {
     toolCallId: toolCall.id,
     success: false,
-    error: `Tool skipped because final response is already forced: ${ctx.control.forceFinalResponseReason}`,
+    error: `Tool skipped because final response is already forced: ${reason}`,
+    ...(reason === BROWSER_CAPACITY_GUARD.CODE ? { userMessage: buildForcedFinalAssistantContent(reason, ctx) } : {}),
     duration,
     metadata: {
       skipped: true,
@@ -160,7 +163,7 @@ export async function concludeForceFinalAfterToolBatch(
   const finalMessage: Message = {
     id: contextAssembly.generateId(),
     role: 'assistant',
-    content: buildForcedFinalAssistantContent(reason),
+    content: buildForcedFinalAssistantContent(reason, ctx),
     timestamp: Date.now(),
     effortLevel: ctx.turn.effortLevel,
     metadata: attachTurnQualityMetadata(ctx, undefined, response),

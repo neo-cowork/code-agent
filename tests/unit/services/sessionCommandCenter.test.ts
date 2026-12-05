@@ -205,20 +205,22 @@ describe('SessionCommandCenter', () => {
       const reused = await executeDelegateTask(firstArgs, ctx, allow);
       const status = await executeTaskStatus({}, ctx, allow);
 
+      // 派活回执带一句给模型的交接指引（meta.modelGuidance）：不让用户去等还没出现的审批卡。
+      const handoffGuidance = '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：不要让用户去等或确认一张还没出现的审批卡。';
       expect(accepted).toEqual({
         ok: true,
         output: `后台任务「首项」已开始，尚未完成；完成后会在这里告诉你结果。`,
-        meta: { sessionTask: { outcome: 'accepted', tasks: [{ shortName: '首项', status: 'running' }] } },
+        meta: { sessionTask: { outcome: 'accepted', tasks: [{ shortName: '首项', status: 'running' }] }, modelGuidance: handoffGuidance },
       });
       expect(queued).toEqual({
         ok: true,
         output: `已把「排队」加入排队，空闲后自动开始。`,
-        meta: { sessionTask: { outcome: 'queued', tasks: [{ shortName: '排队', status: 'queued' }] } },
+        meta: { sessionTask: { outcome: 'queued', tasks: [{ shortName: '排队', status: 'queued' }] }, modelGuidance: handoffGuidance },
       });
       expect(reused).toEqual({
         ok: true,
         output: `继续跟踪「首项」，当前进行中。`,
-        meta: { sessionTask: { outcome: 'reused', tasks: [{ shortName: '首项', status: 'running' }] } },
+        meta: { sessionTask: { outcome: 'reused', tasks: [{ shortName: '首项', status: 'running' }] }, modelGuidance: handoffGuidance },
       });
       expect(status).toEqual({
         ok: true,

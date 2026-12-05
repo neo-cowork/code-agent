@@ -185,7 +185,7 @@ function DelegationRetryActions({ presentation }: { presentation: DelegationPres
           endedAt={presentation.endedAt}
           leftoverPaths={presentation.leftoverPaths}
         />
-      ) : (
+      ) : !presentation.retryUnavailable && (
         <Button
           variant="ghost"
           size="sm"

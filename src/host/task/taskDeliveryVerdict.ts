@@ -1,3 +1,4 @@
+import { BROWSER_CAPACITY_GUARD } from '../../shared/constants/circuitBreaker';
 import * as os from 'os';
 import type { Message, ToolResult } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
@@ -15,8 +16,17 @@ const FAILED_REASON_MAX_CHARS = 120;
 
 function terminalDeliveryFailure(messages: readonly Message[]): SessionTaskDeliveryFailure | undefined {
   let lastResult: ToolResult | undefined;
+  let lastExecutedResult: ToolResult | undefined;
   for (const message of messages) {
-    for (const result of message.toolResults ?? []) lastResult = result;
+    for (const result of message.toolResults ?? []) {
+      lastResult = result;
+      if (result.metadata?.skipped !== true) lastExecutedResult = result;
+    }
+  }
+  if (lastExecutedResult?.success === false && lastExecutedResult.metadata?.code === BROWSER_CAPACITY_GUARD.CODE) {
+    const call = messages.flatMap((message) => message.toolCalls ?? [])
+      .find(({ id }) => id === lastExecutedResult.toolCallId);
+    if (call?.name === 'Browser' || call?.name === 'browser_action') return 'browser_capacity';
   }
   if (!lastResult || lastResult.success) return undefined;
   if (lastResult.metadata?.repairExhausted === true) return 'repair_exhausted';
@@ -60,12 +70,17 @@ export function getTaskDeliveryFailure(
   let writeDeniedByUser = false;
   let executeDeniedByUser = false;
   let commandFailed = false;
+  let directoryNoProject = false;
   const resolver = getToolResolver();
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
       const call = toolCallsById.get(result.toolCallId);
       if (!call) continue;
       const toolName = call.name;
+      if (toolName === 'request_directory') {
+        directoryNoProject = !result.success && result.metadata?.code === 'NO_PROJECT';
+        if (directoryNoProject) continue;
+      }
       const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
       const isWrite = permissionLevel === 'write';
       if (!isWrite && permissionLevel !== 'execute') continue;
@@ -95,6 +110,7 @@ export function getTaskDeliveryFailure(
   if (executeDeniedByUser && !executeSucceeded) return 'user_denied';
   // 最后一条会算进展的执行是失败的 Bash（COMMAND_FAILED），之后没有成功的执行也没有交付物。
   if (commandFailed) return 'command_failed';
+  if (directoryNoProject) return 'directory_no_project';
   return undefined;
 }
 
