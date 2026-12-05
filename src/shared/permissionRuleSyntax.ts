@@ -102,7 +102,7 @@ function matchesEveryBashProbe(specifier: string): boolean {
 /**
  * A rule is ok when it is non-empty after trim and is either a bare tool name
  * or `Tool(pattern)` whose tool actually takes a command or path specifier.
- * On the allow list, a rule equivalent to "allow every Bash command" is rejected.
+ * Allow and preapprove reject rules that cover every Bash command or a red-line connector action.
  */
 export function validateUserPermissionRule(
   rule: string,
@@ -114,7 +114,7 @@ export function validateUserPermissionRule(
   const mayApprove = list === 'allow' || list === 'preapprove';
   // MCP names are mcp__${serverName}__${tool.name} and keep '-' and '.' (mcpToolRegistry).
   if (/^[\w.-]+$/.test(trimmed)) {
-    if (list === 'allow' && isRedLineConnectorAction(trimmed)) return { ok: false, reason: 'protected_action' };
+    if (mayApprove && isRedLineConnectorAction(trimmed)) return { ok: false, reason: 'protected_action' };
     if (mayApprove && trimmed.toLowerCase() === 'bash') {
       return { ok: false, reason: 'allow_all_bash' };
     }

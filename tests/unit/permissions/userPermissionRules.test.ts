@@ -67,6 +67,10 @@ describe('validateUserPermissionRule', () => {
       expect(validateUserPermissionRule(rule, 'allow'), rule).toEqual({ ok: true });
     }
   });
+
+  it.each(ALLOW_ALL_BASH)('rejects preapprove for %s', (rule) => {
+    expect(validateUserPermissionRule(rule, 'preapprove')).toEqual({ ok: false, reason: 'allow_all_bash' });
+  });
 });
 
 describe('protected connector rules', () => {
@@ -74,6 +78,7 @@ describe('protected connector rules', () => {
     'rejects new Allow for %s, including through the settings validator',
     (tool) => {
       expect(validateUserPermissionRule(tool, 'allow')).toEqual({ ok: false, reason: 'protected_action' });
+      expect(validateUserPermissionRule(tool, 'preapprove')).toEqual({ ok: false, reason: 'protected_action' });
       expect(validateUserPermissionRule(tool, 'ask')).toEqual({ ok: true });
       expect(validateUserPermissionRule(tool, 'deny')).toEqual({ ok: true });
       expect(() => assertValidUserPermissionRules({ allow: [tool] }, { allow: [] })).toThrow('Invalid permission rule');
