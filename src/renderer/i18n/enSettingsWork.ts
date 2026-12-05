@@ -447,7 +447,7 @@ export const enSettingsWork = {
           },
           realtime: {
             label: 'Real-time involvement',
-            hint: 'Custom schedule (up to 4 times per day) plus desktop notifications when there is output',
+            hint: 'Wakes on the same schedule as Daily brief, and also sends a desktop notification when there is something new (at most 4 wakes per day)',
           },
         },
       },
