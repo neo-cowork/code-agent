@@ -51,7 +51,7 @@ const ctx = {
 const allow: CanUseToolFn = async () => ({ allow: true });
 
 async function park(until: string) {
-  return sleepUntilModule.createHandler().execute({ until, reason: '回来继续做周销售汇总' }, ctx, allow);
+  return (await sleepUntilModule.createHandler()).execute({ until, reason: '回来继续做周销售汇总' }, ctx, allow);
 }
 
 function pendingDueAt(): number[] {
@@ -127,8 +127,8 @@ describe('sleep_until 的相对时间由宿主换算', () => {
 // 「再发消息会取消」也说给了等自动化的唤醒，回执里写明它们会保留。
 describe('等自动化的唤醒回执写明用户再发消息不会取消', () => {
   it.each([
-    ['wake_on', () => wakeOnModule.createHandler().execute({ job_id: 'job-sales-export', reason: '导出跑完后补汇总' }, ctx, allow), 'job'],
-    ['wake_on_event', () => wakeOnEventModule.createHandler().execute({ event: '每日销售导出', reason: '导出跑完后补汇总' }, ctx, allow), 'event'],
+    ['wake_on', async () => (await wakeOnModule.createHandler()).execute({ job_id: 'job-sales-export', reason: '导出跑完后补汇总' }, ctx, allow), 'job'],
+    ['wake_on_event', async () => (await wakeOnEventModule.createHandler()).execute({ event: '每日销售导出', reason: '导出跑完后补汇总' }, ctx, allow), 'event'],
   ] as const)('%s', async (_name, call, kind) => {
     const result = await call();
     expect(result.ok, JSON.stringify(result)).toBe(true);
