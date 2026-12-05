@@ -110,8 +110,6 @@ export interface DeepResearchConfig {
   enableReflection?: boolean;
   /** 最大 reflection 迭代次数（默认 2） */
   maxReflectionRounds?: number;
-  /** 启用 URL 压缩（默认 true） */
-  enableUrlCompression?: boolean;
   /** 存储研究结果到记忆（默认 false） */
   enableMemory?: boolean;
   /** 在 TaskList 中追踪研究步骤（默认 false） */

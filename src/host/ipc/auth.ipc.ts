@@ -3,7 +3,12 @@
 // ============================================================================
 
 import type { IpcMain } from '../platform';
-import { AuthSchemas, type AuthDomainRequest } from '../../shared/ipc/schemas/auth';
+import {
+  AuthSchemas,
+  type AuthDomainRequest,
+  type SavedCredentialsSummary,
+  type SignInWithSavedCredentialsPayload,
+} from '../../shared/ipc/schemas/auth';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import type { AuthUser, AuthStatus } from '../../shared/contract';
 import { getAuthService } from '../services';
@@ -96,8 +101,21 @@ function handleSaveCredentials(payload: { email: string; password: string }): vo
   getSecureStorage().saveLoginCredentials(payload.email, payload.password);
 }
 
-function handleGetSavedCredentials(): { email: string; password: string } | null {
+function handleGetSavedCredentials(): SavedCredentialsSummary | null {
   return getSecureStorage().getSavedCredentials();
+}
+
+// Supabase 对错密码回的原文。邮箱对不上已存邮箱（或本机没存密码）时回同一形状：
+// renderer 显示同一句「邮箱或密码不正确」，调用方也分不出是「没存这个邮箱」还是「密码错」。
+const WRONG_CREDENTIALS_ERROR = 'Invalid login credentials';
+
+async function handleSignInWithSavedCredentials(payload: Partial<SignInWithSavedCredentialsPayload> | undefined) {
+  const email = typeof payload?.email === 'string' ? payload.email : '';
+  const password = email ? getSecureStorage().getSavedPasswordFor(email) : null;
+  if (!password) {
+    return { success: false, error: WRONG_CREDENTIALS_ERROR };
+  }
+  return handleSignInEmail({ email, password });
 }
 
 function handleClearSavedCredentials(): void {
@@ -139,6 +157,8 @@ const authRoutes = defineDomainRoutes<AuthDomainRequest, void>(
       return null;
     },
     signInToken: (_ctx, payload) => handleSignInToken(payload as { token: string }),
+    signInWithSavedCredentials: (_ctx, payload) =>
+      handleSignInWithSavedCredentials(payload as Partial<SignInWithSavedCredentialsPayload> | undefined),
     signOut: async () => {
       await handleSignOut();
       return null;
