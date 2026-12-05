@@ -13,6 +13,8 @@ const ConnectorDomainRequestSchema = z.object({
   action: z.enum([
     'disconnect',
     'listNativeInventory',
+    'listPresets',
+    'setPreset',
     'listStatuses',
     'oauthCancelConnect',
     'oauthConnect',
