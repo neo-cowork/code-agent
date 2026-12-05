@@ -9,6 +9,7 @@ import * as path from 'path';
 import { getUserDataPath } from '../../platform/appPaths';
 import { redactCommandSecrets, sanitizeLogOutput } from '../../security/secretRedaction';
 import { getCorrelationFields } from '../../telemetry/runTraceContext';
+import { traceLoopSyncOp } from './loopBreadcrumbs';
 
 export enum LogLevel {
   DEBUG = 0,
@@ -273,13 +274,9 @@ class Logger {
     const ctx = this.context ? `[${this.context}]` : '';
 
     if (!stderrSinkMuted) {
-      const logFn = console.error; // All log levels → stderr
-
-      if (sanitizedArgs.length > 0) {
-        logFn(`${timestamp} ${level} ${ctx} ${sanitizedMessage}`, ...sanitizedArgs);
-      } else {
-        logFn(`${timestamp} ${level} ${ctx} ${sanitizedMessage}`);
-      }
+      traceLoopSyncOp('logger', 'write-stderr', () => {
+        console.error(`${timestamp} ${level} ${ctx} ${sanitizedMessage}`, ...sanitizedArgs);
+      });
     }
 
     // Write to file for INFO and above (skip DEBUG in file)
