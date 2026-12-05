@@ -67,7 +67,8 @@ export function lookupAskUserQuestionReplay(
 // 已作答（每题都有非空答案）的问句流水：给需要「用户真的点了选项」证据的调用方用
 // （delegate_session 澄清守卫）。跳过/无界面/残缺答案走不到 recordAskUserQuestionAnswer，
 // 所以不会出现在这里。seq 单调递增，调用方用 mark 比较先后，不依赖墙钟或账本状态。
-const answerLog = new Map<string, Array<{ seq: number; answers: string[] }>>();
+// replayKey = 这次作答写入的回放键，forgetAskUserQuestionReplay 靠它只撤那一条回放。
+const answerLog = new Map<string, Array<{ seq: number; answers: string[]; replayKey?: string }>>();
 let answerSeq = 0;
 
 function answerScope(sessionId: string, scope: string): string {
@@ -85,25 +86,34 @@ export function askUserQuestionLatestAnswersSince(sessionId: string, scope: stri
   return latest && latest.seq > mark ? latest.answers : [];
 }
 
+/**
+ * 撤掉 mark 之后最近一次完整作答写入的那条回放，作答流水不动。调用方已判定这个答案不能用、
+ * 要模型重问时用（delegate_session 澄清守卫：答案没单选出一个会话），同问才会照弹真卡。
+ */
+export function forgetAskUserQuestionReplay(sessionId: string, scope: string, mark: number): void {
+  const latest = answerLog.get(answerScope(sessionId, scope))?.at(-1);
+  if (latest?.replayKey && latest.seq > mark) replayCache.delete(latest.replayKey);
+}
+
 export function recordAskUserQuestionAnswer(
   ctx: ToolContext,
   questions: UserQuestion[],
   output: string,
   answers: string[] = [],
 ): void {
+  const key = cacheKey(ctx, questions);
   const scope = ctx.runId ?? ctx.turnId;
   if (scope) {
     const logKey = answerScope(ctx.sessionId, scope);
     const entries = answerLog.get(logKey) ?? [];
     answerSeq += 1;
-    entries.push({ seq: answerSeq, answers });
+    entries.push({ seq: answerSeq, answers, replayKey: key });
     answerLog.set(logKey, entries);
     if (answerLog.size > REPLAY_CACHE_MAX) {
       const oldestLog = answerLog.keys().next();
       if (!oldestLog.done) answerLog.delete(oldestLog.value);
     }
   }
-  const key = cacheKey(ctx, questions);
   if (!key) return;
   replayCache.set(key, output);
   if (replayCache.size > REPLAY_CACHE_MAX) {

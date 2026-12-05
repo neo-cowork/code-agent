@@ -20,7 +20,7 @@ import {
 import { deriveActionFingerprint, deriveSubmissionKey, delegationTargetIdentity } from '../../../services/delegation/delegationKeys';
 import { projectSessionCandidates, resolveCandidateRef } from '../../../services/delegation/delegationCandidates';
 import { evaluateClarifyAnswer, evaluateClarifyGuard, type ClarifyGuardRule } from '../../../services/delegation/delegationClarifyGuard';
-import { askUserQuestionAnswerMark, askUserQuestionLatestAnswersSince } from '../planning/askUserQuestionReplay';
+import { askUserQuestionAnswerMark, askUserQuestionLatestAnswersSince, forgetAskUserQuestionReplay } from '../planning/askUserQuestionReplay';
 import { getDelegationCandidateSecret, getDelegationToolRuntime, readOriginUserMessage, workspaceWithinRoots } from '../../../services/delegation/delegationToolRuntime';
 import { isCrossSessionDelegationEnabled } from '../../../services/delegation/crossSessionDelegationFlag';
 import { withSettingsPermissionDefault } from '../../../permissions/modes';
@@ -258,6 +258,8 @@ function clarifyGuardRejection(
     if (verdict.reason === 'non_single_answer') {
       if (!asked && clarificationAsked.size >= CLARIFICATION_TRACK_LIMIT) clarificationAsked.delete(clarificationAsked.keys().next().value as string);
       clarificationAsked.set(turnKey, { mark: effectiveMark, rule: asked?.rule ?? verdict.rule, supersededMark: currentMark });
+      // 要模型重问单选：撤掉被拒答案的同问回放，否则模型照原文重问会直接拿回旧答案、不弹卡，守卫一直拒。
+      forgetAskUserQuestionReplay(ctx.sessionId, scope, effectiveMark);
     }
   }
   // 作答后仍被拒（点了别家）不推进 mark：用户已经答过的那次作答，对之后改对的重试仍然有效。

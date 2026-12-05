@@ -12,6 +12,7 @@ vi.mock('../../../../../src/host/services/infra/logger', async (importOriginal) 
   return { ...mod, createLogger: () => ({ info: loggerInfo, warn: loggerWarn, error: () => {}, debug: () => {} }) };
 });
 
+import { ASK_USER_QUESTION_REPLAY_SUFFIX } from '../../../../../src/shared/contract/askUserQuestion';
 import { applySchema } from '../../../../../src/host/services/core/database/schema';
 import { getDelegationCandidateSecret } from '../../../../../src/host/services/delegation/delegationToolRuntime';
 import { projectSessionCandidates } from '../../../../../src/host/services/delegation/delegationCandidates';
@@ -460,6 +461,44 @@ describe('delegate_session clarify guard (needs_clarification)', () => {
       expect((await executeDelegateSession(tiedCopy, ctx, allow)).ok).toBe(true);
       expect(tied.rows()).toEqual({ delegations: 1, targets: ['sid-copy'] });
       tied.db.close();
+      delete (ctx as unknown as { runId?: string }).runId;
+    });
+
+    it('shows a real card when the model re-asks the identical question after 「两个都发」, then delivers to exactly the clicked chat', async () => {
+      process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
+      const { db, projection, refOf, rows } = setupRealUi('把这条备注发给官网改版那边的会话：周五前统一核对一下页面底部的版权年份。');
+      const copyCall = { action: 'delegate_existing', candidateSetId: projection.candidateSetId, candidateRef: refOf('官网改版-落地页文案'), text: '周五前统一核对一下页面底部的版权年份。' };
+      const designCall = { ...copyCall, candidateRef: refOf('官网改版-首页设计稿') };
+      const askCtx = { ...(ctx as object), logger: { debug() {}, info() {}, warn() {}, error() {} } } as never;
+      // Same ctx (sessionId + runId) and the very same question both times, so the replay key is identical.
+      const sameCard = { questions: [{ header: '发给哪个', question: '这条备注要发到哪个官网改版会话？', multiSelect: false, options: cardOptions }] };
+      const userAnswers = (answer: string) => promptUserInChat.mockResolvedValueOnce({
+        status: 'answered', response: { requestId: `req-${answer}`, answers: { 发给哪个: answer } },
+      });
+
+      userAnswers('两个都发');
+      expect(await executeAskUserQuestion(sameCard, askCtx, allow)).toEqual({ ok: true, output: 'User responses:\n[发给哪个]: 两个都发' });
+      const rejected = await executeDelegateSession(copyCall, ctx, allow);
+      expect(rejected).toMatchObject({ ok: false, meta: { code: 'needs_clarification' } });
+      expect((rejected as { error: string }).error).toContain('一次交接只能发给一个会话');
+      // The answer log stays as it was: a parallel retry before the re-ask gets the same single-target rejection.
+      expect(await executeDelegateSession(designCall, ctx, allow)).toMatchObject({ ok: false, error: (rejected as { error: string }).error });
+      expect(rows()).toEqual({ delegations: 0, targets: [] });
+
+      const promptsBefore = promptUserInChat.mock.calls.length;
+      userAnswers('官网改版-落地页文案');
+      const reasked = await executeAskUserQuestion(sameCard, askCtx, allow);
+      expect((reasked as { output: string }).output).not.toContain(ASK_USER_QUESTION_REPLAY_SUFFIX);
+      expect(promptUserInChat).toHaveBeenCalledTimes(promptsBefore + 1);
+      expect(promptUserInChat.mock.calls.at(-1)?.[0][0].options.map((option: { label: string }) => option.label)).toEqual([
+        '官网改版-首页设计稿', '官网改版-落地页文案',
+      ]);
+      expect(reasked).toEqual({ ok: true, output: 'User responses:\n[发给哪个]: 官网改版-落地页文案' });
+
+      expect(await executeDelegateSession(copyCall, ctx, allow)).toMatchObject({ ok: true });
+      expect(loggerInfo).toHaveBeenCalledWith('[DelegateSession] clarify guard passed: the user answered a clarification question in this turn and the answer matches the target');
+      expect(rows()).toEqual({ delegations: 1, targets: ['sid-copy'] });
+      db.close();
       delete (ctx as unknown as { runId?: string }).runId;
     });
   });
