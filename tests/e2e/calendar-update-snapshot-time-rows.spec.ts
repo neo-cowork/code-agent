@@ -127,6 +127,16 @@ for (const language of ['zh', 'en'] as const) {
     const sessionId = await createCleanSession(page);
     const turnId = `calendar-update-loc-${language}-${Date.now()}`;
 
+    const details = {
+      calendar: copy.calendarName,
+      event_uid: INTERNAL_EVENT_UID,
+      location: copy.newLocation,
+      title: copy.eventTitle,
+      start_ms: SNAPSHOT_START_MS,
+      end_ms: SNAPSHOT_END_MS,
+      calendarApprovalSnapshotFields: ['title', 'start_ms', 'end_ms'],
+    };
+
     await emitAgentEvents(request, token, [
       { type: 'turn_start', sessionId, data: { turnId } },
       { type: 'stream_chunk', sessionId, data: { turnId, content: copy.progress } },
@@ -139,15 +149,7 @@ for (const language of ['zh', 'en'] as const) {
           forceConfirm: true,
           type: 'file_write',
           tool: 'calendar_update_event',
-          details: {
-            calendar: copy.calendarName,
-            event_uid: INTERNAL_EVENT_UID,
-            location: copy.newLocation,
-            title: copy.eventTitle,
-            start_ms: SNAPSHOT_START_MS,
-            end_ms: SNAPSHOT_END_MS,
-            calendarApprovalSnapshotFields: ['title', 'start_ms', 'end_ms'],
-          },
+          details,
           boundary: {
             id: 'connector.external_write',
             connectorName: '日历',
