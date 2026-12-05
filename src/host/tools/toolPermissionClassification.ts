@@ -500,6 +500,8 @@ export async function resolveToolPermissionClassification(input: {
   permStartTime: number;
   readOnlyForcesConfirmation: boolean;
   sessionPermissionMode: PermissionMode;
+  /** Null means the executor checked before its shortcuts and found no retained confirmation. */
+  fullAccessReason?: ReturnType<typeof fullAccessConfirmationReason> | null;
   /**
    * ADR-067 D3：本轮输入含 peer-agent 消息且本工具非只读时为 true。
    * 与 unresolvedWriteTargetForcesAsk 同规矩：放在档位自动放行之后改写，
@@ -632,17 +634,19 @@ export async function resolveToolPermissionClassification(input: {
       traceStep: createTraceStep('permission_classifier', 'readonly_explore_mode', 'ask', reason, input.permStartTime),
     };
   }
-  const keptReason = classification.decision !== 'deny' && fullAccessConfirmationReason(
-    input.executionToolName,
-    input.params,
-    {
-      permissionMode: input.sessionPermissionMode,
-      workingDirectory: input.workingDirectory,
-      workspaceRoot: input.workspaceRoot,
-      permissionLevel,
-      sessionId: input.sessionId,
-      toolDefinition: input.toolDefinition,
-    },
+  const keptReason = classification.decision !== 'deny' && (
+    input.fullAccessReason !== undefined ? input.fullAccessReason : fullAccessConfirmationReason(
+      input.executionToolName,
+      input.params,
+      {
+        permissionMode: input.sessionPermissionMode,
+        workingDirectory: input.workingDirectory,
+        workspaceRoot: input.workspaceRoot,
+        permissionLevel,
+        sessionId: input.sessionId,
+        toolDefinition: input.toolDefinition,
+      },
+    )
   );
   if (keptReason) {
     const reason = permissionReasonText(keptReason, 'en');

@@ -84,9 +84,11 @@ function fullAccessFileWriteReason(
   const { toolDefinition: definition, workingDirectory } = context;
   const rawTarget = WRITE_TOOLS.has(toolName) ? writeTargetPathOf(toolName, params) : undefined;
   const lexicalTarget = rawTarget ? classifiedWritePath(toolName, rawTarget, workingDirectory) : undefined;
-  const localTargets = toolName === 'ExcelAutomate'
-    ? resolveExcelWriteTargets(params, workingDirectory)
-    : lexicalTarget ? [lexicalTarget] : [];
+  const excelUsesWorkingDirectory = toolName === 'ExcelAutomate'
+    && params.action === 'generate' && params.output_path === undefined;
+  const localTargets = excelUsesWorkingDirectory ? [workingDirectory]
+    : toolName === 'ExcelAutomate' ? resolveExcelWriteTargets(params, workingDirectory)
+      : lexicalTarget ? [lexicalTarget] : [];
   const canonicalTargets = localTargets.map((target) => resolveCanonicalRunPath(target));
   const declaredTargets = definition ? resolveToolWriteTargets({
     definition,
@@ -99,7 +101,7 @@ function fullAccessFileWriteReason(
   // An atomic write can replace the link itself. Check the protected filename
   // as well as its destination before releasing the write.
   if ([...new Set([...localTargets, ...protectedTargets, ...targets])]
-    .some((target) => isProtectedWritePath(target, { projectRoot }))) {
+    .some((target) => isProtectedWritePath(target, { projectRoot, homeDir: CANONICAL_HOME_DIR }))) {
     return PermissionRequestReason.ProtectedSettingsWrite;
   }
   const shell = isBashToolName(toolName);

@@ -268,8 +268,8 @@ export const zhSettingsCore = {
           },
           bypassPermissions: {
             title: permissionVocabularyZh.fullAccess,
-            description: 'Neo 仍会在修改受保护的设置文件、写入个人文件夹以外的位置或向外发送信息前询问你。其他操作可以直接执行，包括修改或删除文件。只在你信任当前任务且文件有备份时使用。',
-            operationScope: '受保护的设置文件、个人文件夹外写入、向外发送信息仍需确认',
+            description: 'Neo 仍会在修改受保护的设置文件、写入个人文件夹以外的位置或发送邮件和消息前询问你。修改或删除普通文件可能无需确认，系统仍可能拦下部分命令。只在你信任当前任务且文件有备份时使用。',
+            operationScope: '受保护的设置文件、个人文件夹外写入、发送邮件和消息仍需确认',
             riskLabel: '高风险',
           },
         },
@@ -332,7 +332,7 @@ export const zhSettingsCore = {
         },
         bypassWarning: {
           title: `已开启${permissionVocabularyZh.fullAccess}`,
-          description: 'Neo 仍会在修改受保护的设置文件、写入个人文件夹以外的位置或向外发送信息前询问你。其他操作可以直接执行，包括修改或删除文件。只在你信任当前任务且文件有备份时使用。',
+          description: 'Neo 仍会在修改受保护的设置文件、写入个人文件夹以外的位置或发送邮件和消息前询问你。修改或删除普通文件可能无需确认，系统仍可能拦下部分命令。只在你信任当前任务且文件有备份时使用。',
           confirmTitle: `开启${permissionVocabularyZh.fullAccess}？`,
           confirmAction: `开启${permissionVocabularyZh.fullAccess}`,
         },

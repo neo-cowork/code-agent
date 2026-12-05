@@ -265,8 +265,8 @@ export const enSettingsCore = {
           },
           bypassPermissions: {
             title: permissionVocabularyEn.fullAccess,
-            description: 'Neo still asks before changing protected settings files, writing outside your home folder, or sending information out. Other actions can run directly, including editing or deleting files. Use only for tasks you trust and back up your files.',
-            operationScope: 'Asks for protected settings files, writes outside your home folder, and outbound sends',
+            description: 'Neo still asks before changing protected settings files, writing outside your home folder, or sending emails or messages. Editing or deleting ordinary files may proceed without confirmation. The system can still block some commands. Use only for tasks you trust and back up your files.',
+            operationScope: 'Asks for protected settings files, writes outside your home folder, and sending emails or messages',
             riskLabel: 'High risk',
           },
         },
@@ -329,7 +329,7 @@ export const enSettingsCore = {
         },
         bypassWarning: {
           title: `${permissionVocabularyEn.fullAccess} is on`,
-          description: 'Neo still asks before changing protected settings files, writing outside your home folder, or sending information out. Other actions can run directly, including editing or deleting files. Use only for tasks you trust and back up your files.',
+          description: 'Neo still asks before changing protected settings files, writing outside your home folder, or sending emails or messages. Editing or deleting ordinary files may proceed without confirmation. The system can still block some commands. Use only for tasks you trust and back up your files.',
           confirmTitle: `Turn on ${permissionVocabularyEn.fullAccess}?`,
           confirmAction: `Turn on ${permissionVocabularyEn.fullAccess}`,
         },

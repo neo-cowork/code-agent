@@ -2109,6 +2109,7 @@ export class ToolExecutor {
             permStartTime,
             readOnlyForcesConfirmation,
             sessionPermissionMode,
+            fullAccessReason: fullAccessReason ?? null,
             peerOriginForcesConfirmation,
             launderRetryForcesAsk,
             directiveMemoryWrite: classifierDirectiveAuthorization,
