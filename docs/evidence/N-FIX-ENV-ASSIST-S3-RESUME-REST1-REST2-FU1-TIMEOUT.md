@@ -211,3 +211,537 @@ Persistence of `NEO-TIMEOUT-REPRO warm 20261205T182113Z` is unconfirmed. Nothing
 - [x] ⑥ Reverse mutation: not applicable: WARM timed out, so per brief step 5 no fix and no mutation were made; see follow-up below.
 - [x] ⑦ While driving the runs: visible strings and UI naming observations in ⑦.
 - [x] ⑧ Expected gain: not applicable: WARM timed out, so per brief step 5 no fix and no mutation were made; see follow-up below.
+
+
+# Rework investigation (items ⑨–⑮, 2026-12-05, same branch `mq/fix-env-assist-s3-resume-rest1-rest2-fu1-timeout`)
+
+Both timeout constants remained untouched throughout this investigation: `DEFAULT_TIMEOUT = 15_000` (`src/host/connectors/native/osascript.ts:16`) and `APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS = 90_000` (`src/shared/constants/envAssist.ts`). Home directory prefixes and the 163 test recipient address are sanitized to `~` and `[email hidden]` in this tracked document per `AGENTS.md` §5.8 / `REVIEW.md:24`; byte-raw logs are preserved under `~/work/out/N-FIX-ENV-ASSIST-S3-RESUME-REST1-REST2-FU1-TIMEOUT/`.
+
+## ⑨ Slot 1 commit re-check (step 1)
+
+Installed `/Applications/Agent Neo Dev.app/Contents/Resources/build-info.json` reports commit `ddd2720ea4661520c2a69e3e8bff4cfee6f01225`, built `2026-12-05T14:53:23.858Z`, serving `127.0.0.1:8181` on bundled `node` PID `96750` (parent Tauri PID `96726`). Comparing `ddd2720ea4661520c2a69e3e8bff4cfee6f01225` against the branch base `16534b4ae6` across `src/host/connectors/`, `src/host/tools/modules/connectors/`, and `src/host/permissions/envAssist/` exits `0` with an empty diff:
+
+```text
+/Applications/Agent Neo Dev.app/Contents/Resources/build-info.json -> "commit": "ddd2720ea4661520c2a69e3e8bff4cfee6f01225"
+COMMAND   PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME
+node    96750  ~     33u  IPv4 0xb08d412f04971813      0t0  TCP 127.0.0.1:8181 (LISTEN)
+git diff ddd2720ea4661520c2a69e3e8bff4cfee6f01225 16534b4ae6 -- src/host/connectors/ src/host/tools/modules/connectors/ src/host/permissions/envAssist/ -> diff_exit=0 (empty)
+```
+
+## ⑩ Warm runs right after a fresh grant (follow-up (a) / step 2) and full timeline of ①
+
+### Re-arm feasibility without `tccutil reset`
+
+With Mail warm on PID `90529`, invoking `domain:connector` `disconnect` (which disables Mail in native inventory and calls `resetMailConnectorReadiness()`) followed by `repairPermission` (`resetMailConnectorReadiness()` + `probeMailAccess()`) and `listStatuses` against slot 1 immediately returned `connected: true`, `readiness: "ready"`, `detailCode: "ready"` in ~1.3 s with zero macOS Automation prompt (`com.apple.UserNotificationCenter` AX windows = `0`). In macOS TCC (`com.apple.TCC`), once `kTCCServiceAppleEvents` (`com.linchen.code-agent.dev` → `com.apple.mail`) is granted (`auth_value = 2`), even toggling Automation off in System Settings writes `auth_value = 0` (`errAEEventNotPermitted = -1743`, immediate denial without prompting); the only way in macOS to return to a pending prompt (`-1744` `undecided`) is `tccutil reset`. Per step 2, new fresh-grant warm runs were skipped and recorded here:
+
+```json
+{
+  "t0": "2026-12-05T19:29:22.433Z",
+  "t1": "2026-12-05T19:29:27.259Z",
+  "res": {
+    "invBefore": {
+      "id": "mail",
+      "label": "Mail",
+      "enabled": false
+    },
+    "statBefore": {
+      "success": true,
+      "data": [
+        {
+          "id": "reminders",
+          "label": "Reminders",
+          "connected": false,
+          "readiness": "unchecked",
+          "detailCode": "unchecked",
+          "actions": [
+            "repair_permissions",
+            "disconnect",
+            "remove"
+          ],
+          "capabilities": [
+            "get_status",
+            "list_lists",
+            "list_reminders",
+            "create_reminder",
+            "update_reminder",
+            "delete_reminder"
+          ]
+        },
+        {
+          "id": "calendar",
+          "label": "Calendar",
+          "connected": true,
+          "readiness": "ready",
+          "checkedAt": 1796498964858,
+          "noAccessibleItems": false,
+          "detailCode": "ready",
+          "actions": [
+            "disconnect",
+            "remove"
+          ],
+          "capabilities": [
+            "get_status",
+            "list_calendars",
+            "list_events",
+            "create_event",
+            "update_event",
+            "delete_event"
+          ]
+        }
+      ]
+    },
+    "en": {
+      "success": false,
+      "error": {
+        "code": "INTERNAL_ERROR",
+        "message": "Unknown native connector id: undefined"
+      }
+    },
+    "rep": {
+      "id": "mail",
+      "label": "Mail",
+      "connected": true,
+      "readiness": "ready",
+      "checkedAt": 1796498966198,
+      "noAccessibleItems": false,
+      "detailCode": "ready",
+      "actions": [
+        "disconnect",
+        "remove"
+      ],
+      "capabilities": [
+        "get_status",
+        "list_accounts",
+        "list_mailboxes",
+        "list_messages",
+        "read_message",
+        "draft_message",
+        "send_message"
+      ]
+    },
+    "statAfter": {
+      "id": "mail",
+      "label": "Mail",
+      "connected": true,
+      "readiness": "ready",
+      "checkedAt": 1796498966198,
+      "noAccessibleItems": false,
+      "detailCode": "ready",
+      "actions": [
+        "disconnect",
+        "remove"
+      ],
+      "capabilities": [
+        "get_status",
+        "list_accounts",
+        "list_mailboxes",
+        "list_messages",
+        "read_message",
+        "draft_message",
+        "send_message"
+      ]
+    }
+  }
+}
+```
+
+### Existing-log timeline of the prior fresh-grant warm timeout in ① (`call_6770a0cbcfbd4c7692409f84`)
+
+Using existing SQLite tables (`tool_execution_events`, `pending_approvals`, `telemetry_tool_calls`), host logs (`~/.code-agent-dev/logs/code-agent-2026-12-05.log`), and macOS unified logs (`tccd`, `osascript`, `Mail`) with zero code changes:
+
+- **Observability from host logs alone**: **not determinable from existing logs** when `execFile('osascript', ...)` started or exited relative to `ToolExecutor` entry. `src/host/tools/toolExecutor.ts:2895` (`logger.debug('Dispatching to protocol resolver', ...)`) is suppressed at the packaged `INFO` log level, and `src/host/connectors/native/osascript.ts:45` (`runAppleScript` around `execFileAsync('osascript', args, { timeout, maxBuffer })`) logs nothing on entry or failure. An `INFO`/`WARN` log line in `src/host/connectors/native/osascript.ts` `runAppleScript` (or additional fields on `mail_draft osascript failed` in `src/host/tools/modules/connectors/appleScriptWriteFailure.ts:24`) recording `{ permissionTarget, timeoutMs, spawnStartedAt, subprocessElapsedMs, killed, signal }` would be needed to determine the subprocess start/end split from host logs alone.
+- **Cross-referenced runtime records (`code-agent.db` + host log + `tccd`/`osascript`/`Mail` unified logs)**:
+  - `pgrep -x Mail` before and after: `18733`.
+  - `pending_approvals.resolved_at`: `1796495122900` (`2026-12-05T18:25:22.900Z`).
+  - `tool_execution_events` (`phase='begin'`): `1796495123084` (`2026-12-05T18:25:23.084Z`, **+184 ms** after `resolved_at`).
+  - `osascript[23620]` spawned at `10:25:23.351` PST (`18:25:23.351Z`, **+451 ms** after `resolved_at`) and sent `AESendMessage(core,crel ... target='psn '[Mail] returnID=29402)` at `10:25:23.726` PST (`18:25:23.726Z`). There was **no** ~14.5 s delay before `execFile`.
+  - `Mail[18733]` queried `TCCAccessRequestIndirect` at `10:25:23.903` PST and received `access request result was 1, timeout was 0` at `10:25:24.197` PST (**already granted**).
+  - `Mail[18733]` received `core,crel` (`make new outgoing message`) at `10:25:24.264` PST and spent **>26.5 s** (`10:25:24.264` → `10:25:50.806+` PST) lazily constructing `ComposeBackEnd`, `MailToolbar`, `ComposeViewControllerWK2`, `HeadersEditor`, WebKit `WebPageProxy`, and `CampoLightweightUI` on its main thread.
+  - Meanwhile, Node's `execFile` 15,000 ms JS timer (due at `18:25:38.351Z`) could not fire because Node's main event loop stalled for **15,100.5 ms** (`18:25:37.338Z` → `18:25:52.439Z`, logged verbatim by `EventLoopWatchdog`: `max_ms: 15100.5`). Once the loop unblocked at `18:25:52.439Z`, the overdue timer killed `osascript[23620]` and logged `mail_draft osascript failed` (`code=timeout`) 32 ms later at `18:25:52.471Z` (`Tool execution completed` `durationMs: 29412` at `18:25:52.497Z`). No `ConnectorIPC`, `probe_access`, or `getStatus` lines occurred during this tool call.
+
+```text
+--- tool_execution_events (session_1796494873594_3a150533) ---
+[{"id":14746,"tool_name":"mail_draft","phase":"begin","status":null,"recorded_at":1796495123084,"recorded_utc":"2026-12-05T18:25:23.084Z"},
+{"id":14747,"tool_name":"mail_draft","phase":"complete","status":"error","recorded_at":1796495152503,"recorded_utc":"2026-12-05T18:25:52.503Z"}]
+--- Ordered host log lines (call_6770a0cbcfbd4c7692409f84 + perm + EventLoopWatchdog) ---
+{"timestamp":"2026-12-05T18:24:07.028Z","level":"INFO","context":"AgentOrchestrator","message":"Approval request raised","data":[{"requestId":"perm-ec79d938-5f06-4429-8dba-496112d8571c","sessionId":"session_1796494873594_3a150533","tool":"mail_draft","type":"file_write","forceConfirm":true,"forceConfirmBoundaryOnly":true,"reasonCode":null,"commandSummary":null,"decisionRuleIds":["permission_classifier:C1: connector_external_write"],"skillBoundary":null,"ledgerOrigin":"cli","unattended":false,"voice":false,"approvalTerminal":false}],"traceId":"ae3480168f17939cfddd5eb14cf6f5f8","spanId":"cceaed9efaf1aeae","runId":"run-30674edc-2dd9-4c7a-8dee-c810cb4afc57","sessionId":"session_1796494873594_3a150533","turnId":"835d639c-f173-4ba1-88df-a274db0757df","toolCallId":"call_6770a0cbcfbd4c7692409f84"}
+{"timestamp":"2026-12-05T18:24:07.671Z","level":"INFO","context":"AgentOrchestrator","message":"Attended approval mirrored to ledger","data":[{"requestId":"perm-ec79d938-5f06-4429-8dba-496112d8571c","sessionId":"session_1796494873594_3a150533","tool":"mail_draft"}],"traceId":"ae3480168f17939cfddd5eb14cf6f5f8","spanId":"cceaed9efaf1aeae","runId":"run-30674edc-2dd9-4c7a-8dee-c810cb4afc57","sessionId":"session_1796494873594_3a150533","turnId":"835d639c-f173-4ba1-88df-a274db0757df","toolCallId":"call_6770a0cbcfbd4c7692409f84"}
+{"timestamp":"2026-12-05T18:24:07.749Z","level":"INFO","context":"NotificationService","message":"Notification dispatched to renderer","data":[{"notificationId":"notification_1796495047729_siez4a","sessionId":"session_1796494873594_3a150533","title":"需要授权：Draft weekly report email","intent":"needs_input","type":"needs_input","via":"immediate"}],"traceId":"ae3480168f17939cfddd5eb14cf6f5f8","spanId":"cceaed9efaf1aeae","runId":"run-30674edc-2dd9-4c7a-8dee-c810cb4afc57","sessionId":"session_1796494873594_3a150533","turnId":"835d639c-f173-4ba1-88df-a274db0757df","toolCallId":"call_6770a0cbcfbd4c7692409f84"}
+{"timestamp":"2026-12-05T18:24:07.751Z","level":"INFO","context":"NotificationService","message":"Needs-input notification sent","data":[{"title":"需要授权：Draft weekly report email"}],"traceId":"ae3480168f17939cfddd5eb14cf6f5f8","spanId":"cceaed9efaf1aeae","runId":"run-30674edc-2dd9-4c7a-8dee-c810cb4afc57","sessionId":"session_1796494873594_3a150533","turnId":"835d639c-f173-4ba1-88df-a274db0757df","toolCallId":"call_6770a0cbcfbd4c7692409f84"}
+{"timestamp":"2026-12-05T18:24:07.751Z","level":"INFO","context":"WebServer","message":"Needs-input notification sent","data":[{"title":"需要授权：Draft weekly report email","body":"等你确认：邮件：保存邮件草稿"}],"traceId":"ae3480168f17939cfddd5eb14cf6f5f8","spanId":"cceaed9efaf1aeae","runId":"run-30674edc-2dd9-4c7a-8dee-c810cb4afc57","sessionId":"session_1796494873594_3a150533","turnId":"835d639c-f173-4ba1-88df-a274db0757df","toolCallId":"call_6770a0cbcfbd4c7692409f84"}
+{"timestamp":"2026-12-05T18:25:05.049Z","level":"WARN","context":"EventLoopWatchdog","message":"[loop-watchdog] event loop stalled","data":[{"max_ms":13011,"mean_ms":13011,"window_s":5,"skill_watcher_last_op":{"op":"sync-static-watchers","started_ago_ms":143442,"took_ms":0},"skill_watcher_slowest_op":null,"lsp_initializing_workspace":null,"lsp_initializing_count":0,"lsp_initializing_oldest_age_ms":null,"lsp_pending_requests":0,"loop_slowest_sync_op":null}]}
+{"timestamp":"2026-12-05T18:25:07.813Z","level":"WARN","context":"EventLoopWatchdog","message":"[loop-watchdog] event loop stalled","data":[{"max_ms":22359.9,"mean_ms":22359.9,"window_s":5,"skill_watcher_last_op":{"op":"sync-static-watchers","started_ago_ms":146225,"took_ms":0},"skill_watcher_slowest_op":null,"lsp_initializing_workspace":null,"lsp_initializing_count":0,"lsp_initializing_oldest_age_ms":null,"lsp_pending_requests":0,"loop_slowest_sync_op":{"source":"logger","op":"write-stderr","took_ms":430,"overlap_ms":430}}]}
+{"timestamp":"2026-12-05T18:25:21.525Z","level":"WARN","context":"EventLoopWatchdog","message":"[loop-watchdog] event loop stalled","data":[{"max_ms":11023.3,"mean_ms":4579.7,"window_s":5,"skill_watcher_last_op":{"op":"sync-static-watchers","started_ago_ms":159669,"took_ms":0},"skill_watcher_slowest_op":null,"lsp_initializing_workspace":"~/Neo-dev/任务_1205_Write a draft to [email hidden]","lsp_initializing_count":1,"lsp_initializing_oldest_age_ms":12699,"lsp_pending_requests":0,"loop_slowest_sync_op":{"source":"logger","op":"write-stderr","took_ms":643,"overlap_ms":643}}]}
+{"timestamp":"2026-12-05T18:25:22.778Z","level":"INFO","context":"AgentOrchestrator","message":"Permission response delivered","data":[{"requestId":"perm-ec79d938-5f06-4429-8dba-496112d8571c","response":"allow","tool":"mail_draft","edited":false}]}
+{"timestamp":"2026-12-05T18:25:22.862Z","level":"INFO","context":"NotificationService","message":"Needs-input notification retracted","data":[{"dedupeKey":"perm-ec79d938-5f06-4429-8dba-496112d8571c"}]}
+{"timestamp":"2026-12-05T18:25:22.962Z","level":"INFO","context":"WebServer","message":"Permission response delivered (web foreground)","data":[{"requestId":"perm-ec79d938-5f06-4429-8dba-496112d8571c","response":"allow","sessionId":"session_1796494873594_3a150533","edited":false}]}
+{"timestamp":"2026-12-05T18:25:23.397Z","level":"INFO","context":"NotificationIPC","message":"Client OS notification delivery","data":[{"report":{"mode":"renderer-early-return","reason":"retract","dispatched":false,"dedupeKey":"perm-ec79d938-5f06-4429-8dba-496112d8571c","retractedIds":["notification_1796495047729_siez4a"]}}]}
+{"timestamp":"2026-12-05T18:25:23.581Z","level":"INFO","context":"NotificationIPC","message":"Client OS notification delivery","data":[{"report":{"mode":"renderer-early-return","reason":"retract","dispatched":false,"dedupeKey":"perm-ec79d938-5f06-4429-8dba-496112d8571c","retractedIds":["notification_1796495047729_siez4a"]}}]}
+{"timestamp":"2026-12-05T18:25:40.543Z","level":"WARN","context":"EventLoopWatchdog","message":"[loop-watchdog] event loop stalled","data":[{"max_ms":2539.1,"mean_ms":294.2,"window_s":5,"skill_watcher_last_op":{"op":"sync-static-watchers","started_ago_ms":173109,"took_ms":0},"skill_watcher_slowest_op":null,"lsp_initializing_workspace":null,"lsp_initializing_count":0,"lsp_initializing_oldest_age_ms":null,"lsp_pending_requests":0,"loop_slowest_sync_op":{"source":"logger","op":"write-stderr","took_ms":269,"overlap_ms":269}}]}
+{"timestamp":"2026-12-05T18:25:52.439Z","level":"WARN","context":"EventLoopWatchdog","message":"[loop-watchdog] event loop stalled","data":[{"max_ms":15100.5,"mean_ms":15100.5,"window_s":5,"skill_watcher_last_op":{"op":"sync-static-watchers","started_ago_ms":190856,"took_ms":0},"skill_watcher_slowest_op":null,"lsp_initializing_workspace":null,"lsp_initializing_count":0,"lsp_initializing_oldest_age_ms":null,"lsp_pending_requests":0,"loop_slowest_sync_op":{"source":"logger","op":"write-stderr","took_ms":5652,"overlap_ms":5652}}]}
+{"timestamp":"2026-12-05T18:25:52.471Z","level":"WARN","context":"ToolProtocol","message":"mail_draft osascript failed","data":[{"connector":"mail","code":"timeout","detail":"Best regards\"} -e tell newMessage -e repeat with addr in toAddresses -e make new to recipient at end of to recipients with properties {address:addr} -e end repeat -e repeat with addr in ccAddresses -e make new cc recipient at end of cc recipients with properties {address:addr} -e end repeat -e repea"}],"traceId":"ae3480168f17939cfddd5eb14cf6f5f8","spanId":"cceaed9efaf1aeae","runId":"run-30674edc-2dd9-4c7a-8dee-c810cb4afc57","sessionId":"session_1796494873594_3a150533","turnId":"835d639c-f173-4ba1-88df-a274db0757df","toolCallId":"call_6770a0cbcfbd4c7692409f84"}
+{"timestamp":"2026-12-05T18:25:52.497Z","level":"INFO","context":"ToolExecutor","message":"Tool execution completed","data":[{"toolName":"mail_draft","success":false,"durationMs":29412}],"traceId":"ae3480168f17939cfddd5eb14cf6f5f8","spanId":"cceaed9efaf1aeae","runId":"run-30674edc-2dd9-4c7a-8dee-c810cb4afc57","sessionId":"session_1796494873594_3a150533","turnId":"835d639c-f173-4ba1-88df-a274db0757df","toolCallId":"call_6770a0cbcfbd4c7692409f84"}
+--- tccd lines in window 2026-12-05 10:25:22..10:25:53 PST (osascript[23620] / Mail[18733] / com.apple.mail) ---
+Timestamp               Ty Process[PID:TID]
+2026-12-05 10:25:22.012 Df tccd[458:13650883] [com.apple.xpc:connection] [0x7cc4c6fac0] invalidated because the client process (pid 18733) either cancelled the connection or exited
+2026-12-05 10:25:23.541 Df tccd[75564:13650a01] [com.apple.xpc:connection] [0x78b0c812c0] activating connection: mach=false listener=false peer=true name=com.apple.tccd.system.peer[23620].0x78b0c812c0
+2026-12-05 10:25:23.542 Df tccd[75564:1364ee5e] [com.apple.TCC:access] REQUEST: tccd_uid=0, sender_pid=23620, sender_uid=501, sender_auid=501, function=TCCAccessRequest, msgID=23620.1
+2026-12-05 10:25:23.542 Df tccd[75564:1364ee5e] [com.apple.TCC:access] AUTHREQ_CTX: msgID=23620.1, function=<private>, service=kTCCServiceListenEvent, preflight=yes, query=1, client_dict=(null), daemon_dict=<private>
+2026-12-05 10:25:23.542 Df tccd[75564:1364ee5e] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=23620.1, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, requesting={TCCDProcess: identifier=com.apple.osascript, pid=23620, auid=501, euid=501, binary_path=/usr/bin/osascript}, },
+2026-12-05 10:25:23.591 Df tccd[75564:1364ee5e] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=23620.1, subject=com.linchen.code-agent.dev,
+2026-12-05 10:25:23.596 Df tccd[75564:1364ee5e] [com.apple.TCC:access] AUTHREQ_RESULT: msgID=23620.1, authValue=2, authReason=4, authVersion=1, desired_auth=0, error=(null),
+2026-12-05 10:25:23.596 Df tccd[75564:1364ee5e] [com.apple.TCC:access] REPLY: (0) function=TCCAccessRequest, msgID=23620.1
+2026-12-05 10:25:23.596 Df tccd[75564:1364ee5e] [com.apple.xpc:connection] [0x78b0c812c0] invalidated because the client process (pid 23620) either cancelled the connection or exited
+2026-12-05 10:25:23.603 Df tccd[75564:1364ee5e] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=171.300320, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, accessing={TCCDProcess: identifier=com.apple.osascript, pid=23620, auid=501, euid=501, binary_path=/usr/bin/osascript}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+2026-12-05 10:25:23.603 Df tccd[75564:1364ee5e] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=com.apple.osascript, pid=23620, auid=501, euid=501, binary_path=/usr/bin/osascript
+2026-12-05 10:25:23.609 Df tccd[75564:1364ee5e] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=171.300321, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, accessing={TCCDProcess: identifier=com.apple.osascript, pid=23620, auid=501, euid=501, binary_path=/usr/bin/osascript}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+2026-12-05 10:25:23.609 Df tccd[75564:1364ee5e] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=com.apple.osascript, pid=23620, auid=501, euid=501, binary_path=/usr/bin/osascript
+2026-12-05 10:25:23.931 Df tccd[458:13650887] [com.apple.xpc:connection] [0x7cc4c6f700] activating connection: mach=false listener=false peer=true name=com.apple.tccd.peer[18733].0x7cc4c6f700
+2026-12-05 10:25:23.934 Df tccd[458:13650887] [com.apple.TCC:access] REQUEST: tccd_uid=501, sender_pid=18733, sender_uid=501, sender_auid=501, function=TCCAccessRequestIndirect, msgID=18733.118
+2026-12-05 10:25:24.128 Df tccd[458:13650887] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.apple.mail, type: 0: 0x7cc44ab300 at /System/Applications/Mail.app
+2026-12-05 10:25:24.197 Df tccd[458:13650887] [com.apple.TCC:access] REPLY: (501) function=TCCAccessRequestIndirect, msgID=18733.118
+2026-12-05 10:25:24.198 Df tccd[458:13650887] [com.apple.xpc:connection] [0x7cc4c6f700] invalidated because the client process (pid 18733) either cancelled the connection or exited
+2026-12-05 10:25:46.997 Df tccd[458:1365088f] [com.apple.xpc:connection] [0x7cc4c6f700] activating connection: mach=false listener=false peer=true name=com.apple.tccd.peer[18733].0x7cc4c6f700
+2026-12-05 10:25:46.997 Df tccd[458:1365088f] [com.apple.TCC:access] REQUEST: tccd_uid=501, sender_pid=18733, sender_uid=501, sender_auid=501, function=TCCAccessRequestIndirect, msgID=18733.119
+2026-12-05 10:25:47.026 Df tccd[458:1365088f] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.apple.mail, type: 0: 0x7cc44ab300 at /System/Applications/Mail.app
+2026-12-05 10:25:47.058 Df tccd[458:1365088f] [com.apple.TCC:access] REPLY: (501) function=TCCAccessRequestIndirect, msgID=18733.119
+2026-12-05 10:25:47.059 Df tccd[458:1365088f] [com.apple.xpc:connection] [0x7cc4c6f700] invalidated because the client process (pid 18733) either cancelled the connection or exited
+2026-12-05 10:25:52.557 Df tccd[458:1365088f] [com.apple.xpc:connection] [0x7cc4c6f700] activating connection: mach=false listener=false peer=true name=com.apple.tccd.peer[18733].0x7cc4c6f700
+2026-12-05 10:25:52.557 Df tccd[458:1365088f] [com.apple.TCC:access] REQUEST: tccd_uid=501, sender_pid=18733, sender_uid=501, sender_auid=501, function=TCCAccessRequestIndirect, msgID=18733.120
+2026-12-05 10:25:52.570 Df tccd[458:1365088f] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.apple.mail, type: 0: 0x7cc44ab300 at /System/Applications/Mail.app
+2026-12-05 10:25:52.655 Df tccd[458:1365088f] [com.apple.TCC:access] REPLY: (501) function=TCCAccessRequestIndirect, msgID=18733.120
+2026-12-05 10:25:52.664 Df tccd[458:1365088f] [com.apple.xpc:connection] [0x7cc4c6f700] invalidated because the client process (pid 18733) either cancelled the connection or exited
+--- osascript[23620] & Mail[18733] AppleEvents/TCC/Compose trace in 10:25:23..10:25:53 PST ---
+Timestamp               Ty Process[PID:TID]
+2026-12-05 10:25:23.541 A  osascript[23620:13650c89] (TCC) TCCAccessRequest() IPC
+2026-12-05 10:25:23.726 I  osascript[23620:13650c89] [com.apple.appleevents:send] AESendMessage(core,crel {core,crel target='psn '[Mail]  returnID=29402}...
+2026-12-05 10:25:23.903 Df Mail[18733:13650b38] [com.apple.TCC:access] TCCAccessRequestIndirect: TCCAccessRequestIndirect with pid 18733: target_identity: {
+2026-12-05 10:25:24.197 Df Mail[18733:13650b44] [com.apple.TCC:access] TCCAccessRequestIndirect_block_invoke: access request result was 1, timeout was 0
+2026-12-05 10:25:24.264 I  Mail[18733:136009d5] [com.apple.appleevents:receive] RECEIVED:(core,crel) {core,crel target=osascript  returnID=29402}...
+2026-12-05 10:25:25.634 Df Mail[18733:136009d5] [com.apple.email:ComposeBackEnd] [SmartReply] initial, isSmartReplyRestricted=NO
+2026-12-05 10:25:30.975 Df Mail[18733:136009d5] [com.apple.email:MailToolbar] <toolbar:0x765f75d040> Created toolbar
+2026-12-05 10:25:31.012 Df Mail[18733:136009d5] [com.apple.email:ComposeManager] Configuring compose toolbar first time with default items <private>
+2026-12-05 10:25:34.452 Df Mail[18733:136009d5] [com.apple.email:ComposeViewController] 0x7660a7abc0: Show with context: <private>
+2026-12-05 10:25:34.493 Df Mail[18733:136009d5] [com.apple.mail:TerminationHandling] <addTerminationHandler:> Added handler: <ComposeViewControllerWK2: 0x7660a7abc0>
+    "<ComposeViewControllerWK2: 0x7660a7abc0>"
+2026-12-05 10:25:37.982 Df Mail[18733:136009d5] [com.apple.email:HeadersEditor] HeadersEditor (0x7663066c00) add observeron defaults
+2026-12-05 10:25:46.925 Df Mail[18733:13650fe0] [com.apple.TCC:access] TCCAccessRequestIndirect: TCCAccessRequestIndirect with pid 18733: target_identity: {
+2026-12-05 10:25:47.058 Df Mail[18733:136511ec] [com.apple.TCC:access] TCCAccessRequestIndirect_block_invoke: access request result was 1, timeout was 0
+2026-12-05 10:25:49.587 Df Mail[18733:136009d5] [com.apple.email:ComposeViewController] ComposeViewController (0x7660a7abc0) to add observer on defaults
+2026-12-05 10:25:49.631 Df Mail[18733:136009d5] [com.apple.email:ComposeViewController] 0x7660a7abc0: [ScrollPocket] fill capture, drawsBackground: NO, darkChrome: NO
+2026-12-05 10:25:49.761 Df Mail[18733:136009d5] [com.apple.email:ComposeViewController] 0x7660a7abc0: [ScrollPocket] fill capture, drawsBackground: NO, darkChrome: NO
+2026-12-05 10:25:52.548 Df Mail[18733:136511f0] [com.apple.TCC:access] TCCAccessRequestIndirect: TCCAccessRequestIndirect with pid 18733: target_identity: {
+2026-12-05 10:25:52.662 Df Mail[18733:136512e3] [com.apple.TCC:access] TCCAccessRequestIndirect_block_invoke: access request result was 1, timeout was 0
+```
+
+## ⑪ Warm runs with an existing grant (x2, follow-up (b) / step 3)
+
+Mail was already warm on PID `90529` throughout both runs (`open -g -a Mail` from prior closeout, running >55 minutes). In both runs, no `ConnectorIPC`, `probe_access`, or `getStatus` host log lines appeared during `mail_draft`; as noted in ⑩, exact `osascript` subprocess start/end timestamps are **not determinable from existing host logs alone** (would require logging `{ permissionTarget, timeoutMs, spawnStartedAt, subprocessElapsedMs, killed, signal }` in `src/host/connectors/native/osascript.ts` `runAppleScript`), and are cross-checked below via `tool_execution_events` and `tccd`/`osascript` unified logs. Full unfiltered `process == "tccd"` captures are saved at `~/work/out/N-FIX-ENV-ASSIST-S3-RESUME-REST1-REST2-FU1-TIMEOUT/warm-fu-1-tccd-tight.log` (222 lines) and `warm-fu-2-tccd-tight.log` (453 lines).
+
+### Warm existing-grant run 1 (`warm-fu-1`) — saved in 2,163 ms
+
+- Session: `session_1796499437416_0a10b70b`, run `run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9`, tool call `call_3965bfe1ab4a46a5ac473cb4`, subject `NEO-TIMEOUT-REPRO warm 20261205T193717Z`.
+- `pgrep -x Mail` before request / before approval: `90529`; after completion: `90529`.
+- Approval `resolved_at`: `1796499470563` (`2026-12-05T19:37:50.563Z`); `tool_execution_events` `begin` at `19:37:50.594Z` (+31 ms); `osascript[50909]` in `tccd` at `11:37:50.747` PST (`19:37:50.747Z`, +184 ms); `ToolExecutor` `Tool execution completed` at `19:37:52.758Z` (`success: true`, `durationMs: 2163`).
+
+```text
+--- pgrep -x Mail (before / after) ---
+90529
+90529
+--- pending_approvals ---
+[{"id":"perm-415b9391-80d7-439b-a146-e6cd623f843c","status":"approved","submitted_at":1796499467750,"resolved_at":1796499470563,"resolved_utc":"2026-12-05T19:37:50.563Z"}]
+--- tool_execution_events ---
+[{"id":14758,"tool_name":"mail_draft","phase":"begin","status":null,"recorded_at":1796499470594,"recorded_utc":"2026-12-05T19:37:50.594Z"},
+{"id":14759,"tool_name":"mail_draft","phase":"complete","status":"success","recorded_at":1796499472761,"recorded_utc":"2026-12-05T19:37:52.761Z"}]
+--- telemetry_tool_calls ---
+[{"session_id":"session_1796499437416_0a10b70b","tool_call_id":"call_3965bfe1ab4a46a5ac473cb4","name":"mail_draft","success":1,"duration_ms":5082,"timestamp":1796499467697,"result_summary":"已创建邮件草稿：NEO-TIMEOUT-REPRO warm 20261205T193717Z\nTo: [email hidden]\n状态：已保存到草稿","error":null}]
+--- Ordered host log lines for call_3965bfe1ab4a46a5ac473cb4 / run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9 ---
+{"timestamp":"2026-12-05T19:37:26.567Z","level":"INFO","context":"HookManager","message":"HookManager initialized","data":[{"hookCount":10,"events":["PreToolUse","PostToolUse","UserPromptSubmit","Stop","SubagentStop","PermissionRequest","SessionStart","SessionEnd","Notification","StopFailure"]}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"cd5308aa1d0352c1","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b"}
+{"timestamp":"2026-12-05T19:37:47.635Z","level":"WARN","context":"ScriptExecutor","message":"Hook working directory not on disk yet; falling back to tmpdir","data":[{"workingDirectory":"~/Neo-dev/任务_1205_Write a draft to [email hidden]-3","event":"PreToolUse"}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"acb2197e40613585","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b","turnId":"ed1277b2-d0db-4183-a974-3e57b043df29"}
+{"timestamp":"2026-12-05T19:37:47.706Z","level":"WARN","context":"FolderTrustService","message":"Folder trust evaluation failed; blocking project config","data":[{"workingDirectory":"~/Neo-dev/任务_1205_Write a draft to [email hidden]-3","kind":"project-policy","error":"ENOENT: no such file or directory, realpath '~/Neo-dev/任务_1205_Write a draft to [email hidden]-3'","code":"ENOENT"}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"eb44e8f47ae7d25e","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b","turnId":"ed1277b2-d0db-4183-a974-3e57b043df29","toolCallId":"call_3965bfe1ab4a46a5ac473cb4"}
+{"timestamp":"2026-12-05T19:37:47.707Z","level":"WARN","context":"FolderTrustService","message":"Folder trust evaluation failed; blocking project config","data":[{"workingDirectory":"~/Neo-dev/任务_1205_Write a draft to [email hidden]-3","kind":"project-policy","error":"ENOENT: no such file or directory, realpath '~/Neo-dev/任务_1205_Write a draft to [email hidden]-3'","code":"ENOENT"}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"eb44e8f47ae7d25e","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b","turnId":"ed1277b2-d0db-4183-a974-3e57b043df29","toolCallId":"call_3965bfe1ab4a46a5ac473cb4"}
+{"timestamp":"2026-12-05T19:37:47.719Z","level":"WARN","context":"ScriptExecutor","message":"Hook working directory not on disk yet; falling back to tmpdir","data":[{"workingDirectory":"~/Neo-dev/任务_1205_Write a draft to [email hidden]-3","event":"PermissionRequest"}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"eb44e8f47ae7d25e","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b","turnId":"ed1277b2-d0db-4183-a974-3e57b043df29","toolCallId":"call_3965bfe1ab4a46a5ac473cb4"}
+{"timestamp":"2026-12-05T19:37:47.753Z","level":"INFO","context":"AgentOrchestrator","message":"Approval request raised","data":[{"requestId":"perm-415b9391-80d7-439b-a146-e6cd623f843c","sessionId":"session_1796499437416_0a10b70b","tool":"mail_draft","type":"file_write","forceConfirm":true,"forceConfirmBoundaryOnly":true,"reasonCode":null,"commandSummary":null,"decisionRuleIds":["permission_classifier:C1: connector_external_write"],"skillBoundary":null,"ledgerOrigin":"cli","unattended":false,"voice":false,"approvalTerminal":false}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"eb44e8f47ae7d25e","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b","turnId":"ed1277b2-d0db-4183-a974-3e57b043df29","toolCallId":"call_3965bfe1ab4a46a5ac473cb4"}
+{"timestamp":"2026-12-05T19:37:47.757Z","level":"INFO","context":"AgentOrchestrator","message":"Attended approval mirrored to ledger","data":[{"requestId":"perm-415b9391-80d7-439b-a146-e6cd623f843c","sessionId":"session_1796499437416_0a10b70b","tool":"mail_draft"}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"eb44e8f47ae7d25e","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b","turnId":"ed1277b2-d0db-4183-a974-3e57b043df29","toolCallId":"call_3965bfe1ab4a46a5ac473cb4"}
+{"timestamp":"2026-12-05T19:37:47.766Z","level":"INFO","context":"NotificationService","message":"Notification dispatched to renderer","data":[{"notificationId":"notification_1796499467763_ru891i","sessionId":"session_1796499437416_0a10b70b","title":"需要授权：Weekly report draft email","intent":"needs_input","type":"needs_input","via":"immediate"}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"eb44e8f47ae7d25e","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b","turnId":"ed1277b2-d0db-4183-a974-3e57b043df29","toolCallId":"call_3965bfe1ab4a46a5ac473cb4"}
+{"timestamp":"2026-12-05T19:37:47.766Z","level":"INFO","context":"NotificationService","message":"Needs-input notification sent","data":[{"title":"需要授权：Weekly report draft email"}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"eb44e8f47ae7d25e","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b","turnId":"ed1277b2-d0db-4183-a974-3e57b043df29","toolCallId":"call_3965bfe1ab4a46a5ac473cb4"}
+{"timestamp":"2026-12-05T19:37:47.766Z","level":"INFO","context":"WebServer","message":"Needs-input notification sent","data":[{"title":"需要授权：Weekly report draft email","body":"等你确认：邮件：保存邮件草稿"}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"eb44e8f47ae7d25e","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b","turnId":"ed1277b2-d0db-4183-a974-3e57b043df29","toolCallId":"call_3965bfe1ab4a46a5ac473cb4"}
+{"timestamp":"2026-12-05T19:37:50.558Z","level":"INFO","context":"AgentOrchestrator","message":"Permission response delivered","data":[{"requestId":"perm-415b9391-80d7-439b-a146-e6cd623f843c","response":"allow","tool":"mail_draft","edited":false}]}
+{"timestamp":"2026-12-05T19:37:50.562Z","level":"INFO","context":"NotificationService","message":"Needs-input notification retracted","data":[{"dedupeKey":"perm-415b9391-80d7-439b-a146-e6cd623f843c"}]}
+{"timestamp":"2026-12-05T19:37:50.587Z","level":"INFO","context":"WebServer","message":"Permission response delivered (web foreground)","data":[{"requestId":"perm-415b9391-80d7-439b-a146-e6cd623f843c","response":"allow","sessionId":"session_1796499437416_0a10b70b","edited":false}]}
+{"timestamp":"2026-12-05T19:37:50.617Z","level":"INFO","context":"NotificationIPC","message":"Client OS notification delivery","data":[{"report":{"mode":"renderer-early-return","reason":"retract","dispatched":false,"dedupeKey":"perm-415b9391-80d7-439b-a146-e6cd623f843c","retractedIds":["notification_1796499467763_ru891i"]}}]}
+{"timestamp":"2026-12-05T19:37:50.666Z","level":"INFO","context":"NotificationIPC","message":"Client OS notification delivery","data":[{"report":{"mode":"renderer-early-return","reason":"retract","dispatched":false,"dedupeKey":"perm-415b9391-80d7-439b-a146-e6cd623f843c","retractedIds":["notification_1796499467763_ru891i"]}}]}
+{"timestamp":"2026-12-05T19:37:51.443Z","level":"INFO","context":"NotificationIPC","message":"Client OS notification delivery","data":[{"report":{"mode":"renderer-early-return","reason":"retract","dispatched":false,"dedupeKey":"perm-415b9391-80d7-439b-a146-e6cd623f843c","retractedIds":["notification_1796499467763_ru891i"]}}]}
+{"timestamp":"2026-12-05T19:37:52.758Z","level":"INFO","context":"ToolExecutor","message":"Tool execution completed","data":[{"toolName":"mail_draft","success":true,"durationMs":2163}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"eb44e8f47ae7d25e","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b","turnId":"ed1277b2-d0db-4183-a974-3e57b043df29","toolCallId":"call_3965bfe1ab4a46a5ac473cb4"}
+{"timestamp":"2026-12-05T19:37:52.783Z","level":"WARN","context":"ScriptExecutor","message":"Hook working directory not on disk yet; falling back to tmpdir","data":[{"workingDirectory":"~/Neo-dev/任务_1205_Write a draft to [email hidden]-3","event":"PostToolUse"}],"traceId":"39e07a712d94448987b1fcd531313c40","spanId":"acb2197e40613585","runId":"run-92b55958-0cf6-4e7e-8aa3-e30c5e5ddff9","sessionId":"session_1796499437416_0a10b70b","turnId":"ed1277b2-d0db-4183-a974-3e57b043df29"}
+--- tccd lines in window 2026-12-05 11:37:50..11:37:53 PST (Neo / osascript[50909] / Mail[90529]) ---
+Timestamp               Ty Process[PID:TID]
+2026-12-05 11:37:50.747 Df tccd[75564:137674c5] [com.apple.xpc:connection] [0x78b0c821c0] activating connection: mach=false listener=false peer=true name=com.apple.tccd.system.peer[50909].0x78b0c821c0
+2026-12-05 11:37:50.747 Df tccd[75564:13768744] [com.apple.TCC:access] REQUEST: tccd_uid=0, sender_pid=50909, sender_uid=501, sender_auid=501, function=TCCAccessRequest, msgID=50909.1
+2026-12-05 11:37:50.747 Df tccd[75564:13768744] [com.apple.TCC:access] AUTHREQ_CTX: msgID=50909.1, function=<private>, service=kTCCServiceListenEvent, preflight=yes, query=1, client_dict=(null), daemon_dict=<private>
+2026-12-05 11:37:50.747 Df tccd[75564:13768744] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=50909.1, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, requesting={TCCDProcess: identifier=com.apple.osascript, pid=50909, auid=501, euid=501, binary_path=/usr/bin/osascript}, },
+2026-12-05 11:37:50.752 Df tccd[75564:13768744] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=50909.1, subject=com.linchen.code-agent.dev,
+2026-12-05 11:37:50.753 Df tccd[75564:13768744] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d9bc00 at /Applications/Agent Neo Dev.app
+2026-12-05 11:37:50.754 Df tccd[75564:13768744] [com.apple.TCC:access] AUTHREQ_RESULT: msgID=50909.1, authValue=2, authReason=4, authVersion=1, desired_auth=0, error=(null),
+2026-12-05 11:37:50.754 Df tccd[75564:13768744] [com.apple.TCC:access] REPLY: (0) function=TCCAccessRequest, msgID=50909.1
+2026-12-05 11:37:50.754 Df tccd[75564:13768744] [com.apple.xpc:connection] [0x78b0c821c0] invalidated because the client process (pid 50909) either cancelled the connection or exited
+2026-12-05 11:37:50.756 Df tccd[75564:137674c5] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=171.301737, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, accessing={TCCDProcess: identifier=com.apple.osascript, pid=50909, auid=501, euid=501, binary_path=/usr/bin/osascript}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+2026-12-05 11:37:50.756 Df tccd[75564:137674c5] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=com.apple.osascript, pid=50909, auid=501, euid=501, binary_path=/usr/bin/osascript
+2026-12-05 11:37:50.759 Df tccd[75564:137674c5] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=171.301737, subject=com.linchen.code-agent.dev,
+2026-12-05 11:37:50.759 Df tccd[75564:137674c5] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d9b600 at /Applications/Agent Neo Dev.app
+2026-12-05 11:37:50.760 Df tccd[75564:137674c5] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=171.301738, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, accessing={TCCDProcess: identifier=com.apple.osascript, pid=50909, auid=501, euid=501, binary_path=/usr/bin/osascript}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+2026-12-05 11:37:50.760 Df tccd[75564:137674c5] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=com.apple.osascript, pid=50909, auid=501, euid=501, binary_path=/usr/bin/osascript
+2026-12-05 11:37:50.762 Df tccd[75564:137674c5] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=171.301738, subject=com.linchen.code-agent.dev,
+2026-12-05 11:37:50.763 Df tccd[75564:137674c5] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d9b600 at /Applications/Agent Neo Dev.app
+2026-12-05 11:37:50.792 Df tccd[75564:13768744] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d98c00 at /Applications/Agent Neo Dev.app
+2026-12-05 11:37:50.798 Df tccd[458:1376750d] [com.apple.xpc:connection] [0x7cc4c6f0c0] activating connection: mach=false listener=false peer=true name=com.apple.tccd.peer[90529].0x7cc4c6f0c0
+2026-12-05 11:37:50.798 Df tccd[458:137679ce] [com.apple.TCC:access] REQUEST: tccd_uid=501, sender_pid=90529, sender_uid=501, sender_auid=501, function=TCCAccessRequestIndirect, msgID=90529.402
+2026-12-05 11:37:50.804 Df tccd[458:137679ce] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.apple.mail, type: 0: 0x7cc4dab000 at /System/Applications/Mail.app
+2026-12-05 11:37:50.818 Df tccd[458:137679ce] [com.apple.TCC:access] REPLY: (501) function=TCCAccessRequestIndirect, msgID=90529.402
+2026-12-05 11:37:50.823 Df tccd[458:137679ce] [com.apple.xpc:connection] [0x7cc4c6f0c0] invalidated because the client process (pid 90529) either cancelled the connection or exited
+2026-12-05 11:37:51.541 Df tccd[458:137679ce] [com.apple.xpc:connection] [0x7cc4c6f0c0] activating connection: mach=false listener=false peer=true name=com.apple.tccd.peer[90529].0x7cc4c6f0c0
+2026-12-05 11:37:51.541 Df tccd[458:1376750d] [com.apple.TCC:access] REQUEST: tccd_uid=501, sender_pid=90529, sender_uid=501, sender_auid=501, function=TCCAccessRequestIndirect, msgID=90529.403
+2026-12-05 11:37:51.545 Df tccd[458:1376750d] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.apple.mail, type: 0: 0x7cc4dab000 at /System/Applications/Mail.app
+2026-12-05 11:37:51.558 Df tccd[458:1376750d] [com.apple.TCC:access] REPLY: (501) function=TCCAccessRequestIndirect, msgID=90529.403
+2026-12-05 11:37:51.559 Df tccd[458:1376750d] [com.apple.xpc:connection] [0x7cc4c6f0c0] invalidated because the client process (pid 90529) either cancelled the connection or exited
+2026-12-05 11:37:52.716 Df tccd[458:1376750d] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=50210.23, attribution={accessing={TCCDProcess: identifier=com.apple.mail, pid=90529, auid=501, euid=501, binary_path=/System/Applications/Mail.app/Contents/MacOS/Mail}, requesting={TCCDProcess: identifier=com.apple.contactsd, pid=50210, auid=501, euid=501, binary_path=/System/Library/Frameworks/Contacts.framework/Support/contactsd}, },
+2026-12-05 11:37:52.717 Df tccd[458:1376750d] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.contactsd, pid=50210, auid=501, euid=501, binary_path=/System/Library/Frameworks/Contacts.framework/Support/contactsd is checking access for accessor TCCDProcess: identifier=com.apple.mail, pid=90529, auid=501, euid=501, binary_path=/System/Applications/Mail.app/Contents/MacOS/Mail
+2026-12-05 11:37:52.717 Df tccd[458:1376750d] [com.apple.TCC:access] Granting TCCDProcess: identifier=com.apple.mail, pid=90529, auid=501, euid=501, binary_path=/System/Applications/Mail.app/Contents/MacOS/Mail access to kTCCServiceAddressBook via entitlement 'com.apple.private.tcc.allow'
+2026-12-05 11:37:52.722 Df tccd[458:137679ce] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=50210.24, attribution={accessing={TCCDProcess: identifier=com.apple.mail, pid=90529, auid=501, euid=501, binary_path=/System/Applications/Mail.app/Contents/MacOS/Mail}, requesting={TCCDProcess: identifier=com.apple.contactsd, pid=50210, auid=501, euid=501, binary_path=/System/Library/Frameworks/Contacts.framework/Support/contactsd}, },
+2026-12-05 11:37:52.722 Df tccd[458:137679ce] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.contactsd, pid=50210, auid=501, euid=501, binary_path=/System/Library/Frameworks/Contacts.framework/Support/contactsd is checking access for accessor TCCDProcess: identifier=com.apple.mail, pid=90529, auid=501, euid=501, binary_path=/System/Applications/Mail.app/Contents/MacOS/Mail
+2026-12-05 11:37:52.722 Df tccd[458:137679ce] [com.apple.TCC:access] Granting TCCDProcess: identifier=com.apple.mail, pid=90529, auid=501, euid=501, binary_path=/System/Applications/Mail.app/Contents/MacOS/Mail access to kTCCServiceAddressBook via entitlement 'com.apple.private.tcc.allow'
+2026-12-05 11:37:52.726 Df tccd[458:137679ce] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=50210.25, attribution={accessing={TCCDProcess: identifier=com.apple.mail, pid=90529, auid=501, euid=501, binary_path=/System/Applications/Mail.app/Contents/MacOS/Mail}, requesting={TCCDProcess: identifier=com.apple.contactsd, pid=50210, auid=501, euid=501, binary_path=/System/Library/Frameworks/Contacts.framework/Support/contactsd}, },
+2026-12-05 11:37:52.726 Df tccd[458:137679ce] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.contactsd, pid=50210, auid=501, euid=501, binary_path=/System/Library/Frameworks/Contacts.framework/Support/contactsd is checking access for accessor TCCDProcess: identifier=com.apple.mail, pid=90529, auid=501, euid=501, binary_path=/System/Applications/Mail.app/Contents/MacOS/Mail
+2026-12-05 11:37:52.726 Df tccd[458:137679ce] [com.apple.TCC:access] Granting TCCDProcess: identifier=com.apple.mail, pid=90529, auid=501, euid=501, binary_path=/System/Applications/Mail.app/Contents/MacOS/Mail access to kTCCServiceAddressBook via entitlement 'com.apple.private.tcc.allow'
+```
+
+### Warm existing-grant run 2 (`warm-fu-2`) — reproduced `code=timeout` at 15,039 ms
+
+- Session: `session_1796499643044_89c04fed`, run `run-94117a0d-0d58-4548-bf8b-4735c96f20d3`, tool call `call_fab9d3b994c445129cab2cca`, subject `NEO-TIMEOUT-REPRO warm 20261205T194045Z`.
+- `pgrep -x Mail` before request / before approval: `90529`; after completion: `90529`.
+- Approval `resolved_at`: `1796499677133` (`2026-12-05T19:41:17.133Z`); `tool_execution_events` `begin` at `19:41:17.147Z` (+14 ms); `osascript[1561]` in `tccd` at `11:41:17.284` PST (`19:41:17.284Z`, +151 ms), sending `AESendMessage(core,crel ... returnID=22588)` at `11:41:17.338` PST.
+- `Mail[90529]` verified TCC at `11:41:17.461` PST (`TCCAccessRequestIndirect` `result = true`, `ACCESS GRANTED`), received `core,crel` on main thread `13677118` at `11:41:17.463` PST, progressed through `ComposeViewControllerWK2` / `CampoLightweightUI` at `11:41:19.855` PST, and then **stalled on main thread `13677118` for 13.73 s** until `11:41:33.589` PST (`ComposeViewController: Load content`, followed at `11:41:35.284` PST by `EMDaemonInterface: Daemon re-launched, recovering remote connections`), while Neo's background `cronMailPoller` (`src/host/cron/cronMailPoller.ts:122`, active watermarks on `163|INBOX`, `163|Sent Messages`, `163|广告邮件`) concurrently dispatched `osascript` `list_messages` (`core,getd`) calls (`osascript[99706]` at `11:41:14`, `osascript[2747]` at `11:41:24.487`).
+- Because Node's event loop did not stall during `warm-fu-2`, `execFile`'s 15,000 ms timeout fired right on schedule: `ToolProtocol` logged `mail_draft osascript failed` (`code=timeout`) at `19:41:32.181Z` and `ToolExecutor` logged `Tool execution completed` (`success: false`, `durationMs: 15039`) at `19:41:32.186Z` — 1.4 s before `Mail[90529]` finished `make new outgoing message`, so `save` was never sent.
+
+```text
+--- pgrep -x Mail (before / after) ---
+90529
+90529
+--- pending_approvals ---
+[{"id":"perm-5d18fe6c-9717-490d-a7c7-c2245e56784e","status":"approved","submitted_at":1796499673972,"resolved_at":1796499677133,"resolved_utc":"2026-12-05T19:41:17.133Z"}]
+--- tool_execution_events ---
+[{"id":14760,"tool_name":"mail_draft","phase":"begin","status":null,"recorded_at":1796499677147,"recorded_utc":"2026-12-05T19:41:17.147Z"},
+{"id":14761,"tool_name":"mail_draft","phase":"complete","status":"error","recorded_at":1796499692188,"recorded_utc":"2026-12-05T19:41:32.188Z"}]
+--- telemetry_tool_calls ---
+[{"session_id":"session_1796499643044_89c04fed","tool_call_id":"call_fab9d3b994c445129cab2cca","name":"mail_draft","success":0,"duration_ms":18267,"timestamp":1796499673932,"result_summary":"Mail 响应超时：结果无法确认，请先在 Mail 中检查是否已完成，不要直接重试。 Do not work around this by running osascript or AppleScript through Bash or any script; tell the user what failed.","error":"Mail 响应超时：结果无法确认，请先在 Mail 中检查是否已完成，不要直接重试。 Do not work around this by running osascript or AppleScript through Bash or any script; tell the user what failed."}]
+--- Ordered host log lines for call_fab9d3b994c445129cab2cca / run-94117a0d-0d58-4548-bf8b-4735c96f20d3 ---
+{"timestamp":"2026-12-05T19:40:55.620Z","level":"INFO","context":"HookManager","message":"HookManager initialized","data":[{"hookCount":10,"events":["PreToolUse","PostToolUse","UserPromptSubmit","Stop","SubagentStop","PermissionRequest","SessionStart","SessionEnd","Notification","StopFailure"]}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"43819a105682d3b2","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed"}
+{"timestamp":"2026-12-05T19:41:13.877Z","level":"WARN","context":"ScriptExecutor","message":"Hook working directory not on disk yet; falling back to tmpdir","data":[{"workingDirectory":"~/Neo-dev/任务_1205_Write a draft to [email hidden]-4","event":"PreToolUse"}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"48ac7297d1df7f87","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6"}
+{"timestamp":"2026-12-05T19:41:13.937Z","level":"WARN","context":"FolderTrustService","message":"Folder trust evaluation failed; blocking project config","data":[{"workingDirectory":"~/Neo-dev/任务_1205_Write a draft to [email hidden]-4","kind":"project-policy","error":"ENOENT: no such file or directory, realpath '~/Neo-dev/任务_1205_Write a draft to [email hidden]-4'","code":"ENOENT"}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"bba6298b0f7d84af","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6","toolCallId":"call_fab9d3b994c445129cab2cca"}
+{"timestamp":"2026-12-05T19:41:13.938Z","level":"WARN","context":"FolderTrustService","message":"Folder trust evaluation failed; blocking project config","data":[{"workingDirectory":"~/Neo-dev/任务_1205_Write a draft to [email hidden]-4","kind":"project-policy","error":"ENOENT: no such file or directory, realpath '~/Neo-dev/任务_1205_Write a draft to [email hidden]-4'","code":"ENOENT"}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"bba6298b0f7d84af","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6","toolCallId":"call_fab9d3b994c445129cab2cca"}
+{"timestamp":"2026-12-05T19:41:13.941Z","level":"WARN","context":"ScriptExecutor","message":"Hook working directory not on disk yet; falling back to tmpdir","data":[{"workingDirectory":"~/Neo-dev/任务_1205_Write a draft to [email hidden]-4","event":"PermissionRequest"}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"bba6298b0f7d84af","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6","toolCallId":"call_fab9d3b994c445129cab2cca"}
+{"timestamp":"2026-12-05T19:41:13.973Z","level":"INFO","context":"AgentOrchestrator","message":"Approval request raised","data":[{"requestId":"perm-5d18fe6c-9717-490d-a7c7-c2245e56784e","sessionId":"session_1796499643044_89c04fed","tool":"mail_draft","type":"file_write","forceConfirm":true,"forceConfirmBoundaryOnly":true,"reasonCode":null,"commandSummary":null,"decisionRuleIds":["permission_classifier:C1: connector_external_write"],"skillBoundary":null,"ledgerOrigin":"cli","unattended":false,"voice":false,"approvalTerminal":false}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"bba6298b0f7d84af","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6","toolCallId":"call_fab9d3b994c445129cab2cca"}
+{"timestamp":"2026-12-05T19:41:13.974Z","level":"INFO","context":"AgentOrchestrator","message":"Attended approval mirrored to ledger","data":[{"requestId":"perm-5d18fe6c-9717-490d-a7c7-c2245e56784e","sessionId":"session_1796499643044_89c04fed","tool":"mail_draft"}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"bba6298b0f7d84af","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6","toolCallId":"call_fab9d3b994c445129cab2cca"}
+{"timestamp":"2026-12-05T19:41:13.978Z","level":"INFO","context":"NotificationService","message":"Notification dispatched to renderer","data":[{"notificationId":"notification_1796499673976_8ej2ry","sessionId":"session_1796499643044_89c04fed","title":"需要授权：Weekly report draft email","intent":"needs_input","type":"needs_input","via":"immediate"}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"bba6298b0f7d84af","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6","toolCallId":"call_fab9d3b994c445129cab2cca"}
+{"timestamp":"2026-12-05T19:41:13.978Z","level":"INFO","context":"NotificationService","message":"Needs-input notification sent","data":[{"title":"需要授权：Weekly report draft email"}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"bba6298b0f7d84af","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6","toolCallId":"call_fab9d3b994c445129cab2cca"}
+{"timestamp":"2026-12-05T19:41:13.978Z","level":"INFO","context":"WebServer","message":"Needs-input notification sent","data":[{"title":"需要授权：Weekly report draft email","body":"等你确认：邮件：保存邮件草稿"}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"bba6298b0f7d84af","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6","toolCallId":"call_fab9d3b994c445129cab2cca"}
+{"timestamp":"2026-12-05T19:41:17.143Z","level":"INFO","context":"WebServer","message":"Permission response delivered (web foreground)","data":[{"requestId":"perm-5d18fe6c-9717-490d-a7c7-c2245e56784e","response":"allow","sessionId":"session_1796499643044_89c04fed","edited":false}]}
+{"timestamp":"2026-12-05T19:41:32.181Z","level":"WARN","context":"ToolProtocol","message":"mail_draft osascript failed","data":[{"connector":"mail","code":"timeout","detail":"Thanks\"} -e tell newMessage -e repeat with addr in toAddresses -e make new to recipient at end of to recipients with properties {address:addr} -e end repeat -e repeat with addr in ccAddresses -e make new cc recipient at end of cc recipients with properties {address:addr} -e end repeat -e repeat with"}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"bba6298b0f7d84af","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6","toolCallId":"call_fab9d3b994c445129cab2cca"}
+{"timestamp":"2026-12-05T19:41:32.186Z","level":"INFO","context":"ToolExecutor","message":"Tool execution completed","data":[{"toolName":"mail_draft","success":false,"durationMs":15039}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"bba6298b0f7d84af","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6","toolCallId":"call_fab9d3b994c445129cab2cca"}
+{"timestamp":"2026-12-05T19:41:32.346Z","level":"WARN","context":"ScriptExecutor","message":"Hook working directory not on disk yet; falling back to tmpdir","data":[{"workingDirectory":"~/Neo-dev/任务_1205_Write a draft to [email hidden]-4","event":"PostToolUse"}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"48ac7297d1df7f87","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"ce6ebd86-fd77-4afb-9517-e17e469360a6"}
+{"timestamp":"2026-12-05T19:41:37.269Z","level":"WARN","context":"ScriptExecutor","message":"Hook working directory not on disk yet; falling back to tmpdir","data":[{"workingDirectory":"~/Neo-dev/任务_1205_Write a draft to [email hidden]-4","event":"PreToolUse"}],"traceId":"ede76cd9f170336a098227cc8bbfd8be","spanId":"365a1f96b65e0011","runId":"run-94117a0d-0d58-4548-bf8b-4735c96f20d3","sessionId":"session_1796499643044_89c04fed","turnId":"1e73e268-edd1-4a21-a8c5-a6a9af823fe6"}
+--- tccd lines in window 2026-12-05 11:41:17..11:41:33 PST (Neo / osascript[1561,2747] / Mail[90529]) ---
+Timestamp               Ty Process[PID:TID]
+2026-12-05 11:41:17.284 Df tccd[75564:1377f5a4] [com.apple.xpc:connection] [0x78b0c81cc0] activating connection: mach=false listener=false peer=true name=com.apple.tccd.system.peer[1561].0x78b0c81cc0
+2026-12-05 11:41:17.284 Df tccd[75564:137825c8] [com.apple.TCC:access] REQUEST: tccd_uid=0, sender_pid=1561, sender_uid=501, sender_auid=501, function=TCCAccessRequest, msgID=1561.1
+2026-12-05 11:41:17.285 Df tccd[75564:137825c8] [com.apple.TCC:access] AUTHREQ_CTX: msgID=1561.1, function=<private>, service=kTCCServiceListenEvent, preflight=yes, query=1, client_dict=(null), daemon_dict=<private>
+2026-12-05 11:41:17.285 Df tccd[75564:137825c8] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=1561.1, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, requesting={TCCDProcess: identifier=com.apple.osascript, pid=1561, auid=501, euid=501, binary_path=/usr/bin/osascript}, },
+2026-12-05 11:41:17.289 Df tccd[75564:137825c8] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=1561.1, subject=com.linchen.code-agent.dev,
+2026-12-05 11:41:17.290 Df tccd[75564:137825c8] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d98300 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:17.291 Df tccd[75564:137825c8] [com.apple.TCC:access] AUTHREQ_RESULT: msgID=1561.1, authValue=2, authReason=4, authVersion=1, desired_auth=0, error=(null),
+2026-12-05 11:41:17.291 Df tccd[75564:137825c8] [com.apple.TCC:access] REPLY: (0) function=TCCAccessRequest, msgID=1561.1
+2026-12-05 11:41:17.291 Df tccd[75564:137825c8] [com.apple.xpc:connection] [0x78b0c81cc0] invalidated because the client process (pid 1561) either cancelled the connection or exited
+2026-12-05 11:41:17.293 Df tccd[75564:137825c8] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=171.301847, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, accessing={TCCDProcess: identifier=com.apple.osascript, pid=1561, auid=501, euid=501, binary_path=/usr/bin/osascript}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+2026-12-05 11:41:17.293 Df tccd[75564:137825c8] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=com.apple.osascript, pid=1561, auid=501, euid=501, binary_path=/usr/bin/osascript
+2026-12-05 11:41:17.296 Df tccd[75564:137825c8] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=171.301847, subject=com.linchen.code-agent.dev,
+2026-12-05 11:41:17.297 Df tccd[75564:137825c8] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d9b900 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:17.298 Df tccd[75564:137825ca] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=171.301848, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, accessing={TCCDProcess: identifier=com.apple.osascript, pid=1561, auid=501, euid=501, binary_path=/usr/bin/osascript}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+2026-12-05 11:41:17.298 Df tccd[75564:137825ca] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=com.apple.osascript, pid=1561, auid=501, euid=501, binary_path=/usr/bin/osascript
+2026-12-05 11:41:17.300 Df tccd[75564:137825ca] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=171.301848, subject=com.linchen.code-agent.dev,
+2026-12-05 11:41:17.300 Df tccd[75564:137825ca] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d9b900 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:17.330 Df tccd[75564:1377f5a4] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d9a400 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:17.339 Df tccd[458:13781a19] [com.apple.xpc:connection] [0x7cc4c6fac0] activating connection: mach=false listener=false peer=true name=com.apple.tccd.peer[90529].0x7cc4c6fac0
+2026-12-05 11:41:17.340 Df tccd[458:13781a19] [com.apple.TCC:access] REQUEST: tccd_uid=501, sender_pid=90529, sender_uid=501, sender_auid=501, function=TCCAccessRequestIndirect, msgID=90529.428
+2026-12-05 11:41:17.402 Df tccd[458:13781a19] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.apple.mail, type: 0: 0x7cc44ab000 at /System/Applications/Mail.app
+2026-12-05 11:41:17.460 Df tccd[458:13781a19] [com.apple.TCC:access] REPLY: (501) function=TCCAccessRequestIndirect, msgID=90529.428
+2026-12-05 11:41:17.463 Df tccd[458:13781a19] [com.apple.xpc:connection] [0x7cc4c6fac0] invalidated because the client process (pid 90529) either cancelled the connection or exited
+2026-12-05 11:41:23.403 Df tccd[458:13781a19] [com.apple.xpc:connection] [0x7cc4c6fac0] activating connection: mach=false listener=false peer=true name=com.apple.tccd.peer[90529].0x7cc4c6fac0
+2026-12-05 11:41:23.404 Df tccd[458:13781a19] [com.apple.TCC:access] REQUEST: tccd_uid=501, sender_pid=90529, sender_uid=501, sender_auid=501, function=TCCAccessRequestIndirect, msgID=90529.429
+2026-12-05 11:41:24.096 Df tccd[458:13781a19] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.apple.mail, type: 0: 0x7cc44ab000 at /System/Applications/Mail.app
+2026-12-05 11:41:24.487 Df tccd[75564:1377f5a4] [com.apple.xpc:connection] [0x78b0c812c0] activating connection: mach=false listener=false peer=true name=com.apple.tccd.system.peer[2747].0x78b0c812c0
+2026-12-05 11:41:24.487 Df tccd[75564:1377f5a4] [com.apple.TCC:access] REQUEST: tccd_uid=0, sender_pid=2747, sender_uid=501, sender_auid=501, function=TCCAccessRequest, msgID=2747.1
+2026-12-05 11:41:24.488 Df tccd[75564:1377f5a4] [com.apple.TCC:access] AUTHREQ_CTX: msgID=2747.1, function=<private>, service=kTCCServiceListenEvent, preflight=yes, query=1, client_dict=(null), daemon_dict=<private>
+2026-12-05 11:41:24.488 Df tccd[75564:1377f5a4] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=2747.1, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, requesting={TCCDProcess: identifier=com.apple.osascript, pid=2747, auid=501, euid=501, binary_path=/usr/bin/osascript}, },
+2026-12-05 11:41:24.492 Df tccd[75564:1377f5a4] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=2747.1, subject=com.linchen.code-agent.dev,
+2026-12-05 11:41:24.493 Df tccd[75564:1377f5a4] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d99200 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:24.494 Df tccd[75564:1377f5a4] [com.apple.TCC:access] AUTHREQ_RESULT: msgID=2747.1, authValue=2, authReason=4, authVersion=1, desired_auth=0, error=(null),
+2026-12-05 11:41:24.494 Df tccd[75564:1377f5a4] [com.apple.TCC:access] REPLY: (0) function=TCCAccessRequest, msgID=2747.1
+2026-12-05 11:41:24.494 Df tccd[75564:1377f5a4] [com.apple.xpc:connection] [0x78b0c812c0] invalidated because the client process (pid 2747) either cancelled the connection or exited
+2026-12-05 11:41:24.496 Df tccd[75564:13782ece] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=171.301853, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, accessing={TCCDProcess: identifier=com.apple.osascript, pid=2747, auid=501, euid=501, binary_path=/usr/bin/osascript}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+2026-12-05 11:41:24.496 Df tccd[75564:13782ece] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=com.apple.osascript, pid=2747, auid=501, euid=501, binary_path=/usr/bin/osascript
+2026-12-05 11:41:24.500 Df tccd[75564:13782ece] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=171.301853, subject=com.linchen.code-agent.dev,
+2026-12-05 11:41:24.501 Df tccd[75564:13782ece] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d98f00 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:24.503 Df tccd[75564:1377f5a4] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=171.301854, attribution={responsible={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, responsible_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, accessing={TCCDProcess: identifier=com.apple.osascript, pid=2747, auid=501, euid=501, binary_path=/usr/bin/osascript}, requesting={TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer}, },
+2026-12-05 11:41:24.503 Df tccd[75564:1377f5a4] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.WindowServer, pid=171, auid=88, euid=88, binary_path=/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer is checking access for accessor TCCDProcess: identifier=com.apple.osascript, pid=2747, auid=501, euid=501, binary_path=/usr/bin/osascript
+2026-12-05 11:41:24.506 Df tccd[75564:1377f5a4] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=171.301854, subject=com.linchen.code-agent.dev,
+2026-12-05 11:41:24.507 Df tccd[75564:1377f5a4] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d98f00 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:24.537 Df tccd[75564:13782ece] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x78b0d98300 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:25.871 Df tccd[458:13781a19] [com.apple.TCC:access] REPLY: (501) function=TCCAccessRequestIndirect, msgID=90529.429
+2026-12-05 11:41:26.010 Df tccd[458:13781a19] [com.apple.xpc:connection] [0x7cc4c6fac0] invalidated because the client process (pid 90529) either cancelled the connection or exited
+2026-12-05 11:41:26.157 Df tccd[458:13781a19] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=21307.68, attribution={accessing={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, requesting={TCCDProcess: identifier=com.apple.calaccessd, pid=21307, auid=501, euid=501, binary_path=/System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd}, },
+2026-12-05 11:41:26.157 Df tccd[458:13781a19] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.calaccessd, pid=21307, auid=501, euid=501, binary_path=/System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd is checking access for accessor TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri
+2026-12-05 11:41:26.158 Df tccd[458:13781a19] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=21307.68, subject=com.linchen.code-agent.dev,
+2026-12-05 11:41:26.160 Df tccd[458:13781a19] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x7cc44a9b00 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:26.161 Df tccd[458:13781a19] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=21307.69, attribution={accessing={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, requesting={TCCDProcess: identifier=com.apple.calaccessd, pid=21307, auid=501, euid=501, binary_path=/System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd}, },
+2026-12-05 11:41:26.161 Df tccd[458:13781a19] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.calaccessd, pid=21307, auid=501, euid=501, binary_path=/System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd is checking access for accessor TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri
+2026-12-05 11:41:26.162 Df tccd[458:13781a19] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=21307.69, subject=com.linchen.code-agent.dev,
+2026-12-05 11:41:26.163 Df tccd[458:13781a19] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x7cc44a9b00 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:26.165 Df tccd[458:1377f890] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=21307.70, attribution={accessing={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, requesting={TCCDProcess: identifier=com.apple.calaccessd, pid=21307, auid=501, euid=501, binary_path=/System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd}, },
+2026-12-05 11:41:26.165 Df tccd[458:1377f890] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.calaccessd, pid=21307, auid=501, euid=501, binary_path=/System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd is checking access for accessor TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri
+2026-12-05 11:41:26.167 Df tccd[458:1377f890] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=21307.70, subject=com.linchen.code-agent.dev,
+2026-12-05 11:41:26.167 Df tccd[458:1377f890] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x7cc44a9b00 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:26.169 Df tccd[458:13781a19] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=21307.71, attribution={accessing={TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri}, requesting={TCCDProcess: identifier=com.apple.calaccessd, pid=21307, auid=501, euid=501, binary_path=/System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd}, },
+2026-12-05 11:41:26.169 Df tccd[458:13781a19] [com.apple.TCC:access] requestor: TCCDProcess: identifier=com.apple.calaccessd, pid=21307, auid=501, euid=501, binary_path=/System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd is checking access for accessor TCCDProcess: identifier=com.linchen.code-agent.dev, pid=96726, auid=501, euid=501, binary_path=/Applications/Agent Neo Dev.app/Contents/MacOS/code-agent-tauri
+2026-12-05 11:41:26.170 Df tccd[458:13781a19] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=21307.71, subject=com.linchen.code-agent.dev,
+2026-12-05 11:41:26.170 Df tccd[458:13781a19] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.linchen.code-agent.dev, type: 0: 0x7cc44a9b00 at /Applications/Agent Neo Dev.app
+2026-12-05 11:41:27.666 Df tccd[458:13781a19] [com.apple.xpc:connection] [0x7cc4c6fac0] activating connection: mach=false listener=false peer=true name=com.apple.tccd.peer[90529].0x7cc4c6fac0
+2026-12-05 11:41:27.666 Df tccd[458:1377f890] [com.apple.TCC:access] REQUEST: tccd_uid=501, sender_pid=90529, sender_uid=501, sender_auid=501, function=TCCAccessRequestIndirect, msgID=90529.430
+2026-12-05 11:41:27.670 Df tccd[458:1377f890] [com.apple.TCC:access] -[TCCDAccessIdentity staticCode]: static code for: identifier com.apple.mail, type: 0: 0x7cc44a9200 at /System/Applications/Mail.app
+2026-12-05 11:41:27.682 Df tccd[458:1377f890] [com.apple.TCC:access] REPLY: (501) function=TCCAccessRequestIndirect, msgID=90529.430
+2026-12-05 11:41:27.737 Df tccd[458:1377f890] [com.apple.xpc:connection] [0x7cc4c6fac0] invalidated because the client process (pid 90529) either cancelled the connection or exited
+--- osascript[1561,2747] & Mail[90529] AppleEvents/TCC/Compose trace in 11:41:17..11:41:36 PST ---
+Timestamp               Ty Process[PID:TID]
+2026-12-05 11:41:17.284 A  osascript[1561:137825be] (TCC) TCCAccessRequest() IPC
+2026-12-05 11:41:17.338 I  osascript[1561:137825be] [com.apple.appleevents:send] AESendMessage(core,crel {core,crel target='psn '[Mail]  returnID=22588}...
+2026-12-05 11:41:17.463 I  Mail[90529:13677118] [com.apple.appleevents:receive] RECEIVED:(core,crel) {core,crel target=osascript  returnID=22588}...
+2026-12-05 11:41:17.661 Df Mail[90529:13677118] [com.apple.email:ComposeBackEnd] [SmartReply] initial, isSmartReplyRestricted=NO
+2026-12-05 11:41:18.319 Df Mail[90529:13677118] [com.apple.email:MailToolbar] <toolbar:0x76ce73fca0> Created toolbar
+2026-12-05 11:41:18.593 Df Mail[90529:13677118] [com.apple.email:ComposeViewController] 0x76ce5f9500: Show with context: <private>
+2026-12-05 11:41:19.434 Df Mail[90529:13677118] [com.apple.email:HeadersEditor] HeadersEditor (0x76d3587600) add observeron defaults
+2026-12-05 11:41:19.790 Df Mail[90529:13677118] [com.apple.email:ComposeViewController] ComposeViewController (0x76ce5f9500) to add observer on defaults
+2026-12-05 11:41:19.791 Df Mail[90529:13677118] [com.apple.email:ComposeViewController] 0x76ce5f9500: [ScrollPocket] fill capture, drawsBackground: NO, darkChrome: NO
+2026-12-05 11:41:19.807 Df Mail[90529:13677118] [com.apple.email:ComposeViewController] 0x76ce5f9500: [ScrollPocket] fill capture, drawsBackground: NO, darkChrome: NO
+2026-12-05 11:41:24.487 A  osascript[2747:13782eae] (TCC) TCCAccessRequest() IPC
+2026-12-05 11:41:24.542 I  osascript[2747:13782eae] [com.apple.appleevents:send] AESendMessage(core,getd {core,getd target='psn '[Mail]  returnID=-10698}...
+2026-12-05 11:41:33.589 Df Mail[90529:13677118] [com.apple.email:BasicComposeContext] 0x76d31853b0: Generate quoted content with content view: (null)
+2026-12-05 11:41:33.590 Df Mail[90529:13677118] [com.apple.email:ComposeViewController] 0x76ce5f9500: Load content
+2026-12-05 11:41:34.417 Df Mail[90529:137819c1] [com.apple.email:ComposeViewController] 0x76ce5f9500: Prepare content
+2026-12-05 11:41:35.028 I  Mail[90529:13677118] [com.apple.appleevents:receive] RECEIVED:(core,getd) {core,getd target=osascript  returnID=-10698}...
+2026-12-05 11:41:35.239 Df Mail[90529:13677118] [com.apple.email:ComposeBackEnd] 0x76d300a580: Finish preparing content (documentID=(null), persistentID=(null), hasHeader=NO)
+2026-12-05 11:41:35.273 Df Mail[90529:13677118] [com.apple.email:ComposeBackEnd] Generating sender address for message (null)
+2026-12-05 11:41:35.284 Df Mail[90529:13781a39] [com.apple.email:EMDaemonInterface] <EMDaemonInterface: 0x76d1ea7720>: Daemon re-launched, recovering remote connections
+2026-12-05 11:41:35.718 Df Mail[90529:13781a39] [com.apple.email:EMDaemonInterface] <EMDaemonInterface: 0x76d1ea7720>: Finished recovery
+2026-12-05 11:41:35.759 Df Mail[90529:13677118] [com.apple.email:ComposeBackEnd] Account for selected mailbox <MFMailbox 0x76d015c300> ID=2 type=7 attributes=0 b57a
+2026-12-05 11:41:35.773 Df Mail[90529:13677118] [com.apple.email:ComposeBackEnd] Setting new draft address to selected mailbox address 4970
+2026-12-05 11:41:35.814 Df Mail[90529:13783b47] [com.apple.email:EMDaemonInterface] <EMDaemonInterface: 0x76d1ea7720>: Skipping recovery
+```
+
+## ⑫ Mail window state during >10 s warm hang (follow-up (c) / step 4)
+
+During `warm-fu-2`'s 15.04 s hang (`19:41:17.147Z`–`19:41:32.188Z`), at **+10.5 s** (`2026-12-05T19:41:27Z`), our live Accessibility + CoreGraphics window-state probe (`inspect-mail-windows`, equivalent to `get_window_state` via `AXUIElementCreateApplication(90529)` and `CGWindowListCopyWindowInfo`) captured Mail's window state in real time. Direct `screencapture -x -l 38196` in this headless worker session returned `could not create image from window` (no Screen Recording TCC), and `~/bin/as-node.sh` referenced removed `/opt/homebrew/Cellar/node@24/24.21.0/bin/node`, so per step 4 the live window/screen state is recorded via AX/CG state and described in text:
+
+- **Before (`19:31:59Z`) and after (`19:47:08Z`) the hang**: `com.apple.mail` (`pid=90529`, `hidden=false`, `active=false`) reported `axWindows=1`: `win[0] role=AXWindow subrole=AXStandardWindow modal=false sheets=0` (standard Inbox viewer window, `cgWin id=38196` `1280x720` at `(320, 90)`), with **zero modal dialogs, zero account/password prompts, and zero sheets**, and `com.apple.UserNotificationCenter` reported `axWindows=0`.
+- **Mid-hang at +10.5 s (`19:41:27Z`)**: `com.apple.UserNotificationCenter` reported `axWindows=0` (no system TCC prompt), and `com.apple.mail` (`pid=90529`) had **no modal dialog, no account/password sheet, and no onscreen compose window**; instead, `kAXWindowsAttribute` returned `axWindows=0` because Mail's main AppKit thread (`13677118`) was blocked synchronously inside `RECEIVED:(core,crel)` (`make new outgoing message`) and could not answer Accessibility IPC until `11:41:33.589` PST, while CoreGraphics showed only the existing viewer `cgWin id=38196` (`onScreen=1`, `1280x720`) plus a `0x0` offscreen `cgWin id=38297` (`onScreen=0`, `Height=0, Width=0`) created for the `visible:false` outgoing message.
+- **UI naming observations during `warm-fu-1` / `warm-fu-2`**: Match item ⑦ — approval card (`保存邮件草稿「NEO-TIMEOUT-REPRO warm 20261205T194045Z」？`) and failure row (`邮件 · 保存邮件草稿未成功` / `暂无失败原因摘要，可展开详情查看记录`) leaked no raw commands, osascript text, internal paths, tool names, or English internal states; the separate reasoning pane mentioned `mail_draft` / `mail` and the hook badge showed `Hooks` / `cc-status`.
+
+```text
+timestamp=2026-12-05T19:41:27Z axTrusted=true
+com.apple.mail pid=90529 hidden=false active=false axWindows=0
+  cgWin id=38197 layer=0 onScreen=0 name="" bounds={
+    Height = 500;
+    Width = 500;
+    X = 0;
+    Y = 580;
+}
+  cgWin id=38196 layer=0 onScreen=1 name="" bounds={
+    Height = 720;
+    Width = 1280;
+    X = 320;
+    Y = 90;
+}
+  cgWin id=38297 layer=0 onScreen=0 name="" bounds={
+    Height = 0;
+    Width = 0;
+    X = 0;
+    Y = 0;
+}
+com.apple.UserNotificationCenter pid=62954 hidden=false active=false axWindows=0
+```
+
+## ⑬ Root-cause finding (step 5)
+
+There is no ~14.5 s delay before `execFile('osascript', ...)` in Neo: across all three warm runs (①, `warm-fu-1`, and `warm-fu-2`), `ToolExecutor` entered execution within 14–184 ms of `pending_approvals.resolved_at` (`tool_execution_events` `phase='begin'`) and `osascript` spawned within 151–451 ms of `resolved_at`, while the extra 14.41 s outside the nominal 15,000 ms budget in ① (`durationMs: 29412` vs `15039` in `warm-fu-2`) happened at the end of `execFile` because a 15,100.5 ms Node main-event-loop stall (`EventLoopWatchdog` `max_ms: 15100.5` from `18:25:37.338Z` to `18:25:52.439Z`) delayed Node's overdue JS `setTimeout` from delivering `SIGTERM` until `18:25:52.439Z` (host logs alone lack an `osascript` start/end log line because `toolExecutor.ts:2895` is `DEBUG`-only and `osascript.ts:45` logs nothing). Inside the `osascript` call itself, both warm timeouts (① on `Mail[18733]` and `warm-fu-2` on `Mail[90529]`) occurred while Mail.app was already running and macOS TCC Automation (`kTCCServiceAppleEvents`) was already granted (`TCCAccessRequestIndirect` returned `result = true` / `ACCESS GRANTED` within 122–294 ms, with zero TCC dialog and zero Mail modal or sheet): Mail's main AppKit thread hung for >16–26 s inside `AESendMessage(core,crel)` (`make new outgoing message with properties {visible:false, ...}`) while synchronously constructing `ComposeViewControllerWK2`, WebKit `WebPageProxy`, `UAUserActivity`/`SFCompanionAdvertiser`, and `EMDaemonInterface`/`accountsd` XPC state (`EMDaemonInterface: Daemon re-launched, recovering remote connections` in `warm-fu-2`), compounded by unserialized concurrent `osascript` `list_messages` (`core,getd`) polls from Neo's background `cronMailPoller` (`163|INBOX`, `163|Sent Messages`, `163|广告邮件`) hitting Mail's single-threaded AppleEvent queue; because passive status is `granted` (`0`) whenever Mail is warm and authorized, `automationAnswerPending('com.apple.mail')` returns `false`, so merely adding `permissionTarget: AUTOMATION_BUNDLE_IDS.mail` leaves warm Mail writes on the 15,000 ms `DEFAULT_TIMEOUT` and does not prevent this timeout.
+
+## ⑭ Decision and explicit follow-up repair proposal (step 6)
+
+Because the reproduced warm timeouts are caused by **Mail hanging while granted** (>16–26 s main-thread `make new outgoing message` stall under `DEFAULT_TIMEOUT = 15_000`, where passive status is `granted` rather than `undecided`/`not_running`), per step 6 we make no code or budget changes, commit this evidence only, and finish `ATTENTION` with the following repair proposal:
+
+- **Title** — `缺陷·Mail 已授权热启动下保存草稿/发信仍因 15 秒 osascript 预算与后台轮询并发撞车超时，补齐写操作超时预算、串行锁与权限目标`
+- **One-paragraph cause** — `mail.ts` `draftMessage` (`src/host/connectors/native/mail.ts:655`) and `sendMessage` (`src/host/connectors/native/mail.ts:682`) call `runAppleScript` with no options, getting a flat `DEFAULT_TIMEOUT = 15_000` (`src/host/connectors/native/osascript.ts:16`). That fails on two fronts: first, when Automation is still `undecided` (`-1744`) or Mail is `not_running` (`-600`), omitting `permissionTarget: AUTOMATION_BUNDLE_IDS.mail` forfeits the 90 s `APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS` budget; second, even when Mail is warm and TCC is already `granted` (`0`), Mail's AppleScript `make new outgoing message with properties {visible:false, ...}` synchronously initializes `ComposeViewControllerWK2`, WebKit, Handoff (`UAUserActivity`), and `emaild` (`EMDaemonInterface`) XPC on Mail's single-threaded AppKit main loop — taking 16–27 s under load or `emaild` recovery while `cronMailPoller` (`src/host/cron/cronMailPoller.ts:122`) fires unserialized `list_messages` `osascript` calls against the same Mail process — and `osascript.ts` emits no start/elapsed log fields to distinguish subprocess hang from Node event-loop timer delay.
+- **Testable acceptance**
+  - ① In `src/host/connectors/native/mail.ts`, pass `{ permissionTarget: AUTOMATION_BUNDLE_IDS.mail }` in `draftMessage` and `sendMessage`, apply a dedicated granted Mail write timeout budget (e.g., `MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS` >= 45_000 in `src/shared/constants/`, still capped by `APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS` when `automationAnswerPending` is true), and serialize native `mailConnector` `runAppleScript` executions through a per-connector mutex so background `cronMailPoller` `list_messages` polls cannot queue concurrently with `draft_message` / `send_message` on Mail's main thread.
+  - ② Log `{ connector, action, timeoutMs, spawnStartedAt, subprocessElapsedMs, killed, signal }` on `osascript` failure so host logs alone distinguish subprocess duration from pre-spawn or event-loop stalls.
+  - ③ Unit test entered through `mailConnector.execute('draft_message', …)` and `mailConnector.execute('send_message', …)` (stubbing `child_process.execFile` and the passive bridge): verify `-1744`/`-600` uses `APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS`, granted (`0`) uses the Mail write timeout budget (> 15_000) rather than `DEFAULT_TIMEOUT`, and concurrent `mailConnector.execute('list_messages', …)` + `mailConnector.execute('draft_message', …)` calls run serially without overlapping `execFile('osascript', …)` invocations.
+  - ④ Reverse mutation: revert the `draftMessage` options/mutex wiring in `mail.ts`, run the `mailConnector.execute('draft_message', …)` unit test, paste the raw red failure lines, then restore by hand and verify green.
+  - ⑤ Expected gain: saving a Mail draft after granting Mail access succeeds reliably even when Mail's `ComposeViewControllerWK2`/`emaild` initialization or background Mail polling pushes `make new outgoing message` past 15 s, instead of aborting `osascript` mid-creation before `save`.
+
+## ⑮ Closeout check (step 7)
+
+Mail was verified running via `open -g -a Mail` on PID `90529` (no kill-by-name was used). All `NEO-TIMEOUT-REPRO` drafts were left untouched in Mail and nothing was sent:
+
+- Confirmed saved in Drafts (`telemetry_tool_calls.success = 1`):
+  - `NEO-TIMEOUT-REPRO cold 20261205T182635Z`
+  - `NEO-TIMEOUT-REPRO cold 20261205T182750Z`
+  - `NEO-TIMEOUT-REPRO warm 20261205T193717Z`
+- Timed out during `make new outgoing message` before `save` (`telemetry_tool_calls.success = 0`, `code=timeout`):
+  - `NEO-TIMEOUT-REPRO warm 20261205T182113Z`
+  - `NEO-TIMEOUT-REPRO warm 20261205T194045Z`
+
+The pre-existing `tests/unit/connectors/calendarEventKit.test.ts` 30 s test timeout noted in the prior round is unrelated to Mail and was not touched. Local ratchets re-verified clean (`host-chinese-error-ratchet`: `current=148 baseline=148`; `attention-budget-ratchet`: `current=86 baseline=86`, voice `103`).
+
+## Siblings
+
+`grep -rn 'runAppleScript(' src/host/connectors/native` lists all 16 native AppleScript call sites:
+
+- `src/host/connectors/native/mail.ts:655` (`draftMessage`) and `:682` (`sendMessage`): Mail write paths omitting `permissionTarget` and sharing Mail's single-threaded AppleEvent queue with `cronMailPoller`; both are covered together in ⑭'s repair proposal (not edited here per step 6).
+- `src/host/connectors/native/mail.ts:410` (`listAccounts`): already passes `{ permissionTarget: AUTOMATION_BUNDLE_IDS.mail }`; would share the per-connector Mail AppleScript mutex proposed in ⑭.
+- `src/host/connectors/native/mail.ts:394` (`readMessageSource`), `:479` (`listMailboxes`), `:529` (`listMessages`, called by `src/host/cron/cronMailPoller.ts:122`), `:588` (`readMessage`): Mail read paths; out of scope for write budget changes in this ticket, and covered by the per-connector Mail mutex in ⑭ so background reads do not collide with writes.
+- `src/host/connectors/native/reminders.ts:172` (`listReminderLists`, passes `AUTOMATION_BUNDLE_IDS.reminders`) and `:278,:307,:379,:449,:475`, plus `src/host/connectors/native/photos.ts:80,:111,:167,:242`: Reminders and Photos connectors, explicitly out of scope per brief line 26 ("Not in scope: … other connectors, raising DEFAULT_TIMEOUT globally").
+
+## Screenshot self-check
+
+No UI or production code was changed (`git diff origin/main -- src/` is empty), so zh/en UI state screenshots of a UI diff do not apply; for step 4's runtime Mail check during `warm-fu-2`'s >10 s hang (`⑫`), `screencapture` lacked Screen Recording TCC (`could not create image from window`), so Mail's live AX + CoreGraphics window state (`axWindows=0`, zero modal/sheet, zero TCC prompt) and text description were recorded per step 4 with all email addresses redacted.
+
+## 任务书缺什么、我假设了什么
+
+- Step 2 required skipping fresh-grant warm runs if `tccutil reset` is the only way back to a pending prompt; I verified empirically via `domain:connector` (`disconnect` + `repairPermission`) that macOS TCC retains `auth_value = 2` without `tccutil reset`, skipped new fresh-grant runs accordingly, and reconstructed all step-2 timeline records for the prior fresh-grant warm run ① from existing SQLite and unified logs.
+- Dev slot 1's `mimo-v2.6-flash` session override returned HTTP 402 quota exhaustion, so `warm-fu-1` and `warm-fu-2` used slot 1's configured default model (`provider=xiaomi`, `model=neohorse-1.5-flash-preview`), matching the prior round's cold runs.
+- Direct `screencapture` lacked Screen Recording TCC in this headless session and `~/bin/as-node.sh` pointed to a removed Node 24.21.0 path, so step 4 used the live AX + CoreGraphics `get_window_state`-equivalent probe (`inspect-mail-windows`) plus text description as explicitly permitted by step 4.
+
+## Acceptance self-check
+
+- [x] ① WARM run: preserved intact in ①, with complete pre/post-osascript timeline reconstructed in ⑩.
+- [x] ② COLD run (x2): preserved intact in ②.
+- [x] ③ Cold-start measurement: preserved intact in ③.
+- [x] ④ Root-cause finding: preserved intact in ④ and expanded with full warm-hang root cause in ⑬.
+- [x] ⑤ Fix: not applicable per step 6 because warm Mail timed out while TCC was already granted (`Mail hanging while granted`); explicit repair proposal recorded in ⑭.
+- [x] ⑥ Reverse mutation: not applicable per step 6 because no code or budget changes were authorized when Mail hangs while granted; reverse-mutation test specification included in ⑭.
+- [x] ⑦ While driving the runs: preserved intact in ⑦ and re-verified on `warm-fu-1` / `warm-fu-2` in ⑫.
+- [x] ⑧ Expected gain: preserved intact in ⑧; end-to-end gain and test contract for the follow-up fix specified in ⑭.
+- [x] ⑨ Slot 1 commit re-check: installed `ddd2720ea4661520c2a69e3e8bff4cfee6f01225` verified matching branch base `16534b4ae6` in ⑨.
+- [x] ⑩ Fresh-grant warm re-arm check & ① timeline: empirical non-reset check and full SQLite/host/`tccd`/`osascript`/`Mail` timeline (plus missing host log line named) in ⑩.
+- [x] ⑪ Existing-grant warm runs (x2): `warm-fu-1` (2,163 ms saved) and `warm-fu-2` (15,039 ms `code=timeout`) recorded with `resolved_at`, host logs, `tccd` logs, `telemetry_tool_calls`, and `pgrep -x Mail` in ⑪.
+- [x] ⑫ Mail window state during >10 s warm hang: live +10.5 s AX/CoreGraphics capture and text description during `warm-fu-2` recorded in ⑫.
+- [x] ⑬ Root-cause paragraph: single-paragraph explanation of both time outside `osascript` and Mail's main-thread hang while granted in ⑬.
+- [x] ⑭ Decision & follow-up repair proposal: evidence-only `ATTENTION` decision plus title, one-paragraph cause, and testable acceptance with `mailConnector.execute` reverse-mutation test in ⑭.
+- [x] ⑮ Closeout & drafts list: Mail running on PID `90529`, all `NEO-TIMEOUT-REPRO` subjects listed, nothing sent, pre-existing `calendarEventKit.test.ts` timeout noted in ⑮.
