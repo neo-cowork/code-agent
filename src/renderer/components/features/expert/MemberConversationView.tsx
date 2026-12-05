@@ -341,8 +341,11 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     const dispatchedGoal = plainTask ? delegatedTaskGoal(sessionMessages, plainTask.toolCallId) : '';
     // summary 是 240 字单行（侧栏/账本用）；成员页优先读保留换行的完整结果，围栏代码块才能成立
     const taskResultMarkdown = plainTask?.metadata?.resultMarkdown;
+    // 节点进度会缩短路径和文本。已完成的后台代理应使用账本中保留原始地址的产出。
+    const completedTraceOutput = tracedMember?.status === 'completed' ? tracedMember.agent?.finalOutput : undefined;
     const nodeOutput = plainNode && (plainNode.status === 'failed' || plainNode.status === 'cancelled')
-      ? agentOutputAfterFailure(plainNode, t, tracedMember?.agent?.finalOutput) : plainNode?.progress;
+      ? agentOutputAfterFailure(plainNode, t, tracedMember?.agent?.finalOutput)
+      : completedTraceOutput || plainNode?.progress;
     const directoryRefusal = plainTask?.failure?.verdict === 'directory_no_project'
       ? backgroundTaskFailureCopy(plainTask, t)
       : undefined;
