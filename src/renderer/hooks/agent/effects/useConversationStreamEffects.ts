@@ -50,6 +50,7 @@ import { buildCloseAfterSealedTools, isSealedToolResultsMessage, resolveUndrafte
 import {
   getBooleanField,
   isRecord,
+  isTurnNeutralMessage,
   normalizeAssistantMessagePayload,
   normalizeHookStartedData,
   normalizeHookTriggerData,
@@ -579,16 +580,16 @@ export function applyConversationStreamEvent(
 
         const messageData = normalizeAssistantMessagePayload(event.data);
         if (!messageData) break;
-        const targetMessageId = resolveStreamTargetId(state, messageData.turnId || state.currentTurnMessageId);
-        const targetMessage = targetMessageId
-          ? getFreshMessages().find(m => m.id === targetMessageId)
-          : getFreshMessages()[getFreshMessages().length - 1];
-
         if (messageData.isMeta) {
-          if (targetMessage?.role === 'assistant') {
-            actions.setMessages(getFreshMessages().filter((message) => message.id !== targetMessage.id));
-          }
+          // A hidden commit can retire only the draft it names. Auxiliary runs share the
+          // session ID with foreground runs and send their own turn in message metadata.
+          const turnId = messageData.turnId ?? messageData.metadata?.correlation?.turnId;
+          const targetMessageId = resolveStreamTargetId(state, turnId);
           if (targetMessageId) {
+            const messages = getFreshMessages();
+            if (messages.some((message) => message.id === targetMessageId && message.role === 'assistant')) {
+              actions.setMessages(messages.filter((message) => message.id !== targetMessageId));
+            }
             state.committedAssistantMessageIds.add(targetMessageId);
           }
           if (messageData.id) {
@@ -596,6 +597,11 @@ export function applyConversationStreamEvent(
           }
           break;
         }
+
+        const targetMessageId = resolveStreamTargetId(state, messageData.turnId || state.currentTurnMessageId);
+        const targetMessage = targetMessageId
+          ? getFreshMessages().find(m => m.id === targetMessageId)
+          : getFreshMessages()[getFreshMessages().length - 1];
 
         if (targetMessage?.role === 'assistant') {
           const close = buildCloseAfterSealedTools({ draft: targetMessage, commit: messageData, now: now() });
@@ -747,9 +753,12 @@ export const useConversationStreamEffects = ({
       if (event.type === 'turn_start' && eventSessionId) {
         useTerminalRunGuardStore.getState().rearmForNewRun(eventSessionId);
       }
+      // Approvals and messages outside the visible turn do not establish that it is running.
+      const outsideTurnEvent = (event.type === 'permission_request' && isRecord(event.data) && event.data.outsideAgentTurn === true)
+        || (event.type === 'message' && isTurnNeutralMessage(event.data));
       if (
         eventSessionId
-        && !LIVE_STATE_NEUTRAL_AGENT_EVENTS.has(event.type)
+        && !outsideTurnEvent && !LIVE_STATE_NEUTRAL_AGENT_EVENTS.has(event.type)
         && !useTerminalRunGuardStore.getState().hasTerminal(eventSessionId)
         && !useAppStore.getState().isSessionProcessing(eventSessionId)
       ) {

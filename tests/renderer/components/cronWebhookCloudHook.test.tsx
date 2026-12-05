@@ -167,7 +167,9 @@ describe('⑤b 编辑器门', () => {
     settingsState.baseUrl = 'https://cloud.example.test';
     settingsState.maskedToken = 'tok-1234...';
     (useCronStore.getState().createJob as Mock).mockResolvedValue(webhookJob());
-    domainApi.invoke.mockResolvedValue({ success: true, data: { url: HOOK_URL_1, token: 'hk_first_secret' } });
+    domainApi.invoke.mockImplementation(async (_domain: string, action: string) => ({
+      success: true, data: action === 'getSchedulePreapproval' ? null : { url: HOOK_URL_1, token: 'hk_first_secret' },
+    }));
     await openManual();
     await waitFor(() => expect(screen.queryByTestId('cron-webhook-gate')).toBeNull(), { timeout: 100 }).catch(() => undefined);
 
@@ -175,12 +177,13 @@ describe('⑤b 编辑器门', () => {
     fireEvent.change(controlForLabel('调度类型'), { target: { value: 'event-webhook' } });
     fireEvent.change(await screen.findByLabelText(/^单次预算上限/), { target: { value: '0.5' } });
     fireEvent.click(screen.getByText('执行动作'));
-    fireEvent.change(controlForLabel('Agent 类型'), { target: { value: 'default' } });
+    fireEvent.change(controlForLabel('执行方式'), { target: { value: 'default' } });
     fireEvent.change(controlForLabel('任务指令'), { target: { value: 'p' } });
     fireEvent.click(screen.getByText('创建任务'));
     // 无角色任务先过保存前确认卡（N-CRON-MORNING-TRIAGE-REST1），确认后才创建 +
     // register → 一次性链接卡（CronWebhookCreatedView 行为不变）。
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
 
     const urlField = await screen.findByTestId('cron-webhook-url');
     expect((urlField as HTMLInputElement).value).toBe(HOOK_URL_1);
@@ -198,16 +201,21 @@ describe('⑤b 编辑器门', () => {
     settingsState.baseUrl = 'https://cloud.example.test';
     settingsState.maskedToken = 'tok-1234...';
     (useCronStore.getState().createJob as Mock).mockResolvedValue(webhookJob());
-    domainApi.invoke.mockResolvedValue({ success: false, error: { code: 'CRON_ERROR', message: 'Cloud cron hook register failed: boom (HTTP 502)' } });
+    domainApi.invoke.mockImplementation(async (_domain: string, action: string) => (
+      action === 'getSchedulePreapproval'
+        ? { success: true, data: null }
+        : { success: false, error: { code: 'CRON_ERROR', message: 'Cloud cron hook register failed: boom (HTTP 502)' } }
+    ));
     await openManual();
     fireEvent.change(controlForLabel('任务名称'), { target: { value: 'watch sentry' } });
     fireEvent.change(controlForLabel('调度类型'), { target: { value: 'event-webhook' } });
     fireEvent.change(await screen.findByLabelText(/^单次预算上限/), { target: { value: '0.5' } });
     fireEvent.click(screen.getByText('执行动作'));
-    fireEvent.change(controlForLabel('Agent 类型'), { target: { value: 'default' } });
+    fireEvent.change(controlForLabel('执行方式'), { target: { value: 'default' } });
     fireEvent.change(controlForLabel('任务指令'), { target: { value: 'p' } });
     fireEvent.click(screen.getByText('创建任务'));
-    fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+    await waitFor(() => expect((screen.getByTestId('cron-pending-routine-confirm') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
 
     const failure = await screen.findByTestId('cron-webhook-failure');
     expect(failure.textContent).toContain(wc.registerFailed);

@@ -15,6 +15,7 @@ import type {
   NativePermissionSnapshot,
   NativePermissionStatus,
 } from '@shared/contract';
+import type { ComputerSurfaceSnapshot } from '@shared/contract/desktop';
 import type {
   AudioCaptureMissingPrerequisiteCode,
   AudioCaptureMode,
@@ -154,12 +155,7 @@ export interface ComputerSurfaceState {
   approvedApps: string[];
   deniedApps: string[];
   lastAction?: WorkbenchActionTrace | null;
-  lastSnapshot?: {
-    capturedAtMs: number;
-    appName?: string | null;
-    windowTitle?: string | null;
-    screenshotPath?: string | null;
-  } | null;
+  lastSnapshot?: ComputerSurfaceSnapshot | null;
   failureKind?: ComputerSurfaceFailureKind | null;
   blockingReasons?: string[];
   recommendedAction?: string | null;
@@ -168,15 +164,7 @@ export interface ComputerSurfaceState {
 }
 
 export interface ComputerSurfaceObservationResult {
-  snapshot: {
-    capturedAtMs: number;
-    appName?: string | null;
-    windowTitle?: string | null;
-    screenshotPath?: string | null;
-    failureKind?: ComputerSurfaceFailureKind | null;
-    blockingReasons?: string[];
-    recommendedAction?: string | null;
-  };
+  snapshot: ComputerSurfaceSnapshot;
   state: ComputerSurfaceState;
 }
 

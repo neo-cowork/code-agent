@@ -5,7 +5,9 @@
 // 跨 serverConnectionMonitor 恢复刷新保留，但关闭标签页即自然失效。
 // ============================================================================
 
+import type { MessageAttachment } from '@shared/contract';
 import { OFFLINE_AUTO_REPLAY_MAX_AGE_MS } from '../../../../utils/offlineSend';
+import { captureOfflineSendRecovery } from '../../../../utils/offlineSendOnline';
 
 const STORAGE_KEY_PREFIX = 'neo.offlinePendingSend.v1:';
 
@@ -14,7 +16,15 @@ export interface OfflinePendingSendRecord {
   text: string;
   clientMessageId: string;
   at: number;
+  hasAttachments?: boolean;
+  attachmentSnapshot?: {
+    attachments: MessageAttachment[];
+    composerAttachments: MessageAttachment[];
+  };
 }
+
+// Attachment contents stay in this page's memory, including across composer remounts.
+const attachmentRecords = new Map<string, OfflinePendingSendRecord>();
 
 function storageKey(composerKey: string): string {
   return `${STORAGE_KEY_PREFIX}${composerKey}`;
@@ -30,6 +40,9 @@ function getSessionStorage(): Storage | null {
 
 export function readOfflinePendingSend(composerKey: string | null): OfflinePendingSendRecord | null {
   if (!composerKey) return null;
+  const attached = attachmentRecords.get(composerKey);
+  if (attached && Date.now() - attached.at <= OFFLINE_AUTO_REPLAY_MAX_AGE_MS) return attached;
+  attachmentRecords.delete(composerKey);
   const store = getSessionStorage();
   if (!store) return null;
   try {
@@ -39,7 +52,7 @@ export function readOfflinePendingSend(composerKey: string | null): OfflinePendi
     if (
       parsed.composerKey !== composerKey
       || typeof parsed.text !== 'string'
-      || !parsed.text.trim()
+      || (!parsed.text.trim() && parsed.hasAttachments !== true)
       || typeof parsed.clientMessageId !== 'string'
       || !parsed.clientMessageId.trim()
       || typeof parsed.at !== 'number'
@@ -53,6 +66,7 @@ export function readOfflinePendingSend(composerKey: string | null): OfflinePendi
       text: parsed.text,
       clientMessageId: parsed.clientMessageId,
       at: parsed.at,
+      hasAttachments: parsed.hasAttachments === true,
     };
   } catch {
     return null;
@@ -60,10 +74,13 @@ export function readOfflinePendingSend(composerKey: string | null): OfflinePendi
 }
 
 export function writeOfflinePendingSend(record: OfflinePendingSendRecord): void {
+  const { attachmentSnapshot, ...persisted } = record;
+  if (attachmentSnapshot) attachmentRecords.set(record.composerKey, record);
+  else attachmentRecords.delete(record.composerKey);
   const store = getSessionStorage();
   if (!store) return;
   try {
-    store.setItem(storageKey(record.composerKey), JSON.stringify(record));
+    store.setItem(storageKey(record.composerKey), JSON.stringify(persisted));
   } catch {
     // Private mode / quota exceeded: degrade silently, text stays in box.
   }
@@ -71,6 +88,7 @@ export function writeOfflinePendingSend(record: OfflinePendingSendRecord): void 
 
 export function clearOfflinePendingSend(composerKey: string | null): void {
   if (!composerKey) return;
+  attachmentRecords.delete(composerKey);
   const store = getSessionStorage();
   if (!store) return;
   try {
@@ -80,14 +98,14 @@ export function clearOfflinePendingSend(composerKey: string | null): void {
   }
 }
 
-// 同页记录离线失败当刻的 eventStreamRevision（刷新后新堆为空，允许挂载即重放）。
-const composerFailureRevisions = new Map<string, number>();
+// Same-page recovery signals captured at failure. A reload starts with an empty map.
+const composerFailureRevisions = new Map<string, ReturnType<typeof captureOfflineSendRecovery>>();
 
 export function noteComposerOfflineFailureRevision(composerKey: string, revision: number): void {
-  composerFailureRevisions.set(composerKey, revision);
+  composerFailureRevisions.set(composerKey, captureOfflineSendRecovery(revision));
 }
 
-export function getComposerOfflineFailureRevision(composerKey: string): number | undefined {
+export function getComposerOfflineFailureRevision(composerKey: string) {
   return composerFailureRevisions.get(composerKey);
 }
 

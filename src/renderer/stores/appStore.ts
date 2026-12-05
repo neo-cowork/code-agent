@@ -35,7 +35,7 @@ import {
 } from '@shared/constants';
 import { IPC_DOMAINS } from '@shared/ipc/domains';
 import { invokeDomain } from '../services/ipcService';
-import { resolveSettingsDeepLink } from '../utils/settingsTabs';
+import { canOpenSettingsTab, resolveSettingsDeepLink } from '../utils/settingsTabs';
 import {
   dropLegacyActiveAgentKey,
   readActiveAgentSessionMap,
@@ -155,6 +155,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   expertPanelTab: 'discover',
   showCronCenter: false,
   cronCenterRunsRequested: false,
+  cronCenterJobDetailRequested: null,
   showTimeCapabilityCenter: false,
   showFileExplorer: false,
   voicePasteStatus: 'idle' as const,
@@ -226,6 +227,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   // Initial Model Config
   modelConfig: defaultModelConfig,
   settingsLoaded: false,
+  providerDisplayNames: {},
 
   // Initial Workspace State
   workingDirectory: null,
@@ -249,6 +251,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
   // 带返回落点打开设置（Stripe portal return_url 模式）：深链落点不在设置页时退化为普通深链。
   openSettingsWithReturn: (tab, returnTo) => {
+    if (!canOpenSettingsTab(tab)) return;
     const target = resolveSettingsDeepLink(tab, installedBundledCapabilityIds());
     if (target.kind !== 'settings') {
       get().openSettingsTab(tab);
@@ -273,6 +276,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setShowPromptManager: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showPromptManager: show }),
   // 落点判定收在 resolveSettingsDeepLink 一处（ADR-049 §收窄），store 只负责应用
   openSettingsTab: (tab) => {
+    if (!canOpenSettingsTab(tab)) return;
     const target = resolveSettingsDeepLink(tab, installedBundledCapabilityIds());
     if (target.kind === 'cronCenter') {
       // 深链直达自动化（设置页搜索）：也算「回去了」，返回落点就地清掉，草稿留给编辑器取。
@@ -409,7 +413,17 @@ export const useAppStore = create<AppState>()((set, get) => ({
   closeSecondaryPages: () => set({ ...SECONDARY_PAGES_CLOSED }),
   openCronCenterRuns: () => set({ ...SECONDARY_PAGES_CLOSED, showCronCenter: true, cronCenterRunsRequested: true }),
   clearCronCenterRunsRequest: () => set({ cronCenterRunsRequested: false }),
-  setShowCronCenter: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showCronCenter: show }),
+  openCronCenterJobDetail: (jobId, sessionId) => set({
+    ...SECONDARY_PAGES_CLOSED,
+    ...ALL_SETTINGS_FOCUS_CLEARED,
+    showSettings: false,
+    settingsReturnTo: null,
+    showCronCenter: true,
+    cronCenterJobDetailRequested: { jobId, sessionId },
+    cronCenterRunsRequested: false,
+  }),
+  clearCronCenterJobDetailRequest: () => set({ cronCenterJobDetailRequested: null }),
+  setShowCronCenter: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showCronCenter: show, cronCenterJobDetailRequested: null }),
   setShowTimeCapabilityCenter: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showTimeCapabilityCenter: show }),
   setShowFileExplorer: (show) => {
     const state = get();

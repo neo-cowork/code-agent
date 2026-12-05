@@ -11,7 +11,6 @@ import path from 'node:path';
 import type { Message } from '../../../shared/contract';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import type { TaskOutcome } from '../../../shared/contract/backgroundTask';
-import { getUserConfigDir } from '../../config/configPaths';
 import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { getConfigService } from '../core/configService';
@@ -19,16 +18,17 @@ import { getDatabase } from '../core';
 import { closeInterruptedCommandTaskChild } from '../../agent/parkedApprovalRunClosure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { SqliteBackgroundTaskStore } from '../../task/backgroundTaskStore';
-import { formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
+import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
 import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
-import { clampTaskResultCardSummary } from './taskResultHandback';
+import { buildSensitiveStepTaskReply, clampTaskResultCardSummary } from './taskResultHandback';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
+import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionCommandTaskMarker';
+import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
 
 const logger = createLogger('SessionCommandRestartRecovery');
 
 const SESSION_COMMAND_TASK_INTERRUPTED_REASON = 'session_command_task_interrupted_by_restart';
-const MARKER_DIR = 'session-command-running';
 
 interface RunningMarker {
   taskId: string;
@@ -37,6 +37,7 @@ interface RunningMarker {
   shortName: string;
   createdAt: number;
   startedAt: number;
+  permissionRoleId?: string;
   /**
    * settle 已落终态、但「[任务结果]」投影还在会话不可读重试中（登录恢复窗口）：
    * 这份终态快照让重启恢复按真实结局补投，而不是把已完成任务当中断改写成 failed
@@ -46,6 +47,10 @@ interface RunningMarker {
   terminal?: {
     status: ResultStatus;
     resultText?: string;
+    /** Public row text when resultText carries model-only details. */
+    resultDisplayText?: string;
+    sensitiveStepReport?: string;
+    hasRawDetail?: true;
     summary?: string;
     detail?: string;
     settledAt: number;
@@ -54,14 +59,6 @@ interface RunningMarker {
 
 type ResultStatus = 'completed' | 'failed' | 'cancelled';
 
-function markerDir(): string {
-  return path.join(getUserConfigDir(), MARKER_DIR);
-}
-
-function markerPath(taskId: string): string {
-  return path.join(markerDir(), `${encodeURIComponent(taskId)}.json`);
-}
-
 /** 任务进入 running 时调用；写失败只 warn，不影响任务本身。 */
 export function markSessionCommandTaskRunning(task: {
   id: string;
@@ -69,9 +66,10 @@ export function markSessionCommandTaskRunning(task: {
   title: string;
   shortName: string;
   createdAt: number;
+  permissionRoleId?: string;
 }): void {
   try {
-    fs.mkdirSync(markerDir(), { recursive: true });
+    fs.mkdirSync(sessionCommandMarkerDir(), { recursive: true });
     const marker: RunningMarker = {
       taskId: task.id,
       sessionId: task.sessionId,
@@ -79,8 +77,9 @@ export function markSessionCommandTaskRunning(task: {
       shortName: task.shortName,
       createdAt: task.createdAt,
       startedAt: Date.now(),
+      permissionRoleId: task.permissionRoleId,
     };
-    fs.writeFileSync(markerPath(task.id), JSON.stringify(marker));
+    fs.writeFileSync(sessionCommandMarkerPath(task.id), JSON.stringify(marker));
   } catch (error) {
     logger.warn('Failed to write running marker; a restart mid-task will not be reported', {
       taskId: task.id,
@@ -91,7 +90,7 @@ export function markSessionCommandTaskRunning(task: {
 
 export function clearSessionCommandTaskMarker(taskId: string): void {
   try {
-    fs.rmSync(markerPath(taskId), { force: true });
+    fs.rmSync(sessionCommandMarkerPath(taskId), { force: true });
   } catch (error) {
     logger.warn('Failed to remove running marker', {
       taskId,
@@ -113,11 +112,14 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
   createdAt: number;
   status: ResultStatus;
   resultText?: string;
+  resultDisplayText?: string;
+  sensitiveStepReport?: string;
+  rawDetail?: string;
   summary?: string;
   detail?: string;
 }): void {
   try {
-    fs.mkdirSync(markerDir(), { recursive: true });
+    fs.mkdirSync(sessionCommandMarkerDir(), { recursive: true });
     let base: RunningMarker = {
       taskId: task.id,
       sessionId: task.sessionId,
@@ -127,7 +129,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
       startedAt: task.createdAt,
     };
     try {
-      const existing = JSON.parse(fs.readFileSync(markerPath(task.id), 'utf8')) as RunningMarker;
+      const existing = JSON.parse(fs.readFileSync(sessionCommandMarkerPath(task.id), 'utf8')) as RunningMarker;
       if (existing?.taskId === task.id) base = existing;
     } catch {
       // 读不到旧标记（本不该发生）：用兜底形状，宁可带上终态也不能丢
@@ -137,12 +139,15 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
       terminal: {
         status: task.status,
         resultText: task.resultText,
+        resultDisplayText: task.resultDisplayText,
+        ...(task.sensitiveStepReport ? { sensitiveStepReport: task.sensitiveStepReport } : {}),
+        ...(task.rawDetail ? { hasRawDetail: true } : {}),
         summary: task.summary,
         detail: task.detail,
         settledAt: Date.now(),
       },
     };
-    fs.writeFileSync(markerPath(task.id), JSON.stringify(marker));
+    fs.writeFileSync(sessionCommandMarkerPath(task.id), JSON.stringify(marker));
   } catch (error) {
     logger.warn('Failed to stamp the running marker with the terminal outcome; a restart in the retry window would misread the task as interrupted', {
       taskId: task.id,
@@ -153,7 +158,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
 
 /** 正常终态与重启中断共用的「[任务结果]」系统消息形状（正文用人话状态词，metadata 保持机器可读）。 */
 export function buildSessionTaskResultMessage(
-  task: { id: string; shortName: string },
+  task: { id: string; shortName: string; resultDisplayText?: string },
   status: ResultStatus,
   resultText: string | undefined,
   id: string = `session-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -162,6 +167,13 @@ export function buildSessionTaskResultMessage(
   outcome?: TaskOutcome,
 ): Message {
   const cleanResultText = resultText === undefined ? undefined : stripCardToolCallMarkup(resultText);
+  const cardText = task.resultDisplayText === undefined
+    ? cleanResultText
+    : stripCardToolCallMarkup(task.resultDisplayText);
+  // Some terminal failures carry the worker's full report as detail without a separate rawDetail.
+  const summary = status === 'failed' && cardText && matchRawExecutionDetails(cardText).length > 0
+    ? formatSessionTaskOutcomeNotDone(locale, 'failed')
+    : clampTaskResultCardSummary(cardText ?? '');
   return {
     id,
     role: 'system',
@@ -173,7 +185,7 @@ export function buildSessionTaskResultMessage(
         taskId: task.id,
         shortName: task.shortName,
         status,
-        summary: cleanResultText === undefined ? '' : clampTaskResultCardSummary(cleanResultText),
+        summary,
         ...(outcome ? { outcome } : {}),
         ...(artifacts.length ? { artifacts } : {}),
       },
@@ -199,7 +211,7 @@ function resolveLocale(): 'zh' | 'en' {
 }
 
 function readMarkers(): Array<{ file: string; marker: RunningMarker }> {
-  const dir = markerDir();
+  const dir = sessionCommandMarkerDir();
   let files: string[];
   try {
     files = fs.readdirSync(dir).filter((name) => name.endsWith('.json'));
@@ -261,7 +273,7 @@ function writeInterruptedLedgerRow(
       startedAt: marker.startedAt,
       completedAt: now,
       failure: { message: text, reason: SESSION_COMMAND_TASK_INTERRUPTED_REASON },
-      metadata: { shortName: marker.shortName, childRunId: marker.taskId },
+      metadata: { shortName: marker.shortName, childRunId: marker.taskId, permissionRoleId: marker.permissionRoleId },
     });
   } catch (error) {
     logger.warn('Restart recovery could not record the ledger row', {
@@ -276,16 +288,27 @@ async function writeDeferredTerminalResultMessage(
   terminal: NonNullable<RunningMarker['terminal']>,
   locale: 'zh' | 'en',
 ): Promise<void> {
+  // Older failed markers have the collapsed sentence in detail even without hasRawDetail.
+  const resultDisplayText = terminal.resultDisplayText
+    ?? (terminal.hasRawDetail ? terminal.detail ?? '' : terminal.status === 'failed' ? terminal.detail : undefined);
+  const resultText = terminal.hasRawDetail || terminal.sensitiveStepReport || (terminal.status === 'failed' && terminal.resultDisplayText === undefined)
+    ? terminal.resultText ?? terminal.summary
+    : terminal.resultDisplayText ?? terminal.resultText ?? terminal.summary;
   await getSessionManager().addMessageToSession(
     marker.sessionId,
     buildSessionTaskResultMessage(
-      { id: marker.taskId, shortName: marker.shortName },
+      { id: marker.taskId, shortName: marker.shortName, resultDisplayText },
       terminal.status,
-      terminal.resultText ?? terminal.summary,
+      resultText,
       `session-task-result-${marker.taskId}`,
       locale,
     ),
   );
+  if (terminal.sensitiveStepReport) {
+    await getSessionManager().addMessageToSession(marker.sessionId, buildSensitiveStepTaskReply(
+      marker.taskId, terminal.sensitiveStepReport, terminal.status, locale,
+    ));
+  }
 }
 
 /**
@@ -311,7 +334,7 @@ async function recoverDeferredTerminalResult(
         sessionId: marker.sessionId,
         runId: marker.taskId,
         title: marker.title,
-        summary: terminal.summary ?? terminal.resultText ?? '',
+        summary: terminal.summary ?? terminal.resultDisplayText ?? terminal.resultText ?? '',
         status: terminal.status,
         createdAt: marker.createdAt,
         updatedAt: terminal.settledAt,
@@ -320,7 +343,7 @@ async function recoverDeferredTerminalResult(
         ...(terminal.status === 'failed' && terminal.detail
           ? { failure: { message: terminal.detail, reason: 'session_command_task_failed' } }
           : {}),
-        metadata: { shortName: marker.shortName, childRunId: marker.taskId },
+        metadata: { shortName: marker.shortName, childRunId: marker.taskId, permissionRoleId: marker.permissionRoleId },
       });
     }
   } catch (error) {

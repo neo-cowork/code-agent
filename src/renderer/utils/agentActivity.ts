@@ -8,6 +8,7 @@ import type { Translations } from '../i18n';
 import { humanizeToolStep } from './humanizeToolStep';
 import { humanizeToolError, type HumanizedToolError } from './toolExecutionPresentation';
 import type { SessionPermissionNeedsInputState } from './sessionNeedsInput';
+import { isShellBackgroundTask, notDoneOutcome } from './agentFailureCopy';
 
 /**
  * lastToolFailure 只在任务终态展示（N-MEDIA-GEN-MUSIC-FALLBACK-FU1）：运行中不亮——
@@ -29,6 +30,30 @@ const TASK_TERMINAL_STATUSES: ReadonlySet<string> = new Set([
   'expired',
   'orphaned',
 ]);
+
+/** A helper handoff and the managed process it launched share a recorded Bash call. */
+export function duplicateManagedProcessRows(tasks: readonly Task[]): Set<Task> {
+  const processesByCall = new Map(tasks.flatMap((task) => (
+    isShellBackgroundTask(task) && task.sessionId && task.toolCallId
+      ? [[JSON.stringify([task.sessionId, task.toolCallId]), task] as const] : []
+  )));
+  const duplicates = new Set<Task>();
+  for (const helper of tasks) {
+    // Failures and approval holds can describe work beyond the shell step.
+    if (helper.source !== 'session_command_center' || notDoneOutcome(helper)
+      || (helper.status !== 'running' && helper.status !== 'completed')) continue;
+    for (const step of helper.progress?.bashSteps ?? []) {
+      const process = step.callId && processesByCall.get(JSON.stringify([helper.sessionId, step.callId]));
+      if (!process) continue;
+      // Keep ownership and retry controls on the helper if the process failed to run.
+      if (process.status === 'failed') duplicates.add(process);
+      // A later step can need approval or a separate stop action while the process keeps running.
+      else if (helper.status === 'completed' || !helper.progress?.lastToolStep?.callId
+        || helper.progress.lastToolStep.callId === step.callId) duplicates.add(helper);
+    }
+  }
+  return duplicates;
+}
 
 export function isLastToolFailureVisible(status: string | undefined): boolean {
   return status !== undefined && LAST_TOOL_FAILURE_VISIBLE_STATUSES.has(status);
@@ -74,15 +99,16 @@ export function describeLastToolStep(
 // ============================================================================
 // 后台代理活动行的状态推导（N-APPROVAL-PENDING-STATUS-COPY）
 // ----------------------------------------------------------------------------
-// LastToolStep 由 host 在工具 START 时写（task_progress），不带结果态，套 completed
-// 词形会在审批卡还挂着时谎报「发送了邮件」。这里一处推导供两个消费方共用
+// LastToolStep 由 host 在工具 START 时写（task_progress），结果到达后按同一 callId
+// 补 failed/notRun。这里一处推导供两个消费方共用
 // （DelegationReceipt 工作态 / MemberConversationView 普通代理页）：
 //   1. 审批未决（pending 或本会话 queued，口径同 useSessionAgentRows.approvalIdsForSession）
 //      且请求点名的就是这个任务/代理（agentId/runId 命中关联键）且工具一致
 //      → pending-approval；
-//   2. 其余连接器写工具（findConnectorToolMetadata 带 action 的写档）在目标还在干活时
+//   2. 调用已返回 success=false → failed；
+//   3. 其余连接器写工具（findConnectorToolMetadata 带 action 的写档）在目标还在干活时
 //      → running；
-//   3. 其余（读类工具、终态目标）维持 completed 旧词形——读类文案本单不动。
+//   4. 其余（读类工具、终态目标）维持 completed 旧词形。
 // ============================================================================
 
 /** 终态判定：任务不再产生新的工具步。 */
@@ -102,25 +128,18 @@ export function taskActivityIds(task: Task): string[] {
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
 }
 
-export function resolveAgentActivityStepStatus(input: {
-  step: LastToolStep | undefined;
-  /** 目标还在干活（非终态）；终态一律落 completed 词形。 */
-  working: boolean;
-  /** 审批关联键：task.id / task.runId / task.metadata.childRunId 或节点 id（applyMemberHolds 同口径）。 */
-  activityIds: readonly string[];
-  /** 会话作用域；未知时不按会话过滤（id 集本身唯一，不会跨会话误命中）。 */
-  sessionId?: string | null;
-  /** appStore 的三件审批态；缺省视为没有未决审批。 */
-  permission?: SessionPermissionNeedsInputState | null;
-}): ToolStepStatus {
-  const { step, working, activityIds, sessionId, permission } = input;
-  if (!step) return 'completed';
+export function hasPendingActivityApproval(
+  activityIds: readonly string[],
+  sessionId: string | null | undefined,
+  permission?: SessionPermissionNeedsInputState | null,
+  matchesRequest?: (request: PermissionRequest) => boolean,
+): boolean {
   // 请求点名本目标的三条键路：顶层 agentId / runId（applyMemberHolds 同款），以及
   // turnOrigin[].runId（ADR-067：delegate_task 的审批卡不带顶层 agentId/runId，
   // 发起轮的 runId 即任务的 id/runId——真机 mail_send 卡实证，见任务书背景）。
   const namesThisTarget = (request: PermissionRequest | null | undefined): boolean => {
     if (!request || request.resolved) return false;
-    if (request.tool !== step.tool) return false;
+    if (matchesRequest && !matchesRequest(request)) return false;
     const requestIds = [
       request.agentId,
       request.runId,
@@ -131,12 +150,25 @@ export function resolveAgentActivityStepStatus(input: {
   const pendingInScope = sessionId
     ? permission?.pendingPermissionSessionId === sessionId
     : true;
-  if (pendingInScope && namesThisTarget(permission?.pendingPermissionRequest)) {
-    return 'pending-approval';
-  }
+  if (pendingInScope && namesThisTarget(permission?.pendingPermissionRequest)) return true;
   const queues = permission?.queuedPermissionRequests;
   const queued = sessionId ? queues?.[sessionId] ?? [] : Object.values(queues ?? {}).flat();
-  if (queued.some(namesThisTarget)) return 'pending-approval';
+  return queued.some(namesThisTarget);
+}
+
+export function resolveAgentActivityStepStatus(input: {
+  step: LastToolStep | undefined;
+  working: boolean;
+  activityIds: readonly string[];
+  sessionId?: string | null;
+  permission?: SessionPermissionNeedsInputState | null;
+}): ToolStepStatus {
+  const { step, working, activityIds, sessionId, permission } = input;
+  if (!step) return 'completed';
+  if (hasPendingActivityApproval(activityIds, sessionId, permission, (request) => request.tool === step.tool)) {
+    return 'pending-approval';
+  }
+  if (step.failed) return 'failed';
   if (working && findConnectorToolMetadata(step.tool)?.action) return 'running';
   return 'completed';
 }

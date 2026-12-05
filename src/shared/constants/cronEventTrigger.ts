@@ -31,6 +31,8 @@ export const CRON_EVENT_TRIGGER = {
   RUN_CAP_WINDOW_MS: 3_600_000,
   /** 预筛一句话的最大长度（字符）。 */
   MAX_PREFILTER_CHARS: 200,
+  /** 每次预筛调用携带的事件条数上限。 */
+  PREFILTER_CHUNK_SIZE: 5,
   /** 预筛调用的输出 token 上限与超时。 */
   PREFILTER_MAX_TOKENS: 800,
   PREFILTER_TIMEOUT_MS: 20_000,

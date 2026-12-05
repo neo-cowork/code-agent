@@ -335,29 +335,30 @@ export function projectTurns(
       continue;
     }
 
-    // 折叠成一行的记录：自动化提示（isMeta）/ 用户给成员补话（N-SUBAGENT-INPUT）。后者不看 isMeta：
-    // 专家团路径落的是可见 user 消息（团长推理历史要看得到，isMeta 会被过滤掉），展示上同样折叠、不开新轮。
-    if (msg.metadata?.memberInput || (msg.isMeta && msg.metadata?.automation)) {
-      if (!currentTurn) {
-        turnCounter++;
-        currentTurn = {
-          turnNumber: turnCounter,
-          turnId: `turn-${turnCounter}`,
+    const mailboxReceipt = msg.role === 'assistant' && !msg.isMeta && msg.metadata?.mailboxFollowUp;
+    if (mailboxReceipt || msg.metadata?.memberInput || (msg.isMeta && msg.metadata?.automation)) {
+      let noticeTurn: TraceTurn | null = mailboxReceipt ? null : currentTurn;
+      if (!noticeTurn) {
+        noticeTurn = {
+          turnNumber: ++turnCounter,
+          turnId: mailboxReceipt ? `mailbox-receipt:${msg.id}` : `turn-${turnCounter}`,
           nodes: [],
           status: 'completed',
           startTime: msg.timestamp,
+          ...(mailboxReceipt ? { standalone: true } : {}),
         };
-        turns.push(currentTurn);
+        turns.push(noticeTurn);
+        if (!mailboxReceipt) currentTurn = noticeTurn;
       }
-      currentTurn.nodes.push({
-        id: `${msg.id}-${msg.metadata.memberInput ? 'member-input' : 'automation'}`,
+      noticeTurn.nodes.push({
+        id: mailboxReceipt ? msg.id : `${msg.id}-${msg.metadata?.memberInput ? 'member-input' : 'automation'}`,
         messageId: msg.id,
         type: 'assistant_text',
         content: msg.content,
         timestamp: msg.timestamp,
         metadata: msg.metadata,
       });
-      currentTurn.endTime = msg.timestamp;
+      noticeTurn.endTime = msg.timestamp;
       continue;
     }
 
@@ -569,7 +570,7 @@ export function projectTurns(
         let projectedContent = streamBreakKeptSegment ? stripStreamBreakMarker(content) : content;
         let textMetadata = includeAgentError ? projectedMetadata : contentMetadata;
         if (streamInterruptionReason && !streamBreakKeptSegment && (recoveryMessage || isPersistedStreamInterruptionMessage(msg))) {
-          const partial = streamInterruptionReason === 'user' ? stoppedPartialText(msg, messages, content) : null;
+          const partial = streamInterruptionReason === 'user' || streamInterruptionReason === 'approval-withdrawn' ? stoppedPartialText(msg, messages, content) : null;
           if (partial === null) {
             const bare = bareInterruptionNode(msg, messages, streamInterruptionReason);
             if (bare) turn.nodes.push(bare);
@@ -922,7 +923,7 @@ function markFeedbackEligibleNodes(turns: TraceTurn[]): void {
         continue;
       }
 
-      if (node.type === 'assistant_text' && node.content.trim().length > 0) {
+      if (node.type === 'assistant_text' && !node.metadata?.mailboxFollowUp && node.content.trim().length > 0) {
         eligibleNode = node;
       }
     }

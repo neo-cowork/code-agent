@@ -18,6 +18,7 @@ export function isCronPermissionDeniedMarker(value: unknown): value is CronPermi
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   if (typeof record.count !== 'number' || !Number.isFinite(record.count) || record.count < 1) return false;
+  if (record.partialReport !== undefined && typeof record.partialReport !== 'boolean') return false;
   if (!Array.isArray(record.steps) || record.steps.length === 0) return false;
   return record.steps.every((step) => {
     if (typeof step !== 'object' || step === null || Array.isArray(step)) return false;
@@ -58,4 +59,33 @@ export function cronPermissionDeniedReasonText(
   language: 'zh' | 'en',
 ): string {
   return (language === 'en' ? REASON_TEXT_EN : REASON_TEXT_ZH)[reason];
+}
+
+const RUN_SENTENCE = {
+  zh: '有操作没有获批准（{reason}），这次运行没有产出。',
+  en: 'An action was not approved ({reason}); this run produced nothing.',
+} as const;
+
+const PARTIAL_RUN_SENTENCE = {
+  zh: '已生成部分报告；有步骤未获批准（{reason}），可在详情中批准后补跑。',
+  en: 'Partial report ready; a step was not approved ({reason}) and can be re-run after you approve it.',
+} as const;
+
+/**
+ * 运行记录行与完成通知共用的一句话：每种被拒原因一句，不引用被拒步骤原文
+ * （步骤摘要常是整条 shell 命令或路径，只在运行详情里给出）。
+ */
+export function cronPermissionDeniedRunSentence(
+  marker: CronPermissionDeniedMarker,
+  language: 'zh' | 'en',
+): string {
+  const reasons = [...new Set(marker.steps.map((step) => step.reason))];
+  if (marker.partialReport) {
+    if (reasons.length === 0) return '';
+    const joined = reasons.map((reason) => cronPermissionDeniedReasonText(reason, language)).join(language === 'en' ? ', ' : '、');
+    return PARTIAL_RUN_SENTENCE[language].replace('{reason}', joined);
+  }
+  return reasons
+    .map((reason) => RUN_SENTENCE[language].replace('{reason}', cronPermissionDeniedReasonText(reason, language)))
+    .join(' ');
 }

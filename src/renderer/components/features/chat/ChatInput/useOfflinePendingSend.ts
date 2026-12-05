@@ -3,8 +3,8 @@
 // ============================================================================
 // 覆盖无气泡回滚路径（新会话预检离线、ProjectComposer 建会话离线等）：
 // - 纯文本离线失败 → 保留输入框回滚文本 + sessionStorage 记 { composerKey, text, clientMessageId, at }
-// - 带附件离线失败 → 不自动重放，出独立「网络断开，带附件未发送」提示
-// - 连接恢复（eventStreamRevision 推进，或刷新后挂载即达）→ 先按 clientMessageId 对账历史消息；
+// - 带附件离线失败 → 同页复用附件快照；刷新后提示手动发送
+// - 连接恢复（eventStreamRevision 推进、浏览器恢复在线，或刷新后挂载即达）→ 先按 clientMessageId 对账历史消息；
 //   已在历史中则静默清记录和草稿；否则沿正常提交路径复用原 clientMessageId 发送一次
 // - 重放失败不再自动重武装，改出「连接恢复后仍未发出去，点发送再试」提示
 // - 编辑文本 / 点「不自动发送」/ 丢弃草稿 → 清挂起记录
@@ -12,7 +12,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import { composerDraftStorageKey, removeComposerDraft } from './composerDraftStore';
+import type { MessageAttachment } from '@shared/contract';
+import { composerDraftStorageKey, readComposerDraftEntry, removeComposerDraft } from './composerDraftStore';
 import {
   clearComposerOfflineFailureRevision,
   clearOfflinePendingSend,
@@ -26,11 +27,14 @@ import { useServerConnectionStore } from '../../../../stores/serverConnectionSto
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { createLogger } from '../../../../utils/logger';
 import {
+  areOfflineAttachmentsUsable,
   finishOfflineAutoReplayAttempt,
+  isOfflineAttachmentUnusable,
   getOfflineAutoReplaySurface,
   markOfflineAutoReplayAttempt,
   OFFLINE_AUTO_REPLAY_MAX_AGE_MS,
 } from '../../../../utils/offlineSend';
+import { useOfflineSendOnlineTick } from '../../../../utils/offlineSendOnline';
 
 const logger = createLogger('OfflineSendReplay');
 
@@ -39,12 +43,14 @@ export type OfflinePendingSendStatus =
   | 'waiting'
   | 'sending'
   | 'replay_failed'
-  | 'attachments_not_sent';
+  | 'attachments_not_sent'
+  | 'attachment_unavailable';
 
 export interface OfflineSendFailurePayload {
   text: string;
   clientMessageId: string;
-  hasAttachments: boolean;
+  attachments?: MessageAttachment[];
+  composerAttachments: MessageAttachment[];
 }
 
 interface UseOfflinePendingSendParams {
@@ -52,11 +58,13 @@ interface UseOfflinePendingSendParams {
   sessionless: boolean;
   scopeProjectId?: string | null;
   value: string;
+  attachments: MessageAttachment[];
   setValue: (next: string) => void;
+  setAttachments: React.Dispatch<React.SetStateAction<MessageAttachment[]>>;
   disabled?: boolean;
   isProcessing?: boolean;
   replayRef: React.RefObject<
-    ((event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string }) => Promise<boolean | void> | unknown) | null
+    ((event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string; replayAttachments?: MessageAttachment[] }) => Promise<boolean | void> | unknown) | null
   >;
   onDiscardDraft: () => void;
 }
@@ -75,7 +83,9 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     sessionless,
     scopeProjectId = null,
     value,
+    attachments,
     setValue,
+    setAttachments,
     disabled = false,
     isProcessing = false,
     replayRef,
@@ -84,6 +94,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
 
   const composerKey = composerDraftStorageKey(sessionId, sessionless, scopeProjectId);
   const eventStreamRevision = useServerConnectionStore((state) => state.eventStreamRevision);
+  const onlineTick = useOfflineSendOnlineTick();
   const serverStatus = useServerConnectionStore((state) => state.status);
   const sessionMessages = useSessionStore((state) => state.messages);
   const isHydratingSession = useSessionStore((state) => state.isHydratingSession);
@@ -105,13 +116,20 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
   useEffect(() => {
     const existing = readOfflinePendingSend(composerKey);
     setPendingRecord(existing);
-    setStatus(existing ? 'waiting' : 'idle');
+    const needsManualSend = existing?.hasAttachments && !existing.attachmentSnapshot;
+    setStatus(needsManualSend ? 'attachments_not_sent' : existing ? 'waiting' : 'idle');
     replayingIdRef.current = null;
     if (existing && !valueRef.current.trim()) {
-      hydratedTextRef.current = existing.text;
-      setValue(existing.text);
+      // Restore the saved draft as a pair so the draft writer never sees a text-only recovery.
+      const draft = needsManualSend ? readComposerDraftEntry(composerKey) : null;
+      if (draft?.attachments.length) {
+        setAttachments((current) => current.length ? current : draft.attachments);
+      }
+      const restoredText = draft?.text ?? existing.text;
+      hydratedTextRef.current = restoredText;
+      setValue(restoredText);
     }
-  }, [composerKey, setValue]);
+  }, [composerKey, setAttachments, setValue]);
 
   // 等待期间用户修改了输入框文本 → 视为改主意，取消自动发送；失败提示同理在编辑后收起。
   useEffect(() => {
@@ -131,7 +149,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
       setStatus('idle');
       return;
     }
-    if ((status === 'replay_failed' || status === 'attachments_not_sent') && value !== previous) {
+    if (status === 'replay_failed' || status === 'attachments_not_sent' || status === 'attachment_unavailable') {
       setStatus('idle');
     }
   }, [pendingRecord, status, value]);
@@ -150,19 +168,23 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
       setStatus('replay_failed');
       return;
     }
-    if (info.hasAttachments) {
+    if (info.attachments?.some(isOfflineAttachmentUnusable)) {
       clearOfflinePendingSend(activeKey);
       setPendingRecord(null);
       hydratedTextRef.current = info.text;
-      setStatus('attachments_not_sent');
+      setStatus('attachment_unavailable');
       return;
     }
-    if (!activeKey || !info.text.trim()) return;
+    if (!activeKey || (!info.text.trim() && !info.attachments?.length)) return;
     const record: OfflinePendingSendRecord = {
       composerKey: activeKey,
       text: info.text,
       clientMessageId: info.clientMessageId,
       at: Date.now(),
+      ...(info.attachments?.length ? {
+        hasAttachments: true,
+        attachmentSnapshot: { attachments: info.attachments, composerAttachments: info.composerAttachments },
+      } : {}),
     };
     writeOfflinePendingSend(record);
     noteComposerOfflineFailureRevision(activeKey, useServerConnectionStore.getState().eventStreamRevision);
@@ -222,17 +244,17 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
       }
     }
 
-    // 2. 可达判定：非浏览器明确 offline；同页未刷新须等 eventStreamRevision 推进（SSE 重连本身即证明可达，
-    //    不与 /api/health 2s 轮询竞态）；刷新后新堆无记录，挂载且 status === 'ok' 且事件流已连上即触发。
+    // A reconnect proves reachability. A newer browser online event also works
+    // while the server is healthy. Reloads keep the existing mount gate.
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    if (eventStreamRevision < 1) return;
 
-    const recordedRevision = getComposerOfflineFailureRevision(pendingRecord.composerKey);
-    if (recordedRevision !== undefined) {
-      if (eventStreamRevision <= recordedRevision) return;
-    } else if (serverStatus !== 'ok') {
-      return;
-    }
+    const failure = getComposerOfflineFailureRevision(pendingRecord.composerKey);
+    const cameBackOnline = failure !== undefined && onlineTick > failure.onlineTick && serverStatus === 'ok';
+    const streamReady = eventStreamRevision >= 1 && (
+      failure ? eventStreamRevision > failure.eventStreamRevision : serverStatus === 'ok'
+    );
+    if (!streamReady && !cameBackOnline) return;
+    const trigger = streamReady ? 'event_stream' : 'online';
 
     // 3. 同页未刷新场景下同样复核 TTL（与 Surface B 同口径）：超期不再静默执行旧指令。
     if (Date.now() - pendingRecord.at > OFFLINE_AUTO_REPLAY_MAX_AGE_MS) {
@@ -245,47 +267,81 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
       return;
     }
 
-    const record = pendingRecord;
-    replayingIdRef.current = record.clientMessageId;
-    setStatus('sending');
-    markOfflineAutoReplayAttempt(record.clientMessageId, 'composer');
-    logger.info('Surface A replaying offline pending send', {
-      composerKey: record.composerKey,
-      clientMessageId: record.clientMessageId,
-      eventStreamRevision,
-    });
+    const replay = () => {
+      const record = pendingRecord;
+      replayingIdRef.current = record.clientMessageId;
+      setStatus('sending');
+      markOfflineAutoReplayAttempt(record.clientMessageId, 'composer');
+      logger.info('Surface A replaying offline pending send', {
+        composerKey: record.composerKey,
+        clientMessageId: record.clientMessageId,
+        eventStreamRevision,
+        trigger,
+      });
 
-    void (async () => {
-      try {
-        const result = await replayRef.current?.(undefined, {
-          content: record.text,
-          clientMessageId: record.clientMessageId,
-        });
-        clearOfflinePendingSend(record.composerKey);
-        clearComposerOfflineFailureRevision(record.composerKey);
-        setPendingRecord(null);
-        if (result === true) {
-          setStatus('idle');
-        } else {
+      void (async () => {
+        try {
+          const result = await replayRef.current?.(undefined, {
+            content: record.text,
+            clientMessageId: record.clientMessageId,
+            replayAttachments: record.attachmentSnapshot?.attachments,
+          });
+          clearOfflinePendingSend(record.composerKey);
+          clearComposerOfflineFailureRevision(record.composerKey);
+          setPendingRecord(null);
+          if (result === true) {
+            setStatus('idle');
+          } else {
+            hydratedTextRef.current = record.text;
+            if (!valueRef.current.trim()) setValue(record.text);
+            setStatus('replay_failed');
+          }
+        } catch {
+          clearOfflinePendingSend(record.composerKey);
+          clearComposerOfflineFailureRevision(record.composerKey);
+          setPendingRecord(null);
           hydratedTextRef.current = record.text;
           if (!valueRef.current.trim()) setValue(record.text);
           setStatus('replay_failed');
+        } finally {
+          finishOfflineAutoReplayAttempt(record.clientMessageId);
+          if (replayingIdRef.current === record.clientMessageId) {
+            replayingIdRef.current = null;
+          }
         }
-      } catch {
-        clearOfflinePendingSend(record.composerKey);
-        clearComposerOfflineFailureRevision(record.composerKey);
-        setPendingRecord(null);
-        hydratedTextRef.current = record.text;
-        if (!valueRef.current.trim()) setValue(record.text);
-        setStatus('replay_failed');
-      } finally {
-        finishOfflineAutoReplayAttempt(record.clientMessageId);
-        if (replayingIdRef.current === record.clientMessageId) {
-          replayingIdRef.current = null;
-        }
+      })();
+    };
+    const snapshot = pendingRecord.attachmentSnapshot;
+    if (!snapshot) {
+      if (!pendingRecord.hasAttachments) replay();
+      return;
+    }
+    const stopWaiting = (nextStatus: OfflinePendingSendStatus) => {
+      clearOfflinePendingSend(pendingRecord.composerKey);
+      clearComposerOfflineFailureRevision(pendingRecord.composerKey);
+      setPendingRecord(null);
+      setStatus(nextStatus);
+    };
+    if (attachments.length !== snapshot.composerAttachments.length
+      || attachments.some((attachment, index) => attachment.id !== snapshot.composerAttachments[index]?.id)) {
+      stopWaiting('idle');
+      return;
+    }
+    let cancelled = false;
+    void areOfflineAttachmentsUsable(snapshot.attachments).then((usable) => {
+      if (cancelled || composerKeyRef.current !== pendingRecord.composerKey
+        || valueRef.current !== pendingRecord.text) return;
+      if (Date.now() - pendingRecord.at > OFFLINE_AUTO_REPLAY_MAX_AGE_MS) {
+        stopWaiting('replay_failed');
+      } else if (!usable) {
+        stopWaiting('attachment_unavailable');
+      } else {
+        replay();
       }
-    })();
+    });
+    return () => { cancelled = true; };
   }, [
+    attachments,
     disabled,
     eventStreamRevision,
     isHydratingSession,
@@ -293,6 +349,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     isProcessing,
     pendingRecord,
     replayRef,
+    onlineTick,
     serverStatus,
     sessionMessages,
     sessionless,

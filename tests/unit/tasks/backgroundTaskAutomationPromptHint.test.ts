@@ -67,17 +67,17 @@ function failedFixture(overrides: Partial<TaskInfo>): TaskInfo {
 describe.each([
   {
     locale: 'zh' as const,
-    start: '这条命令在等一个没人点的 macOS「自动化」授权框，已超时。',
+    cause: '这条命令在等一个没人点的 macOS「自动化」授权框，已超时。',
     action: '「系统设置」>「隐私与安全性」>「自动化」中允许 Agent Neo',
     dismiss: '系统授权框可能还在屏幕上，请手动点掉或点「不允许」。',
   },
   {
     locale: 'en' as const,
-    start: 'This command was waiting for an unanswered macOS Automation prompt and timed out.',
+    cause: 'This command was waiting for an unanswered macOS Automation prompt and timed out.',
     action: 'System Settings > Privacy & Security > Automation, allow Agent Neo',
     dismiss: 'A system permission prompt may still be on screen; dismiss it or choose Don\'t Allow.',
   },
-])('background shell Automation prompt hint in $locale', ({ locale, start, action, dismiss }) => {
+])('background shell Automation prompt hint in $locale', ({ locale, cause, action, dismiss }) => {
   let tempDir: string;
 
   beforeEach(async () => {
@@ -91,7 +91,7 @@ describe.each([
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  it('flags the named -1712 exit-1 fixture and adds the cause plus next steps', async () => {
+  it('flags the named -1712 exit-1 fixture and leads with the dismiss instruction plus cause and next steps', async () => {
     const outputFile = path.join(tempDir, 'appleevent-timeout.log');
     await writeFile(
       outputFile,
@@ -102,9 +102,9 @@ describe.each([
     const result = projectFailure(failedFixture({ outputFile }));
 
     for (const text of [result.summary, result.notification]) {
-      expect(text.startsWith(start)).toBe(true);
+      expect(text.startsWith(dismiss)).toBe(true);
+      expect(text).toContain(cause);
       expect(text).toContain(action);
-      expect(text).toContain(dismiss);
     }
   });
 
@@ -120,7 +120,8 @@ describe.each([
       outputFile,
     }));
 
-    expect(result.summary.startsWith(start)).toBe(true);
+    expect(result.summary.startsWith(dismiss)).toBe(true);
+    expect(result.notification).toContain(cause);
     expect(result.notification).toContain(action);
     expect(result.notificationPayload).toMatchObject({ automationPromptLikely: true });
   });
@@ -156,10 +157,10 @@ describe.each([
     expect(unrelated.summary).toBe(originalLogSummary);
     expect(unrelatedWithoutLog.summary).toBe(originalNoLogSummary);
     expect(syntax.notification).toBe(
-      `osascript -e 'foo' 失败，耗时 2 分钟`,
+      `${locale === 'zh' ? '后台命令' : 'Background command'} 失败，耗时 2 分钟`,
     );
     for (const result of [unrelated, unrelatedWithoutLog]) {
-      expect(result.notification).toBe(locale === 'zh' ? 'npm 失败，耗时 2 分钟' : 'npm test 失败，耗时 2 分钟');
+      expect(result.notification).toBe(locale === 'zh' ? '后台命令 失败，耗时 2 分钟' : 'Background command 失败，耗时 2 分钟');
     }
     for (const result of [syntax, unrelated, unrelatedWithoutLog]) {
       expect(result.notificationPayload).toMatchObject({ source: 'shell', status: 'failed', exitCode: 1 });

@@ -1,5 +1,7 @@
 // ContextAssembly - artifact 修复 / 工具准备 推理 helper（从 inference.ts 纯结构性抽出，零行为改动）。
 // 输出 token 上限、artifact 修复模式判定/工具过滤/maxTokens 上限、等待进度心跳、assistant delta 发射等。
+import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { createHash } from 'crypto';
 import type { ToolCall, ToolDefinition } from '../../../../shared/contract';
 import { CONTEXT_LEDGER, INFERENCE_TIMEOUTS } from '../../../../shared/constants';
@@ -16,7 +18,7 @@ import { persistStreamedPartialBeforeResend, STREAM_BREAK_SEGMENT_MARKER } from 
 import { retryEvents } from '../../../model/providers/retryStrategy';
 import type { ContextAssemblyCtx } from './shared';
 import { logger } from './shared';
-import { noteStreamProgress } from '../../stallObserver';
+import { noteStreamProgress, noteStreamThinking } from '../../stallObserver';
 
 const ARTIFACT_REPAIR_RECOVERY_MAX_TOKENS = 16_384;
 const ARTIFACT_REPAIR_TARGETED_EDIT_MAX_TOKENS = 32_768;
@@ -68,18 +70,19 @@ export function startArtifactModelWaitProgress(
   }
 
   const startedAt = Date.now();
+  const progress = getHostTurnProgress(getHostUiLocale());
   const baseStep = options.artifactRepairActive
     ? options.artifactRepairWritePriority
-      ? '正在写入修正内容…'
-      : '正在检查需要修正的内容…'
-    : '正在整理结果…';
+      ? progress.artifactWritingFix
+      : progress.artifactReviewingFix
+    : progress.artifactOrganizing;
 
   ctx.taskProgress.emitTaskProgress('generating', baseStep);
   const timer = setInterval(() => {
     const elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
     ctx.taskProgress.emitTaskProgress(
       'generating',
-      `${baseStep} 已等待 ${elapsedSeconds} 秒，模型仍在处理。`,
+      progress.artifactWaitHeartbeat(baseStep, elapsedSeconds),
     );
   }, ARTIFACT_MODEL_WAIT_HEARTBEAT_MS);
 
@@ -185,7 +188,9 @@ export function emitAssistantMessageDelta(
   text: string | undefined,
 ): void {
   if (!text) return;
-  noteStreamProgress(ctx.runtime.sessionId);
+  // 只有正文算回答进展；思考增量只说明模型还活着，单独计数（卡住提示据此说「在想、还没开始回答」）。
+  if (path === 'content') noteStreamProgress(ctx.runtime.sessionId);
+  else noteStreamThinking(ctx.runtime.sessionId);
   ctx.runtime.onEvent({
     type: 'message_delta',
     data: {

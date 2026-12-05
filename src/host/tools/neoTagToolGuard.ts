@@ -138,7 +138,7 @@ export function checkNeoTagToolGuard(
     return { allowed: true };
   }
 
-  if (['skillcreate', 'skill_create', 'create_skill', 'propose_role', 'tool_create'].includes(lowerTool)) {
+  if (['skillcreate', 'skill_create', 'create_skill', 'propose_skill', 'propose_role', 'tool_create'].includes(lowerTool)) {
     return blockNeoTagMutation(toolName, 'creating reusable skills or roles is outside the approved work-card write scope');
   }
 

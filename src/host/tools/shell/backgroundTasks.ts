@@ -16,9 +16,12 @@ import { getBackgroundTaskUiLanguage } from '../../config/backgroundTaskLocale';
 import type { HostUiLocale } from '../../config/hostUiLocale';
 import {
   BACKGROUND_COMMAND_TITLE,
+  LOCAL_PREVIEW_TASK_TITLE,
   formatBackgroundFileActionTitle,
   isEnglishBackgroundFileActionTitle,
   isForeignBackgroundTaskTitle,
+  isReadableShellTaskTitle,
+  shellUrlTargetTitle,
 } from '../../../shared/backgroundTaskTitle';
 
 // ============================================================================
@@ -58,6 +61,7 @@ export interface TaskState {
   ownerAgentId?: string;
   sandboxed?: boolean;
   stoppedByRequest?: boolean;
+  stoppedByUser?: boolean;
   /** 被最长运行时间上限终止（区别于用户 Stop 与普通失败） */
   timedOut?: boolean;
   terminalEventEmitted?: boolean;
@@ -80,6 +84,7 @@ export interface TaskInfo {
   exitCode?: number;
   outputFile: string;
   stoppedByRequest?: boolean;
+  stoppedByUser?: boolean;
   timedOut?: boolean;
   maxRuntime?: number;
 }
@@ -207,6 +212,7 @@ function toTaskInfo(task: TaskState): TaskInfo {
     exitCode: task.exitCode,
     outputFile: task.outputFile,
     ...(task.stoppedByRequest ? { stoppedByRequest: true } : {}),
+    ...(task.stoppedByUser ? { stoppedByUser: true } : {}),
     ...(task.timedOut ? { timedOut: true, maxRuntime: task.maxRuntime } : {}),
   };
 }
@@ -388,23 +394,18 @@ function fileActionTitle(command: string, language: HostUiLocale, depth = 0): st
   return formatBackgroundFileActionTitle(verb, source, destination, language, NAME_MAX);
 }
 
-function shortTarget(command: string, depth = 0): string {
+function commandTargetTitle(command: string, language: HostUiLocale, depth = 0): string {
   if (depth > 4) return '';
-  const url = command.match(/\bhttps?:\/\/[^\s'"<>;|&\\]+/i);
-  if (url) {
-    try {
-      return new URL(url[0]).host.slice(0, NAME_MAX);
-    } catch { /* Incomplete URLs fall back to the executable. */ }
-  }
-  // Reuse the quote-aware shell parser to unwrap sudo/env/shells and ignore redirects.
   for (const { program, args } of parseShellCommand(command).executions) {
     const base = path.posix.basename(program.replaceAll('\\', '/'));
     if (SETUP_COMMANDS.has(base)) continue;
-    if (base === 'sandbox-exec') return shortTarget(sandboxCommand(args), depth + 1);
-    // A title must never contain command syntax, even for an unparseable script.
-    if (/^[\p{L}\p{N}_.+-]+$/u.test(base)) return base.slice(0, NAME_MAX);
+    if (base === 'sandbox-exec') return commandTargetTitle(sandboxCommand(args), language, depth + 1);
+    if ((/^python[\d.]*$/.test(base) && args[0] === '-m' && args[1] === 'http.server')
+      || (base === 'npm' && args[0] === 'run' && /^(?:preview|dev)$/.test(args[1] ?? ''))) {
+      return LOCAL_PREVIEW_TASK_TITLE[language];
+    }
   }
-  return '';
+  return shellUrlTargetTitle(command) ?? '';
 }
 
 /**
@@ -417,7 +418,7 @@ export function resolveBackgroundTaskName(
 ): string {
   if (typeof description === 'string') {
     const trimmed = description.trim();
-    if (trimmed && !/[\r\n]/.test(trimmed) && trimmed.length <= 60
+    if (trimmed !== command.trim() && trimmed.length <= 60 && isReadableShellTaskTitle(trimmed)
       && !isForeignBackgroundTaskTitle(trimmed, language)) {
       if (language === 'zh' && isEnglishBackgroundFileActionTitle(trimmed)) {
         return fileActionTitle(command, language) || trimmed;
@@ -425,7 +426,7 @@ export function resolveBackgroundTaskName(
       return trimmed;
     }
   }
-  return fileActionTitle(command, language) || shortTarget(command) || BACKGROUND_COMMAND_TITLE[language];
+  return fileActionTitle(command, language) || commandTargetTitle(command, language) || BACKGROUND_COMMAND_TITLE[language];
 }
 
 /**
@@ -476,7 +477,7 @@ export function adoptBackgroundTask(
  */
 export async function killBackgroundTask(
   taskId: string,
-  options: { reason?: 'stop' | 'timeout' } = {},
+  options: { reason?: 'stop' | 'timeout' | 'user-stop' } = {},
 ): Promise<{ success: boolean; error?: string; message?: string }> {
   const task = backgroundTasks.get(taskId);
   if (!task) {
@@ -493,6 +494,7 @@ export async function killBackgroundTask(
 
     // 超时清扫不是用户/模型的停止请求：不打 stopped 标记，账本仍记 failed。
     if (wasRunning) {
+      if (options.reason === 'user-stop' && !task.stoppedByRequest && !task.timedOut) task.stoppedByUser = true;
       if (options.reason === 'timeout') task.timedOut = true;
       else task.stoppedByRequest = true;
     }

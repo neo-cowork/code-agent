@@ -14,6 +14,7 @@ import { isToolCallAwaitingApproval } from '../../../../../utils/sessionNeedsInp
 import { useSessionStore } from '../../../../../stores/sessionStore';
 import { ToolHeader } from './ToolHeader';
 import { ResultSummary } from './ResultSummary';
+import { McpAppFrame, readMcpAppLink } from './McpAppFrame';
 import { ToolDetails } from './ToolDetails';
 import { getStatusColor, type ToolStatus } from './styles';
 import {
@@ -286,6 +287,9 @@ export function ToolCallDisplay({
     () => buildAskUserQuestionRecord(toolCall),
     [toolCall],
   );
+  // 连接器自带界面（MCP Apps）：握手完成前文字结果照常显示，完成后界面卡接替它的位置
+  const mcpAppLink = status === 'success' ? readMcpAppLink(toolCall) : null;
+  const [mcpAppReady, setMcpAppReady] = useState(false);
 
   // Auto-collapse on success after 500ms (only if user hasn't manually toggled)
   useEffect(() => {
@@ -373,13 +377,14 @@ export function ToolCallDisplay({
               envWaitingTarget={envWaiting?.target}
               envWaitingLogin={envWaiting?.login}
               envWaitingRuntime={envWaiting?.isRuntime}
+              handoffTask={terminal.handoffTask}
               showDetailName={canExpand && isExpanded}
               hideStatusLabel={Boolean(receipt) || status === 'error'}
             />}
         {receipt && (
           <ToolReceiptMeta receipt={receipt} />
         )}
-        {!receipt && !isQuestion && !askUserRecord && status !== 'error' && toolCall.result && toolCall.result.metadata?.recovered !== true && !delegationPresentation && !(delegationTool && displayToolCall.result?.output === '') && toolCall.name !== 'list_session_candidates' && !isExpanded && !isBashTool(toolCall) && status !== 'interrupted' && (
+        {!receipt && !isQuestion && !askUserRecord && status !== 'error' && toolCall.result && toolCall.result.metadata?.recovered !== true && !delegationPresentation && !(delegationTool && displayToolCall.result?.output === '') && toolCall.name !== 'list_session_candidates' && !isExpanded && !isBashTool(toolCall) && status !== 'interrupted' && !(mcpAppLink && mcpAppReady) && (
           <span className="min-w-0 max-w-[220px] shrink truncate text-xs text-zinc-500">
             <ResultSummary toolCall={displayToolCall} inline />
           </span>
@@ -390,6 +395,8 @@ export function ToolCallDisplay({
           </span>
         )}
       </div>
+
+      {mcpAppLink && <div className="ml-6"><McpAppFrame toolCall={toolCall} link={mcpAppLink} onReadyChange={setMcpAppReady} /></div>}
 
       {terminal.handedOff && terminal.handedOffOutcome === 'failed' && terminal.handoffTask && (
         <div className="ml-6 mt-1 whitespace-normal break-words text-xs leading-5 text-badge-danger" data-testid="handoff-task-failure">

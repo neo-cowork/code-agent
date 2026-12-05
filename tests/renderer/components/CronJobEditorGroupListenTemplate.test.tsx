@@ -84,6 +84,14 @@ describe('group-listen template fill step', () => {
     vi.clearAllMocks();
   });
 
+  it('opens the group listen fill step with budget 0.5 directly from Add automation', async () => {
+    render(<CronJobEditor isOpen job={null} onClose={() => undefined} />);
+    expect(screen.getByText('有事发生时运行：')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '👂 群监听' }));
+    expect(await waitFor(() => controlForLabel(/^要做什么/))).toBeTruthy();
+    expect((screen.getByLabelText(/^单次预算上限/) as HTMLInputElement).value).toBe('0.5');
+  });
+
   it('shows account/group/budget and the one-liner only — no expert fields', async () => {
     await openGroupListenFillStep();
 
@@ -94,7 +102,7 @@ describe('group-listen template fill step', () => {
 
     // 专家字段一律不出现：调度类型 / Agent 类型 / Context(JSON) / 运行位置选择器。
     expect(screen.queryByText('调度类型')).toBeNull();
-    expect(screen.queryByText('Agent 类型')).toBeNull();
+    expect(screen.queryByText('执行方式')).toBeNull();
     expect(screen.queryByText('Context')).toBeNull();
     expect(screen.queryByTestId('cron-runs-on-selector')).toBeNull();
   });

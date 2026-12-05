@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "64ca74247c69d2c8aadbdcae0faeadf04d40f7e7e3ab339526f517b1de0f7adf",
+      "contentHash": "25ca400203aafafa6a99ddfc3dac7713e09a066638f81a1d28262919029de55d",
       "reason": "system_prompt_fallback"
     },
     {
@@ -11,7 +11,7 @@
       "messageId": "msg-01"
     }
   ],
-  "toolSchemaHash": "e0b0dcc931cbfd31d082f8a98189a39b6e16795a4c49b49c0132e88bbae3280b",
+  "toolSchemaHash": "0df5d1aa84adae778060ef7ea822f6ff0ea6cdc1a03f1995d4443a73c783ca61",
   "toolNames": [
     "AskUserQuestion",
     "Bash",

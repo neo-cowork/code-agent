@@ -6,6 +6,15 @@ import type { AgentRunOptions } from '../research/types';
 import { getPermissionModeManager } from '../permissions/modes';
 import { wrapWithTurnSystemContext } from './turnScaffold';
 import { buildCapabilityCandidateNotice } from './capabilityCandidateNotice';
+import { CHANNEL_REPLY_STYLE_INSTRUCTION } from '../channels/channelReplyBrevity';
+import { isFeishuForwardDiscussion } from '../channels/feishu/feishuInboundContext';
+import { FEISHU_FORWARD_REPLY_STYLE } from '../channels/feishu/feishuForwardReply';
+
+export function buildChannelReplyStyleContext(platform: string, content: string): string[] {
+  return isFeishuForwardDiscussion(platform, content)
+    ? [CHANNEL_REPLY_STYLE_INSTRUCTION, FEISHU_FORWARD_REPLY_STYLE]
+    : [CHANNEL_REPLY_STYLE_INSTRUCTION];
+}
 
 export function applyTurnSystemContext(
   content: string,

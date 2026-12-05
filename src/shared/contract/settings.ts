@@ -17,6 +17,23 @@ import type { SpeechInputSettings } from './speech';
 import type { VoiceTurnDetectionConfig } from './voice';
 import type { KeybindingsSettings } from '../keybindings';
 import type { RealtimeVoiceProviderId } from '../constants/realtimeVoiceProviders';
+import type { NlRuleBehavior } from '../permissionRuleTranslate';
+
+/**
+ * permissions.nlRules 的一条结构化规则（N-PERM-NL-RULES-K2）。行为档与角色范围/触发
+ * 短语一起持久化；rule 仍是 K1 的 Tool(pattern) 规范化串，校验见
+ * shared/permissionRuleSyntax.ts 的 assertValidNlPermissionRules。
+ */
+export interface NlPermissionRuleEntry {
+  /** 五档行为；运行时消费见 host/permissions/userRuleOutcome.ts */
+  behavior: NlRuleBehavior;
+  /** Tool(pattern) 规范化规则串（或裸工具名） */
+  rule: string;
+  /** 只对该角色的 run 生效（run 的 roleId 在 beginRunPolicy 盖章）；缺省 = 全局 */
+  roleId?: string;
+  /** preapprove 触发短语：本轮发起话（聊天消息/定时任务提示词）出现任一条才免询问 */
+  phrases?: string[];
+}
 
 export interface CustomRealtimeVoiceProviderSettings {
   /** Stable user-defined id. Keys are isolated by this id in secure storage. */
@@ -37,6 +54,32 @@ export interface CustomRealtimeVoiceProviderSettings {
 
 /** 未配置实时语音总开关时的产品默认；显式 false 仍表示用户主动关闭。 */
 export const VOICE_LIVE_ENABLED_DEFAULT = true;
+
+/** Non-secret direct-mailbox fields. The authorization code is never stored here. */
+export interface MailboxConnectionSettings {
+  address: string;
+  imapHost: string;
+  imapPort: number;
+  smtpHost: string;
+  smtpPort: number;
+  authCodeRef: string;
+  inboxCount?: number;
+  needsReconnect?: boolean;
+}
+
+/**
+ * Mail forwarded (or sent) to the direct mailbox by an allowed sender becomes a task
+ * for an expert (N-CONNECTOR-AGENTMAIL-FORWARD-TASK). Off by default.
+ */
+export interface MailboxForwardSettings {
+  enabled: boolean;
+  /** Exact sender addresses (case-insensitive). Unset = the connected mailbox address. */
+  allowedSenders?: string[];
+  /** Expert for mail with no (or an unknown) @name in the subject; unset = plain Neo. */
+  defaultRoleId?: string;
+  /** Let the run email the result back to the original sender (asks before sending). */
+  replyWithResult: boolean;
+}
 
 export function resolveVoiceLiveEnabled(
   live: Pick<VoiceLiveSettings, 'enabled'> | undefined,
@@ -344,6 +387,12 @@ export interface AppSettings {
     /** 用户级 allow 规则（最低优先级，不能压过 deny） */
     allow?: string[];
     /**
+     * 一句话规则的结构化落点（N-PERM-NL-RULES-K2）：两档新行为（preapprove=我说了才做 /
+     * handback=交回我亲手做）与带角色范围的规则存这里；上面三张旧表一字不动。
+     * 运行时判定序：deny > handback > ask > preapprove 未命中（=ask）> preapprove 命中。
+     */
+    nlRules?: NlPermissionRuleEntry[];
+    /**
      * 只读探测免卡（ReadOnlyProbePlan）：可证明只读的 Bash 探测（存在性/目录列表/工具查找）
      * 在进程内直接执行、不弹审批卡。缺省 = 开；显式 false 立即关闭，所有 Bash 回到原审批链。
      * 环境变量 CODE_AGENT_READONLY_PROBE=off 同样关闭。
@@ -408,9 +457,12 @@ export interface AppSettings {
       stateless?: boolean;
     }>;
   };
-  // 原生连接器（macOS Calendar/Mail/Reminders）— 默认全关，按需激活
+  // 原生连接器（macOS Calendar/Mail/Reminders）— 默认全关，按需激活。
+  // mailbox 是直连邮箱的非机密字段；授权码只在 SecureStorage，这里只留 authCodeRef。
   connectors?: {
     enabledNative: string[];
+    mailbox?: MailboxConnectionSettings | null;
+    mailboxForward?: MailboxForwardSettings;
   };
   // Session 配置
   session?: {

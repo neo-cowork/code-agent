@@ -9,3 +9,12 @@ export const WORKFLOW_STALL_THRESHOLDS = {
   /** Maximum durable stall epochs announced for one run. */
   MAX_EPOCHS: 3,
 } as const;
+
+/**
+ * Model-phase detail codes of the foreground stall notice (host emits, renderer translates).
+ * THINKING: reasoning keeps streaming but no answer has started; WAITING: nothing came back yet.
+ */
+export const FOREGROUND_STALL_MODEL_DETAIL = {
+  THINKING: 'model_thinking',
+  WAITING: 'model_waiting',
+} as const;

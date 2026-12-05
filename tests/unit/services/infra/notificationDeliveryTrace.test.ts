@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../../../src/shared/ipc';
+import { CRON_CONNECTOR_LOST } from '../../../../src/shared/constants/cronErrors';
 import { NOTIFICATION_BUDGET } from '../../../../src/shared/constants';
 
 const mocks = vi.hoisted(() => ({
@@ -39,6 +40,15 @@ beforeEach(async () => {
 afterEach(async () => {
   await notificationService.dispose();
   vi.useRealTimers();
+});
+
+it('broadcasts the signed-out connector ID with a cron notification', () => {
+  notificationService.notifyCronConnectorLost({ connectorId: 'feishu' });
+
+  expect(mocks.broadcast).toHaveBeenCalledExactlyOnceWith(
+    IPC_CHANNELS.NOTIFICATION_SHOW,
+    expect.objectContaining({ code: CRON_CONNECTOR_LOST, connectorId: 'feishu', urgent: true, sessionId: '' }),
+  );
 });
 
 describe('通知未送达/折叠的日志留痕', () => {

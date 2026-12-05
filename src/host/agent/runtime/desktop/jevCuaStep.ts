@@ -18,6 +18,10 @@
 // - Any fallback is sticky for the rest of the task; no key / call error /
 //   bad shape / confidence < 0.6 all hand back to today's main-model flow.
 
+import { createHash } from 'node:crypto';
+import { appendLiteral, isAppendIntent } from './jevCuaAppend';
+import { appendDocumentLine, uniqueDocumentArea } from '../../../mcp/cuaDocumentAppend';
+import { calculatorButton, calculatorExpectedReadout, calculatorReadout } from './jevCalculatorEvidence';
 import type {
   ComputerUseActionResultV1,
   ComputerUseMutationV1,
@@ -37,10 +41,12 @@ import {
   type JevChoiceAnswer,
   type JevNoulAnswer,
   type JevSystemOneCall,
+  type JevTypeValueMiss,
   JEV_MODEL,
 } from '../../../../shared/constants/jevQuestions';
 import { resolveJevRoute } from '../../../model/providers/typesafeProvider';
 import type { ToolContext, ToolResult } from '../../../protocol/tools';
+import { createJevQuickType } from '../jevQuickType';
 import {
   CU_RISK_KEYWORD,
   prepareCuJevCandidates,
@@ -84,7 +90,7 @@ const CUA_JEV_MISSING_KEY_WARN =
 /** 环内 observe/act 的通道：必须回到有状态 handler 的执行路径，不许直连适配器。 */
 export type CuaJevStepDispatch = (
   args: Record<string, unknown>,
-  gate?: { forceConfirm?: boolean },
+  gate?: { forceConfirm?: boolean; appendLine?: string },
 ) => Promise<ToolResult<string>>;
 
 interface CuaJevStepRunInput {
@@ -99,7 +105,7 @@ export interface CuaJevStepDriver {
 
 export interface CuaJevStepDeps {
   systemOne?: JevSystemOneCall;
-  quickType?: (prompt: string) => Promise<string | null>;
+  quickType?: (prompt: string) => Promise<string | JevTypeValueMiss>;
   now?: () => number;
   /** 每次决断往 turn_cost_estimates 插一行；缺省走生产 DB。 */
   recordCost?: (input: TurnCostEstimateInput) => void | Promise<void>;
@@ -130,15 +136,16 @@ interface CuaJevStepResult {
   steps: number;
   doneSignals: number;
   handback: CuaJevStepHandback;
+  verifiedOutcome?: 'document_append' | 'calculator_readout';
 }
 
-/** 交回后粘住：同一任务（sessionId + task）后续不再进 Jev。 */
+/** Fallbacks and single-delivery reservations are scoped to the current run. */
 const stickyTasks = new Map<string, true>();
 const STICKY_TASK_LIMIT = 256;
 let missingKeyWarned = false;
 
-function stickyKey(context: ToolContext, task: string): string {
-  return `${context.sessionId ?? 'anon'}::${task.trim().slice(0, 200)}`;
+function stickyKey(context: ToolContext, ...identity: readonly unknown[]): string {
+  return createHash('sha256').update(JSON.stringify([context.sessionId, context.runId, ...identity])).digest('hex');
 }
 
 function markSticky(key: string): void {
@@ -255,6 +262,16 @@ function parseJsonPayload(raw: string): unknown {
   return JSON.parse(candidate);
 }
 
+export function redactCuGoalState(state: ComputerUseStateViewV1): ComputerUseStateViewV1 {
+  if (state.root.appName !== 'TextEdit') return state;
+  return {
+    ...state,
+    elements: state.elements.map((element) => element.role === 'AXTextArea'
+      ? { ...element, value: undefined, label: 'Document text' }
+      : element),
+  };
+}
+
 function parseObserveResponse(result: ToolResult<string>): {
   state: ComputerUseStateViewV1;
   imageBase64?: string;
@@ -349,8 +366,8 @@ function buildCuMutation(
 async function generateCuTypeValue(
   task: string,
   fieldLabel: string,
-  quickType: (prompt: string) => Promise<string | null> | null,
-): Promise<string | null> {
+  quickType: (prompt: string) => Promise<string | JevTypeValueMiss>,
+): Promise<string | JevTypeValueMiss> {
   const prompt = [
     'Generate only the literal value to type into the field. No quotes, no explanation.',
     `Task: ${task.slice(0, 500)}`,
@@ -365,14 +382,14 @@ async function runCuaJevStepLoop(
   deps: {
     dispatch: CuaJevStepDispatch;
     systemOne: JevSystemOneCall;
-    quickType?: (prompt: string) => Promise<string | null>;
+    quickType: (prompt: string) => Promise<string | JevTypeValueMiss>;
     now: () => number;
     recordCost?: (input: TurnCostEstimateInput) => void | Promise<void>;
   },
 ): Promise<CuaJevStepResult> {
   const now = deps.now;
   const task = typeof input.task === 'string' ? input.task.trim() : '';
-  const key = stickyKey(context, task || '(empty)');
+  const key = stickyKey(context, 'task', task, input.target?.pid, input.target?.windowId);
   const started = now();
   const budgetUsd = resolveBudgetUsd(input);
   let spentUsd = 0;
@@ -381,6 +398,7 @@ async function runCuaJevStepLoop(
   let steps = 0;
   let doneSignals = 0;
   let lastDecision: CuJevDecisionLog | undefined;
+  let verifiedOutcome: CuaJevStepResult['verifiedOutcome'];
   const recentSteps: Array<{ op: string; target_name: string; result: string }> = [];
 
   const finish = (
@@ -389,7 +407,7 @@ async function runCuaJevStepLoop(
     handback: CuaJevStepHandback = {},
   ): CuaJevStepResult => {
     if (status === 'fallback') {
-      markSticky(key);
+      if (reason !== 'sticky') markSticky(key);
       context.logger.info('cua jev step fallback handback', {
         reason: reason ?? null,
         mutationChoice: lastDecision?.mutationChoice ?? null,
@@ -408,7 +426,10 @@ async function runCuaJevStepLoop(
       jevChars,
       steps,
       doneSignals,
-      handback,
+      handback: handback.state?.root.appName === 'TextEdit'
+        ? { state: redactCuGoalState(handback.state) }
+        : handback,
+      verifiedOutcome,
     };
   };
 
@@ -440,6 +461,18 @@ async function runCuaJevStepLoop(
   }
   const rootTarget = { pid: selection.root.pid, windowId: selection.root.windowId };
 
+  const append = selection.root.appName === 'TextEdit' && isAppendIntent(task);
+  const line = append ? appendLiteral(task) : undefined;
+  // A unique document text area belongs to the window. Its AX ref and body can change
+  // after delivery, and the task can be rephrased, so none of those identify the append.
+  const appendKey = line !== undefined
+    ? stickyKey(context, 'append', rootTarget.pid, rootTarget.windowId, line)
+    : undefined;
+  const button = selection.root.appName === 'Calculator' ? calculatorButton(task) : undefined;
+  const calculatorKey = button
+    ? stickyKey(context, 'calculator', rootTarget.pid, rootTarget.windowId, task)
+    : undefined;
+  const deliveryKey = appendKey ?? calculatorKey;
   let state: ComputerUseStateViewV1 | undefined;
   let stateImage: string | undefined;
 
@@ -462,7 +495,17 @@ async function runCuaJevStepLoop(
       return finish('fallback', 'empty_ax', { state, imageBase64: stateImage });
     }
 
-    const prepared = prepareCuJevCandidates(state.elements, task);
+    const document = append ? uniqueDocumentArea(state) : undefined;
+    const originalBody = document?.value;
+    if (append && (!line || typeof originalBody !== 'string')) {
+      return finish('fallback', line ? 'append_target_unverified' : 'append_literal_missing', { state });
+    }
+    if (deliveryKey && stickyTasks.has(deliveryKey)) {
+      return finish('fallback', 'sticky', { state, imageBase64: stateImage });
+    }
+    const safeState = redactCuGoalState(state);
+    const valueRefs = new Set(state.elements.filter(({ value }) => Boolean(value)).map(({ ref }) => ref));
+    const prepared = prepareCuJevCandidates(safeState.elements, task);
     // 过滤后空、原始非空（③-A）：整窗交回，且不授权点选——点选会打在被排除的控件上。
     if (prepared.candidates.length === 0) {
       return finish('fallback', 'no_candidates', { state, imageBase64: stateImage });
@@ -475,7 +518,7 @@ async function runCuaJevStepLoop(
         label: candidate.label,
         depth: candidate.depth,
         ...(candidate.parentRef ? { parent_ref: candidate.parentRef } : {}),
-        has_value: candidate.hasValue,
+        has_value: valueRefs.has(candidate.ref),
       };
     }
     const recent: Record<string, unknown> = {};
@@ -555,10 +598,6 @@ async function runCuaJevStepLoop(
     if (applied.doneNoul >= CU_STEP_THRESHOLDS.doneSignalLog) doneSignals += 1;
 
     if (applied.operation === 'stop') {
-      // 环自己的证据 = stop choice（置信度已过地板）与 done 信号同时成立。
-      if (applied.doneNoul >= CU_STEP_THRESHOLDS.doneSignalLog) {
-        return finish('done_verified', undefined, { state, imageBase64: stateImage });
-      }
       return finish('fallback', 'stop_unverified', { state, imageBase64: stateImage });
     }
 
@@ -567,18 +606,36 @@ async function runCuaJevStepLoop(
       : null;
     const targetName = candidate?.label ?? '';
 
-    let value: string | undefined;
-    if (applied.operation === 'set_value' || applied.operation === 'type_text') {
-      const generated = deps.quickType
-        ? await generateCuTypeValue(task, targetName, deps.quickType)
-        : null;
-      if (generated == null) {
-        return finish('fallback', 'type_value_unavailable', { state, imageBase64: stateImage });
+    if (append && (applied.targetRef !== document?.ref
+      || !['set_value', 'type_text'].includes(applied.operation))) {
+      return finish('fallback', 'append_target_unverified', { state });
+    }
+    const boundButton = button && state.elements.find(({ ref }) => ref === applied.targetRef);
+    if (button && (!boundButton || boundButton.role !== 'AXButton'
+      || boundButton.label?.toLowerCase() !== button || applied.operation !== 'click'
+      || state.elements.filter(({ role, label }) => role === 'AXButton' && label?.toLowerCase() === button).length !== 1)) {
+      return finish('fallback', 'calculator_target_unverified', { state, imageBase64: stateImage });
+    }
+    const expectedReadout = button
+      ? calculatorExpectedReadout(await calculatorReadout(state, stateImage, context.abortSignal), button)
+      : null;
+    const previousState = state;
+
+    let value = line;
+    if (!append && (applied.operation === 'set_value' || applied.operation === 'type_text')) {
+      const generated = await generateCuTypeValue(task, targetName, deps.quickType);
+      if (typeof generated !== 'string') {
+        return finish('fallback', generated.miss, { state, imageBase64: stateImage });
       }
       value = generated;
     }
 
-    const mutation = buildCuMutation(applied.operation, applied.targetRef, value);
+    const mutation = buildCuMutation(append ? 'set_value' : applied.operation, applied.targetRef, value);
+    // Reserve immediately before dispatch to also cover parallel retries awaiting Jev.
+    if (deliveryKey) {
+      if (stickyTasks.has(deliveryKey)) return finish('fallback', 'sticky', { state, imageBase64: stateImage });
+      markSticky(deliveryKey);
+    }
     const riskHit = applied.riskNoul >= CU_STEP_THRESHOLDS.riskUpgrade
       || CU_RISK_KEYWORD.test(targetName);
     const forceConfirm = riskHit && CUA_INPUT_OPERATIONS.has(applied.operation);
@@ -589,9 +646,10 @@ async function runCuaJevStepLoop(
         stateId: state.stateId,
         mutation,
       },
-      { forceConfirm },
+      { forceConfirm, ...(line !== undefined ? { appendLine: line } : {}) },
     );
     if (!acted.ok && acted.code === 'PERMISSION_DENIED') {
+      if (deliveryKey) stickyTasks.delete(deliveryKey);
       // 审批被拒：人已裁决，Jev 无权再驱动；交回主模型（不粘住，浏览器先例）。
       return finish('needs_review', 'SURFACE_APPROVAL_REQUIRED', {
         state,
@@ -600,6 +658,13 @@ async function runCuaJevStepLoop(
     }
 
     const actionResult = actionResultFrom(acted);
+    const successor = actionResult?.successorState;
+    if (successor) {
+      state = successor;
+      stateImage = typeof acted.meta?.imageBase64 === 'string'
+        && (!button || successor.screenshotId !== previousState.screenshotId)
+        ? acted.meta.imageBase64 : undefined;
+    }
     if (actionResult?.overall === 'ambiguous') {
       // 投递不确定（⑩ unverifiable）：不当成功，不升 foreground，交回核对。
       return finish('fallback', 'delivery_unverified', { state, imageBase64: stateImage });
@@ -617,7 +682,7 @@ async function runCuaJevStepLoop(
         // 单次绑定被拒：绝不复用旧 stateId，也不换 ref 再打同一个 id。
         return finish('fallback', 'stale_state', { state, imageBase64: stateImage });
       }
-      return finish('fallback', `act_failed: ${kind ?? message}`, {
+      return finish('fallback', `act_failed: ${kind ?? 'provider_error'}`, {
         state,
         imageBase64: stateImage,
       });
@@ -630,13 +695,33 @@ async function runCuaJevStepLoop(
     });
     steps += 1;
 
-    // act 自带新 observe（successor）：直接作为下一步 state，不再显式 observe，
-    // 否则会把刚拿到的 successor 标成 superseded（设计稿 ①）。
-    const successor = actionResult?.successorState;
-    if (successor) {
-      state = successor;
-      if (typeof acted.meta?.imageBase64 === 'string') stateImage = acted.meta.imageBase64;
-    } else {
+    if (append || button) {
+      const currentSuccessor = successor
+        && !successor.degraded
+        && actionResult?.delivery === 'confirmed'
+        && actionResult.predecessorStateId === previousState.stateId
+        && successor.stateId !== previousState.stateId
+        && successor.root.pid === previousState.root.pid
+        && successor.root.windowId === previousState.root.windowId
+        && successor.root.appName === previousState.root.appName
+        && successor.observedAtMs >= previousState.observedAtMs
+        && successor.expiresAtMs >= now()
+        && successor.hostRevision === previousState.hostRevision + 1;
+      if (currentSuccessor && line !== undefined && typeof originalBody === 'string'
+        && uniqueDocumentArea(successor)?.value === appendDocumentLine(originalBody, line)) {
+        verifiedOutcome = 'document_append';
+      }
+      if (currentSuccessor && button && expectedReadout !== null) {
+        if (await calculatorReadout(successor, stateImage, context.abortSignal) === expectedReadout) {
+          verifiedOutcome = 'calculator_readout';
+        }
+      }
+      return finish(verifiedOutcome ? 'done_verified' : 'fallback',
+        verifiedOutcome ? undefined : 'outcome_unverified', { state, imageBase64: stateImage });
+    }
+
+    // Use the state and image from the same observation.
+    if (!successor) {
       const observed = await deps.dispatch({ operation: 'observe', target: rootTarget });
       const parsed = observed.ok ? parseObserveResponse(observed) : null;
       if (!parsed) return finish('fallback', 'successor_observe_failed');
@@ -662,6 +747,7 @@ function toToolResult(result: CuaJevStepResult): ToolResult<string> {
       jev_calls: result.jevCalls,
       jev_usd: result.jevUsd,
       done_signals: result.doneSignals,
+      ...(result.verifiedOutcome ? { verified_outcome: result.verifiedOutcome } : {}),
       ...(result.handback.roots ? { roots: result.handback.roots } : {}),
       ...(result.handback.state ? { observe: result.handback.state } : {}),
     },
@@ -696,26 +782,6 @@ async function defaultRecordCost(row: TurnCostEstimateInput): Promise<void> {
   getDatabase().getTurnCostRepo().insert(row);
 }
 
-/** 生产写文本：quickTask（快模型），提示词只含任务摘要 + 控件 label，无 AX value。 */
-function defaultQuickType(context: ToolContext): (prompt: string) => Promise<string | null> {
-  return async (prompt) => {
-    const { quickTask } = await import('../../../model/quickModel');
-    const generated = await quickTask(prompt, 64, context.abortSignal, { literalText: true });
-    if (!generated.success) {
-      context.logger.warn('cua jev step quick type failed', {
-        failureReason: generated.failureReason,
-      });
-      return null;
-    }
-    const value = (generated.content || '').trim();
-    if (!value) {
-      context.logger.warn('cua jev step quick type returned blank content');
-      return null;
-    }
-    return value;
-  };
-}
-
 function createCuaJevStepDriver(
   dispatch: CuaJevStepDispatch,
   deps: CuaJevStepDeps & { systemOne: JevSystemOneCall },
@@ -726,7 +792,12 @@ function createCuaJevStepDriver(
         dispatch,
         systemOne: deps.systemOne,
         now: deps.now ?? Date.now,
-        quickType: deps.quickType ?? defaultQuickType(context),
+        // 生产写文本：quickTask（快模型），提示词只含任务摘要 + 控件 label，无 AX value。
+        quickType: deps.quickType ?? createJevQuickType({
+          logPrefix: 'cua',
+          logger: context.logger,
+          abortSignal: context.abortSignal,
+        }),
         recordCost: deps.recordCost ?? defaultRecordCost,
       });
       return toToolResult(result);

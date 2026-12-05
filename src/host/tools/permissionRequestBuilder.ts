@@ -18,6 +18,13 @@ import { boundaryIdForRequestType } from './permissionBoundaryMapping';
 import { permissionRequestTypeForLevel } from './permissionRequestType';
 import { isDangerousCommand } from './toolExecutorHelpers';
 import type { PermissionRequestData } from './types';
+import { expandTilde } from './utils/resolveInputPath';
+
+// Edit 保持 `~` 字面量；Bash 的工作目录不在本单展开范围。其余文件工具与落盘同一份 expandTilde。
+function resolveRequestPath(toolName: string, rawPath: string, cwd: string): string {
+  const literal = toolName === 'Edit' || toolName === 'edit_file' || toolName === 'bash' || toolName === 'Bash';
+  return nodePath.resolve(cwd, literal ? rawPath : expandTilde(rawPath));
+}
 
 /**
  * 审批请求构造需要读取的执行上下文——原 ToolExecutor 实例状态
@@ -41,9 +48,7 @@ export function buildPermissionRequest(
     const workspaceScope = context.runContext?.workspaceScope;
     if (!workspaceScope) return {};
     const candidate = typeof rawPath === 'string' && rawPath.trim()
-      ? (nodePath.isAbsolute(rawPath)
-        ? nodePath.resolve(rawPath)
-        : nodePath.resolve(context.executionCwd, rawPath))
+      ? resolveRequestPath(tool.name, rawPath, context.executionCwd)
       : context.executionCwd;
     const match = resolveWorkspacePath(workspaceScope, candidate, 'read');
     if (!match) return { workspaceScopeVersion: workspaceScope.version };
@@ -66,6 +71,7 @@ export function buildPermissionRequest(
         tool: tool.name,
         details: {
           command: params.command,
+          ...(typeof params.description === 'string' && params.description.trim() ? { description: params.description.trim() } : {}),
           commandRiskLevel: commandRiskOverride ?? commandValidation?.riskLevel,
           commandSecurityFlags: commandValidation?.securityFlags,
           ...sourceAttribution(params.working_directory),
@@ -85,7 +91,7 @@ export function buildPermissionRequest(
         tool: tool.name,
         details: { path: params.file_path, ...sourceAttribution(params.file_path) },
         boundary: {
-          id: getFileBoundaryId(context, params.file_path, false),
+          id: getFileBoundaryId(context, params.file_path, false, tool.name),
           reason: '读取文件内容用于完成当前任务。',
         },
       };
@@ -100,9 +106,9 @@ export function buildPermissionRequest(
           contentLength: (params.content as string)?.length || 0,
           ...sourceAttribution(params.file_path),
         },
-        reasonCode: fileWriteReasonCode(context, params.file_path),
+        reasonCode: fileWriteReasonCode(context, params.file_path, tool.name),
         boundary: {
-          id: getFileBoundaryId(context, params.file_path, true),
+          id: getFileBoundaryId(context, params.file_path, true, tool.name),
           reason: '写入文件内容会修改目标路径。',
         },
       };
@@ -118,9 +124,9 @@ export function buildPermissionRequest(
           final: params.final === true,
           ...sourceAttribution(params.file_path),
         },
-        reasonCode: fileWriteReasonCode(context, params.file_path),
+        reasonCode: fileWriteReasonCode(context, params.file_path, tool.name),
         boundary: {
-          id: getFileBoundaryId(context, params.file_path, true),
+          id: getFileBoundaryId(context, params.file_path, true, tool.name),
           reason: '追加内容会修改目标路径。',
         },
       };
@@ -139,9 +145,9 @@ export function buildPermissionRequest(
           newString: editText.newText || undefined,
           ...sourceAttribution(params.file_path),
         },
-        reasonCode: fileWriteReasonCode(context, params.file_path),
+        reasonCode: fileWriteReasonCode(context, params.file_path, tool.name),
         boundary: {
-          id: getFileBoundaryId(context, params.file_path, true),
+          id: getFileBoundaryId(context, params.file_path, true, tool.name),
           reason: '编辑操作会修改目标文件内容。',
         },
       };
@@ -217,8 +223,9 @@ export function buildPermissionRequest(
 export function fileWriteReasonCode(
   context: PermissionRequestBuilderContext,
   rawPath: unknown,
+  toolName?: string,
 ): PermissionRequestReason | undefined {
-  return getFileBoundaryId(context, rawPath, true) === 'file.external_write'
+  return getFileBoundaryId(context, rawPath, true, toolName) === 'file.external_write'
     ? PermissionRequestReason.FileWriteOutsideWorkspace
     : undefined;
 }
@@ -227,14 +234,13 @@ export function getFileBoundaryId(
   context: PermissionRequestBuilderContext,
   rawPath: unknown,
   isWrite: boolean,
+  toolName?: string,
 ): PermissionBoundaryId {
   const filePath = typeof rawPath === 'string' ? rawPath : '';
   if (!filePath) return isWrite ? 'file.project_write' : 'file.project_read';
 
   const workspace = context.runtimeWorkspace;
-  const resolvedPath = nodePath.isAbsolute(filePath)
-    ? nodePath.resolve(filePath)
-    : nodePath.resolve(context.executionCwd, filePath);
+  const resolvedPath = resolveRequestPath(toolName ?? '', filePath, context.executionCwd);
   const match = context.runContext?.workspaceScope
     ? resolveWorkspacePath(context.runContext.workspaceScope, resolvedPath, isWrite ? 'read_write' : 'read')
     : undefined;

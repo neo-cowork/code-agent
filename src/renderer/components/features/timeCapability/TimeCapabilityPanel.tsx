@@ -14,6 +14,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { CronJobDefinition } from '@shared/contract';
+import { stripCronModelHttpStatus } from '@shared/utils/cronFailureClassification';
 import {
   IPC_DOMAINS,
   type ConnectorStatusSummary,
@@ -382,7 +383,7 @@ const TimeCapabilityPanel: React.FC = () => {
           <div className="truncate text-sm font-medium text-zinc-100">{displayName}</div>
           <div className="mt-1 truncate text-xs text-zinc-500">{scheduleSummary} · {formatActionSummary(job, language)}</div>
           {options?.showError && latest?.error && (
-            <div className="mt-1 line-clamp-2 text-xs text-badge-danger">{latest.error}</div>
+            <div className="mt-1 line-clamp-2 text-xs text-badge-danger">{stripCronModelHttpStatus(latest.error)}</div>
           )}
         </div>
         <div className="text-xs text-zinc-400">
@@ -448,7 +449,7 @@ const TimeCapabilityPanel: React.FC = () => {
               <Metric label="活跃任务" value={String(stats?.activeJobs ?? activeJobs.length)} />
               <Metric label="全部任务" value={String(stats?.totalJobs ?? jobs.length)} />
               <Metric label="失败任务" value={String(failedJobs.length)} tone={failedJobs.length > 0 ? 'error' : 'neutral'} />
-              <Metric label="成功率" value={`${(stats?.successRate ?? 0).toFixed(0)}%`} />
+              <Metric label="成功率" value={`${(stats?.outcomeSuccessRate ?? stats?.successRate ?? 0).toFixed(0)}%`} />
             </div>
 
             {error && (

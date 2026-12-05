@@ -24,6 +24,7 @@ import type {
   ToolExecutionResult,
 } from '../types';
 import { hasProtocolTool, resolveProtocolTool } from '../protocolToolRegistration';
+import { permissionDenialError } from '../toolPermissionClassification';
 import { sameToolName } from '../toolNames';
 import { getActiveRunTraceContext } from '../../telemetry/runTraceContext';
 import { buildTerminalApprovalPreview } from '../modules/terminal/terminalApprovalPreview';
@@ -152,7 +153,9 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     deniedToolNames: legacy?.deniedToolNames as readonly string[] | undefined,
     allowedToolNames: legacy?.allowedToolNames as readonly string[] | undefined,
     foregroundToolFace: legacy?.foregroundToolFace === true ? true : undefined,
+    foregroundAutoMcpServerIds: input.legacyCtx.foregroundAutoMcpServerIds,
     requestToolNames: legacy?.requestToolNames as readonly string[] | undefined,
+    channelGuest: input.legacyCtx.channelGuest,
     skillDiscoveryService: legacy?.skillDiscoveryService,
     telemetryCollector: legacy?.telemetryCollector,
     neoTag: input.legacyCtx.neoTag,
@@ -270,6 +273,7 @@ export function buildCanUseToolFromLegacy(
         ...(requestHint?.reasonCode ? { reasonCode: requestHint.reasonCode } : {}),
         dangerLevel: requestHint?.dangerLevel,
         decisionTrace: requestHint?.decisionTrace as never,
+        ...(requestHint?.origin ? { origin: requestHint.origin } : {}),
         ...(requestHint?.ledgerRecordedByChild ? { ledgerRecordedByChild: true } : {}),
       };
       const allowed = await legacyCtx.requestPermission(permissionRequest);
@@ -281,7 +285,9 @@ export function buildCanUseToolFromLegacy(
           }
         : {
             allow: false,
-            reason: reason ?? 'denied by user',
+            reason: ask && !ask.approved && ask.denialSource === 'no-approval-ui'
+              ? ask.message ?? permissionDenialError(requestedToolName, 'no-approval-ui').modelText
+              : reason ?? 'denied by user',
             ...(ask && !ask.approved && ask.denialSource ? { denialSource: ask.denialSource } : {}),
           };
     } catch (err) {

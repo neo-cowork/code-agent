@@ -11,7 +11,7 @@ import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { useI18n } from '../../../../hooks/useI18n';
 import { interpolatePlural } from '../../../../i18n/interpolate';
-import { SETTINGS_TAB_IDS, type SettingsTab } from '../../../../utils/settingsTabs';
+import { isAdminSettingsTab, SETTINGS_TAB_IDS, type SettingsTab } from '../../../../utils/settingsTabs';
 import {
   recordStreamingPerformanceCounter,
   recordStreamingPerformanceTiming,
@@ -417,6 +417,7 @@ const SYSTEM_TAG_PATTERNS = [
   // host 为保住流式 partial 写入正文尾部的内部终止标记。落库格式不动，所有新旧会话
   // 都在渲染层剥离，避免运行时协议串作为助手正文上屏。
   /\[cancelled\]/gi,
+  /\[approval-withdrawn\]/gi,
   /\[未完成\s*[—-]\s*切换会话中断\]/g,
   /<critical-warning>[\s\S]*?<\/critical-warning>/g,
   /<duplicate-call-warning>[\s\S]*?<\/duplicate-call-warning>/g,
@@ -542,7 +543,7 @@ export const IACTNavCard: React.FC<{ href: string; children: React.ReactNode }> 
       title = '打开会话';
       onClick = () => { void useSessionStore.getState().switchSession(arg); };
     }
-  } else if (head === 'settings' && (SETTINGS_TAB_IDS as readonly string[]).includes(arg)) {
+  } else if (head === 'settings' && (SETTINGS_TAB_IDS as readonly string[]).includes(arg) && !isAdminSettingsTab(arg as SettingsTab)) {
     Icon = Settings;
     title = '打开设置';
     onClick = () => { useAppStore.getState().openSettingsTab(arg as SettingsTab); };
@@ -569,6 +570,7 @@ export const IACTNavCard: React.FC<{ href: string; children: React.ReactNode }> 
 // neo:// 是自定义 scheme，react-markdown 默认 urlTransform 白名单仅 http/https/mailto/xmpp，
 // 会把 neo:// 剥成空 href 导致卡片不渲染；放行 neo://，其余仍走默认净化（实现见 MarkdownCore）。
 const NEO_URL_SCHEMES = ['neo://'];
+const FILE_ACTION_HREF_PREFIXES = ['!open:', '!open?', '!preview:', '!preview?'];
 
 const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
   markdownCore,
@@ -621,6 +623,7 @@ const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
       math
       breaks
       allowSchemes={NEO_URL_SCHEMES}
+      allowHrefPrefixes={FILE_ACTION_HREF_PREFIXES}
       components={offsetComponents}
     />
   );
@@ -682,6 +685,7 @@ function MarkdownContent({
           math
           breaks
           allowSchemes={NEO_URL_SCHEMES}
+          allowHrefPrefixes={FILE_ACTION_HREF_PREFIXES}
           components={components}
         />
       );

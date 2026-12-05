@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentEvent, Message, ToolResult } from '../../../shared/contract';
-import type { EnvAssistNotice } from '../../../shared/contract/envAssist';
+import { isModelEnvBlockerClass, type EnvAssistNotice } from '../../../shared/contract/envAssist';
 import { peekEnvBlockedNote } from '../../agent/runtime/envBlockedNotes';
 import { emitExternalAgentEvent } from '../../services/agentEngine/agentEngineEventSink';
 import { getDatabase } from '../../services/core/databaseService';
@@ -14,16 +14,30 @@ import { canRequestEnvGrant } from './shellBridge/client';
 import { followRuntimeInstall, holdForRuntimeInstall, isRuntimeNotice, watchOfflineRuntimeCard, runtimeBlockerFor, runtimeModelGuidance, runtimeNoticeFor } from './runtimeNotice';
 import { queueNoticeWrite } from './noticeWriteQueue';
 
+function permissionModelInstruction(notice: EnvAssistNotice): string {
+  if (notice.sentenceKey === 'env.sentence.filesDelete') {
+    return notice.action?.kind === 'open_settings_pane'
+      ? "The card has an Open Files and Folders settings button. In one short sentence in the user's language, tell them to use that button to open Files and Folders in System Settings, allow Neo there, then retry the deletion. Do not claim you will check or continue on your own."
+      : "The card has no button because opening settings is unavailable here. In one short sentence in the user's language, tell them to open System Settings on the Mac, go to Privacy & Security > Files and Folders, allow Neo there, then retry the deletion. Do not claim a button is available.";
+  }
+  // Runs that cannot park need the user to ask again after granting access.
+  return notice.action
+    ? "The card has an allow button. In one short sentence in the user's language, tell them to allow it with that button on the card and then ask again. Do not claim you will check or continue on your own. Do not suggest a different authorization route."
+    : "The card has no button because opening settings is unavailable here. In one short sentence in the user's language, explain that permission must be granted on the desktop and then ask again. Do not claim a button is available.";
+}
+
 /** Both production tool executors pass here before observing or returning a failed result. */
 export async function publishEnvAssistToolNotice(input: {
   toolName: string; result: Pick<ToolResult, 'success' | 'error' | 'output' | 'metadata'>; sessionId: string; runId?: string;
   modelResult?: Pick<ToolResult, 'success' | 'error' | 'output' | 'metadata'>;
   parkedToolCallId?: string;
+  prepareParkedToolCallId?: (notice: EnvAssistNotice) => Promise<string | undefined>;
+  allowGrantedCuaFallback?: (pane: 'screenCapture' | 'accessibility') => boolean;
   onEvent: (event: AgentEvent) => void;
   /** The call's own abort signal: a run that waits for a runtime install stops waiting when it fires. */
   signal?: AbortSignal;
-}): Promise<void> {
-  if (!input.runId) return;
+}): Promise<EnvAssistNotice | null> {
+  if (!input.runId) return null;
   // A cua denial is attributed to the helper app's identity, so ask the helper (passively) which pane it lacks.
   const cuaTool = parseCuaToolName(input.toolName);
   const cuaPermissions = !input.result.success && cuaTool !== null && cuaTool !== 'check_permissions'
@@ -47,9 +61,10 @@ export async function publishEnvAssistToolNotice(input: {
       resume: { mode: 'auto' },
       updatedAt: Date.now(),
     }
-    : classifyEnvBlocker({ ...input, runId: input.runId, cuaPermissions });
-  if (!notice) return;
-  if (input.parkedToolCallId) notice.parkedToolCallId = input.parkedToolCallId;
+    : classifyEnvBlocker({ ...input, runId: input.runId, cuaPermissions, allowGrantedCuaFallback: input.allowGrantedCuaFallback });
+  if (!notice) return null;
+  const parkedToolCallId = input.parkedToolCallId ?? await input.prepareParkedToolCallId?.(notice);
+  if (parkedToolCallId) notice.parkedToolCallId = parkedToolCallId;
   // Diagnostics remain in the connector's host log. Neither events nor model input get the raw error.
   const needsSettingsPane = Boolean(notice.action?.payload && 'pane' in notice.action.payload);
   if (needsSettingsPane && !canOpenEnvSettings()) { notice.phase = 'unsupported'; delete notice.action; }
@@ -69,11 +84,7 @@ export async function publishEnvAssistToolNotice(input: {
     : [
       'Model guidance (not user copy): A permission card has already been shown to the user.',
       'Do not repeat or quote this guidance, error text, tool names, commands, or internal status labels, including in a delegated summary.',
-      // Only runs that cannot park reach this text (a parked calendar run never shows it to the model), and nothing
-      // resumes them: the honest follow-up is asking again. The card closes itself once granted.
-      notice.action
-        ? "The card has an allow button. In one short sentence in the user's language, tell them to allow it with that button on the card and then ask again. Do not claim you will check or continue on your own. Do not suggest a different authorization route."
-        : "The card has no button because opening settings is unavailable here. In one short sentence in the user's language, explain that permission must be granted on the desktop and then ask again. Do not claim a button is available.",
+      permissionModelInstruction(notice),
     ].join(' ');
   input.result.output = undefined;
   input.result.metadata = { envAssist: notice };
@@ -89,6 +100,7 @@ export async function publishEnvAssistToolNotice(input: {
       if (input.modelResult) Object.assign(input.modelResult, { error: guidance });
     }
   }
+  return notice;
 }
 
 export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (event: AgentEvent) => void): Promise<void> {
@@ -99,7 +111,7 @@ export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (
     const open = isRuntimeNotice(notice) ? ['needs_user', 'fixing'] : ['needs_user'];
     const live = (open.includes(notice.phase) || notice.class === 'offline') ? messages.findLast((m) => {
       const candidate = m.metadata?.envAssist;
-      if (notice.class === 'offline') return candidate?.phase === notice.phase && candidate.class === notice.class && candidate.target?.id === notice.target?.id && candidate.runId === notice.runId;
+      if (isModelEnvBlockerClass(notice.class)) return candidate?.phase === notice.phase && candidate.class === notice.class && candidate.target?.id === notice.target?.id && candidate.runId === notice.runId;
       return candidate?.phase !== undefined && (open.includes(candidate.phase) || (notice.class === 'login_expired' && candidate.phase === 'unconfirmed')) && candidate.class === notice.class && candidate.target?.id === notice.target?.id;
     }) : undefined;
     let persisted = live ?? messages.find((m) => m.id === `env-assist:${notice.id}`);
@@ -111,37 +123,63 @@ export async function publishEnvAssistNotice(notice: EnvAssistNotice, onEvent: (
       notice.id = `${notice.runId}|${notice.class}|${randomUUID()}|${notice.target?.id ?? ''}`;
       persisted = undefined;
     }
+    const previous = persisted?.metadata?.envAssist;
+    if (previous?.runId === notice.runId && previous.sentenceKey === 'env.sentence.filesDelete'
+      && notice.sentenceKey === 'env.sentence.files') {
+      notice.sentenceKey = previous.sentenceKey;
+    }
     const messageId = `env-assist:${notice.id}`;
     const message: Message = {
       id: messageId, role: 'assistant', content: '', timestamp: persisted?.timestamp ?? notice.updatedAt,
       metadata: { ...persisted?.metadata, envAssist: notice },
     };
     await manager.addMessageToSession(notice.sessionId, message);
-    if (!persisted || notice.class === 'offline' || (live && notice.id !== computedId)) {
+    if (!persisted || notice.class === 'offline'
+      || (live && (notice.id !== computedId || live.metadata?.envAssist?.parkedToolCallId !== notice.parkedToolCallId))
+      || (notice.sentenceKey === 'env.sentence.filesDelete' && previous?.sentenceKey !== notice.sentenceKey)) {
       onEvent({ type: 'env_assist_notice', data: notice });
     }
     if (!persisted) onEvent({ type: 'message', data: message });
   });
 }
 
-/** Once a probe reads granted: the card's persisted copy becomes "done" (survives reload) and open windows update live. */
-export async function resolveEnvAssistNotice(notice: EnvAssistNotice, now = Date.now()): Promise<void> {
-  await queueNoticeWrite(notice, () => writeResolved(notice, now));
+/** Once a probe reads granted (or a model switch is confirmed): persist "done" and broadcast live. */
+export async function resolveEnvAssistNotice(
+  notice: EnvAssistNotice,
+  now = Date.now(),
+  options?: { doneKey?: string; sentenceParams?: Record<string, string | number> },
+): Promise<EnvAssistNotice | undefined> {
+  let resolvedCopy: EnvAssistNotice | undefined;
+  await queueNoticeWrite(notice, async () => {
+    resolvedCopy = await writeResolved(notice, now, options);
+  });
+  return resolvedCopy;
 }
 
-async function writeResolved(notice: EnvAssistNotice, now: number): Promise<void> {
+async function writeResolved(
+  notice: EnvAssistNotice,
+  now: number,
+  options?: { doneKey?: string; sentenceParams?: Record<string, string | number> },
+): Promise<EnvAssistNotice | undefined> {
   const manager = getSessionManager();
   const messageId = `env-assist:${notice.id}`;
   const persisted = (await manager.getMessages(notice.sessionId)).find((m) => m.id === messageId);
-  if (!persisted) return;
+  if (!persisted) return undefined;
   const current = persisted.metadata?.envAssist;
   if (!current || (current.class === 'offline' ? current.phase !== 'fixing' : current.phase !== 'needs_user' && current.phase !== 'unconfirmed')) return;
   const { action: _action, ...rest } = current;
   const doneKey = current.class === 'offline' ? 'env.offline.resolved'
     : current.class === 'login_expired' ? 'env.done.loginExpired' : `env.done.${current.target?.id ?? ''}`;
-  const resolved: EnvAssistNotice = { ...rest, phase: 'resolved', doneKey, updatedAt: now };
+  const resolved: EnvAssistNotice = {
+    ...rest,
+    phase: 'resolved',
+    doneKey: options?.doneKey ?? doneKey,
+    ...(options?.sentenceParams ? { sentenceParams: { ...current.sentenceParams, ...options.sentenceParams } } : {}),
+    updatedAt: now,
+  };
   await manager.addMessageToSession(notice.sessionId, { ...persisted, metadata: { ...persisted.metadata, envAssist: resolved } });
   emitExternalAgentEvent(notice.sessionId, { type: 'env_assist_notice', data: resolved });
+  return resolved;
 }
 
 /** Sign-in was cancelled or timed out: persist honest unconfirmed copy with Retry + secondary skip. */

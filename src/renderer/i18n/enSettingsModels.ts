@@ -569,6 +569,7 @@ export const enSettingsModels = {
           connectionFailed: 'Connection failed',
           connecting: 'Connecting',
           notConnected: 'Not connected',
+          registrationRejected: "This service doesn't let Neo connect automatically, so it can't be connected from here for now. Use the service's own website or another option it offers.",
         },
         sections: {
           saas: {
@@ -612,6 +613,7 @@ export const enSettingsModels = {
         unknownError: 'Unknown error',
         addServerSuccessPrefix: 'Server "',
         addServerSuccessSuffix: '" added',
+        returnToConnector: "Back on Connectors — {name}'s card is right here.",
         addServerFailed: 'Failed to add server',
       },
       trustSummary: {
@@ -630,6 +632,12 @@ export const enSettingsModels = {
         noServersConfigured: 'No MCP servers configured yet',
         installing: 'Connecting...',
         cancelling: 'Cancelling...',
+        enableRemoteWaiting: 'If a sign-in page opens in your browser, sign in there to finish connecting.',
+        enableSignInWaiting: 'Finish signing in in your browser. The connector will turn on automatically.',
+        enableSignInIncomplete: 'Sign-in was not completed, so the connector is still off.',
+        enableSignInRetry: 'Sign in',
+        enabledToolCountOne: '1 tool available',
+        enabledToolCount: '{count} tools available',
         cancelInstall: 'Cancel connection',
         refreshing: 'Refreshing...',
         refreshFromCloud: 'Refresh external tools config from cloud',

@@ -19,11 +19,12 @@ import {
 } from '../../../services/delegation/delegationAdmission';
 import { deriveActionFingerprint, deriveSubmissionKey, delegationTargetIdentity } from '../../../services/delegation/delegationKeys';
 import { projectSessionCandidates, resolveCandidateRef } from '../../../services/delegation/delegationCandidates';
-import { evaluateClarifyAnswer, evaluateClarifyGuard, type ClarifyGuardRule } from '../../../services/delegation/delegationClarifyGuard';
-import { askUserQuestionAnswerMark, askUserQuestionAnswersSince } from '../planning/askUserQuestionReplay';
+import { answerSpeaksToTarget, evaluateClarifyAnswer, evaluateClarifyGuard, type ClarifyGuardRule } from '../../../services/delegation/delegationClarifyGuard';
+import { askUserQuestionAnswerEntriesSince, askUserQuestionAnswerMark, forgetAskUserQuestionReplay } from '../planning/askUserQuestionReplay';
 import { getDelegationCandidateSecret, getDelegationToolRuntime, readOriginUserMessage, workspaceWithinRoots } from '../../../services/delegation/delegationToolRuntime';
 import { isCrossSessionDelegationEnabled } from '../../../services/delegation/crossSessionDelegationFlag';
 import { withSettingsPermissionDefault } from '../../../permissions/modes';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { createLogger } from '../../../services/infra/logger';
 import { trackNode } from '../../../observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../../shared/observability/posthog-events';
@@ -198,7 +199,7 @@ async function buildSnapshot(
 // 守卫已在本轮拒绝过的发起轮：key = 发起会话 + 发起轮身份，value = 拒绝时刻的作答流水 mark + 规则名。
 // 用户通过 AskUserQuestion 作答后（答案是工具输出，不是 messages 行），同一轮的重试不能再被
 // 同一条原始消息拒绝，否则本轮永远委托不出去。放行证据只认「拒绝之后真的有一次完整作答」
-// （askUserQuestionAnswersSince，来自作答记录路径；跳过/无界面/残缺答案走不到），并且答案
+// （askUserQuestionAnswerEntriesSince，来自作答记录路径；跳过/无界面/残缺答案走不到），并且答案
 // 文本必须点到这次要发的会话（evaluateClarifyAnswer）。没作答、点了别家、答案无关都继续拒。
 const clarificationAsked = new Map<string, { mark: number; rule: ClarifyGuardRule; supersededMark?: number }>();
 const CLARIFICATION_TRACK_LIMIT = 256;
@@ -242,13 +243,18 @@ function clarifyGuardRejection(
     asked?.supersededMark !== undefined && currentMark > asked.supersededMark
       ? asked.supersededMark
       : (asked?.mark ?? 0);
-  const answers = askUserQuestionAnswersSince(ctx.sessionId, scope, effectiveMark);
+  const entries = askUserQuestionAnswerEntriesSince(ctx.sessionId, scope, effectiveMark);
   let verdict = evaluateClarifyGuard({ action: call.action, candidates: guardCandidates, chosenIndex, userMessage });
   if (verdict.kind === 'proceed') return null;
   // 没任务内容（vague_task_text）只认「守卫拒绝之后」的作答，无关的早先作答不算。
-  const answerConsulted = answers.length > 0 && (asked !== undefined || verdict.rule !== 'vague_task_text');
+  const answerConsulted = entries.length > 0 && (asked !== undefined || verdict.rule !== 'vague_task_text');
   if (answerConsulted) {
-    verdict = evaluateClarifyAnswer({ rule: asked?.rule ?? verdict.rule, action: call.action, candidates: guardCandidates, chosenIndex, answerText: answers.join('\n') });
+    // 最近一次说到目标的作答算数：之后答的无关问题（如「好」）不盖掉它，之后改选别的会话则以新选择为准。都没说到目标就看最近一次。
+    const action = call.action;
+    const textOf = (entry: (typeof entries)[number]) => entry.answers.join('\n');
+    const decisive = entries.findLast((entry) => answerSpeaksToTarget({ action, candidates: guardCandidates, answerText: textOf(entry) }))
+      ?? entries[entries.length - 1];
+    verdict = evaluateClarifyAnswer({ rule: asked?.rule ?? verdict.rule, action, candidates: guardCandidates, chosenIndex, answerText: textOf(decisive) });
     if (verdict.kind === 'proceed') {
       clarificationAsked.delete(turnKey);
       logger.info('[DelegateSession] clarify guard passed: the user answered a clarification question in this turn and the answer matches the target');
@@ -257,6 +263,8 @@ function clarifyGuardRejection(
     if (verdict.reason === 'non_single_answer') {
       if (!asked && clarificationAsked.size >= CLARIFICATION_TRACK_LIMIT) clarificationAsked.delete(clarificationAsked.keys().next().value as string);
       clarificationAsked.set(turnKey, { mark: effectiveMark, rule: asked?.rule ?? verdict.rule, supersededMark: currentMark });
+      // 要模型重问单选：撤掉被拒那次作答的同问回放，否则模型照原文重问会直接拿回旧答案、不弹卡，守卫一直拒。
+      forgetAskUserQuestionReplay(ctx.sessionId, scope, decisive.seq);
     }
   }
   // 作答后仍被拒（点了别家）不推进 mark：用户已经答过的那次作答，对之后改对的重试仍然有效。
@@ -342,6 +350,7 @@ async function admissionFor(
     originTurnId: originTurnIdOf(ctx),
     action: call.action,
     targetIdentity,
+    actionFingerprint: deriveActionFingerprint({ action: call.action, targetIdentity, content: call.content ?? '', attachmentRefs: [] }),
   })) : null;
   const snapshot = await buildSnapshot(call, ctx, runtime, targetSessionId, projection, call.action === 'create_new' ? ctx.workspaceScope?.primaryRoot ?? ctx.workspace : undefined, existing ? {
     delegationId: existing.delegationId,
@@ -403,7 +412,7 @@ async function runDelegateSession(
       return reusedReceipt(admission.result.delegationId, runtime);
     }
     if (call.action === 'stop' || call.action === 'resume' || call.action === 'correct') {
-      return executeChain(call, admission.row ?? null, ctx, runtime);
+      return executeChain(call, admission.row ?? null, admission.result.submissionKey, ctx, runtime);
     }
     if (admission.result.kind !== 'admitted' || !admission.snapshot) return rejection('invalid_call', 'admission did not produce a delegation');
     return executeNewDelegation(call, admission as AdmittedOutcome, ctx, runtime);
@@ -424,7 +433,7 @@ async function executeNewDelegation(
   const target = runtime.getSessionRow(targetId);
   // create_new 的会话名：任务文本压成的确定性短主题，侧栏标题（下方 createSession）
   // 与回执 targetName 共用同一值，只算一次；delegate_existing 的回执名仍是目标会话标题。
-  const delegatedTitle = call.action === 'create_new' ? deriveDelegatedSessionTitle(call.content) : '';
+  const delegatedTitle = call.action === 'create_new' ? deriveDelegatedSessionTitle(call.content, getHostUiLocale()) : '';
   const targetName = target?.title ?? (delegatedTitle || 'session');
   const envelope: ConversationEnvelope = {
     content: call.content ?? '',
@@ -450,7 +459,7 @@ async function executeNewDelegation(
     if (!modelConfig) return rejection('invalid_call', 'create_new requires a host model configuration');
     await manager.createSession(withSettingsPermissionDefault({
       id: targetId,
-      title: delegatedTitle || 'Delegated session',
+      title: delegatedTitle,
       modelConfig,
       workingDirectory: ctx.workspaceScope?.primaryRoot ?? ctx.workspace,
       commit: (write: () => void) => { committed = commitDelegation(db, input, write); },
@@ -459,9 +468,7 @@ async function executeNewDelegation(
     committed = commitDelegation(db, input);
   }
   if (!committed) return rejection('target_unavailable', 'delegation transaction did not commit');
-  // rework r2：同轮并行提交撞 submission_key 且指纹不同（G4 的竞态形态）——
-  // 新正文没有入队，绝不能回 status:active 的成功回执，否则第二个任务被静默
-  // 丢弃且模型不会重试。与非竞态 G4 拒绝保持同一形状。
+  // A ledger key collision must never acknowledge a payload that was not enqueued.
   if (committed.kind === 'idempotency_conflict') {
     return rejection('idempotency_conflict', 'same submission key with a different payload');
   }
@@ -473,6 +480,7 @@ async function executeNewDelegation(
 async function executeChain(
   call: DelegateSessionCall,
   row: SessionDelegationRecord | null,
+  submissionKey: string,
   ctx: Parameters<ToolHandler['execute']>[1],
   runtime: ReturnType<typeof getDelegationToolRuntime>,
 ): Promise<ToolResult<string>> {
@@ -529,7 +537,6 @@ async function executeChain(
     const newTarget = row.targetSessionId;
     const target = runtime.getSessionRow(newTarget);
     const targetIdentity = `session:${newTarget}`;
-    const submissionKey = deriveSubmissionKey({ originSessionId: ctx.sessionId, originTurnId: originTurnIdOf(ctx), action: 'correct', targetIdentity: `delegation:${row.delegationId}` });
     // The new queue row is a normal delegate_existing delivery; its stored
     // disposition must match the fingerprint used by K1C at delivery time.
     const actionFingerprint = deriveActionFingerprint({ action: 'delegate_existing', targetIdentity, content: call.content, attachmentRefs: [] });
@@ -549,6 +556,7 @@ async function executeChain(
     if (committed.kind === 'idempotency_conflict') {
       return rejection('idempotency_conflict', 'same submission key with a different payload');
     }
+    if (committed.kind === 'supersede_inactive') return rejection('invalid_call', 'correct requires an active delegation', 'chain');
     if (committed.kind === 'reused') return reusedReceipt(committed.delegationId, runtime);
     runtime.notifyEnqueued(newTarget);
     return successfulOutput({ targetSessionId: newTarget, delegationId: committed.delegationId, targetName: target?.title ?? 'session', status: 'active', queuedAhead: 0 });

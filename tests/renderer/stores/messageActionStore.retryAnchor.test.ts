@@ -265,4 +265,35 @@ describe('regenerate 的重试锚点', () => {
 
     expect(send).not.toHaveBeenCalled();
   });
+
+  // PR#4339 I1：首字前停下的一轮没有助手消息（开轮前就停，或空草稿随停止被清掉），时间线以这一问收尾。
+  // session.retry 与卡住提示「重试」共用 regenerateLast：越过这一问去找助手消息，会把上一轮已答完的问题重发一遍。
+  it('时间线以没答完的一问收尾时重问这一问，不越过它去重发上一轮', () => {
+    install([
+      { id: 'u-1', role: 'user', content: '问题一', timestamp: 1 },
+      { id: 'a-1', role: 'assistant', content: '回答一', timestamp: 2 },
+      { id: 'u-2', role: 'user', content: '问题二', timestamp: 3 },
+      { id: 'wake', role: 'user', content: 'internal wake input', timestamp: 4, isMeta: true },
+    ]);
+
+    expect(useMessageActionStore.getState().regenerateLast()).toBe(true);
+
+    expect(send.mock.calls).toEqual([['问题二']]);
+  });
+
+  it('一问收尾、但这一轮还在跑时同样不重发', () => {
+    useSessionStore.setState({
+      currentSessionId: 'session-running',
+      runningSessionIds: new Set(['session-running']),
+    } as never);
+    install([
+      { id: 'u-1', role: 'user', content: '问题一', timestamp: 1 },
+      { id: 'a-1', role: 'assistant', content: '回答一', timestamp: 2 },
+      { id: 'u-2', role: 'user', content: '问题二', timestamp: 3 },
+    ]);
+
+    useMessageActionStore.getState().regenerateLast();
+
+    expect(send).not.toHaveBeenCalled();
+  });
 });

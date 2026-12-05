@@ -265,10 +265,19 @@ function activeToolFromContext(record: SubagentContextRecord): string | undefine
   return tools && tools.length > 0 ? tools[tools.length - 1] : undefined;
 }
 
+function toolFailedCallIds(messages: SubagentContextRecord['messages']): Set<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    for (const result of message.toolResults ?? []) if (result.success === false) ids.add(result.toolCallId);
+  }
+  return ids;
+}
+
 function lastToolStepFromContext(record: SubagentContextRecord) {
   const tool = activeToolFromContext(record);
   if (!tool) return undefined;
 
+  const failedCallIds = toolFailedCallIds(record.messages);
   for (let messageIndex = record.messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = record.messages[messageIndex];
     const calls = message.toolCalls ?? [];
@@ -286,6 +295,7 @@ function lastToolStepFromContext(record: SubagentContextRecord) {
         ...(description ? { description } : {}),
         ...(isBash ? { callId: call.id } : {}),
         ...(isBash && toolNotRunCallIds(record.messages, record.snapshot?.bashSteps).has(call.id) ? { notRun: true } : {}),
+        ...(failedCallIds.has(call.id) ? { failed: true } : {}),
         at: message.timestamp || record.snapshot?.lastUpdated || record.updatedAt,
       };
     }

@@ -104,6 +104,18 @@ describe('failed background row: category reason + matching next step', () => {
       cleanup();
     }
   });
+
+  it.each([
+    ['zh', '原因：项目文件夹“记账”已被替换，请重新选择并确认。'],
+    ['en', 'Reason: Project folder “记账” has been replaced. Re-select and confirm it.'],
+  ] as const)('formats the project-folder reason label in %s', (language, reason) => {
+    const task = failedTask('PROJECT_SOURCE_TRUST:identity_changed:记账', language, { source: 'cron' });
+    const row = renderRow(task, language);
+
+    expect(row.textContent).toContain(reason);
+    expect(row.textContent).not.toContain('PROJECT_SOURCE_TRUST');
+    if (language === 'en') expect(row.textContent).not.toContain('：');
+  });
 });
 
 describe('failed background row: collapsed state hides the raw error, the toggle shows it verbatim', () => {
@@ -183,6 +195,16 @@ describe('rows outside the failure-message branch', () => {
     expect(screen.queryByTestId('task-record-next-step')).toBeNull();
     fireEvent.click(screen.getByTestId('task-record-raw-error-toggle'));
     expect(screen.getByTestId('task-record-raw-error').textContent).toBe('rm: cannot remove export.csv');
+  });
+
+  it.each([['zh', '未完成', '失败'], ['en', 'Incomplete', 'Failed']] as const)('%s: a delete that left the file behind badges %s, other failures keep %s', (language, incomplete, failed) => {
+    renderRow(failedTask('删除没有成功，文件还在', language, {
+      failure: { message: '删除没有成功，文件还在', reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
+    }), language);
+    expect(screen.getByTestId('task-record-status').textContent).toBe(incomplete);
+    cleanup();
+    renderRow(failedTask(TYPE_ERROR, language), language);
+    expect(screen.getByTestId('task-record-status').textContent).toBe(failed);
   });
 
   it('completed and running rows show neither line', () => {

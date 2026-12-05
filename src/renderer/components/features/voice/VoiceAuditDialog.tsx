@@ -15,6 +15,7 @@ import type { VoiceCallSummary, VoiceTokenUsage } from '@shared/contract/voice';
 import { estimateRealtimeVoiceCost } from '@shared/pricing/estimateRealtimeVoiceCost';
 import { useI18n } from '../../../hooks/useI18n';
 import { formatDateTime } from '../../../utils/formatDateTime';
+import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 import { toast } from '../../../hooks/useToast';
 import { Z_LAYERS } from '../../../styles/zLayers';
 import { Modal } from '../../primitives';
@@ -475,7 +476,7 @@ const TimelineContent: React.FC<{ timeline: VoiceCallTimeline }> = ({ timeline }
       </Section>
 
       <Section title={labels.recording} status={recording.status} note={recording.note} count={recording.files?.length}>
-        {recording.dir && <div className="rounded-lg bg-white/[0.025] p-3 text-xs text-zinc-300"><div className="mb-2 flex items-center gap-2"><FileAudio className="h-4 w-4 text-mark-accent" /><span>{labels.recordingDirectory}</span></div><p className="break-all font-mono text-[11px] text-zinc-500">{recording.dir}</p>{recording.files && <ul className="mt-2 space-y-1">{recording.files.map((file) => <li key={file}>{file}</li>)}</ul>}</div>}
+        {recording.dir && <div className="rounded-lg bg-white/[0.025] p-3 text-xs text-zinc-300"><div className="mb-2 flex items-center gap-2"><FileAudio className="h-4 w-4 text-mark-accent" /><span>{labels.recordingDirectory}</span></div><p className="break-all font-mono text-[11px] text-zinc-500">{formatPathForDisplay(recording.dir)}</p>{recording.files && <ul className="mt-2 space-y-1">{recording.files.map((file) => <li key={file}>{file}</li>)}</ul>}</div>}
       </Section>
     </div>
   );

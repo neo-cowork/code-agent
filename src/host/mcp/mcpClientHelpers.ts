@@ -7,13 +7,22 @@ import { CUA_DRIVER_SERVER_NAME } from './types';
 import { CUA_READONLY_TOOLS } from './cuaSessionLock';
 import { isCuaStateV2Enabled } from './cuaStateConfig';
 
+import type { McpAppToolResult } from '../../shared/contract/mcpApp';
+
+export interface McpAppToolCallObserver {
+  beforeCall(): void;
+  onResult(result: Omit<McpAppToolResult, 'isError'> & { isError?: boolean }): void;
+}
+
 export interface MCPToolCallOptions {
+  app?: McpAppToolCallObserver;
   timeoutMs?: number;
   abortSignal?: AbortSignal;
   /** 会话 ID（GAP-009: 超阈值输出落盘到 session 临时目录） */
   sessionId?: string;
   /** Internal capability: only the stateful CUA facade may invoke raw driver tools. */
   cuaStatefulFacade?: boolean;
+  cuaPrivateGoalPayload?: boolean;
   cuaLockScope?: string; // Surface Session owner for input lock and trajectory budget.
 }
 

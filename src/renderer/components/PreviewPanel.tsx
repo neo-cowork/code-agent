@@ -11,6 +11,7 @@ import { useI18n } from '../hooks/useI18n';
 import { formatDateTime } from '../utils/formatDateTime';
 import { createLogger } from '../utils/logger';
 import { isWebMode, copyPathToClipboard } from '../utils/platform';
+import { formatPathForDisplay } from '../utils/formatPathForDisplay';
 import { inlineHtmlAssets } from '../utils/inlineHtmlAssets';
 import { resolveFileUrl } from '../utils/resolveFileUrl';
 import { revealNativePath } from '../services/tauriPluginFacade';
@@ -396,7 +397,7 @@ export function StaticHtmlPreview({
           className="min-h-0 flex-1 border-0"
           title={title}
           sandbox={ARTIFACT_PREVIEW_SANDBOX}
-          allow="fullscreen; gamepad; autoplay"
+          allow="fullscreen *; gamepad; autoplay"
           allowFullScreen
           onLoad={() => {
             setSelection(null);
@@ -718,7 +719,7 @@ export const PreviewPanel: React.FC = () => {
           type="button"
           onClick={() => void handleCopyPath()}
           className="min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-xs text-zinc-400 hover:bg-zinc-700/60 hover:text-zinc-200"
-          title={previewFilePath ?? activeTab.title}
+          title={previewFilePath ? formatPathForDisplay(previewFilePath) : (previewFilePath ?? activeTab.title)}
           aria-label={pv.copyPath}
         >
           {isVirtual || !previewFilePath
@@ -732,7 +733,7 @@ export const PreviewPanel: React.FC = () => {
             testId="preview-publish-state"
           />
         )}
-        {!isVirtual && publishInfo && (
+        {!isVirtual && publishInfo && (followEntry || activeTab.deliverableStatus || publishInfo.publishedVersions.length > 0) && (
           <div className="relative" ref={versionsRef}>
             <button /* ds-allow:button: 标题旁徽记本身即版本切换热区 */
               type="button"

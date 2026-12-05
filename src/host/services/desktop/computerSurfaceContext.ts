@@ -1,6 +1,8 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import type { ComputerSurfaceSnapshot } from '../../../shared/contract/desktop';
+import { ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS } from '../../../shared/constants/envAssist';
+import { checkSystemEventsRead, TELL_SYSTEM_EVENTS, type SystemEventsReadConsent } from './systemEventsReadGuard';
+import { SYSTEM_EVENTS_NOT_GRANTED, type ComputerSurfaceSnapshot } from '../../../shared/contract/desktop';
 import {
   formatExecError,
   getExecStdout,
@@ -10,17 +12,22 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-type ComputerSurfaceWindowContext = Pick<ComputerSurfaceSnapshot, 'appName' | 'windowTitle'>;
+type ComputerSurfaceWindowContext = Pick<ComputerSurfaceSnapshot, 'appName' | 'windowTitle' | 'windowReadCode'>;
 
 export interface ComputerSurfaceProcessStatus {
   running: boolean | null;
+  windowReadCode?: typeof SYSTEM_EVENTS_NOT_GRANTED;
   permissionDenied?: boolean;
   error?: string;
 }
 
-export async function getComputerSurfaceProcessStatus(targetApp: string): Promise<ComputerSurfaceProcessStatus> {
+export async function getComputerSurfaceProcessStatus(targetApp: string, consent?: SystemEventsReadConsent): Promise<ComputerSurfaceProcessStatus> {
   if (process.platform !== 'darwin') {
     return { running: null };
+  }
+
+  if (!(await checkSystemEventsRead(consent)).allowed) {
+    return { running: null, windowReadCode: SYSTEM_EVENTS_NOT_GRANTED };
   }
 
   try {
@@ -30,7 +37,7 @@ export async function getComputerSurfaceProcessStatus(targetApp: string): Promis
       '-e',
       'set targetApp to item 1 of argv',
       '-e',
-      'tell application "System Events"',
+      TELL_SYSTEM_EVENTS,
       '-e',
       'if exists application process targetApp then return "running"',
       '-e',
@@ -61,21 +68,36 @@ export async function getComputerSurfaceProcessStatus(targetApp: string): Promis
   }
 }
 
-export async function getFrontmostComputerSurfaceContext(): Promise<ComputerSurfaceWindowContext> {
+async function getFrontmostAppName(): Promise<string | null> {
+  try {
+    const options = { timeout: ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS };
+    const front = getExecStdout(await execFileAsync('lsappinfo', ['front'], options)).trim();
+    if (!front) return null;
+    const info = getExecStdout(await execFileAsync('lsappinfo', ['-all', 'info', '-only', 'name', front], options));
+    return info.match(/"LSDisplayName"="(.*?)"(?=\s*[,}])/)?.[1] || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getFrontmostComputerSurfaceContext(consent?: SystemEventsReadConsent): Promise<ComputerSurfaceWindowContext> {
   if (process.platform !== 'darwin') {
     return {};
+  }
+  if (!(await checkSystemEventsRead(consent)).allowed) {
+    return { appName: await getFrontmostAppName(), windowTitle: null, windowReadCode: SYSTEM_EVENTS_NOT_GRANTED };
   }
 
   try {
     const stdout = getExecStdout(await execFileAsync('osascript', [
       '-e',
-      'tell application "System Events" to set frontApp to first application process whose frontmost is true',
+      `${TELL_SYSTEM_EVENTS} to set frontApp to first application process whose frontmost is true`,
       '-e',
-      'tell application "System Events" to set appName to name of frontApp',
+      `${TELL_SYSTEM_EVENTS} to set appName to name of frontApp`,
       '-e',
-      'tell application "System Events" to set winTitle to ""',
+      `${TELL_SYSTEM_EVENTS} to set winTitle to ""`,
       '-e',
-      'tell application "System Events" to if exists window 1 of frontApp then set winTitle to name of window 1 of frontApp',
+      `${TELL_SYSTEM_EVENTS} to if exists window 1 of frontApp then set winTitle to name of window 1 of frontApp`,
       '-e',
       'return appName & "\n" & winTitle',
     ]));
@@ -89,9 +111,12 @@ export async function getFrontmostComputerSurfaceContext(): Promise<ComputerSurf
   }
 }
 
-export async function getTargetComputerSurfaceContext(targetApp: string): Promise<ComputerSurfaceWindowContext> {
+export async function getTargetComputerSurfaceContext(targetApp: string, consent?: SystemEventsReadConsent): Promise<ComputerSurfaceWindowContext> {
   if (process.platform !== 'darwin') {
     return {};
+  }
+  if (!(await checkSystemEventsRead(consent)).allowed) {
+    return { appName: targetApp, windowTitle: null, windowReadCode: SYSTEM_EVENTS_NOT_GRANTED };
   }
 
   try {
@@ -101,7 +126,7 @@ export async function getTargetComputerSurfaceContext(targetApp: string): Promis
       '-e',
       'set targetApp to item 1 of argv',
       '-e',
-      'tell application "System Events"',
+      TELL_SYSTEM_EVENTS,
       '-e',
       'if not (exists application process targetApp) then return targetApp & "\n"',
       '-e',

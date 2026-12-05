@@ -119,6 +119,8 @@ ssh neo-worker 'LANG=en_US.UTF-8 ~/bin/as-node.sh /bin/zsh -c "export PATH=/opt/
 
   2026-11-22 实测截到的是 Dev 包原生窗口（1200×800，内容与窗口当时显示的会话一致）。坑：`as-node.sh` 起的进程 PATH 很短，不补 PATH 会报 `spawnSync node ENOENT`；截到的是原生窗口，和 `shot`（截 neo-drive 自己那个页面）不是同一个画面，两边打开的会话可以不同。
 
+需要截 macOS 通知中心里的 Agent Neo Dev 系统通知时，按[通知中心截图流程](notification-banner-capture/README.md)使用槽内 Computer Use。
+
 场景 a、b 在 mini 的 Dev 包上实测耗时（2026-11-22，Dev 包 0.33.0，模型 `小米 MiMo/MiMo v2.6 Flash`，经 ssh 跑 `run … --dev`，均 `ok: true`）。两个场景都是先按当前产品流程改过才跑通的，改完后 a 一次跑通；b 的场景文件边跑边改了几版（等待写错、收尾断言收紧），表里是定稿那一版的一次整场结果：
 
 场景 a（重置日历授权 → 问日程 → 批准 → 点系统授权框 → 续做出结果）：

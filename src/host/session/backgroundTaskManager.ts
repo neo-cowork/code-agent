@@ -11,9 +11,12 @@ import { createLogger } from '../services/infra/logger';
 import { getSessionManager, notificationService } from '../services';
 import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { BACKGROUND_NOTIFICATION_TIMEOUTS, BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
+import type { DeletePrivacyFolder } from '../../shared/contract/backgroundTask';
 import type { BackgroundSessionInfo, BackgroundTaskUpdateEvent } from '../../shared/contract/sessionState';
 import { buildSessionTitle, isPlaceholderSessionTitle } from '../../shared/sessionTitlePlaceholder';
 import { hasPendingSessionTitle, waitForPendingSessionTitle } from './pendingSessionTitle';
+import { getConfiguredApplicationRunRegistry } from '../app/applicationRunRegistry';
+import { holdBackgroundSessionOnMove } from './backgroundSettlementHold';
 
 const logger = createLogger('BackgroundTaskManager');
 const UNNAMED_SESSION_TITLE = '未命名会话';
@@ -79,6 +82,12 @@ class BackgroundTaskManager extends EventEmitter {
       type: 'added',
       task: sessionInfo,
     });
+
+    holdBackgroundSessionOnMove(
+      this,
+      sessionId,
+      getConfiguredApplicationRunRegistry()?.hasSession(sessionId) ?? false,
+    );
 
     return true;
   }
@@ -179,6 +188,7 @@ class BackgroundTaskManager extends EventEmitter {
     notificationService.notifyTaskComplete({
       sessionId,
       sessionTitle: task.title,
+      ...(message === BACKGROUND_TASK_CANCELLED ? { code: message } : {}),
       summary: message === BACKGROUND_TASK_CANCELLED
         ? (readUiLanguage() === 'en' ? 'Task stopped' : '任务已停止')
         : message || (readUiLanguage() === 'en' ? 'Task completed' : '任务已完成'),
@@ -194,12 +204,13 @@ class BackgroundTaskManager extends EventEmitter {
    * 失败与完成同一档「默默长跑、终态才冒头」——焦点门不该吞掉失败提醒
    * （2026-10-11 验收：撞 max-step 上限的失败轮无任何提示）。
    */
-  async markFailed(sessionId: string, error?: string, duration?: number, leftoverPaths?: string[]): Promise<void> {
+  async markFailed(sessionId: string, error?: string, duration?: number, leftoverPaths?: string[], deletePrivacyFolder?: DeletePrivacyFolder): Promise<void> {
     const task = this.backgroundSessions.get(sessionId);
     if (task?.status !== 'running') return;
 
     task.status = 'failed';
     if (leftoverPaths) task.leftoverPaths = leftoverPaths;
+    if (deletePrivacyFolder) task.deletePrivacyFolder = deletePrivacyFolder;
     task.completionMessage = error || (readUiLanguage() === 'en' ? 'Task failed' : '任务执行失败');
 
     logger.warn('Background task failed', { sessionId, error });
@@ -236,7 +247,7 @@ class BackgroundTaskManager extends EventEmitter {
     notificationService.notifyTaskComplete({
       sessionId,
       sessionTitle: task.title,
-      ...(error === BACKGROUND_TASK_DELETE_INCOMPLETE ? { code: error } : {}),
+      ...(error === BACKGROUND_TASK_DELETE_INCOMPLETE ? { code: error, deletePrivacyFolder: task.deletePrivacyFolder } : {}),
       summary: error === RUN_ERROR_CODE_MAX_ITERATIONS
         ? backgroundTaskFailureSummary(getHostUiLocale(), 'maxIterations')
         : backgroundTaskFailureSummary(getHostUiLocale(), 'failed', error),

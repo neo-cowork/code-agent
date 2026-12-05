@@ -5,9 +5,10 @@
 // 支持智谱 GLM-4.6V-Flash 视觉分析
 // ============================================================================
 
-import type { Tool, ToolContext, ToolExecutionResult } from '../types';
+import type { Tool, ToolExecutionResult } from '../types';
 import type { BrowserService, BrowserTargetRef } from '../../services/infra/browserService.js';
 import { BrowserPoolBusyError, getBrowserService } from '../../services/infra/browserPool.js';
+import { withBrowserActionPrefetch } from './browserActionPrefetch';
 import { createLogger } from '../../services/infra/logger';
 import { analyzeImageWithVision } from '../../services/desktop/visionAnalysisService';
 import {
@@ -142,7 +143,7 @@ Routing: prefer web_fetch/search for plain reads; use browser_action for login/s
 engine (ADR-041): optional auto|managed|relay (default auto). Explicit managed/relay never silent-switches. managed=Neo isolated browser; relay=user-attached Chrome tab.
 Profile login reuse: list_profiles; import_profile_cookies recognizes the legacy userConfirmed signal but also requires a one-time Host approval bound to profile/domain scope; clear_cookies clears managed profile cookies. Never log cookie values.
 User-operated pages: open a new page for the user with browser_action navigate and engine="managed", not a shell command or OS browser opener. If Neo must continue after the user acts (for example, read a price after sign-in), call wait_for_user, then get_dom_snapshot after Done and finish the remaining task; do not poll for login, ask for a chat reply or finish with keep_result_page. If opening the page is the whole task and Neo has no follow-up work, call keep_result_page and finish; do not call wait_for_user.
-Keep-page requests: when the user says things like 把结果页留给我 / 别关窗口 / 我自己看 / leave it open for me, call keep_result_page (managed engine). Never tell the user the managed window is kept or still open unless keep_result_page succeeded; if it was refused or not called, say plainly the window is closed. On the relay engine keep_result_page is unavailable and the tab simply stays open in the user's own Chrome: say that, and do not claim it was closed.
+Keep-page requests: when the user says things like 把结果页留给我 / 别关窗口 / 我自己看 / leave it open for me, call keep_result_page (managed engine). Never tell the user the managed window is kept or still open unless keep_result_page succeeded; if it was refused or not called, say plainly the window is closed. On the relay engine keep_result_page is unavailable and the tab simply stays open in the user's own Chrome: say that, and do not claim it was closed. A successful keep_result_page is the deliverable. Afterwards, do not resubmit the form, fetch the page with shell commands, or copy or resize screenshots.
 keep_result_page: call once the active page is the final result the user should take over — it closes every other tab and keeps this window open for the user after the run ends (not for relay/unattended runs or the shared personal profile).
 wait_for_user {reason}: when only the user can do the next step in the page (captcha, sign-in, payment confirmation), call this instead of asking in chat and ending the turn. reason = one plain sentence in the user's language (<=120 chars, no URLs/paths/tool names/button names); it is shown to the user with a Done button. It blocks until they press Done, then call get_dom_snapshot before acting. On WAIT_FOR_USER_TIMEOUT end the turn with one plain sentence; do not retry.
 storageState file path: export_storage_state / import_storage_state for CI/scripts.${browserJevStepDescriptionSuffix()}`; },
@@ -322,10 +323,7 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
     required: ['action'],
   }); },
 
-  async execute(
-    params: Record<string, unknown>,
-    context: ToolContext
-  ): Promise<ToolExecutionResult> {
+  execute: withBrowserActionPrefetch(async (params, context, prefetch) => {
     const action = params.action as BrowserActionType;
     const url = params.url as string | undefined;
     const selector = params.selector as string | undefined;
@@ -385,14 +383,15 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
     // adapter may share one physical window among legal owners in the same
     // conversation so user navigation and the agent can continue one page.
     // Legacy callers without a complete owner identity keep the historical path.
+    // The Jev driver bypasses Surface binding and keeps its existing ownership path.
     let browserService: BrowserService;
     try {
-      browserService = useManagedSurface && surfaceIdentity
-        ? managedAdapter.getBrowserService(surfaceIdentity)
-        : getBrowserService(context.agentId);
+      browserService = prefetch(useManagedSurface && surfaceIdentity
+        ? managedAdapter.getBrowserService(surfaceIdentity, { forBinding: action !== 'execute_goal' })
+        : getBrowserService(context.agentId));
     } catch (error) {
       if (error instanceof BrowserPoolBusyError) {
-        return { success: false, error: error.message };
+        return error.toToolResult();
       }
       throw error;
     }
@@ -459,10 +458,6 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
     });
 
     try {
-      // N-FIX-FIX-BROWSER-SECRETREF-HARDEN: the adapter binds a run to the window its
-      // Surface session owns — for a takeover-park claim that window's pool key differs
-      // from this identity's own key, so executeProvider below must run on (and retarget
-      // browserService to) the service the adapter hands over, not the own-key one.
       const executeManagedProviderAction = async (): Promise<ToolExecutionResult> => {
         const loginWallStop = await enforceBrowserLoginWallStop({ browserService, tabId, context });
         if (loginWallStop) return loginWallStop;
@@ -515,7 +510,7 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
           return { success: true, output: `Tab closed: ${tabId}` };
 
         case 'list_tabs': {
-          const tabs = browserService.listTabs();
+          const tabs = await browserService.listLiveTabs();
           if (tabs.length === 0) {
             return { success: true, output: 'No tabs open. Use "launch" and "new_tab" first.' };
           }
@@ -523,12 +518,12 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
           return { success: true, output: `Open tabs:\n${tabList}` };
         }
 
-        case 'switch_tab':
-          if (!tabId) {
-            return { success: false, error: 'tabId required for switch_tab' };
-          }
-          await browserService.switchTab(tabId);
-          return { success: true, output: `Switched to tab: ${tabId}` };
+        case 'switch_tab': {
+          const targetTabId = tabId ?? (typeof params.tabIndex === 'number' ? browserService.listTabs()[params.tabIndex]?.id : undefined);
+          if (!targetTabId) return { success: false, error: 'A valid tab is required to switch tabs' };
+          await browserService.switchTab(targetTabId);
+          return { success: true, output: `Switched to tab: ${targetTabId}` };
+        }
 
         // Navigation
         case 'navigate': {
@@ -729,6 +724,7 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
         }
 
         case 'get_workbench_state': {
+          await browserService.refreshLiveTabMetadata();
           const state = browserService.getSessionState();
           const safeState = summarizeManagedBrowserStateForTool(state);
           return {
@@ -967,5 +963,5 @@ storageState file path: export_storage_state / import_storage_state for CI/scrip
         error: `${errorMessage}\n\n--- Recent Logs ---\n${recentLogs}`,
       }, completedTrace, context), workbenchNotes);
     }
-  },
+  }),
 };

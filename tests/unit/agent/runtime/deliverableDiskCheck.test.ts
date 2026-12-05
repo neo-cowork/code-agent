@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -66,6 +66,11 @@ describe('extractClaimedDeliverablePaths (via collectDeliverableClaims)', () => 
   it('extracts quoted paths with spaces and Chinese characters', () => {
     const text = '已保存为 `output/周报 最终版.md`，请查收。';
     expect(extract(text)).toEqual(['output/周报 最终版.md']);
+  });
+
+  it('recognizes a file location immediately following a claim comma', () => {
+    expect(extract('简报已生成，文件在工作目录下的 `brief.docx`。')).toEqual(['brief.docx']);
+    expect(extract('简报已生成，保存在工作区：[brief.docx](!open)。')).toEqual(['brief.docx']);
   });
 
   it('extracts bare path tokens with CJK segments', () => {
@@ -138,6 +143,27 @@ describe('extractClaimedDeliverablePaths (via collectDeliverableClaims)', () => 
 });
 
 describe('collectDeliverableClaims', () => {
+  it.each(['docx_generate', 'pdf_generate', 'excel_generate', 'ppt_generate'])('infers a render-review claim after Read and successful %s', (tool) => {
+    const messages = [message(), message({ id: 'gen', role: 'assistant', content: '',
+      toolCalls: [{ id: 'read', name: 'Read', arguments: { file_path: 'notes.txt' } }, { id: 'gen', name: tool, arguments: {} }],
+      toolResults: [{ toolCallId: 'read', success: true }, { toolCallId: 'gen', success: true, metadata: { filePath: 'brief.docx' } }],
+    })];
+    const claims = collectDeliverableClaims({ messages, workingDirectory: '/wd', finalText: '已生成 `brief.docx`。' });
+    expect(claims.filter((claim) => claim.source !== 'written')).toEqual([
+      { claimed: 'brief.docx', resolved: '/wd/brief.docx', source: 'inferred' },
+    ]);
+  });
+
+  it('resolves a generated bare filename to its reported subdirectory and ignores read paths', () => {
+    const messages = [message(), message({ role: 'assistant', content: '',
+      toolCalls: [{ id: 'read', name: 'Read', arguments: {} }, { id: 'gen', name: 'docx_generate', arguments: {} }],
+      toolResults: [{ toolCallId: 'read', success: true, metadata: { filePath: 'input/brief.docx' } },
+        { toolCallId: 'gen', success: true, metadata: { filePath: 'output/brief.docx' } }],
+    })];
+    expect(collectDeliverableClaims({ messages, workingDirectory: '/wd', finalText: '已生成 `brief.docx`。' }))
+      .toEqual([{ claimed: 'brief.docx', resolved: '/wd/output/brief.docx', source: 'inferred' }]);
+  });
+
   it('includes declared deliverables only when declared in this run', () => {
     mkdirSync(workRoot, { recursive: true });
     const messages = [message()];
@@ -523,6 +549,51 @@ describe('repair prompt and undelivered note (via runDeliverableDiskCheckGate)',
     expect(result.action).toBe('repair');
     if (result.action !== 'repair') return;
     expect(result.missing[0]).toMatchObject({ kind: 'none_produced', requestedFormat: 'xlsx' });
+  });
+
+  it('a deck that mentions chart PNG and already has the pptx does not add an undelivered note', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    writeFileSync(path.join(workRoot, '门店销售汇报.pptx'), 'pptx-bytes');
+    const userContent = [
+      '生成一份 10 页的门店销售汇报 PPTX，保存到工作区。',
+      '输出文件：门店销售汇报.pptx。',
+      '图表优先用原生 chart；不便实现时用 matplotlib 生成 PNG 再插入。',
+    ].join('\n');
+    const result = await requestedFileGate(userContent, scriptOnlyWrite(), 1);
+    expect(result.action).toBe('pass');
+    if (result.action !== 'pass') return;
+    expect(result.content).toBe('已处理本轮请求。');
+    expect(result.content).not.toContain('本轮实际未交付');
+    expect(result.content).not.toContain('image 文件没有生成');
+    expect(result.check.missing).toEqual([]);
+  });
+
+  it('a deck left on disk by an earlier run does not hide that this turn produced nothing', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const staleDeck = path.join(workRoot, '门店销售汇报.pptx');
+    writeFileSync(staleDeck, 'old-pptx-bytes');
+    // 上一轮留下的：mtime 早于本轮用户消息（夹具 timestamp 1_700_000_000_000）。
+    const earlierRun = new Date(1_699_999_000_000);
+    utimesSync(staleDeck, earlierRun, earlierRun);
+    const userContent = [
+      '重新生成一份 10 页的门店销售汇报 PPTX，保存到工作区。',
+      '输出文件：门店销售汇报.pptx。',
+    ].join('\n');
+    const result = await requestedFileGate(userContent, scriptOnlyWrite(), 1);
+    expect(result.action).toBe('pass');
+    if (result.action !== 'pass') return;
+    expect(result.content).toContain('本轮实际未交付');
+    expect(result.content).toContain('pptx 文件没有生成');
+    expect(result.check.missing).toMatchObject([{ kind: 'none_produced', requestedFormat: 'pptx' }]);
+  });
+
+  it('a requested image that was never written still notes after the repair budget', async () => {
+    const result = await requestedFileGate('请生成一张 PNG 图片文件', scriptOnlyWrite(), 1);
+    expect(result.action).toBe('pass');
+    if (result.action !== 'pass') return;
+    expect(result.content).toContain('本轮实际未交付');
+    expect(result.content).toContain('image 文件没有生成');
+    expect(result.check.missing).toMatchObject([{ kind: 'none_produced', requestedFormat: 'image' }]);
   });
 
   it('ends with an honest note and records the stable problem after the repair budget', async () => {

@@ -438,6 +438,12 @@ export async function initializeCLIServices(options: InitializeCLIServicesOption
     })();
   }
 
+  const enabledNativeConnectors = mainConfigService.getSettings().connectors?.enabledNative;
+  if (!cliBareMode && enabledNativeConnectors?.length) {
+    const { getConnectorRegistry } = await import('../host/connectors/registry');
+    getConnectorRegistry().configure(enabledNativeConnectors);
+  }
+
   // 初始化工具执行器（非交互安全默认：危险/需人工确认的权限自动拒绝，
   // --dangerously-skip-permissions 显式恢复全自动批准，
   // --permission-mode auto 走分类器裁决的中间档）
@@ -445,6 +451,7 @@ export async function initializeCLIServices(options: InitializeCLIServicesOption
     requestPermission: createCLIPermissionHandler({
       dangerouslySkipPermissions: options.dangerouslySkipPermissions,
       permissionMode: options.permissionMode,
+      getLanguage: () => getConfigService().getSettings().ui.language,
       workingDirectory: process.cwd(),
     }),
     workingDirectory: process.cwd(),
@@ -819,6 +826,7 @@ export function createAgentLoop(
     ])),
     allowedToolNames: config.allowedToolNames,
     foregroundToolFace: config.foregroundToolFace,
+    foregroundAutoMcpServerIds: config.foregroundAutoMcpServerIds,
     historyVisibility: config.historyVisibility,
     unattendedTurn: config.originKind === 'headless',
     telemetryAdapter,

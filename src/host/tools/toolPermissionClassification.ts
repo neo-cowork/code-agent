@@ -4,6 +4,7 @@
 
 import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
 import { classifyPermission, type ClassificationContext, type ClassificationResult } from './permissionClassifier';
+import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
 import { enforceWriteFenceObligation } from '../sandbox/writeFence';
 import { isExternalSideEffectTool, mustAskUnderAcceptEdits } from './externalSideEffect';
 import { createTraceStep } from '../security/decisionTraceBuilder';
@@ -142,7 +143,7 @@ const logger = createLogger('ToolPermissionClassification');
 const SUBMIT_CLICK_TEXT_PATTERN = /\b(?:submit|send|pay|order|checkout|confirm)\b|提交|发送|支付|付款|下单|结账|确认/iu;
 const SUBMIT_SELECTOR_PATTERN = /\[\s*type\s*=\s*["']?(?:submit|image)(?:["']|\s*\])/iu;
 type BrowserSubmitProbe = Pick<BrowserService, 'probeSubmitClick'>;
-type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | Promise<BrowserSubmitProbe>;
+type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | undefined | Promise<BrowserSubmitProbe | undefined>;
 
 function browserConsequenceDecision(
   entry: { tool: string; action: string },
@@ -248,7 +249,7 @@ async function classifyBrowserComputerConsequence(
       const probeService = browserSubmitProbe
         ? await browserSubmitProbe()
         : (await import('../services/infra/browserService')).browserService;
-      probe = await probeService.probeSubmitClick(params);
+      probe = await probeService?.probeSubmitClick(params) ?? { status: 'unknown', cause: 'No browser page to probe' };
     } catch (error) {
       probe = {
         status: 'unknown',
@@ -467,13 +468,13 @@ export function userDeniedGoalStickyError(toolName: string): HostReasonPayload {
 
 /**
  * 权限分类三分支解析 + 档位改写：
- * 1. policy always_confirm → 直接 ask（跳过 classifier，同形缺口另行立项）；
- * 2. 走 classifier（shell-desktop-automation → browser/computer consequence → classifyPermission）：
+ * 1. 走 classifier（shell-desktop-automation → browser/computer consequence → classifyPermission）：
  *    硬 deny（危险命令 / deny 规则）保持原判——skill 边界不能把 deny 洗成可批卡
  *    （与 toolExecutor 的「Protected write means "cannot auto-approve", not "skip the
  *    classifier"」同一不变量）；
+ * 2. 非 deny 且 policy always_confirm → 在档位改写之前直接返回 policy ask；
  * 3. 非 deny 且 skill 边界违规 → 边界 ask 在档位改写之前直接返回（例外 ADR-092：
- *    完全访问档下内置 skill 的边界违规不 ask，落入第 2 步正常分类的其余档位改写），
+ *    完全访问档下内置 skill 的边界违规不 ask，落入正常分类的其余档位改写），
  *    档位免确认因此无法把边界 ask 升回 approve；
  * 4. readOnly 档 / 解析不出的写目标+路径 deny：只把 classifier 的 approve 降级为 ask
  *    （deny 保持原判，危险命令不弱化）；
@@ -511,32 +512,13 @@ export async function resolveToolPermissionClassification(input: {
   launderRetryForcesAsk?: boolean;
   /** Resolve the run-owned managed browser lazily only for click target probing. */
   browserSubmitProbe?: BrowserSubmitProbeResolver;
+  /** Present only after this call passed the directive-memory confirmation gate. */
+  directiveMemoryWrite?: DirectiveMemoryClassifierAuthorization;
 }): Promise<ClassificationResult> {
   const excelRead = input.executionToolName === 'ExcelAutomate' && EXCEL_READ_ACTIONS.has(String(input.params.action ?? ''));
   const permissionLevel = excelRead ? 'read' : input.permissionLevel;
   // B1: EXTERNAL 风险类打标，与三分支决策正交、不改变审批结果。所有出口都带上，供 B2/B4/审计消费。
   const external = isExternalSideEffectTool(input.executionToolName);
-  if (input.policyForcesConfirmation) {
-    return {
-      decision: 'ask',
-      reason: `Tool "${input.executionToolName}" requires confirmation by policy (tools.always_confirm)`,
-      hostReason: createHostReason(
-        HostReasonCode.PermissionPolicyConfirmationRequired,
-        `Tool "${input.executionToolName}" requires confirmation by policy (tools.always_confirm)`,
-        { toolName: input.executionToolName },
-      ),
-      confidence: 1,
-      cached: false,
-      external,
-      traceStep: createTraceStep(
-        'policy_enforcer',
-        'tools.always_confirm',
-        'ask',
-        'Tool requires confirmation by policy',
-        input.permStartTime,
-      ),
-    };
-  }
   // ADR-092：用户选了完全访问时，内置 skill（随包发布、清单由我们维护）漏列的工具不再弹边界卡，
   // 落入下方正常分类——deny、完全访问档本就保留的确认（工作区外写入、peer 来源等）照常生效。
   // 其余来源与缺省来源仍按 GAP-001 ask。
@@ -582,7 +564,29 @@ export async function resolveToolPermissionClassification(input: {
       workspaceRoot: input.workspaceRoot,
       permissionLevel,
       workingDirectoryFromToolCall: true,
+      directiveMemoryWrite: input.directiveMemoryWrite,
     });
+  }
+  if (classification.decision !== 'deny' && input.policyForcesConfirmation) {
+    return {
+      decision: 'ask',
+      reason: `Tool "${input.executionToolName}" requires confirmation by policy (tools.always_confirm)`,
+      hostReason: createHostReason(
+        HostReasonCode.PermissionPolicyConfirmationRequired,
+        `Tool "${input.executionToolName}" requires confirmation by policy (tools.always_confirm)`,
+        { toolName: input.executionToolName },
+      ),
+      confidence: 1,
+      cached: false,
+      external,
+      traceStep: createTraceStep(
+        'policy_enforcer',
+        'tools.always_confirm',
+        'ask',
+        'Tool requires confirmation by policy',
+        input.permStartTime,
+      ),
+    };
   }
   if (classification.decision !== 'deny' && input.boundaryViolation && !fullAccessBuiltinBoundary) {
     // 非 deny 且边界违规 → 档位改写之前直接返回边界 ask：permissionModeAutoApproves

@@ -1,10 +1,14 @@
+import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBreaker';
 import {
   BACKGROUND_HANDOFF_GUIDANCE, BACKGROUND_HANDOFF_PENDING_REPLY, BACKGROUND_HANDOFF_PENDING_REPLY_EN,
   BACKGROUND_HANDOFF_SENTENCE, BACKGROUND_HANDOFF_SENTENCE_EN,
+  BACKGROUND_STILL_RUNNING_SENTENCE, BACKGROUND_STILL_RUNNING_SENTENCE_EN,
+  GUEST_OUT_OF_SCOPE_REPLY, GUEST_OUT_OF_SCOPE_REPLY_EN, GUEST_PAIRING_OUT_OF_SCOPE_REPLY, GUEST_PAIRING_OUT_OF_SCOPE_REPLY_EN,
   OUT_OF_SCOPE_REPLY, OUT_OF_SCOPE_REPLY_EN,
 } from '../../services/commandCenter/delegationGuidance';
 import { inabilityGatePrompt } from './backgroundWakeMessage';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
 import { resolveTurnToolFace } from './turnToolFace';
 import { resolveAgent } from '../agentRegistry';
@@ -86,6 +90,7 @@ function runtimeToolPolicy(ctx: RuntimeContext): RunToolPolicy {
   return {
     deniedToolNames: ctx.deniedToolNames,
     allowedToolNames: ctx.allowedToolNames,
+    channelGuest: ctx.channelGuest,
     toolScope: ctx.toolScope,
     skillBoundaryAllowedTools: canonicalStrictBoundaryToolNames(ctx.turn?.skillToolBoundary),
   };
@@ -95,15 +100,38 @@ export function canHandOffToBackground(ctx: RuntimeContext): boolean {
   return ctx.foregroundToolFace === true && !ctx.unattendedTurn && !isToolDeniedForRun(ctx, 'delegate_task');
 }
 
-/** The one sentence the user sees after a same-turn handoff. Names no tool. */
-export function backgroundHandoffUserSentence(ctx: RuntimeContext): string {
-  const zh = (detectMessageLanguage(ctx.turn?.runUserPrompt ?? '') ?? readUiLanguage()) === 'zh';
-  return zh ? BACKGROUND_HANDOFF_SENTENCE : BACKGROUND_HANDOFF_SENTENCE_EN;
+/**
+ * Reply language follows the user's own words. The run prompt may carry host turn context
+ * (channel reply rules, the guest note) ahead of <user_request>; that text must not decide it.
+ */
+function repliesInChinese(ctx: RuntimeContext): boolean {
+  return (detectMessageLanguage(extractUserRequest(ctx.turn?.runUserPrompt ?? '')) ?? readUiLanguage()) === 'zh';
 }
 
-/** User-visible last word once denied calls exhaust the retries: names no tool, grants none. */
+export function browserCapacityWaitReply(ctx: RuntimeContext): string {
+  return BROWSER_CAPACITY_WAIT_REPLY[repliesInChinese(ctx) ? 'zh' : 'en'];
+}
+
+/** The one sentence the user sees after a same-turn handoff. Names no tool. */
+export function backgroundHandoffUserSentence(ctx: RuntimeContext): string {
+  return repliesInChinese(ctx) ? BACKGROUND_HANDOFF_SENTENCE : BACKGROUND_HANDOFF_SENTENCE_EN;
+}
+
+/** Shown when the same deliverable is already running, so this turn did not start another copy. */
+export function backgroundStillRunningUserSentence(ctx: RuntimeContext): string {
+  return repliesInChinese(ctx) ? BACKGROUND_STILL_RUNNING_SENTENCE : BACKGROUND_STILL_RUNNING_SENTENCE_EN;
+}
+
+/**
+ * User-visible last word once denied calls exhaust the retries: names no tool, grants none,
+ * and says why plus what the user can do next. A channel guest learns it is the guest identity
+ * and how the computer's owner can trust them; nothing is handed to the background for a guest.
+ */
 export function deniedToolFinalReply(ctx: RuntimeContext): string {
-  const zh = (detectMessageLanguage(ctx.turn?.runUserPrompt ?? '') ?? readUiLanguage()) === 'zh';
+  const zh = repliesInChinese(ctx);
+  const guest = ctx.channelGuest;
+  if (guest?.trustVia === 'pairing') return zh ? GUEST_PAIRING_OUT_OF_SCOPE_REPLY : GUEST_PAIRING_OUT_OF_SCOPE_REPLY_EN;
+  if (guest) return (zh ? GUEST_OUT_OF_SCOPE_REPLY : GUEST_OUT_OF_SCOPE_REPLY_EN).replace('{userId}', guest.senderId);
   if (canHandOffToBackground(ctx)) return zh ? BACKGROUND_HANDOFF_PENDING_REPLY : BACKGROUND_HANDOFF_PENDING_REPLY_EN;
   return zh ? OUT_OF_SCOPE_REPLY : OUT_OF_SCOPE_REPLY_EN;
 }
@@ -131,8 +159,9 @@ export function filterToolsByRunPolicy(
   const oneTurnFileDeliverable = detectTaskFeatures(latestUserPrompt(ctx)).isOneTurnFileDeliverable === true;
   const boundedComparison = isBoundedComparisonTurn(ctx);
   const role = ctx.agentId ? resolveAgent(ctx.agentId) : undefined;
-  const hasPolicy = (ctx.deniedToolNames?.length ?? 0) > 0 || (ctx.allowedToolNames?.length ?? 0) > 0;
+  const hasPolicy = ctx.channelGuest || (ctx.deniedToolNames?.length ?? 0) > 0 || (ctx.allowedToolNames?.length ?? 0) > 0;
   if (!hasPolicy && !askUnattended && !oneTurnFileDeliverable && !boundedComparison && !role?.tools?.length) return tools;
+  const policy = runtimeToolPolicy(ctx);
   const names = resolveTurnToolFace({
     baseToolNames: tools.filter((tool) => !isOneTurnDelegationBypassTool(tool.name, ctx)).map((tool) => tool.name),
     prompt: currentTurnUserPrompt(ctx),
@@ -142,7 +171,7 @@ export function filterToolsByRunPolicy(
     roleId: role?.id,
     foreground: ctx.foregroundToolFace,
     hardBoundary: (name) => !(askUnattended && ASK_USER_QUESTION_TOOL_NAMES.some((ask) => ask === name))
-      && !isToolDeniedByRunPolicy(runtimeToolPolicy(ctx), name),
+      && !isToolDeniedByRunPolicy(policy, name),
   });
   const allowed = new Set(names?.map((name) => name.toLowerCase()));
   return tools.filter((tool) => allowed.has(tool.name.toLowerCase()));

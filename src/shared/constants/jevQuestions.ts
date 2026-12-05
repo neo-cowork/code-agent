@@ -99,6 +99,10 @@ export function readJevScoreAnswer(
 }
 
 /** systemOne 调用面（typesafeProvider 的实现形状；测试/回放经 ClassifierConfig 注入替身）。 */
+export type JevTypeValueMiss = {
+  miss: 'type_value_request_failed' | 'type_value_empty' | 'type_value_truncated';
+};
+
 export type JevSystemOneCall = (
   state: Record<string, unknown>,
   questions: Record<string, JevQuestionSpec>,

@@ -71,6 +71,7 @@ export interface RecordAutomationEventInput {
   /** Status persisted on the automation record after this event. Defaults to status. */
   recordStatus?: SessionAutomationStatus;
   title?: string;
+  heading?: string;
   summary?: string;
   resultSessionId?: string;
   error?: string;
@@ -218,9 +219,9 @@ function buildCreationMessage(record: SessionAutomationRecord): string {
 function buildEventMessage(record: SessionAutomationRecord, input: RecordAutomationEventInput): string {
   const handoffPrompt = shouldTriggerNextStep(record, input) ? getHandoffPrompt(record) : undefined;
   const nextStage = getNextStage(record);
-  const heading = input.event === 'stage_ready'
+  const heading = input.heading ?? (input.event === 'stage_ready'
     ? `阶段已就绪：${input.title || record.title}`
-    : `自动化${statusLabel(input.status ?? record.status)}：${input.title || record.title}`;
+    : `自动化${statusLabel(input.status ?? record.status)}：${input.title || record.title}`);
   const lines = [heading];
   if (input.summary?.trim()) lines.push(input.summary.trim());
   if (input.error?.trim()) lines.push(`错误：${input.error.trim()}`);
@@ -594,8 +595,11 @@ export class SessionAutomationService {
         ...((payload.toolCallId ?? payload.argsRef?.toolCallId) ? { toolCallId: payload.toolCallId ?? payload.argsRef?.toolCallId } : {}),
         tool: payload.tool ?? '',
         displayTool: payload.displayTool,
+        ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),
         // N-PARKED-APPROVAL-SURVIVE-RESTART-PERSIST：老行没有该字段，undefined 照常透传（①）。
         argsPreview: payload.argsPreview,
+        // N-PERM-NL-RULES-K2：handback 行出「我做完了 / 让 Neo 做这一次」两键。
+        handback: payload.handback,
         commandPreview: payload.tool?.toLowerCase() === 'bash' ? payload.argsSummary : undefined,
         requestedAt: payload.requestedAt ?? row.submittedAt,
         status: row.status === 'orphaned' ? 'orphaned' : 'pending',
@@ -945,6 +949,7 @@ function toVoidedInboxItem(
     argsPreview: toUserFacingArgsPreview(payload.argsPreview),
     tool: payload.tool ?? '',
     displayTool: payload.displayTool,
+    ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),
     requestedAt: payload.requestedAt ?? row.submittedAt,
     status: 'voided',
     voidReason: describeVoided(voided),

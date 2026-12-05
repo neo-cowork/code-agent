@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { CLI_CONNECTOR_DESCRIPTORS } from '@shared/constants/cliConnectorDescriptors';
 import type { EnvAssistNotice, EnvAssistActRequest, EnvAssistActResult } from '@shared/contract/envAssist';
+import { getProviderDisplayName } from '@shared/constants';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
 import { interpolate } from '../../../i18n/interpolate';
 import { invokeDomain } from '../../../services/ipcService';
+import { useAppStore } from '../../../stores/appStore';
 import { useEnvAssistStore } from '../../../stores/envAssistStore';
 import { OfflineEnvAssistCard } from './OfflineEnvAssistCard';
 import { useEnvCardResumesAutomatically } from '../../../hooks/useEnvParkedTarget';
@@ -38,6 +40,56 @@ function formatPercent(notice: EnvAssistNotice): string {
   return String(clamped);
 }
 
+function safeDisplayLabel(providerId: unknown, paramValue: unknown): string {
+  if (typeof providerId === 'string') {
+    const canonical = getProviderDisplayName(providerId);
+    if (canonical) return canonical;
+  }
+  if (typeof paramValue === 'string') {
+    const trimmed = paramValue.trim();
+    if (trimmed && trimmed.length <= 48 && !/[\r\n/]|\b(?:4\d\d|5\d\d|http)\b/i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return '';
+}
+
+function resolveModelCopy(
+  notice: EnvAssistNotice,
+  t: ReturnType<typeof useI18n>['t'],
+): { sentence: string; label: string } | null {
+  if (notice.class !== 'quota_exhausted' && notice.class !== 'model_capability') return null;
+  const from = safeDisplayLabel(notice.target?.id, notice.sentenceParams?.from);
+  const toProvider = notice.action?.payload && 'provider' in notice.action.payload ? notice.action.payload.provider : undefined;
+  const to = safeDisplayLabel(toProvider, notice.sentenceParams?.to);
+
+  let sentence = '';
+  if (notice.phase === 'resolved') {
+    if (notice.doneKey === 'env.done.modelSwitch' && to) {
+      sentence = t.env.done.modelSwitch.replace('{to}', to);
+    } else if (notice.doneKey === 'env.done.modelSettingsOpened') {
+      sentence = t.env.done.modelSettingsOpened;
+    }
+  } else if (notice.sentenceKey === 'env.sentence.quotaSwitch' && from && to) {
+    sentence = t.env.sentence.quotaSwitch.replace('{from}', from).replace('{to}', to);
+  } else if (notice.sentenceKey === 'env.sentence.capabilitySwitch' && from && to) {
+    sentence = t.env.sentence.capabilitySwitch.replace('{from}', from).replace('{to}', to);
+  } else if (notice.sentenceKey === 'env.sentence.quotaNoModel') {
+    sentence = t.env.sentence.quotaNoModel;
+  } else if (notice.sentenceKey === 'env.sentence.capabilityNoModel') {
+    sentence = t.env.sentence.capabilityNoModel;
+  }
+
+  let label = '';
+  if (notice.action?.kind === 'confirm_model_switch' && notice.action.labelKey === 'env.action.confirmModelSwitch' && to) {
+    label = t.env.action.confirmModelSwitch.replace('{to}', to);
+  } else if (notice.action?.kind === 'open_app_settings' && notice.action.labelKey === 'env.action.addModel') {
+    label = t.env.action.addModel;
+  }
+
+  return { sentence, label };
+}
+
 export function EnvAssistCard({ notice: snapshot }: { notice: EnvAssistNotice }): React.ReactElement {
   const live = useEnvAssistStore((state) => state.notices[snapshot.id]);
   const notice = live && live.updatedAt >= snapshot.updatedAt ? live : snapshot;
@@ -49,28 +101,30 @@ export function EnvAssistCard({ notice: snapshot }: { notice: EnvAssistNotice })
 function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React.ReactElement {
   const { t, language } = useI18n();
   const isLogin = notice.class === 'login_expired';
+  const modelCopy = resolveModelCopy(notice, t);
+  const isModel = modelCopy !== null;
   const isRuntime = notice.class === 'runtime_missing';
   const [available, setAvailable] = useState(isLogin);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (isLogin) { setAvailable(true); return; }
+    if (isLogin || isModel) return;
     let active = true;
     void invokeDomain<{ available: boolean }>(IPC_DOMAINS.ENV_ASSIST, 'getAvailability')
       .then((result) => { if (active) setAvailable(result.available); })
       .catch(() => { if (active) setAvailable(false); });
     return () => { active = false; };
-  }, [isLogin]);
+  }, [isLogin, isModel]);
   // A grant made in System Settings (not via the button) is picked up on mount and whenever the user comes back to Neo.
   // A runtime card still "preparing" passively re-syncs on mount/focus so a reload or tab return cannot leave it stale.
   // The host persists + broadcasts the updated notice; this card only re-reads through the store.
-  const canShowButton = (isLogin || isRuntime || available) && (notice.phase === 'needs_user' || (isLogin && notice.phase === 'unconfirmed')) && Boolean(notice.action);
+  const canShowButton = (isLogin || isRuntime || isModel || available) && (notice.phase === 'needs_user' || (isLogin && notice.phase === 'unconfirmed')) && Boolean(notice.action);
   // A runtime card that says the download servers were unreachable also asks again when the computer comes back online:
   // the host probes them (read-only) and retries the install once one answers — what that card promises.
   const offlineRuntime = isRuntime && notice.phase === 'needs_user'
     && notice.sentenceKey === `env.sentence.${notice.target?.id ?? ''}Offline`;
-  const shouldRecheck = isRuntime
+  const shouldRecheck = !isModel && (isRuntime
     ? notice.phase === 'fixing' || offlineRuntime
-    : ((isLogin || available) && (notice.phase === 'needs_user' || (isLogin && notice.phase === 'unconfirmed')) && Boolean(notice.action));
+    : ((isLogin || available) && (notice.phase === 'needs_user' || (isLogin && notice.phase === 'unconfirmed')) && Boolean(notice.action)));
   useEffect(() => {
     if (!shouldRecheck) return;
     // The host also returns the updated copy, so a broadcast missed while another page was open can't leave the card stale.
@@ -92,7 +146,7 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
     : notice.phase === 'resolved' ? lookupKey(t.env.done, notice.doneKey, 'env.done.')
     : lookupKey(t.env.sentence, notice.sentenceKey, 'env.sentence.');
   const loginName = isLogin ? resolveLoginTargetName(notice.target?.id, t.env.target, language) : '';
-  const sentence = isLogin
+  const sentence = modelCopy?.sentence ?? (isLogin
     ? !loginName
       ? ''
       : notice.phase === 'resolved'
@@ -105,18 +159,21 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
               ? (notice.sentenceKey === 'env.sentence.loginUnconfirmed' ? interpolate(t.env.login.unconfirmed, { name: loginName }) : '')
               : notice.sentenceKey === 'env.sentence.loginExpired' ? interpolate(t.env.login.expired, { name: loginName })
               : notice.sentenceKey === 'env.sentence.loginExpiredRetry' ? interpolate(t.env.login.expiredRetry, { name: loginName }) : ''
-    : rawSentence.includes('{percent}') ? rawSentence.replace('{percent}', formatPercent(notice)) : rawSentence;
-  const parked = useEnvCardResumesAutomatically(notice) && !isLogin && Boolean(sentence);
+    : rawSentence.includes('{percent}') ? rawSentence.replace('{percent}', formatPercent(notice)) : rawSentence);
+  const parked = useEnvCardResumesAutomatically(notice) && !isLogin && !modelCopy && Boolean(sentence);
   const autoResumeSuffix = !parked
     ? ''
     : isRuntime
       ? (notice.phase === 'fixing' ? t.env.autoResumeRuntime : '')
       : (notice.phase !== 'resolved' ? t.env.autoResume : '');
-  const label = isLogin
+  const helperScreenRestartHint = notice.target?.id === 'helperScreen' && notice.phase !== 'resolved'
+    ? t.env.helperScreenRestartHint
+    : '';
+  const label = modelCopy?.label ?? (isLogin
     ? notice.phase === 'unconfirmed' && notice.action?.labelKey === 'env.retry.loginExpired'
       ? t.env.login.tryAgain
       : notice.action?.labelKey === 'env.allow.loginExpired' ? t.env.login.signInAgain : ''
-    : lookupKey(t.env.allow, notice.action?.labelKey, 'env.allow.') || lookupKey(t.env.retry, notice.action?.labelKey, 'env.retry.');
+    : lookupKey(t.env.allow, notice.action?.labelKey, 'env.allow.') || lookupKey(t.env.retry, notice.action?.labelKey, 'env.retry.'));
   const showSkip = isLogin && notice.phase === 'unconfirmed' && Boolean(loginName);
   const act = async () => {
     if (!notice.action || busy) return;
@@ -125,8 +182,10 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
       const request: EnvAssistActRequest = { noticeId: notice.id, actionKind: notice.action.kind, payload: notice.action.payload };
       const result = await invokeDomain<EnvAssistActResult>(IPC_DOMAINS.ENV_ASSIST, 'act', request);
       if (result.notice) useEnvAssistStore.getState().report(result.notice);
-      if (!isLogin && !isRuntime && result.status !== 'opened') setAvailable(false);
-    } catch { if (!isLogin && !isRuntime) setAvailable(false); }
+      if (request.actionKind === 'open_app_settings' && result.status === 'opened') {
+        useAppStore.getState().openSettingsTab('model');
+      } else if (!isLogin && !isRuntime && !modelCopy && result.status !== 'opened') setAvailable(false);
+    } catch { if (!isLogin && !isRuntime && !modelCopy) setAvailable(false); }
     finally { setBusy(false); }
   };
   const skip = async () => {
@@ -146,6 +205,7 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
   return (
     <div data-testid="env-assist-card" data-notice-id={notice.id} className="my-2 rounded-lg border border-border-strong bg-void p-3 text-sm text-text-primary">
       <p>{autoResumeSuffix ? `${sentence}${autoResumeSuffix}` : sentence}</p>
+      {helperScreenRestartHint && <p className="mt-1 text-xs text-text-secondary">{helperScreenRestartHint}</p>}
       {notice.progress && <progress className="mt-2 w-full" max={100} value={notice.progress.percent} />}
       {canShowButton && label && (
         <div className="mt-2 flex items-center gap-2">
