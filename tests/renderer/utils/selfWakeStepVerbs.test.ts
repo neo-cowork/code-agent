@@ -18,15 +18,15 @@ describe.each([['zh', zh], ['en', en]] as const)('自唤醒步骤句（%s）', (
   const twoHours = t.toolStepHumanize.selfWakeDurationUnits.hour[1].replace('{n}', '2');
   const at = formatDateTime(Date.parse(AT));
   const cases = [
-    { name: 'sleep_until', args: { until: AT, reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].at.replace('{when}', at) },
-    { name: 'sleep_until', args: { until: 'PT2H', reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].in.replace('{when}', twoHours) },
-    { name: 'sleep_until', args: { until: 'soon', reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].time },
-    { name: 'wake_on', args: { job_id: 'job-sales-export', reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].job },
-    { name: 'wake_on_event', args: { event: '每日销售导出', reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].event.replace('{event}', '每日销售导出') },
+    { label: 'sleep_until 绝对时间', name: 'sleep_until', args: { until: AT, reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].at.replace('{when}', at) },
+    { label: 'sleep_until PT2H', name: 'sleep_until', args: { until: 'PT2H', reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].in.replace('{when}', twoHours) },
+    { label: 'sleep_until 认不出的时间', name: 'sleep_until', args: { until: 'soon', reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].time },
+    { label: 'wake_on', name: 'wake_on', args: { job_id: 'job-sales-export', reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].job },
+    { label: 'wake_on_event', name: 'wake_on_event', args: { event: '每日销售导出', reason: 'r' }, expect: (s: ToolStepStatus) => forms[s].event.replace('{event}', '每日销售导出') },
   ];
 
   it.each(cases.flatMap((c) => STATUSES.map((status) => ({ ...c, status }))))(
-    '$name $args.until$args.job_id$args.event · $status',
+    '$label · $status',
     ({ name, args, status, expect: expected }) => {
       const sentence = humanizeToolStep(name, args, t, undefined, status);
       expect(sentence).toBe(expected(status));
