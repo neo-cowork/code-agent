@@ -3,8 +3,9 @@
 // ----------------------------------------------------------------------------
 // delegate_task 的 prompt 是模型间的话：会写插件 id（builtin.browserControl）、驱动库名
 // （Playwright）、命令模板（`open -a "Google Chrome"`、osascript）和「严禁/不要执行」这类
-// 只给模型看的守则。用户可见面只要「这件活是什么」：去掉反引号片段和带内部词的括注，
-// 取第一句既不以禁令开头、也不含内部词的目标句；一句都不剩就返回空串，调用方只显示标题。
+// 只给模型看的守则。用户可见面只要「这件活是什么」：去掉反引号片段和带内部词的括注
+// （中文说明里夹英文的括注一律算写给模型的旁注），取第一句既不以禁令开头、也不含内部词的
+// 目标句；一句都不剩就返回空串，调用方只显示标题。
 // ============================================================================
 
 import { INTERNAL_TOOL_GLOBAL_RE } from '../internalTextLeakDetect';
@@ -30,11 +31,12 @@ function truncate(text: string, maxChars: number): string {
 
 /** 一句给用户看的任务目标；没有可展示的目标句时返回空串。 */
 export function toPlainTaskGoal(brief: string, maxChars = DEFAULT_MAX_CHARS): string {
+  const cjkBrief = /[\u3400-\u9fff]/.test(brief);
   const cleaned = brief
     .replace(/\r\n?/g, '\n')
     .replace(/```[\s\S]*?(?:```|$)/g, '\n')
     .replace(/`[^`\n]*`/g, '')
-    .replace(PARENTHESIZED_RE, (group) => (hasInternalTerm(group) ? '' : group));
+    .replace(PARENTHESIZED_RE, (group) => (hasInternalTerm(group) || (cjkBrief && /[A-Za-z]/.test(group)) ? '' : group));
   const sentences = cleaned
     .split(/\n|(?<=[。！？；!?;])|(?<=\.)\s+/)
     .map((sentence) => sentence

@@ -15,7 +15,7 @@ const RUN_B = [
   '硬性要求：',
   '2. 严禁使用系统默认浏览器，也严禁用 shell 的 `open <url>` / `open -a` 等命令来打开链接（这是本次要避免的错误路径）。',
 ].join('\n');
-const INTERNAL = ['builtin.', 'Playwright', 'open -a', 'open <url>', 'osascript', 'ToolSearch', '严禁', '不要执行'];
+const INTERNAL = ['builtin.', 'Playwright', 'open -a', 'open <url>', 'osascript', 'ToolSearch', 'workbench', 'surface', '严禁', '不要执行'];
 
 describe('toPlainTaskGoal', () => {
   it.each([
@@ -23,6 +23,9 @@ describe('toPlainTaskGoal', () => {
     [RUN_B, '用 Neo 自带的浏览器面板打开这个本地报名页：http://127.0.0.1:54542/'],
     ['用 Neo 自带的浏览器面板（builtin.browserControl 插件里的 Playwright 浏览器工具，先通过 ToolSearch 加载相关工具）打开本地页面 http://127.0.0.1:62450/ ，这是一个读书会报名页。\n\n要求：\n1. 必须在内置面板里打开',
       '用 Neo 自带的浏览器面板打开本地页面 http://127.0.0.1:62450/，这是一个读书会报名页。'],
+    // 第二轮真跑的说明：括注里没有插件 id，但夹着写给模型的英文旁注。
+    ['在 Neo 应用自带的浏览器面板（workbench 的 Browser 标签页 / 内置浏览器 surface）中打开这个本地页面：http://127.0.0.1:62450/\n\n要求：\n1. 严禁使用系统浏览器。',
+      '在 Neo 应用自带的浏览器面板中打开这个本地页面：http://127.0.0.1:62450/'],
     ['Open http://127.0.0.1:8000/ in the built-in browser panel (builtin.browserControl, Playwright) and leave it for the user. Do not run `open -a` or osascript.',
       'Open http://127.0.0.1:8000/ in the built-in browser panel and leave it for the user.'],
   ])('keeps only the objective sentence of a model-to-model brief', (brief, goal) => {
