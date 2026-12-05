@@ -24,6 +24,7 @@ import type { PlanningService } from '../planning';
 import { getPermissionModeManager } from '../permissions/modes';
 import { settleCrossRunSiblingApprovals } from '../permissions/runGrantScope';
 import { Semaphore } from './Semaphore';
+import { registerAutomationRunTracker } from './automationRunTracker';
 import { createLogger } from '../services/infra/logger';
 import { getDatabase } from '../services/core/databaseService';
 import { DAG_CHANNELS } from '../../shared/ipc/channels';
@@ -125,6 +126,7 @@ export class TaskManager extends EventEmitter {
   private backgroundRunTerminalErrors = new Map<string, BackgroundRunErrorRecord>();
   private activeModelSpecs = new Map<string, ConversationModelSpec>();
   private sessionStates: Map<string, SessionState> = new Map();
+  private readonly automationRuns = registerAutomationRunTracker(this, (id) => this.emitEvent('state_change', id, this.getSessionState(id)));
   private waitingQueue: string[] = [];
   private queueTimeouts: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private cancellingSessions: Set<string> = new Set();
@@ -491,7 +493,7 @@ export class TaskManager extends EventEmitter {
     clientMessageId?: string,
     expectedTurnId?: string,
   ): Promise<SteerOrQueueOutcome> {
-    const state = this.getSessionState(sessionId);
+    const state = this.sessionStates.get(sessionId) ?? { status: 'idle' };
 
     if (state.status === 'queued') {
       await this.cancelTask(sessionId, { keepBackground: true });
@@ -680,14 +682,14 @@ export class TaskManager extends EventEmitter {
    * 获取会话状态
    */
   getSessionState(sessionId: string): SessionState {
-    return this.sessionStates.get(sessionId) || { status: 'idle' };
+    return this.automationRuns.get(sessionId) ?? this.sessionStates.get(sessionId) ?? { status: 'idle' };
   }
 
   /**
    * 获取所有会话状态
    */
   getAllStates(): Map<string, SessionState> {
-    return new Map(this.sessionStates);
+    return this.automationRuns.merge(this.sessionStates);
   }
 
   getActiveModelSpec(sessionId: string): ConversationModelSpec | undefined {
@@ -726,7 +728,7 @@ export class TaskManager extends EventEmitter {
     maxConcurrent: number;
   } {
     return {
-      running: this.semaphore.inUse(),
+      running: this.semaphore.inUse() + this.automationRuns.count,
       queued: this.waitingQueue.length,
       available: this.semaphore.available(),
       maxConcurrent: this.config.maxConcurrentTasks,
