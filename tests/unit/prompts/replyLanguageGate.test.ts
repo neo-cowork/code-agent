@@ -26,11 +26,6 @@ const ALLOWLIST: Array<{ file: string; contains: string; reason: string }> = [
     contains: '用中文沟通',
     reason: '旧模板遗留句的识别字面量，加载期在 en 下被替换，不是下发给模型的指令',
   },
-  {
-    file: 'questionForm.ts',
-    contains: '禁用英文标题',
-    reason: '提问表单 constraints 的示例文案，不是回复语言指令',
-  },
 ];
 
 function walk(dir: string): string[] {

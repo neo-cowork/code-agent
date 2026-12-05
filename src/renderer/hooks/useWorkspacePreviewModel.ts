@@ -139,10 +139,9 @@ export function useWorkspacePreviewModelState(): WorkspacePreviewModelState {
   const items = useMemo(() => {
     const items = mergeRepositoryIssueQuality(baseItems, artifactIssues);
     if (!lockedBrief) return items;
-    // 当前会话已锁定 brief 时，把它复制到所有非 question_form artifact 的 designBrief 上，
-    // 让 PreviewListItem 标签复用 formatDesignBriefLabel 渲染 "premium · landing_page"。
+    // 当前会话已锁定 brief 时，把它复制到尚未带 brief 的 artifact 的 designBrief 上，
     return items.map((item) =>
-      item.kind === 'question_form' || item.designBrief
+      item.designBrief
         ? item
         : { ...item, designBrief: lockedBrief },
     );

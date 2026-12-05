@@ -753,7 +753,6 @@ function isArtifactType(value: unknown): value is NonNullable<Message['artifacts
     || value === 'generative_ui'
     || value === 'neo_ui'
     || value === 'mermaid'
-    || value === 'question_form'
   );
 }
 
