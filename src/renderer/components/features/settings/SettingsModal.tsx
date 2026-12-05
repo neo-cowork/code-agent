@@ -46,6 +46,9 @@ import {
   Users,
   KeyRound,
   Network,
+  List,
+  CircleAlert,
+  MessagesSquare,
 } from 'lucide-react';
 import { useAppStore } from '../../../stores/appStore';
 import { useAuthStore } from '../../../stores/authStore';
@@ -95,6 +98,9 @@ export const WIDE_SETTINGS_TABS = new Set<SettingsTab>([
   'workspace',
   'adminUsers',
   'adminEntitlements',
+  'adminSessions',
+  'adminErrors',
+  'adminFeedback',
 ]);
 
 // Tab Components: the settings shell loads only the active tab. Keep the shell
@@ -223,6 +229,9 @@ export function buildSettingsTabGroups({
     { id: 'adminUsers', label: t.settings.tabs.adminUsers, icon: <Users className="w-4 h-4" /> },
     { id: 'adminEntitlements', label: t.settings.tabs.adminEntitlements, icon: <KeyRound className="w-4 h-4" /> },
     { id: 'adminRelays', label: t.settings.tabs.adminRelays, icon: <Network className="w-4 h-4" /> },
+    { id: 'adminSessions', label: t.settings.tabs.adminSessions, icon: <List className="w-4 h-4" /> },
+    { id: 'adminErrors', label: t.settings.tabs.adminErrors, icon: <CircleAlert className="w-4 h-4" /> },
+    { id: 'adminFeedback', label: t.settings.tabs.adminFeedback, icon: <MessagesSquare className="w-4 h-4" /> },
     // 模型与能力
     { id: 'model', label: t.settings.tabs.model, icon: <Brain className="w-4 h-4" /> },
     { id: 'visualModels', label: t.settings.tabs.visualModels, icon: <ImageIcon className="w-4 h-4" /> },

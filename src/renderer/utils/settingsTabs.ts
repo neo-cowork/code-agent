@@ -46,6 +46,9 @@ const BUILT_IN_SETTINGS_TAB_IDS = [
   'adminUsers',
   'adminEntitlements',
   'adminRelays',
+  'adminSessions',
+  'adminErrors',
+  'adminFeedback',
 ] as const;
 
 export type SettingsTab = typeof BUILT_IN_SETTINGS_TAB_IDS[number];
@@ -188,6 +191,9 @@ export const SETTINGS_TAB_GROUP_BY_TAB: Record<SettingsTab, SettingsTabGroupId> 
   adminUsers: 'admin',
   adminEntitlements: 'admin',
   adminRelays: 'admin',
+  adminSessions: 'admin',
+  adminErrors: 'admin',
+  adminFeedback: 'admin',
 };
 
 // 插件配置只对管理员开放；tab id 继续保留，供管理员深链与能力中心映射使用。
@@ -210,7 +216,11 @@ export function canOpenSettingsTab(tab: SettingsTab): boolean {
   return !isAdminSettingsTab(tab) || canAccessSettingsTab(tab, readSettingsAccessSubject());
 }
 
-export function isAdminSettingsTab(tab: SettingsTab): tab is 'adminUsers' | 'adminEntitlements' | 'adminRelays' {
+export type AdminSettingsTab =
+  | 'adminUsers' | 'adminEntitlements' | 'adminRelays'
+  | 'adminSessions' | 'adminErrors' | 'adminFeedback';
+
+export function isAdminSettingsTab(tab: SettingsTab): tab is AdminSettingsTab {
   return SETTINGS_TAB_GROUP_BY_TAB[tab] === 'admin';
 }
 

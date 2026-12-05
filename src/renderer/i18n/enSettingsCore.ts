@@ -2,12 +2,14 @@
 // Settings namespace translations (en/Core) — 纯平移拆分（债务门）
 // ============================================================================
 
+import { enAdminSettings } from './adminSettings';
 import { permissionVocabularyEn } from './permissionVocabulary';
 
 export const enSettingsCore = {
     pageLoadFailed: 'This settings page can’t load right now.',
     reloadPage: 'Reload',
     tabs: {
+      ...enAdminSettings.telemetry.tabs,
       adminUsers: 'Users',
       adminEntitlements: 'Entitlements',
       adminRelays: 'Shared relays',
@@ -70,6 +72,7 @@ export const enSettingsCore = {
       stay: 'Keep editing',
     },
     searchIndex: {
+      ...enAdminSettings.telemetry.tabs,
       adminUsage: 'Cloud evaluator usage',
       adminEntitlements: 'Entitlements',
       adminRelays: 'Shared relays',
