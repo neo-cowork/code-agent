@@ -686,16 +686,12 @@ describe('workflow tool stall-state projection (N-WF-STALL-UI)', () => {
         finishRun = resolve;
         workerKillTimer = setTimeout(() => {
           deps.emit?.({ runId: spec.runId, type: 'run:error', ts: Date.now(), data: { error: 'worker timeout' } });
-          resolve({
+          resolve(completedState({
             runId: spec.runId,
             status: 'failed',
             error: 'worker timeout',
-            startedAt: 0,
             finishedAt: Date.now(),
-            agentCalls: 1,
-            cacheHits: 0,
-            tokensUsed: 0,
-          });
+          }));
         }, SCRIPT_RUNTIME.WORKER_TIMEOUT_MS);
       });
     });
