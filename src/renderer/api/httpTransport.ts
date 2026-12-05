@@ -943,6 +943,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
             logPermissionClickExit({ requestId: args[0] as string, stage: 'transport-send-failure', sessionId: args[2] as string, error: `审批应答发送失败 (${response.status}): ${errorMessage || errorBody}` });
             throw new PermissionSendFailure(`审批应答发送失败：${httpFailureMessage({ status: response.status, code: parseHttpErrorCode(errorBody), language: useAppStore.getState().language })}`);
           }
+          if (channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw new Error('USER_QUESTION_RESPONSE_FAILED');
           return normalizeIpcTransportFailure(
             channel,
             response.status,
@@ -972,6 +973,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
               if (isSkillCautionConfirmationEnvelope(json)) {
                 return json as ReturnType<IpcInvokeHandlers[K]>;
               }
+              if (channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw new Error('USER_QUESTION_RESPONSE_FAILED');
               // 错误响应（如 NOT_FOUND）不应作为有效数据透传到前端
               console.warn(`[HttpTransport] ${channel} returned error:`, json.error);
               recordTransportFailure(channel, response.status, parseHttpErrorMessage(JSON.stringify(json.error ?? '')));
@@ -984,6 +986,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           return json as ReturnType<IpcInvokeHandlers[K]>;
         }
 
+        if (channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw new Error('USER_QUESTION_RESPONSE_FAILED');
         if (preservesUndeliveredPermissionEnvelope(channel)) {
           recordTransportFailure(channel, response.status, '审批应答收到非 JSON 响应');
           logPermissionClickExit({ requestId: args[0] as string, stage: 'transport-send-failure', sessionId: args[2] as string, error: `审批应答发送失败 (${response.status}): 非 JSON 响应` });
@@ -992,7 +995,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
         return undefined as ReturnType<IpcInvokeHandlers[K]>;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (err instanceof PermissionSendFailure) throw err;
+        if (err instanceof PermissionSendFailure || channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw err;
         logTransportErrorThrottled(`${channel}:exception`, `[HttpTransport] ${channel} error:`, err);
         recordTransportFailure(channel, null, message);
         // 审批应答的其余传输异常（fetch 拒绝 / token 失效）同样上抛；其余通道照旧坍缩。
