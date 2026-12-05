@@ -33,8 +33,11 @@ export interface CronRunDigest {
   notDone?: true;
 }
 
+/** Display only: the outcome marker in either form is a machine line (models also write `outcome: done`). */
+const CRON_OUTCOME_LINE = /^[^\S\r\n]*outcome[^\S\r\n]*:[^\S\r\n]*(?:not_)?done[^\S\r\n]*$/i;
+
 export function stripCronOutcomeLine(text: string): string {
-  return text.replace(new RegExp(`${CRON_NOT_DONE_LINE.source}(?:\\r?\\n)?`, 'gim'), '');
+  return text.replace(new RegExp(`${CRON_OUTCOME_LINE.source}(?:\\r?\\n)?`, 'gim'), '');
 }
 
 export function isIncompleteCronResult(result: unknown): boolean {
