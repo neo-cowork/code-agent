@@ -516,11 +516,11 @@ describe('spawn_agent dispatch to protocol-native service', () => {
     }
   });
 
-  it('run_in_background 重投影保留 cost/tokensUsed（N-BGSPAWN-DURABLE 顺手修）', async () => {
+  it('run_in_background preserves usage and tool stats for the completion report', async () => {
     executeSpawnAgentMock.mockResolvedValue({
       success: true,
       output: 'bg done',
-      metadata: { agentId: 'bg-cost-1', cost: 0.42, tokensUsed: 1234 },
+      metadata: { agentId: 'bg-cost-1', cost: 0.42, tokensUsed: 1234, toolsUsed: ['AskUserQuestion'], iterations: 2 },
     });
     const handler = await spawnAgentModule.createHandler();
     const result = await handler.execute(
@@ -537,7 +537,7 @@ describe('spawn_agent dispatch to protocol-native service', () => {
       });
       // 完成通知与 collect_agent 的「花了多少钱」都从这个重投影取
       expect(getBackgroundSubagentRegistry().getStatus(agentId)?.result)
-        .toMatchObject({ cost: 0.42, tokensUsed: 1234 });
+        .toMatchObject({ cost: 0.42, tokensUsed: 1234, toolsUsed: ['AskUserQuestion'], iterations: 2 });
     }
   });
 

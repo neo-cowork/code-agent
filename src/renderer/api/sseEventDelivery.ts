@@ -1,16 +1,21 @@
+import type { UserQuestionRequest } from '../../shared/contract';
 import { IPC_CHANNELS } from '../../shared/ipc';
 
 type EventCallback = (...args: unknown[]) => void;
 
 export function createSSEEventDelivery(listeners: ReadonlyMap<string, Set<EventCallback>>) {
   // The global stream can open before App registers its question listener.
-  const undeliveredQuestions: unknown[] = [];
+  const undeliveredQuestions = new Map<string, UserQuestionRequest>();
 
   return {
     dispatch(channel: string, args: unknown): void {
       const callbacks = listeners.get(channel);
+      if (channel === IPC_CHANNELS.USER_QUESTION_CLOSED && typeof args === 'object' && args && 'id' in args) {
+        if (typeof args.id === 'string') undeliveredQuestions.delete(args.id);
+      }
       if (channel === IPC_CHANNELS.USER_QUESTION_ASK && !callbacks?.size) {
-        undeliveredQuestions.push(args);
+        const request = args as UserQuestionRequest;
+        undeliveredQuestions.set(request.id, request);
         return;
       }
       if (!callbacks) return;
@@ -24,12 +29,12 @@ export function createSSEEventDelivery(listeners: ReadonlyMap<string, Set<EventC
       callbacks.forEach((callback) => callback(...eventArgs));
     },
     clearUndeliveredQuestions(): void {
-      undeliveredQuestions.length = 0;
+      undeliveredQuestions.clear();
     },
     deliverUndeliveredQuestions(callback: EventCallback): void {
-      for (const args of undeliveredQuestions.splice(0)) {
-        callback(args);
-      }
+      const requests = [...undeliveredQuestions.values()];
+      undeliveredQuestions.clear();
+      requests.forEach(callback);
     },
   };
 }

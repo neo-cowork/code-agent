@@ -715,6 +715,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.PLANNING_EVENT]: (event: PlanningEvent) => void;
   [IPC_CHANNELS.SECURITY_TOOL_CREATE_REQUEST]: (request: ToolCreateRequestEvent) => void;
   [IPC_CHANNELS.USER_QUESTION_ASK]: (request: UserQuestionRequest) => void;
+  [IPC_CHANNELS.USER_QUESTION_CLOSED]: (request: Pick<UserQuestionRequest, 'id' | 'sessionId'>) => void;
   [IPC_CHANNELS.CANVAS_PROPOSAL_ASK]: (request: CanvasOpProposal) => void;
   [IPC_CHANNELS.CANVAS_PROPOSAL_CANCEL]: (payload: { requestId: string }) => void;
   [IPC_CHANNELS.CANVAS_VIDEO_ASK]: (request: CanvasVideoRequest) => void;

@@ -142,8 +142,10 @@ async function runBackgroundSubagent(
     success: bgResult.success,
     output: bgResult.success && typeof bgResult.output === 'string' ? bgResult.output : '',
     error: bgResult.success ? undefined : bgResult.error,
-    toolsUsed: [],
-    iterations: 0,
+    toolsUsed: Array.isArray(bgResult.metadata?.toolsUsed)
+      ? bgResult.metadata.toolsUsed.filter((tool): tool is string => typeof tool === 'string')
+      : [],
+    iterations: typeof bgResult.metadata?.iterations === 'number' ? bgResult.metadata.iterations : 0,
     ...(cost !== undefined ? { cost } : {}),
     ...(tokensUsed !== undefined ? { tokensUsed } : {}),
     ...(failureCode ? { failureCode } : {}),
