@@ -789,6 +789,48 @@ describe('mailbox Cc follow-ups', () => {
     expect(state.logs.some((line) => line.includes('decision=closed'))).toBe(false);
   });
 
+  it.each([
+    {
+      stage: 'classification',
+      failingWrite: "BEFORE UPDATE OF status ON mailbox_follow_ups WHEN NEW.status = 'closed'",
+      mailHeaders: { from: supplier, inReplyTo: '<m4@example.com>' },
+    },
+    {
+      stage: 'tracking',
+      failingWrite: `BEFORE INSERT ON mailbox_follow_ups WHEN NEW.event_key = '${keyOf(6)}'`,
+      mailHeaders: {},
+    },
+  ])('keeps processing and saves the batch cursor after a follow-up $stage failure', async ({ stage, failingWrite, mailHeaders }) => {
+    const jobId = await enable({ defaultRoleId: 'writer', allowedSenders: [ADDRESS, supplier] });
+    await seed();
+    await arrive(mail(4, 'Existing follow-up', { to: [supplier], cc: [ADDRESS] }));
+    state.db!.exec(`CREATE TRIGGER reject_follow_up ${failingWrite} BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+
+    await arrive(
+      mail(5, 'Earlier request', { to: [ADDRESS] }),
+      mail(6, 'Failed follow-up', { to: ['buyer@example.invalid'], cc: [ADDRESS], ...mailHeaders }),
+      mail(7, 'Later request', { to: [ADDRESS] }),
+    );
+    const warning = `WARN mail-follow-up ${stage} failed uid=6 cause=SqliteError`;
+    expect(state.logs).toContain(warning);
+    expect(forwardLogs().filter((line) => line.includes('mail-forward routed')).map((line) => line.match(/uid=\d+/)?.[0]))
+      .toEqual(['uid=5', 'uid=7']);
+    const savedKeys = state.db!.prepare('SELECT seen_keys FROM cron_mail_watermarks WHERE job_id = ?').pluck().get(jobId);
+    expect(JSON.parse(String(savedKeys))).toEqual([1, 2, 3, 4, 5, 6, 7].map((uid) => keyOf(uid)));
+    expect(followUps()).toMatchObject([{ status: 'open' }]);
+
+    await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed']));
+    await vi.advanceTimersByTimeAsync(RUN_GAP_MS);
+    await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed', 'completed']));
+    await getCronService().shutdown();
+    await getCronService().initialize();
+    await vi.advanceTimersByTimeAsync(CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS + BATCH_MS + RUN_GAP_MS);
+    expect(state.connectorCalls.filter((call) => call.action === 'list_messages').at(-1)?.args).toMatchObject({ sinceUid: 7 });
+    expect(executions(jobId).map((row) => JSON.parse(row.trigger_json).eventIds)).toEqual([[keyOf(5)], [keyOf(7)]]);
+    expect(state.logs.filter((line) => line === warning)).toHaveLength(1);
+    process.stdout.write(`${warning}\n[WATERMARK] ${savedKeys}\n`);
+  });
+
   it('④ scans untrusted instructions, reads no attachments, and has zero model tools or sends', async () => {
     const jobId = await enable({ defaultRoleId: 'writer', replyWithResult: true });
     await seed();

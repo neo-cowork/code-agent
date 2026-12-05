@@ -212,8 +212,8 @@ function restore(deps: CronMailboxPollDeps, jobId: string, state: MailboxPollSta
 }
 
 /**
- * One poll of a connector 'mailbox' job. A failure leaves the watermark where it was, so
- * the next poll picks up whatever arrived meanwhile.
+ * One poll of a connector 'mailbox' job. A failed listing leaves the watermark in place.
+ * Follow-up errors skip the individual UID so later mail can be routed and checkpointed.
  */
 export async function pollMailboxJob(
   deps: CronMailboxPollDeps,
@@ -269,8 +269,7 @@ export async function pollMailboxJob(
   let roles: ForwardRole[] | undefined;
   for (const message of ascending) {
     const key = eventKey(binding, message.uid);
-    const dedupeKey = `${state.subscriptionId}:${key}`;
-    if (!deps.dedupe.markSeen(dedupeKey)) continue;
+    if (!deps.dedupe.markSeen(`${state.subscriptionId}:${key}`)) continue;
     if (message.messageId && wasSentByNeo(message.messageId)) {
       logger.info(`mail-forward skipped uid=${message.uid} reason=sent-by-neo`);
       continue;
@@ -281,9 +280,8 @@ export async function pollMailboxJob(
     try {
       decision = classifyMailboxFollowUp(message, account, senderAddress, allowedSender, deps.now());
     } catch (error) {
-      deps.dedupe.forget(dedupeKey);
       logger.warn(`mail-follow-up classification failed uid=${message.uid} cause=${errorCause(error)}`);
-      return;
+      continue;
     }
     if (decision === 'closed') continue;
     if (!allowedSender) {
@@ -309,9 +307,7 @@ export async function pollMailboxJob(
           now: deps.now(), isCurrent,
         });
       } catch (error) {
-        deps.dedupe.forget(dedupeKey);
         logger.warn(`mail-follow-up tracking failed uid=${message.uid} cause=${errorCause(error)}`);
-        return;
       }
       if (!isCurrent()) return;
       continue;
