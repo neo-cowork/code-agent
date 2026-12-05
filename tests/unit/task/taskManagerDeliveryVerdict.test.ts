@@ -93,7 +93,7 @@ function artifact(artifactId: string, path: string, role = 'deliverable') {
 }
 
 function messages(input: {
-  calls: Array<{ id: string; name: string; success: boolean; hostCode?: string; repairExhausted?: boolean; command?: string; failedOutput?: string; workspace?: string; artifact?: ReturnType<typeof artifact> }>;
+  calls: Array<{ id: string; name: string; success: boolean; code?: string; hostCode?: string; repairExhausted?: boolean; command?: string; failedOutput?: string; workspace?: string; artifact?: ReturnType<typeof artifact> }>;
   conclusion: string;
 }): Message[] {
   return [
@@ -117,6 +117,7 @@ function messages(input: {
         toolCallId: call.id,
         success: call.success,
         ...(call.success ? { output: 'ok' } : { error: 'save failed' }),
+        ...(call.code ? { metadata: { code: call.code } } : {}),
         ...(call.artifact ? { metadata: { artifact: call.artifact } } : {}),
         ...(call.hostCode ? { metadata: { hostReason: { code: call.hostCode } } } : {}),
         ...(call.repairExhausted ? { metadata: { repairExhausted: true } } : {}),
@@ -641,6 +642,33 @@ describe('TaskManager background delivery verdict', () => {
         error: '后台任务没能完成：需要你批准的操作一直没有等到批准，已停止。',
         verdict: 'approval_timeout',
       });
+    });
+
+    it('uses the verified directory refusal even after a read, without publishing the worker’s setup directions', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [
+          { id: 'directory-1', name: 'request_directory', success: false, code: 'NO_PROJECT' },
+          { id: 'read-1', name: 'Read', success: true },
+        ],
+        conclusion: `${MARKER}{"status":"failed","reason":"无法添加文件夹"}\n先建一个关联项目文件夹的对话再做。`,
+      }));
+      expect(event.type).toBe('task_error');
+      expect(event.data).toEqual({
+        taskId: 'task-1',
+        error: '无法添加所请求的文件夹，因为当前对话没有项目文件夹。',
+        verdict: 'directory_no_project',
+      });
+    });
+
+    it('keeps the delivered result when a direct write succeeds after the directory refusal', async () => {
+      const event = await runBackgroundTask(messages({
+        calls: [
+          { id: 'directory-1', name: 'request_directory', success: false, code: 'NO_PROJECT' },
+          { id: 'write-1', name: 'Write', success: true },
+        ],
+        conclusion: 'Report saved.',
+      }));
+      expect(event.type).toBe('task_completed');
     });
 
     it('settles an approval timeout + helper-reported failed with the specific sentence on every collapsed surface and the verdict in the ledger', async () => {

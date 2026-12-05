@@ -1,6 +1,7 @@
 // 后台任务结果交给前台模型的文本：预算内整段送达；超预算 = 开头 + 存档指针（模型用
 // read_tool_result_archive 读全文）。存档失败不静默：warn 可区分原因并保留旧的截断标记。
 import type { Message } from '../../../shared/contract';
+import { CUA_HAND_BACK_REMAINING_WORK, CUA_HAND_BACK_REPLY_ID_PREFIX } from '../../../shared/constants/cuaSensitiveStep';
 import { createLogger } from '../infra/logger';
 import { buildSpillNotice, spillToolResultArchive } from '../../utils/toolResultSpill';
 import {
@@ -39,6 +40,21 @@ export function composeTaskResultForModel(
   }
   const head = chars.slice(0, SESSION_COMMAND_TASK_RESULT_MODEL_MAX_CHARS).join('');
   return `${head}${buildSpillNotice(archive.archiveRef)}\n${handbackSentence(chars.length)}`;
+}
+
+/** The recorded hand-back is the automatic user-facing reply, including on projection retry. */
+export function buildSensitiveStepTaskReply(
+  taskId: string,
+  report: string,
+  status: 'completed' | 'failed' | 'cancelled',
+  locale: 'zh' | 'en',
+): Message {
+  return {
+    id: `${CUA_HAND_BACK_REPLY_ID_PREFIX}${taskId}`,
+    role: 'assistant',
+    content: status === 'failed' ? `${report}\n\n${CUA_HAND_BACK_REMAINING_WORK[locale]}` : report,
+    timestamp: Date.now(),
+  };
 }
 
 const TASK_RESULT_NO_APPROVAL_CLAIM_RULE = '本条不含审批次数统计；除上方已明确写出的停止原因外，汇报时不要对是否弹过确认卡、是否获批或由谁批准做任何说法。';
