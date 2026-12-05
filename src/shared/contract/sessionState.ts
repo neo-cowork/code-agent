@@ -2,6 +2,7 @@
 // Session State Types - 会话运行时状态类型定义
 // ============================================================================
 
+import type { DeletePrivacyFolder } from './backgroundTask';
 import type { ContextHealthState } from './contextHealth';
 
 // ----------------------------------------------------------------------------
@@ -74,6 +75,7 @@ export interface BackgroundSessionInfo {
   /** 完成信息 */
   completionMessage?: string;
   leftoverPaths?: string[];
+  deletePrivacyFolder?: DeletePrivacyFolder;
 }
 
 /**

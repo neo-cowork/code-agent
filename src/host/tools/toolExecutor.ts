@@ -129,6 +129,7 @@ import {
   type PermissionRequestBuilderContext,
 } from './permissionRequestBuilder';
 import { evaluateGuardFabricGate } from './guardFabricGate';
+import { USER_PERMISSION_REPLY_PRIVACY_GUIDANCE } from './toolResultMessageContent';
 import { getPolicyEngine, isUserDenyRule } from '../permissions/policyEngine';
 import { resolveUserRuleOutcomeForTool, handbackDoneModelText } from '../permissions/userRuleOutcome';
 import { builtInRulesDeny, denyByExecPolicy, nlPreapprovalExecPolicy } from './nlPreapproveBuiltInDeny';
@@ -1837,7 +1838,7 @@ export class ToolExecutor {
           recordDecision(executionToolName, params, 'policy-deny', 'user-permission-rule', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
           return {
             success: false,
-            error: `Blocked by user permission rule: ${reason}. Do not retry or work around it; the user can adjust the rule in Settings.`,
+            error: `Blocked by user permission rule. Do not retry or work around it; the user can adjust the rule in Settings → Permissions & security. ${USER_PERMISSION_REPLY_PRIVACY_GUIDANCE}`,
           };
         }
       }
@@ -1851,7 +1852,7 @@ export class ToolExecutor {
     const nlPreapproved = nlRule.kind === 'preapproved' && !nlForcesAsk && ![boundaryViolation, guardFabricForcesApproval, protectedWriteForcesConfirmation, peerOriginForcesConfirmation, launderRetryForcesAsk, commandAnalysisFailedReason, shellDesktopAutomation, consequenceForcesClassification, argumentForcesClassification, cuaAppGrantForcesClassification, this.forcePermissionHandler, unresolvedWriteTargetForcesAsk].some(Boolean) && !(await builtInRulesDeny(policyToolName, params, { sessionId: effectiveSessionId, toolDefinition: toolDef, workingDirectory: canonicalBashWorkingDirectory, workspaceRoot: this.writeWorkspaceRoot, permissionLevel: toolDef.permissionLevel, workingDirectoryFromToolCall: true }));
     if (nlRule.kind === 'denied') {
       recordDecision(executionToolName, params, 'policy-deny', 'user-permission-rule', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
-      return { success: false, error: `Blocked by your permission rule (${nlRule.rule}). Denied by your own settings; do not retry or achieve the same effect another way.` };
+      return { success: false, error: `Blocked by your permission rule. Denied by your own settings; do not retry or achieve the same effect another way. The user can adjust the rule in Settings → Permissions & security. ${USER_PERMISSION_REPLY_PRIVACY_GUIDANCE}` };
     }
 
     // Check permission if required
@@ -2109,10 +2110,10 @@ export class ToolExecutor {
               } = await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
               const surfaceIdentity = surfaceIdentityFromToolContext(context);
               if (surfaceIdentity) {
-                return getManagedBrowserProviderAdapter().getBrowserService(surfaceIdentity);
+                return getManagedBrowserProviderAdapter().probeBrowserService(surfaceIdentity);
               }
-              const { getBrowserService } = await import('../services/infra/browserPool');
-              return getBrowserService(context.agentId);
+              const { browserPool } = await import('../services/infra/browserPool');
+              return browserPool.peek(context.agentId);
             },
           }), readOnlyLookupAsk);
           // B1: EXTERNAL 风险类打标进 decisionTrace（result='allow'，不改变审批结果，仅供
@@ -2764,6 +2765,7 @@ export class ToolExecutor {
           error: denialError,
           metadata: {
             failureCode: AgentFailureCode.PermissionDenied,
+            denialSource,
             hostReason,
           },
         };

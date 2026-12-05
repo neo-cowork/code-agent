@@ -40,6 +40,14 @@ export function buildParkedArgsPreview(request: PermissionRequest): string | und
     : redacted;
 }
 
+export function buildBashApprovalDescription(request: PermissionRequest): string | undefined {
+  if (request.tool !== 'Bash' && request.tool !== 'bash') return undefined;
+  const raw = request.details?.description;
+  if (typeof raw !== 'string') return undefined;
+  const normalized = redactCommandSecrets(raw.trim().replace(/\s+/g, ' '));
+  return normalized.length > 0 ? normalized : undefined;
+}
+
 export function buildApprovalLedgerRow(
   fullRequest: PermissionRequest,
   permissionLevel: string,
@@ -101,7 +109,12 @@ export function buildApprovalLedgerRow(
     // B4：external+可提取 target 时非空 → 收件箱审批卡出「每次都允许发 <target>」铸权入口。
     standingGrantTarget: fullRequest.details?.standingGrantTarget ?? null,
     ...(fullRequest.details.targetApp ? { targetApp: fullRequest.details.targetApp } : {}),
-    ...(fullRequest.details.browserSessionGrant ? { browserSessionGrant: fullRequest.details.browserSessionGrant, displayAction: fullRequest.reason } : {}),
+    ...(fullRequest.details.browserSessionGrant
+      ? { browserSessionGrant: fullRequest.details.browserSessionGrant, displayAction: fullRequest.reason }
+      : (() => {
+        const bashDesc = buildBashApprovalDescription(fullRequest);
+        return bashDesc ? { displayAction: bashDesc } : {};
+      })()),
   };
   return {
     id: fullRequest.id,

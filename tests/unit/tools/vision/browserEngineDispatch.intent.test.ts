@@ -40,6 +40,7 @@ vi.mock('../../../../src/host/services/infra/browserPool.js', () => ({
     acquire: vi.fn(),
     setInUse: vi.fn(),
     releaseAgent: vi.fn(async () => undefined),
+    releaseUnusedService: vi.fn(async () => undefined),
   },
   bindBrowserPoolReleaseHook: vi.fn(),
   BrowserPoolBusyError: class BrowserPoolBusyError extends Error {},
