@@ -363,6 +363,7 @@ export const zhSettingsCore = {
             malformed: '规则格式不对。请写成工具名，或 Tool(匹配)。',
             specifierNotSupported: '这个工具不能带括号里的匹配。',
             allowAllBash: '不允许放行全部 Bash 命令。请改用更窄的匹配，或放到询问列表。',
+            protectedAction: '此操作不能设为允许。你可以选择询问或阻止。',
           },
         },
         semantics: {

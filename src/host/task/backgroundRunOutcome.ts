@@ -231,6 +231,10 @@ export function resolveBackgroundRunTerminal(input: {
         : parsed.outcome?.status ?? (deliveryFailure ? 'failed' : 'done') }
     : parsed.outcome;
   const text = sensitiveStepReport ?? parsed.text;
+  if (!handback && deliveryFailure === 'mail_send_blocked') {
+    const error = formatSessionTaskDeliveryFailure(deliveryFailure, locale);
+    if (error) return { type: 'task_error', data: { error, verdict: deliveryFailure } };
+  }
   if (deliveryFailure === 'user_denied') {
     // Only forward the worker's wrap-up when its structured marker agrees the task did not finish;
     // unmarked or self-reported "done" prose must not contradict the cancelled card (#3711).

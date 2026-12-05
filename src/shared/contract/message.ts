@@ -2,6 +2,7 @@
 // Message Types
 // ============================================================================
 
+import type { MailboxFollowUpReceipt } from './mailboxFollowUp';
 import type { EnvAssistNotice } from './envAssist';
 import type { ToolCall, ToolResult } from './tool';
 import type { WorkbenchMessageMetadata } from './conversationEnvelope';
@@ -432,6 +433,7 @@ export interface MessageMetadata {
   agentError?: AgentErrorMetadata;
   envAssist?: EnvAssistNotice;
   automation?: SessionAutomationMessageMetadata;
+  mailboxFollowUp?: MailboxFollowUpReceipt;
   /**
    * 角色醒来主动消息的打扰理由。解析自 <rationale>/<evidence>；
    * missing 时 UI 只显示「这条没有记录理由」，不从正文倒推。
@@ -485,6 +487,8 @@ export interface MessageMetadata {
   backgroundTaskStopped?: {
     taskId: string;
     kind: 'step_cap' | 'no_conclusion' | 'error' | 'cancelled';
+    /** Keep the closing note after the original reply, even when the handoff card reports the failure. */
+    keepInTranscript?: true;
   };
   /**
    * 后台任务终态唤醒前台失败时的用户可见说明（`role:'system'`）：任务结果已在会话里，
