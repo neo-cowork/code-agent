@@ -330,7 +330,7 @@ function openTelemetry(language: 'en' | 'zh', label: string) {
   useAppStore.setState({ language });
   useAuthStore.setState({ user: administrator, sessionTrustState: 'verified' });
   render(<SettingsModal />);
-  fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: label, exact: true }));
+  fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: label }));
 }
 
 describe.each([['en', en], ['zh', zh]] as const)('Admin telemetry in %s', (language, translations) => {
