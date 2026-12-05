@@ -14,7 +14,7 @@ import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { getLanguageId } from './languages';
 import { ensureInstalled, LSPInstallError, type LSPInstallSource } from './installer';
-import { adjustLspPendingRequests, beginLspInitialization } from '../services/infra/loopBreadcrumbs';
+import { adjustLspPendingRequests, beginLspInitialization, traceLoopSyncOp } from '../services/infra/loopBreadcrumbs';
 
 // ============================================================================
 // Types
@@ -244,12 +244,12 @@ export class LSPServer extends EventEmitter {
         install: this.config.install,
       });
 
-      const spawned = spawn(resolved.command, resolved.args, {
+      const spawned = traceLoopSyncOp('lsp', 'spawn-server', () => spawn(resolved.command, resolved.args, {
         cwd: workspaceRoot,
         env: process.env,
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: process.platform === 'win32',
-      });
+      }));
       child = spawned;
       this.process = spawned;
       this.messageBuffer = '';

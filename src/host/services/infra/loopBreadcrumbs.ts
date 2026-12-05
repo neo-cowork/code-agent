@@ -1,10 +1,24 @@
 // ============================================================================
 // Loop breadcrumbs — 事件循环卡顿时的现场线索
 // ============================================================================
-// SkillWatcher 与 LSP 初始化把「我刚做了什么」写在这里；web 层的 event-loop watchdog
+// 服务把最近的操作写在这里；web 层的 event-loop watchdog
 // 在打 stall 警告时读出来拼进同一行。纯内存、O(1) 写入，不做任何 I/O。
 
+import { performance } from 'node:perf_hooks';
+import { EVENT_LOOP_DIAG_TIMEOUTS } from '../../../shared/constants/timeouts';
+
 const RECENT_SKILL_OPS = 16;
+const RECENT_SYNC_OPS = 16;
+
+interface SyncOpRecord {
+  source: string;
+  op: string;
+  start: number;
+  end: number;
+}
+
+const syncOps: SyncOpRecord[] = [];
+let nextSyncOp = 0;
 
 interface SkillWatcherOpRecord {
   op: string;
@@ -23,6 +37,39 @@ export function beginSkillWatcherOp(op: string): () => void {
   skillWatcherOps.push(record);
   if (skillWatcherOps.length > RECENT_SKILL_OPS) skillWatcherOps.shift();
   return () => { record.endedAt = Date.now(); };
+}
+
+/** Time the synchronous portion of a host operation, including native calls that initiate async work. */
+export function traceLoopSyncOp<T>(source: string, op: string, run: () => T): T {
+  const start = performance.now();
+  try {
+    return run();
+  } finally {
+    const end = performance.now();
+    // Short operations cannot explain a missed probe. Keep them from evicting slower records.
+    if (end - start >= EVENT_LOOP_DIAG_TIMEOUTS.SAMPLE_RESOLUTION) {
+      syncOps[nextSyncOp] = { source, op, start, end };
+      nextSyncOp = (nextSyncOp + 1) % RECENT_SYNC_OPS;
+    }
+  }
+}
+
+export function snapshotLoopSyncOp(start: number, end: number) {
+  let best: SyncOpRecord | undefined;
+  let bestOverlap = 0;
+  for (const record of syncOps) {
+    const overlap = Math.min(record.end, end) - Math.max(record.start, start);
+    if (overlap > bestOverlap) {
+      best = record;
+      bestOverlap = overlap;
+    }
+  }
+  return best ? {
+    source: best.source,
+    op: best.op,
+    took_ms: Math.round(best.end - best.start),
+    overlap_ms: Math.round(bestOverlap),
+  } : null;
 }
 
 export function beginLspInitialization(workspace: string): () => void {

@@ -1,6 +1,7 @@
 // 故障注入：一个永远不回 initialize 的 stdio LSP server，经 initializeLSPManager 启动。
 // 结论要验证的是：请求挂起（异步 30s 定时器）本身不堵事件循环，watchdog 不应有 stall；
 // 而真的发生同步阻塞时，警告行带得出 LSP 状态。
+import { ChildProcess } from 'child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -52,6 +53,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe('LSP initialize that never answers (fault injection)', () => {
   let tempDir: string;
+  let watchdogStarted = false;
+
+  function startWatchdogOnce(): void {
+    if (watchdogStarted) return;
+    startEventLoopWatchdog();
+    watchdogStarted = true;
+  }
   const prior: Record<string, string | undefined> = {};
 
   beforeEach(async () => {
@@ -144,8 +152,45 @@ describe('LSP initialize that never answers (fault injection)', () => {
     });
   });
 
+  it('attributes a synchronous native spawn delay to the LSP launch in the watchdog warning', async () => {
+    startWatchdogOnce();
+    await sleep(WINDOW_MS + 150);
+    h.warns.length = 0;
+
+    // Node's spawn() calls this synchronously before returning a ChildProcess.
+    const prototype = ChildProcess.prototype as unknown as { spawn(options: unknown): number };
+    const spawn = vi.spyOn(prototype, 'spawn').mockImplementationOnce(() => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+      throw new Error('injected native spawn failure');
+    });
+    try {
+      await initializeLSPManager(tempDir);
+      await vi.waitFor(() => {
+        expect(h.warns).toContainEqual({
+          message: '[loop-watchdog] event loop stalled',
+          data: expect.objectContaining({
+            loop_slowest_sync_op: expect.objectContaining({ source: 'lsp', op: 'spawn-server' }),
+          }),
+        });
+      });
+      const warning = h.warns.find(({ data }) => data.loop_slowest_sync_op);
+      expect(warning?.data.loop_slowest_sync_op).toMatchObject({
+        source: 'lsp',
+        op: 'spawn-server',
+        took_ms: expect.any(Number),
+      });
+      if (process.env.WATCHDOG_SPAWN_EVIDENCE_OUT && warning) {
+        const { writeFileSync } = await import('node:fs');
+        writeFileSync(process.env.WATCHDOG_SPAWN_EVIDENCE_OUT,
+          `${JSON.stringify({ message: warning.message, ...warning.data })}\n`);
+      }
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
   it('a pending initialize request logs no stall; a real sync block while pending shows LSP state', async () => {
-    startEventLoopWatchdog();
+    startWatchdogOnce();
     await sleep(WINDOW_MS + 150);
     h.warns.length = 0;
 
