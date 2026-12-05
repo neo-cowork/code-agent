@@ -264,7 +264,7 @@ interface SessionState {
   /** 侧栏会话列表「加载更多」在途。 */
   isLoadingOlderSessions: boolean;
   pendingUserQuestionsBySessionId: Map<string, UserQuestionRequest[]>;
-  // 当前会话锁定的 design brief（来自 question-form 提交，仅运行时内存态，不进 DB）
+  // 当前会话锁定的 design brief（仅运行时内存态，不进 DB）
   sessionDesignBriefs: Map<string, DesignBrief>;
 }
 

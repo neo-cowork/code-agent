@@ -30,8 +30,9 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 vi.mock('../../../src/host/prompts/builder', () => ({
   getPromptForTask: vi.fn(() => 'system prompt'),
   needsGenerativeUI: vi.fn(() => false),
+  needsPrintDesign: () => false,
   GENERATIVE_UI_PROMPT: 'generative ui prompt',
-  QUESTION_FORM_PROMPT: 'question form prompt',
+  DESIGN_CLARIFICATION_PROMPT: 'design clarification prompt',
   ARTIFACT_TASK_BRIEF_PROMPT: 'ARTIFACT_BRIEF_MARKER',
   needsArtifactTaskBrief: vi.fn((message: string) => /生成|create|build|make|write|game/i.test(message)),
 }));
