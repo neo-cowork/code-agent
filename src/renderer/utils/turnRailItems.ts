@@ -85,9 +85,10 @@ export function buildTurnRailItems(
   turns: readonly TraceTurn[],
   editRolePromptTemplate: string = roleEditReceiptZh.roleEditReceipt.userPrompt,
   roleLabels?: RoleLabels,
+  language: 'zh' | 'en' = 'zh',
 ): TurnRailItem[] {
   const projectPrompt = (raw: string | undefined) => (
-    raw ? formatEditRoleUserPrompt(stripLegacyTeamRecipeSeed(extractUserRequest(raw)), editRolePromptTemplate, roleLabels) : raw
+    raw ? formatEditRoleUserPrompt(stripLegacyTeamRecipeSeed(extractUserRequest(raw)), editRolePromptTemplate, roleLabels, language) : raw
   );
   // 旧主理人 brief 行展示为空：该轮没有可预览的用户原话，从轨道里去掉（原文非空才算，空 prompt 的语音/附件轮照旧保留）
   const isLegacySeedTurn = (turn: TraceTurn) => {
