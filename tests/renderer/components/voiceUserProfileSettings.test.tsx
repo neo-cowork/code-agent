@@ -218,6 +218,22 @@ it.each([['zh', zh], ['en', en]] as const)('caps %s text entered into an empty e
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+it('leaves input method text uncut near the limit and saves the committed characters', async () => {
+  render(<VoiceUserProfileSettings />);
+  const editor = await screen.findByRole<HTMLTextAreaElement>('textbox');
+  const limit = MAX_CHARS - `${header}\n`.length;
+  const notes = '展'.repeat(limit - 1);
+  fireEvent.change(editor, { target: { value: notes } });
+  // Pinyin is longer than the character it becomes; the browser applies maxLength when it commits.
+  fireEvent.input(editor, { target: { value: `${notes}zhong` }, isComposing: true });
+  expect(editor.value).toBe(`${notes}zhong`);
+  fireEvent.input(editor, { target: { value: `${notes}中` }, isComposing: true });
+  expect(editor.value).toBe(`${notes}中`);
+  fireEvent.click(saveButton());
+  await waitFor(() => expect(saved.override).toBe(`${header}\n${notes}中`));
+  expect(savedOverrides()[0]).toHaveLength(MAX_CHARS);
+});
+
 it.each([
   ['zh', zh, '展览笔记', '海洋主题展'],
   ['en', en, 'Exhibition notes', 'Ocean Life Exhibition'],

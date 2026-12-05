@@ -97,7 +97,10 @@ export function VoiceUserProfileSettings() {
             maxLength={limit}
             className="min-h-32 w-full rounded border border-zinc-700 bg-zinc-900 p-3 text-sm"
             onChange={(event) => {
-              const next = fitEditor(event.target.value, editorText, event.target.selectionEnd, label);
+              // Pinyin is longer than what an input method commits; the browser applies maxLength to the commit.
+              const next = (event.nativeEvent as InputEvent).isComposing
+                ? event.target.value
+                : fitEditor(event.target.value, editorText, event.target.selectionEnd, label);
               setDraft(next === savedText ? null : next);
             }} />
           <div className="flex items-center gap-2">
