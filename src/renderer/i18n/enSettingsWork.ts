@@ -272,7 +272,11 @@ export const enSettingsWork = {
         lark: 'Lark',
         telegram: 'Telegram',
       },
+      apiKeySet: 'API key set',
       modal: {
+        credentialSet: 'Set. Leave blank to keep it.',
+        appSecretLabel: 'App Secret',
+        botTokenLabel: 'Bot Token',
         addTitle: 'Add channel',
         editTitle: 'Edit channel',
         nameLabel: 'Name',
@@ -346,6 +350,7 @@ export const enSettingsWork = {
         deleteConfirm: 'Delete this channel?',
         deleted: 'Channel deleted',
         deleteFailed: 'Delete failed',
+        apiKeyCopyFailed: 'Could not copy the API key',
         apiKeyCopied: 'API Key copied to clipboard',
       },
       status: {
