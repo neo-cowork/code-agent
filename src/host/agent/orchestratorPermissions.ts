@@ -2,6 +2,7 @@
 // Orchestrator Permissions - Permission and approval state
 // ============================================================================
 
+import { beginWorkflowChildApproval } from './workflowToolApprovals';
 import type { AgentEvent, AppSettings, PermissionRequest, PermissionResponse } from '../../shared/contract';
 import type { PermissionAskResult, PermissionDeliveryOutcome, PermissionDenialSource } from '../../shared/contract/permission';
 import { isApprovePermissionResponse, PermissionRequestReason } from '../../shared/contract/permission';
@@ -20,7 +21,7 @@ import { notificationService } from '../services/infra/notificationService';
 import type { InsertPendingApprovalInput, PendingApprovalRepository } from '../services/core/repositories/PendingApprovalRepository';
 import { terminalApprovalPreviewText } from '../tools/modules/terminal/terminalApprovalPreview';
 import { EDITABLE_PERMISSION_TIMEOUT_MS, isEditableTool } from '../../shared/contract/permissionEdit';
-import { buildApprovalLedgerRow, buildParkedArgsPreview, hasBackgroundRunIdentity } from './approvalLedgerRow';
+import { buildApprovalLedgerRow, buildBashApprovalDescription, buildParkedArgsPreview, hasBackgroundRunIdentity } from './approvalLedgerRow';
 import { clearAttendedApprovalLive, markAttendedApprovalLive } from './attendedLiveApprovals';
 import { approvalParkEvents } from './approvalParkEvents';
 import {
@@ -694,6 +695,7 @@ export class OrchestratorPermissionIsland {
 
     // 视图里按钮发起的审批（outsideAgentTurn）不挡这一轮，不停主轮的卡住时钟。
     const releaseHold = fullRequest.outsideAgentTurn === true ? () => {} : holdStallClock(fullRequest.sessionId);
+    let settleWorkflowApproval = () => {};
     return new Promise<PermissionAskResult>((resolve) => {
       // 免超时是一个**可撤回**的决定，不是 t=0 那一次问出来就永久生效的结论。
       // 判据既要对空间（这条请求渲染得出卡片吗——见 hasApprovalUi 的入参），也要对时间：
@@ -701,13 +703,8 @@ export class OrchestratorPermissionIsland {
       // 停在 t=0 的 true 上，就等于这条 run 永久挂在一个两端都看不见的 tool call 上——
       // 比不接这个功能更糟（同样输入在没有 companion 时是到点 fail-closed 拒绝、run 继续）。
       // 所以按节拍重新问：有面就把 fail-closed 时钟清零，面没了就让它接着走完。
-      //
-      // 这段跑在定时器回调里，而**回调抛出的异常没有任何东西接**：src/web 与 src/host
-      // 都没有注册 process.on('uncaughtException')，所以一次抛出 = webServer 进程直接
-      // 退出、全部会话与在飞 run 一起丢。判据链上确实有会抛的东西——hasApprovalUi 会
-      // 经 identityDevice / sessionProject 走到 SQLite，DB 重建窗口里 ensureDb() 抛
-      // 'Database not initialized'；hasInteractiveUi 走的是外部注入的 probe；onEvent 要
-      // 写 SSE；连 logger 自己也可能坏。所以下面每一处外部调用都必须自己兜住。
+      // hasApprovalUi 读 SQLite、探测交互面时可能抛错，onEvent 和日志也可能失败。
+      // 定时器回调没有上层异常处理，必须就地兜底以免 webServer 退出。
       let withoutUiMs = 0;
       let withUiMs = 0;
 
@@ -834,6 +831,7 @@ export class OrchestratorPermissionIsland {
           safeWarn('Attended approval ledger insert failed', error);
         }
       }
+      settleWorkflowApproval = beginWorkflowChildApproval(fullRequest);
       try {
         this.onEvent({ type: 'permission_request', data: fullRequest });
       } catch (error) {
@@ -843,7 +841,7 @@ export class OrchestratorPermissionIsland {
         settleMirror('rejected', 'run cancelled');
         throw error;
       }
-    }).finally(releaseHold);
+    }).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 
   /**
@@ -859,6 +857,7 @@ export class OrchestratorPermissionIsland {
     writeGrantFolder?: string,
   ): Promise<PermissionAskResult> {
     const releaseHold = holdStallClock(fullRequest.sessionId);
+    let settleWorkflowApproval = () => {};
     return new Promise<PermissionAskResult>((resolve) => {
       const unattendedDeadline = deadline === 'unattended';
       const degradeDeadline = deadline === 'degrade';
@@ -948,31 +947,29 @@ export class OrchestratorPermissionIsland {
         riskClass: row.payload.riskClass,
       });
 
+      settleWorkflowApproval = beginWorkflowChildApproval(fullRequest);
       this.onEvent({ type: 'permission_request', data: fullRequest });
-    }).finally(releaseHold);
+    }).finally(() => { settleWorkflowApproval(); releaseHold(); });
   }
 
   private degradeParkedApproval(request: PermissionRequest, repo: PendingApprovalRepository, timeoutMs: number): void {
     type Draft = Awaited<ReturnType<typeof import('./outboundDraft').prepareOutboundDraft>>;
+    const stepDesc = buildBashApprovalDescription(request);
     const finish = (draft?: Draft) => {
       let outcome = this.tryResolveParkedApproval(
-        request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs, draft && (draft.payload.scheduledTaskName ?? '')), 'timeout', draft,
+        request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs, draft && (draft.payload.scheduledTaskName ?? ''), stepDesc), 'timeout', draft,
       );
       if (draft && outcome === 'storage_unavailable') {
         logger.warn('Unattended mail draft could not be saved', { requestId: request.id });
         draft = undefined;
-        outcome = this.tryResolveParkedApproval(
-          request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs), 'timeout',
-        );
+        outcome = this.tryResolveParkedApproval(request.id, 'deny', buildUnattendedDegradeFeedback(request.tool, timeoutMs, undefined, stepDesc), 'timeout');
       }
       if (outcome !== 'resolved') return;
       if (draft) logger.info('Unattended mail draft created', { requestId: request.id, draftId: draft.id });
       else logger.warn(`Unattended parked approval ${request.id} unanswered, degrading to deny`);
       if (request.sessionId) noteUnattendedApprovalDenial(request.sessionId, {
-        approvalId: request.id,
-        tool: request.tool,
-        argsPreview: request.argsPreview,
-        requestedAt: request.timestamp,
+        approvalId: request.id, tool: request.tool, ...(stepDesc ? { displayAction: stepDesc } : {}),
+        argsPreview: request.argsPreview, requestedAt: request.timestamp,
         code: draft ? OUTBOUND_APPROVAL_DEGRADE.saved.code : UNATTENDED_APPROVAL_TIMEOUT,
       });
     };

@@ -83,6 +83,9 @@ export function armEnvResumeOnPark(input: { runId: string; sessionId: string; en
     if (!probeFactory) { stop('probe_unavailable'); return; }
     probe = probeFactory(input.envBlocked, { runId: input.runId, sessionId: input.sessionId });
   } catch (error) { stop('probe_unavailable', error); return; }
+  logger.info('Environment auto-continue armed', {
+    runId: input.runId, sessionId: input.sessionId, class: input.envBlocked.class, target: input.envBlocked.target,
+  });
   let lastProgress: number | undefined;
   const poll = async () => {
     try {
@@ -99,6 +102,9 @@ export function armEnvResumeOnPark(input: { runId: string; sessionId: string; en
         const fn = continuer;
         if (!fn) { stop('continuer_unavailable'); return; }
         clearEnvResumeWaiter(input.runId);
+        logger.info('Environment auto-continue continuing', {
+          runId: input.runId, sessionId: input.sessionId, class: input.envBlocked.class, target: input.envBlocked.target,
+        });
         try { await fn({ sessionId: input.sessionId, runId: input.runId }); }
         catch (error) {
           logger.warn('Environment auto-continue stopped', {

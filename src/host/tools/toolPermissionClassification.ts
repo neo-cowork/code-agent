@@ -4,6 +4,7 @@
 
 import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
 import { classifyPermission, type ClassificationContext, type ClassificationResult } from './permissionClassifier';
+import type { DirectiveMemoryClassifierAuthorization } from '../memory/directiveMemoryOutsideWriteExemption';
 import { enforceWriteFenceObligation } from '../sandbox/writeFence';
 import { isExternalSideEffectTool, mustAskUnderAcceptEdits } from './externalSideEffect';
 import { createTraceStep } from '../security/decisionTraceBuilder';
@@ -142,7 +143,7 @@ const logger = createLogger('ToolPermissionClassification');
 const SUBMIT_CLICK_TEXT_PATTERN = /\b(?:submit|send|pay|order|checkout|confirm)\b|提交|发送|支付|付款|下单|结账|确认/iu;
 const SUBMIT_SELECTOR_PATTERN = /\[\s*type\s*=\s*["']?(?:submit|image)(?:["']|\s*\])/iu;
 type BrowserSubmitProbe = Pick<BrowserService, 'probeSubmitClick'>;
-type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | Promise<BrowserSubmitProbe>;
+type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | undefined | Promise<BrowserSubmitProbe | undefined>;
 
 function browserConsequenceDecision(
   entry: { tool: string; action: string },
@@ -248,7 +249,7 @@ async function classifyBrowserComputerConsequence(
       const probeService = browserSubmitProbe
         ? await browserSubmitProbe()
         : (await import('../services/infra/browserService')).browserService;
-      probe = await probeService.probeSubmitClick(params);
+      probe = await probeService?.probeSubmitClick(params) ?? { status: 'unknown', cause: 'No browser page to probe' };
     } catch (error) {
       probe = {
         status: 'unknown',
@@ -511,6 +512,8 @@ export async function resolveToolPermissionClassification(input: {
   launderRetryForcesAsk?: boolean;
   /** Resolve the run-owned managed browser lazily only for click target probing. */
   browserSubmitProbe?: BrowserSubmitProbeResolver;
+  /** Present only after this call passed the directive-memory confirmation gate. */
+  directiveMemoryWrite?: DirectiveMemoryClassifierAuthorization;
 }): Promise<ClassificationResult> {
   const excelRead = input.executionToolName === 'ExcelAutomate' && EXCEL_READ_ACTIONS.has(String(input.params.action ?? ''));
   const permissionLevel = excelRead ? 'read' : input.permissionLevel;
@@ -561,6 +564,7 @@ export async function resolveToolPermissionClassification(input: {
       workspaceRoot: input.workspaceRoot,
       permissionLevel,
       workingDirectoryFromToolCall: true,
+      directiveMemoryWrite: input.directiveMemoryWrite,
     });
   }
   if (classification.decision !== 'deny' && input.policyForcesConfirmation) {

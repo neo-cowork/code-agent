@@ -152,7 +152,8 @@ describe('ToolExecutor cua sensitive button click hand-back (ADR-088 phase 2)', 
       expect(req.details.sensitiveStep).toEqual({ kind: 'payment', elementLabel: 'Pay now', appName: 'Shop' });
       expect(resolverState.execute).not.toHaveBeenCalled();
       expect(result.success).toBe(true);
-      expect(String(result.result)).toContain('SENSITIVE_STEP_DONE_BY_USER');
+      expect(result.result).toBeUndefined();
+      expect(String(result.output)).toContain('SENSITIVE_STEP_DONE_BY_USER');
     });
   }
 
@@ -164,7 +165,8 @@ describe('ToolExecutor cua sensitive button click hand-back (ADR-088 phase 2)', 
       const { tool, params } = click(bare, { element_index: 6 });
       const result = await executor.execute(tool, params, { sessionId: 's1' });
       expect(requestPermission.mock.calls[0][0].details.sensitiveStep?.kind).toBe('verification_code');
-      expect(String(result.result)).toContain('SENSITIVE_STEP_SKIPPED_BY_USER');
+      expect(result.result).toBeUndefined();
+      expect(String(result.output)).toContain('SENSITIVE_STEP_SKIPPED_BY_USER');
       expect(resolverState.execute).not.toHaveBeenCalled();
     }
   });
@@ -239,7 +241,8 @@ describe('ToolExecutor cua sensitive button click hand-back (ADR-088 phase 2)', 
     expect(island.resolveParkedApproval(event!.data.id, 'allow')).toBe(true);
     const result = await run;
     expect(result.success).toBe(true);
-    expect(String(result.result)).toContain('SENSITIVE_STEP_DONE_BY_USER');
+    expect(result.result).toBeUndefined();
+    expect(String(result.output)).toContain('SENSITIVE_STEP_DONE_BY_USER');
     expect(resolverState.execute).not.toHaveBeenCalled();
   });
 });

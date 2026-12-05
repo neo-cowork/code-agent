@@ -367,8 +367,8 @@ function backgroundTaskResumeHint(
   if (isShellBackgroundTask(task) && ['running', 'cancelled'].includes(task.status)) return {};
   if (recoverySummary) return { hint: recoverySummary };
 
-  if (task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE || notDoneOutcome(task)) {
-    return { hint: backgroundTaskFailureCopy(task, languages[language]) ?? undefined };
+  if (task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE || task.failure?.verdict || notDoneOutcome(task)) {
+    return { hint: backgroundTaskFailureCopy(task, t) ?? undefined };
   }
 
   if (!isShellBackgroundTask(task) && task.failure?.message) {
