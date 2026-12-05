@@ -137,7 +137,12 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v173: request_directory explains that a conversation without a project folder cannot show a folder approval card.
 // sys-v174: integrate main's sys-v173 request_directory guidance with one-turn Word minutes delivery (request-language guidance, destination-position exports, filename-plus-summary reply).
 // sys-v175: Computer Use execute_goal completion requires a verified app outcome and an append task carries the exact quoted text; integrated with main's sys-v174 prompt surface.
-export const PROMPT_VERSION = 'sys-v175' as const;
+// sys-v176: sleep_until / wake_on / wake_on_event join the plain-chat foreground tool list (allowInTextForeground); the foreground brain block gains rule 3d on when to use them.
+// sys-v177: sleep_until takes a relative request as an ISO 8601 duration (PT2H) that the host converts, and its result gives the local wake time.
+// sys-v178: foreground rule 3d says only the timed wake (sleep_until) is cancelled by a new message, automation waits stay, and setting a wake needs no task list.
+// sys-v179: self-wake tool results state what to tell the user: sleep_until gives the local time "while Neo is running" and that a new message cancels it; wake_on / wake_on_event say a new message does not cancel the wait.
+// sys-v180: the sleep_until result drops the time-zone id and asks for everyday wording; the self-wake reason says the user sees it on the approval card (no paths, time-zone names or timestamps).
+export const PROMPT_VERSION = 'sys-v180' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =

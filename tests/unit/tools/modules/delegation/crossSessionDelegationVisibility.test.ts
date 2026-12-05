@@ -41,6 +41,10 @@ const PRE_CHANGE_TEXT_FOREGROUND_TOOL_NAMES = [
   'meeting_records',
   // N-FIX-LIBRARY-ADD-FROM-CHAT-NO-TOOL（11-19）：聊天入库 library_add，与委派开关无关
   'library_add',
+  // N-FIX-COMMAND-CENTER-SURFACE-NO-SELFWAKE-TOOLS（12-04）：普通聊天直接设自唤醒，与委派开关无关
+  'sleep_until',
+  'wake_on',
+  'wake_on_event',
 ] as const;
 
 // 不命中任何连接器意图的英文委派 prompt（getNativeConnectorToolNamesForIntent 零副作用，
