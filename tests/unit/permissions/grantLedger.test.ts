@@ -9,6 +9,9 @@
 //   ③ 过期条目（注入时钟）不列出也不匹配；
 //   ⑤ 没有任何 agent 可调用工具暴露 list/revoke（no-self-revoke）。
 
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.unmock('better-sqlite3');
@@ -16,11 +19,13 @@ import Database from 'better-sqlite3';
 import type BetterSqlite3 from 'better-sqlite3';
 
 const state = vi.hoisted(() => ({
+  configDirectory: '',
   db: null as BetterSqlite3.Database | null,
   sessions: new Map<string, { origin?: { id?: string } }>(),
 }));
 
 vi.mock('../../../src/host/platform', () => ({
+  app: { getPath: () => state.configDirectory, getAppPath: () => process.cwd() },
   broadcastToRenderer: vi.fn(),
 }));
 
@@ -46,6 +51,9 @@ import {
   mintAppGrantSession,
   mintAppGrantStanding,
 } from '../../../src/host/permissions/appGrantStore';
+import { ConfigService } from '../../../src/host/services/core/configService';
+import { listConnectorPresets, setConnectorPreset } from '../../../src/host/permissions/connectorPresets';
+import { resolveUserRuleOutcomeForTool } from '../../../src/host/permissions/userRuleOutcome';
 import { listGrants, revokeGrant } from '../../../src/host/permissions/grantLedger';
 import { recordHumanGrant } from '../../../src/host/permissions/humanGrantPolicy';
 import { resolvePreAskGrant } from '../../../src/host/permissions/preAskGrant';
@@ -120,6 +128,73 @@ describe('统一授权台账', () => {
     db.close();
     state.db = null;
     resetConfirmationGate();
+  });
+
+  describe('native connector preset rules', () => {
+    let config: ConfigService;
+
+    beforeEach(async () => {
+      state.configDirectory = await mkdtemp(join(tmpdir(), 'connector-preset-ledger-'));
+      config = new ConfigService();
+      await config.updateSettings({ permissions: { allow: [], deny: [], ask: [], nlRules: [] } });
+    });
+
+    afterEach(async () => {
+      await config.updateSettings({ permissions: { allow: [], deny: [], ask: [], nlRules: [] } });
+      await rm(state.configDirectory, { recursive: true, force: true });
+    });
+
+    it('lists the saved Allow preset and restores Ask when the ledger revokes it', async () => {
+      await setConnectorPreset({ connectorId: 'mail', tool: 'mail', level: 'allow' }, config);
+
+      const id = 'rule-preset:allow:mail';
+      expect(listGrants(T0, config)).toContainEqual({
+        id, kind: 'preset', label: 'mail', presetRule: 'allow',
+        source: 'settings', grantedAt: null, expiresAt: null,
+      });
+      expect(resolveUserRuleOutcomeForTool(undefined, 'mail', { action: 'list_messages' }, undefined, true))
+        .toEqual({ kind: 'connector-allow', rule: 'mail' });
+      expect(await revokeGrant(id, config)).toBe(true);
+      expect(listConnectorPresets('mail', config)).toContainEqual({
+        tool: 'mail', group: 'view', allowOffered: true, level: 'ask',
+      });
+      expect(listGrants(T0, config)).toEqual([]);
+      expect(await revokeGrant(id, config)).toBe(false);
+    });
+
+    it('preserves patterns, explicit Ask and natural-language rules through set and revoke', async () => {
+      const nlRules = [{ rule: 'mail', behavior: 'ask' as const }];
+      const ask = ['mail'];
+      await config.updateSettings({ permissions: { ask, nlRules, allow: ['Bash(git status)'], deny: ['Bash(git push*)'] } });
+      await setConnectorPreset({ connectorId: 'mail', tool: 'mail', level: 'allow' }, config);
+      expect(listGrants(T0, config).map((row) => row.id)).toEqual(['rule-preset:allow:mail']);
+      expect(resolveUserRuleOutcomeForTool(undefined, 'mail', { action: 'list_messages' }, undefined, true).kind)
+        .toBe('ask');
+      expect(await revokeGrant('rule-preset:allow:mail', config)).toBe(true);
+      const expected = { ask, nlRules, allow: ['Bash(git status)'], deny: ['Bash(git push*)'] };
+      expect(config.getSettings().permissions).toMatchObject(expected);
+      expect(JSON.parse(await readFile(join(state.configDirectory, 'config.json'), 'utf8')).permissions)
+        .toMatchObject(expected);
+    });
+
+    it('serializes separate writes and guards against stale revoke IDs', async () => {
+      await Promise.all([
+        setConnectorPreset({ connectorId: 'mail', tool: 'mail', level: 'allow' }, config),
+        setConnectorPreset({ connectorId: 'mail', tool: 'mail_send', level: 'block' }, config),
+      ]);
+      expect(listGrants(T0, config).map((row) => row.id)).toEqual(['rule-preset:allow:mail', 'rule-preset:deny:mail_send']);
+      await setConnectorPreset({ connectorId: 'mail', tool: 'mail', level: 'block' }, config);
+      expect(await revokeGrant('rule-preset:allow:mail', config)).toBe(false);
+      expect(listConnectorPresets('mail', config).find((row) => row.tool === 'mail')?.level).toBe('block');
+    });
+
+    it('revoking a Block with a shadowed Allow returns to Ask without enabling the action', async () => {
+      await config.updateSettings({ permissions: { allow: ['mail'], deny: ['mail'] } });
+      expect(listGrants(T0, config).map((row) => row.id)).toEqual(['rule-preset:allow:mail', 'rule-preset:deny:mail']);
+      expect(listConnectorPresets('mail', config).find((row) => row.tool === 'mail')?.level).toBe('block');
+      expect(await revokeGrant('rule-preset:deny:mail', config)).toBe(true);
+      expect(listConnectorPresets('mail', config).find((row) => row.tool === 'mail')?.level).toBe('ask');
+    });
   });
 
   it('① 一个台账列全三种存档的归一条目，id 稳定可解析', () => {
