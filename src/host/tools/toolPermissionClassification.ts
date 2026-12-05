@@ -19,6 +19,7 @@ import { resolveEffectiveSessionMode } from '../permissions/runPolicySnapshot';
 import {
   createHostReason,
   HostReasonCode,
+  permissionReasonText,
   type HostReasonPayload,
   type PermissionDenialSource,
 } from '../../shared/contract/permission';
@@ -644,11 +645,14 @@ export async function resolveToolPermissionClassification(input: {
     },
   );
   if (keptReason) {
-    const reason = 'Full access requires confirmation for this action';
+    const reason = permissionReasonText(keptReason, 'en');
     return {
       ...classification,
       decision: 'ask',
       reason,
+      hostReason: createHostReason(HostReasonCode.PermissionPolicyConfirmationRequired, reason, {
+        toolName: input.executionToolName,
+      }),
       reasonCode: keptReason,
       cached: false,
       external,

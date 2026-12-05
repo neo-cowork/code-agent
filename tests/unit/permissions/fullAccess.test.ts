@@ -26,6 +26,8 @@ describe('Full access on the ToolExecutor permission path', () => {
     workspace = path.join(homeFixture, 'workspace');
     await fs.mkdir(path.join(workspace, '.git'), { recursive: true });
     await fs.symlink(outsideHome, path.join(homeFixture, 'outside-link'), 'dir');
+    await fs.writeFile(path.join(homeFixture, 'settings-backup.txt'), 'ordinary file');
+    await fs.symlink(path.join(homeFixture, 'settings-backup.txt'), path.join(workspace, '.gitconfig'));
   });
 
   afterEach(() => vi.restoreAllMocks());
@@ -96,12 +98,20 @@ describe('Full access on the ToolExecutor permission path', () => {
     check('Write', { file_path: path.join(workspace, '.git', 'config'), content: 'Test content' },
       'bypassPermissions', PermissionRequestReason.ProtectedSettingsWrite, true));
 
+  it('keeps protection when an atomic Write would replace a protected symlink', () =>
+    check('Write', { file_path: path.join(workspace, '.gitconfig'), content: 'Test content' },
+      'bypassPermissions', PermissionRequestReason.ProtectedSettingsWrite));
+
   it('keeps Write outside home confirmation ahead of preapproval', () =>
     check('Write', { file_path: path.join(outsideHome, 'minutes.md'), content: 'Meeting notes' },
       'bypassPermissions', PermissionRequestReason.FileWriteOutsideHome, true));
 
   it('keeps Write through a symlink that resolves outside home', () =>
     check('Write', { file_path: path.join(homeFixture, 'outside-link', 'minutes.md'), content: 'Meeting notes' },
+      'bypassPermissions', PermissionRequestReason.FileWriteOutsideHome));
+
+  it('keeps confirmation if one of several Bash write destinations is outside home', () =>
+    check('Bash', { command: `tee ${JSON.stringify(path.join(homeFixture, 'minutes.md'))} ${JSON.stringify(path.join(outsideHome, 'minutes.md'))} < /dev/null` },
       'bypassPermissions', PermissionRequestReason.FileWriteOutsideHome));
 
   it('keeps mail_send confirmation ahead of preapproval', () =>

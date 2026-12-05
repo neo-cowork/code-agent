@@ -96,7 +96,10 @@ function fullAccessFileWriteReason(
   }).targets : [];
   const targets = [...canonicalTargets, ...declaredTargets];
   const projectRoot = context.workspaceRoot ?? workingDirectory;
-  if ([...protectedTargets, ...targets].some((target) => isProtectedWritePath(target, { projectRoot }))) {
+  // An atomic write can replace the link itself. Check the protected filename
+  // as well as its destination before releasing the write.
+  if ([...new Set([...localTargets, ...protectedTargets, ...targets])]
+    .some((target) => isProtectedWritePath(target, { projectRoot }))) {
     return PermissionRequestReason.ProtectedSettingsWrite;
   }
   const shell = isBashToolName(toolName);
