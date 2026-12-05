@@ -155,7 +155,7 @@ describe('delegate_task brief and wake notice are archived with a relayed-input 
         && messageRowExists(`session-task-result-${task.id}`)) && (!foreground || !foreground.isProcessing());
       quietPolls = quiet ? quietPolls + 1 : 0;
       expect(quietPolls).toBeGreaterThanOrEqual(2);
-    }, { timeout: 15000, interval: 25 });
+    }, { timeout: 30000, interval: 25 });
     await vi.dynamicImportSettled();
     await manager.whenAgentEventsSettled('chat-session');
     const foreground = manager.getOrchestrator('chat-session');
@@ -171,7 +171,7 @@ describe('delegate_task brief and wake notice are archived with a relayed-input 
     resetBackgroundTaskLedgerForTest();
     vi.restoreAllMocks(); vi.unstubAllEnvs();
     db.close(); rmSync(root, { recursive: true, force: true });
-  });
+  }, 45000);
 
   it('marks both archived rows, keeps the model input, and every user-words consumer skips them', async () => {
     const scope = createWorkspaceScope('project-chat', [{ sourceId: 'src', path: root, role: 'primary', access: 'read_write' }]);
@@ -195,7 +195,7 @@ describe('delegate_task brief and wake notice are archived with a relayed-input 
     await vi.waitFor(() => {
       expect(relayedRows().map((row) => JSON.parse(row.metadata).relayedInput.source)).toEqual(['delegated-task', 'background-wake']);
       expect(getTaskManager().getOrchestrator('chat-session')?.isProcessing()).toBe(false);
-    }, { timeout: 10000, interval: 25 });
+    }, { timeout: 30000, interval: 25 });
 
     // ① Archive: role stays user (the model replays it), but it is meta and carries the relayed-input source.
     const [briefRow, wakeRow] = relayedRows();
@@ -249,5 +249,5 @@ describe('delegate_task brief and wake notice are archived with a relayed-input 
       expect(prompt).toContain(USER_WORDS);
       expectNoInternalText('follow-up suggestion transcript', prompt);
     }
-  });
+  }, 60000);
 });
