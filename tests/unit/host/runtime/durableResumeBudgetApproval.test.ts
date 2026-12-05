@@ -1,6 +1,6 @@
 import express from 'express';
 import http from 'http';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,6 +21,14 @@ import {
 } from '../../../../src/host/runtime/nativeRecoveryHost';
 import { createAgentDurableRouteRunLifecycle } from '../../../../src/web/routes/agentDurableRouteLifecycle';
 import { registerAgentCancelRoute } from '../../../../src/web/routes/registerAgentCancelRoute';
+import { createBackgroundRouter, trackBackgroundRunInvocation } from '../../../../src/web/routes/background';
+import { withBackgroundPrimaryRun, withBackgroundRunInvocation } from '../../../../src/host/session/backgroundSettlementHold';
+import { getSessionManager } from '../../../../src/host/services';
+import { getBackgroundTaskManager, resetBackgroundTaskManager } from '../../../../src/host/session/backgroundTaskManager';
+import { AgentAppServiceImpl } from '../../../../src/host/app/agentAppService';
+import { finalizeOrParkDurableRun } from '../../../../src/host/agent/orchestrator/durableRunTerminal';
+import { registerAgentHandlers } from '../../../../src/host/ipc/agent.ipc';
+import { IPC_CHANNELS, type AgentCancelRequest } from '../../../../src/shared/ipc';
 import { MAX_AUTO_RESUME_COUNT, type PendingOperation } from '../../../../src/shared/contract/durableRun';
 
 /**
@@ -64,6 +72,255 @@ function setup(label: string) {
 }
 
 type Env = ReturnType<typeof setup>;
+
+describe('manual background Stop through /api/cancel', () => {
+  it.each([
+    'web request before registration',
+    'web foreground before registration',
+    'legacy IPC lookup race',
+    'stale handoff replaced',
+    'original request fails before registration',
+  ] as const)('delivers an early row Stop to only the original root: %s', async (entry) => {
+    const env = setup('early-row-stop');
+    const { registry, readService } = env.restart('early-row-stop');
+    const sessionId = `session-${entry.replaceAll(' ', '-')}`;
+    const native = entry === 'legacy IPC lookup race';
+    const replacement = entry === 'stale handoff replaced' || entry === 'original request fails before registration';
+    const invocationId = randomUUID();
+    const clientMessageId = randomUUID();
+    const nativeRunId = randomUUID();
+    const background = getBackgroundTaskManager();
+    const getSession = vi.spyOn(getSessionManager(), 'getSession').mockResolvedValue({
+      id: sessionId, title: 'Community sports day',
+    } as NonNullable<Awaited<ReturnType<ReturnType<typeof getSessionManager>['getSession']>>>);
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const lifecycle = createAgentDurableRouteRunLifecycle({
+      runRegistry: registry, sessionId, workspace: env.workspace, durableActivation: true, logger,
+    });
+    const cancel = vi.fn(async (runHandle: Awaited<ReturnType<typeof lifecycle.start>>['runHandle']) => {
+      if (native) {
+        await finalizeOrParkDurableRun({ registry, runId: runHandle.context.runId, handle: runHandle, sessionId, completed: false, cancelled: true });
+      } else {
+        await lifecycle.markSuccess({ finalStatus: 'interrupted' });
+        await lifecycle.release();
+      }
+    });
+    const readGate = Promise.withResolvers<void>();
+    const attach = async (runHandle: Awaited<ReturnType<typeof lifecycle.start>>['runHandle']) => {
+      const { runId } = runHandle.context;
+      await registry.checkpointNativeModelOperation({
+        runId, sourceMessageId: 'source', provider: 'provider', model: 'model',
+        logicalOperationId: 'turn', phase: 'before_model_dispatch', status: 'prepared',
+      });
+      await runHandle.attach({ cancel: () => cancel(runHandle) });
+      return runId;
+    };
+
+    const app = express();
+    app.use(express.json());
+    const router = express.Router();
+    registerAgentCancelRoute(router, registry, () => readService);
+    router.use('/run', trackBackgroundRunInvocation(registry));
+    router.post('/run', async (req, res) => {
+      expect(req.body).not.toHaveProperty('backgroundInvocationId');
+      if (!req.body.prompt) {
+        res.sendStatus(400);
+        return;
+      }
+      const { runHandle } = await lifecycle.start();
+      res.json({ runId: await attach(runHandle) });
+    });
+    app.use('/api', router, createBackgroundRouter({ logger }));
+    const server = http.createServer(app);
+    const admission = Promise.withResolvers<void>();
+    const nativeRun = native ? withBackgroundPrimaryRun(sessionId, nativeRunId, async () => {
+      await admission.promise;
+      return await registry.startDurable({ sessionId, runId: nativeRunId, workspace: env.workspace, cwd: env.workspace });
+    }) : undefined;
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('no port');
+      const post = (route: string, body: Record<string, unknown>) => fetch(`http://127.0.0.1:${address.port}/api/${route}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId, ...body }),
+      });
+      const handoff = (backgroundInvocationId: string) => post('background/move-to-background', { backgroundInvocationId });
+      if (native) {
+        expect(await background.moveToBackground(sessionId)).toBe(true);
+      } else {
+        expect((await handoff(invocationId)).status).toBe(200);
+      }
+      const [row] = background.getAllTasks();
+      if (!row) throw new Error('expected a background row');
+      expect(registry.getBySessionId(sessionId)).toBeUndefined();
+
+      let ipcDone: Promise<void> | undefined;
+      if (native) {
+        const readExternal = readService.readExternalEngine.bind(readService);
+        const lookup = vi.spyOn(readService, 'readExternalEngine').mockImplementation(async (...args) => {
+          await readGate.promise;
+          return readExternal(...args);
+        });
+        const tm = {
+          getSessionState: () => ({ status: 'idle' }),
+          cancelSessionBackgroundWork: vi.fn(async () => {}),
+        } as unknown as ReturnType<typeof import('../../../../src/host/task/TaskManager').getTaskManager>;
+        const service = new AgentAppServiceImpl(() => tm, () => null, () => null, vi.fn(), registry, readService);
+        const handlers = new Map<string, (event: unknown, payload: AgentCancelRequest) => Promise<void>>();
+        registerAgentHandlers({ handle: handlers.set.bind(handlers) } as unknown as Parameters<typeof registerAgentHandlers>[0], () => service);
+        const handleCancel = handlers.get(IPC_CHANNELS.AGENT_CANCEL);
+        if (!handleCancel) throw new Error('missing cancel IPC handler');
+        ipcDone = handleCancel(undefined, { sessionId, backgroundStopAt: row.backgroundedAt });
+        expect(lookup).toHaveBeenCalledOnce();
+      } else {
+        const stop = () => post('cancel', { backgroundStopAt: row.backgroundedAt });
+        const responses = entry === 'web request before registration' ? await Promise.all([stop(), stop()]) : [await stop()];
+        for (const response of responses) {
+          expect(await response.json()).toMatchObject({ code: 'CANCEL_REQUESTED' });
+          expect(response.status).toBe(202);
+        }
+      }
+
+      if (entry === 'web foreground before registration' || replacement) {
+        const foreground = await post('background/move-to-foreground', {});
+        expect(await foreground.json()).toMatchObject({ success: true, data: { sessionId } });
+        expect(background.getAllTasks()).toEqual([]);
+      }
+
+      let runId: string;
+      if (nativeRun) {
+        admission.resolve();
+        const handle = await nativeRun;
+        readGate.resolve();
+        await ipcDone;
+        runId = await attach(handle);
+      } else {
+        const nextInvocation = replacement ? randomUUID() : invocationId;
+        if (entry === 'stale handoff replaced') {
+          expect((await handoff(nextInvocation)).status).toBe(200);
+          expect(background.getAllTasks()[0]).not.toBe(row);
+        }
+        if (entry === 'original request fails before registration') {
+          expect((await post('run', { prompt: '', clientMessageId, backgroundInvocationId: invocationId })).status).toBe(400);
+          expect(registry.getBySessionId(sessionId)).toBeUndefined();
+        }
+        const started = await post('run', { prompt: 'Prepare the equipment handoff plan', clientMessageId, backgroundInvocationId: nextInvocation });
+        expect(started.status).toBe(200);
+        ({ runId } = await started.json());
+      }
+      const saved = env.db.prepare('SELECT status, terminal_at FROM durable_runs WHERE run_id = ?').get(runId);
+      if (replacement) {
+        expect(cancel).not.toHaveBeenCalled();
+        expect(saved).toEqual({ status: 'running', terminal_at: null });
+        return;
+      }
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(saved).toEqual({ status: 'cancelled', terminal_at: expect.any(Number) });
+      const { readService: reopened } = env.restart('early-row-stop-reopen');
+      const projection = projectDurableRunToSessionPayload(await reopened.readSessionReplay(sessionId, () => ({ status: 'idle' })));
+      expect(projection).toEqual({ status: 'interrupted' });
+    } finally {
+      admission.resolve();
+      readGate.resolve();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      getSession.mockRestore();
+      resetBackgroundTaskManager();
+      env.cleanup();
+    }
+  });
+
+  it.each([
+    ['background', 'before registration'],
+    ['background', 'after registration'],
+    ['foreground', 'after registration'],
+  ] as const)(
+    'settles a resumable %s run handed off %s with the appropriate durable outcome',
+    async (surface, timing) => {
+      const id = `stop-${surface}-${timing.replace(' ', '-')}`;
+      const env = setup(id);
+      const { registry, readService } = env.restart(id);
+      const sessionId = `session-${id}`;
+      const getSession = vi.spyOn(getSessionManager(), 'getSession').mockImplementation(async () => ({
+        id: sessionId,
+        title: 'Community sports day',
+      } as NonNullable<Awaited<ReturnType<ReturnType<typeof getSessionManager>['getSession']>>>));
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const lifecycle = createAgentDurableRouteRunLifecycle({
+        runRegistry: registry, sessionId, workspace: env.workspace, durableActivation: true, logger,
+      });
+      const app = express();
+      app.use(express.json());
+      const router = express.Router();
+      registerAgentCancelRoute(router, registry, () => readService);
+      app.use('/api', router);
+      const server = http.createServer(app);
+      try {
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('no port');
+        const cancel = async (body: Record<string, unknown>) => {
+          const response = await fetch(`http://127.0.0.1:${address.port}/api/cancel`, {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+          });
+          expect(response.status).toBe(200);
+          return response.json();
+        };
+        const background = getBackgroundTaskManager();
+        const invocationId = randomUUID();
+        const inRunInvocation = <T>(execute: () => T) => withBackgroundRunInvocation(sessionId, invocationId, execute);
+        if (timing === 'before registration') {
+          expect(await inRunInvocation(() => background.moveToBackground(sessionId))).toBe(true);
+        }
+        const { runHandle } = await inRunInvocation(() => lifecycle.start());
+        if (timing === 'after registration') expect(await background.moveToBackground(sessionId)).toBe(true);
+        const { runId } = runHandle.context;
+        const unrelated = await registry.startDurable({
+          sessionId: `unrelated-${id}`, workspace: env.workspace, cwd: env.workspace,
+        });
+        await registry.checkpointNativeModelOperation({
+          runId, sourceMessageId: 'source', provider: 'provider', model: 'model',
+          logicalOperationId: 'turn', phase: 'before_model_dispatch', status: 'prepared',
+        });
+        const unwind = vi.fn(async () => {
+          await lifecycle.markSuccess({ finalStatus: 'interrupted' });
+          await lifecycle.release();
+        });
+        await runHandle.attach({ cancel: unwind });
+        const [{ backgroundedAt }] = background.getAllTasks();
+
+        expect(await cancel({ sessionId, backgroundStopAt: backgroundedAt - 1 })).toMatchObject({ code: 'NO_ACTIVE_RUN' });
+        expect(await cancel({ sessionId, runId: unrelated.context.runId, backgroundStopAt: backgroundedAt }))
+          .toMatchObject({ code: 'NO_ACTIVE_RUN' });
+        expect(unwind).not.toHaveBeenCalled();
+        const request = surface === 'background' ? { sessionId, backgroundStopAt: backgroundedAt } : { sessionId };
+        expect(await cancel(request)).toMatchObject({ message: 'Cancelled', runId, sessionId });
+
+        const saved = await env.repository.get(runId);
+        if (surface === 'background') {
+          expect(saved).toMatchObject({ status: 'cancelled', terminal: { at: expect.any(Number) } });
+          await cancel(request);
+          expect(await env.repository.get(runId)).toEqual(saved);
+          const replacement = await createAgentDurableRouteRunLifecycle({
+            runRegistry: registry, sessionId, workspace: env.workspace, durableActivation: true, logger,
+          }).start();
+          expect(await cancel(request)).toMatchObject({ code: 'NO_ACTIVE_RUN' });
+          expect(replacement.runHandle.cancellationRequested).toBe(false);
+        } else {
+          expect(saved).toMatchObject({ status: 'waiting', interruptCause: 'user_stop' });
+          const projection = projectDurableRunToSessionPayload(await readService.readSessionReplay(sessionId, () => ({ status: 'idle' })));
+          expect(projection.durableResume?.mode).toBe('continue');
+        }
+        expect(await env.repository.get(unrelated.context.runId)).toMatchObject({ status: 'running' });
+        expect(unwind).toHaveBeenCalledOnce();
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        getSession.mockRestore();
+        resetBackgroundTaskManager();
+        env.cleanup();
+      }
+    },
+  );
+});
 
 /** 首个进程：预算已耗尽（count=MAX）的 crash_or_quit run 停在等审批（或待人工确认的未知写）后「崩溃」。 */
 async function seedExhaustedApprovalRun(env: Env, runId: string, sessionId: string, variant: 'approval' | 'human_confirmation' = 'approval') {
