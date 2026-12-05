@@ -347,9 +347,9 @@ describe('MCPSettings OAuth restore', () => {
   const copy = zh.settings.mcpOAuthRestore;
 
   function renderCard({
-    enabled = false,
-    authMode = 'oauth',
-    hasOAuthTokens = true,
+    enabled,
+    authMode,
+    hasOAuthTokens,
   }: Pick<WorkbenchMcpRegistryItem, 'enabled' | 'authMode' | 'hasOAuthTokens'>) {
     mcpServers.push(buildWorkbenchMcpRegistryItem({
       kind: 'mcp',
@@ -379,7 +379,7 @@ describe('MCPSettings OAuth restore', () => {
   });
 
   it('shows the hint and enables the disabled OAuth connector when Restore is clicked', async () => {
-    const card = renderCard({ enabled: false });
+    const card = renderCard({ enabled: false, authMode: 'oauth', hasOAuthTokens: true });
     expect(card.getByText(copy.hint)).toBeTruthy();
     expect(card.getByText(zh.settings.mcp.grid.cardStatus.disabled)).toBeTruthy();
     expect(card.getByRole('switch')).toBeTruthy();
@@ -402,7 +402,7 @@ describe('MCPSettings OAuth restore', () => {
 
   it.each([
     { state: 'disabled OAuth without tokens', enabled: false, authMode: 'oauth', hasOAuthTokens: false },
-    { state: 'disabled non-OAuth', enabled: false, authMode: 'none', hasOAuthTokens: true },
+    { state: 'disabled non-OAuth', enabled: false, authMode: undefined, hasOAuthTokens: true },
     { state: 'connected OAuth', enabled: true, authMode: 'oauth', hasOAuthTokens: true },
   ] as const)('omits the hint for $state', ({ enabled, authMode, hasOAuthTokens }) => {
     const card = renderCard({ enabled, authMode, hasOAuthTokens });
