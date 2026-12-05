@@ -173,7 +173,13 @@ function buildMcpQuickActions(
 ): WorkbenchQuickAction[] {
   const actions: WorkbenchQuickAction[] = [];
 
-  if (blockedReason?.code === 'mcp_disconnected' || blockedReason?.code === 'mcp_error') {
+  if (server.enabled === false) {
+    actions.push({
+      kind: 'open_mcp_settings',
+      label: '打开设置',
+      emphasis: 'primary',
+    });
+  } else if (blockedReason?.code === 'mcp_disconnected' || blockedReason?.code === 'mcp_error') {
     if (isMcpAuthenticationFailure(server, blockedReason)) {
       actions.push({
         kind: 'open_mcp_settings',

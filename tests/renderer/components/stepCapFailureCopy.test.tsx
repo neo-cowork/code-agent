@@ -71,6 +71,7 @@ function failedTurn(error: string): TurnSegment {
     toolDispatches: [{
       toolName: 'Task',
       success: false,
+      notRun: false,
       durationMs: 12,
       error,
       fromCache: false,
@@ -85,6 +86,7 @@ function failedTurn(error: string): TurnSegment {
     tokens: { input: 0, output: 0, cacheRead: 0 },
     toolCounts: { read: 0, write: 0, command: 0, browser: 0, other: 1 },
     failedToolCount: 1,
+    notRunToolCount: 0,
     tokenAnomaly: false,
     lastToolBucket: 'other',
     inferenceCalls: [],

@@ -317,6 +317,65 @@ describe('roleDraftQueue', () => {
       expect(await exists(path.join(getRoleDraftsDir(), draft!.id))).toBe(false);
     });
 
+    // 技能页存过装备、基本信息存过花名的角色（块状 skills/tools 是 updateAgentMdEquipment 的写法）
+    const savedDefinition = [
+      '---',
+      'name: 晨间巡检',
+      'description: 每天早上整理工作简报',
+      'skills:',
+      '  - writing-plans',
+      '  - brainstorming',
+      'tools:',
+      '  - Read',
+      '  - Glob',
+      'model: fast',
+      'engine: codex_cli',
+      'model-override: example/test-model',
+      'max-iterations: 40',
+      'permission-override: strict',
+      'display-name: 晨间简报官',
+      'unknown-key: 保留我',
+      '---',
+      '',
+      '你是晨间巡检员。',
+      '',
+    ].join('\n');
+
+    async function confirmEditOfSaved(edit: { description: string; tools: string[]; systemPrompt: string }) {
+      await fs.mkdir(agentsDir(), { recursive: true });
+      await fs.mkdir(path.join(rolesDir(), '晨间巡检'), { recursive: true });
+      await fs.writeFile(path.join(agentsDir(), '晨间巡检.md'), savedDefinition, 'utf-8');
+      const { draft } = await enqueueRoleDraft({ roleId: '晨间巡检', editingRoleId: '晨间巡检', ...edit, sessionId: 's', timestamp: 1 });
+      expect(draft).not.toBeNull();
+      const result = await confirmRoleDraft(draft!.id);
+      expect(result.success).toBe(true);
+      return { result, written: await fs.readFile(path.join(agentsDir(), '晨间巡检.md'), 'utf-8') };
+    }
+
+    it('只加一个工具：技能、档位、引擎、指定模型、权限、花名与未知 key 逐字保留，回执只记这一个工具', async () => {
+      const { result, written } = await confirmEditOfSaved({
+        description: '每天早上整理工作简报', tools: ['Read', 'Glob', 'WebSearch'], systemPrompt: '你是晨间巡检员。',
+      });
+      expect(written).toBe(savedDefinition.replace('tools:\n  - Read\n  - Glob', 'tools: [Read, Glob, WebSearch]'));
+      expect(result.change).toEqual({
+        addedTools: ['WebSearch'], removedTools: [], descriptionChanged: false, promptLinesAdded: 0, promptLinesRemoved: 0,
+      });
+    });
+
+    it('草稿仍拥有简介、工具与正文：这三样照草稿换，其余 frontmatter 不动', async () => {
+      const { written } = await confirmEditOfSaved({
+        description: '每天早上整理简报并标出风险', tools: ['Read'], systemPrompt: '你是晨间巡检员。\n先列风险。',
+      });
+      expect(written).toContain('\ndescription: 每天早上整理简报并标出风险\n');
+      expect(written).toContain('\ntools: [Read]\n');
+      expect(written.endsWith('---\n\n你是晨间巡检员。\n先列风险。\n')).toBe(true);
+      for (const kept of [
+        'skills:\n  - writing-plans\n  - brainstorming', 'model: fast', 'engine: codex_cli', 'model-override: example/test-model',
+        'max-iterations: 40', 'permission-override: strict', 'display-name: 晨间简报官', 'unknown-key: 保留我',
+      ]) expect(written).toContain(kept);
+      expect(written).not.toMatch(/model: balanced|max-iterations: 20/);
+    });
+
     it('编辑时安全闸仍拦：危险 systemPrompt → 拒绝，旧定义不被覆盖，草稿保留', async () => {
       await fs.mkdir(agentsDir(), { recursive: true });
       await fs.writeFile(path.join(agentsDir(), '研究员.md'), 'OLD DEFINITION', 'utf-8');
