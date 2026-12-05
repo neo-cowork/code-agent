@@ -16,7 +16,7 @@ const logger = createLogger('TaskOrchestrator');
 /**
  * 并行判断结果
  */
-export interface ParallelJudgment {
+interface ParallelJudgment {
   skipped?: true;
   /** 是否建议并行执行 */
   shouldParallel: boolean;
