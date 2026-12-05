@@ -249,6 +249,42 @@ describe('createCLIPermissionHandler --permission-mode auto', () => {
     expect(result.denialSource).toBe('no-approval-ui');
   });
 
+  it.each(['denied', 'threw'] as const)('records the classifier outcome (%s) outside the model message', async (outcome) => {
+    const diagnostic = 'classifier diagnostic for this test';
+    const classify = vi.spyOn(getPermissionClassifier(), 'classify');
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      if (outcome === 'denied') {
+        classify.mockResolvedValueOnce({ decision: 'deny', reason: diagnostic, confidence: 1, cached: false });
+      } else {
+        classify.mockRejectedValueOnce(new Error(diagnostic));
+      }
+
+      const { handler, warn } = autoHandler();
+      const result = await handler(makeRequest());
+
+      expect(result).toMatchObject(DENIED_BY_ENV);
+      expect(result.message).toContain('打开 Neo 的对话窗口再说一次，确认卡出现时点「确认」');
+      expect(result.message).not.toContain(diagnostic);
+      expect(result.message).not.toMatch(/--dangerously-skip-permissions|--permission-mode|CLI|headless|GUI|启动参数/i);
+      expect(warn).toHaveBeenCalledTimes(1);
+      if (outcome === 'denied') {
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringContaining('Automatic permission denied'),
+          { reason: `classifier decision deny: ${diagnostic}` },
+        );
+      } else {
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringContaining('Permission classification failed'),
+          expect.objectContaining({ errorMessage: diagnostic }),
+        );
+      }
+    } finally {
+      classify.mockRestore();
+      stderr.mockRestore();
+    }
+  });
+
   it('分类器无法判定的命令（ask）拒绝', async () => {
     const { handler } = autoHandler();
     const result = await handler(makeRequest({

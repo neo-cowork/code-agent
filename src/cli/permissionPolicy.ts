@@ -19,6 +19,9 @@ import type { DecisionTrace } from '../shared/contract/decisionTrace';
 import { classifyPermission } from '../host/tools/permissionClassifier';
 import { getDenialRegistry } from '../host/security/denialRegistry';
 import { resolveBackgroundWorkspaceAuthority } from '../host/runtime/workspaceAuthority';
+import { createLogger } from '../host/services/infra/logger';
+
+const logger = createLogger('CLI-PermissionPolicy');
 
 /** CLI 侧颗粒度权限档。chat/TTY 默认 auto；ask 恢复「每条都弹卡」。 */
 export type CLIPermissionMode = 'auto' | 'ask';
@@ -83,8 +86,7 @@ export function createCLIPermissionHandler(
     if (options.dangerouslySkipPermissions) {
       // ADR-067 D3：bypass 不豁免 peer 转述——skip 档没有审批 UI，peer 消息触发的
       // 写/执行一律 fail-closed（与无人值守闸同一语义），不许被逃生门静默放行。
-      const peerTrigger = request.details?.triggeredByAgentMessage as { senderAgentId?: string } | undefined;
-      if (peerTrigger) {
+      if (request.details?.triggeredByAgentMessage) {
         warn(
           options.getLanguage?.() === 'en'
             ? 'This action came from another assistant and needs your approval. Start it yourself in a session where you can approve it.'
@@ -157,7 +159,8 @@ async function decideAutoMode(
   request: PermissionRequestData,
   options: CLIPermissionPolicyOptions,
 ): Promise<PermissionAskResult> {
-  const deny = (): PermissionAskResult => {
+  const deny = (reason: string): PermissionAskResult => {
+    logger.debug('Automatic permission denied', { reason });
     return {
       approved: false,
       denialSource: 'no-approval-ui',
@@ -169,11 +172,11 @@ async function decideAutoMode(
   };
 
   if (request.forceConfirm) {
-    return deny();
+    return deny('confirmation required');
   }
   const hardGate = findAutoModeHardGate(request.decisionTrace);
   if (hardGate) {
-    return deny();
+    return deny(`approval rule: ${hardGate}`);
   }
 
   try {
@@ -192,9 +195,10 @@ async function decideAutoMode(
       // exec-policy 的 learnFromApproval（仅真人批准才学习）。
       return { approved: true, approvalSource: 'cli-auto-approve' };
     }
-    return deny();
-  } catch {
+    return deny(`classifier decision ${classification.decision}: ${classification.reason}`);
+  } catch (error) {
     // 分类器抛错 ≠ 判 ask：故障一律 fail-closed。
-    return deny();
+    logger.error('Permission classification failed', error);
+    return deny('classification failed');
   }
 }
