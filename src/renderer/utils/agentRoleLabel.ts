@@ -30,16 +30,13 @@ export function agentNodeLabel(
 }
 
 /** Model-generated background titles may be in the other language than the UI. */
-export function backgroundTaskLabel(task: Pick<Task, 'title' | 'command' | 'metadata'> & { source?: Task['source']; status?: string }, t: Translations): string {
+export function backgroundTaskLabel(task: { source?: Task['source']; title: string; status?: string; command?: string }, t: Translations): string {
   const shell = task.source === 'shell' || task.source === 'pty';
   const fallback = shell
     ? t.agentRoleLabels.backgroundCommand
     : t.agentRoleLabels.roles.background;
   const locale = t === languages.en ? 'en' : 'zh';
-  const shortName = typeof task.metadata?.shortName === 'string' ? task.metadata.shortName.trim() : '';
-  const label = !shell && shortName && !isForeignBackgroundTaskTitle(shortName, locale)
-    ? shortName
-    : resolveBackgroundTaskTitle(task, locale, fallback);
+  const label = resolveBackgroundTaskTitle(task, locale, fallback);
   if (task.status !== 'failed' || (!shell && task.source !== 'delegate_task' && task.source !== 'session_command_center')) return label;
   if (/^(?:AppleScript|osascript)$/i.test(label.trim())) return fallback;
   const scriptName = locale === 'zh' ? / *\b(?:AppleScript|osascript)\b */gi : /\b(?:AppleScript|osascript)\b/gi;
@@ -55,7 +52,13 @@ export function backgroundTaskLabels(
   tasks: Array<Pick<Task, 'id' | 'sessionId' | 'source' | 'title' | 'createdAt' | 'command' | 'metadata'> & { status?: Task['status'] }>,
   t: Translations,
 ): Map<string, string> {
-  const labels = new Map(tasks.map((task) => [task.id, backgroundTaskLabel(task, t)] as const));
+  const locale = t === languages.en ? 'en' : 'zh';
+  const labels = new Map(tasks.map((task) => {
+    const shell = task.source === 'shell' || task.source === 'pty';
+    const shortName = typeof task.metadata?.shortName === 'string' ? task.metadata.shortName.trim() : '';
+    const title = !shell && shortName && !isForeignBackgroundTaskTitle(shortName, locale) ? shortName : task.title;
+    return [task.id, backgroundTaskLabel({ ...task, title }, t)] as const;
+  }));
   const folded = new Map<string, typeof tasks>();
   for (const task of tasks) {
     const label = labels.get(task.id);
