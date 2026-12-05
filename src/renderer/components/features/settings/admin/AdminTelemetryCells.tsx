@@ -35,3 +35,7 @@ export function AdminFeedbackText({ item }: { item: AdminFeedbackData['rows'][nu
     </div>
   );
 }
+
+export function formatAdminTelemetryCost(value: number | null): string {
+  return value !== null && Number.isFinite(value) ? `$${value.toFixed(4)}` : '—';
+}

@@ -8,7 +8,7 @@ import { getHumanToolLabel } from '../../../../utils/toolHumanLabel';
 import { Button } from '../../../primitives';
 import { SettingsSection } from '../SettingsLayout';
 import { AdminLoadState, AdminTable, formatAdminAccountReference, useAdminSettingsData } from './AdminSettingsView';
-import { AdminFeedbackText, AdminSessionStatus } from './AdminTelemetryCells';
+import { AdminFeedbackText, AdminSessionStatus, formatAdminTelemetryCost } from './AdminTelemetryCells';
 import { loadAdminSessionDetail } from './adminSettingsRequests';
 
 type Detail = NonNullable<AdminSessionDetailData['detail']>;
@@ -56,7 +56,7 @@ function DetailSections({ detail }: { detail: Detail }) {
             {feedback.map((item) => (
               <tr key={item.id}>
                 <td className="whitespace-nowrap">{formatDateTime(item.uploaded_at, language)}</td>
-                <td>{item.rating === -1 ? copy.negative : copy.positive}</td>
+                <td className="whitespace-nowrap">{item.rating === -1 ? copy.negative : copy.positive}</td>
                 <td>{item.turn_id ? turnNumberById.get(item.turn_id) ?? '—' : '—'}</td>
                 <td className="w-full"><AdminFeedbackText item={item} /></td>
               </tr>
@@ -88,7 +88,7 @@ function SessionOverview({ session }: { session: Detail['session'] }) {
     [copy.turns, metric(session.turn_count)],
     [copy.input, metric(session.total_input_tokens)],
     [copy.output, metric(session.total_output_tokens)],
-    [copy.cost, session.estimated_cost == null ? '—' : `$${session.estimated_cost.toFixed(4)}`],
+    [copy.cost, formatAdminTelemetryCost(session.estimated_cost)],
     [copy.errors, metric(session.total_errors)],
     [copy.toolCalls, metric(session.total_tool_calls)],
     [copy.toolSuccess, session.tool_success_rate == null ? '—' : percent.format(session.tool_success_rate)],
@@ -178,7 +178,7 @@ function QualityScores({ scores, partial, turnNumberById }: {
               {dimensions.map((dimension) => (
                 <td key={dimension}>{score[dimension] === 1 ? copy.pass : score[dimension] === 0 ? copy.notPassed : copy.notJudged}</td>
               ))}
-              <td>{score.cost_usd == null ? '—' : `$${score.cost_usd.toFixed(4)}`}</td>
+              <td>{formatAdminTelemetryCost(score.cost_usd)}</td>
               <td className="min-w-32 break-words">
                 {score.redacted ? copy.reasonWithheld : score.reason_redacted || '—'}
               </td>

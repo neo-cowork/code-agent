@@ -3,7 +3,7 @@ import type { AdminSessionsData } from '@shared/ipc/schemas/adminTelemetry';
 import { useI18n } from '../../../../hooks/useI18n';
 import { formatDateTime } from '../../../../utils/formatDateTime';
 import { AdminAccountCell, AdminTable } from './AdminSettingsView';
-import { AdminSessionLink, AdminSessionStatus } from './AdminTelemetryCells';
+import { AdminSessionLink, AdminSessionStatus, formatAdminTelemetryCost } from './AdminTelemetryCells';
 import { AdminTelemetryList } from './AdminTelemetryList';
 import { loadAdminSessions } from './adminSettingsRequests';
 
@@ -45,7 +45,7 @@ export function AdminSessionTable({ title, rows, open, errorsOnly = false }: {
               <>
                 <td>{row.model_name ? getModelDisplayLabel(row.model_name) : '—'}</td>
                 <td>{row.total_tokens?.toLocaleString(language) ?? '—'}</td>
-                <td>{row.estimated_cost == null ? '—' : `$${row.estimated_cost.toFixed(4)}`}</td>
+                <td>{formatAdminTelemetryCost(row.estimated_cost)}</td>
               </>
             )}
             <td><AdminSessionLink open={openSession} /></td>
