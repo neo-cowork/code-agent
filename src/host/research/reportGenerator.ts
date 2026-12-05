@@ -135,7 +135,7 @@ function reconcileCitations(report: ResearchReport, sources: ReportSourceTable):
   const listed = cited.length > 0 ? cited : numbered;
 
   if (sources.length === 0) {
-    content = `${NO_CITABLE_SOURCES_NOTICE}\n\n${content}`;
+    content = `${NO_CITABLE_SOURCES_NOTICE}\n\n${content.trimStart()}`;
   } else {
     const lines = listed.map(({ n, source }) => {
       const title = oneLine(source.title).replace(/[[\]]/g, char => `\\${char}`);

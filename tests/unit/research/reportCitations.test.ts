@@ -150,13 +150,14 @@ describe('deep research report citations reconcile against the source table', ()
   it('zero sources: no [src markers survive and the report opens with the no-sources notice', async () => {
     const { result, reportPrompts, events } = await runDeepResearch(
       SEARCH_UNAVAILABLE,
-      '# 家用储能电池选型\n\n## 摘要\n\n钠离子电池更耐低温 [src:1]，磷酸铁锂循环寿命约 6000 次 [src:1][src:2]。\n\n## 结论\n\n按气候选择 [src:6]。',
+      // 真跑里 dogfood 模型的报告以两个换行开头（证据档 ②）
+      '\n\n# 家用储能电池选型\n\n## 摘要\n\n钠离子电池更耐低温 [src:1]，磷酸铁锂循环寿命约 6000 次 [src:1][src:2]。\n\n## 结论\n\n按气候选择 [src:6]。',
     );
 
     expect(result.success).toBe(true);
     const report = result.report!;
     expect(report.content).not.toMatch(/\[src/i);
-    expect(report.content.startsWith(NO_SOURCES_NOTICE)).toBe(true);
+    expect(report.content.startsWith(`${NO_SOURCES_NOTICE}\n\n# 家用储能电池选型`)).toBe(true);
     expect(report.content).toContain('钠离子电池更耐低温，磷酸铁锂循环寿命约 6000 次。');
     expect(report.content).not.toContain('## Sources');
     expect(report.sources).toEqual([]);
