@@ -25,6 +25,14 @@ export const SNAPSHOT_CASES: SnapshotCaseSpec[] = [
     expectedTools: [],
   },
   {
+    caseId: 'design-clarification',
+    title: '设计任务：海报请求的首轮澄清指令',
+    coverage: ['single-turn', 'no-tool', 'design-clarification'],
+    prompts: ['E2E_SNAPSHOT_REPLAY_QA: make me an event poster'],
+    expectedTurns: 1,
+    expectedTools: [],
+  },
+  {
     caseId: 'read-fixture',
     title: 'Read 工具调用 + 工具结果回填后的收尾应答',
     coverage: ['Read', 'tool-result-backfill'],
