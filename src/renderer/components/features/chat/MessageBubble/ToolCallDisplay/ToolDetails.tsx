@@ -386,6 +386,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                 <JsonHighlight code={JSON.stringify(result.output, null, 2)} error={!result.success} />
               ) : (
                 <CappedResultBody
+                  toolCallId={toolCall.id}
                   markdown={result.success && userMessage === undefined && !displayError && !safeBrowserComputerResult
                     && typeof result.output === 'string' && readSessionTask(result.metadata)?.outcome === 'status'}
                   text={
