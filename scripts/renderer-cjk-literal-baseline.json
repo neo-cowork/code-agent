@@ -15,7 +15,7 @@
     "src/renderer/components/features/chat/LocalBridgePrompt.tsx": 5,
     "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx": 8,
     "src/renderer/components/features/chat/MessageBubble/MessageContent.tsx": 4,
-    "src/renderer/components/features/chat/MessageBubble/messageContentParts.tsx": 3,
+    "src/renderer/components/features/chat/MessageBubble/messageContentParts.tsx": 1,
     "src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/ToolResultMediaDisplays.tsx": 4,
     "src/renderer/components/features/chat/PinnedTodoBar.tsx": 1,
     "src/renderer/components/features/chat/ResearchProgress.tsx": 7,
