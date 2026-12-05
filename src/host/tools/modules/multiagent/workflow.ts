@@ -53,6 +53,7 @@ import { getEventBus } from '../../../services/eventing/bus';
 import { getWorkflowLaunchApprovalGate, buildWorkflowLaunchRequest } from '../../../agent/workflowLaunchApproval';
 import { getBackgroundSubagentRegistry } from '../../../agent/backgroundSubagentRegistry';
 import { scheduleBackgroundSubagentIdleWake } from '../../../agent/backgroundSubagentIdleWake';
+import { observeWorkflowChildApprovals } from '../../../agent/workflowToolApprovals';
 import { WorkflowStallDetector } from '../../../agent/workflowStallDetector';
 import type { SubagentResult } from '../../../agent/subagentExecutorTypes';
 import { AgentFailureCode } from '../../../../shared/contract/agentFailure';
@@ -239,7 +240,6 @@ function handWorkflowRunToBackground(
     title: string;
     onClaimed: (settlement: WorkflowSettlement) => void;
     onAdopted?: () => void;
-    onSettled?: () => void;
     onError?: (error: unknown) => void;
   },
 ): void {
@@ -259,7 +259,6 @@ function handWorkflowRunToBackground(
     // 「workflow finished」。结果仍照常回填注册表，collect_agent 取结果不受影响。
     const completionGate = { suppress: false };
     registry.adopt(pending.then((settlement) => {
-      options.onSettled?.();
       if (claimWorkflowSettlement(runId, settlement.terminalStatus)) {
         options.onClaimed(settlement);
       } else {
@@ -271,7 +270,6 @@ function handWorkflowRunToBackground(
     return;
   }
   void pending.then(async (settlement) => {
-    options.onSettled?.();
     if (registry.getStatus(runId)?.status === 'running') await registry.await(runId);
     if (!claimWorkflowSettlement(runId, settlement.terminalStatus)) return;
     options.onClaimed(settlement);
@@ -466,7 +464,7 @@ async function runWorkflow(
     // `run:log` 事件类型、不带 message（reducer 对它不算进展、不刷 lastActivityAt），
     // 与下方 emit wrapper 同一 publish 形态。【刻意】不经过 stallDetector.handleEvent /
     // deps.emit——一旦回流检测器，run:log 会被当进展、把停顿钟清零。
-    const publishStallState = (patch: { parked?: boolean; epoch?: number }, ts: number): void => {
+    const publishStallState = (patch: { parked?: boolean; epoch?: number; restartWindow?: boolean }, ts: number): void => {
       try {
         const event: ScriptRunEvent = {
           runId,
@@ -531,6 +529,30 @@ async function runWorkflow(
     // 独立于本回合 ctx.abortSignal。用户停掉发起回合不会取消这次 workflow；
     // workflow 自己的 cancelRun / GraphRunner.cancel 仍走脚本运行时，这里不接过去。
     const runAbort = new AbortController();
+    const pendingApprovals = new Map<string, string>();
+    const childObservers = new Map<string, () => void>();
+    let childSignal: AbortSignal | undefined;
+    let graphWaiting = false;
+    let parked: boolean | undefined;
+    let approvalWait = false;
+
+    const syncParked = (ts: number): void => {
+      const next = graphWaiting || pendingApprovals.size > 0;
+      if (parked === next) return;
+      parked = next;
+      const restartWindow = !next && approvalWait;
+      if (!next) approvalWait = false;
+      stallDetector.setParked(runId, next, restartWindow);
+      publishStallState({ parked: next, ...(restartWindow ? { restartWindow } : {}) }, ts);
+    };
+    const releaseApprovalObservers = (): void => {
+      childSignal?.removeEventListener('abort', releaseApprovalObservers);
+      for (const release of childObservers.values()) release();
+      childObservers.clear();
+      pendingApprovals.clear();
+      stallDetector.stopRun(runId);
+    };
+
     const deps: ScriptRunHostDeps = {
       baseModelConfig,
       resolveModelConfig: (override) => {
@@ -550,23 +572,40 @@ async function runWorkflow(
         }
         return resolved;
       },
-      deriveSubagentContext: ({ agentId, modelConfig, signal, capabilities, workspace, ownedPaths }): SubagentContext => ({
-        ...baseSubagentContext,
-        modelConfig,
-        cwd: workspace?.cwd ?? baseSubagentContext.cwd,
-        workspace: workspace?.workspace ?? baseSubagentContext.workspace,
-        abortSignal: signal,
-        currentToolCallId: undefined,
-        agentId,
-        ownedPaths,
-        messages: undefined,
-        todos: undefined,
-        modifiedFiles: undefined,
-        attachments: undefined,
-        executionAgentId: agentId,
-        worktreePath: workspace?.cwd,
-        capabilityManifest: capabilities,
-      }),
+      deriveSubagentContext: ({ agentId, modelConfig, signal, capabilities, workspace, ownedPaths }): SubagentContext => {
+        if (!signal.aborted && !childObservers.has(agentId)) {
+          if (!childSignal) {
+            childSignal = signal;
+            signal.addEventListener('abort', releaseApprovalObservers, { once: true });
+          }
+          childObservers.set(agentId, observeWorkflowChildApprovals(ctx.sessionId, agentId, (requestId, pending) => {
+            if (pending) {
+              pendingApprovals.set(requestId, agentId);
+              approvalWait = true;
+            } else {
+              pendingApprovals.delete(requestId);
+            }
+            syncParked(Date.now());
+          }));
+        }
+        return {
+          ...baseSubagentContext,
+          modelConfig,
+          cwd: workspace?.cwd ?? baseSubagentContext.cwd,
+          workspace: workspace?.workspace ?? baseSubagentContext.workspace,
+          abortSignal: signal,
+          currentToolCallId: undefined,
+          agentId,
+          ownedPaths,
+          messages: undefined,
+          todos: undefined,
+          modifiedFiles: undefined,
+          attachments: undefined,
+          executionAgentId: agentId,
+          worktreePath: workspace?.cwd,
+          capabilityManifest: capabilities,
+        };
+      },
       // 三档工具策略：readonly(默认) / edit / full，模型经 agent({tools}) 按 agent 选档。
       resolveAgentTools: (profile) => resolveToolProfile(profile),
       ...ptcChannel,
@@ -610,6 +649,18 @@ async function runWorkflow(
       signal: runAbort.signal,
       emit: (event: ScriptRunEvent) => {
         stallDetector.handleEvent(event);
+        if (event.type === 'agent:done' || event.type === 'agent:error') {
+          const agentId = event.data?.agentId;
+          if (typeof agentId === 'string') {
+            childObservers.get(agentId)?.();
+            childObservers.delete(agentId);
+            const pendingBefore = pendingApprovals.size;
+            for (const [requestId, owner] of pendingApprovals) {
+              if (owner === agentId) pendingApprovals.delete(requestId);
+            }
+            if (pendingApprovals.size !== pendingBefore) syncParked(event.ts);
+          }
+        }
         // ① 进度树事件通道（P3a）：把【全部】8 类 ScriptRunEvent publish 到 'workflow' domain，
         //    workflow.ipc 的专用 bridge 投递到 renderer 'workflow:event'（Tauri IPC + web SSE 两端）。
         //    bridgeToRenderer:false 避免 Tauri 主进程的通用 EventBridge 再转发一次（重复事件）。
@@ -665,12 +716,9 @@ async function runWorkflow(
     const compatibility = new GraphEventCompatibilityAdapter({
       graph: (event) => {
         // parked 翻转同步投影给 renderer（等待审批/审查期间 UI 不报停顿）。
-        if (event.type === 'graph_waiting') {
-          stallDetector.setParked(runId, true);
-          publishStallState({ parked: true }, event.timestamp);
-        } else if (event.type === 'graph_started') {
-          stallDetector.setParked(runId, false);
-          publishStallState({ parked: false }, event.timestamp);
+        if (event.type === 'graph_waiting' || event.type === 'graph_started') {
+          graphWaiting = event.type === 'graph_waiting';
+          syncParked(event.timestamp);
         }
       },
       script: (event) => {
@@ -697,13 +745,15 @@ async function runWorkflow(
         attemptGuard: ({ runId: candidateRunId, attempt }) =>
           candidateRunId === parentRunId && attempt === (trace?.attempt ?? 1),
       }).run(graphSpec),
-    });
+    }).finally(releaseApprovalObservers);
     try {
       handWorkflowRunToBackground(runId, pending, {
         sessionId: ctx.sessionId,
         title: workflowBackgroundTitle(goal, runId),
-        onAdopted: () => stallDetector.startRun(runId),
-        onSettled: () => stallDetector.stopRun(runId),
+        onAdopted: () => {
+          stallDetector.startRun(runId);
+          if (parked) stallDetector.setParked(runId, true);
+        },
         onClaimed: (settlement) => publishWorkflowSettlement(settlement, safeProgress),
         onError: (error) => ctx.logger.debug('workflow background handoff failed', {
           runId,
