@@ -6,6 +6,7 @@ import type { PlanApprovalRecord } from '@shared/contract/planApproval';
 import { applyPlanApprovalToMessage } from '../../../utils/planApprovalView';
 import { createLogger } from '../../../utils/logger';
 import { stripStreamRecoveryMarker } from '../../../utils/streamRecoveryMessage';
+import { streamInterruptionReasonFromContent } from '../../../utils/streamInterruptionPresentation';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useStreamResumeStore } from '../../../stores/streamResumeStore';
 import { userMessageReplacement } from '../../../utils/optimisticUserSend';
@@ -618,11 +619,11 @@ export function applyConversationStreamEvent(
           if (messageData.id) state.committedAssistantMessageIds.add(messageData.id);
           // 续答终稿落到分段消息 = 恢复完成，消除断流信号（B1 同消息 commit 同理）
           actions.notifyStreamResumeActivity?.(targetMessage.id);
-          // Tool preludes still receive updates addressed to the live turn.
-          const replyId = !messageData.toolCalls?.length && messageData.content?.trim() && messageData.id
+          // Tool preludes and interruption markers still use the live turn ID.
+          const replyId = messageData.id && !messageData.toolCalls?.length
+            && messageData.content?.trim() && !streamInterruptionReasonFromContent(messageData.content)
             ? messageData.id : targetMessage.id;
           if (state.currentTurnMessageId === targetMessage.id) state.currentTurnMessageId = replyId;
-
           let mergedToolCalls = targetMessage.toolCalls;
           if (messageData.toolCalls && messageData.toolCalls.length > 0) {
             const existingToolCalls = targetMessage.toolCalls || [];
