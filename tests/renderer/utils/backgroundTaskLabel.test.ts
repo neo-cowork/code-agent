@@ -9,7 +9,7 @@ describe('backgroundTaskLabel', () => {
   it.each(['npm', 'npm run preview', 'sandbox-exec -f /tmp/profile /bin/sh -c npm', '/bin/sh -c ls', 'Open /tmp/internal'])(
     'folds an older shell title containing a command or internal path: %s',
     (title) => {
-      expect(backgroundTaskLabel(task(title, 'shell'), languages.en)).toBe('Background command');
+      expect(backgroundTaskLabel({ title, source: 'shell' }, languages.en)).toBe('Background command');
     },
   );
   it('zh UI falls back for English prose titles', () => {
