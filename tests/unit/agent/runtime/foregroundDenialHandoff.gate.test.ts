@@ -320,6 +320,11 @@ describe('foreground narrowing gate', () => {
       '继续之前，先帮我抓一下 https://example.com/news 的标题',
       '继续帮我数 PDF',
       'continue counting PDFs',
+      '我已经登录了，先帮我数 PDF',
+      '好了继续吧，再数一下 PDF',
+      "I'm done, please count the PDFs",
+      '好',
+      '嗯',
     ])('hands off a new request independently while keeping the parked window: %s', async (userText) => {
       const task = await spawnHandoff('alive', userText, {
         id: 'new-request',
@@ -334,7 +339,17 @@ describe('foreground narrowing gate', () => {
       expect(registry.getParkedAlive(sessionId)?.url).toBe(url);
     });
 
-    it.each(['done, continue', '登录好了'])('resumes the parked page for %s', async (userText) => {
+    it.each([
+      'done, continue',
+      '登录好了',
+      '我登录好了',
+      '已经登录了',
+      '我已经登录了',
+      '好了继续吧',
+      'ok 继续',
+      "I'm done",
+      'done, please continue',
+    ])('resumes the parked page for %s', async (userText) => {
       const task = await spawnHandoff('alive', userText);
       expect(task.title).toBe('读取图书馆本周值班');
       expect(task.prompt).toContain(`<original_user_request context_only="true">\n${earlierRequest}\n\n${userText}\n</original_user_request>`);

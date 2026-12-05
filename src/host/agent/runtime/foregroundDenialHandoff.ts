@@ -164,20 +164,19 @@ const SHORT_NAME_MAX_LATIN = 24;
 const ENGLISH_OBJECT_END = /\b(?:to|at|from|in|under|into|on|with|of|for|before|after|then|and|exists?|contains?)\b/i;
 const ENGLISH_FILLER_WORD = /^(?:a|an|the|this|that|my|your|it|if|whether)$/i;
 
-const CHINESE_RESUME_REPLY = /^(?:(?:好了|好的|可以了|继续|接着|弄好了|登好了|登录好了|搞定|完成了)[\s\p{P}]*)+$/u;
-const ENGLISH_RESUME_TOKEN = /\b(?:ok|okay|done|continue|go\s+on|carry\s+on|resume|ready|i['’]m\s+in|logged\s+in|signed\s+in)\b/giu;
+const RESUME_TOKEN = /(?:好了|好的|可以了|继续吧?|接着|弄好了|登好了|(?:我已经|我|已经)?登录(?:好了|了)|搞定|完成了|\b(?:ok|okay|(?:i['’]m\s+)?done|(?:please\s+)?continue|go\s+on|carry\s+on|resume|ready|i['’]m\s+in|logged\s+in|signed\s+in)\b)/giu;
+const RESUME_PUNCTUATION = /[\s\p{P}]/gu;
 
 function isShortResumeReply(userText: string): boolean {
   const text = userText.trim();
   if (text.search(HANDOFF_PATH) !== -1) return false;
 
-  const compactLength = [...text.replace(/[\s\p{P}]/gu, '')].length;
-  if (compactLength <= 20 && CHINESE_RESUME_REPLY.test(text.replace(/^[\s\p{P}]+/u, ''))) return true;
+  const compactLength = [...text.replace(RESUME_PUNCTUATION, '')].length;
+  if (compactLength === 0 || text.replace(RESUME_TOKEN, '').replace(RESUME_PUNCTUATION, '') !== '') return false;
+  if (compactLength <= 20) return true;
 
   const wordCount = text.match(/\p{sc=Latin}+(?:['’]\p{sc=Latin}+)*/gu)?.length ?? 0;
-  return (compactLength <= 20 || wordCount <= 8)
-    && wordCount > 0
-    && text.replace(ENGLISH_RESUME_TOKEN, '').replace(/[\s\p{P}]/gu, '') === '';
+  return !CJK_CHARACTER.test(text) && wordCount <= 8;
 }
 
 function fallbackHandoffName(): string {
