@@ -95,10 +95,10 @@ for (const language of ['zh', 'en'] as const) {
 
     for (const id of connectors) {
       await page.getByRole('button', { name: t.input.moreOptionsAria }).click();
-      await page.locator('[data-submenu-row="connectors"]').hover();
+      await page.locator('[data-submenu-row="connectors"] > button').press('Enter');
       const connector = page.getByTestId(`input-add-submenu-item-${id}`).getByRole('button').first();
       await expect(connector).toContainText(t.connectorRecovery.denied);
-      await connector.click();
+      await connector.press('Enter');
       const detail = page.getByRole('dialog', { name: copy.grid.labels[id] });
       const button = detail.getByRole('button', { name: label, exact: true });
       const shot = `workbench-${language}-${id}`;
