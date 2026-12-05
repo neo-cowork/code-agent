@@ -1021,6 +1021,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // catch 里调用：引擎失败在 finalize 后会再抛，try 的 commitTurn 被跳过，
     // 不补 commit 失败就只活在内存事件里，刷新后「无回复也无失败提示」。
     let commitFailedTurn: ((fallbackMessage: string) => Promise<void>) | null = null;
+    let finishOpeningUserMessage: ((ready: boolean) => void) | undefined;
 
     try {
       // 解析有效的 model/provider:body 显式参数 > session override > 默认。
@@ -1602,19 +1603,27 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         }
       }, messages, sessionId, undefined, runToolExecutor, runContext, runHandle.traceContext);
 
+      // Startup controls can reach the loop as soon as it exists. Stop may write and
+      // publish a marker, so its delivery waits for the local opening user message.
+      const openingUserMessage = new Promise<boolean>((resolve) => { finishOpeningUserMessage = resolve; });
+      let cancellationDelivery: Promise<void> | undefined;
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_run_attach');
-      await runHandle.attach({
+      const attachment = runHandle.attach({
         cancel: (reason) => {
-          // Abort the loop before releasing its approval wait. A stopped run must
-          // never remain parked on a permission Promise until route finalization.
-          const cancellation = agentLoop.cancel(reason);
-          foregroundPermissionIsland?.drainPendingPermissions();
-          return cancellation;
+          cancellationDelivery = openingUserMessage.then(async (ready) => {
+            if (!ready) return;
+            const cancellation = agentLoop.cancel(reason);
+            foregroundPermissionIsland?.drainPendingPermissions();
+            await cancellation;
+          });
+          return cancellationDelivery;
         },
         pause: () => agentLoop.pause(),
         resume: () => agentLoop.resume(),
         steer: (...args) => agentLoop.steer(...args),
       });
+      // Await after openingUserMessage is released. Observe an early rejection immediately.
+      void attachment.catch(() => {});
 
       // 新会话时立即通知前端刷新列表（不等 agentLoop 完成）。
       // 只覆盖占位标题：手机/用户起过名的会话不能被首条 prompt 改写。
@@ -1674,6 +1683,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (!transport.connectedClient) {
         runController.emitSSE('message', { ...userMsg, sessionId });
       }
+      finishOpeningUserMessage?.(true);
+      await attachment;
 
       try {
         const sb = await getSupabaseForSession();
@@ -1730,6 +1741,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       };
 
       if (runHandle.cancellationRequested) {
+        await cancellationDelivery;
         const cancelledEvent: import('../../shared/contract').AgentEvent = {
           type: 'agent_cancelled',
           data: null,
@@ -1861,6 +1873,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         logger.warn('Failed to persist messages to Supabase:', (sbErr as Error).message);
       }
     } catch (error) {
+      finishOpeningUserMessage?.(false);
       const message = error instanceof Error ? error.message : 'Unknown error';
       cloudRunTerminalState = 'failed';
       if (externalEngineFailureContext) {
