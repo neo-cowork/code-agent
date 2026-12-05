@@ -2,12 +2,14 @@ import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBr
 import {
   BACKGROUND_HANDOFF_GUIDANCE, BACKGROUND_HANDOFF_PENDING_REPLY, BACKGROUND_HANDOFF_PENDING_REPLY_EN,
   BACKGROUND_HANDOFF_SENTENCE, BACKGROUND_HANDOFF_SENTENCE_EN,
+  BACKGROUND_REFUSED_GUIDANCE, BACKGROUND_REFUSED_REPLY, BACKGROUND_REFUSED_REPLY_EN,
   BACKGROUND_STILL_RUNNING_SENTENCE, BACKGROUND_STILL_RUNNING_SENTENCE_EN,
   GUEST_OUT_OF_SCOPE_REPLY, GUEST_OUT_OF_SCOPE_REPLY_EN, GUEST_PAIRING_OUT_OF_SCOPE_REPLY, GUEST_PAIRING_OUT_OF_SCOPE_REPLY_EN,
   OUT_OF_SCOPE_REPLY, OUT_OF_SCOPE_REPLY_EN,
 } from '../../services/commandCenter/delegationGuidance';
-import { inabilityGatePrompt } from './backgroundWakeMessage';
+import { inabilityGatePrompt, isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
+import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
 import { resolveTurnToolFace } from './turnToolFace';
@@ -26,7 +28,7 @@ import {
   type RunToolPolicy,
 } from '../../tools/runToolPolicy';
 import { canonicalStrictBoundaryToolNames } from '../../tools/skillBoundaryScope';
-import { detectTaskFeatures } from '../../prompts/systemReminders';
+import { backgroundPreferenceOf, detectTaskFeatures } from '../../prompts/systemReminders';
 
 const logger = createLogger('AgentLoop');
 
@@ -96,8 +98,46 @@ function runtimeToolPolicy(ctx: RuntimeContext): RunToolPolicy {
   };
 }
 
-export function canHandOffToBackground(ctx: RuntimeContext): boolean {
+function cleanUserMessageText(raw: string): string {
+  return stripTelemetryRecoveryNoticeOrResidue(extractUserRequest(raw)).trim();
+}
+
+function realUserMessagesNewestFirst(ctx: RuntimeContext): string[] {
+  const out: string[] = [];
+  const messages = ctx.messages ?? [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (
+      message.role !== 'user'
+      || message.isMeta
+      || message.visibility === 'rewound'
+      || typeof message.content !== 'string'
+      || isBackgroundWakeMessage(message)
+    ) continue;
+    out.push(cleanUserMessageText(message.content));
+  }
+  return out;
+}
+
+function userDeclinedBackground(ctx: RuntimeContext): boolean {
+  const runPrompt = ctx.turn?.runUserPrompt;
+  if (runPrompt && !isBackgroundWakeMessage({ content: runPrompt })) {
+    const current = backgroundPreferenceOf(cleanUserMessageText(runPrompt));
+    if (current) return current === 'refused';
+  }
+  for (const text of realUserMessagesNewestFirst(ctx)) {
+    const pref = backgroundPreferenceOf(text);
+    if (pref) return pref === 'refused';
+  }
+  return false;
+}
+
+function canForegroundDelegateToBackground(ctx: RuntimeContext): boolean {
   return ctx.foregroundToolFace === true && !ctx.unattendedTurn && !isToolDeniedForRun(ctx, 'delegate_task');
+}
+
+export function canHandOffToBackground(ctx: RuntimeContext): boolean {
+  return canForegroundDelegateToBackground(ctx) && !userDeclinedBackground(ctx);
 }
 
 /**
@@ -105,7 +145,8 @@ export function canHandOffToBackground(ctx: RuntimeContext): boolean {
  * (channel reply rules, the guest note) ahead of <user_request>; that text must not decide it.
  */
 function repliesInChinese(ctx: RuntimeContext): boolean {
-  return (detectMessageLanguage(extractUserRequest(ctx.turn?.runUserPrompt ?? '')) ?? readUiLanguage()) === 'zh';
+  const raw = ctx.turn?.runUserPrompt || realUserMessagesNewestFirst(ctx)[0] || '';
+  return (detectMessageLanguage(extractUserRequest(raw)) ?? readUiLanguage()) === 'zh';
 }
 
 export function browserCapacityWaitReply(ctx: RuntimeContext): string {
@@ -133,6 +174,9 @@ export function deniedToolFinalReply(ctx: RuntimeContext): string {
   if (guest?.trustVia === 'pairing') return zh ? GUEST_PAIRING_OUT_OF_SCOPE_REPLY : GUEST_PAIRING_OUT_OF_SCOPE_REPLY_EN;
   if (guest) return (zh ? GUEST_OUT_OF_SCOPE_REPLY : GUEST_OUT_OF_SCOPE_REPLY_EN).replace('{userId}', guest.senderId);
   if (canHandOffToBackground(ctx)) return zh ? BACKGROUND_HANDOFF_PENDING_REPLY : BACKGROUND_HANDOFF_PENDING_REPLY_EN;
+  if (canForegroundDelegateToBackground(ctx) && userDeclinedBackground(ctx)) {
+    return zh ? BACKGROUND_REFUSED_REPLY : BACKGROUND_REFUSED_REPLY_EN;
+  }
   return zh ? OUT_OF_SCOPE_REPLY : OUT_OF_SCOPE_REPLY_EN;
 }
 
@@ -142,6 +186,9 @@ export function deniedToolRetryGuidance(ctx: RuntimeContext): string {
   const askDenied = ctx.unattendedTurn === true
     || ASK_USER_QUESTION_TOOL_NAMES.some((name) => isToolDeniedForRun(ctx, name));
   if (canHandOffToBackground(ctx)) return BACKGROUND_HANDOFF_GUIDANCE;
+  if (!ctx.unattendedTurn && !ctx.channelGuest && userDeclinedBackground(ctx)) {
+    return BACKGROUND_REFUSED_GUIDANCE;
+  }
   return getInabilityReplyGuidance(ctx.turn?.runUserPrompt ? inabilityGatePrompt(ctx) : currentTurnUserPrompt(ctx)) + '\n' + (askDenied
     ? 'If user input is needed, state the missing input in your final text instead of calling an interactive tool.'
     : 'AskUserQuestion remains available; call it directly when the current task requires user input.');
