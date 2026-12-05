@@ -29,6 +29,8 @@ import { localeForLanguage } from '../../../../utils/i18nTime';
 import { zh } from '../../../../i18n/zh';
 import { Button, Toggle } from '../../../primitives';
 
+import { NativeConnectorPresets } from './NativeConnectorPresets';
+
 const logger = createLogger('NativeConnectorsSection');
 
 type NativeConnectorUiAction = 'probe' | ConnectorLifecycleAction;
@@ -384,6 +386,7 @@ export const NativeConnectorItems: React.FC<NativeConnectorItemsProps> = ({
               })}
             </div>
           )}
+          <NativeConnectorPresets connectorId={row.id} connected={row.enabled && Boolean(row.status?.connected)} />
         </div>
       );
     })}
@@ -750,6 +753,7 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
                   })}
                 </div>
               )}
+              <NativeConnectorPresets connectorId={row.id} connected={row.enabled && Boolean(row.status?.connected)} />
             </div>
           );
         })}

@@ -6,6 +6,7 @@
 import type { IpcMain, AppWindow } from '../platform';
 import { CHANNEL_CHANNELS } from '../../shared/ipc/channels';
 import { getChannelManager } from '../channels';
+import { preserveChannelCredentials, redactChannelAccount, redactChannelAccounts } from '../channels/channelAccountRedaction';
 import type {
   ChannelType,
   ChannelAccount,
@@ -49,7 +50,7 @@ export function registerChannelHandlers(
   channelManager.on('accounts_changed', (accounts: ChannelAccount[]) => {
     const mainWindow = getMainWindow();
     if (mainWindow) {
-      mainWindow.webContents.send(CHANNEL_CHANNELS.ACCOUNTS_CHANGED, accounts);
+      mainWindow.webContents.send(CHANNEL_CHANNELS.ACCOUNTS_CHANGED, redactChannelAccounts(accounts));
     }
   });
 
@@ -63,11 +64,17 @@ export function registerChannelHandlers(
   // 获取所有账号
   ipcMain.handle(CHANNEL_CHANNELS.LIST_ACCOUNTS, async (): Promise<ChannelAccount[]> => {
     try {
-      return channelManager.getAccounts();
+      return redactChannelAccounts(channelManager.getAccounts());
     } catch (error) {
       logger.error('LIST_ACCOUNTS failed', { error: String(error) });
       return [];
     }
+  });
+
+  ipcMain.handle(CHANNEL_CHANNELS.GET_HTTP_API_KEY, async (_, accountId: string): Promise<string | null> => {
+    const account = channelManager.getAccount(accountId);
+    if (account?.type !== 'http-api' || account.config.type !== 'http-api') return null;
+    return account.config.apiKey || null;
   });
 
   ipcMain.handle(
@@ -148,12 +155,13 @@ export function registerChannelHandlers(
     async (_, request: AddChannelAccountRequest): Promise<ChannelAccount | null> => {
       try {
         logger.info('Adding channel account', { name: request.name, type: request.type });
-        return channelManager.addAccount(
+        const account = await channelManager.addAccount(
           request.name,
           request.type,
           request.config,
           request.defaultAgentId
         );
+        return redactChannelAccount(account);
       } catch (error) {
         logger.error('ADD_ACCOUNT failed', { error: String(error) });
         return null;
@@ -167,12 +175,15 @@ export function registerChannelHandlers(
     async (_, request: UpdateChannelAccountRequest): Promise<ChannelAccount | null> => {
       try {
         logger.info('Updating channel account', { id: request.id });
-        return channelManager.updateAccount(request.id, {
+        const current = channelManager.getAccount(request.id);
+        if (!current) return null;
+        const account = await channelManager.updateAccount(request.id, {
           name: request.name,
-          config: request.config,
+          config: request.config && preserveChannelCredentials(current.type, request.config),
           enabled: request.enabled,
           defaultAgentId: request.defaultAgentId,
         });
+        return account && redactChannelAccount(account);
       } catch (error) {
         logger.error('UPDATE_ACCOUNT failed', { error: String(error) });
         return null;

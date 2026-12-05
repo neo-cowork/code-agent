@@ -39,6 +39,7 @@ import {
   type McpServerSaveSecrets,
 } from '../McpServerEditor';
 import { isMcpEnablePending, McpEnableFeedback, useMcpEnable } from './McpEnableFeedback';
+import { McpOAuthRestoreHint } from './McpOAuthRestoreHint';
 import { McpDiscoverTab } from './McpDiscoverTab';
 import type { McpCatalogPayload, RecommendedMcpServerEntry } from '@shared/contract/mcpCatalog';
 import type { CapabilityRiskTier } from '@shared/contract/capability';
@@ -440,6 +441,9 @@ export const MCPSettings: React.FC = () => {
         <McpEnableFeedback state={connected ? undefined : enableState} oauth={server.authMode === 'oauth'}
           onCancel={() => void handleCancelServerInstall(server.id)}
           onRetry={() => void handleToggleServer(server.id, true)} />
+        {canManageMcp && !installing && server.authMode === 'oauth' && !server.enabled && server.hasOAuthTokens && (
+          <McpOAuthRestoreHint serverId={server.id} onRestore={() => void handleToggleServer(server.id, true)} />
+        )}
         {connected && server.authMode === 'oauth' && (
           <p className="mt-2 text-xs text-zinc-400">{server.toolCount === 1
             ? mcpText.management.enabledToolCountOne

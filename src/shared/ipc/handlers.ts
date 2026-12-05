@@ -426,6 +426,7 @@ export interface IpcInvokeHandlers {
 
   // Channel (多通道接入)
   [IPC_CHANNELS.CHANNEL_LIST_ACCOUNTS]: () => Promise<ChannelAccount[]>;
+  [IPC_CHANNELS.CHANNEL_GET_HTTP_API_KEY]: (accountId: string) => Promise<string | null>;
   [IPC_CHANNELS.CHANNEL_LIST_CONVERSATIONS]: (accountId: string) => Promise<ChannelConversationListResponse>;
   [IPC_CHANNELS.CHANNEL_GET_TYPES]: () => Promise<Array<{ type: ChannelType; name: string; description?: string }>>;
   [IPC_CHANNELS.CHANNEL_ADD_ACCOUNT]: (request: AddChannelAccountRequest) => Promise<ChannelAccount>;
