@@ -78,6 +78,7 @@ import { ParkedApprovalCards } from '../../../src/renderer/components/features/c
 import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
 
 const userWords = '明天上午10点在飞书日历加一个叫周会的日程';
+const userMessageId = 'user-1';
 const taskName = '工作日飞书晨会';
 const tool = 'mcp__lark__calendar_v4_calendarEvent_create';
 let db: Database.Database;
@@ -97,7 +98,7 @@ function start(cron: boolean | 'first_wake', parked = false, sameTitle = true) {
       VALUES ('a1','cron','active',?,'cron-1',1,1)`).run(taskName);
   }
   (state.repo as SessionRepository).addMessage('s1', {
-    id: 'user-1', role: 'user', content: cron ? '每个工作日上午在飞书日历添加晨会' : userWords, timestamp: 1000,
+    id: userMessageId, role: 'user', content: cron ? '每个工作日上午在飞书日历添加晨会' : userWords, timestamp: 1000,
   } as Message);
   if (parked) getPermissionModeManager().markUnattendedSession('s1');
   island = new OrchestratorPermissionIsland({
@@ -115,6 +116,7 @@ function start(cron: boolean | 'first_wake', parked = false, sameTitle = true) {
   // A positive result is the only route to the connected write executor.
   const completion = island.requestPermission({
     type: 'mcp', tool, sessionId: 's1', parentToolUseId: 'calendar-call-1',
+    sourceMessageId: userMessageId,
     details: { server: 'lark', toolName: 'calendar_v4_calendarEvent_create' },
   })
     .then((result) => { if (result.approved) executor(); return result; });

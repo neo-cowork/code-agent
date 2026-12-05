@@ -800,6 +800,9 @@ export class ToolExecutionEngine {
           runId: this.ctx.runId,
           turnId: this.ctx.turn.currentTurnId,
           sourceMessageId: this.ctx.messages.findLast((message) => message.role === 'user')?.id,
+          // 审批卡「用户原话」锚点：后台 lane 由 spawn 捕获的发起轮消息覆盖；
+          // 缺省由执行层回落 sourceMessageId。
+          approvalQuoteMessageId: this.ctx.approvalQuoteMessageId,
           turnTrace: this.ctx.turnTrace,
           planningService: this.ctx.planningService,
           modelConfig: this.ctx.modelConfig,
