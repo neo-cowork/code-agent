@@ -31,6 +31,7 @@ vi.mock('../../../src/renderer/utils/logger', () => ({
 
 import { useMemoryLearning, getCategoryLabel, getTypeLabel } from '../../../src/renderer/hooks/useMemoryLearning';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { MEMORY_TIMEOUTS } from '../../../src/shared/constants';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -121,6 +122,36 @@ describe('确认请求队列', () => {
     });
     expect(showToast).toHaveBeenCalledWith('error', '响应失败', 3000);
     expect(result.current.pendingConfirms).toHaveLength(1); // 失败未移除
+  });
+
+  it('host 等待上限到期（它不再通知页面）→ 弹窗同步撤下，不留过期确认', async () => {
+    const { result } = await mountReady();
+    vi.useFakeTimers();
+    try {
+      act(() => ipc.handlers[IPC_CHANNELS.MEMORY_CONFIRM_REQUEST](req('d')));
+      act(() => { vi.advanceTimersByTime(MEMORY_TIMEOUTS.DIRECTIVE_CONFIRM - 1); });
+      expect(result.current.pendingConfirms.map((p) => p.id)).toEqual(['d']);
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(result.current.pendingConfirms).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('用户已作答的请求 → 到期计时器被清掉，不误删之后同 id 的新请求', async () => {
+    const { result } = await mountReady();
+    vi.useFakeTimers();
+    try {
+      act(() => ipc.handlers[IPC_CHANNELS.MEMORY_CONFIRM_REQUEST](req('e')));
+      await act(async () => { await result.current.declineMemory('e'); });
+      expect(result.current.pendingConfirms).toHaveLength(0);
+      act(() => { vi.advanceTimersByTime(MEMORY_TIMEOUTS.DIRECTIVE_CONFIRM - 10); });
+      act(() => ipc.handlers[IPC_CHANNELS.MEMORY_CONFIRM_REQUEST](req('e')));
+      act(() => { vi.advanceTimersByTime(10); });
+      expect(result.current.pendingConfirms.map((p) => p.id)).toEqual(['e']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
