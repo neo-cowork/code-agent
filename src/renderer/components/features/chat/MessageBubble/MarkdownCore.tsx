@@ -50,7 +50,8 @@ const MarkdownCore = ({
     if (allowSchemes?.some((scheme) => url.startsWith(scheme))) return url;
     if (key === 'href' && node.tagName === 'a'
       && allowHrefPrefixes?.some((prefix) => url.startsWith(prefix))) return url;
-    if (allowLocalImageSources && key === 'src' && node.tagName === 'img'
+    if (allowLocalImageSources && components?.img && typeof components.img !== 'string'
+      && key === 'src' && node.tagName === 'img'
       && /^(?:file:\/\/|[a-z]:(?:\/|%5c))/i.test(url)) return url;
     return defaultUrlTransform(url);
   };
