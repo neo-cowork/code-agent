@@ -1639,11 +1639,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 用户本人回来说话就撤掉本会话的定时唤醒——与 AgentOrchestrator.executeMessage 同一个 helper。
       // 桌面 / web 主链不经 orchestrator，这里不接，卡片和回复说的「再发消息会取消」就落空（PR#4425 I1）。
       // 隐藏轮（meta）和别的会话委派进来的话不是用户本人回来；在 run 之前撤，本轮新设的唤醒不受影响。
-      const wakeCancelledNote = await cancelTimeWakesOnUserReturn(sessionId, {
+      await cancelTimeWakesOnUserReturn(sessionId, {
         historyVisibility: body.historyVisibility,
         inputSource: config.delegationOrigin ? 'automation' : 'user',
       });
-      if (wakeCancelledNote) runController.emitSSE('message', { ...wakeCancelledNote, sessionId });
 
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_user_message_persist');
       userMsgPrePersistedDb = await sessionStore.prePersistUserMessage({

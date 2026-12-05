@@ -22,7 +22,7 @@ import { getWakeService } from '../../../src/host/services/wake/wakeService';
 
 // PR#4425 I1：普通聊天里 sleep_until 的回执与 rule 3d 都对用户说「在那之前在这个对话里发新消息，
 // 这次定时唤醒就会取消」。桌面 / web 主链 POST /api/run 直接跑 AgentLoop、不经 orchestrator，
-// 这里走真路由 + 真唤醒台账，钉住：用户本人回来说话 → 定时唤醒在本轮开跑前撤掉、当场出回执；
+// 这里走真路由 + 真唤醒台账，钉住：用户本人回来说话 → 定时唤醒在本轮开跑前撤掉、会话里留一条 system 痕迹；
 // 等自动化的唤醒、本轮新设的唤醒、宿主生成的隐藏轮、别的会话委派进来的话都不动它。
 
 type SendNow = (input: {
@@ -108,7 +108,7 @@ function park(input: { kind: 'time' } | { kind: 'job'; jobId: string }): string 
 function statusOf(id: string): string | undefined {
   return (ledger.prepare('SELECT status FROM agent_wakes WHERE id = ?').get(id) as { status: string } | undefined)?.status;
 }
-/** 经宿主会话管理器落库的 system 行（回执）。 */
+/** 经宿主会话管理器落库的 system 行（撤掉定时唤醒时留的痕迹，与 orchestrator 路径同一个 helper）。 */
 function persistedSystemRows(): Message[] {
   return mocks.db.addMessage.mock.calls
     .map(call => (call as unknown[])[1] as Message)
@@ -143,15 +143,14 @@ async function startApi() {
   baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 }
 
-/** 走真 web 主链发一轮（前端直连），返回整段 SSE 流。 */
-async function postRun(body: Record<string, unknown>): Promise<string> {
+/** 走真 web 主链发一轮（前端直连），等整段 SSE 流收完。 */
+async function postRun(body: Record<string, unknown>): Promise<void> {
   const response = await fetch(`${baseUrl}/api/run`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessionId: SID, ...body }),
   });
   const stream = await response.text();
   expect(response.status, stream).toBe(200);
-  return stream;
 }
 
 beforeEach(async () => {
@@ -184,19 +183,18 @@ afterEach(async () => {
 afterAll(() => { ledger.close(); });
 
 describe('POST /api/run：用户回到对话再发消息，撤掉定时唤醒（PR#4425 I1）', () => {
-  it('普通聊天再发一句：定时唤醒在本轮开跑前撤掉，等自动化的保留，流里当场出回执', async () => {
+  it('普通聊天再发一句：定时唤醒在本轮开跑前撤掉，等自动化的保留', async () => {
     const timeWake = park({ kind: 'time' });
     const jobWake = park({ kind: 'job', jobId: 'cron-weekly-report' });
     let statusWhenLoopRan: string | undefined;
     mocks.duringRun = () => { statusWhenLoopRan = statusOf(timeWake); };
 
-    const stream = await postRun({ prompt: '我回来了，先帮我看看上周的数据对不对。' });
+    await postRun({ prompt: '我回来了，先帮我看看上周的数据对不对。' });
 
     expect(mocks.runs).toBe(1);
     expect(statusWhenLoopRan).toBe('cancelled');
     expect(statusOf(timeWake)).toBe('cancelled');
     expect(statusOf(jobWake)).toBe('pending');
-    expect(stream).toContain(NOTE);
     expect(persistedSystemRows()).toEqual([expect.objectContaining({ content: expect.stringContaining(NOTE) })]);
   });
 
@@ -204,22 +202,20 @@ describe('POST /api/run：用户回到对话再发消息，撤掉定时唤醒（
     let parkedThisTurn = '';
     mocks.duringRun = () => { parkedThisTurn = park({ kind: 'time' }); };
 
-    const stream = await postRun({ prompt: '我要出门开会了，两小时后叫我，继续把这份周销售汇总做完。' });
+    await postRun({ prompt: '我要出门开会了，两小时后叫我，继续把这份周销售汇总做完。' });
 
     expect(mocks.runs).toBe(1);
     expect(statusOf(parkedThisTurn)).toBe('pending');
-    expect(stream).not.toContain(NOTE);
     expect(persistedSystemRows()).toEqual([]);
   });
 
   it('宿主生成的隐藏轮（meta）不算用户回来', async () => {
     const timeWake = park({ kind: 'time' });
 
-    const stream = await postRun({ prompt: '按已批准的计划继续执行。', historyVisibility: 'meta' });
+    await postRun({ prompt: '按已批准的计划继续执行。', historyVisibility: 'meta' });
 
     expect(mocks.runs).toBe(1);
     expect(statusOf(timeWake)).toBe('pending');
-    expect(stream).not.toContain(NOTE);
     expect(persistedSystemRows()).toEqual([]);
   });
 
