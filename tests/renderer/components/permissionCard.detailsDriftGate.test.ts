@@ -23,8 +23,8 @@ const EXEMPT_CONTRACT_DETAIL_KEYS: Record<string, string> = {
   commandGrantTarget: 'read directly from sourceRequest.details.commandGrantTarget in PermissionCard.tsx',
   grantEligible: 'host-only auto-approval eligibility flag; not rendered on the approval card',
   filePath: 'local details.filePath is populated from request.details.path; contract filePath is not copied',
-  replyDestination: 'no renderer consumer yet (suspected silent drop; tracked outside this gate ticket)',
-  replyText: 'no renderer consumer yet (suspected silent drop; tracked outside this gate ticket)',
+  replyDestination: 'no renderer consumer yet (existing omission; suspected silent drop)',
+  replyText: 'no renderer consumer yet (existing omission; suspected silent drop)',
   oldContent: 'declared in PermissionDialog/types.ts but no renderer consumer yet',
   newContent: 'declared in PermissionDialog/types.ts but no renderer consumer yet',
 };
@@ -39,33 +39,18 @@ function readContractDetailKeys(): string[] {
     ts.ScriptKind.TS
   );
 
-  let keys: string[] | null = null;
-  function visit(node: ts.Node) {
-    if (ts.isInterfaceDeclaration(node) && node.name.text === 'PermissionRequest') {
-      for (const member of node.members) {
-        if (
-          ts.isPropertySignature(member)
-          && ts.isIdentifier(member.name)
-          && member.name.text === 'details'
-          && member.type
-          && ts.isTypeLiteralNode(member.type)
-        ) {
-          keys = member.type.members
-            .filter(ts.isPropertySignature)
-            .map((prop) => {
-              if (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) {
-                return prop.name.text;
-              }
-              return prop.name.getText(sourceFile);
-            });
-        }
-      }
-    }
-    ts.forEachChild(node, visit);
+  const request = sourceFile.statements.filter(ts.isInterfaceDeclaration)
+    .find((node) => node.name.text === 'PermissionRequest');
+  const details = request?.members.filter(ts.isPropertySignature)
+    .find((member) => ts.isIdentifier(member.name) && member.name.text === 'details');
+  if (!details?.type || !ts.isTypeLiteralNode(details.type)) {
+    throw new Error(`Failed to locate PermissionRequest['details'] in ${CONTRACT_FILE}`);
   }
-  visit(sourceFile);
 
-  if (!keys || keys.length === 0) {
+  const keys = details.type.members.filter(ts.isPropertySignature).map(({ name }) =>
+    ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : name.getText(sourceFile)
+  );
+  if (keys.length === 0) {
     throw new Error(`Failed to locate PermissionRequest['details'] keys in ${CONTRACT_FILE}`);
   }
   return keys;
@@ -82,18 +67,16 @@ describe('PermissionCard details whitelist drift gate', () => {
     }
 
     const sentinelByKey = new Map<string, string>();
-    const fixtureDetails: Record<string, unknown> = {};
     for (const key of contractKeys) {
       const sentinel = `__drift_sentinel_${key}__`;
       sentinelByKey.set(key, sentinel);
-      fixtureDetails[key] = sentinel;
     }
 
     const contractRequest: ContractPermissionRequest = {
       id: 'drift-gate-req-1',
       tool: nonEditableTool,
       type: 'command',
-      details: fixtureDetails as ContractPermissionRequest['details'],
+      details: Object.fromEntries(sentinelByKey) as ContractPermissionRequest['details'],
       timestamp: 1,
     };
 
@@ -105,7 +88,7 @@ describe('PermissionCard details whitelist drift gate', () => {
     const missingKeys: string[] = [];
     for (const key of contractKeys) {
       const sentinel = sentinelByKey.get(key);
-      if (!deliveredValues.has(sentinel) && !(key in EXEMPT_CONTRACT_DETAIL_KEYS)) {
+      if (!deliveredValues.has(sentinel) && !Object.hasOwn(EXEMPT_CONTRACT_DETAIL_KEYS, key)) {
         missingKeys.push(key);
       }
     }
