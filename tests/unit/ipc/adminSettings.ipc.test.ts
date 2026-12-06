@@ -39,6 +39,10 @@ const actions = [
   ['listSettingsUsers'],
   ['listSettingsEntitlements'],
   ['listSettingsRelays'],
+  ['listSettingsSessions', { page: 1 }],
+  ['listSettingsErrors', { page: 1 }],
+  ['listSettingsFeedback', { page: 1 }],
+  ['getSettingsSessionDetail', { id: 'test-session' }],
   ['updateAdminSettings', { kind: 'access', userId, enabled: true }],
   ['updateAdminSettings', { kind: 'toggle', id: 'custom-disposable', enabled: true }],
 ] as const;
@@ -67,6 +71,79 @@ describe('Admin settings authenticated IPC', () => {
       expect(mocks.getSession).not.toHaveBeenCalled();
       expect(mocks.rpc).not.toHaveBeenCalled();
       expect(mocks.from).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['listSettingsSessions', 'listSettingsErrors', 'listSettingsFeedback'])(
+    '%s reads the second page from the verified Supabase session',
+    async (action) => {
+      const range = vi.fn().mockReturnValue({
+        returns: vi.fn().mockResolvedValue({ data: [], count: 85, error: null }),
+      });
+      const query = {
+        eq: vi.fn().mockReturnThis(),
+        gte: vi.fn().mockReturnThis(),
+        order: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        returns: vi.fn().mockResolvedValue({ data: [], count: 0, error: null }),
+        range,
+      };
+      const select = vi.fn().mockReturnValue(query);
+      mocks.from.mockReturnValue({ select });
+      const result = await publicHandler()(action, { page: 2 });
+      expect(result).toMatchObject({ success: true, data: { rows: [], total: 85 } });
+      expect(range).toHaveBeenCalledExactlyOnceWith(50, 99);
+      expect(select.mock.calls[0][1]).toEqual({ count: 'exact' });
+      expect(mocks.getPinnedClient).toHaveBeenCalledWith('disposable-token');
+      expect(mocks.rpc).toHaveBeenCalledWith('is_code_agent_admin');
+      if (action === 'listSettingsErrors') {
+        expect(query.eq).toHaveBeenCalledWith('status', 'error');
+        expect(result).toMatchObject({ data: { rollup: { partial: false, days: expect.any(Array) } } });
+      }
+      if (action === 'listSettingsFeedback') expect(query.eq).toHaveBeenCalledWith('rating', -1);
+    },
+  );
+
+  it('returns just the response excerpt from stored feedback with optional content fields', async () => {
+    const feedback = {
+      id: 'feedback-row', session_id: null, turn_id: null, user_id: userId,
+      rating: -1, comment: null, uploaded_at: '2026-12-05T00:00:00Z',
+    };
+    const returns = vi.fn().mockResolvedValue({
+      data: [{ ...feedback, full_content: { assistantResponse: '  Weekly review  ', prompt: 'Not part of the excerpt' } }],
+      count: 1,
+      error: null,
+    });
+    const query = {
+      eq: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      range: vi.fn().mockReturnValue({ returns }),
+    };
+    mocks.from.mockReturnValue({ select: vi.fn().mockReturnValue(query) });
+    expect(await publicHandler()('listSettingsFeedback', { page: 1 })).toEqual({
+      success: true,
+      data: { rows: [{ ...feedback, excerpt: 'Weekly review' }], total: 1 },
+    });
+  });
+
+  it.each([0, -1, 1.5, '2', 100_000_000])('rejects invalid page %s before database access', async (page) => {
+    expect(await publicHandler()('listSettingsSessions', { page }))
+      .toMatchObject({ success: false, error: { code: 'INVALID_PAYLOAD' } });
+    expect(mocks.getPinnedClient).not.toHaveBeenCalled();
+  });
+
+  it.each([null, { message: 'unexpected raw database error' }])(
+    'distinguishes an absent session from a failed session lookup (%j)',
+    async (error) => {
+      const maybeSingle = vi.fn().mockResolvedValue({ data: null, error });
+      const eq = vi.fn().mockReturnValue({ maybeSingle });
+      mocks.from.mockReturnValue({ select: vi.fn().mockReturnValue({ eq }) });
+      const result = await publicHandler()('getSettingsSessionDetail', { id: 'missing-session' });
+      expect(eq).toHaveBeenCalledExactlyOnceWith('id', 'missing-session');
+      expect(result).toEqual(error
+        ? { success: false, error: { code: 'INTERNAL_ERROR', message: 'ADMIN_SETTINGS_SESSION_DETAIL_FAILED' } }
+        : { success: true, data: { detail: null } });
+      expect(mocks.from).toHaveBeenCalledTimes(1);
     },
   );
 
