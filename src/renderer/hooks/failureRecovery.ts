@@ -1,5 +1,7 @@
-import type { TraceNode } from '@shared/contract/trace';
+import type { Message } from '@shared/contract';
+import type { TraceNode, TraceTurn } from '@shared/contract/trace';
 import { isDelegationTool } from '../utils/agentActivity';
+import { classifyToolCall } from '../utils/humanizeToolStep';
 
 type ToolCallNode = NonNullable<TraceNode['toolCall']>;
 
@@ -25,4 +27,49 @@ function isGateBounce(toolCall: ToolCallNode): boolean {
 /** 失败的工具调用在「之后出现成功标志」时是否可降级为已恢复。 */
 export function isRecoverableAfterLaterSuccess(toolCall: ToolCallNode): boolean {
   return isRetrievalTool(toolCall.name) || isGateBounce(toolCall);
+}
+
+/** 只读查看：读文件、列文件夹、搜索、看文件信息。 */
+const READ_STEP_CATEGORIES = new Set<string>(['read', 'listDir', 'search', 'fileStat']);
+
+function isSuccessfulReadStep(node: TraceNode): boolean {
+  const call = node.toolCall;
+  return node.type === 'tool_call' && call?.success === true
+    && READ_STEP_CATEGORIES.has(classifyToolCall(call.name, call.args));
+}
+
+function isRecoveredWakeBounce(node: TraceNode): boolean {
+  const call = node.toolCall;
+  return node.type === 'tool_call' && call?.recovered === true
+    && call.metadata?.backgroundWake === true && isGateBounce(call);
+}
+
+/**
+ * 后台任务结束后的隐藏汇报轮（host 在被拦下的那批调用上标 metadata.backgroundWake）：模型先试了这一轮
+ * 工具面以外的动作，随即用只读查看核对了结果并给出答案——那条「没有执行」不是用户交代的事，整行不投影，
+ * 连折叠行也不留。只在同一汇报轮里、封口行之后先有成功的只读查看、再有非空答案时才去掉；缺一样照旧显示。
+ * 每条 user 消息（含隐藏的汇报输入）开一段 run：别的汇报轮的成功不替这一轮作证。真实失败不受影响。
+ * 须在 markRecoveredFailures 之后调用。
+ */
+export function dropSelfCorrectedWakeBounces(turns: TraceTurn[], messages: readonly Message[]): void {
+  const runByMessageId = new Map<string, number>();
+  let run = 0;
+  for (const message of messages) {
+    if (message.role === 'user') run += 1;
+    runByMessageId.set(message.id, run);
+  }
+  for (const turn of turns) {
+    const answeredRuns = new Set<number | undefined>();
+    const checkedRuns = new Set<number | undefined>();
+    const dropped = new Set<TraceNode>();
+    // 从后往前扫：到达封口行时，checkedRuns 已表示它之后是否有「只读查看成功 → 非空答案」。
+    for (let index = turn.nodes.length - 1; index >= 0; index -= 1) {
+      const node = turn.nodes[index];
+      const nodeRun = node.messageId === undefined ? undefined : runByMessageId.get(node.messageId);
+      if (node.type === 'assistant_text' && node.content.trim()) answeredRuns.add(nodeRun);
+      else if (answeredRuns.has(nodeRun) && isSuccessfulReadStep(node)) checkedRuns.add(nodeRun);
+      else if (checkedRuns.has(nodeRun) && isRecoveredWakeBounce(node)) dropped.add(node);
+    }
+    if (dropped.size > 0) turn.nodes = turn.nodes.filter((node) => !dropped.has(node));
+  }
 }

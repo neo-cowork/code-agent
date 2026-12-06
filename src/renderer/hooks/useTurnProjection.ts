@@ -30,7 +30,7 @@ import {
   stripStreamBreakMarker,
 } from '../utils/streamInterruptionPresentation';
 import { normalizeEditArgs } from '@shared/utils/editToolArgs';
-import { isRecoverableAfterLaterSuccess } from './failureRecovery';
+import { dropSelfCorrectedWakeBounces, isRecoverableAfterLaterSuccess } from './failureRecovery';
 import { isToolInterruptionPlaceholder } from '../utils/toolExecutionPresentation';
 import { buildModelDecisionProjectionKey } from './modelDecisionProjectionKey';
 
@@ -840,6 +840,7 @@ export function projectTurns(
   projectAgentErrorRuns(messages, turns);
   markFeedbackEligibleNodes(turns);
   markRecoveredFailures(turns);
+  dropSelfCorrectedWakeBounces(turns, messages);
 
   for (const turn of turns) {
     if (turn.endTime !== undefined) turn.endTime = Math.max(turn.endTime, turn.startTime);
