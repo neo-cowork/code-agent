@@ -10,7 +10,7 @@ import { chatTranscriptZh } from './chatTranscript';
 import { attachmentPreviewZh } from './attachmentPreview'; import { chatImageAnnotateZh } from './chatImageAnnotate';
 import { chatInputZh } from './chatInput';
 import { backgroundPanelZh } from './backgroundPanel';
-import { voiceZh } from './voice'; import { cronWorkingFolderZh } from './cronWorkingFolder'; import { cronWakeCadenceZh } from './cronWakeCadence'; import { cronDeniedReplayZh } from './cronDeniedReplay'; import { cronMailAccessZh } from './cronMailAccess';
+import { voiceZh } from './voice'; import { cronWorkingFolderZh } from './cronWorkingFolder'; import { cronWakeCadenceZh } from './cronWakeCadence'; import { cronDeniedReplayZh } from './cronDeniedReplay'; import { cronMailAccessZh } from './cronMailAccess'; import { cronMailSyncZh } from './cronMailSync';
 import { sidebarZh } from './sidebar';
 import { cronCenterZh } from './cronCenter'; import { cronPreapprovalZh } from './cronPreapproval';
 import { cronScheduleEstimateZh } from './cronScheduleEstimate';
@@ -921,7 +921,7 @@ export const zh = {
   ...voiceZh,
   ...sidebarZh,
   ...connectorRecoveryZh,
-  ...cronScheduleEstimateZh, ...cronCenterZh, ...cronPreapprovalZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh, ...cronDeniedReplayZh, ...cronMailAccessZh,
+  ...cronScheduleEstimateZh, ...cronCenterZh, ...cronPreapprovalZh, ...cronWorkingFolderZh, ...cronWakeCadenceZh, ...cronDeniedReplayZh, ...cronMailAccessZh, ...cronMailSyncZh,
   ...previewWorkspaceZh,
   ...deliveryExperienceZh,
   ...modalPrimitivesZh,

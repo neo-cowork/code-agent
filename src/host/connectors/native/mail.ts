@@ -10,6 +10,7 @@ import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../ba
 import { appleScriptFailureLogDetail, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
 import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
+import { syncMailAccountsBeforeRead } from './mailSync';
 import {
   describeAppleScriptFailure,
   escapeAppleScriptString,
@@ -787,6 +788,11 @@ export const mailConnector: Connector = {
           data: mailboxes,
           summary: mailboxes.length > 0 ? `找到 ${mailboxes.length} 个邮箱` : '没有找到可访问的邮箱',
         };
+      }
+      // Host-only refresh used by the mail tool before list_messages (not a capability the model sees).
+      case 'sync_before_read': {
+        const account = typeof payload.account === 'string' ? payload.account : undefined;
+        return { data: await syncMailAccountsBeforeRead(account, runMailScript) };
       }
       case 'list_messages': {
         const messages = await listMessages(payload);
