@@ -1,8 +1,6 @@
-import { parkedApprovalInboxEn, parkedApprovalInboxZh } from './parkedApprovalInbox';
-import { automationPresentationEn, automationPresentationZh } from './automationPresentation';
+import { parkedApprovalInboxEn, parkedApprovalInboxZh } from './parkedApprovalInbox'; import { automationPresentationEn, automationPresentationZh } from './automationPresentation';
 import { cronCloudEn, cronCloudZh } from './cronCloud'; import { cronRoutineRestateEn, cronRoutineRestateZh } from './cronRoutineRestate';
-import { parkedApprovalVoidedEn, parkedApprovalVoidedZh } from './parkedApprovalVoided';
-import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels'; import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
+import { parkedApprovalVoidedEn, parkedApprovalVoidedZh } from './parkedApprovalVoided'; import { WAITING_ON_USER_LABELS } from '@shared/i18n/waitingOnUserLabels'; import { outcomeWordsEn, outcomeWordsZh } from './outcomeWords';
 import type { EventScheduleValidationReason } from '@shared/cronEventValidation';
 import { cronPermissionDeniedReasonText } from '@shared/cronPermissionDenied'; import { cronEditorChromeEn, cronEditorChromeZh } from './cronEditorChrome'; import { cronEventLimitsEn, cronEventLimitsZh } from './cronEventLimits';
 import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCopy'; import { cronRunIncompleteEn, cronRunIncompleteZh } from './cronRunIncomplete';
@@ -15,10 +13,8 @@ import { watchTemplateCopyEn, watchTemplateCopyZh } from './cronWatchTemplateCop
 export const cronCenterZh = {
   ...automationPresentationZh,
   cronCenter: {
-    ...cronEditorChromeZh, ...cronEventLimitsZh, ...cronRunIncompleteZh,
-    ...cronCloudZh,
-    parkedVoided: parkedApprovalVoidedZh,
-    ...parkedApprovalInboxZh,
+    ...cronEditorChromeZh, ...cronEventLimitsZh, ...cronRunIncompleteZh, ...cronCloudZh,
+    parkedVoided: parkedApprovalVoidedZh, ...parkedApprovalInboxZh,
     groupListenCheck: {
       title: '检查群消息是否连通',
       start: '发条测试消息',
@@ -333,19 +329,21 @@ export const cronCenterZh = {
       regenerateFailed: '没能重新生成链接',
     },
     eventMailAccountLabel: '邮件账号',
-    eventMailAccountPlaceholder: '选择 Mail 里的一个账号',
+    eventMailAccountPlaceholder: '选择“邮件”中的账号',
     eventMailAccountUnavailable: '之前绑定的邮件账号“{value}”已不在列表里。原配置已保留，重新选择后再保存。',
     eventMailboxLabel: '监听邮箱',
     eventMailboxDefaultLabel: '收件箱（默认）',
     eventMailNoAccounts: '已连接 Mail，但没有找到可用的邮件账户。',
     eventMailUnavailableNotEnabled: '还没有启用邮件连接器。先去设置里启用 Mail 连接器，再回来选择账号。',
-    eventMailUnavailableNotAuthorized: '还没有允许 Agent Neo 读取「邮件」。点「打开系统设置」，在「隐私与安全性 > 自动化」里打开 Agent Neo 下面的「邮件」开关，然后回到这里点「重试」。',
     eventMailUnavailablePlatform: '邮件触发只在 macOS 的「邮件」应用上可用，当前平台不支持。',
     eventMailReadError: '读取邮件账户失败，稍后可以重试。',
     eventMailGoSettings: '去设置',
     eventMailRetry: '重试',
     eventMailSeedHint: '只有保存之后到达的新邮件会触发任务；保存时已经在邮箱里的未读邮件不会触发。',
     eventMailInvalidAccount: '先选一个邮件账号：新邮件触发需要绑定 Mail 里的一个账号。',
+    eventChatRequiredLabel: '要监听的群',
+    eventChatRequiredManualLabel: '要监听的群 ID',
+    eventChatRequired: '请先选择要监听的群',
     eventChatLabel: '限定会话 / 群（可选）',
     eventChatAny: '任意会话（不限群，私聊消息也触发）',
     eventChatHint: '选定一个群 = 群监听：群里未 @ 你的消息也会触发；留空 = 该账号的任意会话。',
@@ -545,10 +543,8 @@ export const cronCenterZh = {
 export const cronCenterEn: typeof cronCenterZh = {
   ...automationPresentationEn,
   cronCenter: {
-    ...cronEditorChromeEn, ...cronEventLimitsEn, ...cronRunIncompleteEn,
-    ...cronCloudEn,
-    parkedVoided: parkedApprovalVoidedEn,
-    ...parkedApprovalInboxEn,
+    ...cronEditorChromeEn, ...cronEventLimitsEn, ...cronRunIncompleteEn, ...cronCloudEn,
+    parkedVoided: parkedApprovalVoidedEn, ...parkedApprovalInboxEn,
     groupListenCheck: {
       title: 'Check group message reception',
       start: 'Send a test message',
@@ -856,13 +852,15 @@ export const cronCenterEn: typeof cronCenterZh = {
     eventMailboxDefaultLabel: 'INBOX (inbox, default)',
     eventMailNoAccounts: 'Mail is connected, but no accessible mail accounts were found.',
     eventMailUnavailableNotEnabled: 'The Mail connector is not enabled yet. Enable the Mail connector in settings first, then come back to pick an account.',
-    eventMailUnavailableNotAuthorized: 'Agent Neo is not allowed to read Mail yet. Click "Open System Settings", turn on "Mail" under Agent Neo in Privacy & Security > Automation, then come back and click "Retry".',
     eventMailUnavailablePlatform: 'New-mail triggers work only with the Mail app on macOS; this platform is not supported.',
     eventMailReadError: 'Reading mail accounts failed — you can retry in a moment.',
     eventMailGoSettings: 'Open settings',
     eventMailRetry: 'Retry',
     eventMailSeedHint: 'Only mail arriving after you save triggers the job; unread mail already in the mailbox when you save does not.',
     eventMailInvalidAccount: 'Pick a mail account first: a new-mail trigger binds to one of your Mail accounts.',
+    eventChatRequiredLabel: 'Group to listen to',
+    eventChatRequiredManualLabel: 'ID of the group to listen to',
+    eventChatRequired: 'Choose the group to listen to first',
     eventChatLabel: 'Restrict to chat / group (optional)',
     eventChatAny: 'Any chat (group or direct message)',
     eventChatHint: 'Picking a group = group listen: messages that do not mention you still trigger it. Leave empty = any chat on this account.',

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
+import type { SavedCredentialsSummary } from '../../../src/shared/ipc/schemas/auth';
 
 // FB-3585：「记住密码」存在实例数据目录，桌面壳和任何拿着页面 token 的浏览器打的是同一个 HTTP 服务，
 // host 分不出请求来自哪边——所以密码只能永不出 host。这里从 auth.ipc.ts 注册出的域路由表进，
@@ -61,6 +62,7 @@ describe('auth 域 getSavedCredentials：密码永不出 host', () => {
     const response = await call('getSavedCredentials');
     expect(response).toEqual({ success: true, data: { email: DUMMY_EMAIL, hasSavedPassword: true } });
     expect(Object.keys(response.data as object)).not.toContain('password');
+    expectTypeOf<'password'>().not.toExtend<keyof SavedCredentialsSummary>();
     expect(JSON.stringify(response)).not.toContain(DUMMY_PASSWORD);
   });
 

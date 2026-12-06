@@ -511,6 +511,8 @@ export function keepMarkdownImageLabels(source: string): string {
 export function sanitizePlainTextFallback(text: string): string {
   return keepMarkdownImageLabels(text)
     .replace(/\[([^\]]*)\]\(![^)]*\)/g, '$1')
+    .replace(/`([^`\n]+)`\(!(?:open|preview)(?:[:?][^)\r\n]*)?\)/g, '$1')
+    .replace(/\(!(?:open|preview)(?:[:?][^)\r\n]*)?\)/g, '')
     .replace(RAW_HTML_TAG_PATTERN, '');
 }
 

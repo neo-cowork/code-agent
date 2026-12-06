@@ -786,4 +786,108 @@ describe('PermissionCard · mail_send 改一改再发', () => {
     }
   });
 
+  it.each([
+    ['zh', true],
+    ['en', false],
+  ] as const)('%s (calendarInProposed=%s): calendar_update_event location-only with snapshot hides looked-up start/end while showing calendar, title and new location', async (language, calendarInProposed) => {
+    state.language = language;
+    const calendarName = language === 'zh' ? '工作' : 'Work';
+    const eventTitle = language === 'zh' ? '季度评审会' : 'Quarterly review';
+    const newLocation = language === 'zh' ? '五楼会议室' : 'Room 501';
+    const proposed: Record<string, unknown> = {
+      ...(calendarInProposed ? { calendar: calendarName } : {}),
+      event_uid: 'event-uid-1',
+      location: newLocation,
+    };
+    readCalendarEvent.mockResolvedValue({ data: {
+      calendar: calendarName, title: eventTitle, startAtMs: localMs(9), endAtMs: localMs(9, 30), location: '3F-01',
+    } });
+    const id = `permission-calendar-snapshot-loc-${language}`;
+    state.request = nativeRequest(id, 'calendar_update_event', {
+      ...proposed, ...await calendarApprovalDetails('calendar_update_event', proposed),
+    }, language === 'zh' ? '日历' : 'Calendar');
+    render(<PermissionCard />);
+    expect(screen.queryByTestId('writeback-view-start_ms')).toBeNull();
+    expect(screen.queryByTestId('writeback-view-end_ms')).toBeNull();
+    expect(screen.getByTestId('writeback-view-calendar').textContent).toBe(calendarName);
+    expect(screen.getByTestId('writeback-view-title').textContent).toBe(eventTitle);
+    expect(screen.getByTestId('writeback-view-location').textContent).toBe(newLocation);
+    const viewText = screen.getByTestId('writeback-fields-view').textContent ?? '';
+    expect(viewText).not.toMatch(/09:00|09:30|3F-01/);
+    expect(viewText).not.toContain(language === 'zh' ? '开始' : 'Start');
+    expect(viewText).not.toContain(language === 'zh' ? '结束' : 'End');
+    releaseApprovalResponse(id);
+  });
+
+  it('calendar_update_event location-only without snapshot when lookup fails shows no time rows', async () => {
+    const proposed = { calendar: '工作', event_uid: 'event-uid-1', location: '五楼会议室' };
+    readCalendarEvent.mockRejectedValue(new Error('calendar bridge unavailable'));
+    const enrichment = await calendarApprovalDetails('calendar_update_event', proposed);
+    expect(enrichment).toEqual({});
+    const id = 'permission-calendar-no-snapshot-loc';
+    state.request = nativeRequest(id, 'calendar_update_event', {
+      ...proposed, ...enrichment,
+    }, '日历');
+    render(<PermissionCard />);
+    expect(screen.queryByTestId('writeback-view-start_ms')).toBeNull();
+    expect(screen.queryByTestId('writeback-view-end_ms')).toBeNull();
+    expect(screen.queryByTestId('writeback-view-title')).toBeNull();
+    expect(screen.getByTestId('writeback-view-calendar').textContent).toBe('工作');
+    expect(screen.getByTestId('writeback-view-location').textContent).toBe('五楼会议室');
+    releaseApprovalResponse(id);
+  });
+
+  it('calendar_update_event with explicit new start_ms and end_ms renders the new time rows and hides snapshot location', async () => {
+    const proposed = {
+      calendar: '工作',
+      event_uid: 'event-uid-1',
+      start_ms: localMs(14),
+      end_ms: localMs(15, 30),
+    };
+    readCalendarEvent.mockResolvedValue({ data: {
+      calendar: '工作', title: '季度评审会', startAtMs: localMs(9), endAtMs: localMs(9, 30), location: '3F-01',
+    } });
+    const id = 'permission-calendar-explicit-time';
+    state.request = nativeRequest(id, 'calendar_update_event', {
+      ...proposed, ...await calendarApprovalDetails('calendar_update_event', proposed),
+    }, '日历');
+    render(<PermissionCard />);
+    expect(screen.getByTestId('writeback-view-calendar').textContent).toBe('工作');
+    expect(screen.getByTestId('writeback-view-title').textContent).toBe('季度评审会');
+    expect(screen.getByTestId('writeback-view-start_ms').textContent).toContain('14:00');
+    expect(screen.getByTestId('writeback-view-end_ms').textContent).toContain('15:30');
+    expect(screen.queryByTestId('writeback-view-location')).toBeNull();
+    expect(screen.getByTestId('writeback-fields-view').textContent).not.toMatch(/09:00|09:30|3F-01/);
+    releaseApprovalResponse(id);
+  });
+
+  it('edit-confirm on a location-only calendar_update_event without edits sends { location } only', async () => {
+    const proposed = { calendar: '工作', event_uid: 'event-uid-1', location: '五楼会议室' };
+    readCalendarEvent.mockResolvedValue({ data: {
+      calendar: '工作', title: '季度评审会', startAtMs: localMs(9), endAtMs: localMs(9, 30), location: '3F-01',
+    } });
+    const id = 'permission-calendar-snapshot-edit-confirm';
+    state.request = nativeRequest(id, 'calendar_update_event', {
+      ...proposed, ...await calendarApprovalDetails('calendar_update_event', proposed),
+    }, '日历');
+    render(<PermissionCard />);
+    expect(screen.queryByTestId('writeback-view-start_ms')).toBeNull();
+    expect(screen.queryByTestId('writeback-view-end_ms')).toBeNull();
+    enterEdit();
+    fireEvent.click(screen.getByRole('button', { name: '按修改后的内容更新' }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith(
+      IPC_CHANNELS.AGENT_PERMISSION_RESPONSE,
+      id,
+      'allow',
+      'request-session',
+      { location: '五楼会议室' },
+    ));
+    const sentArgs = invoke.mock.calls[0][4] as Record<string, unknown>;
+    expect(sentArgs).toEqual({ location: '五楼会议室' });
+    expect(sentArgs).not.toHaveProperty('start_ms');
+    expect(sentArgs).not.toHaveProperty('end_ms');
+    expect(sentArgs).not.toHaveProperty('title');
+    releaseApprovalResponse(id);
+  });
+
 });

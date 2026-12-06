@@ -1,3 +1,4 @@
+import { withTrackedAutomationRun } from '../task/automationRunTracker';
 import { cronRunPreapproval } from './cronPreapproval';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { filterReadOnlyCronArtifacts, type CronRunArtifactContext } from './cronRunArtifacts';
@@ -278,9 +279,12 @@ export async function executeCronAgentAction(
         },
         eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
       );
-      result = await runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
+      const run = () => runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
         effectiveAgentTimeoutMs(timeout), () => orchestrator.cancel(), () => costMeter.run(sendMessage),
       ));
+      result = await (definition.schedule.type !== 'event' && getCronAutomationType(definition, action) === 'cron'
+        ? withTrackedAutomationRun(tm, cronSession.id, definition.id, run)
+        : run());
       const unattendedTimeout = (await import('../agent/unattendedApprovalTerminal')).takeUnattendedApprovalTimeout(cronSession.id);
       if (unattendedTimeout) throw new Error(unattendedTimeout);
 

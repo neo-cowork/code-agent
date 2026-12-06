@@ -29,6 +29,7 @@ import ipcService from '../../../../services/ipcService';
 import { Toggle } from '../../../primitives/Toggle';
 import { Badge } from '../../../primitives/Badge';
 import { InputAddSubmenu, type InputAddSubmenuItem } from './InputAddSubmenu';
+import { getConnectorDeniedRecovery } from '../../../../utils/connectorDeniedRecovery';
 import { interpolatePlural } from '../../../../i18n/interpolate';
 
 interface Props {
@@ -250,20 +251,23 @@ export const InputAddMenu: React.FC<Props> = ({
   const expertOptionalIds = new Set(
     (activeExpert?.connectors || []).filter((connector) => connector.level === 'optional').map((connector) => connector.id),
   );
-  const capabilityItems = (items: WorkbenchCapabilityRegistryItem[]): InputAddSubmenuItem[] => items.map((item) => ({
-    id: item.id,
-    label: item.label,
-    sublabel: item.kind !== 'skill' && expertOptionalIds.has(item.id)
-      ? t.chatInput.connectorSource.menuRecommended.replace('{expert}', activeExpert ? localizeRole(activeExpert.id, { name: activeExpert.displayName || activeExpert.name || activeExpert.id }).name : '')
-      : undefined,
-    description: item.kind === 'skill'
-      ? item.description
-      : item.kind === 'connector'
-        ? item.detail || item.capabilities.join(' · ')
-        // MCP server：优先展示与能力中心「连接器」页同源的目录描述，没有才回退工具数
-        : item.description || item.error || (item.toolCount > 0 ? interpolatePlural(t.inputAddMenu.submenuMcpTools, item.toolCount) : undefined),
-    selected: item.selected,
-  }));
+  const capabilityItems = (items: WorkbenchCapabilityRegistryItem[]): InputAddSubmenuItem[] => items.map((item) => {
+    const recovery = item.kind === 'connector' && !item.connected ? getConnectorDeniedRecovery(item, t) : undefined;
+    return {
+      id: item.id,
+      label: recovery?.name ?? item.label,
+      sublabel: item.kind !== 'skill' && expertOptionalIds.has(item.id)
+        ? t.chatInput.connectorSource.menuRecommended.replace('{expert}', activeExpert ? localizeRole(activeExpert.id, { name: activeExpert.displayName || activeExpert.name || activeExpert.id }).name : '')
+        : undefined,
+      description: item.kind === 'skill'
+        ? item.description
+        : item.kind === 'connector'
+          ? (recovery ? t.connectorRecovery.denied : item.detail || item.capabilities.join(' · '))
+          // MCP server：优先展示与能力中心「连接器」页同源的目录描述，没有才回退工具数
+          : item.description || item.error || (item.toolCount > 0 ? interpolatePlural(t.inputAddMenu.submenuMcpTools, item.toolCount) : undefined),
+      selected: item.selected,
+    };
+  });
   const teamItems: InputAddSubmenuItem[] = recipes.map((recipe) => ({
     id: recipe.id,
     label: recipe.name,
@@ -433,7 +437,7 @@ export const InputAddMenu: React.FC<Props> = ({
               >
                 <button /* ds-allow:button: "+"菜单的二级入口是图标、文案和 chevron 对齐的完整菜单行，Button primitive 不适配 */
                   type="button"
-                  onClick={() => (submenu === kind ? closeSubmenuNow() : openSubmenu(kind))}
+                  onClick={(event) => (event.detail === 0 && submenu === kind ? closeSubmenuNow() : openSubmenu(kind))}
                   aria-expanded={submenu === kind}
                   className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-700"
                 >

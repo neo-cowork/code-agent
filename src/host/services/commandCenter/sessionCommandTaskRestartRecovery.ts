@@ -23,6 +23,7 @@ import type { SessionTaskResultStatusWordLocale } from '../../../shared/constant
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
 import { buildSensitiveStepTaskReply, clampTaskResultCardSummary } from './taskResultHandback';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
+import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionCommandTaskMarker';
 import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
 
@@ -38,6 +39,7 @@ interface RunningMarker {
   createdAt: number;
   startedAt: number;
   permissionRoleId?: string;
+  workingDirectory?: string;
   /**
    * settle 已落终态、但「[任务结果]」投影还在会话不可读重试中（登录恢复窗口）：
    * 这份终态快照让重启恢复按真实结局补投，而不是把已完成任务当中断改写成 failed
@@ -67,6 +69,7 @@ export function markSessionCommandTaskRunning(task: {
   shortName: string;
   createdAt: number;
   permissionRoleId?: string;
+  workspaceScope?: { primaryRoot?: string };
 }): void {
   try {
     fs.mkdirSync(sessionCommandMarkerDir(), { recursive: true });
@@ -78,6 +81,7 @@ export function markSessionCommandTaskRunning(task: {
       createdAt: task.createdAt,
       startedAt: Date.now(),
       permissionRoleId: task.permissionRoleId,
+      ...(task.workspaceScope?.primaryRoot ? { workingDirectory: task.workspaceScope.primaryRoot } : {}),
     };
     fs.writeFileSync(sessionCommandMarkerPath(task.id), JSON.stringify(marker));
   } catch (error) {
@@ -117,6 +121,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
   rawDetail?: string;
   summary?: string;
   detail?: string;
+  workspaceScope?: { primaryRoot?: string };
 }): void {
   try {
     fs.mkdirSync(sessionCommandMarkerDir(), { recursive: true });
@@ -127,6 +132,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
       shortName: task.shortName,
       createdAt: task.createdAt,
       startedAt: task.createdAt,
+      ...(task.workspaceScope?.primaryRoot ? { workingDirectory: task.workspaceScope.primaryRoot } : {}),
     };
     try {
       const existing = JSON.parse(fs.readFileSync(sessionCommandMarkerPath(task.id), 'utf8')) as RunningMarker;
@@ -136,6 +142,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
     }
     const marker: RunningMarker = {
       ...base,
+      ...(task.workspaceScope?.primaryRoot ? { workingDirectory: task.workspaceScope.primaryRoot } : {}),
       terminal: {
         status: task.status,
         resultText: task.resultText,
@@ -158,7 +165,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
 
 /** 正常终态与重启中断共用的「[任务结果]」系统消息形状（正文用人话状态词，metadata 保持机器可读）。 */
 export function buildSessionTaskResultMessage(
-  task: { id: string; shortName: string; resultDisplayText?: string },
+  task: { id: string; shortName: string; resultDisplayText?: string; workingDirectory?: string },
   status: ResultStatus,
   resultText: string | undefined,
   id: string = `session-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -166,10 +173,12 @@ export function buildSessionTaskResultMessage(
   artifacts: NormalizedToolArtifactMeta[] = [],
   outcome?: TaskOutcome,
 ): Message {
-  const cleanResultText = resultText === undefined ? undefined : stripCardToolCallMarkup(resultText);
+  const cleanResultText = resultText === undefined
+    ? undefined
+    : normalizeBackgroundTaskReportText(stripCardToolCallMarkup(resultText), task.workingDirectory);
   const cardText = task.resultDisplayText === undefined
     ? cleanResultText
-    : stripCardToolCallMarkup(task.resultDisplayText);
+    : normalizeBackgroundTaskReportText(stripCardToolCallMarkup(task.resultDisplayText), task.workingDirectory);
   // Some terminal failures carry the worker's full report as detail without a separate rawDetail.
   const summary = status === 'failed' && cardText && matchRawExecutionDetails(cardText).length > 0
     ? formatSessionTaskOutcomeNotDone(locale, 'failed')
@@ -288,6 +297,14 @@ async function writeDeferredTerminalResultMessage(
   terminal: NonNullable<RunningMarker['terminal']>,
   locale: 'zh' | 'en',
 ): Promise<void> {
+  let workingDirectory = marker.workingDirectory;
+  if (!workingDirectory) {
+    try {
+      workingDirectory = (await getSessionManager().getSession(marker.sessionId, 1))?.workingDirectory;
+    } catch {
+      // Best-effort lookup for legacy markers without workingDirectory.
+    }
+  }
   // Older failed markers have the collapsed sentence in detail even without hasRawDetail.
   const resultDisplayText = terminal.resultDisplayText
     ?? (terminal.hasRawDetail ? terminal.detail ?? '' : terminal.status === 'failed' ? terminal.detail : undefined);
@@ -297,7 +314,7 @@ async function writeDeferredTerminalResultMessage(
   await getSessionManager().addMessageToSession(
     marker.sessionId,
     buildSessionTaskResultMessage(
-      { id: marker.taskId, shortName: marker.shortName, resultDisplayText },
+      { id: marker.taskId, shortName: marker.shortName, resultDisplayText, workingDirectory },
       terminal.status,
       resultText,
       `session-task-result-${marker.taskId}`,
@@ -305,8 +322,9 @@ async function writeDeferredTerminalResultMessage(
     ),
   );
   if (terminal.sensitiveStepReport) {
+    const cleanReport = normalizeBackgroundTaskReportText(terminal.sensitiveStepReport, workingDirectory) ?? terminal.sensitiveStepReport;
     await getSessionManager().addMessageToSession(marker.sessionId, buildSensitiveStepTaskReply(
-      marker.taskId, terminal.sensitiveStepReport, terminal.status, locale,
+      marker.taskId, cleanReport, terminal.status, locale,
     ));
   }
 }

@@ -5,7 +5,7 @@ import {
   ENGLISH_STATE_REGEXES,
   type InternalTextFormat,
   CALL_ID_EXACT_RE, CALL_ID_GLOBAL_RE, INLINE_RAW_JSON_RE, INTERNAL_TOOL_GLOBAL_RE,
-  OU_ID_EXACT_RE, OU_ID_GLOBAL_RE, SANDBOX_EXEC_COMMAND_RE, SANDBOX_EXEC_TOKEN_RE,
+  OU_ID_EXACT_RE, OU_ID_GLOBAL_RE, PROJECT_ID_DIRECTORY_RE, SANDBOX_EXEC_COMMAND_RE, SANDBOX_EXEC_TOKEN_RE,
   SESSION_ID_EXACT_RE, SESSION_ID_GLOBAL_RE, TEMP_PATH_GLOBAL_RE, UUID_EXACT_RE, UUID_GLOBAL_RE,
 } from './internalTextLeakDetect';
 
@@ -138,7 +138,10 @@ const ENGLISH_STATE_PATTERNS: EnglishStatePattern[] = [
 
 const UUID_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_CONTAINED_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-const UUID_IN_TEXT_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const INTERNAL_DIRECTORY_IN_TEXT_RE = new RegExp(
+  `${UUID_SEGMENT_RE.source.slice(1, -1)}|${PROJECT_ID_DIRECTORY_RE.source}`,
+  'gi',
+);
 const PATH_SPAN_DELIMITERS = new Set([
   '"', "'", '`', '<', '>', '|',
   ',', ':', ';', '=',
@@ -162,13 +165,16 @@ function leadingProseOffset(span: string): number {
   return head.length > 0 && CJK_PROSE_RE.test(head) ? pathAt : 0;
 }
 
+function isProjectIdSegment(segment: string): boolean {
+  return PROJECT_ID_DIRECTORY_RE.exec(`${segment}/`)?.[0] === segment;
+}
+
 /**
- * A storage path keeps the UUID as a directory (`…/<uuid>/notes.txt` from
- * formatDisplayPath, or the absolute upload/session path). Collapse that span
- * to the file name. A last segment that is or contains a UUID is left for the
- * in-place record replacement. URLs are not filesystem paths.
+ * Collapse internal storage directories to the file name. Keep a terminal
+ * project id intact and leave UUIDs in file names for in-place replacement.
+ * URLs are not filesystem paths.
  */
-function collapseUuidDirectoryPathSpan(span: string): string {
+function collapseInternalDirectoryPathSpan(span: string): string {
   if (span.includes('://') || !span.includes('/')) return span;
   let path = span;
   if (path.startsWith('…/')) path = path.slice(2);
@@ -176,16 +182,17 @@ function collapseUuidDirectoryPathSpan(span: string): string {
   const segments = path.split('/').filter((segment) => segment.length > 0);
   if (segments.length < 2) return span;
   const fileName = segments[segments.length - 1] ?? '';
-  const directoryHasUuid = segments.slice(0, -1).some((segment) => UUID_SEGMENT_RE.test(segment));
-  if (!directoryHasUuid) return span;
+  const hasInternalDirectory = segments.slice(0, -1).some((segment) =>
+    UUID_SEGMENT_RE.test(segment) || isProjectIdSegment(segment));
+  if (!hasInternalDirectory || isProjectIdSegment(fileName)) return span;
   if (UUID_SEGMENT_RE.test(fileName) || UUID_CONTAINED_RE.test(fileName)) return span;
   return fileName;
 }
 
-function collapseUuidDirectoryPaths(text: string): string {
+function collapseInternalDirectoryPaths(text: string): string {
   const spans: Array<{ start: number; end: number }> = [];
-  UUID_IN_TEXT_RE.lastIndex = 0;
-  for (const match of text.matchAll(UUID_IN_TEXT_RE)) {
+  INTERNAL_DIRECTORY_IN_TEXT_RE.lastIndex = 0;
+  for (const match of text.matchAll(INTERNAL_DIRECTORY_IN_TEXT_RE)) {
     const index = match.index ?? 0;
     let start = index;
     let end = index + match[0].length;
@@ -203,13 +210,13 @@ function collapseUuidDirectoryPaths(text: string): string {
     }
     spans.push({ start, end });
   }
-  UUID_IN_TEXT_RE.lastIndex = 0;
+  INTERNAL_DIRECTORY_IN_TEXT_RE.lastIndex = 0;
   if (spans.length === 0) return text;
   let out = '';
   let cursor = 0;
   for (const span of spans) {
     out += text.slice(cursor, span.start);
-    out += collapseUuidDirectoryPathSpan(text.slice(span.start, span.end));
+    out += collapseInternalDirectoryPathSpan(text.slice(span.start, span.end));
     cursor = span.end;
   }
   return out + text.slice(cursor);
@@ -440,8 +447,8 @@ export function humanizeInternalText(
     humanizeToolToken(token, lang),
   );
 
-  // 5b. Storage paths: drop the UUID directory before step 6 rewrites the id in place.
-  next = collapseUuidDirectoryPaths(next);
+  // 5b. Storage paths: drop internal directories before step 6 rewrites the id in place.
+  next = collapseInternalDirectoryPaths(next);
 
   // 6. Replace UUIDs, session_ids, call_ids, ou_ids in mixed text
   UUID_GLOBAL_RE.lastIndex = 0;

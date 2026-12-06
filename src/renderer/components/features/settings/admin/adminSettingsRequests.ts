@@ -36,6 +36,10 @@ export async function loadAdminFeedback(page: number) {
   return dataOrThrow(await typedInvokeDomain(AdminTelemetrySchemas.FEEDBACK, { action: 'listSettingsFeedback', payload: { page } }));
 }
 
+export async function loadAdminPostLaunchQuality() {
+  return dataOrThrow(await typedInvokeDomain(AdminTelemetrySchemas.QUALITY, { action: 'getSettingsPostLaunchQuality' }));
+}
+
 export async function loadAdminSessionDetail(id: string) {
   return dataOrThrow(await typedInvokeDomain(AdminTelemetrySchemas.DETAIL, { action: 'getSettingsSessionDetail', payload: { id } }));
 }

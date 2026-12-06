@@ -47,6 +47,7 @@ const BUILT_IN_SETTINGS_TAB_IDS = [
   'adminEntitlements',
   'adminRelays',
   'adminSessions',
+  'adminQuality',
   'adminErrors',
   'adminFeedback',
 ] as const;
@@ -192,6 +193,7 @@ export const SETTINGS_TAB_GROUP_BY_TAB: Record<SettingsTab, SettingsTabGroupId> 
   adminEntitlements: 'admin',
   adminRelays: 'admin',
   adminSessions: 'admin',
+  adminQuality: 'admin',
   adminErrors: 'admin',
   adminFeedback: 'admin',
 };
@@ -218,7 +220,7 @@ export function canOpenSettingsTab(tab: SettingsTab): boolean {
 
 export type AdminSettingsTab =
   | 'adminUsers' | 'adminEntitlements' | 'adminRelays'
-  | 'adminSessions' | 'adminErrors' | 'adminFeedback';
+  | 'adminSessions' | 'adminQuality' | 'adminErrors' | 'adminFeedback';
 
 export function isAdminSettingsTab(tab: SettingsTab): tab is AdminSettingsTab {
   return SETTINGS_TAB_GROUP_BY_TAB[tab] === 'admin';

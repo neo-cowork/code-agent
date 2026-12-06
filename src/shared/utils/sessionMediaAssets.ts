@@ -599,6 +599,7 @@ export function buildToolResultMediaAssets(
   }
 
   for (const artifact of collectToolArtifactsFromMetadata(metadata)) {
+    if (artifact.role === 'material' || artifact.role === 'receipt') continue;
     const kind = kindFromMime(artifact.mimeType)
       || (artifact.kind === 'image' || artifact.kind === 'video' || artifact.kind === 'audio'
         ? artifact.kind

@@ -111,6 +111,7 @@ const CAPABILITY_DOMAIN_ACTIONS = {
   [IPC_DOMAINS.ADMIN]: [
     'createInviteCode',
     'getSettingsSessionDetail',
+    'getSettingsPostLaunchQuality',
     'listControlPlaneAuditEvents',
     'listControlPlaneRolloutSummary',
     'listInviteCodes',
