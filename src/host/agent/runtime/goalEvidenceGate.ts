@@ -336,7 +336,7 @@ export function runGoalEvidenceGate(
       ? [`未匹配的自报记录：${unmatchedCommands.map((cmd) => `\`${cmd}\``).join('、')}`]
       : []),
     '要通过闸0：重新调用 attempt_completion，按任务实际做过的事如实填写公开证据——若有落盘产物则在 evidence.deliverables 列出真实路径，若执行过命令或浏览器操作则在 evidence.commands 列出本会话已成功的步骤；任务本身不需要写文件或跑命令时，不要为了凑证据额外写文件或执行命令。',
-    '成功的浏览器步骤本身即可作为证据填入 evidence.commands，例如 `Browser navigate <url>`、`Browser click <selector|text>` 或不含目标参数的 `Browser <action>`（须与本会话实际成功的调用一致）。',
+    '成功的浏览器步骤本身即可作为证据填入 evidence.commands：每条只写单次成功调用，例如 `Browser navigate <url>`、`Browser type <text>` 或不含目标参数的 `Browser click`、`Browser get_content`（若带目标参数，须与该次调用实际传入的 url / selector / text 一致，不要把多步拼在一行，也无需重跑浏览器）。',
     '</goal-evidence-gate-failed>',
   ].join('\n');
 
