@@ -901,7 +901,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
           provider: ctx.runtime.modelConfig.provider,
           model: ctx.runtime.modelConfig.model,
           currentTurnIndex,
-          isMainThread: !ctx.runtime.agentId,
+          isMainThread: isMainSessionCheckpointAgent(ctx.runtime),
           cacheHot: idleMinutes < 2,
           idleMinutes,
           summarize: (messages) => ctx.summarizeCollapsedContext(messages),
