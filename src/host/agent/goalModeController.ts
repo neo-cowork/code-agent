@@ -453,7 +453,7 @@ export class GoalModeController {
     return [
       '<goal-continuation>',
       `目标尚未达成，继续推进。原始目标：${this.contract.goal}`,
-      '当你确信达成时，调用 attempt_completion 申请退出；',
+      '当你确信达成时，调用 attempt_completion 申请退出（每次调用都必须附带非空的公开证据：evidence.commands 每条只写单次真实成功执行过的命令或浏览器操作，如 `Browser navigate <url>`、`Browser type <text>`、`Browser get_content`，通过 targetRef 点击时未传 selector/text 则直接写 `Browser click`，不要附带按钮文字或输出；任务本身不要求写文件或执行命令时，不要为了凑证据额外写文件或执行命令）；',
       `系统会自动${this.describeGates()}来核实，核实通过才算完成。`,
       '不要仅凭"我觉得做完了"就停下——没调 attempt_completion 或核实不过，都会被要求继续。',
       '</goal-continuation>',
@@ -513,7 +513,7 @@ export class GoalModeController {
       '完成前自检——先假设目标【尚未】达成，再逐项找证据反驳这个假设：',
       `原始目标：${this.contract.goal}`,
       '1. 把目标拆成可检验的子要求；',
-      '2. 对每一项找出【具体证据】（哪个文件的哪段内容、哪条命令的输出）证明已满足；',
+      '2. 对每一项找出【具体证据】（哪个文件的哪段内容、哪条命令或浏览器步骤的实际结果）证明已满足；调用 attempt_completion 时，每次都必须附带非空证据，evidence.commands 每条只写单次真实成功执行过的命令或浏览器操作（如 `Browser navigate <url>`、`Browser type <text>`、`Browser get_content`；通过 targetRef 点击时未传 selector/text 则直接写 `Browser click`，不要附带按钮文字或输出），且任务本身不要求写文件或执行命令时，不要为了凑证据额外写文件或执行命令；',
       '3. 凡是只"觉得"做了却拿不出证据的子要求，一律按未完成处理，继续做。',
       `只有每一项都有证据时才调 attempt_completion——届时系统仍会独立${this.describeGates()}，过不了照样打回。`,
       '</goal-audit>',
