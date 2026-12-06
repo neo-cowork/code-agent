@@ -171,6 +171,8 @@ export class AgentOrchestrator {
       requestPermission: this.permissions.requestPermission.bind(this.permissions),
       workingDirectory: this.workingDirectory,
       ledgerOrigin: 'desktop',
+      ...(config.backgroundTaskId && config.questionTaskName
+        ? { questionTask: { id: config.backgroundTaskId, name: config.questionTaskName } } : {}),
     });
 
     this.taskListManager = getTaskListManager();

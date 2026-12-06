@@ -17,7 +17,14 @@
 // 必须显式 retry 或 cancel 才能放行后续流程。
 // ============================================================================
 
-export type PendingApprovalKind = 'plan' | 'launch' | 'tool_approval' | 'directory_access' | 'channel_pairing' | 'outbound_draft';
+export type PendingApprovalKind = 'plan' | 'launch' | 'tool_approval' | 'directory_access' | 'channel_pairing' | 'outbound_draft' | 'user_question';
+
+export interface BackgroundUserQuestionPayload {
+  request: import('./question').UserQuestionRequest & { sessionId: string };
+  requesterName: string;
+  sessionId: string;
+  askedAt: number;
+}
 
 export interface OutboundDraftInboxItem {
   id: string;

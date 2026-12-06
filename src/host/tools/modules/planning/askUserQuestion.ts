@@ -126,6 +126,7 @@ export async function executeAskUserQuestion(
   const result = await promptUserInChat(questions, {
     sessionId: ctx.sessionId,
     agentId: ctx.questionAgentId,
+    requesterTask: ctx.questionTask,
     abortSignal: ctx.abortSignal,
     notify: {
       title: '等待回答',
