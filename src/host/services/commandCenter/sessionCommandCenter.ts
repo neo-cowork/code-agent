@@ -59,6 +59,7 @@ import type { RuntimeInputMode } from '../../../shared/contract/conversationEnve
 import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../../../shared/constants/runtimeInput';
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
 import { composeExpandedDetailText, composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
+import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
 import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
 import {
   closePlanningTasksForHandoff,
@@ -308,6 +309,7 @@ export class SessionCommandCenter {
     };
     this.userRuleContexts.set(task, delegatedUserRuleContext);
     this.tasks(input.sessionId).set(id, task);
+    syncBackgroundTaskScreenshotPolicy(task);
     backgroundChildAdmitted(task);
     registerBackgroundRunGrantScope(task.sessionId, task.id, task.parentRunId);
     this.projectTask(task);
@@ -369,7 +371,10 @@ export class SessionCommandCenter {
     // resolve() 经 list() 拿到的是快照拷贝；改 prompt / 计数必须落到台账里那份，否则排队任务
     // 开工时读到的还是老任务书（此前团长 steer_task 排队任务就是这样静默丢的）。
     const task = this.tasks(sessionId).get(resolution.task.id) ?? resolution.task;
-    if (steerOptions?.origin === 'user') task.userInputCount = (task.userInputCount ?? 0) + 1;
+    if (steerOptions?.origin === 'user') {
+      task.userInputCount = (task.userInputCount ?? 0) + 1;
+      syncBackgroundTaskScreenshotPolicy(task, instruction);
+    }
     if (task.status === 'queued') {
       // 还没开工：写进任务书。改道要带改道指令行，否则开工时仍沿用原思路
       task.prompt = steerOptions?.mode === 'redirect'
@@ -479,6 +484,7 @@ export class SessionCommandCenter {
     this.shellCommandsByCallId.clear();
     this.pendingApprovalIdsByTask.clear();
     this.approvalWaitStartedAtByTask.clear();
+    clearAllBackgroundRunScreenshotDemotions();
   }
 
   private linkPlanningRow(task: SessionCommandTask): void {
@@ -725,7 +731,7 @@ export class SessionCommandCenter {
         const page = browserPageFromOutput(result.output);
         if (page) this.lastUrlByTask.set(taskId, page);
       }
-      const produced = collectDeliverableFileArtifacts([result]);
+      const produced = collectBackgroundTaskDeliverables(collectDeliverableFileArtifacts([result]), task);
       if (produced.length) {
         const known = task.deliverableArtifacts ?? [];
         task.deliverableArtifacts = [...known, ...produced.filter((a) => !known.some((k) => k.path === a.path))];
@@ -939,10 +945,12 @@ export class SessionCommandCenter {
     this.stepCapHitTasks.delete(task.id);
     this.userRuleContexts.set(task, { roleId: this.userRuleContexts.get(task)?.roleId });
     releaseRunGrantScope(task.sessionId, task.id);
+    const cleaned = prepareSettledBackgroundTaskReport(task, detail, modelNote, artifacts);
+    ({ detail, modelNote } = cleaned);
     task.status = status;
     task.detail = detail;
     task.summary = compactSummary(
-      detail,
+      cleaned.plainDetail,
       status === 'completed' ? '任务已完成。' : status === 'cancelled' ? '任务已取消。' : '任务执行失败。',
     );
     this.closePlanningRow(task);
@@ -972,9 +980,9 @@ export class SessionCommandCenter {
         deletePrivacyFolder,
       }, { force: true });
     }
-    if (status === 'completed' && artifacts?.length) {
+    if (status === 'completed' && cleaned.artifacts.length) {
       try {
-        this.projectOutputRefs(task, artifacts);
+        projectSettledBackgroundOutputRefs(task, cleaned.artifacts);
       } catch (error) {
         logger.warn('Failed to project text command task output references', {
           taskId: task.id,
@@ -1096,30 +1104,6 @@ export class SessionCommandCenter {
         message: error instanceof Error ? error.message : String(error),
       });
     }
-  }
-
-  private projectOutputRefs(task: SessionCommandTask, artifacts: NormalizedToolArtifactMeta[]): void {
-    const ledger = getBackgroundTaskLedger();
-    artifacts.forEach((artifact, index) => {
-      ledger.addOutputRef({
-        id: `${task.id}:output:${index + 1}`,
-        taskId: task.id,
-        type: artifact.path ? 'file' : 'url',
-        label: artifact.label,
-        path: artifact.path,
-        uri: artifact.url,
-        mimeType: artifact.mimeType,
-        size: artifact.sizeBytes,
-        createdAt: task.updatedAt,
-        metadata: {
-          artifactId: artifact.artifactId,
-          kind: artifact.kind,
-          role: artifact.role,
-          sourceTool: artifact.sourceTool,
-          sha256: artifact.sha256,
-        },
-      });
-    });
   }
 
   private previousTaskId(sessionId: string, submissionKey: string, currentTaskId: string): string | undefined {
