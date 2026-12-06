@@ -114,6 +114,8 @@ vi.mock('../../../src/host/services/core/databaseService', async () => {
     getDatabase: () => ({
       getDb: () => state.db,
       addMessage: (id: string, message: Message) => new SessionRepository(state.db!).addMessage(id, message),
+      updateMessage: (id: string, message: Partial<Message>, sessionId?: string) =>
+        new SessionRepository(state.db!).updateMessage(id, message, sessionId),
       listRecordedWorkingDirectories: () => [],
       getSession: (id: string, options?: { includeDeleted?: boolean }) => new SessionRepository(state.db!).getSession(id, options),
     }),
