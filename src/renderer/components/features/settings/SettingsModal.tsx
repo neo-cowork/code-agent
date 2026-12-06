@@ -48,6 +48,7 @@ import {
   Network,
   List,
   CircleAlert,
+  ChartNoAxesColumnIncreasing,
   MessagesSquare,
 } from 'lucide-react';
 import { useAppStore } from '../../../stores/appStore';
@@ -99,6 +100,7 @@ export const WIDE_SETTINGS_TABS = new Set<SettingsTab>([
   'adminUsers',
   'adminEntitlements',
   'adminSessions',
+  'adminQuality',
   'adminErrors',
   'adminFeedback',
 ]);
@@ -230,6 +232,7 @@ export function buildSettingsTabGroups({
     { id: 'adminEntitlements', label: t.settings.tabs.adminEntitlements, icon: <KeyRound className="w-4 h-4" /> },
     { id: 'adminRelays', label: t.settings.tabs.adminRelays, icon: <Network className="w-4 h-4" /> },
     { id: 'adminSessions', label: t.settings.tabs.adminSessions, icon: <List className="w-4 h-4" /> },
+    { id: 'adminQuality', label: t.settings.tabs.adminQuality, icon: <ChartNoAxesColumnIncreasing className="w-4 h-4" /> },
     { id: 'adminErrors', label: t.settings.tabs.adminErrors, icon: <CircleAlert className="w-4 h-4" /> },
     { id: 'adminFeedback', label: t.settings.tabs.adminFeedback, icon: <MessagesSquare className="w-4 h-4" /> },
     // 模型与能力

@@ -1,6 +1,7 @@
 import type { AdminSettingsTab } from '../../../../utils/settingsTabs';
 import { AdminErrors } from './AdminErrors';
 import { AdminFeedback } from './AdminFeedback';
+import { AdminPostLaunchQuality } from './AdminPostLaunchQuality';
 import { AdminSessions } from './AdminSessions';
 import { AdminEntitlements } from './AdminEntitlements';
 import { AdminRelays } from './AdminRelays';
@@ -20,6 +21,8 @@ export function AdminSettings({ tab, selectedUserId, onManageAccess }: {
       return <AdminRelays />;
     case 'adminSessions':
       return <AdminSessions />;
+    case 'adminQuality':
+      return <AdminPostLaunchQuality />;
     case 'adminErrors':
       return <AdminErrors />;
     case 'adminFeedback':
