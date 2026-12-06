@@ -37,16 +37,35 @@ async function automationAnswerPending(targetBundleId: string): Promise<boolean>
  * `permissionTarget` (the controlled app's bundle id) opts a connector into the permission-dialog budget: while the
  * automation answer is still pending, the first script shows the system dialog and blocks until the user answers.
  */
-export async function runAppleScript(lines: string[], options?: { permissionTarget?: string }): Promise<string> {
+export async function runAppleScript(
+  lines: string[],
+  options?: { permissionTarget?: string; timeoutMs?: number },
+): Promise<string> {
   const args = lines.flatMap((line) => ['-e', line]);
-  const timeout = options?.permissionTarget && await automationAnswerPending(options.permissionTarget)
+  const timeoutMs = options?.permissionTarget && await automationAnswerPending(options.permissionTarget)
     ? APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS
-    : DEFAULT_TIMEOUT;
-  const { stdout } = await execFileAsync('osascript', args, {
-    timeout,
-    maxBuffer: MAX_BUFFER,
-  });
-  return stdout.trim();
+    : (options?.timeoutMs ?? DEFAULT_TIMEOUT);
+  const startedAt = Date.now();
+  try {
+    const { stdout } = await execFileAsync('osascript', args, {
+      timeout: timeoutMs,
+      maxBuffer: MAX_BUFFER,
+    });
+    return stdout.trim();
+  } catch (error) {
+    const fields = (typeof error === 'object' && error !== null ? error : {}) as {
+      killed?: unknown;
+      signal?: unknown;
+    };
+    logger.warn('AppleScript execution failed', {
+      permissionTarget: options?.permissionTarget,
+      timeoutMs,
+      elapsedMs: Date.now() - startedAt,
+      killed: typeof fields.killed === 'boolean' ? fields.killed : undefined,
+      signal: typeof fields.signal === 'string' || fields.signal === null ? fields.signal : undefined,
+    });
+    throw error;
+  }
 }
 
 export function escapeAppleScriptString(value: string): string {
