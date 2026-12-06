@@ -273,12 +273,18 @@ describe('detached background run leaves the composer when the host says it ende
       taskProgress: null,
     });
     // 投影仍把没写上 result 的工具当成 using_tools，这样前台还在写的调用不会提前出终态词。
-    // 秒表停在表头：runtime 已 idle 且回合有结束时间。
-    const header = buildOverviewRunHeaderModel({ run, now, backgroundChildren: 1, runtimeSettledIdle: true });
+    // 秒表停在表头：runtime 已 idle、回合有结束时间、代理树上没有活着的后台子节点。
+    // 点「暂不」之后的后台行是已取消，取消节点不进 live 计数，所以这里是 0。
+    const header = buildOverviewRunHeaderModel({ run, now, backgroundChildren: 0, runtimeSettledIdle: true });
     expect(run.status).toBe('using_tools');
     expect(header?.status).toBe('completed');
     expect(header?.live).toBe(false);
     expect(header?.elapsedMs).toBe(endedAt - startedAt);
+    // 前台已经 idle 时，代理树上仍在跑的后台子节点必须让表头继续走秒表。
+    const stillDelegated = buildOverviewRunHeaderModel({ run, now, backgroundChildren: 1, runtimeSettledIdle: true });
+    expect(stillDelegated?.status).toBe('running');
+    expect(stillDelegated?.live).toBe(true);
+    expect(stillDelegated?.elapsedMs).toBe(now - startedAt);
 
     const stillRunning = buildRunUiState({
       projection: {

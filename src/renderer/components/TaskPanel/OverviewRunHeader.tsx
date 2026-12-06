@@ -86,8 +86,8 @@ export const OverviewRunHeader: React.FC = () => {
   }, [cronJobId, sessionId, looksCompleted, cronStatus]);
   const sessionStatus = session?.status;
   const primaryFailed = useSessionStore((state) => hasFailedCurrentRequest(state.messages)) || cronStatus === 'failed';
-  // 会话 runtime 已经 idle（脱离回合收口或宿主 idle）时，代理树上残留的 live 节点
-  // 不能再把表头秒表强制成 running。树计数是另一路数据源，见 useLiveBackgroundAgentCount。
+  // 宿主每次前台结束都把 runtime 标 idle，activeAgentCount 不计代理树上的后台子节点。
+  // 树计数继续轮询。秒表只在「已闲且树上没有活着的后台子节点」时停。
   const runtimeSettledIdle = useSessionStore((state) => {
     if (!sessionId) return false;
     const runtime = state.sessionRuntimes?.get(sessionId);
@@ -95,7 +95,7 @@ export const OverviewRunHeader: React.FC = () => {
   });
   const backgroundChildren = useLiveBackgroundAgentCount(
     sessionId,
-    !runtimeSettledIdle,
+    true,
     sessionStatus === 'running' && !primaryFailed,
   );
   const interrupt = useRunControlStore((state) => state.actions?.interrupt);
@@ -103,7 +103,7 @@ export const OverviewRunHeader: React.FC = () => {
 
   // 秒表只在活跃回合里装 interval；无 run 时 hook 照样要调用（hooks 规则），
   // 但 active=false 不会起定时器。
-  const now = useNow(!runtimeSettledIdle && (isLiveRunStatus(runWorkbench.run.status) || backgroundChildren > 0));
+  const now = useNow(backgroundChildren > 0 || (!runtimeSettledIdle && isLiveRunStatus(runWorkbench.run.status)));
   const model = buildOverviewRunHeaderModel({
     run: runWorkbench.run,
     primaryFailed: primaryFailed || sessionStatus === 'error',
