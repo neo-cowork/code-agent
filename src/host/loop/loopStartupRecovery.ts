@@ -45,11 +45,13 @@ import { SqliteBackgroundTaskStore } from '../task/backgroundTaskStore';
 import { getDatabase } from '../services/core/databaseService';
 import { getSessionAutomationService } from '../services/sessionAutomation';
 import { createLogger } from '../services/infra/logger';
+import { getHostUiLocale } from '../config/hostUiLocale';
+import { sessionAutomationNoticeCopy } from '../../shared/i18n/sessionAutomationNotice';
 import { parseLoopOwnerStamp, resolveLoopOwnerLiveness, stripLoopOwnerStamp } from './loopOwnership';
 
 const logger = createLogger('LoopStartupRecovery');
 
-const LOST_SUMMARY = '应用关闭时中断，未能继续';
+const lostCopy = () => sessionAutomationNoticeCopy[getHostUiLocale()];
 
 interface InterruptedLoopRow {
   id: string;
@@ -116,7 +118,7 @@ export async function projectInterruptedDurableLoop(input: {
 }): Promise<void> {
   const now = input.now ?? Date.now();
   const handle = input.db === undefined ? tryGetDb() : input.db;
-  const title = input.title ?? '循环';
+  const title = input.title ?? lostCopy().loopFallbackTitle;
   const ledger = getBackgroundTaskLedger();
   if (handle) {
     ledger.setStore(new SqliteBackgroundTaskStore(handle));
@@ -145,7 +147,7 @@ export async function projectInterruptedDurableLoop(input: {
       startedAt: now,
       completedAt: now,
       durationMs: 0,
-      summary: LOST_SUMMARY,
+      summary: lostCopy().loopLost,
       failure: { message: 'Loop was interrupted by app restart', category: 'interrupted_by_restart' },
       metadata: { loopId: input.loopId, originalStatus: 'running', lostAt: now },
     });
@@ -155,7 +157,7 @@ export async function projectInterruptedDurableLoop(input: {
       sessionId: input.sessionId,
       type: 'task_failed',
       title,
-      message: `${title} 在应用关闭时中断，未能继续`,
+      message: lostCopy().loopLostMessage(title),
     });
   } catch (error) {
     logger.warn(`projectInterruptedDurableLoop fallback failed for ${input.loopId}:`, error);
@@ -245,7 +247,7 @@ async function finalizeInterruptedLoop(
       startedAt: row.created_at,
       completedAt: now,
       durationMs: Math.max(0, now - row.created_at),
-      summary: LOST_SUMMARY,
+      summary: lostCopy().loopLost,
       failure: { message: 'Loop was interrupted by app restart', category: 'interrupted_by_restart' },
       metadata: { loopId: taskId, originalStatus: 'running', lostAt: now },
     });
@@ -256,7 +258,7 @@ async function finalizeInterruptedLoop(
         sessionId: row.source_session_id,
         type: 'task_failed',
         title: row.title,
-        message: `${row.title} 在应用关闭时中断，未能继续`,
+        message: lostCopy().loopLostMessage(row.title),
       });
     }
     return true;
@@ -294,7 +296,7 @@ async function finalizeInterruptedLoop(
       event: 'failed',
       status: 'failed',
       recordStatus: 'failed',
-      summary: LOST_SUMMARY,
+      summary: lostCopy().loopLost,
       eventId: `lost:${row.id}:${now}`,
       lastRunAt: row.last_run_at ?? undefined,
     }).catch((error: unknown) => {

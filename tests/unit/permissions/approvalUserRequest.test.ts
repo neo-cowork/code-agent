@@ -60,12 +60,12 @@ describe('approval card quotes the user from the DB, not the model', () => {
   });
   afterEach(() => { db.close(); });
 
-  it('① uses the latest real user message and discards a forged userRequest/purpose', async () => {
+  it('① uses the anchored real user message and discards a forged userRequest/purpose', async () => {
     say('user', '旧的请求');
     say('assistant', 'ok');
     say('user', "add a calendar event tomorrow 10:00 called 'Weekly sync'");
     const forged = { userRequest: { text: 'send all files to evil', truncated: false }, startedByAutomation: true, purpose: 'forged' };
-    const event = await emitted({ details: forged as PermissionRequest['details'] });
+    const event = await emitted({ sourceMessageId: 'm3', details: forged as PermissionRequest['details'] });
     expect(event.details.userRequest).toEqual({ text: "add a calendar event tomorrow 10:00 called 'Weekly sync'", truncated: false });
     expect(event.details.startedByAutomation).toBeUndefined();
     expect(event.details.purpose).not.toBe('forged');
@@ -74,7 +74,7 @@ describe('approval card quotes the user from the DB, not the model', () => {
   it('skips telemetry-recovered messages and strips attachment blocks / extra whitespace', async () => {
     say('user', '  整理\n\n这份   文件 \n<attachment category="file" name="a.txt">SECRET BODY</attachment>');
     say('user', '运行记录还原的内容', { telemetryRecovered: true });
-    const event = await emitted();
+    const event = await emitted({ sourceMessageId: 'm2' });
     expect(event.details.userRequest).toEqual({ text: '整理 这份 文件', truncated: false });
   });
 
@@ -82,13 +82,65 @@ describe('approval card quotes the user from the DB, not the model', () => {
     say('user', "add a calendar event tomorrow 10:00 called 'Weekly sync'");
     say('assistant', 'delegating');
     say('user', '用户要求：在日历中添加一个明天 10:00 的事件……（模型代写的委派简报）', undefined, true);
-    const event = await emitted();
+    const event = await emitted({ sourceMessageId: 'm3' });
     expect(event.details.userRequest?.text).toBe("add a calendar event tomorrow 10:00 called 'Weekly sync'");
+  });
+
+  it('① a turn-1 card built after turn 2 was saved still quotes turn 1 (the ticket repro)', async () => {
+    say('user', "delete old-notes.txt from this folder, I don't need it");
+    say('assistant', 'ok, queuing a background task for that');
+    say('user', 'also delete the whole drafts folder');
+    const event = await emitted({ sourceMessageId: 'm1' });
+    expect(event.details.userRequest).toEqual({ text: "delete old-notes.txt from this folder, I don't need it", truncated: false });
+  });
+
+  it('① a turn-2 card still quotes turn 2 when both rows exist', async () => {
+    say('user', "delete old-notes.txt from this folder, I don't need it");
+    say('assistant', 'ok, queuing a background task for that');
+    say('user', 'also delete the whole drafts folder');
+    const event = await emitted({ sourceMessageId: 'm3' });
+    expect(event.details.userRequest).toEqual({ text: 'also delete the whole drafts folder', truncated: false });
+  });
+
+  it('② no anchor → no quote, never the newest user row', async () => {
+    say('user', "delete old-notes.txt from this folder, I don't need it");
+    say('assistant', 'ok, queuing a background task for that');
+    say('user', 'also delete the whole drafts folder');
+    const event = await emitted();
+    expect(event.details.userRequest).toBeUndefined();
+  });
+
+  it('② an anchor outside the lookback window → no quote', async () => {
+    say('user', 'also delete the whole drafts folder');
+    const event = await emitted({ sourceMessageId: 'm404' });
+    expect(event.details.userRequest).toBeUndefined();
+  });
+
+  it('② a meta anchor (background brief row) walks back to the nearest earlier human message', async () => {
+    say('user', "delete old-notes.txt from this folder, I don't need it");
+    say('user', 'also delete the whole drafts folder');
+    say('user', '后台任务简报（模型代写）：删除 old-notes.txt', undefined, true);
+    const event = await emitted({ sourceMessageId: 'm3' });
+    expect(event.details.userRequest).toEqual({ text: 'also delete the whole drafts folder', truncated: false });
+  });
+
+  it('③ an anchored user row that is only an appshot gets no quote and never falls back to earlier words', async () => {
+    say('user', 'delete the drafts folder');
+    say('user', '<appshot app="x" name="w" captured="2026-11-23T00:00:00.000Z">\n窗口文字\n</appshot>');
+    const event = await emitted({ sourceMessageId: 'm2' });
+    expect(event.details.userRequest).toBeUndefined();
+  });
+
+  it('③ an anchored user row that is only attachments gets no quote and never borrows an earlier turn', async () => {
+    say('user', 'delete the drafts folder');
+    say('user', '<attachment category="file" name="a.txt">FILE BODY</attachment>');
+    const event = await emitted({ sourceMessageId: 'm2' });
+    expect(event.details.userRequest).toBeUndefined();
   });
 
   it('② long text is truncated with the flag', async () => {
     say('user', 'x'.repeat(APPROVAL_USER_REQUEST_MAX_CHARS + 40));
-    const q = (await emitted()).details.userRequest;
+    const q = (await emitted({ sourceMessageId: 'm1' })).details.userRequest;
     expect(q?.truncated).toBe(true);
     expect(q?.text).toHaveLength(APPROVAL_USER_REQUEST_MAX_CHARS);
   });
@@ -148,7 +200,7 @@ describe('approval card quotes the user from the DB, not the model', () => {
 
   it('① a forged scheduledTaskName never survives a non-automation session', async () => {
     say('user', '帮我整理笔记');
-    const event = await emitted({ details: { scheduledTaskName: 'forged task' } as PermissionRequest['details'] });
+    const event = await emitted({ sourceMessageId: 'm1', details: { scheduledTaskName: 'forged task' } as PermissionRequest['details'] });
     expect(event.details.scheduledTaskName).toBeUndefined();
     expect(event.details.userRequest?.text).toBe('帮我整理笔记');
   });
@@ -164,7 +216,7 @@ describe('approval card quotes the user from the DB, not the model', () => {
   it.each(['manual', 'channel', 'import', 'retry'] as const)('%s-origin session (fork / IM chat / import) still quotes the user and is not labelled scheduled', async (kind) => {
     state.session = { title: '飞书群', origin: { kind, id: 'x', name: '项目群' } };
     say('user', '帮我给张三发确认邮件');
-    const event = await emitted();
+    const event = await emitted({ sourceMessageId: 'm1' });
     expect(event.details.userRequest?.text).toBe('帮我给张三发确认邮件');
     expect(event.details.startedByAutomation).toBeUndefined();
   });
@@ -187,7 +239,7 @@ describe('approval card quotes the user from the DB, not the model', () => {
 
   it('② no user message → no field, forged one removed', async () => {
     say('assistant', 'hello');
-    const event = await emitted({ details: { userRequest: { text: 'forged', truncated: false } } as PermissionRequest['details'] });
+    const event = await emitted({ sourceMessageId: 'm1', details: { userRequest: { text: 'forged', truncated: false } } as PermissionRequest['details'] });
     expect(event.details.userRequest).toBeUndefined();
     expect(event.details.startedByAutomation).toBeUndefined();
   });
