@@ -7,6 +7,7 @@ import { createLogger } from '../infra/logger';
 import { describeWorkFailure } from './workFailureDescription';
 import { toSpokenSummary } from './voiceNarration';
 import { VOICE_CONCLUSION_LOOKBACK_MESSAGES } from '../../../shared/constants/voice';
+import { normalizeBackgroundTaskReportText } from '../commandCenter/backgroundTaskReportCleanup';
 
 const logger = createLogger('VoiceTaskResultProjector');
 
@@ -58,7 +59,8 @@ export async function projectVoiceTaskTerminalResult(
   toolResults?: readonly ToolResult[],
 ): Promise<void> {
   try {
-    const summary = await resolveSummary(neoSessionId, item, status, failure, conclusion);
+    const rawSummary = await resolveSummary(neoSessionId, item, status, failure, conclusion);
+    const summary = normalizeBackgroundTaskReportText(rawSummary) ?? rawSummary;
     const resultStatus = projectedStatus(status);
     const artifacts = collectDeliverableFileArtifacts(toolResults);
     const messageId = `voice-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;

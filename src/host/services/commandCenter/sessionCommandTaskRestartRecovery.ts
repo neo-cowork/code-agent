@@ -23,6 +23,7 @@ import type { SessionTaskResultStatusWordLocale } from '../../../shared/constant
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
 import { buildSensitiveStepTaskReply, clampTaskResultCardSummary } from './taskResultHandback';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
+import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionCommandTaskMarker';
 import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
 
@@ -158,7 +159,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
 
 /** 正常终态与重启中断共用的「[任务结果]」系统消息形状（正文用人话状态词，metadata 保持机器可读）。 */
 export function buildSessionTaskResultMessage(
-  task: { id: string; shortName: string; resultDisplayText?: string },
+  task: { id: string; shortName: string; resultDisplayText?: string; workingDirectory?: string },
   status: ResultStatus,
   resultText: string | undefined,
   id: string = `session-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -166,10 +167,12 @@ export function buildSessionTaskResultMessage(
   artifacts: NormalizedToolArtifactMeta[] = [],
   outcome?: TaskOutcome,
 ): Message {
-  const cleanResultText = resultText === undefined ? undefined : stripCardToolCallMarkup(resultText);
+  const cleanResultText = resultText === undefined
+    ? undefined
+    : normalizeBackgroundTaskReportText(stripCardToolCallMarkup(resultText), task.workingDirectory);
   const cardText = task.resultDisplayText === undefined
     ? cleanResultText
-    : stripCardToolCallMarkup(task.resultDisplayText);
+    : normalizeBackgroundTaskReportText(stripCardToolCallMarkup(task.resultDisplayText), task.workingDirectory);
   // Some terminal failures carry the worker's full report as detail without a separate rawDetail.
   const summary = status === 'failed' && cardText && matchRawExecutionDetails(cardText).length > 0
     ? formatSessionTaskOutcomeNotDone(locale, 'failed')

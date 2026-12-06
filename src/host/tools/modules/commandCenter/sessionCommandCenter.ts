@@ -40,6 +40,7 @@ import { buildBackgroundTaskOverflowQuestion } from '../../../../shared/i18n/bac
 import { formatDelegateTaskReceipt, sessionTaskStatusLabel } from '../../../../shared/i18n/sessionTaskStatus';
 import type { SessionTaskResultStatusWordLocale } from '../../../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../../../services/commandCenter/sessionTaskResultLocale';
+import { stripInlineFileActionsForPlainText } from '../../../services/commandCenter/backgroundTaskReportCleanup';
 
 const WORKSPACE_REQUIRED_MESSAGE = '没有可写的项目根，请先选择项目或添加目录。';
 
@@ -128,7 +129,7 @@ function sessionTaskMeta(
     sessionTask: {
       outcome,
       tasks: tasks.map((task) => {
-        const detail = task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary;
+        const detail = stripInlineFileActionsForPlainText(task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
         return { ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
       }),
     },
@@ -196,18 +197,20 @@ export async function executeDelegateTask(
   }
 
   let originalRequest: string | undefined;
-  if (ctx.sourceMessageId) {
-    try {
-      const source = (await getSessionManager().getMessages(session)).find((message) => message.id === ctx.sourceMessageId);
-      if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') {
-        // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
-        // 只剩提示残留时当没有原文（不以免责声明充数）。
-        const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
-        if (cleanedSource.trim()) originalRequest = cleanedSource;
-      }
-    } catch (error) {
-      ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
+  try {
+    const messages = await getSessionManager().getMessages(session);
+    const source = (ctx.sourceMessageId ? messages.find((message) => message.id === ctx.sourceMessageId) : undefined)
+      ?? messages.findLast((message) => (
+        message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && !message.metadata?.relayedInput
+      ));
+    if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') {
+      // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
+      // 只剩提示残留时当没有原文（不以免责声明充数）。
+      const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
+      if (cleanedSource.trim()) originalRequest = cleanedSource;
     }
+  } catch (error) {
+    ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
   }
   let plan = prompt;
   if (!isDelegatedTaskPrompt(prompt)) {
