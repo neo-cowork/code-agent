@@ -271,6 +271,29 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
   });
 });
 
+describe('only an approved mail tool call refreshes Mail', () => {
+  it('a mail tool call that is not approved sends nothing to Mail: no refresh, no list', async () => {
+    const handler = await mailModule.createHandler();
+    const refused = await handler.execute(
+      { action: 'list_messages', account: '163', mailbox: 'INBOX' },
+      makeCtx(),
+      async () => ({ allow: false, reason: 'not approved' }),
+    );
+    expect(refused).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(runProcess).not.toHaveBeenCalled();
+    expect(syncLogs('info')).toEqual([]);
+    expect(syncLogs('warn')).toEqual([]);
+  });
+
+  it('the model cannot ask for the refresh by name', async () => {
+    expect(mailConnector.capabilities).not.toContain('sync_before_read');
+    const result = await startMail({ action: 'sync_before_read', account: '163' });
+    expect(result).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
+    expect(runProcess).not.toHaveBeenCalled();
+    expect(syncLogs('info')).toEqual([]);
+  });
+});
+
 describe('other readers of the Mail connector', () => {
   it('the mail trigger poller lists through the connector and never syncs', async () => {
     // The poller checks Mail access first, and that check only runs on macOS (CI runs on Linux).
