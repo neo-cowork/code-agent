@@ -22,6 +22,56 @@ vi.mock('../../../src/host/agent/backgroundSubagentIdleWake', () => ({
   scheduleBackgroundSubagentIdleWake: scheduleIdleWakeMock,
 }));
 
+const questionDb = vi.hoisted(() => ({
+  current: undefined as {
+    repo: import('../../../src/host/services/core/repositories/PendingApprovalRepository').PendingApprovalRepository;
+    sessionId: string;
+  } | undefined,
+  notify: vi.fn(),
+}));
+
+vi.mock('../../../src/host/services/core/databaseService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/host/services/core/databaseService')>();
+  return {
+    ...actual,
+    getDatabase: () => questionDb.current ? {
+      isReady: true,
+      isDegradedMode: () => false,
+      getPendingApprovalRepo: () => questionDb.current!.repo,
+      getSession: (sessionId: string) => sessionId === questionDb.current!.sessionId ? { id: sessionId } : null,
+      getMessageById: () => null,
+    } : actual.getDatabase(),
+  };
+});
+
+vi.mock('../../../src/host/services/infra/notificationService', () => ({
+  notificationService: { notifyNeedsInput: questionDb.notify },
+}));
+
+import { createLogger } from '../../../src/host/services/infra/logger';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+vi.mock('../../../src/host/platform', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/host/platform')>();
+  const { AppWindow, hasInteractiveUi } = await import('../../../src/host/platform/windowBridge');
+  const { ipcHost } = await import('../../../src/host/platform/ipcRegistry');
+  return { ...actual, AppWindow, hasInteractiveUi, ipcHost };
+});
+
+import { AppWindow } from '../../../src/host/platform/windowBridge';
+import { handlers } from '../../../src/host/platform/ipcRegistry';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { INTERACTION_TIMEOUTS } from '../../../src/shared/constants';
+import {
+  hydrateUserQuestionsAtBoot, listPendingUserQuestions, promptUserInChat,
+} from '../../../src/host/tools/utils/userQuestionPrompt';
+
+const toneQuestions = [{
+  question: 'Formal or casual?',
+  header: 'Tone',
+  options: [{ label: 'Formal', description: 'Professional' }, { label: 'Casual', description: 'Conversational' }],
+}];
+
 import {
   BackgroundSubagentRegistry,
   getBackgroundSubagentRegistry,
@@ -75,6 +125,102 @@ describe('BackgroundSubagent durable ledger (N-BGSPAWN-DURABLE)', () => {
   afterEach(() => {
     configureBackgroundSubagentDurableLedger.resetForTest();
     vi.useRealTimers();
+  });
+
+  it('persists a live helper question and reminds only once before settling the answer', async () => {
+    const { db } = createStack();
+    applySchema(db, createLogger('BackgroundQuestionSchemaTest'));
+    const repo = new PendingApprovalRepository(db);
+    const sessionId = 'question-reminder-session';
+    const helper = getBackgroundSubagentRegistry();
+    const work = deferred<SubagentResult>();
+    const agentId = helper.spawn(() => work.promise, { displayName: 'Update Writer' });
+    const window = new AppWindow();
+    const abort = new AbortController();
+    questionDb.current = { repo, sessionId };
+    questionDb.notify.mockClear();
+    vi.stubEnv('CODE_AGENT_BACKGROUND_QUESTION_REMINDER_MS', '60000');
+    vi.useFakeTimers();
+    try {
+      const answer = promptUserInChat(toneQuestions, { sessionId, agentId, abortSignal: abort.signal });
+      await vi.advanceTimersByTimeAsync(0);
+      const [request] = listPendingUserQuestions();
+      expect(request).toMatchObject({ sessionId, agentId });
+      expect(repo.getById(request.id)).toMatchObject({
+        kind: 'user_question', agentName: 'Update Writer', status: 'pending',
+      });
+      expect(questionDb.notify).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(150_000);
+      expect(questionDb.notify).toHaveBeenCalledTimes(2);
+
+      await handlers.get(IPC_CHANNELS.USER_QUESTION_RESPONSE)?.({}, { requestId: request.id, answers: { Tone: 'Casual' } });
+      await expect(answer).resolves.toMatchObject({ status: 'answered' });
+      expect(repo.getById(request.id)).toMatchObject({ status: 'approved', feedback: 'answered' });
+      expect(listPendingUserQuestions()).toEqual([]);
+    } finally {
+      abort.abort();
+      work.resolve(fakeResult('done'));
+      await helper.await(agentId);
+      window.destroy();
+      vi.unstubAllEnvs();
+      questionDb.current = undefined;
+      db.close();
+    }
+  });
+
+  it('hydrates fresh questions, expires old rows and releases the interrupted record only when dismissed', async () => {
+    const { db, repository, ledger } = createStack('question-old-process');
+    applySchema(db, createLogger('BackgroundQuestionSchemaTest'));
+    const repo = new PendingApprovalRepository(db);
+    const sessionId = 'question-recovery-session';
+    questionDb.current = { repo, sessionId };
+    const window = new AppWindow();
+    scheduleIdleWakeMock.mockClear();
+    try {
+      configureBackgroundSubagentDurableLedger(ledger);
+      const spawned = new BackgroundSubagentRegistry();
+      const work = deferred<SubagentResult>();
+      const agentId = spawned.spawn(() => work.promise, {
+        sessionId, runId: 'question-parent', title: 'Client Update', completionKind: 'user_visible',
+      });
+      await vi.waitFor(async () => expect(await repository.get(agentId)).not.toBeNull());
+      const now = Date.now() + 120_000;
+      for (const [id, age] of [['recent-question', 1000], ['aged-question', INTERACTION_TIMEOUTS.PARKED_APPROVAL]] as const) {
+        const askedAt = now - age;
+        const request = { id, agentId, sessionId, questions: toneQuestions, timestamp: askedAt };
+        repo.insert({
+          id, kind: 'user_question', agentId, agentName: 'Update Writer', coordinatorId: sessionId,
+          submittedAt: askedAt, payload: { request, requesterName: 'Update Writer', sessionId, askedAt },
+        });
+      }
+
+      hydrateUserQuestionsAtBoot(repo, now);
+      expect(listPendingUserQuestions()).toEqual([expect.objectContaining({
+        id: 'recent-question', helperStopped: true, requesterName: 'Update Writer',
+      })]);
+      expect(repo.getById('aged-question')).toMatchObject({ status: 'rejected', feedback: 'expired' });
+
+      const recoveredRegistry = new RunRegistry();
+      recoveredRegistry.configureDurableKernel(new DurableRunKernel({
+        stores: repository, ownerId: 'native-host', processInstanceId: 'question-new-process', leaseDurationMs: 60_000,
+      }));
+      const [plan] = await recoveredRegistry.recoverDurable(now);
+      await createBackgroundSubagentRecoveryHandler({ registry: recoveredRegistry }).recover(plan, now);
+      expect((await repository.get(agentId))?.terminal?.reason).toBe(BACKGROUND_SUBAGENT_INTERRUPTED_REASON);
+      expect(scheduleIdleWakeMock).not.toHaveBeenCalled();
+      expect(getBackgroundSubagentRegistry().drainCompletionNotifications({ sessionId })).toEqual([]);
+
+      await handlers.get(IPC_CHANNELS.USER_QUESTION_RESPONSE)?.({}, { requestId: 'recent-question', declined: true });
+      expect(repo.getById('recent-question')).toMatchObject({ status: 'rejected', feedback: 'dismissed' });
+      expect(listPendingUserQuestions()).toEqual([]);
+      const records = getBackgroundSubagentRegistry().drainCompletionNotifications({ sessionId });
+      expect(records).toEqual([expect.objectContaining({ agentId, title: 'Client Update', status: 'failed' })]);
+      expect(scheduleIdleWakeMock).toHaveBeenCalledExactlyOnceWith(records[0]);
+    } finally {
+      questionDb.current = undefined;
+      window.destroy();
+      db.close();
+    }
   });
 
   it('spawn 落账：durable_runs 出现 running 行 + dispatched child_run operation（幂等键稳定）', async () => {

@@ -252,6 +252,14 @@ export class PendingApprovalRepository {
     ).map(rowToRecord);
   }
 
+  hasRecoveredQuestionDisposition(agentId: string, outcome?: 'handoff'): boolean {
+    return Boolean(this.db.prepare(`
+      SELECT 1 FROM pending_approvals
+      WHERE kind = 'user_question' AND agent_id = ? AND feedback IN ('handoff', ?)
+      LIMIT 1
+    `).get(agentId, outcome ?? 'dismissed'));
+  }
+
   getById(id: string): PendingApprovalRecord | null {
     const row = this.db
       .prepare(`SELECT * FROM pending_approvals WHERE id = ?`)

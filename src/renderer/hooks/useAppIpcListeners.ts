@@ -84,7 +84,7 @@ export function useAppIpcListeners({
       const sessionStore = useSessionStore.getState();
       for (const requests of sessionStore.pendingUserQuestionsBySessionId.values()) {
         for (const request of requests) {
-          if (request.agentId) sessionStore.clearPendingUserQuestion(request);
+          if (request.agentId || request.requesterTaskId) sessionStore.clearPendingUserQuestion(request);
         }
       }
     });

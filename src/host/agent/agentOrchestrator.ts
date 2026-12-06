@@ -171,6 +171,8 @@ export class AgentOrchestrator {
       requestPermission: this.permissions.requestPermission.bind(this.permissions),
       workingDirectory: this.workingDirectory,
       ledgerOrigin: 'desktop',
+      ...(config.backgroundTaskId && config.questionTaskName
+        ? { questionTask: { id: config.backgroundTaskId, name: config.questionTaskName } } : {}),
     });
 
     this.taskListManager = getTaskListManager();
@@ -949,6 +951,7 @@ export class AgentOrchestrator {
     // 新增一处就顶破基线）。
     const boundaryAllowedToolNames = resolveRoleChatToolFace(
       content, options?.allowedToolNames, routedRole?.tools, routedRole?.id, options?.foregroundToolFace === true,
+      options?.turnExtraToolNames,
     );
     if (roleToolBoundary) {
       logger.info('[RoleBoundary] foreground role tool allowlist applied', {
