@@ -14,6 +14,8 @@
 
 // ⚠️ webEnvInit 必须是第一个 import — 设置 CODE_AGENT_CLI_MODE 防止 keytar SIGSEGV
 import './webEnvInit';
+import { beginBackgroundQuestionShutdown } from '../host/tools/utils/backgroundQuestionLedger';
+import { hydrateUserQuestionsAtBoot } from '../host/tools/utils/userQuestionPrompt';
 
 // Platform 模块替代 electron mock
 import { handlers, ipcHost as mockIpcMain, AppWindow, onRendererPush, setBrowserWindowInteractionProbe } from '../host/platform';
@@ -893,6 +895,11 @@ function registerHandlers(): void {
       } catch (err) {
         logger.warn('PendingApproval hydration failed (web):', (err as Error).message);
       }
+      try {
+        hydrateUserQuestionsAtBoot(pendingApprovalRepo);
+      } catch (err) {
+        logger.warn('Background question hydration failed:', err);
+      }
     }
 
     try {
@@ -1199,6 +1206,7 @@ async function main(): Promise<void> {
   // 'stdin-error'；无参调用 = daemon rechecker 触发。落盘在 shutdownCause.ts。
   const shutdown = async (source?: string) => {
     recordShutdownCause(source ?? 'daemon-rechecker');
+    beginBackgroundQuestionShutdown();
     closeIdleManagedBrowsers('shutdown');
     configService.stopWatchingConfigFile();
     console.log('\nShutting down...');

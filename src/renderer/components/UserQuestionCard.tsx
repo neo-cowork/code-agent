@@ -24,6 +24,7 @@ import { Button } from './primitives/Button';
 import { createLogger } from '../utils/logger';
 import ipcService from '../services/ipcService';
 import { useI18n } from '../hooks/useI18n';
+import { toast } from '../hooks/useToast';
 import { useAgentTreeSnapshot } from '../hooks/useAgentTreeSnapshot';
 import { agentNodeLabel } from '../utils/agentRoleLabel';
 import { stopSessionAgent } from '../utils/stopSessionAgent';
@@ -97,15 +98,16 @@ const DigitLabel: React.FC<{ digit: number | null }> = ({ digit }) => {
 
 export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controlledCollapsed, onCollapse, onSkipped }) => {
   const { t } = useI18n();
-  const { agentId, sessionId } = request;
-  const { snapshot } = useAgentTreeSnapshot(sessionId ?? null, Boolean(agentId && sessionId));
+  const { agentId, requesterTaskId, sessionId, helperStopped } = request;
+  const helperId = agentId ?? requesterTaskId;
+  const { snapshot } = useAgentTreeSnapshot(sessionId ?? null, Boolean(agentId && sessionId && !helperStopped));
   const requester = agentId
     ? snapshot?.nodes.find((node) => node.id === agentId || node.backgroundAgentId === agentId)
     : undefined;
   const displayName = requester?.displayName?.trim();
-  const requesterName = displayName && displayName !== UNNAMED_DYNAMIC_AGENT && displayName !== agentId
+  const requesterName = request.requesterName ?? (displayName && displayName !== UNNAMED_DYNAMIC_AGENT && displayName !== agentId
     ? displayName
-    : requester ? agentNodeLabel(requester, t.agentRoleLabels) : t.agentRoleLabels.roles.background;
+    : requester ? agentNodeLabel(requester, t.agentRoleLabels) : t.agentRoleLabels.roles.background);
   const cardRef = useRef<HTMLDivElement>(null);
   const primaryButtonRef = useRef<HTMLButtonElement>(null);
   const autoAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -251,16 +253,17 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
         useSessionStore.getState().clearPendingUserQuestion(request);
       } catch (error) {
         logger.error('Failed to send user question response', error);
+        if (helperStopped) toast.warning(t.userQuestion.responseFailed);
         setSubmitting(false);
       }
     },
-    [onSkipped, request, submitting],
+    [helperStopped, onSkipped, request, submitting, t.userQuestion.responseFailed],
   );
 
   const handleCancelTask = async () => {
-    if (!agentId || !sessionId || submitting) return;
+    if (!helperId || !sessionId || submitting) return;
     setSubmitting(true);
-    const result = await stopSessionAgent({ kind: 'agent', key: agentId }, sessionId);
+    const result = await stopSessionAgent({ kind: requesterTaskId ? 'task' : 'agent', key: helperId }, sessionId);
     if (result === 'stopped') {
       useSessionStore.getState().clearPendingUserQuestion(request);
     } else {
@@ -431,7 +434,7 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
         <div className="flex items-center gap-2 px-4 py-2.5 border-b border-zinc-800 bg-blue-500/10 rounded-t-lg">
           <HelpCircle className="w-4 h-4 text-badge-info shrink-0" />
           <span className="text-sm font-medium text-badge-info">
-            {agentId ? t.userQuestion.requestedBy(requesterName) : t.userQuestion.title}
+            {helperId ? t.userQuestion.requestedBy(requesterName) : t.userQuestion.title}
           </span>
           {hasMultipleSteps && (
             <span className="ml-auto text-xs tabular-nums text-badge-info">
@@ -439,6 +442,10 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
             </span>
           )}
         </div>
+
+        {helperStopped && (
+          <p className="px-4 pt-3 text-sm text-zinc-400">{t.userQuestion.helperStopped}</p>
+        )}
 
         {hasMultipleSteps && (
           <div
@@ -563,15 +570,17 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
 
         {/* 底部：跳过原因（可选）+ 动作行 */}
         <div className="px-4 pb-3">
-          <input
-            type="text"
-            value={declineReason}
-            onChange={(e) => setDeclineReason(e.target.value)}
-            placeholder={t.userQuestion.declineReasonPlaceholder}
-            aria-label={t.userQuestion.declineReasonLabel}
-            className="w-full px-2 py-1.5 text-sm bg-zinc-800 border border-zinc-700 rounded text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info"
-          />
-          <div className={`mt-2.5 flex items-center gap-2 ${agentId ? 'flex-wrap' : ''}`}>
+          {!helperStopped && (
+            <input
+              type="text"
+              value={declineReason}
+              onChange={(e) => setDeclineReason(e.target.value)}
+              placeholder={t.userQuestion.declineReasonPlaceholder}
+              aria-label={t.userQuestion.declineReasonLabel}
+              className="w-full px-2 py-1.5 text-sm bg-zinc-800 border border-zinc-700 rounded text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info"
+            />
+          )}
+          <div className={`mt-2.5 flex items-center gap-2 ${helperId ? 'flex-wrap' : ''}`}>
             <Button
               size="sm"
               variant="ghost"
@@ -579,9 +588,9 @@ export const UserQuestionCard: React.FC<Props> = ({ request, collapsed: controll
               disabled={submitting}
               className="mr-auto"
             >
-              {t.userQuestion.skip}
+              {helperStopped ? t.userQuestion.noThanks : t.userQuestion.skip}
             </Button>
-            {agentId && (
+            {helperId && !helperStopped && (
               <>
                 <Button size="sm" variant="ghost" onClick={() => { void handleCancelTask(); }} disabled={submitting}>
                   {t.userQuestion.cancelTask}

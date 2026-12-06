@@ -41,15 +41,12 @@ import { executingBackgroundPrimaryRunId, interruptHeldBackgroundRuns, withBackg
 import { generateMessageId } from '../../shared/utils/id';
 import { settleBackgroundRunOnRejection, type BackgroundRunErrorRecord } from './backgroundTaskTerminal';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
-import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
-import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
 import { stopSessionBackgroundWork } from './sessionBackgroundStop';
 import { cancelBackgroundApprovalsForNewMessage, isAuxiliaryLifecycle, isAuxiliaryWithdrawalMarker } from './backgroundApprovalWithdrawal';
 import { persistTaskManagerEvent, type TurnState } from './taskManagerEventPersistence';
-import { resolveBackgroundRunTerminal } from './backgroundRunOutcome';
+import { releaseBackgroundRun, resolveBackgroundRunCompletion } from './backgroundRunFinish';
 import { stripTaskOutcomeMarkerFromError } from './taskOutcomeMarkerStrip';
 import { BackgroundRunEventFilter, stripTaskOutcomeSnapshot } from './backgroundRunEventFilter';
-import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { recoverDelegatedUserRuleContext } from '../services/commandCenter/sessionCommandTaskMarker';
 import { backgroundTaskRunOptions } from './backgroundTaskRunOptions';
 import {
@@ -352,13 +349,14 @@ export class TaskManager extends EventEmitter {
     messageMetadata?: MessageMetadata,
     workspaceScope?: WorkspaceScope,
     title?: string,
+    questionTaskName?: string,
   ): Promise<void> {
     if (!this.configService || !this.onAgentEvent) {
       throw new Error('TaskManager not initialized. Call initialize() first.');
     }
     if (this.backgroundRuns.has(taskId)) throw new Error(`Background task ${taskId} is already running`);
 
-    const orchestrator = this.createOrchestrator(sessionId, taskId, title);
+    const orchestrator = this.createOrchestrator(sessionId, taskId, title, questionTaskName);
     const { getBackgroundTaskSessionContext } = await import('./backgroundTaskSessionContext');
     const session = await getBackgroundTaskSessionContext(sessionId);
     const delegatedContext = options?.delegatedUserRuleContext ?? recoverDelegatedUserRuleContext(sessionId, taskId);
@@ -388,33 +386,8 @@ export class TaskManager extends EventEmitter {
       if (live?.status === 'cancelling') {
         this.emitEvent('task_cancelled', sessionId, { taskId, ...(live.cancellationReason ? { cancellationReason: live.cancellationReason } : {}) });
       } else {
-        const messages = typeof orchestrator.getMessages === 'function'
-          ? orchestrator.getMessages().filter((message) => !inheritedMessageIds.has(message.id))
-          : [];
-        const finalMessage = [...messages]
-          .reverse()
-          .find((message) => message.role === 'assistant' && message.content?.trim());
-        const seenArtifactLocations = new Set<string>();
-        const artifacts = messages.flatMap((message) => (
-          (message.toolResults ?? []).flatMap((result) => collectToolArtifactsFromMetadata(result.metadata))
-        )).filter((artifact) => {
-          const location = artifact.path ?? artifact.url;
-          if (!isDeliverableArtifact(artifact) || !location || seenArtifactLocations.has(location)) return false;
-          seenArtifactLocations.add(location);
-          return true;
-        });
-        const terminal = resolveBackgroundRunTerminal({
-          messages,
-          finalText: finalMessage?.content,
-          artifactCount: artifacts.length,
-          workingDirectory: session?.workingDirectory,
-          locale: resolveSessionTaskResultLocale(),
-        });
-        this.emitEvent(terminal.type, sessionId, {
-          taskId,
-          ...terminal.data,
-          ...(terminal.type !== 'task_cancelled' && artifacts.length ? { artifacts } : {}),
-        });
+        const completion = resolveBackgroundRunCompletion(orchestrator, inheritedMessageIds, session?.workingDirectory);
+        this.emitEvent(completion.type, sessionId, { taskId, ...completion.data });
       }
     } catch (error) {
       const live = this.backgroundRuns.get(taskId);
@@ -430,11 +403,7 @@ export class TaskManager extends EventEmitter {
         });
       }
     } finally {
-      this.backgroundRuns.delete(taskId);
-      this.outcomeEventFilter.clear(taskId);
-      for (const [requestId, ownerTaskId] of this.backgroundPermissionOwners) {
-        if (ownerTaskId === taskId) this.backgroundPermissionOwners.delete(requestId);
-      }
+      releaseBackgroundRun(taskId, this.backgroundRuns, this.outcomeEventFilter, this.backgroundPermissionOwners);
     }
   }
 
@@ -1251,7 +1220,7 @@ export class TaskManager extends EventEmitter {
     return wrapper;
   }
 
-  private createOrchestrator(sessionId: string, eventKey: string, title?: string): AgentOrchestrator {
+  private createOrchestrator(sessionId: string, eventKey: string, title?: string, questionTaskName?: string): AgentOrchestrator {
     const configService = this.configService;
     if (!configService) throw new Error('TaskManager not initialized. Call initialize() first.');
     const orchestrator = new AgentOrchestrator({
@@ -1265,6 +1234,7 @@ export class TaskManager extends EventEmitter {
       backgroundTaskLane: eventKey !== sessionId,
       backgroundTaskId: eventKey !== sessionId ? eventKey : undefined,
       backgroundTaskTitle: eventKey !== sessionId ? title : undefined,
+      questionTaskName,
       onEvent: async (event: AgentEvent) => this.trackEventHandling(sessionId, this.handleAgentEvent(sessionId, event, eventKey)),
       getHomeDir: () => app.getPath('home'),
       broadcastDAGEvent: (event) => {
