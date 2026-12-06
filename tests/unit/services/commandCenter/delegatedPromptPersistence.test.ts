@@ -31,7 +31,7 @@ import { PendingApprovalRepository } from '../../../../src/host/services/core/re
 import { askUserQuestionModule } from '../../../../src/host/tools/modules/planning/askUserQuestion';
 import { ToolRegistry } from '../../../../src/host/tools/registry';
 import { setProtocolToolRegistryPort } from '../../../../src/host/tools/protocolToolRegistration';
-import * as platform from '../../../../src/host/platform';
+import { AppWindow, ipcHost, setBrowserWindowInteractionProbe } from '../../../../src/host/platform';
 import * as backgroundWake from '../../../../src/host/agent/backgroundSubagentIdleWake';
 import { IPC_CHANNELS } from '../../../../src/shared/ipc';
 import {
@@ -212,10 +212,9 @@ describe('delegate_task persists only the drafted plan as the background run use
     const registry = new ToolRegistry();
     registry.register(askUserQuestionModule.schema, async () => askUserQuestionModule);
     setProtocolToolRegistryPort(registry);
-    vi.spyOn(platform, 'hasInteractiveUi').mockReturnValue(true);
-    const window = Object.assign(new platform.AppWindow(), { isDestroyed: () => false });
-    vi.spyOn(platform.AppWindow, 'getAllWindows').mockReturnValue([window]);
-    const ipc = vi.spyOn(platform.ipcHost, 'handle');
+    const window = Object.assign(new AppWindow(), { isDestroyed: () => false });
+    vi.spyOn(AppWindow, 'getAllWindows').mockReturnValue([window]);
+    const ipc = vi.spyOn(ipcHost, 'handle');
     vi.spyOn(backgroundWake, 'scheduleBackgroundSubagentIdleWake').mockImplementation(() => {});
     const approvals = new PendingApprovalRepository(db);
     const questions = [{
@@ -229,6 +228,7 @@ describe('delegate_task persists only the drafted plan as the background run use
       finishReason: 'tool_calls',
       usage: { inputTokens: 10, outputTokens: 1 },
     }));
+    setBrowserWindowInteractionProbe(() => true);
     try {
       const scope = createWorkspaceScope('project-chat', [{ sourceId: 'src', path: workspace, role: 'primary', access: 'read_write' }]);
       const ctx = {
@@ -272,6 +272,7 @@ describe('delegate_task persists only the drafted plan as the background run use
         reopened.close();
       }
     } finally {
+      setBrowserWindowInteractionProbe(null);
       await getTaskManager().cancelTask('chat-session');
     }
   });
