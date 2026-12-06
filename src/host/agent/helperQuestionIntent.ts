@@ -1,8 +1,8 @@
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../shared/constants/tools';
 
 // Match negation with each request so a negative instruction does not mask a later positive one.
-const ENGLISH_NEGATION = /\b(?:\w+n['’]t|cannot|do\s+not|never|not|without|no)\s+(?:(?:ever|directly)\s+)?(?:(?:use|using|send|sending|show|showing)\s+(?:(?:a|the)\s+)?)?[`"']?/.source;
-const CHINESE_NEGATION = /(?:不要|(?<![特分])别|不用|无需|不必|禁止|不)\s*(?:直接\s*)?[「“`]?/.source;
+const ENGLISH_NEGATION = /\b(?:\w+n['’]t|cannot|do\s+not|never|not|without|no)\s+(?:need\s+to\s+)?(?:(?:ever|directly)\s+)?(?:(?:use|using|send|sending|show|showing)\s+(?:(?:a|the)\s+)?)?[`"']?/.source;
+const CHINESE_NEGATION = /(?:不要|不需要?|没必要|用不着|(?<![特分])别|不用|无需|不必|禁止|不)\s*(?:直接\s*)?[「“`]?/.source;
 
 const DIRECT_ASK_EN = /\bask(?:ing)?\s+(?:me|(?:the\s+)?user)\b/.source;
 // Match the question verb and the addressee, excluding compounds such as 访问 and possessives such as 我的.
