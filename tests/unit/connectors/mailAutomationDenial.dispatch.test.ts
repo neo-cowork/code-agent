@@ -78,7 +78,13 @@ describe.each(paths)('%s: native Mail read refused by macOS Automation', (path) 
   it.each(reads)('$id keeps the sanitized sentence as the stored error and adds only the model part', async ({ id, args }) => {
     const result = await dispatch(path, id, args);
 
-    expect(runProcess).toHaveBeenCalledExactlyOnceWith('osascript', expect.arrayContaining(['tell application "Mail"']), expect.any(Object));
+    // list_messages first asks Mail to refresh (sync_before_read, refused the same way); the read still runs once.
+    expect(runProcess.mock.calls).toEqual([
+      ...(args.action === 'list_messages'
+        ? [['osascript', expect.arrayContaining(['tell application "Mail"', 'synchronize with acc']), expect.any(Object)]]
+        : []),
+      ['osascript', expect.arrayContaining(['tell application "Mail"']), expect.any(Object)],
+    ]);
     expect(result).toMatchObject({
       success: false,
       error: expect.stringMatching(/^Mail (?:未获授权：请在「系统设置 > 隐私与安全性 > 自动化」|access was denied\. Allow Neo under System Settings > Privacy & Security > Automation)/),

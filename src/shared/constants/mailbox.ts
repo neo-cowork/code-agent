@@ -61,6 +61,19 @@ export const MAILBOX_FORWARD = {
   MAX_ALLOWED_SENDERS: 50,
 } as const;
 
+/**
+ * Mac Mail refresh before the mail tool lists messages. Mail's `synchronize` and
+ * `check for new mail` return at once and give no "finished" signal, so the read waits.
+ */
+export const MAIL_APP_SYNC = {
+  /** Wait after a sync command before reading the local copy. */
+  SETTLE_MS: 5_000,
+  /** An account synced this recently is not synced again (one run lists several folders). */
+  MIN_INTERVAL_MS: 120_000,
+  /** Longest the sync script may run before it is stopped and counted as a timeout. */
+  COMMAND_TIMEOUT_MS: 15_000,
+} as const;
+
 /** Sent with the IMAP ID command. NetEase 163 rejects SELECT INBOX without it. */
 export const MAILBOX_IMAP_CLIENT_INFO = {
   name: 'Agent Neo',
