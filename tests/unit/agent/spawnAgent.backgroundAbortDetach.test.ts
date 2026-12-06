@@ -172,6 +172,7 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     'Call ask_user_question to confirm the tone.',
     '先问我用正式还是随意的语气。',
     '请向我提问确认语气。',
+    '请特别问我希望用哪种语气。',
     '发张提问卡，让我选一种语气。',
     '让我选语气。',
     "Don't ask me about the title. Ask me about the tone.",
@@ -218,7 +219,12 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     '别问我语气，直接写。',
     '不用问我语气。',
     '无需问我语气。',
-  ])('starts a foreground helper and adds reporting guidance for %s', async (task) => {
+    '不问我，直接写通知。',
+    '实现一个让我选择日期的控件。',
+    'Fix the question card layout.',
+    'Update the AskUserQuestion input schema.',
+    'Do not send a question card.',
+  ])('starts a foreground helper when the task does not request a question: %s', async (task) => {
     const result = { success: true, output: 'Report complete.', iterations: 1, toolsUsed: [] };
     harness.executorExecute.mockResolvedValue(result);
     harness.guardAcquireSlot.mockResolvedValue({ release: vi.fn() });

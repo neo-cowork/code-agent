@@ -1,10 +1,17 @@
 // Match negation with each request so a negative instruction does not mask a later positive one.
 const ENGLISH_NEGATION = /\b(?:don['’]t|do\s+not|never|not|without|no)\s+(?:(?:ever|directly)\s+)?(?:(?:use|using|send|sending|show|showing)\s+(?:(?:a|the)\s+)?)?[`"']?/.source;
-const CHINESE_NEGATION = /(?:不要|别|不用|无需|不必|禁止)\s*(?:直接\s*)?(?:使用\s*)?[「“`]?/.source;
-const ENGLISH_QUESTION = /\b(?:ask(?:ing)?\s+(?:me|the\s+user)|question[\s-]+card|ask_?user_?question)\b/.source;
-const CHINESE_QUESTION = /问\s*我|向\s*(?:我|用户)\s*提问|提问卡|让\s*我\s*选/.source;
+const CHINESE_NEGATION = /(?:不要|(?<![特分])别|不用|无需|不必|禁止|不)\s*(?:直接\s*)?[「“`]?/.source;
+
+const DIRECT_ASK = /\bask(?:ing)?\s+(?:me|(?:the\s+)?user)\b|问\s*我|向\s*(?:我|用户)\s*提问/.source;
+const QUESTION_TOOL = /(?:\b(?:use|call|invoke|run)\s+|(?:使用|调用)\s*)[`"'「“]?ask_?user_?question\b|^\s*ask_?user_?question(?=\s*(?::|$))/.source;
+const QUESTION_CARD_EN = /\b(?:send|show|use|present|display)\s+(?:me\s+)?(?:(?:a|the)\s+)?[`"']?question[\s-]+card\b/.source;
+const QUESTION_CARD_ZH = /(?:发(?:送)?|弹出|展示|使用|用)\s*(?:给我\s*)?(?:[一这]?[张个]\s*)?提问卡/.source;
+const CHOOSE = /(?:^|(?<=[，,。.!?！？：:；;\n]))\s*(?:请|先|再|然后)?\s*让\s*我\s*选/.source;
+
 const QUESTION_REQUEST = new RegExp(
-  `(?<negated>${ENGLISH_NEGATION}|${CHINESE_NEGATION})?(?:${ENGLISH_QUESTION}|${CHINESE_QUESTION})`,
+  `(?<negated>${ENGLISH_NEGATION}|${CHINESE_NEGATION})?(?:${[
+    DIRECT_ASK, QUESTION_TOOL, QUESTION_CARD_EN, QUESTION_CARD_ZH, CHOOSE,
+  ].join('|')})`,
   'giu',
 );
 
