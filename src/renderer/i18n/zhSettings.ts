@@ -9,6 +9,7 @@ import { zhSettingsWork } from './zhSettingsWork';
 import { zhSettingsSystem } from './zhSettingsSystem';
 import { zhSettingsExternalImport } from './zhSettingsExternalImport';
 import { zhSettingsExternalImportMcp } from './zhSettingsExternalImportMcp';
+import { zhSettingsMcpOAuthRestore } from './zhSettingsMcpOAuthRestore';
 import { zhSettingsPrivacyReceipt } from './zhSettingsPrivacyReceipt';
 import { zhSettingsMeeting } from './settingsMeeting';
 import { zhSettingsMemoryTidy } from './zhSettingsMemoryTidy';
@@ -25,6 +26,7 @@ export const zhSettings = {
   ...zhSettingsSystem,
   ...zhSettingsExternalImport,
   ...zhSettingsExternalImportMcp,
+  ...zhSettingsMcpOAuthRestore,
   ...zhSettingsPrivacyReceipt,
   ...zhSettingsMeeting,
   ...zhSettingsMemoryTidy,
