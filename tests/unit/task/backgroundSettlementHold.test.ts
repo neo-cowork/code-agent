@@ -284,6 +284,7 @@ describe('background settlement through the parent and delegated run entries', (
       expectRunning();
       expect(center.active(sessionId)).toHaveLength(1);
       expect(manager.handlePermissionResponse(sessionId, requestId, 'allow')).toBe('delivered');
+      await vi.waitFor(() => expect(center.list(sessionId).map((child) => child.status)).toEqual(['completed']), { timeout: 5000 });
       await expectCompletedOnce();
     } finally {
       unobserve();
