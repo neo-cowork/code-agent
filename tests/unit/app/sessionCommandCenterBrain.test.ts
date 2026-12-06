@@ -736,6 +736,10 @@ describe('带图片附件的前台文字轮', () => {
       .not.toContain(BACKGROUND_REFUSED_GUIDANCE);
     expect(getSessionCommandCenterTurnRulesForPrompt('帮我算一下', [{ role: 'user', content: '后面的事别交给后台' }]))
       .toContain(BACKGROUND_REFUSED_GUIDANCE);
+    expect(getSessionCommandCenterTurnRulesForPrompt('帮我算一下', [
+      { role: 'user', content: '别交给后台', isMeta: true },
+      { role: 'user', content: '别交给后台', visibility: 'rewound' },
+    ])).not.toContain(BACKGROUND_REFUSED_GUIDANCE);
     expect(getSessionCommandCenterTurnRulesForPrompt('交给后台做', [{ role: 'user', content: '别交给后台' }]))
       .not.toContain(BACKGROUND_REFUSED_GUIDANCE);
   });

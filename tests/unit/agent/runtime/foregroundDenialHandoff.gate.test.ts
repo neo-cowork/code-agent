@@ -1172,5 +1172,23 @@ describe('user declined background through settleForegroundToolDenial', () => {
     })).toBe('break');
     expect(getSessionCommandCenter().list(defaultCtx.sessionId)).toHaveLength(1);
     expect(assistantTexts(defaultCtx)).toEqual([BACKGROUND_HANDOFF_SENTENCE]);
+
+    const planBlockedCtx = prepare('把标题改成新的，别交给后台', {
+      sessionId: 'plan-exit-refusal',
+      maxToolCallRetries: 0,
+      control: ControlState.forTest({ planExitFallbackActive: true } as never),
+    });
+    const planBlockedDeps = buildDeps(planBlockedCtx);
+    const writeCall: ToolCall = { id: 'w-1', name: 'Write', arguments: { file_path: '/tmp/a.txt', content: 'x' } };
+    expect(await settleForegroundToolDenial({
+      ctx: planBlockedCtx as unknown as RuntimeContext,
+      contextAssembly: planBlockedDeps.contextAssembly as unknown as ContextAssembly,
+      guard: { toolCallRetryCount: 0 },
+      response: responseOf([writeCall]),
+      toolCalls: [writeCall],
+      planModeActive: () => true,
+    })).toBe('break');
+    expect(planBlockedDeps.injected.join('\n')).not.toContain(BACKGROUND_REFUSED_GUIDANCE);
+    expect(assistantTexts(planBlockedCtx)[0]).not.toBe(BACKGROUND_REFUSED_REPLY);
   });
 });

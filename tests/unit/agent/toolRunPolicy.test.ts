@@ -570,6 +570,10 @@ describe('toolRunPolicy', () => {
       expect(backgroundPreferenceOf('帮我查一下今天的新闻')).toBeNull();
       expect(backgroundPreferenceOf('导出管理后台数据，不要交给后台管理员')).toBeNull();
       expect(backgroundPreferenceOf('Summarize what we have done so far in this conversation.')).toBeNull();
+      expect(backgroundPreferenceOf('list the images in this conversation')).toBeNull();
+      expect(backgroundPreferenceOf('把之前在这个对话里做的表格发我')).toBeNull();
+      expect(backgroundPreferenceOf('不要在当前会话里处理')).toBeNull();
+      expect(backgroundPreferenceOf("don't do it in this conversation")).toBeNull();
 
       const fgZh = {
         foregroundToolFace: true,
@@ -580,6 +584,10 @@ describe('toolRunPolicy', () => {
       expect(canHandOffToBackground(fgZh)).toBe(false);
       expect(deniedToolRetryGuidance(fgZh)).toBe(BACKGROUND_REFUSED_GUIDANCE);
       expect(deniedToolFinalReply(fgZh)).toBe(BACKGROUND_REFUSED_REPLY);
+
+      // Non-foreground turns keep generic inability guidance even when prompt mentions refusal.
+      expect(deniedToolRetryGuidance({ ...fgZh, foregroundToolFace: false })).not.toBe(BACKGROUND_REFUSED_GUIDANCE);
+      expect(deniedToolFinalReply({ ...fgZh, foregroundToolFace: false })).not.toBe(BACKGROUND_REFUSED_REPLY);
 
       const fgEn = {
         ...fgZh,

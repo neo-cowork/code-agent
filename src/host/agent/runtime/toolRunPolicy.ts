@@ -98,15 +98,23 @@ function runtimeToolPolicy(ctx: RuntimeContext): RunToolPolicy {
   };
 }
 
+type PreferenceMessageLike = {
+  role: string;
+  content?: unknown;
+  isMeta?: boolean;
+  visibility?: string;
+  metadata?: { automation?: { automationId?: string } } | null;
+};
+
 function cleanUserMessageText(raw: string): string {
   return stripTelemetryRecoveryNoticeOrResidue(extractUserRequest(raw)).trim();
 }
 
-function realUserMessagesNewestFirst(ctx: RuntimeContext): string[] {
+function realUserMessagesNewestFirst(messages?: ReadonlyArray<PreferenceMessageLike>): string[] {
   const out: string[] = [];
-  const messages = ctx.messages ?? [];
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i];
+  const list = messages ?? [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const message = list[i];
     if (
       message.role !== 'user'
       || message.isMeta
@@ -119,21 +127,30 @@ function realUserMessagesNewestFirst(ctx: RuntimeContext): string[] {
   return out;
 }
 
-function userDeclinedBackground(ctx: RuntimeContext): boolean {
-  const runPrompt = ctx.turn?.runUserPrompt;
+export function hasUserDeclinedBackground(
+  runPrompt?: string,
+  messages?: ReadonlyArray<PreferenceMessageLike>,
+): boolean {
   if (runPrompt && !isBackgroundWakeMessage({ content: runPrompt })) {
     const current = backgroundPreferenceOf(cleanUserMessageText(runPrompt));
     if (current) return current === 'refused';
   }
-  for (const text of realUserMessagesNewestFirst(ctx)) {
+  for (const text of realUserMessagesNewestFirst(messages)) {
     const pref = backgroundPreferenceOf(text);
     if (pref) return pref === 'refused';
   }
   return false;
 }
 
+function userDeclinedBackground(ctx: RuntimeContext): boolean {
+  return hasUserDeclinedBackground(ctx.turn?.runUserPrompt, ctx.messages);
+}
+
 function canForegroundDelegateToBackground(ctx: RuntimeContext): boolean {
-  return ctx.foregroundToolFace === true && !ctx.unattendedTurn && !isToolDeniedForRun(ctx, 'delegate_task');
+  return ctx.foregroundToolFace === true
+    && !ctx.unattendedTurn
+    && !ctx.channelGuest
+    && !isToolDeniedForRun(ctx, 'delegate_task');
 }
 
 export function canHandOffToBackground(ctx: RuntimeContext): boolean {
@@ -145,7 +162,7 @@ export function canHandOffToBackground(ctx: RuntimeContext): boolean {
  * (channel reply rules, the guest note) ahead of <user_request>; that text must not decide it.
  */
 function repliesInChinese(ctx: RuntimeContext): boolean {
-  const raw = ctx.turn?.runUserPrompt || realUserMessagesNewestFirst(ctx)[0] || '';
+  const raw = ctx.turn?.runUserPrompt || realUserMessagesNewestFirst(ctx.messages)[0] || '';
   return (detectMessageLanguage(extractUserRequest(raw)) ?? readUiLanguage()) === 'zh';
 }
 
@@ -186,7 +203,7 @@ export function deniedToolRetryGuidance(ctx: RuntimeContext): string {
   const askDenied = ctx.unattendedTurn === true
     || ASK_USER_QUESTION_TOOL_NAMES.some((name) => isToolDeniedForRun(ctx, name));
   if (canHandOffToBackground(ctx)) return BACKGROUND_HANDOFF_GUIDANCE;
-  if (!ctx.unattendedTurn && !ctx.channelGuest && userDeclinedBackground(ctx)) {
+  if (canForegroundDelegateToBackground(ctx) && userDeclinedBackground(ctx)) {
     return BACKGROUND_REFUSED_GUIDANCE;
   }
   return getInabilityReplyGuidance(ctx.turn?.runUserPrompt ? inabilityGatePrompt(ctx) : currentTurnUserPrompt(ctx)) + '\n' + (askDenied

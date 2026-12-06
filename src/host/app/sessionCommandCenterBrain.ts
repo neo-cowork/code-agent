@@ -1,10 +1,11 @@
 import { BACKGROUND_HANDOFF_REPLY, BACKGROUND_REFUSED_GUIDANCE, DELEGATED_METHOD_REQUIREMENT } from '../services/commandCenter/delegationGuidance';
+import { hasUserDeclinedBackground } from '../agent/runtime/toolRunPolicy';
 import { resolveTurnToolFace } from '../agent/runtime/turnToolFace';
 import type { AppServiceRunOptions } from '../../shared/contract/appService';
 import type { AgentRunOptions } from '../research/types';
 import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS } from '../../shared/constants/sessionCommandCenter';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
-import { backgroundPreferenceOf, detectTaskFeatures } from '../prompts/systemReminders';
+import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
@@ -108,22 +109,6 @@ export function isMorningBriefSaveDraftReply(prompt: string): boolean {
  * （routes/agent.ts 的 config.systemPrompt）直接展开同一份块——见
  * shared/constants/sessionCommandCenter.ts 的警告：装配形状各异，判据与内容必须只有一份。
  */
-function isBackgroundRefusedForTurn(
-  prompt: string,
-  priorMessages?: NativeConnectorIntentInput['priorMessages'],
-): boolean {
-  const current = backgroundPreferenceOf(extractUserRequest(prompt).trim());
-  if (current) return current === 'refused';
-  const list = priorMessages ?? [];
-  for (let i = list.length - 1; i >= 0; i -= 1) {
-    const msg = list[i];
-    if (msg.role !== 'user' || typeof msg.content !== 'string') continue;
-    const pref = backgroundPreferenceOf(extractUserRequest(msg.content).trim());
-    if (pref) return pref === 'refused';
-  }
-  return false;
-}
-
 export function getSessionCommandCenterBrainContextForPrompt(
   prompt: string,
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
@@ -142,7 +127,7 @@ export function getSessionCommandCenterTurnRulesForPrompt(
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
 ): string[] {
   const rules = isMorningBriefSaveDraftReply(prompt) ? [MORNING_BRIEF_SAVE_DRAFT_CONTEXT] : [];
-  if (isBackgroundRefusedForTurn(prompt, priorMessages)) rules.push(BACKGROUND_REFUSED_GUIDANCE);
+  if (hasUserDeclinedBackground(prompt, priorMessages)) rules.push(BACKGROUND_REFUSED_GUIDANCE);
   const { isOneTurnFileDeliverable, isWordFileDeliverable } = detectTaskFeatures(prompt);
   if (isOneTurnFileDeliverable && isWordFileDeliverable) {
     const language = detectMessageLanguage(extractUserRequest(prompt));

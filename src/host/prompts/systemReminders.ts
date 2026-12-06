@@ -500,10 +500,10 @@ const BACKGROUND_REFUSAL_MENTION_RE = new RegExp([
   String.raw`(?:交给|交到)\s*后台${BACKGROUND_NOUN_EXCLUSION}`,
 ].join('|'), 'gi');
 const STAY_IN_FOREGROUND_RE = new RegExp([
-  String.raw`(?:(?:就|直接)\s*在\s*(?:这里|这儿)|(?:就\s*|直接\s*)?在\s*(?:这个|当前|本次)\s*(?:对话|会话|聊天)\s*里?)\s*(?:做|完成|处理|执行|跑|弄|办|算)(?![生饭菜客梦])`,
+  String.raw`(?:就|直接)\s*在\s*(?:这里|这儿|(?:这个|当前|本次)\s*(?:对话|会话|聊天)\s*里?)\s*(?:做|完成|处理|执行|跑)(?![的过生饭菜客梦])`,
   String.raw`\bright\s+here\s+in\s+this\s+(?:chat|conversation)\b`,
-  String.raw`(?<!\b(?:so\s+far|earlier|previously|above|before|already|discussed|mentioned|said)\s+)\bin\s+this\s+conversation\b`,
-].join('|'), 'i');
+  String.raw`\b(?:(?:do|run|handle|complete|finish|perform|execute|keep|solve|calculate|compute|answer|process|work\s+on)\s+(?:it|this|that|everything|the\s+\w+)?\s*(?:directly\s+|right\s+|just\s+)?|(?:directly|right\s+here|stay)\s+)in\s+this\s+(?:conversation|chat)\b`,
+].join('|'), 'gi');
 const BACKGROUND_NEGATION_RE = /不要|别|不用|不必|无需|不需要|不想|不许|禁止|勿|\b(?:don'?t|do not|never|not|no need to|without|instead of)\b/i;
 
 /**
@@ -535,7 +535,10 @@ export function backgroundPreferenceOf(message: string): 'requested' | 'refused'
   for (const m of message.matchAll(BACKGROUND_REFUSAL_MENTION_RE)) {
     if (isBackgroundClauseNegated(message, m.index ?? 0)) return 'refused';
   }
-  return STAY_IN_FOREGROUND_RE.test(message) ? 'refused' : null;
+  for (const m of message.matchAll(STAY_IN_FOREGROUND_RE)) {
+    if (!isBackgroundClauseNegated(message, m.index ?? 0)) return 'refused';
+  }
+  return null;
 }
 
 const hasAnyKeyword = (normalizedText: string, keywords: string[]): boolean =>
