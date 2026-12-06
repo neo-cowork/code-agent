@@ -19,11 +19,13 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
 import { backgroundParentOwnsChildNotice, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
 import type { BackgroundRunSettlementInput } from '../session/backgroundRunSettlement';
+import { formatSessionTaskDeliveryFailure } from '../../shared/constants/sessionCommandCenter';
+import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
 import { broadcastToRenderer } from '../platform';
 import { getSessionManager, notificationService } from '../services';
-import { resolveStoredRunTerminalConclusion } from './runTerminalConclusion';
+import { resolveStoredRunTerminalConclusion, type RunTerminalConclusion } from './runTerminalConclusion';
 import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
 import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
@@ -139,6 +141,12 @@ export function trackBackgroundRunGoalAbort(
  *    markCompleted，成功通知由 markCompleted 内发（research/auto-agent 成功形状，r4）。
  * 已被 task_complete 收过的条目被 running-guard 挡住，天然幂等。
  */
+export function formatRunTerminalConclusionFailure(conclusion: RunTerminalConclusion): string | undefined {
+  return formatSessionTaskDeliveryFailure(conclusion.detail, resolveSessionTaskResultLocale())
+    ?? conclusion.detail
+    ?? conclusion.code;
+}
+
 export interface BackgroundRunTerminalCloseResult {
   settlementInput: BackgroundRunSettlementInput;
   inBackground: boolean;
@@ -162,7 +170,7 @@ export async function closeBackgroundRunAtTerminal(
     ? await resolveStoredRunTerminalConclusion(sessionId, runId, 'closeBackgroundRunAtTerminal')
     : { status: 'completed' as const };
   const conclusionError = conclusion.status === 'error'
-    ? { status: 'error' as const, errorMessage: conclusion.detail ?? conclusion.code }
+    ? { status: 'error' as const, errorMessage: formatRunTerminalConclusionFailure(conclusion) }
     : undefined;
   const settlementInput = options.settlementInput ?? (eventType === 'agent_cancelled'
     ? { status: 'interrupted' as const }

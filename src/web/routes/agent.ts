@@ -81,7 +81,7 @@ import { takeApprovedRmLeftovers } from '../../host/session/approvedRmSettlement
 import { recordUnfinishedRmSettlementTargets } from '../../host/tools/modules/shell/unfinishedRmSettlementTargets';
 import { settleOrHoldBackgroundRun } from '../../host/session/backgroundSettlementHold';
 import { resolveStoredRunTerminalConclusion } from '../../host/task/runTerminalConclusion';
-import { closeBackgroundRunAtTerminal, notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
+import { closeBackgroundRunAtTerminal, formatRunTerminalConclusionFailure, notifyForegroundTaskComplete } from '../../host/task/backgroundTaskTerminal';
 import { getProjectSourceTrustFailureMarker, ProjectSourceTrustError } from '../../host/services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker, getModelUsageLimitFailureMarker } from '../../host/model/errorClassifier';
 import { AgentRunEventCollector } from './agentRunEventCollector';
@@ -1824,7 +1824,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         errorMessage: typeof errorData?.message === 'string'
           ? errorData.message
           : terminalConclusion.status === 'error'
-            ? terminalConclusion.detail ?? terminalConclusion.code
+            ? formatRunTerminalConclusionFailure(terminalConclusion)
             : undefined,
         errorCode: typeof errorData?.code === 'string' ? errorData.code : terminalConclusion.code,
       });
