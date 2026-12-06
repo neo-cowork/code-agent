@@ -9,6 +9,7 @@ interface FollowUpRow {
   role_id: string | null;
   subject: string | null;
   nudge_draft: string | null;
+  nudged_at: number | null;
   counterparty: string | null;
   promise: string | null;
   due_date: string | null;
@@ -126,7 +127,14 @@ export function markFollowUpReceipt(id: string, kind: 'tracking' | 'reply', at: 
 export function readMailboxFollowUp(sessionId: string, id: string): MailboxFollowUpView | null {
   const row = db().prepare('SELECT * FROM mailbox_follow_ups WHERE id = ? AND session_id = ?')
     .get(id, sessionId) as FollowUpRow | undefined;
-  return row ? { status: row.status, counterparty: row.counterparty, promise: row.promise, dueDate: row.due_date, nudgeDraft: row.nudge_draft } : null;
+  return row ? {
+    status: row.status,
+    counterparty: row.counterparty,
+    promise: row.promise,
+    dueDate: row.due_date,
+    nudgeDraft: row.nudge_draft,
+    reminded: row.nudged_at !== null,
+  } : null;
 }
 
 export function updateMailboxFollowUp(
@@ -149,7 +157,7 @@ export function updateMailboxFollowUp(
   } else {
     db().prepare(`
       UPDATE mailbox_follow_ups SET due_date = ?, updated_at = ?
-      WHERE id = ? AND session_id = ? AND status = 'open'
+      WHERE id = ? AND session_id = ? AND ${awaitingNudge}
     `).run(change.dueDate, updatedAt ?? Date.now(), id, sessionId);
   }
   return readMailboxFollowUp(sessionId, id);

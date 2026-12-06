@@ -33,7 +33,7 @@ describe.each([
     closed: '已标记为收到，不再跟进。',
   },
 ])('mailbox due card in $locale', ({ locale, copy, copied, received, promise, party, nudgeDraft, missing, closed }) => {
-  const item = { dueDate: '2026-12-08', counterparty: party, promise, status: 'open', nudgeDraft };
+  const item = { dueDate: '2026-12-08', counterparty: party, promise, status: 'open', nudgeDraft, reminded: true };
 
   beforeEach(() => {
     state.language = locale;
@@ -59,6 +59,13 @@ describe.each([
     expect(await screen.findByText(missing)).toBeDefined();
     expect(screen.queryByRole('button', { name: copy })).toBeNull();
     expect(screen.getByRole('button', { name: received })).toBeDefined();
+  });
+
+  it('keeps the tracked date fixed once the one reminder has been issued', async () => {
+    render(<MailboxFollowUpCard receipt={{ id, kind: 'tracking' }} sessionId={sessionId} />);
+    expect(await screen.findByText(locale === 'zh' ? '已发出到期提醒。' : 'Reminder sent.')).toBeDefined();
+    expect(screen.queryByRole('button', { name: locale === 'zh' ? '修改日期' : 'Change date' })).toBeNull();
+    expect(screen.getByRole('button', { name: locale === 'zh' ? '停止跟进' : 'Stop tracking' })).toBeDefined();
   });
 
   it('shows the closed state after Received', async () => {

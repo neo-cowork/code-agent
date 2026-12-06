@@ -942,6 +942,8 @@ describe('mailbox Cc follow-ups', () => {
 
     const request = { id: item.id, sessionId: item.session_id };
     expect(await action('mailboxFollowUpGet', request)).toMatchObject({ success: true, data: { nudgeDraft: draft } });
+    expect(await action('mailboxFollowUpChangeDate', { ...request, dueDate: '2026-02-02' }))
+      .toMatchObject({ success: true, data: { dueDate, reminded: true } });
     expect(await action('mailboxFollowUpReceived', request)).toMatchObject({ success: true, data: { status: 'closed' } });
     expect(state.db!.prepare('SELECT closed_reason, reply_receipt_at FROM mailbox_follow_ups WHERE id = ?').get(item.id))
       .toEqual({ closed_reason: 'reply', reply_receipt_at: Date.now() });

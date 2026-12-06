@@ -34,10 +34,15 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
     if (kind === 'reply') return;
     let current = true;
     let closed = false;
+    let reminded = false;
     let updated = false;
     void ipcService.invokeDomain<MailboxFollowUpView | null>(IPC_DOMAINS.CONNECTOR, 'mailboxFollowUpGet', { id, sessionId })
       .then((result) => {
-        if (current && !updated) setItem(result && closed ? { ...result, status: 'closed' } : result);
+        if (current && !updated) setItem(result && {
+          ...result,
+          status: closed ? 'closed' : result.status,
+          reminded: reminded || result.reminded,
+        });
       }, () => {
         if (current && !updated) setItem(null);
       });
@@ -46,7 +51,8 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
       if (detail.id !== id || detail.sessionId !== sessionId || (closed && detail.item.status === 'open')) return;
       updated = true;
       closed = detail.item.status === 'closed';
-      setItem(detail.item);
+      reminded ||= detail.item.reminded;
+      setItem({ ...detail.item, reminded });
       setDraft(null);
       setSaveFailed(false);
     };
@@ -55,9 +61,16 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
       IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE,
       (payload: { sessionId?: string; message?: Message }) => {
         const marker = payload.message?.metadata?.mailboxFollowUp;
-        if (payload.sessionId !== sessionId || marker?.id !== id || marker.kind !== 'reply') return;
-        closed = true;
-        setItem((previous) => previous && { ...previous, status: 'closed' });
+        if (payload.sessionId !== sessionId || marker?.id !== id) return;
+        if (marker.kind === 'reply') {
+          closed = true;
+          setItem((previous) => previous && { ...previous, status: 'closed' });
+        } else if (marker.kind === 'due') {
+          reminded = true;
+          setItem((previous) => previous && { ...previous, reminded: true });
+        } else {
+          return;
+        }
         setDraft(null);
         setSaveFailed(false);
       },
@@ -136,7 +149,8 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
   }
   const summary = item.status === 'closed' ? copy.closed
     : item.status === 'deleted' ? copy.stopped
-      : item.dueDate ? copy.tracking : copy.noDate;
+      : item.reminded ? copy.reminded
+    : item.dueDate ? copy.tracking : copy.noDate;
   return (
     <section aria-label={copy.title} data-testid="mailbox-follow-up-card"
       className="space-y-2 rounded-lg border border-border p-3 text-sm">
@@ -148,7 +162,7 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
       </dl>
       {item.status === 'open' && (
         <div className="flex flex-wrap items-center gap-2">
-          {draft === null ? (
+          {!item.reminded && (draft === null ? (
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => setDraft(item.dueDate ?? '')}>
               {item.dueDate ? copy.changeDate : copy.setDate}
             </Button>
@@ -160,7 +174,7 @@ export function MailboxFollowUpCard({ receipt, sessionId }: {
                 onClick={() => void update('mailboxFollowUpChangeDate', draft)}>{copy.save}</Button>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(null)}>{copy.cancel}</Button>
             </>
-          )}
+          ))}
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void update('mailboxFollowUpStop')}>{copy.stop}</Button>
         </div>
       )}

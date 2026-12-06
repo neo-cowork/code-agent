@@ -3,6 +3,7 @@ export interface MailboxFollowUpView {
   promise: string | null;
   dueDate: string | null;
   nudgeDraft: string | null;
+  reminded: boolean;
   status: 'open' | 'closed' | 'deleted';
 }
 
