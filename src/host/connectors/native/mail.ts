@@ -27,7 +27,7 @@ function runMailScript(
   lines: string[],
   options?: { permissionTarget?: string; timeoutMs?: number },
 ): Promise<string> {
-  const next = mailScriptChain.then(() => runAppleScript(lines, options));
+  const next = mailScriptChain.then(() => (options ? runAppleScript(lines, options) : runAppleScript(lines)));
   mailScriptChain = next.then(() => undefined, () => undefined);
   return next;
 }
