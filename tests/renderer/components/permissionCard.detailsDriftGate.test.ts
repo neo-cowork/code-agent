@@ -23,10 +23,13 @@ const EXEMPT_CONTRACT_DETAIL_KEYS: Record<string, string> = {
   commandGrantTarget: 'read directly from sourceRequest.details.commandGrantTarget in PermissionCard.tsx',
   grantEligible: 'host-only auto-approval eligibility flag; not rendered on the approval card',
   filePath: 'local details.filePath is populated from request.details.path; contract filePath is not copied',
-  replyDestination: 'suspected silent drop (reply_to_event card): no renderer consumer; the card never names the target chat',
-  replyText: 'suspected silent drop (reply_to_event card): no renderer consumer; the card never shows the reply body',
   oldContent: 'ACP file-write duplicate of preview.before, which RequestDetails renders as the diff; no direct consumer',
   newContent: 'ACP file-write duplicate of preview.after, which RequestDetails renders as the diff; no direct consumer',
+  // ponytail: the rows below park known card gaps: the host sends these keys and no renderer code reads them.
+  // Upgrade path: map the key in normalizePermissionRequest and render it, then delete its row; the
+  // stale-exemption assertion fails until the row is gone.
+  replyDestination: 'suspected silent drop (reply_to_event card): no renderer consumer; the card never names the target chat',
+  replyText: 'suspected silent drop (reply_to_event card): no renderer consumer; the card never shows the reply body',
   description: 'suspected silent drop (live card): Bash step summary; only the host parked-approval displayAction uses it',
 };
 
