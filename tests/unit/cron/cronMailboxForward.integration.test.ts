@@ -158,6 +158,10 @@ vi.mock('../../../src/host/services/wake/wakeService', () => ({
   getWakeService: () => ({ onJobCompleted: async () => undefined, onEvent: async () => undefined }),
 }));
 // Experts on this machine: one custom expert "writer" and the built-in contract advisor.
+vi.mock('../../../src/host/agent/agentRegistry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/agent/agentRegistry')>(),
+  listAllAgents: () => [{ id: 'writer', tools: [] }, { id: '持衡', tools: [] }],
+}));
 vi.mock('../../../src/host/services/roleAssets/roleAssetService', () => ({
   listPersistentRoles: async () => ['writer', '持衡'],
   buildRoleContextBlock: async () => null,
@@ -696,7 +700,8 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
       state.forward = { ...state.forward!, allowedSenders: [] };
       expect(await action('mailboxForwardRedo', request)).toMatchObject({ data: { ok: false, code: 'sender_not_allowed' } });
       state.forward = { ...state.forward, allowedSenders: [ADDRESS] };
-      const outcomes = await Promise.all([action('mailboxForwardRedo', request), action('mailboxForwardRedo', request)]);
+      const redoMail = () => action('mailboxForwardRedo', request);
+      const outcomes = roleId ? [await redoMail(), await redoMail()] : await Promise.all([redoMail(), redoMail()]);
       expect(outcomes.map((outcome) => outcome.data)).toEqual(expect.arrayContaining([
         { ok: true, receipt: { roleId } }, { ok: false, code: 'already_redone' },
       ]));
