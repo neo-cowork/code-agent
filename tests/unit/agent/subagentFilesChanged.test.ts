@@ -116,7 +116,7 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe.sequential('SubagentExecutor.execute filesChanged', () => {
+describe('SubagentExecutor.execute filesChanged', { concurrent: false }, () => {
   it('records real written paths across turns, each path once (a repeated or rejected write adds nothing)', async () => {
     const a = path.join(cwd, 'kickoff.md');
     const b = path.join(cwd, 'risks.md');

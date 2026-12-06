@@ -11,7 +11,7 @@ Agent Neo 的主产品是一个本地优先的桌面应用。仓库里同时保�
 | 桌面主产品 | `src/`、`src-tauri/` | 应用主体、前端界面、后端主进程、Tauri 桌面外壳 |
 | 本地桥和复用包 | `packages/` | 本地 bridge、评测 harness 等可以独立维护的子包 |
 | 官网和更新服务 | `vercel-api/`、`public/code-agent/` | 下载页、更新 API、控制面 API |
-| 管理后台 | `admin-console/` | 读取 telemetry、错误、反馈，用于定位外部分发后的问题 |
+| 应用内管理后台 | `src/renderer/components/features/settings/admin/`、`src/host/services/admin/` | 读取 telemetry、错误、反馈，用于定位外部分发后的问题；入口是 app 的 Settings > Admin 组（admin-only） |
 | 数据库和云函数 | `supabase/` | 迁移、RLS、函数 |
 | 浏览器扩展 | `extension/`、`resources/browser-relay-extension/` | 浏览器侧辅助能力 |
 | 评测和样本 | `benchmarks/`、`packages/eval-harness/`、`tests/eval/` | 外部 benchmark、评测框架、评测相关测试 |
@@ -24,7 +24,7 @@ Agent Neo 的主产品是一个本地优先的桌面应用。仓库里同时保�
 当前采用“一个根应用 + 多个配套工程”的组织方式，根 `package.json` 是 Agent Neo 主应用的构建入口，暂未启用 npm workspaces。
 
 - `src/`、`src-tauri/` 属于主应用。
-- `admin-console/` 是独立部署的管理应用，有自己的 `package.json`。
+- Settings > Admin 管理组属于主应用：renderer 在 `src/renderer/components/features/settings/admin/`，host 服务在 `src/host/services/admin/`。
 - `packages/bridge/`、`packages/eval-harness/` 是独立维护的复用包。
 - `vercel-api/`、`supabase/` 是部署和数据基础设施，不作为根应用源码子目录。
 

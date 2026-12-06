@@ -43,6 +43,8 @@ const state = vi.hoisted(() => ({
   sessions: [] as Array<{ action: { roleId?: string }; mailForward?: CronMailForwardRoute }>,
   roleContext: [] as Array<string | undefined>,
   extract: vi.fn(),
+  realAutomation: false,
+  notifyDue: vi.fn(() => true),
   orchestrator: {
     setExecutionTopology: () => undefined,
     sendMessage: null as unknown as ReturnType<typeof import('vitest')['vi']['fn']>,
@@ -88,6 +90,9 @@ vi.mock('../../../src/host/connectors/registry', () => ({
         }
         if (action === 'read_message') {
           const mail = state.inbox.find((item) => item.uid === args.uid);
+          const identity = args.identity as { account: string; uidValidity: number; senderAddress: string } | undefined;
+          if (!mail || (identity && (identity.account !== state.address || identity.uidValidity !== state.uidValidity
+            || !mail.from.includes(identity.senderAddress)))) throw new Error('TEST_MAIL_MISSING');
           const dir = String(args.attachmentDir);
           const attachments = [];
           if (mail?.pdf && args.saveAttachments !== false) {
@@ -95,7 +100,7 @@ vi.mock('../../../src/host/connectors/registry', () => ({
             fs.writeFileSync(file, '%PDF-1.4 hermetic contract');
             attachments.push({ name: 'contract.pdf', path: file, bytes: 26 });
           }
-          return { data: { uid: args.uid, text: mail?.body ?? '', attachments, skipped: [] } };
+          return { data: { uid: args.uid, subject: mail.subject, text: mail.body ?? '', attachments, skipped: [] } };
         }
         throw new Error(`unexpected mailbox action ${action}`);
       },
@@ -112,6 +117,9 @@ vi.mock('../../../src/host/services/core/databaseService', async () => {
     getDatabase: () => ({
       getDb: () => state.db,
       addMessage: (id: string, message: Message) => new SessionRepository(state.db!).addMessage(id, message),
+      getMessageById: (id: string, messageId: string) => new SessionRepository(state.db!).getMessageById(id, messageId),
+      updateMessage: (id: string, message: Partial<Message>, sessionId?: string) =>
+        new SessionRepository(state.db!).updateMessage(id, message, sessionId),
       listRecordedWorkingDirectories: () => [],
       getSession: (id: string, options?: { includeDeleted?: boolean }) => new SessionRepository(state.db!).getSession(id, options),
     }),
@@ -142,18 +150,25 @@ vi.mock('../../../src/host/services/core/configService', () => {
   };
 });
 vi.mock('../../../src/host/services/serviceRegistry', () => ({ getServiceRegistry: () => ({ register: () => undefined }) }));
-vi.mock('../../../src/host/services/sessionAutomation', () => ({
-  getSessionAutomationService: () => ({
-    recordCreated: async () => undefined, recordEvent: async () => true, getBySourceRef: () => null, upsert: () => undefined,
-  }),
-}));
+vi.mock('../../../src/host/services/sessionAutomation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/host/services/sessionAutomation')>();
+  return {
+    getSessionAutomationService: () => state.realAutomation ? actual.getSessionAutomationService() : {
+      recordCreated: async () => undefined, recordEvent: async () => true, getBySourceRef: () => null, upsert: () => undefined,
+    },
+  };
+});
 vi.mock('../../../src/host/services/infra/notificationService', () => ({
-  notificationService: { notifyTaskComplete: () => undefined, notifyNeedsInput: () => undefined },
+  notificationService: { notifyTaskComplete: () => undefined, notifyNeedsInput: () => undefined, notifyMailboxFollowUpDue: state.notifyDue },
 }));
 vi.mock('../../../src/host/services/wake/wakeService', () => ({
   getWakeService: () => ({ onJobCompleted: async () => undefined, onEvent: async () => undefined }),
 }));
 // Experts on this machine: one custom expert "writer" and the built-in contract advisor.
+vi.mock('../../../src/host/agent/agentRegistry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/agent/agentRegistry')>(),
+  listAllAgents: () => [{ id: 'writer', tools: [] }, { id: '持衡', tools: [] }],
+}));
 vi.mock('../../../src/host/services/roleAssets/roleAssetService', () => ({
   listPersistentRoles: async () => ['writer', '持衡'],
   buildRoleContextBlock: async () => null,
@@ -166,10 +181,10 @@ vi.mock('../../../src/host/cron/cronAgentRoleContext', () => ({
 }));
 vi.mock('../../../src/host/model/adapters/aiSdkAdapter', () => ({ inferenceViaAiSdk: state.extract }));
 vi.mock('../../../src/host/cron/cronReceiptThread', () => ({
-  ensureCronReceiptThread: async () => {
+  ensureCronReceiptThread: async ({ title }: { title: string }) => {
     state.db!.prepare(`INSERT OR IGNORE INTO sessions
       (id, title, model_provider, model_name, created_at, updated_at)
-      VALUES ('expert-thread', 'Writer', 'xiaomi', 'fixture-model', ?, ?)`).run(Date.now(), Date.now());
+      VALUES ('expert-thread', ?, 'xiaomi', 'fixture-model', ?, ?)`).run(title, Date.now(), Date.now());
     return 'expert-thread';
   },
 }));
@@ -208,6 +223,7 @@ vi.mock('../../../src/host/task', () => ({
   }),
 }));
 
+import { trackMailboxFollowUp } from '../../../src/host/cron/cronMailboxFollowUp';
 import { getCronService } from '../../../src/host/cron/cronService';
 import { saveMailboxForwardCard } from '../../../src/host/cron/cronMailboxForwardJob';
 import { mailboxForwardCopy } from '../../../src/shared/i18n/mailboxForward';
@@ -235,6 +251,17 @@ const executions = (jobId: string) => state.db!.prepare('SELECT * FROM cron_exec
 const forwardLogs = () => state.logs.filter((line) => line.includes('mail-forward'));
 const promptOf = (call: number) => String(state.orchestrator.sendMessage.mock.calls[call]?.[0] ?? '');
 const blockOf = (prompt: string) => prompt.slice(prompt.lastIndexOf(`<${TAG}>`), prompt.lastIndexOf(`</${TAG}>`) + TAG.length + 3);
+
+async function action(name: string, payload: unknown): Promise<IPCResponse> {
+  const { registerConnectorHandlers } = await import('../../../src/host/ipc/connector.ipc');
+  const { installDomainRoutes } = await import('../../../src/host/ipc/domainRoutes/registry');
+  const routes = registerConnectorHandlers.routes;
+  let invoke!: (event: unknown, request: IPCRequest) => Promise<IPCResponse>;
+  installDomainRoutes({
+    handle: (_channel, handler) => { invoke = handler as typeof invoke; },
+  }, routes, { getConfigService: () => null, broadcast: async () => undefined });
+  return invoke({}, { action: name, payload, requestId: 'mailbox-test' });
+}
 
 let neoSentMessageId = '';
 let smtpServer: SMTPServer | null = null;
@@ -315,6 +342,8 @@ beforeEach(async () => {
   state.ignoreSinceUid = false;
   state.forward = undefined;
   state.logs = [];
+  state.realAutomation = false;
+  state.notifyDue.mockClear();
   state.connectorCalls = [];
   state.mailboxConnected = true;
   state.smtpMessages = [];
@@ -652,6 +681,68 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     }
   });
 
+  it.each([null, '持衡'])('redoes the same mail once through connector IPC for role %j', async (roleId) => {
+    const roleDir = path.join(process.env.CODE_AGENT_DATA_DIR!, 'roles', 'writer');
+    fs.mkdirSync(roleDir, { recursive: true });
+    fs.writeFileSync(path.join(roleDir, 'BOUNDARIES.json'), JSON.stringify({ disallowExternalSending: true }));
+    try {
+      const jobId = await enable({ defaultRoleId: 'writer', replyWithResult: true });
+      await seed();
+      state.inbox.push(mail(4, 'Summarize the signed agreement', { body: 'Summarize the signed agreement.', pdf: true }));
+      await nextPoll();
+      await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+      await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed']));
+      const [original] = executions(jobId);
+      const sessionId = original.session_id!;
+      const notice = state.db!.prepare("SELECT id, metadata FROM messages WHERE session_id = ? AND json_extract(metadata, '$.mailForwardReplyWithheld') = 1")
+        .get(sessionId) as { id: string; metadata: string };
+      expect(JSON.parse(notice.metadata).mailForwardReference).toEqual({
+        jobId, account: ADDRESS, mailbox: 'INBOX', uid: 4, uidValidity: UID_VALIDITY, senderAddress: ADDRESS,
+      });
+      const request = { sessionId, messageId: notice.id, roleId };
+      expect(await action('mailboxForwardRedo', { ...request, sessionId: 'other-session' }))
+        .toMatchObject({ data: { ok: false, code: 'mail_missing' } });
+      expect(await action('mailboxForwardRedo', { ...request, roleId: 'writer' }))
+        .toMatchObject({ data: { ok: false, code: 'expert_cannot_send' } });
+      state.uidValidity += 1;
+      expect(await action('mailboxForwardRedo', request)).toMatchObject({ data: { ok: false, code: 'mail_missing' } });
+      state.uidValidity = UID_VALIDITY;
+      state.forward = { ...state.forward!, allowedSenders: [] };
+      expect(await action('mailboxForwardRedo', request)).toMatchObject({ data: { ok: false, code: 'sender_not_allowed' } });
+      state.forward = { ...state.forward, allowedSenders: [ADDRESS] };
+      const redoMail = () => action('mailboxForwardRedo', request);
+      const outcomes = roleId ? [await redoMail(), await redoMail()] : await Promise.all([redoMail(), redoMail()]);
+      expect(outcomes.map((outcome) => outcome.data)).toEqual(expect.arrayContaining([
+        { ok: true, receipt: { roleId } }, { ok: false, code: 'already_redone' },
+      ]));
+      await vi.advanceTimersByTimeAsync(BATCH_MS + 2 * RUN_GAP_MS + 1);
+      await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed', 'completed']));
+      const [unchanged, redo] = executions(jobId);
+      expect(unchanged).toEqual(original);
+      expect(redo.session_id).not.toBe(sessionId);
+      expect(JSON.parse(redo.trigger_json).eventIds).toEqual([`${keyOf(4)}#redo`]);
+      expect(state.sessions[1].mailForward).toMatchObject({
+        replyTo: ADDRESS,
+        inputFiles: [expect.stringMatching(/contract\.pdf$/)],
+      });
+      expect(state.sessions[1].mailForward?.roleId).toBe(roleId ?? undefined);
+      expect(state.sessions[1].mailForward?.replyWithheld).toBeUndefined();
+      expect(state.sessions[1].mailForward?.workingDirectory).not.toBe(state.sessions[0].mailForward?.workingDirectory);
+      expect(state.orchestrator.sendMessage.mock.calls[1][2].toolScope.allowedConnectorIds).toEqual(['mail']);
+      expect(state.orchestrator.sendMessage.mock.calls[1][2]).not.toHaveProperty('autoApproveRules');
+      expect(promptOf(1)).toContain('用户批准后才真正发出');
+      await getCronService().shutdown();
+      await getCronService().initialize();
+      expect(await action('mailboxForwardRedoGet', request)).toMatchObject({ data: { roleId } });
+      expect(await action('mailboxForwardRedo', request)).toMatchObject({ data: { ok: false, code: 'already_redone' } });
+      expect(forwardLogs().filter((line) => line.includes('redo enqueued'))).toEqual([
+        `INFO mail-forward redo enqueued session=${sessionId} role=${roleId ?? 'none'}`,
+      ]);
+    } finally {
+      fs.rmSync(roleDir, { recursive: true, force: true });
+    }
+  });
+
   it("the automation's stored name and standing prompt follow a UI language switch", async () => {
     const jobId = await enable();
     await seed();
@@ -705,6 +796,8 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     expect(executions(jobId)).toEqual([]);
 
     state.logs = [];
+  state.realAutomation = false;
+  state.notifyDue.mockClear();
     expect(await enable()).toBe(jobId);
     await vi.advanceTimersByTimeAsync(CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS);
     await vi.waitFor(() => expect(forwardLogs().some((line) => line.includes('mail-forward seeded'))).toBe(true));
@@ -721,6 +814,12 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
 
 
 describe('mailbox Cc follow-ups', () => {
+  const dueDate = '2026-01-02';
+  const draft = '您好，想跟进您答应在 2026-01-02 提供的新版报价单。请问何时方便发给我？谢谢！';
+  const dueLogs = () => state.logs.filter((line) => line.includes('mail-follow-up due id='));
+  const review = () => state.db!.prepare('SELECT config_json FROM session_automations WHERE config_json LIKE ?').pluck()
+    .all('%mailboxFollowUpDue%').map((value) => JSON.parse(String(value)).pendingReview);
+  const dueCards = () => state.db!.prepare("SELECT count(*) FROM messages WHERE id LIKE 'mail-follow-up:%:due'").pluck().get();
   const supplier = 'supplier@example.invalid';
   const followUps = () => state.db!.prepare('SELECT id, session_id, role_id, counterparty, promise, due_date, status, closed_reason FROM mailbox_follow_ups').all();
   const receipts = () => state.db!.prepare("SELECT content FROM messages WHERE session_id = 'expert-thread' ORDER BY timestamp").pluck().all();
@@ -731,16 +830,6 @@ describe('mailbox Cc follow-ups', () => {
     await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
   }
 
-  async function action(name: string, payload: unknown): Promise<IPCResponse> {
-    const { registerConnectorHandlers } = await import('../../../src/host/ipc/connector.ipc');
-    const { installDomainRoutes } = await import('../../../src/host/ipc/domainRoutes/registry');
-    const routes = registerConnectorHandlers.routes;
-    let invoke!: (event: unknown, request: IPCRequest) => Promise<IPCResponse>;
-    installDomainRoutes({
-      handle: (_channel, handler) => { invoke = handler as typeof invoke; },
-    }, routes, { getConfigService: () => null, broadcast: async () => undefined });
-    return invoke({}, { action: name, payload, requestId: 'follow-up-test' });
-  }
 
   it('① keeps a whitelisted To delivery as a task and tracks a Cc-only delivery without creating a task', async () => {
     const jobId = await enable({ defaultRoleId: 'writer' });
@@ -752,6 +841,9 @@ describe('mailbox Cc follow-ups', () => {
     await vi.waitFor(() => expect(executions(jobId)).toHaveLength(1));
     expect(executions(jobId)[0].trigger_json).toContain(keyOf(5));
     expect(followUps()).toMatchObject([{ role_id: 'writer', status: 'open' }]);
+    expect(state.db!.prepare(`
+      SELECT s.title FROM sessions s JOIN mailbox_follow_ups f ON f.session_id = s.id WHERE f.role_id = ?
+    `).pluck().get('writer'), 'the first Cc receipt seeds the expert thread with its role ID').toBe('writer');
     expect(state.sessions).toHaveLength(1);
     expect(state.extract).toHaveBeenCalledTimes(1);
   });
@@ -760,6 +852,8 @@ describe('mailbox Cc follow-ups', () => {
     await enable({ defaultRoleId: 'writer' });
     await seed();
     await arrive(mail(4, 'Supplier quote', { to: [supplier], cc: [ADDRESS] }));
+    expect(state.db!.prepare('SELECT subject, counterparty_addresses FROM mailbox_follow_ups').get())
+      .toEqual({ subject: 'Supplier quote', counterparty_addresses: JSON.stringify([supplier]) });
     const [item] = followUps() as Array<{ id: string; session_id: string }>;
     expect(item).toMatchObject({ counterparty: '供应商', promise: '新版报价单', due_date: '2026-12-05', status: 'open' });
     expect(receipts()).toEqual(['记下了。如果到时还没有回复，我会提醒你。']);
@@ -883,4 +977,91 @@ describe('mailbox Cc follow-ups', () => {
     expect(receipts()).toContain('记下了。邮件里没有找到明确的日期，请设置跟进日期。');
     expect(state.logs).toContain('WARN mail-follow-up extraction failed uid=4 reason=invalid-model-output');
   });
+
+  it('stores the original subject and excludes the expert mailbox from mixed To headers at record time', async () => {
+    const original = mail(4, 'Original quote subject', { to: [supplier.toUpperCase(), ADDRESS.toUpperCase()], cc: [ADDRESS] });
+    await trackMailboxFollowUp({
+      mail: { ...original, dateMs: Date.now() },
+      account: ADDRESS, eventKey: keyOf(4), senderAddress: ADDRESS,
+      readBody: async () => 'The supplier will send the revised quote.', now: Date.now(), isCurrent: () => true,
+    });
+    expect(state.db!.prepare('SELECT subject, counterparty_addresses FROM mailbox_follow_ups').get())
+      .toEqual({ subject: original.subject, counterparty_addresses: JSON.stringify([supplier]) });
+    expect(state.db!.prepare('SELECT title FROM sessions').pluck().get()).toBe('邮件跟进');
+  });
+
+  it('reminds on the due day, skips tomorrow, closed, stopped and undated items, and does not repeat on the second poll', async () => {
+    state.realAutomation = true;
+    vi.setSystemTime(new Date(2026, 0, 2, 12));
+    await enable({ defaultRoleId: 'writer' });
+    await seed();
+    await arrive(...[4, 5, 6, 7, 8].map((uid) => mail(uid, `Quote ${uid}`, { to: [supplier], cc: [ADDRESS] })));
+    const set = state.db!.prepare('UPDATE mailbox_follow_ups SET due_date = ?, status = ? WHERE event_key = ?');
+    set.run(dueDate, 'open', keyOf(4));
+    set.run('2026-01-03', 'open', keyOf(5));
+    set.run(dueDate, 'closed', keyOf(6));
+    set.run(dueDate, 'deleted', keyOf(7));
+    set.run(null, 'open', keyOf(8));
+    state.extract.mockResolvedValue({ type: 'text', content: draft });
+    await nextPoll();
+    expect(dueLogs()).toHaveLength(1);
+    expect(state.notifyDue).toHaveBeenCalledTimes(1);
+    const [item] = followUps() as Array<{ id: string; session_id: string }>;
+    expect(review()).toMatchObject([{ resultSessionId: item.session_id, mailboxFollowUpDue: { day: dueDate, items: [{ id: item.id }] } }]);
+    expect(dueCards()).toBe(1);
+    expect(state.extract.mock.lastCall?.[1]).toEqual([]);
+    expect(state.extract.mock.lastCall?.[0][1].content).toContain('"subject":"Quote 4"');
+    await nextPoll();
+    expect(dueLogs(), 'second poll did not remind again').toHaveLength(1);
+    expect(state.notifyDue).toHaveBeenCalledTimes(1);
+
+    const request = { id: item.id, sessionId: item.session_id };
+    expect(await action('mailboxFollowUpGet', request)).toMatchObject({ success: true, data: { nudgeDraft: draft } });
+    expect(await action('mailboxFollowUpChangeDate', { ...request, dueDate: '2026-02-02' }))
+      .toMatchObject({ success: true, data: { dueDate, reminded: true } });
+    expect(await action('mailboxFollowUpReceived', request)).toMatchObject({ success: true, data: { status: 'closed' } });
+    expect(state.db!.prepare('SELECT closed_reason, reply_receipt_at FROM mailbox_follow_ups WHERE id = ?').get(item.id))
+      .toEqual({ closed_reason: 'reply', reply_receipt_at: Date.now() });
+    await nextPoll();
+    expect(state.db!.prepare("SELECT count(*) FROM messages WHERE id = ?").pluck().get(`mail-follow-up:${item.id}:reply`)).toBe(0);
+  });
+
+  it('reminds legacy rows on the seeding poll and retains the stamp across a SQLite reopen and service restart', async () => {
+    state.realAutomation = true;
+    vi.setSystemTime(new Date(2026, 0, 2, 12));
+    const jobId = await enable({ defaultRoleId: 'writer' });
+    await seed();
+    await arrive(mail(4, 'Original subject', { to: [supplier.toUpperCase()], cc: [ADDRESS] }));
+    const file = path.join(state.dataDir, 'follow-up-restart.sqlite');
+    await getCronService().shutdown();
+    state.db!.prepare('DELETE FROM cron_mail_watermarks WHERE job_id = ?').run(jobId);
+    state.db!.prepare('UPDATE mailbox_follow_ups SET due_date = ?').run(dueDate);
+    for (const column of ['subject', 'counterparty_addresses', 'nudged_at', 'nudge_draft']) {
+      state.db!.exec(`ALTER TABLE mailbox_follow_ups DROP COLUMN ${column}`);
+    }
+    fs.writeFileSync(file, state.db!.serialize());
+    state.db!.close();
+    state.db = new Database(file);
+    applySchema(state.db, createLogger('CronMailboxForwardTest'));
+    expect(state.db.prepare('SELECT subject, counterparty_addresses FROM mailbox_follow_ups').get())
+      .toEqual({ subject: null, counterparty_addresses: null });
+    state.logs = [];
+    state.extract.mockRejectedValue(new Error('fixture model timeout'));
+    await getCronService().initialize();
+    await seed();
+    expect(dueLogs()).toEqual([expect.stringMatching(/notified=1 draft=no$/)]);
+    expect(state.logs).toContainEqual(expect.stringMatching(/mail-follow-up draft failed .* reason=call-failed$/));
+    expect(dueCards()).toBe(1);
+    const row = () => state.db!.prepare('SELECT nudged_at, nudge_draft FROM mailbox_follow_ups').get();
+    const before = row();
+    expect(before).toEqual({ nudged_at: expect.any(Number), nudge_draft: null });
+    await getCronService().shutdown();
+    state.db.close();
+    state.db = new Database(file);
+    await getCronService().initialize();
+    await nextPoll();
+    expect(dueLogs(), 'restart did not remind again').toHaveLength(1);
+    expect(row()).toEqual(before);
+  });
+
 });

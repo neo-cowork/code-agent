@@ -6,6 +6,10 @@ import { getDatabase } from '../services/core/databaseService';
 interface FollowUpRow {
   id: string;
   session_id: string;
+  role_id: string | null;
+  subject: string | null;
+  nudge_draft: string | null;
+  nudged_at: number | null;
   counterparty: string | null;
   promise: string | null;
   due_date: string | null;
@@ -48,6 +52,8 @@ export function insertMailboxFollowUp(input: {
   sessionId: string;
   roleId?: string;
   messageIds: string[];
+  subject: string;
+  counterpartyAddresses: string[];
   counterparty: string | null;
   promise: string | null;
   dueDate: string | null;
@@ -56,11 +62,12 @@ export function insertMailboxFollowUp(input: {
   db().prepare(`
     INSERT INTO mailbox_follow_ups (
       id, role_id, session_id, mailbox_account, event_key, initiator, message_ids,
-      counterparty, promise, due_date, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+      counterparty, promise, due_date, subject, counterparty_addresses, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
     ON CONFLICT (mailbox_account, event_key) DO NOTHING
   `).run(randomUUID(), input.roleId ?? null, input.sessionId, input.account, input.eventKey, input.initiator,
     JSON.stringify(input.messageIds), input.counterparty, input.promise, input.dueDate,
+    input.subject, JSON.stringify(input.counterpartyAddresses),
     at, at);
 }
 
@@ -85,6 +92,33 @@ export function listPendingFollowUpReceipts(account: string): FollowUpRow[] {
   `).all(account, ownerId()) as FollowUpRow[];
 }
 
+const awaitingNudge = "status = 'open' AND nudged_at IS NULL";
+
+export function listDueMailboxFollowUps(account: string, day: string): Array<FollowUpRow & { due_date: string }> {
+  return db().prepare(`
+    SELECT f.* FROM mailbox_follow_ups f
+    WHERE mailbox_account = ? AND ${awaitingNudge} AND due_date <= ?
+      AND session_id IN (SELECT id FROM sessions WHERE user_id IS ? AND is_deleted = 0)
+    ORDER BY due_date, created_at, id
+  `).all(account, day, ownerId()) as Array<FollowUpRow & { due_date: string }>;
+}
+
+export function claimDueMailboxFollowUp(id: string, dueDate: string, draft: string | null, updatedAt?: number): boolean {
+  const at = updatedAt ?? Date.now();
+  return db().prepare(`
+    UPDATE mailbox_follow_ups SET nudged_at = ?, nudge_draft = ?, updated_at = ?
+    WHERE id = ? AND ${awaitingNudge} AND due_date = ?
+      AND session_id IN (SELECT id FROM sessions WHERE user_id IS ? AND is_deleted = 0)
+  `).run(at, draft, at, id, dueDate, ownerId()).changes === 1;
+}
+
+export function releaseDueMailboxFollowUp(id: string, claimAt: number, updatedAt?: number): void {
+  db().prepare(`
+    UPDATE mailbox_follow_ups SET nudged_at = NULL, nudge_draft = NULL, updated_at = ?
+    WHERE id = ? AND nudged_at = ? AND status = 'open'
+  `).run(updatedAt ?? Date.now(), id, claimAt);
+}
+
 export function markFollowUpReceipt(id: string, kind: 'tracking' | 'reply', at: number): void {
   const column = kind === 'tracking' ? 'tracking_receipt_at' : 'reply_receipt_at';
   db().prepare(`UPDATE mailbox_follow_ups SET ${column} = ? WHERE id = ?`).run(at, id);
@@ -93,16 +127,29 @@ export function markFollowUpReceipt(id: string, kind: 'tracking' | 'reply', at: 
 export function readMailboxFollowUp(sessionId: string, id: string): MailboxFollowUpView | null {
   const row = db().prepare('SELECT * FROM mailbox_follow_ups WHERE id = ? AND session_id = ?')
     .get(id, sessionId) as FollowUpRow | undefined;
-  return row ? { status: row.status, counterparty: row.counterparty, promise: row.promise, dueDate: row.due_date } : null;
+  return row ? {
+    status: row.status,
+    counterparty: row.counterparty,
+    promise: row.promise,
+    dueDate: row.due_date,
+    nudgeDraft: row.nudge_draft,
+    reminded: row.nudged_at !== null,
+  } : null;
 }
 
 export function updateMailboxFollowUp(
   sessionId: string,
   id: string,
-  change: { dueDate: string } | { stop: true },
+  change: { dueDate: string } | { stop: true } | { received: true },
   updatedAt?: number,
 ): MailboxFollowUpView | null {
-  if ('stop' in change) {
+  if ('received' in change) {
+    const at = updatedAt ?? Date.now();
+    db().prepare(`
+      UPDATE mailbox_follow_ups SET status = 'closed', closed_reason = 'reply', reply_receipt_at = ?, updated_at = ?
+      WHERE id = ? AND session_id = ? AND status = 'open' AND nudged_at IS NOT NULL
+    `).run(at, at, id, sessionId);
+  } else if ('stop' in change) {
     db().prepare(`
       UPDATE mailbox_follow_ups SET status = 'deleted', closed_reason = 'stopped', updated_at = ?
       WHERE id = ? AND session_id = ? AND status = 'open'
@@ -110,7 +157,7 @@ export function updateMailboxFollowUp(
   } else {
     db().prepare(`
       UPDATE mailbox_follow_ups SET due_date = ?, updated_at = ?
-      WHERE id = ? AND session_id = ? AND status = 'open'
+      WHERE id = ? AND session_id = ? AND ${awaitingNudge}
     `).run(change.dueDate, updatedAt ?? Date.now(), id, sessionId);
   }
   return readMailboxFollowUp(sessionId, id);
