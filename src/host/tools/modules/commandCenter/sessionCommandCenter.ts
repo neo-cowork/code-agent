@@ -197,20 +197,18 @@ export async function executeDelegateTask(
   }
 
   let originalRequest: string | undefined;
-  try {
-    const messages = await getSessionManager().getMessages(session);
-    const source = (ctx.sourceMessageId ? messages.find((message) => message.id === ctx.sourceMessageId) : undefined)
-      ?? messages.findLast((message) => (
-        message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && !message.metadata?.relayedInput
-      ));
-    if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') {
-      // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
-      // 只剩提示残留时当没有原文（不以免责声明充数）。
-      const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
-      if (cleanedSource.trim()) originalRequest = cleanedSource;
+  if (ctx.sourceMessageId) {
+    try {
+      const source = (await getSessionManager().getMessages(session)).find((message) => message.id === ctx.sourceMessageId);
+      if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound') {
+        // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
+        // 只剩提示残留时当没有原文（不以免责声明充数）。
+        const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
+        if (cleanedSource.trim()) originalRequest = cleanedSource;
+      }
+    } catch (error) {
+      ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
     }
-  } catch (error) {
-    ctx.logger.warn('Delegation original request lookup failed', { reason: 'source-request-unavailable', error: String(error) });
   }
   let plan = prompt;
   if (!isDelegatedTaskPrompt(prompt)) {

@@ -10,6 +10,7 @@ import type { TaskManager } from '../../../../src/host/task/TaskManager';
 const harness = vi.hoisted(() => ({
   added: [] as Array<{ sessionId: string; message: Message }>,
   language: 'zh' as 'zh' | 'en',
+  sessionWorkingDir: undefined as string | undefined,
 }));
 
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
@@ -18,7 +19,7 @@ vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
       harness.added.push({ sessionId, message });
     },
     getMessages: async () => [],
-    getSession: async () => null,
+    getSession: async () => (harness.sessionWorkingDir ? { id: 's-voice', workingDirectory: harness.sessionWorkingDir, messages: [] } : null),
   }),
 }));
 
@@ -29,7 +30,13 @@ vi.mock('../../../../src/host/services/core/configService', async (importOrigina
 
 import { buildDelegatedTaskPrompt } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import { SessionCommandCenter } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
-import { buildSessionTaskResultMessage } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
+import {
+  buildSessionTaskResultMessage,
+  clearSessionCommandTaskMarker,
+  recoverInterruptedSessionCommandTasks,
+  settleSessionCommandTaskMarkerForDeferredProjection,
+} from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
+import { projectVoiceTaskTerminalResult } from '../../../../src/host/services/voice/voiceTaskResultProjector';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import { collectToolArtifactsFromMetadata } from '../../../../src/shared/contract/artifactBlob';
 import { collectDeliverableFileArtifacts } from '../../../../src/host/tools/artifacts/collectDeliverableFileArtifacts';
@@ -73,6 +80,7 @@ describe('N-FIX-BG-BROWSER-FINAL-REPORT-OPEN-LINK-LEAK', () => {
     workspaceDir = realpathSync(mkdtempSync(join(tmpdir(), 'bg-browser-leak-')));
     harness.added = [];
     harness.language = 'zh';
+    harness.sessionWorkingDir = undefined;
     resetBackgroundTaskLedgerForTest();
     fakeManager = new FakeTaskManager();
     center = new SessionCommandCenter(fakeManager as unknown as TaskManager, {
@@ -176,6 +184,48 @@ describe('N-FIX-BG-BROWSER-FINAL-REPORT-OPEN-LINK-LEAK', () => {
       // Plain-text ledger summary must not contain raw (!open) even for existing files.
       expect(ledgerTask?.summary).not.toContain('!open');
       expect(ledgerTask?.summary).toContain('Receipt: receipt.txt.');
+    });
+
+    it('preserves relative real-file (!open) links in deferred restart recovery and voice task projection', async () => {
+      const reportFile = join(workspaceDir, '报告.md');
+      writeFileSync(reportFile, '# 纪要\n');
+
+      const deferredTaskId = `deferred-task-${Date.now()}`;
+      try {
+        settleSessionCommandTaskMarkerForDeferredProjection({
+          id: deferredTaskId,
+          sessionId: 's-deferred',
+          title: '整理报名报告',
+          shortName: '报告',
+          createdAt: Date.now() - 1000,
+          status: 'completed',
+          resultText: '已生成 [报告.md](!open)，核对页：填写时(!open)',
+          summary: '已生成 报告.md',
+          detail: '已生成 [报告.md](!open)，核对页：填写时(!open)',
+          workspaceScope: makeWorkspaceScope(workspaceDir),
+        });
+        await recoverInterruptedSessionCommandTasks();
+        expect(harness.added).toHaveLength(1);
+        expect(harness.added[0].message.metadata?.backgroundTaskResult?.summary).toBe(
+          '已生成 [报告.md](!open)，核对页：填写时',
+        );
+      } finally {
+        clearSessionCommandTaskMarker(deferredTaskId);
+      }
+
+      harness.added = [];
+      harness.sessionWorkingDir = workspaceDir;
+      await projectVoiceTaskTerminalResult(
+        's-voice',
+        { id: 'voice-work-1', title: '整理报名报告', shortName: '报告', status: 'done' },
+        'done',
+        undefined,
+        '已保存 [报告.md](!open)，截图：结果页(!open)',
+      );
+      expect(harness.added).toHaveLength(1);
+      expect(harness.added[0].message.metadata?.backgroundTaskResult?.summary).toBe(
+        '已保存 [报告.md](!open)，截图：结果页',
+      );
     });
   });
 

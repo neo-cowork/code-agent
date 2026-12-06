@@ -3,7 +3,6 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeliverableArtifact } from '../../../shared/contract/artifactRoleRegistry';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
-import type { AgentRunOptions } from '../../research/types';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { isDelegatedTaskPrompt } from './delegationGuidance';
 
@@ -29,6 +28,7 @@ const SCREENSHOT_SOURCE_KEYS = new Set(['path', 'screenshotPath', 'screenshot_pa
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif)$/i;
 
 const unrequestedScreenshotRuns = new Set<string>();
+const userSteerInstructionsByTaskId = new Map<string, string[]>();
 
 function setBackgroundRunScreenshotDemotion(runId: string, demoteScreenshots: boolean): void {
   if (!runId) return;
@@ -38,6 +38,7 @@ function setBackgroundRunScreenshotDemotion(runId: string, demoteScreenshots: bo
 
 export function clearAllBackgroundRunScreenshotDemotions(): void {
   unrequestedScreenshotRuns.clear();
+  userSteerInstructionsByTaskId.clear();
 }
 
 export function shouldDemoteBackgroundRunScreenshots(runId: string | undefined): boolean {
@@ -277,6 +278,7 @@ export function stripInlineFileActionsForPlainText(text: string | undefined): st
 }
 
 function extractOriginalUserRequest(task: {
+  id?: string;
   prompt: string;
   options?: { browserShellDetourUserPrompt?: string };
 }): string {
@@ -292,10 +294,13 @@ function extractOriginalUserRequest(task: {
   } else if (!parts.length && task.prompt.trim()) {
     parts.push(task.prompt.trim());
   }
+  const extraSteers = task.id ? userSteerInstructionsByTaskId.get(task.id) : undefined;
+  if (extraSteers?.length) parts.push(...extraSteers);
   return parts.join('\n');
 }
 
 function shouldKeepBackgroundTaskScreenshots(task: {
+  id?: string;
   prompt: string;
   options?: { browserShellDetourUserPrompt?: string };
 }): boolean {
@@ -306,22 +311,20 @@ function shouldKeepBackgroundTaskScreenshots(task: {
 }
 
 export function syncBackgroundTaskScreenshotPolicy(
-  task: { id: string; prompt: string; options?: AgentRunOptions },
+  task: { id: string; prompt: string; options?: { browserShellDetourUserPrompt?: string } },
   userInstruction?: string,
 ): void {
-  if (userInstruction) {
-    task.options = {
-      ...task.options,
-      mode: task.options?.mode ?? 'normal',
-      browserShellDetourUserPrompt: [task.options?.browserShellDetourUserPrompt, userInstruction].filter(Boolean).join('\n'),
-    };
+  if (userInstruction?.trim()) {
+    const existing = userSteerInstructionsByTaskId.get(task.id) ?? [];
+    existing.push(userInstruction.trim());
+    userSteerInstructionsByTaskId.set(task.id, existing);
   }
   setBackgroundRunScreenshotDemotion(task.id, !shouldKeepBackgroundTaskScreenshots(task));
 }
 
 export function collectBackgroundTaskDeliverables(
   artifacts: readonly NormalizedToolArtifactMeta[] | undefined,
-  task: { prompt: string; options?: { browserShellDetourUserPrompt?: string } },
+  task: { id?: string; prompt: string; options?: { browserShellDetourUserPrompt?: string } },
 ): NormalizedToolArtifactMeta[] {
   return filterBackgroundTaskDeliverables(artifacts, shouldKeepBackgroundTaskScreenshots(task));
 }
@@ -345,6 +348,8 @@ export function prepareSettledBackgroundTaskReport(
   artifacts: NormalizedToolArtifactMeta[];
 } {
   unrequestedScreenshotRuns.delete(task.id);
+  const keepArtifacts = collectBackgroundTaskDeliverables(artifacts, task);
+  userSteerInstructionsByTaskId.delete(task.id);
   const workingDirectory = task.workspaceScope?.primaryRoot;
   const normalizedDetail = normalizeBackgroundTaskReportText(detail, workingDirectory);
   task.rawDetail = normalizeBackgroundTaskReportText(task.rawDetail, workingDirectory);
@@ -353,7 +358,7 @@ export function prepareSettledBackgroundTaskReport(
     detail: normalizedDetail,
     plainDetail: stripInlineFileActionsForPlainText(normalizedDetail),
     modelNote: normalizeBackgroundTaskReportText(modelNote, workingDirectory),
-    artifacts: collectBackgroundTaskDeliverables(artifacts, task),
+    artifacts: keepArtifacts,
   };
 }
 
