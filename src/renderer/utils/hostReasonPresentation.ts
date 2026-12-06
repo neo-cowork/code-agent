@@ -19,7 +19,7 @@ function sanitizeMetadataValue(key: string, value: unknown, t: Translations, rea
   const cleaned = String(value).split('\n')[0].replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!cleaned) return null;
   if (key === 'toolName') {
-    if (reasonCode === HostReasonCode.PermissionDeniedByUser) {
+    if (reasonCode === HostReasonCode.PermissionDeniedByUser || reasonCode === HostReasonCode.PermissionSkippedAfterUserDenial) {
       const action = humanizeApprovedToolAction(cleaned, undefined, t);
       const prefix = t.agentError.deniedActionPrefix;
       return prefix ? `${prefix}${action.charAt(0).toLowerCase()}${action.slice(1)}` : action;
