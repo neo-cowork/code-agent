@@ -790,8 +790,10 @@ export const mailConnector: Connector = {
         };
       }
       // Host-only refresh used by the mail tool before list_messages (not a capability the model sees).
-      case 'sync_before_read':
-        return { data: await syncMailAccountsBeforeRead(typeof payload.account === 'string' ? payload.account : undefined) };
+      case 'sync_before_read': {
+        const account = typeof payload.account === 'string' ? payload.account : undefined;
+        return { data: await syncMailAccountsBeforeRead(account, runMailScript) };
+      }
       case 'list_messages': {
         const messages = await listMessages(payload);
         return {

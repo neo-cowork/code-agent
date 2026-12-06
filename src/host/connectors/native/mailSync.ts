@@ -15,11 +15,13 @@ import {
   appleScriptFailureLogDetail,
   describeAppleScriptFailure,
   escapeAppleScriptString,
-  runAppleScript,
   sharedAppleScriptHandlers,
 } from './osascript';
 
 const logger = createLogger('NativeMailSync', { lane: 'mcp' });
+
+/** Runs one Mail script. The Mail connector passes its queue, so a sync never overlaps another Mail script. */
+type MailScriptRunner = (lines: string[], options: { timeoutMs: number }) => Promise<string>;
 
 type MailSyncFailureReason = 'disabled' | 'script_error' | 'timeout' | 'not_found';
 
@@ -127,10 +129,10 @@ function logSync(account: string | undefined, result: MailSyncResult, extra: { s
   else logger.warn('Mail sync before read', fields);
 }
 
-async function runSync(account: string | undefined, startedAt: number): Promise<MailSyncResult> {
+async function runSync(account: string | undefined, startedAt: number, runScript: MailScriptRunner): Promise<MailSyncResult> {
   let outcome: ScriptOutcome;
   try {
-    const output = await runAppleScript(syncScript(account), { timeoutMs: MAIL_APP_SYNC.COMMAND_TIMEOUT_MS });
+    const output = await runScript(syncScript(account), { timeoutMs: MAIL_APP_SYNC.COMMAND_TIMEOUT_MS });
     outcome = parseScriptOutput(account, output);
   } catch (error) {
     outcome = scriptFailure(account, error);
@@ -155,7 +157,7 @@ async function runSync(account: string | undefined, startedAt: number): Promise<
  * Refresh the named Mail account (or every enabled account) before a read. Never throws: a failure
  * comes back as ok:false with a reason per account, so the caller can say the list may be old.
  */
-export async function syncMailAccountsBeforeRead(account?: string): Promise<MailSyncResult> {
+export async function syncMailAccountsBeforeRead(account: string | undefined, runScript: MailScriptRunner): Promise<MailSyncResult> {
   const name = account?.trim() || undefined;
   const startedAt = Date.now();
   const recent = reusedResult(name, startedAt);
@@ -170,7 +172,7 @@ export async function syncMailAccountsBeforeRead(account?: string): Promise<Mail
     logSync(name, result, { settleMs: 0, durationMs: Date.now() - startedAt });
     return result;
   }
-  const pending = runSync(name, startedAt).finally(() => running.delete(key));
+  const pending = runSync(name, startedAt, runScript).finally(() => running.delete(key));
   running.set(key, pending);
   return pending;
 }
