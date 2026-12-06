@@ -34,7 +34,7 @@ function OpenSessionForm({ open }: { open: (id: string) => void }) {
       event.preventDefault();
       if (sessionId) open(sessionId);
     }}>
-      <label htmlFor={inputId} className="block text-sm text-zinc-300">{copy.openById}</label>
+      <label htmlFor={inputId} className="block text-sm text-zinc-300">{copy.sessionLookupLabel}</label>
       <div className="flex max-w-md items-center gap-2">
         <Input id={inputId} value={id} onChange={(event) => setId(event.target.value)} autoComplete="off" spellCheck={false} />
         <Button type="submit" variant="secondary" disabled={!sessionId}>{copy.openSession}</Button>

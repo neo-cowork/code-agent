@@ -14,7 +14,7 @@ export const zhAdminSettings = {
     view: '查看会话',
     detail: '会话详情',
     deleted: '这条会话记录已不存在。',
-    openById: '按会话编号打开',
+    sessionLookupLabel: '按会话编号打开',
     openSession: '打开',
     weeklyQuality: {
       description: '近 {days} 天按周汇总，分数下方显示通过次数 / 评分次数，低于 {threshold} 的通过率会标出。',
@@ -200,7 +200,7 @@ export const enAdminSettings: typeof zhAdminSettings = {
     view: 'View session',
     detail: 'Session details',
     deleted: 'This session’s record no longer exists.',
-    openById: 'Open by session ID',
+    sessionLookupLabel: 'Open by session ID',
     openSession: 'Open',
     weeklyQuality: {
       description: 'Weekly results for the last {days} days. Each rate shows passed / judged below it. Rates below {threshold} are highlighted.',

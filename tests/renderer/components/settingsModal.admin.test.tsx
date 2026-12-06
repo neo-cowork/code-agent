@@ -413,7 +413,7 @@ describe.each([['en', en], ['zh', zh]] as const)('Admin telemetry in %s', (langu
         : { rows: [], total: 0 },
     }));
     openTelemetry(language, tabs.adminSessions);
-    const input = () => screen.getByRole('textbox', { name: copy.openById });
+    const input = () => screen.getByRole('textbox', { name: copy.sessionLookupLabel });
     const open = () => screen.getByRole('button', { name: copy.openSession }) as HTMLButtonElement;
     const back = () => fireEvent.click(screen.getByRole('button', { name: copy.back.replace('{list}', tabs.adminSessions) }));
 
