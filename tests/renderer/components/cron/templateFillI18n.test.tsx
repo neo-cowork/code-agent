@@ -6,7 +6,13 @@ import { cronCenterEn, cronCenterZh } from '../../../../src/renderer/i18n/cronCe
 
 vi.mock('../../../../src/renderer/hooks/useMcpServerStates', () => ({ useMcpServerStates: () => [] }));
 vi.mock('../../../../src/renderer/components/features/cron/useChannelCatalog', () => ({
-  useChannelCatalog: () => ({ accounts: [], accountsLoading: false, conversationsByAccount: {} }),
+  useChannelCatalog: () => ({
+    accounts: [{ id: 'account-feishu', name: 'Neo Test', type: 'feishu' }],
+    accountsLoading: false,
+    conversationsByAccount: {
+      'account-feishu': { loading: false, supported: true, conversations: [] },
+    },
+  }),
   useEventScheduleNames: () => () => ({}),
 }));
 vi.mock('../../../../src/renderer/components/features/cron/useMailSources', () => ({
@@ -84,6 +90,12 @@ describe('CronJobEditor selectedTemplate.fields.map fill step', () => {
         expect(labelElement?.textContent).toBe(label + (entry.required.includes(
           templates.CRON_TEMPLATES.find((t) => t.id === entry.id)!.fields[fields.findIndex((f) => f[0] === label)].key,
         ) ? '*' : ''));
+      }
+      if (entry.id === 'group-listen') {
+        fireEvent.change(screen.getByLabelText(new RegExp(cc.eventAccountLabel)), {
+          target: { value: 'account-feishu' },
+        });
+        fireEvent.click(screen.getByTestId('cron-event-chat-choose-any'));
       }
       if (language === 'en') noCjk();
       fireEvent.click(screen.getByRole('button', { name: cc.editorChrome.createTask }));
