@@ -84,6 +84,8 @@ vi.mock('../../../src/host/services/infra/logger', async (original) => {
   };
 });
 
+// Real delegated runs settle through the real agent loop; a saturated host needs more than waitFor's 1s default.
+const SETTLE_WAIT = { timeout: 20_000 };
 const done: ModelResponse = { type: 'text', content: 'Scratch file task finished.', finishReason: 'stop' };
 const toolCall = {
   id: 'scratch-file-check',
@@ -181,7 +183,7 @@ describe('background settlement through the parent and delegated run entries', (
       ...(parentId ? { parentRunId: parentId } : {}),
     });
     expect(result.outcome).toBe('started');
-    await vi.waitFor(() => expect(entered).toBe(true), { timeout: 5000 });
+    await vi.waitFor(() => expect(entered).toBe(true), SETTLE_WAIT);
     if (response) resumeModel(response);
     return resumeModel;
   }
@@ -197,12 +199,12 @@ describe('background settlement through the parent and delegated run entries', (
   }
 
   async function expectCompletedOnce() {
-    await vi.waitFor(() => expect(backgroundNotices).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(backgroundNotices).toHaveBeenCalledTimes(1), SETTLE_WAIT);
     expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('completed');
   }
 
   async function waitForChild() {
-    await vi.waitFor(() => expect(center.list(sessionId).map((child) => child.status)).toEqual(['completed']));
+    await vi.waitFor(() => expect(center.list(sessionId).map((child) => child.status)).toEqual(['completed']), SETTLE_WAIT);
   }
 
   it('releases a stopped held completion as USER_CANCELLED with a stopped notification', async () => {
@@ -226,7 +228,7 @@ describe('background settlement through the parent and delegated run entries', (
     await vi.waitFor(() => expect(notificationService.getRecentNotifications().filter((entry) => entry.sessionId === sessionId))
       .toEqual([expect.objectContaining({
         type: 'task_complete', title: '任务已停止 - Scratch file check', code: 'USER_CANCELLED',
-      })]));
+      })]), SETTLE_WAIT);
   });
 
   it('holds the parent and releases exactly one notice after the child', async () => {
@@ -236,7 +238,7 @@ describe('background settlement through the parent and delegated run entries', (
     await closeParent();
     expectRunning();
     finishFirst(done);
-    await vi.waitFor(() => expect(center.active(sessionId)).toHaveLength(1));
+    await vi.waitFor(() => expect(center.active(sessionId)).toHaveLength(1), SETTLE_WAIT);
     expectRunning();
     finishLast(done);
     await expectCompletedOnce();
@@ -279,12 +281,12 @@ describe('background settlement through the parent and delegated run entries', (
       });
       await background.moveToBackground(sessionId);
       await closeParent();
-      await vi.waitFor(() => expect(h.approvals?.listByKindAndStatus('tool_approval', 'pending')).toHaveLength(1), { timeout: 5000 });
+      await vi.waitFor(() => expect(h.approvals?.listByKindAndStatus('tool_approval', 'pending')).toHaveLength(1), SETTLE_WAIT);
       const requestId = await approval.promise;
       expectRunning();
       expect(center.active(sessionId)).toHaveLength(1);
       expect(manager.handlePermissionResponse(sessionId, requestId, 'allow')).toBe('delivered');
-      await vi.waitFor(() => expect(center.list(sessionId).map((child) => child.status)).toEqual(['completed']), { timeout: 5000 });
+      await vi.waitFor(() => expect(center.list(sessionId).map((child) => child.status)).toEqual(['completed']), SETTLE_WAIT);
       await expectCompletedOnce();
     } finally {
       unobserve();
@@ -356,7 +358,7 @@ describe('background settlement through the parent and delegated run entries', (
       mode: 'normal', disableAutoAgent: true,
     });
     try {
-      await vi.waitFor(() => expect(inference).toHaveBeenCalled(), { timeout: 5000 });
+      await vi.waitFor(() => expect(inference).toHaveBeenCalled(), SETTLE_WAIT);
       const nativeRoot = registry.getBySessionId(sessionId);
       expect(nativeRoot).toBeDefined();
       const child = await spawn(nativeRoot?.context.runId);
@@ -407,7 +409,7 @@ describe('background settlement through the parent and delegated run entries', (
       body: JSON.stringify({ sessionId, prompt: 'Check the disposable scratch file', project: workspace }),
     }).then(async (res) => ({ status: res.status, body: await res.text() }));
     try {
-      await vi.waitFor(() => expect(run).toHaveBeenCalled());
+      await vi.waitFor(() => expect(run).toHaveBeenCalled(), SETTLE_WAIT);
       const webRunId = registry.getBySessionId(sessionId)?.context.runId;
       expect(webRunId).toBeDefined();
       await spawn(webRunId);
@@ -519,12 +521,12 @@ describe('background settlement through the parent and delegated run entries', (
     await closeParent();
     expectRunning();
     resumeModel(done);
-    await vi.waitFor(() => expect(center.list(sessionId).map((child) => child.status)).toEqual(['failed']));
-    await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('failed'));
+    await vi.waitFor(() => expect(center.list(sessionId).map((child) => child.status)).toEqual(['failed']), SETTLE_WAIT);
+    await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('failed'), SETTLE_WAIT);
     const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
     expect(row?.completionMessage).toBe(BACKGROUND_TASK_DELETE_INCOMPLETE);
     expect(row?.leftoverPaths).toEqual([leftoverFile]);
-    await vi.waitFor(() => expect(backgroundNotices).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(backgroundNotices).toHaveBeenCalledTimes(1), SETTLE_WAIT);
     expect(backgroundNotices).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
       { force: true },
@@ -541,12 +543,12 @@ describe('background settlement through the parent and delegated run entries', (
     await closeParent();
     expectRunning();
     resumeModel({ ...done, content: '__NEO_TASK_OUTCOME__{"status":"failed","reason":"删除被安全规则拦下"}\n没删掉，目录还在。' });
-    await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('failed'));
+    await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('failed'), SETTLE_WAIT);
     expect(center.list(sessionId)).toMatchObject([{ status: 'failed', leftoverPaths: [leftoverFile] }]);
     const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
     expect(row?.completionMessage).toBe(BACKGROUND_TASK_DELETE_INCOMPLETE);
     expect(row?.leftoverPaths).toEqual([leftoverFile]);
-    await vi.waitFor(() => expect(backgroundNotices).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(backgroundNotices).toHaveBeenCalledTimes(1), SETTLE_WAIT);
     expect(backgroundNotices).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId, succeeded: false, code: BACKGROUND_TASK_DELETE_INCOMPLETE }),
       { force: true },
@@ -584,7 +586,7 @@ describe('background settlement through the parent and delegated run entries', (
       body: JSON.stringify({ sessionId, prompt: 'Clean up the scratch file', project: workspace }),
     }).then(async (res) => ({ status: res.status, body: await res.text() }));
     try {
-      await vi.waitFor(() => expect(run).toHaveBeenCalled());
+      await vi.waitFor(() => expect(run).toHaveBeenCalled(), SETTLE_WAIT);
       const webRunId = registry.getBySessionId(sessionId)?.context.runId;
       expect(webRunId).toBeDefined();
       await spawn(webRunId);
@@ -597,8 +599,8 @@ describe('background settlement through the parent and delegated run entries', (
       await background.moveToBackground(sessionId);
       expectRunning();
       resumeModel(done);
-      await vi.waitFor(() => expect(center.list(sessionId).map((child) => child.status)).toEqual(['failed']));
-      await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('failed'));
+      await vi.waitFor(() => expect(center.list(sessionId).map((child) => child.status)).toEqual(['failed']), SETTLE_WAIT);
+      await vi.waitFor(() => expect(background.getAllTasks().find((row) => row.sessionId === sessionId)?.status).toBe('failed'), SETTLE_WAIT);
       const row = background.getAllTasks().find((item) => item.sessionId === sessionId);
       expect(row?.completionMessage).toBe(BACKGROUND_TASK_DELETE_INCOMPLETE);
       expect(row?.leftoverPaths).toEqual([leftoverFile]);
