@@ -1027,3 +1027,304 @@ No renderer components, styles, or user-facing UI copy changed (`git diff origin
 - [x] ⑯ Diff summary & test counts: `envAssist.ts`, `osascript.ts`, `mail.ts` 7 call sites, and vitest counts recorded in ⑯.
 - [x] ⑰ Three reverse mutations: raw red lines and restored green runs recorded in ⑰.
 - [x] ⑱ Judgment record: 45 s (~1.7x of ~27 s max), mail-only queue scope, and spawn-only timeout accounting recorded in ⑱.
+
+
+# CI red rework (item ⑲, 2026-12-05, branch `mq/fix-env-assist-s3-resume-rest1-rest2-fu1-timeout`)
+
+Scope per mini 总控 decision (rework note `orch-wake-ci-r4`): fix only the CI red on PR#4455 shard 4/4. Already-accepted behaviour (45 s write budget, serial chain, `permissionTarget`, elapsed-ms warn log) is untouched. ①–⑱ above are kept verbatim.
+
+## ⑲ CI 真红返修（PR#4455 shard 4/4）
+
+### Red line (CI「Unit + renderer vitest (shard 4/4)」, as quoted in the rework note)
+
+```text
+tests/renderer/components/toolDetailsMailAutomationDenial.test.tsx > a Mail read refused by macOS Automation in the real card > folds to the authorization sentence and opens the sanitized original error from the real toggle
+
+AssertionError: expected last "vi.fn()" call to have been called with [ ArrayContaining{…} ]
+@@ -38,6 +38,7 @@
+       "end tell",
+     ],
++   undefined,
+   ]
+ ❯ tests/renderer/components/toolDetailsMailAutomationDenial.test.tsx:90:23
+```
+
+### Local reproduction on PR head `ebb85e9144` before the fix (raw)
+
+`npx vitest run tests/renderer/components/toolDetailsMailAutomationDenial.test.tsx tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts`
+
+```text
+ ❯ tests/renderer/components/toolDetailsMailAutomationDenial.test.tsx (1 test | 1 failed) 455ms
+     × folds to the authorization sentence and opens the sanitized original error from the real toggle 432ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/renderer/components/toolDetailsMailAutomationDenial.test.tsx > a Mail read refused by macOS Automation in the real card > folds to the authorization sentence and opens the sanitized original error from the real toggle
+AssertionError: expected last "vi.fn()" call to have been called with [ ArrayContaining{…} ]
+
+- Expected
++ Received
+
+@@ -38,6 +38,7 @@
+      "set end of outputLines to msgLine",
+      "end repeat",
+      "return my joinLines(outputLines)",
+      "end tell",
+    ],
++   undefined,
+  ]
+
+ ❯ tests/renderer/components/toolDetailsMailAutomationDenial.test.tsx:90:23
+     88|     // The guard's probe, then the real Mail read: the native builder …
+     89|     expect(runScript).toHaveBeenCalledTimes(2);
+     90|     expect(runScript).toHaveBeenLastCalledWith(expect.arrayContaining(…
+       |                       ^
+     91|     const copy = zh.toolStepHumanize.connectorFailureCodes.not_authori…
+     92|     expect(toolCall.result).toMatchObject({ success: false, metadata: …
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 2 passed (3)
+      Tests  1 failed | 10 passed (11)
+   Start at  17:02:25
+   Duration  143.70s (transform 104.28s, setup 727ms, import 138.10s, tests 4.82s, environment 7.51s)
+```
+
+The test drives the production path `getToolResolver().execute('mail', { action: 'list_messages', … })` → `mailConnector` → `runMailScript` → (stubbed) `runAppleScript`, so this red is the read path of the real connector, not a stand-in.
+
+### Cause (one sentence)
+
+`runMailScript(lines, options)` in `src/host/connectors/native/mail.ts` always called `runAppleScript(lines, options)`, so read paths that pass no options (here `list_messages`) handed `runAppleScript` an explicit second argument `undefined`, and the test's `toHaveBeenLastCalledWith(expect.arrayContaining([...]))` compares argument count, so the extra `undefined` failed it.
+
+### Change (one line, commit `a1636fe0e2`)
+
+```diff
+--- a/src/host/connectors/native/mail.ts
++++ b/src/host/connectors/native/mail.ts
+@@ -27,7 +27,7 @@ function runMailScript(
+   lines: string[],
+   options?: { permissionTarget?: string; timeoutMs?: number },
+ ): Promise<string> {
+-  const next = mailScriptChain.then(() => runAppleScript(lines, options));
++  const next = mailScriptChain.then(() => (options ? runAppleScript(lines, options) : runAppleScript(lines)));
+   mailScriptChain = next.then(() => undefined, () => undefined);
+   return next;
+ }
+```
+
+- No behaviour change. `runAppleScript` (`src/host/connectors/native/osascript.ts:40-69`) reads its second parameter only as `options?.permissionTarget` / `options?.timeoutMs`, so an absent argument and an explicit `undefined` pick the same budget: `DEFAULT_TIMEOUT` 15_000 for reads. Write paths still forward their object unchanged: `listAccounts` passes `{ permissionTarget }`; `draftMessage` and `sendMessage` pass `{ permissionTarget, timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS }`. The 8 `mailWriteTimeoutAndQueue.test.ts` cases below (90 s / 45 s selection, serial chain, continuation after a rejection) stay green.
+- `tests/renderer/components/toolDetailsMailAutomationDenial.test.tsx` is not modified: no assertion changed or removed, no `as any`, no `@ts-ignore`.
+- Companion 1:1 entry swap in the static gate (judgment call, recorded under 任务书缺什么). `tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts:78` freezes the delegation line by its exact text, so changing only `mail.ts` turned that gate red (raw output below). The gate's verification command is one of the three the rework note asks for. The frozen entry for the old line was replaced by the new line. It is the same single gateway line inside `runMailScript`, the allowlist keeps the same length, and nothing new is allowed:
+
+```diff
+-  "src/host/connectors/native/mail.ts": ["runAppleScript,", "} from './osascript';", "function runMailScript(", "const next = mailScriptChain.then(() => runAppleScript(lines, options));", "return await runMailScript(lines);", …
++  "src/host/connectors/native/mail.ts": ["runAppleScript,", "} from './osascript';", "function runMailScript(", "const next = mailScriptChain.then(() => (options ? runAppleScript(lines, options) : runAppleScript(lines)));", "return await runMailScript(lines);", …
+```
+
+Raw red output of `npx vitest run tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts` with only `mail.ts` changed (before the entry swap):
+
+```text
+ ❯ tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts (2 tests | 1 failed) 6501ms
+   × static-contract: diagnosis contains no prompting calls or grant imports 6446ms
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts > static-contract: diagnosis contains no prompting calls or grant imports
+AssertionError: prompting symbols outside the grant boundary: expected [ Array(1) ] to deeply equal []
+- Expected
++ Received
+- []
++ [
++   "src/host/connectors/native/mail.ts: const next = mailScriptChain.then(() => (options ? runAppleScript(lines, options) : runAppleScript(lines)));",
++ ]
+ ❯ tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts:113:70
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed (2)
+```
+
+`git show --stat a1636fe0e2`:
+
+```text
+ src/host/connectors/native/mail.ts                                  | 2 +-
+ tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+```
+
+### Merge record (step 1)
+
+- `git fetch origin && git merge origin/mq/fix-env-assist-s3-resume-rest1-rest2-fu1-timeout` printed `Already up to date.`, and `git merge origin/main` printed `Already up to date.`. Local HEAD = remote branch = `ebb85e9144`, which already contained `fbc3bda094`.
+- During the session `origin/main` advanced to `c69a3f7d1c` (#4456). The refs are shared with other worktrees that fetch. #4456 touches `bouncedToolCallSeal.ts`, `foregroundWake.ts`, `failureRecovery.ts`, `useTurnProjection.ts` and three new tests, all disjoint from this ticket. After committing the fix I re-ran step 1's `git merge origin/main`: merge commit `73fb1c49e8`, no conflicts. Every result below is on `73fb1c49e8` unless stated otherwise.
+- Branch-own diff vs `origin/main` after the merge (`git diff --name-status origin/main..HEAD`):
+
+```text
+A	docs/evidence/N-FIX-ENV-ASSIST-S3-RESUME-REST1-REST2-FU1-TIMEOUT.md
+M	src/host/connectors/native/mail.ts
+M	src/host/connectors/native/osascript.ts
+M	src/shared/constants/envAssist.ts
+A	tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts
+M	tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts
+```
+
+### Command 1 (raw, on `73fb1c49e8`)
+
+`npx vitest run tests/renderer/components/toolDetailsMailAutomationDenial.test.tsx tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts --reporter=verbose`
+
+```text
+ ✓ tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts > static-contract: diagnosis contains no prompting calls or grant imports 822ms
+ ✓ tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts > static-contract: probes never contain /grant strings and grants never contain /passive strings 209ms
+ ✓ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > draft_message timeout selection > uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -1744 (undecided) 5ms
+ ✓ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > draft_message timeout selection > uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -600 (not_running) 0ms
+ ✓ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > draft_message timeout selection > uses MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS (> 15_000) when passive probe is granted (0) 0ms
+ ✓ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > send_message timeout selection > uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -1744 (undecided) 0ms
+ ✓ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > send_message timeout selection > uses APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS when passive probe is -600 (not_running) 0ms
+ ✓ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > send_message timeout selection > uses MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS (> 15_000) when passive probe is granted (0) 0ms
+ ✓ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > serializes concurrent list_messages and draft_message calls without overlapping osascript executions 4ms
+ ✓ tests/unit/connectors/mailWriteTimeoutAndQueue.test.ts > mailConnector write timeout budgets and AppleScript serialization > continues executing queued draft_message after an earlier list_messages call rejects, logging sanitized failure metadata 2ms
+ ✓ tests/renderer/components/toolDetailsMailAutomationDenial.test.tsx > a Mail read refused by macOS Automation in the real card > folds to the authorization sentence and opens the sanitized original error from the real toggle 480ms
+ Test Files  3 passed (3)
+      Tests  11 passed (11)
+   Duration  26.61s (transform 19.64s, setup 233ms, import 24.97s, tests 1.53s, environment 1.77s)
+```
+
+The same command without `--reporter=verbose` on the pre-merge tree (content = `a1636fe0e2`) printed `Test Files  3 passed (3)` / `Tests  11 passed (11)`.
+
+### Command 2 (raw, on `73fb1c49e8`)
+
+`npx vitest run tests/renderer/components tests/unit/connectors`, split into `--shard=1/4` … `--shard=4/4`. Reasons for the split: `vitest.config.ts` sets `maxWorkers: 2`, the machine load average was 18–48 on 8 cores, and foreground commands are capped at 40 minutes. The shards cover the same file set: 1064 test files = 1037 matches under `tests/renderer/components`, minus one `__snapshots__/*.snap`, plus 28 under `tests/unit/connectors`.
+
+```text
+-- shard 1/4
+ Test Files  266 passed (266)
+      Tests  2245 passed (2245)
+   Duration  704.40s (transform 117.10s, setup 10.00s, import 535.19s, tests 486.41s, environment 312.65s)
+-- shard 2/4
+ Test Files  266 passed (266)
+      Tests  2293 passed (2293)
+   Duration  456.72s (transform 65.91s, setup 7.48s, import 384.99s, tests 292.03s, environment 182.25s)
+-- shard 3/4
+ Test Files  266 passed (266)
+      Tests  2723 passed (2723)
+   Duration  610.73s (transform 88.69s, setup 12.71s, import 510.26s, tests 365.44s, environment 265.33s)
+-- shard 4/4
+ Test Files  266 passed (266)
+      Tests  2604 passed (2604)
+   Duration  529.33s (transform 115.36s, setup 9.17s, import 481.44s, tests 303.12s, environment 200.93s)
+```
+
+Total for command 2: 1064 test files passed, 0 failed; 9865 tests passed, 0 failed, 0 skipped.
+
+Pre-merge note (tree content = `a1636fe0e2`, before `c69a3f7d1c` was merged). Shard 1/4 printed `Test Files  266 passed (266)` / `Tests  2245 passed (2245)`. Shard 2/4 had 2 failures, in files that import no Mail, osascript or `connectors/native` code (`grep` of their imports and `vi.mock` lines is empty):
+
+```text
+     × account switch on the channel card keeps the typed limits 1034ms
+     × lists recent runs with dates and summaries, marks restored rows, shows the off-state preview 105ms
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  tests/renderer/components/chatInput.scheduleEventConfirm.test.tsx > event draft prefilter + hourly cap (chat create path) > account switch on the channel card keeps the typed limits
+AssertionError: expected '' to be 'account-feishu' // Object.is equality
+ FAIL  tests/renderer/components/memoryConsolidationSection.test.tsx > MemoryConsolidationSection 最近整理 > lists recent runs with dates and summaries, marks restored rows, shows the off-state preview
+TestingLibraryElementError: Unable to find an element by: [data-testid="memory-tidy-preview"]
+ Test Files  2 failed | 264 passed (266)
+      Tests  2 failed | 2291 passed (2293)
+```
+
+Running the two files alone on the same tree: `memoryConsolidationSection` passed, and `chatInput.scheduleEventConfirm` failed again with the same line:
+
+```text
+     × account switch on the channel card keeps the typed limits 1134ms
+ FAIL  tests/renderer/components/chatInput.scheduleEventConfirm.test.tsx > event draft prefilter + hourly cap (chat create path) > account switch on the channel card keeps the typed limits
+AssertionError: expected '' to be 'account-feishu' // Object.is equality
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 failed | 39 passed (40)
+```
+
+So I checked the same file on a pristine temporary detached worktree of `origin/main` `c69a3f7d1c`, which has none of this branch's changes. Its `node_modules` was a symlink to the shared install; the symlink was unlinked with plain `rm` and the worktree removed afterwards. Run 1 and run 2:
+
+```text
+     × renders group/budget rows with no "when" row, budget pre-filled 0.5, confirm disabled until account and group are chosen 1478ms
+     × account switch on the channel card keeps the typed limits 1071ms
+ FAIL  tests/renderer/components/chatInput.scheduleEventConfirm.test.tsx > event draft prefilter + hourly cap (chat create path) > account switch on the channel card keeps the typed limits
+AssertionError: expected '' to be 'account-feishu' // Object.is equality
+ Test Files  1 failed (1)
+      Tests  2 failed | 29 passed (31)
+--- run 2
+ Test Files  1 passed (1)
+      Tests  31 passed (31)
+```
+
+Conclusion: this is a timing flake that already exists on `origin/main`. Pristine main run 1 failed with the same `AssertionError` and run 2 was green. This branch does not cause it, and I did not touch it. On the merged tree, shard 2/4 then passed in full (above). Both flaky tests ran green in that shard.
+
+### Command 3 (raw)
+
+```text
+$ npx eslint src/host/connectors/native/mail.ts
+npx eslint src/host/connectors/native/mail.ts exit=0
+$ npx eslint --no-config-lookup --config eslint.config.js src/host/connectors/native/mail.ts tests/unit/host/permissions/envAssist/noPromptProbes.static.test.ts
+eslint strict (2 changed files) exit=0
+```
+
+### Other local checks (on `73fb1c49e8`)
+
+- `npx vitest run tests/unit/host/permissions/envAssist` (the whole directory of the changed static test): `Test Files  24 passed (24)` / `Tests  174 passed (174)`.
+- The Mail-related `runAppleScript` mocks outside the two directories named in the note: `npx vitest run tests/unit/agent/nativeConnectorPreload.test.ts tests/unit/host/agent/envAssist.test.ts tests/unit/host/agent/envAssistSubagent.test.ts tests/unit/tools/modules/connectors/mailHeadlessProof.test.ts` printed `Test Files  4 passed (4)` / `Tests  54 passed (54)`.
+- `npm run -s typecheck`, run once: exit 0, no output.
+- Ratchets:
+
+```text
+[host-chinese-error-ratchet] 扫描 548 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=148 baseline=148
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] 扫描 22 个命中文件、113 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+```
+
+- Hardcoded-value grep checklist: `|| 'deepseek'` 0, `|| 'gen3'` 0, `'300000\|300_000'` 0. `src/host/services/core/repositories/` is not touched by the branch (`git diff origin/main..HEAD` on it is empty). The pre-commit hook printed `✓ 检查通过，无违规` from the model-name check.
+- `git diff --check` printed `diff --check OK`. `src/host/connectors/native/mail.ts` is 825 lines (< 1000). No new exports.
+- Test count summary for this round: command 2 gave 9865 passed / 0 failed / 0 skipped (1064 files); envAssist directory 174 passed / 0 failed; other Mail mocks 54 passed / 0 failed; command 1 11 passed / 0 failed. Repo-wide vitest was not run on this machine: per the build-environment rules it runs in GitHub CI via `mq-gate.sh --check`.
+
+证据档位：hermetic-protocol + static-contract（本轮）。No real-runtime evidence for this round, and here is why none is needed. The edit changes only the argument count of the read-path call into `runAppleScript`. Since `runAppleScript` reads that parameter only through optional chaining, the spawned `osascript` arguments, timeout and failure log are identical for reads and unchanged for writes. The hermetic tests above enter through the production resolver / `mailConnector.execute`. Real-device evidence for the timeout fix itself remains in ①–⑬; the post-merge packaged-app re-run is the dispatcher's check.
+
+## 同类位置
+
+Pattern: a wrapper forwards an optional `options` parameter to `runAppleScript` even when the caller passed none, which creates an explicit trailing `undefined` argument. I also checked tests that pin `runAppleScript` arity.
+
+- `grep -rn "runAppleScript(" src/host --include="*.ts"` finds 11 call sites, 1 declaration excluded:
+  - `src/host/connectors/native/mail.ts:30` (`runMailScript`, the single gateway for all 7 Mail operations): **covered** by this fix (`a1636fe0e2`).
+  - `src/host/connectors/native/photos.ts:80,111,167,242` and `src/host/connectors/native/reminders.ts:172,278,307,379,449,475`: **not the same pattern**. Each passes either one argument or a literal options object (`reminders.ts:172-181` `{ permissionTarget: AUTOMATION_BUNDLE_IDS.reminders }`), never a forwarded optional that can be `undefined`.
+- `grep -rn "options?: {[^}]*\(permissionTarget\|timeoutMs\)" src/host --include="*.ts"` finds `osascript.ts:42`, the callee itself, and `mail.ts:28`, the one wrapper, which this fix covers. No other wrapper exists.
+- `grep -rln "runAppleScript" tests/` finds 18 files. `grep -rn "CalledWith(\|LastCalledWith(\|NthCalledWith("` over them finds only one arity-sensitive assertion on a `runAppleScript` mock: `tests/renderer/components/toolDetailsMailAutomationDenial.test.tsx:90`, now green. The other Mail-related mocks (`nativeConnectorPreload`, `envAssist`, `envAssistSubagent`, `mailHeadlessProof`) read `mock.calls[i][0]` or count calls, and they are green (54/54). `tests/integration/connectors/nativeConnectorLocalizedTargets.test.ts` has no Mail references (0 matches for `mail`), so it is not affected.
+
+## 截图自查
+
+This round changes no renderer code, styles or user-visible copy (`git diff origin/main..HEAD -- src/renderer/` is empty). zh/en screenshots therefore do not apply: there is no visual state to capture. The user-visible Mail authorization card text is asserted by the unmodified `toolDetailsMailAutomationDenial.test.tsx` (zh copy, folded and expanded states), which is green above.
+
+## 任务书缺什么、我假设了什么
+
+- The rework note says to change only the one `mail.ts` line, but one of the three commands it asks for (`noPromptProbes.static.test.ts`) freezes that exact line's text. With only `mail.ts` changed, that gate went red (raw output in ⑲). I assumed the intent was "no behaviour change and no change to other assertions", so I replaced the frozen entry 1:1 with the new line text. The allowlist keeps the same length, and the gate still trips on any added Mail AppleScript line.
+- The note ends with "commit、push 到原分支". The build-environment rules say commit only, no push, and that `mq-gate.sh --check` sends the commits to GitHub CI. I followed the build-environment rules and did not push manually.
+- The note says every test that mocks `runAppleScript` is in `tests/renderer/components` or `tests/unit/connectors`. `grep` found 4 more Mail-related ones (`tests/unit/agent/nativeConnectorPreload.test.ts`, `tests/unit/host/agent/envAssist.test.ts`, `tests/unit/host/agent/envAssistSubagent.test.ts`, `tests/unit/tools/modules/connectors/mailHeadlessProof.test.ts`). I ran them in addition: 54/54 green.
+- `origin/main` moved during the session (`c69a3f7d1c`, #4456). I read step 1's `git merge origin/main` as "be up to date with main", re-ran it after committing the fix (`73fb1c49e8`, no conflicts), and verified everything on the merged tree.
+- Command 2 (`tests/renderer/components tests/unit/connectors`) ran as 4 `--shard` segments over the same file set, because of the 40-minute foreground cap with `maxWorkers: 2` on a loaded machine.
+- `chatInput.scheduleEventConfirm.test.tsx` flakes on pristine `origin/main` itself (evidence in ⑲). I recorded it as pre-existing and did not touch it, because it is outside this ticket's scope.
+
+## 验收自查
+
+- [x] ① WARM run：① 原文保留，审批前后完整时间线见 ⑩
+- [x] ② COLD run (x2)：② 原文保留
+- [x] ③ Cold-start measurement：③ 原文保留
+- [x] ④ Root-cause finding：④ 原文保留，已授权热启动卡顿根因见 ⑬
+- [x] ⑤ Fix: diff summary：⑯（envAssist.ts / osascript.ts / mail.ts 7 处调用点 + 计数），本轮 runMailScript 单行修正与最新计数见 ⑲（命令 1：11/11；命令 2：9865 passed / 0 failed，1064 文件）
+- [x] ⑥ Reverse mutation：⑰ 三次反向变异红行与恢复后绿；本轮单行修正的前红后绿（ebb85e9144 上 1 failed → 73fb1c49e8 上 11/11）见 ⑲
+- [x] ⑦ UI naming defects：⑦ 原文保留，⑫ 复核
+- [x] ⑧ Expected gain：⑪⑬ 已授权热启动 16–27 秒、②③ 冷启动均在 45 秒 / 90 秒预算内（⑯ 已落地，⑲ 未改变预算行为）；装包后真机复跑由派单方合并后做
+- [x] ⑨ Slot 1 commit re-check：⑨ 原文保留
+- [x] ⑩ Fresh-grant warm re-arm check：⑩ 原文保留
+- [x] ⑪ Existing-grant warm runs (x2)：⑪ 原文保留
+- [x] ⑫ Mail window state during hang：⑫ 原文保留
+- [x] ⑬ Root-cause paragraph：⑬ 原文保留
+- [x] ⑭ Repair proposal：⑭ 原文保留，按总控决定在 ⑯–⑱ 实施
+- [x] ⑮ Closeout & drafts list：⑮ 原文保留；本轮未跑真机 Neo 会话、未发邮件、未删 NEO-TIMEOUT-REPRO 草稿
+- [x] ⑯ Diff summary & test counts：⑯ 原文保留
+- [x] ⑰ Three reverse mutations：⑰ 原文保留
+- [x] ⑱ Judgment record：⑱ 原文保留
+- [x] ⑲ CI 真红返修（PR#4455 shard 4/4）：⑲（红行原文、原因一句、改动一行 + 静态门 1:1 条目替换、三条命令通过输出、合 main 记录、既有 flaky 判定）
