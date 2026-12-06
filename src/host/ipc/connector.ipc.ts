@@ -916,6 +916,7 @@ const connectorHandlers: DomainRouteHandlers<ConnectorDomainRequest, ConnectorRo
   mailboxFollowUpGet: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('get', payload),
   mailboxFollowUpChangeDate: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('changeDate', payload),
   mailboxFollowUpStop: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('stop', payload),
+  mailboxFollowUpReceived: async (_ctx, payload) => (await import('./mailboxFollowUpActions')).mailboxFollowUpAction('received', payload),
   /** 结果卡上的「撤销」：按会话 + 工具调用 id 用宿主自存的删除前快照重建那条日程 */
   undoCalendarDelete: async (_ctx, payload) => {
     const { sessionId, toolCallId } = (payload ?? {}) as { sessionId?: unknown; toolCallId?: unknown };
