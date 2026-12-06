@@ -292,14 +292,17 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
     }
   };
 
-  const handleOpenResult = async (record: SessionAutomationRecord, sessionId = reviewResultSessionId(record)) => {
+  const openResultSession = async (sessionId: string) => {
+    await switchSession(sessionId);
+    setShowCronCenter(false);
+  };
+
+  const handleOpenResult = async (record: SessionAutomationRecord) => {
+    const sessionId = reviewResultSessionId(record);
     setBusyId(record.id);
     try {
       await sessionAutomationClient.markReviewed(record.id);
-      if (sessionId) {
-        await switchSession(sessionId);
-        setShowCronCenter(false);
-      }
+      if (sessionId) await openResultSession(sessionId);
       load();
     } finally {
       setBusyId(null);
@@ -692,7 +695,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                               <Button key={item.id} size="sm" variant="ghost" disabled={busyId === record.id}
                                 className="h-auto max-w-full whitespace-normal text-left"
                                 data-testid="automation-review-mailbox-follow-up"
-                                onClick={() => { void handleOpenResult(record, item.sessionId); }}>
+                                onClick={() => { void openResultSession(item.sessionId); }}>
                                 {formatMailboxFollowUpDue(language, item)}
                               </Button>
                             ))}
