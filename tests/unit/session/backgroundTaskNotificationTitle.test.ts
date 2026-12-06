@@ -374,7 +374,7 @@ describe('BackgroundTaskManager pending session title wait', () => {
 
     expect(notifyTaskComplete).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ sessionId: sid, sessionTitle: enSmartTitle }),
-      { force: true },
+      { force: true, userInitiated: true },
     );
     expect(loggerMocks.info).toHaveBeenCalledWith(
       'Waited for pending session title before notification',
@@ -393,7 +393,7 @@ describe('BackgroundTaskManager pending session title wait', () => {
 
     expect(notifyTaskComplete).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ sessionId: sid, sessionTitle: existingTitle }),
-      { force: true },
+      { force: true, userInitiated: true },
     );
   });
 
@@ -415,7 +415,7 @@ describe('BackgroundTaskManager pending session title wait', () => {
 
     expect(notifyTaskComplete).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ sessionId: sid, sessionTitle: enDraft }),
-      { force: true },
+      { force: true, userInitiated: true },
     );
     expect(loggerMocks.warn).toHaveBeenCalledWith(
       'Pending session title wait timed out before notification',

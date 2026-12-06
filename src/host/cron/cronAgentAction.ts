@@ -1,3 +1,4 @@
+import { withTrackedAutomationRun } from '../task/automationRunTracker';
 import { cronRunPreapproval } from './cronPreapproval';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { filterReadOnlyCronArtifacts, type CronRunArtifactContext } from './cronRunArtifacts';
@@ -47,6 +48,10 @@ import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConne
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
+import type { Message } from '../../shared/contract/message';
+import type { SystemEventMessageMetadata } from '../../shared/contract/systemEventRegistry';
+import { mailboxForwardCopy } from '../../shared/i18n/mailboxForward';
+import { getHostUiLocale } from '../config/hostUiLocale';
 
 const logger = createLogger('CronAgentAction');
 
@@ -170,6 +175,24 @@ export async function executeCronAgentAction(
   const waitedMs = Date.now() - waitStartedAt;
   if (waitedMs > 0) logger.info('Cron run waited for agent runtime', { jobId: definition.id, waitedMs });
   const cronSession = await createCronAgentSession(definition, action, executionId, mailForward);
+  if (mailForward?.replyWithheld) {
+    try {
+      const { getSessionManager } = await import('../services/infra/sessionManager');
+      const message: Message = {
+        id: `mail-forward-reply-withheld-${cronSession.id}`,
+        role: 'system',
+        content: mailboxForwardCopy[getHostUiLocale()].replyWithheldNotice,
+        timestamp: Date.now(),
+        metadata: { mailForwardReplyWithheld: true } satisfies SystemEventMessageMetadata,
+      };
+      await getSessionManager().addMessageToSession(cronSession.id, message);
+      tm.emitAgentEventForSession(cronSession.id, { type: 'message', data: message });
+      logger.info(`mail-forward reply-withheld notice written session=${cronSession.id}`);
+    } catch (error) {
+      const cause = error instanceof Error ? error.name : typeof error;
+      logger.warn(`mail-forward reply-withheld notice failed session=${cronSession.id} cause=${cause}`);
+    }
+  }
   if (executionId) await host.recordSessionId(executionId, cronSession.id);
   const orchestrator = tm.getOrCreateCurrentOrchestrator(cronSession.id) ?? null;
   if (!orchestrator) {
@@ -256,9 +279,12 @@ export async function executeCronAgentAction(
         },
         eventPayloadBlock === undefined ? undefined : { memoryTainted: true },
       );
-      result = await runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
+      const run = () => runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
         effectiveAgentTimeoutMs(timeout), () => orchestrator.cancel(), () => costMeter.run(sendMessage),
       ));
+      result = await (definition.schedule.type !== 'event' && getCronAutomationType(definition, action) === 'cron'
+        ? withTrackedAutomationRun(tm, cronSession.id, definition.id, run)
+        : run());
       const unattendedTimeout = (await import('../agent/unattendedApprovalTerminal')).takeUnattendedApprovalTimeout(cronSession.id);
       if (unattendedTimeout) throw new Error(unattendedTimeout);
 
