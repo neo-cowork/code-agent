@@ -2,8 +2,9 @@
 // Mac Mail refresh before the mail tool reads
 // ----------------------------------------------------------------------------
 // Mail's AppleScript list reads only the copy on this Mac. Before the model-facing mail tool lists
-// messages it asks Mail to synchronize the account(s) and check for new mail, then waits SETTLE_MS:
-// both commands return at once and Mail gives no "sync finished" signal. Only the mail tool calls
+// messages it asks Mail to synchronize the account(s) (IMAP and iCloud only: Mail has no synchronize for
+// POP or Exchange) and check for new mail, then waits SETTLE_MS: both commands return at once and Mail
+// gives no "sync finished" signal. Only the mail tool calls
 // this (connector action `sync_before_read`); the mail trigger poller and the workspace index read
 // the local copy without it. Known limit: in Mail's offline mode `synchronize` returns without
 // syncing, so a read can still be old with no failure reported.
@@ -56,7 +57,9 @@ function syncScript(account: string | undefined): string[] {
     'set accName to my sanitizeText(name of acc)',
     'if enabled of acc then',
     'try',
+    'if account type of acc is imap or account type of acc is iCloud then',
     'synchronize with acc',
+    'end if',
     'check for new mail for acc',
     'set end of outputLines to accName & "|ok"',
     'on error errorText number errorNumber',

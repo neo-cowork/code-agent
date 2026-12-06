@@ -48,8 +48,10 @@ function noticeFor(prompt: string): string {
 
 /**
  * Tasks with urgency criteria only interrupt for must_today: an out-of-date read never qualifies.
- * External-watch rounds are left alone: they ignore urgency criteria, and a held alert would turn
- * the round into a skipped one that never reaches the review list.
+ * This holds whenever urgency criteria are set, also when notifyWhen is set as well (a notifyWhen
+ * alert drawn from an out-of-date read does not interrupt either). External-watch rounds are left
+ * alone: they ignore urgency criteria, and a held alert would turn the round into a skipped one that
+ * never reaches the review list.
  */
 export function cronMailSyncHoldsAlert(
   action: { urgencyCriteria?: string },

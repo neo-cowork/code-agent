@@ -136,9 +136,13 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
       'if not (exists account "163") then return "|not_found"',
       'set targetAccounts to {account "163"}',
       'if enabled of acc then',
+      'if account type of acc is imap or account type of acc is iCloud then',
       'synchronize with acc',
       'check for new mail for acc',
     ]));
+    // synchronize exists only for IMAP / iCloud accounts; POP and Exchange accounts only get "check for new mail".
+    expect(sync.script.indexOf('synchronize with acc')).toBe(sync.script.indexOf('if account type of acc is imap or account type of acc is iCloud then') + 1);
+    expect(sync.script[sync.script.indexOf('synchronize with acc') + 1]).toBe('end if');
     expect(sync.options.timeout).toBe(MAIL_APP_SYNC.COMMAND_TIMEOUT_MS);
     expect(scripts().map(({ script }) => (isSync(script) ? 'sync' : isList(script) ? 'list' : 'other'))).toEqual(['sync', 'list']);
     expect(result.ok).toBe(true);
