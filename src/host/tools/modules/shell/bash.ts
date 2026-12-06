@@ -39,6 +39,7 @@ import {
 import { getShellPathDiagnostics } from '../../../services/infra/shellEnvironment';
 import { extractBashFacts, dataFingerprintStore } from '../../dataFingerprint';
 import { createFileArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
+import { commandReportedFileArtifacts } from '../../artifacts/commandProducedFiles';
 import { findChangedOfficeFiles, snapshotOfficeFiles } from './newOfficeFiles';
 import { createEvalSafeShellEnv } from './evalSafeShellEnv';
 import { parkMissingRuntime } from '../../../agent/runtime/runtimeMissingTurn';
@@ -940,6 +941,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       const descriptionPromise = generateBashDescription(normalizedCommand).catch(() => null);
 
       const officeBefore = await snapshotOfficeFiles(workingDirectory).catch(() => null);
+      const commandStartedAt = Date.now();
       const foregroundResult = await runForegroundAttempt();
 
       if (foregroundResult.handover) {
@@ -988,6 +990,12 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       const officeArtifacts = await Promise.all(
         changedOffice.map((file) => createFileArtifact(file, schema.name, ctx, { role: 'deliverable' })),
       );
+      // 命令输出里报告的文件也挂上：工作目录之外写出的、或者不是 office 类型的，上面的快照看不到
+      // （脚本把 Excel 存到用户点名的文件夹，只在输出里打印了路径）。盘上核对过才算。
+      // 快照已经挂过的（工作目录里的 office 文件），输出里再报一遍也不重复挂。
+      const reportedArtifacts = (await commandReportedFileArtifacts({
+        output, cwd: workingDirectory, sinceMs: commandStartedAt, sourceTool: schema.name, ctx,
+      }))?.filter((artifact) => !officeArtifacts.some((office) => office.path && office.path === artifact.path));
 
       onProgress?.({ stage: 'completing', percent: 100 });
       ctx.logger.debug('Bash done', { command: normalizedCommand.slice(0, 80), hasStderr: !!stderr });
@@ -1016,7 +1024,9 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
             preview: output.slice(0, 500),
             metadata: { cwd: workingDirectory, command: normalizedCommand.slice(0, 200) },
           }),
-          ...(officeArtifacts.length > 0 ? { artifacts: officeArtifacts } : {}),
+          ...(officeArtifacts.length > 0 || reportedArtifacts
+            ? { artifacts: [...officeArtifacts, ...(reportedArtifacts ?? [])] }
+            : {}),
         },
       };
     } catch (error: unknown) {
