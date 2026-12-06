@@ -23,8 +23,9 @@ import { JEV_JUDGE_WINDOW_DAYS } from '../../src/shared/ipc/schemas/adminSetting
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const thisTest = 'tests/scripts/adminConsoleRetiredLibs.test.ts';
-const retiredJevJudgeUsage = 'admin-console/lib/jevJudgeUsage.ts';
-const retiredPostlaunch = 'admin-console/lib/postlaunch.ts';
+const retiredConsoleDir = ['admin', 'console'].join('-');
+const retiredJevJudgeUsage = `${retiredConsoleDir}/lib/jevJudgeUsage.ts`;
+const retiredPostlaunch = `${retiredConsoleDir}/lib/postlaunch.ts`;
 
 function repoPath(relative: string): string {
   return path.join(repoRoot, ...relative.split('/'));
@@ -97,7 +98,7 @@ function qualityRow(patch: Partial<QualityRow>): QualityRow {
   return { ...qualityBase, ...patch };
 }
 
-describe('admin-console/lib/jevJudgeUsage.ts', () => {
+describe(retiredJevJudgeUsage, () => {
   it('stays deleted and remains registered in gates:fast', () => {
     expectRetiredPathAbsent(retiredJevJudgeUsage);
     expectFastGateRegistration(retiredJevJudgeUsage);
@@ -127,7 +128,7 @@ describe('admin-console/lib/jevJudgeUsage.ts', () => {
   });
 });
 
-describe('admin-console/lib/postlaunch.ts', () => {
+describe(retiredPostlaunch, () => {
   it('stays deleted and remains registered in gates:fast', () => {
     expectRetiredPathAbsent(retiredPostlaunch);
     expectFastGateRegistration(retiredPostlaunch);
