@@ -297,7 +297,7 @@ describe('background subagent completion banner timing', () => {
     }));
   });
 
-  it('emits the fallback completion notice with wake_empty when no completion content remains', async () => {
+  it('stays silent when the drain is empty because another consumer already owns the report', async () => {
     const sessionId = 'banner-empty-wake';
     scheduleBackgroundSubagentIdleWake({
       agentId: 'helper-empty-wake',
@@ -306,8 +306,8 @@ describe('background subagent completion banner timing', () => {
 
     await vi.advanceTimersByTimeAsync(50);
 
-    expect(completionNotifications(sessionId)).toHaveLength(1);
-    expect(loggerIncludes('Background wake completion fallback banner', { sessionId, reason: 'wake_empty' })).toBe(true);
+    expect(completionNotifications(sessionId)).toHaveLength(0);
+    expect(loggerIncludes('Background subagent completion wake skipped: no unconsumed completion records', { sessionId })).toBe(true);
   });
 
   it('defers a registered background subagent even when its task_complete arrives before the completion record is queued', async () => {

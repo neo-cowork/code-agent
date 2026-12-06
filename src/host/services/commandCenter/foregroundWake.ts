@@ -750,6 +750,22 @@ export function createForegroundWake(
             message: noteError instanceof Error ? noteError.message : String(noteError),
           });
         });
+        // 成功完成的子任务，其完成横幅已被压下等这轮汇报（settleBackgroundOnTaskComplete
+        // 的 deferred 分支）；唤醒轮失败时它没有第二张出口——这里补一张兜底横幅，
+        // 守住「不零张也不两张」的底线。失败/取消的任务本就没有完成横幅，不补。
+        if (status === 'completed') {
+          try {
+            const { notifyForegroundTaskComplete } = await import('../../task/backgroundTaskTerminal');
+            await notifyForegroundTaskComplete(sessionId, {});
+            dependencies.logger.info('Background wake completion fallback banner', { sessionId, taskId: task.id, reason: 'wake_failed' });
+          } catch (bannerError) {
+            dependencies.logger.warn('Background wake completion fallback banner failed', {
+              sessionId,
+              taskId: task.id,
+              message: bannerError instanceof Error ? bannerError.message : String(bannerError),
+            });
+          }
+        }
       }
     } finally {
       if (pending) dropPending(pending);

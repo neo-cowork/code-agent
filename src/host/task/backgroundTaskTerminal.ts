@@ -25,7 +25,6 @@ import { getSessionManager, notificationService } from '../services';
 import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { createLogger } from '../services/infra/logger';
 import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
-import { isBackgroundSubagentCompletionWakePending } from '../agent/backgroundSubagentIdleWake';
 import { getBackgroundSubagentRegistry } from '../agent/backgroundSubagentRegistry';
 
 const logger = createLogger('BackgroundTaskTerminal');
@@ -63,11 +62,13 @@ export async function settleBackgroundOnTaskComplete(
     logger.info('sub-task completion banner skipped: primary run active', { sessionId, eventKey });
     return;
   }
+  // 只按这个子任务自身的结构化归属压横幅：记录已排队、子代理仍登记（条目终生在册，
+  // 覆盖记录被 drain 到唤醒轮收工之间的窗口）、或指挥台 child 仍被承认。会话级「有唤醒在途」
+  // 不再作为条件——它会把不被任何唤醒认领的其它子任务也压进零横幅（ai-review Important）。
   if (isSubTask && (
     getBackgroundSubagentRegistry().hasCompletionNotification({ sessionId, agentId: eventKey })
     || getBackgroundSubagentRegistry().hasRegisteredCompletionOwner({ sessionId, agentId: eventKey })
     || backgroundChildCompletionOwned(sessionId, eventKey)
-    || isBackgroundSubagentCompletionWakePending(sessionId)
   )) {
     logger.info('sub-task completion banner deferred to parent wake', { sessionId, eventKey });
     return;

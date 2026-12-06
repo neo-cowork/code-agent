@@ -15,10 +15,9 @@ interface PendingWakeBatch {
 }
 
 const pendingWakeBySession = new Map<string, PendingWakeBatch>();
-const activeWakeSessions = new Set<string>();
 const idleTransitionCleanupBySession = new Map<string, () => void>();
 
-type WakeFallbackReason = 'wake_failed' | 'wake_no_report' | 'wake_start_failed' | 'wake_empty';
+type WakeFallbackReason = 'wake_failed' | 'wake_no_report' | 'wake_start_failed';
 
 function wakeKey(record: SubagentCompletionRecord): string | undefined {
   return record.sessionId;
@@ -28,7 +27,6 @@ async function flushWake(sessionId: string): Promise<void> {
   const batch = pendingWakeBySession.get(sessionId);
   if (!batch) return;
   pendingWakeBySession.delete(sessionId);
-  activeWakeSessions.add(sessionId);
   let recordFailure: ((error: unknown) => Promise<void>) | undefined;
   let fallbackAttempted = false;
   const emitFallbackCompletionBanner = async (reason: WakeFallbackReason): Promise<void> => {
@@ -72,7 +70,9 @@ async function flushWake(sessionId: string): Promise<void> {
     const records = registry.drainCompletionNotifications({ sessionId });
     const content = formatSystemReminderForCompletions(records, { delivery: 'wake' });
     if (!content) {
-      await emitFallbackCompletionBanner('wake_empty');
+      // 空 drain = 完成通知已被父轮工具结果等其它消费点拿走（format 只在零记录时为空），
+      // 汇报归那个消费点所有，它的前台完成横幅照发；这里再补只会弹出没有摘要的空「任务完成」。
+      logger.info('Background subagent completion wake skipped: no unconsumed completion records', { sessionId });
       return;
     }
 
@@ -186,8 +186,6 @@ async function flushWake(sessionId: string): Promise<void> {
     });
     await recordFailure?.(error);
     await emitFallbackCompletionBanner('wake_start_failed');
-  } finally {
-    activeWakeSessions.delete(sessionId);
   }
 }
 
@@ -214,10 +212,6 @@ function watchForIdleTransition(sessionId: string, runRegistry: { hasSession(id:
   idleTransitionCleanupBySession.set(sessionId, subscription.cleanup);
   // The parent can exit before a rejected startTask reaches its catch handler.
   onIdle();
-}
-
-export function isBackgroundSubagentCompletionWakePending(sessionId: string): boolean {
-  return pendingWakeBySession.has(sessionId) || activeWakeSessions.has(sessionId);
 }
 
 export function scheduleBackgroundSubagentIdleWake(record: SubagentCompletionRecord): void {

@@ -1,3 +1,10 @@
+// 唤醒失败兜底横幅走动态 import 的真模块会连带真实服务图；这里只拦执行不拦加载，
+// 其余 export 保持真实（sessionCommandCenter 等同图模块还指着 settleBackgroundOnTaskComplete）。
+vi.mock('../../../src/host/task/backgroundTaskTerminal', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  notifyForegroundTaskComplete: async () => {},
+}));
+
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
