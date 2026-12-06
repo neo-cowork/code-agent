@@ -8,8 +8,8 @@ import type { NotificationShowEvent } from '@shared/ipc';
 const DELIVERED_FOLD_LIMIT = 50;
 
 type Batch = { events: NotificationShowEvent[]; timer: ReturnType<typeof setTimeout> };
-/** 已送达的折叠横幅：members 是折进来的事件 id；keys 为 null 表示含无键项，永远等不齐撤回。 */
-type DeliveredFold = { members: Set<string>; keys: Set<string> | null };
+/** 已送达的折叠横幅：members 是折进来的事件 id，keys 是还没撤回的 dedupeKey。 */
+type DeliveredFold = { members: Set<string>; keys: Set<string> };
 
 export function createNeedsInputBannerFold(deliver: (events: readonly NotificationShowEvent[]) => void) {
   const batches = new Map<string, Batch>();
@@ -19,9 +19,7 @@ export function createNeedsInputBannerFold(deliver: (events: readonly Notificati
     if (batches.get(sessionId) !== batch) return;
     batches.delete(sessionId);
     if (batch.events.length > 1) {
-      const keys = batch.events.every((e) => e.dedupeKey)
-        ? new Set(batch.events.map((e) => e.dedupeKey as string))
-        : null;
+      const keys = new Set(batch.events.map((e) => e.dedupeKey as string));
       delivered.set(batch.events[0].id, { members: new Set(batch.events.map((e) => e.id)), keys });
       if (delivered.size > DELIVERED_FOLD_LIMIT) delivered.delete(delivered.keys().next().value as string);
     }
@@ -29,7 +27,7 @@ export function createNeedsInputBannerFold(deliver: (events: readonly Notificati
   };
 
   return {
-    /** 按 sessionId 攒 FOLD_WINDOW_MS（自该会话第一条起算）；窗尾一条照常发，多条折成一条。 */
+    /** 只收带 dedupeKey 的审批；按 sessionId 攒 FOLD_WINDOW_MS（自该会话第一条起算），窗尾一条照常发，多条折成一条。 */
     add(event: NotificationShowEvent): void {
       const existing = batches.get(event.sessionId);
       if (existing) {
@@ -65,7 +63,7 @@ export function createNeedsInputBannerFold(deliver: (events: readonly Notificati
         }
         folded = true;
         const [bannerId, entry] = fold;
-        if (!dedupeKey || !entry.keys?.delete(dedupeKey) || entry.keys.size > 0) continue;
+        if (!dedupeKey || !entry.keys.delete(dedupeKey) || entry.keys.size > 0) continue;
         delivered.delete(bannerId);
         ids.push(bannerId);
       }

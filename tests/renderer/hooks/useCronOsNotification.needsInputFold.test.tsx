@@ -211,4 +211,28 @@ describe('needs-input banner fold on the renderer delivery path', () => {
     expect(vi.mocked(retractOsNotification).mock.calls).toEqual([['f1']]);
     await waitFor(() => expect(nativeRetracts()).toEqual([['retract_system_notification', { id: 'f1' }]]));
   });
+
+  it('leaves keyless urgent notices out of the fold: posted at once, approvals keep their copy and retract', async () => {
+    await mount();
+    const approval = needsInput('k1', 'S2', 'Write');
+    // notifyNeedsInput without dedupeKey/tool (design autonomy, canvas ops, confirm/ask prompts).
+    const keyless: NotificationShowEvent = {
+      id: 'canvas-1', title: 'Canvas changes need confirmation', body: '2 canvas changes', sessionId: 'S2',
+      urgent: true, markSessionUnread: true,
+    };
+    await emit(approval);
+    await emit(keyless);
+    expect(posted().map(([notice, flags]) => [flags?.id, notice])).toEqual([
+      ['canvas-1', { title: keyless.title, body: keyless.body }],
+    ]);
+
+    await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+    expect(posted().map(([notice, flags]) => [flags?.id, notice])).toEqual([
+      ['canvas-1', { title: keyless.title, body: keyless.body }],
+      ['k1', { title: approval.title, body: approval.body }],
+    ]);
+
+    await emit(retractEvent(approval.dedupeKey!));
+    expect(vi.mocked(retractOsNotification).mock.calls).toEqual([['k1']]);
+  });
 });

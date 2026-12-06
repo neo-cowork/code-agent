@@ -243,8 +243,9 @@ export function useCronOsNotification(
         recent.set(event.id, event);
         if (recent.size > RECENT_EVENT_LIMIT) recent.delete(recent.keys().next().value as string);
         missedRef.current.record(event, windowAttended());
-        // needs-input 且此刻横幅不会被「正看着该会话」压掉：按会话攒一个折叠窗再发。
-        const needsInput = event.urgent === true && event.failure !== true;
+        // 带 dedupeKey 的审批且此刻横幅不会被「正看着该会话」压掉：按会话攒一个折叠窗再发。
+        // 无键的 urgent（设计/画布确认、提问等）不是审批、也撤不回，照旧立刻单发。
+        const needsInput = event.urgent === true && event.failure !== true && !!event.dedupeKey;
         if (needsInput && event.sessionId && !(isViewingSession(event) && windowAttended())) {
           needsInputFold.add(event);
           return;
