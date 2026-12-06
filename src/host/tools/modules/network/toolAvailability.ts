@@ -23,7 +23,7 @@ export function getConfiguredZhipuApiKey(): string | undefined {
 }
 
 /** gui_agent 的火山/豆包 key（非标准 provider，只认 env，不进 configService）。 */
-export function getGuiAgentVolcengineApiKey(): string | undefined {
+function getGuiAgentVolcengineApiKey(): string | undefined {
   return process.env.VOLCENGINE_API_KEY || process.env.DOUBAO_API_KEY;
 }
 
