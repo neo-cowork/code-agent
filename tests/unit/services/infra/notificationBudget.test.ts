@@ -25,7 +25,7 @@ describe('NotificationBudget', () => {
   let pending: (() => void) | undefined;
   let budget: NotificationBudget<TestItem>;
   let deliver: Mock<(entry: TestItem, via: 'immediate' | 'window-end') => void>;
-  let deliverDigest: Mock<(entries: readonly TestItem[]) => void>;
+  let deliverDigest: Mock<(entries: readonly TestItem[]) => boolean>;
   let setTimer: Mock<(callback: () => void, delayMs: number) => NotificationBudgetTimer>;
   let clearTimer: Mock<(handle: NotificationBudgetTimer) => void>;
   let timer: { unref: Mock<() => void> };
@@ -34,7 +34,7 @@ describe('NotificationBudget', () => {
     now = 0;
     pending = undefined;
     deliver = vi.fn();
-    deliverDigest = vi.fn();
+    deliverDigest = vi.fn(() => true);
     timer = { unref: vi.fn() };
     setTimer = vi.fn((callback: () => void) => {
       pending = callback;
@@ -113,6 +113,7 @@ describe('NotificationBudget', () => {
       item('input', { intent: 'needs_input' }),
       item('failed', { intent: 'task_failed' }),
       item('urgent', { urgent: true }),
+      item('user-complete', { budgetExempt: true }),
     ];
     exemptions.forEach((entry) => budget.enqueue(entry));
 
@@ -130,6 +131,11 @@ describe('NotificationBudget', () => {
     expect(budget.enqueue(item('held'))).toBe('held');
     expect(budget.enqueue(item('urgent', { urgent: true }))).toBe('delivered');
     expect(budget.enqueue(item('input', { intent: 'needs_input' }))).toBe('delivered');
+    now += 1000;
+    expect(budget.enqueue(item('user-complete', { budgetExempt: true }))).toBe('delivered');
+    expect(budget.getHeldCount()).toBe(1);
+    expect(budget.getWindowRemainingMs()).toBe(NOTIFICATION_BUDGET.WINDOW_MS - 1000);
+    expect(setTimer).toHaveBeenCalledTimes(1);
   });
 
   it('clear drops held items and resets the next item to first', () => {
