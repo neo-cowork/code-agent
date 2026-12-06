@@ -50,6 +50,10 @@ export async function loadMermaid(theme: MermaidThemeName = 'dark'): Promise<Mer
       suppressErrorRendering: true,
       layout: 'dagre',
       look: 'classic',
+      flowchart: {
+        wrappingWidth: 200,
+        minNodeWidth: 0,
+      },
       theme: BASE_THEME[theme],
       themeVariables: THEME_VARIABLES[theme],
     });

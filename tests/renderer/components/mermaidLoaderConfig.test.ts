@@ -30,6 +30,10 @@ describe('loadMermaid mermaid 12 compatibility', () => {
       suppressErrorRendering: true,
       layout: 'dagre',
       look: 'classic',
+      flowchart: {
+        wrappingWidth: 200,
+        minNodeWidth: 0,
+      },
       theme: 'dark',
     }));
   });
