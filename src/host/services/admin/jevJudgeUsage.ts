@@ -2,8 +2,7 @@
 // 可见性由底表的 admin SELECT 策略决定；迁移没落地 / RLS 拒绝时 error 必须带出来，
 // 不能退化成空 rows（空 rows 显示成「0 次 $0」会把权限缺口伪装成没人用）。
 import type { SupabaseClient } from '@supabase/supabase-js';
-
-export const JEV_JUDGE_WINDOW_DAYS = 14;
+import { JEV_JUDGE_WINDOW_DAYS } from '../../../shared/ipc/schemas/adminSettings';
 
 export type JevJudgeDailyRow = {
   day: string;
@@ -45,12 +44,4 @@ export function todaySubtotal(
   return row
     ? { calls: Number(row.total_calls), costUsd: Number(row.total_est_cost_usd) }
     : { calls: 0, costUsd: 0 };
-}
-
-export function formatCostUsd(value: number | string): string {
-  return `$${Number(value).toFixed(4)}`;
-}
-
-export function formatCalls(value: number | string): string {
-  return Number(value).toLocaleString('en-US');
 }

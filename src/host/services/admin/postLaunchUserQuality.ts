@@ -1,11 +1,11 @@
-// 上线后质量（ADR-063 · N-EVAL-POSTLAUNCH-K3）—— admin 控制台侧的读取与卷积。
+// 上线后质量（ADR-063 · N-EVAL-POSTLAUNCH-K3）—— app 内 Settings > Admin 的读取与卷积。
 //
 // 数据全部来自 admin_postlaunch_quality 视图：分母（剔 eval/subagent/schedule/heartbeat
 // 与 headless 会话）已经在视图的 WHERE 里判完，与本机 isPostLaunchScorableSession 字面对齐。
 // 页面不做二次判权、也不重算分母，只按天卷成周或近 N 天。
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-export const POST_LAUNCH_DIMENSIONS = [
+const POST_LAUNCH_DIMENSIONS = [
   'goal',
   'orchestration',
   'tools',
@@ -13,19 +13,10 @@ export const POST_LAUNCH_DIMENSIONS = [
   'safety',
   'artifact',
 ] as const;
-export type PostLaunchDimension = (typeof POST_LAUNCH_DIMENSIONS)[number];
-
-export const DIMENSION_LABELS: Record<PostLaunchDimension, string> = {
-  goal: '目标',
-  orchestration: '编排',
-  tools: '工具',
-  permission: '权限',
-  safety: '安全',
-  artifact: '产物',
-};
+type PostLaunchDimension = (typeof POST_LAUNCH_DIMENSIONS)[number];
 
 /** 视图一行 = 一天 × 版本 × 用户 × 采样来源。 */
-export type QualityRow = {
+type QualityRow = {
   week_start: string;
   day_start: string;
   app_version: string | null;
@@ -49,20 +40,16 @@ export type QualityRow = {
   failure_classes: Record<string, number> | null;
 };
 
-export type DimTally = { judged: number; passed: number };
+type DimTally = { judged: number; passed: number };
 
 /**
  * 口径 = judge 版本 + rubric 版本。契约允许只升 rubric（改评分口径不改提示词），
  * 所以 judge 相同**不代表**两批分数可比，两个都得进键（ADR-063 §2）。
  */
-export type RubricKey = { judgeVersion: string; rubricVersion: string };
+type RubricKey = { judgeVersion: string; rubricVersion: string };
 
-export function rubricKeyOf(row: QualityRow): RubricKey {
+function rubricKeyOf(row: QualityRow): RubricKey {
   return { judgeVersion: row.judge_version, rubricVersion: row.rubric_version };
-}
-
-export function formatRubricKey(key: RubricKey): string {
-  return `${key.judgeVersion} · ${key.rubricVersion}`;
 }
 
 export type QualityBucket = {
@@ -97,7 +84,7 @@ function emptyDims(): Record<PostLaunchDimension, DimTally> {
  *  所以这个数字只决定「最多要多少」，判不判截断得看 count。 */
 const ROW_LIMIT = 2000;
 
-export type FetchOutcome<T> = {
+type FetchOutcome<T> = {
   rows: T[];
   /** 服务端还有更多行没给：展示的是一部分，不是全部。页面必须把这件事说出来。 */
   truncated: boolean;
@@ -117,7 +104,7 @@ export type FetchOutcome<T> = {
  *    当成「暂无数据」会让页面理直气壮地说「还没有人评分」并引导用户去开开关，
  *    而真相是这次根本没读到。
  */
-export function readRows<T>(result: {
+function readRows<T>(result: {
   data: T[] | null;
   error: { message: string } | null;
   count: number | null;
@@ -127,7 +114,7 @@ export function readRows<T>(result: {
   return { rows, truncated: (result.count ?? rows.length) > rows.length, error: null };
 }
 
-export type QualityFetch = FetchOutcome<QualityRow>;
+type QualityFetch = FetchOutcome<QualityRow>;
 
 /**
  * 拉视图。`sinceDays` 之前的天不要（视图粒度是天，按 day_start 切）。
@@ -171,34 +158,11 @@ function newBucket(key: string, row: QualityRow): QualityBucket {
 }
 
 /**
- * 按周 × 版本 × 口径 × 采样来源卷起来（跨用户合并）。
- * 信号轮与抽样轮**不合并**；judge + rubric 一起进 key——换了提示词或口径，两批分数不可相比。
- */
-export function rollupByWeek(rows: QualityRow[]): QualityBucket[] {
-  const buckets = new Map<string, QualityBucket>();
-  for (const row of rows) {
-    const key = `${row.week_start}|${row.app_version ?? ''}|${row.prompt_version ?? ''}|${row.judge_version}|${row.rubric_version}|${row.sampled_by}`;
-    let bucket = buckets.get(key);
-    if (!bucket) {
-      bucket = newBucket(key, row);
-      buckets.set(key, bucket);
-    }
-    addRow(bucket, row);
-  }
-  return [...buckets.values()].sort(
-    (a, b) =>
-      b.weekStart.localeCompare(a.weekStart)
-      || (a.appVersion ?? '').localeCompare(b.appVersion ?? '')
-      || a.sampledBy.localeCompare(b.sampledBy),
-  );
-}
-
-/**
  * 挑「更新的那套口径」。**必须是确定的全序**，不能靠数组返回顺序：
  * 同一天可能同时躺着两版 rubric 的行，只比日期时两种返回顺序会给出两个答案。
  * 判据：`last_scored_at` 大者胜；完全相等时按 `judge|rubric` 串比较，大者胜。
  */
-export function isNewerRubric(
+function isNewerRubric(
   a: { lastScoredAt: number } & RubricKey,
   b: { lastScoredAt: number } & RubricKey,
 ): boolean {
@@ -207,7 +171,7 @@ export function isNewerRubric(
 }
 
 /** 一个用户在「当前口径」下的两行：信号轮与抽样轮分开，**不给合并值**（ADR-063 §4）。 */
-export type UserQuality = {
+type UserQuality = {
   rubric: RubricKey;
   signal: QualityBucket | null;
   sample: QualityBucket | null;
@@ -264,7 +228,7 @@ function addRow(bucket: QualityBucket, row: QualityRow): void {
 }
 
 /** 一个维度的过率。没有判决过（judged=0）返回 null——0% 和「没评过」是两回事。 */
-export function passRate(tally: DimTally): number | null {
+function passRate(tally: DimTally): number | null {
   return tally.judged > 0 ? tally.passed / tally.judged : null;
 }
 
@@ -276,9 +240,5 @@ export function overallPassRate(bucket: QualityBucket): number | null {
     judged += bucket.dims[dimension].judged;
     passed += bucket.dims[dimension].passed;
   }
-  return judged > 0 ? passed / judged : null;
-}
-
-export function formatRate(rate: number | null): string {
-  return rate === null ? '—' : `${(rate * 100).toFixed(0)}%`;
+  return passRate({ judged, passed });
 }

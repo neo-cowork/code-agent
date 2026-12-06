@@ -66,7 +66,7 @@ export type CapabilityHubTab =
   | 'candidates';
 
 // 能力中心是专家 / 技能 / 连接器 / 插件的唯一入口；SettingsTab id 仍保留给搜索和深链入口。
-// capabilities（旧能力治理 tab，管理组迁 admin-console 后下线）同样重定向进能力中心默认 tab。
+// capabilities（旧能力治理 tab，管理面重构后下线）同样重定向进能力中心默认 tab。
 export const CAPABILITY_HUB_TAB_BY_SETTINGS_TAB: Partial<Record<SettingsTab, CapabilityHubTab>> = {
   roles: 'experts',
   skills: 'skills',
