@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const walker = resolve(__dirname, '../../scripts/neo-drive/ax-tree.swift');
+const SWIFTC_COMPILE_TIMEOUT_MS = 120_000;
 
 // Swift resolves these functions in the executable before the imported functions of
 // the same name. Keep the real AX types and compile the unmodified walker as main.
@@ -75,13 +76,20 @@ describe.skipIf(process.platform !== 'darwin')('ax-tree.swift CLI with a hermeti
     copyFileSync(walker, main);
     writeFileSync(shim, fixture);
 
+    const startedAt = performance.now();
     const compile = spawnSync('swiftc', [main, shim, '-o', executable], {
       encoding: 'utf8',
-      timeout: 25_000,
+      timeout: SWIFTC_COMPILE_TIMEOUT_MS,
     });
-    expect(compile.error ?? compile.stderr).toBe('');
-    expect(compile.status).toBe(0);
-  }, 30_000);
+    const elapsedMs = Math.round(performance.now() - startedAt);
+    if ((compile.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') {
+      throw new Error(`swiftc compile timed out after ${elapsedMs} ms (budget ${SWIFTC_COMPILE_TIMEOUT_MS} ms)`);
+    }
+
+    const diagnostic = `swiftc compile failed (status ${compile.status}, signal ${compile.signal}): ${compile.stderr}`;
+    expect(compile.error ?? compile.stderr, diagnostic).toBe('');
+    expect(compile.status, diagnostic).toBe(0);
+  }, SWIFTC_COMPILE_TIMEOUT_MS + 15_000);
 
   afterAll(() => {
     if (directory) rmSync(directory, { recursive: true, force: true });
