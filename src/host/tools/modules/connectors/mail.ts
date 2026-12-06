@@ -19,6 +19,8 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { getConnectorRegistry } from '../../../connectors';
+import type { Connector } from '../../../connectors/base';
+import type { MailSyncResult } from '../../../connectors/native/mailSync';
 import {
   appleScriptFailureLogDetail,
   describeAppleScriptFailure,
@@ -152,6 +154,35 @@ function queryScanText(query: string, scanned: number, total: number, sinceUid: 
     : `No message matching "${query}" in subject or sender was found in the ${scanned} newest messages scanned${range} (inbox has ${total}).`;
   if (scanned >= total && sinceUid === undefined) return head;
   return `${head} Older messages were not scanned, so the mailbox may still have such mail; pass a larger scan_limit (up to ${MAILBOX_QUERY_SCAN.maximum})${sinceUid === undefined ? '' : ' without since_uid'} to look further back.`;
+}
+
+function isMailSyncResult(value: unknown): value is MailSyncResult {
+  if (typeof value !== 'object' || value === null) return false;
+  const result = value as Record<string, unknown>;
+  return typeof result.ok === 'boolean' && Array.isArray(result.accounts)
+    && Array.isArray(result.failures) && typeof result.reused === 'boolean';
+}
+
+/**
+ * Mac Mail lists only the copy saved on this Mac: refresh the account(s) first. Only this tool syncs;
+ * the mail trigger poller and the workspace index call list_messages on the connector without it.
+ * Any failure comes back as ok:false so the list is marked as possibly out of date.
+ */
+async function syncBeforeList(connector: Connector, args: Record<string, unknown>, ctx: ToolContext): Promise<MailSyncResult> {
+  const account = typeof args.account === 'string' ? args.account.trim() : '';
+  try {
+    const result = await connector.execute('sync_before_read', account ? { account } : {});
+    if (isMailSyncResult(result.data)) return result.data;
+    ctx.logger.warn('mail sync before read returned no result', { connector: 'mail' });
+  } catch (error) {
+    ctx.logger.warn('mail sync before read failed', { connector: 'mail', detail: appleScriptFailureLogDetail(error) });
+  }
+  return { ok: false, accounts: [], failures: [{ account, reason: 'script_error' }], reused: false };
+}
+
+function staleListNotice(account: unknown): string {
+  const target = typeof account === 'string' && account.trim() ? `the account "${account.trim()}"` : 'the mail accounts';
+  return `Mail could not refresh ${target} from the server before this read, so the list below comes from the copy saved on this Mac and may be out of date: mail already moved or deleted elsewhere can still appear here.`;
 }
 
 async function executeDirectMailbox(
@@ -394,6 +425,7 @@ async function executeMail(
   }
 
   try {
+    const mailSync = action === 'list_messages' ? await syncBeforeList(connector, args, ctx) : undefined;
     const result = await connector.execute(action, args);
     ctx.logger.debug('mail', { action });
 
@@ -434,9 +466,10 @@ async function executeMail(
         receivedAtMs: number | null;
         read: boolean;
       }>;
-      const output = messages.length > 0
+      const listed = messages.length > 0
         ? `邮件列表 (${messages.length})：\n${messages.map(formatMessage).join('\n')}`
         : '没有找到匹配的邮件。';
+      const output = mailSync && !mailSync.ok ? `${staleListNotice(args.account)}\n${listed}` : listed;
       return {
         ok: true,
         output,
@@ -444,6 +477,7 @@ async function executeMail(
           count: messages.length,
           messages,
           receivedTimeParsed: messages.every((m) => Boolean(m.receivedAtMs)),
+          ...(mailSync ? { mailSync } : {}),
         }),
       };
     }

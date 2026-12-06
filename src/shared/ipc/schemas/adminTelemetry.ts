@@ -103,6 +103,7 @@ const feedbackData = page(feedbackRow);
 const detailData = z.object({
   detail: z.object({
     session: sessionHeader,
+    sentrySearchUrl: z.string().nullable(),
     turns: z.array(turnRow),
     feedback: z.array(feedbackRow),
     scores: z.array(scoreRow),

@@ -7,6 +7,7 @@ import {
   type AdminSessionDetailData,
   type AdminSessionsData,
 } from '../../../shared/ipc/schemas/adminTelemetry';
+import { buildSentrySearchLink } from './sentrySearchLink';
 
 type Session = AdminSessionsData['rows'][number];
 type Detail = NonNullable<AdminSessionDetailData['detail']>;
@@ -145,6 +146,7 @@ export async function getSettingsSessionDetail(client: SupabaseClient, id: strin
   }
   return { detail: {
     session: session.data,
+    sentrySearchUrl: buildSentrySearchLink(process.env, session.data),
     turns: turns.data.map(turnRow),
     feedback: feedback.data.map((row) => feedbackRow(row, 320)),
     scores: scores.data,

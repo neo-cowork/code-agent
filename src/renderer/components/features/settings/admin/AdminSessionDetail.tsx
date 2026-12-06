@@ -4,6 +4,7 @@ import type { AdminSessionDetailData } from '@shared/ipc/schemas/adminTelemetry'
 import { useI18n } from '../../../../hooks/useI18n';
 import { interpolate } from '../../../../i18n/interpolate';
 import { formatDateTime } from '../../../../utils/formatDateTime';
+import { openExternalLink } from '../../../../utils/platform';
 import { getHumanToolLabel } from '../../../../utils/toolHumanLabel';
 import { Button } from '../../../primitives';
 import { SettingsSection } from '../SettingsLayout';
@@ -38,12 +39,28 @@ export function AdminSessionDetail({ id, listTitle, onBack }: { id: string; list
 function DetailSections({ detail }: { detail: Detail }) {
   const { t, language } = useI18n();
   const copy = t.settings.admin.telemetry;
-  const { session, turns, feedback } = detail;
+  const { session, turns, feedback, sentrySearchUrl } = detail;
   const turnNumberById = new Map(turns.map((turn) => [turn.id, turn.turn_number]));
 
   return (
     <div className="space-y-6">
       <SessionOverview session={session} />
+      <SettingsSection title={copy.errorReports}>
+        {sentrySearchUrl ? (
+          <div className="space-y-2">
+            <a
+              className="inline-flex whitespace-nowrap rounded-lg bg-btn-secondary px-3 py-1.5 text-xs font-medium text-btn-secondary hover:bg-btn-secondary-hover focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              href={sentrySearchUrl}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(event) => { if (openExternalLink(sentrySearchUrl)) event.preventDefault(); }}
+            >
+              {copy.searchInSentry}
+            </a>
+            <p className="text-sm text-zinc-400">{copy.sentrySearchHint}</p>
+          </div>
+        ) : <p className="text-sm text-zinc-400">{copy.sentryNotConfigured}</p>}
+      </SettingsSection>
       <SettingsSection title={copy.turns}>
         {detail.turnsPartial && <p role="status">{copy.partial}</p>}
         {turns.length ? turns.map((turn) => <TurnSummary key={turn.id} turn={turn} />)
