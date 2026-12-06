@@ -359,7 +359,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       ? describeLastToolFailure(plainTask?.progress?.lastToolFailure, t)
       : undefined;
     const tokens = plainNode?.budgetSummary.tokensUsed;
-    const toolCalls = plainNode?.budgetSummary.toolCalls;
+    const toolCalls = plainNode ? plainNode.budgetSummary.toolCalls : plainTask?.progress?.toolSteps;
     const cost = plainNode?.budgetSummary.costUsd;
     const elapsed = resolvePlainElapsed(plainTask, plainNode, now);
     const durationText = formatMemberDuration(elapsed, text);
