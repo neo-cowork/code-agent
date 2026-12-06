@@ -19,7 +19,7 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { isTerminalAgentError } from '../../shared/utils/agentErrorClassification';
 import { backgroundParentOwnsChildNotice, recordForegroundPrimaryRunTerminal, settleOrHoldBackgroundRun } from '../session/backgroundSettlementHold';
 import type { BackgroundRunSettlementInput } from '../session/backgroundRunSettlement';
-import { formatSessionTaskDeliveryFailure } from '../../shared/constants/sessionCommandCenter';
+import { formatSessionTaskDeliveryFailure, formatSessionTaskUserDenied } from '../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
@@ -142,7 +142,9 @@ export function trackBackgroundRunGoalAbort(
  * 已被 task_complete 收过的条目被 running-guard 挡住，天然幂等。
  */
 export function formatRunTerminalConclusionFailure(conclusion: RunTerminalConclusion): string | undefined {
-  return formatSessionTaskDeliveryFailure(conclusion.detail, resolveSessionTaskResultLocale())
+  const locale = resolveSessionTaskResultLocale();
+  if (conclusion.detail === 'user_denied') return formatSessionTaskUserDenied(locale);
+  return formatSessionTaskDeliveryFailure(conclusion.detail, locale)
     ?? conclusion.detail
     ?? conclusion.code;
 }
