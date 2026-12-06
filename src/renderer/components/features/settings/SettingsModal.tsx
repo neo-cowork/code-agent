@@ -186,7 +186,7 @@ function SettingsTabSkeleton() {
     </div>
   );
 }
-// 用户管理 / 邀请码 / 控制平面 / 能力治理四个 tab 已迁 admin-console（2026-07 方案 9C），
+// 用户管理 / 邀请码 / 控制平面 / 能力治理四个旧 tab 已随管理面重构下线（2026-07 方案 9C）；
 // 组件文件保留在 ./tabs 下待清死代码，但设置页不再 import、不提供任何入口。
 import ipcService from '../../../services/ipcService';
 import { useBundledCapabilityStore } from '../../../stores/bundledCapabilityStore';

@@ -523,6 +523,7 @@ export interface CronMailForwardRoute {
   replyTo?: string;
   /** Result reply was requested, but the selected expert cannot send mail. */
   replyWithheld?: true;
+  reference?: import('./mailboxForward').MailboxForwardReference;
 }
 
 /** Per-event reply destination carried by a channel-event run trigger. */

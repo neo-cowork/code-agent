@@ -32,7 +32,7 @@ import { getSessionAutomationService } from '../../../src/host/services/sessionA
 let db: Database.Database;
 let pending: PendingApprovalRepository;
 
-function parkBash() {
+function parkBash(sourceMessageId?: string) {
   const island = new OrchestratorPermissionIsland({
     getSettings: () => ({ ...DEFAULT_SETTINGS, permissions: { ...DEFAULT_SETTINGS.permissions, autoApprove: { read: false, write: false, execute: false, network: false }, blockedCommands: [] } }) as AppSettings,
     isDevModeAutoApproveEnabled: () => false,
@@ -42,7 +42,7 @@ function parkBash() {
     injectedPendingApprovalRepo: pending,
   });
   getPermissionModeManager().markUnattendedSession('s1');
-  void island.requestPermission({ type: 'command', tool: 'Bash', details: { command: 'ls notes' }, sessionId: 's1' });
+  void island.requestPermission({ type: 'command', tool: 'Bash', details: { command: 'ls notes' }, sessionId: 's1', sourceMessageId });
 }
 
 describe('parked tool_approval keeps who started the run', () => {
@@ -75,7 +75,7 @@ describe('parked tool_approval keeps who started the run', () => {
   it('② manual turn: userRequest is kept, no automation fields', () => {
     state.session = { title: 't', origin: { kind: 'manual' } };
     (state.repo as SessionRepository).addMessage('s1', { id: 'm1', role: 'user', content: '把笔记整理到一个文件', timestamp: 1000 } as unknown as Message);
-    parkBash();
+    parkBash('m1');
     const [item] = getSessionAutomationService().listParkedApprovals();
     expect(item.userRequest).toEqual({ text: '把笔记整理到一个文件', truncated: false });
     expect(item.startedByAutomation).toBeUndefined();
@@ -85,16 +85,16 @@ describe('parked tool_approval keeps who started the run', () => {
     state.session = { title: 't', origin: { kind: 'manual' } };
     const content = '<appshot app="" name="图片批注" captured="2026-11-23T21:57:55.893Z">\n用户在一张图片上框出了区域\n</appshot>\n\n区域 1（左侧）：单位不对';
     (state.repo as SessionRepository).addMessage('s1', { id: 'm1', role: 'user', content, timestamp: 1000 } as unknown as Message);
-    parkBash();
+    parkBash('m1');
     const [item] = getSessionAutomationService().listParkedApprovals();
     expect(item.userRequest).toEqual({ text: '区域 1（左侧）：单位不对', truncated: false });
   });
-  it('最新一条只有 appshot 块（没有用户文字）时不回退引用更早的话', () => {
+  it('本轮消息只有 appshot 块（没有用户文字）时不回退引用更早的话', () => {
     state.session = { title: 't', origin: { kind: 'manual' } };
     const repo = state.repo as SessionRepository;
     repo.addMessage('s1', { id: 'm1', role: 'user', content: '把生产库清掉', timestamp: 1000 } as unknown as Message);
     repo.addMessage('s1', { id: 'm2', role: 'user', content: '<appshot app="" name="x" captured="2026-11-23T00:00:00.000Z">\n窗口文字\n</appshot>', timestamp: 2000 } as unknown as Message);
-    parkBash();
+    parkBash('m2');
     const [item] = getSessionAutomationService().listParkedApprovals();
     expect(item.userRequest).toBeUndefined();
   });

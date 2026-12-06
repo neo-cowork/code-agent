@@ -51,7 +51,7 @@ export const zhSettingsCore = {
       hooks: 'Hook',
       appshots: '应用截图',
       cache: '数据与存储',
-      // users/invites/controlPlane 已随管理组迁 admin-console（2026-07 方案 9C）；
+      // users/invites/controlPlane 已随管理面重构下线（2026-07 方案 9C）；
       // capabilities 仅留 id 作深链重定向，不在设置导航出现
       capabilities: '能力中心',
     },
