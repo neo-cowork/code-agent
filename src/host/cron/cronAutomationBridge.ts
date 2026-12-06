@@ -28,14 +28,15 @@ import {
 import { readCronPermissionDenied } from './cronNormalizers';
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { resolveCronArtifactsForReview } from '../../shared/cronArtifactPath';
-import { formatCronExpressionLabel } from '../../shared/cronHumanize';
+import { formatCronExpressionLabel, humanizeEverySchedule } from '../../shared/cronHumanize';
 import { formatCronTimeZoneSuffix } from '../../shared/cronTimeZone';
 import { parseCronLoginWallStop } from '../../shared/utils/browserLoginWall';
 import { cronJobBoundRoleId } from '../../shared/cronRoleBinding';
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '../../shared/constants/cronErrors';
 import { CRON_CLOUD_RUN_CANCELLED_SUMMARY } from '../../shared/i18n/cronCloudRunCancelled';
 import { CRON_RUN_INCOMPLETE_HEADING, CRON_RUN_INCOMPLETE_SUMMARY } from '../../shared/i18n/cronRunIncomplete';
-import { getHostUiLocale } from '../config/hostUiLocale';
+import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
+import { sessionAutomationNoticeCopy } from '../../shared/i18n/sessionAutomationNotice';
 import { redactCommandSecrets } from '../security/secretRedaction';
 import { cronProjectTrustFailureText } from './cronFailureNoticeCopy';
 import { stripCronModelHttpStatus } from '../../shared/utils/cronFailureClassification';
@@ -46,13 +47,6 @@ import { getDatabase } from '../services/core/databaseService';
  * cronService 注入：从内存 job 表取实时调度状态，取不到回退到原始 definition。
  */
 export type ResolveRuntimeDefinition = (definition: CronJobDefinition) => CronJobDefinition;
-
-const EVERY_UNIT_LABEL = {
-  seconds: '秒',
-  minutes: '分钟',
-  hours: '小时',
-  days: '天',
-} as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -146,24 +140,29 @@ export function buildCronAutomationConfig(definition: CronJobDefinition): Sessio
   };
 }
 
-export function formatCronScheduleLabel(schedule: CronScheduleConfig): string {
+/** 写进 cadence_label 的频率文案：按调用那一刻的界面语言生成（默认读 ui.language）。 */
+export function formatCronScheduleLabel(
+  schedule: CronScheduleConfig,
+  locale: HostUiLocale = getHostUiLocale(),
+): string {
+  const copy = sessionAutomationNoticeCopy[locale];
   switch (schedule.type) {
     case 'every':
-      return `每 ${schedule.interval} ${EVERY_UNIT_LABEL[schedule.unit]}`;
+      return humanizeEverySchedule(schedule.interval, schedule.unit, locale);
     case 'at': {
       const ts = typeof schedule.datetime === 'number' ? schedule.datetime : Date.parse(String(schedule.datetime));
       return Number.isFinite(ts)
-        ? new Date(ts).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-        : '一次性';
+        ? new Date(ts).toLocaleString(copy.dateLocale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+        : copy.cadenceOnce;
     }
     case 'cron': {
-      const label = formatCronExpressionLabel(schedule.expression, schedule.timezone, 'zh');
+      const label = formatCronExpressionLabel(schedule.expression, schedule.timezone, locale);
       // Complex-expression fallbacks already include the configured zone.
       if (schedule.timezone && label.endsWith(` · ${schedule.timezone}`)) return label;
-      return formatCronTimeZoneSuffix(label, schedule.timezone, 'zh');
+      return formatCronTimeZoneSuffix(label, schedule.timezone, locale);
     }
     default:
-      return '按配置';
+      return copy.cadenceAsConfigured;
   }
 }
 
@@ -239,7 +238,7 @@ export async function recordCronAutomationArchived(definition: CronJobDefinition
       sourceRefId: definition.id,
       event: 'cancelled',
       status: 'cancelled',
-      summary: '定时任务已删除。',
+      summary: sessionAutomationNoticeCopy[getHostUiLocale()].cronDeleted,
       eventId: `cancelled:${definition.id}`,
     });
   } catch (error) {
@@ -283,6 +282,7 @@ export async function recordCronAutomationExecution(
   const sourceSessionId = readCronSourceSessionId(definition) ?? null;
   try {
     const service = getSessionAutomationService();
+    const noticeCopy = sessionAutomationNoticeCopy[getHostUiLocale()];
     const withRuntimeState = resolveRuntime(definition);
     const nextRunAt = manualCloudRun ? resolveNextRunAt(withRuntimeState) : withRuntimeState.nextRunAt;
     const existing = service.getBySourceRef(getCronAutomationType(definition), definition.id);
@@ -373,12 +373,12 @@ export async function recordCronAutomationExecution(
       resultSessionId: execution.sessionId,
       ...(incompleteLocale ? { heading: CRON_RUN_INCOMPLETE_HEADING[incompleteLocale] + definition.name } : {}),
       summary: skipped
-        ? '当前触发被跳过。'
+        ? noticeCopy.cronSkipped
         : operatorCancelled
           ? CRON_CLOUD_RUN_CANCELLED_SUMMARY[getHostUiLocale()]
           : cancelled || execution.status === 'failed'
             ? undefined
-            : incompleteSummary ?? '定时任务已完成。',
+            : incompleteSummary ?? noticeCopy.cronCompleted,
       // 回流到源会话的消息会写「错误：<这段>」：项目文件夹信任失败写人话，不写内部标记；
       // 运营方取消已在 summary 写人话，不把稳定码作为错误透传。
       error: operatorCancelled
@@ -406,6 +406,7 @@ export async function recordCronAutomationActionModeChanged(
 ): Promise<void> {
   const sourceSessionId = readCronSourceSessionId(definition) ?? null;
   const service = getSessionAutomationService();
+  const noticeCopy = sessionAutomationNoticeCopy[getHostUiLocale()];
   const existing = service.getBySourceRef(getCronAutomationType(definition), definition.id);
   if (!existing) {
     service.upsert({
@@ -423,9 +424,7 @@ export async function recordCronAutomationActionModeChanged(
     type: getCronAutomationType(definition),
     sourceRefId: definition.id,
     event: 'action_mode_changed',
-    summary: to === 'auto'
-      ? '执行方式已切换为「自动执行」：之后的事件运行会真实发送回复与邮件。'
-      : '执行方式已切换为「仅观察」：之后的事件运行只记录本会做什么，不发送任何内容。',
+    summary: to === 'auto' ? noticeCopy.cronActionModeAuto : noticeCopy.cronActionModeObserve,
     eventId: `action_mode:${definition.id}:${definition.updatedAt}`,
     ...(existing?.lastRunAt !== undefined ? { lastRunAt: existing.lastRunAt } : {}),
     configPatch: { actionMode: to, actionModeChange: { from, to, at: definition.updatedAt } },
