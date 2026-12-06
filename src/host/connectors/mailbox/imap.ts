@@ -320,16 +320,29 @@ function overLimit(name: string, atLeastBytes: number): MailboxSkippedPart {
   };
 }
 
+export interface InboxMessageIdentity {
+  account: string;
+  uidValidity: number;
+  senderAddress: string;
+}
+
 export async function readInboxMessage(
   endpoint: MailboxEndpoint,
   uid: number,
   attachmentDir: string,
   saveAttachments = true,
+  identity?: InboxMessageIdentity,
 ): Promise<MailboxReadResult> {
   if (!Number.isInteger(uid) || uid <= 0) {
     throw new MailboxOperationError('invalid_request', 'message uid is invalid');
   }
-  return withInbox(endpoint, async (client) => {
+  if (identity && endpoint.address.toLowerCase() !== identity.account.toLowerCase()) {
+    throw new MailboxOperationError('not_found', 'mailbox account changed');
+  }
+  return withInbox(endpoint, async (client, uidValidity) => {
+    if (identity && uidValidity !== identity.uidValidity) {
+      throw new MailboxOperationError('not_found', 'mailbox UID validity changed');
+    }
     // Sizes and structure first: text parts are read capped, attachments that may fit are
     // downloaded and measured, and one that cannot fit is never fetched.
     const msg = await client.fetchOne(
@@ -339,6 +352,9 @@ export async function readInboxMessage(
     );
     if (!msg) {
       throw new MailboxOperationError('not_found', `no message with uid ${uid} in INBOX`);
+    }
+    if (identity && msg.envelope?.from?.[0]?.address?.toLowerCase() !== identity.senderAddress) {
+      throw new MailboxOperationError('not_found', 'mailbox message sender changed');
     }
     const plan: PartPlan = { plain: [], html: [], files: [] };
     if (!msg.bodyStructure) {

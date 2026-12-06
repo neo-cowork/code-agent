@@ -10,7 +10,7 @@ const payloadSchema = z.object({
 });
 
 export async function mailboxFollowUpAction(
-  action: 'get' | 'changeDate' | 'stop',
+  action: 'get' | 'changeDate' | 'stop' | 'received',
   payload: unknown,
 ): Promise<MailboxFollowUpView | null> {
   const parsed = payloadSchema.safeParse(payload);
@@ -20,6 +20,7 @@ export async function mailboxFollowUpAction(
   if (action === 'changeDate') {
     return isMailboxFollowUpDate(dueDate) ? updateMailboxFollowUp(sessionId, id, { dueDate }) : null;
   }
+  if (action === 'received') return updateMailboxFollowUp(sessionId, id, { received: true });
   return action === 'stop'
     ? updateMailboxFollowUp(sessionId, id, { stop: true })
     : readMailboxFollowUp(sessionId, id);
