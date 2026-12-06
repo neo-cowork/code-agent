@@ -4,6 +4,7 @@ import type { RecordAutomationEventInput } from '../sessionAutomation/sessionAut
 import { createLogger } from '../infra/logger';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { roleWakeNextStageTitle } from '../../../shared/i18n/roleWakeNextStage';
+import { sessionAutomationNoticeCopy } from '../../../shared/i18n/sessionAutomationNotice';
 import { UnattendedBudgetUsedUpError } from './unattendedBudgetGate';
 import { roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
 
@@ -24,6 +25,7 @@ export async function withRoleWakeAutomation(input: {
 }, run: () => Promise<RoleWakeResult>): Promise<RoleWakeResult> {
   const service = getSessionAutomationService();
   const automationId = roleWakeAutomationId(input.sessionId);
+  const cadenceCopy = sessionAutomationNoticeCopy[getHostUiLocale()];
   const handoff = input.handoffPrompt ? {
     handoffPrompt: input.handoffPrompt,
     nextStage: { prompt: input.handoffPrompt, title: roleWakeNextStageTitle(getHostUiLocale()) },
@@ -32,7 +34,7 @@ export async function withRoleWakeAutomation(input: {
     await service.recordCreated({
       id: automationId, sourceSessionId: input.sourceSessionId ?? null,
       type: 'role_wake', status: 'running', title: input.title,
-      cadenceLabel: input.trigger === 'event' ? '任务完成后唤醒' : '定时醒来',
+      cadenceLabel: input.trigger === 'event' ? cadenceCopy.cadenceWakeAfterTask : cadenceCopy.cadenceWakeScheduled,
       sourceRefId: input.sessionId, resultSessionId: input.sessionId,
       config: { roleId: input.roleId, trigger: input.trigger, ...handoff },
     });

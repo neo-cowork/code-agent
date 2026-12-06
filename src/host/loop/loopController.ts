@@ -49,6 +49,9 @@ import { notificationService } from '../services/infra/notificationService';
 import { createLogger } from '../services/infra/logger';
 import { getSessionAutomationService } from '../services/sessionAutomation';
 import type { SessionAutomationEventKind, SessionAutomationStatus } from '../../shared/contract/sessionAutomation';
+import { sessionAutomationNoticeCopy } from '../../shared/i18n/sessionAutomationNotice';
+import { humanizeEverySchedule } from '../../shared/cronHumanize';
+import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
 
 const logger = createLogger('LoopController');
 /** 读取最近 assistant 回复时回看的消息条数。 */
@@ -68,14 +71,13 @@ function loopTaskTitle(prompt: string): string {
   return `循环 · ${clipped || '未命名任务'}`;
 }
 
-function formatLoopCadence(state: Pick<LoopRunState, 'intervalMs'>): string {
-  if (!state.intervalMs) return '自定步调';
+function formatLoopCadence(state: Pick<LoopRunState, 'intervalMs'>, locale: HostUiLocale): string {
+  if (!state.intervalMs) return sessionAutomationNoticeCopy[locale].cadenceLoopSelfPaced;
   const seconds = Math.round(state.intervalMs / 1000);
-  if (seconds < 60) return `每 ${seconds} 秒`;
+  if (seconds < 60) return humanizeEverySchedule(seconds, 'seconds', locale);
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `每 ${minutes} 分钟`;
-  const hours = Math.round(minutes / 60);
-  return `每 ${hours} 小时`;
+  if (minutes < 60) return humanizeEverySchedule(minutes, 'minutes', locale);
+  return humanizeEverySchedule(Math.round(minutes / 60), 'hours', locale);
 }
 
 interface LoopTurnOrchestrator {
@@ -419,7 +421,7 @@ export class LoopController {
         type: 'loop',
         status: 'running',
         title: loopTaskTitle(state.prompt),
-        cadenceLabel: formatLoopCadence(state),
+        cadenceLabel: formatLoopCadence(state, getHostUiLocale()),
         nextRunAt: state.nextRunAt,
         sourceRefId: state.id,
         config: {
