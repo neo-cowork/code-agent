@@ -151,6 +151,7 @@ import { getConfigService as getHostConfigService } from '../../host/services/co
 import {
   registerForegroundPermissionIsland,
   reregisterForegroundPermissionIsland,
+  supersedeForegroundInteractiveApprovals,
   unregisterForegroundPermissionIsland,
 } from '../foregroundPermissionRegistry';
 import {
@@ -2143,6 +2144,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     });
 
     try {
+      supersedeForegroundInteractiveApprovals(targetSessionId);
+      logger.info('[AgentRouter] /interrupt checked foreground approvals before steer', { runId: targetRunId });
       const outcome = await steerOrQueue(activeLoop, {
         sessionId: targetSessionId,
         content,

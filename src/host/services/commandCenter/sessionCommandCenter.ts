@@ -194,6 +194,7 @@ function compactSummary(value: string | undefined, fallback: string): string {
 }
 
 export class SessionCommandCenter {
+  private readonly startedToolCallsByTask = new Map<string, Set<string>>();
   private readonly tasksBySession = new Map<string, Map<string, SessionCommandTask>>();
   private readonly ledgers = new Map<string, SessionTaskSlotLedger>();
   /** 在途工具调用的名字（`${taskId}:${toolCallId}` → 工具名）；tool_call_end 即删，只活在途调用。 */
@@ -482,6 +483,7 @@ export class SessionCommandCenter {
     for (const ledger of this.ledgers.values()) ledger.dispose();
     this.stopAgentEventObservation?.();
     this.shellHold.dispose();
+    this.startedToolCallsByTask.clear();
     this.toolNamesByCallId.clear();
     this.shellCommandsByCallId.clear();
     this.waitHold.clear();
@@ -746,9 +748,14 @@ export class SessionCommandCenter {
     const data = event.data as TaskProgressData | undefined;
     if (!data?.tool) return;
 
+    const startedCalls = this.startedToolCallsByTask.get(taskId) ?? new Set<string>();
+    if (data.toolCallId) startedCalls.add(data.toolCallId);
+    this.startedToolCallsByTask.set(taskId, startedCalls);
+
     const current = data.toolIndex === undefined ? task.progress?.current : data.toolIndex + 1;
     task.progress = {
       ...task.progress,
+      toolSteps: startedCalls.size,
       ...(current === undefined ? {} : { current }),
       ...(data.toolTotal === undefined ? {} : { total: data.toolTotal }),
       ...(data.tool === 'Bash' || data.tool === 'bash'
@@ -869,6 +876,7 @@ export class SessionCommandCenter {
       task.stopped = { content: stopped.notice ?? stopped.detail, kind: stopped.kind ?? 'error' };
     }
     this.shellHold.drop(task.id);
+    this.startedToolCallsByTask.delete(task.id);
     this.waitHold.endApprovalWait(task.id);
     this.lastUrlByTask.delete(task.id);
     this.stepCapHitTasks.delete(task.id);

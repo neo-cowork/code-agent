@@ -858,7 +858,7 @@ function getTurnPhase(turn: TraceTurn, t: Translations): string | null {
   }
 
   const lastTool = getLastToolNode(turn)?.toolCall;
-  if (lastTool) return humanizeToolStep(lastTool.name, lastTool.args, t, lastTool.shortDescription, lastTool.result === undefined || lastTool._streaming ? 'running' : 'completed');
+  if (lastTool) return humanizeToolStep(lastTool.name, lastTool.args, t, lastTool.shortDescription, lastTool.result === undefined || lastTool._streaming ? 'running' : 'completed', undefined, { resultMetadata: lastTool.metadata });
 
   if (turn.status === 'streaming') return null;
 
