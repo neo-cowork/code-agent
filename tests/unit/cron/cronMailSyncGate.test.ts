@@ -88,7 +88,7 @@ import { sanitizeToolResultsForHistoryWithCalls } from '../../../src/host/agent/
 import { getConnectorRegistry } from '../../../src/host/connectors';
 import { mailConnector } from '../../../src/host/connectors/native/mail';
 import { CRON_MAIL_SYNC_FAILED_NOTICE, CRON_MAIL_SYNC_FAILED_NOTICE_EN } from '../../../src/host/cron/cronAgentPrompt';
-import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
+import { executeCronAgentAction, type CronAgentActionHost } from '../../../src/host/cron/cronAgentAction';
 import { loadRecentCronExecutions } from '../../../src/host/cron/cronPersistence';
 import { getCronService } from '../../../src/host/cron/cronService';
 import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
@@ -307,7 +307,7 @@ describe('a mail task without urgency criteria that pushes its result', () => {
       id: 'job-mail-push', name: 'Inbox check', runsOn: 'local', scheduleType: 'every',
       schedule: { type: 'every', interval: 12, unit: 'hours' }, action, enabled: true, createdAt: 1, updatedAt: 1,
     } as CronJobDefinition;
-    const deliverCronResult = vi.fn(async () => undefined);
+    const deliverCronResult = vi.fn<CronAgentActionHost['deliverCronResult']>(async () => undefined);
     const result = await executeCronAgentAction({
       loadJob: () => definition,
       updateJob: vi.fn(async () => undefined),
@@ -316,7 +316,7 @@ describe('a mail task without urgency criteria that pushes its result', () => {
     }, definition, action, 'exec-mail-push') as Record<string, unknown> & { digest: { summary: string } };
 
     expect(deliverCronResult).toHaveBeenCalledTimes(1);
-    const pushed = deliverCronResult.mock.calls[0]?.[1] as unknown as string;
+    const pushed = deliverCronResult.mock.calls[0]?.[1] as string;
     expect(pushed.split('\n\n')[0]).toBe(CRON_MAIL_SYNC_FAILED_NOTICE);
     expect(pushed).toContain('今早的晨间分诊整理好了。');
     expect(pushed).not.toMatch(/<cron_summary>|urgency:/);
