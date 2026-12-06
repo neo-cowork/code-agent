@@ -82,7 +82,7 @@ export async function harness(
       return { data: { subject: payload.subject, to: payload.to, cc: [], bcc: [], attachments: [], saved: true } };
     },
   };
-  const approvalCards: string[] = [];
+  const approvalCardDetails: Array<{ tool: string; approvedBeforeRestart?: boolean }> = [];
   const mailAttempts: string[] = []; let saved = 0;
   // The connector tools only register on darwin; CI runs Linux, so register the real module (and connector) explicitly there.
   const registeredMailDraft = mail && !protocol.has('mail_draft');
@@ -152,7 +152,11 @@ export async function harness(
     appendToolExecutionComplete: (input: Parameters<typeof events.appendComplete>[0]) => events.appendComplete(input),
   };
   const executor = (forcePermissionHandler = false) => {
-    const instance = new ToolExecutor({ workingDirectory: workspace, forcePermissionHandler, requestPermission: mail ? async (request) => { approvalCards.push(request.tool); return { approved: true, approvalSource: 'user' as const };  } : async () => false });
+    const instance = new ToolExecutor({ workingDirectory: workspace, forcePermissionHandler, requestPermission: mail ? async (request) => {
+      const { approvedBeforeRestart } = request.details;
+      approvalCardDetails.push({ tool: request.tool, ...(approvedBeforeRestart !== undefined ? { approvedBeforeRestart } : {}) });
+      return { approved: true, approvalSource: 'user' as const };
+    } : async () => false });
     instance.setAuditEnabled(false); return instance;
   };
   const ports = createApplicationNativeRecoveryPorts(registry, {
@@ -174,7 +178,8 @@ export async function harness(
     resumedOutcome: () => ({ events: [...resumedEvents], results: [...resumedResults] }),
     mailSaved: () => ({ attempts: mailAttempts.length, saved }),
     mailSubjects: () => [...mailAttempts],
-    approvalCards: () => [...approvalCards],
+    approvalCards: () => approvalCardDetails.map(({ tool }) => tool),
+    approvalCardDetails: () => [...approvalCardDetails],
     resumeIdle: async () => { await resumeInflight; },
     green: () => { blocked = false; },
     wire: (probe: ReturnType<EnvResumeProbeFactory>) => {
