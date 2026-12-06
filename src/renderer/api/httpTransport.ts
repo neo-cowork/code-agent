@@ -34,6 +34,16 @@ import { getServerConnectionStatus, useServerConnectionStore } from '../stores/s
 import { logPermissionClickExit } from '../services/permissionClickLog';
 import { useAppStore } from '../stores/appStore';
 import { domainFailureMessage, httpFailureMessage, readProjectSourceTrustHttpFields, readRetryAfterSeconds, UploadFailureError, uploadFailureMessage } from '../utils/httpFailureMessage';
+import {
+  getNumberField,
+  getStringField,
+  isRecord,
+  normalizeDocxHtmlResult,
+  normalizeExcelJsonResult,
+  normalizeExcelTextResult,
+  normalizePdfResult,
+  normalizeTranscribeResult,
+} from './httpPayloadNormalizers';
 
 type EventCallback = (...args: unknown[]) => void;
 
@@ -79,16 +89,6 @@ type WrappedHttpResponse = {
   error?: unknown;
 };
 
-type ExtractPdfResult = Awaited<ReturnType<CommandBridgeAPI['extractPdfText']>>;
-type ExtractExcelTextResult = Awaited<ReturnType<CommandBridgeAPI['extractExcelText']>>;
-type ExtractExcelJsonResult = Awaited<ReturnType<CommandBridgeAPI['extractExcelJson']>>;
-type ExtractDocxHtmlResult = Awaited<ReturnType<CommandBridgeAPI['extractDocxHtml']>>;
-type TranscribeSpeechResult = Awaited<ReturnType<CommandBridgeAPI['transcribeSpeech']>>;
-
-function isRecord(data: unknown): data is Record<string, unknown> {
-  return typeof data === 'object' && data !== null && !Array.isArray(data);
-}
-
 function parseJsonValue(raw: string): unknown | undefined {
   try {
     return JSON.parse(raw) as unknown;
@@ -99,22 +99,6 @@ function parseJsonValue(raw: string): unknown | undefined {
 
 function readJsonResponse(response: Response): Promise<unknown> {
   return response.json() as Promise<unknown>;
-}
-
-function getStringField(data: unknown, field: string): string | undefined {
-  if (!isRecord(data)) {
-    return undefined;
-  }
-  const value = data[field];
-  return typeof value === 'string' ? value : undefined;
-}
-
-function getNumberField(data: unknown, field: string): number | undefined {
-  if (!isRecord(data)) {
-    return undefined;
-  }
-  const value = data[field];
-  return typeof value === 'number' ? value : undefined;
 }
 
 function parseSSEPayload(raw: string): ServerSentEventPayload | null {
@@ -174,120 +158,6 @@ function normalizeIpcTransportFailure(channel: string, status: number | null, me
   return {
     success: false,
     error: message || `插件通道请求失败${statusLabel}`,
-  };
-}
-
-function normalizeUnknownRows(value: unknown): unknown[][] {
-  return Array.isArray(value)
-    ? value.filter((row): row is unknown[] => Array.isArray(row)).map((row) => [...row])
-    : [];
-}
-
-function normalizeSheetRangeStart(value: unknown): { row: number; column: number } | undefined {
-  if (!isRecord(value)) return undefined;
-  const row = getNumberField(value, 'row');
-  const column = getNumberField(value, 'column');
-  if (
-    row === undefined
-    || column === undefined
-    || !Number.isInteger(row)
-    || !Number.isInteger(column)
-    || row < 0
-    || column < 0
-    || (row === 0 && column === 0)
-  ) {
-    return undefined;
-  }
-  return { row, column };
-}
-
-function normalizePdfResult(value: unknown): ExtractPdfResult {
-  return {
-    text: getStringField(value, 'text') ?? '',
-    pageCount: getNumberField(value, 'pageCount') ?? 0,
-  };
-}
-
-function normalizeExcelTextResult(value: unknown): ExtractExcelTextResult {
-  return {
-    text: getStringField(value, 'text') ?? '',
-    sheetCount: getNumberField(value, 'sheetCount') ?? 0,
-    rowCount: getNumberField(value, 'rowCount') ?? 0,
-  };
-}
-
-function normalizeExcelJsonResult(value: unknown): ExtractExcelJsonResult {
-  if (!isRecord(value) || !Array.isArray(value.sheets)) {
-    return null;
-  }
-
-  const sheets = value.sheets
-    .filter((sheet): sheet is Record<string, unknown> => isRecord(sheet))
-    .map((sheet) => {
-      const rows = normalizeUnknownRows(sheet.rows);
-      const rangeStart = normalizeSheetRangeStart(sheet.rangeStart);
-      return {
-        name: getStringField(sheet, 'name') ?? '',
-        headers: Array.isArray(sheet.headers)
-          ? sheet.headers.filter((item): item is string => typeof item === 'string')
-          : [],
-        rows,
-        rowCount: getNumberField(sheet, 'rowCount') ?? rows.length,
-        ...(rangeStart ? { rangeStart } : {}),
-        ...(typeof sheet.headerless === 'boolean' ? { headerless: sheet.headerless } : {}),
-      };
-    });
-
-  return {
-    sheets,
-    sheetCount: getNumberField(value, 'sheetCount') ?? sheets.length,
-  };
-}
-
-function normalizeDocxHtmlResult(value: unknown): ExtractDocxHtmlResult {
-  if (!isRecord(value)) {
-    return null;
-  }
-
-  const paragraphs = Array.isArray(value.paragraphs)
-    ? value.paragraphs
-        .filter((paragraph): paragraph is Record<string, unknown> => isRecord(paragraph))
-        .map((paragraph) => ({
-          index: getNumberField(paragraph, 'index') ?? 0,
-          type: getStringField(paragraph, 'type') ?? 'paragraph',
-          text: getStringField(paragraph, 'text') ?? '',
-          level: getNumberField(paragraph, 'level'),
-          textFingerprint: getStringField(paragraph, 'textFingerprint') ?? '',
-          previousTextFingerprint: getStringField(paragraph, 'previousTextFingerprint'),
-          nextTextFingerprint: getStringField(paragraph, 'nextTextFingerprint'),
-        }))
-    : [];
-
-  return {
-    html: getStringField(value, 'html') ?? '',
-    paragraphs,
-    text: getStringField(value, 'text') ?? '',
-    wordCount: getNumberField(value, 'wordCount') ?? 0,
-  };
-}
-
-function normalizeTranscribeResult(value: unknown): TranscribeSpeechResult {
-  if (!isRecord(value)) {
-    return { success: false, error: 'HTTP transport: transcribe not available' };
-  }
-
-  return {
-    success: value.success === true,
-    text: getStringField(value, 'text'),
-    error: getStringField(value, 'error'),
-    code: getStringField(value, 'code'),
-    recoverable: typeof value.recoverable === 'boolean' ? value.recoverable : undefined,
-    hallucination: typeof value.hallucination === 'boolean' ? value.hallucination : undefined,
-    engine: getStringField(value, 'engine') as TranscribeSpeechResult['engine'],
-    language: getStringField(value, 'language'),
-    model: getStringField(value, 'model'),
-    durationMs: getNumberField(value, 'durationMs'),
-    audioPath: getStringField(value, 'audioPath'),
   };
 }
 
