@@ -78,6 +78,8 @@ export interface MemoryEntryDatabase {
   findMemoryByEntryId(entryId: string): MemoryRecord | null;
   /** 全量取带注入负反馈 metadata 的行（N-MEM-SOURCE-WRONG-FEEDBACK r2/r3）；必选 */
   listMemoriesWithInjectionFeedback(): MemoryRecord[];
+  /** 全量 light 文件镜像行，不受 updated_at 最新 N 行窗口限制（返修 r2 I2）；缺省实现（测试替身）时镜像重建只看最新 1000 行 */
+  listLightFileMirrors?(): MemoryRecord[];
 }
 
 export interface BuildActiveMemoryEntryInput {
@@ -495,7 +497,7 @@ export async function rebuildMemoryMirrorFromLightFiles(
   options: { journal?: MemoryChangeJournalContext } = {},
 ): Promise<MemoryMirrorRebuildResult> {
   const files = await listMemoryFiles();
-  const existingMirrors = db.listMemories({ includeArchived: true, includeCandidates: true, limit: 1000, orderBy: 'updated_at', orderDir: 'DESC' })
+  const existingMirrors = (db.listLightFileMirrors?.() ?? db.listMemories({ includeArchived: true, includeCandidates: true, limit: 1000, orderBy: 'updated_at', orderDir: 'DESC' }))
     .filter((memory) => memoryEntryMetadata(memory)?.sourceOfTruth === 'light_file');
   const existingByEntryId = new Map<string, MemoryRecord>();
   const existingByFilePath = new Map<string, MemoryRecord>();

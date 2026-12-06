@@ -205,6 +205,21 @@ export class MemoryRepository {
   }
 
   /**
+   * N-MEM-JOURNAL-SOURCEJUMP-FU1-FU1-FIX 返修 r2 I2：全量取 light 文件镜像行，不受「updated_at 最新 N 行」窗口限制。
+   * 镜像重建靠它认出已有镜像：窗口外的镜像认不出，就会另建一条，原行再也不被同步。
+   * instr 先按子串粗筛，只对命中的行做 json_extract；按 updated_at 倒序，与原窗口扫描的遍历顺序一致。
+   * json_valid 兜住坏 metadata：json_extract 遇到它会让整条查询报错、每次重建都失败，原窗口扫描按 JS 安全解析是跳过它的。
+   */
+  listLightFileMirrors(): MemoryRecord[] {
+    const rows = this.db.prepare(
+      `SELECT * FROM memories WHERE instr(metadata, 'light_file') > 0`
+      + ` AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.memoryEntry.sourceOfTruth') END = 'light_file'`
+      + ` ORDER BY updated_at DESC`,
+    ).all() as SQLiteRow[];
+    return rows.map((row) => this.rowToMemoryRecord(row));
+  }
+
+  /**
    * N-MEM-SOURCE-WRONG-FEEDBACK r2：全量取带注入负反馈 metadata 的行（kind 或 count 任一在场），
    * 窗口外也可见——暂停扫描 / 标记计数 / 整理点名不得被最新 N 行窗口挤出。
    */
