@@ -88,14 +88,15 @@ describe.each(locales)('project-memory approval ($language)', ({ language, title
     });
   });
 
-  it('renders the draft title and progress on the face and review guidance in the approval card', () => {
+  it('renders the draft title, progress and review note on the folded approval card', () => {
     ui.language = language;
     render(<PermissionCard requestOverride={draftRequest(language, 'key-files')} />);
     const card = screen.getByTestId('permission-card');
     expect(within(card).getByText(title)).toBeTruthy();
     expect(within(card).getByText(summaries[1])).toBeTruthy();
+    expect(within(card).getByTestId('permission-consequence').textContent).toBe(note);
     expect(card.textContent).not.toMatch(/ProposeProjectMemory|\btopic\b|\bpurpose\b|key-files/u);
     fireEvent.click(within(card).getByRole('button', { name: detailsLabel }));
-    expect(within(card).getByText(note)).toBeTruthy();
+    expect(within(card).getAllByText(note)).toHaveLength(1);
   });
 });
