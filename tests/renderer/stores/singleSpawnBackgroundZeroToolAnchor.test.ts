@@ -42,6 +42,8 @@ import { readSchema } from '../../../src/host/tools/modules/file/read.schema';
 import { spawnAgentModule } from '../../../src/host/tools/modules/multiagent/spawnAgent';
 import { executeSpawnAgent } from '../../../src/host/agent/multiagentTools/spawnAgent';
 import { SubagentExecutor } from '../../../src/host/agent/subagentExecutor';
+import type { LegacySubagentContextInput } from '../../../src/host/agent/subagentExecutorLegacyAdapter';
+import type { SubagentConfig, SubagentExecutionRequest } from '../../../src/host/agent/subagentExecutorTypes';
 import { getSpawnGuard, resetSpawnGuard } from '../../../src/host/agent/spawnGuard';
 import { getBackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
 import { resetSingleSpawnVisibilityRegistry } from '../../../src/host/agent/singleSpawnVisibilityRegistry';
@@ -320,7 +322,7 @@ describe.sequential('single-spawn background zero-tool progress anchor', () => {
   it('spawn_agent(waitForCompletion:false) zero-tool thinking forwards initial snapshot -> quiet at start+120_001 ms -> none on completion', async () => {
     const model = await startGatedScriptedModel();
     try {
-      const handler = spawnAgentModule.createHandler();
+      const handler = await spawnAgentModule.createHandler();
       const spawned = await handler.execute(
         { role: 'explore', task: 'Draft an essay on movable type purely from memory.', waitForCompletion: false },
         makeToolContext(model.url),
@@ -358,7 +360,7 @@ describe.sequential('single-spawn background zero-tool progress anchor', () => {
   it('spawn_agent(run_in_background:true) zero-tool thinking forwards initial snapshot -> quiet at start+120_001 ms -> none on completion', async () => {
     const model = await startGatedScriptedModel();
     try {
-      const handler = spawnAgentModule.createHandler();
+      const handler = await spawnAgentModule.createHandler();
       const spawned = await handler.execute(
         { role: 'explore', task: 'Summarize the history of woodblock printing from memory.', run_in_background: true },
         makeToolContext(model.url),
@@ -396,7 +398,7 @@ describe.sequential('single-spawn background zero-tool progress anchor', () => {
   it('foreground-budget adopt path (adoptForegroundSubagent) flushes buffered initial snapshot -> quiet at start+120_001 ms -> none on completion', async () => {
     const model = await startGatedScriptedModel();
     try {
-      const handler = spawnAgentModule.createHandler();
+      const handler = await spawnAgentModule.createHandler();
       const spawned = await handler.execute(
         {
           role: 'explore',
@@ -441,7 +443,7 @@ describe.sequential('single-spawn background zero-tool progress anchor', () => {
   it('r4 guard: background member calling tools every 30 s advances anchor and stays none at start+150 s; ledger-only row stays fail-closed', async () => {
     const model = await startGatedScriptedModel();
     try {
-      const handler = spawnAgentModule.createHandler();
+      const handler = await spawnAgentModule.createHandler();
       const spawned = await handler.execute(
         { role: 'explore', task: `Inspect ${sampleNotePath} thoroughly.`, waitForCompletion: false },
         makeToolContext(model.url),
@@ -491,9 +493,24 @@ describe.sequential('single-spawn background zero-tool progress anchor', () => {
     let capturedExecutorSnapshotCallback: ((snapshot: SwarmAgentContextSnapshot) => void) | undefined;
 
     const origExecute = SubagentExecutor.prototype.execute;
-    vi.spyOn(SubagentExecutor.prototype, 'execute').mockImplementation(function (this: InstanceType<typeof SubagentExecutor>, req) {
-      capturedExecutorSnapshotCallback = req.context.onContextSnapshot;
-      return origExecute.call(this, req);
+    const callRequestExecute = origExecute as (
+      this: SubagentExecutor,
+      request: SubagentExecutionRequest,
+    ) => ReturnType<SubagentExecutor['execute']>;
+    vi.spyOn(SubagentExecutor.prototype, 'execute').mockImplementation(function (
+      this: InstanceType<typeof SubagentExecutor>,
+      requestOrPrompt: SubagentExecutionRequest | string,
+      legacyConfig?: SubagentConfig,
+      legacyContext?: LegacySubagentContextInput,
+    ) {
+      if (typeof requestOrPrompt !== 'string') {
+        capturedExecutorSnapshotCallback = requestOrPrompt.context.onContextSnapshot;
+        return callRequestExecute.call(this, requestOrPrompt);
+      }
+      if (!legacyConfig || !legacyContext) {
+        throw new Error('Missing legacy subagent arguments');
+      }
+      return origExecute.call(this, requestOrPrompt, legacyConfig, legacyContext);
     });
 
     try {
