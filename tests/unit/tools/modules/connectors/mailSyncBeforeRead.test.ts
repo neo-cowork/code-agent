@@ -269,10 +269,17 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
 
 describe('other readers of the Mail connector', () => {
   it('the mail trigger poller lists through the connector and never syncs', async () => {
-    const messages = await createDefaultMailReader().listMessages('163', 'INBOX', 10);
-    expect(messages).toEqual([expect.objectContaining({ id: 642, subject: '今天11:00前必须本人到场签合同' })]);
-    expect(listCalls()).toHaveLength(1);
-    expect(syncCalls()).toHaveLength(0);
-    expect(syncLogs('info')).toEqual([]);
+    // The poller checks Mail access first, and that check only runs on macOS (CI runs on Linux).
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      const messages = await createDefaultMailReader().listMessages('163', 'INBOX', 10);
+      expect(messages).toEqual([expect.objectContaining({ id: 642, subject: '今天11:00前必须本人到场签合同' })]);
+      expect(listCalls()).toHaveLength(1);
+      expect(syncCalls()).toHaveLength(0);
+      expect(syncLogs('info')).toEqual([]);
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform);
+    }
   });
 });
