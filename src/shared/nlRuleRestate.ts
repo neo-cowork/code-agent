@@ -8,6 +8,7 @@
 // ============================================================================
 
 import { NL_RULE_TEXT, ruleScopePhrase, type NlRuleBehavior } from './permissionRuleTranslate';
+import { TOOL_SPECIFIER_PATTERN } from './permissionRuleSyntax';
 
 /** describeNlRule 的结构化输入：与 settings.permissions.nlRules 条目及草稿形状兼容。 */
 export interface NlRuleRestateInput {
@@ -29,6 +30,11 @@ export const NL_RULE_K2_TEXT = {
     preapprove: (phrases: readonly string[]): string => (
       `只有你在这轮开头说了 ${NL_RULE_K2_TEXT.phrasesList(phrases)} 才直接做；没说就先问你`
     ),
+    /**
+     * 终端命令的 preapprove 在后台运行里不生效：内置的后台终端闸（GuardFabric
+     * async_agent bash = ask）比用户规则更严，用户规则不许盖过它。保存前就告诉用户。
+     */
+    preapproveBashBackground: '后台运行（定时任务、角色自己做事）时，终端命令仍会先问你，说了约定的话也一样',
     handback: '停下来交回给你亲自做，这一步不算失败',
   },
   /** handback 审批卡（attended） */
@@ -77,7 +83,9 @@ export function describeNlRule(
     : '';
   if (entry.behavior === 'preapprove') {
     const phrases = entry.phrases && entry.phrases.length > 0 ? entry.phrases : [];
-    return `${ruleScopePhrase(entry.rule)} → ${NL_RULE_K2_TEXT.restatement.preapprove(phrases)}${scopeTail}`;
+    const toolName = TOOL_SPECIFIER_PATTERN.exec(entry.rule)?.[1] ?? entry.rule;
+    const backgroundNote = toolName === 'Bash' ? `。${NL_RULE_K2_TEXT.restatement.preapproveBashBackground}` : '';
+    return `${ruleScopePhrase(entry.rule)} → ${NL_RULE_K2_TEXT.restatement.preapprove(phrases)}${scopeTail}${backgroundNote}`;
   }
   if (entry.behavior === 'handback') {
     return `${ruleScopePhrase(entry.rule)} → ${NL_RULE_K2_TEXT.restatement.handback}${scopeTail}`;
