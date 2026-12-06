@@ -243,6 +243,56 @@ describe('K2：同一条 preapprove 规则换短语再确认 → 保存的是卡
   });
 });
 
+// N-PERM-NL-RULES-K2-FU1：终端命令的「我说了才做」在后台运行里仍会先问，白话对照与确认卡都要说出来。
+const BACKGROUND_NOTE = '后台运行（定时任务、角色自己做事）时，终端命令仍会先问你，说了约定的话也一样';
+
+describe('K2-FU1：preapprove 终端规则的白话对照 / 确认卡附后台提示', () => {
+  it('已存 preapprove Bash 规则的白话含提示；preapprove 非终端与 handback Bash 不含', async () => {
+    const saved = {
+      permissions: {
+        deny: [], ask: [], allow: [],
+        nlRules: [
+          { behavior: 'preapprove', rule: 'Bash(echo *)', phrases: ['确认回显'] },
+          { behavior: 'preapprove', rule: 'Read(docs/**)', phrases: ['确认查阅'] },
+          { behavior: 'handback', rule: 'Bash(rm *)' },
+        ],
+      },
+    };
+    invokeDomain.mockImplementation((domain: string, action: string) => {
+      if (domain === IPC_DOMAINS.SETTINGS && action === 'get') return Promise.resolve(saved);
+      return Promise.resolve(undefined);
+    });
+    render(<NlRuleTranslator />);
+    const rows = await screen.findAllByTestId('nl-saved-structured-rule');
+    expect(rows).toHaveLength(3);
+    const [bashRow, readRow, handbackRow] = rows.map((row) => row.textContent ?? '');
+    expect(bashRow).toContain('「确认回显」');
+    expect(bashRow).toContain(BACKGROUND_NOTE);
+    expect(readRow).toContain('「确认查阅」');
+    expect(readRow).not.toContain(BACKGROUND_NOTE);
+    expect(handbackRow).not.toContain(BACKGROUND_NOTE);
+  });
+
+  it('确认卡：preapprove Bash 草稿的复述含提示，切到「先问我」后提示消失', async () => {
+    await translateWith('我说「确认报时」的时候，date 命令直接跑，不用问', okResult({
+      draft: {
+        tool: 'Bash', pattern: 'date *', behavior: 'preapprove', phrases: ['确认报时'],
+        examples: { hit: ['date +%H:%M'], miss: ['ls -la'] },
+      },
+      rule: 'Bash(date *)',
+      behavior: 'preapprove',
+      phrases: ['确认报时'],
+      examples: { hit: ['date +%H:%M'], miss: ['ls -la'] },
+    }));
+    const restatement = await screen.findByTestId('nl-rule-restatement');
+    expect(restatement.textContent).toContain(BACKGROUND_NOTE);
+    fireEvent.change(screen.getByTestId('nl-rule-behavior'), { target: { value: 'ask' } });
+    await waitFor(() => {
+      expect(screen.getByTestId('nl-rule-restatement').textContent).not.toContain(BACKGROUND_NOTE);
+    });
+  });
+});
+
 describe('通道故障呈现', () => {
   it('路由错误（模型不可用）→ 错误行展示 message，输入保留', async () => {
     await translateWith('删文件之前先问我', { reject: new Error(NL_RULE_TEXT.modelUnavailable) });

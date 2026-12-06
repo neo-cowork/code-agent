@@ -1,12 +1,14 @@
 // libreoffice-missing 预览态的原因透传：真实 ensure/state 模块（仅注入网络探针），
 // 不手搓 state。N-PY-RUNTIME-K3-PREVIEW-NOINSTALL。
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { handlePreviewPresentation } from '../../../src/host/ipc/workspaceArchive.ipc';
 import { ensureLibreOffice } from '../../../src/host/runtime/libreOffice/ensure';
+import { isLibreOfficeAvailable } from '../../../src/host/tools/media/officeRaster';
+import { managedLibreOfficePath, readyJsonPath, resolveLibreOfficeRoot } from '../../../src/host/runtime/libreOffice/layout';
 import { getLibreOfficeState } from '../../../src/host/runtime/libreOffice/state';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
@@ -27,6 +29,45 @@ beforeEach(async () => {
 afterEach(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
 describe('libreoffice-missing 预览携带真实原因', () => {
+  it('keeps a partially copied managed LibreOffice unavailable during presentation preview', async () => {
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
+    vi.stubEnv('CODE_AGENT_LIBREOFFICE_MANAGED_ONLY', '1');
+    const root = resolveLibreOfficeRoot(dataDir);
+    const soffice = managedLibreOfficePath(root);
+    const probeGate = Promise.withResolvers<void>();
+    const install = ensureLibreOffice({
+      dataDir,
+      platform: 'darwin',
+      probe: async (url) => {
+        await probeGate.promise;
+        return { url, ok: false, ttfbMs: 0 };
+      },
+    });
+    try {
+      fs.mkdirSync(path.dirname(soffice), { recursive: true });
+      fs.writeFileSync(soffice, '');
+      expect(fs.existsSync(soffice)).toBe(true);
+      expect(fs.existsSync(readyJsonPath(root))).toBe(false);
+      const readState = () => getLibreOfficeState({ platform: 'darwin' });
+      expect(readState().phase).toBe('installing');
+      const available = isLibreOfficeAvailable();
+      const convert = vi.fn().mockRejectedValue(new Error('Conversion started before installation completed'));
+      const preview = await handlePreviewPresentation({ filePath: deck }, {
+        libreOfficeState: readState,
+        cacheRoot: path.join(dataDir, 'cache'),
+        convert,
+      });
+      expect(preview.state).toBe('libreoffice-missing');
+      expect(preview.error).toBeUndefined();
+      expect(available).toBe(false);
+      expect(convert).not.toHaveBeenCalled();
+    } finally {
+      probeGate.resolve();
+      await install;
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('离线安装失败：真实 ensure 创建 runtimes/libreoffice 并落 install.log，预览带 OFFLINE 码', async () => {
     const result = await ensureLibreOffice({
       dataDir,
