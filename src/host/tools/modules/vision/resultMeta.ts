@@ -5,6 +5,10 @@ import type { ToolArtifact, ToolArtifactKind } from '../../../../shared/contract
 import { createFileArtifact, createVirtualArtifact, inferArtifactKind } from '../../artifacts/artifactMeta';
 import { adaptLegacyResult } from '../_helpers/legacyAdapter';
 import { compactSurfaceExecutionMetadata } from '../../../../shared/utils/surfaceExecutionProjection';
+import {
+  isBrowserOrComputerScreenshotArtifact,
+  shouldDemoteBackgroundRunScreenshots,
+} from '../../../services/commandCenter/backgroundTaskReportCleanup';
 
 const SENSITIVE_KEY_PATTERN = /(api[-_]?key|token|secret|password|authorization|cookie|base64)/i;
 const CONTENT_KEY_PATTERN = /(content|text|prompt|task|value)/i;
@@ -16,7 +20,7 @@ type JsonRecord = Record<string, unknown>;
 interface VisionResultMetaOptions {
   tool: string;
   args: Record<string, unknown>;
-  ctx: Pick<ToolContext, 'sessionId'>;
+  ctx: Pick<ToolContext, 'sessionId'> & Partial<Pick<ToolContext, 'runId'>>;
   defaultAction?: string;
   target?: unknown;
 }
@@ -350,7 +354,15 @@ export async function adaptVisionLegacyResult(
 ): Promise<ToolResult<string>> {
   const adapted = adaptLegacyResult(result);
   const legacyMetadata = compactSurfaceExecutionMetadata(result.metadata ?? {});
-  const artifacts = await collectArtifacts(result, legacyMetadata, options.tool, options.ctx);
+  const rawArtifacts = await collectArtifacts(result, legacyMetadata, options.tool, options.ctx);
+  const demoteScreenshots = shouldDemoteBackgroundRunScreenshots(options.ctx.runId);
+  const artifacts = demoteScreenshots
+    ? rawArtifacts.map((artifact) => (
+        isBrowserOrComputerScreenshotArtifact(artifact)
+          ? { ...artifact, role: 'material' as const }
+          : artifact
+      ))
+    : rawArtifacts;
   const action = inferAction(options.tool, options.args, options.defaultAction);
   const target = inferTarget(options.args, legacyMetadata, options.target);
 
