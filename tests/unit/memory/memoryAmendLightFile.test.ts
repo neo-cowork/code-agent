@@ -235,4 +235,71 @@ describe('memory_amend update on a light-file mirror (FIX ②)', () => {
     expect(db().getMemory(mirror!.id)?.status).toBe('active');
     expect(await fs.readFile(path.join(dataDir, 'memory', file.filename), 'utf-8')).toMatch(/^status: active$/m);
   });
+
+  // rework r2 I2：镜像重建只在 updated_at 最新 1000 行里认已有镜像。桌面活动摘要这类自动写入
+  // 会把手动记忆的镜像行挤出窗口：重建另建一条镜像、点名的行原样留着——forget 报成功，
+  // 这行仍 active、仍被 memory_search 默认检出；update 同理留着旧文。放在最后：1000 条填充行
+  // 会把本文件前面用例的镜像也挤出窗口，正好一并核对它们没被另建镜像。
+  it('amends the named mirror row in place after 1000 newer rows pushed it out of the rebuild window (rework r2 I2)', async () => {
+    const wakeSession = 'session_wake_window_push_out';
+    db().createSessionWithId(wakeSession, {
+      title: 'Dispatch Handover · 主动巡检',
+      modelConfig: { provider: 'openai', model: 'gpt-4o-mini' },
+      type: 'schedule',
+      origin: { kind: 'cron', name: ROLE_PROACTIVITY.CADENCE_JOB_TAG, metadata: { roleId: 'Dispatch Handover', trigger: 'cadence' } },
+    });
+    const forgotten = await createManualMemoryEntry(db(), { kind: 'project', content: 'Pallet wrap supplier: Ptarmigan Packaging', projectPath: workspace }, { actor: 'user_manual' });
+    const kept = await createManualMemoryEntry(db(), { kind: 'project', content: 'Pallet wrap reorder point: 40 rolls, call Lindqvist depot', projectPath: workspace }, { actor: 'user_manual' });
+    const mirrorA = db().findMemoryByEntryId(forgotten.entry.id)!;
+    const mirrorB = db().findMemoryByEntryId(kept.entry.id)!;
+
+    // 之后写入的 1000 条桌面活动摘要（desktopActivityUnderstandingService 同款形状），更新时间都更晚
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    for (let i = 0; i < 1000; i++) {
+      db().createMemory({
+        type: 'desktop_activity',
+        category: 'activity_summary',
+        content: `Desktop activity slice ${i}: edited the weekly roster spreadsheet`,
+        summary: `Desktop activity slice ${i}`,
+        source: 'session_extracted',
+        confidence: 0.6,
+        metadata: { kind: 'activity_summary', sliceKey: `slice-${i}` },
+      });
+    }
+    // 前提：两条镜像都已不在重建扫描的窗口里（与重建同一查询）
+    const scanWindow = db().listMemories({ includeArchived: true, includeCandidates: true, limit: 1000, orderBy: 'updated_at', orderDir: 'DESC' })
+      .map((row) => row.id);
+    expect(scanWindow).not.toContain(mirrorA.id);
+    expect(scanWindow).not.toContain(mirrorB.id);
+    const mirrorIdsOf = (entryId: string) => db().listMemories({ includeArchived: true, includeCandidates: true, limit: 5000 })
+      .filter((row) => (row.metadata?.memoryEntry as { id?: unknown } | undefined)?.id === entryId)
+      .map((row) => row.id);
+
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as Logger;
+    const ctx = makeCtx(wakeSession, workspace, logger);
+    const handler = await memoryAmendModule.createHandler();
+    const search = await memorySearchModule.createHandler();
+
+    const forget = await handler.execute({ id: mirrorA.id, action: 'forget', deprecated_by: mirrorB.id }, ctx, allow);
+    expect(forget).toMatchObject({ ok: true, meta: { status: 'archived' } });
+    // 点名的这一行就地归档，memory_search 默认检索找不回它，也没有另建一条镜像
+    expect(db().getMemory(mirrorA.id)).toMatchObject({ status: 'archived', deprecatedBy: mirrorB.id });
+    expect(await search.execute({ query: 'Ptarmigan' }, ctx, allow)).toMatchObject({ ok: true, meta: { count: 0 } });
+    expect(mirrorIdsOf(forgotten.entry.id)).toEqual([mirrorA.id]);
+    expect(db().listMemoryJournal({ entryId: forgotten.entry.id })[0]).toMatchObject({
+      operation: 'update', actor: 'role_wake', sessionId: wakeSession, memoryId: mirrorA.id,
+    });
+
+    // 同一次唤醒接着改 B（r1 真跑里模型就是先 forget 再 update），B 的镜像同样在窗口外
+    const update = await handler.execute({ id: mirrorB.id, action: 'update', content: 'Pallet wrap reorder point: 60 rolls, call Sandpiper depot' }, ctx, allow);
+    expect(update).toMatchObject({ ok: true });
+    expect(db().getMemory(mirrorB.id)?.content).toBe('Pallet wrap reorder point: 60 rolls, call Sandpiper depot');
+    expect(await search.execute({ query: 'Lindqvist' }, ctx, allow)).toMatchObject({ ok: true, meta: { count: 0 } });
+    expect(mirrorIdsOf(kept.entry.id)).toEqual([mirrorB.id]);
+
+    // 两次全量重建也没给其他被挤出窗口的 light 条目另建镜像：每条仍恰好一行镜像
+    const lightEntries = (await listUnifiedMemoryEntries(db())).entries.filter((entry) => entry.source.sourceOfTruth === 'light_file');
+    expect(lightEntries.length).toBeGreaterThanOrEqual(6);
+    for (const entry of lightEntries) expect(mirrorIdsOf(entry.id), entry.id).toHaveLength(1);
+  }, 60_000);
 });
