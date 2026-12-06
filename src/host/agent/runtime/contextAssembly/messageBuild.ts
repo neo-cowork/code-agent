@@ -40,8 +40,7 @@ import {
   type ProjectSystemPromptResult,
 } from '../../../prompts/projectSystemPrompt';
 import { getTrustedRemotePromptFragmentsRevision } from '../../../prompts/remoteFragments';
-import { GUI_TOOL_ROUTING } from '../../../prompts/base/tools';
-import { DEFERRED_MEMORY_READ_GUIDANCE } from '../../../prompts/identity';
+import { DEFERRED_MEMORY_READ_GUIDANCE, GUI_TOOL_ROUTING } from '../../../prompts/base/tools';
 import {
   GAME_ARTIFACT_CONTRACT_PROMPT,
   GAME_ARTIFACT_REPAIR_CONTRACT_PROMPT,

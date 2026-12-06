@@ -6,6 +6,7 @@
 // ============================================================================
 
 import { applyOverride, dynamic } from './registry';
+import { DEFERRED_MEMORY_READ_GUIDANCE } from './base/tools';
 
 /**
  * 身份声明 + 角色定义（可被用户 SOUL.md 整块替换）
@@ -242,8 +243,6 @@ Sequential: Read -> Edit, Glob -> Read found files, outline -> generate deck, gi
  * 轻量记忆系统 — File-as-Memory
  * 核心洞察：模型本身就是最好的记忆引擎，让模型判断什么值得记、怎么组织、何时调用。
  */
-export const DEFERRED_MEMORY_READ_GUIDANCE = '- Memory questions: use MemoryRead/memory_search (deferred tools; load via ToolSearch if hidden); never directly Read/Glob this directory.';
-
 export const MEMORY_SYSTEM = applyOverride(
   { id: 'identity.memorySystem', category: '核心', name: '记忆系统说明', description: 'File-as-Memory 系统说明' },
   `
