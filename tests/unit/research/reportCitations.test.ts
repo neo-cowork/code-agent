@@ -5,6 +5,10 @@
 // DeepResearchMode / SemanticResearchOrchestrator → ReportGenerator 链路。
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelRouter } from '../../../src/host/model/modelRouter';
+import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
+import { webFetchSchema } from '../../../src/host/tools/modules/network/webFetch.schema';
+import { webSearchSchema } from '../../../src/host/tools/modules/network/webSearch.schema';
+import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import type { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import type { ToolExecutionResult } from '../../../src/host/tools/types';
 import type { AgentEvent } from '../../../src/shared/contract';
@@ -14,6 +18,7 @@ vi.mock('../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({
     getSettings: () => ({ models: { default: '', providers: {} } }),
     getApiKey: () => '',
+    onSettingsUpdated: () => () => {},
   }),
 }));
 
@@ -23,6 +28,7 @@ import { SemanticResearchOrchestrator } from '../../../src/host/research/semanti
 
 const NO_SOURCES_NOTICE = '本次调研没有收集到可引用的来源，以下内容未经来源核实。';
 const REPORT_PROMPT_HEAD = '请基于以下研究内容，生成一份完整的研究报告';
+const BATTERY_COMPARISON_TOPIC = '对比磷酸铁锂和钠离子家用储能电池的安全、寿命和价格';
 const CATL_URL = 'https://www.catl.com/en/news/sodium-ion-2026';
 const NREL_URL = 'https://www.nrel.gov/docs/lfp-cycle-life.pdf';
 
@@ -44,8 +50,7 @@ const PLAN_JSON = {
   expectedOutput: '结构化综述',
 };
 
-/** 生产里 web_search 失败时 ToolExecutor 返回的原样形状（见证据档 ① 的 Tool not found 行）。 */
-const SEARCH_UNAVAILABLE: ToolExecutionResult = { success: false, error: 'Unknown tool: web_search' };
+const SEARCH_UNAVAILABLE: ToolExecutionResult = { success: false, error: 'Search unavailable' };
 
 /** 两条结果的搜索输出（WebSearch 的 markdown 列表形状）。 */
 const SEARCH_WITH_TWO_URLS: ToolExecutionResult = {
@@ -88,11 +93,11 @@ function modelStub(reportText: string) {
 
 function toolStub(search: ToolExecutionResult, fetchPage: (url: string) => ToolExecutionResult) {
   const execute = vi.fn(async (toolName: string, params: Record<string, unknown>): Promise<ToolExecutionResult> => {
-    if (toolName === 'web_search') return search;
-    if (toolName === 'web_fetch') return fetchPage(String(params.url));
+    if (toolName === webSearchSchema.name) return search;
+    if (toolName === webFetchSchema.name) return fetchPage(String(params.url));
     return { success: false, error: `Unknown tool: ${toolName}` };
   });
-  return { execute } as unknown as ToolExecutor;
+  return { execute, toolExecutor: { execute } as unknown as ToolExecutor };
 }
 
 const NO_PAGE: (url: string) => ToolExecutionResult = () => ({ success: false, error: 'fetch failed' });
@@ -102,7 +107,7 @@ async function runDeepResearch(search: ToolExecutionResult, reportText: string) 
   const events: AgentEvent[] = [];
   const mode = new DeepResearchMode({
     modelRouter: model.router,
-    toolExecutor: toolStub(search, NO_PAGE),
+    toolExecutor: toolStub(search, NO_PAGE).toolExecutor,
     onEvent: event => events.push(event),
   });
   const result = await mode.run('2026 年家用储能电池怎么选（磷酸铁锂 vs 钠离子）');
@@ -257,11 +262,11 @@ describe('SemanticResearchOrchestrator reports with state.sources as the table',
     };
     const orchestrator = new SemanticResearchOrchestrator({
       modelRouter: model.router,
-      toolExecutor: toolStub(SEARCH_WITH_TWO_URLS, url => ({ success: true, result: pages[url] })),
+      toolExecutor: toolStub(SEARCH_WITH_TWO_URLS, url => ({ success: true, result: pages[url] })).toolExecutor,
       onEvent: () => {},
     });
 
-    const result = await orchestrator.run('对比磷酸铁锂和钠离子家用储能电池的安全、寿命和价格', true);
+    const result = await orchestrator.run(BATTERY_COMPARISON_TOPIC, true);
 
     expect(result.success).toBe(true);
     expect(result.state?.sources.map(source => [source.title, source.url])).toEqual([
@@ -275,5 +280,34 @@ describe('SemanticResearchOrchestrator reports with state.sources as the table',
     expect(report.content).toContain(`寿命数据来自实验室 [[1]](${NREL_URL})，价格趋势。`);
     expect(report.content).toContain(`## Sources\n\n- [1] NREL LFP cycle life — ${NREL_URL}`);
     expect(report.sources).toEqual([{ title: 'NREL LFP cycle life', url: NREL_URL }]);
+  });
+});
+
+describe('research tool names resolve in the production registry', () => {
+  beforeEach(() => {
+    getProtocolRegistry();
+  });
+
+  it.each([
+    ['DeepResearchMode', (modelRouter: ModelRouter, toolExecutor: ToolExecutor, topic: string) =>
+      new DeepResearchMode({ modelRouter, toolExecutor, onEvent: () => {} }).run(topic)],
+    ['SemanticResearchOrchestrator', (modelRouter: ModelRouter, toolExecutor: ToolExecutor, topic: string) =>
+      new SemanticResearchOrchestrator({ modelRouter, toolExecutor, onEvent: () => {} }).run(topic, true)],
+  ] as const)('%s dispatches registered search and fetch tools', async (_entry, run) => {
+    const { router } = modelStub('# Home battery comparison');
+    const { execute, toolExecutor } = toolStub(SEARCH_WITH_TWO_URLS, () => ({
+      success: true,
+      result: '# Home batteries\nLFP and sodium-ion cycle life.',
+    }));
+
+    await run(router, toolExecutor, BATTERY_COMPARISON_TOPIC);
+
+    const names = execute.mock.calls.map(([name]) => name);
+    const resolver = getToolResolver();
+    for (const name of names) {
+      expect(resolver.getDefinition(name), `Unregistered research tool: ${name}`).toBeDefined();
+    }
+    expect(names).toContain(webSearchSchema.name);
+    expect(names).toContain(webFetchSchema.name);
   });
 });

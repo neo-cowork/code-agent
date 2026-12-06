@@ -90,6 +90,7 @@ describe('MailboxForwardSection on the mailbox card', () => {
     render(React.createElement(MailboxConnectorCard));
     const copy = zh.settings.mailboxConnector.forward;
     const input = await screen.findByTestId('mailbox-forward-sender-input');
+    expect(screen.getByText(copy.replyWithResultHint)).toBeTruthy();
 
     fireEvent.change(input, { target: { value: 'not an address' } });
     fireEvent.click(screen.getByRole('button', { name: copy.addSender }));
@@ -126,7 +127,7 @@ describe('MailboxForwardSection on the mailbox card', () => {
     const picker = screen.getByTestId('mailbox-forward-default-expert') as HTMLSelectElement;
     await waitFor(() => expect([...picker.options].map((option) => option.textContent)).toEqual(['Neo', 'Chiheng', 'writer']));
     const copy = en.settings.mailboxConnector.forward;
-    for (const text of [copy.title, copy.lead, copy.howTo, copy.allowedSenders, copy.defaultExpert, copy.replyWithResult]) {
+    for (const text of [copy.title, copy.lead, copy.howTo, copy.allowedSenders, copy.defaultExpert, copy.replyWithResult, copy.replyWithResultHint]) {
       expect(section.textContent).toContain(text);
     }
     expect(section.textContent).not.toMatch(CJK);

@@ -982,7 +982,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
           }
         }
 
-        const state = tm.getSessionState(resolvedSessionId);
+        const state = tm.getSessionState(resolvedSessionId, { managedOnly: true });
         if (isTaskManagerOwnedRunState(state.status)) {
           await tm.cancelTask(resolvedSessionId, {
             keepBackground: normalizedReason === 'session-switch',
