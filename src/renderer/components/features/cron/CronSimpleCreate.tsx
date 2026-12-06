@@ -168,8 +168,8 @@ export const CronSimpleCreate: React.FC<CronSimpleCreateProps> = ({ onDone, onDr
     // Consume after commit so a StrictMode render cannot take the draft twice.
     stashSimpleCronEditorDraft(null);
     return () => {
-      const { isEditorOpen } = useCronStore.getState();
-      stashSimpleCronEditorDraft(isEditorOpen && !skipStash.current ? latestDraft.current : null);
+      const draft = latestDraft.current;
+      stashSimpleCronEditorDraft(draft && !skipStash.current && useCronStore.getState().isEditorOpen ? draft : null);
     };
   }, []);
 
