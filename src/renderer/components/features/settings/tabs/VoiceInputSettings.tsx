@@ -35,8 +35,8 @@ const SAVED_KEY_MASK = '••••••••';
  * 「说完再转写」读的就是 groq 这一格（speechTranscriptionService → getApiKey('groq')）。
  * 空串 = 删除已保存的 key（ConfigService.updateSettings 的显式空串分支）。
  */
-function groqKeyUpdate(apiKey: string): Partial<AppSettings> {
-  return { models: { providers: { groq: { apiKey } } } } as Partial<AppSettings>;
+function groqKeyUpdate(apiKey: string) {
+  return { models: { providers: { groq: { apiKey } } } };
 }
 
 const MODE_OPTIONS: Array<{
