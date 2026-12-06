@@ -6,7 +6,9 @@
 
 import { applyOverride } from '../registry';
 
-export const GUI_TOOL_ROUTING = '- Capability ladder: connectors/native tools first; browser_action for web; screen last. Before a run\'s first GUI action (also Bash/osascript activation/clicks/keys/open-document edits), emit ONE sentence in content, not reasoning, in the user\'s language naming the app and why no connector/browser route works. Exclude pure connector/Apple Events data access. Unavailable connector: state it in content and call a tool under normal per-app approval';
+export const GUI_TOOL_ROUTING = `
+- Capability ladder: connectors/native tools first; browser_action for web; screen last. Before a run's first GUI action (also Bash/osascript activation/clicks/keys/open-document edits), emit ONE sentence in content, not reasoning, in the user's language naming the app and why no connector/browser route works. Exclude pure connector/Apple Events data access. Unavailable connector: state it in content and call a tool under normal per-app approval
+`.trim();
 export const DEFERRED_MEMORY_READ_GUIDANCE = '- Memory questions: use MemoryRead/memory_search (deferred tools; load via ToolSearch if hidden); never directly Read/Glob this directory.';
 
 export const TOOLS_PROMPT = applyOverride(
