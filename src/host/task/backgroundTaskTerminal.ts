@@ -61,18 +61,36 @@ export async function settleBackgroundOnTaskComplete(
     logger.info('sub-task completion banner skipped: primary run active', { sessionId, eventKey });
     return;
   }
+  await notifyForegroundTaskComplete(sessionId, {
+    summary: data.summary,
+    ...(!isSubTask ? { duration: data.duration } : {}),
+    toolsUsed: data.toolsUsed,
+  });
+}
+
+export async function notifyForegroundTaskComplete(
+  sessionId: string,
+  data: { summary?: string; duration?: number; toolsUsed?: string[] },
+): Promise<void> {
   // A running role wake publishes its own summary; do not spend its notice budget here.
-  if (isRoleWakeRunActive(sessionId)) return;
-  const session = await getSessionManager().getSession(sessionId);
-  if (session) {
-    notificationService.notifyTaskComplete({
-      sessionId: session.id,
-      sessionTitle: session.title,
-      summary: data.summary,
-      ...(!isSubTask ? { duration: data.duration } : {}),
-      toolsUsed: data.toolsUsed || [],
-    }, { userInitiated: isUserInitiatedCompletion(session.origin) });
+  if (isRoleWakeRunActive(sessionId)) {
+    logger.info('Foreground completion notice skipped', { sessionId, reason: 'role-wake-active' });
+    return;
   }
+  const session = await getSessionManager().getSession(sessionId);
+  if (!session) {
+    logger.info('Foreground completion notice skipped', { sessionId, reason: 'session-missing' });
+    return;
+  }
+  const userInitiated = isUserInitiatedCompletion(session.origin);
+  notificationService.notifyTaskComplete({
+    sessionId: session.id,
+    sessionTitle: session.title,
+    summary: data.summary,
+    ...(data.duration !== undefined ? { duration: data.duration } : {}),
+    toolsUsed: data.toolsUsed || [],
+  }, { userInitiated });
+  logger.info('Foreground completion notice processed', { sessionId, userInitiated });
 }
 
 /**
