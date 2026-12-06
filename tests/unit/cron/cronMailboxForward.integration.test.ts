@@ -90,6 +90,9 @@ vi.mock('../../../src/host/connectors/registry', () => ({
         }
         if (action === 'read_message') {
           const mail = state.inbox.find((item) => item.uid === args.uid);
+          const identity = args.identity as { account: string; uidValidity: number; senderAddress: string } | undefined;
+          if (!mail || (identity && (identity.account !== state.address || identity.uidValidity !== state.uidValidity
+            || !mail.from.includes(identity.senderAddress)))) throw new Error('TEST_MAIL_MISSING');
           const dir = String(args.attachmentDir);
           const attachments = [];
           if (mail?.pdf && args.saveAttachments !== false) {
@@ -97,7 +100,7 @@ vi.mock('../../../src/host/connectors/registry', () => ({
             fs.writeFileSync(file, '%PDF-1.4 hermetic contract');
             attachments.push({ name: 'contract.pdf', path: file, bytes: 26 });
           }
-          return { data: { uid: args.uid, text: mail?.body ?? '', attachments, skipped: [] } };
+          return { data: { uid: args.uid, subject: mail.subject, text: mail.body ?? '', attachments, skipped: [] } };
         }
         throw new Error(`unexpected mailbox action ${action}`);
       },
@@ -114,6 +117,7 @@ vi.mock('../../../src/host/services/core/databaseService', async () => {
     getDatabase: () => ({
       getDb: () => state.db,
       addMessage: (id: string, message: Message) => new SessionRepository(state.db!).addMessage(id, message),
+      getMessageById: (id: string, messageId: string) => new SessionRepository(state.db!).getMessageById(id, messageId),
       updateMessage: (id: string, message: Partial<Message>, sessionId?: string) =>
         new SessionRepository(state.db!).updateMessage(id, message, sessionId),
       listRecordedWorkingDirectories: () => [],
@@ -161,6 +165,10 @@ vi.mock('../../../src/host/services/wake/wakeService', () => ({
   getWakeService: () => ({ onJobCompleted: async () => undefined, onEvent: async () => undefined }),
 }));
 // Experts on this machine: one custom expert "writer" and the built-in contract advisor.
+vi.mock('../../../src/host/agent/agentRegistry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/agent/agentRegistry')>(),
+  listAllAgents: () => [{ id: 'writer', tools: [] }, { id: '持衡', tools: [] }],
+}));
 vi.mock('../../../src/host/services/roleAssets/roleAssetService', () => ({
   listPersistentRoles: async () => ['writer', '持衡'],
   buildRoleContextBlock: async () => null,
@@ -243,6 +251,17 @@ const executions = (jobId: string) => state.db!.prepare('SELECT * FROM cron_exec
 const forwardLogs = () => state.logs.filter((line) => line.includes('mail-forward'));
 const promptOf = (call: number) => String(state.orchestrator.sendMessage.mock.calls[call]?.[0] ?? '');
 const blockOf = (prompt: string) => prompt.slice(prompt.lastIndexOf(`<${TAG}>`), prompt.lastIndexOf(`</${TAG}>`) + TAG.length + 3);
+
+async function action(name: string, payload: unknown): Promise<IPCResponse> {
+  const { registerConnectorHandlers } = await import('../../../src/host/ipc/connector.ipc');
+  const { installDomainRoutes } = await import('../../../src/host/ipc/domainRoutes/registry');
+  const routes = registerConnectorHandlers.routes;
+  let invoke!: (event: unknown, request: IPCRequest) => Promise<IPCResponse>;
+  installDomainRoutes({
+    handle: (_channel, handler) => { invoke = handler as typeof invoke; },
+  }, routes, { getConfigService: () => null, broadcast: async () => undefined });
+  return invoke({}, { action: name, payload, requestId: 'mailbox-test' });
+}
 
 let neoSentMessageId = '';
 let smtpServer: SMTPServer | null = null;
@@ -662,6 +681,68 @@ describe('mail forwarded to the direct mailbox becomes an expert task', () => {
     }
   });
 
+  it.each([null, '持衡'])('redoes the same mail once through connector IPC for role %j', async (roleId) => {
+    const roleDir = path.join(process.env.CODE_AGENT_DATA_DIR!, 'roles', 'writer');
+    fs.mkdirSync(roleDir, { recursive: true });
+    fs.writeFileSync(path.join(roleDir, 'BOUNDARIES.json'), JSON.stringify({ disallowExternalSending: true }));
+    try {
+      const jobId = await enable({ defaultRoleId: 'writer', replyWithResult: true });
+      await seed();
+      state.inbox.push(mail(4, 'Summarize the signed agreement', { body: 'Summarize the signed agreement.', pdf: true }));
+      await nextPoll();
+      await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
+      await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed']));
+      const [original] = executions(jobId);
+      const sessionId = original.session_id!;
+      const notice = state.db!.prepare("SELECT id, metadata FROM messages WHERE session_id = ? AND json_extract(metadata, '$.mailForwardReplyWithheld') = 1")
+        .get(sessionId) as { id: string; metadata: string };
+      expect(JSON.parse(notice.metadata).mailForwardReference).toEqual({
+        jobId, account: ADDRESS, mailbox: 'INBOX', uid: 4, uidValidity: UID_VALIDITY, senderAddress: ADDRESS,
+      });
+      const request = { sessionId, messageId: notice.id, roleId };
+      expect(await action('mailboxForwardRedo', { ...request, sessionId: 'other-session' }))
+        .toMatchObject({ data: { ok: false, code: 'mail_missing' } });
+      expect(await action('mailboxForwardRedo', { ...request, roleId: 'writer' }))
+        .toMatchObject({ data: { ok: false, code: 'expert_cannot_send' } });
+      state.uidValidity += 1;
+      expect(await action('mailboxForwardRedo', request)).toMatchObject({ data: { ok: false, code: 'mail_missing' } });
+      state.uidValidity = UID_VALIDITY;
+      state.forward = { ...state.forward!, allowedSenders: [] };
+      expect(await action('mailboxForwardRedo', request)).toMatchObject({ data: { ok: false, code: 'sender_not_allowed' } });
+      state.forward = { ...state.forward, allowedSenders: [ADDRESS] };
+      const redoMail = () => action('mailboxForwardRedo', request);
+      const outcomes = roleId ? [await redoMail(), await redoMail()] : await Promise.all([redoMail(), redoMail()]);
+      expect(outcomes.map((outcome) => outcome.data)).toEqual(expect.arrayContaining([
+        { ok: true, receipt: { roleId } }, { ok: false, code: 'already_redone' },
+      ]));
+      await vi.advanceTimersByTimeAsync(BATCH_MS + 2 * RUN_GAP_MS + 1);
+      await vi.waitFor(() => expect(executions(jobId).map((row) => row.status)).toEqual(['completed', 'completed']));
+      const [unchanged, redo] = executions(jobId);
+      expect(unchanged).toEqual(original);
+      expect(redo.session_id).not.toBe(sessionId);
+      expect(JSON.parse(redo.trigger_json).eventIds).toEqual([`${keyOf(4)}#redo`]);
+      expect(state.sessions[1].mailForward).toMatchObject({
+        replyTo: ADDRESS,
+        inputFiles: [expect.stringMatching(/contract\.pdf$/)],
+      });
+      expect(state.sessions[1].mailForward?.roleId).toBe(roleId ?? undefined);
+      expect(state.sessions[1].mailForward?.replyWithheld).toBeUndefined();
+      expect(state.sessions[1].mailForward?.workingDirectory).not.toBe(state.sessions[0].mailForward?.workingDirectory);
+      expect(state.orchestrator.sendMessage.mock.calls[1][2].toolScope.allowedConnectorIds).toEqual(['mail']);
+      expect(state.orchestrator.sendMessage.mock.calls[1][2]).not.toHaveProperty('autoApproveRules');
+      expect(promptOf(1)).toContain('用户批准后才真正发出');
+      await getCronService().shutdown();
+      await getCronService().initialize();
+      expect(await action('mailboxForwardRedoGet', request)).toMatchObject({ data: { roleId } });
+      expect(await action('mailboxForwardRedo', request)).toMatchObject({ data: { ok: false, code: 'already_redone' } });
+      expect(forwardLogs().filter((line) => line.includes('redo enqueued'))).toEqual([
+        `INFO mail-forward redo enqueued session=${sessionId} role=${roleId ?? 'none'}`,
+      ]);
+    } finally {
+      fs.rmSync(roleDir, { recursive: true, force: true });
+    }
+  });
+
   it("the automation's stored name and standing prompt follow a UI language switch", async () => {
     const jobId = await enable();
     await seed();
@@ -749,16 +830,6 @@ describe('mailbox Cc follow-ups', () => {
     await vi.advanceTimersByTimeAsync(BATCH_MS + 1);
   }
 
-  async function action(name: string, payload: unknown): Promise<IPCResponse> {
-    const { registerConnectorHandlers } = await import('../../../src/host/ipc/connector.ipc');
-    const { installDomainRoutes } = await import('../../../src/host/ipc/domainRoutes/registry');
-    const routes = registerConnectorHandlers.routes;
-    let invoke!: (event: unknown, request: IPCRequest) => Promise<IPCResponse>;
-    installDomainRoutes({
-      handle: (_channel, handler) => { invoke = handler as typeof invoke; },
-    }, routes, { getConfigService: () => null, broadcast: async () => undefined });
-    return invoke({}, { action: name, payload, requestId: 'follow-up-test' });
-  }
 
   it('① keeps a whitelisted To delivery as a task and tracks a Cc-only delivery without creating a task', async () => {
     const jobId = await enable({ defaultRoleId: 'writer' });
