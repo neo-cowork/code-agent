@@ -229,7 +229,8 @@ export const DAGViewer = memo(({
           edgeTypes={edgeTypes}
           defaultEdgeOptions={defaultEdgeOptions}
           fitView
-          fitViewOptions={{ padding: 0.2 }}
+          fitViewOptions={{ padding: '8%' }}
+          forceColorMode="light"
           minZoom={0.1}
           maxZoom={2}
           proOptions={{ hideAttribution: true }}
