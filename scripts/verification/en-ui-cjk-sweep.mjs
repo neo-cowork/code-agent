@@ -4,25 +4,41 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright';
 
 const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/u;
 const ATTRS = ['title', 'placeholder', 'aria-label', 'alt', 'value'];
 const MIN_SURFACES = 12;
+// Surfaces that only exist in a seeded state. The sweep fails if one of them was not reached.
+const SEEDED_SURFACES = [
+  'permission-rule-preview',
+  'permission-rule-saved',
+  'automations-review-inbox-handback',
+  'connectors-on-demand-blocked',
+  'connectors-disabled-blocked',
+];
+const HANDBACK_SEED_ID = 'perm_sweep_handback';
+// Built-in connector that a fresh data dir ships as "connects when needed".
+const ON_DEMAND_CONNECTOR_ID = 'sequential-thinking';
 
 function parseArgs(argv) {
   const args = { lang: 'en' };
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
-    if (!['--base-url', '--lang', '--out'].includes(key)) throw new Error(`Unknown argument: ${key}`);
+    if (!['--base-url', '--lang', '--out', '--data-dir'].includes(key)) throw new Error(`Unknown argument: ${key}`);
     const value = argv[i + 1];
     if (!value || value.startsWith('--')) throw new Error(`${key} requires a value`);
     args[key.slice(2)] = value;
     i += 1;
   }
-  if (!args['base-url'] || !args.out) throw new Error('Usage: node scripts/verification/en-ui-cjk-sweep.mjs --base-url URL --lang en|zh --out DIRECTORY');
+  if (!args['base-url'] || !args.out || !args['data-dir']) {
+    throw new Error('Usage: node scripts/verification/en-ui-cjk-sweep.mjs --base-url URL --lang en|zh --out DIRECTORY --data-dir SERVER_DATA_DIR');
+  }
   if (!['en', 'zh'].includes(args.lang)) throw new Error('--lang must be en or zh');
-  return { baseUrl: args['base-url'].replace(/\/$/, ''), lang: args.lang, out: path.resolve(args.out) };
+  const dataDir = path.resolve(args['data-dir']);
+  if (!fs.existsSync(path.join(dataDir, 'code-agent.db'))) throw new Error(`--data-dir has no code-agent.db: ${dataDir}`);
+  return { baseUrl: args['base-url'].replace(/\/$/, ''), lang: args.lang, out: path.resolve(args.out), dataDir };
 }
 
 function slug(value) {
@@ -157,6 +173,8 @@ function createVisitor(page, out, report) {
     const hits = findings.filter((finding) => !finding.allowlisted);
     const allowed = findings.filter((finding) => finding.allowlisted);
     const screenshot = path.join(out, `${String(report.surfaces.length + 1).padStart(2, '0')}-${slug(surface)}.png`);
+    // Hovering title sources can scroll the page; bring the asserted element back before the picture is taken.
+    if (assertion) await assertion.first().scrollIntoViewIfNeeded().catch(() => {});
     await page.screenshot({ path: screenshot, fullPage: false });
     const visibleText = await page.locator('body').innerText();
     fs.writeFileSync(screenshot.replace(/\.png$/, '.txt'), `${visibleText}\n`);
@@ -351,6 +369,155 @@ async function sweepCsvPreview(page, visit, out, baseUrl, lang) {
   }
 }
 
+async function openMainScreen(page, baseUrl, lang) {
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-chat-input]').waitFor({ state: 'visible', timeout: 30000 });
+  await page.waitForTimeout(3000);
+  await closeOnboarding(page, lang);
+  const webClose = page.getByRole('button', { name: /^(关闭|Close)$/ });
+  if (await visible(webClose)) await webClose.first().click();
+}
+
+// One-sentence permission rule: the user types a sentence, reads the restated rule, then saves it.
+// Turning a sentence into a rule draft needs a model, and a fresh data dir has none, so the host reply for that single
+// call is a fixture in the host's PermissionTranslateResult shape. Everything shown on the card (restated rule, phrase
+// list, behaviour names) is produced by the renderer from that draft, and saving goes through the real settings write.
+async function sweepPermissionRulePreview(page, visit) {
+  const draft = {
+    tool: 'Bash',
+    pattern: 'npm publish *',
+    behavior: 'preapprove',
+    phrases: ['ship it'],
+    examples: { hit: ['npm publish --tag next'], miss: ['npm test'] },
+  };
+  const reply = { status: 'ok', draft, rule: 'Bash(npm publish *)', behavior: draft.behavior, phrases: draft.phrases, examples: draft.examples };
+  const translateRoute = '**/api/domain/permissionTranslate/translate';
+  await page.route(translateRoute, (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ success: true, data: reply }),
+  }));
+  console.log(`SEED permission rule draft (stands in for the model reply): ${JSON.stringify(reply)}`);
+  try {
+    await page.keyboard.press('Meta+,');
+    await page.getByTestId('settings-panel').waitFor({ state: 'visible', timeout: 15000 });
+    const nav = page.getByTestId('settings-panel').locator('aside nav');
+    for (let pass = 0; pass < 10; pass += 1) {
+      const collapsed = nav.locator('button[aria-expanded="false"]');
+      if (await collapsed.count() === 0) break;
+      await collapsed.first().click();
+    }
+    await clickRequired(nav.locator('button:not([aria-expanded])').filter({ hasText: /permission|权限/i }), 'Settings permissions tab');
+    const translator = page.getByTestId('nl-rule-translator');
+    await translator.waitFor({ state: 'attached', timeout: 15000 });
+    const fold = page.locator('details').filter({ has: translator }).first();
+    if (!await fold.evaluate((element) => element.open)) await clickRequired(fold.locator('> summary'), 'open the user rules section');
+    await page.getByTestId('nl-rule-input').fill('Only publish to npm when I say ship it');
+    await clickRequired(page.getByTestId('nl-rule-translate'), 'translate the sentence into a rule');
+    const restatement = page.getByTestId('nl-rule-restatement');
+    await visit('permission-rule-preview', restatement);
+    console.log(`RULE_PREVIEW_RESTATEMENT=${JSON.stringify(await restatement.innerText())}`);
+    console.log(`RULE_PREVIEW_PHRASES=${JSON.stringify(await page.getByTestId('nl-rule-phrases').innerText())}`);
+    const options = await page.getByTestId('nl-rule-behavior').locator('option').allInnerTexts();
+    console.log(`RULE_PREVIEW_BEHAVIOR_OPTIONS=${JSON.stringify(options)}`);
+    await clickRequired(page.getByTestId('nl-rule-confirm'), 'save the rule');
+    const saved = page.getByTestId('nl-saved-structured-rule');
+    await visit('permission-rule-saved', saved);
+    console.log(`RULE_SAVED_ROW=${JSON.stringify(await saved.first().innerText())}`);
+  } finally {
+    await page.unroute(translateRoute);
+  }
+  await closeSettings(page);
+}
+
+// Review inbox: an unattended run reached a step the user's own rule keeps for the user, so it is parked as a hand-back.
+// The host writes such a step as a pending row in pending_approvals; the sweep writes the same row into the server's
+// database while it runs (rows present at boot are closed by the restart hydration), and the inbox reads it through
+// the host as usual.
+function seedHandbackApproval(dataDir) {
+  const database = new DatabaseSync(path.join(dataDir, 'code-agent.db'));
+  try {
+    const requestedAt = Date.now() - 180000;
+    const payload = { sessionId: null, tool: 'mail_send', type: 'mcp', permissionLevel: 'medium', requestedAt, handback: true };
+    database.prepare(
+      'INSERT OR REPLACE INTO pending_approvals (id, kind, payload_json, status, submitted_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(HANDBACK_SEED_ID, 'tool_approval', JSON.stringify(payload), 'pending', requestedAt);
+    console.log(`SEED pending_approvals row id=${HANDBACK_SEED_ID} payload=${JSON.stringify(payload)}`);
+  } finally {
+    database.close();
+  }
+}
+
+function removeHandbackApproval(dataDir) {
+  const database = new DatabaseSync(path.join(dataDir, 'code-agent.db'));
+  try {
+    database.prepare('DELETE FROM pending_approvals WHERE id = ?').run(HANDBACK_SEED_ID);
+  } finally {
+    database.close();
+  }
+}
+
+async function sweepReviewInboxHandback(page, visit, dataDir) {
+  seedHandbackApproval(dataDir);
+  try {
+    await clickRequired(page.getByTestId('sidebar-capability-automation'), 'open Automations');
+    await clickRequired(page.getByTestId('cron-center-tab-runs'), 'Automation runs tab with the review inbox');
+    const badge = page.getByTestId('parked-handback-badge');
+    await visit('automations-review-inbox-handback', badge);
+    console.log(`HANDBACK_BADGE=${JSON.stringify(await badge.first().innerText())}`);
+    console.log(`HANDBACK_BUTTONS=${JSON.stringify([
+      await page.getByTestId('parked-handback-done').first().innerText(),
+      await page.getByTestId('parked-handback-let-neo').first().innerText(),
+    ])}`);
+  } finally {
+    removeHandbackApproval(dataDir);
+  }
+}
+
+// Connectors: the user adds an on-demand connector to the message from the slash menu, then opens the connector
+// table. The row says why the connector cannot be used right now, in the cell and in the hover text. Turning the
+// connector off in the same row gives the disabled state; the sweep turns it back on afterwards.
+async function sweepConnectorBlockedStates(page, visit) {
+  const id = ON_DEMAND_CONNECTOR_ID;
+  // The app can reopen the page that was showing last; the composer lives on the new-task screen.
+  await clickRequired(page.getByTestId('sidebar-new-task'), 'new task screen');
+  await clickRequired(page.locator('[data-chat-input]'), 'focus the message box');
+  await page.keyboard.type('/');
+  await page.getByTestId('slash-more-skills').waitFor({ state: 'visible', timeout: 15000 });
+  await page.keyboard.type(id.slice(0, 6), { delay: 80 });
+  await clickRequired(page.locator('button').filter({ hasText: `/mcp:${id}` }), `add ${id} to this message`);
+  await page.getByTestId(`mounted-capability-mcp-${id}`).waitFor({ state: 'visible', timeout: 15000 });
+  await clickRequired(page.getByTestId('sidebar-capability-hub'), 'open Capability Hub');
+  await clickRequired(page.getByTestId('capability-hub-tab-connectors'), 'Capability Hub connectors');
+  const row = page.getByTestId(`mcp-diagnostic-row-${id}`);
+  await row.waitFor({ state: 'attached', timeout: 15000 });
+  const fold = page.locator('details').filter({ has: row }).first();
+  if (!await fold.evaluate((element) => element.open)) await clickRequired(fold.locator('> summary'), 'open the connector table');
+  const cell = row.locator('td span[title].text-badge-warning');
+  const logState = async (state) => {
+    console.log(`CONNECTOR_BLOCKED state=${state} cell=${JSON.stringify(await cell.first().innerText())} cellTitle=${JSON.stringify(await cell.first().getAttribute('title'))} rowTitle=${JSON.stringify(await row.getAttribute('title'))}`);
+  };
+  await visit('connectors-on-demand-blocked', cell);
+  await logState('on-demand');
+  const onDemandText = await cell.first().innerText();
+  const toggle = row.locator('[role="switch"]');
+  await clickRequired(toggle, `turn ${id} off`);
+  try {
+    await page.waitForFunction(
+      ({ testId, before }) => {
+        const text = document.querySelector(`[data-testid="${testId}"] td span[title]`)?.textContent;
+        return Boolean(text) && text !== before;
+      },
+      { testId: `mcp-diagnostic-row-${id}`, before: onDemandText },
+      { timeout: 20000 },
+    );
+    await visit('connectors-disabled-blocked', cell);
+    await logState('disabled');
+  } finally {
+    await clickRequired(toggle, `turn ${id} back on`);
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   fs.mkdirSync(args.out, { recursive: true });
@@ -384,11 +551,18 @@ async function main() {
     await sweepCapabilityHub(page, visit);
     await sweepProjectTasks(page, visit);
     await sweepCsvPreview(page, visit, args.out, args.baseUrl, args.lang);
+    await openMainScreen(page, args.baseUrl, args.lang);
+    await sweepPermissionRulePreview(page, visit);
+    await sweepReviewInboxHandback(page, visit, args.dataDir);
+    await openMainScreen(page, args.baseUrl, args.lang);
+    await sweepConnectorBlockedStates(page, visit);
     report.totalHits = report.surfaces.reduce((sum, surface) => sum + surface.hits.length, 0);
     report.totalAllowlisted = report.surfaces.reduce((sum, surface) => sum + surface.allowlisted.length, 0);
     fs.writeFileSync(path.join(args.out, `report-${args.lang}.json`), `${JSON.stringify(report, null, 2)}\n`);
     console.log(`SUMMARY lang=${args.lang} surfaces=${report.surfaces.length} hits=${report.totalHits} allowlisted=${report.totalAllowlisted}`);
     if (report.surfaces.length < MIN_SURFACES) throw new Error(`Only ${report.surfaces.length} surfaces visited; required >= ${MIN_SURFACES}`);
+    const missing = SEEDED_SURFACES.filter((name) => !report.surfaces.some((surface) => surface.surface === name));
+    if (missing.length > 0) throw new Error(`Seeded surfaces not reached: ${missing.join(', ')}`);
     if (args.lang === 'zh' && report.totalHits === 0) throw new Error('Non-vacuous check failed: zh sweep reported zero CJK hits');
     if (args.lang === 'en' && report.totalHits > 0) process.exitCode = 1;
   } finally {
