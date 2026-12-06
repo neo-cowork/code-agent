@@ -384,6 +384,17 @@
       ]
     },
     {
+      "id": "admin-console-retired-libs",
+      "note": "The standalone admin console is retired; keep its two moved library paths routed to the hermetic retirement regression even though rename detection otherwise hides the deletions.",
+      "paths": [
+        "admin-console/lib/jevJudgeUsage.ts",
+        "admin-console/lib/postlaunch.ts"
+      ],
+      "files": [
+        "tests/scripts/adminConsoleRetiredLibs.test.ts"
+      ]
+    },
+    {
       "id": "frontend-slides-packaging",
       "paths": [
         "resources/skills/frontend-slides/**",
