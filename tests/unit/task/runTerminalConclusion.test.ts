@@ -160,7 +160,7 @@ describe('run terminal conclusion through the production event entry', () => {
       userMessage(),
       assistantMessage('', undefined, {
         agentError: { category: 'rate_limited', message: '1308 rate limited', timestamp: Date.now() },
-      } as Message['metadata']),
+      } as unknown as Message['metadata']),
     ]],
     ['(cron) structured cron outcome not_done', [
       userMessage('生成周报'),

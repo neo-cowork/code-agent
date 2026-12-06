@@ -44,7 +44,7 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
   ].join('\n');
 }
 
-import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
+import { extractTaskOutcome } from './taskOutcomeParse';
 import { resolveRunTerminalConclusion } from './runTerminalConclusion';
 
 export { stripTaskOutcomeMarker };

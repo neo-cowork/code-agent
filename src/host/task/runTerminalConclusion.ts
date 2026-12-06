@@ -14,11 +14,11 @@ import { getSessionManager } from '../services/infra/sessionManager';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import { getTaskDeliveryFailure } from './taskDeliveryVerdict';
-import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
+import { extractTaskOutcome } from './taskOutcomeParse';
 
 const logger = createLogger('RunTerminalConclusion');
 
-export type RunTerminalConclusionCode =
+type RunTerminalConclusionCode =
   | 'delivery_failure'
   | 'outcome_not_done'
   | 'cron_not_done'
