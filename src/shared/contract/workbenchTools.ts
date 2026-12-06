@@ -10,7 +10,7 @@ export interface WorkbenchToolReferenceMatch {
   action?: string;
 }
 
-const NATIVE_CONNECTOR_TOOL_NAMES: Record<string, string[]> = {
+export const NATIVE_CONNECTOR_TOOL_NAMES: Record<string, string[]> = {
   mail: ['mail', 'mail_send', 'mail_draft'],
   calendar: ['calendar', 'calendar_create_event', 'calendar_update_event', 'calendar_delete_event'],
   reminders: ['reminders', 'reminders_create', 'reminders_update', 'reminders_delete'],

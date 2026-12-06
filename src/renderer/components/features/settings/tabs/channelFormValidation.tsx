@@ -18,12 +18,15 @@ interface ChannelFormValues {
   appId: string;
   appCredential: string;
   botToken: string;
+  hasAppCredential: boolean;
+  hasBotToken: boolean;
 }
 
 interface ChannelConfigValues {
   type: ChannelType;
   apiPort: string;
   httpCredential: string;
+  hasHttpCredential: boolean;
   enableCors: boolean;
   appId: string;
   appCredential: string;
@@ -56,6 +59,7 @@ interface ChannelRequiredFieldProps {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  required?: boolean;
   type?: InputProps['type'];
   showSensitiveValue?: boolean;
   onToggleSensitiveValue?: () => void;
@@ -71,6 +75,7 @@ export const ChannelRequiredField: React.FC<ChannelRequiredFieldProps> = ({
   value,
   onChange,
   placeholder,
+  required = true,
   type = 'text',
   showSensitiveValue = false,
   onToggleSensitiveValue,
@@ -78,8 +83,9 @@ export const ChannelRequiredField: React.FC<ChannelRequiredFieldProps> = ({
   hideSensitiveValueLabel,
 }) => {
   const field = (
-    <FormField label={label} required error={error} htmlFor={id}>
+    <FormField label={label} required={required} error={error} htmlFor={id}>
       <Input
+        id={id}
         ref={inputRef}
         type={type}
         value={value}
@@ -128,10 +134,10 @@ export function validateChannelForm(
 
   if (values.type === 'feishu' || values.type === 'lark') {
     if (!values.appId.trim()) errors.appId = copy.appId;
-    if (!values.appCredential.trim()) errors.appCredential = copy.appCredential;
+    if (!values.hasAppCredential && !values.appCredential.trim()) errors.appCredential = copy.appCredential;
   }
 
-  if (values.type === 'telegram' && !values.botToken.trim()) {
+  if (values.type === 'telegram' && !values.hasBotToken && !values.botToken.trim()) {
     errors.botToken = copy.botToken;
   }
 
@@ -148,7 +154,7 @@ export function buildChannelConfig(values: ChannelConfigValues): ChannelAccountC
     return {
       type,
       port: Number(values.apiPort) || 8080,
-      apiKey: values.httpCredential || crypto.randomUUID().replace(/-/g, ''),
+      apiKey: values.httpCredential || (values.hasHttpCredential ? '' : crypto.randomUUID().replace(/-/g, '')),
       enableCors: values.enableCors,
       privacyMode,
     };
