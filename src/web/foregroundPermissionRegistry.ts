@@ -43,6 +43,10 @@ export function unregisterForegroundPermissionIsland(
   }
 }
 
+export function supersedeForegroundInteractiveApprovals(sessionId: string): void {
+  foregroundPermissionIslands.get(sessionId)?.supersedeInteractivePendingApprovals();
+}
+
 /**
  * 用户 Stop（/cancel）：整岛解除该会话登记的审批（含收线时故意放过的后台 lane 审批）并注销。
  * 调用方先发后台 abort 再调这里：审批属于发起它的 run，run 停了卡就收回，留着只会变成
