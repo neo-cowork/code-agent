@@ -1134,6 +1134,9 @@
           "type": "boolean",
           "const": true
         },
+        "sourceMessageId": {
+          "type": "string"
+        },
         "forceConfirm": {
           "type": "boolean"
         },
