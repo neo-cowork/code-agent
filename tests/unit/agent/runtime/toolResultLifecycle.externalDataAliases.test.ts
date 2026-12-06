@@ -42,7 +42,6 @@ import { browserNavigateSchema } from '../../../../src/host/plugins/builtin/brow
 import { computerSchema } from '../../../../src/host/plugins/builtin/computerUse/computer.schema';
 import { computerUseSchema } from '../../../../src/host/plugins/builtin/computerUse/computerUse.schema';
 import { cuaStatefulComputerUseSchema } from '../../../../src/host/plugins/builtin/computerUse/cuaStatefulComputerUse.schema';
-import { guiAgentSchema } from '../../../../src/host/plugins/builtin/computerUse/guiAgent.schema';
 import { mcpInvokeSchema } from '../../../../src/host/tools/modules/mcp/mcpInvoke.schema';
 import { readDocxSchema } from '../../../../src/host/tools/modules/network/readDocx.schema';
 import { readPdfSchema } from '../../../../src/host/tools/modules/network/readPdf.schema';
@@ -87,7 +86,6 @@ const UNTRUSTED_CONTENT_SCHEMAS = [
   computerSchema,
   computerUseSchema,
   cuaStatefulComputerUseSchema,
-  guiAgentSchema,
   mcpInvokeSchema,
   readDocxSchema,
   readPdfSchema,

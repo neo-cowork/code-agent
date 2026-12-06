@@ -12,7 +12,7 @@ import type { ModelDecisionEventData } from './modelDecision';
 import type { TurnQualitySummary } from './turnQuality';
 import type { SessionAutomationMessageMetadata } from './sessionAutomation';
 import type { ArtifactLocatorV1 } from './artifactLocator';
-import type { NormalizedToolArtifactMeta } from './artifactBlob';
+import type { NormalizedToolArtifactMeta, ToolArtifact } from './artifactBlob';
 import type { VoiceCallFailureCode, VoiceCallFailurePhase, VoiceCallSummary, VoiceToolCallOrigin } from './voice';
 import type { TurnDiffEventData } from './turnDiff';
 import type { EvidenceRef } from './evidence';
@@ -400,6 +400,12 @@ export interface MessageMetadata {
   sendFailureFolderName?: string;
   /** Structured verification evidence carried by message-level projections. */
   evidenceRefs?: EvidenceRef[];
+  /**
+   * 最终回复里链接到、宿主在盘上核对过的本轮新文件（存在、非空、不早于本轮起点），
+   * 且本轮工具结果没有报过的（例如派出去的后台任务在别的记录里写的）。
+   * 与工具结果 metadata.artifacts 同一形状，聊天流和概览按同一条产物链列出。
+   */
+  replyFileArtifacts?: ToolArtifact[];
   /** Stable join keys for reconstructing a persisted message's runtime turn. */
   correlation?: {
     turnId: string;

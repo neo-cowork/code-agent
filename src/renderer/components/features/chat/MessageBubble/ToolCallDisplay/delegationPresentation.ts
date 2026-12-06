@@ -233,7 +233,7 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
     activityIds: taskActivityIds(task),
     sessionId: task.sessionId,
     stepCount: terminal && !incomplete
-      ? completedStepCount(task.progress?.lastToolStep, task.progress?.current)
+      ? task.progress?.toolSteps ?? completedStepCount(task.progress?.lastToolStep, task.progress?.current)
       : undefined,
     outputs: task.outputRefs.flatMap((ref) => {
       const output = taskOutput(ref);

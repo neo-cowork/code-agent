@@ -531,7 +531,7 @@ export class OrchestratorPermissionIsland {
   async requestPermission(
     request: OrchestratorPermissionRequest,
   ): Promise<PermissionAskResult> {
-    const details = withUserRequestQuote(request.sessionId, connectorApprovalDetails(request));
+    const details = withUserRequestQuote(request.sessionId, connectorApprovalDetails(request), request.sourceMessageId);
     const fullRequest: PermissionRequest = {
       ...request,
       type: details.connectorAccess ? 'mcp' : request.type,

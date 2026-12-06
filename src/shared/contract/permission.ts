@@ -186,6 +186,12 @@ export interface PermissionRequest {
   backgroundTask?: { id: string; title?: string };
   /** Host marker for an interactive approval independent of an assistant turn. */
   outsideAgentTurn?: true;
+  /**
+   * Host-owned anchor: id of the user message of the turn that started this call.
+   * toolExecutor sets it from its own execution options; never trusted from tool arguments.
+   * The approval card's userRequest quote is resolved against this row, never the newest row.
+   */
+  sourceMessageId?: string;
   forceConfirm?: boolean;
   /**
    * N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2：forceConfirm 的成因标记。
@@ -223,7 +229,7 @@ export interface PermissionRequest {
     /** Host catalog classification; never trusted from tool arguments or renderer input. */
     connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
     purpose?: string;
-    /** Host-owned quote of the user's latest own message in this session; never trusted from tool arguments. */
+    /** Host-owned quote of the user message of the turn that started this call; never trusted from tool arguments. */
     userRequest?: { text: string; truncated: boolean };
     /** Host-owned: the session was started by a scheduled/background task, so there is no user quote. */
     startedByAutomation?: boolean;
