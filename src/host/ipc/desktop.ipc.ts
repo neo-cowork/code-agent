@@ -173,12 +173,10 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
   getCurrentContext: async (service, _raw) => {
     return { success: true, data: service.getCurrentContext() } satisfies IPCResponse<unknown>;
   },
-  getManagedBrowserSession: async (_service, _raw) => {
-    // 画面/地址栏读的是 surface 绑定那扇窗（user-browser-link 等），不是默认单例
+  getManagedBrowserSession: async (_service, raw) => {
     return {
       success: true,
-      data: getManagedBrowserProviderAdapter().getPreferredUiSessionState()
-        ?? browserService.getSessionState(),
+      data: getManagedBrowserUiState(readManagedBrowserConversationId(raw)),
     } satisfies IPCResponse<unknown>;
   },
   ensureManagedBrowserSession: async (_service, raw) => {
@@ -461,9 +459,12 @@ const desktopHandlers: RawDomainRouteHandlers<DesktopDomainRequest, NativeDeskto
       },
     } satisfies IPCResponse<unknown>;
   },
-  closeManagedBrowserSession: async (_service, _raw) => {
-    await browserService.close();
-    return { success: true, data: browserService.getSessionState() } satisfies IPCResponse<unknown>;
+  closeManagedBrowserSession: async (_service, raw) => {
+    const conversationId = readManagedBrowserConversationId(raw);
+    if (!await getManagedBrowserProviderAdapter().closePreferredUiBrowser(conversationId)) {
+      await browserService.close();
+    }
+    return { success: true, data: getManagedBrowserUiState(conversationId) } satisfies IPCResponse<unknown>;
   },
   getComputerSurfaceState: async (_service, raw) => {
     const payload = raw as { targetApp?: string } | undefined;
@@ -583,6 +584,16 @@ async function startMeetingCapture(service: NativeDesktopService): Promise<IPCRe
   const st = getAudioCaptureStatus();
   if (manualAudioActive && st.capturing && st.captureMode !== 'meeting') stopManualAudio();
   return desktopHandlers.startAudioCapture(service, { mode: 'meeting' });
+}
+
+function readManagedBrowserConversationId(raw: unknown) {
+  const conversationId = asRecord(raw)?.conversationId;
+  return typeof conversationId === 'string' ? conversationId : undefined;
+}
+
+function getManagedBrowserUiState(conversationId?: string) {
+  return getManagedBrowserProviderAdapter().getPreferredUiSessionState(conversationId)
+    ?? browserService.getSessionState();
 }
 
 const desktopRoutes = defineDomainRoutes<DesktopDomainRequest, NativeDesktopService>(

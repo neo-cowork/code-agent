@@ -116,6 +116,9 @@ export function AdminTable({ title, headers, children, className = '' }: {
 }
 
 export function AdminAccountCell({ accountId }: { accountId: string }) {
-  const accountReference = `${accountId.slice(0, 8)}…${accountId.slice(-4)}`;
-  return <td className="whitespace-nowrap">{accountReference}</td>;
+  return <td className="whitespace-nowrap">{formatAdminAccountReference(accountId)}</td>;
+}
+
+export function formatAdminAccountReference(accountId: string): string {
+  return `${accountId.slice(0, 8)}…${accountId.slice(-4)}`;
 }
