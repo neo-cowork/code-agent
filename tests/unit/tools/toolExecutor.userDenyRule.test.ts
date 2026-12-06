@@ -26,7 +26,7 @@ vi.mock('../../../src/host/tools/shell/dynamicDescription', () => ({
 
 import { execFileSync } from 'node:child_process';
 import { getToolCache } from '../../../src/host/services/infra/toolCache';
-import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import type { PermissionRequestData } from '../../../src/host/tools/types';
 import { HostReasonCode } from '../../../src/shared/contract/permission';
@@ -379,16 +379,21 @@ describe('ToolExecutor 模式改写的 user-allow 不得当成用户 deny 硬拒
 // permissions.deny 里的裸工具名）后，模型读到的是用户在结果卡上看到的同一句话：连接器、操作名、
 // 入口位置、改成哪一档。别的用户规则（Bash(rm *) 等）仍是「设置 → 权限与安全」的通用句。
 describe('连接器操作设为「阻止」：模型可见文本指回连接器开关', () => {
-  // 原生连接器工具只在 macOS 注册；钉平台让 Linux CI 也走到用户 deny 闸门，而不是 Unknown tool。
+  // 原生连接器工具只在 macOS 注册；钉平台后重建注册表（前面的组已按真实平台建过一次），
+  // 让 Linux CI 也走到用户 deny 闸门，而不是 Unknown tool。还原时传完整描述符，并按真实平台重建。
   const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   let workspace: string;
   let permissionRequests: PermissionRequestData[];
 
   beforeAll(() => {
     Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    resetProtocolRegistry();
     getProtocolRegistry();
   });
-  afterAll(() => { Object.defineProperty(process, 'platform', realPlatform); });
+  afterAll(() => {
+    Object.defineProperty(process, 'platform', realPlatform);
+    resetProtocolRegistry();
+  });
 
   beforeEach(async () => {
     workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'connector-block-'));
