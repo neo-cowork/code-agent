@@ -2,6 +2,8 @@
 // Speech input and transcription contracts
 // ============================================================================
 
+import { WHISPER_DEFAULT_MODEL } from '../constants/voice';
+
 export type SpeechTranscriptionMode = 'stream' | 'local-first' | 'local-only' | 'cloud-only';
 
 export type SpeechCloudProvider = 'groq';
@@ -107,7 +109,7 @@ export const DEFAULT_SPEECH_INPUT_SETTINGS: SpeechInputSettings = {
   enabled: true,
   mode: 'stream',
   language: 'zh',
-  localModel: 'ggml-large-v3-turbo.bin',
+  localModel: WHISPER_DEFAULT_MODEL.fileName,
   threads: 4,
   maxDurationSeconds: 60,
   preserveAudioOnFailure: true,

@@ -8,14 +8,15 @@ import { zh } from '../i18n/zh';
 import {
   canAccessFeature,
   type AccessControlledFeature,
-  type AccessSubject,
 } from './accessControl';
 import {
   CAPABILITY_HUB_TAB_BY_SETTINGS_TAB,
   canAccessSettingsTab,
   isSettingsTabCapabilityAvailable,
+  isAdminSettingsTab,
   resolveSettingsDeepLink,
   type SettingsTab,
+  type SettingsAccessSubject,
 } from './settingsTabs';
 import type { BundledHostCapabilityId } from '@shared/contract/bundledHostCapability';
 export type { SettingsTab } from './settingsTabs';
@@ -30,7 +31,7 @@ export interface SettingsEntry {
   requiresExternalImport?: boolean;
 }
 
-export interface SearchSettingsOptions extends AccessSubject {
+export interface SearchSettingsOptions extends SettingsAccessSubject {
   installedCapabilities?: ReadonlySet<BundledHostCapabilityId>;
   externalImportAvailable?: boolean;
   /** 设置页当前真实展示的 tab id（buildSettingsTabs 的输出）；给了就只列其中的 tab。 */
@@ -198,6 +199,14 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { tab: 'update', labelKey: 'versionUpdate', keywords: ['update', 'version', 'upgrade', 'download'] },
   { tab: 'update', labelKey: 'checkForUpdates', keywords: ['check', 'update'] },
 
+  { tab: 'adminUsers', labelKey: 'adminUsage', keywords: ['admin', 'administration', 'user usage'] },
+  { tab: 'adminEntitlements', labelKey: 'adminEntitlements', keywords: ['admin', 'administration', 'relay access'] },
+  { tab: 'adminRelays', labelKey: 'adminRelays', keywords: ['admin', 'administration', 'shared relays'] },
+  { tab: 'adminSessions', labelKey: 'adminSessions', keywords: ['admin', 'session details'] },
+  { tab: 'adminQuality', labelKey: 'adminQuality', keywords: ['admin', 'quality', 'weekly pass rates'] },
+  { tab: 'adminErrors', labelKey: 'adminErrors', keywords: ['admin', 'error rate', 'failed sessions'] },
+  { tab: 'adminFeedback', labelKey: 'adminFeedback', keywords: ['admin', 'negative feedback'] },
+
   // About
   { tab: 'about', labelKey: 'about', keywords: ['about', 'version', 'tech stack'] },
 ];
@@ -213,6 +222,7 @@ const enTabLabels = en.settings.tabs as TabLabelMap;
 const SETTINGS_SEARCH_TEXT = SETTINGS_INDEX.map((entry) => (
   [
     ...entry.keywords,
+    ...(isAdminSettingsTab(entry.tab) ? [zh.settings.tabGroups.admin, en.settings.tabGroups.admin] : []),
     zhSearchIndex[entry.labelKey],
     enSearchIndex[entry.labelKey],
     zhTabLabels[entry.tab],

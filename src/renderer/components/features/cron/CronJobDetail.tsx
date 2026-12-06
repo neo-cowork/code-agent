@@ -39,6 +39,8 @@ import { CronWriteScopePanel } from './CronWriteScopePanel';
 import { CronJobWorkingFolderStatus } from './CronWorkingFolderStatus';
 import { formatDetailDuration } from './formatDetailDuration';
 import { requestConfirm } from '../../../services/confirmPrompt';
+import { getMailDeniedRecovery } from '../../../utils/connectorDeniedRecovery';
+import { ConnectorSystemSettingsButton } from '../../composites/ConnectorSystemSettingsButton';
 
 interface CronJobDetailProps {
   job: CronJobDefinition | null;
@@ -115,6 +117,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
   }
 
   const latest = latestExecutions[job.id];
+  const mailAccessLost = job.enabled && job.mailSourceIssue === 'not-authorized';
   const latestMeta = getLatestExecutionStatus(latest, cc, t.cronWakeCadence);
   const latestLabel = latestMeta.label;
   const awaitingApproval = awaitingRun != null;
@@ -205,13 +208,13 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
-            <button /* ds-allow:button: 详情头部超小文本按钮组（py-1.5 text-xs），primitive 最小 sm 仍更大 */
+            {!isBuiltin && <button /* ds-allow:button: 详情头部超小文本按钮组（py-1.5 text-xs），primitive 最小 sm 仍更大 */
               onClick={() => openEditEditor(job.id)}
               className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
             >
               <Pencil className="h-3.5 w-3.5" />
               {cc.edit}
-            </button>
+            </button>}
             <button /* ds-allow:button: 同上，超小文本按钮组 */
               onClick={handleToggleEnabled}
               className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200"
@@ -266,16 +269,20 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             )}
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-x-8 gap-y-1.5 border-t border-zinc-800/70 pt-2">
-            <SummaryItem label={cc.cardEnabledState} value={job.enabled ? cc.enabled : cc.disabled} />
+            <SummaryItem
+              label={cc.cardEnabledState}
+              value={mailAccessLost ? t.cronMailAccess.lost : job.enabled ? cc.enabled : cc.disabled}
+            />
             <SummaryItem label={cc.cardAction} value={formatActionSummary(job, language)} testId="cron-detail-action" />
             <CronResultChannelSummary value={job.resultChannel} />
           </div>
+          {mailAccessLost && <MailAccessRecovery key={job.id} issue={job.mailSourceIssue} />}
           <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-zinc-800/70 pt-2">
             <span className="text-xs text-zinc-500">{cc.cardExecutionLocation}</span>
             <CronRunsOnPill runsOn={job.runsOn} localLabel={cc.locationLocal} cloudLabel={cc.locationCloud} />
             <LockKeyhole className="h-3.5 w-3.5 text-zinc-500" />
             <span className="text-xs text-zinc-500">{cc.locationCreatedImmutable}</span>
-            <button
+            {!isBuiltin && <button
               type="button"
               onClick={() => openCopyEditor(job.id)}
               className="ml-auto inline-flex items-center gap-1 text-xs text-badge-info hover:text-badge-info"
@@ -283,7 +290,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             >
               <Copy className="h-3.5 w-3.5" />
               {cc.copyByLocation}
-            </button>
+            </button>}
           </div>
         </div>
 
@@ -379,6 +386,19 @@ const InfoCard: React.FC<{ label: string; value: string; testId?: string }> = ({
     <div className="mt-1 text-sm text-zinc-200">{value}</div>
   </div>
 );
+
+function MailAccessRecovery({ issue }: { issue: CronJobDefinition['mailSourceIssue'] }) {
+  const { t } = useI18n();
+  const recovery = getMailDeniedRecovery(issue, t);
+  if (!recovery) return null;
+
+  return (
+    <div className="mt-2 space-y-1.5">
+      <p className="text-xs text-badge-warning">{t.cronMailAccess.recoveryHint} {recovery.guidance}</p>
+      <ConnectorSystemSettingsButton recovery={recovery} />
+    </div>
+  );
+}
 
 // 摘要行内项：标签小字 + 值同行，值可截断（动作摘要可能是一整段 prompt）
 const SummaryItem: React.FC<{ label: string; value: string; testId?: string }> = ({ label, value, testId }) => (

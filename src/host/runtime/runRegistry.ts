@@ -64,7 +64,7 @@ import { createLogger } from '../services/infra/logger';
 
 import { settleParentRunTerminal } from './parentRunTerminalSettlement';
 import { settleDetachedToolOperations } from './detachedToolOperations';
-import { backgroundPrimaryRunStarted } from '../session/backgroundSettlementHold';
+import { backgroundPrimaryRunEnded, backgroundPrimaryRunRegistered } from '../session/backgroundSettlementHold';
 const logger = createLogger('RunRegistry');
 
 const HEARTBEAT_TRANSIENT_RETRY_WINDOWS = 2;
@@ -92,6 +92,8 @@ export interface ExternalDurableRunStart {
   handle: RunHandle;
   launchOperation: PendingOperation;
 }
+type CheckpointUpdate = Omit<DurableCheckpointInput, 'runId' | 'attempt' | 'owner'>;
+
 export class RunRegistry implements AgentTeamDurableParentHost {
   private readonly handlesByRunId = new Map<string, RunHandle>();
   private readonly runIdBySessionId = new Map<string, string>();
@@ -353,11 +355,10 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     return owner;
   }
 
-  async checkpointDurable(
-    runId: string,
-    input: Omit<DurableCheckpointInput, 'runId' | 'attempt' | 'owner'>,
-  ) {
+  async checkpointDurable(runId: string, update: CheckpointUpdate | (() => CheckpointUpdate | undefined)) {
     return this.serializeDurableMutation(runId, async () => {
+      const input = typeof update === 'function' ? update() : update;
+      if (!input) return;
       const live = this.requireDurableOwner(runId);
       const checkpoint = await this.requireKernel().checkpoint({
         ...input,
@@ -396,6 +397,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     if (input.reason === 'env_blocked') { clearQuotaWaitTimer(runId); await parkEnvBlockedRun(this, runId, input); return; }
     const envelope = this.durableEnvelopes.get(runId); if (!envelope) throw new Error(`Durable Run ${runId} is not active`); const now = input.now ?? Date.now(); const cause = input.reason ?? 'user_stop'; if (cause !== 'quota_wait') clearQuotaWaitTimer(runId); const dueAt = cause === 'quota_wait' ? input.dueAt : undefined; await this.checkpointDurable(runId, { now, status: 'waiting', state: this.durableCheckpointStates.get(runId), engineCursor: envelope.cursor.engineCursor, pendingOperations: envelope.pendingOperations ?? [], childRuns: envelope.childRuns, interruptCause: cause, ...(dueAt !== undefined ? { quotaWaitDueAt: dueAt } : {}), events: [{ type: 'run_interrupted', payload: { cause, ...(dueAt !== undefined ? { dueAt } : {}) }, recordedAt: now }] }); if (dueAt !== undefined) armQuotaWaitOnPark({ runId, sessionId: envelope.sessionId, dueAt, now });
   }
+
 
   /** Reset the automatic restart budget when a user explicitly continues a parked run. */
   async resetDurableResumeBudget(runId: string, now = Date.now()): Promise<void> {
@@ -821,7 +823,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
 
   register(handle: RunHandle): void {
     this.registerHandle(handle, true);
-    backgroundPrimaryRunStarted(handle.context.sessionId, handle.context.runId);
+    backgroundPrimaryRunRegistered(this, handle);
   }
 
   /** 运行从 registry 消失后通知需要观察宿主空闲转场的调用方。 */
@@ -953,13 +955,12 @@ export class RunRegistry implements AgentTeamDurableParentHost {
 
   unregister(runId: string, expected?: RunHandle): boolean {
     const handle = this.handlesByRunId.get(runId);
-    if (!handle || (expected && handle !== expected)) {
-      return false;
-    }
+    if (!handle || (expected && handle !== expected)) return false;
     this.handlesByRunId.delete(runId);
     this.modelSpecsByRunId.delete(runId);
     if (this.runIdBySessionId.get(handle.context.sessionId) === runId) {
       this.runIdBySessionId.delete(handle.context.sessionId);
+      backgroundPrimaryRunEnded(handle.context.sessionId, runId);
     }
     for (const listener of [...this.idleTransitionListeners]) {
       try {
@@ -978,6 +979,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     for (const runId of [...this.durableTraceContexts.keys()]) {
       this.endAttemptSpan(runId, 'cancelled', { 'terminal.status': 'registry_cleared' });
     }
+    for (const [sessionId, runId] of this.runIdBySessionId) backgroundPrimaryRunEnded(sessionId, runId);
     this.handlesByRunId.clear();
     this.runIdBySessionId.clear();
     this.modelSpecsByRunId.clear();

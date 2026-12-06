@@ -109,6 +109,24 @@ export function findChipMount(root: HTMLElement, key: string): HTMLElement | nul
   return listChipMounts(root).find((mount) => mount.getAttribute(COMPOSER_CHIP_KEY_ATTR) === key) ?? null;
 }
 
+/**
+ * 一次原生删除会覆盖到的 chip 挂载点：当前（非折叠）选区，加上 beforeinput 的目标区间
+ * （光标折叠时删词 / 删到行首，区间来自 getTargetRanges）。
+ */
+export function chipMountsInEditRanges(root: HTMLElement, targetRanges: readonly StaticRange[]): HTMLElement[] {
+  const ranges: Range[] = [];
+  const selection = window.getSelection();
+  if (selection && selection.rangeCount > 0 && !selection.isCollapsed) ranges.push(selection.getRangeAt(0));
+  for (const target of targetRanges) {
+    if (target.collapsed || !root.contains(target.startContainer) || !root.contains(target.endContainer)) continue;
+    const range = document.createRange();
+    range.setStart(target.startContainer, target.startOffset);
+    range.setEnd(target.endContainer, target.endOffset);
+    ranges.push(range);
+  }
+  return listChipMounts(root).filter((mount) => ranges.some((range) => range.intersectsNode(mount)));
+}
+
 /** 子树的纯文本长度（chip 零宽，<br> 记 1，防御浏览器可能产生的嵌套块）。 */
 function plainLength(node: Node): number {
   if (node.nodeType === 3) return plainTextLength((node as Text).data);
@@ -409,11 +427,17 @@ export function rebuildComposerText(root: HTMLElement, value: string): void {
   listChipMounts(root).forEach(ensureCaretAnchors);
 }
 
-/** store → DOM 对账：移除已不在清单里的挂载点，缺失的补到末尾。 */
+/**
+ * store → DOM 对账：移除已不在清单里的挂载点，缺失的补到末尾。同一 key 只留第一个挂载点——
+ * 原生 ⌘Z 会把删掉的旧挂载点放回来，与之后重新挂上同一 chip 时补的那个撞 key（FB-3308）。
+ */
 export function syncChipMounts(root: HTMLElement, chips: InlineChipRef[]): void {
   const wanted = new Set(chips.map((chip) => chip.key));
+  const kept = new Set<string>();
   for (const mount of listChipMounts(root)) {
-    if (!wanted.has(mount.getAttribute(COMPOSER_CHIP_KEY_ATTR) ?? '')) removeMountAndOrphanedAnchors(mount);
+    const key = mount.getAttribute(COMPOSER_CHIP_KEY_ATTR) ?? '';
+    if (!wanted.has(key) || kept.has(key)) removeMountAndOrphanedAnchors(mount);
+    else kept.add(key);
   }
   for (const chip of chips) {
     const existing = findChipMount(root, chip.key);

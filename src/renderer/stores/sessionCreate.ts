@@ -98,6 +98,7 @@ function normalizeSession(session: Session & {
     turnCount: session.turnCount || 0,
     workbenchSnapshot: session.workbenchSnapshot || deriveSessionWorkbenchSnapshot([], {
       workingDirectory: session.workingDirectory ?? null,
+      locale: useAppStore.getState().language === 'en' ? 'en' : 'zh',
     }),
   };
 }

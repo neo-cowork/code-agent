@@ -51,6 +51,8 @@ describe('mcpTransport remote connection retry', () => {
         capabilities: expect.objectContaining({
           extensions: {
             'io.modelcontextprotocol/tasks': {},
+            // ext-apps specification/2026-01-26/apps.mdx:1507-1508，mimeTypes 逐字抄自规范
+            'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] },
           },
         }),
         responseCacheStore: expect.anything(),

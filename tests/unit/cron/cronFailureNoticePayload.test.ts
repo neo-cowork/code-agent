@@ -1,3 +1,4 @@
+import { APICallError } from 'ai';
 import { CRON_RUNTIME_NOT_READY_MESSAGE_EN } from '../../../src/shared/utils/cronRuntimeNotReady';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,6 +8,7 @@ vi.mock('../../../src/host/services/infra/notificationService', () => ({
 
 import type { CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
 import { notificationService } from '../../../src/host/services/infra/notificationService';
+import { getConfigService } from '../../../src/host/services/core/configService';
 import {
   CronFailureNoticeGate,
   notifyCronAgentExecution,
@@ -114,6 +116,18 @@ describe('notifyCronAgentExecution 无会话云端失败', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it('notifies when a linked manual cloud run finishes with a sessionless failure', () => {
+    const record = { ...sessionlessExecution('fetch failed'), runsOn: 'cloud' as const };
+    notifyCronAgentExecution({ ...definition(), runsOn: 'cloud' }, record, new CronFailureNoticeGate(), { manual: true });
+
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: '',
+      jobId: record.jobId,
+      succeeded: false,
+    }), { force: true, urgent: false });
+  });
+
   it('无 sessionId 的启动期运行时未就绪失败放行通知，带 runtime_starting 类别与 jobId', () => {
     notifyCronAgentExecution(definition(), sessionlessExecution(CRON_RUNTIME_NOT_READY_MESSAGE_EN), new CronFailureNoticeGate());
     expect(notify).toHaveBeenCalledTimes(1);
@@ -186,6 +200,40 @@ describe('cloud_unavailable 通知正文单语', () => {
 });
 
 describe('notifyCronAgentExecution 失败载荷', () => {
+  it.each([
+    ['zh', '定时任务失败：模型账号没通过授权（密钥错误或已过期）'],
+    ['en', 'Scheduled task failed: The model account was not authorized (the key is wrong or expired).'],
+  ] as const)('uses the %s auth sentence for a persisted Zhipu APICallError 401', (language, summary) => {
+    const config = getConfigService();
+    const settings = config.getSettings();
+    const locale = vi.spyOn(config, 'getSettings').mockReturnValue({
+      ...settings,
+      ui: { ...settings.ui, language },
+    });
+    try {
+      const error = new APICallError({
+        message: '身份验证失败。',
+        url: 'https://api.example.test/v1/chat/completions',
+        requestBodyValues: {},
+        statusCode: 401,
+        responseBody: '{"error":{"code":"1000","message":"身份验证失败。"}}',
+      });
+      for (const failure of [error, new Error('Scheduled run failed', { cause: error })]) {
+        notifyCronAgentExecution(
+          definition(),
+          execution(cronFailureSourceText(failure)),
+          new CronFailureNoticeGate(),
+        );
+      }
+      expect(notify).toHaveBeenCalledTimes(2);
+      for (const [payload] of notify.mock.calls) {
+        expect(payload).toMatchObject({ code: 'CRON_FAILURE', failureKind: 'auth', summary, succeeded: false });
+      }
+    } finally {
+      locale.mockRestore();
+    }
+  });
+
   it('额度失败保留重置时间元数据，正文使用固定额度文案', () => {
     notifyCronAgentExecution(
       definition(),

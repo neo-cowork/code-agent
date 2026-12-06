@@ -25,6 +25,9 @@ vi.mock('../../../../src/host/tools/shell/dynamicDescription', () => ({
 }));
 
 import { projectTerminalResult } from '../../../../src/host/services/commandCenter/terminalResultProjection';
+import { buildSessionTaskResultMessage } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
+import { composeModelResultText } from '../../../../src/host/services/commandCenter/sessionTaskOutcomeFields';
+import { formatSessionTaskCommandFailed, formatSessionTaskOutcomeNotDone } from '../../../../src/shared/constants/sessionCommandCenter';
 import type { SessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { collectDeliverableFileArtifacts } from '../../../../src/host/tools/artifacts/collectDeliverableFileArtifacts';
 import { bashModule } from '../../../../src/host/tools/modules/shell/bash';
@@ -91,5 +94,40 @@ void (async()=>{const p=new Pptx();p.addSlide().addText('Sales',{x:1,y:1,w:5,h:1
   it('writes no artifacts field when the run produced no file', async () => {
     await projectTerminalResult(task(Date.now() - 1000), 'completed');
     expect(harness.added[0].message.metadata?.backgroundTaskResult).not.toHaveProperty('artifacts');
+  });
+});
+
+describe('background command failure result', () => {
+  const command = 'cp reports/q3.txt archive/';
+  const detail = formatSessionTaskOutcomeNotDone('zh', 'failed');
+  const rawDetail = formatSessionTaskCommandFailed('zh', command, 'No such file or directory');
+  const task = {
+    id: 'copy-task', sessionId: 's1', shortName: '归档', detail, rawDetail,
+    outcome: { status: 'failed', reason: 'command_failed' },
+  } satisfies Pick<SessionCommandTask, 'id' | 'sessionId' | 'shortName' | 'detail' | 'rawDetail' | 'outcome'>;
+
+  it('buildSessionTaskResultMessage keeps a failed command in model text and off the card', () => {
+    const resultText = composeModelResultText(task, detail);
+    const message = buildSessionTaskResultMessage({ ...task, resultDisplayText: detail }, 'failed', resultText);
+
+    expect(message.content).toContain(command);
+    expect(message.metadata?.backgroundTaskResult?.summary).toBe(detail);
+  });
+
+  it('projects the collapsed failure sentence and preserves diagnostics for the model', async () => {
+    harness.added = [];
+    await projectTerminalResult({ ...task, resultText: composeModelResultText(task, detail) } as SessionCommandTask, 'failed');
+
+    const { message } = harness.added[0];
+    expect(message.content).toContain(rawDetail);
+    expect(message.metadata?.backgroundTaskResult).toMatchObject({ summary: detail, outcome: task.outcome });
+  });
+
+  it('uses a plain summary when a failed result carries execution details only in its report', () => {
+    const report = '打不开网页。程序退出码 7，无法建立连接。';
+    const message = buildSessionTaskResultMessage({ id: task.id, shortName: task.shortName }, 'failed', report);
+
+    expect(message.content).toContain(report);
+    expect(message.metadata?.backgroundTaskResult?.summary).toBe(detail);
   });
 });

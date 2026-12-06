@@ -11,9 +11,10 @@ import { composeTaskResultForModel } from './taskResultHandback';
 export function readOutcomeFields(event: object | undefined): {
   outcome?: TaskOutcome;
   rawDetail?: string;
+  sensitiveStepReport?: string;
   verdict?: SessionTaskDeliveryFailure;
 } {
-  const data = event as { outcome?: unknown; rawDetail?: unknown; verdict?: unknown } | undefined;
+  const data = event as { outcome?: unknown; rawDetail?: unknown; sensitiveStepReport?: unknown; verdict?: unknown } | undefined;
   const raw = data?.outcome as { status?: unknown; reason?: unknown } | undefined;
   const status = raw?.status;
   const outcome: TaskOutcome | undefined = status === 'done' || status === 'partial' || status === 'failed'
@@ -21,7 +22,9 @@ export function readOutcomeFields(event: object | undefined): {
     : undefined;
   const rawDetail = typeof data?.rawDetail === 'string' && data.rawDetail.trim() ? data.rawDetail : undefined;
   const verdict = sessionTaskDeliveryFailureCode(data?.verdict);
-  return { ...(outcome ? { outcome } : {}), ...(rawDetail ? { rawDetail } : {}), ...(verdict ? { verdict } : {}) };
+  const sensitiveStepReport = typeof data?.sensitiveStepReport === 'string' ? data.sensitiveStepReport : undefined;
+  return { ...(outcome ? { outcome } : {}), ...(rawDetail ? { rawDetail } : {}), ...(verdict ? { verdict } : {}),
+    ...(sensitiveStepReport ? { sensitiveStepReport } : {}) };
 }
 
 /** 折叠那一句 + 原始详情。折叠面（summary / failure.message）只用 detail；给模型的结果文本与成员页展开详情带上 rawDetail。 */
@@ -29,8 +32,13 @@ function withRawDetail(task: { rawDetail?: string }, detail: string | undefined)
   return task.rawDetail ? `${detail ?? ''}\n\n${task.rawDetail}`.trim() : detail;
 }
 
-export function composeModelResultText(task: { id: string; sessionId: string; rawDetail?: string }, detail: string | undefined) {
-  return composeTaskResultForModel(task, withRawDetail(task, detail));
+export function composeModelResultText(
+  task: { id: string; sessionId: string; rawDetail?: string; sensitiveStepReport?: string },
+  detail: string | undefined,
+) {
+  const report = task.sensitiveStepReport;
+  const reportedDetail = report && report !== detail ? [report, detail].filter(Boolean).join('\n\n') : detail;
+  return composeTaskResultForModel(task, withRawDetail(task, reportedDetail));
 }
 
 export function composeExpandedDetailText(task: { rawDetail?: string; detail?: string }) {

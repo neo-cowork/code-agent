@@ -74,6 +74,18 @@ describe('getConnectorCardPresentation', () => {
 
     expect(presentation.description).toBe('Connection timed out');
   });
+
+  it('translates the rejected-registration code instead of showing it raw', () => {
+    const server = { ...baseServer, description: undefined, error: 'mcp-oauth-registration-rejected' };
+    const zhText = getConnectorCardPresentation(server, zh.settings.mcp.grid.cardStatus).description;
+    const enText = getConnectorCardPresentation(server, en.settings.mcp.grid.cardStatus).description;
+
+    expect(zhText).toBe(zh.settings.mcp.grid.cardStatus.registrationRejected);
+    expect(enText).toBe(en.settings.mcp.grid.cardStatus.registrationRejected);
+    for (const text of [zhText, enText]) {
+      expect(text).not.toMatch(/mcp-oauth|registration|HTTP|403|OAuth/i);
+    }
+  });
 });
 
 describe('countConnectedMcpServers', () => {

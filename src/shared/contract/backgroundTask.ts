@@ -95,10 +95,12 @@ export interface LastToolStep {
   action?: string;
   /** Bash 的 arguments.description；渲染端过滤（usableBashDescription）后才上屏，不是 shortDescription。 */
   description?: string;
-  /** 产生这一步的工具调用 id（task_progress 在 prepare 阶段带来）；notRun 只按它精确落标。 */
+  /** 产生这一步的工具调用 id（task_progress 在 prepare 阶段带来）；notRun/failed 只按它精确落标。 */
   callId?: string;
   /** 该调用从未执行（被拒/封存）；缺省 = 未知或已执行。 */
   notRun?: boolean;
+  /** the call ran and returned success=false; absent = succeeded or unknown. */
+  failed?: boolean;
   at: number;
 }
 
@@ -157,6 +159,8 @@ export interface TaskLogReadResult {
   size: number;
 }
 
+export type DeletePrivacyFolder = 'Desktop' | 'Documents' | 'Downloads';
+
 export interface Task {
   id: string;
   kind?: string;
@@ -178,6 +182,7 @@ export interface Task {
   progress?: TaskProgress;
   failure?: TaskFailure;
   leftoverPaths?: string[];
+  deletePrivacyFolder?: DeletePrivacyFolder;
   metadata?: TaskMetadata;
   events: TaskEvent[];
   outputRefs: TaskOutputRef[];
@@ -204,6 +209,7 @@ export interface UpsertTaskInput {
   progress?: TaskProgress;
   failure?: TaskFailure;
   leftoverPaths?: string[];
+  deletePrivacyFolder?: DeletePrivacyFolder;
   metadata?: TaskMetadata;
 }
 

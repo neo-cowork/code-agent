@@ -546,7 +546,7 @@ export class MessageProcessor {
     // 回落静态收尾文案；contentParts 同步收口，防转录层优先读 parts 又拿到裸标记
     // （ai-review PR#2006 Nit）。
     if (isForcedFinalTextPass && !finalContent.trim()) {
-      assistantMessage.content = buildForcedFinalAssistantContent(this.ctx.control.forceFinalResponseReason ?? '');
+      assistantMessage.content = buildForcedFinalAssistantContent(this.ctx.control.forceFinalResponseReason ?? '', this.ctx);
       assistantMessage.contentParts = [{ type: 'text', text: assistantMessage.content }];
     }
     // 终答尾部带 handoff proposal 时，contentParts 必须收口成清洗后的正文：它没过
@@ -696,7 +696,7 @@ export class MessageProcessor {
 
     // Goal mode：拦截 attempt_completion → 双闸验证（闸1 确定性 verifyCommand + 闸2 软评审 reviewCondition）。
     // 完成判定权在代码层，模型无法靠"自称完成"绕过（拒绝 Ralph）。详见 goalCompletionGate。
-    const goalGateResult = await handleGoalCompletionGate(this.ctx, this.contextAssembly, toolCalls, iterations);
+    const goalGateResult = await handleGoalCompletionGate(this.ctx, this.contextAssembly, toolCalls, iterations, response);
     if (goalGateResult) return goalGateResult === 'continue' ? sealBouncedToolCalls({ ctx: this.ctx, contextAssembly: this.contextAssembly }, response, toolCalls, 'goal') : goalGateResult;
 
     const activeRepairGuard = this.ctx.artifact.repairGuard;

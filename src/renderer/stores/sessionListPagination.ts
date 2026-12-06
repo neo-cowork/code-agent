@@ -13,6 +13,7 @@
 // ============================================================================
 
 import { create } from 'zustand';
+import { useAppStore } from './appStore';
 import { sessionLoadErrorCode } from './sessionLoadRecovery';
 import type { Session } from '@shared/contract';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
@@ -125,6 +126,7 @@ function normalizeSession(session: Session & { messageCount?: number; turnCount?
     turnCount: session.turnCount || 0,
     workbenchSnapshot: session.workbenchSnapshot || deriveSessionWorkbenchSnapshot([], {
       workingDirectory: session.workingDirectory ?? null,
+      locale: useAppStore.getState().language === 'en' ? 'en' : 'zh',
     }),
   };
 }

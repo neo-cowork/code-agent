@@ -29,6 +29,7 @@ import ipcService from '../../../../services/ipcService';
 import { Toggle } from '../../../primitives/Toggle';
 import { Badge } from '../../../primitives/Badge';
 import { InputAddSubmenu, type InputAddSubmenuItem } from './InputAddSubmenu';
+import { getConnectorDeniedRecovery } from '../../../../utils/connectorDeniedRecovery';
 import { interpolatePlural } from '../../../../i18n/interpolate';
 
 interface Props {
@@ -41,6 +42,8 @@ type SubmenuKind = 'experts' | 'teams' | 'skills' | 'connectors';
 
 /** hover 离开能力行到进入 flyout 之间有个间隙，留一点宽限避免 flyout 被误关 */
 const SUBMENU_CLOSE_GRACE_MS = 150;
+/** 二级面板宽度（px），与 InputAddSubmenu 的 panelWidth 默认一致 */
+const SUBMENU_PANEL_WIDTH_PX = 300;
 
 export const InputAddMenu: React.FC<Props> = ({
   onFileSelect,
@@ -50,9 +53,12 @@ export const InputAddMenu: React.FC<Props> = ({
   const localizeRole = useLocalizeRole();
   const [open, setOpen] = useState(false);
   const [submenu, setSubmenu] = useState<SubmenuKind | null>(null);
+  // 视口装不下右探 flyout 时切 overlay（面板盖在菜单上）；每次开 flyout 时按行 rect 现算
+  const [submenuOverlay, setSubmenuOverlay] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const submenuPanelRef = useRef<HTMLDivElement | null>(null);
   // 其他入口（如「引用的资料读不到 → 改用上传」）通过 composerStore 请求打开同一个文件选择器
   const filePickerRequestId = useComposerStore((s) => s.filePickerRequestId);
   const seenFilePickerRequestRef = useRef(filePickerRequestId);
@@ -142,6 +148,12 @@ export const InputAddMenu: React.FC<Props> = ({
   };
   const openSubmenu = (kind: SubmenuKind) => {
     clearSubmenuCloseTimer();
+    // 右探放不下（行右缘 + 4 间距 + 面板宽 > 视口宽 - 8 边距）时盖在菜单上展开
+    const rowEl = submenuRowRefs.current[kind];
+    setSubmenuOverlay(
+      !!rowEl
+      && rowEl.getBoundingClientRect().right + 4 + SUBMENU_PANEL_WIDTH_PX > window.innerWidth - 8,
+    );
     setSubmenu(kind);
   };
   const closeSubmenuNow = () => {
@@ -163,6 +175,9 @@ export const InputAddMenu: React.FC<Props> = ({
   // 落在菜单容器内的非行区域（上传按钮/边缘）走 150ms grace 关闭；
   // 落在菜单容器外（flyout 探出菜单顶/底的部分）维持现状，不打断正在浏览的 flyout。
   const handleMenuMouseMove = (e: React.MouseEvent) => {
+    // overlay 面板盖在行上：指针落在面板内时跳过几何命中，否则行带判定会
+    // 把被盖住的行误判成悬停目标、把已打开的分类切走
+    if (submenuOverlay && submenuPanelRef.current?.contains(e.target as Node)) return;
     const { clientX, clientY } = e;
     const inRect = (rect: DOMRect) => (
       clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
@@ -236,20 +251,23 @@ export const InputAddMenu: React.FC<Props> = ({
   const expertOptionalIds = new Set(
     (activeExpert?.connectors || []).filter((connector) => connector.level === 'optional').map((connector) => connector.id),
   );
-  const capabilityItems = (items: WorkbenchCapabilityRegistryItem[]): InputAddSubmenuItem[] => items.map((item) => ({
-    id: item.id,
-    label: item.label,
-    sublabel: item.kind !== 'skill' && expertOptionalIds.has(item.id)
-      ? t.chatInput.connectorSource.menuRecommended.replace('{expert}', activeExpert ? localizeRole(activeExpert.id, { name: activeExpert.displayName || activeExpert.name || activeExpert.id }).name : '')
-      : undefined,
-    description: item.kind === 'skill'
-      ? item.description
-      : item.kind === 'connector'
-        ? item.detail || item.capabilities.join(' · ')
-        // MCP server：优先展示与能力中心「连接器」页同源的目录描述，没有才回退工具数
-        : item.description || item.error || (item.toolCount > 0 ? interpolatePlural(t.inputAddMenu.submenuMcpTools, item.toolCount) : undefined),
-    selected: item.selected,
-  }));
+  const capabilityItems = (items: WorkbenchCapabilityRegistryItem[]): InputAddSubmenuItem[] => items.map((item) => {
+    const recovery = item.kind === 'connector' && !item.connected ? getConnectorDeniedRecovery(item, t) : undefined;
+    return {
+      id: item.id,
+      label: recovery?.name ?? item.label,
+      sublabel: item.kind !== 'skill' && expertOptionalIds.has(item.id)
+        ? t.chatInput.connectorSource.menuRecommended.replace('{expert}', activeExpert ? localizeRole(activeExpert.id, { name: activeExpert.displayName || activeExpert.name || activeExpert.id }).name : '')
+        : undefined,
+      description: item.kind === 'skill'
+        ? item.description
+        : item.kind === 'connector'
+          ? (recovery ? t.connectorRecovery.denied : item.detail || item.capabilities.join(' · '))
+          // MCP server：优先展示与能力中心「连接器」页同源的目录描述，没有才回退工具数
+          : item.description || item.error || (item.toolCount > 0 ? interpolatePlural(t.inputAddMenu.submenuMcpTools, item.toolCount) : undefined),
+      selected: item.selected,
+    };
+  });
   const teamItems: InputAddSubmenuItem[] = recipes.map((recipe) => ({
     id: recipe.id,
     label: recipe.name,
@@ -419,7 +437,7 @@ export const InputAddMenu: React.FC<Props> = ({
               >
                 <button /* ds-allow:button: "+"菜单的二级入口是图标、文案和 chevron 对齐的完整菜单行，Button primitive 不适配 */
                   type="button"
-                  onClick={() => setSubmenu((current) => current === kind ? null : kind)}
+                  onClick={(event) => (event.detail === 0 && submenu === kind ? closeSubmenuNow() : openSubmenu(kind))}
                   aria-expanded={submenu === kind}
                   className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-700"
                 >
@@ -428,8 +446,12 @@ export const InputAddMenu: React.FC<Props> = ({
                   <ChevronRight className="ml-auto h-3.5 w-3.5 text-zinc-500" />
                 </button>
                 {submenu === kind && (
-                  <div className="absolute bottom-0 left-full ml-1 z-40">
+                  <div
+                    ref={submenuPanelRef}
+                    className={submenuOverlay ? 'absolute bottom-0 left-0 z-40' : 'absolute bottom-0 left-full ml-1 z-40'}
+                  >
                     <InputAddSubmenu
+                      panelWidth={submenuOverlay ? 'min(300px, calc(100vw - 32px))' : '300px'}
                       scope={kind}
                       items={kind === 'experts'
                         ? expertItems

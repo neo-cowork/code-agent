@@ -89,7 +89,7 @@ describe('ChannelAgentBridge event declaration', () => {
     expect(shouldDeliverAgentEvent('subagent_run_end', declaredFilter)).toBe(true);
   });
 
-  it('passes guest sessions a physically narrowed read-only tool allowlist', async () => {
+  it('passes guest sessions an explicit empty tool allowlist', async () => {
     let allowedToolNames: string[] | undefined;
     const orchestrator = {
       getMessages: vi.fn()
@@ -121,11 +121,92 @@ describe('ChannelAgentBridge event declaration', () => {
       'account-1', message, orchestrator, undefined, responseCallback,
     );
 
-    expect(allowedToolNames).toEqual(['Read']);
-    expect(allowedToolNames).not.toEqual(expect.arrayContaining([
-      'Bash', 'BrowserNavigate', 'ComputerUse', 'Write', 'mcp__demo__read',
-      'CronCreate', 'delegate_task',
-    ]));
+    expect(allowedToolNames).toEqual([]);
+  });
+
+  type GuestRunOptions = {
+    allowedToolNames?: string[];
+    turnSystemContext?: string[];
+    channelGuest?: { senderId: string; trustVia: string };
+    disableAutoAgent?: boolean;
+  };
+
+  async function runSync(message: ChannelMessage, channelType?: string): Promise<GuestRunOptions | undefined> {
+    let captured: GuestRunOptions | undefined;
+    const orchestrator = {
+      getMessages: vi.fn()
+        .mockReturnValueOnce([])
+        .mockReturnValueOnce([{ role: 'assistant', content: 'done' }]),
+      sendMessage: vi.fn(async (_content: string, _attachments: unknown, options: GuestRunOptions | undefined) => {
+        captured = options;
+      }),
+    };
+    const responseCallback: ChannelResponseCallback = { sendText: vi.fn(async () => ({ success: true })) };
+    const bridge = new ChannelAgentBridge({ configService: {} as never });
+    if (channelType) {
+      (bridge as unknown as { channelManager: unknown }).channelManager = {
+        getAccount: () => ({ config: { type: channelType } }),
+      };
+    }
+    await (bridge as unknown as ChannelAgentBridgeHarness).handleSyncMessage(
+      'account-1', message, orchestrator, undefined, responseCallback,
+    );
+    return captured;
+  }
+
+  const guestDm: ChannelMessage = {
+    id: 'guest-dm',
+    channelId: 'telegram-1',
+    sender: { id: '7654321', name: 'Guest' },
+    context: { chatId: '7654321', chatType: 'p2p' },
+    content: '帮我查一下今天的新闻',
+    timestamp: 1,
+    ingressAuth: 'guest',
+  };
+
+  it('tells the model it is serving a Telegram guest, from the same allowlist the run is gated by', async () => {
+    const options = await runSync(guestDm, 'telegram');
+
+    expect(options?.allowedToolNames).toEqual([]);
+    expect(options?.channelGuest).toEqual({ senderId: '7654321', trustVia: 'allowlist' });
+    // 深度研究/自动代理分支不走这份白名单，访客轮不许被分析器改道过去。
+    expect(options?.disableAutoAgent).toBe(true);
+    expect(options?.turnSystemContext).toHaveLength(1);
+    const note = options?.turnSystemContext?.[0] ?? '';
+    expect(note.startsWith('[Guest access]')).toBe(true);
+    expect(note).toContain('Available to the guest here: conversation only.');
+    expect(note).toContain('user ID 7654321');
+  });
+
+  it('writes the screen names in the language the guest wrote in', async () => {
+    const options = await runSync({ ...guestDm, content: 'Look up the news for today' }, 'telegram');
+    const note = options?.turnSystemContext?.[0] ?? '';
+
+    expect(note).toContain('Neo Settings → Channels → edit this channel → Allowlisted user IDs');
+    expect(note).not.toMatch(/[\u3400-\u9fff]/);
+  });
+
+  it('routes a Feishu all_members guest to direct-message pairing', async () => {
+    const options = await runSync({
+      ...guestDm,
+      channelId: 'feishu-1',
+      sender: { id: 'ou_guest', name: 'Guest' },
+      context: { chatId: 'group-1', chatType: 'group' },
+    }, 'feishu');
+
+    expect(options?.allowedToolNames).toEqual([]);
+    expect(options?.channelGuest).toEqual({ senderId: 'ou_guest', trustVia: 'pairing' });
+    expect(options?.turnSystemContext?.[0]).toContain('Available to the guest here: conversation only.');
+    expect(options?.turnSystemContext?.[0]).toContain('pairing code');
+  });
+
+  it('leaves paired senders without a guest note, marker or tool narrowing', async () => {
+    const options = await runSync({ ...guestDm, ingressAuth: 'paired' }, 'telegram');
+
+    expect(options?.allowedToolNames).toBeUndefined();
+    expect(options?.turnSystemContext).toBeUndefined();
+    expect(options?.channelGuest).toBeUndefined();
+    expect(options?.disableAutoAgent).toBeUndefined();
   });
 
   it('keeps paired and guest conversations on different session keys', () => {

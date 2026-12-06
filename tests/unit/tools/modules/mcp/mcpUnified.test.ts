@@ -102,7 +102,7 @@ function makeMockClient(overrides: Partial<MockClient> = {}): MockClient {
     getResources: vi.fn().mockReturnValue([]),
     getPrompts: vi.fn().mockReturnValue([]),
     callTool: vi.fn().mockResolvedValue({ toolCallId: 'x', success: true, output: 'ok' }),
-    readResource: vi.fn().mockResolvedValue('resource-content'),
+    readResource: vi.fn().mockResolvedValue({ text: 'resource-content', mimeTypes: [] }),
     addServer: vi.fn(),
     connect: vi.fn().mockResolvedValue(undefined),
     getServerState: vi.fn().mockReturnValue(undefined),
@@ -427,6 +427,32 @@ describe('mcpUnifiedModule (native)', () => {
       }
     });
 
+    it('does not list MCP Apps tools whose visibility lacks model', async () => {
+      const client = makeMockClient({
+        getStatus: vi.fn().mockReturnValue({
+          connectedServers: ['clock'],
+          inProcessServers: [],
+          toolCount: 2,
+          resourceCount: 0,
+          promptCount: 0,
+        }),
+        getTools: vi.fn().mockReturnValue([
+          { name: 'get-time', description: 'Current server time', serverName: 'clock', inputSchema: {}, ui: { resourceUri: 'ui://get-time/mcp-app.html', visibility: ['model', 'app'] } },
+          { name: 'refresh-clock', description: 'UI only refresh', serverName: 'clock', inputSchema: {}, ui: { resourceUri: 'ui://get-time/mcp-app.html', visibility: ['app'] } },
+        ]),
+      });
+      getMCPClientMock.mockReturnValue(client);
+
+      const result = await run({ action: 'list_tools' });
+
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.output).toContain('get-time');
+        expect(result.output).not.toContain('refresh-clock');
+        expect(result.meta).toMatchObject({ count: 1, totalCount: 1 });
+      }
+    });
+
     it('filters tools by server when args.server provided', async () => {
       const client = makeMockClient({
         getStatus: vi.fn().mockReturnValue({
@@ -647,7 +673,7 @@ describe('mcpUnifiedModule (native)', () => {
 
     it('returns content + meta on success', async () => {
       const client = makeMockClient({
-        readResource: vi.fn().mockResolvedValue('hello world'),
+        readResource: vi.fn().mockResolvedValue({ text: 'hello world', mimeTypes: ['text/plain'] }),
       });
       getMCPClientMock.mockReturnValue(client);
       const result = await run({

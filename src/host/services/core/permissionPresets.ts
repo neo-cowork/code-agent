@@ -4,6 +4,7 @@
 
 import * as nodePath from 'path';
 import type { PermissionLevel, PermissionPreset } from '@shared/contract';
+import { hasRmRecursiveOrForce } from '@shared/rmDangerFlags';
 import { canonicalizeCommand } from '../../security/canonicalizeCommand';
 
 // PermissionPreset 类型已移至 shared/contract/permission.ts
@@ -221,6 +222,7 @@ export function isDangerousCommand(command: string): boolean {
 
   const canonical = canonicalizeCommand(command);
   return canonical.parsingFailed
+    || hasRmRecursiveOrForce(canonical.command)
     || dangerousPatterns.some((pattern) => pattern.test(canonical.command));
 }
 

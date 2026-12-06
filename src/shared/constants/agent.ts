@@ -122,7 +122,25 @@ export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 // sys-v158: integrate main's sys-v157 with native session task progress tools in text foreground turns.
 // sys-v159: integrate readable background task short names with main's task progress prompt.
 // sys-v160: inline_actions and the delegated task prompt give options in plain words, never shell commands for the user to copy.
-export const PROMPT_VERSION = 'sys-v160' as const;
+// sys-v161: integrate main's prompt changes with kept-page guidance.
+// sys-v162: strip engineering jargon (工具面/accepted/终态/并发槽/lane) from delegate_task schema descriptions, the foreground brain block, steer/cancel receipts, the background wake contract and the background run context.
+// sys-v163: keep main's lane_key description and the 才 in queue_when_full; reworded, they made the model drop lane_key and fill queue_when_full in real runs.
+// sys-v164: queue_when_full says "otherwise do not pass it" (paid for by a shorter delegate_task description, CORE tool table unchanged).
+// sys-v165: queue_when_full keys only on the user's explicit reply to queue, not on the model judging whether background tasks are full.
+// sys-v166: integrate Whisper default model guidance with main's prompt changes.
+// sys-v167: guide user-facing replies away from execution details and internal paths.
+// sys-v168: reminder, calendar and mail write schemas declare named resource domains. The model still receives the same name, description and input schema.
+// sys-v169: mail draft/send also declare a read of args.attachments. Name, description and input schema are unchanged; the read is omitted when the list is empty.
+// sys-v170: mail / mail_send descriptions cover a mailbox connected directly over IMAP/SMTP; mail gains uid_validity / since_uid, mail_send gains from.
+// sys-v171: expose propose_skill and its confirmation guidance for skill draft requests.
+// sys-v172: integrate automatic memory indexing with main's sys-v171 prompt surface.
+// sys-v173: request_directory explains that a conversation without a project folder cannot show a folder approval card.
+// sys-v174: integrate main's sys-v173 request_directory guidance with one-turn Word minutes delivery (request-language guidance, destination-position exports, filename-plus-summary reply).
+// sys-v175: Computer Use execute_goal completion requires a verified app outcome and an append task carries the exact quoted text; integrated with main's sys-v174 prompt surface.
+// sys-v176: background helpers may ask the user and accept an optional display name.
+// sys-v178: honor user background refusal on foreground turns and denied-tool retries without auto-handoff or capability-boundary excuses.
+// sys-v179: same ticket, prereview r1: narrow stay-in-foreground detection to imperative non-negated clauses and scope refusal guidance to handoff-eligible foreground denials.
+export const PROMPT_VERSION = 'sys-v179' as const;
 
 /** Explore 角色在正常目录、静态工具描述和动态 fallback 中共享的单一描述。 */
 export const EXPLORE_AGENT_DESCRIPTION =
@@ -411,6 +429,8 @@ export const AGENT_WAKE = {
   MAX_PER_SESSION: 20,
   /** 到点检查间隔。醒来是「大概那个时候」的语义，不需要秒级精度。 */
   TICK_INTERVAL_MS: 30_000,
+  /** Maximum time a due wake batch waits for agent runtime initialization. */
+  RUNTIME_READY_WAIT_MS: 60_000,
   /** 单次挂起最长等多久（30 天）。再长就该做成自动化任务而不是挂起一轮对话。 */
   MAX_SLEEP_MS: 30 * 24 * 60 * 60 * 1000,
 } as const;
@@ -447,3 +467,6 @@ export const BACKGROUND_TASK_MAX_LEFTOVER_PATHS = 8;
 
 /** 成员完成账本里 filesChanged 的条数上限（防止大目录改动撑爆账本行）。 */
 export const SUBAGENT_FILES_CHANGED_MAX = 200;
+
+/** Internal placeholder used before a spawned helper has a display name. */
+export const UNNAMED_DYNAMIC_AGENT = 'Dynamic Agent';

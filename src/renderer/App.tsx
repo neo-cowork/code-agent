@@ -2,7 +2,7 @@
 // App - Main Application Component
 // Linear-style UI refactor: Clean layout with task panel
 // ============================================================================
-import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { useAppStore } from './stores/appStore';
 import { listRoles } from './services/rolesClient';
 import { useWorkbenchFocusStore } from './stores/workbenchFocusStore';
@@ -87,12 +87,14 @@ import { setSentryRendererContext } from './observability/sentryRenderer';
 import { signalRendererReady, RENDERER_READY_SETTLE_CAP_MS } from './utils/rendererReady';
 import { whenInitialSessionStateSettled } from './stores/sessionStore';
 import { useAppIpcListeners } from './hooks/useAppIpcListeners';
+import { useSessionLaunchApprovals } from './hooks/useSessionLaunchApprovals';
 import { useInAppValidationBridge } from './hooks/useInAppValidationBridge';
 import { useLedgerDeepLink } from './hooks/useLedgerDeepLink';
 import { useShellLanguage } from './hooks/useShellLanguage';
 import { useDesktopPresence } from './hooks/useDesktopPresence';
 import { useI18n } from './hooks/useI18n';
 import { useCronOsNotification } from './hooks/useCronOsNotification';
+import { openNotificationSession } from './utils/openNotificationSession';
 import { isSecondaryPageActive } from './utils/secondaryPageActive';
 import { InternalFeatureWorkspaceRegistration, PluginUiActivationPolicyBootstrap, ShellOverlaySlotHost, WorkspacePageSlotHost } from './slots/productSlotHosts';
 import { ConfirmPromptHost } from './components/ConfirmPromptHost';
@@ -358,13 +360,7 @@ export const App: React.FC = () => {
     setSentryRendererContext({ sessionId: currentSessionId, userId: sentryUserId });
   }, [currentSessionId, sentryUserId]);
 
-  useLayoutEffect(() => {
-    // Swarm events are process-wide broadcasts, while the visible Team is session-bound.
-    // Activating the selected session either restores its latest run snapshot or clears the
-    // projection immediately, so the previous session's agents/messages cannot linger.
-    useSwarmStore.getState().activateScope(currentSessionId);
-    useAppStore.getState().setSelectedSwarmAgentId(null);
-  }, [currentSessionId]);
+  useSessionLaunchApprovals(currentSessionId);
 
   // Initialize agent registry store (custom .md agents 列表 + 热加载推送订阅)
   useEffect(() => {
@@ -568,13 +564,7 @@ export const App: React.FC = () => {
     setTaskPanelTab,
   });
 
-  // 主进程请求发原生系统通知（Tauri 通知插件，带 Agent Neo 图标/身份）。
-  // 点击经 onAction best-effort 跳到最近一条通知对应的会话。
-  useCronOsNotification(t.cronCenter, (sessionId) => {
-    void useSessionStore.getState().switchSession(sessionId);
-    openWorkbenchTab('task');
-    setTaskPanelTab('monitor');
-  });
+  useCronOsNotification(t.cronCenter, openNotificationSession);
 
   const hasOpenSessionTask = sessionTasks.some((task) => isOpenTaskStatus(task.status));
   const hasOpenTodo = todos.some((todo) => todo.status !== 'completed');

@@ -20,3 +20,6 @@ export const OFFLINE_RESUME_POLL_INTERVAL_MS = 5_000;
 export const OFFLINE_RESUME_TIMEOUT_MS = 10 * 60_000;
 export const OFFLINE_PROBE_TIMEOUT_MS = 3_000;
 export const OFFLINE_NEUTRAL_PROBE_ENDPOINT = 'https://www.cloudflare.com/cdn-cgi/trace';
+
+/** Latest usage-limit reset that can be offered as a short quota wait by Env Assist. */
+export const NEAR_QUOTA_RESET_MAX_MS = 15 * 60_000;

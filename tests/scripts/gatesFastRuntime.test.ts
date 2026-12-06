@@ -6,12 +6,75 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import policy from '../../scripts/lib/gates-fast-policy.json';
 
 const root = path.resolve(__dirname, '../..');
+const tinyPackage = 'fixture-tiny';
+const tinyLockVersion = '1.0.0';
+const tinyHiddenRewriteVersion = '2.0.0';
+
+type SharedDependencyOptions = {
+  rewriteHiddenBeforeRun?: boolean;
+  rewriteHiddenDuringRun?: boolean;
+  installedVersion?: string;
+};
+
+function hiddenLockSource(version: string) {
+  return `${JSON.stringify({
+    name: 'fixture-worktree', version: '0.0.0', lockfileVersion: 3, requires: true,
+    packages: {
+      [`node_modules/${tinyPackage}`]: {
+        version,
+        resolved: `https://example.invalid/${tinyPackage}/-/${tinyPackage}-${version}.tgz`,
+        integrity: 'sha512-fixture',
+      },
+    },
+  }, null, 2)}\n`;
+}
+
+function gitLockSource() {
+  return `${JSON.stringify({
+    name: 'fixture-worktree', version: '0.0.0', lockfileVersion: 3, requires: true,
+    packages: {
+      '': { name: 'fixture-worktree', version: '0.0.0', dependencies: { [tinyPackage]: tinyLockVersion } },
+      [`node_modules/${tinyPackage}`]: {
+        version: tinyLockVersion,
+        resolved: `https://example.invalid/${tinyPackage}/-/${tinyPackage}-${tinyLockVersion}.tgz`,
+        integrity: 'sha512-fixture',
+      },
+    },
+  }, null, 2)}\n`;
+}
+
+function writeHiddenLock(sharedNodeModules: string, version: string) {
+  fs.writeFileSync(path.join(sharedNodeModules, '.package-lock.json'), hiddenLockSource(version));
+}
+
+function writeInstalledTinyPackage(sharedNodeModules: string, version: string) {
+  const directory = path.join(sharedNodeModules, tinyPackage);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'package.json'), `${JSON.stringify({ name: tinyPackage, version }, null, 2)}\n`);
+  fs.writeFileSync(path.join(directory, 'index.js'), 'module.exports = true;\n');
+}
+
+function createSharedNodeModules(sharedNodeModules: string, installedVersion: string) {
+  fs.mkdirSync(sharedNodeModules, { recursive: true });
+  const sourceNodeModules = fs.realpathSync(path.join(root, 'node_modules'));
+  for (const item of fs.readdirSync(sourceNodeModules)) {
+    if (item !== '.package-lock.json') fs.symlinkSync(path.join(sourceNodeModules, item), path.join(sharedNodeModules, item));
+  }
+  writeInstalledTinyPackage(sharedNodeModules, installedVersion);
+  writeHiddenLock(sharedNodeModules, tinyLockVersion);
+}
+
+function shellQuote(value: string) {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
 
 // Run the unchanged production runner in a committed fixture repository. The
 // other gates are tiny passing commands; Git, selection, receipts and Vitest
 // (including its manifest/config/report checks) execute for real.
-function runFixture(count: number, failing = false, dirOf: (index: number) => string = () => 'tests/unit', opts: { ratchet?: string; ttBudgetMs?: number; env?: Record<string, string> } = {}) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fast-runner-contract-')));
+function runFixture(count: number, failing = false, dirOf: (index: number) => string = () => 'tests/unit', opts: { ratchet?: string; ttBudgetMs?: number; env?: Record<string, string>; sharedDependency?: SharedDependencyOptions } = {}) {
+  const baseDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fast-runner-contract-')));
+  const dir = path.join(baseDir, 'worktree-a');
+  fs.mkdirSync(dir, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' }).trim();
   const write = (name: string, content: string) => {
     fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
@@ -23,16 +86,30 @@ function runFixture(count: number, failing = false, dirOf: (index: number) => st
       'scripts/lib/casebank-private-cache.mjs', 'scripts/lib/tmp-sandbox.mjs',
       'src/host/testing/answerSide.ts', 'vitest.fast.config.ts',
     ]) write(name, fs.readFileSync(path.join(root, name), 'utf8'));
-    fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
-    write('.gitignore', 'node_modules/\n.reports/\n');
-    const manifest = { type: 'module', scripts: { typecheck: 'node -e "process.exit(0)"' } };
+    const sharedDependency = opts.sharedDependency;
+    const sharedNodeModules = path.join(baseDir, 'shared-node_modules');
+    if (sharedDependency) {
+      createSharedNodeModules(sharedNodeModules, sharedDependency.installedVersion ?? tinyLockVersion);
+      fs.symlinkSync(sharedNodeModules, path.join(dir, 'node_modules'), 'dir');
+    } else {
+      fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
+    }
+    write('.gitignore', 'node_modules\n.reports/\n');
+    const manifest = {
+      type: 'module',
+      scripts: { typecheck: 'node -e "process.exit(0)"' },
+      ...(sharedDependency ? { dependencies: { [tinyPackage]: tinyLockVersion } } : {}),
+    };
     write('package.json', JSON.stringify(manifest));
     write('packages/fixture/package.json', JSON.stringify(manifest));
-    write('package-lock.json', JSON.stringify({ packages: {} }));
+    write('package-lock.json', sharedDependency ? gitLockSource() : `${JSON.stringify({ packages: {} })}\n`);
     write('private/input.json', '{}');
     write('vitest.config.ts', "export default { test: { environment: 'node' } };\n");
     for (const name of ['check-provider-symmetry.sh', 'check-prompt-version-bump.sh', 'check-hardcoded-models.sh']) {
       write(`scripts/${name}`, 'exit 0\n');
+    }
+    if (sharedDependency?.rewriteHiddenDuringRun) {
+      write('scripts/check-provider-symmetry.sh', `cat > ${shellQuote(path.join(sharedNodeModules, '.package-lock.json'))} <<'EOF'\n${hiddenLockSource(tinyHiddenRewriteVersion)}EOF\necho hidden-lock-rewritten-during-run\nexit 0\n`);
     }
     for (const name of ['shell-fail-loud-lint.mjs', 'tsc-tests-ratchet.mjs', 'ci/check-casebank-answers.mjs', 'ci/shared-host-boundary.mjs', 'ci/user-visible-leak.mjs', 'ci/check-no-direct-app-exec.mjs']) {
       write(`scripts/${name}`, name === 'tsc-tests-ratchet.mjs' && opts.ratchet ? opts.ratchet : 'process.exit(0);\n');
@@ -50,6 +127,13 @@ function runFixture(count: number, failing = false, dirOf: (index: number) => st
     git('add', '.'); git('commit', '-qm', 'base'); const base = git('rev-parse', 'HEAD');
     write(files[0], `import { test, expect } from 'vitest'; test('selected test', () => expect(1).toBe(${failing ? 2 : 1}));\n// changed\n`);
     git('add', '.'); git('commit', '-qm', 'selected change');
+    if (sharedDependency) {
+      const worktreeB = path.join(baseDir, 'worktree-b');
+      git('worktree', 'add', '--detach', worktreeB, 'HEAD');
+      fs.rmSync(path.join(worktreeB, 'node_modules'), { recursive: true, force: true });
+      fs.symlinkSync(sharedNodeModules, path.join(worktreeB, 'node_modules'), 'dir');
+      if (sharedDependency.rewriteHiddenBeforeRun) writeHiddenLock(sharedNodeModules, tinyHiddenRewriteVersion);
+    }
     const result = spawnSync(process.execPath, ['scripts/gates-fast.mjs', '--base', base, '--receipt', '.reports/gates-fast/result.json'], {
       cwd: dir, encoding: 'utf8', timeout: 60000,
       env: { ...process.env, NEO_EVAL_ANSWERS_DIR: path.join(dir, 'private'), GATES_FAST_CACHE_DIR: path.join(dir, '.reports/cache'), GATES_FAST_BUDGET_SCALE: '1', SHIP_FASTGATE_TIMEOUT_S: '180', CI: '', ...opts.env },
@@ -59,8 +143,8 @@ function runFixture(count: number, failing = false, dirOf: (index: number) => st
     expect(receipt.headSha).toBe(git('rev-parse', 'HEAD'));
     expect(receipt.treeSha).toBe(git('rev-parse', 'HEAD^{tree}'));
     expect(git('status', '--porcelain')).toBe('');
-    return { result, receipt, files };
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    return { result, receipt, files, sharedNodeModules };
+  } finally { fs.rmSync(baseDir, { recursive: true, force: true }); }
 }
 
 describe('fast gate runner deferral', () => {
@@ -150,5 +234,34 @@ describe('fast gate runner deferral', () => {
     expect(receipt.gates.find((gate: { id: string }) => gate.id === 'vitest').status).toBe('failed');
     expect(receipt.error).toContain('FAIL: exit 1');
     expect(receipt.error).toContain('selected000.test.ts::selected test: AssertionError: expected 1 to be 2');
+  }, 30000);
+
+  it('shared hidden lock rewritten before the run: fixture worktree stays green and prints the rewrite note', () => {
+    const { result, receipt } = runFixture(1, false, () => 'tests/unit', { sharedDependency: { rewriteHiddenBeforeRun: true } });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(receipt.status).toBe('passed');
+    expect(result.stdout).toContain('note: shared node_modules hidden lock was rewritten by another npm run');
+    expect(result.stdout.match(/note: shared node_modules hidden lock/g)).toHaveLength(1);
+    expect(result.stdout).toContain('✓ gates:fast passed required local preflight');
+  }, 30000);
+
+  it('shared hidden lock rewritten during the run: fixture worktree stays green without inputs drift', () => {
+    const { result, receipt } = runFixture(1, false, () => 'tests/unit', { sharedDependency: { rewriteHiddenDuringRun: true } });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(receipt.status).toBe('passed');
+    expect(result.stdout).toContain('hidden-lock-rewritten-during-run');
+    expect(result.stdout).not.toContain('inputs changed during gates:fast');
+  }, 30000);
+
+  it('installed package version differs from the lock: fixture worktree fails with package, versions and npm ci hint', () => {
+    const installedVersion = '0.9.0';
+    const { result, receipt, sharedNodeModules } = runFixture(1, false, () => 'tests/unit', { sharedDependency: { installedVersion } });
+    expect(result.status).toBe(1);
+    expect(receipt.status).toBe('failed');
+    expect(receipt.error).toContain('FAIL: installed dependency differs from lock: fixture-tiny');
+    expect(receipt.error).toContain(`lock version ${tinyLockVersion}`);
+    expect(receipt.error).toContain(`installed version ${installedVersion}`);
+    expect(receipt.error).toContain(`shared node_modules at ${sharedNodeModules} needs a fresh npm ci in the main tree`);
+    expect(result.stdout).toContain('✗ gates:fast FAILED: FAIL: installed dependency differs from lock: fixture-tiny');
   }, 30000);
 });

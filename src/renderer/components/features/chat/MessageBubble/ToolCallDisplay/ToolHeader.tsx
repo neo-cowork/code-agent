@@ -1,4 +1,4 @@
-import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { humanizeInternalText, type InternalTextLanguage } from '@shared/humanizeInternalText';
 import { toolPreflightCopy } from '../../../../../utils/toolPreflightPresentation';
 // ============================================================================
 // ToolHeader - Humanized step sentence (shortDescription, or humanizeToolStep
@@ -22,10 +22,12 @@ import {
 } from '../../../../../utils/humanizeToolStep';
 import { readHelperOutcomes } from '../../../../../utils/helperOutcomeCopy';
 import { resolveToolCallTerminalState } from '../../../../../utils/toolCallTerminalState';
+import type { Task } from '@shared/contract/backgroundTask';
 import { TargetContextIcon } from './TargetContextIcon';
 import { useI18n } from '../../../../../hooks/useI18n';
 import { useAppStore } from '../../../../../stores/appStore';
 import { formatDisplayPath } from '../../../../../utils/displayPath';
+import { formatPathForDisplay } from '../../../../../utils/formatPathForDisplay';
 import { isToolInterruptionPlaceholder } from '../../../../../utils/toolExecutionPresentation';
 import { buildToolStatusLineCopy } from '../../../../../utils/toolStatusLinePresentation';
 import { resolveStreamInterruptionOutcomeKey } from '../../../../../i18n/outcomeWords';
@@ -44,16 +46,38 @@ interface Props {
   envWaitingLogin?: boolean;
   /** 停在等运行时准备（runtime_missing）。 */
   envWaitingRuntime?: boolean;
+  /** 交给后台任务的调用：那条任务行（父组件按会话任务台账解析），用于完成后说出真实动作。 */
+  handoffTask?: Task;
+}
+
+/**
+ * 悬停和预览 aria 用的路径。上传临时目录先走人话改写，必须保持「临时文件（文件名）」。
+ * 改写没动原文时才折家目录或工作区。只采用折成 `~` / `./` 的结果：其余绝对路径
+ * （例如 /work/attach/notes.md）要原样留在 title 和 aria-label 里，
+ * toolHeader.uploadTempPathTitle 把这一点钉死了。
+ */
+function visibleToolLocation(
+  raw: string,
+  workspaceRoot: string | null | undefined,
+  language: InternalTextLanguage,
+): string {
+  const humanized = humanizeInternalText(raw, language).text;
+  if (humanized !== raw) return humanized;
+  const folded = formatPathForDisplay(raw, { workspaceRoot });
+  if (folded.startsWith('~') || folded.startsWith('./') || folded.startsWith('.\\')) return folded;
+  return raw;
 }
 
 /**
  * 构造 ToolHeader 的 hover tooltip：当模型 shortDescription 用 "..." 缩写了路径，
- * tooltip 兜底贴出完整的 file_path / path / command，让用户 hover 能看全。
+ * tooltip 兜底贴出文件位置，让用户 hover 能看全。账户路径折成 ~ 或工作区相对路径。
  */
 function buildToolHeaderTitle(
   toolCall: ToolCall,
   displayName: string,
   interruptionLabel: string,
+  workspaceRoot: string | null | undefined,
+  language: InternalTextLanguage,
 ): string {
   const args = (toolCall.arguments ?? {}) as Record<string, unknown>;
   const filePath = args.file_path ?? args.path;
@@ -64,7 +88,8 @@ function buildToolHeaderTitle(
     return `${interruptionLabel} · ${target}`;
   }
   if (typeof filePath === 'string' && filePath && !displayName.includes(filePath)) {
-    return `${displayName}\n${filePath}`;
+    const folded = visibleToolLocation(filePath, workspaceRoot, language);
+    return `${displayName}\n${folded}`;
   }
   return displayName;
 }
@@ -89,9 +114,11 @@ export function ToolHeader({
   envWaitingTarget,
   envWaitingLogin,
   envWaitingRuntime,
+  handoffTask,
 }: Props) {
   const { t, language } = useI18n();
   const openPreview = useAppStore((s) => s.openPreview);
+  const workspaceRoot = useAppStore((s) => s.workingDirectory);
   // 模型若提供了 shortDescription（产品视角语义标签），优先作为主标题展示；
   // 没有时 fallback 到 humanizeToolStep 合成的人话句子（读取了 xxx.md / 运行了命令 xxx），
   // 而不是裸露 "Read"/"Bash" 这类工具名——两条路径都已经是完整句子，不再需要
@@ -125,6 +152,7 @@ export function ToolHeader({
           notRun: terminal.notRun,
           skipped: toolCall.result?.userMessage !== undefined && terminal.skipped,
           handedOff: terminal.handedOff,
+          handoffTask,
           helperOutcomes: readHelperOutcomes(toolCall.result?.metadata),
           delegationReceipt: toolCall.name === 'delegate_session' ? parseDelegateSessionReceipt(toolCall.result) : undefined,
         },
@@ -158,11 +186,9 @@ export function ToolHeader({
   const interruptionOutcome = t.outcomeWords[
     resolveStreamInterruptionOutcomeKey(interruptionReason)
   ].timeline;
-  const title = humanizeInternalText(buildToolHeaderTitle(toolCall, displayName, assembled?.terminalKey === 'env-waiting' ? assembled.terminal : interruptionOutcome.label), language).text;
-  // aria-label 与 tooltip 同口径：普通路径 humanizeInternalText 原样放行（不改行为），
-  // 只有上传副本这类 /private/var/folders 临时路径被整体改写，屏幕阅读器不再读到
-  // 绝对路径（N-FIX-HUMANIZE-TEMP-PATH-PRIVATE-PREFIX-LEFTOVER）。
-  const humanizedFilePath = filePath ? humanizeInternalText(filePath, language).text : '';
+  const title = humanizeInternalText(buildToolHeaderTitle(toolCall, displayName, assembled?.terminalKey === 'env-waiting' ? assembled.terminal : interruptionOutcome.label, workspaceRoot, language), language).text;
+  // aria-label 与 tooltip 同口径：临时路径保持人话，其余走 formatPathForDisplay。
+  const previewTarget = filePath ? visibleToolLocation(filePath, workspaceRoot, language) : '';
   const pluginOriginDisplayName = getPluginOriginDisplayName(toolCall);
 
   return (
@@ -191,7 +217,7 @@ export function ToolHeader({
           data-testid="tool-header-open-preview"
           className={`${status === 'interrupted' ? 'text-zinc-500 font-normal hover:text-zinc-300' : 'text-zinc-200 font-semibold hover:text-zinc-100'} truncate min-w-0 text-left hover:underline underline-offset-2`}
           title={title}
-          aria-label={t.toolStepHumanize.openPreviewAria.replace('{path}', humanizedFilePath)}
+          aria-label={t.toolStepHumanize.openPreviewAria.replace('{path}', previewTarget)}
           onClick={handleOpenPreview}
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === ' ') {

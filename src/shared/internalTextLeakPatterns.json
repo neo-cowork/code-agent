@@ -1,5 +1,6 @@
 {
   "uuid": "\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b",
+  "projectId": "(?:^|(?<=[/\\s\"'`<>|,:;=，。；：、（）()\\[\\]{}!?！？“”‘’「」]))proj_[A-Za-z0-9]{6,}(?=/)",
   "sessionId": "\\b(?:session_[A-Za-z0-9_-]{3,}|session-work-[A-Za-z0-9_-]{3,})\\b",
   "callId": "\\b(?:call_[A-Za-z0-9_-]{3,}|toolu_[A-Za-z0-9_-]{3,})\\b",
   "ouId": "\\b(?:ou_[A-Za-z0-9_-]{3,}|oc_[A-Za-z0-9_-]{3,})\\b",
@@ -53,6 +54,6 @@
     "\\bActive:\\s*(\\d+)\\s*\\/\\s*\\d+d\\b"
   ],
   "sandboxExec": "\\bsandbox-exec\\b",
-  "tempPath": "(?:\\/private)?\\/(?:tmp|var\\/tmp|var\\/folders)\\/[A-Za-z0-9._/-]+",
+  "tempPath": "(?<![~.\\w-])(?<!\\/[^\\s\"'`\\[\\]{}()<>“”‘’「」『』《》〈〉（）【】，、。；：！？:=\\/]+)(?:\\/private)?\\/(?:tmp|var\\/tmp|var\\/folders)\\/[A-Za-z0-9._/-]+",
   "rawJsonKeyValue": "\\\"[A-Za-z0-9_.-]+\\\"\\s*:\\s*(?:\\\"[^\\\"]*\\\"|-?\\d+(?:\\.\\d+)?|true|false|null|\\[[^\\]]*\\]|\\{[^}]*\\})"
 }

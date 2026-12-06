@@ -64,6 +64,36 @@ afterEach(() => {
 });
 
 describe('SidebarSearchDialog', () => {
+  it.each([['zh', '[渠道]'], ['en', '[Channel]']] as const)('shows the full channel title and opens the stored session in %s', (language, prefix) => {
+    i18nState.language = language;
+    const group = 'Design and Product Planning · Weekly project updates for Friday';
+    const storedTitle = `[Channel] Work bot · ${group}`;
+    const channel = { ...sessions[0], title: storedTitle };
+    const onSelectSession = vi.fn();
+    render(
+      <SidebarSearchDialog
+        isOpen
+        query="Design and Product Planning"
+        onQueryChange={vi.fn()}
+        onClose={vi.fn()}
+        sessions={[channel]}
+        currentSessionId={null}
+        messageSearchHitsBySessionId={{}}
+        messageSearchLoading={false}
+        effectiveSearchScope="all"
+        setSearchScope={vi.fn()}
+        canSearchCurrentProject
+        onSelectSession={onSelectSession}
+      />,
+    );
+
+    const resultTitle = screen.getByText(`${prefix} ${group}`);
+    expect(resultTitle.classList.contains('truncate')).toBe(true);
+    fireEvent.click(resultTitle);
+    expect(onSelectSession).toHaveBeenCalledExactlyOnceWith(channel.id);
+    expect(channel.title).toBe(storedTitle);
+  });
+
   it('shows message-hit counts and moves the search scope controls into the dialog', () => {
     render(
       <SidebarSearchDialog

@@ -17,7 +17,7 @@
 import { statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
-import { extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
 import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evidence';
 import type { Message } from '../../../shared/contract';
@@ -49,6 +49,7 @@ const CLAIM_VERB_PATTERN = /已(?:写入|创建|生成|保存|落盘|交付)|写
  * 引号形态抓得到，裸 token 正则被空格截断）。
  */
 const QUOTED_PATH_PATTERN = /[`"'「『]([^`"'」』\n]{1,200}\.[A-Za-z0-9]{1,8})[`"'」』]/g;
+const OPEN_LINK_PATH_PATTERN = /\[([^\]\n]{1,200}\.[A-Za-z0-9]{1,8})\]\(!open\)/g;
 
 /** 裸路径 token：字符集带 CJK（\w 不含汉字），仍要求有分隔符或 ~/./.. 开头才算路径。 */
 const BARE_PATH_TOKEN_PATTERN = /(?:~|\.{1,2})?(?:[\w.\\/-]|[\u4e00-\u9fff])*[\w\u4e00-\u9fff-]\.[A-Za-z0-9]{1,8}/g;
@@ -133,7 +134,10 @@ function extractClaimedDeliverablePaths(text: string): string[] {
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
     .replace(/[a-zA-Z][\w.-]*:\d+\S*/g, ' ')
-    .replace(/```[\s\S]*?```/g, '\n');
+    .replace(/```[\s\S]*?```/g, '\n')
+    .replace(OPEN_LINK_PATH_PATTERN, '`$1`')
+    // 交付动词与紧随其后的文件位置常被逗号隔开，其他子句仍保持独立。
+    .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)(?:位置|路径|在|为|：|:)|保存在))/g, ' ');
   const found: string[] = [];
   for (const clause of prose.split(CLAUSE_BOUNDARY)) {
     if (!CLAIM_VERB_PATTERN.test(clause) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
@@ -199,6 +203,8 @@ function runTouchedPathValues(
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
 ): string[] {
   const values: string[] = [];
+  const artifactCallIds = new Set(currentMessages(messages).flatMap((message) =>
+    (message.toolCalls ?? []).filter((call) => ARTIFACT_PRODUCING_TOOLS.has(call.name.toLowerCase())).map((call) => call.id)));
   const add = (value: unknown) => {
     if (typeof value === 'string' && value.trim()) values.push(value);
   };
@@ -208,6 +214,7 @@ function runTouchedPathValues(
       if (Array.isArray(result.metadata?.changedFiles)) result.metadata.changedFiles.forEach(add);
       add(result.outputPath);
       add(result.metadata?.outputPath);
+      if (artifactCallIds.has(result.toolCallId)) add(result.metadata?.filePath);
     }
   }
   // 防御：DeepPartial mock 里这个方法可能缺（messageProcessor 各测试文件的局部 mock）。
@@ -336,11 +343,19 @@ function isConversationalReadRequest(text: string): boolean {
   return !(hasFileProductionFrame(text) && (hasConcreteFileFormat(text) || FILE_NOUN.test(text)));
 }
 
+/** 演示稿任务里「生成 PNG 再插入」是图表做法，不是另要一份图片文件。 */
+function isChartAssetImage(text: string, foundAt: number): boolean {
+  if (!/\b(?:pptx|powerpoint|ppt)\b|演示文稿|幻灯片/.test(text)) return false;
+  const around = text.slice(Math.max(0, foundAt - 48), Math.min(text.length, foundAt + 16));
+  return /matplotlib|\bchart\b|图表|插入|原生/.test(around);
+}
+
 function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]): string | undefined {
   let closest: { format: string; distance: number } | undefined;
   for (const { format, pattern } of REQUESTED_FILE_FORMATS) {
     const foundAt = text.match(pattern)?.index;
     if (foundAt === undefined) continue;
+    if (format === 'image' && isChartAssetImage(text, foundAt)) continue;
     const distance = Math.min(...verbIndexes.map((verbIndex) => Math.abs(verbIndex - foundAt)));
     if (distance <= 120 && (!closest || distance < closest.distance)) closest = { format, distance };
   }
@@ -399,9 +414,6 @@ function runWroteNonScriptFile(
   });
 }
 
-/** 写入/产出类工具名——纯问答 run 没有这些调用，正文里的「会保存到 `out.csv`」只是讲解不是声称。 */
-const PRODUCING_TOOL_PATTERN = /^(write|write_file|edit|edit_file|append|append_file|multiedit|bash|notebookedit)$/i;
-
 /**
  * 产物工具名。与 readLoopSeal 的 DELIVERABLE_GENERATE_TOOLS 同一批，另加设计提案工具。
  * 成功调用让 none_produced 的前提成立。Write/Edit/Bash 以外的成功调用还直接算已产出：
@@ -424,7 +436,7 @@ const WRITE_EDIT_BASH_TOOLS = new Set([
 ]);
 
 /**
- * 本 run 是否有产出类动作。两条线任一：成功配对的写入族工具调用（Write/Edit/Bash 等）；
+ * 本 run 是否有产出类动作。两条线任一：成功配对的产物工具调用；
  * 或任一成功工具结果报了 outputPath/changedFiles——PPT/设计/图片/音视频等产物生成
  * 工具不靠写入族名字，靠结果元数据报产出（ai-review #2007 第六轮 Nit）。
  * 推断声称只在这种 run 里核对：动词表里的「保存到/写到/saved to/written to」可出现在
@@ -433,11 +445,7 @@ const WRITE_EDIT_BASH_TOOLS = new Set([
  */
 function runHasProducingActivity(messages: readonly Message[]): boolean {
   const active = currentMessages(messages);
-  const succeeded = new Set(
-    active.flatMap((message) => (message.toolResults ?? []).filter((result) => result.success).map((result) => result.toolCallId)),
-  );
-  if (active.some((message) =>
-    (message.toolCalls ?? []).some((call) => succeeded.has(call.id) && PRODUCING_TOOL_PATTERN.test(call.name)))) return true;
+  if (runCalledArtifactProducingTool(messages)) return true;
   return active.some((message) =>
     (message.toolResults ?? []).some((result) => result.success
       && (typeof result.outputPath === 'string'
@@ -504,7 +512,7 @@ function isReadOnlyBashActivity(messages: readonly Message[], nudgeManager?: Nud
   if (nudgeTouchedPaths(messages, nudgeManager) || runReportedFileTouch(messages) || succeededNonBashWrite(messages)) {
     return false;
   }
-  return runHasProducingActivity(messages) || runCalledArtifactProducingTool(messages);
+  return runHasProducingActivity(messages);
 }
 
 /**
@@ -522,9 +530,7 @@ function hasNoneProducedProducingPremise(messages: readonly Message[], nudgeMana
   }
   if (isReadOnlyBashActivity(messages, nudgeManager)) return false;
   // 模型声称/声明了带扩展名的文件时，调用方已经按 claims 落盘核对返回，不会进到这里。
-  const premise = runHasProducingActivity(messages)
-    || runCalledArtifactProducingTool(messages)
-    || nudgeTouchedPaths(messages, nudgeManager);
+  const premise = runHasProducingActivity(messages) || nudgeTouchedPaths(messages, nudgeManager);
   if (!premise) return false;
   if (vocabularyHit) return true;
   if (!text || QUESTION_CUE.test(text) || TOPICAL_FORMAT_MENTION.test(text)) return false;
@@ -833,6 +839,32 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
 }
 
 /**
+ * 用户点名的产物本轮写过（mtime 不早于本轮用户消息）且非空时，不再追加「本轮没有生成」。
+ * 只看存在不够：上一轮留下的同名旧文件会盖掉「这轮没交付」，用户以为文件已更新。
+ */
+function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: string, format: string, turnStartedAt: number): boolean {
+  const extension = format === 'image' ? 'png|jpe?g' : format === 'pptx' ? 'pptx|ppt' : format;
+  const re = new RegExp(String.raw`([^\s"'「」]+\.(?:${extension}))`, 'gi');
+  const root = resolve(workingDirectory);
+  for (const match of text.matchAll(re)) {
+    const raw = match[1];
+    const base = raw.split(/[/\\:：]/).pop();
+    if (!base) continue;
+    const candidates = isAbsolute(raw) ? [resolve(raw), resolve(root, base)] : [resolve(root, base)];
+    for (const candidate of candidates) {
+      if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
+      try {
+        const info = statSync(candidate);
+        if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) return true;
+      } catch {
+        // 点名的文件还不在盘上。
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * 声明/声称都为空、本 run 没写出非脚本文件、也没有成功的非 Write/Edit/Bash 产物工具时，
  * 把“请求了但没产出”并入同一 missing 账。
  * 收尾闸和印章的现场核对共用这一处，避免闸被跳过时问题码丢失。
@@ -849,7 +881,13 @@ export function appendRequestedNoneProduced(
   const requestedFormat = requestedDeliverableFormat(input.messages);
   if (!requestedFormat
     || runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager)
-    || runSucceededWithDeliveredArtifactTool(input.messages)) {
+    || runSucceededWithDeliveredArtifactTool(input.messages)
+    || namedRequestedFileWrittenThisTurn(
+      latestCurrentUserText(input.messages),
+      input.workingDirectory,
+      requestedFormat,
+      lastUserTimestamp(input.messages),
+    )) {
     return check;
   }
   // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（上面已返回）。

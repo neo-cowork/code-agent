@@ -4,8 +4,10 @@ import { CuaStateAdapter, type CuaDriverPort } from '../../../../../src/host/mcp
 import { CuaStatefulComputerUseHandler } from '../../../../../src/host/plugins/builtin/computerUse/cuaStatefulComputerUse';
 import { RunRegistry } from '../../../../../src/host/runtime/runRegistry';
 import { SurfaceExecutionRuntime } from '../../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime';
+import { resolveBrowserJevStep } from '../../../../../src/host/agent/runtime/browser/jevBrowserStep';
 import { resolveCuaJevStep } from '../../../../../src/host/agent/runtime/desktop/jevCuaStep';
 import { quickTask, type QuickModelResult } from '../../../../../src/host/model/quickModel';
+import { answers, button, context, FakeHost, snapshot, stubSystemOne } from '../browser/jevBrowserTestKit';
 import type { JevSystemOneCall } from '../../../../../src/shared/constants/jevQuestions';
 
 vi.mock('../../../../../src/host/model/quickModel', async (importOriginal) => ({
@@ -87,7 +89,7 @@ async function runSetValue(sessionId: string, generated: QuickModelResult) {
     async () => ({ allow: true }),
   );
   expect(quickTask).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining('Field: Notes'), 64, abortSignal, { literalText: true },
+    expect.stringContaining('Field: Document text'), 64, abortSignal, { literalText: true },
   );
   return { result, warnings, writes };
 }
@@ -103,23 +105,29 @@ describe('desktop Jev step production quick type', () => {
   it.each([
     {
       name: 'failed call',
+      reason: 'type_value_request_failed',
       generated: { success: false, failureReason: 'empty_response' } satisfies QuickModelResult,
       warning: { message: 'cua jev step quick type failed', meta: { failureReason: 'empty_response' } },
     },
     {
       name: 'truncated response',
+      reason: 'type_value_truncated',
       generated: { success: false, failureReason: 'truncated_response' } satisfies QuickModelResult,
-      warning: { message: 'cua jev step quick type failed', meta: { failureReason: 'truncated_response' } },
+      warning: { message: 'cua jev step quick type returned truncated content', meta: { failureReason: 'truncated_response' } },
     },
     {
       name: 'blank content',
+      reason: 'type_value_empty',
       generated: { success: true, content: ' \n ' } satisfies QuickModelResult,
       warning: { message: 'cua jev step quick type returned blank content' },
     },
-  ])('logs the cause and hands back on $name', async ({ name, generated, warning }) => {
+  ])('logs the cause and hands back on $name', async ({ name, generated, reason, warning }) => {
     const { result, warnings, writes } = await runSetValue(name, generated);
     expect(result.meta?.cuaJevStepV1).toMatchObject({
-      status: 'fallback', reason: 'type_value_unavailable', steps: 0,
+      status: 'fallback', reason, steps: 0,
+    });
+    expect(JSON.parse(result.ok ? result.output : result.error)).toMatchObject({
+      result: { status: 'fallback', reason, steps: 0 },
     });
     expect(writes).toEqual([]);
     expect(warnings).toEqual([warning]);
@@ -136,5 +144,52 @@ describe('desktop Jev step production quick type', () => {
       args: expect.objectContaining({ value: 'New note', delivery_mode: 'background' }),
     }]);
     expect(warnings).toEqual([]);
+  });
+});
+
+describe('browser and desktop Jev step quick type parity', () => {
+  beforeEach(() => {
+    vi.stubEnv('CODE_AGENT_CUA_JEV_STEP', '1');
+    vi.stubEnv('CODE_AGENT_BROWSER_JEV_STEP', '1');
+    vi.mocked(quickTask).mockReset();
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function browserType(generated: QuickModelResult) {
+    const host = new FakeHost([snapshot('Form', [{ ...button('tref_email', 'Email'), tag: 'input' }])]);
+    const systemOne = stubSystemOne(() => answers({ operation: 'type', target: 'tref_email' }));
+    const warn = vi.fn();
+    const driver = resolveBrowserJevStep({ systemOne, host });
+    if (!driver) throw new Error('driver unarmed');
+    vi.mocked(quickTask).mockReset();
+    vi.mocked(quickTask).mockResolvedValueOnce(generated);
+    const result = await driver.run({ task: 'Fill the email field' }, { ...context(), logger: { warn } });
+    return { reason: result.metadata?.reason, types: host.types, warning: warn.mock.calls[0] };
+  }
+
+  it.each([
+    {
+      name: 'failed call',
+      generated: { success: false, failureReason: 'empty_response' } satisfies QuickModelResult,
+    },
+    {
+      name: 'truncated response',
+      generated: { success: false, failureReason: 'truncated_response' } satisfies QuickModelResult,
+    },
+    {
+      name: 'blank content',
+      generated: { success: true, content: ' \n ' } satisfies QuickModelResult,
+    },
+  ])('hands back the same reason and log on $name', async ({ name, generated }) => {
+    const desktop = await runSetValue(`parity-${name}`, generated);
+    const browser = await browserType(generated);
+    expect(browser.types).toEqual([]);
+    expect(desktop.writes).toEqual([]);
+    expect(desktop.result.meta?.cuaJevStepV1).toMatchObject({
+      status: 'fallback', reason: browser.reason, steps: 0,
+    });
+    const [message, meta] = browser.warning;
+    expect(desktop.warnings).toEqual([{ message: message.replace(/^browser /, 'cua '), meta }]);
   });
 });

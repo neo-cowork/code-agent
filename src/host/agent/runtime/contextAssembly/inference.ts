@@ -1,5 +1,7 @@
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
+import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type { AgentEvent, ToolCall, ToolDefinition } from '../../../../shared/contract';
 import type { ModelResponse } from '../../../agent/loopTypes';
 import { inferenceViaAiSdk, aiSdkSupportsProvider } from '../../../model/adapters/aiSdkAdapter';
@@ -53,6 +55,7 @@ import { runMaxModeInference } from './inferenceMaxMode';
 import { isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy';
 import { settleOfflineInference } from '../envBlockedTurn';
 import { settleQuotaWaitInference } from './quotaWaitTurn';
+import { settleModelEnvBlockedInference } from './modelEnvBlockedTurn';
 import { createDocumentEvidenceStream } from '../documentEvidenceStream';
 import { createNarrationHold } from '../narrationSuppression';
 import { applyEffortControls } from './effortControls';
@@ -724,7 +727,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
           existingPreannounce: commandCenterPreannounce,
           userMessage: extractUserRequestText(latestUserMessage),
           emitPreview: (preview) => {
-            ctx.runtime.turn.appendStreamedContent(preview);
+            ctx.runtime.turn.appendCommandCenterPreannounce(preview);
             emitAssistantMessageDelta(ctx, 'content', preview);
           },
           emitToolStart: () => ctx.runtime.onEvent({
@@ -935,6 +938,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     }
 
     if (settleQuotaWaitInference(error, { runId: ctx.runtime.runId, markCancelled: () => ctx.runtime.control.markCancelled() })) return { type: 'text', content: '' };
+    if (await settleModelEnvBlockedInference({ ctx, error, failedConfig: requestConfigForRetry, messages: modelMessages, tools: effectiveTools })) return { type: 'text', content: '' };
 
     const parkedOffline = requestConfigForRetry && await settleOfflineInference(error, {
       config: requestConfigForRetry, runId: ctx.runtime.runId, sessionId: ctx.runtime.sessionId,
@@ -1016,7 +1020,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         },
       });
 
-      ctx.taskProgress.emitTaskProgress('failed', '上下文超限');
+      ctx.taskProgress.emitTaskProgress('failed', getHostTurnProgress(getHostUiLocale()).contextLimit);
       return { type: 'text', content: '' };
     }
 
@@ -1035,7 +1039,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         'artifact_stream_retry',
         '生成文件时模型流中断，正在切换到更稳的非流式方式重试。',
       );
-      ctx.taskProgress.emitTaskProgress('generating', '模型连接中断，正在换一种方式重新生成产物…');
+      ctx.taskProgress.emitTaskProgress('generating', getHostTurnProgress(getHostUiLocale()).modelConnectionDropped);
       try {
         const retryResult = await runEngineInference(
           ctx,
@@ -1068,7 +1072,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       await persistStreamedPartialBeforeResend(ctx, STREAM_BREAK_SEGMENT_MARKER, 'artifact 修复 compact 重发');
       logger.warn('[AgentLoop] Artifact repair write-priority timed out; retrying once with compact mutation-only context');
       logCollector.agent('WARN', 'Artifact repair write-priority timed out; retrying compact mutation-only context');
-      ctx.taskProgress.emitTaskProgress('generating', '写入修正内容超时，正在精简后重试…');
+      ctx.taskProgress.emitTaskProgress('generating', getHostTurnProgress(getHostUiLocale()).artifactFixTimeout);
       try {
         const compactMessages = buildCompactArtifactRepairWriteRetryMessages(ctx, modelMessages, errMsg);
         const compactConfig = {

@@ -22,7 +22,7 @@ describe('renderer access control registry', () => {
     expect(canAccessFeature('prompt.manager', { isAdmin: true })).toBe(true);
   });
 
-  it('管理组迁 admin-console 后不再注册 settings.users/invites/controlPlane/capabilities（2026-07 方案 9C）', () => {
+  it('管理面重构后不再注册 settings.users/invites/controlPlane/capabilities（2026-07 方案 9C）', () => {
     expect(ACCESS_CONTROL_REGISTRY).not.toHaveProperty('settings.users');
     expect(ACCESS_CONTROL_REGISTRY).not.toHaveProperty('settings.invites');
     expect(ACCESS_CONTROL_REGISTRY).not.toHaveProperty('settings.controlPlane');

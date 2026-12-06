@@ -8,6 +8,11 @@ const toolExecutorState = vi.hoisted(() => ({
       type: 'file_read' | 'file_write' | 'file_edit' | 'command' | 'network' | 'dangerous_command';
       tool: string;
       details: Record<string, unknown>;
+      reasonCode?: string;
+      origin?: {
+        ledgerOrigin?: string;
+        skillBoundary?: { skillName: string; allowedTools: string[]; strict?: boolean };
+      };
     }) => Promise<boolean>;
     telemetryCollector?: unknown;
   },
@@ -115,6 +120,39 @@ describe('createSubagentToolRuntime permission forwarding', () => {
 
     expect(approved).toBe(true);
     expect(permissionRequest).not.toHaveBeenCalled();
+  });
+
+  // N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1：runtime 的 requestPermission lambda 必须
+  // 把 host 内部溯源（origin）原样摊进 permission.request——子代理审批日志靠它报执行器来源
+  // （ledgerOrigin:'subagent'）与 skill 边界；reasonCode 同一跳，丢了就是 null。
+  it('forwards the host-internal origin and reasonCode from the executor request to permission.request', async () => {
+    const { requestPermission, permissionRequest } = captureRequestPermission({
+      effectiveMode: 'acceptEdits',
+      permissionResult: false,
+    });
+    const origin = {
+      ledgerOrigin: 'subagent' as const,
+      skillBoundary: { skillName: 'deploy-helper', allowedTools: ['Read'] },
+    };
+
+    const approved = await requestPermission({
+      type: 'command',
+      tool: 'Bash',
+      details: { command: 'echo hi' },
+      reasonCode: 'shell_high_risk',
+      origin,
+    });
+
+    expect(approved).toBe(false);
+    expect(permissionRequest).toHaveBeenCalledWith(expect.objectContaining({
+      agentId: 'agent-1',
+      runId: 'run-1',
+      parentToolUseId: 'parent-tool-1',
+      tool: 'Bash',
+      type: 'command',
+      reasonCode: 'shell_high_risk',
+      origin,
+    }));
   });
 
   it('passes the case-local telemetry owner into nested subagent tool execution', () => {

@@ -340,9 +340,13 @@ describe('CronJobEditor · 无角色任务先复述后保存', () => {
     expect(mocks.createJob).not.toHaveBeenCalled();
     expect(pendingRowValue('what')).toContain('未读邮件');
     expect(pendingRowValue('when')).toBe('工作日 08:30');
+    // 模板自带的缺省紧急判据进「什么变化值得通知」行，确认后原样落进 action.urgencyCriteria
+    const urgencyRule = '今天之内必须由我本人回复、决定或到场的事（例如今天截止的事项）才算今天必须处理；只有这类事才通知我';
+    expect(pendingRowValue('notifyWhen')).toBe(urgencyRule);
 
     fireEvent.click(screen.getByTestId('cron-pending-routine-confirm'));
     await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    expect((mocks.createJob.mock.calls[0]?.[0] as CronJobDefinition).action).toMatchObject({ urgencyCriteria: urgencyRule });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

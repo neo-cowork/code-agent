@@ -39,6 +39,37 @@ describe('background run marker parsing (via the terminal resolver)', () => {
     expect(auxiliaryRunSystemContext('zh')).toContain('用中文');
     expect(auxiliaryRunSystemContext('en')).toContain('in English');
   });
+  it('the run context tells the worker it runs as a background task in plain words', () => {
+    expect(auxiliaryRunSystemContext('zh')).toContain('你已经在一个独立的后台任务里，必须亲自执行这件任务。');
+    expect(auxiliaryRunSystemContext('zh')).not.toContain('槽');
+  });
+
+  it('carries actual browser capacity into settlement and clears it after a successful retry', () => {
+    const messages: Message[] = [
+      { id: 'calls', role: 'assistant', content: '', timestamp: 1, toolCalls: [
+        { id: 'busy', name: 'Browser', arguments: { action: 'navigate' } },
+        { id: 'skipped', name: 'Browser', arguments: { action: 'get_content' } },
+      ] },
+      { id: 'results', role: 'tool', content: '', timestamp: 2, toolResults: [
+        { toolCallId: 'busy', success: false, metadata: { code: 'BROWSER_POOL_BUSY' } },
+        { toolCallId: 'skipped', success: false, metadata: { skipped: true } },
+      ] },
+    ];
+    const resolve = () => resolveBackgroundRunTerminal({
+      messages, finalText: 'Worker conclusion', artifactCount: 0, workingDirectory: undefined, locale: 'en',
+    });
+
+    expect(resolve()).toEqual({
+      type: 'task_error',
+      data: {
+        verdict: 'browser_capacity',
+        error: 'The browser is busy with other conversations. Please try again after one finishes.',
+      },
+    });
+
+    messages.push({ id: 'retry', role: 'tool', content: '', timestamp: 3, toolResults: [{ toolCallId: 'retry-read', success: true }] });
+    expect(resolve()).toEqual({ type: 'task_completed', data: { conclusion: 'Worker conclusion' } });
+  });
 
   it('forwards marker-stripped conclusion on user_denied and omits it when empty', () => {
     const deniedMessages: Message[] = [

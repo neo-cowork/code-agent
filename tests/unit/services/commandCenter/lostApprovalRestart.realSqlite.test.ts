@@ -19,6 +19,7 @@ import { mapDurableRunView, projectDurableRunToSessionPayload } from '../../../.
 import { markSessionCommandTaskRunning, recoverInterruptedSessionCommandTasks, settleSessionCommandTaskMarkerForDeferredProjection } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
 import { resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import type { Message } from '../../../../src/shared/contract';
+import { formatSessionTaskCommandFailed, formatSessionTaskOutcomeNotDone } from '../../../../src/shared/constants/sessionCommandCenter';
 
 const ports = vi.hoisted(() => ({ database: null as unknown, sessions: null as unknown }));
 vi.mock('../../../../src/host/services/core', async (importOriginal) => ({
@@ -153,6 +154,23 @@ describe('lost background approval restart closure (real file-backed SQLite)', (
     await recoverInterruptedSessionCommandTasks();
     expect(await runs.get(RUN)).toEqual(before);
     expect(sessions.getMessages(SESSION).some((message) => message.metadata?.backgroundTaskInterrupted)).toBe(false);
+  });
+
+  it.each([true, false])('recovers a failed result with a safe card and model diagnostics (raw detail recorded: %s)', async (recordRawDetail) => {
+    const command = 'cp reports/q3.txt archive/';
+    const detail = formatSessionTaskOutcomeNotDone('en', 'failed');
+    const rawDetail = formatSessionTaskCommandFailed('en', command, 'No such file or directory');
+    settleSessionCommandTaskMarkerForDeferredProjection({
+      id: 'delete-task', sessionId: SESSION, title: 'Archive report', shortName: 'Archive',
+      createdAt: 1_010, status: 'failed', detail, resultText: `${detail}\n\n${rawDetail}`,
+      ...(recordRawDetail ? { rawDetail } : {}),
+    });
+
+    await recoverInterruptedSessionCommandTasks();
+
+    const message = sessions.getMessages(SESSION).find((entry) => entry.id === 'session-task-result-delete-task');
+    expect(message?.content).toContain(rawDetail);
+    expect(message?.metadata?.backgroundTaskResult).toMatchObject({ status: 'failed', summary: detail });
   });
 
   async function seedChild(status: 'running' | 'waiting' | 'recovering' = 'running', sessionId = SESSION, options: { sibling?: boolean; completed?: boolean } = {}) {

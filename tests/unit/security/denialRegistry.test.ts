@@ -17,7 +17,8 @@ import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestrat
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import * as sessionManagerModule from '../../../src/host/services/infra/sessionManager';
-import { userDeniedGoalStickyError } from '../../../src/host/tools/toolPermissionClassification';
+import { userDenialGuidance, userDeniedGoalStickyError } from '../../../src/host/tools/toolPermissionClassification';
+import { connectorWritePermissionRequest } from '../../../src/host/tools/connectorTokenWrite';
 import { createCLIPermissionHandler, setInteractiveApprovalProvider } from '../../../src/cli/permissionPolicy';
 import type { AppSettings, AgentEvent } from '../../../src/shared/contract';
 import { PermissionRequestReason } from '../../../src/shared/contract/permission';
@@ -147,7 +148,7 @@ describe('DenialRegistry（(sessionId, 指纹) 键与容量有界）', () => {
 describe('goal registry is independent of fingerprint availability', () => {
   beforeEach(() => getDenialRegistry().clearAll());
   it.each(['declined from inbox', 'already includes guidance'])('responder reason %s retains closing guidance exactly once', async (reason) => {
-    const guidance = userDeniedGoalStickyError('Write').modelText;
+    const guidance = userDenialGuidance;
     const message = reason === 'already includes guidance' ? `declined from inbox ${guidance}` : reason;
     const result = await getDenialRegistry().observeApproval({
       sessionId: 'goal', sourceMessageId: 'user-1', toolName: 'Write', enabled: true,
@@ -204,6 +205,58 @@ describe('goal registry is independent of fingerprint availability', () => {
       },
     });
     expect(asked).toBe(true);
+  });
+});
+
+describe('connector external writes stay out of the cross-tool file class', () => {
+  beforeEach(() => getDenialRegistry().clearAll());
+
+  it('a reminders denial does not swallow calendar or mail cards, and still refuses Write, rm, and a second reminder', async () => {
+    const registry = getDenialRegistry();
+    const scope = { sessionId: 'connector-goal', sourceMessageId: 'user-1' };
+    const reminders = connectorWritePermissionRequest(
+      { name: 'reminders_create', permissionLevel: 'write' },
+      { title: 'submit weekly report' },
+    );
+    expect(reminders?.boundary?.id).toBe('connector.external_write');
+    await registry.observeApproval({
+      ...scope,
+      toolName: 'reminders_create',
+      enabled: true,
+      request: reminders,
+      ask: async () => ({ approved: false, denialSource: 'user' as const }),
+    });
+
+    const sibling = (name: string, params: Record<string, unknown>) => {
+      const built = connectorWritePermissionRequest({ name, permissionLevel: 'write' }, params);
+      expect(built?.boundary?.id).toBe('connector.external_write');
+      return registry.refuseIfGoalDenied({
+        ...scope,
+        tool: built!.tool,
+        type: built!.type,
+        details: built!.details,
+        boundary: built!.boundary,
+      });
+    };
+
+    expect(sibling('calendar_create_event', { title: 'product review' })).toBeNull();
+    expect(sibling('mail_draft', { subject: 'weekly progress', to: ['colleague@example.com'] })).toBeNull();
+    expect(registry.refuseIfGoalDenied({
+      ...scope,
+      tool: 'Write',
+      type: 'file_write',
+      details: { path: '/tmp/plan.md' },
+    })).toMatchObject({ approved: false, denialSource: 'goal-sticky-host' });
+    expect(registry.refuseIfGoalDenied({
+      ...scope,
+      tool: 'Bash',
+      type: 'command',
+      details: { command: 'rm /tmp/plan.md' },
+    })).toMatchObject({ approved: false, denialSource: 'goal-sticky-host' });
+    expect(sibling('reminders_create', { title: 'submit weekly report again' })).toMatchObject({
+      approved: false,
+      denialSource: 'goal-sticky-host',
+    });
   });
 });
 

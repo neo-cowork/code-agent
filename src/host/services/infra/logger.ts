@@ -9,6 +9,7 @@ import * as path from 'path';
 import { getUserDataPath } from '../../platform/appPaths';
 import { redactCommandSecrets, sanitizeLogOutput } from '../../security/secretRedaction';
 import { getCorrelationFields } from '../../telemetry/runTraceContext';
+import { traceLoopSyncOp } from './loopBreadcrumbs';
 
 export enum LogLevel {
   DEBUG = 0,
@@ -22,6 +23,8 @@ type LogLane = 'app' | 'mcp' | 'sandbox' | 'browser' | 'computer-use' | 'voice' 
 interface LoggerOptions {
   /** Omitted means the default app lane and is intentionally not persisted. */
   lane?: LogLane;
+  /** Persist diagnostics at INFO and higher without displaying them in the console. */
+  fileOnly?: boolean;
 }
 
 // ----------------------------------------------------------------------------
@@ -90,7 +93,7 @@ function cleanOldLogs(): void {
 }
 
 /** Get or create a write stream for today's log file (lazy, per-day rotation) */
-function getLogStream(): fs.WriteStream | null {
+function getLogStream(quiet: boolean): fs.WriteStream | null {
   const today = getDateString();
   if (logStream && logStreamDate === today) return logStream;
 
@@ -110,7 +113,7 @@ function getLogStream(): fs.WriteStream | null {
       const isCliOnly = process.env.CODE_AGENT_CLI_MODE === 'true'
         && process.env.CODE_AGENT_WEB_MODE !== 'true';
       const cliDebug = process.env.DEBUG === 'true' || process.argv.includes('--debug');
-      if (!isCliOnly || cliDebug) {
+      if (!quiet && (!isCliOnly || cliDebug)) {
         console.error(`[Logger] file sink → ${filePath}`);
       }
     }
@@ -149,6 +152,7 @@ function writeToFile(
   lane: LogLane | undefined,
   message: string,
   data: unknown[] | undefined,
+  quiet = false,
 ): void {
   if (!fileSinkEnabled) return;
 
@@ -166,7 +170,7 @@ function writeToFile(
       ...getCorrelationFields(),
     });
 
-    const stream = getLogStream();
+    const stream = getLogStream(quiet);
     if (stream) {
       stream.write(logLine + '\n');
     }
@@ -193,10 +197,12 @@ class Logger {
   private level: LogLevel;
   private context?: string;
   private lane?: LogLane;
+  private readonly fileOnly: boolean;
 
   constructor(context?: string, options: LoggerOptions = {}) {
     this.context = context;
     this.lane = options.lane;
+    this.fileOnly = options.fileOnly ?? false;
     // CLI 模式下默认只输出 ERROR，避免日志噪音污染交互界面
     // --debug 时恢复 DEBUG 级别
     // WEB 模式（webServer.cjs，由 webEnvInit 同时设置 CODE_AGENT_CLI_MODE 和
@@ -204,7 +210,9 @@ class Logger {
     // 否则 TestRunner 等模块的 INFO 日志会全部丢失，debug 无可见性。
     const isCliOnly = process.env.CODE_AGENT_CLI_MODE === 'true'
       && process.env.CODE_AGENT_WEB_MODE !== 'true';
-    if (isCliOnly) {
+    if (this.fileOnly) {
+      this.level = LogLevel.INFO;
+    } else if (isCliOnly) {
       const isDebug = process.env.DEBUG === 'true' || process.argv.includes('--debug');
       this.level = isDebug ? LogLevel.DEBUG : LogLevel.ERROR;
     } else {
@@ -255,13 +263,13 @@ class Logger {
     const isCliOnly = process.env.CODE_AGENT_CLI_MODE === 'true'
       && process.env.CODE_AGENT_WEB_MODE !== 'true';
     const cliDebug = process.env.DEBUG === 'true' || process.argv.includes('--debug');
-    if (isCliOnly && !cliDebug) {
+    if (this.fileOnly || (isCliOnly && !cliDebug)) {
       // 所有级别仍然写文件；非 ERROR 不输出到 stderr，
       // ERROR 只输出紧凑单行（完整数据含 stack 留在日志文件），避免刷屏污染交互界面
       if (level !== 'DEBUG') {
-        writeToFile(level, this.context, this.lane, sanitizedMessage, sanitizedArgs.length > 0 ? sanitizedArgs : undefined);
+        writeToFile(level, this.context, this.lane, sanitizedMessage, sanitizedArgs.length > 0 ? sanitizedArgs : undefined, this.fileOnly);
       }
-      if (level === 'ERROR' && !stderrSinkMuted) {
+      if (level === 'ERROR' && !this.fileOnly && !stderrSinkMuted) {
         const ts = new Date().toISOString();
         const ctx = this.context ? `[${this.context}]` : '';
         console.error(`${ts} ERROR ${ctx} ${sanitizedMessage}${extractErrorHint(sanitizedArgs)}`);
@@ -273,13 +281,9 @@ class Logger {
     const ctx = this.context ? `[${this.context}]` : '';
 
     if (!stderrSinkMuted) {
-      const logFn = console.error; // All log levels → stderr
-
-      if (sanitizedArgs.length > 0) {
-        logFn(`${timestamp} ${level} ${ctx} ${sanitizedMessage}`, ...sanitizedArgs);
-      } else {
-        logFn(`${timestamp} ${level} ${ctx} ${sanitizedMessage}`);
-      }
+      traceLoopSyncOp('logger', 'write-stderr', () => {
+        console.error(`${timestamp} ${level} ${ctx} ${sanitizedMessage}`, ...sanitizedArgs);
+      });
     }
 
     // Write to file for INFO and above (skip DEBUG in file)

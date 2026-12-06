@@ -39,13 +39,9 @@ describe('录音程序与 whisper 模型只有一个查找入口', () => {
     expect(hostFilesMatching(/['"`]\/[\w/.-]*\/bin\/(?:ffmpeg|rec)['"`]/)).toEqual([RECORDER_MODULE]);
   });
 
-  it('桌面录音不再自带模型目录：WHISPER_MODEL_DIR 没有定义，.cache/whisper 的拼接只在 whisperBinary 和本机转写工具里', () => {
+  it('桌面录音不再自带模型目录：WHISPER_MODEL_DIR 没有定义，.cache/whisper 的拼接只在 whisperBinary 里', () => {
     expect(hostFilesMatching(/\bWHISPER_MODEL_DIR\b/)).toEqual([]);
-    expect(hostFilesMatching(/'\.cache',\s*'whisper'/)).toEqual([
-      WHISPER_MODULE,
-      // 存量：local_speech_to_text 工具自己的模型目录（不认 CODE_AGENT_HOME），不在本单范围
-      'src/host/services/media/whisperCppTranscriber.ts',
-    ]);
+    expect(hostFilesMatching(/'\.cache',\s*'whisper'/)).toEqual([WHISPER_MODULE]);
   });
 
   it('Rust 壳留着的那份 ffmpeg 候选路径和 TS 一致，找不到时报稳定码而不是安装命令', () => {

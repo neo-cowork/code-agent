@@ -16,6 +16,7 @@ vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
   }),
 }));
 
+import { HostReasonCode } from '../../../src/shared/contract/permission';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 
 describe('ToolExecutor subagentPolicy gate', () => {
@@ -65,7 +66,12 @@ describe('ToolExecutor subagentPolicy gate', () => {
     });
 
     expect(result.success).toBe(false);
-    expect(result.error).toContain('Denied by subagent permission policy');
+    expect(result.error).toContain('This background task cannot do this step');
+    expect(result.error).toBe('This background task cannot do this step. Do not retry it; report plainly what was not done and the next step.');
+    expect(result.metadata?.hostReason).toEqual({
+      code: HostReasonCode.SubagentStepDenied,
+      modelText: result.error,
+    });
     expect(check).toHaveBeenCalledWith('read_file', { file_path: '/tmp/x' });
     expect(resolverState.execute).not.toHaveBeenCalled();
   });

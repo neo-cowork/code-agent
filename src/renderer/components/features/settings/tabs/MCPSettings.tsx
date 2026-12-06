@@ -17,7 +17,7 @@ import {
   Plus,
   Unplug,
 } from 'lucide-react';
-import { useMcpStatus } from '../../../../hooks/useMcpStatus';
+import { requestMcpStatusReload, useMcpStatus } from '../../../../hooks/useMcpStatus';
 import { useStaleGuardedLoadingSet } from '../../../../hooks/useStaleGuardedLoadingSet';
 import { useWorkbenchInsights } from '../../../../hooks/useWorkbenchInsights';
 import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCapabilityRegistry';
@@ -31,13 +31,15 @@ import { createLogger } from '../../../../utils/logger';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { WebModeBanner } from '../WebModeBanner';
 import { LocalBridgeSection } from '../sections/localBridge';
-import { NativeConnectorsSection, SaaSConnectorsSection } from '../sections';
+import { MailboxConnectorCard, NativeConnectorsSection, SaaSConnectorsSection } from '../sections';
 import {
   McpServerEditor,
   type McpServerConfig,
   type McpServerSaveOutcome,
   type McpServerSaveSecrets,
 } from '../McpServerEditor';
+import { isMcpEnablePending, McpEnableFeedback, useMcpEnable } from './McpEnableFeedback';
+import { McpOAuthRestoreHint } from './McpOAuthRestoreHint';
 import { McpDiscoverTab } from './McpDiscoverTab';
 import type { McpCatalogPayload, RecommendedMcpServerEntry } from '@shared/contract/mcpCatalog';
 import type { CapabilityRiskTier } from '@shared/contract/capability';
@@ -56,6 +58,7 @@ import {
   countConnectedMcpServers,
   isConnectorCardConnected,
   getConnectorCardPresentation,
+  localizeMcpServerError,
 } from '../../../../utils/connectorCardPresentation';
 import type { WorkbenchMcpRegistryItem } from '../../../../utils/workbenchCapabilityRegistry';
 import {
@@ -114,7 +117,8 @@ export const MCPSettings: React.FC = () => {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editorInitialConfig, setEditorInitialConfig] = useState<Partial<McpServerConfig> | undefined>(undefined);
-  const [serverInstallStates, setServerInstallStates] = useState<Record<string, 'installing' | 'cancelling'>>({});
+  const { states: serverInstallStates, toggle: handleToggleServer, cancel: handleCancelServerInstall } =
+    useMcpEnable(requestMcpStatusReload);
   // 每个 entry 独立 loading + 代际防陈旧覆盖（A5 stale-promise 修复，见 hook 注释）
   const {
     loading: discoverActionLoading,
@@ -158,7 +162,7 @@ export const MCPSettings: React.FC = () => {
     [activeSheetTarget, history],
   );
   const installingServerIds = useMemo(() => new Set(
-    Object.keys(serverInstallStates).filter((serverId) => serverInstallStates[serverId] === 'installing'),
+    Object.keys(serverInstallStates).filter((serverId) => isMcpEnablePending(serverInstallStates[serverId])),
   ), [serverInstallStates]);
   const serverSummary = useMemo(() => {
     const toolCount = mcpStatus?.toolCount
@@ -228,41 +232,6 @@ export const MCPSettings: React.FC = () => {
       setIsRefreshing(false);
     }
   };
-
-  const handleToggleServer = async (serverName: string, enabled: boolean) => {
-    if (!canManageMcp) return;
-    if (enabled) {
-      setServerInstallStates((current) => ({ ...current, [serverName]: 'installing' }));
-    }
-    try {
-      const result = await window.domainAPI?.invoke(IPC_DOMAINS.MCP, 'setServerEnabled', {
-        serverName,
-        enabled,
-      });
-      if (result?.success) {
-        await reloadMcpStatus();
-      } else if (result?.error?.code !== 'CANCELLED') {
-        logger.error('Failed to toggle server', result?.error);
-      }
-    } catch (error) {
-      logger.error('Failed to toggle server', error);
-    } finally {
-      if (enabled) {
-        setServerInstallStates((current) => {
-          const next = { ...current };
-          delete next[serverName];
-          return next;
-        });
-      }
-    }
-  };
-
-  const handleCancelServerInstall = useCallback(async (serverName: string) => {
-    setServerInstallStates((current) => (
-      current[serverName] ? { ...current, [serverName]: 'cancelling' } : current
-    ));
-    await window.domainAPI?.invoke(IPC_DOMAINS.MCP, 'cancelServerInstall', { serverName });
-  }, []);
 
   const handleAddServer = useCallback(async (
     config: McpServerConfig,
@@ -372,7 +341,8 @@ export const MCPSettings: React.FC = () => {
 
   const renderMcpServerCard = (server: WorkbenchMcpRegistryItem) => {
     const catalogEntry = mcpCatalog.servers.find((entry) => entry.id === server.id);
-    const installing = serverInstallStates[server.id] === 'installing';
+    const enableState = serverInstallStates[server.id];
+    const installing = isMcpEnablePending(enableState);
     const connectionState = installing ? 'connecting' : server.lifecycle.connectionState;
     const connected = isConnectorCardConnected(server, connectionState);
     const statusClass = getStatusBadgeClass(connected || connectionState !== 'connected' ? connectionState : 'disconnected');
@@ -398,7 +368,7 @@ export const MCPSettings: React.FC = () => {
           openCapabilitySheet(server);
         }}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') openCapabilitySheet(server);
+          if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) openCapabilitySheet(server);
         }}
         className="min-h-36 cursor-pointer rounded-xl border border-zinc-700 bg-zinc-900/60 p-4 transition-colors hover:border-zinc-600"
         title={cardPresentation.title}
@@ -454,7 +424,7 @@ export const MCPSettings: React.FC = () => {
               >
                 <Unplug className="h-3.5 w-3.5" />
               </button>
-            ) : canManageMcp && !serverInstallStates[server.id] && (
+            ) : canManageMcp && !isMcpEnablePending(serverInstallStates[server.id]) && (
               <Toggle
                 checked={server.enabled}
                 onChange={(enabled) => handleToggleServer(server.id, enabled)}
@@ -468,6 +438,17 @@ export const MCPSettings: React.FC = () => {
             />
           </div>
         </div>
+        <McpEnableFeedback state={connected ? undefined : enableState} oauth={server.authMode === 'oauth'}
+          onCancel={() => void handleCancelServerInstall(server.id)}
+          onRetry={() => void handleToggleServer(server.id, true)} />
+        {canManageMcp && !installing && server.authMode === 'oauth' && !server.enabled && server.hasOAuthTokens && (
+          <McpOAuthRestoreHint serverId={server.id} onRestore={() => void handleToggleServer(server.id, true)} />
+        )}
+        {connected && server.authMode === 'oauth' && (
+          <p className="mt-2 text-xs text-zinc-400">{server.toolCount === 1
+            ? mcpText.management.enabledToolCountOne
+            : mcpText.management.enabledToolCount.replace('{count}', String(server.toolCount))}</p>
+        )}
         {cardPresentation.description && (
           <p className="mt-3 line-clamp-3 text-xs leading-relaxed text-zinc-400">{cardPresentation.description}</p>
         )}
@@ -639,6 +620,7 @@ export const MCPSettings: React.FC = () => {
             className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
           >
             <NativeConnectorsSection presentation="grid" />
+            <MailboxConnectorCard />
             {localMcpServers.map(renderMcpServerCard)}
           </div>
         </SettingsSection>
@@ -852,8 +834,8 @@ export const MCPSettings: React.FC = () => {
                         <td className="max-w-[220px] px-3 py-3 align-middle">
                           {server.error ? (
                             <div>
-                              <span className="block truncate text-badge-danger" title={server.error}>
-                                {server.error}
+                              <span className="block truncate text-badge-danger" title={localizeMcpServerError(server.error, mcpText.grid.cardStatus)}>
+                                {localizeMcpServerError(server.error, mcpText.grid.cardStatus)}
                               </span>
                               {requiresReauthorization && (
                                 <span className="mt-1 block text-[11px] text-badge-warning">
@@ -880,7 +862,7 @@ export const MCPSettings: React.FC = () => {
                           {/* 行尾操作全列表统一：启用/禁用开关 + 详情入口；
                               重连/重新授权/退出授权收进详情弹层的 quick actions */}
                           <div className="flex items-center justify-end gap-2">
-                            {canManageMcp && !serverInstallStates[server.id] && (
+                            {canManageMcp && !isMcpEnablePending(serverInstallStates[server.id]) && (
                               <Toggle
                                 checked={server.enabled}
                                 onChange={(enabled) => handleToggleServer(server.id, enabled)}
@@ -888,23 +870,9 @@ export const MCPSettings: React.FC = () => {
                                 title={`${server.enabled ? mcpText.management.disable : mcpText.management.enable} ${server.label}`}
                               />
                             )}
-                            {serverInstallStates[server.id] === 'installing' && (
-                              <div className="flex flex-col gap-1 sm:flex-row">
-                                <Button size="sm" variant="ghost" onClick={() => {
-                                  void handleCancelServerInstall(server.id);
-                                }}>
-                                  {mcpText.management.cancelInstall}
-                                </Button>
-                                <Button size="sm" variant="secondary" disabled loading>
-                                  {mcpText.management.installing}
-                                </Button>
-                              </div>
-                            )}
-                            {serverInstallStates[server.id] === 'cancelling' && (
-                              <Button size="sm" variant="secondary" disabled loading>
-                                {mcpText.management.cancelling}
-                              </Button>
-                            )}
+                            <McpEnableFeedback state={connected ? undefined : serverInstallStates[server.id]} oauth={isOAuthServer}
+                              onCancel={() => void handleCancelServerInstall(server.id)}
+                              onRetry={() => void handleToggleServer(server.id, true)} />
                             <WorkbenchCapabilityDetailButton
                               label={server.label}
                               onClick={() => openCapabilitySheet(server)}

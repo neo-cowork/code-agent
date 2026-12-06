@@ -39,3 +39,46 @@ describe('parked call approval credential', () => {
     expect(ask()).toBeNull();
   });
 });
+
+describe('login_expired parked call credential (ADR-075 revision 6)', () => {
+  const readArgs = { month: 'December', topic: 'volunteer meeting' };
+  const record = (tool = 'mcp__x__read') => recordParkedCallApproval({ sessionId: 's', runId: 'r', tool, args: readArgs, blockerClass: 'login_expired' });
+
+  it('a login_expired credential for any tool is consumed exactly once', () => {
+    record();
+    expect(ask({ toolName: 'mcp__x__read', params: { topic: 'volunteer meeting', month: 'December' } })?.ledgerReason).toBe('parked_call_approval');
+    expect(ask({ toolName: 'mcp__x__read', params: readArgs })).toBeNull();
+  });
+  it('the same arguments with a different tool name never match', () => {
+    record();
+    expect(ask({ toolName: 'mcp__x__write', params: readArgs })).toBeNull();
+    expect(ask({ toolName: 'mcp__y__read', params: readArgs })).toBeNull();
+    expect(ask({ toolName: 'mcp__x__read', params: readArgs })?.ledgerReason).toBe('parked_call_approval');
+  });
+  it('different arguments never match', () => {
+    record();
+    expect(ask({ toolName: 'mcp__x__read', params: { ...readArgs, month: 'November' } })).toBeNull();
+    expect(ask({ toolName: 'mcp__x__read', params: { month: 'December' } })).toBeNull();
+  });
+  it('a non-mail tool parked for any other reason records nothing', () => {
+    recordParkedCallApproval({ sessionId: 's', runId: 'r', tool: 'mcp__x__read', args: readArgs, blockerClass: 'perm_automation' });
+    recordParkedCallApproval({ sessionId: 's', runId: 'r', tool: 'mcp__x__read', args: readArgs });
+    expect(ask({ toolName: 'mcp__x__read', params: readArgs })).toBeNull();
+  });
+  it('the mail_draft credential is keyed by tool name too (mail_send with the same arguments never matches)', () => {
+    recordParkedCallApproval({ sessionId: 's', runId: 'r', tool: 'mail_draft', args });
+    expect(ask({ toolName: 'mail_send' })).toBeNull();
+    expect(ask()?.ledgerReason).toBe('parked_call_approval');
+  });
+  it('other hard gates, run/session scope and the TTL apply unchanged', () => {
+    vi.useFakeTimers();
+    record();
+    expect(ask({ toolName: 'mcp__x__read', params: readArgs, blockedByOtherGate: true })).toBeNull();
+    expect(ask({ toolName: 'mcp__x__read', params: readArgs, runId: 'r2' })).toBeNull();
+    vi.advanceTimersByTime(PARKED_CALL_APPROVAL_TTL_MS + 1);
+    expect(ask({ toolName: 'mcp__x__read', params: readArgs })).toBeNull();
+    record();
+    expect(ask({ toolName: 'mcp__x__read', params: readArgs, sessionId: 's2' })).toBeNull();
+    expect(ask({ toolName: 'mcp__x__read', params: readArgs })).toBeNull();
+  });
+});

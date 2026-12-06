@@ -1,10 +1,13 @@
-import { BACKGROUND_HANDOFF_REPLY, DELEGATED_METHOD_REQUIREMENT } from '../services/commandCenter/delegationGuidance';
+import { BACKGROUND_HANDOFF_REPLY, BACKGROUND_REFUSED_GUIDANCE, DELEGATED_METHOD_REQUIREMENT } from '../services/commandCenter/delegationGuidance';
+import { hasUserDeclinedBackground } from '../agent/runtime/toolRunPolicy';
 import { resolveTurnToolFace } from '../agent/runtime/turnToolFace';
 import type { AppServiceRunOptions } from '../../shared/contract/appService';
+import type { AgentRunOptions } from '../research/types';
 import { resolveForegroundBrainMaxIterations, SESSION_COMMAND_CENTER_BRAIN_MAX_ITERATIONS } from '../../shared/constants/sessionCommandCenter';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
 import { detectTaskFeatures } from '../prompts/systemReminders';
 import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
+import { isSkillDraftChatIntent } from './skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
 import { isRoleProactivityChatIntent } from './roleProactivityChatIntent';
 import { createLogger } from '../services/infra/logger';
@@ -13,6 +16,10 @@ import { getConfigService } from '../services/core/configService';
 import { resolveRunModelConfig } from '../agent/orchestrator/modelConfigResolver';
 import type { MessageAttachment } from '../../shared/contract/message';
 import type { ConversationModelSpec } from '../../shared/contract/conversationEnvelope';
+import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
+import { extractUserRequest } from '../../shared/utils/turnScaffold';
+
+type CommandCenterBrainOptions = AppServiceRunOptions & Pick<AgentRunOptions, 'foregroundAutoMcpServerIds'>;
 
 const logger = createLogger('ForegroundBrainBudget');
 
@@ -20,7 +27,7 @@ const logger = createLogger('ForegroundBrainBudget');
 // 导出常量只会引回「第二条装配路直接拼常量」的旧形态（rework r1）。
 const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
   '<session_command_center>',
-  '你是这条文字会话的前台 brain。前台要保持快速流式回复，耗时执行一律交给后台任务槽。',
+  '你是这条文字会话的前台 brain。前台要保持快速流式回复，耗时执行一律交给后台任务。',
   '分诊规则：',
   '用户要求分步计划或需要跟踪多步进度时，先用 task_create 建立少量面向成果的任务，再用 task_update 如实更新进度；完成时提供 completionEvidence。任务标题和说明使用用户的语言。任务清单不改变下述执行分诊规则。',
   '1. 闲聊、解释、基于现有上下文即可回答的问题，直接回答，不调用工具。',
@@ -32,9 +39,9 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
   '3c. 用户要把刚写好的文件存进资料库（「放进资料库」「入库」）时，直接调用 library_add 完成，先写文件再入库，不派 delegate_task，也不去文件系统里找资料库的存放位置；入库结果以工具返回为准，如实回复用户。',
   '4. 用户点名要某个角色去做（"让溯真去调研 X""这件事交给明镜"），调用 spawn_agent 把活交给那个角色本人，不要用 delegate_task 把角色名写进 prompt 让通用任务扮演——扮演出来的产出不会进那个角色的记忆和履历，下次它回来还是一张白纸。没点名角色时照常用 delegate_task。',
   '5. 用户补充或修正某件正在做的工作，调用 steer_task；要求停止时调用 cancel_task；用户主动追问进度时调用 task_status——没人问就不要查进度，派完活直接结束 turn。',
-  '6. 目标任务不唯一或取消代价较高时，调用 AskUserQuestion 让用户按短名选择，不替用户猜；并发槽已满时由 delegate_task 展示选择卡，不要再次询问，只有用户明确回复“排队”时才带 queue_when_full: true 重调。',
+  '6. 目标任务不唯一或取消代价较高时，调用 AskUserQuestion 让用户按短名选择，不替用户猜；后台任务已满时由 delegate_task 展示选择卡，不要再次询问，只有用户明确回复“排队”时才带 queue_when_full: true 重调。',
   '派活纪律：short_name 中文用 2-4 个字符，英文用 1-2 个完整词（禁止首字母缩写）；同一目标沿用 lane_key；同一 turn 的重试沿用 submission_key。',
-  'delegate_task 返回 accepted 只表示后台已接单。你可以告诉用户已经开始或排队，但不得声称完成；完成、失败和取消只以后续任务终态回流为准。',
+  'delegate_task 派发成功只表示后台已收下。你可以告诉用户已经开始或排队，但不得声称完成；完成、失败和取消只以后台结果回来为准。',
   '绝不描述你没有真做过的事。只有对应工具返回成功后，才可以说已经读取、修改或执行。',
   BACKGROUND_HANDOFF_REPLY + ' ' + DELEGATED_METHOD_REQUIREMENT,
   // 只讲能做什么，不枚举缺什么：ADR-056 首轮真机 FAIL 的机制是负向枚举本身——原文点名
@@ -56,17 +63,12 @@ const SESSION_COMMAND_CENTER_BRAIN_CONTEXT = [
  * Excel 交付进面——多工作表（原始数据 + 汇总）靠它 add_sheet/set_range 追加。
  * 命中时这几个名字进 allowedToolNames，deferred 预载层会照白名单把 schema 送上轮。
  */
-// 与 systemReminders 的 OFFICE_*_DELIVERABLE_RE 保持同一判据。种类看扩展名本身，
-// 不看 isDocumentTask / isExcelTask：后者会被正文里的代码语境词一票否决
-// （中文周报卡示例素材含「供应商接口」，isDocumentTask 为 false），提醒已经点名
-// docx_generate，模型可见工具表里却没有它（r2b 真机）。
-const OFFICE_DOC_DELIVERABLE_RE = /\.docx\b|\bword\s*文档|\bword\s+(?:document|file|report)\b/i;
-const OFFICE_SHEET_DELIVERABLE_RE = /\.xlsx\b|\bexcel\s*(?:工作簿|表格|文件)|\bexcel\s+(?:workbook|spreadsheet|file)\b/i;
-
-// 非交付轮的表格阅读/改写：ExcelAutomate 只作为意图附加项进面，其他轮次的 schema 字节不变。
+// 非交付轮的表格阅读/改写/跑宏：ExcelAutomate 只作为意图附加项进面，其他轮次的 schema 字节不变。
 // 生成轮仍走上面的 excel_generate + DocEdit，不把自动化工具塞进交付卡。
-const SPREADSHEET_TOKEN_RE = /\.xlsx\b|\.xls\b|\bspreadsheet\b|工作簿|工作表|\bexcel\b/i;
-const SPREADSHEET_USE_VERB_RE = /说明|解释|讲了|讲什么|看看|看一下|看下|读一下|读取|总结|打开|内容|summarize|explain|describe|read\b|look at|改写|改一下|修改|重写|公式|rewrite|edit\b/i;
+// 跑宏（.xlsm / 宏 / macro / VBA）也进面：前台点名 automate 后由交接把这次调用原样交给后台任务，
+// 否则前台只能拿 Bash 探路，后台任务照着重新规划，用户先看到的是一张命令卡而不是宏审批卡。
+const SPREADSHEET_TOKEN_RE = /\.xlsx\b|\.xlsm\b|\.xls\b|\bspreadsheet\b|工作簿|工作表|\bexcel\b/i;
+const SPREADSHEET_USE_VERB_RE = /说明|解释|讲了|讲什么|看看|看一下|看下|读一下|读取|总结|打开|内容|summarize|explain|describe|read\b|look at|改写|改一下|修改|重写|公式|rewrite|edit\b|宏|\bmacros?\b|\bvba\b/i;
 
 function isSpreadsheetReadOrRevisePrompt(prompt: string): boolean {
   return SPREADSHEET_TOKEN_RE.test(prompt) && SPREADSHEET_USE_VERB_RE.test(prompt);
@@ -107,8 +109,11 @@ export function isMorningBriefSaveDraftReply(prompt: string): boolean {
  * （routes/agent.ts 的 config.systemPrompt）直接展开同一份块——见
  * shared/constants/sessionCommandCenter.ts 的警告：装配形状各异，判据与内容必须只有一份。
  */
-export function getSessionCommandCenterBrainContextForPrompt(prompt: string): string[] {
-  return [SESSION_COMMAND_CENTER_BRAIN_CONTEXT, ...getSessionCommandCenterTurnRulesForPrompt(prompt)];
+export function getSessionCommandCenterBrainContextForPrompt(
+  prompt: string,
+  priorMessages?: NativeConnectorIntentInput['priorMessages'],
+): string[] {
+  return [SESSION_COMMAND_CENTER_BRAIN_CONTEXT, ...getSessionCommandCenterTurnRulesForPrompt(prompt, priorMessages)];
 }
 
 /**
@@ -117,8 +122,19 @@ export function getSessionCommandCenterBrainContextForPrompt(prompt: string): st
  * 由 contextAssembly 保留为系统身份的一部分；桌面 envelope 路仍走
  * withSessionCommandCenterBrain 的全量清单。
  */
-export function getSessionCommandCenterTurnRulesForPrompt(prompt: string): string[] {
+export function getSessionCommandCenterTurnRulesForPrompt(
+  prompt: string,
+  priorMessages?: NativeConnectorIntentInput['priorMessages'],
+): string[] {
   const rules = isMorningBriefSaveDraftReply(prompt) ? [MORNING_BRIEF_SAVE_DRAFT_CONTEXT] : [];
+  if (hasUserDeclinedBackground(prompt, priorMessages)) rules.push(BACKGROUND_REFUSED_GUIDANCE);
+  const { isOneTurnFileDeliverable, isWordFileDeliverable } = detectTaskFeatures(prompt);
+  if (isOneTurnFileDeliverable && isWordFileDeliverable) {
+    const language = detectMessageLanguage(extractUserRequest(prompt));
+    rules.push(language === 'en'
+      ? 'One-turn Word delivery: Read the source if it is a workspace file. Use docx_generate with a clear .docx filename in output_path. Its success receipt confirms the write and format checks. Do not reopen, verify again, or rename the file after success. The generated file card opens the document. Write the final reply in English with the plain filename and one sentence about the contents. Omit links and instructions for opening the file.'
+      : '单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。成功回执已确认文件写入和格式检查，以它为准，不再读取、检查或重命名这份文件。生成的文件卡片可打开文档。最终回复使用中文，只写文件名和一句内容摘要，省略链接和打开文件的指引。');
+  }
   if (isScheduleTaskChatIntent(prompt)) rules.push([
     '<schedule_task_draft>',
     '用户要求新建定时、周期、自动执行或一次性预约任务时，调用 schedule_task 一次，description 原样传入用户请求（包括时间和要做的事），不要翻译。它打开与 /schedule 相同的草案确认卡，用户确认前不创建任务。',
@@ -126,6 +142,11 @@ export function getSessionCommandCenterTurnRulesForPrompt(prompt: string): strin
     '若只是询问如何创建、解释功能、讨论故障或开发工作，直接回答或处理原请求，不调用 schedule_task；启用、删除、列出已有任务也不调用。单次提醒联系某人等提醒事项仍走提醒事项路径。',
     '</schedule_task_draft>',
   ].join('\n'));
+  if (isSkillDraftChatIntent(prompt)) rules.push(
+    'When the user describes a workflow and asks to draft or preview a skill, call propose_skill with the workflow in the user’s language. ' +
+    'Use the tool result to explain what is ready and that saving requires the user’s confirmation. ' +
+    'Use this draft workflow instead of writing files, delegating, or pasting a text-only draft.',
+  );
   return rules;
 }
 
@@ -189,10 +210,11 @@ export function getTextForegroundToolNamesForPrompt(
 ): string[] {
   const base = getTextForegroundToolNames();
   const extras: string[] = [];
+  // 素材里的代码术语会否决通用 isDocumentTask，文件工具仍按点名的交付物入面。
   const features = detectTaskFeatures(prompt);
   if (features.isOneTurnFileDeliverable) {
-    if (OFFICE_DOC_DELIVERABLE_RE.test(prompt)) extras.push('docx_generate');
-    if (OFFICE_SHEET_DELIVERABLE_RE.test(prompt)) extras.push('excel_generate', 'DocEdit');
+    if (features.isWordFileDeliverable) extras.push('docx_generate');
+    if (features.isExcelFileDeliverable) extras.push('excel_generate', 'DocEdit');
   } else if (isSpreadsheetReadOrRevisePrompt(prompt)) {
     extras.push('ExcelAutomate');
   }
@@ -201,6 +223,7 @@ export function getTextForegroundToolNamesForPrompt(
   // 只在相关请求命中时进 allowlist，避免每轮挂载写工具 schema。
   if (isRoleProactivityChatIntent(prompt)) extras.push('set_role_proactivity');
   if (isScheduleTaskChatIntent(prompt)) extras.push('schedule_task');
+  if (isSkillDraftChatIntent(prompt)) extras.push('propose_skill');
   // 无意图命中时零副作用（不触 configService/registry）。
   extras.push(...getNativeConnectorToolNamesForIntent({ userText: prompt, allowedConnectorIds, priorMessages }));
   extras.push(...getImageAnalyzeToolNamesForTurn(imageTurn));
@@ -226,17 +249,17 @@ export function resolveForegroundBrainTurnBudget(
 }
 
 export function withSessionCommandCenterBrain(
-  options: AppServiceRunOptions | undefined,
+  options: CommandCenterBrainOptions | undefined,
   prompt?: string,
   imageTurn?: ForegroundImageTurn,
   lastAssistantStoppedByStepLimit = false,
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
   budgetRule?: 'bg-return',
-): AppServiceRunOptions {
+): CommandCenterBrainOptions {
   const text = prompt ?? '';
   const turnSystemContext = [
     ...(options?.turnSystemContext ?? []),
-    ...getSessionCommandCenterBrainContextForPrompt(text),
+    ...getSessionCommandCenterBrainContextForPrompt(text, priorMessages),
   ];
   return {
     ...(options ?? {}),

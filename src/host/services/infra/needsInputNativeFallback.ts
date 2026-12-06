@@ -1,6 +1,6 @@
 import { NEEDS_INPUT_NATIVE_FALLBACK } from '../../../shared/constants/timeouts';
 import { getNeedsInputNativeFallbackText } from '../../../shared/i18n/needsInputNativeFallback';
-import { toolUserLabel } from '../../../shared/utils/toolUserLabel';
+import { permissionNotice, resolveToolUserLabel } from '../../../shared/utils/toolUserLabel';
 import { sanitizeNotificationText } from './notificationPolicy';
 
 type NativePayload = { id: string; sessionId: string; title: string; body: string };
@@ -8,7 +8,7 @@ type Pending = {
   id: string;
   keyed: Map<string, string | undefined>;
   keylessCount: number;
-  keylessTool?: string;
+  keylessTools: Set<string | undefined>;
   foldTimer?: ReturnType<typeof setTimeout>;
   quietTimer?: ReturnType<typeof setTimeout>;
 };
@@ -30,7 +30,7 @@ export class NeedsInputNativeFallback {
     let pending = this.sessions.get(data.sessionId);
     const folded = !!pending;
     if (!pending) {
-      pending = { id: data.id, keyed: new Map(), keylessCount: 0 };
+      pending = { id: data.id, keyed: new Map(), keylessCount: 0, keylessTools: new Set() };
       this.sessions.set(data.sessionId, pending);
       const batch = pending;
       batch.foldTimer = setTimeout(() => { void this.flush(data.sessionId, batch); }, NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
@@ -38,7 +38,7 @@ export class NeedsInputNativeFallback {
     }
     if (data.dedupeKey) pending.keyed.set(data.dedupeKey, data.tool);
     else {
-      if (!pending.keylessCount) pending.keylessTool = data.tool;
+      pending.keylessTools.add(data.tool);
       pending.keylessCount++;
     }
     clearTimeout(pending.quietTimer);
@@ -72,13 +72,23 @@ export class NeedsInputNativeFallback {
     const locale = this.deps.locale();
     const text = getNeedsInputNativeFallbackText(locale);
     const count = pending.keyed.size + pending.keylessCount;
-    const tool = pending.keylessCount ? pending.keylessTool : pending.keyed.values().next().value;
+    const tools = new Set([...pending.keyed.values(), ...pending.keylessTools]);
+    const actions = new Set<string>();
+    if (count > 1) {
+      for (const tool of tools) {
+        const label = resolveToolUserLabel(tool, locale);
+        if (label) actions.add(label);
+        if (actions.size === 3) break;
+      }
+    }
     try {
       this.deps.deliver({
         id: pending.id,
         sessionId,
         title: sanitizeNotificationText(title, 120, { omitIds: true }).trim() || text.untitledSession,
-        body: count === 1 ? text.single(toolUserLabel(tool, locale)) : text.multiple(count),
+        body: count === 1
+          ? permissionNotice(tools.values().next().value, locale).body
+          : text.multiple(count, [...actions]),
       });
     } catch { this.deps.failed(); }
   }

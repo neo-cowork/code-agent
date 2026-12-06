@@ -45,8 +45,8 @@ export const toolErrorCodesZh = {
     detail: 'amend 会改写已公开的提交历史；请创建一个新提交。',
   },
   NO_PROJECT: {
-    summary: '当前会话未绑定 Project，无法新增目录授权',
-    detail: '请先在项目设置里建立 Project，再重试授权。',
+    summary: '这个对话没有可用的项目文件夹，无法添加其他文件夹',
+    detail: '只有带项目文件夹的对话才能添加其他文件夹；这次没有授予任何访问权限。',
   },
   UPDATE_FAILED: {
     summary: '授权写入失败：Project 状态已变化',
@@ -176,8 +176,8 @@ export const toolErrorCodesEn: typeof toolErrorCodesZh = {
     detail: 'Amending would rewrite published history; create a new commit instead.',
   },
   NO_PROJECT: {
-    summary: 'This session is not bound to a Project, so directory access cannot be granted',
-    detail: 'Create a Project in project settings first, then retry the grant.',
+    summary: 'This conversation has no project folder available, so another folder cannot be added to it',
+    detail: 'Another folder can only be added in a conversation that has a project folder. No access was granted this time.',
   },
   UPDATE_FAILED: {
     summary: 'Grant write failed: the Project state changed',

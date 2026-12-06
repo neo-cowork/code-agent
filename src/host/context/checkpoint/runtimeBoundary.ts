@@ -19,12 +19,21 @@ import { pinnedPlainTextSurvivors } from '../compactionIntervention';
 export interface CheckpointBoundaryRuntime {
   sessionId: string;
   agentId?: string;
+  auxiliaryRun?: boolean;
   workingDirectory: string;
   messages: Message[];
   onEvent: (event: AgentEvent) => void;
   persistMessage?: (message: Message) => Promise<void>;
   contextHealth: ContextHealthState;
   checkpointRootDir?: string;
+}
+
+export function isMainSessionCheckpointAgent(runtime: {
+  agentId?: string;
+  auxiliaryRun?: boolean;
+}): boolean {
+  if (runtime.auxiliaryRun === true) return false;
+  return !runtime.agentId || runtime.agentId === 'default';
 }
 
 export interface CheckpointBoundaryResult {
@@ -63,7 +72,7 @@ async function persistBoundaryMessage(runtime: CheckpointBoundaryRuntime, messag
 export async function tryInsertCheckpointRebuildBoundary(
   runtime: CheckpointBoundaryRuntime,
 ): Promise<CheckpointBoundaryResult> {
-  if (runtime.agentId) {
+  if (!isMainSessionCheckpointAgent(runtime)) {
     return { inserted: false, reason: 'subagent-runtime' };
   }
   const watermark = currentWatermark(runtime.messages);

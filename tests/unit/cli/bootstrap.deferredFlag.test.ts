@@ -141,4 +141,20 @@ describe('createAgentLoop 工具延迟加载开关接线', () => {
     createAgentLoop({ ...buildCLIConfig({}), enableToolDeferredLoading: true }, () => {});
     expect(lastAgentLoopConfig().enableToolDeferredLoading).toBe(true);
   });
+
+  it('forwards the automatic MCP provenance into the web agent loop', () => {
+    const toolScope = { allowedMcpServerIds: ['custom-server'] };
+    createAgentLoop({
+      ...buildCLIConfig({}),
+      foregroundToolFace: true,
+      foregroundAutoMcpServerIds: ['custom-server'],
+      toolScope,
+    }, () => {});
+
+    expect(lastAgentLoopConfig()).toMatchObject({
+      foregroundToolFace: true,
+      foregroundAutoMcpServerIds: ['custom-server'],
+      toolScope,
+    });
+  });
 });

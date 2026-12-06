@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ScriptRunEvent } from '../../../src/shared/contract/scriptRun';
-import { WORKFLOW_STALL_THRESHOLDS } from '../../../src/shared/constants';
+import { SCRIPT_RUNTIME, WORKFLOW_STALL_THRESHOLDS } from '../../../src/shared/constants';
 import { WorkflowStallDetector } from '../../../src/host/agent/workflowStallDetector';
 
 function event(runId: string, type: ScriptRunEvent['type']): ScriptRunEvent {
@@ -59,6 +59,11 @@ describe('WorkflowStallDetector', () => {
     await vi.advanceTimersByTimeAsync(300_001);
     expect(rows).toHaveLength(1);
     expect(rows[0].epoch).toBe(1);
+  });
+
+  it('keeps SINGLE_CALL_MS at 15 minutes and strictly less than SCRIPT_RUNTIME.WORKER_TIMEOUT_MS', () => {
+    expect(WORKFLOW_STALL_THRESHOLDS.SINGLE_CALL_MS).toBeLessThan(SCRIPT_RUNTIME.WORKER_TIMEOUT_MS);
+    expect(WORKFLOW_STALL_THRESHOLDS.SINGLE_CALL_MS).toBe(900_000);
   });
 
   it('uses M rather than N_hard while an agent call is in flight', async () => {

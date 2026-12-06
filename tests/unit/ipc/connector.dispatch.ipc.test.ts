@@ -1,4 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import type { AppSettings } from '../../../src/shared/contract';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
 
 // connector.ipc.ts 的 dispatch handler 覆盖（纯 helper 已在 connector.ipc.test.ts 测过）。
@@ -15,7 +16,9 @@ const env = vi.hoisted(() => ({
     listAvailableNativeIds: vi.fn((): string[] => ['calendar', 'mail', 'reminders', 'photos']),
   },
   config: {
-    getSettings: vi.fn(() => ({ connectors: { enabledNative: [] as string[] } })),
+    getSettings: vi.fn<() => Pick<AppSettings, 'connectors'> & { permissions?: Partial<AppSettings['permissions']> }>(
+      () => ({ connectors: { enabledNative: [] } }),
+    ),
     updateSettings: vi.fn(async () => {}),
   },
   configNull: false,
@@ -239,5 +242,30 @@ describe('openApp', () => {
 describe('未知 action', () => {
   it('返回 INVALID_ACTION', async () => {
     expect(await call('bogus')).toEqual({ success: false, error: { code: 'INVALID_ACTION', message: 'Unknown action: bogus' } });
+  });
+});
+
+
+describe('native connector presets', () => {
+  it('rejects red-line Allow through connector IPC without changing settings', async () => {
+    const settings = { connectors: { enabledNative: ['mail'] }, permissions: { deny: ['mail_send'] } };
+    env.config.getSettings.mockReturnValue(settings);
+    expect(await call('setPreset', { connectorId: 'mail', tool: 'mail_send', level: 'allow' })).toMatchObject({
+      success: false,
+      error: { code: 'protected_action' },
+    });
+    expect(env.config.updateSettings).not.toHaveBeenCalled();
+    expect(env.config.getSettings()).toEqual({
+      connectors: { enabledNative: ['mail'] }, permissions: { deny: ['mail_send'] },
+    });
+  });
+
+  it.each([
+    { connectorId: 'mail', tool: 'calendar', level: 'allow' },
+    { connectorId: 'mail', tool: 'mail', level: 'always' },
+    { connectorId: 'github', tool: 'mcp__github__get_issue', level: 'allow' },
+  ])('rejects invalid preset request %j without writing', async (request) => {
+    expect(await call('setPreset', request)).toMatchObject({ success: false });
+    expect(env.config.updateSettings).not.toHaveBeenCalled();
   });
 });

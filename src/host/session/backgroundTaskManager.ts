@@ -11,9 +11,13 @@ import { createLogger } from '../services/infra/logger';
 import { getSessionManager, notificationService } from '../services';
 import { isRoleWakeRunActive } from '../services/roleAssets/wakeRunGuard';
 import { BACKGROUND_NOTIFICATION_TIMEOUTS, BACKGROUND_TASK_CANCELLED, BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '../../shared/constants';
+import type { DeletePrivacyFolder } from '../../shared/contract/backgroundTask';
 import type { BackgroundSessionInfo, BackgroundTaskUpdateEvent } from '../../shared/contract/sessionState';
 import { buildSessionTitle, isPlaceholderSessionTitle } from '../../shared/sessionTitlePlaceholder';
 import { hasPendingSessionTitle, waitForPendingSessionTitle } from './pendingSessionTitle';
+import { getConfiguredApplicationRunRegistry } from '../app/applicationRunRegistry';
+import { holdBackgroundSessionOnMove } from './backgroundSettlementHold';
+import { isUserInitiatedCompletion } from '../services/infra/notificationBudget';
 
 const logger = createLogger('BackgroundTaskManager');
 const UNNAMED_SESSION_TITLE = '未命名会话';
@@ -79,6 +83,12 @@ class BackgroundTaskManager extends EventEmitter {
       type: 'added',
       task: sessionInfo,
     });
+
+    holdBackgroundSessionOnMove(
+      this,
+      sessionId,
+      getConfiguredApplicationRunRegistry()?.hasSession(sessionId) ?? false,
+    );
 
     return true;
   }
@@ -170,7 +180,8 @@ class BackgroundTaskManager extends EventEmitter {
   ): Promise<void> {
     // 终态与 running-guard 已同步落定；标题读取慢/卡住不拖面板收线。读完后条目被切前台/
     // 重新入后台（map 里已不是这个对象）就不再通知，免得盖掉新条目。
-    if (!(await this.refreshLiveTitle(sessionId, task))) return;
+    const source = await this.refreshLiveTitle(sessionId, task);
+    if (!source) return;
 
     // 发送系统通知。force：后台完成提醒绕过焦点门——用户可能正停在 app 里聊别的会话
     // （与 loop/定时任务同一档「默默长跑、完成才冒头」）。通知摘要不吃裸 code
@@ -179,12 +190,13 @@ class BackgroundTaskManager extends EventEmitter {
     notificationService.notifyTaskComplete({
       sessionId,
       sessionTitle: task.title,
+      ...(message === BACKGROUND_TASK_CANCELLED ? { code: message } : {}),
       summary: message === BACKGROUND_TASK_CANCELLED
         ? (readUiLanguage() === 'en' ? 'Task stopped' : '任务已停止')
         : message || (readUiLanguage() === 'en' ? 'Task completed' : '任务已完成'),
       duration,
       toolsUsed: [],
-    }, { force: true });
+    }, { force: true, userInitiated: source.userInitiated });
   }
 
   /**
@@ -194,12 +206,13 @@ class BackgroundTaskManager extends EventEmitter {
    * 失败与完成同一档「默默长跑、终态才冒头」——焦点门不该吞掉失败提醒
    * （2026-10-11 验收：撞 max-step 上限的失败轮无任何提示）。
    */
-  async markFailed(sessionId: string, error?: string, duration?: number, leftoverPaths?: string[]): Promise<void> {
+  async markFailed(sessionId: string, error?: string, duration?: number, leftoverPaths?: string[], deletePrivacyFolder?: DeletePrivacyFolder): Promise<void> {
     const task = this.backgroundSessions.get(sessionId);
     if (task?.status !== 'running') return;
 
     task.status = 'failed';
     if (leftoverPaths) task.leftoverPaths = leftoverPaths;
+    if (deletePrivacyFolder) task.deletePrivacyFolder = deletePrivacyFolder;
     task.completionMessage = error || (readUiLanguage() === 'en' ? 'Task failed' : '任务执行失败');
 
     logger.warn('Background task failed', { sessionId, error });
@@ -236,7 +249,7 @@ class BackgroundTaskManager extends EventEmitter {
     notificationService.notifyTaskComplete({
       sessionId,
       sessionTitle: task.title,
-      ...(error === BACKGROUND_TASK_DELETE_INCOMPLETE ? { code: error } : {}),
+      ...(error === BACKGROUND_TASK_DELETE_INCOMPLETE ? { code: error, deletePrivacyFolder: task.deletePrivacyFolder } : {}),
       summary: error === RUN_ERROR_CODE_MAX_ITERATIONS
         ? backgroundTaskFailureSummary(getHostUiLocale(), 'maxIterations')
         : backgroundTaskFailureSummary(getHostUiLocale(), 'failed', error),
@@ -248,13 +261,14 @@ class BackgroundTaskManager extends EventEmitter {
 
   /**
    * 终态标题优先读持久化标题；早期会话可能只有首条消息或移入后台时的草稿。
-   * 返回 false = 读取期间条目已被移出/替换，调用方不应再通知。
+   * 同一次读取取得触发来源；条目已被移出或替换时不再通知。
    */
-  private async refreshLiveTitle(sessionId: string, task: BackgroundSessionInfo): Promise<boolean> {
+  private async refreshLiveTitle(sessionId: string, task: BackgroundSessionInfo): Promise<{ userInitiated: boolean } | undefined> {
+    let userInitiated = false;
     try {
       if (hasPendingSessionTitle(sessionId)) {
         const waitResult = await waitForPendingSessionTitle(sessionId, BACKGROUND_NOTIFICATION_TIMEOUTS.TITLE_WAIT_MS);
-        if (this.backgroundSessions.get(sessionId) !== task) return false;
+        if (this.backgroundSessions.get(sessionId) !== task) return;
         if (waitResult.status === 'timeout') {
           logger.warn('Pending session title wait timed out before notification', {
             reason: 'title_wait_timeout',
@@ -271,22 +285,23 @@ class BackgroundTaskManager extends EventEmitter {
       }
       const sessionManager = getSessionManager();
       const session = await sessionManager.getSession(sessionId);
-      if (this.backgroundSessions.get(sessionId) !== task) return false;
+      if (this.backgroundSessions.get(sessionId) !== task) return;
+      userInitiated = !!session && isUserInitiatedCompletion(session.origin);
       // Web 标题写入可能早于宿主会话缓存刷新，直接读取已持久化的标题。
       const live = (sessionManager.getSessionTitle(sessionId) ?? session?.title)?.trim();
       if (live && !isPlaceholderSessionTitle(live)) {
         task.title = live;
       } else if (task.title === UNNAMED_SESSION_TITLE || isPlaceholderSessionTitle(task.title)) {
         const messages = await sessionManager.getMessages(sessionId);
-        if (this.backgroundSessions.get(sessionId) !== task) return false;
+        if (this.backgroundSessions.get(sessionId) !== task) return;
         const firstUser = messages.find(message => message.role === 'user' && !message.isMeta);
         const draft = firstUser && buildSessionTitle(firstUser.content, firstUser.attachments?.[0]?.name);
         task.title = draft?.trim() ? draft : session?.title?.trim() || task.title;
       }
-      return true;
     } catch {
-      return this.backgroundSessions.get(sessionId) === task;
+      if (this.backgroundSessions.get(sessionId) !== task) return;
     }
+    return { userInitiated };
   }
 
   /**

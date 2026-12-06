@@ -80,7 +80,7 @@ export function projectBackgroundReceipts(
   function presentNode(node: TraceNode): TraceNode[] {
     const stopNote = node.metadata?.backgroundTaskStopped;
     const interrupted = node.metadata?.backgroundTaskInterrupted;
-    if ((stopNote && stopNote.kind !== 'cancelled' && terminalReceiptIds.has(stopNote.taskId))
+    if ((stopNote && !stopNote.keepInTranscript && stopNote.kind !== 'cancelled' && terminalReceiptIds.has(stopNote.taskId))
       || (interrupted && interruptionReceiptIds.has(interrupted.taskId))) return [];
     const preannounce = node.type === 'assistant_text' ? node.metadata?.backgroundTaskPreannounce : undefined;
     if (!preannounce?.text || !node.content.startsWith(preannounce.text)) return [node];

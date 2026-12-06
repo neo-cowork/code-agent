@@ -22,7 +22,7 @@ import {
   type CuaJevStepDeps,
   type CuaJevStepDispatch,
 } from '../../../../../src/host/agent/runtime/desktop/jevCuaStep';
-import type { JevAnswers, JevSystemOneCall } from '../../../../../src/shared/constants/jevQuestions';
+import type { JevAnswers, JevSystemOneCall, JevTypeValueMiss } from '../../../../../src/shared/constants/jevQuestions';
 import type { TurnCostEstimateInput } from '../../../../../src/shared/contract/turnCost';
 
 // ④ 全 mock：判官/快模型/账本/驱动都是本文件内的假件，不构造任何真实网络客户端。
@@ -174,7 +174,7 @@ interface Harness {
   permissionsAllowed: boolean;
   systemOne: ScriptedSystemOne;
   quickTypePrompts: string[];
-  quickTypeResult: string | null;
+  quickTypeResult: string | JevTypeValueMiss;
   costRows: TurnCostEstimateInput[];
   nowMs: () => number;
 }
@@ -298,7 +298,7 @@ function clickAnswers(ref: string, riskNoul = 0.1): FakeAnswers {
 }
 
 describe('cua execute_goal happy path', () => {
-  it('clicks via elementRef, reuses the act successor as the next state, then stops on its own evidence', async () => {
+  it('clicks via elementRef, reuses the act successor as the next state, then hands back without outcome evidence', async () => {
     const harness = createHarness({
       sessionId: 'conv-happy',
       script: [clickAnswers('e1'), STOP_DONE],
@@ -317,7 +317,7 @@ describe('cua execute_goal happy path', () => {
     const payload = JSON.parse(result.output) as {
       result: { status: string; steps: number; jev_calls: number; done_signals: number };
     };
-    expect(payload.result.status).toBe('done_verified');
+    expect(payload.result.status).toBe('fallback');
     expect(payload.result.steps).toBe(1);
     expect(payload.result.jev_calls).toBe(2);
     expect(payload.result.done_signals).toBe(1);
@@ -725,7 +725,7 @@ describe('cua execute_goal safety', () => {
     const riskPayload = JSON.parse(result.ok ? result.output : result.error) as {
       result: { status: string };
     };
-    expect(riskPayload.result.status).toBe('done_verified');
+    expect(riskPayload.result.status).toBe('fallback');
     const clickCalls = harness.driver.calls.filter((call) => call.toolName === 'click');
     expect(clickCalls).toHaveLength(2);
     expect(clickCalls.map((call) => call.args.element_token)).toEqual(['token-1', 'token-2']);
@@ -838,7 +838,7 @@ describe('cua execute_goal safety', () => {
         buttonElement(2, 'Done'),
       ]],
     });
-    harness.quickTypeResult = null;
+    harness.quickTypeResult = { miss: 'type_value_empty' };
     const ctx = toolContext(harness);
 
     const result = await harness.handler.execute(
@@ -849,7 +849,7 @@ describe('cua execute_goal safety', () => {
     const payload = JSON.parse(result.ok ? result.output : result.error) as {
       result: { reason: string };
     };
-    expect(payload.result.reason).toBe('type_value_unavailable');
+    expect(payload.result.reason).toBe('type_value_empty');
     expect(harness.driver.actionCalls).toHaveLength(0);
   });
 });

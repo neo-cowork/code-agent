@@ -83,6 +83,57 @@ for (const source of ['foreground projection', 'background stored results', 'bac
   });
 }
 
+it('a sealed bash that never ran does not mark the finished deliverable incomplete', () => {
+  const projection: TraceProjection = {
+    sessionId: 'deck', activeTurnIndex: 0,
+    turns: [{
+      turnId: 'deck-turn', turnNumber: 1, startTime: 100, status: 'completed',
+      nodes: [
+        { id: 'user', type: 'user', content: '把表做成汇报', timestamp: 100 },
+        {
+          id: 'bash', type: 'tool_call', content: '', timestamp: 101,
+          toolCall: {
+            id: 'bash-1', name: 'Bash',
+            args: { command: 'ls 门店销售汇报-2026Q3.pptx' },
+            success: false, result: '未执行',
+            metadata: { skipped: true, bounced: true, code: 'TOOL_DISABLED_FOR_RUN' },
+          },
+        },
+        {
+          id: 'glob', type: 'tool_call', content: '', timestamp: 102,
+          toolCall: {
+            id: 'glob-1', name: 'Glob', args: { pattern: '**/*.pptx' },
+            success: true, result: '门店销售汇报-2026Q3.pptx',
+          },
+        },
+      ],
+    }],
+  };
+  const run = buildRunUiState({ projection, sessionId: 'deck', sessionStatus: 'idle' });
+  expect(run.toolStepOutcome).toEqual({ failed: 0, total: 2 });
+  expect(resolveRunTerminalKey(run)).toBe('completed');
+});
+
+it('a bash that actually ran and failed still warns even if the seal flag is also set', () => {
+  const projection: TraceProjection = {
+    sessionId: 'deck', activeTurnIndex: 0,
+    turns: [{
+      turnId: 'deck-turn', turnNumber: 1, startTime: 100, status: 'completed',
+      nodes: [{
+        id: 'bash', type: 'tool_call', content: '', timestamp: 101,
+        toolCall: {
+          id: 'bash-1', name: 'Bash', args: { command: 'python3 build.py' },
+          success: false, result: 'exit 1',
+          metadata: { skipped: true, executed: true },
+        },
+      }],
+    }],
+  };
+  const run = buildRunUiState({ projection, sessionId: 'deck', sessionStatus: 'idle' });
+  expect(run.toolStepOutcome).toEqual({ failed: 1, total: 1 });
+  expect(resolveRunTerminalKey(run)).toBe('failed-tool');
+});
+
 it('background result arrival order cannot turn an earlier success into a later retry', () => {
   const result = countToolSteps([
     { toolCalls: [

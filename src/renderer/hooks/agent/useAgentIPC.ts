@@ -1,3 +1,4 @@
+import { isSessionTurnActiveNow } from '../useSessionTurnActive';
 // useAgentIPC owns send/cancel IPC calls and direct-routing metadata.
 import { useCallback, type MutableRefObject } from 'react';
 import { clearFailedSend, recordFailedSend } from '../../stores/failedSendOutbox';
@@ -236,6 +237,10 @@ function toWorkbenchMetadata(
   if (context.runtimeInput) {
     metadata.runtimeInputMode = context.runtimeInput.mode;
   }
+  if (context.mcpAppSource) {
+    metadata.mcpAppSource = context.mcpAppSource;
+    metadata.memoryTainted = true;
+  }
   if (context.voiceInput) {
     metadata.voiceInput = { ...context.voiceInput };
   }
@@ -322,6 +327,9 @@ export function useAgentIPC({
         async (): Promise<ChatSendDelivery> => {
       const envelope = outboundEnvelope;
       const { content, attachments, context } = envelope;
+      if (context?.mcpAppSource && (!effectiveSessionId || isSessionTurnActiveNow(effectiveSessionId))) {
+        return { outcome: 'failed' };
+      }
       let preflightError = options?.preflightError;
       if (options?.validateRetry) {
         preflightError = await options.validateRetry(effectiveSessionId);
@@ -344,7 +352,7 @@ export function useAgentIPC({
       const swarmAgents = sessionSnapshot?.agents ?? [];
       const directRouting = resolveDirectRouting(envelope, swarmAgents);
 
-      // 读取当前 session 锁定的 design brief（来自 question-form 提交，仅运行时内存态）。
+      // 读取当前 session 锁定的 design brief（仅运行时内存态）。
       // 三条 IPC 路径（direct routing / runtime follow-up / auto）都会在 content 前面 prepend
       // 一段 <system-reminder> 让下一轮 LLM 按 brief 出 artifact，不进 store/DB。
       const sessionDesignBrief = enrichDesignBrief(effectiveSessionId
@@ -599,6 +607,10 @@ export function useAgentIPC({
         }
       };
 
+      if (context?.mcpAppSource && isCurrentSessionProcessing) {
+        return { outcome: 'failed' };
+      }
+
       if (!preflightError && isCurrentSessionProcessing) {
         const voiceCall = await readInstalledVoiceCall();
         // 收成一个「可注入的会话 id」而不是布尔量：后面 payload 直接用它，
@@ -706,6 +718,15 @@ export function useAgentIPC({
         logger.debug('invoke returned');
       } catch (error) {
         logger.error('Agent error', error);
+        if (context?.mcpAppSource && effectiveSessionId) {
+          const store = useSessionStore.getState();
+          if (store.currentSessionId === effectiveSessionId) {
+            store.setMessages(store.messages.filter((message) => message.id !== userMessage.id));
+          }
+          setSessionProcessing(effectiveSessionId, false);
+          useTaskStore.getState().updateSessionState(effectiveSessionId, previousTaskState ?? { status: 'idle' });
+          return { outcome: 'failed' as const };
+        }
         // 撞上上一轮的收尾窗口（agent_complete 已发、流还没关，run 仍占着 session）：
         // 这不是失败，排到下一轮。复用 userMessage.id 当 clientMessageId，上屏去重
         // 会认出它是同一条，不会重复显示。
@@ -766,7 +787,7 @@ export function useAgentIPC({
             ? 'RUN_SESSION_CONFLICT'
             : resolveOfflineSendFailureCode({
                 error: sendFailure,
-                hasAttachments: Boolean(userMessage.attachments?.length),
+                attachments: userMessage.attachments,
                 replaySurface,
                 fallbackCode: SEND_REJECTED_FAILURE_CODE,
               });

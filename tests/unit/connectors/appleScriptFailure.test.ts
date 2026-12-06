@@ -8,6 +8,7 @@ vi.mock('../../../src/host/services/core/configService', () => ({
 }));
 
 import { describeAppleScriptFailure, sharedAppleScriptHandlers } from '../../../src/host/connectors/native/osascript';
+import { NATIVE_APP_NAMES } from '../../../src/host/connectors/native/appNames';
 
 const SCRIPT = 'tell application "Mail"\nset x to every mailbox\nend tell';
 const FORBIDDEN = /osascript|Command failed|tell application|every mailbox/;
@@ -40,6 +41,22 @@ describe('describeAppleScriptFailure', () => {
 
   it('treats ETIMEDOUT code as timeout', () => {
     expect(describeAppleScriptFailure('Mail', Object.assign(new Error('x'), { code: 'ETIMEDOUT' })).code).toBe('timeout');
+  });
+
+  it('names only mailboxes and accounts when Mail cannot get a mailbox, under either label form', () => {
+    const notFound = execError('Mail got an error: Can’t get mailbox "Missing test mailbox". (-1728)');
+    const mail = describeAppleScriptFailure('Mail', notFound);
+    expect(mail.code).toBe('not_found');
+    expect(mail.message).toBe('Mail 找不到指定的邮箱或账户：请在 Mail 应用中检查对应账户和邮箱是否存在。');
+    configState.language = 'en';
+    expect(describeAppleScriptFailure('Mail', notFound).message)
+      .toBe('Mail could not find the requested mailbox or account. Check that the account and mailbox exist in the Mail app.');
+    // The connector page passes the localized app name; it is still the Mail app.
+    configState.language = 'zh';
+    expect(describeAppleScriptFailure(NATIVE_APP_NAMES.mail, notFound).message)
+      .toBe('邮件 找不到指定的邮箱或账户：请在 邮件 应用中检查对应账户和邮箱是否存在。');
+    // Other apps keep the shared sentence.
+    expect(describeAppleScriptFailure('Reminders', notFound).message).toContain('找不到指定的邮箱/账户/日历');
   });
 
   it('adds range and calendar guidance only for Calendar list_events timeouts', () => {

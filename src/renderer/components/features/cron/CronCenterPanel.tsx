@@ -4,7 +4,7 @@
 //   * 定时任务 tab：状态条 → 推荐模板（独立成块）→ 任务列表+详情工作台
 //   * 运行记录 tab：待过目收件箱（本质是运行结果的子集）→ 跨任务执行流（点击看详情）
 // 页首四格状态条是全页状态锚点：数据复用 cronStore.stats（运行中=jobsByStatus.running、
-// 成功率=successRate）+ 收件箱回传的待过目数（与侧栏角标同一琥珀色视觉语言）。
+// 成功率=outcomeSuccessRate，缺省回落 successRate）+ 收件箱回传的待过目数（与侧栏角标同一琥珀色视觉语言）。
 // 布局契约（2026-07-27 UX 收尾 1.4）：页级横向 padding 统一 px-6（PageContent 契约），
 // 状态条卡片走统一卡片语言（rounded-lg border-zinc-800 bg-zinc-900/70）；
 // 底部列表+详情双栏为全 bleed 工作台区，padding 由页内面板自管。
@@ -17,6 +17,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock3, WalletCards } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
+import { CRON_EVENT_TRIGGER } from '@shared/constants/cronEventTrigger';
 import { filterVisibleCronJobs, useCronStore } from '../../../stores/cronStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useI18n } from '../../../hooks/useI18n';
@@ -109,6 +110,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     loadRecentExecutions,
     latestExecutions,
     syncRunningExecutions,
+    syncMailSourceIssues,
   } = useCronStore();
   const [activeTab, setActiveTab] = useState<CronCenterTab>(
     () => (readCronSearchParam('cronTab') === 'runs' ? 'runs' : 'jobs'),
@@ -222,6 +224,24 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
     refresh();
   }, [refresh]);
 
+  const hasEnabledMailJob = jobs.some(({ enabled, schedule }) =>
+    enabled && schedule.type === 'event' && schedule.source === 'connector' && schedule.connector === 'mail',
+  );
+  useEffect(() => {
+    if (activeTab !== 'jobs' || !hasEnabledMailJob) return;
+    let busy = false;
+    const timer = window.setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        await syncMailSourceIssues();
+      } finally {
+        busy = false;
+      }
+    }, CRON_EVENT_TRIGGER.MAIL_POLL_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [activeTab, hasEnabledMailJob, syncMailSourceIssues]);
+
   useEffect(() => {
     let active = true;
     void ipcService
@@ -328,8 +348,9 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
       : cc.budgetSummaryUnlimited.replace('{cost}', formatUsd(unattendedBudgetStatus.currentCost))
     : cc.budgetSummaryUnavailable;
 
+  // Keep the editor backdrop inside Automation so the sidebar remains clickable.
   return (
-    <FullScreenPage testId="cron-center-panel" variant="inline">
+    <FullScreenPage testId="cron-center-panel" variant="inline" className={isEditorOpen ? 'contain-layout' : undefined}>
       <FullScreenPageHeader
         icon={<Clock3 className="h-4 w-4 text-badge-warning" />}
         title={cc.title}
@@ -384,7 +405,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
           />
           <StatusTile
             label={cc.statRate}
-            value={stats ? `${stats.successRate.toFixed(0)}%` : '—'}
+            value={stats ? `${(stats.outcomeSuccessRate ?? stats.successRate).toFixed(0)}%` : '—'}
             testId="cron-status-rate"
           />
         </div>
@@ -491,6 +512,7 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
                   hasRunBudget={selectedExecution ? (allJobs.find((job) => job.id === selectedExecution.jobId)?.maxRunBudget ?? 0) > 0 : false}
                   awaitingRun={selectedExecution ? awaitingByJobId.get(selectedExecution.jobId) ?? null : null}
                   onReviewAwaiting={() => setActiveTab('runs')}
+                  onDeniedReplayed={handleApprovalResolved}
                 />
               </div>
             </div>

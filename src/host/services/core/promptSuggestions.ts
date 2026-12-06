@@ -3,9 +3,13 @@
 // ============================================================================
 
 import { createLogger } from '../infra/logger';
-import { stripTelemetryRecoveryNotice } from '../../../shared/telemetryRecovery';
+import {
+  stripTelemetryRecoveryNotice,
+  stripTelemetryRecoveryNoticeOrResidue,
+} from '../../../shared/telemetryRecovery';
 import { LANGUAGE_NAME, type SessionTitleLanguage } from '../../../shared/sessionTitlePrompt';
 import { HostReasonCode } from '../../../shared/contract/permission';
+import { isRelayedInputMessage } from '../../../shared/contract/message';
 import { isSessionTaskUserDeniedDetail } from '../../../shared/constants/sessionCommandCenter';
 import { USER_DENIED_SUGGESTION_IDS, USER_DENIED_SUGGESTION_SOURCE } from '../../../shared/constants/followUpSuggestions';
 import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
@@ -78,6 +82,7 @@ export interface PromptSuggestion {
 interface SuggestionSourceMessage {
   role: string;
   content?: string;
+  metadata?: object | null;
   toolResults?: ReadonlyArray<{ success: boolean; metadata?: Record<string, unknown> }>;
 }
 
@@ -141,7 +146,8 @@ function reportsOwnTaskDenied(result: ResultLike, ownTasks: ReadonlySet<string>)
 
 function isUserDeniedResult(result: ResultLike, ownTasks: ReadonlySet<string>): boolean {
   if (result.success) return reportsOwnTaskDenied(result, ownTasks);
-  return (result.metadata?.hostReason as { code?: unknown } | undefined)?.code === HostReasonCode.PermissionDeniedByUser;
+  const code = (result.metadata?.hostReason as { code?: unknown } | undefined)?.code;
+  return code === HostReasonCode.PermissionDeniedByUser || code === HostReasonCode.PermissionSkippedAfterUserDenial;
 }
 
 /**
@@ -193,13 +199,17 @@ export async function generateContextSuggestions(
     const labels = TRANSCRIPT_LABEL[language];
     // Extract recent conversation context
     const windowed = messages
-      .filter(m => (m.role === 'user' || m.role === 'assistant') && m.content)
+      // 宿主转交的任务说明/回写通知不当「用户」那一侧的话（建议与禁用词都只看用户原话）
+      .filter(m => (m.role === 'user' || m.role === 'assistant') && m.content && !isRelayedInputMessage(m))
       .slice(-CONTEXT_MESSAGE_LIMIT);
     const recentMessages = windowed
       .map(m => {
         const limit = m.role === 'user' ? USER_MESSAGE_MAX_CHARS : ASSISTANT_MESSAGE_MAX_CHARS;
         const label = m.role === 'user' ? labels.user : labels.assistant;
-        return `${label}: ${stripTelemetryRecoveryNotice(m.content || '').slice(0, limit)}`;
+        const cleaned = m.role === 'user'
+          ? stripTelemetryRecoveryNoticeOrResidue(m.content || '')
+          : stripTelemetryRecoveryNotice(m.content || '');
+        return `${label}: ${cleaned.slice(0, limit)}`;
       })
       .join('\n');
 

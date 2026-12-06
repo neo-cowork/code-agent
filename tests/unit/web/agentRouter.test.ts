@@ -1,3 +1,4 @@
+import { runInitiatingTextProvenanceCases } from './runInitiatingTextProvenance.cases';
 import { foregroundBrainCapCases } from './foregroundBrainCap.cases';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import express from 'express';
@@ -18,6 +19,8 @@ import { handleServerError } from '../../../src/web/middleware/serverErrors';
 import { ProjectSourceTrustError } from '../../../src/host/services/project/projectSourceTrustError';
 import { getAuthService } from '../../../src/host/services/auth/authService';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
+import { getTaskManager } from '../../../src/host/task/TaskManager';
+import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
 import { HostReasonCode, type Message } from '../../../src/shared/contract';
 import { getModelAuthFailureMarker } from '../../../src/host/model/errorClassifier';
 import type { PendingOperation, RunCheckpoint, RunEngineRef, RunOwnerLease } from '../../../src/shared/contract/durableRun';
@@ -33,6 +36,9 @@ import {
   sessionMessagesProjection as sessionMessages,
 } from '../../../src/web/helpers/webSessionStore';
 import { RunRegistry, RunSessionConflictError } from '../../../src/host/runtime/runRegistry';
+import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
+import { resolveRunUserRuleContext } from '../../../src/host/permissions/runPolicySnapshot';
+import { resolveUserRuleOutcomeForTool } from '../../../src/host/permissions/userRuleOutcome';
 import { SteerRejectedError } from '../../../src/host/agent/runtime/conversationRuntime';
 import { QueuedInputRepository } from '../../../src/host/services/core/repositories/QueuedInputRepository';
 import { applySessionDelegationsSchema } from '../../../src/host/services/core/database/schemaSessionDelegations';
@@ -500,6 +506,50 @@ function externalForkContextSource(
 }
 
 describe('createAgentRouter', () => {
+  runInitiatingTextProvenanceCases(async ({ prompt, memoryTainted, delegated, forgedDelegation }) => {
+    const sessionId = 'session-web-provenance';
+    const origin = { delegationId: 'trusted-delegation', actionFingerprint: 'trusted-fingerprint' };
+    const context = {
+      ...(memoryTainted !== undefined ? { memoryTainted } : {}),
+      ...(forgedDelegation ? { delegationOrigin: origin } : {}),
+    };
+    let seen: {
+      initiatingText: string | undefined;
+      trustedDelegation: boolean;
+      outcome: ReturnType<typeof resolveUserRuleOutcomeForTool>;
+    } | undefined;
+    mockRun.mockImplementationOnce(async () => {
+      const runId = mockCreateAgentLoop.mock.calls.at(-1)?.[6]?.runId;
+      seen = {
+        initiatingText: resolveRunUserRuleContext(sessionId, runId).initiatingText,
+        trustedDelegation: Boolean(mockCreateAgentLoop.mock.calls.at(-1)?.[0].delegationOrigin),
+        outcome: resolveUserRuleOutcomeForTool(sessionId, 'WebFetch', {}, runId),
+      };
+    });
+    if (delegated) {
+      mockDb.getDb.mockReturnValue({ prepare: () => ({ get: () => undefined }) } as never);
+      await closeServer();
+      let sendNow: Parameters<NonNullable<Parameters<typeof createAgentRouter>[0]['registerQueuedInputSendNowHook']>>[0] | undefined;
+      await startAgentApi({ registerQueuedInputSendNowHook: (handler) => { sendNow = handler; } });
+      expect(sendNow).toBeDefined();
+      await sendNow!({
+        id: 'queued-provenance', sessionId,
+        envelope: { content: prompt, sessionId, context }, delegationOrigin: origin,
+      }, 'idle');
+    } else {
+      const response = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt, sessionId, context }),
+      });
+      await response.text();
+      expect(response.status).toBe(200);
+    }
+    expect(mockRun).toHaveBeenCalledTimes(1);
+    expect(resolveRunUserRuleContext(sessionId, mockCreateAgentLoop.mock.calls.at(-1)?.[6]?.runId)).toEqual({});
+    if (!seen) throw new Error('AgentLoop did not observe the run context');
+    return seen;
+  });
+
   foregroundBrainCapCases(async ({ prompt, history = [], requestedCap, goal }) => {
     await closeServer();
     sessionMessages.delete('cap-session');
@@ -526,6 +576,64 @@ describe('createAgentRouter', () => {
       logs: logger.info.mock.calls.slice(logStart).map(([message]) => String(message))
         .filter(message => message.startsWith('Foreground brain budget')),
     };
+  });
+
+  it('a new /api/run cancels a previous background task awaiting approval without cancelling unrelated work', async () => {
+    const sessionId = 'background-approval-new-message';
+    const post = () => fetch(`${baseUrl}/api/run`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Summarize the meeting notes', sessionId }),
+    });
+    mockRun.mockResolvedValue(undefined);
+    const first = await post();
+    expect(first.status).toBe(200);
+    await first.text(); // foreground run finalized before its auxiliary task asks
+
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE pending_approvals (id TEXT PRIMARY KEY, kind TEXT, agent_id TEXT, agent_name TEXT,
+      coordinator_id TEXT, payload_json TEXT, status TEXT, submitted_at INTEGER, resolved_at INTEGER, feedback TEXT)`);
+    const repo = new PendingApprovalRepository(db);
+    const events: Array<{ type: string; data: unknown }> = [];
+    const island = new OrchestratorPermissionIsland({
+      getSettings: () => baseSettings as never,
+      isDevModeAutoApproveEnabled: () => false,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      backgroundTaskLane: true,
+      injectedPendingApprovalRepo: repo,
+      onEvent: (event) => events.push(event),
+    });
+    const approval = island.requestPermission({
+      type: 'file_write', tool: 'Write', sessionId, parentToolUseId: 'background-write',
+      forceConfirm: true, details: { path: '/tmp/summary.md' },
+    });
+    const request = island.listPendingRequests()[0]!;
+    expect(db.prepare('SELECT status FROM pending_approvals WHERE id = ?').get(request.id)).toEqual({ status: 'pending' });
+    let cancelled = false;
+    const cancel = vi.fn(async () => { cancelled = true; island.drainPendingPermissions('deny'); });
+    const unrelatedCancel = vi.fn();
+    const manager = getTaskManager();
+    const runs = (manager as unknown as { backgroundRuns: Map<string, unknown> }).backgroundRuns;
+    runs.set('waiting-task', { taskId: 'waiting-task', sessionId, status: 'running', orchestrator: {
+      getPendingPermissionRequests: () => island.listPendingRequests(), cancel,
+    } });
+    runs.set('unrelated-task', { taskId: 'unrelated-task', sessionId, status: 'running', orchestrator: {
+      getPendingPermissionRequests: () => [], cancel: unrelatedCancel,
+    } });
+    try {
+      const second = await post();
+      expect(second.status).toBe(200);
+      await second.text();
+      expect(cancelled).toBe(true);
+      expect(unrelatedCancel).not.toHaveBeenCalled();
+      await expect(approval).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
+      expect(db.prepare('SELECT status, feedback FROM pending_approvals WHERE id = ?').get(request.id))
+        .toEqual({ status: 'rejected', feedback: 'run cancelled' });
+      expect(events).toContainEqual({ type: 'permission_request', data: { ...request, resolved: true } });
+    } finally {
+      island.drainPendingPermissions();
+      runs.delete('waiting-task'); runs.delete('unrelated-task'); db.close();
+    }
   });
 
   it('restores queued modelSpec into the explicit web run body', () => {
@@ -941,6 +1049,84 @@ describe('createAgentRouter', () => {
   // 路径恒空。这里锁死：命中/失败都必须发 routing_resolved，且 requestedAgentId
   // 必须进 AgentLoop config（turnQuality 徽标降级判定用）。
   // --------------------------------------------------------------------------
+  // N-PERM-NL-RULES-K2 返修 r6：桌面聊天走的是本路由（不经 AgentOrchestrator），run 的角色与
+  // 发起话此前在这里从不盖章——真机实跑（realrun-r6/run-1）用户明说了触发短语，WebFetch 仍
+  // 卡在审批上；带角色范围的规则在角色聊天里也不生效。真路由 + 真 PolicyEngine + 真消费端。
+  describe('/api/run 给 run 盖章（角色 + 用户原话），run 结束即清', () => {
+    const PHRASE = '照常发周报';
+
+    async function runAndProbe(body: Record<string, unknown>, probe: (runId: string) => void): Promise<void> {
+      mockRun.mockImplementationOnce(async () => { probe(mockCreateAgentLoop.mock.calls.at(-1)?.[6]?.runId); });
+      const response = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      await response.text();
+      expect(response.status).toBe(200);
+      expect(mockRun).toHaveBeenCalled();
+    }
+
+    beforeEach(() => {
+      resetPolicyEngine();
+      getPolicyEngine().loadUserRules({
+        nlRules: [
+          { behavior: 'preapprove', rule: 'WebFetch', phrases: [PHRASE] },
+          { behavior: 'handback', rule: 'Bash(rm *)', roleId: 'explore' },
+        ],
+      });
+    });
+
+    afterEach(() => {
+      resetPolicyEngine();
+    });
+
+    it('用户在聊天里说了触发短语 → 本轮 WebFetch 免询问；跑完盖章清掉', async () => {
+      const session = 'session-k2-stamp-hit';
+      let during: unknown;
+      await runAndProbe({ prompt: `${PHRASE}，顺便查下官网`, sessionId: session }, (runId) => {
+        during = resolveUserRuleOutcomeForTool(session, 'WebFetch', { url: 'https://example.com' }, runId);
+      });
+      expect(during).toEqual({ kind: 'preapproved', rule: 'WebFetch', phrase: PHRASE });
+      expect(resolveRunUserRuleContext(session, mockCreateAgentLoop.mock.calls.at(-1)?.[6]?.runId)).toEqual({});
+      expect(resolveUserRuleOutcomeForTool(session, 'WebFetch', {})).toEqual({ kind: 'ask', rule: 'WebFetch' });
+    });
+
+    it('用户没说短语 → 回落 ask', async () => {
+      const session = 'session-k2-stamp-miss';
+      let during: unknown;
+      await runAndProbe({ prompt: '查下官网', sessionId: session }, (runId) => {
+        during = resolveUserRuleOutcomeForTool(session, 'WebFetch', {}, runId);
+      });
+      expect(during).toEqual({ kind: 'ask', rule: 'WebFetch' });
+    });
+
+    it('隐藏的系统轮（historyVisibility=meta）即使正文带短语也不算用户说的', async () => {
+      const session = 'session-k2-stamp-meta';
+      let during: unknown;
+      await runAndProbe({ prompt: `计划已批准：${PHRASE}`, sessionId: session, historyVisibility: 'meta' }, (runId) => {
+        during = resolveUserRuleOutcomeForTool(session, 'WebFetch', {}, runId);
+      });
+      expect(during).toEqual({ kind: 'ask', rule: 'WebFetch' });
+    });
+
+    it('带角色范围的规则：与该角色聊天时命中，不选角色的主聊天不命中', async () => {
+      let withRole: unknown;
+      await runAndProbe(
+        { prompt: '清理一下临时文件', sessionId: 'session-k2-stamp-role', context: { preferredAgentId: 'explore' } },
+        (runId) => { withRole = resolveUserRuleOutcomeForTool('session-k2-stamp-role', 'Bash', { command: 'rm /tmp/a.txt' }, runId); },
+      );
+      expect(withRole).toEqual({ kind: 'handback', rule: 'Bash(rm *)' });
+
+      let mainChat: unknown;
+      await runAndProbe(
+        { prompt: '清理一下临时文件', sessionId: 'session-k2-stamp-main' },
+        (runId) => { mainChat = resolveUserRuleOutcomeForTool('session-k2-stamp-main', 'Bash', { command: 'rm /tmp/a.txt' }, runId); },
+      );
+      expect(mainChat).toEqual({ kind: 'none' });
+    });
+  });
+
   describe('/api/run preferredAgentId 路由真相（routing_resolved over SSE）', () => {
     function parseSSEEvent(raw: string, eventName: string): Record<string, unknown> | null {
       const lines = raw.split('\n');
@@ -2554,6 +2740,7 @@ describe('createAgentRouter', () => {
     });
 
     it('remembers cancellation before loop attachment and keeps the session reserved until settlement', async () => {
+      setDbAvailable(true);
       type Agent = Awaited<ReturnType<typeof createCLIAgent>>;
       let releaseAgent!: (agent: Agent) => void;
       const delayedAgent = new Promise<Agent>((resolve) => {
@@ -2596,6 +2783,11 @@ describe('createAgentRouter', () => {
       const response = await responsePromise;
       await response.text();
       await waitForAssertion(() => expect(loop.cancel).toHaveBeenCalledOnce(), 3000);
+      expect(mockDb.addMessage).toHaveBeenCalledWith(
+        'session-s2-pre-attach',
+        expect.objectContaining({ role: 'user', content: 'delayed' }),
+      );
+      expect(mockDb.addMessage).toHaveBeenCalledBefore(loop.cancel);
       expect(loop.run).not.toHaveBeenCalled();
       expect(runRegistry.hasSession('session-s2-pre-attach')).toBe(false);
 
@@ -3055,7 +3247,8 @@ describe('createAgentRouter', () => {
     });
     await response.text();
 
-    expect(mockBroadcastSSE.mock.calls).toEqual([
+    const sessionEvents = mockBroadcastSSE.mock.calls.filter(([channel]) => channel !== 'agent:event');
+    expect(sessionEvents).toEqual([
       ['session:updated', {
         sessionId: 'session-new-title-events',
         updates: { status: 'running', updatedAt: expect.any(Number) },

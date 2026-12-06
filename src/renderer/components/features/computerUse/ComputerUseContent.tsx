@@ -27,7 +27,7 @@ import {
   type NativePermissionStatus,
 } from '../../../services/nativeDesktop';
 import { useLiveAgentPointer } from '../../../hooks/useLiveAgentPointer';
-import type { AgentPointerEvent } from '@shared/contract/desktop';
+import { SYSTEM_EVENTS_NOT_GRANTED, type AgentPointerEvent } from '@shared/contract/desktop';
 import {
   buildComputerUseTargets,
   buildRecentComputerUseAction,
@@ -379,9 +379,13 @@ export const ComputerUseContent: React.FC = () => {
     setSelectedTargetApp(targets[0].appName);
   }, [selectedTargetApp, targets]);
 
+  const windowReadCode = observation?.snapshot?.windowReadCode;
   useEffect(() => {
     void loadElements(selectedTargetApp);
-  }, [loadElements, selectedTargetApp]);
+  }, [loadElements, selectedTargetApp, windowReadCode]);
+
+  const windowReadSkipped = (elementsResult ? elementsResult.metadata?.windowReadCode : windowReadCode)
+    === SYSTEM_EVENTS_NOT_GRANTED;
 
   const actionSummary = useMemo(() => buildRecentComputerUseAction(surface, language), [surface, language]);
   const elementCandidates = useMemo(
@@ -611,6 +615,7 @@ export const ComputerUseContent: React.FC = () => {
                   elementCount={metadataElementCount ?? elementCandidates.length}
                   elementsLoading={elementsLoading}
                   elementsError={elementsError}
+                  windowReadSkipped={windowReadSkipped}
                   axQuality={axQuality}
                   onReloadElements={() => void loadElements(selectedTargetApp)}
                 />

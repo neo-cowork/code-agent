@@ -197,6 +197,16 @@ describe('rows outside the failure-message branch', () => {
     expect(screen.getByTestId('task-record-raw-error').textContent).toBe('rm: cannot remove export.csv');
   });
 
+  it.each([['zh', '未完成', '失败'], ['en', 'Incomplete', 'Failed']] as const)('%s: a delete that left the file behind badges %s, other failures keep %s', (language, incomplete, failed) => {
+    renderRow(failedTask('删除没有成功，文件还在', language, {
+      failure: { message: '删除没有成功，文件还在', reason: BACKGROUND_TASK_DELETE_INCOMPLETE },
+    }), language);
+    expect(screen.getByTestId('task-record-status').textContent).toBe(incomplete);
+    cleanup();
+    renderRow(failedTask(TYPE_ERROR, language), language);
+    expect(screen.getByTestId('task-record-status').textContent).toBe(failed);
+  });
+
   it('completed and running rows show neither line', () => {
     for (const status of ['completed', 'running'] as const) {
       renderRow(failedTask('unused', 'zh', { status, failure: undefined, summary: '对比两份报价' }), 'zh');

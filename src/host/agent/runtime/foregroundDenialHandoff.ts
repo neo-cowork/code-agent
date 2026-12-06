@@ -7,7 +7,8 @@ import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../shared/telemetryRecovery';
 import { resolveAgent } from '../agentRegistry';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
-import { buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
+import { bouncedExcelCallsNote, buildDelegatedTaskPrompt } from '../../services/commandCenter/delegationGuidance';
+import { resolveSessionTaskResultLocale } from '../../services/commandCenter/sessionTaskResultLocale';
 import { createLogger } from '../../services/infra/logger';
 import { isBashToolName } from '../../tools/toolNames';
 import { createToolExecutionLedger } from '../../tools/toolExecutionLedger';
@@ -21,6 +22,7 @@ import type { RuntimeContext } from './runtimeContext';
 import { getToolAttemptTrace } from './toolAttemptTrace';
 import {
   backgroundHandoffUserSentence,
+  backgroundStillRunningUserSentence,
   canHandOffToBackground,
   deniedToolFinalReply,
   deniedToolRetryGuidance,
@@ -145,40 +147,153 @@ function delegationWorkspace(ctx: RuntimeContext): Pick<ToolContext, 'workspace'
   return { workspace: workspaceScope.primaryRoot, workspaceScope };
 }
 
-/** 任务名最长 24 个码点。 */
 const HANDOFF_TITLE_MAX_CODE_POINTS = 24;
-const SENTENCE_ENDINGS = new Set(['。', '！', '？', '!', '?']);
+const HANDOFF_FILLER = /^(?:(?:请先|请|麻烦|帮我|帮忙|先|在前台)\s*|(?:please|can you|could you|help me)\b\s*[,，]?\s*)+/i;
+const PATH_PREFIX = String.raw`(?:https?://|[~.]/|[a-z]:\\|/)`;
+const HANDOFF_PATH = new RegExp(
+  String.raw`(?<![\p{Script=Latin}\d/])(?:(?:at|in|from|to|under) )?` +
+  String.raw`(?:(["'\x60])${PATH_PREFIX}[^"'\x60]+\1|${PATH_PREFIX}[^\s"'\x60“”‘’<>()\[\]{}，、；：。！？,;!?]*)`,
+  'giu',
+);
+const CJK_SPACE = /(?<=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]) (?=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}])/gu;
+const CJK_CHARACTER = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u;
+const LATIN_CHARACTER = /\p{sc=Latin}/u;
+const HANDOFF_WORDS = new Intl.Segmenter('zh', { granularity: 'word' });
+const SHORT_NAME_MAX_COMPACT = 4;
+const SHORT_NAME_MAX_LATIN = 24;
+const ENGLISH_OBJECT_END = /\b(?:to|at|from|in|under|into|on|with|of|for|before|after|then|and|exists?|contains?)\b/i;
+const ENGLISH_FILLER_WORD = /^(?:a|an|the|this|that|my|your|it|if|whether)$/i;
+
+const RESUME_TOKEN = /(?:好了|好的|可以了|继续吧?|接着|弄好了|登好了|(?:我已经|我|已经)?登录(?:好了|了)|搞定|完成了|\b(?:ok|okay|(?:i['’]m\s+)?done|(?:please\s+)?continue|go\s+on|carry\s+on|resume|ready|i['’]m\s+in|logged\s+in|signed\s+in)\b)/giu;
+const RESUME_PUNCTUATION = /[\s\p{P}]/gu;
+
+function isShortResumeReply(userText: string): boolean {
+  const text = userText.trim();
+  if (text.search(HANDOFF_PATH) !== -1) return false;
+
+  const compactText = text.replace(RESUME_PUNCTUATION, '');
+  // A standalone acknowledgement can answer the parked browser's wait.
+  if (compactText === '好' || compactText === '嗯') return true;
+
+  const compactLength = [...compactText].length;
+  if (compactLength === 0 || text.replace(RESUME_TOKEN, '').replace(RESUME_PUNCTUATION, '') !== '') return false;
+  if (compactLength <= 20) return true;
+
+  const wordCount = text.match(/\p{sc=Latin}+(?:['’]\p{sc=Latin}+)*/gu)?.length ?? 0;
+  return !CJK_CHARACTER.test(text) && wordCount <= 8;
+}
+
+function fallbackHandoffName(): string {
+  return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
+}
+
+function handoffTitle(userText: string): string {
+  const text = userText.replace(/\s+/g, ' ').replace(HANDOFF_PATH, ' ').replace(/ +/g, ' ').trim();
+  const sentenceEnd = text.search(/[。！？!?]/u);
+  const sentence = sentenceEnd > 0 ? text.slice(0, sentenceEnd) : text;
+  const cleaned = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
+  const chars = Array.from(cleaned);
+  let title = cleaned;
+  if (chars.length > HANDOFF_TITLE_MAX_CODE_POINTS) {
+    const prefix = chars.slice(0, HANDOFF_TITLE_MAX_CODE_POINTS).join('');
+    const clause = prefix.search(/[，、；：,;:][^，、；：,;:]*$/u);
+    if (clause > 0) {
+      title = prefix.slice(0, clause);
+    } else if (!LATIN_CHARACTER.test(prefix)) {
+      title = prefix;
+    } else if (CJK_CHARACTER.test(prefix)) {
+      // Mixed-language requests do not require spaces around Latin words.
+      const segment = HANDOFF_WORDS.segment(cleaned).containing(prefix.length);
+      title = segment?.isWordLike && segment.index < prefix.length && LATIN_CHARACTER.test(segment.segment)
+        ? prefix.slice(0, segment.index)
+        : prefix;
+    } else {
+      const boundary = chars[HANDOFF_TITLE_MAX_CODE_POINTS] === ' ' ? prefix.length : prefix.lastIndexOf(' ');
+      title = boundary > 0 ? prefix.slice(0, boundary) : '';
+    }
+  }
+  return title.replace(/[\s\p{P}~]+$/u, '') || fallbackHandoffName();
+}
+
+/** Feed the delegate normalizer whole action and object words within its word and character limits. */
+function compactHandoffShortName(text: string): string {
+  const phrase = text.replace(HANDOFF_PATH, ' ').split(/[，、；：。！？,;!?]/u, 1)[0].trim();
+  if (/^\p{sc=Han}/u.test(phrase)) {
+    const objectFirst = /^[把将]/u.test(phrase);
+    const clause = phrase.replace(/^[把将]\s*/u, '').split(/(?:是否|并且?|然后)/u, 1)[0];
+    const words = Array.from(HANDOFF_WORDS.segment(clause))
+      .filter(({ isWordLike, segment }) => isWordLike && /^\p{sc=Han}+$/u.test(segment) && !/^[的了我你]$/u.test(segment))
+      .map(({ segment }) => segment);
+    const actionEdge = objectFirst ? words.reverse() : words;
+    let action = actionEdge.shift() ?? '';
+    if (action.length === 1 && actionEdge.length > 1 && actionEdge[0].length === 1) {
+      const adjacent = actionEdge.shift();
+      action = objectFirst ? adjacent + action : action + adjacent;
+    }
+    const object = objectFirst ? actionEdge[0] : actionEdge.at(-1);
+    const pair = action + (object ?? '');
+    if (Array.from(pair).length <= SHORT_NAME_MAX_COMPACT && pair.length >= 2) return pair;
+    return action.length >= 2 && Array.from(action).length <= SHORT_NAME_MAX_COMPACT ? action : '';
+  }
+
+  const clause = phrase.split(ENGLISH_OBJECT_END, 1)[0];
+  const [action, ...objects] = Array.from(HANDOFF_WORDS.segment(clause))
+    .map(({ segment }) => segment.match(/^[\p{sc=Latin}\p{N}]+/u)?.[0])
+    .filter((word): word is string => !!word && !ENGLISH_FILLER_WORD.test(word));
+  if (!action) return '';
+  const object = objects.at(-1) ?? '';
+  const pair = `${action} ${object}`.trimEnd();
+  if (action.length + object.length > SHORT_NAME_MAX_COMPACT && Array.from(pair).length <= SHORT_NAME_MAX_LATIN) return pair;
+  return action.length >= 2 && Array.from(action).length <= SHORT_NAME_MAX_LATIN ? action : '';
+}
+
+function handoffShortName(calls: readonly ToolCall[], title: string): string {
+  for (const call of calls) {
+    const value = call.arguments?.description;
+    const description = typeof value === 'string' ? value.trim() : '';
+    if (description && description.replace(/\s+/g, '') !== '交接') {
+      const name = compactHandoffShortName(description);
+      if (name) return name;
+    }
+  }
+  const name = compactHandoffShortName(title);
+  return name && name !== '交接' ? name : fallbackHandoffName();
+}
+
+interface HandoffTurnResult {
+  toolCallId: string;
+  /** The same deliverable was already running, so this turn did not start another copy. */
+  stillRunning: boolean;
+}
+
+function sessionTaskOutcome(result: { ok: boolean; meta?: Record<string, unknown> }): string | undefined {
+  const sessionTask = result.meta?.sessionTask;
+  if (!result.ok || !sessionTask || typeof sessionTask !== 'object') return undefined;
+  const outcome = (sessionTask as { outcome?: unknown }).outcome;
+  return typeof outcome === 'string' ? outcome : undefined;
+}
+
+/** An Excel availability check: every other ExcelAutomate operation already checks this itself. */
+function isExcelAvailabilityCheck(args: Record<string, unknown>): boolean {
+  return args.action === 'automate' && args.operation === 'check';
+}
 
 /**
- * 任务名取用户原话的第一句，折叠空白；第一句长过 24 个码点才按 24 截。
- * 「明天上午 9 点提醒我交报告。请用 Bash 工具…」按 24 截是「…请用 Bash 工」：半截词，
- * 还把用户点名的工具带进了任务名。
+ * The bounced ExcelAutomate calls ride along verbatim so the task does them instead of re-planning;
+ * a bounced availability check does not, it would only put a second card in front of the real step.
  */
-function handoffTitle(userText: string): string {
-  const chars = Array.from(userText.replace(/\s+/g, ' ').trim());
-  const firstSentenceEnd = chars.findIndex((char) => SENTENCE_ENDINGS.has(char));
-  const cut = firstSentenceEnd > 0 && firstSentenceEnd < HANDOFF_TITLE_MAX_CODE_POINTS
-    ? firstSentenceEnd
-    : HANDOFF_TITLE_MAX_CODE_POINTS;
-  return chars.slice(0, cut).join('').trimEnd() || 'Background task';
+function bouncedExcelNote(calls: readonly ToolCall[]): string {
+  const excel = calls
+    .filter((call) => resolveToolAlias(call.name).toLowerCase() === 'excelautomate')
+    .map((call) => call.arguments ?? {});
+  return excel.length > 0 ? bouncedExcelCallsNote(excel.filter((args) => !isExcelAvailabilityCheck(args))) : '';
 }
 
 /** Returns the task's toolCallId (the key its background row carries) when the handoff succeeded. */
-async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefined> {
+async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly ToolCall[]): Promise<HandoffTurnResult | undefined> {
   const userText = verbatimUserRequest(ctx);
   const turnId = turnKey(ctx);
-  const title = handoffTitle(userText);
   const stableKey = `fg-handoff:${ctx.sessionId}:${turnId}`;
-  const args: Record<string, unknown> = {
-    title,
-    short_name: '交接',
-    lane_key: stableKey,
-    submission_key: stableKey,
-    prompt: buildDelegatedTaskPrompt(userText, userText),
-    // 槽位已满时排队。主机交接后面没有模型轮次去转述「排队 / 替换 / 暂不创建」，
-    // 那条提问没人答时不建任务，却照样以 ok 收尾。
-    queue_when_full: true,
-  };
   const delegatedWorkspace = delegationWorkspace(ctx);
   const toolContext: ToolContext = {
     sessionId: ctx.sessionId,
@@ -192,6 +307,7 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefine
     emit: (event) => ctx.onEvent(event),
     currentToolCallId: `host-handoff:${turnId}`,
     foregroundToolFace: ctx.foregroundToolFace,
+    foregroundAutoMcpServerIds: ctx.foregroundAutoMcpServerIds,
     allowedToolNames: ctx.allowedToolNames,
     // 与 toolExecutionEngine 的生产调用同形：工作台收窄范围与结构化意图必须随交接下传，
     // 否则后台任务拿到无限制工具面，能调用户没选的连接器 / MCP。
@@ -199,6 +315,36 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefine
     executionIntent: ctx.executionIntent,
   };
   try {
+    // Only a handoff with a workspace can spawn, and loading the registry initializes the browser pool.
+    const parked = delegatedWorkspace.workspaceScope
+      ? (await import('../../services/surfaceExecution/keptBrowserRegistry')).getKeptBrowserRegistry().getParkedAlive(ctx.sessionId)
+      : null;
+    let earlierRequest = '';
+    let plan = userText;
+    if (parked && isShortResumeReply(userText)) {
+      const earlier = ctx.messages.findLast((message) => (
+        message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp < parked.keptAt
+      ));
+      earlierRequest = stripTelemetryRecoveryNoticeOrResidue(extractUserRequest(earlier?.content ?? '')).trim();
+      plan += '\n\nThe user is continuing the earlier browser task. Neo kept its browser window open for them on '
+        + `${JSON.stringify(parked.title)} <${parked.url}>. Read that page with browser actions (the window is reused) `
+        + 'and finish the earlier request from what it shows now. Do not navigate again and do not fetch the page '
+        + 'with shell commands or any other way.';
+    } else if (parked) {
+      logger.info('Parked browser window not attached: new request', { sessionId: ctx.sessionId });
+    }
+    plan += bouncedExcelNote(handedOffCalls);
+    const title = handoffTitle(earlierRequest || userText);
+    const args: Record<string, unknown> = {
+      title,
+      short_name: handoffShortName(handedOffCalls, title),
+      lane_key: stableKey,
+      submission_key: stableKey,
+      prompt: buildDelegatedTaskPrompt(plan, earlierRequest ? `${earlierRequest}\n\n${userText}` : userText),
+      // 槽位已满时排队。主机交接后面没有模型轮次去转述「排队 / 替换 / 暂不创建」，
+      // 那条提问没人答时不建任务，却照样以 ok 收尾。
+      queue_when_full: true,
+    };
     // Dynamic: TaskManager imports AgentOrchestrator, which must not cycle back while this module loads.
     const { executeDelegateTask } = await import('../../tools/modules/commandCenter/sessionCommandCenter');
     const { getSessionCommandCenter } = await import('../../services/commandCenter/sessionCommandCenter');
@@ -207,7 +353,8 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefine
     // 真有这次交接的任务、而且还在跑或还在排队，才能对用户说「交给后台任务了」。
     const handedOff = getSessionCommandCenter().list(ctx.sessionId)
       .some((task) => task.submissionKey === stableKey && (task.status === 'running' || task.status === 'queued'));
-    if (!result.ok || !handedOff) {
+    const stillRunning = !handedOff && sessionTaskOutcome(result) === 'reused';
+    if (!result.ok || (!handedOff && !stillRunning)) {
       logger.warn('Foreground denial handoff failed', {
         sessionId: ctx.sessionId,
         turnId,
@@ -228,8 +375,8 @@ async function handOffInThisTurn(ctx: RuntimeContext): Promise<string | undefine
     });
     ledger.begin();
     ledger.complete('success');
-    logger.info('Foreground denial handed off in the same turn', { sessionId: ctx.sessionId, turnId });
-    return toolContext.currentToolCallId;
+    logger.info('Foreground denial handed off in the same turn', { sessionId: ctx.sessionId, turnId, stillRunning });
+    return { toolCallId: toolContext.currentToolCallId ?? `host-handoff:${turnId}`, stillRunning };
   } catch (error) {
     logger.warn('Foreground denial handoff failed', {
       sessionId: ctx.sessionId,
@@ -275,20 +422,30 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   const eligible = deniedToolCalls.filter((call) => isHandoffEligible(ctx, call, planModeActive));
   if (eligible.length > 0 && !alreadyAttempted(ctx)) {
     markAttempted(ctx);
-    const handoffToolCallId = await handOffInThisTurn(ctx);
-    if (handoffToolCallId) {
+    const handoff = await handOffInThisTurn(ctx, eligible);
+    if (handoff) {
       // The whole request went to the background task: the handed-off calls and their same-batch
       // siblings (skipped, not themselves denied) are both "handed off". Other denials keep their code.
       const handedOffIds = new Set(toolCalls
         .filter((call) => !deniedIds.has(call.id) || eligible.includes(call))
         .map((call) => call.id));
-      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoffToolCallId);
-      await emitAssistantClose(ctx, contextAssembly, response, backgroundHandoffUserSentence(ctx));
+      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoff.toolCallId);
+      await emitAssistantClose(
+        ctx,
+        contextAssembly,
+        response,
+        handoff.stillRunning ? backgroundStillRunningUserSentence(ctx) : backgroundHandoffUserSentence(ctx),
+      );
       return 'break';
     }
   }
 
   guard.toolCallRetryCount++;
+  const blockedByPlanOrRole = ctx.foregroundToolFace === true && deniedToolCalls.every((call) => (
+    Boolean(ctx.control && isWriteBlockedDuringPlanExitFallback(ctx, planModeActive, call))
+    || isRoleBoundaryDenial(ctx, call.name)
+  ));
+  const nonHandoffCtx: RuntimeContext = blockedByPlanOrRole ? { ...ctx, foregroundToolFace: false } : ctx;
   const requested = userRequestedExecution(inabilityGatePrompt(ctx) || verbatimUserRequest(ctx));
   const shellDenial = describeDeniedShellCalls(ctx, deniedToolCalls);
   contextAssembly.injectSystemMessage(
@@ -296,7 +453,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
       '<tool-run-policy>',
       ...(ctx.foregroundToolFace ? (requested ? ['The previous call was NOT run.'] : [])
         : [`${requested ? 'The previous call was NOT run. ' : ''}Internal call identifiers, not user-facing wording: ${Array.from(new Set(deniedToolCalls.filter((call) => !isBashToolName(call.name)).map((call) => call.name))).join(', ')}.`]),
-      deniedToolRetryGuidance(ctx),
+      blockedByPlanOrRole ? deniedToolRetryGuidance(nonHandoffCtx) : deniedToolRetryGuidance(ctx),
       ...(shellDenial ? [shellDenial.guidance] : []),
       '</tool-run-policy>',
     ].join('\n'),
@@ -304,7 +461,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
   );
   await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds);
   if (guard.toolCallRetryCount > ctx.maxToolCallRetries) {
-    await emitAssistantClose(ctx, contextAssembly, response, deniedToolFinalReply(ctx));
+    await emitAssistantClose(ctx, contextAssembly, response, blockedByPlanOrRole ? deniedToolFinalReply(nonHandoffCtx) : deniedToolFinalReply(ctx));
     return 'break';
   }
   return 'continue';

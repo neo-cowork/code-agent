@@ -239,6 +239,7 @@ export interface RoleWakeResult {
   summary?: string;
   /** advance 升级为 goal run 时的终态（met/aborted）；未升级则缺省（P4，内部文档） */
   advanceGoalStatus?: 'met' | 'aborted';
+  advanceGoalPauseReason?: 'anti_spin';
   /** 为什么值得打扰用户（suggest/report；解析自 <rationale>，缺失不编） */
   rationale?: string;
   /** 依据：会话/文件/记忆条目引用（可为空） */

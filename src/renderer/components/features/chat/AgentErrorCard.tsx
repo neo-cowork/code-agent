@@ -19,7 +19,8 @@ import { AlertTriangle, Copy, KeyRound, MessageSquarePlus, RotateCcw, SwitchCame
 import type { AgentErrorCategory, AgentErrorMetadata } from '@shared/contract';
 import type { AgentErrorRunInfo } from '@shared/contract/trace';
 import { useI18n } from '../../../hooks/useI18n';
-import type { Translations } from '../../../i18n';
+import type { Language, Translations } from '../../../i18n';
+import { formatProviderDiagnosticLabel, resolveProviderIdLabel, type ProviderDisplayNames } from '../../../i18n/providerDisplay';
 import { toast } from '../../../hooks/useToast';
 import { useAppStore } from '../../../stores/appStore';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
@@ -89,10 +90,12 @@ function buildTechnicalItems(
   error: AgentErrorMetadata,
   t: Translations,
   includeModel: boolean,
+  language: Language,
+  providerNames: ProviderDisplayNames,
 ): string[] {
   const items: string[] = [];
   if (includeModel && error.modelId) items.push(`${t.agentError.details.model} ${error.modelId}`);
-  if (error.provider) items.push(`${t.agentError.details.provider} ${error.provider}`);
+  if (error.provider) items.push(`${t.agentError.details.provider} ${resolveProviderIdLabel(error.provider, providerNames, language)}`);
   if (error.code) items.push(`${t.agentError.details.code} ${error.code}`);
   if (error.httpStatus) items.push(`${t.agentError.details.httpStatus} ${error.httpStatus}`);
   if (error.traceId) items.push(`${t.agentError.details.traceId} ${error.traceId}`);
@@ -163,8 +166,10 @@ export function buildAgentErrorReport(args: {
   suggestion: string;
   sessionId?: string;
   t: Translations;
+  language: Language;
+  providerNames: ProviderDisplayNames;
 }): string {
-  const { error, title, suggestion, sessionId, t } = args;
+  const { error, title, suggestion, sessionId, t, language, providerNames } = args;
   if (error.envAssist) return '';
   const labels = t.agentError.report;
   const lines: string[] = [
@@ -178,7 +183,8 @@ export function buildAgentErrorReport(args: {
   if (error.traceId) lines.push(`${labels.traceId}: ${error.traceId}`);
   if (sessionId) lines.push(`${labels.sessionId}: ${sessionId}`);
   if (error.modelId) {
-    lines.push(`${labels.model}: ${error.provider ? `${error.provider} / ${error.modelId}` : error.modelId}`);
+    const provider = error.provider ? formatProviderDiagnosticLabel(error.provider, providerNames, language) : null;
+    lines.push(`${labels.model}: ${provider ? `${provider} / ${error.modelId}` : error.modelId}`);
   }
   lines.push(`${labels.timestamp}: ${new Date(error.timestamp).toISOString()}`);
   lines.push(`${labels.raw}: ${error.rawMessage}`);
@@ -202,6 +208,7 @@ const AgentErrorCard: React.FC<{
   const { t, language } = useI18n();
   const { title, suggestion } = resolveAgentErrorCopy(error, t, language === 'zh' ? 'zh-CN' : 'en-US');
   const developerMode = useAppStore((state) => state.developerMode);
+  const providerNames = useAppStore((state) => state.providerDisplayNames);
   // 运行中禁用重试，避免并发重发把正在跑的轮次搞乱
   const isRunning = useSessionStore((s) => (sessionId ? s.runningSessionIds.has(sessionId) : false));
 
@@ -224,14 +231,14 @@ const AgentErrorCard: React.FC<{
   }, []);
 
   const handleCopyReport = useCallback(async () => {
-    const report = buildAgentErrorReport({ error, title, suggestion, sessionId, t });
+    const report = buildAgentErrorReport({ error, title, suggestion, sessionId, t, language, providerNames });
     try {
       await navigator.clipboard.writeText(report);
       toast.success(t.agentError.actions.copied);
     } catch {
       toast.error(t.agentError.actions.copyFailed);
     }
-  }, [error, title, suggestion, sessionId, t]);
+  }, [error, title, suggestion, sessionId, t, language, providerNames]);
 
   // 技术详情（模型名/错误码/HTTP/Trace ID/复制报告）只对开发者模式露出；goalAbort
   // 连开发者模式也整组隐藏（goal 中止卡只保留可执行出口）。
@@ -239,7 +246,7 @@ const AgentErrorCard: React.FC<{
   const ranOnModel = showTechnicalDetails && error.modelId
     ? `${t.agentError.details.model} ${error.modelId}`
     : null;
-  const technicalItems = showTechnicalDetails ? buildTechnicalItems(error, t, false) : [];
+  const technicalItems = showTechnicalDetails ? buildTechnicalItems(error, t, false, language, providerNames) : [];
   const repeatNotice = buildRepeatNotice(run, error.category, t);
   const readableProviderReason = error.category === 'generic' && !error.goalAbort
     ? extractReadableProviderReason(error.rawMessage, language)
@@ -382,9 +389,10 @@ const RateLimitedErrorLine: React.FC<{
 }> = ({ error, messageId, sessionId, run, lastFailure }) => {
   const { t, language } = useI18n();
   const developerMode = useAppStore((state) => state.developerMode);
+  const providerNames = useAppStore((state) => state.providerDisplayNames);
   const isRunning = useSessionStore((state) => (sessionId ? state.runningSessionIds.has(sessionId) : false));
   const { title, suggestion } = resolveAgentErrorCopy(error, t, language === 'zh' ? 'zh-CN' : 'en-US');
-  const technicalItems = buildTechnicalItems(error, t, true);
+  const technicalItems = buildTechnicalItems(error, t, true, language, providerNames);
   const showDeveloperDetails = developerMode && !error.goalAbort;
   const repeatNotice = buildRepeatNotice(run, error.category, t);
 
@@ -393,14 +401,14 @@ const RateLimitedErrorLine: React.FC<{
   }, [messageId]);
 
   const handleCopyReport = useCallback(async () => {
-    const report = buildAgentErrorReport({ error, title, suggestion, sessionId, t });
+    const report = buildAgentErrorReport({ error, title, suggestion, sessionId, t, language, providerNames });
     try {
       await navigator.clipboard.writeText(report);
       toast.success(t.agentError.actions.copied);
     } catch {
       toast.error(t.agentError.actions.copyFailed);
     }
-  }, [error, title, suggestion, sessionId, t]);
+  }, [error, title, suggestion, sessionId, t, language, providerNames]);
 
   return (
     <div

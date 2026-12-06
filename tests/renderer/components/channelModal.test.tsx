@@ -8,6 +8,7 @@ import { ChannelModal } from '../../../src/renderer/components/features/settings
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { CHANNEL_CREDENTIAL_PLACEHOLDER } from '../../../src/shared/constants/channelCredentials';
 
 const channelsText = zh.settings.channels;
 const enChannelsText = en.settings.channels;
@@ -344,10 +345,11 @@ describe('ChannelModal (Modal primitive 迁移验证)', () => {
 
 describe('ChannelModal 按钮固定在 Modal footer（N-CHANNEL-MODAL-ADD-BUTTON-REACHABLE）', () => {
   const editAccounts = {
-    'http-api': { type: 'http-api', apiKey: 'k' },
-    feishu: { type: 'feishu', appId: 'cli_x', appSecret: 's' },
-    telegram: { type: 'telegram', botToken: '123:abc' },
+    'http-api': { type: 'http-api', apiKey: CHANNEL_CREDENTIAL_PLACEHOLDER },
+    feishu: { type: 'feishu', appId: 'cli_x', appSecret: CHANNEL_CREDENTIAL_PLACEHOLDER },
+    telegram: { type: 'telegram', botToken: CHANNEL_CREDENTIAL_PLACEHOLDER },
   } as const;
+  const credentialFields = { 'http-api': 'apiKey', feishu: 'appSecret', telegram: 'botToken' } as const;
   const fillAdd = (type: 'http-api' | 'feishu' | 'telegram') => {
     fireEvent.change(screen.getAllByRole('combobox')[0]!, { target: { value: type } });
     fireEvent.change(screen.getByPlaceholderText(channelsText.modal.namePlaceholder), {
@@ -406,8 +408,14 @@ describe('ChannelModal 按钮固定在 Modal footer（N-CHANNEL-MODAL-ADD-BUTTON
         />
       );
       const submit = expectPinned(channelsText.actions.save);
+      const credential = screen.getByPlaceholderText<HTMLInputElement>(channelsText.modal.credentialSet);
+      expect(credential.value).toBe('');
+      expect(screen.getByRole('dialog').innerHTML).not.toContain(CHANNEL_CREDENTIAL_PLACEHOLDER);
       fireEvent.click(submit);
       expect(onSave).toHaveBeenCalledTimes(1);
+      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+        config: expect.objectContaining({ [credentialFields[type]]: '' }),
+      }));
     });
   }
 

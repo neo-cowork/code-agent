@@ -47,9 +47,13 @@ mod quit_flow_tests;
 mod quit_dialog_i18n;
 mod resident_host;
 mod resident_host_windows;
+mod stale_port;
 mod traffic_lights;
 mod webserver_exit;
 mod webserver_supervise;
+pub(crate) use stale_port::{
+    command_line_contains_path as command_line_contains_data_dir, stale_web_server_port_holders,
+};
 
 use appshots::{
     appshots_hotkey_status, appshots_last_front_app, appshots_read_image_data_url,
@@ -588,31 +592,6 @@ fn claimed_windows_orphans(
         .collect()
 }
 
-/// `command_line` 里是否精确带着 `data_dir` 这个路径段——数据目录后面必须
-/// 紧跟路径分隔符、引号或直接是命令行结尾，不能是任意前缀命中。防止
-/// `...code-agent.dev` 被 `...code-agent.dev2` 这种前缀撞上（错题本：
-/// pkill 前缀互相命中的同一类坑，这里换成了精确路径匹配版本）。
-fn command_line_contains_data_dir(command_line: &str, data_dir: &str) -> bool {
-    if data_dir.is_empty() {
-        return false;
-    }
-    let mut search_from = 0;
-    while let Some(offset) = command_line[search_from..].find(data_dir) {
-        let match_start = search_from + offset;
-        let match_end = match_start + data_dir.len();
-        let boundary_ok = command_line[match_end..]
-            .chars()
-            .next()
-            .map(|next_char| matches!(next_char, '\\' | '/' | '"' | '\'' | ' '))
-            .unwrap_or(true); // 数据目录就是命令行的结尾
-        if boundary_ok {
-            return true;
-        }
-        search_from = match_start + 1;
-    }
-    false
-}
-
 /// 解析 `tasklist /FI "PID eq N" /FO CSV /NH` 的一行：
 /// `"image.exe","1234","Console","1","1,234 K"`。字段两侧带引号；/FI 已经
 /// 按 pid 过滤，直接取第一个字段去掉引号即可，不需要完整 CSV 语法解析器
@@ -813,8 +792,9 @@ fn capture_windows_process_claims(_app: &tauri::AppHandle) {}
 mod windows_process_reap_tests {
     use super::{
         claimed_windows_orphans, command_line_contains_data_dir, parse_tasklist_csv_image_name,
-        parse_windows_netstat_port_holders, ClaimedWindowsProcess,
+        ClaimedWindowsProcess,
     };
+    use crate::stale_port::parse_windows_netstat_port_holders;
 
     const OUR_DATA_DIR: &str = r"C:\Users\x\AppData\Local\com.linchen.code-agent.dev";
     const OUR_CMDLINE: &str = r#""C:\Program Files\...\msedgewebview2.exe" --user-data-dir="C:\Users\x\AppData\Local\com.linchen.code-agent.dev\EBWebView""#;
@@ -1188,119 +1168,6 @@ fn now_millis_string() -> String {
 
 fn path_to_string(path: &Path) -> String {
     path.to_string_lossy().to_string()
-}
-
-fn parse_port_holder_pids(output: &str, current_pid: u32) -> Vec<u32> {
-    let mut seen = HashSet::new();
-    output
-        .lines()
-        .filter_map(|line| line.trim().parse::<u32>().ok())
-        .filter(|pid| *pid != current_pid)
-        .filter(|pid| seen.insert(*pid))
-        .collect()
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn stale_web_server_port_holders(port: u16) -> Result<Vec<u32>, String> {
-    let output = Command::new("lsof")
-        .args(["-ti", &format!("tcp:{port}")])
-        .output()
-        .map_err(|error| format!("Failed to inspect localhost:{port}: {error}"))?;
-
-    if !output.status.success() && output.stdout.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(parse_port_holder_pids(&stdout, std::process::id()))
-}
-
-/// 解析 `netstat -ano -p TCP` 的一行，取「本地地址」端口等于 `port` 的行
-/// 的 PID（最后一个空白分隔字段——TCP 行末尾就是 PID）。只匹配本地地址
-/// 端口，天然排除只是「连到这个端口」的客户端连接（它们的本地地址端口
-/// 是临时端口，不等于 `port`）；不依赖 State 列的 LISTENING 文案，规避
-/// 非英文 Windows 下该文案被本地化导致的漏判。
-fn parse_windows_netstat_port_holders(output: &str, port: u16, current_pid: u32) -> Vec<u32> {
-    let port_suffix = format!(":{port}");
-    let mut seen = HashSet::new();
-    output
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.len() >= 3 && line[..3].eq_ignore_ascii_case("tcp"))
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let _proto = fields.next()?;
-            let local_addr = fields.next()?;
-            if !local_addr.ends_with(&port_suffix) {
-                return None;
-            }
-            fields.last()?.parse::<u32>().ok()
-        })
-        .filter(|pid| *pid != current_pid)
-        .filter(|pid| seen.insert(*pid))
-        .collect()
-}
-
-/// Windows 版 `stale_web_server_port_holders`：mac/linux 用 lsof，Windows
-/// 没有 lsof，改用系统自带的 netstat（此前该函数在 Windows 上是永远返回
-/// 空的 stub，等于「打包启动前清理上一代残留 webServer」这道保险在
-/// Windows 上完全没生效——T2 工单排查项之一）。
-#[cfg(target_os = "windows")]
-fn stale_web_server_port_holders(port: u16) -> Result<Vec<u32>, String> {
-    let output = windows_command_no_window("netstat")
-        .args(["-ano", "-p", "TCP"])
-        .output()
-        .map_err(|error| format!("Failed to inspect localhost:{port}: {error}"))?;
-
-    if !output.status.success() && output.stdout.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(parse_windows_netstat_port_holders(
-        &stdout,
-        port,
-        std::process::id(),
-    ))
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn stale_web_server_port_holders(_port: u16) -> Result<Vec<u32>, String> {
-    Ok(Vec::new())
-}
-
-fn clear_stale_web_server_port(port: u16) -> Result<Vec<u32>, String> {
-    let pids = stale_web_server_port_holders(port)?;
-    if pids.is_empty() {
-        return Ok(pids);
-    }
-
-    for pid in &pids {
-        #[cfg(target_os = "windows")]
-        let status = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .status();
-
-        #[cfg(not(target_os = "windows"))]
-        let status = Command::new("kill").args(["-9", &pid.to_string()]).status();
-
-        match status {
-            Ok(status) if status.success() => {}
-            Ok(status) => {
-                return Err(format!(
-                    "Failed to clear stale webServer process {pid}: exit status {status}"
-                ));
-            }
-            Err(error) => {
-                return Err(format!(
-                    "Failed to clear stale webServer process {pid}: {error}"
-                ));
-            }
-        }
-    }
-
-    thread::sleep(Duration::from_millis(300));
-    Ok(pids)
 }
 
 fn boot_diagnostics_path(app: &tauri::AppHandle) -> Option<PathBuf> {
@@ -1748,6 +1615,49 @@ fn desktop_shell_resource_preflight(
     ]
 }
 
+/// 资源预检落盘，spawn 与 debug「复用已在跑的 webServer」两条路径共用：清单写进
+/// `resources`，`server_root` / `script_path` 还空着就补上，再推进 ResourcePreflight。
+/// 只记诊断；release 的必需资源拦截留在 spawn 路径的调用点（复用路径不拦）。
+fn record_resource_preflight(
+    app: &tauri::AppHandle,
+    diagnostics: &mut DesktopShellBootDiagnostics,
+    script_path: &Path,
+    root: &Path,
+    resources: Vec<DesktopShellResourceCheck>,
+) {
+    if diagnostics.server_root.is_none() {
+        diagnostics.server_root = Some(path_to_string(root));
+    }
+    if diagnostics.script_path.is_none() {
+        diagnostics.script_path = Some(path_to_string(script_path));
+    }
+    diagnostics.resources = resources;
+    record_boot_stage(app, diagnostics, DesktopShellBootStage::ResourcePreflight);
+}
+
+/// debug 复用已在跑的 webServer 时的预检决策（纯函数，可单测）：脚本解析成功 → 以解析出的
+/// 工程根跑一遍 `desktop_shell_resource_preflight`；解析失败 → 清单留空，换一条 warning
+/// issue 点名原因。两种都不拦启动。
+fn reused_server_resource_preflight(
+    resolved: &Result<(PathBuf, PathBuf), String>,
+    resource_dir: Option<&Path>,
+) -> (Vec<DesktopShellResourceCheck>, Option<DesktopShellIssue>) {
+    match resolved {
+        Ok((_, root)) => (desktop_shell_resource_preflight(root, resource_dir), None),
+        Err(reason) => (
+            Vec::new(),
+            Some(DesktopShellIssue {
+                severity: "warning".to_string(),
+                code: "desktop-shell-resource-preflight-skipped".to_string(),
+                message: format!(
+                    "Desktop shell resource preflight skipped: could not resolve the web server script ({reason})"
+                ),
+                action: None,
+            }),
+        ),
+    }
+}
+
 fn required_resource_failures(
     resources: &[DesktopShellResourceCheck],
 ) -> Vec<&DesktopShellResourceCheck> {
@@ -2023,41 +1933,26 @@ fn resolve_node_binary(bundled_runtime_root: &Path, resource_dir: Option<&Path>)
     resolve_system_node_binary()
 }
 
+fn write_stale_port_event(
+    app: &tauri::AppHandle,
+    diagnostics: &DesktopShellBootDiagnostics,
+    event: &stale_port::ShellEventDraft,
+) {
+    write_shell_event(
+        app,
+        diagnostics,
+        event.level,
+        event.event,
+        &event.message,
+        Some(event.details.clone()),
+    );
+}
+
 fn spawn_web_server_recording(
     app: &tauri::AppHandle,
     diagnostics: &mut DesktopShellBootDiagnostics,
 ) -> Result<(Child, String), String> {
-    if !cfg!(debug_assertions) {
-        match clear_stale_web_server_port(web_port()) {
-            Ok(pids) if !pids.is_empty() => {
-                write_shell_event(
-                    app,
-                    diagnostics,
-                    "warning",
-                    "desktop-shell-stale-port-cleaned",
-                    "cleared stale webServer process(es) before packaged launch",
-                    Some(serde_json::json!({
-                        "port": web_port(),
-                        "pids": pids,
-                    })),
-                );
-            }
-            Ok(_) => {}
-            Err(error) => {
-                write_shell_event(
-                    app,
-                    diagnostics,
-                    "warning",
-                    "desktop-shell-stale-port-cleanup-failed",
-                    &error,
-                    Some(serde_json::json!({
-                        "port": web_port(),
-                    })),
-                );
-            }
-        }
-    }
-
+    // 先解析脚本：身份门要用这次要启动的 webServer 路径。解析失败时一个进程都不杀。
     let (script_path, working_dir) = resolve_server_script(app)?;
     diagnostics.script_path = Some(path_to_string(&script_path));
     diagnostics.server_root = Some(path_to_string(&working_dir));
@@ -2066,6 +1961,36 @@ fn spawn_web_server_recording(
         diagnostics,
         DesktopShellBootStage::ServerScriptResolved,
     );
+
+    if !cfg!(debug_assertions) {
+        match stale_port::clear_stale_web_server_port(web_port(), &script_path) {
+            Ok(cleared) => {
+                if let Some(event) = &cleared.cleaned_event {
+                    write_stale_port_event(app, diagnostics, event);
+                }
+            }
+            Err(stale_port::PortClearError::Held(held)) => {
+                let held = *held;
+                if let Some(event) = &held.cleaned_event {
+                    write_stale_port_event(app, diagnostics, event);
+                }
+                write_stale_port_event(app, diagnostics, &held.event);
+                return Err(held.user_message);
+            }
+            Err(stale_port::PortClearError::Failed(message)) => {
+                write_shell_event(
+                    app,
+                    diagnostics,
+                    "warning",
+                    "desktop-shell-stale-port-cleanup-failed",
+                    &message,
+                    Some(serde_json::json!({
+                        "port": web_port(),
+                    })),
+                );
+            }
+        }
+    }
 
     let boot_token = make_boot_token()?;
     diagnostics.boot_id = Some(token_fingerprint(&boot_token));
@@ -2076,8 +2001,13 @@ fn spawn_web_server_recording(
     diagnostics.node_binary = Some(path_to_string(&node_binary));
     record_boot_stage(app, diagnostics, DesktopShellBootStage::NodeBinaryResolved);
 
-    diagnostics.resources = desktop_shell_resource_preflight(&working_dir, resource_dir.as_deref());
-    record_boot_stage(app, diagnostics, DesktopShellBootStage::ResourcePreflight);
+    record_resource_preflight(
+        app,
+        diagnostics,
+        &script_path,
+        &working_dir,
+        desktop_shell_resource_preflight(&working_dir, resource_dir.as_deref()),
+    );
     let required_failures = required_resource_failures(&diagnostics.resources);
     if !cfg!(debug_assertions) && !required_failures.is_empty() {
         let details = format_required_resource_failures(&required_failures);
@@ -2281,10 +2211,11 @@ fn start_web_server_recording(
         let _ = child.kill();
         let _ = child.wait();
         if is_server_running() {
-            let message = format!(
-                "端口 {} 被其他进程占用，Agent Neo 无法启动自己的服务。\n\
-                 请退出占用端口的程序（或重启电脑）后重试。\n\n原始错误: {error}",
-                web_port()
+            let script = diagnostics.script_path.as_deref().unwrap_or("");
+            let message = stale_port::live_port_occupied_sentence(
+                web_port(),
+                script,
+                menu_i18n::read_language(real_data_dir().as_deref()),
             );
             record_boot_failure(app, diagnostics, "desktop-shell-port-occupied", &message);
             return Err(message);
@@ -2663,11 +2594,11 @@ fn spawn_quit_guard_flow_with<R: tauri::Runtime>(
 /// 判据唯一来自 resident_host::quit_dialog_button_set_current()（无平台分支）。
 /// 槽位（N-RESIDENT-HOST-SHELL-RUST-FU3）：两组都把「取消」放 cancel 槽
 /// （三键组 YesNoCancelCustom 第三参 / 两键组 OkCancelCustom 第二参）——
-/// Esc/标题栏 X 会被 tauri-plugin-dialog 无条件映射成 cancel 槽位文案
+/// tauri-plugin-dialog 会把收到的 Cancel 映射成 cancel 槽位文案
 /// （ai-review #2497），安全动作必须占这个槽，回车默认键因此指向 yes/ok 槽
 /// （三键组「后台继续」、两键组「停止并退出」；rfd 无独立于槽位的默认键
 /// 入口），槽位序单一来源 resident_host 的 yes_no_cancel_slots /
-/// ok_cancel_slots，见 quit_guard::dialog_answer_action。
+/// ok_cancel_slots。
 fn show_quit_confirm_dialog<R: tauri::Runtime>(
     app: &AppHandle<R>,
     coordinator: &Arc<quit_guard::QuitCoordinator>,
@@ -2676,7 +2607,7 @@ fn show_quit_confirm_dialog<R: tauri::Runtime>(
     origin: QuitFlowOrigin,
     hint_poster: impl FnOnce(quit_dialog_i18n::QuitDialogLanguage) -> Result<(), String> + Send + 'static,
 ) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
     let button_set = resident_host::quit_dialog_button_set_current(language);
     let dialog_copy = quit_dialog_i18n::dialog_copy(language);
@@ -2718,18 +2649,11 @@ fn show_quit_confirm_dialog<R: tauri::Runtime>(
             }
         })
         .show_with_result(move |result| {
-            // Esc/系统取消在自定义按钮组下到达的也是 Custom(cancel 槽位文案)
-            // （槽位序保证它=取消）；Custom 之外（插件内部失败等）→ None → 不退出
-            let custom_label = match result {
-                MessageDialogResult::Custom(label) => Some(label),
-                _ => None,
-            };
-            // 按钮组没提供「后台继续」时，该标签即使到达也按取消处理（防御）
             background_resident::handle_quit_dialog_answer(
                 &app,
                 &coordinator,
                 origin,
-                button_set.dialog_answer_action(custom_label.as_deref()),
+                background_resident::quit_dialog_result_action(&button_set, result),
                 language,
                 hint_poster,
             );
@@ -3562,12 +3486,14 @@ mod runtime_env_tests {
     use super::{
         bundled_node_candidates, channel_web_port, desktop_shell_channel,
         desktop_shell_event_payload, desktop_shell_resource_preflight, dev_channel_data_dir,
-        dev_slot, packaged_exe_roots, parse_port_holder_pids, previous_boot_failure_from_value,
-        renderer_navigation_failure_message,
-        required_resource_failures, web_server_runtime_env, web_server_node_env,
-        DesktopShellBootDiagnostics, DesktopShellBootStage, DesktopShellResourceStatus,
-        BUNDLED_RUNTIME_ROOT_ENV, DEV_WEB_PORT, PROD_WEB_PORT, RESOURCE_DIR_ENV,
+        dev_slot, packaged_exe_roots, path_to_string, previous_boot_failure_from_value,
+        renderer_navigation_failure_message, required_resource_failures,
+        reused_server_resource_preflight, web_server_runtime_env, web_server_node_env,
+        DesktopShellBootDiagnostics, DesktopShellBootStage, DesktopShellResourceCheck,
+        DesktopShellResourceStatus, BUNDLED_RUNTIME_ROOT_ENV, DEV_WEB_PORT, PROD_WEB_PORT,
+        RESOURCE_DIR_ENV,
     };
+    use crate::stale_port::parse_port_holder_pids;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -3824,6 +3750,93 @@ mod runtime_env_tests {
         );
 
         fs::remove_dir_all(root).ok();
+    }
+
+    fn reused_server_native_check(
+        resources: &[DesktopShellResourceCheck],
+    ) -> &DesktopShellResourceCheck {
+        resources
+            .iter()
+            .find(|resource| resource.id == "better-sqlite3-native")
+            .expect("better-sqlite3-native entry")
+    }
+
+    /// 默认 `cargo tauri dev`（beforeDevCommand 先起 webServer）走复用分支：工程根有清单
+    /// 和 .node 时，better-sqlite3-native 记 Present。反向变异（复用分支不记预检）必红这条。
+    #[test]
+    fn reused_server_preflight_reports_native_module_present() {
+        let root = temp_root("agent-shell-reuse-present");
+        write_native_manifest(&root, "dist/native/better-sqlite3/prebuilds/darwin-arm64.node");
+        write_file(
+            &root.join("dist")
+                .join("native")
+                .join("better-sqlite3")
+                .join("prebuilds")
+                .join("darwin-arm64.node"),
+            "native",
+        );
+        let script_path = root.join("dist").join("web").join("webServer.cjs");
+        let resolved = Ok((script_path, root.clone()));
+
+        let (resources, issue) = reused_server_resource_preflight(&resolved, None);
+
+        assert!(issue.is_none(), "{issue:?}");
+        let native = reused_server_native_check(&resources);
+        assert_eq!(native.status, DesktopShellResourceStatus::Present);
+        assert!(native.message.is_none(), "{native:?}");
+        assert!(
+            native
+                .path
+                .ends_with("dist/native/better-sqlite3/prebuilds/darwin-arm64.node"),
+            "{}",
+            native.path
+        );
+
+        fs::remove_dir_all(root).ok();
+    }
+
+    /// 工程根缺 dist/native/manifest.json：复用分支同样记 Missing，path 与 message 都点名
+    /// 清单绝对路径（与 spawn 路径的条目同构）。
+    #[test]
+    fn reused_server_preflight_reports_missing_manifest_path() {
+        let root = temp_root("agent-shell-reuse-missing-manifest");
+        let script_path = root.join("dist").join("web").join("webServer.cjs");
+        let resolved = Ok((script_path, root.clone()));
+
+        let (resources, issue) = reused_server_resource_preflight(&resolved, None);
+
+        assert!(issue.is_none(), "{issue:?}");
+        let native = reused_server_native_check(&resources);
+        assert_eq!(native.status, DesktopShellResourceStatus::Missing);
+        assert!(native.required);
+        let manifest = path_to_string(&native_manifest::manifest_path(&root));
+        assert_eq!(native.path, manifest);
+        let message = native.message.as_deref().expect("missing message");
+        assert!(message.contains(&manifest), "{message}");
+
+        fs::remove_dir_all(root).ok();
+    }
+
+    /// 脚本解析失败：清单留空，只推一条 warning issue 说明原因（不 panic、不拦启动）。
+    #[test]
+    fn reused_server_preflight_skips_with_warning_issue_when_unresolved() {
+        let resolved: Result<(PathBuf, PathBuf), String> =
+            Err("Could not find dist/web/webServer.cjs".to_string());
+
+        let (resources, issue) = reused_server_resource_preflight(&resolved, None);
+
+        assert!(resources.is_empty());
+        let issue = issue.expect("warning issue");
+        assert_eq!(issue.severity, "warning");
+        assert_eq!(issue.code, "desktop-shell-resource-preflight-skipped");
+        assert!(issue.action.is_none());
+        assert!(
+            issue
+                .message
+                .contains("Could not find dist/web/webServer.cjs"),
+            "{}",
+            issue.message
+        );
     }
 
     #[test]
@@ -4768,8 +4781,8 @@ fn main() {
             // ADR-083 常驻宿主（N-RESIDENT-HOST-SHELL-RUST）：打包态在 spawn **之前**
             // 判「附着还是新拉」。上一代「后台继续」留下的活守护（pid 记录 + 身份
             // 吻合 + /health 200）→ Attach；判定必须先于 start_web_server_recording
-            // （也就先于其中的 clear_stale_web_server_port——那条路径对端口占用者
-            // 无差别 kill -9，活守护绝不能被它强杀）。dev 态不判，保持 dev 原行为。
+            // （也就先于其中的 clear_stale_web_server_port——那条路径会 kill -9
+            // 对得上本次 webServer 脚本的占用者，活守护算在内）。dev 态不判，保持 dev 原行为。
             let attach_daemon = if !cfg!(debug_assertions) {
                 resident_host::decide_startup_io(real_data_dir().as_deref(), &health_url())
             } else {
@@ -4784,6 +4797,26 @@ fn main() {
                     "Web server already running on {}, skipping spawn",
                     server_url()
                 );
+                // 默认 `cargo tauri dev`（beforeDevCommand 先起 webServer）走的就是这条：
+                // 不记预检的话 boot 诊断的 resources 恒为空。只记诊断，不拦启动。
+                // 根按 candidate_roots 推断（与 spawn 路径同一解析），不保证就是在跑的那个
+                // webServer 的根：8180 上是别的服务时，这里记的只是本工程的资源状态。
+                let resource_dir = app.path().resource_dir().ok().map(strip_verbatim_prefix);
+                let resolved = resolve_server_script(app.handle());
+                let (resources, issue) =
+                    reused_server_resource_preflight(&resolved, resource_dir.as_deref());
+                if let Some(issue) = issue {
+                    boot_diagnostics.issues.push(issue);
+                }
+                if let Ok((script_path, root)) = &resolved {
+                    record_resource_preflight(
+                        app.handle(),
+                        &mut boot_diagnostics,
+                        script_path,
+                        root,
+                        resources,
+                    );
+                }
                 boot_diagnostics.health_matched_boot_token = None;
                 record_boot_stage(
                     &app.handle(),

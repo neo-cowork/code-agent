@@ -13,7 +13,7 @@ type EnvAssistPhase =
 
 type EnvAssistActionKind =
   | 'open_settings_pane' | 'request_grant' | 'reauthorize' | 'open_app_settings'
-  | 'restart_and_continue' | 'recheck' | 'skip_step';
+  | 'confirm_model_switch' | 'restart_and_continue' | 'recheck' | 'skip_step';
 
 export interface EnvAssistNotice {
   id: string;
@@ -31,7 +31,8 @@ export interface EnvAssistNotice {
     payload?:
       | { pane: 'automation' | 'calendars' | 'accessibility' | 'screenCapture' | 'inputMonitoring' | 'notifications' | 'filesAndFolders' | 'fullDiskAccess' | 'network' }
       | { serverName: string; requiredScope?: string }
-      | { route: string };
+      | { route: string }
+      | { provider: string; model: string };
   };
   resume: { mode: 'auto' | 'manual'; parkId?: string; deadlineAt?: number };
   /** Exact call that parked this run; absent for notices from ordinary tool failures. */
@@ -71,4 +72,9 @@ export function isEnvBlockerClass(value: unknown): value is EnvBlockerClass {
     runtime_missing: true, login_expired: true, quota_exhausted: true,
     model_capability: true, offline: true, first_launch: true,
   } satisfies Record<EnvBlockerClass, true>, value);
+}
+
+/** Model-call-level environment blockers park without a toolCallId (shared with S6 quota/capability and S8 offline). */
+export function isModelEnvBlockerClass(value: unknown): value is 'quota_exhausted' | 'model_capability' | 'offline' {
+  return value === 'quota_exhausted' || value === 'model_capability' || value === 'offline';
 }

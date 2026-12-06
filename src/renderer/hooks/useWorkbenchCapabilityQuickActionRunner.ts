@@ -1,3 +1,4 @@
+import { getConnectorDeniedRecovery } from '../utils/connectorDeniedRecovery';
 import { useCallback } from 'react';
 import { create } from 'zustand';
 import { IPC_DOMAINS } from '@shared/ipc';
@@ -224,6 +225,12 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
         },
         repairConnectorPermission: async (connectorId) => {
           await ipcService.invokeDomain(IPC_DOMAINS.CONNECTOR, 'repairPermission', { connectorId });
+          return true;
+        },
+        openConnectorSystemSettings: async (connector) => {
+          const recovery = getConnectorDeniedRecovery(connector);
+          if (!recovery) return false;
+          await recovery.open();
           return true;
         },
         disconnectConnector: async (connectorId) => {

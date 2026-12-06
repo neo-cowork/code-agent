@@ -66,7 +66,7 @@ function connectorRequest(): PermissionRequest {
   };
 }
 
-describe('PermissionCard user request quote (whole card, normalizeRequest whitelist)', () => {
+describe('PermissionCard user request quote (whole card, normalizePermissionRequest whitelist)', () => {
   afterEach(() => {
     cleanup();
     state.request = null;
@@ -80,6 +80,25 @@ describe('PermissionCard user request quote (whole card, normalizeRequest whitel
     if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(screen.getByTestId('user-request-quote').textContent)
       .toBe(messages.decisionCard.permission.userRequestQuote.replace('{text}', 'add Weekly sync tomorrow…'));
+  });
+
+  it.each([['zh', zh], ['en', en]] as const)('%s omits the last chat quote on a connector-view approval', (language, messages) => {
+    state.language = language;
+    const request: PermissionRequest = {
+      ...connectorRequest(),
+      tool: 'mcp__clock__get-time',
+      type: 'network',
+      details: { userRequest: { text: 'previous chat message', truncated: false } },
+    };
+    state.request = { ...request, outsideAgentTurn: true };
+    const view = render(<PermissionCard />);
+    expect(screen.getByTestId('permission-card')).toBeTruthy();
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
+
+    state.request = { ...request, id: 'model-turn-approval' };
+    view.rerender(<PermissionCard />);
+    expect(screen.getByTestId('user-request-quote').textContent)
+      .toBe(messages.decisionCard.permission.userRequestQuote.replace('{text}', 'previous chat message'));
   });
 
   it.each([

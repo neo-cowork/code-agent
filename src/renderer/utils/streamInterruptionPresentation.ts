@@ -23,6 +23,7 @@ export function streamInterruptionReasonFromContent(
   content: string | null | undefined,
 ): StreamInterruptionReason | null {
   if (!content) return null;
+  if (/\[approval-withdrawn\]/i.test(content)) return 'approval-withdrawn';
   if (USER_CANCELLED_MARKER.test(content)) return 'user';
   if (SESSION_SWITCH_MARKER.test(content)) return 'session-switch';
   if (STREAM_BREAK_MARKER.test(content)) return 'stream-break';

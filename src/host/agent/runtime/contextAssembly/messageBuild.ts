@@ -29,8 +29,9 @@ import { buildCompressionCacheKey, cloneCompressionState, cloneTranscriptEntries
 import {
   getPromptForTask,
   needsGenerativeUI,
+  needsPrintDesign,
   GENERATIVE_UI_PROMPT,
-  QUESTION_FORM_PROMPT,
+  DESIGN_CLARIFICATION_PROMPT,
   ARTIFACT_TASK_BRIEF_PROMPT,
   needsArtifactTaskBrief,
 } from '../../../prompts/builder';
@@ -68,6 +69,7 @@ import { countTraceEntries, recordMemoryInjectionTrace } from '../../../memory/m
 import { recordTurnMemoryBlock } from '../turnQuality';
 import { createHash } from 'crypto';
 import type { ContextAssemblyCtx, ContextTranscriptEntry, ModelMessagesWithSources } from './shared';
+import { isMainSessionCheckpointAgent } from '../../../context/checkpoint/runtimeBoundary';
 import { logger } from './shared';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { appendNativeGenerativeUIPromptBlocks } from './nativeGenerativeUIPrompt';
@@ -94,6 +96,7 @@ import type { AgentNoticeEvent } from '../../../../shared/ipc/handlers';
 import { applyHistoricalImageBudget } from './imageBudget';
 import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
+import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
 
 export { formatArtifactRepairToolResultContent } from './artifactRepairProjection';
 export {
@@ -115,7 +118,7 @@ const REQUIRED_GAME_PROMPT_TRIM_CANDIDATES = ['repo map', 'skills', 'deferred to
  * - systemPrompt：会话内字节稳定的可缓存前缀（identity/工具描述/契约类块/env/runtime
  *   mode/plugins/deferred tools/APPEND_SYSTEM）。
  * - turnContext：按当前轮 userQuery 计算的 advisory 块（skills/session metadata/
- *   failure journal/repo map/generative UI/question form）。
+ *   failure journal/repo map/generative UI/design clarification）。
  *   不进 system 消息，由 buildModelMessages 放进历史之后的 transient 动态尾巴，
  *   避免每轮意图块进出把整个历史的 provider prompt cache 打掉。
  */
@@ -341,7 +344,7 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
       `active skill ${ctx.runtime.turn.activeSkillInvocation?.skillName || ''}`.trim(),
       appendedBlocks,
       ctx,
-      { kind: 'required', trimCandidates: ['repo map', 'skills', 'recent conversations', 'deferred tools', 'generative UI', 'question form'] },
+      { kind: 'required', trimCandidates: ['repo map', 'skills', 'recent conversations', 'deferred tools', 'generative UI', 'design clarification'] },
     );
     systemPrompt = result.prompt;
     if (result.appended) {
@@ -393,7 +396,10 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
 
   // 注入延迟工具提示（能力发现块，GAP-023 提前到锦上添花块之前）
   if (!artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.enableToolDeferredLoading) {
-    const deferredToolsSummary = getDeferredToolsSummary(ctx.runtime.deniedToolNames, ctx.runtime.allowedToolNames);
+    // 通道访客轮只宣传访客名单里的工具；其余轮次（含指挥台前台面）调用形状不变。
+    const deferredToolsSummary = ctx.runtime.channelGuest
+      ? getDeferredToolsSummary(ctx.runtime.deniedToolNames, ctx.runtime.allowedToolNames, undefined, true)
+      : getDeferredToolsSummary(ctx.runtime.deniedToolNames, ctx.runtime.allowedToolNames);
     if (deferredToolsSummary) {
       const deferredToolsBlock = `<deferred-tools>
 除了核心工具外，以下工具可通过 ToolSearch 发现和加载。当核心工具无法完成任务时（例如需要浏览器操作、截图、PPT/Excel 生成、图片分析等），你必须先用 ToolSearch 加载对应工具。
@@ -549,7 +555,7 @@ ${deferredToolsSummary}
   }
 
   // 注入 Session Metadata（使用频率/行为模式，借鉴 ChatGPT Layer 2）
-  if (!artifactRepairMode && !shouldInjectArtifactBrief) {
+  if (!artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.memoryMode !== 'off') {
     systemPrompt = appendPromptBlockWithinBudget(
       systemPrompt,
       await buildSessionMetadataBlock(),
@@ -626,21 +632,20 @@ ${deferredToolsSummary}
     }
   }
 
-  // 按意图注入 Generative UI 能力说明（~700 tok）+ Design brief 收集规则（~250 tok）
   if (shouldInjectGenerativeUI && !shouldInjectArtifactBrief) {
     systemPrompt = appendPromptBlockWithinBudget(systemPrompt, GENERATIVE_UI_PROMPT, 'generative UI', ctx);
     if (systemPrompt.includes(GENERATIVE_UI_PROMPT)) {
       appendedBlocks.set('generative UI', GENERATIVE_UI_PROMPT);
     }
     systemPrompt = appendNativeGenerativeUIPromptBlocks(systemPrompt, ctx, appendedBlocks);
-    // 同条件注入 question-form 规则——LLM 看到 design-brief reminder 时会按规则跳过 form。
-    systemPrompt = appendPromptBlockWithinBudget(systemPrompt, QUESTION_FORM_PROMPT, 'question form', ctx);
-    if (systemPrompt.includes(QUESTION_FORM_PROMPT)) {
-      appendedBlocks.set('question form', QUESTION_FORM_PROMPT);
-    }
-    logger.debug('[ContextAssembly] GenerativeUI + QuestionForm prompts injected (intent matched)');
   }
-
+  if (shouldInjectGenerativeUI && (!shouldInjectArtifactBrief || needsPrintDesign(userQuery))) {
+    systemPrompt = appendPromptBlockWithinBudget(systemPrompt, DESIGN_CLARIFICATION_PROMPT, 'design clarification', ctx);
+    if (systemPrompt.includes(DESIGN_CLARIFICATION_PROMPT)) {
+      appendedBlocks.set('design clarification', DESIGN_CLARIFICATION_PROMPT);
+      logger.debug('[ContextAssembly] Design clarification prompt injected (GenerativeUI intent matched)');
+    }
+  }
   // 从 working string 切出本轮 advisory 上下文；system 消息只保留稳定前缀
   const turnContext = systemPrompt.slice(stableSystemPrompt.length).trim();
   systemPrompt = stableSystemPrompt;
@@ -896,7 +901,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
           provider: ctx.runtime.modelConfig.provider,
           model: ctx.runtime.modelConfig.model,
           currentTurnIndex,
-          isMainThread: !ctx.runtime.agentId,
+          isMainThread: isMainSessionCheckpointAgent(ctx.runtime),
           cacheHot: idleMinutes < 2,
           idleMinutes,
           summarize: (messages) => ctx.summarizeCollapsedContext(messages),
@@ -1003,7 +1008,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     }
   }
 
-  if (!ctx.runtime.agentId) {
+  if (isMainSessionCheckpointAgent(ctx.runtime)) {
     try {
       getCheckpointWriterService().maybeTriggerPeriodic({
         sessionId: ctx.runtime.sessionId,
@@ -1129,6 +1134,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     });
   }
 
+  await flattenTransparentImagesInModelMessages(modelMessages,
+    imageBudgetResult.budget.maxRequestBytes - imageBudgetResult.estimatedRequestBytes);
   flushPromptLayerRecords(ctx);
   Object.defineProperty(modelMessages, 'modelMessageSourceIds', {
     value: Object.freeze([...modelMessageSourceIds]),

@@ -740,6 +740,44 @@ describe('ConversationRuntime', () => {
       expect(ctx.turn.lastStreamedContent).toBe('');
     });
 
+    it.each([false, true])('persists and emits a Stop marker owned by the second user message (turn started: %s)', async (started) => {
+      ctx.messages.push(
+        { id: 'user-1', role: 'user', content: 'Why do plants need sunlight?', timestamp: 1 },
+        { id: 'reply-1', role: 'assistant', content: 'They use light to make sugars.', timestamp: 2 },
+        { id: 'user-2', role: 'user', content: 'Write a story about a paper boat.', timestamp: 3 },
+      );
+      if (started) ctx.turn.beginTurn('iteration-2', '');
+      const persistMessage = vi.fn();
+      ctx.persistMessage = persistMessage;
+
+      await runtime.cancel('user');
+      await runtime.cancel('user');
+
+      const marker = ctx.messages.at(-1);
+      expect(ctx.messages.map(({ id }) => id)).toEqual(['user-1', 'reply-1', 'user-2', marker?.id]);
+      expect(ctx.messages[1].content).toBe('They use light to make sugars.');
+      expect(marker).toMatchObject({
+        role: 'assistant',
+        content: '[cancelled]',
+        metadata: {
+          ...(started ? { correlation: { turnId: 'iteration-2' } } : {}),
+          workbench: { runCancellation: { status: 'cancelled', reason: 'user_cancelled', userMessageId: 'user-2' } },
+        },
+      });
+      expect(persistMessage).toHaveBeenCalledExactlyOnceWith(marker);
+      expect(ctx.onEvent).toHaveBeenCalledExactlyOnceWith({ type: 'message', data: marker });
+    });
+
+    it('records withdrawal by a new message separately from a user Stop', async () => {
+      const persistMessage = vi.fn();
+      ctx.persistMessage = persistMessage;
+      ctx.turn.beginTurn('background-turn', '');
+      await runtime.cancel('approval-withdrawn');
+      expect(ctx.messages.at(-1)).toMatchObject({ role: 'assistant', content: '[approval-withdrawn]' });
+      expect(persistMessage).toHaveBeenCalledWith(ctx.messages.at(-1));
+      expect(ctx.onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'message' }));
+    });
+
     it('persists the session-switch marker after cancelling an unsettled text stream', async () => {
       const persistMessage = vi.fn();
       ctx.turn.appendStreamedContent('partial response before switching');

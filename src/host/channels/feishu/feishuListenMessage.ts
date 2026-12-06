@@ -32,13 +32,15 @@ export interface FeishuListenMessageInput {
     chat_type: 'p2p' | 'group';
     message_type: string;
     content: string;
-    mentions?: { id: { open_id: string } }[];
+    mentions?: { key?: string; id: { open_id: string }; name?: string }[];
   };
   /** FeishuMessageEvent.sender 的结构性子集。 */
   sender: {
     sender_id: { open_id: string; user_id?: string };
     sender_type: string;
   };
+  /** 机器人自己的 open_id；正文里 @ 它的占位键与正常入站同口径去掉。 */
+  botOpenId?: string | null;
   raw: unknown;
 }
 
@@ -58,6 +60,8 @@ export async function buildFeishuListenChannelMessage(
     threadId: input.msg.thread_id,
     parentRead: input.parentRead,
     renderPost: extractFeishuPostText,
+    mentions: input.msg.mentions,
+    botOpenId: input.botOpenId,
   });
 
   return sanitizeFeishuInboundMessage({

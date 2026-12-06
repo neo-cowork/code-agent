@@ -1,7 +1,8 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import type { ComputerSurfaceAxQuality } from '../../../shared/contract/desktop';
+import { SYSTEM_EVENTS_NOT_GRANTED, type ComputerSurfaceAxQuality } from '../../../shared/contract/desktop';
 import type { ComputerSurfaceAction, ComputerSurfaceActionResult } from './computerSurface';
+import { checkSystemEventsRead, TELL_SYSTEM_EVENTS, type SystemEventsReadConsent } from './systemEventsReadGuard';
 
 const execFileAsync = promisify(execFile);
 
@@ -75,8 +76,15 @@ export class BackgroundAxBridge {
     }
   }
 
-  async listElements(action: ComputerSurfaceAction): Promise<ComputerSurfaceActionResult> {
+  async listElements(action: ComputerSurfaceAction, consent?: SystemEventsReadConsent): Promise<ComputerSurfaceActionResult> {
     const targetApp = action.targetApp || '';
+    if (!(await checkSystemEventsRead(consent)).allowed) {
+      return {
+        success: true,
+        metadata: { backgroundSurface: true, targetApp, elements: [], windowReadCode: SYSTEM_EVENTS_NOT_GRANTED },
+      };
+    }
+
     const limit = clampInt(action.limit, 1, 80, 40);
     const maxDepth = clampInt(action.maxDepth, 1, 8, 4);
 
@@ -143,6 +151,9 @@ export class BackgroundAxBridge {
   ): ComputerSurfaceActionResult {
     if (!listResult.success) {
       return listResult;
+    }
+    if (listResult.metadata?.windowReadCode === SYSTEM_EVENTS_NOT_GRANTED) {
+      return { ...listResult, success: false };
     }
 
     const targetApp = action.targetApp || '';
@@ -376,7 +387,7 @@ const BACKGROUND_AX_ELEMENTS_SCRIPT = [
   'set targetApp to item 1 of argv',
   'set maxItems to item 2 of argv as integer',
   'set maxDepthLimit to item 3 of argv as integer',
-  'tell application "System Events"',
+  TELL_SYSTEM_EVENTS,
   'if not (exists application process targetApp) then error "Target app is not running: " & targetApp',
   'tell application process targetApp',
   'if exists window 1 then',
@@ -395,7 +406,7 @@ const BACKGROUND_AX_ELEMENTS_SCRIPT = [
   'end run',
   'on collectElements(theElement, currentDepth, currentPath)',
   'if itemCount is greater than or equal to maxItems then return',
-  'tell application "System Events"',
+  TELL_SYSTEM_EVENTS,
   'set elementRole to my safeRole(theElement)',
   'set elementLabel to my compactLabel(my safeLabel(theElement))',
   'if my isInterestingRole(elementRole) and elementLabel is not "" then',
@@ -434,7 +445,7 @@ const BACKGROUND_AX_ELEMENTS_SCRIPT = [
   'return false',
   'end isInterestingRole',
   'on safeRole(theElement)',
-  'tell application "System Events"',
+  TELL_SYSTEM_EVENTS,
   'try',
   'return role of theElement as text',
   'on error',
@@ -443,7 +454,7 @@ const BACKGROUND_AX_ELEMENTS_SCRIPT = [
   'end tell',
   'end safeRole',
   'on safeLabel(theElement)',
-  'tell application "System Events"',
+  TELL_SYSTEM_EVENTS,
   'set labels to ""',
   'try',
   'set labelPart to name of theElement',
@@ -465,7 +476,7 @@ const BACKGROUND_AX_ELEMENTS_SCRIPT = [
   'end tell',
   'end safeLabel',
   'on safeFrame(theElement)',
-  'tell application "System Events"',
+  TELL_SYSTEM_EVENTS,
   'try',
   'set elementPosition to position of theElement',
   'set elementSize to size of theElement',

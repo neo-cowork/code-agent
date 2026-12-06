@@ -14,7 +14,7 @@ import { memoryTask } from '../model/quickModel';
 import { withTimeout } from '../services/infra/timeoutController';
 import { createLogger } from '../services/infra/logger';
 import { SESSION_JUDGE } from '../../shared/constants';
-import { stripTelemetryRecoveryNotice } from '../../shared/telemetryRecovery';
+import { stripTelemetryRecoveryNoticeOrResidue } from '../../shared/telemetryRecovery';
 import { hasMatchingClosingBrace } from './jsonObjectBraces';
 import { listMemoryFiles } from './lightMemoryIpc';
 import { guardSensitiveText } from '../security/sensitiveDataGuard';
@@ -377,7 +377,7 @@ export async function judgeConversation(input: {
   lastAssistant?: string;
 }): Promise<ConversationJudgment> {
   const kept = input.userMessages
-    .map((m, i) => ({ text: m ? stripTelemetryRecoveryNotice(m) : m, at: input.userMessageTimestamps?.[i] }))
+    .map((m, i) => ({ text: m ? stripTelemetryRecoveryNoticeOrResidue(m) : m, at: input.userMessageTimestamps?.[i] }))
     .filter((m) => m.text && m.text.trim().length > 0);
   const userMessages = kept.map((m) => m.text);
   const timestamps = kept.every((m) => Number.isFinite(m.at)) ? kept.map((m) => m.at as number) : [];

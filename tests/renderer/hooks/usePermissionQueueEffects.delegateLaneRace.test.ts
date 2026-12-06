@@ -12,8 +12,10 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
 import {
   applyPermissionQueueEvent,
-  type PermissionQueueEventDeps,
+  reconcilePermissionQueue,
 } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
+
+type PermissionQueueEventDeps = Parameters<typeof applyPermissionQueueEvent>[1];
 
 const SESSION = 'session_1795961017590_3448f797';
 const TASK_ID = 'session-work-1795961029961-gvqm07';
@@ -102,6 +104,64 @@ describe('delegate_task lane approval vs foreground stream_end (F06 a2 order)', 
     applyPermissionQueueEvent({ type: 'stream_end', data: { sessionId: SESSION }, sessionId: SESSION }, deps);
     expect(useAppStore.getState().queuedPermissionRequests[SESSION]?.map((r) => r.id))
       .toEqual(['perm-1c547691-07d3-4efe-8ef6-6e2f74dbe17a']);
+  });
+
+  it.each([
+    { source: 'delegate_task lane', identity: { backgroundLane: true as const } },
+    { source: 'spawn_agent helper', identity: { agentId: 'subagent-bg-1', runId: 'reminder-helper-run' } },
+  ])('restores a reminders_create card from a $source after foreground completion and a session switch', ({ identity }) => {
+    const request: PermissionRequest & { details: { title: string } } = {
+      ...foregroundRequest(),
+      ...identity,
+      id: 'perm-reminder',
+      type: 'file_write',
+      tool: 'reminders_create',
+      details: { title: 'Send the weekly report' },
+      turnOrigin: laneRequest().turnOrigin,
+    };
+    const deps = productionDeps();
+    const navigate = (currentSessionId: string) => {
+      const state = useAppStore.getState();
+      reconcilePermissionQueue({
+        currentSessionId,
+        pendingPermissionRequest: state.pendingPermissionRequest,
+        pendingPermissionSessionId: state.pendingPermissionSessionId,
+        enqueuePermissionRequest: state.enqueuePermissionRequest,
+        setPendingPermissionRequest: state.setPendingPermissionRequest,
+        shiftQueuedPermissionRequest: state.shiftQueuedPermissionRequest,
+      });
+    };
+
+    applyPermissionQueueEvent({ type: 'permission_request', data: request, sessionId: SESSION }, deps);
+    applyPermissionQueueEvent({ type: 'agent_complete', sessionId: SESSION }, deps);
+    applyPermissionQueueEvent({ type: 'stream_end', sessionId: SESSION }, deps);
+    expect(useAppStore.getState().pendingPermissionRequest).toEqual(request);
+
+    navigate('another-session');
+    expect(useAppStore.getState().pendingPermissionRequest).toBeNull();
+    expect(useAppStore.getState().queuedPermissionRequests[SESSION]).toEqual([request]);
+
+    navigate(SESSION);
+    expect(useAppStore.getState().pendingPermissionRequest).toEqual(request);
+    expect(useAppStore.getState().pendingPermissionSessionId).toBe(SESSION);
+    expect(useAppStore.getState().queuedPermissionRequests[SESSION] ?? []).toEqual([]);
+  });
+
+  it('keeps pending and queued connector view approvals through foreground completion', () => {
+    const deps = productionDeps();
+    const pending: PermissionRequest = { ...foregroundRequest(), id: 'connector-click', outsideAgentTurn: true, turnOrigin: undefined };
+    const queued: PermissionRequest = { ...pending, id: 'second-connector-click' };
+    applyPermissionQueueEvent({ type: 'permission_request', data: pending, sessionId: SESSION }, deps);
+    applyPermissionQueueEvent({ type: 'permission_request', data: queued, sessionId: SESSION }, deps);
+    applyPermissionQueueEvent({ type: 'permission_request', data: foregroundRequest(), sessionId: SESSION }, deps);
+
+    applyPermissionQueueEvent({ type: 'agent_complete', data: null, sessionId: SESSION }, deps);
+    applyPermissionQueueEvent({ type: 'stream_end', data: null, sessionId: SESSION }, deps);
+
+    expect(useAppStore.getState().pendingPermissionRequest?.id).toBe(pending.id);
+    expect(useAppStore.getState().queuedPermissionRequests[SESSION]?.map(({ id }) => id)).toEqual([queued.id]);
+    applyPermissionQueueEvent({ type: 'permission_request', data: { ...pending, resolved: true }, sessionId: SESSION }, deps);
+    expect(useAppStore.getState().pendingPermissionRequest).toBeNull();
   });
 
   it('still clears a genuine foreground card at stream_end', () => {

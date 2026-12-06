@@ -57,7 +57,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
           vision: { label: '视觉任务模型', description: '图片、截图、视觉输入' },
         },
         memory: {
-          label: '记忆整理模型', description: '用于会话落卡、复盘与记忆合并；未单独配置时跟随快速模型。',
+          label: '记忆整理模型', description: '用于整理会话要点、复盘与合并记忆；未单独配置时跟随快速模型。',
           followFast: '跟随快速模型（默认）', costHint: '升到更强模型会消耗更高额度，按量计费 API 会产生更高费用。',
           unavailableHint: '这个模型不在已启用的模型列表里（可能是手动写入的配置，或服务商、模型已停用）。记忆整理仍会直接调用它，调不通时这一轮整理会失败。可以改为跟随快速模型，或到服务商里启用这个模型。', resetToFollowFast: '改为跟随快速模型',
         },
@@ -569,6 +569,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
           connectionFailed: '连接失败',
           connecting: '连接中',
           notConnected: '未连接',
+          registrationRejected: '这项服务不允许 Neo 自动接入，暂时没法在这里连接。可以改用该服务的官网或它提供的其他方式。',
         },
         sections: {
           saas: {
@@ -624,13 +625,19 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
       },
       management: {
         title: 'MCP 管理台',
-        description: '集中查看 server 可用性、工具资源数量和主操作入口。',
+        description: '集中查看服务器可用性、工具资源数量和主操作入口。',
         serverConfig: '服务器配置',
         enabledCountSuffix: ' 已启用 · ',
         attentionCountSuffix: ' 个需要处理',
         noServersConfigured: '还没有配置任何 MCP 服务器',
         installing: '连接中…',
         cancelling: '取消中…',
+        enableRemoteWaiting: '如果浏览器打开了登录页面，请完成登录以继续连接。',
+        enableSignInWaiting: '请在浏览器中完成登录，连接器会自动开启。',
+        enableSignInIncomplete: '未完成登录，连接器仍处于关闭状态。',
+        enableSignInRetry: '登录',
+        enabledToolCountOne: '有 1 个工具可用',
+        enabledToolCount: '有 {count} 个工具可用',
         cancelInstall: '取消连接',
         refreshing: '刷新中…',
         refreshFromCloud: '从云端刷新外部工具配置',
@@ -652,7 +659,7 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         },
         empty: {
           title: '没有配置任何 MCP 服务器',
-          manageDescription: '添加 server 后会在这里显示连接状态、工具数量和可用操作。',
+          manageDescription: '添加服务器后会在这里显示连接状态、工具数量和可用操作。',
           readonlyDescription: '配置 MCP 后，这里会显示可用状态。',
         },
         countToolSuffix: ' 工具',

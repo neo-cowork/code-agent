@@ -278,7 +278,8 @@ describe('orchestrator: sensitive step hand-back requests (ADR-88 phase 1)', () 
     expect(island.resolveParkedApproval(event!.data.id, 'allow')).toBe(true);
     const result = await execPromise;
     expect(result.success).toBe(true);
-    expect(String(result.result)).toContain('SENSITIVE_STEP_DONE_BY_USER');
+    expect(result.result).toBeUndefined();
+    expect(String(result.output)).toContain('SENSITIVE_STEP_DONE_BY_USER');
     expect(resolverState.execute).not.toHaveBeenCalled(); // 驱动派发全程未发生
     expect(listAppSessionGrants()).toHaveLength(1); // 只有 beforeEach 铸的那条既有授权，没有新铸造
   });

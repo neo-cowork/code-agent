@@ -2,6 +2,11 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 
+vi.mock('../../../../../src/host/config/hostUiLocale', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../../src/host/config/hostUiLocale')>(),
+  getHostUiLocale: vi.fn(() => 'en'),
+}));
+
 // ADR-072 E6 打点：捕获 PostHog 与 host log 的结局记录（两处都 mock，测试不写真日志）。
 const loggerInfo = vi.hoisted(() => vi.fn());
 const loggerWarn = vi.hoisted(() => vi.fn());
@@ -29,7 +34,8 @@ import { commitDelegation } from '../../../../../src/host/services/delegation/de
 import { deriveActionFingerprint, deriveSubmissionKey } from '../../../../../src/host/services/delegation/delegationKeys';
 import { getDelegationCandidateSecret } from '../../../../../src/host/services/delegation/delegationToolRuntime';
 import { projectSessionCandidates } from '../../../../../src/host/services/delegation/delegationCandidates';
-import { executeDelegateSession } from '../../../../../src/host/tools/modules/delegation/delegateSession';
+import { getHostUiLocale } from '../../../../../src/host/config/hostUiLocale';
+import { delegateSessionModule, executeDelegateSession } from '../../../../../src/host/tools/modules/delegation/delegateSession';
 
 const ctx = {
   sessionId: 'origin', turnId: 'turn-1', workingDir: '/workspace/origin',
@@ -94,12 +100,9 @@ describe('delegate_session', () => {
     expect((result as { error: string }).error).toContain('candidate_set_stale');
   });
 
-  it('rework r2：同轮并行不同正文撞提交键，第二个不得回 status:active 成功回执（正文不静默丢弃）', async () => {
+  it('rework r2: distinct same-turn payloads coexist even when admission misses the first commit', async () => {
     process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
-    // 竞态形态：admission（前两次 getDb：幂等键查旧 + buildSnapshot）看到的是
-    // 还没落委托行的 pre 库；提交（第三次 getDb）撞上并行赢家已落行的 post 库 ——
-    // 同 submission_key、不同 actionFingerprint → commitDelegation 返回
-    // idempotency_conflict，新正文没有入队。
+    // Admission reads the pre-commit DB. The write sees the first call already committed.
     const open = () => {
       const handle = new Database(':memory:');
       applySchema(handle, { info() {}, warn() {}, error() {}, debug() {} } as never);
@@ -108,11 +111,12 @@ describe('delegate_session', () => {
     const pre = open();
     const post = open();
     const targetIdentity = 'session:target';
-    const submissionKey = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn-1', action: 'delegate_existing', targetIdentity });
+    const actionFingerprint = deriveActionFingerprint({ action: 'delegate_existing', targetIdentity, content: 'first body', attachmentRefs: [] });
+    const submissionKey = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn-1', action: 'delegate_existing', targetIdentity, actionFingerprint });
     commitDelegation(post, {
       delegationId: 'winner', originSessionId: 'origin', originTurnId: 'turn-1', disposition: 'delegate_existing',
       targetSessionId: 'target', submissionKey,
-      actionFingerprint: deriveActionFingerprint({ action: 'delegate_existing', targetIdentity, content: 'first body', attachmentRefs: [] }),
+      actionFingerprint,
       envelope: { content: 'first body', sessionId: 'target' }, now: 1,
     });
     const now = 100;
@@ -133,14 +137,10 @@ describe('delegate_session', () => {
       now: () => now,
     });
     const result = await executeDelegateSession({ action: 'delegate_existing', candidateSetId: projection.candidateSetId, candidateRef: projection.candidates[0].candidateRef, text: 'second body' }, ctx, async () => ({ allow: true }));
-    if (result.ok !== false) throw new Error('idempotency_conflict must not be reported as a success receipt');
-    expect(result.error).toContain('idempotency_conflict');
-    // 冲突路径不得带成功副作用（赢家已通知过 drain，输家没入队任何东西）
-    expect(notify).not.toHaveBeenCalled();
-    // 赢家的正文没被顶掉，第二正文没有入队
-    const stored = new QueuedInputRepository(post).getById('delegation:' + submissionKey);
-    expect(JSON.parse(stored?.envelopeJson ?? '{}').content).toBe('first body');
-    expect(post.prepare('SELECT count(*) AS count FROM queued_inputs').get()).toMatchObject({ count: 1 });
+    expect(result).toMatchObject({ ok: true, meta: { status: 'active' } });
+    expect(notify).toHaveBeenCalledOnce();
+    const rows = new QueuedInputRepository(post).listBySession('target');
+    expect(rows.map((row) => JSON.parse(row.envelopeJson).content)).toEqual(['first body', 'second body']);
     pre.close();
     post.close();
   });
@@ -149,11 +149,12 @@ describe('delegate_session', () => {
   // 载荷永久暂停（INV-6 撤回不复活），回执必须照实报状态，不得硬编码 active。
   const commitFirstDelegation = (db: InstanceType<typeof Database>) => {
     const targetIdentity = 'session:target';
-    const submissionKey = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn-1', action: 'delegate_existing', targetIdentity });
+    const actionFingerprint = deriveActionFingerprint({ action: 'delegate_existing', targetIdentity, content: 'do it', attachmentRefs: [] });
+    const submissionKey = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn-1', action: 'delegate_existing', targetIdentity, actionFingerprint });
     commitDelegation(db, {
       delegationId: 'd-1', originSessionId: 'origin', originTurnId: 'turn-1', disposition: 'delegate_existing',
       targetSessionId: 'target', submissionKey,
-      actionFingerprint: deriveActionFingerprint({ action: 'delegate_existing', targetIdentity, content: 'do it', attachmentRefs: [] }),
+      actionFingerprint,
       envelope: { content: 'do it', sessionId: 'target' }, now: 1,
     });
     return { targetIdentity, submissionKey };
@@ -384,10 +385,11 @@ describe('delegate_session rejection codes (per-code, full pipeline)', () => {
     setTargetRuntime(runtime);
     if (testCase.presetRows) {
       const identity = 'session:origin';
+      const actionFingerprint = deriveActionFingerprint({ action: 'delegate_existing', targetIdentity: identity, content: 'do it', attachmentRefs: [] });
       commitDelegation(fixed.db, {
         delegationId: 'd-self', originSessionId: 'origin', originTurnId: 'turn-1', disposition: 'delegate_existing',
-        targetSessionId: 'origin', submissionKey: deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn-1', action: 'delegate_existing', targetIdentity: identity }),
-        actionFingerprint: deriveActionFingerprint({ action: 'delegate_existing', targetIdentity: identity, content: 'do it', attachmentRefs: [] }),
+        targetSessionId: 'origin', submissionKey: deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn-1', action: 'delegate_existing', targetIdentity: identity, actionFingerprint }),
+        actionFingerprint,
         envelope: { content: 'do it', sessionId: 'origin' }, now: 1,
       });
     }
@@ -517,7 +519,7 @@ describe('delegate_session outcome telemetry (ADR-072 E6)', () => {
     const db = new Database(':memory:');
     applySchema(db, { info() {}, warn() {}, error() {}, debug() {} } as never);
     const fingerprint = deriveActionFingerprint({ action: 'delegate_existing', targetIdentity: 'session:target', content: 'work', attachmentRefs: [] });
-    const key = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn-1', action: 'delegate_existing', targetIdentity: 'session:target' });
+    const key = deriveSubmissionKey({ originSessionId: 'origin', originTurnId: 'turn-1', action: 'delegate_existing', targetIdentity: 'session:target', actionFingerprint: fingerprint });
     commitDelegation(db, { delegationId: 'd-1', originSessionId: 'origin', originTurnId: 'turn-1', disposition: 'delegate_existing', targetSessionId: 'target', submissionKey: key, actionFingerprint: fingerprint, envelope: { content: 'work', sessionId: 'target' }, now: 1 });
     setRuntime({
       getDb: () => db,
@@ -624,6 +626,25 @@ describe('delegate_session create_new title (short topic)', () => {
     });
     return { db, createSession, created };
   }
+
+  it('uses the Chinese UI title for an English delete task in the session and receipt', async () => {
+    process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
+    vi.mocked(getHostUiLocale).mockReturnValueOnce('zh');
+    const { db, createSession } = createNewFixture();
+    try {
+      const handler = await delegateSessionModule.createHandler();
+      const result = await handler.execute(
+        { action: 'create_new', content: 'Delete 草稿2.tmp from the Desktop folder.' },
+        ctx,
+        async () => ({ allow: true }),
+      );
+      expect(result.ok).toBe(true);
+      expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: '删除 草稿2.tmp' }));
+      expect(result.meta).toMatchObject({ target: '删除 草稿2.tmp', targetSessionId: 'session_new1' });
+    } finally {
+      db.close();
+    }
+  });
 
   it('② 长任务文本：createSession 的 title ≤20 code points 且与回执 target 同名', async () => {
     process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
@@ -801,19 +822,29 @@ describe('delegate_session origin turn identity (FB-772)', () => {
     }
   });
 
-  it('same turn + same target + different content → idempotency_conflict G4（显式钉住不变）', async () => {
+  it('same turn + same target: different text queues in FIFO order, identical text is reused', async () => {
     process.env.CODE_AGENT_CROSS_SESSION_DELEGATION = '1';
     const { db, projection, runtime } = fixture();
     try {
-      const first = await executeDelegateSession(delegateArgs(projection, 'first body'), turnCtx(runtime, { runId: 'run-A', turnId: 'step-1' }), async () => ({ allow: true }));
-      const second = await executeDelegateSession(delegateArgs(projection, 'different body'), turnCtx(runtime, { runId: 'run-A', turnId: 'step-2' }), async () => ({ allow: true }));
-      expect(first.ok).toBe(true);
-      if (second.ok !== false) throw new Error('same-turn different-content replay must stay a G4 rejection');
-      expect(second.code).toBe('DELEGATION_REJECTED');
-      expect(second.meta).toEqual({ code: 'idempotency_conflict', gate: 'G4' });
-      expect(second.error).toContain('same submission key with a different payload');
-      expect(db.prepare('SELECT count(*) AS count FROM session_delegations').get()).toMatchObject({ count: 1 });
-      expect(db.prepare('SELECT count(*) AS count FROM queued_inputs').get()).toMatchObject({ count: 1 });
+      const turn = turnCtx(runtime, { turnId: 'turn-A' });
+      const allow = async () => ({ allow: true as const });
+      const first = await executeDelegateSession(delegateArgs(projection, 'first body'), turn, allow);
+      expect(first).toMatchObject({ ok: true, meta: { status: 'active' } });
+      const replay = await executeDelegateSession(delegateArgs(projection, 'first body'), turn, allow);
+      expect(replay).toMatchObject({ ok: true, meta: { reused: true } });
+      expect(db.prepare('SELECT count(*) AS count FROM session_delegations').get()).toEqual({ count: 1 });
+      expect(new QueuedInputRepository(db).listBySession('target')).toHaveLength(1);
+
+      const second = await executeDelegateSession(delegateArgs(projection, 'different body'), turn, allow);
+      expect(second).toMatchObject({ ok: true, meta: { status: 'active' } });
+      const rows = new SessionDelegationRepository(db).listByTargetSession('target');
+      expect(rows).toHaveLength(2);
+      expect(rows.map(({ originTurnId, status }) => [originTurnId, status]))
+        .toEqual([['turn-A', 'active'], ['turn-A', 'active']]);
+      expect(new Set(rows.map(({ submissionKey }) => submissionKey)).size).toBe(2);
+      const queued = new QueuedInputRepository(db).listBySession('target');
+      expect(queued.map((row) => JSON.parse(row.envelopeJson).content)).toEqual(['first body', 'different body']);
+      expect(queued[0].position).toBeLessThan(queued[1].position);
     } finally {
       db.close();
     }

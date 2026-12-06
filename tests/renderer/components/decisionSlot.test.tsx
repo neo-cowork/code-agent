@@ -349,6 +349,33 @@ describe('DecisionSlot', () => {
     expect(screen.getByTestId('decision-slot')).toBeTruthy();
   });
 
+  // 视图里按钮发起的审批（outsideAgentTurn）不挡这一轮，host 不停表：卡在等时主轮仍可能想了很久没回答。
+  it('视图审批卡在等时卡住提示照常显示；先到的提示不因视图卡出现而丢；挡这一轮的卡出现才收起', () => {
+    const viewRequest: PermissionRequest = {
+      id: 'view-request', sessionId: 'session-current', tool: 'mcp__clock__get-time', type: 'network',
+      details: {}, timestamp: 6, outsideAgentTurn: true,
+    };
+    const emit = (payload: unknown) => act(() => { for (const listener of stallListeners) listener(payload); });
+    const { rerender } = render(<DecisionSlot />);
+    emit({ sessionId: 'session-current', level: 'hint', phase: 'model', detail: 'model_thinking' });
+    expect(screen.getByTestId('stall-notice').textContent).toContain('想了很久还没开始回答');
+
+    storeState.pendingPermissionRequest = viewRequest;
+    storeState.pendingPermissionSessionId = 'session-current';
+    rerender(<DecisionSlot />);
+    expect(screen.getByTestId('decision-slot')).toBeTruthy();
+    expect(screen.getByTestId('stall-notice').textContent).toContain('想了很久还没开始回答');
+
+    emit({ sessionId: 'session-current', level: 'hint', phase: 'model', detail: 'model_waiting' });
+    expect(screen.getByTestId('stall-notice').textContent).toContain('卡住了：等模型回响');
+
+    storeState.queuedPermissionRequests = { 'session-current': [normalRequest] };
+    rerender(<DecisionSlot />);
+    expect(screen.queryByTestId('stall-notice')).toBeNull();
+    emit({ sessionId: 'session-current', level: 'escalated', phase: 'model', detail: 'model_thinking' });
+    expect(screen.queryByTestId('stall-notice')).toBeNull();
+  });
+
   it('流式中断收成一行槽位；继续复用原消息动作，成功后槽位消失', async () => {
     const snapshot: StreamRecoverySnapshot = {
       sessionId: 'session-current',

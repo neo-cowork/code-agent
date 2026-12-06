@@ -71,6 +71,11 @@ describe('media asset lightbox browser behavior', () => {
   it('opens and closes markdown image media lightbox with ownership attributes', async () => {
     const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
     try {
+      await page.route(url => url.pathname === '/api/workspace/file'
+        && url.searchParams.get('path') === '/repo/assets/diagram.png', route => route.fulfill({
+        path: path.resolve(process.cwd(), 'src-tauri/icons/32x32.png'),
+        contentType: 'image/png',
+      }));
       await page.goto(`${baseUrl}/__media-harness.html`, { waitUntil: 'domcontentloaded' });
       await page.addScriptTag({
         type: 'module',
@@ -110,7 +115,8 @@ describe('media asset lightbox browser behavior', () => {
       ));
       if (harnessError) throw new Error(String(harnessError));
 
-      await page.waitForSelector('button[title="放大查看"]');
+      await playwrightExpect.poll(() => page.getByRole('img', { name: 'diagram' })
+        .evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(32);
       await page.click('button[title="放大查看"]');
 
       const dialog = page.locator('[role="dialog"]');

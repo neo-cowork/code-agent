@@ -1,3 +1,4 @@
+import { countNonblankCanvases } from './inAppValidationCanvas';
 import type {
   BrowserInteractionStep,
   BrowserInteractionStepResult,
@@ -178,23 +179,6 @@ async function waitFor(
   return predicate();
 }
 
-function countNonblankCanvas(doc: Document): number {
-  let count = 0;
-  for (const canvas of Array.from(doc.querySelectorAll('canvas'))) {
-    try {
-      const context = canvas.getContext('2d', { willReadFrequently: true });
-      if (!context || canvas.width <= 0 || canvas.height <= 0) continue;
-      const x = Math.floor(canvas.width / 2);
-      const y = Math.floor(canvas.height / 2);
-      const pixel = context.getImageData(x, y, 1, 1).data;
-      if (pixel[3] > 8 && pixel[0] + pixel[1] + pixel[2] > 28) count += 1;
-    } catch {
-      // tainted canvas, skip
-    }
-  }
-  return count;
-}
-
 export async function runInAppInteractionStep(
   iframe: HTMLIFrameElement,
   step: BrowserInteractionStep,
@@ -296,7 +280,7 @@ export async function runInAppInteractionStep(
       }
       if (step.expect.nonblankCanvasMin && step.expect.nonblankCanvasMin > 0) {
         const min = step.expect.nonblankCanvasMin;
-        const count = countNonblankCanvas(doc);
+        const count = countNonblankCanvases(doc);
         if (count >= min) checks.push(`${labelPrefix} nonblank canvas ${count} ≥ ${min}`);
         else failures.push(`${labelPrefix} nonblank canvas count ${count} < required ${min}`);
       }

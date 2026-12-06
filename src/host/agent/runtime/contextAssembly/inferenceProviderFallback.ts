@@ -12,6 +12,7 @@ import { buildModelProviderIdentity } from '../../../model/modelDecision';
 import { classifyProviderFallbackReason, formatFallbackReason, getFallbackChainForRequest, type ProviderFallbackCategory } from '../../../model/modelRouterPolicy';
 import { getProviderHealthMonitor } from '../../../model/providerHealthMonitor';
 import { describeFallbackError, isFallbackEligible, isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy';
+import { classifyModelEnvBlockerClass } from '../../../permissions/envAssist/classify';
 import type { ContextAssemblyCtx } from './shared';
 import { logger } from './shared';
 export { handleImagePayloadExceededError } from './inferenceImagePayloadError';
@@ -258,6 +259,14 @@ export async function runAiSdkInferenceWithProviderFallback(
     }
 
     const fallbackCategory = classifyProviderFallbackReason(errMsg, errCode);
+    // ADR-090 (2026-11-09 owner ruling): quota/capability failures must ask the user before switching models,
+    // even in adaptive mode. Transient categories (5xx, timeouts, network, bare rate_limit) keep today's fallback.
+    if (
+      fallbackCategory === 'quota'
+      || classifyModelEnvBlockerClass(primaryErr) !== null
+    ) {
+      throw primaryErr;
+    }
     const fallbackReason = formatFallbackReason(errMsg);
     const fallbackTried: ModelFallbackTraceStep[] = [
       fallbackTraceStep(

@@ -5,6 +5,7 @@ export const agentRoleLabelsZh = {
   agentRoleLabels: {
     assistant: '助手',
     backgroundCommand: BACKGROUND_COMMAND_TITLE.zh,
+    backgroundScript: '脚本',
     roles: {
       background: '助手',
       coder: '编程员',
@@ -26,6 +27,7 @@ export const agentRoleLabelsEn: typeof agentRoleLabelsZh = {
   agentRoleLabels: {
     assistant: 'Assistant',
     backgroundCommand: BACKGROUND_COMMAND_TITLE.en,
+    backgroundScript: 'script',
     roles: {
       background: 'Background assistant',
       coder: 'Coder',

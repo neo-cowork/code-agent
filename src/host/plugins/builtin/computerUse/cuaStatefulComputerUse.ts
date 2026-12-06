@@ -1,3 +1,4 @@
+import { appendLiteral, carryAppendLiteral, isAppendIntent } from '../../../agent/runtime/desktop/jevCuaAppend';
 import type {
   CanUseToolFn,
   ToolContext,
@@ -21,6 +22,7 @@ import {
   cuaJevStepEmptyTaskResult,
   cuaJevStepUnarmedResult,
   resolveCuaJevStep,
+  redactCuGoalState,
   type CuaJevStepDriver,
   type CuaJevStepDispatch,
 } from '../../../agent/runtime/desktop/jevCuaStep';
@@ -204,13 +206,28 @@ implements ToolHandler<Record<string, unknown>, string> {
       if (parsed.operation === 'execute_goal') {
         throw new Error('cua jev step loop must not dispatch execute_goal');
       }
-      return this.runOperation(actArgs, parsed, ctx, canUseTool, undefined, gate);
+      const internal = parsed.operation === 'act' && gate?.appendLine !== undefined
+        ? { ...parsed, appendLine: gate.appendLine }
+        : parsed;
+      return this.runOperation(actArgs, internal, ctx, canUseTool, undefined, { ...gate, goal: true });
     };
     const driver = this.jevStepFactory(dispatch);
     if (!driver) return cuaJevStepUnarmedResult();
+    let task = request.task;
+    if (ctx.sourceMessageId && isAppendIntent(task) && !appendLiteral(task)) {
+      try {
+        const { getDatabase } = await import('../../../services/core/databaseService');
+        const source = getDatabase().getMessageById(ctx.sessionId, ctx.sourceMessageId);
+        if (source?.role === 'user' && !source.isMeta && typeof source.content === 'string') {
+          task = carryAppendLiteral(task, source.content);
+        }
+      } catch {
+        // The loop hands back without writing if the originating message is unavailable.
+      }
+    }
     return driver.run(
       {
-        task: request.task,
+        task,
         ...(request.target ? { target: request.target } : {}),
         ...(request.jevBudgetUsd !== undefined ? { jevBudgetUsd: request.jevBudgetUsd } : {}),
       },
@@ -224,7 +241,7 @@ implements ToolHandler<Record<string, unknown>, string> {
     ctx: ToolContext,
     canUseTool: CanUseToolFn,
     onProgress: ToolProgressFn | undefined,
-    gate?: { forceConfirm?: boolean },
+    gate?: { forceConfirm?: boolean; goal?: boolean },
   ): Promise<ToolResult<string>> {
     const identity = runtimeIdentity(ctx);
     if (request.operation === 'act' && !identity) {
@@ -325,6 +342,7 @@ implements ToolHandler<Record<string, unknown>, string> {
                 agentId: identity.agentId,
                 toolCallId: operationId,
                 abortSignal: signal,
+                privateGoalPayload: gate?.goal,
               };
               const providerExecution = await this.adapter.execute(request, driverContext);
               if (providerExecution.response.operation !== 'act') {
@@ -343,7 +361,7 @@ implements ToolHandler<Record<string, unknown>, string> {
                 successorObservation = this.surfaceRuntime.recordComputerObservation({
                   identity,
                   surfaceSessionId: subject.sessionId,
-                  state: actionResult.successorState,
+                  state: gate?.goal ? redactCuGoalState(actionResult.successorState) : actionResult.successorState,
                   metadata: {
                     providerGeneration: ownership.providerGeneration,
                     providerSnapshotId: ownership.providerSnapshotId,
@@ -401,6 +419,7 @@ implements ToolHandler<Record<string, unknown>, string> {
         const ownedSessionId = prepared?.session.sessionId ?? readySession?.sessionId;
         const driverContext = {
           sessionId: ctx.sessionId,
+          privateGoalPayload: gate?.goal,
           ...(ownedSessionId ? { surfaceSessionId: ownedSessionId } : {}),
           ...(identity ? { runId: identity.runId, agentId: identity.agentId } : {}),
           toolCallId: operationId,
@@ -442,7 +461,7 @@ implements ToolHandler<Record<string, unknown>, string> {
           const recorded = this.surfaceRuntime.recordComputerObservation({
             identity,
             surfaceSessionId: prepared.session.sessionId,
-            state: execution.response.state,
+            state: gate?.goal ? redactCuGoalState(execution.response.state) : execution.response.state,
             metadata: {
               providerGeneration: ownership.providerGeneration,
               providerSnapshotId: ownership.providerSnapshotId,
@@ -466,9 +485,19 @@ implements ToolHandler<Record<string, unknown>, string> {
       if (state?.root.appName) {
         this.stateApps.set(state.stateId, { appName: state.root.appName, expiresAtMs: state.expiresAtMs });
       }
-      const output = JSON.stringify(response);
+      const privateText = gate?.goal && state?.root.appName === 'TextEdit';
+      let safeExecution = execution;
+      if (privateText && response.operation === 'observe') {
+        safeExecution = { response: { ...response, state: redactCuGoalState(response.state) } };
+      }
+      if (privateText && response.operation === 'act' && response.result.successorState) {
+        safeExecution = { response: { ...response, result: {
+          ...response.result, successorState: redactCuGoalState(response.result.successorState),
+        } } };
+      }
+      const output = JSON.stringify(safeExecution.response);
       const meta = {
-        ...resultMeta(execution),
+        ...resultMeta(safeExecution),
         ...surfaceMeta,
       };
       const actionFailed = response.operation === 'act'
@@ -493,7 +522,11 @@ implements ToolHandler<Record<string, unknown>, string> {
             },
           })
         : null;
-      const proofMeta = proofed?.metadata || meta;
+      const proofMeta = {
+        ...(proofed?.metadata || meta),
+        // execute_goal reads the live AX value locally. Only the redacted result went to Surface evidence.
+        ...(privateText ? resultMeta(execution) : {}),
+      };
       const touchedSessionId = typeof meta.surfaceSessionId === 'string'
         ? meta.surfaceSessionId
         : identity
@@ -523,7 +556,7 @@ implements ToolHandler<Record<string, unknown>, string> {
       }
       return {
         ok: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: gate?.goal ? 'Desktop observation or input failed.' : error instanceof Error ? error.message : String(error),
         code: 'CUA_STATE_ERROR',
       };
     }

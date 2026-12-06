@@ -321,6 +321,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
               {headerLineContent}
               <p className="truncate text-xs text-zinc-200">{question}</p>
             </div>
+            {headerEnd ? <span className="shrink-0">{headerEnd}</span> : null}
             {directActions && actionButtons}
             {onViewModeChange && (
               <Button

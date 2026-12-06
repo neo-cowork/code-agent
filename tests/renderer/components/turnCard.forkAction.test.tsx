@@ -2,7 +2,11 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HookTriggerEventData, Message } from '../../../src/shared/contract';
 import type { TraceTurn } from '../../../src/shared/contract/trace';
+import { applyConversationStreamEvent, type ConversationStreamState } from '../../../src/renderer/hooks/agent/effects/useConversationStreamEffects';
+import { useTurnProjection } from '../../../src/renderer/hooks/useTurnProjection';
+import { buildTurnExecutionClarityProjection } from '../../../src/renderer/utils/turnTimelineProjection';
 
 const mocks = vi.hoisted(() => ({
   createForkFromReply: vi.fn(),
@@ -53,6 +57,86 @@ describe('TurnCard Fork reply action', () => {
 
     await waitFor(() => expect(mocks.createForkFromReply).toHaveBeenCalledWith('a2', 'shared_current'));
   });
+
+  it.each(['background delivery', 'plain follow-up', 'reply with Hooks'] as const)(
+    'forks a live %s using the persisted assistant ID',
+    async (scenario) => {
+      const sessionId = 'source-session';
+      const turnId = 'live-turn';
+      const persistedId = 'persisted-reply';
+      let messages: Message[] = [{ id: 'question', role: 'user', content: 'Introduce Example Domain', timestamp: 100 }];
+      const state: ConversationStreamState = {
+        currentTurnMessageId: null,
+        committedAssistantMessageIds: new Set(),
+        lastDeltaSeqByTurn: new Map(),
+        segmentRedirectByTurn: new Map(),
+      };
+      let now = 120;
+      const actions = {
+        getMessages: () => messages,
+        addMessage: (message: Message) => { messages = [...messages, message]; },
+        updateMessage: (id: string, updates: Partial<Message>) => {
+          messages = messages.map((message) => message.id === id ? { ...message, ...updates } : message);
+        },
+        setMessages: (next: Message[]) => { messages = next; },
+        queueUpdate: vi.fn(),
+        now: () => now,
+      };
+      const emit = (event: Parameters<typeof applyConversationStreamEvent>[0]) => {
+        applyConversationStreamEvent(event, state, actions);
+      };
+      if (scenario === 'background delivery') {
+        emit({ type: 'message', data: {
+          id: 'session-task-result-report',
+          role: 'system',
+          content: '[任务结果] 网页截图｜已完成｜截图和幻灯片已完成',
+          timestamp: 110,
+          metadata: { backgroundTaskResult: {
+            source: 'agent-result', taskId: 'task', shortName: '网页截图', status: 'completed', summary: '截图和幻灯片已完成',
+          } },
+        } });
+      } else if (scenario === 'plain follow-up') {
+        messages.push({ id: 'prior-delivery', role: 'assistant', content: 'The slides are ready.', timestamp: 105 });
+        messages.push({ id: 'follow-up', role: 'user', content: 'Give me a mnemonic', timestamp: 110 });
+      }
+      emit({ type: 'turn_start', data: { turnId, iteration: 1 } });
+      emit({ type: 'message_delta', data: {
+        role: 'assistant', path: 'content', op: 'replace', text: 'Example Domain is reserved for examples.',
+        turnId, messageId: turnId, deltaSeq: 1,
+      } });
+      now = 140;
+      emit({ type: 'message', data: {
+        id: persistedId, role: 'assistant', timestamp: now, content: 'Example Domain is reserved for examples.',
+        metadata: { correlation: { turnId, traceId: 'run-trace' } },
+      } });
+      emit({ type: 'message_snapshot', data: {
+        role: 'assistant', turnId, messageId: persistedId, content: 'Example Domain is reserved for examples.',
+      } });
+      emit({ type: 'turn_end', data: { turnId } });
+
+      const hookEvents: HookTriggerEventData[] = scenario === 'reply with Hooks' ? [{
+        event: 'Stop', action: 'allow', durationMs: 4, hookCount: 1, modified: false,
+        hookType: 'observer', sources: ['global'], timestamp: 145, turnId,
+      }] : [];
+      function LiveReply() {
+        const projection = buildTurnExecutionClarityProjection({
+          projection: useTurnProjection(messages, sessionId, false),
+          capabilities: { skills: [], connectors: [], mcpServers: [] },
+          launchRequests: [], swarmEvents: [], routingEvents: [], hookEvents,
+        });
+        const turn = projection.turns.at(-1)!;
+        if (hookEvents.length) {
+          expect(turn.nodes.some((node) => node.turnTimeline?.kind === 'hook_activity')).toBe(true);
+        }
+        return <TurnCard turn={turn} sessionId={sessionId} />;
+      }
+      render(<LiveReply />);
+      fireEvent.click(screen.getByRole('button', { name: '从这条回复创建分支' }));
+
+      await waitFor(() => expect(mocks.createForkFromReply).toHaveBeenCalledWith(persistedId, 'shared_current'));
+      expect(messages.some((message) => message.id === turnId)).toBe(false);
+    },
+  );
 
   it('keeps the Fork action visible but disabled while the source session is processing', () => {
     render(

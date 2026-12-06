@@ -25,7 +25,7 @@ import { getSwarmRunScopeKey } from '../../shared/contract/swarm';
 import type { PendingApprovalRepository } from '../services/core/repositories/PendingApprovalRepository';
 import { getPermissionModeManager } from '../permissions/modes';
 import { INTERACTION_TIMEOUTS } from '../../shared/constants/timeouts';
-import { LAUNCH_APPROVAL_TOOL } from '../../shared/constants/pendingApproval';
+import { defaultLaunchSummary, LAUNCH_APPROVAL_TOOL, LAUNCH_EXPIRY_FEEDBACK_PREFIX } from '../../shared/constants/pendingApproval';
 import { noteUnattendedApprovalDenial } from './unattendedApprovalTerminal';
 import { getSwarmEventEmitter } from './swarmEventPublisher';
 import { holdStallClock } from './stallObserver';
@@ -39,8 +39,8 @@ const logger = createLogger('SwarmLaunchApprovalGate');
  */
 const TEAM_LAUNCH_APPROVAL_EXPIRED = 'TEAM_LAUNCH_APPROVAL_EXPIRED';
 
-function buildLaunchExpiryFeedback(waitedMs: number): string {
-  return `Auto-rejected: nobody approved this team launch within ${Math.round(waitedMs / 60_000)} minutes. `
+function buildLaunchExpiryFeedback(waitedMinutes: number): string {
+  return `${LAUNCH_EXPIRY_FEEDBACK_PREFIX}${waitedMinutes} minutes. `
     + 'Do not retry the launch. Finish the task yourself with the tools you already have, '
     + 'and state in your final report that no team member was sent because nobody approved in time.';
 }
@@ -245,7 +245,8 @@ export class SwarmLaunchApprovalGate {
 
   private expireUnattendedWait(requestId: string, waitedMs: number): void {
     const request = this.requests.get(requestId);
-    if (!this.reject(requestId, buildLaunchExpiryFeedback(waitedMs))) {
+    const waitedMinutes = Math.round(waitedMs / 60_000);
+    if (!this.rejectRequest(requestId, buildLaunchExpiryFeedback(waitedMinutes), undefined, waitedMinutes)) {
       this.settleUnattendedWait(requestId);
       return;
     }
@@ -301,6 +302,10 @@ export class SwarmLaunchApprovalGate {
   }
 
   reject(requestId: string, feedback: string, expectedScope?: SwarmRunRef): boolean {
+    return this.rejectRequest(requestId, feedback, expectedScope);
+  }
+
+  private rejectRequest(requestId: string, feedback: string, expectedScope?: SwarmRunRef, waitedMinutes?: number): boolean {
     const request = this.requests.get(requestId);
     if (request?.status !== 'pending') return false;
     if (expectedScope && (request.sessionId !== expectedScope.sessionId || request.runId !== expectedScope.runId)) return false;
@@ -310,7 +315,9 @@ export class SwarmLaunchApprovalGate {
     request.resolvedAt = Date.now();
     this.settleUnattendedWait(requestId);
     this.safePersistResolve(requestId, 'rejected', feedback, request.resolvedAt);
-    getSwarmEventEmitter().launchRejected({ ...request });
+    getSwarmEventEmitter().launchRejected(waitedMinutes === undefined
+      ? { ...request }
+      : { ...request, feedback: undefined, voidReason: 'timeout', waitedMinutes });
     logger.info(`Swarm launch rejected: ${requestId}`);
 
     const resolver = this.pendingResolvers.get(requestId);
@@ -475,7 +482,7 @@ export class SwarmLaunchApprovalGate {
       ...scope,
       status: 'pending',
       requestedAt,
-      summary: summary || `准备并行启动 ${tasks.length} 个 agent`,
+      summary: summary || defaultLaunchSummary(tasks.length),
       agentCount: tasks.length,
       dependencyCount: tasks.reduce((total, task) => total + (task.dependsOn?.length || 0), 0),
       writeAgentCount: tasks.filter((task) => task.writeAccess).length,

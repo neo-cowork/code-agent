@@ -29,6 +29,7 @@ import type {
 } from '../../../protocol/tools';
 import { getMCPClient } from '../../../mcp/mcpClient';
 import { MCP_AUTHORIZATION_REQUIRED_METADATA_KEY, MCP_INSUFFICIENT_SCOPE_METADATA_KEY } from '../../../mcp/mcpErrors';
+import { isMcpToolVisibleToModel } from '../../../mcp/mcpAppTools';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { mcpInvokeSchema as schema } from './mcpInvoke.schema';
 
@@ -188,6 +189,17 @@ export async function executeMcpInvoke(
         },
       };
     }
+  }
+
+  // MCP Apps：visibility 不含 model 的工具只给连接器界面用（规范 apps.mdx:400），模型不能借统一入口绕过去调
+  const declared = mcpClient.getTools().find((candidate) => candidate.serverName === server && candidate.name === tool);
+  if (declared && !isMcpToolVisibleToModel(declared)) {
+    return {
+      ok: false,
+      error: `MCP tool '${server}.${tool}' is only available inside the connector's own view, not to the agent.`,
+      code: 'TOOL_NOT_VISIBLE_TO_MODEL',
+      meta: buildMcpInvokeMeta({ server, tool, errorCode: 'TOOL_NOT_VISIBLE_TO_MODEL' }),
+    };
   }
 
   try {

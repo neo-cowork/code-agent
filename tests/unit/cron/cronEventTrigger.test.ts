@@ -758,6 +758,91 @@ describe('CronEventTrigger', () => {
   });
 
   describe('mail 源轮询（connector:mail，N-TRIGGER-CONNECTOR-MAIL）', () => {
+    it.each(['injected', 'registry'] as const)('records and clears revoked Mail access through the %s reader', async (readerKind) => {
+      const job = mailEventJob();
+      const messages = [mailMsg(1)];
+      const listMessages = vi.fn(async () => [...messages]);
+      const registry = getConnectorRegistry();
+      if (readerKind === 'registry') {
+        const status = { connected: true, readiness: 'ready' as const, capabilities: [] };
+        registry.register({
+          id: 'mail', label: 'Mail', capabilities: [],
+          getCachedStatus: () => status,
+          getStatus: async () => status,
+          execute: async (action) => ({ data: action === 'list_messages' ? await listMessages() : { content: 'body' } }),
+        });
+      }
+      const reader = readerKind === 'registry' ? createDefaultMailReader() : { listMessages };
+      const h = createMailHarness([job], reader);
+      try {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(h.trigger.getMailSourceIssue(job.id)).toBeUndefined();
+
+        listMessages.mockRejectedValueOnce(new Error('Not authorized to send Apple events to Mail. (-1743)'));
+        messages.push(mailMsg(2));
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(h.trigger.getMailSourceIssue(job.id)).toBe('not-authorized');
+        expect(job.enabled).toBe(true);
+        expect(h.runs).toHaveLength(0);
+
+        listMessages.mockRejectedValueOnce(new Error('osascript timed out'));
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(h.trigger.getMailSourceIssue(job.id)).toBe('not-authorized');
+        await vi.advanceTimersByTimeAsync(40_000);
+        expect(h.trigger.getMailSourceIssue(job.id)).toBeUndefined();
+        expect(h.runs.map(({ trigger }) => trigger.eventIds)).toEqual([['_icloud|INBOX|2']]);
+
+        listMessages.mockRejectedValueOnce(new Error('denied (-1743)'));
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(h.trigger.getMailSourceIssue(job.id)).toBe('not-authorized');
+        const rebound = mailEventJob({
+          schedule: { type: 'event', source: 'connector', connector: 'mail', accountId: '_icloud', mailbox: 'Archive', eventName: 'message' },
+        });
+        h.trigger.syncMailSource(job.id, rebound);
+        h.jobs[0] = rebound;
+        expect(h.trigger.getMailSourceIssue(job.id)).toBeUndefined();
+        listMessages.mockRejectedValueOnce(new Error('denied (-1743)'));
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(h.trigger.getMailSourceIssue(job.id)).toBe('not-authorized');
+        h.jobs.length = 0;
+        h.trigger.syncMailSource(job.id);
+        expect(h.trigger.getMailSourceIssue(job.id)).toBeUndefined();
+      } finally {
+        h.trigger.dispose();
+        if (readerKind === 'registry') registry.unregister('mail');
+      }
+    });
+
+    it.each(['apple-events-error', 'cached-status', 'message-read'] as const)('classifies Mail denial from %s', async (source) => {
+      const registry = getConnectorRegistry();
+      let errorCode: 'not_authorized' | undefined;
+      const getStatus = () => ({
+        connected: source === 'message-read',
+        readiness: source === 'message-read' ? 'ready' as const : 'unchecked' as const,
+        capabilities: [],
+        errorCode,
+      });
+      registry.register({
+        id: 'mail', label: 'Mail', capabilities: [],
+        getCachedStatus: getStatus,
+        getStatus: async () => getStatus(),
+        execute: async (action) => {
+          expect(action).toBe(source === 'message-read' ? 'list_messages' : 'probe_access');
+          if (source === 'cached-status') {
+            errorCode = 'not_authorized';
+            throw new Error('Mail access probe failed');
+          }
+          throw new Error('execution error: Not authorized to send Apple events to Mail. (-1743)');
+        },
+      });
+      try {
+        await expect(createDefaultMailReader().listMessages('_icloud', 'INBOX', 25))
+          .rejects.toMatchObject({ cause: 'not-authorized' });
+      } finally {
+        registry.unregister('mail');
+      }
+    });
+
     it('① 首个成功轮询只做种子：存量未读邮件不触发任何 run', async () => {
       const messages = [mailMsg(1), mailMsg(2)];
       const h = createMailHarness([mailEventJob()], { listMessages: async () => [...messages] });
@@ -906,7 +991,7 @@ describe('CronEventTrigger', () => {
           mailbox: 'Archive', eventName: 'message', pollIntervalSec: 30,
         },
       });
-      const h = createMailHarness([mailEventJob(), archiveJob], { listMessages });
+      createMailHarness([mailEventJob(), archiveJob], { listMessages });
       await vi.advanceTimersByTimeAsync(5_000);
       const mailboxes = listMessages.mock.calls.map((call) => call[1]);
       expect(mailboxes).toContain('INBOX');

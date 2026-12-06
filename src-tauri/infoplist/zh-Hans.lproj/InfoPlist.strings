@@ -1,0 +1,4 @@
+"NSMicrophoneUsageDescription" = "Agent Neo 需要麦克风权限来录制会议音频并生成会议纪要。";
+"NSAppleEventsUsageDescription" = "Agent Neo 需要自动化权限来与你指定的桌面应用协作完成任务。";
+"NSCalendarsFullAccessUsageDescription" = "当你请 Agent Neo 查看或安排日程时（比如想知道明天有没有空），它会读取和添加日历日程。如果你开启会前提醒，它也会在会议开始前提醒你。它不会自动录音。";
+"NSCalendarsUsageDescription" = "当你请 Agent Neo 查看或安排日程时（比如想知道明天有没有空），它会读取和添加日历日程。如果你开启会前提醒，它也会在会议开始前提醒你。它不会自动录音。";

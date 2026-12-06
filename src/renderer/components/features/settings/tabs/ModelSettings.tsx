@@ -12,7 +12,7 @@ import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react'
 import { Plus } from 'lucide-react';
 import { useI18n } from '../../../../hooks/useI18n';
 import { localizeModelLabel } from '../../../../i18n/modelLabelDisplay';
-import { resolveProviderText } from '../../../../i18n/providerDisplay';
+import { resolveProviderLabel, resolveProviderText } from '../../../../i18n/providerDisplay';
 import { Button } from '../../../primitives';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { AppSettings, ModelEntrySettings, ModelProvider, ModelProviderProtocol, ModelProviderSettings, TaskModelStrategySettings } from '@shared/contract';
@@ -501,7 +501,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
           if (promotedTaskStrategy) setTaskStrategy(promotedTaskStrategy);
           setDefaultSelection({ provider: config.provider, model: promotedModel });
           const promotedLabel = promotion.config === providerConfigForSave ? promotedModel : promotion.config.models?.[promotedModel]?.label || getModelLabel(currentModels, promotedModel);
-          if (promotedTaskStrategy) toast.success(`${modelText.toast.defaultPromotedPrefix}${selectedProviderRow?.name || config.provider} / ${promotedLabel}`);
+          if (promotedTaskStrategy) toast.success(`${modelText.toast.defaultPromotedPrefix}${selectedProviderRow?.name || resolveProviderLabel(config.provider, providerConfigForSave.displayName, language)} / ${promotedLabel}`);
         }
       } catch (promoteError) {
         logger.warn('Failed to auto-promote default model after provider save', {
@@ -856,7 +856,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
     toast.success(modelText.toast.modelAdded);
   }, [config, effectiveBaseUrl, effectiveProtocol, hasStoredApiKey, manualModelId, manualModelLabel, markDirty, modelText.toast.modelAdded, modelText.toast.modelIdRequired, onChange]);
 
-  const providerTitle = selectedProviderRow?.name || config.provider;
+  const providerTitle = selectedProviderRow?.name || resolveProviderLabel(config.provider, currentProviderConfig?.displayName, language);
   const providerIconPresets = getProviderIconPresets(config.provider);
   const providerIdentityManaged = isProviderIdentityManaged(currentProviderConfig);
 
@@ -939,7 +939,7 @@ export const ModelSettings: React.FC<ModelSettingsProps> = ({ config, onChange, 
                 providerIconPresets={providerIconPresets}
                 providerFavorite={currentProviderConfig?.favorite === true}
                 providerIdentityManaged={providerIdentityManaged}
-                providerNamePlaceholder={currentProviderInfo?.name || config.provider}
+                providerNamePlaceholder={resolveProviderLabel(config.provider, currentProviderInfo?.name, language)}
                 effectiveProtocol={effectiveProtocol}
                 isCustomProviderProtocolEditable={isCustomProviderProtocolEditable}
                 showOfficialEndpointReset={showOfficialEndpointReset}

@@ -8,6 +8,8 @@ import { useAgentRegistryStore } from '../../../stores/agentRegistryStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { toast } from '../../../hooks/useToast';
 import { useI18n } from '../../../hooks/useI18n';
+import type { Language } from '../../../i18n';
+import { resolveProviderIdLabel, type ProviderDisplayNames } from '../../../i18n/providerDisplay';
 import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 import { unescapeHtmlEntities } from '../../../utils/htmlEntities';
 import { useSessionModels } from './sessionModelsContext';
@@ -19,10 +21,17 @@ interface TurnQualityStripProps {
   showMemoryChip?: boolean;
 }
 
-function formatModel(summary: TurnQualitySummary): string {
+function formatModel(summary: TurnQualitySummary, language: Language, providerNames: ProviderDisplayNames): string {
   const model = summary.strategy.model || summary.strategy.requestedModel || 'model';
   const provider = summary.strategy.provider || summary.strategy.requestedProvider;
-  return provider ? `${provider}/${model}` : model;
+  return provider ? `${resolveProviderIdLabel(provider, providerNames, language)}/${model}` : model;
+}
+
+/** 评分卡的 model 是宿主拼好的「provider/model」：只把开头的服务 id 换成名字。 */
+function formatPackedModel(target: string, language: Language, providerNames: ProviderDisplayNames): string {
+  const slash = target.indexOf('/');
+  if (slash <= 0) return target;
+  return `${resolveProviderIdLabel(target.slice(0, slash), providerNames, language)}${target.slice(slash)}`;
 }
 
 // user-directives 每轮无条件全量注入、不算本轮命中的记忆（同 MemorySourceChip 口径），
@@ -101,6 +110,7 @@ function blockLabel(blockType: string): string {
 
 export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, showMemoryChip = true }) => {
   const developerMode = useAppStore((state) => state.developerMode);
+  const providerNames = useAppStore((state) => state.providerDisplayNames);
   const agentEntries = useAgentRegistryStore((state) => state.entries);
   const localizeRole = useLocalizeRole();
   // 与 composer 的 AgentChip 共用 agents:list 展示名；历史消息仍保留原始 agentId。
@@ -111,7 +121,7 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
   };
   const agentName = labelFor(summary.capabilities?.agentId, summary.capabilities?.agentName);
   const sessionModels = useSessionModels();
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
   const [archivedEntryIds, setArchivedEntryIds] = useState<Set<string>>(() => new Set());
@@ -241,7 +251,7 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
             </span>
             <span className="inline-flex min-w-0 items-center gap-1 rounded border border-badge-info/15 bg-sky-400/10 px-1.5 py-0.5 text-badge-info">
               <Cpu className="h-3 w-3 shrink-0" />
-              <span className="truncate">{strategyLabel(summary)} · {formatModel(summary)}</span>
+              <span className="truncate">{strategyLabel(summary)} · {formatModel(summary, language, providerNames)}</span>
             </span>
             {agentName && (
               <span className="inline-flex items-center gap-1 rounded border border-badge-accent/15 bg-fuchsia-400/10 px-1.5 py-0.5 text-badge-accent">
@@ -293,7 +303,7 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
                 </span>
               </div>
               <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-zinc-600">
-                <span>{summary.agentScorecard.model}</span>
+                <span>{formatPackedModel(summary.agentScorecard.model, language, providerNames)}</span>
                 <span>memory {summary.agentScorecard.memoryUsed}</span>
                 <span>tools {summary.agentScorecard.toolsUsed}</span>
                 <span>warnings {summary.agentScorecard.warnings}</span>

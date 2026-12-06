@@ -131,7 +131,7 @@ This file governs the authenticated Agent Neo product workspace at source baseli
 4. **Design mode and canvas**: a conversation-connected design surface with prototype preview, infinite canvas, selection, layers, variants, review gates, and export.
 5. **Settings and runtime state**: full-screen settings, capability availability, diagnostics, updates, permissions, and run state.
 
-The public marketing surface and `admin-console/` are outside this contract. Generated artifacts inside prototype iframes or canvas nodes may have their own design direction; they must not silently redefine the Agent Neo application chrome.
+The public marketing surface is outside this contract; admin features live in the app's Settings > Admin group (admin-only). Generated artifacts inside prototype iframes or canvas nodes may have their own design direction; they must not silently redefine the Agent Neo application chrome.
 
 The source of truth is, in order: executable renderer and theme code at the pinned commit; stable architecture documents; repeated component behavior and tests; then screenshots. Existing screenshots are historical evidence and lose when they conflict with current executable code.
 

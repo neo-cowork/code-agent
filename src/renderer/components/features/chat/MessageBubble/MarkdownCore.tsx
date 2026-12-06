@@ -22,6 +22,10 @@ export interface MarkdownCoreProps {
   breaks?: boolean;
   /** 额外放行的 URL scheme（如聊天内 IACT 卡片的 neo://），其余仍走 react-markdown 默认净化 */
   allowSchemes?: string[];
+  /** Additional destinations consumed by a custom link renderer. */
+  allowHrefPrefixes?: string[];
+  /** Local file URLs are consumed by the chat image renderer. */
+  allowLocalImageSources?: boolean;
   components?: Components;
 }
 
@@ -31,6 +35,8 @@ const MarkdownCore = ({
   math = false,
   breaks = false,
   allowSchemes,
+  allowHrefPrefixes,
+  allowLocalImageSources,
   components,
 }: MarkdownCoreProps) => {
   const remarkPlugins = [
@@ -40,9 +46,15 @@ const MarkdownCore = ({
     ...(breaks ? [remarkBreaks] : []),
   ];
   const rehypePlugins = math ? [rehypeKatex] : [];
-  const urlTransform = allowSchemes?.length
-    ? (url: string) => (allowSchemes.some((scheme) => url.startsWith(scheme)) ? url : defaultUrlTransform(url))
-    : undefined;
+  const urlTransform: React.ComponentProps<typeof ReactMarkdown>['urlTransform'] = (url, key, node) => {
+    if (allowSchemes?.some((scheme) => url.startsWith(scheme))) return url;
+    if (key === 'href' && node.tagName === 'a'
+      && allowHrefPrefixes?.some((prefix) => url.startsWith(prefix))) return url;
+    if (allowLocalImageSources && components?.img && typeof components.img !== 'string'
+      && key === 'src' && node.tagName === 'img'
+      && /^(?:file:\/\/|[a-z]:(?:\/|%5c))/i.test(url)) return url;
+    return defaultUrlTransform(url);
+  };
 
   return (
     <ReactMarkdown

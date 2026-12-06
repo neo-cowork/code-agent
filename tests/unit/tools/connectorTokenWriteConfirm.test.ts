@@ -295,7 +295,7 @@ describe('http_request 连接器令牌写确认', () => {
       id: 'captured',
       tool: request.tool,
       // host 侧 type 并集比 renderer 宽（多 directory_access）；本用例只会是 network，
-      // 与 PermissionCard.normalizeRequest 的收窄同款。
+      // 与 normalizePermissionRequest 的收窄同款。
       type: request.type as PermissionRequestForMemory['type'],
       details: { url: String(request.details.url) },
     };

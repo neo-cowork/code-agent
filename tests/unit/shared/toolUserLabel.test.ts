@@ -17,9 +17,11 @@ describe('toolUserLabel', () => {
     }
     expect(toolUserLabel(tool, 'en')).not.toMatch(/[\u3400-\u9fff]/);
   });
-  it('unknown and missing tools keep generic localized approval copy', () => {
+  it('unknown and missing tools use a complete localized approval sentence', () => {
     expect(permissionNotice(undefined, 'en')).toEqual({ title: 'Approval needed', body: 'An action is waiting for your approval' });
-    expect(permissionNotice('internal_tool', 'en').body).toBe('Needs your approval: Action');
+    expect(permissionNotice('internal_tool', 'en').body).toBe('An action is waiting for your approval');
+    expect(permissionNotice('internal_tool', 'zh').body).toBe('有一项操作等你确认');
+    expect(permissionNotice('internal_tool', 'en', 'parked').body).toBe('An action is waiting for your approval. The task is paused. Open Agent Neo to review the unattended task.');
   });
   it('approval 与 parked 两档文案逐字节钉死（zh/en × 有无工具名）', () => {
     expect(permissionNotice('Bash', 'zh', 'approval')).toEqual({ title: '需要授权', body: '等你确认：运行命令' });
@@ -95,10 +97,15 @@ describe('toolUserLabel', () => {
       expect(permissionNotice(tool, 'en').body).not.toContain(raw);
     }
   });
+  it('names the MemoryWrite approval action in both languages', () => {
+    expect(permissionNotice('MemoryWrite', 'zh').body).toBe('等你确认：保存到记忆');
+    expect(permissionNotice('MemoryWrite', 'en').body).toBe('Needs your approval: Save to memory');
+  });
+
   it('unmapped future tools stay 操作/Action', () => {
     expect(toolUserLabel('some_future_tool')).toBe('操作');
     expect(toolUserLabel('some_future_tool', 'en')).toBe('Action');
-    expect(toolUserLabel('ppt_generate')).toBe('操作');
-    expect(toolUserLabel('spawn_agent', 'en')).toBe('Action');
+    expect(toolUserLabel('ppt_generate')).toBe('生成演示文稿');
+    expect(toolUserLabel('spawn_agent', 'en')).toBe('Start a collaborating assistant');
   });
 });

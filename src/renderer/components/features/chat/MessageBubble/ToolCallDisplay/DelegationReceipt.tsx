@@ -4,7 +4,7 @@ import { useAppStore } from '../../../../../stores/appStore';
 import { useSessionStore } from '../../../../../stores/sessionStore';
 import { useSessionListLoadStore } from '../../../../../stores/sessionListPagination';
 import { Button } from '../../../../primitives/Button';
-import { describeLastToolFailure, describeLastToolStep, resolveAgentActivityStepStatus } from '../../../../../utils/agentActivity';
+import { describeLastToolFailure, describeLastToolStep, hasPendingActivityApproval, resolveAgentActivityStepStatus } from '../../../../../utils/agentActivity';
 import { agentFailureCopy } from '../../../../../utils/agentFailureCopy';
 import { openExternalLink } from '../../../../../utils/platform';
 import { useMemberViewStore } from '../../../../../stores/memberViewStore';
@@ -24,17 +24,21 @@ function headlineDisplayTitle(title: string, suffix: string): string {
 
 export function DelegationHeader({ presentation }: { presentation: DelegationPresentation }) {
   const { t } = useI18n();
-  const template = presentation.outcomeKey
-    ? t.outcomeWords[presentation.outcomeKey].assistant.label
-    : t.chat.delegationReceipt.headlines[presentation.state];
+  const waitingApproval = useAppStore((state) => presentation.state === 'working'
+    && hasPendingActivityApproval(presentation.activityIds, presentation.sessionId, state));
+  const template = waitingApproval
+    ? t.chat.delegationReceipt.headlines.waitingApproval
+    : presentation.outcomeKey
+      ? t.outcomeWords[presentation.outcomeKey].assistant.label
+      : t.chat.delegationReceipt.headlines[presentation.state];
   const [prefix, suffix = ''] = template.split('{name}');
   const shownTitle = headlineDisplayTitle(presentation.title, suffix);
   const headline = `${prefix}${shownTitle}${suffix}`;
   return (
-    <div className="min-w-0 flex-1 truncate font-sans text-xs text-zinc-200" title={headline} data-testid="delegation-headline">
+    <div className={`min-w-0 flex-1 font-sans text-xs text-zinc-200 ${waitingApproval ? 'flex' : 'truncate'}`} title={headline} data-testid="delegation-headline">
       {prefix && <span className="text-zinc-500">{prefix}</span>}
-      <span className="font-semibold" title={shownTitle}>{shownTitle}</span>
-      {suffix && <span className="text-zinc-500">{suffix}</span>}
+      <span className={waitingApproval ? 'min-w-0 truncate font-semibold' : 'font-semibold'} title={shownTitle}>{shownTitle}</span>
+      {suffix && <span className={waitingApproval ? 'shrink-0 whitespace-pre text-badge-warning' : 'text-zinc-500'}>{suffix}</span>}
     </div>
   );
 }
@@ -181,7 +185,7 @@ function DelegationRetryActions({ presentation }: { presentation: DelegationPres
           endedAt={presentation.endedAt}
           leftoverPaths={presentation.leftoverPaths}
         />
-      ) : (
+      ) : !presentation.retryUnavailable && (
         <Button
           variant="ghost"
           size="sm"

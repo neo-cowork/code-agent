@@ -5,6 +5,7 @@ import { parseUrgencyHeader } from '../../../src/shared/cronUrgency';
 import { ProjectSourceTrustError } from '../../../src/host/services/project/projectSourceTrustError';
 
 const state = vi.hoisted(() => ({
+  language: 'zh' as 'zh' | 'en',
   expertThreadId: null as string | null,
   persistExpertMarker: true,
   assistantText: '今天巡检完成，重点结论是没有发现异常。',
@@ -77,7 +78,7 @@ vi.mock('../../../src/host/services/infra/sessionManager', () => ({
 
 vi.mock('../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({ onSettingsUpdated: vi.fn(),
-    getSettings: () => ({ model: { provider: 'openai', model: 'gpt-5.4' } }),
+    getSettings: () => ({ model: { provider: 'openai', model: 'gpt-5.4' }, ui: { language: state.language } }),
     getApiKey: () => '',
   }),
 }));
@@ -148,6 +149,7 @@ async function executeAgentAction(definition: CronJobDefinition) {
 }
 
 beforeEach(() => {
+  state.language = 'zh';
   state.expertThreadId = null;
   state.persistExpertMarker = true;
   state.assistantText = '今天巡检完成，重点结论是没有发现异常。';
@@ -243,7 +245,11 @@ describe('named cron agent expert-thread receipt', () => {
     return content.split('这次的结论：\n')[1].split('\n\n[查看')[0];
   }
 
-  async function writeReceipt(finalAssistantText: string, executionId: string): Promise<string> {
+  async function writeReceipt(
+    finalAssistantText: string,
+    executionId: string,
+    overrides: Partial<Parameters<typeof appendCronAgentExpertThreadReceipt>[0]> = {},
+  ): Promise<string> {
     state.expertThreadId = 'existing-expert-thread';
     await appendCronAgentExpertThreadReceipt({
       definition: { id: 'job-daily-review', name: '每日项目巡检' },
@@ -254,9 +260,71 @@ describe('named cron agent expert-thread receipt', () => {
       succeeded: true,
       finalAssistantText,
       automationType: 'cron',
+      ...overrides,
     });
     return state.receipts.at(-1)?.message.content ?? '';
   }
+
+  describe('English UI', () => {
+    const definition = { id: 'job-daily-review', name: 'Daily notes digest' };
+
+    beforeEach(() => {
+      state.language = 'en';
+    });
+
+    it.each([
+      [true, undefined, 'Result: succeeded.'],
+      [false, new Error('provider unavailable'), 'Result: failed (provider unavailable).'],
+    ])('writes a Han-free receipt with English input (succeeded=%s)', async (succeeded, error, result) => {
+      const conclusion = 'The notes are ready for review.';
+      const content = await writeReceipt(conclusion, 'execution-en', { definition, succeeded, error });
+
+      expect(content).not.toMatch(/\p{Script=Han}/u);
+      expect(content).toBe([
+        `Scheduled task “Daily notes digest” ran at ${new Date(1_700_000_000_000).toLocaleString('en-US')}.`,
+        result,
+        '',
+        "This run's conclusion:",
+        conclusion,
+        '',
+        '[See the full run](neo://thread/cron-session)',
+      ].join('\n'));
+    });
+
+    it('preserves a Chinese task name and conclusion within the English shell', async () => {
+      const name = '每日笔记摘要';
+      const conclusion = '已经读完笔记。\n\n设计评审改到周五。';
+      const content = await writeReceipt(conclusion, 'execution-en-zh', { definition: { ...definition, name } });
+      const [firstLine, result, , heading, ...body] = content.split('\n');
+      const link = body.at(-1);
+
+      expect([firstLine.replace(name, ''), result, heading, link].join('\n')).not.toMatch(/\p{Script=Han}/u);
+      expect(firstLine).toContain(`“${name}”`);
+      expect(body.slice(0, -2).join('\n')).toBe(conclusion);
+    });
+
+    it('localizes the project trust failure and omits the path', async () => {
+      const content = await writeReceipt('', 'execution-en-trust', {
+        definition,
+        succeeded: false,
+        error: new ProjectSourceTrustError('identity_changed', '/workspace/notes-proj'),
+      });
+
+      expect(content).toContain('Result: failed (The project folder “notes-proj” needs to be re-confirmed).');
+      expect(content).not.toContain('/workspace/');
+      expect(content).toContain('This run failed before leaving a readable conclusion.');
+    });
+
+    it.each([
+      [true, 'Result: succeeded.', 'This run produced no readable conclusion.'],
+      [false, 'Result: failed.', 'This run failed before leaving a readable conclusion.'],
+    ])('uses the English fallback for an empty conclusion (succeeded=%s)', async (succeeded, result, fallback) => {
+      const content = await writeReceipt('', 'execution-en-empty', { definition, succeeded });
+
+      expect(content.split('\n')[1]).toBe(result);
+      expect(content.split('\n')[4]).toBe(fallback);
+    });
+  });
 
   it('appendCronAgentExpertThreadReceipt keeps a 3000-char conclusion', async () => {
     const conclusion = '结'.repeat(3_000);

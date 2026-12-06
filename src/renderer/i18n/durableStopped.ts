@@ -14,6 +14,7 @@ export const durableStoppedZh = {
     loginTargetFallback: '该账号',
     envPreparing: '正在准备{target} · 准备好后自动继续',
     envPreparingStep: '正在准备{target}',
+    envWaitingModel: '等你确认切换模型',
     envTargetFallback: '所需权限',
   },
 };
@@ -31,6 +32,7 @@ export const durableStoppedEn: typeof durableStoppedZh = {
     loginTargetFallback: 'the account',
     envPreparing: 'Preparing {target} · it continues by itself once ready',
     envPreparingStep: 'Preparing {target}',
+    envWaitingModel: 'Paused until you decide whether to switch models',
     envTargetFallback: 'the needed access',
   },
 };
