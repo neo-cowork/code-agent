@@ -10,6 +10,8 @@
 import type { CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
 import { readWakeSkipFromResult } from '../../shared/cronRunLedger';
 import { getSessionAutomationService } from '../services/sessionAutomation';
+import { getHostUiLocale } from '../config/hostUiLocale';
+import { sessionAutomationNoticeCopy } from '../../shared/i18n/sessionAutomationNotice';
 import { getCronAutomationType } from './cronAutomationBridge';
 import { notifyCronJobDisabled } from './cronFailurePolicy';
 import { updateCronJobRunCount } from './cronPersistence';
@@ -136,8 +138,7 @@ async function recordMaxRunsReachedEvent(definition: CronJobDefinition): Promise
   try {
     const service = getSessionAutomationService();
     const existing = service.getBySourceRef(getCronAutomationType(definition), definition.id);
-    const summary = `已达运行次数上限（${definition.maxRuns ?? '?'} 次），任务已自动停用。`
-      + '可在「自动化中心 → 定时任务」重新启用，重新启用后计数清零。';
+    const summary = sessionAutomationNoticeCopy[getHostUiLocale()].cronMaxRunsReached(definition.maxRuns);
     await service.recordEvent({
       type: getCronAutomationType(definition),
       sourceRefId: definition.id,

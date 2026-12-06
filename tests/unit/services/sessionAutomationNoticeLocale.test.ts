@@ -1,6 +1,7 @@
 // 自动化通告与侧栏摘要跟随界面语言：全部从公开入口进——
 // recordCronAutomationCreated / recordCronAutomationExecution / recordCronAutomationArchived、
-// getSessionAutomationService().recordCreated / recordEvent / summarizeSessions、withRoleWakeAutomation。
+// getSessionAutomationService().recordCreated / recordEvent / summarizeSessions、withRoleWakeAutomation、
+// LoopController.start、settleCronRunLimit、recordCronConnectorLost。
 // 界面语言走真的 getHostUiLocale()，只把 ConfigService 的 ui.language 换成可控值。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,6 +17,8 @@ const state = vi.hoisted(() => ({
   language: 'zh' as string,
   sessionStatus: 'idle' as string,
   messages: [] as Array<{ sessionId: string; message: Message }>,
+  ledgerWrites: [] as unknown[],
+  systemNotifications: [] as unknown[],
 }));
 
 vi.mock('../../../src/host/services/core/configService', () => ({
@@ -36,6 +39,20 @@ vi.mock('../../../src/host/services/infra/sessionManager', () => ({
     addMessageToSession: async (sessionId: string, message: Message) => {
       state.messages.push({ sessionId, message });
     },
+    getSession: async () => ({ messages: [{ id: 'reply-1', role: 'assistant', content: 'Build is green.', timestamp: 2 }] }),
+  }),
+}));
+
+vi.mock('../../../src/host/task/backgroundTaskLedger', () => ({
+  getBackgroundTaskLedger: () => ({
+    upsertTask: (task: unknown) => { state.ledgerWrites.push(task); },
+    queueNotification: (notification: unknown) => { state.ledgerWrites.push(notification); },
+  }),
+}));
+
+vi.mock('../../../src/host/services/infra/notificationService', () => ({
+  notificationService: new Proxy({}, {
+    get: () => (payload: unknown) => { state.systemNotifications.push(payload); },
   }),
 }));
 
@@ -48,6 +65,7 @@ vi.mock('../../../src/host/task', () => ({
   getTaskManager: () => ({
     getSessionState: () => ({ status: state.sessionStatus }),
     startTask: async () => undefined,
+    getOrCreateCurrentOrchestrator: () => ({ sendMessage: async () => undefined }),
   }),
 }));
 
@@ -59,6 +77,10 @@ import {
 } from '../../../src/host/cron/cronAutomationBridge';
 import { getSessionAutomationService } from '../../../src/host/services/sessionAutomation';
 import { withRoleWakeAutomation } from '../../../src/host/services/roleAssets/roleWakeAutomation';
+import { LoopController } from '../../../src/host/loop/loopController';
+import { resetLoopDurableLedger } from '../../../src/host/loop/loopDurableLedger';
+import { settleCronRunLimit } from '../../../src/host/cron/cronRunLimit';
+import { recordCronConnectorLost } from '../../../src/host/cron/cronConnectorLost';
 
 const HAN = /[一-鿿]/;
 const NOW = Date.parse('2026-06-18T02:00:00.000Z');
@@ -98,6 +120,10 @@ const execution = (over: Partial<CronJobExecution> = {}): CronJobExecution => ({
 const identityRuntime = (definition: CronJobDefinition) => definition;
 const contents = () => state.messages.map((entry) => entry.message.content as string);
 const messageById = (id: string) => state.messages.find((entry) => entry.message.id === id)?.message;
+const messageByEvent = (event: string, sourceRefId?: string) => state.messages.find((entry) => {
+  const automation = entry.message.metadata?.automation;
+  return automation?.event === event && (!sourceRefId || automation.sourceRefId === sourceRefId);
+})?.message;
 
 // 每种语言下宿主写的那层壳；zh 一栏逐字抄自改动前的硬编码文案。
 const EXPECTED = {
@@ -132,6 +158,15 @@ const EXPECTED = {
     asConfigured: '按配置',
     wakeAfterTask: '任务完成后唤醒',
     wakeScheduled: '定时醒来',
+    wakeSilent: '自动化已跳过：Analyst wake\n巡检无需行动。\n结果在单独的会话里。',
+    wakeFallback: '自动化已完成：Analyst wake\n[report] 角色醒来产出了新内容\n结果在单独的会话里。',
+    loopCreated: '自动化已创建：循环 · check the build\n频率：自定步调\n状态：运行中',
+    loopCompleted: '自动化已完成：循环 · check the build\n已完成 1 轮\n下一步：已发送交接提示词「循环完成后继续」',
+    loopTitle: '循环 · check the build',
+    loopTurns: ['0 轮', '1 轮'],
+    loopSummary: '已完成 1 轮',
+    maxRuns: '自动化已完成：Daily notes digest\n已达运行次数上限（1 次），任务已自动停用。可在「自动化中心 → 定时任务」重新启用，重新启用后计数清零。',
+    connectorLost: `自动化待过目：Daily notes digest\n今天的定时运行没能读取「飞书」：它当前未登录。请在聊天或设置里重新连接后再运行。\n下次运行：${dateText('zh', NEXT_RUN)}`,
   },
   en: {
     created: `Automation created: Daily notes digest\nFrequency: Daily at 08:00\nNext run: ${dateText('en', NEXT_RUN)}\nStatus: Active`,
@@ -164,6 +199,15 @@ const EXPECTED = {
     asConfigured: 'As configured',
     wakeAfterTask: 'Wakes after a task finishes',
     wakeScheduled: 'Scheduled wake-up',
+    wakeSilent: 'Automation skipped: Analyst wake\nNo action was needed.\nThe result is in a separate conversation.',
+    wakeFallback: 'Automation completed: Analyst wake\n[report] The role wake produced new content\nThe result is in a separate conversation.',
+    loopCreated: 'Automation created: Loop · check the build\nFrequency: Self-paced\nStatus: Running',
+    loopCompleted: 'Automation completed: Loop · check the build\nCompleted 1 turn\nNext step: handoff prompt sent (“Continue after the loop finishes”)',
+    loopTitle: 'Loop · check the build',
+    loopTurns: ['0 turns', '1 turn'],
+    loopSummary: 'Completed 1 turn',
+    maxRuns: 'Automation completed: Daily notes digest\nRun limit reached (1 run), so the task was turned off. Turn it back on in Automations → Automation tasks; the count restarts from zero.',
+    connectorLost: `Automation needs review: Daily notes digest\nToday's scheduled run could not read “Feishu”: it is signed out. Reconnect it in chat or Settings, then run again.\nNext run: ${dateText('en', NEXT_RUN)}`,
   },
 } as const;
 
@@ -175,6 +219,8 @@ describe.each(['zh', 'en'] as const)('automation notices follow ui.language=%s',
     state.language = locale;
     state.sessionStatus = 'idle';
     state.messages = [];
+    state.ledgerWrites = [];
+    state.systemNotifications = [];
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
     state.db = new Database(':memory:');
@@ -194,6 +240,7 @@ describe.each(['zh', 'en'] as const)('automation notices follow ui.language=%s',
       for (const content of contents()) expect(content).not.toMatch(HAN);
       const rows = state.db?.prepare('SELECT cadence_label FROM session_automations').all() as Array<{ cadence_label: string | null }>;
       for (const row of rows) expect(row.cadence_label ?? '').not.toMatch(HAN);
+      expect(JSON.stringify([state.ledgerWrites, state.systemNotifications])).not.toMatch(HAN);
     }
     state.db?.close();
     state.db = null;
@@ -313,5 +360,55 @@ describe.each(['zh', 'en'] as const)('automation notices follow ui.language=%s',
       expect(created?.metadata?.automation?.cadenceLabel).toBe(label);
       expect(created?.content.split('\n')[1]).toBe(locale === 'en' ? `Frequency: ${label}` : `频率：${label}`);
     }
+  });
+
+  it('role-wake summaries written by the host: silent wake and empty report', async () => {
+    const wake = async (sessionId: string, decision: 'silence' | 'report') => {
+      state.db?.prepare(`
+        INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(sessionId, sessionId, 'test', 'test', NOW, NOW);
+      await withRoleWakeAutomation(
+        { sessionId, roleId: 'analyst', trigger: 'cadence', title: 'Analyst wake', sourceSessionId: SOURCE },
+        async () => ({ roleId: 'analyst', trigger: 'cadence', status: 'completed', decision, sessionId }),
+      );
+    };
+
+    await wake('wake-silent', 'silence');
+    expect(messageByEvent('skipped', 'wake-silent')?.content).toBe(expected.wakeSilent);
+    await wake('wake-report', 'report');
+    expect(messageByEvent('completed', 'wake-report')?.content).toBe(expected.wakeFallback);
+  });
+
+  it('loop notices from LoopController.start: title, turn summary and next-stage title', async () => {
+    resetLoopDurableLedger();
+    const controller = new LoopController();
+    const run = await controller.start({
+      sessionId: SOURCE, prompt: 'check the build', maxTurns: 1, handoffPrompt: 'Summarize the loop result.',
+    });
+    await vi.waitFor(() => expect(messageByEvent('completed', run.id)).toBeDefined());
+
+    expect(messageByEvent('created', run.id)?.content).toBe(expected.loopCreated);
+    expect(messageByEvent('completed', run.id)?.content).toBe(expected.loopCompleted);
+    const ledger = JSON.stringify(state.ledgerWrites);
+    expect(ledger).toContain(JSON.stringify(expected.loopTitle));
+    for (const label of expected.loopTurns) expect(ledger).toContain(JSON.stringify(label));
+    expect(JSON.stringify(state.systemNotifications)).toContain(JSON.stringify(expected.loopSummary));
+  });
+
+  it('run-limit and connector-lost summaries written into the notice', async () => {
+    const job = cronDef({ maxRuns: 1, runCount: 0 });
+    await recordCronAutomationCreated(job, identityRuntime);
+
+    await recordCronConnectorLost(job, ['feishu'], () => NOW + (locale === 'en' ? 2 : 0) * 86_400_000);
+    expect(state.messages.find((entry) => entry.message.id.startsWith('automation:connector_lost:feishu:'))?.message.content)
+      .toBe(expected.connectorLost);
+
+    const disabled = await settleCronRunLimit(job.id, execution({ id: 'exec-limit', retryAttempt: 0 }), false, {
+      getDefinition: () => job,
+      updateJob: async () => job,
+    });
+    expect(disabled).toBe(true);
+    expect(messageById('automation:max_runs:job-notes')?.content).toBe(expected.maxRuns);
   });
 });

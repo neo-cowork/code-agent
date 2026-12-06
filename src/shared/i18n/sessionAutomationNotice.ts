@@ -40,7 +40,22 @@ const zh = {
   cronDeleted: '定时任务已删除。',
   cronActionModeAuto: '执行方式已切换为「自动执行」：之后的事件运行会真实发送回复与邮件。',
   cronActionModeObserve: '执行方式已切换为「仅观察」：之后的事件运行只记录本会做什么，不发送任何内容。',
+  cronMaxRunsReached: (maxRuns: number | null | undefined) => `已达运行次数上限（${maxRuns ?? '?'} 次），任务已自动停用。`
+    + '可在「自动化中心 → 定时任务」重新启用，重新启用后计数清零。',
+  cronConnectorLost: (name: string) => `今天的定时运行没能读取「${name}」：它当前未登录。请在聊天或设置里重新连接后再运行。`,
+  loopTitle: (prompt: string) => `循环 · ${prompt || '未命名任务'}`,
+  loopFallbackTitle: '循环',
+  loopTurns: (turns: number) => `${turns} 轮`,
+  loopCompleted: (turns: number) => `已完成 ${turns} 轮`,
+  loopStopped: (turns: number) => `已停止（${turns} 轮）`,
+  loopNextStageTitle: '循环完成后继续',
+  loopLost: '应用关闭时中断，未能继续',
+  loopLostMessage: (title: string) => `${title} 在应用关闭时中断，未能继续`,
+  roleWakeSilent: '巡检无需行动。',
+  roleWakeFallbackSummary: '角色醒来产出了新内容',
 };
+
+const enTurns = (turns: number) => (turns === 1 ? '1 turn' : `${turns} turns`);
 
 const en: typeof zh = {
   dateLocale: 'en-US',
@@ -81,6 +96,19 @@ const en: typeof zh = {
   cronDeleted: 'The scheduled task was deleted.',
   cronActionModeAuto: 'Run mode switched to “Acts automatically”: from now on, event runs really send replies and emails.',
   cronActionModeObserve: 'Run mode switched to “Observe only”: from now on, event runs only record what they would do and send nothing.',
+  cronMaxRunsReached: (maxRuns) => `Run limit reached (${maxRuns ?? '?'} ${maxRuns === 1 ? 'run' : 'runs'}), so the task was turned off. `
+    + 'Turn it back on in Automations → Automation tasks; the count restarts from zero.',
+  cronConnectorLost: (name) => `Today's scheduled run could not read “${name}”: it is signed out. Reconnect it in chat or Settings, then run again.`,
+  loopTitle: (prompt) => `Loop · ${prompt || 'Untitled task'}`,
+  loopFallbackTitle: 'Loop',
+  loopTurns: enTurns,
+  loopCompleted: (turns) => `Completed ${enTurns(turns)}`,
+  loopStopped: (turns) => `Stopped after ${enTurns(turns)}`,
+  loopNextStageTitle: 'Continue after the loop finishes',
+  loopLost: 'Interrupted when the app closed, so it could not continue',
+  loopLostMessage: (title) => `${title} was interrupted when the app closed, so it could not continue`,
+  roleWakeSilent: 'No action was needed.',
+  roleWakeFallbackSummary: 'The role wake produced new content',
 };
 
 export const sessionAutomationNoticeCopy: Record<'zh' | 'en', typeof zh> = { zh, en };

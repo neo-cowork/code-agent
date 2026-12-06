@@ -88,8 +88,6 @@
     "src/host/lightMemory/conversationReview.ts": 1,
     "src/host/lightMemory/durableFactWriter.ts": 1,
     "src/host/lightMemory/failureJournal.ts": 1,
-    "src/host/loop/loopController.ts": 4,
-    "src/host/loop/loopStartupRecovery.ts": 2,
     "src/host/mcp/mcpElicitation.ts": 1,
     "src/host/mcp/mcpOAuthConsent.ts": 1,
     "src/host/model/modelDecision.ts": 1,

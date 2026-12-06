@@ -68,7 +68,7 @@ function loopTaskTitle(prompt: string): string {
   const flat = prompt.replace(/\s+/g, ' ').trim();
   const clipped =
     flat.length > LOOP_TASK_TITLE_MAX_LEN ? `${flat.slice(0, LOOP_TASK_TITLE_MAX_LEN)}…` : flat;
-  return `循环 · ${clipped || '未命名任务'}`;
+  return sessionAutomationNoticeCopy[getHostUiLocale()].loopTitle(clipped);
 }
 
 function formatLoopCadence(state: Pick<LoopRunState, 'intervalMs'>, locale: HostUiLocale): string {
@@ -329,7 +329,7 @@ export class LoopController {
         status: 'running',
         createdAt: state.startedAt,
         startedAt: state.startedAt,
-        progress: { current: 0, total: state.maxTurns, label: '0 轮' },
+        progress: { current: 0, total: state.maxTurns, label: sessionAutomationNoticeCopy[getHostUiLocale()].loopTurns(0) },
         metadata: {
           loopId: state.id,
           until: state.until,
@@ -348,7 +348,7 @@ export class LoopController {
       getBackgroundTaskLedger().upsertTask({
         id: state.id,
         status: 'running',
-        progress: { current: state.turn, total: state.maxTurns, label: `${state.turn} 轮` },
+        progress: { current: state.turn, total: state.maxTurns, label: sessionAutomationNoticeCopy[getHostUiLocale()].loopTurns(state.turn) },
         metadata: { loopId: state.id, turn: state.turn, lastTurnAt: state.lastTurnAt },
       });
     } catch (err) {
@@ -367,8 +367,8 @@ export class LoopController {
     const summary = state.error
       ? state.error
       : succeeded
-        ? `已完成 ${state.turn} 轮`
-        : `已停止（${state.turn} 轮）`;
+        ? sessionAutomationNoticeCopy[getHostUiLocale()].loopCompleted(state.turn)
+        : sessionAutomationNoticeCopy[getHostUiLocale()].loopStopped(state.turn);
 
     try {
       const ledger = getBackgroundTaskLedger();
@@ -378,7 +378,7 @@ export class LoopController {
         completedAt,
         durationMs,
         summary,
-        progress: { current: state.turn, total: state.maxTurns, label: `${state.turn} 轮` },
+        progress: { current: state.turn, total: state.maxTurns, label: sessionAutomationNoticeCopy[getHostUiLocale()].loopTurns(state.turn) },
         ...(state.error
           ? { failure: { message: state.error, reason: state.stopReason } }
           : {}),
@@ -434,7 +434,7 @@ export class LoopController {
           maxTurns: state.maxTurns,
           ...(state.handoffPrompt ? {
             handoffPrompt: state.handoffPrompt,
-            nextStage: { prompt: state.handoffPrompt, title: '循环完成后继续' },
+            nextStage: { prompt: state.handoffPrompt, title: sessionAutomationNoticeCopy[getHostUiLocale()].loopNextStageTitle },
           } : {}),
         },
       }).catch((err) => logger.warn(`recordAutomationCreated failed for ${state.id}:`, err));
