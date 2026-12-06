@@ -316,6 +316,22 @@ describe('Task five-link gates', () => {
   });
 });
 
+it('refuses a Task that asks to question the user before launch', async () => {
+  const handler = await taskModule.createHandler();
+  const onProgress = vi.fn();
+  const result = await handler.execute(
+    { prompt: '先向我提问确认语气，再写通知。', subagent_type: 'coder', description: 'Draft the notice' },
+    makeCtx(),
+    allowAll,
+    onProgress,
+  );
+
+  expect(result).toMatchObject({ ok: false, code: 'HELPER_CANNOT_ASK_USER' });
+  expect(onProgress).not.toHaveBeenCalled();
+  expect(taskDedupMock.registerTask).not.toHaveBeenCalled();
+  expect(executorExecuteMock).not.toHaveBeenCalled();
+});
+
 describe('Task happy / failure', () => {
   it('happy: SubagentExecutor success → 输出复刻 legacy', async () => {
     executorExecuteMock.mockResolvedValue({
@@ -333,6 +349,9 @@ describe('Task happy / failure', () => {
       makeCtx(),
       allowAll,
       onProgress,
+    );
+    expect(executorExecuteMock.mock.calls[0]?.[0].config.systemPrompt).toContain(
+      'end your report with one plain line stating the question they still need to answer',
     );
     expect(result.ok).toBe(true);
     if (result.ok) {

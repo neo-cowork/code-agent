@@ -164,6 +164,98 @@ describe('spawn_agent waitForCompletion:false 后台分离', () => {
     expect(formatSystemReminderForCompletions([notification])).not.toMatch(/Explorer|explore|Tools used:|Pipeline ID:/);
   });
 
+  it.each([
+    'Draft the notice and ask me whether it should be formal or casual.',
+    'Ask the user for a tone preference.',
+    'Send a question card so I can pick the tone.',
+    'Use AskUserQuestion to confirm the tone.',
+    'Call ask_user_question to confirm the tone.',
+    '先问我用正式还是随意的语气。',
+    '请向我提问确认语气。',
+    '发张提问卡，让我选一种语气。',
+    '让我选语气。',
+    "Don't ask me about the title. Ask me about the tone.",
+  ])('refuses a foreground helper before launch for %s', async (task) => {
+    const result = await executeSpawnAgent(
+      { task, customPrompt: 'Draft a notice.' },
+      makeContext(new AbortController().signal),
+    );
+
+    expect(result).toMatchObject({ success: false, metadata: { code: 'HELPER_CANNOT_ASK_USER' } });
+    expect(result.error).toContain('Do not say the helper started');
+    expect(result.error).toContain('cannot ask them directly');
+    expect(result.error).toContain('main chat now');
+    expect(result.error).toContain('background helper whose question appears in "Waiting for you"');
+    expect(result.error).toContain('ask after the helper reports');
+    expect(harness.guardAcquireSlot).not.toHaveBeenCalled();
+    expect(harness.guardRegister).not.toHaveBeenCalled();
+    expect(harness.executorExecute).not.toHaveBeenCalled();
+  });
+
+  it('refuses the whole foreground team before launching any member', async () => {
+    const result = await executeSpawnAgent(
+      {
+        parallel: true,
+        agents: [
+          { role: 'explore', task: 'Review the team notes.' },
+          { role: 'coder', task: 'Draft the notice after you ask me about the tone.' },
+        ],
+      },
+      makeContext(new AbortController().signal),
+    );
+
+    expect(result).toMatchObject({ success: false, metadata: { code: 'HELPER_CANNOT_ASK_USER' } });
+    expect(harness.guardAcquireSlot).not.toHaveBeenCalled();
+    expect(harness.guardRegister).not.toHaveBeenCalled();
+    expect(harness.executorExecute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "Don't ask me, just write it.",
+    'Do not ask the user. Draft the notice.',
+    'Never ask me. Decide the tone yourself.',
+    '不要问我，直接写。',
+    '别问我语气，直接写。',
+    '不用问我语气。',
+    '无需问我语气。',
+  ])('starts a foreground helper and adds reporting guidance for %s', async (task) => {
+    const result = { success: true, output: 'Report complete.', iterations: 1, toolsUsed: [] };
+    harness.executorExecute.mockResolvedValue(result);
+    harness.guardAcquireSlot.mockResolvedValue({ release: vi.fn() });
+    harness.raceForegroundBlockingBudget.mockResolvedValue({ kind: 'result', result });
+    harness.finalizeForegroundSpawnAgentWorktree.mockResolvedValue({ finalized: true, worktreeNote: '' });
+
+    const completed = await executeSpawnAgent(
+      { task, customPrompt: 'Draft a notice.' },
+      makeContext(new AbortController().signal),
+    );
+
+    expect(completed.success).toBe(true);
+    expect(harness.executorExecute).toHaveBeenCalledOnce();
+    expect(harness.executorExecute.mock.calls[0]?.[0].config.systemPrompt).toContain(
+      'end your report with one plain line stating the question they still need to answer',
+    );
+  });
+
+  it('adds the question capability to a background helper with custom tools', async () => {
+    harness.executorExecute.mockResolvedValue({ success: true, output: 'Report complete.', iterations: 1 });
+    harness.guardAcquireSlot.mockResolvedValue({ release: vi.fn() });
+
+    const result = await executeSpawnAgent(
+      {
+        task: 'Ask me about the tone and then draft a notice.',
+        customPrompt: 'Draft a notice.',
+        customTools: ['Read'],
+        waitForCompletion: false,
+      },
+      makeContext(new AbortController().signal),
+    );
+
+    expect(result.success).toBe(true);
+    expect(harness.executorExecute.mock.calls[0]?.[0].config.availableTools).toEqual(['Read', 'AskUserQuestion']);
+    expect(harness.executorExecute.mock.calls[0]?.[0].config.systemPrompt).toBe('Draft a notice.');
+  });
+
   it('preserves the foreground tool result wrapper', async () => {
     const result = { success: true, output: '统计完成。', iterations: 1, toolsUsed: ['Read'] };
     harness.executorExecute.mockResolvedValue(result);
