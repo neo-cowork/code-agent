@@ -22,6 +22,7 @@ import { interpolatePlural } from '../../../i18n/interpolate';
 import { useAppStore } from '../../../stores/appStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { CronRunWorkingFolderStatus } from './CronWorkingFolderStatus';
+import { CronMailSyncWarning } from './CronMailSyncWarning';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
 import { Button } from '../../primitives/Button';
@@ -267,6 +268,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
         </div>
       </div>
 
+      <CronMailSyncWarning result={execution.result} rerunning={isRerunning} onSyncAgain={() => { void handleRerun(); }} />
       <CronRunWorkingFolderStatus sessionId={execution.sessionId} runsOn={runsOn} />
 
       {execution.status === 'running' && awaitingRun != null && (

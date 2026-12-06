@@ -86,6 +86,14 @@ export const CRON_NO_WORKING_FOLDER_NOTICE_EN =
   'No working folder is selected for this task, and the current run directory is not the user\'s folder: do not look for files in the home folder, the app data folder, or anywhere else, and do not say the folder is empty. '
   + 'If the task needs to read or write files, do not call tools to inspect the current directory or search for files. Reply in English: say that no working folder has been chosen for this task yet, and ask the user to edit the task, pick a folder, and run it again. In <cron_summary>, write that reason in English and add a separate line outcome: not_done, then stop. Tasks that need no files run as usual.';
 
+/**
+ * 运行读了「邮件」App 但读信前的同步没成功（cronMailSyncGate）：宿主把这句放在摘要和推送正文最前面。
+ * 按 resolveCronReplyLanguage 选语言；运行详情里的同一句在 renderer i18n/cronMailSync。
+ */
+export const CRON_MAIL_SYNC_FAILED_NOTICE = '邮箱这次没能同步，下面的邮件来自这台电脑上的旧副本，可能已经不在收件箱里了。';
+
+export const CRON_MAIL_SYNC_FAILED_NOTICE_EN = 'Your mailbox couldn\'t sync this time, so the emails below come from an older copy on this Mac and may no longer be in your inbox.';
+
 /** 摘要语言：没做成的原因会进通知、运行记录和待过目，必须和任务语言一致。 */
 const CRON_SUMMARY_LANGUAGE_RULE: Record<SessionTitleLanguage, string> = {
   zh: '摘要和没有完成的原因都用中文写。',

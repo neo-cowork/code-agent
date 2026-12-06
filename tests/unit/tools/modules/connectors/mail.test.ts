@@ -58,6 +58,13 @@ async function run(
   return handler.execute(args, ctx, canUseTool, onProgress as never);
 }
 
+/** list_messages first asks the connector to refresh Mail (sync_before_read); here the refresh is confirmed. */
+function mockListMessages(data: unknown[]): void {
+  execMock.mockImplementation(async (action: string) => (action === 'sync_before_read'
+    ? { data: { ok: true, accounts: ['Work'], failures: [], reused: false } }
+    : { data }));
+}
+
 beforeEach(() => {
   execMock.mockReset();
   getMock.mockReset();
@@ -280,28 +287,26 @@ describe('mailModule (native)', () => {
     });
 
     it('list_messages formats messages with read state', async () => {
-      execMock.mockResolvedValue({
-        data: [
-          {
-            id: 1,
-            account: 'Work',
-            mailbox: 'INBOX',
-            subject: 'Hello',
-            sender: 'a@x.com',
-            receivedAtMs: Date.UTC(2026, 3, 13),
-            read: true,
-          },
-          {
-            id: 2,
-            account: 'Work',
-            mailbox: 'INBOX',
-            subject: 'Unread',
-            sender: 'b@x.com',
-            receivedAtMs: null,
-            read: false,
-          },
-        ],
-      });
+      mockListMessages([
+        {
+          id: 1,
+          account: 'Work',
+          mailbox: 'INBOX',
+          subject: 'Hello',
+          sender: 'a@x.com',
+          receivedAtMs: Date.UTC(2026, 3, 13),
+          read: true,
+        },
+        {
+          id: 2,
+          account: 'Work',
+          mailbox: 'INBOX',
+          subject: 'Unread',
+          sender: 'b@x.com',
+          receivedAtMs: null,
+          read: false,
+        },
+      ]);
       const result = await run({ action: 'list_messages', mailbox: 'INBOX' });
       expect(result.ok).toBe(true);
       if (result.ok) {
@@ -327,9 +332,7 @@ describe('mailModule (native)', () => {
     });
 
     it('list_messages meta marks receivedTimeParsed true when every time parsed', async () => {
-      execMock.mockResolvedValue({
-        data: [{ id: 1, subject: 'A', sender: 'a@x.com', receivedAtMs: Date.UTC(2026, 10, 3), read: true }],
-      });
+      mockListMessages([{ id: 1, subject: 'A', sender: 'a@x.com', receivedAtMs: Date.UTC(2026, 10, 3), read: true }]);
       const result = await run({ action: 'list_messages', mailbox: 'INBOX' });
       expect(result.ok).toBe(true);
       if (result.ok) {
@@ -354,7 +357,7 @@ describe('mailModule (native)', () => {
     });
 
     it('list_messages empty fallback', async () => {
-      execMock.mockResolvedValue({ data: [] });
+      mockListMessages([]);
       const result = await run({ action: 'list_messages', mailbox: 'INBOX' });
       expect(result.ok).toBe(true);
       if (result.ok) expect(result.output).toBe('没有找到匹配的邮件。');

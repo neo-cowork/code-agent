@@ -67,7 +67,7 @@ function parseTarget(raw: string): { account: string; chatId?: string } {
  * alert 分支走 shared/cronRunDigest.extractCronAlertText（与完成系统通知共用同一提取，
  * N-CRON-RESTATE-HUMAN-WHEN-FU1）；快照正则复用 shared/constants 的 pattern source。
  */
-function sanitizePushBody(rawWithDecisions: string): string {
+export function sanitizePushBody(rawWithDecisions: string): string {
   // 逐事件决策标签（N-TRIGGER-OBSERVE-MODE）是台账数据，不进通道。
   const raw = stripCronOutcomeLine(rawWithDecisions.replace(CRON_EVENT_DECISION_BLOCK_PATTERN, ''));
   const alerts = extractCronAlertText(raw);
