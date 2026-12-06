@@ -28,7 +28,7 @@ trackRenderer(POSTHOG_EVENTS.APP_OPENED);
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-import { PermissionQueueSync } from './hooks/agent/effects/usePermissionQueueEffects';
+import { PermissionQueueSync } from './components/PermissionQueueSync';
 import './styles/global.css';
 import type { Message } from '@shared/contract';
 import { useAppStore } from './stores/appStore';

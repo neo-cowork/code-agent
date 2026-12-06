@@ -4,7 +4,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import { createHttpCodeAgentAPI } from '../../../src/renderer/api/httpTransport';
-import { PermissionQueueSync } from '../../../src/renderer/hooks/agent/effects/usePermissionQueueEffects';
+import { PermissionQueueSync } from '../../../src/renderer/components/PermissionQueueSync';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { getSessionWaitingDetail } from '../../../src/renderer/utils/sessionNeedsInput';

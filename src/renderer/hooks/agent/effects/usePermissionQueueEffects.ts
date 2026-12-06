@@ -14,7 +14,7 @@ const GLOBAL_PERMISSION_REQUEST_SESSION_ID = 'global';
 
 type AgentEvent = { type: string; data?: unknown; sessionId?: string };
 
-export interface PermissionQueueStateDeps {
+interface PermissionQueueStateDeps {
   currentSessionId: string | null;
   pendingPermissionRequest: PermissionRequest | null;
   pendingPermissionSessionId: string | null;
@@ -23,7 +23,7 @@ export interface PermissionQueueStateDeps {
   shiftQueuedPermissionRequest: AgentEffectsProps['shiftQueuedPermissionRequest'];
 }
 
-export interface PermissionQueueEventDeps {
+interface PermissionQueueEventDeps {
   clearForegroundPermissionRequestsForSession: (sessionId: string) => void;
   removePermissionRequestsForBackgroundRun: (identity: { runId?: string | null; agentId?: string | null }) => void;
   debug: (message: string, context: Record<string, unknown>) => void;
@@ -272,17 +272,3 @@ export const usePermissionQueueEffects = ({
     lastEventAtRef,
   ]);
 };
-
-
-// Approval events belong to the app shell: secondary pages unmount ChatView.
-export function PermissionQueueSync(): null {
-  usePermissionQueueEffects({
-    currentSessionId: useSessionStore((state) => state.currentSessionId),
-    pendingPermissionRequest: useAppStore((state) => state.pendingPermissionRequest),
-    pendingPermissionSessionId: useAppStore((state) => state.pendingPermissionSessionId),
-    enqueuePermissionRequest: useAppStore((state) => state.enqueuePermissionRequest),
-    shiftQueuedPermissionRequest: useAppStore((state) => state.shiftQueuedPermissionRequest),
-    setPendingPermissionRequest: useAppStore((state) => state.setPendingPermissionRequest),
-  });
-  return null;
-}
