@@ -533,3 +533,58 @@ describe('denial copy regressions for completed read-only rejection and private 
     expect(summary).not.toMatch(/你拒绝了[^，。]*了/);
   });
 });
+
+describe('连接器操作设为「阻止」的结果卡（真实 executor 结果，N-CONNECTOR-PRESET-BLOCK-EXPLAIN）', () => {
+  // 卡片指回连接器页那个开关（能力中心 > 连接器 > 邮件、「发送邮件」、「阻止」），不再指「设置 → 权限与安全」。
+  // 连接器工具只在 darwin 注册；钉法与还原同上面的 bounce 组（还原传完整描述符本体）。
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  beforeAll(() => {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    resetProtocolRegistry();
+    getProtocolRegistry();
+  });
+  afterAll(() => {
+    Object.defineProperty(process, 'platform', realPlatform);
+  });
+  beforeEach(() => {
+    resetPolicyEngine();
+    resetPermissionModeManager();
+    getToolCache().clear();
+    // 连接器页 setConnectorPreset(Block) 存的就是 permissions.deny 里的裸工具名。
+    getPolicyEngine().loadUserRules({ deny: ['mail_send'] }, 'user-ui');
+  });
+  afterEach(() => {
+    resetPolicyEngine();
+    resetPermissionModeManager();
+  });
+
+  const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#x27;');
+  const banned = ['mail_send', 'Permissions &amp; security', 'Permissions & security', '权限与安全', 'Blocked by', 'User deny', '查看原始报错', 'View original error'];
+
+  it.each([
+    ['zh', zh, '「发送邮件」已设为「阻止」，没有执行',
+      '你在「能力中心 > 连接器 > 邮件」里把「发送邮件」设为了「阻止」。想继续的话，请把它改成「每次询问」，再让 Neo 重试。'],
+    ['en', en, '"Send an email" is set to "Block", so it did not run',
+      'You set "Send an email" to "Block" in Capability Hub > Connectors > Mail. To go ahead, change it to "Ask every time", then ask Neo to try again.'],
+  ] as const)('%s：header、折叠原因与展开卡都点名操作、阻止档与连接器入口', async (language, t, summary, detail) => {
+    const args = { to: ['me@example.test'], subject: 'Fwd', body: 'hi' };
+    const result = await executeRealDeny('mail_send', args);
+    expect(result.success).toBe(false);
+    expect(result.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionDeniedUserRule, metadata: { toolName: 'mail_send' } });
+
+    const humanized = humanizeToolError(result.error, 'mail_send', t, result.metadata);
+    expect(humanized?.summary).toBe(summary);
+    expect(humanized?.detail).toBe(detail);
+    expect(humanizeToolFailureReason(asToolCall('mail-block', 'mail_send', args, result), t)).toBe(detail);
+
+    i18nState.lang = language;
+    const markup = renderToStaticMarkup(React.createElement(ToolDetails, {
+      toolCall: asToolCall('mail-block', 'mail_send', args, result),
+    }));
+    expect(markup).toContain(escapeHtml(detail));
+    for (const text of banned) expect(markup).not.toContain(text);
+    if (language === 'en') expect(markup).not.toMatch(/[一-鿿]/);
+    process.stdout.write(`connector-block-card-${language}: ${summary} | ${detail}\n`);
+  });
+});

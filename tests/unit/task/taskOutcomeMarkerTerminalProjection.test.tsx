@@ -349,7 +349,7 @@ it('reports a saved mail Block in the original chat without a model wake or work
     },
   ];
   const projection = await project(reply('done', '错误建议：设为允许', 'mail_send: message id'), 'failed', false);
-  const copy = '邮件没有发出，因为 Neo 保存的权限规则禁止发送邮件。若要发送，请将发送邮件设为「询问」，然后确认这次发送。';
+  const copy = '你在「能力中心 > 连接器 > 邮件」里把「发送邮件」设为了「阻止」，所以这一步没有执行；改成「每次询问」后，下次运行到这一步会停下来等你批准。';
   expect(projection.event.data).toMatchObject({ verdict: 'mail_send_blocked', error: copy });
   expect(projection.result.metadata?.backgroundTaskResult?.summary).toBe(copy);
   expect(projection.stopNoteBlock).toContain(copy);

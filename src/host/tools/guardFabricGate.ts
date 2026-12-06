@@ -17,7 +17,7 @@ import { matchUserAskRule } from './userAskRuleGate';
 import { isReadOnlyProbeEnabled } from './readOnlyProbeHook';
 import { scheduleReadOnlyProbeRoot } from './scheduleReadOnlyProbe';
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
-import { USER_PERMISSION_DENIED_MODEL_TEXT } from './toolResultMessageContent';
+import { USER_PERMISSION_DENIED_MODEL_TEXT, userPermissionDeniedModelText } from './toolResultMessageContent';
 import { homedir } from 'os';
 
 const logger = createLogger('GuardFabricGate');
@@ -83,17 +83,17 @@ function evaluateUserDeny(input: GuardFabricGateInput): GuardFabricGateResult['d
   const trace = createTraceBuilder(input.executionToolName)
     .addStep('policy_enforcer', matchedRule.id, 'deny', reason)
     .build('deny');
+  const modelText = userPermissionDeniedModelText(input.executionToolName);
   const commonError = `Blocked by your permission deny rule (${matchedRule.name}). This tool call is denied by the user's settings; do not retry it or try to achieve the same effect another way.`;
   const protectedError = isRedLineConnectorAction(input.executionToolName)
     ? `${commonError} A saved permission setting blocked this action automatically. No approval request was shown. Tell the user their settings blocked the action.`
     : commonError;
-  const error = input.executionToolName === 'mail_send'
-    ? `${protectedError} The rule belongs to Neo's permission settings. If you suggest a next step, say to switch Send mail to Ask and approve the send. Sending mail cannot use the Allow preset. Use everyday language and omit internal tool names and message IDs.`
-    : protectedError;
+  // A native connector action set to Block: the error is the same everyday sentence (connector page location).
+  const error = modelText === USER_PERMISSION_DENIED_MODEL_TEXT ? protectedError : modelText;
   return {
     error,
     reason,
-    hostReason: createHostReason(HostReasonCode.PermissionDeniedUserRule, USER_PERMISSION_DENIED_MODEL_TEXT, { toolName: input.executionToolName }),
+    hostReason: createHostReason(HostReasonCode.PermissionDeniedUserRule, modelText, { toolName: input.executionToolName }),
     trace,
   };
 }
