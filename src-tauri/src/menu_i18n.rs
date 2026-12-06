@@ -187,6 +187,30 @@ pub fn set_shell_language(app: AppHandle, lang: String) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn tray_icon_has_macos_27_click_forwarding_fix() {
+        const REQUIRED: &str = "tray-icon >= 0.25.1 is required for the macOS 27 click-forwarding fix";
+        let version = include_str!("../Cargo.lock")
+            .split("[[package]]")
+            .find_map(|package| {
+                let mut fields = package.trim_start().lines();
+                if fields.next()? != "name = \"tray-icon\"" {
+                    return None;
+                }
+                fields.next()?.strip_prefix("version = \"")?.strip_suffix('"')
+            })
+            .expect(REQUIRED);
+        let parts = version
+            .split('.')
+            .map(str::parse::<u64>)
+            .collect::<Result<Vec<_>, _>>()
+            .expect(REQUIRED);
+        assert!(
+            matches!(parts.as_slice(), [major, minor, patch] if (*major, *minor, *patch) >= (0, 25, 1)),
+            "{REQUIRED}, found {version}"
+        );
+    }
+
     fn temp_dir() -> std::path::PathBuf {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
